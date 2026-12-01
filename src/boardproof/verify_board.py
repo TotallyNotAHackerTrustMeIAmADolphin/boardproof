@@ -133,12 +133,17 @@ def _classify(report: dict) -> tuple[dict[tuple, dict], dict[tuple, dict], set[s
     errors: dict[tuple, dict] = {}
     warnings: dict[tuple, dict] = {}
     unknown: set[str] = set()
+    seen: dict[tuple, int] = {}
     for violation in [*report.get("violations", []), *report.get("schematic_parity", [])]:
         severity = violation.get("severity")
         if severity not in ("error", "warning", "exclusion"):
             unknown.add(str(severity))
         target = errors if _severity_class(violation) == "error" else warnings
-        target[_signature(violation)] = violation
+        # Distinct markers can share type, descriptions and positions (repeated silk
+        # overlaps); an ordinal keeps each, and the same ordinal in another run still merges.
+        signature = _signature(violation)
+        ordinal = seen[signature] = seen.get(signature, 0) + 1
+        target[(*signature, ordinal)] = violation
     return errors, warnings, unknown
 
 
@@ -146,9 +151,11 @@ def _unconnected(report: dict) -> dict[tuple, dict]:
     """Unconnected entries keyed by (net, positions). An entry whose net could not be
     parsed gets an ordinal so distinct entries never collapse into one."""
     found: dict[tuple, dict] = {}
-    for ordinal, entry in enumerate(report.get("unconnected_items", [])):
-        net = _net_of(entry)
-        found[(net, _positions(entry), ordinal if net is None else 0)] = entry
+    seen: dict[tuple, int] = {}
+    for entry in report.get("unconnected_items", []):
+        key = (_net_of(entry), _positions(entry))
+        ordinal = seen[key] = seen.get(key, 0) + 1  # repeats stay distinct, and merge across runs
+        found[(*key, ordinal)] = entry
     return found
 
 
