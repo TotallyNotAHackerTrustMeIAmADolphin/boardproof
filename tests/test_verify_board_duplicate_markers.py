@@ -87,3 +87,11 @@ def test_display_shaping_passes_warnings_unstable_through() -> None:
     result = _warning_runs((3, 3, 2))
     for detail in (False, True):
         assert shape_for_display(result, detail=detail)["warnings_unstable"] is True
+
+
+def test_pour_step_gate_summary_carries_warnings_unstable() -> None:
+    """Issue 280: pour_step's fixed-key gate summary must not drop warnings_unstable."""
+    from boardproof.pour_step import _gate_summary
+
+    assert _gate_summary(_warning_runs((3, 3, 2)))["warnings_unstable"] is True
+    assert _gate_summary(_warning_runs((3, 3, 3)))["warnings_unstable"] is False

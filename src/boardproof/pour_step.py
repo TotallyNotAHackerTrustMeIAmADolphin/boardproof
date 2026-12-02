@@ -1211,7 +1211,7 @@ def _pad_report(pad: dict, why: str) -> dict:
 
 def _gate_summary(grade: dict) -> dict:
     keys = (
-        "verdict", "unconnected", "violations", "warnings", "unstable", "runs",
+        "verdict", "unconnected", "violations", "warnings", "unstable", "warnings_unstable", "runs",
         "list_complete", "incomplete_reasons", "notes", "parity",
     )
     return {k: (grade.get(k, []) if k == "notes" else grade[k]) for k in keys}
