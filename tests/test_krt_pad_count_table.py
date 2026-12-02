@@ -53,7 +53,7 @@ def _bare_pad_names(pcb: Path) -> list[str]:
             if pad.is_atom or pad.name != "pad":
                 continue
             if not write_layer.atom_text(pad.children[0]).startswith('"'):
-                bare.append(raw_geometry._reference(fp))
+                bare.append(raw_geometry.reference_of(fp))
     return bare
 
 

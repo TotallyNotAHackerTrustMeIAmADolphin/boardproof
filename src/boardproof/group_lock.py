@@ -81,7 +81,7 @@ def _plan(pcb: Path, groups: list[str], locked: bool) -> dict:
                     "group": g["name"],
                     "uuid": g["uuid"],
                     "group_flag_changes": placement_anchor.is_locked(g["node"]) != locked,
-                    "footprints": sorted(raw_geometry._reference(f) for f in fps),
+                    "footprints": sorted(raw_geometry.reference_of(f) for f in fps),
                     "footprint_uuids": sorted(raw_geometry.direct_uuid(f) for f in fps),
                     "other_members_unchanged": g["other_members"],
                 }

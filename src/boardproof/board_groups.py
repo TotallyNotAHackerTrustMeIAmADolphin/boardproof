@@ -5,7 +5,7 @@ resolved against the top-level nodes' own uuids, read with ``raw_geometry.direct
 would also return a descendant's uuid). A member uuid that matches no top-level node is listed under
 ``unresolved``, never dropped.
 
-Reused: ``write_layer.load``, ``raw_geometry._reference`` and ``direct_uuid``, ``placement_anchor.is_locked``.
+Reused: ``write_layer.load``, ``raw_geometry.reference_of`` and ``direct_uuid``, ``placement_anchor.is_locked``.
 """
 
 from __future__ import annotations
@@ -79,8 +79,8 @@ def list_groups(pcb_path: str | Path) -> dict:
                 "uuid": r["uuid"],
                 "locked": placement_anchor.is_locked(r["node"]),
                 "members": r["members"],
-                "footprints": sorted(raw_geometry._reference(f) for f in fps),
-                "locked_footprints": sorted(raw_geometry._reference(f) for f in fps if placement_anchor.is_locked(f)),
+                "footprints": sorted(raw_geometry.reference_of(f) for f in fps),
+                "locked_footprints": sorted(raw_geometry.reference_of(f) for f in fps if placement_anchor.is_locked(f)),
                 "nested_groups": r["nested_groups"],
                 "other_members": r["other_members"],
                 "unresolved": r["unresolved"],

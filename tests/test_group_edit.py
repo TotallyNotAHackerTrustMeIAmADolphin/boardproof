@@ -43,12 +43,12 @@ def board(tmp_path: Path) -> Path:
 
 
 def _fp(root, ref):
-    return next(f for f in root.children if not f.is_atom and f.name == "footprint" and raw_geometry._reference(f) == ref)
+    return next(f for f in root.children if not f.is_atom and f.name == "footprint" and raw_geometry.reference_of(f) == ref)
 
 
 def _ats(pcb: Path) -> dict[str, list]:
     root = write_layer.load(pcb)
-    return {raw_geometry._reference(f): [float(v) for v in f.find("at").values] for f in root.children if not f.is_atom and f.name == "footprint"}
+    return {raw_geometry.reference_of(f): [float(v) for v in f.find("at").values] for f in root.children if not f.is_atom and f.name == "footprint"}
 
 
 def _pads(pcb: Path) -> dict[str, list]:

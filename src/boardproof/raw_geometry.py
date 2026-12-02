@@ -192,7 +192,7 @@ def _children(node: Any, name: str) -> list[Any]:
     return [c for c in node.children if not c.is_atom and c.name == name]
 
 
-def _at(node: Any, what: str) -> tuple[float, float, float]:
+def at_of(node: Any, what: str) -> tuple[float, float, float]:
     at = node.find("at")
     if at is None or len(at.values) < 2:
         raise RawGeometryError(f"{what} has no (at x y)")
@@ -201,7 +201,7 @@ def _at(node: Any, what: str) -> tuple[float, float, float]:
     return num(values[0], f"{what} (at) x"), num(values[1], f"{what} (at) y"), angle
 
 
-def _reference(footprint: Any) -> str:
+def reference_of(footprint: Any) -> str:
     for child in footprint.children:
         if child.is_atom or len(child.children) < 2:
             continue
@@ -229,12 +229,12 @@ def read_footprints(board: Any, only: set[str] | None = None) -> list[FootprintG
     copper = board_copper_layers(root)
     out = []
     for fp in _children(root, "footprint"):
-        reference = _reference(fp)
+        reference = reference_of(fp)
         if only is not None and reference not in only:
             continue
         lib_id = str(fp.children[0].value) if fp.children and fp.children[0].is_atom else ""
         what = f"footprint {reference or lib_id or '?'}"
-        x, y, angle = _at(fp, what)
+        x, y, angle = at_of(fp, what)
         pads = tuple(_pad(pad, (x, y), angle, what, copper) for pad in _children(fp, "pad"))
         out.append(FootprintGeometry(reference, _uuid(fp), lib_id, _side(fp), (x, y), angle, pads))
     return out
@@ -243,7 +243,7 @@ def read_footprints(board: Any, only: set[str] | None = None) -> list[FootprintG
 def place(origin: Point, angle_deg: float, local: Point) -> Point:
     """A point in a footprint's own frame, placed on the page: KiCad's rotation on a y-down
     axis (counter-clockwise on screen) by the footprint's angle, then the translation."""
-    cos, sin = _cos_sin(angle_deg)
+    cos, sin = angle_cos_sin(angle_deg)
     lx, ly = local
     return (origin[0] + lx * cos + ly * sin + 0.0, origin[1] - lx * sin + ly * cos + 0.0)
 
@@ -330,7 +330,7 @@ def _pad(pad: Any, fp_at: Point, fp_angle: float, owner: str,
     atoms = [c.value for c in pad.children if c.is_atom]
     number = str(atoms[0]) if atoms else ""
     what = f"{owner} pad {number or '?'}"
-    lx, ly, angle = _at(pad, what)
+    lx, ly, angle = at_of(pad, what)
     shape = str(atoms[2]) if len(atoms) > 2 else ""
     front = PadCopper("F.Cu", shape, _size(pad, what))
     mode, stack = _padstack(pad, what)
@@ -397,7 +397,7 @@ def _padstack(pad: Any, what: str) -> tuple[str, tuple[PadCopper, ...]]:
     return mode, tuple(entries)
 
 
-def _cos_sin(angle_deg: float) -> tuple[float, float]:
+def angle_cos_sin(angle_deg: float) -> tuple[float, float]:
     """cos and sin of a KiCad angle, exact at multiples of 90 degrees."""
     quarter = angle_deg / 90.0
     if quarter == int(quarter):
@@ -519,7 +519,7 @@ def _zone(node: Any, owner: Any) -> ZoneGeometry:
         keepout=node.find("keepout") is not None,
         outline=contours[0], holes=tuple(contours[1:]),
         footprint_uuid=_uuid(owner) if owner is not None else None,
-        footprint_reference=_reference(owner) if owner is not None else None,
+        footprint_reference=reference_of(owner) if owner is not None else None,
     )
 
 
@@ -690,7 +690,7 @@ def _outline_item(node: Any, prefix: str, owner: Any, fp_at: Point, fp_angle: fl
     return OutlineItem(
         kind=kind, uuid=_uuid(node), points=points, width_mm=_width(node), contour=contour,
         footprint_uuid=_uuid(owner) if owner is not None else None,
-        footprint_reference=_reference(owner) if owner is not None else None,
+        footprint_reference=reference_of(owner) if owner is not None else None,
     )
 
 
@@ -708,7 +708,7 @@ def read_board_outline(board: Any) -> BoardOutline:
     def take(node: Any, prefix: str, owner: Any = None, at: Point = (0.0, 0.0), angle: float = 0.0) -> None:
         if node.is_atom or not (node.name or "").startswith(prefix) or not _on_edge_cuts(node):
             return
-        where = f" in footprint {_reference(owner) or _uuid(owner)}" if owner is not None else ""
+        where = f" in footprint {reference_of(owner) or _uuid(owner)}" if owner is not None else ""
         if node.name[len(prefix):] not in _SHAPES:
             problems.append(f"{node.name}{where} on Edge.Cuts is not an outline shape")
             return
@@ -720,7 +720,7 @@ def read_board_outline(board: Any) -> BoardOutline:
     for node in root.children:
         take(node, "gr_")
     for fp in _children(root, "footprint"):
-        x, y, angle = _at(fp, f"footprint {_reference(fp) or '?'}")
+        x, y, angle = at_of(fp, f"footprint {reference_of(fp) or '?'}")
         for node in fp.children:
             take(node, "fp_", fp, (x, y), angle)
     points: list[Point] = []

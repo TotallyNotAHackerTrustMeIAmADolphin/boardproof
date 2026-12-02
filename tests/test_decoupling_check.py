@@ -154,8 +154,8 @@ def test_rule_path_estimate_is_at_least_the_gap_and_at_most_manhattan(tmp_path: 
             assert p["path_estimate_mm"] >= p["gap_mm"] - 1e-9
             assert p["path_estimate_mm"] <= p["manhattan_mm"] + 1e-9
     # a diagonal offset costs more than the straight gap: 3 across and 4 up is 5.243 mm with 45-degree bends
-    assert dc._octilinear(3.0, 4.0) == pytest.approx(4.0 + (math.sqrt(2) - 1) * 3.0)
-    assert dc._octilinear(3.0, 0.0) == 3.0
+    assert dc.octilinear_length(3.0, 4.0) == pytest.approx(4.0 + (math.sqrt(2) - 1) * 3.0)
+    assert dc.octilinear_length(3.0, 0.0) == 3.0
     c3 = row(check(mutated(tmp_path, c3_at=(153.0, 111.2, 0.0))), "C3")["nearest"]
     assert c3["manhattan_mm"] >= c3["path_estimate_mm"] >= c3["gap_mm"] > 1.5
 
@@ -582,7 +582,7 @@ def test_reference_rules_are_u_for_ics_and_c_for_capacitors() -> None:
 def test_crossing_pads_without_a_corner_inside_the_other_have_gap_zero() -> None:
     plus_a = dc.rect((0.0, 0.0), (4.0, 1.0), 0.0)
     plus_b = dc.rect((0.0, 0.0), (1.0, 4.0), 0.0)
-    assert not any(dc._inside(p, plus_b) for p in plus_a) and not any(dc._inside(p, plus_a) for p in plus_b)
+    assert not any(dc.point_in_polygon(p, plus_b) for p in plus_a) and not any(dc.point_in_polygon(p, plus_a) for p in plus_b)
     assert dc.rect_gap(plus_a, plus_b) == (0.0, 0.0, 0.0)
     assert dc.rect_gap(plus_a, dc.rect((0.0, 3.0), (1.0, 4.0), 0.0))[0] == pytest.approx(0.5)
 

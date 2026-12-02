@@ -72,7 +72,7 @@ def _cross(o, a, b) -> float:
     return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
 
 
-def _inside(p, poly) -> bool:
+def point_in_polygon(p, poly) -> bool:
     signs = [_cross(poly[i], poly[(i + 1) % 4], p) for i in range(4)]
     return all(s >= -1e-12 for s in signs) or all(s <= 1e-12 for s in signs)
 
@@ -94,7 +94,7 @@ def _closest_on_segment(p, a, b) -> tuple[float, float]:
 
 def rect_gap(a: list[tuple[float, float]], b: list[tuple[float, float]]) -> tuple[float, float, float]:
     """(distance, |dx|, |dy|) between the closest points of two convex quadrilaterals; zero when they touch or overlap."""
-    if any(_inside(p, b) for p in a) or any(_inside(p, a) for p in b):
+    if any(point_in_polygon(p, b) for p in a) or any(point_in_polygon(p, a) for p in b):
         return 0.0, 0.0, 0.0
     for i in range(4):
         for j in range(4):
@@ -111,7 +111,7 @@ def rect_gap(a: list[tuple[float, float]], b: list[tuple[float, float]]) -> tupl
     return best
 
 
-def _octilinear(dx: float, dy: float) -> float:
+def octilinear_length(dx: float, dy: float) -> float:
     """The shortest run that uses horizontal, vertical and 45-degree segments over (dx, dy)."""
     return max(dx, dy) + (math.sqrt(2) - 1) * min(dx, dy)
 
@@ -286,7 +286,7 @@ def check_decoupling_placement(
                     "pin_function": function,
                     "capacitor_pad": cpad.number,
                     "gap_mm": gap,
-                    "path_estimate_mm": round(_octilinear(dx, dy), 4),
+                    "path_estimate_mm": round(octilinear_length(dx, dy), 4),
                     "manhattan_mm": round(dx + dy, 4),
                     "centre_distance_mm": round(math.hypot(cpad.at_mm[0] - ipad.at_mm[0], cpad.at_mm[1] - ipad.at_mm[1]), 4),
                     "same_side": both_sides or fp.side == ic_fp.side,

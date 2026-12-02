@@ -1309,7 +1309,7 @@ def build(mcp: MCPServer) -> list[str]:
 
         by_ref: dict[str, list[Any]] = {}
         for node in nodes:
-            by_ref.setdefault(raw_geometry._reference(node), []).append(node)
+            by_ref.setdefault(raw_geometry.reference_of(node), []).append(node)
         wanted = list(dict.fromkeys(refs))
         missing = [r for r in wanted if r not in by_ref]
         doubled = [r for r in wanted if len(by_ref.get(r, [])) > 1]

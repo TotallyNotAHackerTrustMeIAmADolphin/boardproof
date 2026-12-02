@@ -32,7 +32,7 @@ def _group(name: str, uid: str, members: list[str], locked: bool = False) -> SEx
 
 def _fp_uuids(pcb: Path) -> dict[str, str]:
     root = write_layer.load(pcb)
-    return {raw_geometry._reference(f): raw_geometry.direct_uuid(f) for f in root.children if not f.is_atom and f.name == "footprint"}
+    return {raw_geometry.reference_of(f): raw_geometry.direct_uuid(f) for f in root.children if not f.is_atom and f.name == "footprint"}
 
 
 def _items() -> list[SExp]:
@@ -101,7 +101,7 @@ def _at(pcb: Path) -> dict[str, tuple]:
     for f in root.children:
         if not f.is_atom and f.name == "footprint":
             at = next(c for c in f.children if not c.is_atom and c.name == "at")
-            out[raw_geometry._reference(f)] = tuple(float(v) for v in at.values)
+            out[raw_geometry.reference_of(f)] = tuple(float(v) for v in at.values)
     return out
 
 

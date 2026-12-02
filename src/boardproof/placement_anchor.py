@@ -91,7 +91,7 @@ def is_locked(footprint: Any) -> bool:
 def locked_references(root: Any) -> set[str]:
     """References of the locked footprints (read raw; needs no courtyard or pad)."""
     return {
-        raw_geometry._reference(n)
+        raw_geometry.reference_of(n)
         for n in root.children
         if not n.is_atom and n.name == "footprint" and is_locked(n)
     }
@@ -178,7 +178,7 @@ def read_parts(root: Any, only: set[str] | None = None, unmeasured: list[str] | 
     geometry = raw_geometry.read_footprints(root, only)
     nodes = [c for c in root.children if not c.is_atom and c.name == "footprint"]
     if only is not None:
-        nodes = [n for n in nodes if raw_geometry._reference(n) in only]
+        nodes = [n for n in nodes if raw_geometry.reference_of(n) in only]
     parts = []
     for node, geo in zip(nodes, geometry, strict=True):
         # the hull of the courtyard and the pads: an adopted footprint can have pads outside its courtyard (issue 228)
@@ -203,7 +203,7 @@ def box_at(part: Part, at: Point, angle: float) -> Box:
     courtyard items and pads as ``read_parts`` (their hull). Pad angles are stored
     board-absolute, so a pad turns with the footprint by the difference of the angles."""
     out: list[Point] = _courtyard_points(part.node, at, angle) if part.box_source == "courtyard" else []
-    cos_sin = raw_geometry._cos_sin(part.angle)  # inverse of place(): page offset -> footprint-local
+    cos_sin = raw_geometry.angle_cos_sin(part.angle)  # inverse of place(): page offset -> footprint-local
     for pad in part.pads:
         dx, dy = pad.at_mm[0] - part.at[0], pad.at_mm[1] - part.at[1]
         local = (dx * cos_sin[0] - dy * cos_sin[1], dx * cos_sin[1] + dy * cos_sin[0])
@@ -816,7 +816,7 @@ def write_poses(path: Path, targets: dict[str, tuple[float, float, float]]) -> d
                 if math.dist(want, new.at_mm) > 1e-6 or math.dist(old.local_mm, new.local_mm) > 1e-9:
                     complaints.append(f"{part.reference} pad {old.number} is at {list(new.at_mm)}, expected {list(want)}")
             node = next(n for n in reloaded.children
-                        if not n.is_atom and n.name == "footprint" and raw_geometry._reference(n) == part.reference)
+                        if not n.is_atom and n.name == "footprint" and raw_geometry.reference_of(n) == part.reference)
             new_shape, new_rel = _frame(node)
             old_shape, old_rel = frames[part.reference]
             if old_shape != new_shape or len(old_rel) != len(new_rel) or not all(map(_same_angle, old_rel, new_rel)):

@@ -42,7 +42,7 @@ def board(tmp_path: Path) -> Path:
 
 def _lock_states(pcb: Path) -> dict[str, bool]:
     root = write_layer.load(pcb)
-    out = {raw_geometry._reference(f): placement_anchor.is_locked(f) for f in root.children if not f.is_atom and f.name == "footprint"}
+    out = {raw_geometry.reference_of(f): placement_anchor.is_locked(f) for f in root.children if not f.is_atom and f.name == "footprint"}
     for g in root.children:
         if not g.is_atom and g.name == "group":
             out["group:" + raw_geometry.direct_uuid(g)] = placement_anchor.is_locked(g)
@@ -166,7 +166,7 @@ def _corrupt_save(monkeypatch, change) -> None:
 
 
 def _fp(root, ref):
-    return next(f for f in root.children if not f.is_atom and f.name == "footprint" and raw_geometry._reference(f) == ref)
+    return next(f for f in root.children if not f.is_atom and f.name == "footprint" and raw_geometry.reference_of(f) == ref)
 
 
 def test_a_moved_member_is_caught_by_the_stripped_check_alone(board: Path, tmp_path: Path, monkeypatch) -> None:

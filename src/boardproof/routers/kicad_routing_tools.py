@@ -1400,7 +1400,7 @@ def raw_pad_counts(pcb_path: str | Path) -> dict[str, list[int]]:
 
     root = write_layer.load(pcb_path)
     pairs = [
-        (raw_geometry._reference(fp), len([c for c in fp.children if not c.is_atom and c.name == "pad"]))
+        (raw_geometry.reference_of(fp), len([c for c in fp.children if not c.is_atom and c.name == "pad"]))
         for fp in root.children
         if not fp.is_atom and fp.name == "footprint"
     ]

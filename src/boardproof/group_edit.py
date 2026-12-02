@@ -149,7 +149,7 @@ def _hash(value: Any) -> str:
 
 def _move_refusal(g: dict, refs: Counter) -> str:
     fps = g["footprint_nodes"]
-    names = [raw_geometry._reference(f) for f in fps]
+    names = [raw_geometry.reference_of(f) for f in fps]
     if g["nested_groups"]:
         return f"it holds nested group(s) {g['nested_groups']}: name them one by one"
     if g["unresolved"]:
@@ -171,7 +171,7 @@ def _move_refusal(g: dict, refs: Counter) -> str:
 
 def _plan_move(pcb: Path, a: dict) -> dict:
     root = write_layer.load(pcb)
-    refs = Counter(raw_geometry._reference(f) for f in _top(root, "footprint"))
+    refs = Counter(raw_geometry.reference_of(f) for f in _top(root, "footprint"))
     not_measured: list[str] = []
     placement_anchor.read_parts(root, unmeasured=not_measured)  # the shape a move needs; those without are listed
     entries = board_groups.resolve(root)
@@ -181,7 +181,7 @@ def _plan_move(pcb: Path, a: dict) -> dict:
     for ident in dict.fromkeys(a["groups"]):
         g, why = _find(entries, ident)
         why = why or _move_refusal(g, refs) if g else why
-        if g and not why and (blind := sorted(n for n in (raw_geometry._reference(f) for f in g["footprint_nodes"]) if n in not_measured)):
+        if g and not why and (blind := sorted(n for n in (raw_geometry.reference_of(f) for f in g["footprint_nodes"]) if n in not_measured)):
             why = f"member footprint(s) {blind} have neither courtyard nor pad to measure: not moved"
         if why:
             refused.append({"group": ident, "reason": why})
@@ -189,8 +189,8 @@ def _plan_move(pcb: Path, a: dict) -> dict:
             seen.add(g["uuid"])
             fps = []
             for f in g["footprint_nodes"]:
-                x, y, _ = raw_geometry._at(f, "footprint " + raw_geometry._reference(f))
-                fps.append({"reference": raw_geometry._reference(f), "uuid": raw_geometry.direct_uuid(f), "from": [x, y],
+                x, y, _ = raw_geometry.at_of(f, "footprint " + raw_geometry.reference_of(f))
+                fps.append({"reference": raw_geometry.reference_of(f), "uuid": raw_geometry.direct_uuid(f), "from": [x, y],
                             "to": [round(x + a["dx"], 6), round(y + a["dy"], 6)]})
             plan.append({"group": g["name"], "uuid": g["uuid"], "footprints": sorted(fps, key=lambda p: p["reference"])})
     key = (a["dx"], a["dy"], [(g["uuid"], [(p["uuid"], p["from"]) for p in g["footprints"]]) for g in plan])
@@ -238,7 +238,7 @@ def _write_move(src: Path, entry: dict, tmp: Path) -> dict:
     moved = {}
     for u, p in moves.items():
         node = root.children[index[u]]
-        moved[index[u]] = {"reference": p["reference"], "from": p["from"], "angle": raw_geometry._at(node, p["reference"])[2],
+        moved[index[u]] = {"reference": p["reference"], "from": p["from"], "angle": raw_geometry.at_of(node, p["reference"])[2],
                            "stripped": _without_at(node), "pads": pads[p["reference"]], "pad_angles": pad_angles[p["reference"]]}
     placement_anchor.write_positions(pcb, {p["reference"]: tuple(p["to"]) for p in moves.values()})
     return {"pcb": pcb, "before": before, "moved": moved, "before_root": root, "dx": entry["args"]["dx"], "dy": entry["args"]["dy"]}
@@ -268,7 +268,7 @@ def _verify_move(tmp: Path, state: dict) -> dict:
         ref = m["reference"]
         if _without_at(node) != m["stripped"]:
             bad.append(checkpoint.mismatch(pcb.name, f"{ref} outside its (at)", "unchanged", "changed"))
-        x, y, angle = raw_geometry._at(node, ref)
+        x, y, angle = raw_geometry.at_of(node, ref)
         if abs(x - (m["from"][0] + dx)) > _TOL or abs(y - (m["from"][1] + dy)) > _TOL or angle != m["angle"]:
             bad.append(checkpoint.mismatch(pcb.name, f"{ref} raw (at)", [m["from"][0] + dx, m["from"][1] + dy, m["angle"]], [x, y, angle]))
     after = {f.reference: f for f in raw_geometry.read_footprints(fresh, {m["reference"] for m in state["moved"].values()})}
@@ -303,7 +303,7 @@ def _plan_create(pcb: Path, a: dict) -> dict:
     entries = board_groups.resolve(root)
     by_ref: dict[str, list[Any]] = {}
     for f in _top(root, "footprint"):
-        by_ref.setdefault(raw_geometry._reference(f), []).append(f)
+        by_ref.setdefault(raw_geometry.reference_of(f), []).append(f)
     owner = {raw_geometry.direct_uuid(f): e["name"] for e in entries for f in e["footprint_nodes"]}
     name, refs = a["name"], a["members"]
     refused: list[dict] = []
@@ -384,7 +384,7 @@ def _verify_create(tmp: Path, state: dict) -> dict:
         if write_layer.serialise(fresh.children[n], compact=True) != state["expected"]:
             bad.append(checkpoint.mismatch(pcb.name, "the new group node", state["expected"], write_layer.serialise(fresh.children[n], compact=True)))
         found = [e for e in board_groups.resolve(fresh) if e["name"] == state["name"]]
-        got = sorted(raw_geometry._reference(f) for e in found for f in e["footprint_nodes"])
+        got = sorted(raw_geometry.reference_of(f) for e in found for f in e["footprint_nodes"])
         if len(found) != 1 or got != sorted(state["members"]) or found[0]["unresolved"] or found[0]["other_members"]:
             bad.append(checkpoint.mismatch(pcb.name, "group members as read back", sorted(state["members"]), got))
     if bad:
