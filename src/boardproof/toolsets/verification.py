@@ -873,6 +873,41 @@ def build(mcp: MCPServer) -> list[str]:
             detail=detail,
         )
 
+    def find_cut_off_zone_areas(
+        pcb_path: str,
+        nets: list[str] | None = None,
+        min_area_mm2: float = 1.0,
+        grid_mm: float = 0.25,
+        margin_mm: float = 0.25,
+        via_size_mm: float = 0.6,
+        via_drill_mm: float = 0.3,
+    ) -> dict:
+        """Read-only batch check: copper areas that a zone fill dropped because tracks enclose them with no connection (island removal), each with a proposed stitching via.
+
+        Zone fill removes islands, and DRC says nothing about copper that is simply missing: a stretch of a ground pour enclosed by
+        tracks of other nets is left empty and was found by eye. This check works per copper layer on a grid (grid_mm, default 0.25): a
+        cell counts when it is inside the net's zone outline and the board outline, further than the zone clearance plus margin_mm
+        from any copper of another net (tracks, arcs, vias, pads, holes, the stored fill of other nets), outside any rule area that
+        forbids copper pour, and not covered by the stored fill or by copper of the same net. Connected cells above min_area_mm2 are
+        listed in areas (net, layer, area_mm2, centre, bbox), largest area first. Each has proposed_via, a point where a through via
+        (via_size_mm, via_drill_mm) keeps the clearance on every copper layer and the stored fill or copper of the same net on another
+        layer lies under it (connects_to_layer), or null with a reason. nets omitted: every zone net. One call covers the board.
+
+        Honest limits: approximate (the figures are good to about one cell; an area or a gap narrower than 3 grid cells, 0.75 mm by default, is dropped by a 3x3 opening); it reads the STORED fill, so refill the zones first (a
+        stale fill is not detected here); clearance is the zone's own (connect_pads clearance, default 0.5 mm), not a net class or a
+        custom rule; cells at the board edge are not looked at; board-level copper text (an estimated box) and copper lines, arcs, rectangles, circles and polygons are read as foreign copper, a text box, a curve or a footprint item on a copper layer makes coverage incomplete (unreadable); zones inside footprints are not read; a proposed
+        via is not a DRC result and nothing here places it (a checkpointed pair that does is a follow-up). Status: findings (areas listed),
+        none_found (every net and layer was read and nothing was found; read it with summary.coverage_complete), incomplete (a zone with
+        no stored fill, an outline with an arc, a grid over the cell cap: never none_found), nothing_checked (no zone of the named nets).
+        Not a verdict on the board and not verify_board. Needs numpy, Pillow and scipy (the krt extra). Refusals: status error with a
+        reason (file not found, bad parameter, an Edge.Cuts that is not one closed outline, unreadable board).
+        """
+        from boardproof import zone_islands
+
+        return zone_islands.find_cut_off_zone_areas(
+            pcb_path, nets, min_area_mm2, grid_mm=grid_mm, margin_mm=margin_mm, via_size_mm=via_size_mm, via_drill_mm=via_drill_mm
+        )
+
     _READ_ONLY_LOCAL = {
         "readOnlyHint": True,
         "destructiveHint": False,
@@ -896,6 +931,7 @@ def build(mcp: MCPServer) -> list[str]:
         report_clearance_coverage,
         check_decoupling_placement,
         check_ground_copper_paths,
+        find_cut_off_zone_areas,
         compare_spice_netlist,
     ]
     for tool_fn in tools:

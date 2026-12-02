@@ -49,6 +49,7 @@ def test_build_registers_expected_tools(mcp: MCPServer) -> None:
         "report_clearance_coverage",
         "check_decoupling_placement",
         "check_ground_copper_paths",
+        "find_cut_off_zone_areas",
         "compare_spice_netlist",
     ]
 
