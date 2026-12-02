@@ -286,6 +286,7 @@ def _incomplete(reasons: list[str], source: Any = None) -> dict:
         "violations": as_list("violations"),
         "warnings": as_list("warnings"),
         "unstable": bool(lists.get("unstable", False)),
+        "warnings_unstable": lists.get("warnings_unstable") is True,  # informational, issue 278
         "incomplete_reasons": [*[str(r) for r in as_list("incomplete_reasons")], *reasons],
         "notes": as_list("notes"),  # informational: carried, never read for the verdict
     }

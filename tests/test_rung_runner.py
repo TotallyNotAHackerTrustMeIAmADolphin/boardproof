@@ -787,6 +787,18 @@ def test_a_gate_result_without_a_list_of_warnings_is_incomplete(project, tmp_pat
     assert any("warnings" in r for r in report["attempts"][0]["gate"]["incomplete_reasons"])
 
 
+@pytest.mark.parametrize("flag", [True, False, None, "false"])
+def test_an_incomplete_result_carries_warnings_unstable_from_a_malformed_gate_result(flag):
+    """Issue 281: _incomplete kept `unstable` but dropped issue 278's warnings_unstable.
+    The flag is informational: the verdict stays INCOMPLETE either way."""
+    malformed = {**PASS, "warnings": "not a list"}
+    if flag is not None:
+        malformed["warnings_unstable"] = flag
+    out = rung_runner._validate_gate_result(malformed)
+    assert out["verdict"] == "INCOMPLETE"
+    assert out["warnings_unstable"] is (flag is True)
+
+
 def test_rerunning_a_clean_five_of_five_batch_flips_it_to_not_autonomous(project, tmp_path):
     report, clock = make_run(project, tmp_path)
     assert (report["attempts_passed"], report["autonomous_pass"]) == (5, True)
