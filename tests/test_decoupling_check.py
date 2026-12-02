@@ -240,19 +240,19 @@ def test_the_check_never_writes(tmp_path: Path) -> None:
 
 def test_rotated_rectangle_gap_is_exact() -> None:
     """A 2x1 pad turned by 90 degrees is a 1x2 box: the same gap an axis-aligned box of that size gives."""
-    a = dc._rect((0.0, 0.0), (2.0, 1.0), 90.0)
-    b = dc._rect((3.0, 0.0), (1.0, 1.0), 0.0)
-    gap, dx, dy = dc._gap(a, b)
+    a = dc.rect((0.0, 0.0), (2.0, 1.0), 90.0)
+    b = dc.rect((3.0, 0.0), (1.0, 1.0), 0.0)
+    gap, dx, dy = dc.rect_gap(a, b)
     assert gap == pytest.approx(2.0) and dx == pytest.approx(2.0) and dy == pytest.approx(0.0)
 
 
 def test_diagonal_rectangle_gap_and_overlap() -> None:
-    a = dc._rect((0.0, 0.0), (2.0, 2.0), 45.0)  # a diamond with its corner at x = 1.4142
-    b = dc._rect((3.0, 0.0), (1.0, 1.0), 0.0)
-    gap, _, _ = dc._gap(a, b)
+    a = dc.rect((0.0, 0.0), (2.0, 2.0), 45.0)  # a diamond with its corner at x = 1.4142
+    b = dc.rect((3.0, 0.0), (1.0, 1.0), 0.0)
+    gap, _, _ = dc.rect_gap(a, b)
     assert gap == pytest.approx(3.0 - 0.5 - math.sqrt(2), abs=1e-9)
-    assert dc._gap(a, dc._rect((1.0, 0.0), (1.0, 1.0), 0.0))[0] == 0.0
-    assert dc._gap(a, dc._rect((0.0, 0.0), (0.2, 0.2), 0.0))[0] == 0.0  # one inside the other
+    assert dc.rect_gap(a, dc.rect((1.0, 0.0), (1.0, 1.0), 0.0))[0] == 0.0
+    assert dc.rect_gap(a, dc.rect((0.0, 0.0), (0.2, 0.2), 0.0))[0] == 0.0  # one inside the other
 
 
 def test_raw_pad_data_is_the_source_not_a_convenience_property() -> None:
@@ -564,13 +564,13 @@ def test_references_excluded_by_the_reference_rule_are_listed_not_silent(tmp_pat
 
 
 def test_name_match_is_case_insensitive_and_ground_wins() -> None:
-    assert dc._classify("vdd_core", set(), True)[0] == "power"
-    assert dc._classify("+3v3", set(), True)[0] == "power"
-    assert dc._classify("/sheet/vcc", set(), True)[0] == "power"
-    assert dc._classify("gnd", set(), True)[0] == "ground"
-    assert dc._classify("Vss", set(), True)[0] == "ground"
-    assert dc._classify("GNDA", set(), True)[0] == "ground"
-    assert dc._classify("3V3_EN", set(), True)[0] == "power"  # the documented limit of the suffix branch
+    assert dc.classify_net("vdd_core", set(), True)[0] == "power"
+    assert dc.classify_net("+3v3", set(), True)[0] == "power"
+    assert dc.classify_net("/sheet/vcc", set(), True)[0] == "power"
+    assert dc.classify_net("gnd", set(), True)[0] == "ground"
+    assert dc.classify_net("Vss", set(), True)[0] == "ground"
+    assert dc.classify_net("GNDA", set(), True)[0] == "ground"
+    assert dc.classify_net("3V3_EN", set(), True)[0] == "power"  # the documented limit of the suffix branch
 
 
 def test_reference_rules_are_u_for_ics_and_c_for_capacitors() -> None:
@@ -580,11 +580,11 @@ def test_reference_rules_are_u_for_ics_and_c_for_capacitors() -> None:
 
 
 def test_crossing_pads_without_a_corner_inside_the_other_have_gap_zero() -> None:
-    plus_a = dc._rect((0.0, 0.0), (4.0, 1.0), 0.0)
-    plus_b = dc._rect((0.0, 0.0), (1.0, 4.0), 0.0)
+    plus_a = dc.rect((0.0, 0.0), (4.0, 1.0), 0.0)
+    plus_b = dc.rect((0.0, 0.0), (1.0, 4.0), 0.0)
     assert not any(dc._inside(p, plus_b) for p in plus_a) and not any(dc._inside(p, plus_a) for p in plus_b)
-    assert dc._gap(plus_a, plus_b) == (0.0, 0.0, 0.0)
-    assert dc._gap(plus_a, dc._rect((0.0, 3.0), (1.0, 4.0), 0.0))[0] == pytest.approx(0.5)
+    assert dc.rect_gap(plus_a, plus_b) == (0.0, 0.0, 0.0)
+    assert dc.rect_gap(plus_a, dc.rect((0.0, 3.0), (1.0, 4.0), 0.0))[0] == pytest.approx(0.5)
 
 
 # --- delta review of dcd0c0e: a part nobody judged is a coverage gap ------------------------------------------------

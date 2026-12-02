@@ -62,7 +62,7 @@ def _error(reason: str, **extra: Any) -> dict:
 # --- geometry: exact gap between two rectangles (axis-aligned or turned by any angle) ------------------------------
 
 
-def _rect(centre: tuple[float, float], size: tuple[float, float], angle_deg: float) -> list[tuple[float, float]]:
+def rect(centre: tuple[float, float], size: tuple[float, float], angle_deg: float) -> list[tuple[float, float]]:
     """The four corners, page frame (y down), of a pad: its raw size turned by its board-absolute angle."""
     w, h = size
     return [raw_geometry.place(centre, angle_deg, (sx * w / 2, sy * h / 2)) for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
@@ -92,7 +92,7 @@ def _closest_on_segment(p, a, b) -> tuple[float, float]:
     return ax + t * vx, ay + t * vy
 
 
-def _gap(a: list[tuple[float, float]], b: list[tuple[float, float]]) -> tuple[float, float, float]:
+def rect_gap(a: list[tuple[float, float]], b: list[tuple[float, float]]) -> tuple[float, float, float]:
     """(distance, |dx|, |dy|) between the closest points of two convex quadrilaterals; zero when they touch or overlap."""
     if any(_inside(p, b) for p in a) or any(_inside(p, a) for p in b):
         return 0.0, 0.0, 0.0
@@ -119,7 +119,7 @@ def _octilinear(dx: float, dy: float) -> float:
 # --- reading the board ---------------------------------------------------------------------------------------------
 
 
-def _pad_net(pad_node: Any, table: dict[int, str]) -> str:
+def pad_net(pad_node: Any, table: dict[int, str]) -> str:
     return raw_geometry.net_name(pad_node, table)  # an unknown net form raises RawGeometryError
 
 
@@ -132,7 +132,7 @@ def _last_segment(net: str) -> str:
     return net.rsplit("/", 1)[-1]
 
 
-def _classify(net: str, caller: set[str], patterns: bool) -> tuple[str, str]:
+def classify_net(net: str, caller: set[str], patterns: bool) -> tuple[str, str]:
     """("ground" | "power" | "other", basis)."""
     if net in caller:
         return "power", "caller"
@@ -182,7 +182,7 @@ def check_decoupling_placement(
         table = raw_geometry.net_table(root)
         nodes = [c for c in root.children if c.name == "footprint"]
         pad_lists = [[c for c in node.children if c.name == "pad"] for node in nodes]
-        pad_nets = [[_pad_net(n, table) for n in pads] for pads in pad_lists]
+        pad_nets = [[pad_net(n, table) for n in pads] for pads in pad_lists]
     except Exception as exc:  # noqa: BLE001 - the message names the file or token
         return _error(f"could not read the board: {exc}")
     caller_power = set(power_nets or [])
@@ -209,7 +209,7 @@ def check_decoupling_placement(
     for _fp, pads, unnumbered in all_fps:
         for _p, net, _n in pads + unnumbered:
             if net and net not in kinds:
-                kinds[net] = _classify(net, caller_power, use_name_patterns)
+                kinds[net] = classify_net(net, caller_power, use_name_patterns)
     power = {n: b for n, (k, b) in kinds.items() if k == "power"}
     ground = sorted(n for n, (k, _b) in kinds.items() if k == "ground")
 
@@ -272,10 +272,10 @@ def check_decoupling_placement(
             skipped.append({"reference": ref, "reason": "both_pads_on_one_net", "net": next(iter(nets))})
             continue
         for cpad, net in supply:  # each supply pad and its net is judged on its own
-            cbox = _rect(cpad.at_mm, cpad.size_mm, cpad.angle_deg)
+            cbox = rect(cpad.at_mm, cpad.size_mm, cpad.angle_deg)
             pairs = []
             for ic_ref, ic_fp, ipad, function in ic_pins.get(net, []):
-                gap, dx, dy = _gap(cbox, _rect(ipad.at_mm, ipad.size_mm, ipad.angle_deg))
+                gap, dx, dy = rect_gap(cbox, rect(ipad.at_mm, ipad.size_mm, ipad.angle_deg))
                 gap = round(gap, 4)  # the figure shown is the figure compared with the bound
                 both_sides = cpad.kind == "thru_hole" or ipad.kind == "thru_hole"
                 bounding = cpad.shape != "rect" or ipad.shape != "rect"

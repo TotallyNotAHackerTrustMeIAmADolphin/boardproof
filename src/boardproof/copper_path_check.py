@@ -57,7 +57,7 @@ def _num(node: Any, name: str, index: int = 0) -> float:
     child = node.find(name)
     if child is None or len(child.values) <= index:
         raise raw_geometry.RawGeometryError(f"({node.name} ...) has no ({name} ...) value {index}")
-    return raw_geometry._num(child.values[index], f"({node.name} {name})")
+    return raw_geometry.num(child.values[index], f"({node.name} {name})")
 
 
 def _xy(node: Any, name: str) -> tuple[float, float]:
@@ -98,7 +98,7 @@ def _pad_polygon(pad: raw_geometry.PadGeometry, layer: str) -> list[tuple[float,
     copper = pad.copper_on(layer)  # raises RawGeometryError where the file puts no copper on the layer
     if copper.shape in ("circle", "oval"):
         return _ellipse(pad.at_mm, copper.size_mm, pad.angle_deg)
-    return dc._rect(pad.at_mm, copper.size_mm, pad.angle_deg)
+    return dc.rect(pad.at_mm, copper.size_mm, pad.angle_deg)
 
 
 class _NetGraph:
@@ -283,7 +283,7 @@ def _judge(path: float, gap: float, ratio: float, excess: float) -> str:
 
 
 def _pair(a: Any, b: Any, path: float, ratio: float, excess: float) -> dict:
-    gap, _dx, _dy = dc._gap(dc._rect(a.at_mm, a.size_mm, a.angle_deg), dc._rect(b.at_mm, b.size_mm, b.angle_deg))
+    gap, _dx, _dy = dc.rect_gap(dc.rect(a.at_mm, a.size_mm, a.angle_deg), dc.rect(b.at_mm, b.size_mm, b.angle_deg))
     return {
         "pad_a": a.number,
         "pad_b": b.number,
@@ -351,8 +351,8 @@ def check_ground_copper_paths(
         footprints = raw_geometry.read_footprints(root)
         table = raw_geometry.net_table(root)
         nodes = [c for c in root.children if c.name == "footprint"]
-        pad_nets = [[dc._pad_net(n, table) for n in node.children if n.name == "pad"] for node in nodes]
-        board_copper = raw_geometry._board_copper(root)
+        pad_nets = [[dc.pad_net(n, table) for n in node.children if n.name == "pad"] for node in nodes]
+        board_copper = raw_geometry.board_copper_layers(root)
     except Exception as exc:  # noqa: BLE001 - the message names the file or token
         return _error(f"could not read the board: {exc}")
     if not board_copper:
@@ -365,7 +365,7 @@ def check_ground_copper_paths(
             return "none"
         if net in caller_ground:
             return "ground"
-        k = dc._classify(net, caller_power, use_name_patterns)[0]
+        k = dc.classify_net(net, caller_power, use_name_patterns)[0]
         return k
 
     all_pads: dict[str, list] = {}  # ground net -> [((footprint index, pad index), pad)]
@@ -454,7 +454,7 @@ def check_ground_copper_paths(
             for ic_fp, ic_pads in ic_list:
                 near = [ip for ip, n in ic_pads if n == snet]
                 if near:
-                    gap = min(dc._gap(dc._rect(sp.at_mm, sp.size_mm, sp.angle_deg), dc._rect(ip.at_mm, ip.size_mm, ip.angle_deg))[0] for ip in near)
+                    gap = min(dc.rect_gap(dc.rect(sp.at_mm, sp.size_mm, sp.angle_deg), dc.rect(ip.at_mm, ip.size_mm, ip.angle_deg))[0] for ip in near)
                     if best is None or gap < best[0]:
                         best = (gap, ic_fp, ic_pads)
             if best is None:

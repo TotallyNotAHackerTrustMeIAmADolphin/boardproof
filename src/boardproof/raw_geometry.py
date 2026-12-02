@@ -178,7 +178,7 @@ def _root(board: Any) -> Any:
     return board
 
 
-def _num(value: Any, what: str) -> float:
+def num(value: Any, what: str) -> float:
     try:
         number = float(value) if not isinstance(value, bool) else math.nan
     except (TypeError, ValueError):
@@ -197,8 +197,8 @@ def _at(node: Any, what: str) -> tuple[float, float, float]:
     if at is None or len(at.values) < 2:
         raise RawGeometryError(f"{what} has no (at x y)")
     values = at.values
-    angle = _num(values[2], f"{what} (at) angle") if len(values) > 2 else 0.0
-    return _num(values[0], f"{what} (at) x"), _num(values[1], f"{what} (at) y"), angle
+    angle = num(values[2], f"{what} (at) angle") if len(values) > 2 else 0.0
+    return num(values[0], f"{what} (at) x"), num(values[1], f"{what} (at) y"), angle
 
 
 def _reference(footprint: Any) -> str:
@@ -226,7 +226,7 @@ def read_footprints(board: Any, only: set[str] | None = None) -> list[FootprintG
     """Every footprint on the board (or only those whose reference is in ``only``; the others are
     not read, so a footprint that cannot be measured does not matter), in file order."""
     root = _root(board)
-    copper = _board_copper(root)
+    copper = board_copper_layers(root)
     out = []
     for fp in _children(root, "footprint"):
         reference = _reference(fp)
@@ -248,7 +248,7 @@ def place(origin: Point, angle_deg: float, local: Point) -> Point:
     return (origin[0] + lx * cos + ly * sin + 0.0, origin[1] - lx * sin + ly * cos + 0.0)
 
 
-def _board_copper(root: Any) -> tuple[tuple[str, str], ...] | None:
+def board_copper_layers(root: Any) -> tuple[tuple[str, str], ...] | None:
     """The copper rows of the board's ``(layers (0 "F.Cu" signal ["user name"]) ...)`` table,
     in file order, as (canonical name, user name or ""); None without a table."""
     tables = _children(root, "layers")
@@ -364,7 +364,7 @@ def _size(node: Any, what: str) -> Point:
     size = node.find("size")
     if size is None or len(size.values) < 2:
         raise RawGeometryError(f"{what} has no (size w h)")
-    return (_num(size.values[0], f"{what} size"), _num(size.values[1], f"{what} size"))
+    return (num(size.values[0], f"{what} size"), num(size.values[1], f"{what} size"))
 
 
 def _padstack(pad: Any, what: str) -> tuple[str, tuple[PadCopper, ...]]:
@@ -424,7 +424,7 @@ def read_origins(board: Any) -> BoardOrigins:
             return (0.0, 0.0)
         if len(node.values) < 2:
             raise RawGeometryError(f"(setup ({name} ...)) needs x and y")
-        return (_num(node.values[0], name) + 0.0, _num(node.values[1], name) + 0.0)
+        return (num(node.values[0], name) + 0.0, num(node.values[1], name) + 0.0)
 
     return BoardOrigins(point("aux_axis_origin"), point("grid_origin"))
 
@@ -470,7 +470,7 @@ class ZoneGeometry:
 def _point(node: Any, what: str) -> Point:
     if node is None or len(node.values) < 2:
         raise RawGeometryError(f"{what} needs x and y")
-    return (_num(node.values[0], what) + 0.0, _num(node.values[1], what) + 0.0)
+    return (num(node.values[0], what) + 0.0, num(node.values[1], what) + 0.0)
 
 
 def _contour(pts: Any, what: str, to_page: Any = None) -> Contour:
@@ -647,7 +647,7 @@ def _width(node: Any) -> float:
     width = stroke.find("width") if stroke is not None else None
     if width is None:
         width = node.find("width")
-    return _num(width.values[0], "stroke width") if width is not None and width.values else 0.0
+    return num(width.values[0], "stroke width") if width is not None and width.values else 0.0
 
 
 def _outline_item(node: Any, prefix: str, owner: Any, fp_at: Point, fp_angle: float) -> OutlineItem:

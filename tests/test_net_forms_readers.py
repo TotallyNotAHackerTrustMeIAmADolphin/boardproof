@@ -36,24 +36,24 @@ def _first_pad(root):
     return next(c for c in fp.children if c.name == "pad")
 
 
-# --- decoupling_check._pad_net ---------------------------------------------------------------------------------------
+# --- decoupling_check.pad_net ---------------------------------------------------------------------------------------
 
 
 def test_pad_net_on_a_kicad10_board_is_the_pad_name() -> None:
-    assert dc._pad_net(_first_pad(write_layer.load(KICAD10)), {}) == "VCC"
+    assert dc.pad_net(_first_pad(write_layer.load(KICAD10)), {}) == "VCC"
 
 
 def test_pad_net_older_form_with_number_and_name() -> None:
-    assert dc._pad_net(_pad(SExp.list("net", 1, write_layer.string("VCC"))), {}) == "VCC"
+    assert dc.pad_net(_pad(SExp.list("net", 1, write_layer.string("VCC"))), {}) == "VCC"
 
 
 def test_pad_net_of_a_pad_without_net_is_empty() -> None:
-    assert dc._pad_net(_pad(None), {}) == ""
+    assert dc.pad_net(_pad(None), {}) == ""
 
 
 def test_pad_net_unknown_form_is_refused() -> None:
     with pytest.raises(raw_geometry.RawGeometryError):
-        dc._pad_net(_pad(SExp.list("net", 1, 2, 3)), {})
+        dc.pad_net(_pad(SExp.list("net", 1, 2, 3)), {})
 
 
 def test_check_with_an_unknown_pad_net_form_is_an_error(monkeypatch) -> None:
