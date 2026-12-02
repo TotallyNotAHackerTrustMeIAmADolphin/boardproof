@@ -639,12 +639,18 @@ def build(mcp: MCPServer) -> list[str]:
         satisfies ITS OWN rules. If those rules were looser than the fab's
         process, a fully DRC-clean board is still unbuildable. This compares
         each board's effective rules against the fab's published minimums
-        and reports, per rule, which side each number came from.
+        and reports, per rule, which side each number came from. The board
+        value is the SMALLEST any source allows (board setup, tightest
+        netclass, custom rules, the smallest placed track and via), never the
+        largest: a mains clearance rule does not hide a thin track. A custom
+        rule with a condition lowers the value but never establishes it; a
+        hole rule is mapped by hole type (via, PTH pad, NPTH pad), and one
+        whose condition cannot be mapped is `board_rule_ambiguous`.
 
         Batch: pass every board at once. Evidence-gated per rule —
         `below_fab_floor` (a real problem), `ok`, `board_rule_unspecified`
         (the board declares nothing, so it could NOT be checked — an
-        unverified gap, not a pass) and `not_published_by_fab` (the fab
+        unverified gap, not a pass), `board_rule_ambiguous` (likewise) and `not_published_by_fab` (the fab
         publishes no such number) are distinct verdicts, and any unverified
         rule downgrades the board's overall result to `partial` with
         `meets_fab_floor: null` rather than claiming a pass.

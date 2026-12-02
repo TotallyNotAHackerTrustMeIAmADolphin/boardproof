@@ -2055,6 +2055,13 @@ note = "An existing target holding the bytes b'old' so save_bytes' verify-before
 
 
 [[test_kicad_fault_call]]
+file = "test_manufacturability_floor.py"
+function = "test_unparsable_board_file_is_partial_never_ok"
+kind = "rewrite_bytes"
+code = '''faults.rewrite_bytes(pcb, lambda data: data[:len(data) // 2])'''
+note = "Issue 284: a board file cut in half, which cannot be parsed: the fab floor comparison must be partial with meets_fab_floor null, never ok, because the placed tracks and vias are unknown."
+
+[[test_kicad_fault_call]]
 file = "test_courtyard_hull_review.py"
 function = "test_b4_an_unreadable_footprint_makes_the_list_incomplete"
 kind = "rewrite_bytes"

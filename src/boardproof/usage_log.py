@@ -48,6 +48,8 @@ RESULT_WORDS = frozenset(
     {
      "FAIL", "INCOMPLETE", "NOT_RUN", "NO_OFFICIAL_BATCH", "PASS", "RAN", "REFUSED", "SCORED",
      "SETUP_FAILED", "UNAVAILABLE", "already_loaded", "adopted", "already_present", "degraded", "no_local_assets", "no_results", "no_structured_tables_found", "violations_found", "applied",
+     # issue 284: pcb_check_manufacturability's new per-rule verdict; a fixed literal
+     "board_rule_ambiguous",
      "below_fab_floor", "blocked", "board_rule_unspecified", "built", "complete", "confirmed",
      "connected", "created", "disconnected", "error", "errors", "fail", "failed", "failure",
      "imported", "incomplete", "invalid_params", "known", "loaded", "match",
