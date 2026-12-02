@@ -160,6 +160,7 @@ def check_decoupling_placement(
     ics: list[str] | None = None,
     offset: int = 0,
     limit: int = DEFAULT_LIMIT,
+    detail: bool = False,
 ) -> dict:
     src = Path(pcb_path)
     if not src.is_file():
@@ -170,6 +171,8 @@ def check_decoupling_placement(
         return _error("offset must be a non-negative integer")
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_LIMIT:
         return _error(f"limit must be an integer in [1, {MAX_LIMIT}]")
+    if not isinstance(detail, bool):
+        return _error("detail must be true or false")
     for name, value in (("power_nets", power_nets), ("capacitors", capacitors), ("ics", ics)):
         if value is not None and (not isinstance(value, list) or not all(isinstance(v, str) for v in value)):
             return _error(f"{name} must be a list of strings")
@@ -313,7 +316,9 @@ def check_decoupling_placement(
                 "reasons": reasons,
                 "nearest": nearest,
                 "pairs_total": len(pairs),
-                "pairs": pairs,
+                "pairs_cut": not detail and len(pairs) > 1,
+                # issue 282: the list of pairs only on request; nearest is the default view
+                **({"pairs": pairs} if detail else {}),
             })
 
     rows.sort(key=lambda r: (r["status"] == "ok", -r["nearest"]["gap_mm"], r["capacitor"], r["supply_pad"]))
@@ -329,6 +334,7 @@ def check_decoupling_placement(
         gaps.append("excluded_footprints_on_supply_nets")
     page = rows[offset: offset + limit]
     end = offset + len(page)
+    pairs_cut = any(r["pairs_cut"] for r in page)
     return {
         "status": "ok" if rows else "nothing_checked",
         "threshold_mm": max_pad_gap_mm,
@@ -366,6 +372,9 @@ def check_decoupling_placement(
             "returned": len(page),
             "all_listed": end >= len(rows),
             "next_offset": end if end < len(rows) else None,
+            "pairs_cut": pairs_cut,
+            **({"pairs_note": "rows carry only nearest, not the list of pairs (pairs_total counts them); detail=true adds pairs to every row"}
+               if pairs_cut else {}),
             "items": page,
         },
         "not_checked": NOT_CHECKED,

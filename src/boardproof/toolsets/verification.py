@@ -758,6 +758,7 @@ def build(mcp: MCPServer) -> list[str]:
         ics: list[str] | None = None,
         offset: int = 0,
         limit: int = 200,
+        detail: bool = False,
     ) -> dict:
         """Read-only batch check: does every capacitor on a supply net sit next to an IC supply pin on that net?
 
@@ -793,6 +794,9 @@ def build(mcp: MCPServer) -> list[str]:
         route, inductance, via or return-path check, not a datasheet rule, and it does not know how many capacitors a pin needs.
         Only a rect pad is measured exactly (pad_boxes: exact); roundrect, oval, circle and custom pads are measured by their
         bounding rectangle (pad_boxes: bounding), which can read a smaller gap than the copper has.
+        Size: by default a row has no pairs list, only nearest, and pairs_total counts all pairs; pairs_cut (per row, and
+        in capacitors with a pairs_note) says when pairs were left out; detail=true adds pairs, every pair, to each row. Findings, statuses, summary and counts are the same either way (one board gave 205,240 characters for 32
+        rows with every pair).
         Refusals: status error with a reason (file not found, bad parameter, unreadable board).
         """
         from boardproof import decoupling_check
@@ -806,6 +810,7 @@ def build(mcp: MCPServer) -> list[str]:
             ics=ics,
             offset=offset,
             limit=limit,
+            detail=detail,
         )
 
     _READ_ONLY_LOCAL = {

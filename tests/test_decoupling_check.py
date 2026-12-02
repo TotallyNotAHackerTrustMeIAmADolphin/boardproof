@@ -61,6 +61,7 @@ def mutated(tmp_path: Path, *, c3_at=None, c3_side=None, name="mut.kicad_pcb") -
 
 def check(board, **kw) -> dict:
     kw.setdefault("limit", dc.MAX_LIMIT)
+    kw.setdefault("detail", True)  # the rule tests read every pair; the default cut has its own tests below
     return dc.check_decoupling_placement(board, **kw)
 
 
@@ -273,7 +274,7 @@ async def test_the_tool_is_a_read_only_verification_tool_with_pinned_wording() -
     tool = next(t for t in await server.list_tools() if t.name == "check_decoupling_placement")
     assert tool.annotations.read_only_hint is True and tool.annotations.destructive_hint is False
     assert set(tool.input_schema["properties"]) == {
-        "pcb_path", "max_pad_gap_mm", "power_nets", "use_name_patterns", "capacitors", "ics", "offset", "limit"}
+        "pcb_path", "max_pad_gap_mm", "power_nets", "use_name_patterns", "capacitors", "ics", "offset", "limit", "detail"}
     assert tool.input_schema["required"] == ["pcb_path"]
     text = " ".join(tool.description.split())
     for phrase in (
@@ -630,3 +631,58 @@ def test_a_net_that_only_unnumbered_pads_carry_is_still_classified(tmp_path: Pat
     report = check(board)
     assert {"reference": "C3", "reason": "unnumbered_pad_on_supply_net", "nets": ["+9V9"]} in report["skipped"]
     assert "+9V9" in {n["net"] for n in report["classification"]["power_nets"]}
+
+
+# --- issue 282: the default answer lists only the nearest pair per capacitor; detail=true lists every pair ---------
+
+
+def test_default_keeps_only_the_nearest_pair_and_says_it_is_a_cut() -> None:
+    full = check(BOARD, detail=True)
+    out = check(BOARD, detail=False)
+    assert out["capacitors"]["pairs_cut"] is True and "detail=true" in out["capacitors"]["pairs_note"]
+    for item, ref_item in zip(out["capacitors"]["items"], full["capacitors"]["items"], strict=True):
+        assert "pairs" not in item and item["pairs_total"] == len(ref_item["pairs"])
+        assert item["pairs_cut"] is (item["pairs_total"] > 1)
+    assert row(out, "C2")["pairs_cut"] is True
+
+
+def test_the_cut_changes_no_finding_status_or_count() -> None:
+    def strip(report: dict) -> dict:
+        rows = [{k: v for k, v in r.items() if k not in ("pairs", "pairs_cut")} for r in report["capacitors"]["items"]]
+        return {**report, "capacitors": {k: v for k, v in report["capacitors"].items() if k not in ("pairs_cut", "pairs_note")} | {"items": rows}}
+
+    assert strip(check(BOARD, detail=False)) == strip(check(BOARD, detail=True))
+
+
+def test_detail_lists_every_pair_and_no_cut_flag_is_set() -> None:
+    out = check(BOARD, detail=True)
+    assert out["capacitors"]["pairs_cut"] is False and "pairs_note" not in out["capacitors"]
+    assert all(len(c["pairs"]) == c["pairs_total"] and c["pairs_cut"] is False for c in out["capacitors"]["items"])
+
+
+def test_nothing_cut_is_not_flagged(tmp_path: Path) -> None:
+    out = check(BOARD, detail=False, capacitors=["C3"], ics=["U2"])
+    assert row(out, "C3")["pairs_total"] == 1 and out["capacitors"]["pairs_cut"] is False
+
+
+def test_detail_must_be_a_bool() -> None:
+    assert check(BOARD, detail="yes")["status"] == "error"
+
+
+@pytest.mark.asyncio
+async def test_tool_default_is_cut_and_detail_true_gives_every_pair() -> None:
+    import json
+
+    from mcp.client import Client
+
+    from boardproof.server import build_server
+
+    async with Client(build_server(), mode="auto") as client:
+        await client.call_tool("load_toolset", {"name": "verification"})
+        default = json.loads((await client.call_tool("check_decoupling_placement", {"pcb_path": str(BOARD)})).content[0].text)
+        full = json.loads((await client.call_tool("check_decoupling_placement", {"pcb_path": str(BOARD), "detail": True})).content[0].text)
+    assert default["capacitors"]["pairs_cut"] is True and all("pairs" not in c for c in default["capacitors"]["items"])
+    assert full["capacitors"]["pairs_cut"] is False
+    assert any(len(c["pairs"]) > 1 for c in full["capacitors"]["items"])
+    assert default["summary"] == full["summary"]
+    assert len(json.dumps(default)) < len(json.dumps(full))
