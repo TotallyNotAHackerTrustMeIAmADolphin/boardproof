@@ -65,7 +65,7 @@ from kicad_tools.footprints.fp_lib_table import expand_kicad_vars
 from kicad_tools.schema import Footprint
 from kicad_tools.sexp.parser import SExp
 
-from boardproof import footprint_courtyard, kicad_lock, write_layer
+from boardproof import footprint_courtyard, footprint_silk, kicad_lock, write_layer
 from boardproof.courtyard_rewrite import REWRITE_SENTENCE
 
 _TableKind = Literal["sym", "fp"]
@@ -882,7 +882,7 @@ def build(mcp: MCPServer) -> list[str]:
         cannot be measured fails the check, never passes it; "courtyard" in the result holds the
         boxes and the uncovered pad numbers, or "unmeasurable" with the reason).
         NOT checked: pad sizing/spacing against IPC-7351 tables, silkscreen
-        clearance, 3D model association, naming-convention rules, and
+        clearance (see check_footprint_silk), 3D model association, naming-convention rules, and
         everything else in the real KLC document.
         """
         path = Path(footprint_path)
@@ -924,6 +924,25 @@ def build(mcp: MCPServer) -> list[str]:
             "courtyard": fit,
             "scope": "minimal subset only -- see validate_klc's docstring for exactly what is and isn't checked",
         }
+
+    def check_footprint_silk(
+        path: str,
+        manufacturer: str = "jlcpcb",
+        layer_count: int = 2,
+        silk_to_pad_mm: float | None = None,
+        min_line_width_mm: float | None = None,
+        min_text_height_mm: float | None = None,
+    ) -> dict:
+        """Read-only measurement of library silkscreen, not a pass claim. path is one .kicad_mod, a folder of
+        them (a .pretty) or a .kicad_pcb (each distinct footprint it uses). Per footprint it lists every silk
+        item closer to its own pad than the limit (edge to edge, mm, negative = overlap), every silk stroke
+        thinner than the minimum line width, every visible silk text below the minimum height or stroke and
+        every solid dot or filled shape narrower than the minimum line width. Limits come from the manufacturer
+        profile; a given override replaces the profile's figure; a limit that is not known is listed in
+        not_checked and makes the status incomplete. Findings flag approximate figures. Anything unmeasurable
+        is in unmeasured (status incomplete); none_found only says no listed limit was broken for what was
+        measured. Writes nothing."""
+        return footprint_silk.check_path(path, manufacturer, layer_count, silk_to_pad_mm, min_line_width_mm, min_text_height_mm)
 
     def list_adopted_courtyard_errors(pcb_path: str, library_name: str = "project_parts", library_dir: str = "lib") -> dict:
         """Read-only: list the footprints of the project's adopted library (library_dir/library_name.pretty,
@@ -1047,6 +1066,20 @@ def build(mcp: MCPServer) -> list[str]:
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
     mcp.add_tool(
+        check_footprint_silk,
+        name="check_footprint_silk",
+        description=(
+            "Read-only batch measurement of library silkscreen against a manufacturer profile (or explicit limits): "
+            "silk closer to its own footprint's pads than the rule, silk strokes thinner than the minimum line width, "
+            "silk text below the minimum height or stroke, and solid pin-1 dots too small to print. path: a .kicad_mod, "
+            "a .pretty folder or a .kicad_pcb (every front-side copy is measured; identical findings are grouped with a copies count). "
+            "Every measured item that breaks a limit is listed, per footprint; approximate figures are flagged. NOT measured: silk text against pads, "
+            "non-plated holes, back-side board footprints, a pad with a padstack; the last two are listed in unmeasured. Unknown "
+            "limits and unmeasurable items make the status incomplete, never none_found. A measurement, not a pass claim; writes nothing."
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    mcp.add_tool(
         propose_adopt_parts,
         name="propose_adopt_parts",
         description=(
@@ -1109,4 +1142,4 @@ def build(mcp: MCPServer) -> list[str]:
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
-    return ["register_library_asset", "check_project_portability", "validate_klc", "list_adopted_courtyard_errors", "propose_courtyard_rewrite", "confirm_courtyard_rewrite", "propose_adopt_parts", "confirm_adopt_parts"]
+    return ["register_library_asset", "check_project_portability", "validate_klc", "check_footprint_silk", "list_adopted_courtyard_errors", "propose_courtyard_rewrite", "confirm_courtyard_rewrite", "propose_adopt_parts", "confirm_adopt_parts"]
