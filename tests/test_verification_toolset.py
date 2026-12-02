@@ -48,6 +48,7 @@ def test_build_registers_expected_tools(mcp: MCPServer) -> None:
         "pcb_check_manufacturability",
         "report_clearance_coverage",
         "check_decoupling_placement",
+        "check_ground_copper_paths",
         "compare_spice_netlist",
     ]
 

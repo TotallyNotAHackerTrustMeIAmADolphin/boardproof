@@ -58,6 +58,8 @@ RESULT_WORDS = frozenset(
      "refused", "rejected", "rewritten", "selected", "locked", "unlocked", "moved",
      # issue 26: check_decoupling_placement; fixed literals, no free text reaches the log
      "nothing_checked", "too_far", "different_side",
+     # issue 283: check_ground_copper_paths row statuses
+     "long_path", "no_copper_path",
      # issue 275: check_footprint_silk
      "findings", "none_found",
      "stale", "timeout", "unavailable", "undetermined", "unhandled_only", "unknown", "unloaded",

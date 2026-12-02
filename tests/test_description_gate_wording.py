@@ -109,6 +109,8 @@ _CLAIM_WORD_ALLOWED = {
     ("select_component", "a datasheet-verified leader"): "part selection, not the board",
     ("check_decoupling_placement", "coverage_complete"):
         "an output field name of the placement check; the text says it is false whenever anything is unchecked",
+    ("check_ground_copper_paths", "coverage_complete"):
+        "an output field name of the copper path check; the text says it is false whenever anything is unchecked",
     ("panelize_board", "it never passes an un-panelized board off as a panel"): "negation",
     ("add_sheet_symbols", "is refused (write_not_verified, naming the instance data)"):
         "the name of an error code on a refusal, not a claim",

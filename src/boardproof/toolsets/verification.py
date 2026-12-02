@@ -813,6 +813,66 @@ def build(mcp: MCPServer) -> list[str]:
             detail=detail,
         )
 
+    def check_ground_copper_paths(
+        pcb_path: str,
+        grid_mm: float = 0.1,
+        max_detour_ratio: float = 3.0,
+        min_excess_mm: float = 5.0,
+        ground_nets: list[str] | None = None,
+        power_nets: list[str] | None = None,
+        use_name_patterns: bool = True,
+        ics: list[str] | None = None,
+        capacitors: list[str] | None = None,
+        detail: bool = False,
+    ) -> dict:
+        """Read-only batch check: how far apart are the ground pads of each IC through COPPER, against the straight gap?
+
+        DRC and verify_board count a ground pad as joined when any copper reaches it. A pour split by one track, a thin web or a
+        long detour shows no DRC violation while two ground pins of an MCU are tens of mm of copper apart (one real board: about 100 mm).
+        This check puts the stored fill (filled_polygon), tracks, arcs, vias and pads of each ground net on a grid (grid_mm,
+        default 0.1) per copper layer, lets vias and through-hole pads link layers, and finds the shortest path pad edge to pad
+        edge. One call covers the whole board: every IC (U<digits>) with two or more ground pads on one ground net gets a row
+        (ics: pads, status, worst pair), and every capacitor (C<digits>) with a ground pad and a supply pad gets a row for the
+        path from its ground pad to the ground pads of the IC on its supply net with the nearest supply pad (capacitors).
+        Each pair carries path_mm (grid path, approximate), straight_mm (gap between the two pad edges), centre_distance_mm
+        and excess_mm. Row status: ok; long_path (path - straight > min_excess_mm and path > max_detour_ratio * straight; the
+        defaults 5 mm and 3 are this tool's, not a datasheet or fab rule); no_copper_path (no path on the grid: a true split,
+        or a web narrower than grid_mm: lower grid_mm to tell); incomplete (the net could not be put on the grid: a zone with
+        no stored fill, a net over the cell cap (raise grid_mm), a pad with no readable copper), shown instead of
+        long_path or no_copper_path when the reading was incomplete, never as ok. A fine path stays ok: it runs over less copper
+        than the board has, so it is an upper bound. Rows come worst first. A capacitor row is judged by the capacitor's own path (the nearest ground pad of its IC, shown as
+        nearest); the IC's split between its own pads stays in the IC row. The top-level status is findings when any row is not ok
+        (not a pass word), nothing_checked when there is no row, else ok: read the rows.
+
+        Honest limits: the figures are approximate (octile grid steps read up to about 8 percent long on a diagonal; pads are
+        drawn as bounding rectangles or ellipses); the stored fill is read as it is in the file, a stale fill is not detected
+        here (verify_board's stored_fill and refilled copy are the check for that, so refill and verify first); not a verdict on layout
+        quality (verdict_is_layout_quality is always false), not DRC and not verify_board. summary has no pass word:
+        all_checked_paths_ok is true only when something was checked and every row is ok; coverage_complete is false whenever
+        nothing was checked, something was skipped (skipped names an IC with one ground pad on a net, a capacitor with no
+        supply pad or no IC on its supply net, an unnumbered ground pad), a row is incomplete or a named reference is unknown;
+        read both, and never report all_checked_paths_ok alone. Ground nets are found by name (GND, AGND, VSS ...) or named in
+        ground_nets; supply nets as in check_decoupling_placement (power_nets, use_name_patterns); ics and capacitors replace the
+        reference rules. More than 12 ground pads on one IC: only the pairs with the first pad are measured
+        (pairs_scope says so, and coverage_gaps names partial_pair_scope). By default a row has worst (or nearest) and pairs_total; detail=true adds every pair.
+        Needs numpy, Pillow and scipy (the krt extra); a missing one is an error naming it.
+        Refusals: status error with a reason (file not found, bad parameter, unreadable board).
+        """
+        from boardproof import copper_path_check
+
+        return copper_path_check.check_ground_copper_paths(
+            pcb_path,
+            grid_mm=grid_mm,
+            max_detour_ratio=max_detour_ratio,
+            min_excess_mm=min_excess_mm,
+            ground_nets=ground_nets,
+            power_nets=power_nets,
+            use_name_patterns=use_name_patterns,
+            ics=ics,
+            capacitors=capacitors,
+            detail=detail,
+        )
+
     _READ_ONLY_LOCAL = {
         "readOnlyHint": True,
         "destructiveHint": False,
@@ -835,6 +895,7 @@ def build(mcp: MCPServer) -> list[str]:
         pcb_check_manufacturability,
         report_clearance_coverage,
         check_decoupling_placement,
+        check_ground_copper_paths,
         compare_spice_netlist,
     ]
     for tool_fn in tools:
