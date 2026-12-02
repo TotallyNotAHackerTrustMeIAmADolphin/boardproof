@@ -2377,3 +2377,18 @@ function = "test_none_found_is_reported_as_such_and_an_unreadable_file_makes_it_
 kind = "rewrite_bytes"
 code = '''faults.rewrite_bytes(broken, lambda data: data[:30])'''
 note = "Issue 275: a footprint file cut off after 30 bytes: check_footprint_silk must list it as unreadable and the status must be incomplete, never none_found."
+
+[[test_kicad_write]]
+file = "test_footprint_library_diff.py"
+function = "test_the_tool_resolves_through_the_project_fp_lib_table"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "Issue 274: a project fp-lib-table as a text literal naming the test library; the write layer has no library-table kind."
+
+[[test_kicad_fault_call]]
+file = "test_footprint_library_diff.py"
+function = "test_an_unreadable_library_file_is_unresolved"
+kind = "rewrite_bytes"
+code = '''faults.rewrite_bytes(libdir / 'Test.pretty' / 'FP.kicad_mod', lambda data: data[:30])'''
+note = "Issue 274: a library footprint cut off after 30 bytes: compare_footprints_to_library must list the row as unresolved and the status as incomplete, never no difference."

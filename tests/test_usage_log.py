@@ -473,6 +473,8 @@ NESTED_ONLY = {
     "removed": "schematic_diff.py: per-sheet status inside the diff listing",
     "no_copper_zones": "verify_board.py: status of the stored-fill sub-record",
     "problems": "verify_board.py: status of the stored-fill sub-record",
+    "unresolved": "footprint_library_diff.py: per-footprint row status",
+    "different": "footprint_library_diff.py: per-footprint row status",
 }
 
 

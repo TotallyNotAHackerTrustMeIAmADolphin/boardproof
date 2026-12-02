@@ -65,7 +65,7 @@ from kicad_tools.footprints.fp_lib_table import expand_kicad_vars
 from kicad_tools.schema import Footprint
 from kicad_tools.sexp.parser import SExp
 
-from boardproof import footprint_courtyard, footprint_silk, kicad_lock, write_layer
+from boardproof import footprint_courtyard, footprint_library_diff, footprint_silk, kicad_lock, write_layer
 from boardproof.courtyard_rewrite import REWRITE_SENTENCE
 
 _TableKind = Literal["sym", "fp"]
@@ -944,6 +944,18 @@ def build(mcp: MCPServer) -> list[str]:
         measured. Writes nothing."""
         return footprint_silk.check_path(path, manufacturer, layer_count, silk_to_pad_mm, min_line_width_mm, min_text_height_mm)
 
+    def compare_footprints_to_library(pcb_path: str, references: str = "*") -> dict:
+        """Read-only: name how each placed footprint differs from its library .kicad_mod (KiCad's lib_footprint_mismatch
+        says only that it does). references: comma-separated patterns (* and ?) over reference designators, default all.
+        Per differing footprint: pads missing on the board (thermal-via pads included, with number, place and drill), pads
+        only the board has, pads whose size, shape, layers, drill or place changed, graphic items missing or extra,
+        footprint attributes and library-level settings. Compared in the footprint frame (a pad angle on the board is
+        board-absolute). Not compared: position, orientation, nets, fields, uuids, component classes, locked state. A footprint whose library
+        or file cannot be found or read, that is on the back of the board or holds a token not compared is listed as
+        unresolved or incomplete, never as no difference. A library from another KiCad version can show version skew
+        (model path variables, description text) as differences. Writes nothing."""
+        return footprint_library_diff.compare_board(pcb_path, references)
+
     def list_adopted_courtyard_errors(pcb_path: str, library_name: str = "project_parts", library_dir: str = "lib") -> dict:
         """Read-only: list the footprints of the project's adopted library (library_dir/library_name.pretty,
         beside the board) whose courtyard does not enclose every pad, each with the pad numbers, the
@@ -1080,6 +1092,20 @@ def build(mcp: MCPServer) -> list[str]:
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
     mcp.add_tool(
+        compare_footprints_to_library,
+        name="compare_footprints_to_library",
+        description=(
+            "Read-only batch comparison of the placed footprints of a .kicad_pcb with their library .kicad_mod files: names, per footprint, "
+            "the pads missing on the board (thermal vias too, with place and drill), pads only the board has, changed pads, graphic items, "
+            "attributes and settings that differ, where DRC's lib_footprint_mismatch says only that something does. references: comma-separated "
+            "patterns (* and ?), default every footprint. Every differing footprint is listed, the matching ones by reference. "
+            "Compared in the footprint frame; position, orientation, nets, fields, uuids, component classes and locked state are not compared. A library or "
+            "footprint that cannot be resolved or read, a back-side copy and an unknown token are listed as unresolved or incomplete and never "
+            "count as no difference; the status is incomplete while any exists. A library from another KiCad version can show version skew (3D model path variables, description text) as differences. A comparison of files, not a verdict on the board; writes nothing."
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    mcp.add_tool(
         propose_adopt_parts,
         name="propose_adopt_parts",
         description=(
@@ -1142,4 +1168,4 @@ def build(mcp: MCPServer) -> list[str]:
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
-    return ["register_library_asset", "check_project_portability", "validate_klc", "check_footprint_silk", "list_adopted_courtyard_errors", "propose_courtyard_rewrite", "confirm_courtyard_rewrite", "propose_adopt_parts", "confirm_adopt_parts"]
+    return ["register_library_asset", "check_project_portability", "validate_klc", "check_footprint_silk", "compare_footprints_to_library", "list_adopted_courtyard_errors", "propose_courtyard_rewrite", "confirm_courtyard_rewrite", "propose_adopt_parts", "confirm_adopt_parts"]

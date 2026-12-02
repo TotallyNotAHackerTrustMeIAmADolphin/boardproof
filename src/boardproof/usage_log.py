@@ -62,6 +62,8 @@ RESULT_WORDS = frozenset(
      "long_path", "no_copper_path",
      # issue 275: check_footprint_silk
      "findings", "none_found",
+     # issue 274: compare_footprints_to_library
+     "differences",
      "stale", "timeout", "unavailable", "undetermined", "unhandled_only", "unknown", "unloaded",
      "unreadable", "unsupported", "unsupported_package_type",
     }
