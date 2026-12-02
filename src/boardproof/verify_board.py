@@ -1038,6 +1038,40 @@ def _incomplete_result(
     }
 
 
+EXAMPLES_PER_GROUP = 3
+MAX_GROUPS = 20
+
+
+def shape_for_display(result: dict[str, Any], *, detail: bool) -> dict[str, Any]:
+    """The answer a client reads (issue 276): verdict, reasons and notes first; warnings grouped
+    by type and description unless ``detail``. Only the display of warnings is cut: the verdict was
+    decided on the complete lists, and errors and unconnected are never shortened here."""
+    head = {k: result[k] for k in ("verdict", "incomplete_reasons", "notes") if k in result}
+    rest = {k: v for k, v in result.items() if k not in head and k != "warnings"}
+    warnings = result.get("warnings", [])
+    if detail:
+        return {**head, "warnings": warnings, "warnings_total": len(warnings), "warnings_cut": False, **rest}
+    groups: dict[tuple, dict] = {}
+    for warning in warnings:
+        key = (warning.get("type"), warning.get("description"))
+        group = groups.setdefault(key, {"type": key[0], "description": key[1], "count": 0, "examples": []})
+        group["count"] += 1
+        if len(group["examples"]) < EXAMPLES_PER_GROUP:
+            group["examples"].append(warning)
+    ordered = sorted(groups.values(), key=lambda g: -g["count"])  # stable: ties keep first-seen order
+    shown, left_out = ordered[:MAX_GROUPS], len(ordered) - MAX_GROUPS
+    cut = left_out > 0 or any(g["count"] > len(g["examples"]) for g in shown)
+    out = {**head, "warnings_grouped": shown, "warnings_total": len(warnings), "warnings_cut": cut}
+    if cut:
+        more = f"{left_out} more group(s) left out; " if left_out > 0 else ""
+        out["warnings_note"] = (
+            f"warnings are grouped by type and description (largest first, at most {MAX_GROUPS} groups, "
+            f"{EXAMPLES_PER_GROUP} examples each); {more}call again with detail=true for every warning. "
+            "The verdict was decided on the complete lists."
+        )
+    return {**out, **rest}
+
+
 def verify_board(
     pcb_path: str | Path,
     *,

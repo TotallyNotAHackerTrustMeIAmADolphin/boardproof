@@ -69,6 +69,7 @@ def build_server() -> MCPServer:
         parity: Literal["required", "not_applicable"],
         parity_reason: str | None = None,
         baseline: dict | None = None,
+        detail: bool = False,
     ) -> dict:
         """The acceptance gate. Grades a board with real kicad-cli (a first kicad-cli run that refills a copy and saves it to compare the stored zone fill, then three
         refilled DRC runs, union of errors) and returns PASS, FAIL or INCOMPLETE plus the COMPLETE per-net unconnected list
@@ -77,6 +78,11 @@ def build_server() -> MCPServer:
         parity: "required" (a missing or unannotated schematic, or one with stale instance
         paths, is INCOMPLETE) or "not_applicable" (give parity_reason, e.g. an imported board
         with no schematic).
+        detail (default false): the answer lists the verdict, incomplete_reasons and notes first, and
+        groups the warnings by type and description (warnings_grouped: up to 20 groups, largest first,
+        a count and up to 3 examples each). warnings_cut says whether anything was left out of that
+        view (true only then; with few warnings it is false and every warning is shown); detail=true
+        lists every warning in `warnings`. Errors (violations) and the unconnected list are always complete.
         baseline: the dict from pin_rule_baseline. Without it the verdict is INCOMPLETE,
         because rule weakening (.kicad_dru severity ignore, rule_severities) would go unseen.
         FAIL takes precedence over INCOMPLETE. incomplete_reasons say why a verdict is
@@ -98,7 +104,8 @@ def build_server() -> MCPServer:
             pcb_path, parity=parity, parity_reason=parity_reason, baseline=baseline
         )
         gate_state.record_verdict(pcb_path, result["verdict"], snapshot)
-        return {**result, "board_sha": snapshot.sha, "project_sha": snapshot.project_sha}
+        shaped = gate.shape_for_display(result, detail=detail)
+        return {**shaped, "board_sha": snapshot.sha, "project_sha": snapshot.project_sha}
 
     @mcp.tool(
         annotations={
