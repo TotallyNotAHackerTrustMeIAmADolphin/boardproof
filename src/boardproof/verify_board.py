@@ -1028,6 +1028,7 @@ def _incomplete_result(
         "violations": [],
         "warnings": [],
         "unstable": False,
+        "warnings_unstable": False,
         "runs": 0,
         "list_complete": False,
         "incomplete_reasons": reasons,
@@ -1143,11 +1144,14 @@ def verify_board(
     errors_by_run = [errors for errors, _, _ in classified]
     unconnected_by_run = [_unconnected(report) for report in reports]
     errors = _union(errors_by_run)
-    warnings = _union([warnings for _, warnings, _ in classified])
+    warnings_by_run = [warnings for _, warnings, _ in classified]
+    warnings = _union(warnings_by_run)
     unconnected_entries = _union(unconnected_by_run)
 
     key_sets = [set(e) | set(u) for e, u in zip(errors_by_run, unconnected_by_run)]
     unstable = any(keys != key_sets[0] for keys in key_sets)
+    # Warnings never decide the verdict nor `unstable` (which refuses a PASS downstream): reported apart.
+    warnings_unstable = any(set(w) != set(warnings_by_run[0]) for w in warnings_by_run)
 
     unknown = sorted({s for _, _, unknown_set in classified for s in unknown_set})
     if unknown:
@@ -1188,6 +1192,7 @@ def verify_board(
         "violations": list(errors.values()),
         "warnings": list(warnings.values()),
         "unstable": unstable,
+        "warnings_unstable": warnings_unstable,
         "runs": len(reports),
         "list_complete": not truncated,
         "incomplete_reasons": incomplete_reasons,

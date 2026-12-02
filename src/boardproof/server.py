@@ -83,6 +83,9 @@ def build_server() -> MCPServer:
         a count and up to 3 examples each). warnings_cut says whether anything was left out of that
         view (true only then; with few warnings it is false and every warning is shown); detail=true
         lists every warning in `warnings`. Errors (violations) and the unconnected list are always complete.
+        unstable: the error or unconnected sets differed between the three runs (refuses a PASS downstream).
+        warnings_unstable: the warning sets differed between the runs (e.g. 3 in one, 2 in another);
+        it is reported apart, never changes the verdict and never sets unstable.
         baseline: the dict from pin_rule_baseline. Without it the verdict is INCOMPLETE,
         because rule weakening (.kicad_dru severity ignore, rule_severities) would go unseen.
         FAIL takes precedence over INCOMPLETE. incomplete_reasons say why a verdict is

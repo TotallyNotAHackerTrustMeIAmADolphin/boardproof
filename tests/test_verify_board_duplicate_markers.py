@@ -54,3 +54,36 @@ def test_unequal_runs_through_verify_board_count_the_most_and_flag_unstable() ->
     result = verify_board(GOLDEN_PCB, parity="required", drc=fake)
     assert len(result["violations"]) == 3
     assert result["unstable"] is True
+
+
+def _warning_runs(counts: tuple[int, ...]) -> dict:
+    reports = [
+        {"violations": [_silk(0)] * n, "unconnected_items": [], "schematic_parity": [], "ignored_checks": []}
+        for n in counts
+    ]
+    calls: list[int] = []
+
+    def fake(board, *, refill_zones, schematic_parity) -> dict:
+        calls.append(1)
+        return reports[len(calls) - 1]
+
+    return verify_board(GOLDEN_PCB, parity="required", drc=fake)
+
+
+def test_warning_only_instability_is_reported_apart_and_leaves_unstable_and_verdict_alone() -> None:
+    """Issue 278: warnings 3, 3, 2 set warnings_unstable; unstable (which refuses a PASS) stays false."""
+    unequal = _warning_runs((3, 3, 2))
+    equal = _warning_runs((3, 3, 3))
+    assert unequal["warnings_unstable"] is True
+    assert unequal["unstable"] is False
+    assert len(unequal["warnings"]) == 3
+    assert unequal["verdict"] == equal["verdict"]
+    assert equal["warnings_unstable"] is False
+
+
+def test_display_shaping_passes_warnings_unstable_through() -> None:
+    from boardproof.verify_board import shape_for_display
+
+    result = _warning_runs((3, 3, 2))
+    for detail in (False, True):
+        assert shape_for_display(result, detail=detail)["warnings_unstable"] is True
