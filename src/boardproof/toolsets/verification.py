@@ -1032,6 +1032,38 @@ def build(mcp: MCPServer) -> list[str]:
         from boardproof import alignment_offsets
 
         return alignment_offsets.find_alignment_offsets(pcb_path, tol_mm, floor_mm, neighbour_max_mm)
+    def report_track_bundles(
+        pcb_path: str,
+        max_pitch_mm: float = 1.0,
+        parallel_tol_deg: float = 1.0,
+        outlier_max_mm: float = 3.0,
+        pitch_spread_tol_mm: float = 0.05,
+    ) -> dict:
+        """Read-only batch report of track bundles: per copper layer, groups of parallel tracks of different nets laid close together, with their pitch, overlap and outliers, as sorted text lines for diffing two board stages.
+
+        From the raw (segment) tokens, page frame mm. Two segments of different nets on one layer are neighbours when they are
+        parallel within parallel_tol_deg (default 1.0), overlap along their direction and their centrelines are at most
+        max_pitch_mm (default 1.0) apart; a bundle is a connected group of neighbours. Per bundle: layer, direction_deg (0 to 180
+        from +x, y down), nets, pitch_median_mm, pitch_min_mm and pitch_max_mm (centre-to-centre spacing of neighbour pairs with
+        no other member between them), overlap_mm (the length along the direction where a neighbour pair overlaps), members (net,
+        from, to) and outliers (per other net: a segment that runs the same way and overlaps a member but lies further than
+        max_pitch_mm and at most outlier_max_mm (default 3.0) away, a candidate to join; distance_mm, overlap_mm). uneven_pitch is
+        true for a bundle of three or more tracks whose largest and smallest pitch differ by more than pitch_spread_tol_mm
+        (default 0.05; pitch_spread_mm); a pair is never uneven. target_pitch_mm is the members' common width plus the clearance
+        of their nets from the project's net classes (at least the board minimum), or null when the widths differ or a width,
+        the project, a net's clearance or a custom rules file would be needed: it is never guessed. lines is the
+        same as one text line per bundle, per uneven_pitch and per outlier, tab separated, sorted, with no uuid and no file order in it.
+
+        Honest limits: arcs are not analysed (summary.arcs_not_checked); the pitch is a centreline figure, not a copper gap; a
+        bundle that bends is one bundle per straight direction; pads, vias and zones are not read. Status: findings (bundles
+        listed; read summary.coverage_complete and incomplete_reasons), none_found (every segment was read, no arc, no bundle),
+        incomplete (an arc, an unreadable segment, a missing or non-copper layer or a missing net, with no bundle: never
+        none_found), nothing_checked (no segment). Not a verdict on the board and not verify_board. Refusals: status error with a
+        reason (file not found, bad parameter, unreadable board).
+        """
+        from boardproof import track_bundles
+
+        return track_bundles.report_track_bundles(pcb_path, max_pitch_mm, parallel_tol_deg, outlier_max_mm, pitch_spread_tol_mm)
 
     _READ_ONLY_LOCAL = {
         "readOnlyHint": True,
@@ -1061,6 +1093,7 @@ def build(mcp: MCPServer) -> list[str]:
         find_track_width_changes,
         report_critical_nets,
         find_alignment_offsets,
+        report_track_bundles,
         compare_spice_netlist,
     ]
     for tool_fn in tools:
