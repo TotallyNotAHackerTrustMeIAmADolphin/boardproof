@@ -65,7 +65,7 @@ from kicad_tools.footprints.fp_lib_table import expand_kicad_vars
 from kicad_tools.schema import Footprint
 from kicad_tools.sexp.parser import SExp
 
-from boardproof import footprint_courtyard, footprint_library_diff, footprint_silk, kicad_lock, write_layer
+from boardproof import footprint_courtyard, footprint_library_diff, footprint_silk, kicad_lock, symbol_flag_parity, write_layer
 from boardproof.courtyard_rewrite import REWRITE_SENTENCE
 from boardproof.footprint_library_update import UPDATE_SENTENCE
 
@@ -957,6 +957,18 @@ def build(mcp: MCPServer) -> list[str]:
         (model path variables, description text) as differences. Writes nothing."""
         return footprint_library_diff.compare_board(pcb_path, references)
 
+    def check_symbol_flag_parity(root_sch: str, pcb_path: str | None = None) -> dict:
+        """Read-only: list every placed symbol whose in_bom, dnp or on_board flag disagrees with its footprint's attributes
+        (exclude_from_bom, dnp) or whose on_board no still has a footprint on the board, the case behind KiCad's parity message
+        "exclude from BOM differs". The attributes are read from the board's footprints (pcb_path, default the .kicad_pcb next to
+        root_sch; the empty board project_create writes makes every row no_footprint, status incomplete) and, with no board, from
+        each symbol's library footprint; the result names the source. Symbols are matched to footprints by reference, KiCad's
+        parity check by footprint path, so a stale path can differ. A symbol with no
+        footprint to compare with, an unresolved library, an unreadable file or flag and a reference that is not unique are
+        listed as incomplete, unresolved or no_footprint and never count as no difference. Fix the symbol side with
+        set_symbol_flags. Writes nothing."""
+        return symbol_flag_parity.check(root_sch, pcb_path)
+
     def list_adopted_courtyard_errors(pcb_path: str, library_name: str = "project_parts", library_dir: str = "lib") -> dict:
         """Read-only: list the footprints of the project's adopted library (library_dir/library_name.pretty,
         beside the board) whose courtyard does not enclose every pad, each with the pad numbers, the
@@ -1133,6 +1145,22 @@ def build(mcp: MCPServer) -> list[str]:
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
     mcp.add_tool(
+        check_symbol_flag_parity,
+        name="check_symbol_flag_parity",
+        description=(
+            "Read-only batch check of the whole sheet tree: lists every placed symbol whose in_bom, dnp or on_board flag disagrees with its "
+            "footprint's attributes (exclude_from_bom, dnp) or whose on_board no still has a footprint on the board, the case behind KiCad's parity message \"exclude from BOM differs\". "
+            "root_sch: the root .kicad_sch; pcb_path: the board whose footprints carry the attributes (default the .kicad_pcb next to the "
+            "root sheet; with none, the library footprint of each symbol's Footprint field is read; the empty board project_create writes makes every "
+            "row no_footprint and the status incomplete). The result says which source was used. "
+            "Symbols are matched to footprints by reference, KiCad's parity check by footprint path, so a stale path can differ. A symbol with no footprint to compare with, an unresolved library, an unreadable "
+            "file or flag, a reference carried twice and flags that differ between the units of one part are listed as incomplete, unresolved "
+            "or no_footprint and never count as no difference; the status is incomplete while any exists. A comparison, not a verdict on the "
+            "board. Fix the symbol side with set_symbol_flags; writes nothing."
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    mcp.add_tool(
         compare_footprints_to_library,
         name="compare_footprints_to_library",
         description=(
@@ -1209,4 +1237,4 @@ def build(mcp: MCPServer) -> list[str]:
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
-    return ["register_library_asset", "check_project_portability", "validate_klc", "check_footprint_silk", "compare_footprints_to_library", "list_adopted_courtyard_errors", "propose_courtyard_rewrite", "confirm_courtyard_rewrite", "propose_library_footprint_update", "confirm_library_footprint_update", "propose_adopt_parts", "confirm_adopt_parts"]
+    return ["register_library_asset", "check_project_portability", "validate_klc", "check_footprint_silk", "compare_footprints_to_library", "check_symbol_flag_parity", "list_adopted_courtyard_errors", "propose_courtyard_rewrite", "confirm_courtyard_rewrite", "propose_library_footprint_update", "confirm_library_footprint_update", "propose_adopt_parts", "confirm_adopt_parts"]

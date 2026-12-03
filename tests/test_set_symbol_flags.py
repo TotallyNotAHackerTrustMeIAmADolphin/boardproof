@@ -437,7 +437,7 @@ def test_a_flag_node_that_is_not_yes_or_no_or_is_duplicated_is_refused(sheet, to
         node.children.insert(node.children.index(node.find_children("dnp")[0]), SExp.list("dnp", write_layer.symbol("no")))
     # in memory: the write layer refuses to save such a file (kicad-cli does not load it), so the reader is pinned directly
     with pytest.raises(SheetAuthoringError) as caught:
-        sheet_flags._read(node, "dnp")
+        sheet_flags.read_flag(node, "dnp")
     assert caught.value.code == "flag_unreadable"
 
 

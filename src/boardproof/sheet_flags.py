@@ -63,7 +63,7 @@ def _flag_node(node: SExp, name: str) -> SExp | None:
     return found[0] if found else None
 
 
-def _read(node: SExp, name: str) -> bool:
+def read_flag(node: SExp, name: str) -> bool:
     flag = _flag_node(node, name)
     if flag is None:
         return _DEFAULT[name]
@@ -148,9 +148,9 @@ def set_symbol_flags(path: str, items: list[dict], root_sch: str | None, *, allo
                     raise SheetAuthoringError(
                         "power_symbol_flags",
                         f"items[{i}]: {se._ref(node)} is a power symbol, which is not in the netlist, so its flags cannot be read back; nothing was written")
-                final_on_board = item["flags"].get("on_board", _read(node, "on_board"))
+                final_on_board = item["flags"].get("on_board", read_flag(node, "on_board"))
                 for name in ("in_bom", "dnp"):
-                    if name in item["flags"] and not final_on_board and _read(node, name) != item["flags"][name]:
+                    if name in item["flags"] and not final_on_board and read_flag(node, name) != item["flags"][name]:
                         raise SheetAuthoringError(
                             "flag_not_verifiable",
                             f"items[{i}]: {se._ref(node)} ends off-board, and the netlist then holds no component to show {name}; "
@@ -166,14 +166,14 @@ def set_symbol_flags(path: str, items: list[dict], root_sch: str | None, *, allo
             for node in part:
                 rows = {}
                 for name, value in item["flags"].items():
-                    previous = _read(node, name)
+                    previous = read_flag(node, name)
                     if previous != value:
                         write_layer.set_symbol(_flag_node(node, name), 0, "yes" if value else "no")
                         any_change = True
                     rows[name] = {"previous": previous, "value": value, "action": "changed" if previous != value else "unchanged"}
                 outcome.changed.add(se._uuid(node))
-                expected.append({"uuid": se._uuid(node), "asked": set(item["flags"]), "in_bom": _read(node, "in_bom"),
-                                 "dnp": _read(node, "dnp"), "on_board": _read(node, "on_board")})
+                expected.append({"uuid": se._uuid(node), "asked": set(item["flags"]), "in_bom": read_flag(node, "in_bom"),
+                                 "dnp": read_flag(node, "dnp"), "on_board": read_flag(node, "on_board")})
                 listed.append({"reference": se._ref(node), "uuid": se._uuid(node), "unit": se._unit(node), "flags": rows})
         outcome.report = {"updated": listed, "count": len(listed)}
         outcome.post_netlist = _netlist_follows(expected, records)
