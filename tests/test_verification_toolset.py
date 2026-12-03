@@ -50,6 +50,7 @@ def test_build_registers_expected_tools(mcp: MCPServer) -> None:
         "check_decoupling_placement",
         "check_ground_copper_paths",
         "find_cut_off_zone_areas",
+        "find_track_jogs",
         "compare_spice_netlist",
     ]
 

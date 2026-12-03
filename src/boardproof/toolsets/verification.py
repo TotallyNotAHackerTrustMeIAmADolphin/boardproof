@@ -914,6 +914,34 @@ def build(mcp: MCPServer) -> list[str]:
             pcb_path, nets, min_area_mm2, grid_mm=grid_mm, margin_mm=margin_mm, via_size_mm=via_size_mm, via_drill_mm=via_drill_mm
         )
 
+    def find_track_jogs(
+        pcb_path: str,
+        nets: list[str] | None = None,
+        jog_max_mm: float = 1.0,
+        angle_tol_deg: float = 0.5,
+    ) -> dict:
+        """Read-only batch check: per net and layer, every small sideways step (jog), small U-turn (hook) and segment off the 45 degree grid, as a sorted text list for diffing two board stages.
+
+        Metrics such as via count and length can improve while the routing still looks worse by eye; this lists what the eye
+        sees. From the raw (segment) tokens: a jog is three consecutive segments of one net and layer where the first and third
+        are parallel and point the same way, the middle one is not parallel, and the sideways offset is below jog_max_mm (default
+        1.0); a hook is the same with the third pointing back; off_angle is a segment not at a multiple of 45 degrees within
+        angle_tol_deg (default 0.5); zero_length is a segment under 1 micrometre. A joint with a via, a pad, a third segment or an
+        arc ends the run. Each finding has net, layer, kind, from and to (the middle or the off-angle segment's ends, page frame mm), uuids and
+        offset_mm or angle_deg. lines is the same list as one text line per finding, tab separated, sorted, with no uuid and no
+        file order in it, so the lines of two stages diff. nets omitted: every net.
+
+        Honest limits: only the three-segment form is read (a step of two diagonals, or one with a via, pad or arc on a joint, is
+        not); arcs are not analysed, they end a run and are counted in summary.arcs_not_checked; the offset is between the two
+        lines, not track edges. Status: findings (listed; read summary.coverage_complete, and incomplete_reasons when it is false),
+        none_found (every segment was read, no arc, nothing found), incomplete (an unreadable track item, an arc beside no finding, or a
+        net that is not on the board: never none_found), nothing_checked (no segment of the named nets). Not a verdict on the board
+        and not verify_board. Refusals: status error with a reason (file not found, bad parameter, unreadable board).
+        """
+        from boardproof import track_jogs
+
+        return track_jogs.find_track_jogs(pcb_path, nets, jog_max_mm, angle_tol_deg)
+
     _READ_ONLY_LOCAL = {
         "readOnlyHint": True,
         "destructiveHint": False,
@@ -938,6 +966,7 @@ def build(mcp: MCPServer) -> list[str]:
         check_decoupling_placement,
         check_ground_copper_paths,
         find_cut_off_zone_areas,
+        find_track_jogs,
         compare_spice_netlist,
     ]
     for tool_fn in tools:
