@@ -175,3 +175,28 @@ def test_chamfer_on_a_padstack_layer_gives_no_ring(layer: str) -> None:
     pad = parse_string(f'(pad "1" thru_hole circle (at 0 0) (size 1 1) (drill 0.6) {stack})')
     drill, ring, why = _pad_pth(pad)
     assert (drill, ring) == (pytest.approx(0.6), None) and "chamfer" in why[0]
+
+
+@pytest.mark.parametrize("drill", ["(drill 0)", "(drill -0.3)", "(drill 0.6 0.6)", "(drill oval 1)", "(drill oval 0 1)"])
+def test_malformed_drill_is_ambiguous_per_row_never_ok(tmp_path: Path, drill: str) -> None:
+    from kicad_tools.sexp import parse_string
+
+    from boardproof.manufacturing_profiles.compare import _pad_pth
+
+    pad = parse_string(f'(pad "1" thru_hole circle (at 0 0) (size 1 1) {drill})')
+    assert _pad_pth(pad)[:2] == (None, None) and _pad_pth(pad)[2]
+    # one odd pad blanks only its own rows: the board still reads, both rows say ambiguous (P9)
+    result = _pad_result(_pad_board(tmp_path, drill=drill), _all_above_floor())
+    assert _finding(result, "pth_drill_mm")["verdict"] == "board_rule_ambiguous"
+    assert _finding(result, "annular_ring_mm")["verdict"] == "board_rule_ambiguous"
+    assert result["meets_fab_floor"] is None
+
+
+def test_pad_without_a_size_keeps_the_drill_and_has_no_ring() -> None:
+    from kicad_tools.sexp import parse_string
+
+    from boardproof.manufacturing_profiles.compare import _pad_pth
+
+    pad = parse_string('(pad "1" thru_hole circle (at 0 0) (drill 0.6))')
+    drill, ring, why = _pad_pth(pad)
+    assert (drill, ring) == (pytest.approx(0.6), None) and why
