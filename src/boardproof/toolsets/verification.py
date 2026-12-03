@@ -947,6 +947,40 @@ def build(mcp: MCPServer) -> list[str]:
 
         return track_jogs.find_track_jogs(pcb_path, nets, jog_max_mm, angle_tol_deg)
 
+    def report_critical_nets(
+        pcb_path: str,
+        nets: list[str],
+        neighbour_max_mm: float = 1.0,
+        parallel_tol_deg: float = 1.0,
+        opposite_margin_mm: float = 0.0,
+    ) -> dict:
+        """Read-only batch report for named critical nets (sense lines, differential pairs): per net its track length, via count, same-layer neighbour nets and opposite-layer copper, as text lines for diffing two board stages.
+
+        From the raw (segment), (arc) and (via) tokens, page frame mm. Per net: length_mm (centreline length of its segments and
+        arcs, in total and per layer), vias (its via count), neighbours (per layer and other net: parallel_mm, the length of the
+        net's segments that run alongside that net's segments, parallel within parallel_tol_deg (default 1.0) and counted once, and
+        min_gap_mm, the smallest centreline distance minus both half widths over all segment pairs, negative when the copper
+        overlaps; only pairs within neighbour_max_mm (default 1.0) are listed) and opposite (for a net track on F.Cu or B.Cu:
+        per other net on the other outer layer, overlap_mm, the length of the net's centreline lying over that net's segment
+        copper, widened by opposite_margin_mm (default 0), counted once). lines is the same as one text line per row, tab separated,
+        with no uuid and no file order in it, so the lines of two stages diff: lines[0] is a header naming the scope
+        (neighbour_scope tracks_only, also a field of the result) and the rows after it are sorted. nets is required (a list of net names).
+
+        Honest limits: neighbours and opposite copper come from tracks only, so pads, vias, zones and arcs of other nets are not measured
+        and a smaller gap to one of them can exist;
+        the gap is a centreline figure, not a DRC clearance; the opposite layer is the other outer layer (a track on an inner layer
+        has none and makes the result incomplete); length is copper centreline length, not a delay or an impedance. Status: listed
+        (every named net was read, with no arc on the board, no inner-layer track and nothing unreadable; summary.rows_complete says
+        so; it says nothing about neighbours beyond tracks_only), incomplete (an arc anywhere on the board, an inner-layer track, an
+        unreadable item, a net that is not on the board or has no track or via: the rows found stay listed, read incomplete_reasons;
+        unreadable items make the result incomplete, never listed),
+        nothing_checked (no named net has a track or via). Not a verdict on the board and not verify_board. Refusals: status error
+        with a reason (file not found, bad parameter, empty nets, unreadable board).
+        """
+        from boardproof import critical_nets
+
+        return critical_nets.report_critical_nets(pcb_path, nets, neighbour_max_mm, parallel_tol_deg, opposite_margin_mm)
+
     _READ_ONLY_LOCAL = {
         "readOnlyHint": True,
         "destructiveHint": False,
@@ -972,6 +1006,7 @@ def build(mcp: MCPServer) -> list[str]:
         check_ground_copper_paths,
         find_cut_off_zone_areas,
         find_track_jogs,
+        report_critical_nets,
         compare_spice_netlist,
     ]
     for tool_fn in tools:

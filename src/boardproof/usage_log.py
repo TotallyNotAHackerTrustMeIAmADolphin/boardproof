@@ -68,6 +68,8 @@ RESULT_WORDS = frozenset(
      "differences",
      # issue 292: confirm_library_footprint_update
      "updated",
+     # issue 299: report_critical_nets, the named nets were read (neighbours are from tracks only)
+     "listed",
      "stale", "timeout", "unavailable", "undetermined", "unhandled_only", "unknown", "unloaded",
      "unreadable", "unsupported", "unsupported_package_type",
     }
