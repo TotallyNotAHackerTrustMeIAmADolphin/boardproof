@@ -55,7 +55,7 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 
 from boardproof import write_layer
-from boardproof import erc_groups, kicad_cli
+from boardproof import erc_groups, kicad_cli, sense_pairs
 from boardproof.kicad_cli import ensure_kicad_cli_on_path
 from boardproof.manufacturing_profiles import (
     UnknownManufacturerError,
@@ -1117,6 +1117,35 @@ def build(mcp: MCPServer) -> list[str]:
 
         return track_detours.find_track_detours(pcb_path, nets, max_ratio, min_excess_mm)
 
+    def report_sense_pairs(
+        pcb_path: str,
+        pairs: list[list[str]],
+        max_spacing_mm: float = sense_pairs.DEFAULT_MAX_SPACING_MM,
+        parallel_tol_deg: float = sense_pairs.DEFAULT_PARALLEL_TOL_DEG,
+        min_parallel_fraction: float = sense_pairs.DEFAULT_MIN_PARALLEL_FRACTION,
+    ) -> dict:
+        """Read-only batch report of sense or Kelvin pairs (for example a current-sense shunt's two sense lines): for each named pair of nets, their lengths, length difference, vias, where they run together and whether another net's track runs between them, as sorted text lines for diffing two board stages.
+
+        pairs is a list of [net, net] pairs. From the raw (segment), (arc) and (via) tokens, page frame mm. Per pair: length_mm
+        per net (segments and arcs, centreline), length_diff_mm, vias per net (each via is a layer change), and per copper layer
+        parallel_mm (the length of the shorter net's segments along which a segment of the other net runs parallel within
+        parallel_tol_deg (default 1.0) at a centreline spacing of at most max_spacing_mm (default 1.0), counted once) with
+        spacing_min_mm and spacing_max_mm (centreline, not a copper gap); parallel_fraction is parallel_mm over the shorter
+        net's length. foreign_between lists per layer and other net the length of its parallel track lying strictly between the
+        two pair tracks inside such a stretch. findings: apart (parallel_fraction below min_parallel_fraction, default 0.5) and
+        foreign_between. The defaults are a coordinator proposal pending owner confirmation (parameters.note). lines is the same as
+        one text line per pair, layer, foreign net and apart finding, tab separated, sorted, with no uuid and no file order in it.
+
+        Honest limits: arcs count in a length but are not analysed for parallel runs (an arc anywhere makes the result
+        incomplete); only parallel straight segments count; pads, vias and zones of other nets are not read; the length is not
+        a delay or a Kelvin connection check at the pads. Status: findings (a pair runs apart or has a foreign track between;
+        read summary.coverage_complete and incomplete_reasons), none_found (every item was read, every pair net is on the board
+        and has a track, no finding), incomplete (a net not on the board, a pair net with no track, an arc or an unreadable item,
+        with no finding: never none_found). Not a verdict on the board and not verify_board. Refusals: status error with a
+        reason (file not found, bad pairs or parameter, unreadable board).
+        """
+        return sense_pairs.report_sense_pairs(pcb_path, pairs, max_spacing_mm, parallel_tol_deg, min_parallel_fraction)
+
     _READ_ONLY_LOCAL = {
         "readOnlyHint": True,
         "destructiveHint": False,
@@ -1148,6 +1177,7 @@ def build(mcp: MCPServer) -> list[str]:
         report_track_bundles,
         find_zone_fill_pieces,
         find_track_detours,
+        report_sense_pairs,
         compare_spice_netlist,
     ]
     for tool_fn in tools:
