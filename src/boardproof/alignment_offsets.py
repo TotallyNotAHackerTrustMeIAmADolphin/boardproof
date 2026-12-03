@@ -36,8 +36,9 @@ NOT_CHECKED = [
     "Only vias and the pads of test-point footprints (reference TP<digit> or a library id naming TestPoint) are read; "
     "other pads are not.",
     "A neighbour is an item of the same kind within neighbour_max_mm; a via is not compared with a test point.",
-    "A track axis is a horizontal or vertical segment of the item's own net with an end inside the item (via size, pad "
-    "bounding circle); diagonal segments and arcs are not axes.",
+    "A track axis is a horizontal or vertical segment of the item's own net with an end inside the item (a via by its size; "
+    "a test-point pad by its copper on the segment's layer: its layers and its exact circle, oval, rect or roundrect outline "
+    "with its rotation; any other pad shape makes the result incomplete); diagonal segments and arcs are not axes.",
     "Not a verdict on the board and not verify_board.",
 ]
 
@@ -90,12 +91,13 @@ def find_alignment_offsets(
     try:
         root = write_layer.load(src)
         table = raw_geometry.net_table(root)
+        board_copper = raw_geometry.board_copper_layers(root)
     except Exception as exc:  # noqa: BLE001 - the message names the file or token
         return _error(f"could not read the board: {exc}")
 
     unreadable: list[str] = []
     items: list[dict] = []  # kind (via, tp), label, at, radius, net
-    segments: list[tuple[str, tuple[float, float], tuple[float, float]]] = []
+    segments: list[tuple[str, str, tuple[float, float], tuple[float, float]]] = []  # net, layer, start, end
     for node in root.children:
         if node.is_atom:
             continue
@@ -108,19 +110,21 @@ def find_alignment_offsets(
                 radius = raw_geometry.num(size.values[0], "size") / 2
                 items.append({"kind": "via", "label": f"via {net or '(no net)'} {_fmt(at)}", "at": at, "r": radius, "net": net})
             elif node.name == "segment":
-                segments.append((raw_geometry.net_name(node, table), _pt(node, "start"), _pt(node, "end")))
+                layer = node.find("layer")
+                if layer is None or not layer.values:
+                    raise raw_geometry.RawGeometryError("no (layer ...)")
+                segments.append((raw_geometry.net_name(node, table), str(layer.values[0]), _pt(node, "start"), _pt(node, "end")))
             elif node.name == "footprint" and _is_test_point(node):
                 ref = raw_geometry.reference_of(node) or "?"
                 fx, fy, fa = raw_geometry.at_of(node, f"footprint {ref}")
                 for pad in (c for c in node.children if not c.is_atom and c.name == "pad"):
                     number = next((str(c.value) for c in pad.children if c.is_atom), "")
                     what = f"{ref} pad {number or '?'}"
-                    lx, ly, _angle = raw_geometry.at_of(pad, what)
-                    w, h = _pt(pad, "size")
-                    at = raw_geometry.place((fx, fy), fa, (lx, ly))
+                    geometry = raw_geometry.read_pad(pad, (fx, fy), fa, f"footprint {ref}", board_copper)
+                    at = geometry.at_mm
                     net = raw_geometry.net_name(pad, table)
                     items.append({"kind": "tp", "label": f"{what} {net or '(no net)'} {_fmt(at)}", "at": at,
-                                  "r": math.hypot(w, h) / 2, "net": net})  # the pad bounding circle
+                                  "pad": geometry, "net": net})
         except raw_geometry.RawGeometryError as exc:
             unreadable.append(f"{node.name} {_uid(node)}: {exc}")
 
@@ -137,9 +141,19 @@ def find_alignment_offsets(
             continue
         add("neighbour", "x", abs(a["at"][0] - b["at"][0]), a, b["label"], b["at"])
         add("neighbour", "y", abs(a["at"][1] - b["at"][1]), a, b["label"], b["at"])
+    unproven: set[str] = set()  # test-point pads whose copper outline on a track's layer is not proven
+
+    def reaches(item: dict, layer: str, end: tuple[float, float]) -> bool:
+        if item["kind"] == "via":
+            return math.dist(end, item["at"]) <= item["r"]
+        covered = raw_geometry.pad_covers(item["pad"], layer, end)
+        if covered is None:
+            unproven.add(item["label"])
+        return bool(covered)
+
     for item in items:
-        for net, s, e in segments:
-            if net != item["net"] or min(math.dist(s, item["at"]), math.dist(e, item["at"])) > item["r"]:
+        for net, layer, s, e in segments:
+            if net != item["net"] or not (reaches(item, layer, s) or reaches(item, layer, e)):
                 continue
             label = f"track {net or '(no net)'} {_fmt(min(s, e))} -> {_fmt(max(s, e))}"
             if abs(s[1] - e[1]) <= _AXIS_EPS_MM and abs(s[0] - e[0]) > _AXIS_EPS_MM:
@@ -151,6 +165,9 @@ def find_alignment_offsets(
     findings.sort(key=lambda f: f["line"])
 
     reasons = [f"{len(unreadable)} item(s) could not be read (see unreadable)"] if unreadable else []
+    if unproven:
+        reasons.append(f"{len(unproven)} test-point pad(s) have a copper outline that is not proven on a track's layer "
+                       "(custom, trapezoid, chamfered, padstack or unresolved layers); their track axes are not read")
     if not items:
         status = "incomplete" if unreadable else "nothing_checked"
     elif findings:

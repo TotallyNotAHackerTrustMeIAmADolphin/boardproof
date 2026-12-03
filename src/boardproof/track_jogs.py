@@ -40,8 +40,10 @@ NOT_CHECKED = [
     "Only a three-segment sideways step (jog) or U-turn (hook) is read: a step made of more than one diagonal, or one with a "
     "via, pad, third segment or arc on a joint, is not. A run is cut at every such joint.",
     "Arcs are not analysed; an arc end ends a run (summary.arcs_not_checked), and a result with an arc and no finding is incomplete.",
-    "A track end that lands in the middle of another segment (a T junction without a shared end) is not a joint here. A pad is a "
-    "joint when the point lies inside its bounding circle (a custom pad by its size).",
+    "A track end that lands in the middle of another segment (a T junction without a shared end) is not a joint here. A pad cuts a "
+    "joint when its copper on the joint's layer covers the point: the pad's layers and its exact circle, oval, rect or "
+    "roundrect outline with its rotation. A pad of another shape (custom, trapezoid, chamfered, padstack roundrect) near "
+    "the joint also cuts it and makes the result incomplete.",
     "The offset is measured between the two parallel lines, not from track edges; width and clearance are not read.",
     "Not a verdict on the board and not verify_board.",
 ]
@@ -79,10 +81,11 @@ def _line(net: str, layer: str, kind: str, a: tuple[float, float], b: tuple[floa
     return f"{net or '(no net)'}\t{layer}\t{kind}\t{_fmt(a)} -> {_fmt(b)}\t{detail}"
 
 
-def _neighbour(point: tuple[float, float], me: int, joints: dict, blocked: set, pads: list) -> tuple[float, float] | None:
-    """The far end of the one other segment that meets segment ``me`` at ``point`` when nothing else does."""
+def _neighbour(point: tuple[float, float], me: int, joints: dict, blocked: set, on_pad: Any) -> tuple[float, float] | None:
+    """The far end of the one other segment that meets segment ``me`` at ``point`` when nothing else does.
+    ``on_pad(point)`` is True or None (not proven, counted by the caller) when a pad may be there: both cut."""
     here = joints[_key(point)]
-    if len(here) != 2 or _key(point) in blocked or any(math.dist(point, c) <= r for c, r in pads):
+    if len(here) != 2 or _key(point) in blocked or on_pad(point) is not False:
         return None
     other = [far for j, far in here if j != me]
     return other[0] if len(other) == 1 else None
@@ -113,7 +116,8 @@ def find_track_jogs(
     if not board_copper:
         return _error("the board has no (layers ...) table, so its copper layers are unknown")
     copper = {name for name, _user in board_copper}
-    pads = [(p.at_mm, max(p.size_mm) / 2) for fp in footprints for p in fp.pads]
+    pads = [p for fp in footprints for p in fp.pads]
+    unproven: set = set()  # (layer, joint key) where a pad of a shape not proven may cover the joint
 
     unreadable: list[str] = []
     segments: dict[tuple[str, str], list[tuple[tuple[float, float], tuple[float, float], str]]] = {}
@@ -174,7 +178,13 @@ def find_track_jogs(
                 findings.append({"net": net, "layer": layer, "kind": "off_angle", "from": list(lo), "to": list(hi), "uuids": [uid],
                                  "angle_deg": round(angle, 3), "off_grid_deg": round(off, 3), "length_mm": round(length, 4),
                                  "detail": f"angle {angle:.3f} deg, {off:.3f} deg off the 45 degree grid, length {length:.4f} mm"})
-            p0, q = _neighbour(a, i, joints, blocked, pads), _neighbour(b, i, joints, blocked, pads)
+            def on_pad(point: tuple[float, float], layer: str = layer) -> bool | None:
+                covered = raw_geometry.pads_cover(pads, layer, point)
+                if covered is None:
+                    unproven.add((layer, _key(point)))
+                return covered
+
+            p0, q = _neighbour(a, i, joints, blocked, on_pad), _neighbour(b, i, joints, blocked, on_pad)
             if p0 is None or q is None:
                 continue
             d1, d3 = (a[0] - p0[0], a[1] - p0[1]), (q[0] - b[0], q[1] - b[1])
@@ -198,6 +208,9 @@ def find_track_jogs(
         reasons.append(f"{arcs} arc(s) are not analysed (a curve has no direction); jogs made with an arc are not found")
     if unknown:
         reasons.append(f"net(s) not on the board: {unknown}")
+    if unproven:
+        reasons.append(f"{len(unproven)} joint(s) lie near a pad whose copper outline on that layer is not proven "
+                       "(custom, trapezoid, chamfered, padstack or unresolved layers); each is cut, so a jog there is not found")
     if not net_layers:
         status = "incomplete" if unreadable else "nothing_checked"
     elif findings:

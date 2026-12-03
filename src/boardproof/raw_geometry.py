@@ -89,6 +89,9 @@ class PadGeometry:
     remove_unused_layers: bool = False  # (remove_unused_layers yes); a bare token means yes
     keep_end_layers: bool = False  # (keep_end_layers yes): F.Cu and B.Cu stay flashed
     zone_layer_connections: tuple[str, ...] = ()  # layers a zone connects it on, as stored
+    rratio: float = 0.25  # the pad's own (roundrect_rratio r); KiCad's default when absent
+    chamfered: bool = False  # the pad has (chamfer_ratio ...) or (chamfer ...): its outline is not a plain roundrect
+    offset_mm: Point = (0.0, 0.0)  # (drill (offset x y)): the copper centre is (at) plus this, turned with the pad
 
     def copper_on(self, layer: str) -> PadCopper:
         """The pad's copper shape and size on the copper ``layer`` (a canonical name: "F.Cu",
@@ -352,7 +355,78 @@ def _pad(pad: Any, fp_at: Point, fp_angle: float, owner: str,
         remove_unused_layers=_yes_no(pad, "remove_unused_layers", what),
         keep_end_layers=_yes_no(pad, "keep_end_layers", what),
         zone_layer_connections=_strings(pad, "zone_layer_connections"),
+        rratio=_rratio(pad, what),
+        chamfered=any(not c.is_atom and c.name in ("chamfer", "chamfer_ratio") for c in pad.children),
+        offset_mm=_drill_offset(pad, what),
     )
+
+
+def read_pad(pad: Any, fp_at: Point, fp_angle: float, owner: str,
+             board_copper: tuple[tuple[str, str], ...] | None) -> PadGeometry:
+    """One raw ``(pad ...)`` node of a footprint placed at ``fp_at``/``fp_angle``, as ``read_footprints`` reads it."""
+    return _pad(pad, fp_at, fp_angle, owner, board_copper)
+
+
+def _rratio(pad: Any, what: str) -> float:
+    node = pad.find("roundrect_rratio")
+    return num(node.values[0], f"{what} roundrect_rratio") if node is not None and node.values else 0.25
+
+
+def _drill_offset(pad: Any, what: str) -> Point:
+    drill = pad.find("drill")
+    offset = drill.find("offset") if drill is not None else None
+    if offset is None or len(offset.values) < 2:
+        return (0.0, 0.0)
+    return (num(offset.values[0], f"{what} drill offset"), num(offset.values[1], f"{what} drill offset"))
+
+
+def pad_covers(pad: PadGeometry, layer: str, point: Point) -> bool | None:
+    """Whether ``point`` (page frame) on copper ``layer`` lies on the pad's copper, edge included.
+
+    False when the pad's ``(layers ...)`` does not put it on ``layer`` or the point is outside even the pad's
+    bounding circle; True or False from the exact outline of a circle, oval, rect or roundrect (its rratio), turned
+    by the pad's board-absolute angle about its copper centre (``(at)`` plus the drill offset). None (not proven)
+    for any other shape (custom, trapezoid, a chamfered rect), a padstack roundrect (its per-layer ratio is not
+    read), and every case ``copper_on`` refuses (np_thru_hole, remove_unused_layers, an unresolved layer)."""
+    cos, sin = angle_cos_sin(pad.angle_deg)
+    cx, cy = place(pad.at_mm, pad.angle_deg, pad.offset_mm)
+    dx, dy = point[0] - cx, point[1] - cy
+    lx, ly = dx * cos - dy * sin, dx * sin + dy * cos  # the inverse of place's rotation
+    box = pad.custom_box or (0.0, 0.0, 0.0, 0.0)
+    reach = max([math.hypot(*c.size_mm) / 2 for c in pad.copper]
+                + [math.hypot(box[i], box[j]) for i in (0, 2) for j in (1, 3)])
+    if math.hypot(lx, ly) > reach + _EDGE_EPS_MM:
+        return False
+    try:
+        if layer not in pad._on_copper("pad"):
+            return False
+        copper = pad.copper_on(layer)
+    except RawGeometryError:
+        return None
+    w, h = copper.size_mm
+    if copper.shape == "circle":
+        return math.hypot(lx, ly) <= w / 2 + _EDGE_EPS_MM
+    if pad.chamfered and copper.shape == "roundrect":
+        return None
+    if copper.shape == "rect":
+        r = 0.0
+    elif copper.shape == "oval":
+        r = min(w, h) / 2
+    elif copper.shape == "roundrect" and copper.layer == "F.Cu":
+        r = min(max(pad.rratio, 0.0), 0.5) * min(w, h)
+    else:
+        return None
+    ex, ey = max(abs(lx) - (w / 2 - r), 0.0), max(abs(ly) - (h / 2 - r), 0.0)
+    return math.hypot(ex, ey) <= r + _EDGE_EPS_MM
+
+
+_EDGE_EPS_MM = 1e-6
+
+
+def pads_cover(pads: list[PadGeometry], layer: str, point: Point) -> bool | None:
+    """True when any pad covers ``point`` on ``layer``; None when none does but one is not proven; else False."""
+    seen = [pad_covers(p, layer, point) for p in pads]
+    return True if True in seen else None if None in seen else False
 
 
 def _strings(node: Any, name: str) -> tuple[str, ...]:

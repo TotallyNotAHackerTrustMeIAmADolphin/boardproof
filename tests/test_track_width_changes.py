@@ -161,3 +161,30 @@ def test_a_joint_inside_the_long_half_of_a_rectangular_pad_is_cut(tmp_path: Path
 def test_a_segment_and_its_reverse_with_another_width_do_not_raise(tmp_path: Path) -> None:
     report = find(board(tmp_path, seg(140, 80, 145, 80, 0.25), seg(145, 80, 140, 80, 0.45)))
     assert report["status"] == "none_found" and report["findings"] == []
+
+
+def _change_at(x: float, y: float, layer: str = "F.Cu") -> tuple[str, ...]:
+    return (seg(x - 5, y, x, y, 0.25, layer), seg(x, y, x + 5, y, 0.45, layer))
+
+
+def test_a_pad_cuts_a_joint_only_on_its_own_layers(tmp_path: Path) -> None:
+    # R1 pad 1: smd roundrect 1.0 x 1.3 at (147.5, 85.5) on F.Cu only (issue 315)
+    assert find(board(tmp_path / "f", *_change_at(147.5, 85.5)))["status"] == "none_found"
+    assert find(board(tmp_path / "b", *_change_at(147.5, 85.5, "B.Cu")))["summary"]["width_changes"] == 1
+
+
+def test_a_pad_cuts_a_joint_by_its_real_outline_not_a_circle(tmp_path: Path) -> None:
+    # beside R1 pad 1 (half width 0.5) but inside the old 0.65 mm circle: a width change
+    assert find(board(tmp_path / "r", *_change_at(148.05, 85.5)))["summary"]["width_changes"] == 1
+    # J1 pad 1: rect 1.7 at (141, 86.23); its corner is outside the old 0.85 mm circle but on the pad: cut
+    assert find(board(tmp_path / "j", *_change_at(141.8, 87.03)))["status"] == "none_found"
+
+
+def test_a_joint_near_a_pad_of_unproven_shape_is_cut_and_incomplete(tmp_path: Path) -> None:
+    fp = ('(footprint "X:Y" (layer "F.Cu") (uuid "00000000-0000-4000-8000-00000000abcd") (at 160 90 0) '
+          '(pad "1" smd custom (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "VCC") '
+          '(uuid "00000000-0000-4000-8000-00000000abce")))')
+    report = find(board(tmp_path, fp, *_change_at(160.2, 90.1)))
+    assert report["status"] == "incomplete" and report["findings"] == []
+    assert any("not proven" in r for r in report["incomplete_reasons"])
+    assert find(board(tmp_path / "far", fp, *_change_at(170, 90.1)))["status"] == "findings"

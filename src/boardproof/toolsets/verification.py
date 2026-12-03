@@ -932,7 +932,8 @@ def build(mcp: MCPServer) -> list[str]:
         are parallel and point the same way, the middle one is not parallel, and the sideways offset is below jog_max_mm (default
         1.0); a hook is the same with the third pointing back; off_angle is a segment not at a multiple of 45 degrees within
         angle_tol_deg (default 0.5); zero_length is a segment under 1 micrometre. A joint with a via, a pad, a third segment or an
-        arc ends the run. Each finding has net, layer, kind, from and to (the middle or the off-angle segment's ends, page frame mm), uuids and
+        arc ends the run. A pad is on a joint when its copper on that layer covers it (the pad's layers and its exact circle, oval,
+        rect or roundrect outline, rotated); a pad of another shape near a joint also ends the run and makes the result incomplete. Each finding has net, layer, kind, from and to (the middle or the off-angle segment's ends, page frame mm), uuids and
         offset_mm or angle_deg. lines is the same list as one text line per finding, tab separated, sorted, with no uuid and no
         file order in it, so the lines of two stages diff. nets omitted: every net.
 
@@ -957,7 +958,9 @@ def build(mcp: MCPServer) -> list[str]:
         Routers leave pieces of odd width that DRC does not report. From the raw (segment) tokens: a width change is a joint where
         exactly two segments of one net and layer meet end to end with nothing else there (no third segment end or segment passing
         through it, no via of the net, no pad, no arc end), the joint lies between the two outer ends and at most straight_tol_mm
-        (default 0.001, at most 0.5) off the line through them, and the widths differ. Each finding has net, layer, joint (page frame
+        (default 0.001, at most 0.5) off the line through them, and the widths differ. A pad is at the joint when its copper on
+        that layer covers it (its layers and exact circle, oval, rect or roundrect outline, rotated); a pad of another shape there
+        also cuts the joint and makes the result incomplete. Each finding has net, layer, joint (page frame
         mm), widths_mm and lengths_mm (both pieces, ordered from the outer end with the smaller coordinates) and offset_mm. lines is
         the same list as one tab-separated text line per finding, sorted, with no uuid and no file order in it. nets omitted: every net.
 
@@ -1016,7 +1019,9 @@ def build(mcp: MCPServer) -> list[str]:
 
         A line is the same x (axis x, a column) or the same y (axis y, a row) as a neighbour of the same kind (via with via,
         test-point pad with test-point pad, centres within neighbour_max_mm, default 3.0), or the axis of a horizontal or
-        vertical segment of the item's own net that ends on the item. An item is listed when its offset from that line is above
+        vertical segment of the item's own net that ends on the item (a via by its size; a test-point pad by its copper on the
+        segment's layer: its layers and exact circle, oval, rect or roundrect outline, rotated; another pad shape makes the result
+        incomplete). An item is listed when its offset from that line is above
         floor_mm (default 0.001; below it the item counts as aligned) and at most tol_mm (default 0.15). From the raw via, segment
         and pad tokens; pad positions use the footprint's raw (at) and rotation. A test point is a footprint with reference TP
         followed by a digit, or a library id naming TestPoint. Each finding has kind (neighbour or track), axis, offset_mm, item and

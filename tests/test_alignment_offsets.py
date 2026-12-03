@@ -214,3 +214,29 @@ def test_pic_programmer_matches_raw_via_tokens(kicad_demos_dir: Path) -> None:
             assert f["item_at"] in [list(p) for p in raw] and f["other_at"] in [list(p) for p in raw]
             i = 0 if f["axis"] == "x" else 1
             assert abs(abs(f["item_at"][i] - f["other_at"][i]) - f["offset_mm"]) < 1e-9
+
+
+def _seg_on(x1, y1, x2, y2, layer) -> str:
+    return f'(segment (start {x1} {y1}) (end {x2} {y2}) (width 0.25) (layer "{layer}") (net 1) {_uuid()})'
+
+
+def test_a_test_point_pad_reaches_only_tracks_on_its_own_layers(tmp_path: Path) -> None:
+    # issue 315: the pad is on F.Cu only, so a B.Cu track ending over it is not its axis
+    assert find(board(tmp_path / "f", tp("TP1", 150, 86), _seg_on(150.1, 86, 150.1, 95, "F.Cu")))["summary"]["track"] == 1
+    assert find(board(tmp_path / "b", tp("TP1", 150, 86), _seg_on(150.1, 86, 150.1, 95, "B.Cu")))["status"] == "none_found"
+
+
+def test_a_track_end_off_a_round_pad_but_inside_its_bounding_circle_does_not_reach_it(tmp_path: Path) -> None:
+    # 1 mm circle at (150, 86): (150.45, 86.45) is 0.636 mm away, inside the old 0.707 mm circle, off the 0.5 mm pad
+    assert find(board(tmp_path, tp("TP1", 150, 86), seg(150.45, 86.45, 150.45, 95)), tol_mm=0.5)["status"] == "none_found"
+
+
+def test_a_test_point_pad_of_unproven_shape_makes_it_incomplete(tmp_path: Path) -> None:
+    report = find(board(tmp_path, tp("TP1", 150, 86, shape="custom"), seg(150.1, 86, 150.1, 95)))
+    assert report["status"] == "incomplete" and any("not proven" in r for r in report["incomplete_reasons"])
+
+
+def test_a_segment_without_a_layer_is_unreadable(tmp_path: Path) -> None:
+    nolayer = f'(segment (start 150.1 86) (end 150.1 95) (width 0.25) (net 1) {_uuid()})'
+    report = find(board(tmp_path, tp("TP1", 150, 86), nolayer))
+    assert report["status"] == "incomplete" and len(report["unreadable"]) == 1 and "layer" in report["unreadable"][0]

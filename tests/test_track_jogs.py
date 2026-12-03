@@ -223,3 +223,31 @@ def test_an_offset_equal_to_the_threshold_is_not_a_jog(tmp_path: Path) -> None:
     pcb = board(tmp_path, *JOG)
     assert find(pcb, jog_max_mm=0.5)["status"] == "none_found"
     assert find(pcb, jog_max_mm=0.5001)["status"] == "findings"
+
+
+def _jog_at(x: float, y: float, layer: str = "F.Cu") -> tuple[str, ...]:
+    return (seg(x - 5, y, x, y, layer), seg(x, y, x + 0.5, y + 0.5, layer), seg(x + 0.5, y + 0.5, x + 5, y + 0.5, layer))
+
+
+def test_a_pad_cuts_a_joint_only_on_its_own_layers(tmp_path: Path) -> None:
+    # R1 pad 1: smd roundrect 1.0 x 1.3 at (147.5, 85.5) on F.Cu only (issue 315)
+    assert find(board(tmp_path / "f", *_jog_at(147.5, 85.5)))["status"] == "none_found"
+    report = find(board(tmp_path / "b", *_jog_at(147.5, 85.5, "B.Cu")))
+    assert report["status"] == "findings" and report["summary"]["jog"] == 1
+
+
+def test_a_pad_cuts_a_joint_by_its_real_outline_not_a_circle(tmp_path: Path) -> None:
+    # beside R1 pad 1 (half width 0.5) but inside the old 0.65 mm circle: not on the pad, so a jog
+    assert find(board(tmp_path / "r", *_jog_at(148.05, 85.5)))["summary"]["jog"] == 1
+    # J1 pad 1: rect 1.7 at (141, 86.23); its corner is outside the old 0.85 mm circle but on the pad: cut
+    assert find(board(tmp_path / "j", *_jog_at(141.8, 87.03)))["status"] == "none_found"
+
+
+def test_a_joint_near_a_pad_of_unproven_shape_is_cut_and_incomplete(tmp_path: Path) -> None:
+    fp = ('(footprint "X:Y" (layer "F.Cu") (uuid "00000000-0000-4000-8000-00000000abcd") (at 160 90 0) '
+          '(pad "1" smd trapezoid (at 0 0) (size 2 1) (rect_delta 0.2 0) (layers "F.Cu") (net 1 "VCC") '
+          '(uuid "00000000-0000-4000-8000-00000000abce")))')
+    report = find(board(tmp_path, fp, *_jog_at(160.2, 90.1)))
+    assert report["status"] == "incomplete" and report["findings"] == []
+    assert any("not proven" in r for r in report["incomplete_reasons"])
+    assert find(board(tmp_path / "far", fp, *_jog_at(170, 90.1)))["status"] == "findings"

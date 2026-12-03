@@ -29,7 +29,9 @@ TOUCH_MM = 0.002  # a segment interior this close to a joint is a T junction the
 SAME_WIDTH_MM = 1e-6
 
 NOT_CHECKED = [
-    "Only a joint of exactly two segments is read; a joint with a via, pad, arc end, third segment or a segment passing through it is not.",
+    "Only a joint of exactly two segments is read; a joint with a via, pad, arc end, third segment or a segment passing through it is not. "
+    "A pad is there when its copper on the joint's layer covers the joint (its layers and its exact circle, oval, rect or roundrect "
+    "outline with its rotation); a pad of another shape near the joint also cuts it and makes the result incomplete.",
     "A joint more than straight_tol_mm off the line through the two outer ends is not listed (a bend, not a straight run); "
     "raise straight_tol_mm (at most 0.5) to list near-straight joints.",
     "Arcs are not analysed; an arc end cuts a joint (summary.arcs_not_checked), and a result with an arc and no finding is incomplete.",
@@ -67,7 +69,8 @@ def find_track_width_changes(
     if not board_copper:
         return _error("the board has no (layers ...) table, so its copper layers are unknown")
     copper = {name for name, _user in board_copper}
-    pads = [(p.at_mm, max(p.size_mm) / 2) for fp in footprints for p in fp.pads]
+    pads = [p for fp in footprints for p in fp.pads]
+    unproven = 0  # joints cut because a pad there has a copper outline that is not proven
 
     unreadable: list[str] = []
     segments: dict[tuple[str, str], list[tuple[tuple[float, float], tuple[float, float], float]]] = {}
@@ -120,7 +123,7 @@ def find_track_width_changes(
                 continue
             (i, q, p), (j, _q2, r) = here
             wi, wj = items[i][2], items[j][2]
-            if abs(wi - wj) <= SAME_WIDTH_MM or any(math.dist(q, c) <= rad for c, rad in pads):
+            if abs(wi - wj) <= SAME_WIDTH_MM:
                 continue
             span = math.dist(p, r)
             if span == 0:
@@ -130,6 +133,10 @@ def find_track_width_changes(
             if not 0.0 < t < 1.0 or off > straight_tol_mm:
                 continue
             if any(_dist_to_segment(q, a, b) < TOUCH_MM for k, (a, b, _w) in enumerate(items) if k not in (i, j)):
+                continue
+            covered = raw_geometry.pads_cover(pads, layer, q)
+            if covered is not False:
+                unproven += covered is None
                 continue
             pieces = sorted([(p, wi, math.dist(p, q)), (r, wj, math.dist(r, q))])  # from the smaller outer end: direction-free
             widths, lengths = [round(x[1], 6) for x in pieces], [round(x[2], 6) for x in pieces]
@@ -146,6 +153,9 @@ def find_track_width_changes(
         reasons.append(f"{arcs} arc(s) are not analysed; a width change at an arc is not found")
     if unknown:
         reasons.append(f"net(s) not on the board: {unknown}")
+    if unproven:
+        reasons.append(f"{unproven} width change joint(s) lie near a pad whose copper outline on that layer is not proven "
+                       "(custom, trapezoid, chamfered, padstack or unresolved layers); each is cut, so it is not listed")
     if not net_layers:
         status = "incomplete" if unreadable else "nothing_checked"
     elif findings:
