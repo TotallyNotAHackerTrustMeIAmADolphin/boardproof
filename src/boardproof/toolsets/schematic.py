@@ -3596,7 +3596,7 @@ def build(mcp: MCPServer) -> list[str]:
         reading the copy of the other unit, so the netlist may not follow the edit, and the call is then refused
         (write_not_verified, the sheet unchanged); it risks a refusal, not a silent edit that has no effect. A value is a
         string (numbers are not converted). A property is only a field: one named "dnp" or "in_bom" becomes a netlist field and does not set the real
-        flag of the symbol. Setting a property the symbol has changes only its value text
+        flag of the symbol (set_symbol_flags sets in_bom, dnp and on_board). Setting a property the symbol has changes only its value text
         (and its hidden flag when `hidden` is given); its position, font and place in the symbol stay as they
         are. Setting a property the symbol lacks adds it after the last one, at the symbol's own (at) with
         angle 0, hidden unless `hidden` is false; a shown new field sits on the symbol's origin, so move it
@@ -3643,6 +3643,57 @@ def build(mcp: MCPServer) -> list[str]:
         from boardproof import sheet_editing
 
         return sheet_editing.set_properties(sch_path, items, root_sch, allow_connectivity_change=allow_connectivity_change, dry_run=dry_run,
+                                            standalone=standalone)
+
+    def set_symbol_flags(
+        sch_path: str, items: list[dict], allow_connectivity_change: bool = False, dry_run: bool = False,
+        root_sch: str | None = None, standalone: bool = False,
+    ) -> dict:
+        """Set the real flags in_bom, dnp and on_board of placed symbols in one call, and report the previous values.
+        set_properties cannot do this: a field named dnp or in_bom only becomes a netlist field. Use it, for example, for a
+        net-tie symbol whose library footprint has exclude_from_bom (KiCad's parity check then reports "exclude from BOM
+        differs"): in_bom false.
+
+        items: a list of objects `{reference | uuid, in_bom?, dnp?, on_board?}`; exactly one of reference (exact text) and uuid
+        picks the symbol, and at least one flag is given as true or false (a string such as "yes" is invalid_spec).
+        in_bom false keeps the part out of the BOM, dnp true marks it do-not-populate, on_board false keeps it out of the
+        netlist and the board. exclude_from_sim is not offered (no kicad-cli netlist field shows it, so the write could not be
+        read back; invalid_spec). The flags belong to the whole part: the units of a multi-unit part (same reference and
+        lib_id, different unit numbers) are set together, whichever unit's uuid or the reference is given, because KiCad
+        reads one unit's copy; every unit is listed with its uuid and unit. Several symbols that share a reference but are not
+        units of one part are refused (ambiguous_reference, naming their uuids; pick one by uuid), a part with units on more
+        than one sheet of the project is refused (part_spans_sheets), and the sheet must be tied to one readable project
+        (root_sch, or the one project within 12 folders above; otherwise root_not_found) unless standalone true (not with
+        root_sch) says units on other sheets are not checked (the result then carries part_checked_standalone). Power symbols
+        (a Reference starting with #) are refused (power_symbol_flags): they are not in the netlist. A call that would change
+        in_bom or dnp of a symbol that ends off-board is refused (flag_not_verifiable): the netlist then holds no component
+        to show it; set those flags while it is on the board. A symbol without the flag's node (an older sheet format) is
+        refused (flag_node_missing) when the call would have to add it; a flag that already has the asked value is reported
+        `unchanged`, and when nothing changes the file is not written.
+
+        on_board false removes the component and its pins from the netlist, so the nets change: that is refused with
+        connectivity_changed unless allow_connectivity_change is true. in_bom and dnp never change a net. The netlist of the
+        edited project (kicad-cli, scratch copy) must show every asked flag, found by the reference of the instance data of
+        each sheet use: in_bom false as exclude_from_bom, dnp true as dnp, on_board false as no component; a mismatch, or a
+        reference that is not exactly one component, is refused (write_not_verified, check netlist_follows_flags, the sheet
+        unchanged). A staged check confirms that every node the call did not select is unchanged, and the written file is read
+        back and compared. Everything else of the symbol (fields, position, pins, instance data) stays as it is.
+
+        dry_run true computes and returns everything (would_update) and writes nothing; the real call (dry_run false) writes.
+        Returns updated: per symbol (a multi-unit part: per unit) its reference, uuid, unit and per asked flag previous, value and
+        action (changed, unchanged); count, connectivity and written. A flag node that is absent reads as KiCad's default
+        (in_bom true, on_board true, dnp false).
+
+        Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file it would write; close
+        the file in KiCad, then retry.
+
+        A sheet that was in another layout than KiCad's is laid out in KiCad's layout as a whole by its first write; the
+        result of that write then carries layout_normalised: true and normalised_lines: N (the lines that changed, a
+        count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
+        """
+        from boardproof import sheet_flags
+
+        return sheet_flags.set_symbol_flags(sch_path, items, root_sch, allow_connectivity_change=allow_connectivity_change, dry_run=dry_run,
                                             standalone=standalone)
 
     def rename_net(

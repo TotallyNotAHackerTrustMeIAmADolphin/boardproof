@@ -665,8 +665,9 @@ def read_nets(tree: sheet_tree.SheetTree, sheet: Path, replacement: SExp | None,
 
 
 def _components_of(parsed: SExp) -> list[dict[str, Any]]:
-    """The components of a parsed kicad-cli netlist: ``ref``, ``value`` and ``fields`` (name -> value; KiCad lists
-    every property but Reference and Value there, Footprint, Datasheet and Description included)."""
+    """The components of a parsed kicad-cli netlist: ``ref``, ``value``, ``fields`` (name -> value; KiCad lists
+    every property but Reference and Value there, Footprint, Datasheet and Description included) and ``properties``
+    (the names of the component's flag properties, ``exclude_from_bom`` and ``dnp``, which carry no value)."""
     def text(node: SExp, tag: str) -> str:
         found = node.find_children(tag)
         return str(found[0].children[0].value) if found and found[0].children else ""
@@ -679,7 +680,10 @@ def _components_of(parsed: SExp) -> list[dict[str, Any]]:
                 for fld in group.find_children("field"):
                     atoms = [v for v in fld.values if isinstance(v, (str, int, float))]
                     fields[text(fld, "name")] = str(atoms[0]) if atoms else ""
-            out.append({"ref": text(comp, "ref"), "value": text(comp, "value"), "fields": fields})
+            # ``properties``: the flags, the (property (name X)) nodes with no (value ..); a custom field of the same name
+            # (a field "dnp") is also a (property (name "dnp") (value ..)) node and is no flag (measured, issue 273)
+            flags = [text(p, "name") for p in comp.find_children("property") if not p.find_children("value")]
+            out.append({"ref": text(comp, "ref"), "value": text(comp, "value"), "fields": fields, "properties": flags})
     return out
 
 

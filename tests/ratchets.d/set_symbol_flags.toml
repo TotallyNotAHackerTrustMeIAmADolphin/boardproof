@@ -1,0 +1,9 @@
+[writing_tool.set_symbol_flags]
+self_check = "reload-verify"
+note = "Issue 273: sheet_flags.set_symbol_flags changes only the (in_bom ..), (dnp ..) and (on_board ..) nodes of the selected symbols (every unit of a part) on a copy of the sheet's tree in memory through write_layer.set_symbol, runs the shared sheet_editing.run pipeline (staged check that every node it did not select is unchanged, kicad-cli netlist before and after on scratch copies with connectivity_changed unless allowed, the netlist must show each asked flag as exclude_from_bom, dnp or no component), and only then saves through write_layer.save, whose verify reloads the temporary sibling and compares it with the serialised tree before os.replace."
+proof = [
+    "tests/test_set_symbol_flags.py::test_set_symbol_flags_corrupted_write_is_refused",
+    "tests/test_set_symbol_flags.py::test_the_staged_check_fires_when_a_flag_edit_touches_an_unselected_symbol",
+    "tests/test_set_symbol_flags.py::test_the_netlist_comparison_fires_when_a_flag_edit_changes_connectivity",
+    "tests/test_set_symbol_flags.py::test_the_netlist_check_fires_when_in_bom_is_not_followed",
+]

@@ -2055,6 +2055,13 @@ note = "An existing target holding the bytes b'old' so save_bytes' verify-before
 
 
 [[test_kicad_fault_call]]
+file = "test_set_symbol_flags.py"
+function = "test_a_broken_child_sheet_file_refuses_and_never_falls_back_to_one_sheet"
+kind = "rewrite_bytes"
+code = '''faults.rewrite_bytes(child, lambda data: data[:30])'''
+note = "Issue 273: a child sheet cut off after 30 bytes, which cannot be parsed: set_symbol_flags on the root must refuse (the tree does not read whole) and never fall back to checking one sheet."
+
+[[test_kicad_fault_call]]
 file = "test_manufacturability_floor.py"
 function = "test_unparsable_board_file_is_partial_never_ok"
 kind = "rewrite_bytes"
