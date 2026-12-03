@@ -663,8 +663,9 @@ def test_a_child_more_than_twelve_levels_below_its_project_is_refused_without_th
     assert _all_bytes(root.parent) == before
     assert tools["set_properties"](str(child), [{"reference": "U1", "set": {"Value": "XVAL"}}], root_sch=str(root))["code"] == "part_spans_sheets"
     opted = tools["set_properties"](str(child), [{"reference": "U1", "set": {"Value": "XVAL"}}], standalone=True)
-    assert opted["ok"] is True and opted["part_checked_standalone"] is True, opted
-    assert "units on other sheets were not checked" in opted["note"] and "12 levels" in opted["note"], opted
+    # issue 291: the lone child's instance paths match no sheet use of its own tree, so nothing can be read back: refused, not ok unchecked
+    assert opted["ok"] is False and opted["code"] == "write_not_verified" and "matches no sheet use" in opted["reason"], opted
+    assert _all_bytes(root.parent) == before
 
 
 def test_a_project_whose_kicad_pro_is_missing_is_not_provable_and_is_refused(tmp_path, tools):
@@ -676,7 +677,8 @@ def test_a_project_whose_kicad_pro_is_missing_is_not_provable_and_is_refused(tmp
     assert _all_bytes(root.parent) == before
     assert tools["set_properties"](str(child), [{"reference": "U1", "set": {"Value": "X"}}], root_sch=str(root))["code"] == "part_spans_sheets"
     opted = tools["set_properties"](str(child), [{"reference": "U1", "set": {"Value": "XVAL"}}], standalone=True)
-    assert opted["ok"] is True and opted["part_checked_standalone"] is True and "were not checked" in opted["note"], opted
+    assert opted["ok"] is False and opted["code"] == "write_not_verified" and "matches no sheet use" in opted["reason"], opted  # issue 291
+    assert _all_bytes(root.parent) == before
 
 
 def test_standalone_cannot_be_combined_with_a_root_sheet_and_must_be_a_boolean(tmp_path, tools):
@@ -1021,3 +1023,27 @@ def test_the_reason_names_the_cause_by_class(sheet, tools, monkeypatch):
     _refused_by_the_netlist(expanded, "text variable")
     tilde = tools["set_properties"](str(sheet), [{"reference": "R2", "set": {"Datasheet": "~", "LCSC": "C2"}}])  # something else changes, so the netlist is looked at
     _refused_by_the_netlist(tilde, "Datasheet", "placeholder ~")
+
+
+# --------------------------------------------------------------------------- issue 291: no instance record, no ok
+
+
+def test_a_symbol_whose_instance_path_matches_no_sheet_use_is_refused_not_ok_unchecked(sheet, tools):
+    root = _root(sheet)
+    node = next(n for n in root.children if not n.is_atom and n.name == "symbol" and sheet_editing._ref(n) == "R1")
+    path = node.find_children("instances")[0].find_children("project")[0].find_children("path")[0]
+    write_layer.set_string(path, 0, "/deadbeef-0000-0000-0000-000000000000")
+    write_layer.save(root, sheet)
+    before = _bytes(sheet)
+    result = tools["set_properties"](str(sheet), [{"reference": "R1", "set": {"LCSC": "C1"}}])
+    assert result["ok"] is False and result["code"] == "write_not_verified" and result["check"] == "netlist_follows_edit", result
+    assert "matches no sheet use" in result["reason"] and "nothing was written" in result["reason"]
+    assert result["causes"] == ["instance"], result
+    assert _bytes(sheet) == before
+
+
+def test_the_edit_netlist_check_refuses_a_symbol_with_no_instance_record_at_all():
+    check = sheet_editing._netlist_follows([{"uuid": "u1", "set": {"LCSC": "C1"}, "remove": []}], {})
+    with pytest.raises(sheet_authoring.SheetAuthoringError) as caught:
+        check([{"ref": "R1", "value": "", "fields": {"LCSC": "C1"}}])
+    assert caught.value.code == "write_not_verified" and "no instance" in str(caught.value)

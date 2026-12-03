@@ -2244,6 +2244,7 @@ _STANDARD_FIELDS = ("Footprint", "Datasheet", "Description")
 _CAUSES = {
     "count": "the reference is not exactly one component in the netlist (a duplicate or unannotated reference that the netlist keeps once, "
              "or a symbol that the netlist leaves out, for example a lib_name without a library symbol)",
+    "instance": "an instance path of the symbol matches no sheet use (stale, unproven or missing), so no netlist component can be read back; annotate in KiCad, or pass root_sch",
     "space": "KiCad trims white space at the ends of Value, Datasheet, Description and Footprint",
     "variable": "KiCad expands a text variable such as ${REFERENCE} in the netlist",
     "tilde": "KiCad reads the placeholder ~ as an empty field in a sheet file below file version 20250318 (from 20250318 on ~ stays literal text)",
@@ -2277,6 +2278,20 @@ def _root_version(root: SExp) -> int | None:
         return None
 
 
+def unreadable_instance_problem(uuid: str, records: dict[str, list[dict]]) -> str | None:
+    """Why no netlist component can be proven for the symbol ``uuid``, or None (issues 273 and 291; shared by the staged netlist checks).
+
+    No instance path of the symbol resolves to a sheet use: nothing can be read back. A stale or unproven instance path
+    makes the record's reference a guess, so the read-back is not proven either."""
+    recs = records.get(uuid)
+    if not recs:
+        return f"{uuid}: no instance of this symbol on the sheet tree (its instance path matches no sheet use), nothing to read back"
+    if any(r.get("stale_only") == "yes" or r.get("unproven_paths") for r in recs):
+        return (f"{uuid}: it has an instance path that matches no sheet use (stale or unproven), so the read-back "
+                "of its netlist component is not proven")
+    return None
+
+
 def _netlist_follows(expected: list[dict], records: dict[str, list[dict]], version: int | None = None):
     """The staged-netlist check (issue 120): kicad-cli's netlist of the edited project must carry the fields the call asked for.
 
@@ -2294,7 +2309,12 @@ def _netlist_follows(expected: list[dict], records: dict[str, list[dict]], versi
         problems: list[str] = []
         causes: list[str] = []
         for item in expected:
-            for record in records.get(item["uuid"], []):
+            unproven = unreadable_instance_problem(item["uuid"], records)
+            if unproven:
+                problems.append(unproven)
+                causes.append("instance")
+                continue
+            for record in records[item["uuid"]]:
                 ref = record["ref"]
                 if ref.startswith("#") or record.get("on_board") == "no":
                     continue

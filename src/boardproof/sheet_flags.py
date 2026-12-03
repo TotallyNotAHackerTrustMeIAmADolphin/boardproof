@@ -86,13 +86,9 @@ def _netlist_follows(expected: list[dict], records: dict[str, list[dict]]):
             by_ref.setdefault(comp["ref"], []).append(comp)
         problems: list[str] = []
         for item in expected:
-            if not records.get(item["uuid"]):  # no instance path of the symbol resolves: no netlist component can be read back
-                problems.append(f"{item['uuid']}: no instance of this symbol on the sheet tree (its instance path matches no sheet use), nothing to read back")
-                continue
-            guessed = [r for r in records[item["uuid"]] if r.get("stale_only") == "yes" or r.get("unproven_paths")]
-            if guessed:  # a stale path makes the record's reference the Reference text, a guess; an unproven path leaves the instance data unclear
-                problems.append(f"{item['uuid']}: it has an instance path that matches no sheet use (stale or unproven), so the read-back "
-                                "of its netlist component is not proven")
+            unproven = se.unreadable_instance_problem(item["uuid"], records)
+            if unproven:
+                problems.append(unproven)
                 continue
             for record in records[item["uuid"]]:
                 ref = record["ref"]
