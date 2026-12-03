@@ -867,6 +867,17 @@ proof = [
 ]
 note = "Issue 250; reload checks that the library footprints and the placed copies changed only in their courtyard items, every other board node is unchanged and each rewritten footprint now encloses its pads."
 
+[writing_tool.confirm_library_footprint_update]
+self_check = "reload-verify"
+proof = [
+    "tests/test_footprint_library_update.py::test_a_lost_net_is_caught",
+    "tests/test_footprint_library_update.py::test_a_moved_footprint_is_caught_as_a_changed_node_outside_the_classes",
+    "tests/test_footprint_library_update.py::test_a_pad_missing_after_the_write_is_caught_by_the_library_comparison",
+    "tests/test_footprint_library_update.py::test_a_changed_other_top_level_node_is_caught",
+    "tests/test_footprint_library_update.py::test_a_repeated_uuid_is_caught",
+]
+note = "Issue 292; reload checks every other node, re-compares each edited footprint with its library file in the applied classes, nets by pad number, unique uuids, and kicad-cli DRC unconnected items per net not increased."
+
 [writing_tool.confirm_dangling_copper_removal]
 self_check = "reload-verify"
 proof = [

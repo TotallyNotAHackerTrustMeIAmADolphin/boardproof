@@ -66,6 +66,8 @@ RESULT_WORDS = frozenset(
      "findings", "none_found",
      # issue 274: compare_footprints_to_library
      "differences",
+     # issue 292: confirm_library_footprint_update
+     "updated",
      "stale", "timeout", "unavailable", "undetermined", "unhandled_only", "unknown", "unloaded",
      "unreadable", "unsupported", "unsupported_package_type",
     }

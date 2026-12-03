@@ -67,6 +67,7 @@ from kicad_tools.sexp.parser import SExp
 
 from boardproof import footprint_courtyard, footprint_library_diff, footprint_silk, kicad_lock, write_layer
 from boardproof.courtyard_rewrite import REWRITE_SENTENCE
+from boardproof.footprint_library_update import UPDATE_SENTENCE
 
 _TableKind = Literal["sym", "fp"]
 
@@ -982,6 +983,22 @@ def build(mcp: MCPServer) -> list[str]:
             return {**result, "pcb_path": output, "source_pcb": pcb_path}
         return result
 
+    def propose_library_footprint_update(
+        pcb_path: str, references: str = "*", apply: list[str] | None = None, output_dir: str | None = None
+    ) -> dict:
+        from boardproof import footprint_library_update
+
+        return footprint_library_update.propose_library_footprint_update(pcb_path, references, apply, output_dir)
+
+    def confirm_library_footprint_update(pcb_path: str, revision_token: str) -> dict:
+        from boardproof import footprint_library_update
+
+        result = footprint_library_update.confirm_library_footprint_update(pcb_path, revision_token)
+        output = result.get("output_pcb")
+        if isinstance(output, str):  # the gate field marks the source and the revision
+            return {**result, "pcb_path": output, "source_pcb": pcb_path}
+        return result
+
     def propose_adopt_parts(
         pcb_path: str,
         parts: list[dict],
@@ -1062,6 +1079,30 @@ def build(mcp: MCPServer) -> list[str]:
             "and leaves the source as it was. After it, list_adopted_courtyard_errors on the new "
             "revision's board lists none of the rewritten footprints. The revision_token is single use and is refused if the "
             "project changed since the proposal. " + write_layer.LOCK_SENTENCE
+        ),
+        annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        propose_library_footprint_update,
+        name="propose_library_footprint_update",
+        description=(
+            "Dry run: make placed footprints match their library .kicad_mod in the chosen classes (apply: pads, graphics, attributes; "
+            "default all three) for the footprints whose reference matches references (comma-separated patterns, default every "
+            "footprint), the differences compare_footprints_to_library reports. Per footprint it lists the pads and graphic items "
+            "that would be added, replaced and removed; refused lists what is not applied, with the reason. Writes nothing; returns "
+            "a revision_token for confirm_library_footprint_update. " + UPDATE_SENTENCE
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        confirm_library_footprint_update,
+        name="confirm_library_footprint_update",
+        description=(
+            "Apply a propose_library_footprint_update proposal onto a new project revision (output_pcb; the source stays "
+            "untouched), reload it, verify it and run kicad-cli DRC on it, and only then move it into place. " + UPDATE_SENTENCE
+            + " A failed check returns ok false and leaves the source as it was. New pads or vias can "
+            "add DRC violations (drc_violations_after): only a verify_board PASS says anything about the board. The revision_token "
+            "is single use and is refused if the project or a library changed since the proposal. " + write_layer.LOCK_SENTENCE
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
@@ -1168,4 +1209,4 @@ def build(mcp: MCPServer) -> list[str]:
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
-    return ["register_library_asset", "check_project_portability", "validate_klc", "check_footprint_silk", "compare_footprints_to_library", "list_adopted_courtyard_errors", "propose_courtyard_rewrite", "confirm_courtyard_rewrite", "propose_adopt_parts", "confirm_adopt_parts"]
+    return ["register_library_asset", "check_project_portability", "validate_klc", "check_footprint_silk", "compare_footprints_to_library", "list_adopted_courtyard_errors", "propose_courtyard_rewrite", "confirm_courtyard_rewrite", "propose_library_footprint_update", "confirm_library_footprint_update", "propose_adopt_parts", "confirm_adopt_parts"]
