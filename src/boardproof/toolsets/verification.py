@@ -947,6 +947,31 @@ def build(mcp: MCPServer) -> list[str]:
 
         return track_jogs.find_track_jogs(pcb_path, nets, jog_max_mm, angle_tol_deg)
 
+    def find_track_width_changes(
+        pcb_path: str,
+        nets: list[str] | None = None,
+        straight_tol_mm: float = 0.001,
+    ) -> dict:
+        """Read-only batch check: per net and layer, every joint on a straight run where the track width changes, as a sorted text list for diffing two board stages.
+
+        Routers leave pieces of odd width that DRC does not report. From the raw (segment) tokens: a width change is a joint where
+        exactly two segments of one net and layer meet end to end with nothing else there (no third segment end or segment passing
+        through it, no via of the net, no pad, no arc end), the joint lies between the two outer ends and at most straight_tol_mm
+        (default 0.001, at most 0.5) off the line through them, and the widths differ. Each finding has net, layer, joint (page frame
+        mm), widths_mm and lengths_mm (both pieces, ordered from the outer end with the smaller coordinates) and offset_mm. lines is
+        the same list as one tab-separated text line per finding, sorted, with no uuid and no file order in it. nets omitted: every net.
+
+        Honest limits: arcs are not analysed, an arc end cuts a joint and arcs are counted in summary.arcs_not_checked; whether a
+        width is allowed is not judged. Status: findings (listed; read summary.coverage_complete, and incomplete_reasons when it is
+        false), none_found (every segment was read, no arc, nothing found), incomplete (an unreadable track item, a layer the board
+        lacks, an arc beside no finding, or a net that is not on the board: never none_found), nothing_checked (no segment of the
+        named nets). Not a verdict on the board and not verify_board. Refusals: status error with a reason (file not found, bad
+        parameter, unreadable board).
+        """
+        from boardproof import track_width_changes
+
+        return track_width_changes.find_track_width_changes(pcb_path, nets, straight_tol_mm)
+
     def report_critical_nets(
         pcb_path: str,
         nets: list[str],
@@ -1033,6 +1058,7 @@ def build(mcp: MCPServer) -> list[str]:
         check_ground_copper_paths,
         find_cut_off_zone_areas,
         find_track_jogs,
+        find_track_width_changes,
         report_critical_nets,
         find_alignment_offsets,
         compare_spice_netlist,
