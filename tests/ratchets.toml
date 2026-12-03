@@ -887,6 +887,14 @@ proof = [
 ]
 note = "Issue 246; reload checks that exactly the listed tracks and vias are gone and every other node is unchanged, then a second kicad-cli DRC run on the copy must show no unconnected pair that was not there before."
 
+[writing_tool.confirm_track_cleanup]
+self_check = "reload-verify"
+proof = [
+    "tests/test_track_merge.py::test_a_corrupted_write_is_caught",
+    "tests/test_track_merge.py::test_a_plan_that_moves_a_track_end_is_caught",
+]
+note = "Issue 304; reload compares every top-level node with the planned tree, no segment end per net and layer may be new, and a second kicad-cli DRC run on the copy must show no new unconnected pair and no more track_dangling items."
+
 [writing_tool.create_sheets]
 self_check = "reload-verify"
 note = "Issue 75: sheet_authoring.create_sheets saves each blank sheet through write_layer.save with a verify that reloads the temporary sibling and compares it with the serialised tree (decision 4), and walks the sheet tree afterwards; if the tree is not whole the new files are removed."
