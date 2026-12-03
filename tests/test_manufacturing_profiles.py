@@ -235,7 +235,9 @@ def test_canonical_floor_separates_via_annular_ring_from_pth() -> None:
     assert via_finding["board_value_mm"] == 0.1
     assert via_finding["fab_floor_mm"] == 0.05
     pth_finding = next(f for f in compared["findings"] if f["rule"] == "annular_ring_mm")
-    assert pth_finding["verdict"] == "board_rule_unspecified"  # board never declared a PTH rule
+    # the board never declared a PTH rule: any value is a measurement of its placed pads (issue 285), never the via 0.1
+    assert pth_finding["board_value_source"] == "placed_items:annular_ring_mm"
+    assert pth_finding["board_value_mm"] == pytest.approx(0.35)  # simple_led's smallest PTH ring, from the raw pads
 
     # A `.kicad_dru` `annular_width` constraint is also via-specific in
     # KiCad's own DRU vocabulary -- same fix applies there.

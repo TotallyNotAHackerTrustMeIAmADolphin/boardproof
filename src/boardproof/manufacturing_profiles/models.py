@@ -183,6 +183,7 @@ CANONICAL_FROM_FAB_FIELD: dict[str, str] = {
     "track_width_mm": "min_trace_width_mm",
     "via_diameter_mm": "min_via_diameter_mm",
     "via_drill_mm": "min_via_drill_mm",
+    "pth_drill_mm": "min_pth_drill_mm",
     "annular_ring_mm": "min_annular_ring_mm",
     "via_annular_ring_mm": "min_via_annular_ring_mm",
     "hole_to_hole_mm": "min_pad_hole_to_hole_mm",

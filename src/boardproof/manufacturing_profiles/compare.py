@@ -39,9 +39,10 @@ VERDICTS: dict[str, str] = {
         "this is an unverified gap, not a pass"
     ),
     "board_rule_ambiguous": (
-        "a custom rule below the fab's minimum targets this constraint, but its condition could "
-        "not be mapped to a hole type with confidence, so whether it applies is unknown - an "
-        "unverified gap, not a pass"
+        "a custom rule below the fab's minimum targets this constraint but its condition could "
+        "not be mapped to a hole type with confidence, or a placed through-hole pad's drill or ring "
+        "could not be measured from its raw tokens, so whether the board is below the floor is "
+        "unknown - an unverified gap, not a pass"
     ),
     "not_published_by_fab": (
         "the fab does not publish this number on the cited source page, so no floor "
@@ -113,12 +114,72 @@ def _only_hole_kind(condition: str | None) -> bool:
     return not re.sub(r"[\s()&]", "", text)
 
 
-def _placed_minima(pcb_path: str | Path) -> dict[str, float]:
-    """Smallest track width, via diameter, via drill and via annular ring, from the raw tokens."""
+_RING_SHAPES = frozenset({"circle", "rect", "roundrect", "oval"})
+
+
+def _pad_pth(pad: Any) -> tuple[float | None, float | None, list[str]]:
+    """(drill, ring, gaps) of one plated through-hole pad, from the raw ``(drill ...)``, ``(size ...)`` and padstack.
+
+    Drill: round ``(drill d)`` is d, ``(drill oval x y)`` is the smaller of x and y (KiCad's hole size). Ring: the
+    least copper from the hole edge to the pad edge over the front size and every padstack layer, proven only for a
+    centred hole in a circle, rect, roundrect or oval pad (oval hole: rect pad only). Anything else is a gap: the
+    value is None and the reason names it. A gap makes the row ambiguous, never ok (P9).
+    """
+    atoms = [c.value for c in pad.children if c.is_atom]
+    shape = str(atoms[2]) if len(atoms) > 2 else ""
+    drill_node = pad.find("drill")
+    holes = [c.value for c in drill_node.children if c.is_atom] if drill_node is not None else []
+    try:
+        if holes and str(holes[0]) == "oval" and len(holes) == 3:
+            dx, dy = float(holes[1]), float(holes[2])
+        elif len(holes) == 1:
+            dx = dy = float(holes[0])
+        else:
+            raise ValueError
+        if min(dx, dy) <= 0:
+            raise ValueError
+    except (TypeError, ValueError):
+        return None, None, ["a through-hole pad has no readable (drill ...)"]
+    drill = min(dx, dy)
+    if drill_node.find("offset") is not None:
+        return drill, None, ["a pad with an offset drill: its ring is not measured"]
+    sizes: list[tuple[str, float, float]] = []
+    try:
+        size = pad.find("size")
+        sizes.append((shape, float(size.values[0]), float(size.values[1])))
+        if any(not c.is_atom and c.name in ("chamfer", "chamfer_ratio") for c in pad.children):
+            return drill, None, ["a chamfered pad: its cut corner can shrink the ring, so it is not measured"]
+        stacks = [c for c in pad.children if not c.is_atom and c.name == "padstack"]
+        for stack in stacks:
+            mode = stack.find("mode")
+            if len(stacks) > 1 or mode is None or not mode.values or str(mode.values[0]) not in ("front_inner_back", "custom"):
+                raise ValueError
+            for layer in (c for c in stack.children if not c.is_atom and c.name == "layer"):
+                if any(not c.is_atom and c.name in ("chamfer", "chamfer_ratio") for c in layer.children):
+                    return drill, None, ["a chamfered pad: its cut corner can shrink the ring, so it is not measured"]
+                lsize = layer.find("size")
+                sizes.append((str(layer.find("shape").values[0]), float(lsize.values[0]), float(lsize.values[1])))
+    except (AttributeError, IndexError, TypeError, ValueError):
+        return drill, None, ["a pad whose size or padstack could not be read: its ring is not measured"]
+    rings = []
+    for lshape, w, h in sizes:
+        if lshape not in _RING_SHAPES or (dx != dy and lshape != "rect"):
+            return drill, None, [f"a {lshape or 'unknown'} pad with {'an oval' if dx != dy else 'a round'} hole: its ring is not measured"]
+        rings.append(min((w - dx) / 2, (h - dy) / 2) if dx != dy else (min(w, h) - dx) / 2)
+    return drill, min(rings), []
+
+
+def _placed_minima(pcb_path: str | Path) -> tuple[dict[str, float], dict[str, list[str]]]:
+    """(minima, gaps): the smallest track width, via diameter, via drill and ring, PTH pad drill and ring from
+    the raw tokens, and per canonical row the reasons a placed item could not be measured."""
     from boardproof import write_layer
 
     root = write_layer.load(Path(pcb_path))
-    found: dict[str, list[float]] = {"track_width_mm": [], "via_diameter_mm": [], "via_drill_mm": [], "via_annular_ring_mm": []}
+    found: dict[str, list[float]] = {
+        "track_width_mm": [], "via_diameter_mm": [], "via_drill_mm": [], "via_annular_ring_mm": [],
+        "pth_drill_mm": [], "annular_ring_mm": [],
+    }  # fmt: skip
+    gaps: dict[str, list[str]] = {}
 
     def number(node: Any, name: str) -> float | None:
         child = node.find(name)
@@ -142,7 +203,21 @@ def _placed_minima(pcb_path: str | Path) -> dict[str, float]:
                 found["via_drill_mm"].append(drill)
             if size is not None and drill is not None and size > drill > 0:
                 found["via_annular_ring_mm"].append((size - drill) / 2)
-    return {k: min(v) for k, v in found.items() if v}
+        elif node.name == "footprint":
+            for pad in (c for c in node.children if not c.is_atom and c.name == "pad"):
+                atoms = [c.value for c in pad.children if c.is_atom]
+                if len(atoms) < 2 or str(atoms[1]) != "thru_hole":
+                    continue  # smd, connect and np_thru_hole carry no PTH ring
+                drill, ring, why = _pad_pth(pad)
+                if drill is not None:
+                    found["pth_drill_mm"].append(drill)
+                else:
+                    gaps.setdefault("pth_drill_mm", []).extend(why)
+                if ring is not None:
+                    found["annular_ring_mm"].append(ring)
+                else:
+                    gaps.setdefault("annular_ring_mm", []).extend(why)
+    return {k: min(v) for k, v in found.items() if v}, gaps
 
 
 def _custom_candidates(custom_rules: list[dict], notes: list[str]) -> tuple[list[tuple], list[tuple]]:
@@ -159,12 +234,12 @@ def _custom_candidates(custom_rules: list[dict], notes: list[str]) -> tuple[list
         if ctype in ("hole_size", "annular_width"):
             kinds, unsure = _hole_targets(rule.get("condition"))
             if ctype == "hole_size":
-                targets = ["via_drill_mm"] if "via" in kinds else []
+                targets = [c for k, c in (("via", "via_drill_mm"), ("pad_pth", "pth_drill_mm")) if k in kinds]
             else:
                 targets = [c for k, c in (("via", "via_annular_ring_mm"), ("pad_pth", "annular_ring_mm")) if k in kinds]
             conditioned = bool(rule.get("layer")) or not _only_hole_kind(rule.get("condition"))
             if ctype == "hole_size" and not targets:
-                notes.append(f"{label}: hole_size rule targets pad holes only; no pad-drill row exists, so it was not compared")
+                notes.append(f"{label}: hole_size rule targets NPTH pad holes only; no pad-drill row exists, so it was not compared")
             for canonical in targets:
                 (ambiguous if unsure else cands).append((canonical, float(value), label, conditioned))
         elif rule.get("canonical_rule"):
@@ -185,6 +260,7 @@ def floor_board_values(board: dict, pcb_path: str | Path | None) -> tuple[dict[s
     general: dict[str, dict[str, float]] = {}
     conditioned: dict[str, dict[str, float]] = {}
     ambiguous: dict[str, dict[str, float]] = {}
+    unmeasured: dict[str, list[str]] = {}
     has_custom = "custom_rules" in board
     for canonical, rule in (board.get("effective_rules") or {}).items():
         value = rule.get("value_mm")
@@ -202,14 +278,18 @@ def floor_board_values(board: dict, pcb_path: str | Path | None) -> tuple[dict[s
             ambiguous.setdefault(canonical, {})[label] = value
     if pcb_path is not None:
         try:
-            for canonical, value in _placed_minima(pcb_path).items():
+            minima, gaps = _placed_minima(pcb_path)
+            for canonical, value in minima.items():
                 general.setdefault(canonical, {})[f"placed_items:{canonical}"] = value
+            for canonical, why in gaps.items():
+                unmeasured[canonical] = sorted(set(why))
+                notes.append(f"{canonical}: placed pads not measured ({'; '.join(unmeasured[canonical])})")
         except Exception as exc:  # noqa: BLE001 - extra evidence only; the rule sources still apply
             notes.append(f"placed items not read ({exc}); only the declared rules were compared")
             unreadable = Path(pcb_path).is_file()
 
     out: dict[str, dict] = {}
-    for canonical in set(general) | set(conditioned) | set(ambiguous):
+    for canonical in set(general) | set(conditioned) | set(ambiguous) | set(unmeasured):
         g, c = general.get(canonical, {}), conditioned.get(canonical, {})
         allc = {**c, **g}
         source, value = min(allc.items(), key=lambda kv: kv[1]) if g else (None, None)
@@ -219,6 +299,7 @@ def floor_board_values(board: dict, pcb_path: str | Path | None) -> tuple[dict[s
             "candidates_mm": allc,
             "conditioned_only": bool(c) and not g,
             "ambiguous_mm": ambiguous.get(canonical, {}),
+            "unmeasured": unmeasured.get(canonical, []),
         }
     return out, notes, unreadable
 
@@ -303,7 +384,9 @@ def compare_to_profile(
             verdict = "not_published_by_fab"
         elif board_value is not None and board_value < fab_value - 1e-9:
             verdict = "below_fab_floor"
-        elif any(v < fab_value - 1e-9 for v in (board_rule.get("ambiguous_mm") or {}).values()):
+        elif board_rule.get("unmeasured") or any(
+            v < fab_value - 1e-9 for v in (board_rule.get("ambiguous_mm") or {}).values()
+        ):
             verdict = "board_rule_ambiguous"
         elif board_value is None:
             verdict = "board_rule_unspecified"
@@ -318,6 +401,7 @@ def compare_to_profile(
                 "board_candidates_mm": board_rule.get("candidates_mm", {}),
                 "board_conditioned_only": bool(board_rule.get("conditioned_only")),
                 "board_ambiguous_rules_mm": board_rule.get("ambiguous_mm", {}),
+                "board_unmeasured_pads": board_rule.get("unmeasured", []),
                 "fab_floor_mm": fab_value,
                 "fab_floor_source": f"{profile.display_name} {fab_rules.config_id} "
                 f"({profile.source_url}, fetched {profile.source_fetched_date})",
@@ -366,7 +450,7 @@ def compare_to_profile(
         "ambiguous_count": len(ambiguous),
         "board_value_method": (
             "the SMALLEST value any source allows (board setup, tightest netclass, custom rules whose "
-            "condition can match, the smallest placed track and via where the board file was read); a "
+            "condition can match, the smallest placed track, via and PTH pad drill and ring where the board file was read); a "
             "custom rule with a condition or layer can lower it but never establish it alone"
         ),
         "floor_notes": floor_notes,
@@ -386,7 +470,8 @@ def compare_to_profile(
             reasons.append("the board file exists but its placed items could not be read, so tracks and vias were not compared")
         if ambiguous:
             reasons.append(
-                f"{len(ambiguous)} rule(s) have a custom rule below the fab floor whose condition could not be mapped"
+                f"{len(ambiguous)} rule(s) have a custom rule below the fab floor whose condition could not be mapped, "
+                "or a placed pad that could not be measured"
             )
         if board.get("status") != "complete":
             reasons.extend(board.get("warnings", []) or ["board rule sources incomplete"])
