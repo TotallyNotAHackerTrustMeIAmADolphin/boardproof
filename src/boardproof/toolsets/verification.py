@@ -981,6 +981,33 @@ def build(mcp: MCPServer) -> list[str]:
 
         return critical_nets.report_critical_nets(pcb_path, nets, neighbour_max_mm, parallel_tol_deg, opposite_margin_mm)
 
+    def find_alignment_offsets(
+        pcb_path: str,
+        tol_mm: float = 0.15,
+        floor_mm: float = 0.001,
+        neighbour_max_mm: float = 3.0,
+    ) -> dict:
+        """Read-only batch check: every via and test-point pad that sits just off a line, as a sorted text list for diffing two board stages.
+
+        A line is the same x (axis x, a column) or the same y (axis y, a row) as a neighbour of the same kind (via with via,
+        test-point pad with test-point pad, centres within neighbour_max_mm, default 3.0), or the axis of a horizontal or
+        vertical segment of the item's own net that ends on the item. An item is listed when its offset from that line is above
+        floor_mm (default 0.001; below it the item counts as aligned) and at most tol_mm (default 0.15). From the raw via, segment
+        and pad tokens; pad positions use the footprint's raw (at) and rotation. A test point is a footprint with reference TP
+        followed by a digit, or a library id naming TestPoint. Each finding has kind (neighbour or track), axis, offset_mm, item and
+        other (labels with net and page-frame mm position) and item_at and other_at. lines is one tab-separated line per finding,
+        sorted, with no uuid and no file order in it.
+
+        Honest limits: other pads are not read; a via is not compared with a test point; diagonal segments and arcs are not axes.
+        Status: findings (listed; read summary.coverage_complete), none_found (every via and test point was read and nothing
+        found), incomplete (an unreadable via, segment, test-point footprint or pad and no finding: never none_found),
+        nothing_checked (no via and no test point). Not a verdict on the board and not verify_board. Refusals: status error with
+        a reason (file not found, bad parameter, unreadable board).
+        """
+        from boardproof import alignment_offsets
+
+        return alignment_offsets.find_alignment_offsets(pcb_path, tol_mm, floor_mm, neighbour_max_mm)
+
     _READ_ONLY_LOCAL = {
         "readOnlyHint": True,
         "destructiveHint": False,
@@ -1007,6 +1034,7 @@ def build(mcp: MCPServer) -> list[str]:
         find_cut_off_zone_areas,
         find_track_jogs,
         report_critical_nets,
+        find_alignment_offsets,
         compare_spice_netlist,
     ]
     for tool_fn in tools:
