@@ -1070,6 +1070,26 @@ def build(mcp: MCPServer) -> list[str]:
 
         return track_bundles.report_track_bundles(pcb_path, max_pitch_mm, parallel_tol_deg, outlier_max_mm, pitch_spread_tol_mm)
 
+    def find_zone_fill_pieces(pcb_path: str, nets: list[str] | None = None) -> dict:
+        """Read-only batch report: per zone net and copper layer, every separate piece of the stored zone fill, with its area, vias, pads and an island flag.
+
+        The fill is the stored (filled_polygon) one, so the figures are as of the last fill. Pieces of one net and layer that
+        touch are one piece. Each piece has net, layer, area_mm2, vias (vias of the net whose disc touches the piece on a layer
+        they span), pads (pads of the net whose copper on that layer touches it), box (page frame mm) and island:
+        no_via_no_pad, pads_no_via (pads but no via and no through-hole pad linking it to another layer) or null. totals give
+        the area and piece count per net and layer, to compare two fills. lines is one tab-separated line per piece, sorted, with
+        no uuid. nets omitted: every net with a zone.
+
+        Honest limits: tracks are not counted (a piece reached only by a track reads as no via and no pad); pads are drawn as
+        their bounding rectangle or ellipse. Status: listed (every zone of the nets was read and has a stored fill),
+        incomplete (a zone with no stored fill on a layer, an unreadable polygon, via or pad, a named net with no zone, or a zone inside a footprint (not read):
+        never listed), nothing_checked (no filled zone). Not a verdict on the board and not verify_board. Refusals: status
+        error with a reason (file not found, bad parameter, unreadable board).
+        """
+        from boardproof import zone_fill_pieces
+
+        return zone_fill_pieces.find_zone_fill_pieces(pcb_path, nets)
+
     _READ_ONLY_LOCAL = {
         "readOnlyHint": True,
         "destructiveHint": False,
@@ -1099,6 +1119,7 @@ def build(mcp: MCPServer) -> list[str]:
         report_critical_nets,
         find_alignment_offsets,
         report_track_bundles,
+        find_zone_fill_pieces,
         compare_spice_netlist,
     ]
     for tool_fn in tools:

@@ -55,6 +55,7 @@ def test_build_registers_expected_tools(mcp: MCPServer) -> None:
         "report_critical_nets",
         "find_alignment_offsets",
         "report_track_bundles",
+        "find_zone_fill_pieces",
         "compare_spice_netlist",
     ]
 
