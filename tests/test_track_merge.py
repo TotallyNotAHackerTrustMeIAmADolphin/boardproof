@@ -133,6 +133,28 @@ def test_a_joint_that_is_not_a_plain_straight_continuation_is_not_merged(demo: P
     assert result["merges"] == [] and not any("drifts" in c["reason"] for c in result["not_checked"]), why
 
 
+def test_a_group_member_at_a_joint_with_a_duplicate_is_neither_merged_nor_removed(demo: Path, tmp_path: Path) -> None:
+    group = SExp.list("group", write_layer.string(""), SExp.list("uuid", write_layer.string(U.format(50))),
+                      SExp.list("members", write_layer.string(U.format(2))))
+    pcb = _board(demo, _seg(3, (1, 1), (3, 1)), _seg(2, (1, 1), (3, 1)), _seg(1, (3, 1), (5, 1)), group)
+    result = _propose(pcb, tmp_path)
+    touched = {d["uuid"] for d in result["duplicates"]} | {u for m in result["merges"] for u in [m["kept"], *m["removed"]]}
+    assert U.format(2) not in touched, result
+    assert any(c.get("uuid") == U.format(2) and "group member" in c["reason"] for c in result["not_checked"]), result
+
+
+def test_an_exact_locked_copy_after_an_unlocked_track_keeps_both(demo: Path, tmp_path: Path) -> None:
+    pcb = _board(demo, _seg(1, (1, 1), (3, 1)), _seg(2, (1, 1), (3, 1), locked=True))
+    result = _propose(pcb, tmp_path)
+    assert result["duplicates"] == [] and result["merges"] == [] and result["status"] == "nothing_to_do", result
+
+
+def test_two_nets_meeting_end_to_end_are_not_merged(demo: Path, tmp_path: Path) -> None:
+    pcb = _board(demo, _seg(1, (1, 1), (3, 1)), _seg(2, (3, 1), (5, 1), net="VCC"))
+    result = _propose(pcb, tmp_path)
+    assert result["status"] == "nothing_to_do" and result["merges"] == [], result
+
+
 def test_a_bend_inside_the_tolerance_merges(demo: Path, tmp_path: Path) -> None:
     pcb = _board(demo, _seg(1, (1, 1), (3, 1.0005)), _seg(2, (3, 1.0005), (5, 1)))
     assert len(_propose(pcb, tmp_path)["merges"]) == 1

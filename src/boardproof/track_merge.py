@@ -155,16 +155,16 @@ def _plan(root: Any, tol: float) -> dict:
 
     link: dict[int, list[tuple[int, Point]]] = {}  # segment -> [(other segment, joint point)]
     for (net, layer, key), items in sorted(ends.items(), key=lambda kv: (kv[0][0], kv[0][1], kv[0][2])):
-        if len(items) != 2 or any_layer_ends[(layer, key)] != 2:
-            continue
+        if len(items) != 2:
+            continue  # this net has one end here (a free end, or another net's end meets it) or a branch
+        if any_layer_ends[(layer, key)] != 2:
+            continue  # another net's track end is a third item at the joint
         (s, far_s), (t, far_t) = items
         if s is t or s["fixed"] or t["fixed"] or s["width"] != t["width"]:
             continue
         if ("*", key) in stops or (layer, key) in stops:
             continue
         joint = s["start"] if _key(s["start"]) == key else s["end"]
-        if math.dist(joint, far_s) < ZERO_LENGTH_MM or math.dist(joint, far_t) < ZERO_LENGTH_MM:
-            continue
         if math.dist(far_s, far_t) < ZERO_LENGTH_MM or _off_line(joint, far_s, far_t) > tol:
             continue
         if (far_s[0] - joint[0]) * (far_t[0] - joint[0]) + (far_s[1] - joint[1]) * (far_t[1] - joint[1]) >= 0:
@@ -235,7 +235,7 @@ def _apply(root: Any, plan: dict) -> None:
                 write_layer.set_number(child, 0, p[0])
                 write_layer.set_number(child, 1, p[1])
         keep.append(node)
-    if found != len(gone):
+    if found != len(gone):  # defensive: the plan was made on this same parsed tree, so this cannot fire today
         raise checkpoint.Failed("error", f"expected to remove {len(gone)} segment(s) and found {found}: nothing was written")
     root.children[:] = keep
 
