@@ -352,9 +352,10 @@ def resolve_check_rules(
 def compare_to_profile(
     pcb_path: str | Path,
     manufacturer: str,
-    layer_count: int = 2,
-    copper_weight_oz: float = 1.0,
+    layer_count: int | None = None,
+    copper_weight_oz: float | None = None,
     board_result: dict | None = None,
+    config_id: str | None = None,
 ) -> dict:
     """Check one board's effective rules against a fab's capability floor.
 
@@ -363,8 +364,12 @@ def compare_to_profile(
     :class:`UnknownManufacturerError` so it cannot be swallowed silently.
     """
     profile = get_profile(manufacturer)
-    fab_rules = profile.get_rules(layer_count, copper_weight_oz)
-    floor = profile.canonical_floor(layer_count, copper_weight_oz)
+    fab_rules = profile.get_rules(layer_count, copper_weight_oz, config_id)
+    if layer_count is None:  # echo the chosen config's values, not null
+        layer_count = profile.config_layer_count(fab_rules.config_id)
+    if copper_weight_oz is None:
+        copper_weight_oz = fab_rules.copper_weight_oz
+    floor = profile.canonical_floor(layer_count, copper_weight_oz, config_id)
 
     board = board_result if board_result is not None else read_board_design_rules(pcb_path)
     if board.get("status") == "incomplete":

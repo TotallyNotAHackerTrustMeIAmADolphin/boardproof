@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from .eurocircuits import EUROCIRCUITS_PROFILE
 from .jlcpcb import JLCPCB_PROFILE
 from .models import (
     CANONICAL_FROM_FAB_FIELD,
@@ -28,6 +29,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
 _PROFILES: dict[str, ManufacturerProfile] = {
     JLCPCB_PROFILE.id: JLCPCB_PROFILE,
+    EUROCIRCUITS_PROFILE.id: EUROCIRCUITS_PROFILE,
 }
 
 _ALIASES: dict[str, str] = {

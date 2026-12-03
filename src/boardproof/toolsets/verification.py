@@ -203,12 +203,15 @@ def _manufacturability(
     manufacturer: str | None,
     layer_count: int,
     copper_weight_oz: float,
+    config_id: str | None = None,
 ) -> dict | None:
     """Fab capability-floor audit for a board, or ``None`` when not requested."""
     if not manufacturer:
         return None
     try:
-        return compare_to_profile(pcb_path, manufacturer, layer_count, copper_weight_oz)
+        return compare_to_profile(
+            pcb_path, manufacturer, layer_count, copper_weight_oz, config_id=config_id
+        )
     except (UnknownManufacturerError, UnsupportedConfigurationError) as exc:
         return {"status": "incomplete", "reason": str(exc)}
     except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
@@ -542,7 +545,10 @@ def build(mcp: MCPServer) -> list[str]:
         }
 
     def get_manufacturer_design_rules(
-        manufacturer: str, layer_count: int = 2, copper_weight_oz: float = 1.0
+        manufacturer: str,
+        layer_count: int | None = None,
+        copper_weight_oz: float | None = None,
+        config_id: str | None = None,
     ) -> dict:
         """Look up a PCB fab's published manufacturing capability limits.
 
@@ -561,10 +567,19 @@ def build(mcp: MCPServer) -> list[str]:
         Evidence-gated: an unrecognised manufacturer is an error naming
         every profile that IS available. There is no generic/default
         profile to silently fall back to.
+
+        `config_id` picks a rule set by name (a layer_count or
+        copper_weight_oz also given must agree with it; without config_id
+        they default to 2 and 1.0); eurocircuits always needs one
+        (`available_configs` in `list_manufacturer_profiles`), and an
+        unknown or not-made one is refused with the accepted names.
         """
+        if config_id is None:  # the pre-config_id defaults, echoed as before
+            layer_count = 2 if layer_count is None else layer_count
+            copper_weight_oz = 1.0 if copper_weight_oz is None else copper_weight_oz
         try:
             profile = get_profile(manufacturer)
-            rules = profile.get_rules(layer_count, copper_weight_oz)
+            rules = profile.get_rules(layer_count, copper_weight_oz, config_id)
         except (UnknownManufacturerError, UnsupportedConfigurationError) as exc:
             return _incomplete(str(exc), available=[p.id for p in list_profiles()])
         return {
@@ -572,8 +587,9 @@ def build(mcp: MCPServer) -> list[str]:
             **profile.to_dict(),
             "requested_layer_count": layer_count,
             "requested_copper_weight_oz": copper_weight_oz,
+            "requested_config_id": config_id,
             "design_rules": rules.to_dict(),
-            "canonical_floor_mm": profile.canonical_floor(layer_count, copper_weight_oz),
+            "canonical_floor_mm": profile.canonical_floor(layer_count, copper_weight_oz, config_id),
             "meaning": (
                 "capability floor: the fab's published minimum. A design value BELOW "
                 "one of these is not manufacturable here, even if the board's own DRC "
@@ -635,8 +651,9 @@ def build(mcp: MCPServer) -> list[str]:
     def pcb_check_manufacturability(
         pcb_paths: list[str],
         manufacturer: str,
-        layer_count: int = 2,
-        copper_weight_oz: float = 1.0,
+        layer_count: int | None = None,
+        copper_weight_oz: float | None = None,
+        config_id: str | None = None,
     ) -> dict:
         """Check whether boards are below a fab's published capability floor.
 
@@ -668,16 +685,27 @@ def build(mcp: MCPServer) -> list[str]:
         Meeting the fab floor compares rules only and says nothing about the
         board's copper: only a `verify_board` PASS may be reported as routed
         or done.
+
+        `config_id` picks the fab's rule set by name, as in
+        `get_manufacturer_design_rules` (required for eurocircuits).
         """
         if not pcb_paths:
             return _incomplete("no pcb_paths given")
+        if config_id is None:  # the pre-config_id defaults, echoed as before
+            layer_count = 2 if layer_count is None else layer_count
+            copper_weight_oz = 1.0 if copper_weight_oz is None else copper_weight_oz
         try:
-            get_profile(manufacturer).get_rules(layer_count, copper_weight_oz)
+            profile = get_profile(manufacturer)
+            chosen = profile.get_rules(layer_count, copper_weight_oz, config_id)
         except (UnknownManufacturerError, UnsupportedConfigurationError) as exc:
             return _incomplete(str(exc), available=[p.id for p in list_profiles()])
 
+        if layer_count is None:  # echo the chosen config's values, not null
+            layer_count = profile.config_layer_count(chosen.config_id)
+        if copper_weight_oz is None:
+            copper_weight_oz = chosen.copper_weight_oz
         boards = [
-            _manufacturability(Path(p), manufacturer, layer_count, copper_weight_oz) or {}
+            _manufacturability(Path(p), manufacturer, layer_count, copper_weight_oz, config_id) or {}
             for p in pcb_paths
         ]
         statuses = {b.get("status") for b in boards}
@@ -687,6 +715,7 @@ def build(mcp: MCPServer) -> list[str]:
             "manufacturer": manufacturer,
             "layer_count": layer_count,
             "copper_weight_oz": copper_weight_oz,
+            "config_id": config_id,
             "count": len(boards),
             "boards_below_fab_floor": len(failing),
             "boards": boards,

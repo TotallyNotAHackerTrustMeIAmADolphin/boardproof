@@ -46,7 +46,7 @@ JLCPCB_CAPABILITIES_URL = "https://jlcpcb.com/capabilities/pcb-capabilities"
 
 
 def test_registry_ships_jlcpcb() -> None:
-    assert list_manufacturer_ids() == ["jlcpcb"]
+    assert list_manufacturer_ids() == ["eurocircuits", "jlcpcb"]
     assert get_profile("jlcpcb") is JLCPCB_PROFILE
 
 
@@ -61,7 +61,7 @@ def test_unknown_manufacturer_is_an_error_naming_what_is_available() -> None:
     with pytest.raises(UnknownManufacturerError) as excinfo:
         get_profile("pcbway")
     assert "jlcpcb" in str(excinfo.value)
-    assert excinfo.value.available == ["jlcpcb"]
+    assert excinfo.value.available == ["eurocircuits", "jlcpcb"]
 
 
 def test_no_generic_default_profile_exists() -> None:
