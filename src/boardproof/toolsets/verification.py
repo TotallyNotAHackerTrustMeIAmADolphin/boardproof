@@ -1122,6 +1122,33 @@ def build(mcp: MCPServer) -> list[str]:
 
         return track_detours.find_track_detours(pcb_path, nets, max_ratio, min_excess_mm)
 
+    def find_track_end_misses(
+        pcb_path: str,
+        nets: list[str] | None = None,
+        max_miss_mm: float = 0.01,
+        short_piece_mm: float = 0.2,
+        angle_tol_deg: float = 0.5,
+    ) -> dict:
+        """Read-only batch check: per net and layer, every segment end that misses its target by micrometres, and every short piece off the 45 degree grid, as a sorted text list.
+
+        From the raw (segment), (via) and pad tokens. near_miss: a segment end that lies more than 0 and at most max_miss_mm
+        (default 0.01) from a target of the same net: another segment end on the same layer, a via centre (a via counts on
+        every layer, spans not read) or a pad's (at) point (not its copper centre with the drill offset) where the pad's
+        copper on that layer covers the end; a pair of ends is listed once, with target and distance_mm, and two points one
+        segment joins are never a miss. short_off_angle: a segment not at a multiple of 45 degrees within angle_tol_deg
+        (default 0.5) and shorter than short_piece_mm (default 0.2), with length_mm and off_grid_deg. The defaults are a
+        coordinator proposal pending owner confirmation and are stated in parameters. lines is the same list as tab-separated
+        text, sorted, with no uuid. nets omitted: every net. Nothing is written; a snap is not offered.
+
+        Honest limits: arcs are not analysed (an arc makes the result incomplete); an end near a segment's interior is not a
+        miss here; targets of other nets are not read. Status: findings (read summary.coverage_complete), none_found, incomplete (an arc, an unreadable item, a pad
+        near an end whose copper is not proven, or a named net that is not on the board: never none_found), nothing_checked.
+        Not a verdict on the board and not verify_board. Refusals: status error with a reason.
+        """
+        from boardproof import track_end_misses
+
+        return track_end_misses.find_track_end_misses(pcb_path, nets, max_miss_mm, short_piece_mm, angle_tol_deg)
+
     def report_sense_pairs(
         pcb_path: str,
         pairs: list[list[str]],
@@ -1203,6 +1230,7 @@ def build(mcp: MCPServer) -> list[str]:
         report_track_bundles,
         find_zone_fill_pieces,
         find_track_detours,
+        find_track_end_misses,
         report_sense_pairs,
         compare_drc_results,
         compare_spice_netlist,
