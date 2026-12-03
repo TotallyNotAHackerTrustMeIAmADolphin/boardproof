@@ -1090,6 +1090,33 @@ def build(mcp: MCPServer) -> list[str]:
 
         return zone_fill_pieces.find_zone_fill_pieces(pcb_path, nets)
 
+    def find_track_detours(
+        pcb_path: str,
+        nets: list[str] | None = None,
+        max_ratio: float = 1.5,
+        min_excess_mm: float = 2.0,
+    ) -> dict:
+        """Read-only batch check: per net, every track-joined pad-to-pad connection whose track path is much longer than the straight line, as a sorted text list.
+
+        From the raw (segment), (arc), (via), (zone) and pad tokens. Per net the track ends form a graph: segments and arcs
+        (by their three points) are edges with their centreline length; an end joins another end at the same point, a via
+        of the net whose disc holds it (a via links every layer) and a pad of the net whose copper on that layer covers it.
+        A connection is the shortest track path from one pad to another pad of the net through no third pad; it is
+        compared with the straight distance between the two pad centres and listed when ratio is over max_ratio (default
+        1.5) and the excess is over min_excess_mm (default 2.0); the defaults are a coordinator proposal pending owner
+        confirmation and are stated in parameters. Each detour has net, pads (REF.number), path_mm, pieces (segments and arcs on
+        the path), straight_mm, ratio and excess_mm; lines is the same list as tab-separated text, sorted, with no uuid. nets omitted: every net.
+
+        Honest limits: a net with a zone, a track end on another track's interior (a T junction) or a pad whose outline at
+        a track end is not proven is not measured and is named in incomplete_reasons. Status: findings (read
+        summary.coverage_complete), none_found (every net measured, nothing over the thresholds), incomplete (an unreadable
+        item, a net not measured or a named net that is not on the board: never none_found), nothing_checked (no
+        connection). Not a verdict on the board and not verify_board. Refusals: status error with a reason.
+        """
+        from boardproof import track_detours
+
+        return track_detours.find_track_detours(pcb_path, nets, max_ratio, min_excess_mm)
+
     _READ_ONLY_LOCAL = {
         "readOnlyHint": True,
         "destructiveHint": False,
@@ -1120,6 +1147,7 @@ def build(mcp: MCPServer) -> list[str]:
         find_alignment_offsets,
         report_track_bundles,
         find_zone_fill_pieces,
+        find_track_detours,
         compare_spice_netlist,
     ]
     for tool_fn in tools:
