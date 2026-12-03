@@ -475,6 +475,8 @@ NESTED_ONLY = {
     "problems": "verify_board.py: status of the stored-fill sub-record",
     "unresolved": "footprint_library_diff.py: per-footprint row status",
     "different": "footprint_library_diff.py: per-footprint row status",
+    "differs": "symbol_flag_parity.py: per-symbol row status",
+    "no_footprint": "symbol_flag_parity.py: per-symbol row status",
 }
 
 
