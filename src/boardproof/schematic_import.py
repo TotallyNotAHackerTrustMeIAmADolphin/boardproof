@@ -300,7 +300,7 @@ def _global_table_libs(project_dir: Path) -> dict[str, Path]:
     return libs
 
 
-class _Resolver:
+class Resolver:
     def __init__(self, project_dir: Path, footprint_dirs: Sequence[str | Path] | None) -> None:
         self.project_dir = project_dir.resolve()
         self.project = _read_lib_table(project_dir / "fp-lib-table", project_dir)
@@ -915,7 +915,7 @@ def _plan_board(
     root = read_board_view(pcb_path)  # footprints, outline and net table; copper only if asked (ticket 153)
     facts = _footprint_facts(root)
     present = set(facts) - {""}
-    resolver = _Resolver(pcb_path.parent, footprint_dirs)
+    resolver = Resolver(pcb_path.parent, footprint_dirs)
 
     components = {c.reference: c for c in netlist.components}
     meta = {c["reference"]: c for c in raw}

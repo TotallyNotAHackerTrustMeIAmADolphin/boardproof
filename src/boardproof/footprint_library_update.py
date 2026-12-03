@@ -50,7 +50,7 @@ from typing import Any
 
 from boardproof import checkpoint, kicad_cli, write_layer
 from boardproof import footprint_library_diff as fld
-from boardproof.schematic_import import _Resolver
+from boardproof.schematic_import import Resolver
 
 _clock = time.time  # replaced in tests
 _PENDING = checkpoint.Pending(clock=lambda: _clock())
@@ -267,7 +267,7 @@ def _edit_footprint(fp: Any, lib: Any, classes: list[str]) -> tuple[dict, dict]:
 # --- plan, propose ----------------------------------------------------------------------------
 
 
-def _load_library(resolver: _Resolver, cache: dict, lib_id: str) -> Any:
+def _load_library(resolver: Resolver, cache: dict, lib_id: str) -> Any:
     if lib_id not in cache:
         path, _, _ = resolver.resolve(lib_id)
         cache[lib_id] = write_layer.load(path)  # a row the diff called different resolved and parsed
@@ -284,7 +284,7 @@ def _plan(pcb: Path, references: str, classes: list[str], dirs: list[str] | None
     for i, node in enumerate(board.children):
         if not node.is_atom and node.name == "footprint":
             index.setdefault(fld._reference(node), []).append(i)
-    resolver, cache = _Resolver(pcb.parent, dirs), {}
+    resolver, cache = Resolver(pcb.parent, dirs), {}
     updates: list[dict] = []
     refused: list[dict] = []
     for row in report["footprints"]:
@@ -415,7 +415,7 @@ def _write(src: Path, entry: dict, tmp: Path, drc: Any) -> dict:
     before_drc = (drc or kicad_cli.run_drc)(pcb, refill_zones=False)
     board = write_layer.load(pcb)
     before_board = [write_layer.serialise(n, compact=True) for n in board.children]
-    resolver, cache = _Resolver(pcb.parent, entry["dirs"]), {}
+    resolver, cache = Resolver(pcb.parent, entry["dirs"]), {}
     items = []
     for upd in plan["updates"]:
         fp = board.children[upd["index"]]

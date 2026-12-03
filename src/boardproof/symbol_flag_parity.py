@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from boardproof import sheet_tree, write_layer
-from boardproof.schematic_import import _Resolver
+from boardproof.schematic_import import Resolver
 from boardproof.sheet_authoring import SheetAuthoringError
 from boardproof.sheet_flags import read_flag
 
@@ -97,7 +97,7 @@ def check(root_sch: str | Path, pcb_path: str | Path | None = None, footprint_di
         by_ref, rows = _symbols(tree)
     except Exception as exc:  # noqa: BLE001
         return {"status": "incomplete", "reason": f"cannot read the placed symbols: {exc}"}
-    resolver = _Resolver(root.resolve().parent, footprint_dirs)
+    resolver = Resolver(root.resolve().parent, footprint_dirs)
     consistent = mismatches = 0
     for ref in sorted(by_ref):
         copies = by_ref[ref]

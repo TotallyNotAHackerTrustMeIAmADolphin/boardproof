@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from boardproof import write_layer
-from boardproof.schematic_import import _Resolver
+from boardproof.schematic_import import Resolver
 
 _NOISE = frozenset({"uuid", "tstamp", "net", "pinfunction", "pintype"})
 _SET_LIKE = frozenset({"layers"})
@@ -316,7 +316,7 @@ def compare_board(pcb_path: str | Path, references: str = "*", footprint_dirs: l
         board = write_layer.load(pcb)
     except Exception as exc:  # noqa: BLE001 - an unreadable board is incomplete, never clean
         return {"status": "incomplete", "reason": f"cannot read {pcb.name}: {exc}"}
-    resolver = _Resolver(pcb.parent, footprint_dirs)
+    resolver = Resolver(pcb.parent, footprint_dirs)
     cache: dict[str, tuple[Any, str, str]] = {}
     rows: list[dict[str, Any]] = []
     identical: list[str] = []
