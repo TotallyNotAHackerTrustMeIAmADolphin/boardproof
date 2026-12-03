@@ -276,8 +276,13 @@ def build(mcp: MCPServer) -> list[str]:
 
         board = read_board_design_rules(path)
         manufacturability = _manufacturability(path, manufacturer, layer_count, copper_weight_oz)
+        from boardproof import drc_compare
+
+        design_rules = _board_rules_summary(board)
+        design_rules["rules_digest"] = drc_compare.rules_digest(path, report)
         result = {
             "status": "complete",
+            "severity_all": severity_all,
             "kicad_version": report.get("kicad_version"),
             "violation_count": len(violations),
             "violations": violations,
@@ -288,7 +293,7 @@ def build(mcp: MCPServer) -> list[str]:
                 "the board's own rules, as loaded by kicad-cli from the sibling "
                 ".kicad_pro / .kicad_dru -- see design_rules for what those are"
             ),
-            "design_rules": _board_rules_summary(board),
+            "design_rules": design_rules,
             "rule_precedence": _PRECEDENCE_NOTE,
             "not_the_gate": (
                 "This is a single DRC run and is not the acceptance gate. "
@@ -1146,6 +1151,27 @@ def build(mcp: MCPServer) -> list[str]:
         """
         return sense_pairs.report_sense_pairs(pcb_path, pairs, max_spacing_mm, parallel_tol_deg, min_parallel_fraction)
 
+    def compare_drc_results(baseline: dict, current: dict) -> dict:
+        """Read-only: mark every finding of a pcb_run_drc result as new or existing against a baseline pcb_run_drc result, so a step's own breakage is visible.
+
+        Pass two results that pcb_run_drc returned (for example before and after one finishing step). A finding is existing
+        when the baseline has one in the same section (violations or unconnected_items) with the same type, severity,
+        description and items (description and position, rounded to 0.0001 mm; uuids ignored), matched one to one;
+        otherwise it is new. A finding whose fields cannot be read counts as new, never as existing. resolved lists baseline
+        findings that are gone; a moved or reworded finding reads as new plus resolved. lines is one tab-separated line per
+        finding, sorted, for diffing. The runs are comparable only with the same design_rules.rules_digest (a sha256 of the
+        .kicad_pro rule severities, exclusions, constraints and net settings with netclasses and their assignments, the
+        .kicad_dru text and the checks the DRC ignored; file paths are not in it) and the same severity_all. Status:
+        findings (at least one new; read summary.coverage_complete and incomplete_reasons), none_found (nothing new and every
+        finding was read), incomplete (a violations or unconnected_items list missing, or nothing new but: a run has another
+        status than the DRC tool's success status, a run names no project file, its design rules were read only partly or it
+        has no rules_digest, the digests or severity_all differ, or an entry was unreadable: never none_found). Runs no DRC
+        and reads no file. Not a verdict on the board and not verify_board. Refusals: status error with a reason.
+        """
+        from boardproof import drc_compare
+
+        return drc_compare.compare_drc_results(baseline, current)
+
     _READ_ONLY_LOCAL = {
         "readOnlyHint": True,
         "destructiveHint": False,
@@ -1178,6 +1204,7 @@ def build(mcp: MCPServer) -> list[str]:
         find_zone_fill_pieces,
         find_track_detours,
         report_sense_pairs,
+        compare_drc_results,
         compare_spice_netlist,
     ]
     for tool_fn in tools:

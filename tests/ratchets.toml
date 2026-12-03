@@ -1282,6 +1282,14 @@ use = "stub"
 note = "A one-line (version 1) rules file appears next to the board: the pin must see a new file, its content is irrelevant."
 
 [[test_kicad_write]]
+file = "test_drc_compare.py"
+function = "test_rules_digest_follows_rule_files_and_ignored_checks_not_the_folder"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "Issue 311: a test-local .kicad_dru under tmp_path (the tolerated exception of P2) appears beside a copied board: the rules digest must change. Its content only has to differ from no file."
+
+[[test_kicad_write]]
 file = "test_autonomy_run_pins.py"
 function = "test_rules_and_whitespace_other_than_crlf_still_change_the_pin"
 kind = "write_bytes"

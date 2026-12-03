@@ -58,6 +58,7 @@ def test_build_registers_expected_tools(mcp: MCPServer) -> None:
         "find_zone_fill_pieces",
         "find_track_detours",
         "report_sense_pairs",
+        "compare_drc_results",
         "compare_spice_netlist",
     ]
 
@@ -75,6 +76,10 @@ async def test_pcb_run_drc_returns_structured_violations(mcp: MCPServer) -> None
     assert {"type", "severity", "description", "items"} <= violation.keys()
     assert out["unconnected_count"] == len(out["unconnected_items"])
     assert out["unconnected_items"], "unrouted fixture board is expected to have unconnected items"
+    # issue 311: compare_drc_results needs these to tell whether two runs are comparable
+    assert out["severity_all"] is True
+    digest = out["design_rules"]["rules_digest"]
+    assert isinstance(digest, str) and len(digest) == 64
 
 
 @pytest.mark.asyncio
