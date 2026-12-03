@@ -57,6 +57,7 @@ def test_build_registers_expected_tools(mcp: MCPServer) -> None:
         "report_track_bundles",
         "find_zone_fill_pieces",
         "find_track_detours",
+        "find_redundant_copper",
         "find_track_end_misses",
         "report_sense_pairs",
         "compare_drc_results",

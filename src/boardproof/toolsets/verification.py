@@ -1122,6 +1122,37 @@ def build(mcp: MCPServer) -> list[str]:
 
         return track_detours.find_track_detours(pcb_path, nets, max_ratio, min_excess_mm)
 
+    def find_redundant_copper(
+        pcb_path: str,
+        nets: list[str] | None = None,
+        max_exposed_mm2: float = 0.003,
+        min_overlap_mm: float = 1.0,
+        parallel_tol_deg: float = 1.0,
+    ) -> dict:
+        """Read-only batch report: track pieces that KiCad's dangling checks pass but that add nothing, as a sorted text list.
+
+        From the raw (segment), (arc), (via) and pad tokens, per net and copper layer. Kinds: dead_end_in_pad (a segment
+        with a free end, no other track end, via disc or track interior of the net there, off the pad centre, both ends
+        inside the same pad of its own net); fully_covered (the segment's copper less the other segments of the net on
+        that layer leaves at most max_exposed_mm2, default 0.003; ends_joined 2 marks a link such as a short chamfer
+        piece); parallel_overlap (two segments of the net parallel within parallel_tol_deg, default 1.0, whose copper
+        overlaps along more than min_overlap_mm, default 1.0; not repeated for a fully covered piece). The defaults are a
+        coordinator proposal pending owner confirmation and are stated in parameters. Each finding has kind, net, layer,
+        start, end and its figures; lines is the same list as tab-separated text, sorted, with no uuid. nets omitted:
+        every net. A listed piece is a candidate, not a proven removal. A fully_covered piece with ends_joined above 0 is
+        a link: KiCad joins tracks by their end points, so it must not be removed without a pcb_run_drc and a
+        verify_board PASS after the removal (only that PASS counts). Exact duplicates and collinear joints are merged
+        by the routing toolset's merge (issue 304).
+
+        Honest limits: zone fill, pads and vias do not count as covering copper; a net with an arc, an unreadable item or
+        a pad whose outline at a free end is not proven is named in incomplete_reasons. Status: findings (read
+        summary.coverage_complete), none_found, incomplete (never none_found), nothing_checked (no segment). Not a
+        verdict on the board and not verify_board. Refusals: status error with a reason.
+        """
+        from boardproof import redundant_copper
+
+        return redundant_copper.find_redundant_copper(pcb_path, nets, max_exposed_mm2, min_overlap_mm, parallel_tol_deg)
+
     def find_track_end_misses(
         pcb_path: str,
         nets: list[str] | None = None,
@@ -1230,6 +1261,7 @@ def build(mcp: MCPServer) -> list[str]:
         report_track_bundles,
         find_zone_fill_pieces,
         find_track_detours,
+        find_redundant_copper,
         find_track_end_misses,
         report_sense_pairs,
         compare_drc_results,
