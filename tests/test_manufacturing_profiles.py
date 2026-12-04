@@ -239,8 +239,8 @@ def test_canonical_floor_separates_via_annular_ring_from_pth() -> None:
     assert pth_finding["board_value_source"] == "placed_items:annular_ring_mm"
     assert pth_finding["board_value_mm"] == pytest.approx(0.35)  # simple_led's smallest PTH ring, from the raw pads
 
-    # A `.kicad_dru` `annular_width` constraint is also via-specific in
-    # KiCad's own DRU vocabulary -- same fix applies there.
+    # A `.kicad_dru` `annular_width` constraint applies to vias AND PTH pads in KiCad
+    # (drc_test_provider_annular_width.cpp); its condition decides the row (issue 319).
     dru_resolved = resolve_effective_rules(
         project_rules={},
         netclasses=[],
@@ -249,7 +249,8 @@ def test_canonical_floor_separates_via_annular_ring_from_pth() -> None:
                 "name": "via annular",
                 "constraint_type": "annular_width",
                 "min_mm": 0.12,
-                "canonical_rule": "via_annular_ring_mm",
+                "condition": "A.Type == 'via'",
+                "canonical_rule": ["via_annular_ring_mm"],
             }
         ],
     )
@@ -382,7 +383,7 @@ def test_reads_kicad_dru_custom_rules(tmp_path: Path) -> None:
     assert by_type["track_width"]["min_mm"] == pytest.approx(0.10)
     assert by_type["clearance"]["min_mm"] == pytest.approx(0.10)
     assert by_type["hole_size"]["min_mm"] == pytest.approx(0.15)
-    assert by_type["track_width"]["canonical_rule"] == "track_width_mm"
+    assert by_type["track_width"]["canonical_rule"] == ["track_width_mm"]
     assert by_type["track_width"]["condition"]  # conditions are preserved, not flattened away
     # The max-only rule is read too, not dropped: 0.24.0's "Max Hole Size" (max 6.3 mm).
     import kicad_tools
@@ -413,7 +414,7 @@ def test_most_restrictive_source_wins_and_all_candidates_are_reported() -> None:
                 "name": "tight",
                 "constraint_type": "clearance",
                 "min_mm": 0.3,
-                "canonical_rule": "clearance_mm",
+                "canonical_rule": ["clearance_mm"],
             }
         ],
     )
@@ -437,7 +438,7 @@ def test_dru_unit_suffixes_are_normalised_to_mm() -> None:
                 "name": "mils",
                 "constraint_type": "clearance",
                 "min_mm": 0.2032,  # 8 mil, as read back by read_custom_rules
-                "canonical_rule": "clearance_mm",
+                "canonical_rule": ["clearance_mm"],
             }
         ],
     )
@@ -465,12 +466,12 @@ def test_hole_to_hole_and_hole_clearance_are_distinct_constraint_types() -> None
     # bucket for "copper to hole clearance" yet, and they must never resolve
     # to hole_to_hole_mm.
     assert len(by_type["hole_clearance"]) == 2
-    assert all(r["canonical_rule"] is None for r in by_type["hole_clearance"])
+    assert all(r["canonical_rule"] == [] for r in by_type["hole_clearance"])
 
     # hole_to_hole: 2 real rules (different nets 0.5mm, same net 0.15mm),
     # both correctly mapped to hole_to_hole_mm.
     assert len(by_type["hole_to_hole"]) == 2
-    assert all(r["canonical_rule"] == "hole_to_hole_mm" for r in by_type["hole_to_hole"])
+    assert all(r["canonical_rule"] == ["hole_to_hole_mm"] for r in by_type["hole_to_hole"])
     hole_to_hole_values = sorted(r["min_mm"] for r in by_type["hole_to_hole"])
     assert hole_to_hole_values == pytest.approx([0.15, 0.5])
 
@@ -543,7 +544,7 @@ def test_compare_never_claims_a_pass_for_rules_the_board_never_declared() -> Non
     assert out["unspecified_count"] > 0
     verdicts = {f["rule"]: f["verdict"] for f in out["findings"]}
     assert verdicts["clearance_mm"] == "ok"
-    assert verdicts["edge_clearance_mm"] == "board_rule_unspecified"
+    assert verdicts["edge_clearance_mm"] == "board_rule_zero"  # the fixture declares 0.0 (issue 326)
 
 
 def test_compare_reports_which_side_every_number_came_from() -> None:

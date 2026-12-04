@@ -24,7 +24,7 @@ NETCLASS = {"name": "Default", "clearance": 0.15, "track_width": 0.15, "via_diam
 def _rule(name: str, ctype: str, value: float, condition: str | None = None) -> dict:
     return {
         "name": name, "constraint_type": ctype, "min_mm": value, "max_mm": None, "opt_mm": None,
-        "condition": condition, "layer": None, "canonical_rule": br._DRU_CONSTRAINT_KEYS.get(ctype),
+        "condition": condition, "layer": None, "canonical_rule": br._dru_canonical(ctype, condition, None),
     }
 
 

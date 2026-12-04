@@ -677,7 +677,10 @@ def build(mcp: MCPServer) -> list[str]:
         Batch: pass every board at once. Evidence-gated per rule —
         `below_fab_floor` (a real problem), `ok`, `board_rule_unspecified`
         (the board declares nothing, so it could NOT be checked — an
-        unverified gap, not a pass), `board_rule_ambiguous` (likewise) and `not_published_by_fab` (the fab
+        unverified gap, not a pass), `board_rule_zero` (the board declares 0,
+        KiCad's "no constraint"), `not_compared` (no board rule means the same
+        constraint, e.g. KiCad's min_silk_clearance is silk to silk, the fab's
+        figure silk to pad), `board_rule_ambiguous` (all three likewise) and `not_published_by_fab` (the fab
         publishes no such number) are distinct verdicts, and any unverified
         rule downgrades the board's overall result to `partial` with
         `meets_fab_floor: null` rather than claiming a pass.
