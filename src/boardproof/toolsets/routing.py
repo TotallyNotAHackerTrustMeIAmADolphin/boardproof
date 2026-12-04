@@ -3190,7 +3190,7 @@ def build(mcp: MCPServer) -> list[str]:
             "Apply a propose_track_cleanup proposal: writes a NEW board revision, reloaded from disk and compared with "
             "the planned tree (exactly the listed tracks gone, the kept tracks with their new ends, every other node "
             "unchanged, no track end that was not one before), then checked with a kicad-cli DRC run before and after "
-            "(no new unconnected pair, no more dangling tracks); a mismatch returns ok false and writes nothing. A board "
+            "(no net with more unconnected pairs, no more dangling tracks); a mismatch returns ok false and writes nothing. A board "
             "changed since the proposal is refused. The revision_token is single use. This is not a routing or done "
             "claim: only a verify_board PASS on the new revision may be reported as routed or done. "
             + write_layer.LOCK_SENTENCE

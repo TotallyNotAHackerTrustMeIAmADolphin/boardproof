@@ -16,8 +16,9 @@ inner joints drift off the merged line by more than the tolerance. An unreadable
 whole proposal (a joint next to it cannot be proven free).
 
 Self-check: the written copy is parsed again and must equal, node for node, the planned tree; every segment end
-point per net and layer must already have been one before; a second kicad-cli DRC run must show no unconnected
-pair that was not there before and no more dangling tracks. The defaults are a coordinator proposal, 2026-12-03,
+point per net and layer must already have been one before; a second kicad-cli DRC run must show, per net, no more unconnected
+pairs than before (KiCad names any item of an island in a pair, so pairs are counted, not matched by uuid) and no
+more dangling tracks. The defaults are a coordinator proposal, 2026-12-03,
 pending owner confirmation.
 
 Test seam ``drc`` is a keyword of the Python functions only; the tool layer must not expose it.
@@ -31,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from boardproof import checkpoint, raw_geometry, write_layer
-from boardproof.dangling_copper import _drc, _net_of_uuids, _unconnected_pairs, _uuid
+from boardproof.dangling_copper import _drc, _net_of_uuids, _uuid
 from boardproof.placement_anchor import is_locked
 from boardproof.raw_geometry import RawGeometryError
 
@@ -240,20 +241,24 @@ def _apply(root: Any, plan: dict) -> None:
     root.children[:] = keep
 
 
-def _renamed(pairs: set[tuple], plan: dict) -> set[tuple]:
-    """The before pairs with each removed piece's uuid replaced by its survivor's: KiCad names any item of an island
-    in an unconnected pair, so after a merge the same pair names the kept piece (same island, same partner)."""
-    to = {d["uuid"]: d["kept"] for d in plan["duplicates"]}
-    to.update({u: m["kept"] for m in plan["merges"] for u in m["removed"]})
-
-    def final(u: str) -> str:
-        seen = set()
-        while u in to and u not in seen:  # a duplicate's survivor may itself be merged away
-            seen.add(u)
-            u = to[u]
-        return u
-
-    return {(net, tuple(sorted(final(u) for u in ends))) for net, ends in pairs}
+def _pairs_per_net(report: dict, nets: dict[str, str], name: str) -> dict[str, list[str]]:
+    """Every unconnected pair of the report, grouped by net. KiCad names any item of an island in a pair, so pairs
+    are compared by count per net (islands minus 1), never by uuid; a merge or duplicate removal keeps the copper
+    outline within tol, so its islands cannot change. An unreadable list or a pair with no known net refuses."""
+    entries = report.get("unconnected_items")
+    if not isinstance(entries, list):
+        raise checkpoint.NotVerified("CRITICAL: the unconnected list of the DRC report is unreadable; refused",
+                                     [checkpoint.mismatch(name, "unconnected_items", "a list", type(entries).__name__)])
+    out: dict[str, list[str]] = {}
+    for entry in entries:
+        items = entry.get("items") if isinstance(entry, dict) else None
+        ids = [str(i.get("uuid") or i.get("pos")) for i in items or [] if isinstance(i, dict)]
+        named = sorted({nets[u] for u in ids if u in nets})
+        if len(named) != 1:
+            raise checkpoint.NotVerified("CRITICAL: an unconnected pair has no single known net; refused",
+                                         [checkpoint.mismatch(name, "unconnected pair net", "one known net", " / ".join(ids) or repr(entry))])
+        out.setdefault(named[0], []).append(" / ".join(sorted(ids)))
+    return out
 
 
 def _segment_ends(root: Any) -> set[tuple[str, str, Point]]:
@@ -317,7 +322,7 @@ def _write(src: Path, entry: dict, tmp: Path, drc: Any) -> dict:
         raise checkpoint.Failed("error", _DRIFT, note="nothing was written; the proposal is stale and its revision_token is spent", stale=True)
     refill = any(n.name == "zone" for n in root.children if not n.is_atom)
     report = _drc(drc, tmp_pcb, refill)
-    before = _unconnected_pairs(report, _net_of_uuids(root, raw_geometry.net_table(root)))
+    before = _pairs_per_net(report, _net_of_uuids(root, raw_geometry.net_table(root)), tmp_pcb.name)
     dangling = sum(len(v.get("items", [])) for v in report.get("violations", []) if v.get("type") == "track_dangling")
     ends_before = _segment_ends(root)
     _apply(root, plan)
@@ -329,7 +334,7 @@ def _write(src: Path, entry: dict, tmp: Path, drc: Any) -> dict:
 
 def _verify(tmp: Path, state: dict) -> dict:
     """From a fresh parse and a fresh DRC run of the saved file: the board is exactly the planned tree, no segment end
-    is new, no unconnected pair is new and no more tracks dangle."""
+    is new, no net has more unconnected pairs and no more tracks dangle."""
     pcb: Path = state["pcb"]
     name = pcb.name
     try:
@@ -352,12 +357,14 @@ def _verify(tmp: Path, state: dict) -> dict:
     except Exception as exc:  # noqa: BLE001
         raise checkpoint.NotVerified(f"the connectivity check could not run on the written copy: {exc}",
                                      [checkpoint.mismatch(name, "kicad-cli DRC", "a report", str(exc))]) from exc
-    after = _unconnected_pairs(report, nets)
-    opened = sorted(after - _renamed(state["before"], state["plan"]))
-    if opened:
+    after = _pairs_per_net(report, nets, name)
+    before = state["before"]
+    rose = sorted(n for n in after if len(after[n]) > len(before.get(n, [])))
+    if rose:
+        counts = ", ".join(f"{n} {len(before.get(n, []))} before, {len(after[n])} after" for n in rose)
         raise checkpoint.NotVerified(
-            f"CRITICAL: {len(opened)} unconnected pair(s) are new after the cleanup; refused, nothing is written",
-            [checkpoint.mismatch(name, f"unconnected pair on {n}", "absent before", " / ".join(e)) for n, e in opened])
+            f"CRITICAL: unconnected pairs rose on {len(rose)} net(s) after the cleanup ({counts}); refused, nothing is written",
+            [checkpoint.mismatch(name, f"unconnected pairs on {n}", len(before.get(n, [])), after[n]) for n in rose])
     dangling = sum(len(v.get("items", [])) for v in report.get("violations", []) if v.get("type") == "track_dangling")
     if dangling > state["dangling"]:
         raise checkpoint.NotVerified(f"CRITICAL: dangling track ends rose from {state['dangling']} to {dangling}",
@@ -365,7 +372,7 @@ def _verify(tmp: Path, state: dict) -> dict:
     plan = state["plan"]
     return {"duplicates_removed": len(plan["duplicates"]), "merges": len(plan["merges"]),
             "segments_removed": len(plan["duplicates"]) + sum(len(m["removed"]) for m in plan["merges"]),
-            "unconnected_after": len(after)}
+            "unconnected_after": sum(len(v) for v in after.values())}
 
 
 def confirm_track_cleanup(pcb_path: str | Path, revision_token: str, *, drc: Any = None) -> dict:
@@ -384,6 +391,6 @@ def confirm_track_cleanup(pcb_path: str | Path, revision_token: str, *, drc: Any
         _PENDING.spend(revision_token)
     if built["status"] == "cleaned":
         built["output_pcb"] = str(out_dir / src.name)
-        built["verified"] = "reloaded from disk: exactly the planned tree, no new track end, no new unconnected pair, no more dangling tracks"
+        built["verified"] = "reloaded from disk: exactly the planned tree, no new track end, no net with more unconnected pairs, no more dangling tracks"
         built["note"] = "This is not a routing or done claim: only verify_board produces one."
     return built

@@ -294,6 +294,67 @@ def test_a_pair_that_only_moves_from_a_removed_piece_to_its_survivor_is_not_new(
     assert done["status"] == "cleaned", done
 
 
+def test_a_pair_kicad_moves_to_another_item_of_the_island_is_cleaned_with_real_kicad_cli(demo: Path, tmp_path: Path) -> None:
+    """Review of 865f81a: before the merge KiCad reports (s2, s4), after it (s3, s4): same islands, other names."""
+    pcb = _board(demo, _seg(1, (1, 1), (3, 1)), _seg(2, (3, 1), (5, 1)), _seg(3, (5, 1), (5, 1.5)), _seg(4, (3, 2), (3, 3)))
+    result = _propose(pcb, tmp_path)
+    assert [(m["kept"], m["removed"]) for m in result["merges"]] == [(U.format(1), [U.format(2)])], result
+    done = tm.confirm_track_cleanup(pcb, result["revision_token"])
+    assert done["status"] == "cleaned", done
+
+
+def test_a_chain_of_duplicate_and_merge_is_cleaned(demo: Path, tmp_path: Path) -> None:
+    """Segments 1 and 2 merge, 3 duplicates 2; the before pair names 3, the after pair names 1."""
+    pcb = _board(demo, _seg(1, (1, 1), (3, 1)), _seg(2, (3, 1), (5, 1)), _seg(3, (3, 1), (5, 1)))
+    result = _propose(pcb, tmp_path)
+    calls = []
+
+    def drc(path, refill_zones=False):
+        calls.append(path)
+        return {"violations": [], "unconnected_items": [{"items": [{"uuid": U.format(3 if len(calls) == 1 else 1)}, {"uuid": "pad-x"}]}]}
+
+    done = tm.confirm_track_cleanup(pcb, result["revision_token"], drc=drc)
+    assert done["status"] == "cleaned", done
+
+
+def _rise(first: list, second: list):
+    calls = []
+
+    def drc(path, refill_zones=False):
+        calls.append(path)
+        return {"violations": [], "unconnected_items": first if len(calls) == 1 else second}
+    return drc
+
+
+def test_a_rise_on_one_net_is_refused_even_when_another_net_falls(demo: Path, tmp_path: Path) -> None:
+    pcb = _board(demo, _seg(1, (1, 1), (3, 1)), _seg(2, (3, 1), (5, 1)), _seg(5, (1, 9), (2, 9), net="VCC"),
+                 _seg(6, (1, 11), (2, 11), net="VCC"))
+    result = _propose(pcb, tmp_path)
+    vcc = {"items": [{"uuid": U.format(5)}, {"uuid": U.format(6)}]}
+    gnd = {"items": [{"uuid": U.format(1)}, {"uuid": "pad-x"}]}
+    done = tm.confirm_track_cleanup(pcb, result["revision_token"], drc=_rise([vcc, vcc], [gnd]))
+    assert done.get("code") == "write_not_verified" and "GND" in done["reason"] and "0 before, 1 after" in done["reason"], done
+
+
+def test_an_unconnected_pair_with_no_known_net_is_refused(demo: Path, tmp_path: Path) -> None:
+    pcb = _two(demo)
+    result = _propose(pcb, tmp_path)
+    odd = {"items": [{"uuid": "nobody"}, {"uuid": "nobody-else"}]}
+    before = _hash(pcb)
+    done = tm.confirm_track_cleanup(pcb, result["revision_token"], drc=_rise([odd], [odd]))
+    assert done["status"] in ("incomplete", "error") and "no single known net" in done["reason"], done
+    assert _hash(pcb) == before and not (tmp_path / "out").exists()
+    done = tm.confirm_track_cleanup(pcb, result["revision_token"], drc=_rise([], [odd]))  # after-side only
+    assert done.get("code") == "write_not_verified" and "no single known net" in done["reason"], done
+
+
+def test_an_unreadable_unconnected_list_is_refused(demo: Path, tmp_path: Path) -> None:
+    pcb = _two(demo)
+    result = _propose(pcb, tmp_path)
+    done = tm.confirm_track_cleanup(pcb, result["revision_token"], drc=_rise([], "garbage"))
+    assert done.get("code") == "write_not_verified", done
+
+
 def test_more_dangling_tracks_are_caught(demo: Path, tmp_path: Path) -> None:
     pcb = _two(demo)
     result = _propose(pcb, tmp_path)
