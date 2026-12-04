@@ -3,23 +3,23 @@
 Read from the raw ``(start)``, ``(end)``, ``(width)``, ``(layer)`` and ``(net)`` tokens of the board's top-level
 ``(segment ...)`` nodes, never from a ``kicad_tools`` convenience property. Two kinds of change:
 
-* ``duplicate``: segments of one net, layer and width with the same two ends (either order). The first in file
+* ``duplicate``: segments of one net, layer and width with the same two ends (either order, within 1 nm). The first in file
   order stays, the others go.
 * ``collinear``: a joint where exactly two segment ends of one net and layer meet (no third segment end, no via,
   no arc end, no pad copper on that layer), both of one width, and the joint lies on the straight line between
-  the two far ends within ``collinear_tol_mm`` and between them. A chain of such joints becomes one segment: the
+  the two far ends exactly (within KiCad's 1 nm resolution) and between them. A chain of such joints becomes one segment: the
   first segment of the chain in file order keeps its uuid and gets the chain's two free ends; the others go.
 
 Left alone and listed in ``not_checked``: an arc (its ends block a joint), a joint a pad of a shape
 ``raw_geometry.pad_covers`` cannot prove may cover, locked tracks and group members (never changed), a chain whose
-inner joints drift off the merged line by more than the tolerance. An unreadable track, via or arc blocks the
+inner joints drift off the merged line by more than 1 nm. An unreadable track, via or arc blocks the
 whole proposal (a joint next to it cannot be proven free).
 
 Self-check: the written copy is parsed again and must equal, node for node, the planned tree; every segment end
 point per net and layer must already have been one before; a second kicad-cli DRC run must show, per net, no more unconnected
 pairs than before (KiCad names any item of an island in a pair, so pairs are counted, not matched by uuid) and no
-more dangling tracks. The defaults are a coordinator proposal, 2026-12-03,
-pending owner confirmation.
+more dangling tracks. Exactness (no tolerance parameter) is an owner decision of 2026-12-04: KiCad joins tracks by
+copper overlap, so straightening a bend within a looser tolerance moves copper and can change connectivity.
 
 Test seam ``drc`` is a keyword of the Python functions only; the tool layer must not expose it.
 """
@@ -42,16 +42,15 @@ _DRIFT = "the board changed since the proposal was made: re-run propose_track_cl
 _KEPT = "nothing was written and the revision_token is still valid"
 _MAX_COPY_BYTES = 512 * 1024 * 1024
 _OUT_SUFFIX = "_tracks_cleaned"
-DEFAULT_COLLINEAR_TOL_MM = 0.001
-MAX_COLLINEAR_TOL_MM = 0.01
+EXACT_MM = 1e-6  # KiCad stores coordinates in integer nanometres: within this, copper is unchanged
 ZERO_LENGTH_MM = 1e-3
-_KEY_DIGITS = 4
+_KEY_DIGITS = 6  # 1 nm: ends match only when KiCad would store them identically
 
 CLEANUP_SENTENCE = (
-    "A duplicate is a track of the same net, layer and width with the same two ends as an earlier one: the extras go. "
+    "A duplicate is a track of the same net, layer and width with the same two ends (within KiCad's 1 nm resolution) as an earlier one: the extras go. "
     "A collinear joint is a point where exactly two track ends of one net, layer and width meet with no via, arc end, "
     "third track end or pad copper on that layer there, and the joint lies on the straight line between the two far "
-    "ends within collinear_tol_mm (default 0.001 mm): a chain of such joints becomes one track (the first in file "
+    "ends exactly collinear (within KiCad's 1 nm resolution): a chain of such joints becomes one track (the first in file "
     "order keeps its uuid). Arcs, locked tracks, group members and joints near a pad whose outline cannot be proven "
     "are left alone and listed in not_checked; an unreadable track, via or arc blocks the proposal."
 )
@@ -87,7 +86,7 @@ def _members(root: Any) -> set[str]:
     return found
 
 
-def _plan(root: Any, tol: float) -> dict:
+def _plan(root: Any) -> dict:
     """Pure: the duplicates and the collinear chains of a parsed board. Raises RawGeometryError on anything unread."""
     table = raw_geometry.net_table(root)
     copper = {name for name, _user in (raw_geometry.board_copper_layers(root) or ())}
@@ -166,7 +165,7 @@ def _plan(root: Any, tol: float) -> dict:
         if ("*", key) in stops or (layer, key) in stops:
             continue
         joint = s["start"] if _key(s["start"]) == key else s["end"]
-        if math.dist(far_s, far_t) < ZERO_LENGTH_MM or _off_line(joint, far_s, far_t) > tol:
+        if math.dist(far_s, far_t) < ZERO_LENGTH_MM or _off_line(joint, far_s, far_t) > EXACT_MM:
             continue
         if (far_s[0] - joint[0]) * (far_t[0] - joint[0]) + (far_s[1] - joint[1]) * (far_t[1] - joint[1]) >= 0:
             continue  # the joint is not between the two far ends: a fold-back
@@ -201,9 +200,9 @@ def _plan(root: Any, tol: float) -> dict:
         a = head["end"] if _key(head["start"]) == _key(joint0) else head["start"]
         b = tail["end"] if _key(tail["start"]) == _key(joint1) else tail["start"]
         drift = max(_off_line(p, a, b) for p in joints)
-        if drift > tol:
+        if drift > EXACT_MM:
             not_checked.append({"net": head["net"], "layer": head["layer"], "uuids": [by_i[i]["uuid"] for i in chain],
-                                "reason": f"the chain drifts {drift:.6f} mm off its merged line, above collinear_tol_mm"})
+                                "reason": f"the chain drifts {drift:.6f} mm off its merged line, above KiCad's 1 nm resolution"})
             continue
         kept = min((by_i[i] for i in chain), key=lambda x: x["order"])
         merges.append({"kept": kept["uuid"], "removed": sorted(by_i[i]["uuid"] for i in chain if i != kept["i"]),
@@ -243,16 +242,20 @@ def _apply(root: Any, plan: dict) -> None:
 
 def _pairs_per_net(report: dict, nets: dict[str, str], name: str) -> dict[str, list[str]]:
     """Every unconnected pair of the report, grouped by net. KiCad names any item of an island in a pair, so pairs
-    are compared by count per net (islands minus 1), never by uuid; a merge or duplicate removal keeps the copper
-    outline within tol, so its islands cannot change. An unreadable list or a pair with no known net refuses."""
+    are compared by count per net (islands minus 1), never by uuid. This holds only because a merge or duplicate
+    removal is exact: every removed joint lies within KiCad's 1 nm resolution of the merged line and every removed
+    duplicate matches its kept copy within 1 nm, so the copper outline is identical and the islands cannot change.
+    (Within a looser tolerance it is not: KiCad joins tracks by copper overlap, so straightening a bend moves copper
+    and can cut one island off and join another at an equal count.) An unreadable list or a pair with no single known
+    net refuses."""
     entries = report.get("unconnected_items")
-    if not isinstance(entries, list):
+    if not isinstance(entries, list) or not all(isinstance(e, dict) and isinstance(e.get("items"), list) for e in entries):
         raise checkpoint.NotVerified("CRITICAL: the unconnected list of the DRC report is unreadable; refused",
-                                     [checkpoint.mismatch(name, "unconnected_items", "a list", type(entries).__name__)])
+                                     [checkpoint.mismatch(name, "unconnected_items", "a list of entries with an items list",
+                                                          type(entries).__name__)])
     out: dict[str, list[str]] = {}
     for entry in entries:
-        items = entry.get("items") if isinstance(entry, dict) else None
-        ids = [str(i.get("uuid") or i.get("pos")) for i in items or [] if isinstance(i, dict)]
+        ids = [str(i.get("uuid") or i.get("pos")) for i in entry["items"] if isinstance(i, dict)]
         named = sorted({nets[u] for u in ids if u in nets})
         if len(named) != 1:
             raise checkpoint.NotVerified("CRITICAL: an unconnected pair has no single known net; refused",
@@ -272,26 +275,18 @@ def _segment_ends(root: Any) -> set[tuple[str, str, Point]]:
     return out
 
 
-def _valid_tol(value: Any) -> bool:
-    return (not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
-            and 0 < value <= MAX_COLLINEAR_TOL_MM)
-
-
-def propose_track_cleanup(pcb_path: str | Path, output_dir: str | Path | None = None,
-                          collinear_tol_mm: float = DEFAULT_COLLINEAR_TOL_MM) -> dict:
+def propose_track_cleanup(pcb_path: str | Path, output_dir: str | Path | None = None) -> dict:
     """Dry run: lists each duplicate that would go and each collinear chain that would become one track. Writes nothing."""
     src = Path(pcb_path)
     if not src.is_file():
         return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
-    if not _valid_tol(collinear_tol_mm):
-        return {"status": "error", "reason": f"collinear_tol_mm must be a finite number above 0 and at most {MAX_COLLINEAR_TOL_MM}"}
     resolved = src.resolve()
     out_dir = Path(output_dir) if output_dir else resolved.parent.parent / f"{resolved.parent.name}{_OUT_SUFFIX}"
     problem = checkpoint.output_dir_problem(src, out_dir, what="the track cleanup")
     if problem:
         return {"status": "error", "reason": problem}
     try:
-        plan = _plan(write_layer.load(src), collinear_tol_mm)
+        plan = _plan(write_layer.load(src))
     except RawGeometryError as exc:
         return {"status": "blocked", "revision_token": None, "reason": f"the board cannot be read safely: {exc}"}
     except Exception as exc:  # noqa: BLE001
@@ -303,7 +298,7 @@ def propose_track_cleanup(pcb_path: str | Path, output_dir: str | Path | None = 
     if not plan["duplicates"] and not plan["merges"]:
         return {"status": "nothing_to_do", "revision_token": None, "reason": "no duplicate track and no collinear joint to merge", **base}
     try:
-        token = _PENDING.issue(src, {"out_dir": str(out_dir), "tol": collinear_tol_mm, "signature": _signature(plan)})
+        token = _PENDING.issue(src, {"out_dir": str(out_dir), "signature": _signature(plan)})
     except checkpoint.Refused as exc:
         return {"status": "incomplete", "reason": str(exc)}
     return {"status": "proposed", "revision_token": token, "output_pcb": str(out_dir / src.name),
@@ -315,7 +310,7 @@ def _write(src: Path, entry: dict, tmp: Path, drc: Any) -> dict:
                                       skip_suffixes=(".kicad_net",), max_bytes=_MAX_COPY_BYTES)
     root = write_layer.load(tmp_pcb)
     try:
-        plan = _plan(root, entry["tol"])  # against the copy: one consistent snapshot
+        plan = _plan(root)  # against the copy: one consistent snapshot
     except RawGeometryError as exc:
         raise checkpoint.Failed("blocked", f"the board cannot be read safely: {exc}") from exc
     if _signature(plan) != entry["signature"]:

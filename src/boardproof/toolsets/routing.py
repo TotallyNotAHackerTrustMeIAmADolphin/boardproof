@@ -3163,9 +3163,9 @@ def build(mcp: MCPServer) -> list[str]:
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
 
-    def propose_track_cleanup(pcb_path: str, output_dir: str | None = None, collinear_tol_mm: float = _track_merge.DEFAULT_COLLINEAR_TOL_MM) -> dict:
+    def propose_track_cleanup(pcb_path: str, output_dir: str | None = None) -> dict:
         """Dry run: duplicate tracks that would go and collinear track chains that would become one track."""
-        return _track_merge.propose_track_cleanup(pcb_path, output_dir, collinear_tol_mm)
+        return _track_merge.propose_track_cleanup(pcb_path, output_dir)
 
     def confirm_track_cleanup(pcb_path: str, revision_token: str) -> dict:
         """Apply a propose_track_cleanup proposal onto a new board revision."""

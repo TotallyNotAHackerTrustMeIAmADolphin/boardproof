@@ -155,14 +155,36 @@ def test_two_nets_meeting_end_to_end_are_not_merged(demo: Path, tmp_path: Path) 
     assert result["status"] == "nothing_to_do" and result["merges"] == [], result
 
 
-def test_a_bend_inside_the_tolerance_merges(demo: Path, tmp_path: Path) -> None:
-    pcb = _board(demo, _seg(1, (1, 1), (3, 1.0005)), _seg(2, (3, 1.0005), (5, 1)))
-    assert len(_propose(pcb, tmp_path)["merges"]) == 1
+@pytest.mark.parametrize("off, merged", [(0.0000005, True), (0.000002, False), (0.0005, False)])
+def test_only_a_joint_within_kicads_1_nm_resolution_merges(demo: Path, tmp_path: Path, off, merged) -> None:
+    """Owner decision 2026-12-04: merge only exactly; straightening a joint moves copper, and KiCad joins by overlap."""
+    pcb = _board(demo, _seg(1, (1, 1), (3, 1 + off)), _seg(2, (3, 1 + off), (5, 1)))
+    assert len(_propose(pcb, tmp_path)["merges"]) == (1 if merged else 0)
+
+
+@pytest.mark.parametrize("off, removed", [(0.0, True), (0.000002, False)])
+def test_a_duplicate_goes_only_when_both_ends_match_within_1_nm(demo: Path, tmp_path: Path, off, removed) -> None:
+    pcb = _board(demo, _seg(1, (1, 7), (2, 7)), _seg(2, (1, 7), (2, 7 + off)))
+    assert len(_propose(pcb, tmp_path)["duplicates"]) == (1 if removed else 0)
+
+
+def test_the_mcp_surface_has_no_tolerance_parameter() -> None:
+    import inspect
+
+    assert not any("tol" in p for p in inspect.signature(tm.propose_track_cleanup).parameters)
+
+
+def test_a_bent_joint_that_moves_copper_is_not_merged_with_real_kicad_cli(demo: Path, tmp_path: Path) -> None:
+    """Review of fc9daf8: straightening s5/s6 (0.009 mm bend) cut s8 off and joined s7 at an equal pair count."""
+    pcb = _board(demo, _seg(5, (10, 1), (12, 1.009)), _seg(6, (12, 1.009), (14, 1)),
+                 _seg(7, (12, 0.755), (12, 0.3)), _seg(8, (12, 1.255), (12, 1.8)))
+    result = _propose(pcb, tmp_path)
+    assert result["merges"] == [] and result["status"] == "nothing_to_do", result
 
 
 def test_a_chain_that_drifts_off_its_line_is_left_and_listed(demo: Path, tmp_path: Path) -> None:
-    # each joint is within 0.001 mm of its neighbours' line, the far ends' line is not
-    pts = [(1, 1), (3, 1.0008), (5, 1.0016), (7, 1.0008), (9, 1)]
+    # each joint is within 1 nm of its neighbours' line, the far ends' line is not
+    pts = [(1, 1), (3, 1.0000008), (5, 1.0000016), (7, 1.0000008), (9, 1)]
     pcb = _board(demo, *[_seg(i + 1, pts[i], pts[i + 1]) for i in range(4)])
     result = _propose(pcb, tmp_path)
     assert result["merges"] == [] and any("drifts" in c["reason"] for c in result["not_checked"]), result
@@ -192,11 +214,9 @@ def test_an_unreadable_track_blocks_and_writes_nothing(demo: Path, tmp_path: Pat
     assert result["status"] == "blocked" and "width" in result["reason"] and _hash(pcb) == before
 
 
-def test_nothing_to_do_and_a_bad_tolerance(demo: Path, tmp_path: Path) -> None:
+def test_nothing_to_do(demo: Path, tmp_path: Path) -> None:
     pcb = _board(demo, _seg(1, (1, 1), (3, 1)))
     assert _propose(pcb, tmp_path)["status"] == "nothing_to_do"
-    for bad in (0, -1, 0.5, float("nan"), True):
-        assert _propose(pcb, tmp_path, collinear_tol_mm=bad)["status"] == "error"
 
 
 # --- confirm guards ---------------------------------------------------------------------------------------------
@@ -221,7 +241,7 @@ def test_a_plan_that_differs_on_the_copy_is_refused_and_the_token_spent(demo: Pa
     pcb = _two(demo)
     result = _propose(pcb, tmp_path)
     real = tm._plan
-    monkeypatch.setattr(tm, "_plan", lambda root, tol: {**real(root, tol), "duplicates": []})
+    monkeypatch.setattr(tm, "_plan", lambda root: {**real(root), "duplicates": []})
     done = tm.confirm_track_cleanup(pcb, result["revision_token"], drc=_stub)
     assert done["status"] == "error" and "re-run propose_track_cleanup" in done["reason"], done
     assert not (tmp_path / "out").exists()
@@ -348,11 +368,23 @@ def test_an_unconnected_pair_with_no_known_net_is_refused(demo: Path, tmp_path: 
     assert done.get("code") == "write_not_verified" and "no single known net" in done["reason"], done
 
 
-def test_an_unreadable_unconnected_list_is_refused(demo: Path, tmp_path: Path) -> None:
+def test_a_pair_naming_two_nets_is_refused(demo: Path, tmp_path: Path) -> None:
+    pcb = _board(demo, _seg(1, (1, 1), (3, 1)), _seg(2, (3, 1), (5, 1)), _seg(5, (1, 9), (2, 9), net="VCC"))
+    result = _propose(pcb, tmp_path)
+    mixed = {"items": [{"uuid": U.format(1)}, {"uuid": U.format(5)}]}
+    done = tm.confirm_track_cleanup(pcb, result["revision_token"], drc=_rise([], [mixed]))
+    assert done.get("code") == "write_not_verified" and "no single known net" in done["reason"], done
+
+
+@pytest.mark.parametrize("bad", ["garbage", None, {"a": 1}, [{"items": 5}], [7]])
+@pytest.mark.parametrize("side", ["before", "after"])
+def test_an_unreadable_unconnected_list_is_refused_with_a_reason(demo: Path, tmp_path: Path, bad, side) -> None:
     pcb = _two(demo)
     result = _propose(pcb, tmp_path)
-    done = tm.confirm_track_cleanup(pcb, result["revision_token"], drc=_rise([], "garbage"))
-    assert done.get("code") == "write_not_verified", done
+    first, second = (bad, []) if side == "before" else ([], bad)
+    done = tm.confirm_track_cleanup(pcb, result["revision_token"], drc=_rise(first, second))
+    assert done["status"] != "cleaned" and "unreadable" in done.get("reason", ""), done
+    assert not (tmp_path / "out").exists()
 
 
 def test_more_dangling_tracks_are_caught(demo: Path, tmp_path: Path) -> None:
