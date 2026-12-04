@@ -324,7 +324,7 @@ async def test_get_manufacturer_design_rules(mcp: MCPServer) -> None:
 async def test_get_manufacturer_design_rules_rejects_unknown_fab(mcp: MCPServer) -> None:
     out = await _call(mcp, "get_manufacturer_design_rules", manufacturer="not-a-fab")
     assert out["status"] == "incomplete"
-    assert out["available"] == ["jlcpcb"]
+    assert out["available"] == ["eurocircuits", "jlcpcb"]
     assert "jlcpcb" in out["reason"]
 
 
@@ -341,7 +341,7 @@ async def test_get_manufacturer_design_rules_rejects_unsupported_configuration(
 async def test_list_manufacturer_profiles(mcp: MCPServer) -> None:
     out = await _call(mcp, "list_manufacturer_profiles")
     assert out["status"] == "complete"
-    assert out["count"] == len(out["manufacturers"]) == 1
+    assert out["count"] == len(out["manufacturers"]) == 2
     assert out["manufacturers"][0]["aliases"]
 
 

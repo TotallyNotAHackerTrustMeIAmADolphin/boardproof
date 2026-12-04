@@ -63,6 +63,19 @@ class UnsupportedConfigurationError(LookupError):
         )
 
 
+class UnknownConfigError(UnsupportedConfigurationError):
+    """A config_id the profile does not offer, or a missing one where it is required."""
+
+    def __init__(self, manufacturer: str, config_id: str | None, available: list[str], reason: str) -> None:
+        self.manufacturer = manufacturer
+        self.config_id = config_id
+        self.available = available
+        LookupError.__init__(
+            self,
+            f"{manufacturer}: {reason}. Accepted config_id values: {', '.join(available)}",
+        )
+
+
 @dataclass(frozen=True)
 class FabDesignRules:
     """One published capability set for a fab, at a given layer/copper config.
@@ -223,15 +236,58 @@ class ManufacturerProfile:
     # Stored as a plain tuple of rules rather than code so a second fab can
     # be added by adding data, not by subclassing anything.
     config_selectors: tuple[tuple[int, int, float, str], ...] = ()
+    # config_id -> why the fab does not make it; refused by name, never silently absent.
+    refused_configs: dict[str, str] = field(default_factory=dict)
 
-    def get_rules(self, layer_count: int = 2, copper_weight_oz: float = 1.0) -> FabDesignRules:
+    def get_rules(
+        self,
+        layer_count: int | None = None,
+        copper_weight_oz: float | None = None,
+        config_id: str | None = None,
+    ) -> FabDesignRules:
         """Resolve the published rule set for a layer count / copper weight.
+
+        A given ``config_id`` selects the rule set directly; a layer_count or
+        copper_weight_oz that is not None must then agree with it. A profile
+        without selectors requires one. Without config_id they default to 2 and 1.0.
 
         Raises:
             UnsupportedConfigurationError: if the fab publishes nothing for
                 this configuration. Never returns a nearby-but-different
                 rule set silently.
         """
+        available = sorted(self.configs)
+        if config_id is not None:
+            if config_id in self.configs:
+                rules = self.configs[config_id]
+                ranges = [(lo, hi) for lo, hi, _, cid in self.config_selectors if cid == config_id] or [
+                    (self.supported_layer_count_min, self.supported_layer_count_max)
+                ]
+                # Only what the caller supplied is checked; None means "not given".
+                if layer_count is not None and not any(lo <= layer_count <= hi for lo, hi in ranges):
+                    raise UnknownConfigError(
+                        self.display_name, config_id, available,
+                        f"config_id {config_id!r} does not fit layer_count={layer_count}",
+                    )
+                if copper_weight_oz is not None and not (
+                    abs(copper_weight_oz - rules.copper_weight_oz) <= 1e-9  # NaN and inf fail this too
+                ):
+                    raise UnknownConfigError(
+                        self.display_name, config_id, available,
+                        f"config_id {config_id!r} is {rules.copper_weight_oz} oz, "
+                        f"not copper_weight_oz={copper_weight_oz}",
+                    )
+                return rules
+            reason = self.refused_configs.get(config_id, "unknown config_id")
+            raise UnknownConfigError(
+                self.display_name, config_id, available, f"config_id {config_id!r} refused: {reason}"
+            )
+        layer_count = 2 if layer_count is None else layer_count
+        copper_weight_oz = 1.0 if copper_weight_oz is None else copper_weight_oz
+        if not self.config_selectors:
+            raise UnknownConfigError(
+                self.display_name, None, available, "an explicit config_id is required (no default class)"
+            )
         if not (self.supported_layer_count_min <= layer_count <= self.supported_layer_count_max):
             raise UnsupportedConfigurationError(
                 self.display_name, layer_count, copper_weight_oz, sorted(self.configs)
@@ -243,9 +299,18 @@ class ManufacturerProfile:
             self.display_name, layer_count, copper_weight_oz, sorted(self.configs)
         )
 
-    def canonical_floor(self, layer_count: int = 2, copper_weight_oz: float = 1.0) -> dict[str, float | None]:
+    def config_layer_count(self, config_id: str) -> int | None:
+        """The one layer count a config is for, or None when it covers a range."""
+        ranges = {(lo, hi) for lo, hi, _, cid in self.config_selectors if cid == config_id} or {
+            (self.supported_layer_count_min, self.supported_layer_count_max)
+        }
+        return next(iter(ranges))[0] if len(ranges) == 1 and len(set(next(iter(ranges)))) == 1 else None
+
+    def canonical_floor(
+        self, layer_count: int | None = None, copper_weight_oz: float | None = None, config_id: str | None = None
+    ) -> dict[str, float | None]:
         """This fab's capability floor, keyed by this project's canonical rule names."""
-        rules = self.get_rules(layer_count, copper_weight_oz)
+        rules = self.get_rules(layer_count, copper_weight_oz, config_id)
         return {
             canonical: getattr(rules, fab_field)
             for canonical, fab_field in CANONICAL_FROM_FAB_FIELD.items()

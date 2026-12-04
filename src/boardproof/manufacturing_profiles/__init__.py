@@ -41,6 +41,7 @@ from .board_rules import (
     resolve_effective_rules,
 )
 from .compare import VERDICTS, compare_to_profile, resolve_check_rules
+from .eurocircuits import EUROCIRCUITS_PROFILE
 from .jlcpcb import JLCPCB_PROFILE
 from .models import (
     CANONICAL_FROM_FAB_FIELD,
@@ -61,6 +62,7 @@ from .registry import (
 __all__ = [
     "BUILTIN_DEFAULTS",
     "CANONICAL_FROM_FAB_FIELD",
+    "EUROCIRCUITS_PROFILE",
     "JLCPCB_PROFILE",
     "VERDICTS",
     "FabDesignRules",
