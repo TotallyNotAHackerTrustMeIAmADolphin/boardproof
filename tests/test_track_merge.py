@@ -274,6 +274,26 @@ def test_a_new_unconnected_pair_is_caught(demo: Path, tmp_path: Path) -> None:
     assert done.get("code") == "write_not_verified" and "unconnected" in done["reason"], done
 
 
+@pytest.mark.parametrize("kind", ["merge", "duplicate"])
+def test_a_pair_that_only_moves_from_a_removed_piece_to_its_survivor_is_not_new(demo: Path, tmp_path: Path, kind) -> None:
+    """KiCad names any item of an island in its unconnected pair; after a merge the removed piece's uuid is gone and
+    the same pair names the kept piece. Same island, same partner: not a new pair (the batch gate found this)."""
+    pcb = _two(demo)
+    result = _propose(pcb, tmp_path)
+    if kind == "merge":
+        gone, kept = result["merges"][0]["removed"][0], result["merges"][0]["kept"]
+    else:
+        gone, kept = result["duplicates"][0]["uuid"], result["duplicates"][0]["kept"]
+    calls = []
+
+    def drc(path, refill_zones=False):
+        calls.append(path)
+        return {"violations": [], "unconnected_items": [{"items": [{"uuid": gone if len(calls) == 1 else kept}, {"uuid": "pad-x"}]}]}
+
+    done = tm.confirm_track_cleanup(pcb, result["revision_token"], drc=drc)
+    assert done["status"] == "cleaned", done
+
+
 def test_more_dangling_tracks_are_caught(demo: Path, tmp_path: Path) -> None:
     pcb = _two(demo)
     result = _propose(pcb, tmp_path)

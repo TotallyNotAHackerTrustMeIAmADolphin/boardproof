@@ -240,6 +240,22 @@ def _apply(root: Any, plan: dict) -> None:
     root.children[:] = keep
 
 
+def _renamed(pairs: set[tuple], plan: dict) -> set[tuple]:
+    """The before pairs with each removed piece's uuid replaced by its survivor's: KiCad names any item of an island
+    in an unconnected pair, so after a merge the same pair names the kept piece (same island, same partner)."""
+    to = {d["uuid"]: d["kept"] for d in plan["duplicates"]}
+    to.update({u: m["kept"] for m in plan["merges"] for u in m["removed"]})
+
+    def final(u: str) -> str:
+        seen = set()
+        while u in to and u not in seen:  # a duplicate's survivor may itself be merged away
+            seen.add(u)
+            u = to[u]
+        return u
+
+    return {(net, tuple(sorted(final(u) for u in ends))) for net, ends in pairs}
+
+
 def _segment_ends(root: Any) -> set[tuple[str, str, Point]]:
     table = raw_geometry.net_table(root)
     out: set[tuple[str, str, Point]] = set()
@@ -337,7 +353,7 @@ def _verify(tmp: Path, state: dict) -> dict:
         raise checkpoint.NotVerified(f"the connectivity check could not run on the written copy: {exc}",
                                      [checkpoint.mismatch(name, "kicad-cli DRC", "a report", str(exc))]) from exc
     after = _unconnected_pairs(report, nets)
-    opened = sorted(after - state["before"])
+    opened = sorted(after - _renamed(state["before"], state["plan"]))
     if opened:
         raise checkpoint.NotVerified(
             f"CRITICAL: {len(opened)} unconnected pair(s) are new after the cleanup; refused, nothing is written",
