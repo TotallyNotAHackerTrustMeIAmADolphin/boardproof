@@ -445,6 +445,7 @@ def check_path(
     silk_to_pad_mm: float | None = None,
     min_line_width_mm: float | None = None,
     min_text_height_mm: float | None = None,
+    config_id: str | None = None,
 ) -> dict:
     """Measure one ``.kicad_mod``, every ``.kicad_mod`` of a folder (a ``.pretty``) or every distinct
     footprint of a ``.kicad_pcb``. Read-only. A given override replaces the profile's figure."""
@@ -459,7 +460,7 @@ def check_path(
     profile: dict[str, float | None] = {"silk_to_pad": None, "line_width": None, "text_height": None}
     profile_note = None
     try:
-        rules = get_design_rules(manufacturer, layer_count)
+        rules = get_design_rules(manufacturer, layer_count, config_id=config_id)
         profile = {"silk_to_pad": rules.min_silkscreen_to_pad_mm, "line_width": rules.min_silkscreen_width_mm, "text_height": rules.min_silkscreen_text_height_mm}
     except (UnknownManufacturerError, UnsupportedConfigurationError) as exc:
         profile_note = f"profile unknown: {exc}; available: {', '.join(list_manufacturer_ids())}"
@@ -475,7 +476,7 @@ def check_path(
     if not footprints and not unreadable:
         return {"status": "incomplete", "reason": f"no footprint found in {target.name}: nothing was measured"}
     results, finding_total = [], 0
-    incomplete = bool(unreadable) or profile_note is not None and any(v["value"] is None for v in limits.values())
+    incomplete = bool(unreadable) or profile_note is not None and (config_id is not None or any(v["value"] is None for v in limits.values()))
     for fp in footprints:
         entry: dict = {"footprint": fp["name"], "instances": fp["instances"]}
         entry.update(_measure_copies(fp, [limits[k]["value"] for k in ("silk_to_pad", "line_width", "text_height")]))

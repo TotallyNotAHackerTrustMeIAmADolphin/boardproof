@@ -2737,7 +2737,8 @@ def build(mcp: MCPServer) -> list[str]:
         surfaced under `manufacturability`; `config_id` picks the fab's rule
         set as in `get_manufacturer_design_rules` (required for eurocircuits;
         the board's copper layer count must fit it); config_id applies only
-        with escalation='fab' on kicad_routing_tools and is ignored otherwise. "off" = exact sizes, no rescue
+        with escalation='fab' on kicad_routing_tools and is ignored otherwise. There, a config_id the profile
+        requires but is missing, an unknown config_id, or an unknown manufacturer, is refused as incomplete before any routing attempt. "off" = exact sizes, no rescue
         (leaves a dangling via on the golden board; real DRC reports it).
         KRT's rewritten `.kicad_pro` is never adopted under any policy; every
         DRC number is against the board's ORIGINAL rules.
@@ -2850,6 +2851,14 @@ def build(mcp: MCPServer) -> list[str]:
                 layer_count = len(board.copper_layers) or 2
             except Exception:  # noqa: BLE001 - only used to pick a fab profile config
                 layer_count = 2
+            if escalation == "fab":
+                # Same validation as the post-route grade (_krt_manufacturability), before any attempt.
+                from boardproof.manufacturing_profiles.registry import get_design_rules  # noqa: PLC0415
+
+                try:
+                    get_design_rules(manufacturer, layer_count, None if config_id else 1.0, config_id)
+                except Exception as exc:  # noqa: BLE001 - unknown fab or config refuses before routing
+                    return _incomplete(f"manufacturer rules not usable, nothing routed: {exc}")
             result = _propose_with_kicad_routing_tools(
                 path,
                 constraints=constraints,
@@ -3173,7 +3182,8 @@ def build(mcp: MCPServer) -> list[str]:
             "escalation='board' (default) pins the board's own rules as a hard floor; 'fab' is an "
             "explicit opt-in to relax them and is graded for manufacturability against `manufacturer`; "
             "`config_id` picks the fab's rule set by name (required for eurocircuits); config_id applies "
-            "only with escalation='fab' on kicad_routing_tools. Call confirm_route "
+            "only with escalation='fab' on kicad_routing_tools; there a config_id the profile requires but is missing, "
+            "an unknown config_id, or an unknown manufacturer, is refused as incomplete before any routing attempt. Call confirm_route "
             "with the returned revision_token to apply it. With freerouting, a board saved during the "
             "run is refused (code board_changed_during_routing, no proposal). The score only ranks "
             "attempts; it is not a verdict. Only a verify_board PASS on the confirmed board may be "

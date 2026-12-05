@@ -86,7 +86,10 @@ def get_design_rules(
 
 
 def to_kicad_tools_design_rules(
-    manufacturer: str, layer_count: int = 2, copper_weight_oz: float = 1.0
+    manufacturer: str,
+    layer_count: int | None = None,
+    copper_weight_oz: float | None = None,
+    config_id: str | None = None,
 ) -> "DesignRules":
     """Bridge a local profile into ``kicad_tools``' own ``DesignRules`` dataclass.
 
@@ -103,7 +106,7 @@ def to_kicad_tools_design_rules(
     """
     from kicad_tools.manufacturers.base import DesignRules
 
-    rules = get_design_rules(manufacturer, layer_count, copper_weight_oz)
+    rules = get_design_rules(manufacturer, layer_count, copper_weight_oz, config_id)
     mapped: dict[str, float] = {}
     # name-for-name where their field means the same thing as ours
     pairs = {

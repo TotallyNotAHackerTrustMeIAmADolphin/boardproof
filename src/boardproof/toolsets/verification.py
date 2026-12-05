@@ -237,7 +237,8 @@ def build(mcp: MCPServer) -> list[str]:
         severity_all: bool = True,
         manufacturer: str | None = None,
         layer_count: int = 2,
-        copper_weight_oz: float = 1.0,
+        copper_weight_oz: float | None = None,
+        config_id: str | None = None,
     ) -> dict:
         """Run KiCad's real design rule check on a PCB (via `kicad-cli pcb drc`)
         once and return every violation it reports as structured data.
@@ -276,7 +277,9 @@ def build(mcp: MCPServer) -> list[str]:
         rules and still be below a fab's process minimums. Relaxing or
         tightening the board's actual rules would mean rewriting its
         `.kicad_pro`, which is a mutation and deliberately out of scope for
-        a read-only verification tool.
+        a read-only verification tool. `config_id` picks the fab's rule set
+        by name as in `get_manufacturer_design_rules` (required for
+        eurocircuits; without it copper_weight_oz defaults to 1.0).
 
         Each violation carries `labels`, candidate explanations read by item
         uuid from the raw board, never from the description: `net_tie_bridge`
@@ -296,7 +299,9 @@ def build(mcp: MCPServer) -> list[str]:
         unconnected = report.get("unconnected_items", [])
 
         board = read_board_design_rules(path)
-        manufacturability = _manufacturability(path, manufacturer, layer_count, copper_weight_oz)
+        if copper_weight_oz is None and config_id is None:
+            copper_weight_oz = 1.0
+        manufacturability = _manufacturability(path, manufacturer, layer_count, copper_weight_oz, config_id)
         from boardproof import drc_compare, drc_labels
 
         labelled, labels_error = drc_labels.label_findings(path, violations)
