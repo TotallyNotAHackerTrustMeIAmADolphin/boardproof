@@ -44,6 +44,7 @@ fp-info-cache
 !.claude/skills/kicad-pcb
 !.claude/skills/kicad-manufacture
 !.claude/skills/kicad-simulation
+!.claude/skills/kicad-route-finishing
 
 # Editor and OS files.
 .idea/
