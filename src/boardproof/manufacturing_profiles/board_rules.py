@@ -54,12 +54,13 @@ BUILTIN_DEFAULTS: dict[str, float] = {
 
 # `.kicad_pro` -> board.design_settings.rules keys, mapped to canonical names.
 #
-# `min_via_annular_width` maps to `via_annular_ring_mm`, NOT the generic
-# `annular_ring_mm` bucket: it is unambiguously a via-only KiCad setting, and
-# comparing it against JLCPCB's *PTH* annular-ring floor (a different,
-# unrelated number for component through-hole pads) is exactly the real bug
-# archived backlog P1-23 found and fixed. See CANONICAL_FROM_FAB_FIELD's docstring
-# in models.py for the full reasoning.
+# `min_via_annular_width` feeds BOTH ring rows (issue 331), despite its name: KiCad 10.0.7
+# turns it into the unconditioned "board setup constraints" ANNULAR_WIDTH_CONSTRAINT
+# (pcbnew/drc/drc_engine.cpp, loadImplicitRules, lines 173-189), which
+# drc_test_provider_annular_width.cpp evaluates on vias and PTH pads alike (lines 374-404).
+# Measured: pic_programmer, no vias, setting 0.29 mm gives 9 annular_width errors on PTH pads.
+# Archived backlog P1-23 had mapped it to the via row only; that dropped a real bound on PTH
+# pads, so a low setting could read ok against the fab's PTH floor.
 #
 # `min_silk_clearance` is deliberately NOT mapped (issue 326): KiCad applies it to silk against
 # silk only (pcbnew/drc/drc_engine.cpp, DRC_ENGINE::loadImplicitRules: the "board setup
@@ -79,6 +80,12 @@ _PROJECT_RULE_KEYS: dict[str, str] = {
     "min_text_height": "text_height_mm",
     "min_text_thickness": "text_thickness_mm",
 }
+# Project rule keys that feed a second row besides their _PROJECT_RULE_KEYS row (issue 331).
+_PROJECT_RULE_ALSO: dict[str, str] = {"min_via_annular_width": "annular_ring_mm"}
+
+
+def _project_rule_rows() -> list[tuple[str, str]]:
+    return [*_PROJECT_RULE_KEYS.items(), *_PROJECT_RULE_ALSO.items()]
 
 # `.kicad_pro` -> net_settings.classes[*] keys, mapped to canonical names.
 _NETCLASS_KEYS: dict[str, str] = {
@@ -276,7 +283,7 @@ def _dru_canonical(ctype: str | None, condition: str | None, layer: str | None) 
 def zero_project_rules(project_rules: dict[str, Any]) -> dict[str, list[str]]:
     """Canonical rows whose project rule the board declares as 0 (KiCad: no constraint), issue 326."""
     out: dict[str, list[str]] = {}
-    for key, canonical in _PROJECT_RULE_KEYS.items():
+    for key, canonical in _project_rule_rows():
         value = _to_mm(project_rules.get(key))
         if value is not None and value <= 0:
             out[canonical] = ["board_project_rules"]
@@ -376,7 +383,7 @@ def resolve_effective_rules(
             return
         contributions.setdefault(canonical, {})[source] = value
 
-    for key, canonical in _PROJECT_RULE_KEYS.items():
+    for key, canonical in _project_rule_rows():
         add(canonical, "board_project_rules", _to_mm(project_rules.get(key)))
 
     for canonical, (value, source) in _netclass_contributions(netclasses).items():

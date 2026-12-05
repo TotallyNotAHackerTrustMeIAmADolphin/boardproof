@@ -449,7 +449,8 @@ def _register_layout_tools(mcp: MCPServer) -> None:
         annotations=_READ_ONLY,
         description=(
             "Dry run of setting the board's design rules (minimum clearance, track width, via "
-            "diameter, via annular width, through-hole diameter, and named net classes with "
+            "diameter, via annular width (KiCad also applies it to PTH pad rings), "
+            "through-hole diameter, and named net classes with "
             "their nets) in the project's .kicad_pro; lists every value that would change, "
             "every loosening and every incoherence; writes nothing and returns a "
             "revision_token. Lengths are mm. A key absent from the project counts as KiCad's "

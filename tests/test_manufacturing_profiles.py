@@ -206,11 +206,10 @@ def test_canonical_floor_separates_via_annular_ring_from_pth() -> None:
     assert floor["via_annular_ring_mm"] == 0.05  # via, DERIVED from diameter/drill
     assert floor["annular_ring_mm"] != floor["via_annular_ring_mm"]
 
-    # A board's `.kicad_pro` `min_via_annular_width` is unambiguously a via
-    # rule by name -- it must resolve to via_annular_ring_mm, not
-    # annular_ring_mm (the real bug: comparing a 0.1mm via annular width
-    # against the 0.18mm PTH floor would wrongly flag it as below-floor when
-    # it's actually well above the real via floor of 0.05mm).
+    # A board's `.kicad_pro` `min_via_annular_width` is, despite its name, KiCad's
+    # unconditioned board-setup annular_width rule: it bounds vias AND PTH pads
+    # (issue 331, measured with kicad-cli), so it feeds both rows, each graded
+    # against its own fab floor.
     resolved = resolve_effective_rules(
         project_rules={"min_via_annular_width": 0.1},
         netclasses=[],
@@ -218,7 +217,7 @@ def test_canonical_floor_separates_via_annular_ring_from_pth() -> None:
     )
     assert "via_annular_ring_mm" in resolved
     assert resolved["via_annular_ring_mm"].value_mm == 0.1
-    assert "annular_ring_mm" not in resolved
+    assert resolved["annular_ring_mm"].value_mm == 0.1
 
     compared = compare_to_profile(
         PCB_FIXTURE,
@@ -235,9 +234,9 @@ def test_canonical_floor_separates_via_annular_ring_from_pth() -> None:
     assert via_finding["board_value_mm"] == 0.1
     assert via_finding["fab_floor_mm"] == 0.05
     pth_finding = next(f for f in compared["findings"] if f["rule"] == "annular_ring_mm")
-    # the board never declared a PTH rule: any value is a measurement of its placed pads (issue 285), never the via 0.1
-    assert pth_finding["board_value_source"] == "placed_items:annular_ring_mm"
-    assert pth_finding["board_value_mm"] == pytest.approx(0.35)  # simple_led's smallest PTH ring, from the raw pads
+    # KiCad lets PTH pads go down to 0.1 mm here, below the 0.18 mm PTH floor (issue 331)
+    assert pth_finding["board_value_mm"] == pytest.approx(0.1)
+    assert pth_finding["verdict"] == "below_fab_floor"
 
     # A `.kicad_dru` `annular_width` constraint applies to vias AND PTH pads in KiCad
     # (drc_test_provider_annular_width.cpp); its condition decides the row (issue 319).
