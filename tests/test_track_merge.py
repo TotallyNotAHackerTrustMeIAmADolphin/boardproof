@@ -155,16 +155,41 @@ def test_two_nets_meeting_end_to_end_are_not_merged(demo: Path, tmp_path: Path) 
     assert result["status"] == "nothing_to_do" and result["merges"] == [], result
 
 
-@pytest.mark.parametrize("off, merged", [(0.0000005, True), (0.000002, False), (0.0005, False)])
-def test_only_a_joint_within_kicads_1_nm_resolution_merges(demo: Path, tmp_path: Path, off, merged) -> None:
-    """Owner decision 2026-12-04: merge only exactly; straightening a joint moves copper, and KiCad joins by overlap."""
-    pcb = _board(demo, _seg(1, (1, 1), (3, 1 + off)), _seg(2, (3, 1 + off), (5, 1)))
+@pytest.mark.parametrize("y, merged", [
+    (1.0, True),
+    (1.000001, False),  # 1 integer nm off: KiCad joins copper by strict overlap, so 1 nm can flip a contact
+    (1.0000004, True),  # KiCad rounds the token to 1000000 nm: exactly on the line
+    (1.0000006, False),  # rounds to 1000001 nm
+    (1.0005, False),
+])
+def test_only_an_exactly_collinear_joint_in_integer_nm_merges(demo: Path, tmp_path: Path, y, merged) -> None:
+    """Owner decision 2026-12-04: merge only exactly collinear joints (integer nanometres, as KiCad stores them)."""
+    pcb = _board(demo, _seg(1, (1, 1), (3, y)), _seg(2, (3, y), (5, 1)))
     assert len(_propose(pcb, tmp_path)["merges"]) == (1 if merged else 0)
 
 
-@pytest.mark.parametrize("off, removed", [(0.0, True), (0.000002, False)])
-def test_a_duplicate_goes_only_when_both_ends_match_within_1_nm(demo: Path, tmp_path: Path, off, removed) -> None:
+def test_tokens_are_read_as_kicad_rounds_them_half_away_from_zero() -> None:
+    assert [tm._nm(v) for v in (1.0000004, 1.0000006, -1.0000006, -1.0000004, 0.0, 12.5)] == [
+        1000000, 1000001, -1000001, -1000000, 0, 12500000]
+
+
+def test_the_reviewers_1_nm_board_is_not_merged(demo: Path, tmp_path: Path) -> None:
+    """Review of 5ed9f51: straightening s5/s6 by 1 nm joined s7 and cut s8 off at an equal pair count."""
+    pcb = _board(demo, _seg(5, (10, 1), (12, 1.000001)), _seg(6, (12, 1.000001), (14, 1)),
+                 _seg(7, (12, 0.750001), (12, 0.3)), _seg(8, (12, 1.25), (12, 1.8)))
+    result = _propose(pcb, tmp_path)
+    assert result["merges"] == [] and result["status"] == "nothing_to_do", result
+
+
+@pytest.mark.parametrize("off, removed", [(0.0, True), (0.000001, False), (0.000002, False)])
+def test_a_duplicate_goes_only_when_both_ends_match_in_integer_nm(demo: Path, tmp_path: Path, off, removed) -> None:
     pcb = _board(demo, _seg(1, (1, 7), (2, 7)), _seg(2, (1, 7), (2, 7 + off)))
+    assert len(_propose(pcb, tmp_path)["duplicates"]) == (1 if removed else 0)
+
+
+@pytest.mark.parametrize("width, removed", [(0.25, True), (0.250001, False), (0.3, False)])
+def test_a_duplicate_goes_only_with_the_same_width_in_integer_nm(demo: Path, tmp_path: Path, width, removed) -> None:
+    pcb = _board(demo, _seg(1, (1, 7), (2, 7)), _seg(2, (1, 7), (2, 7), width=width))
     assert len(_propose(pcb, tmp_path)["duplicates"]) == (1 if removed else 0)
 
 
@@ -182,12 +207,13 @@ def test_a_bent_joint_that_moves_copper_is_not_merged_with_real_kicad_cli(demo: 
     assert result["merges"] == [] and result["status"] == "nothing_to_do", result
 
 
-def test_a_chain_that_drifts_off_its_line_is_left_and_listed(demo: Path, tmp_path: Path) -> None:
-    # each joint is within 1 nm of its neighbours' line, the far ends' line is not
-    pts = [(1, 1), (3, 1.0000008), (5, 1.0000016), (7, 1.0000008), (9, 1)]
+def test_a_chain_breaks_at_the_one_joint_off_the_line(demo: Path, tmp_path: Path) -> None:
+    # joints at x=3 and x=7 are exactly on their neighbours' lines (slope 1 nm per 2 mm), the apex at x=5 is not:
+    # links stop there, so no merged line can drift off an inner joint
+    pts = [(1, 1), (3, 1.000001), (5, 1.000002), (7, 1.000001), (9, 1)]
     pcb = _board(demo, *[_seg(i + 1, pts[i], pts[i + 1]) for i in range(4)])
-    result = _propose(pcb, tmp_path)
-    assert result["merges"] == [] and any("drifts" in c["reason"] for c in result["not_checked"]), result
+    got = sorted(sorted([m["start"][0], m["end"][0]]) for m in _propose(pcb, tmp_path)["merges"])
+    assert got == [[1.0, 5.0], [5.0, 9.0]], got
 
 
 def test_a_locked_track_and_an_arc_are_listed_not_checked(demo: Path, tmp_path: Path) -> None:

@@ -3,16 +3,16 @@
 Read from the raw ``(start)``, ``(end)``, ``(width)``, ``(layer)`` and ``(net)`` tokens of the board's top-level
 ``(segment ...)`` nodes, never from a ``kicad_tools`` convenience property. Two kinds of change:
 
-* ``duplicate``: segments of one net, layer and width with the same two ends (either order, within 1 nm). The first in file
-  order stays, the others go.
+* ``duplicate``: segments of one net, layer and width with the same two ends (either order). The first in file
+  order stays, the others go. All coordinates and widths are compared as integer nanometres, as KiCad stores them
+  (``_nm``: the token times 1e6, rounded half away from zero).
 * ``collinear``: a joint where exactly two segment ends of one net and layer meet (no third segment end, no via,
   no arc end, no pad copper on that layer), both of one width, and the joint lies on the straight line between
-  the two far ends exactly (within KiCad's 1 nm resolution) and between them. A chain of such joints becomes one segment: the
+  the two far ends exactly (integer cross product 0, no tolerance) and between them. A chain of such joints becomes one segment: the
   first segment of the chain in file order keeps its uuid and gets the chain's two free ends; the others go.
 
 Left alone and listed in ``not_checked``: an arc (its ends block a joint), a joint a pad of a shape
-``raw_geometry.pad_covers`` cannot prove may cover, locked tracks and group members (never changed), a chain whose
-inner joints drift off the merged line by more than 1 nm. An unreadable track, via or arc blocks the
+``raw_geometry.pad_covers`` cannot prove may cover, locked tracks and group members (never changed). An unreadable track, via or arc blocks the
 whole proposal (a joint next to it cannot be proven free).
 
 Self-check: the written copy is parsed again and must equal, node for node, the planned tree; every segment end
@@ -42,15 +42,14 @@ _DRIFT = "the board changed since the proposal was made: re-run propose_track_cl
 _KEPT = "nothing was written and the revision_token is still valid"
 _MAX_COPY_BYTES = 512 * 1024 * 1024
 _OUT_SUFFIX = "_tracks_cleaned"
-EXACT_MM = 1e-6  # KiCad stores coordinates in integer nanometres: within this, copper is unchanged
 ZERO_LENGTH_MM = 1e-3
-_KEY_DIGITS = 6  # 1 nm: ends match only when KiCad would store them identically
 
 CLEANUP_SENTENCE = (
-    "A duplicate is a track of the same net, layer and width with the same two ends (within KiCad's 1 nm resolution) as an earlier one: the extras go. "
+    "Coordinates are compared in integer nanometres, as KiCad stores them. A duplicate is a track of the same net, "
+    "layer and width with the same two ends as an earlier one: the extras go. "
     "A collinear joint is a point where exactly two track ends of one net, layer and width meet with no via, arc end, "
-    "third track end or pad copper on that layer there, and the joint lies on the straight line between the two far "
-    "ends exactly collinear (within KiCad's 1 nm resolution): a chain of such joints becomes one track (the first in file "
+    "third track end or pad copper on that layer there, and the joint lies exactly on the straight line between the "
+    "two far ends (no tolerance) and between them: a chain of such joints becomes one track (the first in file "
     "order keeps its uuid). Arcs, locked tracks, group members and joints near a pad whose outline cannot be proven "
     "are left alone and listed in not_checked; an unreadable track, via or arc blocks the proposal."
 )
@@ -58,8 +57,22 @@ CLEANUP_SENTENCE = (
 Point = tuple[float, float]
 
 
-def _key(p: Point) -> Point:
-    return round(p[0], _KEY_DIGITS), round(p[1], _KEY_DIGITS)
+def _nm(v: float) -> int:
+    """A token in mm as KiCad stores it: the parser multiplies the double by 1e6 and rounds half away from zero
+    (``KiROUND`` in ``PCB_IO_KICAD_SEXPR_PARSER::parseBoardUnits``)."""
+    x = v * 1_000_000
+    return int(math.floor(x + 0.5)) if x >= 0 else -int(math.floor(-x + 0.5))
+
+
+def _key(p: Point) -> tuple[int, int]:
+    return _nm(p[0]), _nm(p[1])
+
+
+def _collinear_between(joint: Point, a: Point, b: Point) -> bool:
+    """Exact, in integer nm: the joint lies on the line a-b (cross product 0) and strictly between a and b."""
+    (jx, jy), (ax, ay), (bx, by) = _key(joint), _key(a), _key(b)
+    cross = (bx - ax) * (jy - ay) - (by - ay) * (jx - ax)
+    return cross == 0 and (ax - jx) * (bx - jx) + (ay - jy) * (by - jy) < 0
 
 
 def _pt(node: Any, name: str) -> Point:
@@ -67,11 +80,6 @@ def _pt(node: Any, name: str) -> Point:
     if child is None or len(child.values) < 2:
         raise RawGeometryError(f"no ({name} x y)")
     return raw_geometry.num(child.values[0], name), raw_geometry.num(child.values[1], name)
-
-
-def _off_line(p: Point, a: Point, b: Point) -> float:
-    """Distance of ``p`` from the line a-b (a and b apart by at least ZERO_LENGTH_MM)."""
-    return abs((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / math.dist(a, b)
 
 
 def _members(root: Any) -> set[str]:
@@ -134,7 +142,7 @@ def _plan(root: Any) -> dict:
     duplicates: list[dict] = []
     first: dict[tuple, dict] = {}
     for s in segs:
-        k = (s["net"], s["layer"], round(s["width"], _KEY_DIGITS), frozenset((_key(s["start"]), _key(s["end"]))))
+        k = (s["net"], s["layer"], _nm(s["width"]), frozenset((_key(s["start"]), _key(s["end"]))))
         keep = first.setdefault(k, s)
         if keep is s:
             continue
@@ -165,10 +173,8 @@ def _plan(root: Any) -> dict:
         if ("*", key) in stops or (layer, key) in stops:
             continue
         joint = s["start"] if _key(s["start"]) == key else s["end"]
-        if math.dist(far_s, far_t) < ZERO_LENGTH_MM or _off_line(joint, far_s, far_t) > EXACT_MM:
-            continue
-        if (far_s[0] - joint[0]) * (far_t[0] - joint[0]) + (far_s[1] - joint[1]) * (far_t[1] - joint[1]) >= 0:
-            continue  # the joint is not between the two far ends: a fold-back
+        if math.dist(far_s, far_t) < ZERO_LENGTH_MM or not _collinear_between(joint, far_s, far_t):
+            continue  # not exactly on the line in integer nm, or a fold-back
         covered = raw_geometry.pads_cover(pads, layer, joint)
         if covered is None:
             not_checked.append({"net": net, "layer": layer, "at": list(joint),
@@ -199,15 +205,11 @@ def _plan(root: Any) -> dict:
         joint0, joint1 = joints[0], joints[-1]
         a = head["end"] if _key(head["start"]) == _key(joint0) else head["start"]
         b = tail["end"] if _key(tail["start"]) == _key(joint1) else tail["start"]
-        drift = max(_off_line(p, a, b) for p in joints)
-        if drift > EXACT_MM:
-            not_checked.append({"net": head["net"], "layer": head["layer"], "uuids": [by_i[i]["uuid"] for i in chain],
-                                "reason": f"the chain drifts {drift:.6f} mm off its merged line, above KiCad's 1 nm resolution"})
-            continue
+        # no drift check: every joint is exactly on its neighbours' line in integer nm, so the whole chain is one line
         kept = min((by_i[i] for i in chain), key=lambda x: x["order"])
         merges.append({"kept": kept["uuid"], "removed": sorted(by_i[i]["uuid"] for i in chain if i != kept["i"]),
                        "net": head["net"], "layer": head["layer"], "width": head["width"],
-                       "start": list(a), "end": list(b), "pieces": len(chain), "max_off_line_mm": round(drift, 6)})
+                       "start": list(a), "end": list(b), "pieces": len(chain)})
     merges.sort(key=lambda m: (m["net"], m["layer"], m["kept"]))
     duplicates.sort(key=lambda d: (d["net"], d["layer"], d["uuid"]))
     return {"duplicates": duplicates, "merges": merges, "not_checked": not_checked, "segments": len(segs)}
@@ -243,8 +245,8 @@ def _apply(root: Any, plan: dict) -> None:
 def _pairs_per_net(report: dict, nets: dict[str, str], name: str) -> dict[str, list[str]]:
     """Every unconnected pair of the report, grouped by net. KiCad names any item of an island in a pair, so pairs
     are compared by count per net (islands minus 1), never by uuid. This holds only because a merge or duplicate
-    removal is exact: every removed joint lies within KiCad's 1 nm resolution of the merged line and every removed
-    duplicate matches its kept copy within 1 nm, so the copper outline is identical and the islands cannot change.
+    removal is exact: every removed joint lies exactly on the merged line in integer nm and every removed
+    duplicate matches its kept copy exactly in integer nm, so the copper outline is identical and the islands cannot change.
     (Within a looser tolerance it is not: KiCad joins tracks by copper overlap, so straightening a bend moves copper
     and can cut one island off and join another at an equal count.) An unreadable list or a pair with no single known
     net refuses."""

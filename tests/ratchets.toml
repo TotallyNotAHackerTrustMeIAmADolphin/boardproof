@@ -893,7 +893,7 @@ proof = [
     "tests/test_track_merge.py::test_a_corrupted_write_is_caught",
     "tests/test_track_merge.py::test_a_plan_that_moves_a_track_end_is_caught",
 ]
-note = "Issue 304; merges and duplicate removals are exact (within KiCad's 1 nm resolution), so the copper outline is unchanged; reload compares every top-level node with the planned tree, no segment end per net and layer may be new, and a second kicad-cli DRC run on the copy must show no net with more unconnected pairs than before and no more track_dangling items."
+note = "Issue 304; merges and duplicate removals are exact (integer nanometres, as KiCad stores them, no tolerance), so the copper outline is unchanged; reload compares every top-level node with the planned tree, no segment end per net and layer may be new, and a second kicad-cli DRC run on the copy must show no net with more unconnected pairs than before and no more track_dangling items."
 
 [writing_tool.create_sheets]
 self_check = "reload-verify"
