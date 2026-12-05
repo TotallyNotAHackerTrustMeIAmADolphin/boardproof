@@ -277,6 +277,13 @@ def build(mcp: MCPServer) -> list[str]:
         tightening the board's actual rules would mean rewriting its
         `.kicad_pro`, which is a mutation and deliberately out of scope for
         a read-only verification tool.
+
+        Each violation carries `labels`, candidate explanations read by item
+        uuid from the raw board, never from the description: `net_tie_bridge`
+        (`tied_net`, or `foreign_net`: the other net is not
+        proven to be a tied net),
+        `undeclared_bridge`, `netless_pad`, or `unknown`. Labels never
+        remove, waive or recount a finding.
         """
         path = Path(pcb_path)
         if not path.is_file():
@@ -290,8 +297,9 @@ def build(mcp: MCPServer) -> list[str]:
 
         board = read_board_design_rules(path)
         manufacturability = _manufacturability(path, manufacturer, layer_count, copper_weight_oz)
-        from boardproof import drc_compare
+        from boardproof import drc_compare, drc_labels
 
+        labelled, labels_error = drc_labels.label_findings(path, violations)
         design_rules = _board_rules_summary(board)
         design_rules["rules_digest"] = drc_compare.rules_digest(path, report)
         result = {
@@ -299,7 +307,9 @@ def build(mcp: MCPServer) -> list[str]:
             "severity_all": severity_all,
             "kicad_version": report.get("kicad_version"),
             "violation_count": len(violations),
-            "violations": violations,
+            "violations": labelled,
+            "labels_error": labels_error,
+            "labels_note": drc_labels.NOTE,
             "unconnected_count": len(unconnected),
             "unconnected_items": unconnected,
             "schematic_parity": report.get("schematic_parity", []),

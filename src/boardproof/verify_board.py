@@ -20,7 +20,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Literal, get_args
 
-from boardproof import kicad_cli, kicad_lock, raw_geometry, write_layer
+from boardproof import drc_labels, kicad_cli, kicad_lock, raw_geometry, write_layer
 
 Parity = Literal["required", "not_applicable"]
 PARITY_MODES: tuple[str, ...] = get_args(Parity)
@@ -1259,6 +1259,11 @@ def _verify_board(
         if changed:
             incomplete_reasons.append(f"rules changed since pinning: {', '.join(changed)}")
 
+    # Labels annotate the findings after the verdict's inputs are fixed: they never filter or count (issue 327).
+    # One parse of the raw board for both lists (none when there are no findings).
+    labelled, labels_error = drc_labels.label_findings(pcb_path, [*errors.values(), *warnings.values()])
+    labelled_errors, labelled_warnings = labelled[: len(errors)], labelled[len(errors):]
+
     # FAIL (demonstrably bad board) takes precedence over INCOMPLETE (missing evidence).
     if unconnected_entries or errors:
         verdict = "FAIL"
@@ -1272,8 +1277,9 @@ def _verify_board(
             {"net": net, "items": entry.get("items", [])}
             for (net, _, _), entry in unconnected_entries.items()
         ],
-        "violations": list(errors.values()),
-        "warnings": list(warnings.values()),
+        "violations": labelled_errors,
+        "warnings": labelled_warnings,
+        "labels_error": labels_error,
         "unstable": unstable,
         "warnings_unstable": warnings_unstable,
         "runs": len(reports),

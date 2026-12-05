@@ -103,7 +103,8 @@ def build_server() -> MCPServer:
         zone was not compared (a failed refill, an unreadable fill, or no stored fill), so say so.
         Duration: up to four full kicad-cli runs (plus short netlist and schematic-upgrade calls
         for the parity check, not counted): seconds on a small board, 1.5 to 2.6 minutes per run on
-        the 88.7 MB jetson demo (about 9 minutes in all on one machine; a user reported 15 to 30 minutes on their board). Before the first run it sends a progress notification with the plan (number of
+        the 88.7 MB jetson demo (about 9 minutes in all on one machine; a user reported 15 to 30 minutes on their board), plus one read of the
+        board for the findings' labels after the last run (25 s on jetson, no notification). Before the first run it sends a progress notification with the plan (number of
         runs, board size), then one per run (run n of m, finished or failed, seconds; after run 1 an
         estimate of the rest); the same lines are in `progress`
         (progress.callback_error: why sending a notification raised, if it did). They never change the verdict."""
