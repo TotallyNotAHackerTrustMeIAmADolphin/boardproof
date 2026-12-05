@@ -887,6 +887,14 @@ proof = [
 ]
 note = "Issue 246; reload checks that exactly the listed tracks and vias are gone and every other node is unchanged, then a second kicad-cli DRC run on the copy must show no unconnected pair that was not there before."
 
+[writing_tool.confirm_track_edit]
+self_check = "reload-verify"
+proof = [
+    "tests/test_track_edit.py::test_self_check_fires_on_a_corrupted_write",
+    "tests/test_track_edit.py::test_self_check_fires_when_a_removed_segment_survives",
+]
+note = "Issue 298; reload compares the copy with the source node by node from the plan alone: exactly the planned segments are gone, exactly the planned coordinate tokens hold their targets, every other node and child is unchanged."
+
 [writing_tool.create_sheets]
 self_check = "reload-verify"
 note = "Issue 75: sheet_authoring.create_sheets saves each blank sheet through write_layer.save with a verify that reloads the temporary sibling and compares it with the serialised tree (decision 4), and walks the sheet tree afterwards; if the tree is not whole the new files are removed."

@@ -746,6 +746,9 @@ def test_no_new_tools_only_a_backend_parameter():
         "diagnose_placement_congestion",
         "propose_dangling_copper_removal",
         "confirm_dangling_copper_removal",
+        "propose_track_window_clear",
+        "propose_track_end_moves",
+        "confirm_track_edit",
     }
 
 

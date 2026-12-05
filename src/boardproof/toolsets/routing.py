@@ -343,7 +343,7 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import dangling_copper as _dangling_copper, raw_geometry, write_layer
+from boardproof import dangling_copper as _dangling_copper, raw_geometry, track_edit as _track_edit, write_layer
 from boardproof.routers import kicad_routing_tools as krt_backend
 
 ROUTING_BACKENDS = ("freerouting", "kicad_routing_tools")
@@ -3224,7 +3224,64 @@ def build(mcp: MCPServer) -> list[str]:
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
+    def propose_track_window_clear(pcb_path: str, windows: list[dict], output_dir: str | None = None) -> dict:
+        """Dry run: the segments each window would remove."""
+        return _track_edit.propose_track_window_clear(pcb_path, windows, output_dir)
+
+    def propose_track_end_moves(pcb_path: str, moves: list[dict], output_dir: str | None = None) -> dict:
+        """Dry run: the track ends and vias each move would shift."""
+        return _track_edit.propose_track_end_moves(pcb_path, moves, output_dir)
+
+    def confirm_track_edit(pcb_path: str, revision_token: str) -> dict:
+        """Apply a propose_track_window_clear or propose_track_end_moves proposal onto a new board revision."""
+        result = _track_edit.confirm_track_edit(pcb_path, revision_token)
+        output = result.get("output_pcb")
+        return {**result, "pcb_path": output, "source_pcb": pcb_path} if isinstance(output, str) else result
+
+    mcp.add_tool(
+        propose_track_window_clear,
+        description=(
+            "Dry run of removing track segments by window; writes nothing and returns a revision_token. Each window "
+            "{net, layer, x_min, y_min, x_max, y_max, expected} selects the top-level segments of that net on that layer "
+            "whose two ends both lie inside the rectangle (bounds inclusive; arcs and vias are never selected). The whole "
+            "call is refused when any window does not match exactly `expected` segments, a segment is locked, a group "
+            "member, or in two windows. left_dangling lists the remaining track ends and vias at a removed segment's end "
+            "that afterwards share no end point with another track of the net and sit on no via of the net (an end on the "
+            "middle of another segment is listed too; pads and zones are not read), so use "
+            "propose_dangling_copper_removal for KiCad's own verdict. " + _track_edit.FRAME_SENTENCE
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        propose_track_end_moves,
+        description=(
+            "Dry run of moving track ends in place; writes nothing and returns a revision_token. Each move "
+            "{net, layer, from, to, follow=false, expected=1} sets the coordinate tokens of the existing nodes, so uuids "
+            "and the rest of each track stay. Without follow it moves the segment ends of that net on that layer at "
+            "`from`; with follow, also the net's vias at `from` and, only when such a via exists, the net's segment ends "
+            "at `from` on the other layers (any via of the net there counts; its layer span is not read). Pads never "
+            "move and arcs are never moved. The whole call is refused when a move does not match exactly `expected` "
+            "ends, an arc of the net ends at `from` on the given layer (or, with follow and a via there, on any layer), "
+            "an item is locked, an end is moved twice, or a segment would get zero length; a call that moves "
+            "nothing returns nothing_to_do. " + _track_edit.FRAME_SENTENCE
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        confirm_track_edit,
+        description=(
+            "Apply a propose_track_window_clear or propose_track_end_moves proposal: writes a NEW board revision, "
+            "reloaded from disk and compared with the source (exactly the listed segments are gone, exactly the listed "
+            "coordinates hold their targets, everything else is unchanged); a mismatch returns ok false and writes "
+            "nothing. It runs no DRC. The revision_token is single use. This is not a routing or done claim: only a "
+            "verify_board PASS on the new revision may be reported as routed or done. " + write_layer.LOCK_SENTENCE
+        ),
+        annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    )
     return [
+        "propose_track_window_clear",
+        "propose_track_end_moves",
+        "confirm_track_edit",
         "add_traces",
         "get_unrouted_nets",
         "propose_route_with_freerouting",
