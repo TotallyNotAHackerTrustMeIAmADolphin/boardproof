@@ -251,14 +251,18 @@ def _placed_minima(pcb_path: str | Path) -> tuple[dict[str, float], dict[str, li
     return {k: min(v) for k, v in found.items() if v}, gaps
 
 
-def _custom_candidates(custom_rules: list[dict], notes: list[str]) -> tuple[list[tuple], list[tuple]]:
-    """(candidates, ambiguous), each (canonical, value, label, conditioned), one per mapped custom rule."""
+def _custom_candidates(
+    custom_rules: list[dict], notes: list[str]
+) -> tuple[list[tuple], list[tuple], dict[str, list[str]]]:
+    """(candidates, ambiguous, zero), the first two each (canonical, value, label, conditioned), one per
+    mapped custom rule; zero maps a row to the min-0 rules KiCad may apply to it (issue 334)."""
     cands: list[tuple] = []
     ambiguous: list[tuple] = []
+    zero: dict[str, list[str]] = {}
     for rule in custom_rules:
         value = rule.get("min_mm")
-        if value is None or value <= 0:
-            continue  # a max-only or zero rule never lowers or sets a minimum
+        if value is None:
+            continue  # a max-only rule never lowers or sets a minimum
         ctype = rule.get("constraint_type")
         label = f"{_CUSTOM_PREFIX}{rule.get('name') or ctype}"
         conditioned = bool(rule.get("condition") or rule.get("layer"))
@@ -271,12 +275,18 @@ def _custom_candidates(custom_rules: list[dict], notes: list[str]) -> tuple[list
             conditioned = bool(rule.get("layer")) or not _only_hole_kind(rule.get("condition"))
             if ctype == "hole_size" and not targets:
                 notes.append(f"{label}: hole_size rule targets no via or PTH pad hole (NPTH or SMD pads only); no pad-drill row exists for it, so it was not compared")
-            for canonical in targets:
-                (ambiguous if unsure else cands).append((canonical, float(value), label, conditioned))
         else:  # a silk_clearance rule on an exact silk or inner copper layer feeds no row (issue 326)
-            for canonical in _dru_canonical(ctype, rule.get("condition"), rule.get("layer")):
-                cands.append((canonical, float(value), label, conditioned))
-    return cands, ambiguous
+            targets, unsure = _dru_canonical(ctype, rule.get("condition"), rule.get("layer")), False
+        for canonical in targets:
+            if value <= 0:
+                # KiCad applies the last matching rule and a min of 0 or less is no constraint (measured,
+                # kicad-cli 10.0.7, issue 334); only a later unconditioned positive rule overrides it.
+                zero.setdefault(canonical, []).append(label)
+                continue
+            if not unsure and not conditioned:
+                zero.pop(canonical, None)
+            (ambiguous if unsure else cands).append((canonical, float(value), label, conditioned))
+    return cands, ambiguous, zero
 
 
 def floor_board_values(board: dict, pcb_path: str | Path | None) -> tuple[dict[str, dict], list[str], bool]:
@@ -294,6 +304,7 @@ def floor_board_values(board: dict, pcb_path: str | Path | None) -> tuple[dict[s
     ambiguous: dict[str, dict[str, float]] = {}
     unmeasured: dict[str, list[str]] = {}
     has_custom = "custom_rules" in board
+    zero: dict[str, list[str]] = {}
     for canonical, rule in (board.get("effective_rules") or {}).items():
         value = rule.get("value_mm")
         cands = rule.get("candidates_mm") or ({rule.get("source", "board"): value} if value is not None else {})
@@ -302,7 +313,7 @@ def floor_board_values(board: dict, pcb_path: str | Path | None) -> tuple[dict[s
                 continue  # re-derived below, by hole type and condition
             general.setdefault(canonical, {})[label] = float(candidate)
     if has_custom:
-        cands, amb = _custom_candidates(board.get("custom_rules") or [], notes)
+        cands, amb, zero = _custom_candidates(board.get("custom_rules") or [], notes)
         for canonical, value, label, cond in cands:
             bucket = conditioned if cond else general
             bucket.setdefault(canonical, {})[label] = min(value, bucket.get(canonical, {}).get(label, value))
@@ -321,7 +332,7 @@ def floor_board_values(board: dict, pcb_path: str | Path | None) -> tuple[dict[s
             unreadable = Path(pcb_path).is_file()
 
     out: dict[str, dict] = {}
-    for canonical in set(general) | set(conditioned) | set(ambiguous) | set(unmeasured):
+    for canonical in set(general) | set(conditioned) | set(ambiguous) | set(unmeasured) | set(zero):
         g, c = general.get(canonical, {}), conditioned.get(canonical, {})
         allc = {**c, **g}
         source, value = min(allc.items(), key=lambda kv: kv[1]) if g else (None, None)
@@ -332,6 +343,7 @@ def floor_board_values(board: dict, pcb_path: str | Path | None) -> tuple[dict[s
             "conditioned_only": bool(c) and not g,
             "ambiguous_mm": ambiguous.get(canonical, {}),
             "unmeasured": unmeasured.get(canonical, []),
+            "zero_rules": zero.get(canonical, []),
         }
     return out, notes, unreadable
 
@@ -429,7 +441,7 @@ def compare_to_profile(
             v < fab_value - 1e-9 for v in (board_rule.get("ambiguous_mm") or {}).values()
         ):
             verdict = "board_rule_ambiguous"
-        elif board_value is None and canonical in (board.get("zero_rules") or {}):
+        elif board_rule.get("zero_rules") or (board_value is None and canonical in (board.get("zero_rules") or {})):
             verdict = "board_rule_zero"
         elif board_value is None and canonical == "silk_clearance_mm":
             verdict = "not_compared"
@@ -447,6 +459,7 @@ def compare_to_profile(
                 "board_conditioned_only": bool(board_rule.get("conditioned_only")),
                 "board_ambiguous_rules_mm": board_rule.get("ambiguous_mm", {}),
                 "board_unmeasured_pads": board_rule.get("unmeasured", []),
+                "board_zero_rules": board_rule.get("zero_rules", []),
                 "fab_floor_mm": fab_value,
                 "fab_floor_source": f"{profile.display_name} {fab_rules.config_id} "
                 f"({profile.source_url}, fetched {profile.source_fetched_date})",
