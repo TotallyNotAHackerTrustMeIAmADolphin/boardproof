@@ -1573,6 +1573,34 @@ def _route_score(summary: dict) -> tuple[int, int, int]:
     return (summary.get("short_count", 0), summary.get("unconnected_count", 0), summary.get("violation_count", 0))
 
 
+_TRACE_FRAME_RULE = (
+    "Coordinates (start, end) are BOARD-LOCAL millimetres, the frame of the placement tools: "
+    "local (0,0) is the top-left corner of the bounding box of the top-level Edge.Cuts gr_* "
+    "items (Edge.Cuts items inside footprints are not counted), so the file gets page = local "
+    "+ origin_mm, rounded to 1 nm; the aux axis origin and the grid origin play no part. "
+    "Refused, nothing written, when the raw outline and the origin kicad_tools applies "
+    "disagree; without any outline, or with an Edge.Cuts item kicad_tools cannot read, "
+    "coordinates are page coordinates. "
+    "Results carry origin_mm, origin_rule and frame (frame says when the corner is not exact)."
+)
+
+
+def _round_new_copper_to_nm(board: Any, before: set[int]) -> None:
+    """kicad_tools' add_trace/add_via write ``local + board_origin`` as a raw float sum
+    (``116.4 + 53.5`` -> ``169.89999999999878``, build ticket 329); round the start/end/at
+    atoms of the nodes appended since ``before`` (child ids) to 1 nm, KiCad's internal unit."""
+    for node in board._sexp.children:
+        if id(node) in before or node.is_atom or node.name not in ("segment", "via"):
+            continue
+        for tag in ("start", "end", "at"):
+            child = node.find(tag)
+            if child is None:
+                continue
+            for i, atom in enumerate(child.children[:2]):
+                if atom.is_atom:
+                    write_layer.set_number(child, i, round(float(str(atom.value)), 6))
+
+
 def _apply_specs_to_board(board: Any, trace_specs: list[dict], via_specs: list[dict]) -> dict:
     """The one apply path both backends and confirm_route share. Via specs
     carry `size_mm`/`drill_mm`/`layers` from the routed copy (`route_delta`, for KRT and,
@@ -1582,6 +1610,7 @@ def _apply_specs_to_board(board: Any, trace_specs: list[dict], via_specs: list[d
     the via specs it wrote, in order."""
     skipped = {"segments": 0, "vias": 0}
     written_vias: list[dict] = []
+    before = {id(c) for c in board._sexp.children}
     for spec in trace_specs:
         added = board.add_trace(
             tuple(spec["start"]), tuple(spec["end"]), width=spec["width_mm"], layer=spec["layer"], net=spec["net"]
@@ -1600,6 +1629,7 @@ def _apply_specs_to_board(board: Any, trace_specs: list[dict], via_specs: list[d
             skipped["vias"] += 1
         else:
             written_vias.append(spec)
+    _round_new_copper_to_nm(board, before)
     return {"duplicates_skipped": skipped, "written_via_specs": written_vias}
 
 
@@ -2517,9 +2547,16 @@ def build(mcp: MCPServer) -> list[str]:
             board = write_layer.load_pcb(path)
         except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
             return _incomplete(f"could not load board: {exc}")
+        from boardproof.toolsets import placement  # the placement tools' frame rule and its gate
+
+        refusal = placement._frame_gate(path, board, strict=False)
+        if refusal is not None:
+            return {**refusal, "reason": refusal["reason"].replace("nothing was moved", "nothing was written")}
+        frame = placement._frame_fields(path)
 
         added = 0
         errors: list[dict] = []
+        before = {id(c) for c in board._sexp.children}
         for i, spec in enumerate(specs):
             try:
                 board.add_trace(
@@ -2534,6 +2571,7 @@ def build(mcp: MCPServer) -> list[str]:
                 errors.append({"index": i, "spec": spec, "error": str(exc)})
 
         if added:
+            _round_new_copper_to_nm(board, before)
             try:
                 write_layer.save_pcb(board, path)
             except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
@@ -2542,7 +2580,7 @@ def build(mcp: MCPServer) -> list[str]:
                 return _incomplete(f"traces added in memory but save failed: {exc}", added=added)
 
         status = "complete" if not errors else ("partial" if added else "error")
-        return {"status": status, "added": added, "errors": errors}
+        return {"status": status, "added": added, "errors": errors, **frame}
 
     def get_unrouted_nets(pcb_path: str) -> dict:
         """Report every net that still needs routing, via the board's real
@@ -3081,7 +3119,7 @@ def build(mcp: MCPServer) -> list[str]:
         description=(
             "Add multiple traces to a PCB in one batch call -- never loop this one segment at a time. "
             "Adding traces checks nothing: only a verify_board PASS may be reported as routed or done. "
-            + write_layer.LOCK_SENTENCE
+            + _TRACE_FRAME_RULE + " " + write_layer.LOCK_SENTENCE
         ),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
     )
