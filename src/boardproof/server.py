@@ -64,9 +64,10 @@ def build_server() -> MCPServer:
             "openWorldHint": False,
         }
     )
-    def verify_board(
+    async def verify_board(
         pcb_path: str,
         parity: Literal["required", "not_applicable"],
+        ctx: Context,
         parity_reason: str | None = None,
         baseline: dict | None = None,
         detail: bool = False,
@@ -99,14 +100,34 @@ def build_server() -> MCPServer:
         stale (within the tolerance it states, with what it did not check). A stale zone is a
         note too: it never changes the verdict. The statement about the stored fill holds only when
         the comparison ran: stored_fill.comparison.status partly_compared or not_compared means some
-        zone was not compared (a failed refill, an unreadable fill, or no stored fill), so say so."""
+        zone was not compared (a failed refill, an unreadable fill, or no stored fill), so say so.
+        Duration: up to four full kicad-cli runs (plus short netlist and schematic-upgrade calls
+        for the parity check, not counted): seconds on a small board, 1.5 to 2.6 minutes per run on
+        the 88.7 MB jetson demo (about 9 minutes in all on one machine; a user reported 15 to 30 minutes on their board). Before the first run it sends a progress notification with the plan (number of
+        runs, board size), then one per run (run n of m, finished or failed, seconds; after run 1 an
+        estimate of the rest); the same lines are in `progress`
+        (progress.callback_error: why sending a notification raised, if it did). They never change the verdict."""
+        import anyio
+        import anyio.from_thread
+
         from boardproof import verify_board as gate
 
-        snapshot = gate_state.begin_grading(pcb_path)  # before grading, never after
-        result = gate.verify_board(
-            pcb_path, parity=parity, parity_reason=parity_reason, baseline=baseline
-        )
-        gate_state.record_verdict(pcb_path, result["verdict"], snapshot)
+        sent = 0
+
+        def tell(message: str) -> None:
+            nonlocal sent
+            anyio.from_thread.run(ctx.report_progress, sent, None, message)
+            sent += 1
+
+        def grade() -> tuple[dict, object]:
+            snapshot = gate_state.begin_grading(pcb_path)  # before grading, never after
+            result = gate.verify_board(
+                pcb_path, parity=parity, parity_reason=parity_reason, baseline=baseline, progress=tell
+            )
+            gate_state.record_verdict(pcb_path, result["verdict"], snapshot)
+            return result, snapshot
+
+        result, snapshot = await anyio.to_thread.run_sync(grade)
         shaped = gate.shape_for_display(result, detail=detail)
         return {**shaped, "board_sha": snapshot.sha, "project_sha": snapshot.project_sha}
 
