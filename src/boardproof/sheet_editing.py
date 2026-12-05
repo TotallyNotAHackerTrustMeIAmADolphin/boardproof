@@ -1749,6 +1749,12 @@ def _pair_pins(old: list[dict], new: list[dict], pin_map: dict[str, str], who: s
     return pairs, unmapped
 
 
+def _renumber(nets: dict[str, frozenset], renames: dict[tuple, tuple]) -> dict[str, frozenset]:
+    """The old netlist with each replaced symbol's paired pins under their new numbers (issue 337), so a pure
+    renumbering compares equal; only the ``(reference, old pin)`` nodes named in ``renames`` change."""
+    return {name: frozenset(renames.get(n, n) for n in nodes) for name, nodes in nets.items()}
+
+
 def _check_replace_specs(replacements: Any) -> list[dict]:
     if not isinstance(replacements, list) or not replacements:
         raise SheetAuthoringError("invalid_spec", "replacements must be a non-empty list of {reference | uuid, lib_id, pin_map?} objects")
@@ -1846,6 +1852,7 @@ def replace_symbols(path: str, replacements: Any, root_sch: str | None, *, allow
         unmapped_wired: list[dict] = []
         old_names: list[str] = []
         taken_expected: list[dict] = []
+        renames: dict[tuple, tuple] = {}  # (ref, old pin) -> (ref, new pin), applied to the old netlist only
         added: dict[str, str] = {}  # lib_id -> "added" | "reused"
         for node, spec in chosen:
             ref, uid, lib_id = _ref(node), _uuid(node), spec["lib_id"]
@@ -1877,6 +1884,7 @@ def replace_symbols(path: str, replacements: Any, root_sch: str | None, *, allow
             new_pins = pin_positions(root, node, with_type=True)
             pairs, unmapped = _pair_pins(old_pins, new_pins, spec.get("pin_map", {}), who)
             keep_uuid = {n["number"]: old_pin_uuids[o["number"]] for o, n in pairs if old_pin_uuids.get(o["number"])}
+            renames.update({(ref, o["number"]): (ref, n["number"]) for o, n in pairs if o["number"] not in _NO_NUMBER and o["number"] != n["number"]})
             _swap_symbol_library(node, lib_id, [p["number"] for p in new_pins], keep_uuid)
             _swap_check(node, snapshot, lib_id, who)
             outcome.changed.add(uid)
@@ -1940,7 +1948,7 @@ def replace_symbols(path: str, replacements: Any, root_sch: str | None, *, allow
             "unmapped_wired_pins": unmapped_wired,
             "note": "uuid, reference, position, rotation, mirror, unit, properties and instance data are unchanged; wires are not moved, "
                     "so a wired pin whose counterpart lies elsewhere is reported as connectivity_changed"}
-        outcome.compare = lambda before, after, removed: [*extras, *compare_nets(before, after, removed)]
+        outcome.compare = lambda before, after, removed: [*extras, *compare_nets(_renumber(before, renames), after, removed)]
         if taken_expected:  # the netlist must carry the adopted fields (issue 162, the check of set_properties)
             outcome.post_netlist = _netlist_follows(taken_expected, _instance_records(sheet, path), _root_version(root))
         return outcome

@@ -63,6 +63,8 @@ _LIB = "(kicad_symbol_lib (version 20231120) (generator \"test\") (generator_ver
     _symbol("OnlyOne", [[_P1]]),
     _symbol("Shifted", [[_pin("1", "A", 0, 5.08, 270), _pin("2", "B", 0, -5.08, 90)]]),
     _symbol("Dual", [[_P1, _P2], [_pin("3", "C", 0, 3.81, 270), _pin("4", "D", 0, -3.81, 90)]]),
+    # Renumbered: pin 3 where Device:R's pin 1 sits, pin 1 where its pin 2 sits, pin 2 away from both (issue 337).
+    _symbol("Renum", [[_pin("3", "A", 0, 3.81, 270), _pin("1", "B", 0, -3.81, 90), _pin("2", "C", 5.08, 0, 180)]]),
     _symbol("Bare", [[_pin("~", "X", 0, 3.81, 270), _pin("~", "Y", 0, -3.81, 90)]]),
 ]) + ")"
 
@@ -253,6 +255,45 @@ def test_an_explicit_pin_map_pairs_pins_whose_numbers_differ(sheet):
     assert {(c["old_pin"], c["new_pin"]) for c in refused["connectivity"]["changes"]["items"] if c["type"] == "pin_moved"} == {("1", "3"), ("2", "4")}
     ok = _replace(sheet, [{"reference": "R1", "lib_id": "parts:Quad", "pin_map": {"1": "1", "2": "2"}}], dry_run=True)
     assert ok["ok"] is True and [(m["old_pin"], m["new_pin"]) for m in ok["would_replace"][0]["pin_map"]] == [("1", "1"), ("2", "2")]
+
+
+def test_a_pure_renumbering_pin_map_is_no_connectivity_change(sheet):
+    """Issue 337: every wired pin stays where it was and keeps its net, only the numbers change; the
+    netlist comparison applies the map (old -> new) to the reference's old pins before it compares."""
+    before = _named_nets(sheet)
+    result = _replace(sheet, [{"reference": "R1", "lib_id": "parts:Renum", "pin_map": {"1": "3", "2": "1"}}])
+    assert result["ok"] is True, result
+    after = _named_nets(sheet)
+    assert after["/NETA"] == (before["/NETA"] - {("R1", "1")}) | {("R1", "3")}
+    assert after["/GNDX"] == (before["/GNDX"] - {("R1", "2")}) | {("R1", "1")}
+
+
+def test_a_renumbering_map_in_the_wrong_direction_is_refused(sheet):
+    """The asymmetric inverse map (new -> old read as old -> new) moves both wired pins: refused, named."""
+    before = _bytes(sheet)
+    refused = _replace(sheet, [{"reference": "R1", "lib_id": "parts:Renum", "pin_map": {"1": "1", "2": "3"}}])
+    assert refused["code"] == "connectivity_changed", refused
+    moved = {(c["old_pin"], c["new_pin"]) for c in refused["connectivity"]["changes"]["items"] if c["type"] == "pin_moved"}
+    assert moved == {("1", "1"), ("2", "3")}
+    assert _bytes(sheet) == before
+
+
+def test_the_pin_map_renames_only_the_replaced_reference():
+    """R2 shares pin numbers with R1 but is not replaced: its nodes are never renamed."""
+    before = {"/NETA": frozenset({("R1", "1"), ("R2", "1")}), "/GNDX": frozenset({("R1", "2"), ("R2", "2")})}
+    after = {"/NETA": frozenset({("R1", "3"), ("R2", "1")}), "/GNDX": frozenset({("R1", "1"), ("R2", "2")})}
+    renamed = sheet_editing._renumber(before, {("R1", "1"): ("R1", "3"), ("R1", "2"): ("R1", "1")})
+    assert renamed == after and sheet_editing.compare_nets(renamed, after) == []
+    wrong_ref = sheet_editing._renumber(before, {("R2", "1"): ("R2", "3"), ("R2", "2"): ("R2", "1")})
+    assert sheet_editing.compare_nets(wrong_ref, after) != []
+
+
+def test_the_pin_map_renames_are_applied_all_at_once():
+    """A swap 1 <-> 2: renamed one after the other, both nodes would end on pin 1 (review F1, issue 337)."""
+    before = {"/NETA": frozenset({("R1", "1"), ("R2", "1")}), "/GNDX": frozenset({("R1", "2"), ("R2", "2")})}
+    after = {"/NETA": frozenset({("R1", "2"), ("R2", "1")}), "/GNDX": frozenset({("R1", "1"), ("R2", "2")})}
+    renamed = sheet_editing._renumber(before, {("R1", "1"): ("R1", "2"), ("R1", "2"): ("R1", "1")})
+    assert renamed == after and sheet_editing.compare_nets(renamed, after) == []
 
 
 def test_pins_without_numbers_are_paired_by_name():
