@@ -401,6 +401,27 @@ def _mm(value: float) -> float:
     return round(float(value), 9) + 0.0
 
 
+def _nm(value: float) -> float:
+    """A page coordinate rounded to 1 nm, KiCad's internal unit: ``local + origin`` as a raw
+    float sum writes ``121.38499999999999`` for 0.1 + 121.285 (issue 341)."""
+    return round(value, 6)
+
+
+def _move_footprint(board: Any, ref: str, x: float, y: float, rotation: float | None) -> None:
+    """kicad_tools' update_footprint_position, then its raw (at x y) rounded to 1 nm through the
+    write layer: the setter writes ``local + board_origin`` as a raw float sum (issue 341). Only
+    this footprint's (at) is touched; pad (at) tokens are footprint-local and not summed."""
+    board.update_footprint_position(ref, x, y, rotation)
+    _round_at_to_nm(board, ref)
+
+
+def _round_at_to_nm(board: Any, ref: str) -> None:
+    """Round the raw (at x y) of footprint ``ref`` to 1 nm through the write layer."""
+    at = board.get_footprint(ref)._sexp_node.find("at")
+    for i in (0, 1):
+        write_layer.set_number(at, i, _nm(float(str(at.children[i].value))))
+
+
 def _on_edge_cuts(node: Any) -> bool:
     if node.is_atom:
         return False
@@ -845,7 +866,7 @@ def build(mcp: MCPServer) -> list[str]:
                 continue
             try:
                 if existing is not None:
-                    board.update_footprint_position(ref, x, y, rotation)
+                    _move_footprint(board, ref, x, y, rotation)
                     moved.append(ref)
                     if rotation is None:
                         rotation_kept.append(ref)
@@ -865,6 +886,7 @@ def build(mcp: MCPServer) -> list[str]:
                         board.add_footprint_from_file(library_id, ref, x, y, rotation=new_rotation, layer=layer, value=spec.get("value", ""))
                     else:
                         board.add_footprint(library_id, ref, x, y, rotation=new_rotation, layer=layer, value=spec.get("value", ""))
+                    _round_at_to_nm(board, ref)  # the add writes local + origin as a raw float sum too
                     placed.append(ref)
             except Exception as exc:  # noqa: BLE001
                 errors.append({"spec": spec, "reason": str(exc)})
@@ -995,7 +1017,7 @@ def build(mcp: MCPServer) -> list[str]:
             delta = target - edge_value(bbox)
             new_x = cur_x + delta if axis == "x" else cur_x
             new_y = cur_y + delta if axis == "y" else cur_y
-            board.update_footprint_position(ref, new_x, new_y, None)
+            _move_footprint(board, ref, new_x, new_y, None)
             moved.append({"reference": ref, "x": new_x, "y": new_y, "used_courtyard": used_courtyard})
 
         if moved:
@@ -1069,7 +1091,7 @@ def build(mcp: MCPServer) -> list[str]:
             new_val = cur_x + (start + step * i - centre[ref]) if axis == "x" else cur_y + (start + step * i - centre[ref])
             new_x = new_val if axis == "x" else cur_x
             new_y = new_val if axis == "y" else cur_y
-            board.update_footprint_position(ref, new_x, new_y, None)
+            _move_footprint(board, ref, new_x, new_y, None)
             moved.append({"reference": ref, "x": new_x, "y": new_y})
 
         if moved:
@@ -1161,7 +1183,7 @@ def build(mcp: MCPServer) -> list[str]:
                 new_x, new_y = snap_absolute(x, 0), snap_absolute(y, 1)
             else:
                 new_x, new_y = snap(x), snap(y)
-            board.update_footprint_position(ref, new_x, new_y, None)
+            _move_footprint(board, ref, new_x, new_y, None)
             moved.append({"reference": ref, "x": new_x, "y": new_y})
         if missing:
             return {"status": "error", "reason": f"unknown references: {missing}"}
@@ -1237,7 +1259,7 @@ def build(mcp: MCPServer) -> list[str]:
                 new_x, new_y = cur_x + shift, cur_y
             else:
                 new_x, new_y = cur_x, cur_y + shift
-            board.update_footprint_position(ref, new_x, new_y, None)
+            _move_footprint(board, ref, new_x, new_y, None)
             moved.append({"reference": ref, "x": new_x, "y": new_y})
             cursor += size + min_clearance_mm
 
@@ -1661,7 +1683,7 @@ def build(mcp: MCPServer) -> list[str]:
                 if abs(part.angle - rotation) > 1e-9:
                     problems.append(f"{ref} has another rotation than at the proposal")
                     continue
-                target = (x + origin[0], y + origin[1])
+                target = (_nm(x + origin[0]), _nm(y + origin[1]))
                 targets[ref] = target
                 boxes[ref] = placement_anchor.shift(part.box, target[0] - part.at[0], target[1] - part.at[1])
                 if outline is not None and not placement_anchor.inside(boxes[ref], outline.box):
@@ -1843,7 +1865,7 @@ def build(mcp: MCPServer) -> list[str]:
                     locked_refs = True
                     problems.append(f"{ref} is locked now")
                 else:
-                    targets[ref] = (x + origin[0], y + origin[1], rotation)
+                    targets[ref] = (_nm(x + origin[0]), _nm(y + origin[1]), rotation)
                     boxes[ref] = placement_anchor.box_at(part, targets[ref][:2], rotation)
                     if outline is not None and not placement_anchor.inside(boxes[ref], outline.box):
                         problems.append(f"{ref} would lie outside the outline")

@@ -20,7 +20,8 @@ from boardproof.toolsets import library as library_toolset
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 
-HIDDEN_BY_KICAD = ("Footprint", "Datasheet", "Description", "ki_keywords", "ki_fp_filters")
+HIDDEN_BY_KICAD = ("Footprint", "Datasheet", "Description")
+LIBRARY_ONLY = ("ki_keywords", "ki_fp_filters")  # issue 342: kept in the library symbol, never placed
 
 
 @pytest.fixture(autouse=True)
@@ -100,6 +101,7 @@ def test_a_stock_part_is_placed_with_the_fields_hidden_that_kicad_hides(tmp_path
     for name in HIDDEN_BY_KICAD:
         assert placed[name] is True, (name, placed)
     assert placed["Reference"] is False and placed["Value"] is False
+    assert not set(LIBRARY_ONLY) & set(placed), placed
 
 
 def test_kicad_draws_none_of_the_hidden_texts(tmp_path):
@@ -142,7 +144,7 @@ def test_the_properties_map_unhides_a_field_that_is_hidden_in_the_direct_form(tm
     spec = {"lib_id": "parts:Part", "x": 50.8, "y": 50.8, "ref": "D1", "properties": {"Description": {"value": "d", "hidden": False}}}
     assert _tools()["add_symbols"](str(sch), [spec])["status"] == "ok"
     placed = _placed(sch, "D1")
-    assert placed["Description"] is False and placed["ki_keywords"] is True
+    assert placed["Description"] is False and placed["Datasheet"] is True
 
 
 def test_library_hidden_reads_the_three_forms_and_no():

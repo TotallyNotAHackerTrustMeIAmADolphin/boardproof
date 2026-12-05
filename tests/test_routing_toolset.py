@@ -51,6 +51,9 @@ def test_build_registers_expected_tools():
         "confirm_dangling_copper_removal",
         "propose_track_cleanup",
         "confirm_track_cleanup",
+        "propose_track_window_clear",
+        "propose_track_end_moves",
+        "confirm_track_edit",
     }
 
 

@@ -55,7 +55,7 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 
 from boardproof import write_layer
-from boardproof import erc_groups, kicad_cli, sense_pairs
+from boardproof import erc_groups, kicad_cli, sense_pairs, silk_overlap
 from boardproof.kicad_cli import ensure_kicad_cli_on_path
 from boardproof.manufacturing_profiles import (
     UnknownManufacturerError,
@@ -124,6 +124,41 @@ def _erc_grouping(raw: Any, listed: list[dict]) -> dict:
         return erc_groups.unavailable(f"grouping failed: {exc}", len(listed))
 
 
+def _silk_overlaps(path: Path) -> dict:
+    """Silk-to-silk pre-check at the board setup ``min_silk_clearance`` (KiCad's default 0 when unset)."""
+    try:
+        raw = (read_board_design_rules(path) or {}).get("project_rules_raw") or {}
+        value = raw.get("min_silk_clearance")
+        clearance = 0.0 if value is None else float(value)
+    except Exception as exc:  # noqa: BLE001 - an unknown limit means no result, never clear
+        return {"status": "incomplete", "reason": f"min_silk_clearance could not be read: {exc}",
+                "overlaps": [], "not_checked": []}
+    out = silk_overlap.find_overlaps(path, clearance)
+    out["clearance_source"] = "board setup min_silk_clearance" if value is not None else "KiCad default 0 (not set)"
+    out["kicad_severity"], out["kicad_severity_note"] = _silk_severity(path)
+    return out
+
+
+def _silk_severity(path: Path) -> tuple[str | None, str]:
+    """The project's ``rule_severities.silk_overlap``; None with a note when it is not known."""
+    project = path.with_suffix(".kicad_pro")
+    if not project.is_file():
+        return None, "no .kicad_pro next to the board: the severity KiCad applies is not known"
+    try:
+        design = json.loads(project.read_text(encoding="utf-8"))["board"]["design_settings"]
+        value = design.get("rule_severities", {}).get("silk_overlap")
+    except Exception as exc:  # noqa: BLE001 - unknown, never assumed
+        return None, f"the .kicad_pro could not be read ({exc}): the severity KiCad applies is not known"
+    if value is None:
+        # KiCad 10.0 pcbnew/board_design_settings.cpp: m_DRCSeverities[ DRCE_SILK_CLEARANCE ] = RPT_SEVERITY_WARNING
+        # (DRCE_SILK_CLEARANCE is the code behind "silk_overlap"; there is no DRCE_OVERLAPPING_SILK in 10.0).
+        return None, ("silk_overlap is not set in the .kicad_pro's rule_severities: KiCad's built-in default "
+                      "applies, which is warning in KiCad 10.0")
+    note = ("KiCad's DRC does not report these" if value == "ignore" else
+            f"KiCad's DRC reports these as {value} (except silk outside the board outline, which KiCad skips)")
+    return str(value), note
+
+
 def _incomplete(reason: str, **extra: Any) -> dict:
     return {"status": "incomplete", "reason": reason, **extra}
 
@@ -154,9 +189,10 @@ def _resolve_rules(
     pcb_path: Path,
     explicit: dict[str, float | None],
     manufacturer: str | None,
-    layer_count: int,
-    copper_weight_oz: float,
+    layer_count: int | None,
+    copper_weight_oz: float | None,
     use_board_rules: bool,
+    config_id: str | None = None,
 ) -> dict:
     """Resolve the rule values a geometry check should run with, with sources.
 
@@ -172,10 +208,19 @@ def _resolve_rules(
     fab_floor = None
     profile_info = None
     label = None
+    if config_id is None:  # the pre-config_id defaults, as before
+        layer_count = 2 if layer_count is None else layer_count
+        copper_weight_oz = 1.0 if copper_weight_oz is None else copper_weight_oz
     if manufacturer:
         try:
             profile = get_profile(manufacturer)
-            fab_floor = profile.canonical_floor(layer_count, copper_weight_oz)
+            fab_floor = profile.canonical_floor(layer_count, copper_weight_oz, config_id)
+            if config_id is not None:  # echo the chosen config's values, not null (as compare_to_profile)
+                chosen = profile.get_rules(layer_count, copper_weight_oz, config_id)
+                if layer_count is None:
+                    layer_count = profile.config_layer_count(chosen.config_id)
+                if copper_weight_oz is None:
+                    copper_weight_oz = chosen.copper_weight_oz
         except (UnknownManufacturerError, UnsupportedConfigurationError) as exc:
             return {"error": str(exc)}
         label = profile.id
@@ -184,6 +229,7 @@ def _resolve_rules(
             "display_name": profile.display_name,
             "layer_count": layer_count,
             "copper_weight_oz": copper_weight_oz,
+            "config_id": config_id,
             "source_url": profile.source_url,
             "source_fetched_date": profile.source_fetched_date,
         }
@@ -226,7 +272,8 @@ def build(mcp: MCPServer) -> list[str]:
         severity_all: bool = True,
         manufacturer: str | None = None,
         layer_count: int = 2,
-        copper_weight_oz: float = 1.0,
+        copper_weight_oz: float | None = None,
+        config_id: str | None = None,
     ) -> dict:
         """Run KiCad's real design rule check on a PCB (via `kicad-cli pcb drc`)
         once and return every violation it reports as structured data.
@@ -265,7 +312,16 @@ def build(mcp: MCPServer) -> list[str]:
         rules and still be below a fab's process minimums. Relaxing or
         tightening the board's actual rules would mean rewriting its
         `.kicad_pro`, which is a mutation and deliberately out of scope for
-        a read-only verification tool.
+        a read-only verification tool. `config_id` picks the fab's rule set
+        by name as in `get_manufacturer_design_rules` (required for
+        eurocircuits; without it copper_weight_oz defaults to 1.0).
+
+        Each violation carries `labels`, candidate explanations read by item
+        uuid from the raw board, never from the description: `net_tie_bridge`
+        (`tied_net`, or `foreign_net`: the other net is not
+        proven to be a tied net),
+        `undeclared_bridge`, `netless_pad`, or `unknown`. Labels never
+        remove, waive or recount a finding.
         """
         path = Path(pcb_path)
         if not path.is_file():
@@ -278,9 +334,12 @@ def build(mcp: MCPServer) -> list[str]:
         unconnected = report.get("unconnected_items", [])
 
         board = read_board_design_rules(path)
-        manufacturability = _manufacturability(path, manufacturer, layer_count, copper_weight_oz)
-        from boardproof import drc_compare
+        if copper_weight_oz is None and config_id is None:
+            copper_weight_oz = 1.0
+        manufacturability = _manufacturability(path, manufacturer, layer_count, copper_weight_oz, config_id)
+        from boardproof import drc_compare, drc_labels
 
+        labelled, labels_error = drc_labels.label_findings(path, violations)
         design_rules = _board_rules_summary(board)
         design_rules["rules_digest"] = drc_compare.rules_digest(path, report)
         result = {
@@ -288,7 +347,9 @@ def build(mcp: MCPServer) -> list[str]:
             "severity_all": severity_all,
             "kicad_version": report.get("kicad_version"),
             "violation_count": len(violations),
-            "violations": violations,
+            "violations": labelled,
+            "labels_error": labels_error,
+            "labels_note": drc_labels.NOTE,
             "unconnected_count": len(unconnected),
             "unconnected_items": unconnected,
             "schematic_parity": report.get("schematic_parity", []),
@@ -314,9 +375,10 @@ def build(mcp: MCPServer) -> list[str]:
         edge_clearance_mm: float | None = None,
         hole_to_hole_mm: float | None = None,
         manufacturer: str | None = None,
-        layer_count: int = 2,
-        copper_weight_oz: float = 1.0,
+        layer_count: int | None = None,
+        copper_weight_oz: float | None = None,
         use_board_rules: bool = True,
+        config_id: str | None = None,
     ) -> dict:
         """Check footprint placement geometry only (pad clearance, courtyard
         overlap, edge clearance, hole-to-hole) — NOT a full DRC.
@@ -342,6 +404,10 @@ def build(mcp: MCPServer) -> list[str]:
 
         Set `use_board_rules=False` to check against fab/built-in values
         only, ignoring what the design declares.
+
+        `config_id` picks the fab's rule set by name, as in
+        `get_manufacturer_design_rules` (required for eurocircuits; without
+        it layer_count and copper_weight_oz default to 2 and 1.0).
         """
         path = Path(pcb_path)
         if not path.is_file():
@@ -358,6 +424,7 @@ def build(mcp: MCPServer) -> list[str]:
             layer_count,
             copper_weight_oz,
             use_board_rules,
+            config_id,
         )
         if "error" in resolved:
             return _incomplete(resolved["error"])
@@ -434,9 +501,10 @@ def build(mcp: MCPServer) -> list[str]:
         clearance_mm: float | None = None,
         courtyard_margin_mm: float | None = None,
         manufacturer: str | None = None,
-        layer_count: int = 2,
-        copper_weight_oz: float = 1.0,
+        layer_count: int | None = None,
+        copper_weight_oz: float | None = None,
         use_board_rules: bool = True,
+        config_id: str | None = None,
     ) -> dict:
         """Check every placed footprint for geometric overlap/clearance conflicts with its neighbors.
 
@@ -453,6 +521,23 @@ def build(mcp: MCPServer) -> list[str]:
         `pcb_check_placement` (explicit > board's own rules > `manufacturer`
         capability floor > built-in default) and reported with their source
         in `rules_applied`.
+
+        `silk_overlaps` is a pre-check of silk against silk between two
+        different footprints (KiCad's `silk_overlap`), read from the raw
+        silk shapes with their stroke widths, at the board setup
+        `min_silk_clearance` (0 when unset): each overlap names the two
+        footprints, the silk layer and the two item uuids. Silk text,
+        board-level silk, bezier curves and shapes it cannot read are listed
+        in `not_checked` (status `partial`), never counted as clear. A pair
+        with an arc or circle is reported only when its gap is short of the
+        limit by more than 0.5 um (the arc is compared as a polyline).
+        `kicad_severity` is the project's `silk_overlap` severity (null with
+        a note when unknown); with `ignore`, KiCad's DRC does not report
+        these. The KiCad DRC (`pcb_run_drc`) stays the verdict.
+
+        `config_id` picks the fab's rule set by name, as in
+        `get_manufacturer_design_rules` (required for eurocircuits; without
+        it layer_count and copper_weight_oz default to 2 and 1.0).
         """
         path = Path(pcb_path)
         if not path.is_file():
@@ -464,6 +549,7 @@ def build(mcp: MCPServer) -> list[str]:
             layer_count,
             copper_weight_oz,
             use_board_rules,
+            config_id,
         )
         if "error" in resolved:
             return _incomplete(resolved["error"])
@@ -483,6 +569,7 @@ def build(mcp: MCPServer) -> list[str]:
             "status": "complete",
             "collision_count": len(collisions),
             "collisions": collisions,
+            "silk_overlaps": _silk_overlaps(path),
             "rules_applied": resolved["rules_applied"],
             "rule_precedence": resolved["rule_precedence"],
         }
@@ -493,9 +580,10 @@ def build(mcp: MCPServer) -> list[str]:
         clearance_mm: float | None = None,
         courtyard_margin_mm: float | None = None,
         manufacturer: str | None = None,
-        layer_count: int = 2,
-        copper_weight_oz: float = 1.0,
+        layer_count: int | None = None,
+        copper_weight_oz: float | None = None,
         use_board_rules: bool = True,
+        config_id: str | None = None,
     ) -> dict:
         """Check a batch of proposed footprint placements for collisions before committing them.
 
@@ -508,6 +596,10 @@ def build(mcp: MCPServer) -> list[str]:
         `pcb_check_placement` (explicit > board's own rules > `manufacturer`
         capability floor > built-in default) and reported with their source
         in `rules_applied`.
+
+        `config_id` picks the fab's rule set by name, as in
+        `get_manufacturer_design_rules` (required for eurocircuits; without
+        it layer_count and copper_weight_oz default to 2 and 1.0).
 
         A placement-geometry pre-check, never a statement that the board
         passes: only `verify_board` gives that verdict.
@@ -522,6 +614,7 @@ def build(mcp: MCPServer) -> list[str]:
             layer_count,
             copper_weight_oz,
             use_board_rules,
+            config_id,
         )
         if "error" in resolved:
             return _incomplete(resolved["error"])
@@ -677,7 +770,12 @@ def build(mcp: MCPServer) -> list[str]:
         Batch: pass every board at once. Evidence-gated per rule —
         `below_fab_floor` (a real problem), `ok`, `board_rule_unspecified`
         (the board declares nothing, so it could NOT be checked — an
-        unverified gap, not a pass), `board_rule_ambiguous` (likewise) and `not_published_by_fab` (the fab
+        unverified gap, not a pass), `board_rule_zero` (the board declares 0,
+        KiCad's "no constraint", or a .kicad_dru rule with min 0 or less,
+        conditioned or not, may apply after the others; named in
+        `board_zero_rules`), `not_compared` (no board rule means the same
+        constraint, e.g. KiCad's min_silk_clearance is silk to silk, the fab's
+        figure silk to pad), `board_rule_ambiguous` (all three likewise) and `not_published_by_fab` (the fab
         publishes no such number) are distinct verdicts, and any unverified
         rule downgrades the board's overall result to `partial` with
         `meets_fab_floor: null` rather than claiming a pass.

@@ -52,6 +52,10 @@ RESULT_WORDS = frozenset(
      "cleaned",
      # issue 284: pcb_check_manufacturability's new per-rule verdict; a fixed literal
      "board_rule_ambiguous",
+     # issue 298: confirm_track_edit's success word; a fixed literal
+     "edited",
+     # issue 326: two more pcb_check_manufacturability verdicts
+     "board_rule_zero", "not_compared",
      "below_fab_floor", "blocked", "board_rule_unspecified", "built", "complete", "confirmed",
      "connected", "created", "disconnected", "error", "errors", "fail", "failed", "failure",
      "imported", "incomplete", "invalid_params", "known", "loaded", "match",

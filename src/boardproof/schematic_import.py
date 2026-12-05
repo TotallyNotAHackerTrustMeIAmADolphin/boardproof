@@ -1322,6 +1322,11 @@ def _build_inner(
         node = board.get_footprint(spec["reference"])._sexp_node  # the node the API just appended
         if node is None or node.name not in ("footprint", "module") or _reference_of(node) != spec["reference"]:
             raise RuntimeError(f"unexpected tree after adding {spec['reference']}")
+        # (x - ox) + ox is not always x in floats (10.001 -> 10.001000000000005, issue 341):
+        # write the planned page position itself, which is already on 1 um.
+        at = node.find("at")
+        write_layer.set_number(at, 0, x)
+        write_layer.set_number(at, 1, y)
         # EasyEDA-converted libraries still use the legacy "module" token, which
         # kicad_tools' net writer (find_all("footprint")) would skip.
         node.name = "footprint"

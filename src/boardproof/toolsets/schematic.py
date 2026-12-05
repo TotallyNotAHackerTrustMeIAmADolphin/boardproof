@@ -1505,7 +1505,7 @@ def build(mcp: MCPServer) -> list[str]:
         Library fields (issue 162): like a symbol placed by hand in KiCad, each new instance takes over every
         field of its library symbol -- Footprint, Datasheet, Description, LCSC and any custom field -- with the
         library's hidden state, and the library's Value unless the spec gives `value`. A field the library
-        lacks stays absent. Overrides win: `footprint` (as before) and `properties`, an object
+        lacks stays absent. ki_keywords and ki_fp_filters stay in the library symbol, as in KiCad (issue 342). Overrides win: `footprint` (as before) and `properties`, an object
         {field name: text | {value, hidden}} that sets or adds fields (a field the library lacks is added
         hidden unless "hidden": false; Reference, Value and a name with edge white space are refused as
         invalid_spec; giving the footprint in both `footprint` and `properties` is refused; units of one
@@ -1532,7 +1532,8 @@ def build(mcp: MCPServer) -> list[str]:
         Size (issue 230): without detail (the default) the answer lists placed and symbols for the first 20 symbols only
         (placed_count and symbols_count are the full counts, `*_truncated: true` says a list was cut) and a symbol entry
         has pin_count and off_grid_pins but not its pins list; every symbol with an off-grid pin is listed in full under
-        off_grid_symbols ({reference, off_grid_pins}), snapped and stale_instance_symbols are never cut. In nets, created
+        off_grid_symbols ({reference, off_grid_pins}) and snapped are never cut; stale_instance_symbols lists its
+        first 20 references with stale_instance_symbols_count (the full count) and stale_instance_symbols_truncated. In nets, created
         (the nets of the new pins) lists its first 20 entries with created_count and created_truncated; extended,
         merged, renamed, split, removed and the counts stay in full. detail=true
         gives every symbol with its pins ({number, name, x, y}).
@@ -1547,7 +1548,8 @@ def build(mcp: MCPServer) -> list[str]:
         gets the project's name and one path per use of the sheet in the tree; on the root sheet,
         or a sheet no sheet symbol uses yet, it keeps the sheet's own uuid path. Symbols already on
         the sheet are never re-keyed; those that still carry the sheet's own uuid path are listed
-        in `stale_instance_symbols` (references; empty when none, and also when the sheet tree cannot be read).
+        in `stale_instance_symbols` (references, first 20 unless detail=true, with stale_instance_symbols_count; empty
+        when none, and also when the sheet tree cannot be read).
         The result's `instance_data` says which of these happened: {reattached, reason, note}; reattached
         false with reason root_sheet (a project's own root sheet), no_project (no readable project's tree holds the
         sheet), not_attached (a readable project exists and no sheet symbol uses the sheet) or no_new_symbols is
@@ -1663,7 +1665,7 @@ def build(mcp: MCPServer) -> list[str]:
                                         "detail_note": "symbols lack their pins list. " + output_detail.DETAIL_NOTE}),
                   "grid": grid,
                   "snapped": snapped_refs,
-                  "stale_instance_symbols": _stale_instance_refs(path, before_uuids),
+                  **output_detail.listing("stale_instance_symbols", _stale_instance_refs(path, before_uuids), detail),
                   "instance_data": instance_data,
                   "grid_note": "Positions are NOT snapped to the grid unless a spec says \"snap\": true; "
                                "off_grid_pins lists the pin numbers whose point is off the grid. "
@@ -3474,7 +3476,8 @@ def build(mcp: MCPServer) -> list[str]:
         pin that has no number). library_fields (default false, issue 162): true also takes over every field
         of the new library symbol like KiCad's Change Symbol with fields updated (Footprint, Datasheet,
         Description, LCSC and any custom field, with the library's hidden state; Reference and Value are
-        never touched, a field only the old symbol has stays); the default keeps the symbol's own field
+        never touched, a field only the old symbol has stays; ki_keywords and ki_fp_filters stay in the library symbol, as in
+        KiCad (issue 342)); the default keeps the symbol's own field
         texts, so a Footprint you assigned survives. The netlist after the change must carry the adopted
         fields, else the call is refused as a failed write check and the sheet stays unchanged; library_fields_taken in the result lists them per symbol. A part with several units placed on the sheet is refused
         (multi_unit_symbol); so is a unit the new symbol does not have (unit_missing).
@@ -3924,6 +3927,12 @@ def build(mcp: MCPServer) -> list[str]:
         placed_symbols, checked, symbols_with_gaps, gap_count and no_gaps (true when no symbol has a gap). Nothing is truncated: every
         symbol with a gap is listed.
 
+        library_only_fields (issue 342, with library_only_fields_count): every checked symbol whose instance carries a
+        ki_fp_filters field ({reference, uuid, unit, lib_id, sheet, field, fix}). KiCad keeps it in the library symbol; as an
+        instance field it reaches the netlist and the schematic-parity DRC reports it missing on the footprint, which no board
+        can satisfy. fix is the set_properties call that removes it. It does not count as a gap. A multi-unit part gives one row
+        per unit, each with the same fix; that one call by reference clears the field on every unit.
+
         Not checked, and listed apart under skipped with a count each (the first matching reason): power
         (a power symbol, or a reference starting with #), off_board (marked not on board) and dnp (marked do
         not populate), plus no_lib_id (a symbol node without a library id). placed_symbols = checked + all skipped. include: a list drawn from dnp and off_board;
@@ -4099,11 +4108,16 @@ def build(mcp: MCPServer) -> list[str]:
         length_inside, pin, page_mm, frame_margin_mm, over_frame_mm, over_paper_mm, covered_fraction, dnp), truncated, skipped
         (symbols whose library geometry is not in the sheet file, and outside_page gaps with a reason)
         and sheets_read. Refuses with invalid_spec, file_not_found, parent_not_in_tree, root_not_found or a
-        missing, unparseable or cyclic sheet (sheet_tree_incomplete).
+        missing, unparseable or cyclic sheet (sheet_tree_incomplete). unreferenced_sheets leaves out sheet files inside
+        folders whose name starts with a dot (editor backups such as .history); the other tools still list them.
         """
         from boardproof import sheet_overlaps
 
-        return sheet_overlaps.find_overlaps(sch_path, kinds, root_sch, max_findings)
+        result = sheet_overlaps.find_overlaps(sch_path, kinds, root_sch, max_findings)
+        if "unreferenced_sheets" in result:  # report only: dot folders (.history) hold editor backups (issue 338)
+            result["unreferenced_sheets"] = [r for r in result["unreferenced_sheets"]
+                                             if not any(p.startswith(".") for p in r.split("/")[:-1])]
+        return result
 
     @_read_only
     def check_connectivity(sch_path: str) -> dict:

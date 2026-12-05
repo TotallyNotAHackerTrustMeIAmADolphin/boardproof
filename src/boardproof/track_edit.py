@@ -1,0 +1,344 @@
+"""Clear a window of track segments and move track ends in place (propose/confirm; issue 298).
+
+Both operations address copper by the exact end points of the raw ``(start ...)``, ``(end ...)`` and ``(at ...)``
+tokens of top-level segments and vias, compared after rounding to 1 nm, in the file's own (page) coordinates:
+no board origin is added or taken away, so no origin can disagree. Every request carries an expected hit count
+and is refused when the board does not match it exactly; that count caught wrong coordinates in a downstream
+project's hand scripts. A move changes the coordinate tokens of the existing node, so the uuid and the rest of
+the track stay; ripping a track up and re-laying it from rounded coordinates had created new 0.08 mm offsets.
+
+Self-check before the move into place: the written copy is parsed again and compared with the source node by
+node; exactly the planned segments are gone, exactly the planned coordinate tokens hold their targets, and every
+other node and child is unchanged; otherwise ``write_not_verified``.
+"""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+from typing import Any
+
+from boardproof import checkpoint, write_layer
+from boardproof.placement_anchor import is_locked
+from boardproof.raw_geometry import RawGeometryError, net_name, net_table
+
+_clock = time.time  # replaced in tests
+_PENDING = checkpoint.Pending(clock=lambda: _clock())
+_DRIFT = "the board changed since the proposal was made: re-run the propose call"
+_KEPT = "nothing was written and the revision_token is still valid"
+_MAX_COPY_BYTES = 512 * 1024 * 1024
+
+FRAME_SENTENCE = (
+    "Coordinates are the file's own page coordinates in mm, exactly as the raw (start ...), (end ...) and (at ...) "
+    "tokens store them (no board origin is applied), matched after rounding to 1 nm; new coordinates are written rounded to 1 nm. add_traces and the placement tools use "
+    "the board-local frame instead: convert one of their coordinates by adding the origin_mm that every result here "
+    "carries (frame: page). With no readable Edge.Cuts outline origin_mm is "
+    "[0, 0] (add_traces then uses page coordinates too); it is null only when the board file cannot be read."
+)
+
+
+def _frame(pcb: Path) -> dict:
+    """``frame`` and the board-local origin add_traces would apply, from the helper add_traces uses."""
+    from boardproof.toolsets import placement  # lazy: the toolset imports this module
+
+    return {"frame": "page", "origin_mm": placement._frame_fields(pcb).get("origin_mm")}
+
+
+class _Refused(Exception):
+    pass
+
+
+def _r(value: Any) -> float:
+    return round(float(value), 6)
+
+
+def _uuid(node: Any) -> str:
+    child = node.find("uuid")
+    return str(child.values[0]) if child is not None and child.values else ""
+
+
+def _xy(node: Any, tag: str) -> tuple[float, float]:
+    child = node.find(tag)
+    if child is None or len(child.values) < 2:
+        raise RawGeometryError(f"a {node.name} has no ({tag} x y)")
+    return _r(child.values[0]), _r(child.values[1])
+
+
+def _point(spec: dict, key: str) -> tuple[float, float]:
+    value = spec.get(key)
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        raise _Refused(f"{key} must be [x, y] in mm: {value!r}")
+    return _r(value[0]), _r(value[1])
+
+
+def _copper(root: Any) -> tuple[list[Any], dict[int, str]]:
+    table = net_table(root)
+    nodes = [n for n in root.children if not n.is_atom and n.name in ("segment", "arc", "via")]
+    seen: set[str] = set()
+    for node in nodes:
+        uid = _uuid(node)
+        if not uid or uid in seen:
+            raise RawGeometryError(f"a {node.name} has no uuid or shares it with another track or via")
+        seen.add(uid)
+    return nodes, table
+
+
+def _members(root: Any) -> set[str]:
+    found: set[str] = set()
+    stack = list(root.children)
+    while stack:
+        node = stack.pop()
+        if not node.is_atom:
+            if node.name == "members":
+                found.update(str(v) for v in node.values)
+            stack.extend(node.children)
+    return found
+
+
+def _layer(node: Any) -> str:
+    child = node.find("layer")
+    return str(child.values[0]) if child is not None and child.values else ""
+
+
+def _plan_windows(root: Any, windows: list[dict]) -> dict:
+    nodes, table = _copper(root)
+    members = _members(root)
+    removed: list[dict] = []
+    owner: dict[str, int] = {}
+    for index, window in enumerate(windows):
+        try:
+            net, layer, expected = str(window["net"]), str(window["layer"]), int(window["expected"])
+            x0, y0, x1, y1 = (_r(window[k]) for k in ("x_min", "y_min", "x_max", "y_max"))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise _Refused(f"window {index} needs net, layer, x_min, y_min, x_max, y_max and expected: {exc}") from exc
+        if x0 > x1 or y0 > y1:
+            raise _Refused(f"window {index} has x_min > x_max or y_min > y_max")
+        hits = [
+            n
+            for n in nodes
+            if n.name == "segment"
+            and _layer(n) == layer
+            and net_name(n, table) == net
+            and all(x0 <= x <= x1 and y0 <= y <= y1 for x, y in (_xy(n, "start"), _xy(n, "end")))
+        ]
+        if len(hits) != expected:
+            raise _Refused(f"window {index} expected {expected} segment(s) of {net} on {layer} and found {len(hits)}")
+        for node in hits:
+            uid = _uuid(node)
+            if uid in owner:
+                raise _Refused(f"segment {uid} lies in two windows ({owner[uid]} and {index})")
+            if is_locked(node):
+                raise _Refused(f"segment {uid} is locked")
+            if uid in members:
+                raise _Refused(f"segment {uid} is a group member")
+            owner[uid] = index
+            removed.append({"uuid": uid, "window": index, "net": net, "layer": layer, "start": list(_xy(node, "start")), "end": list(_xy(node, "end"))})
+    gone = set(owner)
+    return {"remove": [c["uuid"] for c in removed], "moves": [], "removed": removed, "left_dangling": _left_dangling(nodes, table, removed, gone)}
+
+
+def _ends_at(nodes: list[Any], point: tuple[float, float]) -> list[tuple[Any, str]]:
+    found = [(n, "at") for n in nodes if n.name == "via" and _xy(n, "at") == point]
+    return found + [(n, t) for n in nodes if n.name != "via" for t in ("start", "end") if _xy(n, t) == point]
+
+
+def _left_dangling(nodes: list[Any], table: dict[int, str], removed: list[dict], gone: set[str]) -> list[dict]:
+    """Remaining track ends and vias at a removed segment's end that touch no other remaining track or via of the
+    net there afterwards (a via joins all layers). Pads and zones are not read: KiCad's own verdict is
+    propose_dangling_copper_removal."""
+    out: dict[tuple[str, str], dict] = {}
+    for seg in removed:
+        rest = [n for n in nodes if _uuid(n) not in gone and net_name(n, table) == seg["net"]]
+        for point in (tuple(seg["start"]), tuple(seg["end"])):
+            here = _ends_at(rest, point)
+            for node, tag in here:
+                on = _layer(node)
+                partner = any(
+                    other is not node and (node.name == "via" or other.name == "via" or _layer(other) == on) for other, _ in here
+                )
+                if node.name == "via" or on == seg["layer"]:
+                    if not partner:
+                        out[(_uuid(node), tag)] = {"uuid": _uuid(node), "kind": node.name, "end": tag, "at": list(point), "net": seg["net"]}
+    return sorted(out.values(), key=lambda d: (d["uuid"], d["end"]))
+
+
+def _plan_moves(root: Any, moves: list[dict]) -> dict:
+    nodes, table = _copper(root)
+    planned: dict[tuple[str, str], tuple[float, float]] = {}
+    listed: list[dict] = []
+    for index, move in enumerate(moves):
+        try:
+            net, layer = str(move["net"]), str(move["layer"])
+            expected, follow = int(move.get("expected", 1)), bool(move.get("follow", False))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise _Refused(f"move {index} needs net, layer, from and to: {exc}") from exc
+        src, dst = _point(move, "from"), _point(move, "to")
+        hits: list[tuple[Any, str]] = []
+        ours = [n for n in nodes if net_name(n, table) == net]
+        # shortcut: any via of the net at `from` joins every layer (its layer span is not read); blind vias would over-join
+        via_here = any(n.name == "via" and _xy(n, "at") == src for n in ours)
+        for node in ours:
+            if node.name == "via":
+                if follow and _xy(node, "at") == src:
+                    hits.append((node, "at"))
+                continue
+            for tag in ("start", "end"):
+                if _xy(node, tag) == src and (_layer(node) == layer or (follow and via_here)):
+                    if node.name == "arc":
+                        raise _Refused(f"move {index}: arc {_uuid(node)} ends at {list(src)}; arcs are not moved")
+                    hits.append((node, tag))
+        if len(hits) != expected:
+            raise _Refused(f"move {index} expected {expected} end(s) of {net} at {list(src)} and found {len(hits)}")
+        for node, tag in hits:
+            key = (_uuid(node), tag)
+            if key in planned:
+                raise _Refused(f"move {index}: the {tag} of {key[0]} is moved twice")
+            if is_locked(node):
+                raise _Refused(f"move {index}: {node.name} {key[0]} is locked")
+            if src != dst:
+                planned[key] = dst
+                listed.append({"uuid": key[0], "kind": node.name, "end": tag, "from": list(src), "to": list(dst), "move": index})
+    by_uuid = {_uuid(n): n for n in nodes}
+    for uid, _tag in planned:
+        node = by_uuid[uid]
+        if node.name == "segment":
+            ends = [planned.get((uid, t), _xy(node, t)) for t in ("start", "end")]
+            if ends[0] == ends[1]:
+                raise _Refused(f"segment {uid} would have zero length")
+    return {"remove": [], "moves": [[u, t, list(p)] for (u, t), p in planned.items()], "moved": listed}
+
+
+def _apply(root: Any, plan: dict) -> None:
+    """Change the parsed board as planned: remove top-level segments by uuid, set coordinate tokens in place."""
+    gone = set(plan["remove"])
+    by_uuid = {_uuid(n): n for n in root.children if not n.is_atom and n.name in ("segment", "via")}
+    if not gone <= set(by_uuid) or not all(u in by_uuid for u, _, _ in plan["moves"]):
+        raise checkpoint.Failed("error", "a planned segment or via is missing from the board: nothing was written")
+    root.children[:] = [c for c in root.children if c.is_atom or c.name != "segment" or _uuid(c) not in gone]
+    for uid, tag, (x, y) in plan["moves"]:
+        child = by_uuid[uid].find(tag)
+        write_layer.set_number(child, 0, x)
+        write_layer.set_number(child, 1, y)
+
+
+def _propose(pcb_path: str | Path, output_dir: str | Path | None, specs: Any, what: str, planner: Any) -> dict:
+    src = Path(pcb_path)
+    if not src.is_file():
+        return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
+    return {**_propose_plan(src, output_dir, specs, what, planner), **_frame(src)}
+
+
+def _propose_plan(src: Path, output_dir: str | Path | None, specs: Any, what: str, planner: Any) -> dict:
+    if not isinstance(specs, list) or not specs:
+        return {"status": "refused", "revision_token": None, "reason": f"give a non-empty list of {what}"}
+    resolved = src.resolve()
+    out_dir = Path(output_dir) if output_dir else resolved.parent.parent / f"{resolved.parent.name}_track_edit"
+    problem = checkpoint.output_dir_problem(src, out_dir, what="the track edit")
+    if problem:
+        return {"status": "error", "reason": problem}
+    try:
+        plan = planner(write_layer.load(src), specs)
+    except _Refused as exc:
+        return {"status": "refused", "revision_token": None, "reason": f"{exc}; nothing was written"}
+    except RawGeometryError as exc:
+        return {"status": "blocked", "revision_token": None, "reason": f"the board cannot be read safely: {exc}"}
+    shown = {k: v for k, v in plan.items() if k in ("removed", "moved", "left_dangling")}
+    if not plan["remove"] and not plan["moves"]:
+        return {"status": "nothing_to_do", "revision_token": None, "reason": "every end is already at its target", **shown}
+    try:
+        token = _PENDING.issue(src, {"out_dir": str(out_dir), "plan": plan})
+    except checkpoint.Refused as exc:
+        return {"status": "incomplete", "reason": str(exc)}
+    return {
+        "status": "proposed",
+        "revision_token": token,
+        "output_pcb": str(out_dir / src.name),
+        "note": "creates a new board revision; the original is untouched. Call confirm_track_edit to apply.",
+        **shown,
+    }
+
+
+def propose_track_window_clear(pcb_path: str | Path, windows: list[dict], output_dir: str | Path | None = None) -> dict:
+    """Dry run: each window ``{net, layer, x_min, y_min, x_max, y_max, expected}`` lists the top-level segments of
+    ``net`` on ``layer`` whose two ends lie inside the rectangle (bounds inclusive); refused unless exactly
+    ``expected`` match. Writes nothing."""
+    return _propose(pcb_path, output_dir, windows, "windows", _plan_windows)
+
+
+def propose_track_end_moves(pcb_path: str | Path, moves: list[dict], output_dir: str | Path | None = None) -> dict:
+    """Dry run: each move ``{net, layer, from, to, follow=false, expected=1}`` moves the track ends of ``net`` at
+    ``from``: without ``follow`` the segment ends on ``layer``, with it every segment end of the net on any layer
+    and the net's vias at that point; refused unless exactly ``expected`` match. Writes nothing."""
+    return _propose(pcb_path, output_dir, moves, "moves", _plan_moves)
+
+
+def _write(src: Path, plan: dict, tmp: Path) -> dict:
+    tmp_pcb = checkpoint.copy_project(src, tmp, outputs=(f"{src.parent.name}_track_edit",), skip_suffixes=(".kicad_net",), max_bytes=_MAX_COPY_BYTES)
+    root = write_layer.load(tmp_pcb)
+    source = [(n.name if not n.is_atom else None, _uuid(n) if not n.is_atom else "", n) for n in write_layer.load(tmp_pcb).children]
+    _apply(root, plan)
+    write_layer.save(root, tmp_pcb)
+    return {"pcb": tmp_pcb, "source": source, "plan": plan}
+
+
+def _verify(tmp: Path, state: dict) -> dict:
+    """Compare the reloaded copy with the source, from the plan alone (not from the in-memory edit)."""
+    pcb: Path = state["pcb"]
+    name = pcb.name
+    plan = state["plan"]
+    gone = set(plan["remove"])
+    targets = {(u, t): [_r(v) for v in p] for u, t, p in plan["moves"]}
+    try:
+        fresh = write_layer.load(pcb).children
+    except Exception as exc:  # noqa: BLE001
+        raise checkpoint.NotVerified(f"CRITICAL: file failed to re-parse: {exc}", [checkpoint.mismatch(name, "board", "a board that parses", str(exc))]) from exc
+    kept = [s for s in state["source"] if not (s[0] == "segment" and s[1] in gone)]
+    problems: list[dict] = []
+    if len(kept) != len(fresh):
+        problems.append(checkpoint.mismatch(name, "top-level nodes", len(kept), len(fresh)))
+    for (_, uid, old), new in zip(kept, fresh, strict=False):
+        text = write_layer.serialise
+        if old.is_atom or new.is_atom or len(old.children) != len(new.children):
+            if text(old, compact=True) != text(new, compact=True):
+                problems.append(checkpoint.mismatch(name, uid or str(old.name), text(old, compact=True)[:80], text(new, compact=True)[:80]))
+            continue
+        for a, b in zip(old.children, new.children, strict=True):
+            want = targets.get((uid, a.name)) if not a.is_atom else None
+            if want is not None:
+                got = [_r(v) for v in b.values] if not b.is_atom and b.name == a.name else None
+                if got != want:
+                    problems.append(checkpoint.mismatch(name, f"{uid} {a.name}", want, got))
+            elif text(a, compact=True) != text(b, compact=True):
+                problems.append(checkpoint.mismatch(name, f"{uid or old.name}", text(a, compact=True)[:80], text(b, compact=True)[:80]))
+    if problems:
+        raise checkpoint.NotVerified("CRITICAL: the board after reload is not exactly the source with the planned edit", problems)
+    return {"segments_removed": len(gone), "ends_moved": len(targets)}
+
+
+def confirm_track_edit(pcb_path: str | Path, revision_token: str) -> dict:
+    """Apply a propose_track_window_clear or propose_track_end_moves proposal onto a new revision, verified first."""
+    return {**_confirm(Path(pcb_path), revision_token), **_frame(Path(pcb_path))}
+
+
+def _confirm(src: Path, revision_token: str) -> dict:
+    entry, refused = _PENDING.claim(revision_token, src, drift_reason=_DRIFT)
+    if refused:
+        return refused
+    out_dir = Path(entry["out_dir"])
+    problem = checkpoint.output_dir_problem(src, out_dir, what="the track edit")
+    if problem:
+        return {"status": "error", "reason": problem}
+    built = checkpoint.build_revision(
+        out_dir,
+        source_pcb=src,
+        write=lambda tmp: _write(src, entry["plan"], tmp),
+        verify=_verify,
+        success="edited",
+        before_verified="track edit failed before a revision was verified",
+        note=_KEPT,
+    )
+    if built["status"] == "edited":
+        _PENDING.spend(revision_token)
+        built["output_pcb"] = str(out_dir / src.name)
+        built["note"] = "This is not a routing or done claim: only verify_board produces one."
+    return built

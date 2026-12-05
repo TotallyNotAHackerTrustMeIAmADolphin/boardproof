@@ -343,7 +343,7 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import dangling_copper as _dangling_copper, raw_geometry, track_merge as _track_merge, write_layer
+from boardproof import dangling_copper as _dangling_copper, raw_geometry, track_edit as _track_edit, track_merge as _track_merge, write_layer
 from boardproof.routers import kicad_routing_tools as krt_backend
 
 ROUTING_BACKENDS = ("freerouting", "kicad_routing_tools")
@@ -1573,6 +1573,34 @@ def _route_score(summary: dict) -> tuple[int, int, int]:
     return (summary.get("short_count", 0), summary.get("unconnected_count", 0), summary.get("violation_count", 0))
 
 
+_TRACE_FRAME_RULE = (
+    "Coordinates (start, end) are BOARD-LOCAL millimetres, the frame of the placement tools: "
+    "local (0,0) is the top-left corner of the bounding box of the top-level Edge.Cuts gr_* "
+    "items (Edge.Cuts items inside footprints are not counted), so the file gets page = local "
+    "+ origin_mm, rounded to 1 nm; the aux axis origin and the grid origin play no part. "
+    "Refused, nothing written, when the raw outline and the origin kicad_tools applies "
+    "disagree; without any outline, or with an Edge.Cuts item kicad_tools cannot read, "
+    "coordinates are page coordinates. "
+    "Results carry origin_mm, origin_rule and frame (frame says when the corner is not exact)."
+)
+
+
+def _round_new_copper_to_nm(board: Any, before: set[int]) -> None:
+    """kicad_tools' add_trace/add_via write ``local + board_origin`` as a raw float sum
+    (``116.4 + 53.5`` -> ``169.89999999999878``, build ticket 329); round the start/end/at
+    atoms of the nodes appended since ``before`` (child ids) to 1 nm, KiCad's internal unit."""
+    for node in board._sexp.children:
+        if id(node) in before or node.is_atom or node.name not in ("segment", "via"):
+            continue
+        for tag in ("start", "end", "at"):
+            child = node.find(tag)
+            if child is None:
+                continue
+            for i, atom in enumerate(child.children[:2]):
+                if atom.is_atom:
+                    write_layer.set_number(child, i, round(float(str(atom.value)), 6))
+
+
 def _apply_specs_to_board(board: Any, trace_specs: list[dict], via_specs: list[dict]) -> dict:
     """The one apply path both backends and confirm_route share. Via specs
     carry `size_mm`/`drill_mm`/`layers` from the routed copy (`route_delta`, for KRT and,
@@ -1582,6 +1610,7 @@ def _apply_specs_to_board(board: Any, trace_specs: list[dict], via_specs: list[d
     the via specs it wrote, in order."""
     skipped = {"segments": 0, "vias": 0}
     written_vias: list[dict] = []
+    before = {id(c) for c in board._sexp.children}
     for spec in trace_specs:
         added = board.add_trace(
             tuple(spec["start"]), tuple(spec["end"]), width=spec["width_mm"], layer=spec["layer"], net=spec["net"]
@@ -1600,6 +1629,7 @@ def _apply_specs_to_board(board: Any, trace_specs: list[dict], via_specs: list[d
             skipped["vias"] += 1
         else:
             written_vias.append(spec)
+    _round_new_copper_to_nm(board, before)
     return {"duplicates_skipped": skipped, "written_via_specs": written_vias}
 
 
@@ -1915,7 +1945,9 @@ def _diagnose_krt_routing(
     return diagnosis
 
 
-def _krt_manufacturability(trial_pcb: Path, router_log: dict, manufacturer: str, layer_count: int) -> dict:
+def _krt_manufacturability(
+    trial_pcb: Path, router_log: dict, manufacturer: str, layer_count: int, config_id: str | None = None
+) -> dict:
     """The mandatory check for `escalation='fab'`: grade what KRT DELIVERED
     (its self-reported minimum clearance/track/via, overlaid onto the
     board's own rules) against the fab's published floor. Evidence-gated."""
@@ -1925,7 +1957,9 @@ def _krt_manufacturability(trial_pcb: Path, router_log: dict, manufacturer: str,
 
         board_rules = read_board_design_rules(trial_pcb)
         overlay = krt_backend.delivered_rules_overlay(board_rules, router_log)
-        result = compare_to_profile(trial_pcb, manufacturer, layer_count, 1.0, board_result=overlay)
+        result = compare_to_profile(
+            trial_pcb, manufacturer, layer_count, None if config_id else 1.0, board_result=overlay, config_id=config_id
+        )
         result["graded"] = (
             "the router's DELIVERED minimums (self-reported) overlaid on the board's own rules -- "
             "not the untouched project file, which would hide every descent"
@@ -2161,6 +2195,7 @@ def _propose_with_kicad_routing_tools(
     timeout_seconds: int,
     escalation: str,
     manufacturer: str,
+    config_id: str | None = None,
 ) -> dict:
     """The KRT attempt loop. Same contract as the Freerouting loop in
     `propose_route_with_retry`: never writes `path`; every attempt routes a
@@ -2286,7 +2321,9 @@ def _propose_with_kicad_routing_tools(
                 "via_count": len(via_specs),
             }
             if escalation == "fab":
-                record["manufacturability"] = _krt_manufacturability(trial_pcb, run["log"], manufacturer, layer_count)
+                record["manufacturability"] = _krt_manufacturability(
+                    trial_pcb, run["log"], manufacturer, layer_count, config_id
+                )
             attempts.append(record)
 
             record["router_flags"] = _router_flags(record)
@@ -2510,9 +2547,16 @@ def build(mcp: MCPServer) -> list[str]:
             board = write_layer.load_pcb(path)
         except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
             return _incomplete(f"could not load board: {exc}")
+        from boardproof.toolsets import placement  # the placement tools' frame rule and its gate
+
+        refusal = placement._frame_gate(path, board, strict=False)
+        if refusal is not None:
+            return {**refusal, "reason": refusal["reason"].replace("nothing was moved", "nothing was written")}
+        frame = placement._frame_fields(path)
 
         added = 0
         errors: list[dict] = []
+        before = {id(c) for c in board._sexp.children}
         for i, spec in enumerate(specs):
             try:
                 board.add_trace(
@@ -2527,6 +2571,7 @@ def build(mcp: MCPServer) -> list[str]:
                 errors.append({"index": i, "spec": spec, "error": str(exc)})
 
         if added:
+            _round_new_copper_to_nm(board, before)
             try:
                 write_layer.save_pcb(board, path)
             except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
@@ -2535,7 +2580,7 @@ def build(mcp: MCPServer) -> list[str]:
                 return _incomplete(f"traces added in memory but save failed: {exc}", added=added)
 
         status = "complete" if not errors else ("partial" if added else "error")
-        return {"status": status, "added": added, "errors": errors}
+        return {"status": status, "added": added, "errors": errors, **frame}
 
     def get_unrouted_nets(pcb_path: str) -> dict:
         """Report every net that still needs routing, via the board's real
@@ -2657,6 +2702,7 @@ def build(mcp: MCPServer) -> list[str]:
         manufacturer: str = "jlcpcb",
         acknowledge_unmodeled_zone_risk: bool = False,
         java_path: str | None = None,
+        config_id: str | None = None,
     ) -> dict:
         """Diagnose-and-retry autorouting (archived backlog P4-03/P4-05): run the
         chosen autorouter, score the result against real `kicad-cli` DRC
@@ -2688,7 +2734,11 @@ def build(mcp: MCPServer) -> list[str]:
         rules -- reaches connectivity by relaxing rules, so the result is
         additionally graded by `pcb_check_manufacturability` against
         `manufacturer` (default jlcpcb, whose tiers KRT's ladder mirrors) and
-        surfaced under `manufacturability`. "off" = exact sizes, no rescue
+        surfaced under `manufacturability`; `config_id` picks the fab's rule
+        set as in `get_manufacturer_design_rules` (required for eurocircuits;
+        the board's copper layer count must fit it); config_id applies only
+        with escalation='fab' on kicad_routing_tools and is ignored otherwise. There, a config_id the profile
+        requires but is missing, an unknown config_id, or an unknown manufacturer, is refused as incomplete before any routing attempt. "off" = exact sizes, no rescue
         (leaves a dangling via on the golden board; real DRC reports it).
         KRT's rewritten `.kicad_pro` is never adopted under any policy; every
         DRC number is against the board's ORIGINAL rules.
@@ -2801,6 +2851,14 @@ def build(mcp: MCPServer) -> list[str]:
                 layer_count = len(board.copper_layers) or 2
             except Exception:  # noqa: BLE001 - only used to pick a fab profile config
                 layer_count = 2
+            if escalation == "fab":
+                # Same validation as the post-route grade (_krt_manufacturability), before any attempt.
+                from boardproof.manufacturing_profiles.registry import get_design_rules  # noqa: PLC0415
+
+                try:
+                    get_design_rules(manufacturer, layer_count, None if config_id else 1.0, config_id)
+                except Exception as exc:  # noqa: BLE001 - unknown fab or config refuses before routing
+                    return _incomplete(f"manufacturer rules not usable, nothing routed: {exc}")
             result = _propose_with_kicad_routing_tools(
                 path,
                 constraints=constraints,
@@ -2810,6 +2868,7 @@ def build(mcp: MCPServer) -> list[str]:
                 timeout_seconds=timeout_seconds,
                 escalation=escalation,
                 manufacturer=manufacturer,
+                config_id=config_id,
             )
             if zone_obstacle_warning:
                 result.setdefault("zone_obstacle_warning", zone_obstacle_warning)
@@ -3069,7 +3128,7 @@ def build(mcp: MCPServer) -> list[str]:
         description=(
             "Add multiple traces to a PCB in one batch call -- never loop this one segment at a time. "
             "Adding traces checks nothing: only a verify_board PASS may be reported as routed or done. "
-            + write_layer.LOCK_SENTENCE
+            + _TRACE_FRAME_RULE + " " + write_layer.LOCK_SENTENCE
         ),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
     )
@@ -3121,7 +3180,10 @@ def build(mcp: MCPServer) -> list[str]:
             "categorize failures, retry with a targeted parameter adjustment (bounded, default 3 "
             "attempts), and propose the best-scoring attempt -- does NOT modify the board. "
             "escalation='board' (default) pins the board's own rules as a hard floor; 'fab' is an "
-            "explicit opt-in to relax them and is graded for manufacturability. Call confirm_route "
+            "explicit opt-in to relax them and is graded for manufacturability against `manufacturer`; "
+            "`config_id` picks the fab's rule set by name (required for eurocircuits); config_id applies "
+            "only with escalation='fab' on kicad_routing_tools; there a config_id the profile requires but is missing, "
+            "an unknown config_id, or an unknown manufacturer, is refused as incomplete before any routing attempt. Call confirm_route "
             "with the returned revision_token to apply it. With freerouting, a board saved during the "
             "run is refused (code board_changed_during_routing, no proposal). The score only ranks "
             "attempts; it is not a verdict. Only a verify_board PASS on the confirmed board may be "
@@ -3162,6 +3224,60 @@ def build(mcp: MCPServer) -> list[str]:
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
+    def propose_track_window_clear(pcb_path: str, windows: list[dict], output_dir: str | None = None) -> dict:
+        """Dry run: the segments each window would remove."""
+        return _track_edit.propose_track_window_clear(pcb_path, windows, output_dir)
+
+    def propose_track_end_moves(pcb_path: str, moves: list[dict], output_dir: str | None = None) -> dict:
+        """Dry run: the track ends and vias each move would shift."""
+        return _track_edit.propose_track_end_moves(pcb_path, moves, output_dir)
+
+    def confirm_track_edit(pcb_path: str, revision_token: str) -> dict:
+        """Apply a propose_track_window_clear or propose_track_end_moves proposal onto a new board revision."""
+        result = _track_edit.confirm_track_edit(pcb_path, revision_token)
+        output = result.get("output_pcb")
+        return {**result, "pcb_path": output, "source_pcb": pcb_path} if isinstance(output, str) else result
+
+    mcp.add_tool(
+        propose_track_window_clear,
+        description=(
+            "Dry run of removing track segments by window; writes nothing and returns a revision_token. Each window "
+            "{net, layer, x_min, y_min, x_max, y_max, expected} selects the top-level segments of that net on that layer "
+            "whose two ends both lie inside the rectangle (bounds inclusive; arcs and vias are never selected). The whole "
+            "call is refused when any window does not match exactly `expected` segments, a segment is locked, a group "
+            "member, or in two windows. left_dangling lists the remaining track ends and vias at a removed segment's end "
+            "that afterwards share no end point with another track of the net and sit on no via of the net (an end on the "
+            "middle of another segment is listed too; pads and zones are not read), so use "
+            "propose_dangling_copper_removal for KiCad's own verdict. " + _track_edit.FRAME_SENTENCE
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        propose_track_end_moves,
+        description=(
+            "Dry run of moving track ends in place; writes nothing and returns a revision_token. Each move "
+            "{net, layer, from, to, follow=false, expected=1} sets the coordinate tokens of the existing nodes, so uuids "
+            "and the rest of each track stay. Without follow it moves the segment ends of that net on that layer at "
+            "`from`; with follow, also the net's vias at `from` and, only when such a via exists, the net's segment ends "
+            "at `from` on the other layers (any via of the net there counts; its layer span is not read). Pads never "
+            "move and arcs are never moved. The whole call is refused when a move does not match exactly `expected` "
+            "ends, an arc of the net ends at `from` on the given layer (or, with follow and a via there, on any layer), "
+            "an item is locked, an end is moved twice, or a segment would get zero length; a call that moves "
+            "nothing returns nothing_to_do. " + _track_edit.FRAME_SENTENCE
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        confirm_track_edit,
+        description=(
+            "Apply a propose_track_window_clear or propose_track_end_moves proposal: writes a NEW board revision, "
+            "reloaded from disk and compared with the source (exactly the listed segments are gone, exactly the listed "
+            "coordinates hold their targets, everything else is unchanged); a mismatch returns ok false and writes "
+            "nothing. It runs no DRC. The revision_token is single use. This is not a routing or done claim: only a "
+            "verify_board PASS on the new revision may be reported as routed or done. " + write_layer.LOCK_SENTENCE
+        ),
+        annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    )
 
     def propose_track_cleanup(pcb_path: str, output_dir: str | None = None) -> dict:
         """Dry run: duplicate tracks that would go and collinear track chains that would become one track."""
@@ -3198,6 +3314,9 @@ def build(mcp: MCPServer) -> list[str]:
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
     return [
+        "propose_track_window_clear",
+        "propose_track_end_moves",
+        "confirm_track_edit",
         "add_traces",
         "get_unrouted_nets",
         "propose_route_with_freerouting",

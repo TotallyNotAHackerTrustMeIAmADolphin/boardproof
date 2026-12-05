@@ -1749,6 +1749,12 @@ def _pair_pins(old: list[dict], new: list[dict], pin_map: dict[str, str], who: s
     return pairs, unmapped
 
 
+def _renumber(nets: dict[str, frozenset], renames: dict[tuple, tuple]) -> dict[str, frozenset]:
+    """The old netlist with each replaced symbol's paired pins under their new numbers (issue 337), so a pure
+    renumbering compares equal; only the ``(reference, old pin)`` nodes named in ``renames`` change."""
+    return {name: frozenset(renames.get(n, n) for n in nodes) for name, nodes in nets.items()}
+
+
 def _check_replace_specs(replacements: Any) -> list[dict]:
     if not isinstance(replacements, list) or not replacements:
         raise SheetAuthoringError("invalid_spec", "replacements must be a non-empty list of {reference | uuid, lib_id, pin_map?} objects")
@@ -1846,6 +1852,7 @@ def replace_symbols(path: str, replacements: Any, root_sch: str | None, *, allow
         unmapped_wired: list[dict] = []
         old_names: list[str] = []
         taken_expected: list[dict] = []
+        renames: dict[tuple, tuple] = {}  # (ref, old pin) -> (ref, new pin), applied to the old netlist only
         added: dict[str, str] = {}  # lib_id -> "added" | "reused"
         for node, spec in chosen:
             ref, uid, lib_id = _ref(node), _uuid(node), spec["lib_id"]
@@ -1877,6 +1884,7 @@ def replace_symbols(path: str, replacements: Any, root_sch: str | None, *, allow
             new_pins = pin_positions(root, node, with_type=True)
             pairs, unmapped = _pair_pins(old_pins, new_pins, spec.get("pin_map", {}), who)
             keep_uuid = {n["number"]: old_pin_uuids[o["number"]] for o, n in pairs if old_pin_uuids.get(o["number"])}
+            renames.update({(ref, o["number"]): (ref, n["number"]) for o, n in pairs if o["number"] not in _NO_NUMBER and o["number"] != n["number"]})
             _swap_symbol_library(node, lib_id, [p["number"] for p in new_pins], keep_uuid)
             _swap_check(node, snapshot, lib_id, who)
             outcome.changed.add(uid)
@@ -1940,7 +1948,7 @@ def replace_symbols(path: str, replacements: Any, root_sch: str | None, *, allow
             "unmapped_wired_pins": unmapped_wired,
             "note": "uuid, reference, position, rotation, mirror, unit, properties and instance data are unchanged; wires are not moved, "
                     "so a wired pin whose counterpart lies elsewhere is reported as connectivity_changed"}
-        outcome.compare = lambda before, after, removed: [*extras, *compare_nets(before, after, removed)]
+        outcome.compare = lambda before, after, removed: [*extras, *compare_nets(_renumber(before, renames), after, removed)]
         if taken_expected:  # the netlist must carry the adopted fields (issue 162, the check of set_properties)
             outcome.post_netlist = _netlist_follows(taken_expected, _instance_records(sheet, path), _root_version(root))
         return outcome
@@ -2088,17 +2096,24 @@ def library_hidden(prop: SExp) -> bool:
     return False
 
 
+# KiCad's parser reads these library properties into the symbol's keywords and footprint filters, not into fields, so a
+# symbol placed in KiCad never carries them (issue 342; SCH_IO_KICAD_SEXPR_PARSER::parseProperty).
+LIBRARY_ONLY_FIELDS = ("ki_keywords", "ki_fp_filters")
+
+
 def library_fields(entry: SExp) -> list[tuple[str, str, bool]]:
-    """``(name, value, hidden)`` of every property of an embedded library symbol except Reference and Value, in file order."""
+    """``(name, value, hidden)`` of every property of an embedded library symbol except Reference, Value and the
+    library-only ki_keywords and ki_fp_filters, in file order."""
     return [(p.get_string(0), p.get_string(1) or "", library_hidden(p)) for p in _kids(entry, "property")
-            if p.get_string(0) not in ("Reference", "Value")]
+            if p.get_string(0) not in ("Reference", "Value", *LIBRARY_ONLY_FIELDS)]
 
 
 def take_library_fields(node: SExp, entry: SExp, skip: frozenset[str] = frozenset()) -> dict[str, str]:
     """Copy every library field (Footprint, Datasheet, Description, LCSC and any custom one) from the embedded library
     symbol ``entry`` into the placed symbol ``node`` as KiCad does when it places a symbol (issue 162): the value and
     the hidden state of the library field; a field the instance lacks is added, one it has is overwritten; names in
-    ``skip`` are left alone; Reference and Value are never touched; a field the library lacks is neither added nor
+    ``skip`` are left alone; Reference and Value are never touched; ki_keywords and ki_fp_filters stay in the library
+    symbol, as in KiCad (issue 342); a field the library lacks is neither added nor
     removed. Returns name -> value of the fields written."""
     done: dict[str, str] = {}
     for name, value, hidden in library_fields(entry):

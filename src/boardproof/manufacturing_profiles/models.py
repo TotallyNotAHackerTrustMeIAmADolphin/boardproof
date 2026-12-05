@@ -96,9 +96,9 @@ class FabDesignRules:
     min_via_diameter_mm: float | None = None
     min_via_drill_mm: float | None = None
     # PTH (component through-hole pad) annular ring, as published under
-    # JLCPCB's "PTH annular ring" rows. Do NOT compare a board's *via*
-    # annular-width rule against this — see min_via_annular_ring_mm below
-    # and archived backlog P1-23 for the real bug this distinction fixes.
+    # JLCPCB's "PTH annular ring" rows. KiCad's board setup ring rule
+    # (`min_via_annular_width`) checks PTH pads too, so it is compared here
+    # as well as against the via row (issue 331).
     min_annular_ring_mm: float | None = None
     recommended_annular_ring_mm: float | None = None
     # Via annular ring. JLCPCB publishes no separate via-specific annular
@@ -178,19 +178,20 @@ class FabDesignRules:
 # a caller that wants it directly; it just isn't blended into this table
 # because there is no unambiguous via-specific board-side source for it.
 #
-# `annular_ring_mm`/`via_annular_ring_mm` is the real split archived backlog P1-23
-# found missing: a board's *via* annular-width rule (KiCad's
-# `min_via_annular_width` project setting, or a `.kicad_dru`
-# `annular_width` constraint — both unambiguously via-only by name) must
-# never be compared against JLCPCB's *PTH* annular-ring floor, because vias
-# and plated through-holes have different, unrelated minimums (and JLCPCB
-# doesn't even publish a via-specific number — see
-# `min_via_annular_ring_mm`'s docstring in `FabDesignRules`). Those board
-# rules now feed `via_annular_ring_mm` instead. `annular_ring_mm` (PTH)
-# currently has no board-side source at all — KiCad has no single project
-# setting for "PTH annular ring" the way it does for vias — so it will
-# honestly report `board_rule_unspecified` rather than being populated
-# from an unrelated via number, which is the actual bug fix.
+# `annular_ring_mm` (PTH) and `via_annular_ring_mm` are separate rows because the
+# fab publishes different floors for them (JLCPCB publishes no via-specific number;
+# see `min_via_annular_ring_mm` in `FabDesignRules`). KiCad has one ANNULAR_WIDTH
+# constraint for vias and PTH pads alike (issue 331, KiCad 10.0.7
+# drc_test_provider_annular_width.cpp): the board setup `min_via_annular_width`,
+# despite its name, is an unconditioned rule and feeds both rows; a `.kicad_dru`
+# `annular_width` rule feeds the rows its condition targets (issue 319). Archived
+# backlog P1-23 had called both via-only; measured with kicad-cli, the setting flags
+# PTH pads.
+#
+# `silk_clearance_mm` is silk to pad (the fab's figure). KiCad's board setup `min_silk_clearance`
+# is silk to silk only, so it never feeds this row. This tool counts a `.kicad_dru` `silk_clearance`
+# rule toward it unless the rule's layer is inner copper or a user layer other than Dwgs.User, which KiCad's silk test
+# never checks (issue 333; KiCad source cited in board_rules.py, _silk_layer_reaches_pads).
 CANONICAL_FROM_FAB_FIELD: dict[str, str] = {
     "clearance_mm": "min_trace_spacing_mm",
     "track_width_mm": "min_trace_width_mm",

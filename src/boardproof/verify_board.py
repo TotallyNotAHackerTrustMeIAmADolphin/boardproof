@@ -14,12 +14,13 @@ import json
 import re
 import shutil
 import tempfile
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Literal, get_args
 
-from boardproof import kicad_cli, kicad_lock, raw_geometry, write_layer
+from boardproof import drc_labels, kicad_cli, kicad_lock, raw_geometry, write_layer
 
 Parity = Literal["required", "not_applicable"]
 PARITY_MODES: tuple[str, ...] = get_args(Parity)
@@ -235,7 +236,8 @@ def snapshot_rules(pcb_path: str | Path, *, drc: _Drc | None = None) -> dict:
     pcb_path = Path(pcb_path)
     run_drc = drc or kicad_cli.run_drc
     with _graded_copy(pcb_path) as board:
-        report = run_drc(board, refill_zones=True, schematic_parity=False)
+        # No refill: ignored_checks is a rule setting a zone fill cannot change (issue 323).
+        report = run_drc(board, refill_zones=False, schematic_parity=False)
     return _current_rules(pcb_path, _ignored_keys(report))
 
 
@@ -948,6 +950,14 @@ def _comparison_summary(
     }
 
 
+def _fill_stored(stored_fill: dict[str, Any]) -> bool:
+    """A readable stored fill with copper on some zone: the only case a refill is compared with
+    (shared by stored_fill_comparison and the run plan, issue 323)."""
+    return stored_fill.get("status") != "unreadable" and any(
+        z["filled_layers"] for z in stored_fill.get("zones", [])
+    )
+
+
 def stored_fill_comparison(
     pcb_path: Path, stored_fill: dict[str, Any], refill: _Refill | None
 ) -> dict[str, Any]:
@@ -966,7 +976,7 @@ def stored_fill_comparison(
     for zone in zones:
         zone["comparison"] = "none" if not zone["filled_layers"] else "not_compared"
         zone["differences"] = []
-    if all(z["comparison"] == "none" for z in zones):
+    if not _fill_stored(stored_fill):
         return _summarise(zones)  # nothing stored, so no refill is needed
     if refill is None:
         return _comparison_summary("not_compared", zones, "no refill was run (none supplied)")
@@ -1081,6 +1091,7 @@ def verify_board(
     baseline: dict | None = None,
     drc: _Drc | None = None,
     refill: _Refill | None = None,
+    progress: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Grade a board against the acceptance gate.
 
@@ -1096,16 +1107,87 @@ def verify_board(
     A), so a PASS never means the stored fill is correct, and an empty stored fill is a note,
     never a reason. ``stored_fill["comparison"]`` compares the stored fill with a fresh refill per
     zone (``matches`` or ``stale`` within a stated tolerance, issue 101); it is a note too and
-    never changes the verdict.
+    never changes the verdict. ``progress`` receives the plan before the first ``kicad-cli`` run
+    and one line per run (issue 323); the same lines are in ``result["progress"]``, whose ``callback_error`` holds the first
+    exception the callback raised (later lines are then not sent). Reporting only.
     """
+    return _verify_board(pcb_path, parity, parity_reason, baseline, drc, refill, _Progress(progress))
+
+
+class _Progress:
+    """Run n of m, finished or failed, with seconds: told to a callback and kept for the result."""
+
+    def __init__(self, tell: Callable[[str], None] | None) -> None:
+        self._callback = tell
+        self.record: dict[str, Any] = {"planned_runs": 0, "plan": None, "runs": [], "callback_error": None}
+
+    def _tell(self, message: str) -> None:
+        # The callback only reports: its failure is recorded once and never reaches the gate.
+        if self._callback is None or self.record["callback_error"] is not None:
+            return
+        try:
+            self._callback(message)
+        except Exception as exc:  # noqa: BLE001 - isolate the reporter from the verdict
+            self.record["callback_error"] = f"{type(exc).__name__}: {exc}"
+
+    def plan(self, runs: int, board: Path) -> None:
+        size = board.stat().st_size / 1e6 if board.is_file() else 0.0
+        self.record["planned_runs"] = runs
+        self.record["plan"] = (
+            f"plan: {runs} kicad-cli run(s) on a {size:.1f} MB board; expected duration: each run is a full "
+            "DRC with zone refill, seconds on a small board and several minutes on a large one; "
+            "an estimate for the rest follows run 1; the schematic parity check adds short kicad-cli "
+            "calls (a netlist export, a schematic upgrade per sheet) that are not counted"
+        )
+        self._tell(self.record["plan"])
+
+    def timed(self, kind: str, call: Callable[..., Any]) -> Callable[..., Any]:
+        def run(*args: Any, **kwargs: Any) -> Any:
+            start = time.monotonic()
+            try:
+                out = call(*args, **kwargs)
+            except BaseException:
+                self._done(kind, "failed", time.monotonic() - start)
+                raise
+            self._done(kind, "finished", time.monotonic() - start)
+            return out
+
+        return run
+
+    def _done(self, kind: str, status: str, seconds: float) -> None:
+        runs, planned = self.record["runs"], self.record["planned_runs"]
+        runs.append({"run": len(runs) + 1, "kind": kind, "status": status, "seconds": round(seconds, 1)})
+        line = f"run {len(runs)} of {planned} {status}: {kind}, {seconds:.1f} s"
+        if len(runs) == 1 and planned > 1:
+            line += f"; about {seconds * (planned - 1):.0f} s remaining if the others take as long"
+        self._tell(line)
+
+
+def _refill_runs(stored_fill: dict[str, Any], refill: _Refill | None) -> bool:
+    """Whether stored_fill_comparison will call ``refill``."""
+    return refill is not None and _fill_stored(stored_fill)
+
+
+def _verify_board(
+    pcb_path: str | Path,
+    parity: str,
+    parity_reason: str | None,
+    baseline: dict | None,
+    drc: _Drc | None,
+    refill: _Refill | None,
+    progress: _Progress,
+) -> dict[str, Any]:
     pcb_path = Path(pcb_path)
-    run_drc = drc or kicad_cli.run_drc
+    run_drc = progress.timed("DRC with zone refill", drc or kicad_cli.run_drc)
     check_parity, incomplete_reasons = _check_parity(pcb_path, parity, parity_reason)
     notes: list[str] = []  # informational: never a reason, never changes the verdict
     stored_fill = stored_fill_report(pcb_path)
     notes.extend(f"stored fill: {problem}" for problem in stored_fill["problems"])
     if refill is None and drc is None:
         refill = kicad_refill_in_place
+    progress.plan(GATE_RUNS + _refill_runs(stored_fill, refill), pcb_path)
+    if refill is not None:
+        refill = progress.timed("refill to compare the stored fill", refill)
     stored_fill["comparison"] = stored_fill_comparison(pcb_path, stored_fill, refill)
     notes.extend(_stale_note(z) for z in stored_fill["comparison"]["zones"] if z.get("comparison") == "stale")
 
@@ -1129,7 +1211,8 @@ def verify_board(
                 except Exception as exc:  # noqa: BLE001 - fail closed
                     incomplete_reasons.append(f"{_GUARD} could not run ({type(exc).__name__}: {exc})")
         if not reports:
-            return _incomplete_result(parity, parity_reason, incomplete_reasons, notes, stored_fill)
+            return {**_incomplete_result(parity, parity_reason, incomplete_reasons, notes, stored_fill),
+                    "progress": progress.record}
         current = _current_rules(pcb_path, _ignored_keys(reports[0]))
     except (kicad_cli.KicadCliError, OSError, ValueError) as exc:
         return _incomplete_result(
@@ -1138,7 +1221,7 @@ def verify_board(
             [*incomplete_reasons, f"kicad-cli could not complete: {exc}"],
             notes,
             stored_fill,
-        )
+        ) | {"progress": progress.record}
 
     classified = [_classify(report) for report in reports]
     errors_by_run = [errors for errors, _, _ in classified]
@@ -1176,6 +1259,11 @@ def verify_board(
         if changed:
             incomplete_reasons.append(f"rules changed since pinning: {', '.join(changed)}")
 
+    # Labels annotate the findings after the verdict's inputs are fixed: they never filter or count (issue 327).
+    # One parse of the raw board for both lists (none when there are no findings).
+    labelled, labels_error = drc_labels.label_findings(pcb_path, [*errors.values(), *warnings.values()])
+    labelled_errors, labelled_warnings = labelled[: len(errors)], labelled[len(errors):]
+
     # FAIL (demonstrably bad board) takes precedence over INCOMPLETE (missing evidence).
     if unconnected_entries or errors:
         verdict = "FAIL"
@@ -1189,8 +1277,9 @@ def verify_board(
             {"net": net, "items": entry.get("items", [])}
             for (net, _, _), entry in unconnected_entries.items()
         ],
-        "violations": list(errors.values()),
-        "warnings": list(warnings.values()),
+        "violations": labelled_errors,
+        "warnings": labelled_warnings,
+        "labels_error": labels_error,
         "unstable": unstable,
         "warnings_unstable": warnings_unstable,
         "runs": len(reports),
@@ -1200,4 +1289,5 @@ def verify_board(
         "parity": {"status": parity, "reason": parity_reason},
         "baseline_snapshot": current,
         "stored_fill": stored_fill,
+        "progress": progress.record,
     }

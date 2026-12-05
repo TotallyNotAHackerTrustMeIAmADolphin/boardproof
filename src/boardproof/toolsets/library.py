@@ -933,6 +933,7 @@ def build(mcp: MCPServer) -> list[str]:
         silk_to_pad_mm: float | None = None,
         min_line_width_mm: float | None = None,
         min_text_height_mm: float | None = None,
+        config_id: str | None = None,
     ) -> dict:
         """Read-only measurement of library silkscreen, not a pass claim. path is one .kicad_mod, a folder of
         them (a .pretty) or a .kicad_pcb (each distinct footprint it uses). Per footprint it lists every silk
@@ -942,8 +943,11 @@ def build(mcp: MCPServer) -> list[str]:
         profile; a given override replaces the profile's figure; a limit that is not known is listed in
         not_checked and makes the status incomplete. Findings flag approximate figures. Anything unmeasurable
         is in unmeasured (status incomplete); none_found only says no listed limit was broken for what was
-        measured. Writes nothing."""
-        return footprint_silk.check_path(path, manufacturer, layer_count, silk_to_pad_mm, min_line_width_mm, min_text_height_mm)
+        measured. `config_id` picks the fab's rule set by name as in get_manufacturer_design_rules (required for
+        eurocircuits). Writes nothing."""
+        return footprint_silk.check_path(
+            path, manufacturer, layer_count, silk_to_pad_mm, min_line_width_mm, min_text_height_mm, config_id
+        )
 
     def compare_footprints_to_library(pcb_path: str, references: str = "*") -> dict:
         """Read-only: name how each placed footprint differs from its library .kicad_mod (KiCad's lib_footprint_mismatch
@@ -1140,7 +1144,8 @@ def build(mcp: MCPServer) -> list[str]:
             "a .pretty folder or a .kicad_pcb (every front-side copy is measured; identical findings are grouped with a copies count). "
             "Every measured item that breaks a limit is listed, per footprint; approximate figures are flagged. NOT measured: silk text against pads, "
             "non-plated holes, back-side board footprints, a pad with a padstack; the last two are listed in unmeasured. Unknown "
-            "limits and unmeasurable items make the status incomplete, never none_found. A measurement, not a pass claim; writes nothing."
+            "limits and unmeasurable items make the status incomplete, never none_found. `config_id` picks the fab's rule set by name "
+            "(required for eurocircuits). A measurement, not a pass claim; writes nothing."
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )

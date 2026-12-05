@@ -37,6 +37,7 @@ declares no netclasses" stays visible as an empty list.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from pathlib import Path
 from typing import Any
 
@@ -53,12 +54,20 @@ BUILTIN_DEFAULTS: dict[str, float] = {
 
 # `.kicad_pro` -> board.design_settings.rules keys, mapped to canonical names.
 #
-# `min_via_annular_width` maps to `via_annular_ring_mm`, NOT the generic
-# `annular_ring_mm` bucket: it is unambiguously a via-only KiCad setting, and
-# comparing it against JLCPCB's *PTH* annular-ring floor (a different,
-# unrelated number for component through-hole pads) is exactly the real bug
-# archived backlog P1-23 found and fixed. See CANONICAL_FROM_FAB_FIELD's docstring
-# in models.py for the full reasoning.
+# `min_via_annular_width` feeds BOTH ring rows (issue 331), despite its name: KiCad 10.0.7
+# turns it into the unconditioned "board setup constraints" ANNULAR_WIDTH_CONSTRAINT
+# (pcbnew/drc/drc_engine.cpp, loadImplicitRules, lines 173-189), which
+# drc_test_provider_annular_width.cpp evaluates on vias and PTH pads alike (lines 374-404).
+# Measured: pic_programmer, no vias, setting 0.29 mm gives 9 annular_width errors on PTH pads.
+# Archived backlog P1-23 had mapped it to the via row only; that dropped a real bound on PTH
+# pads, so a low setting could read ok against the fab's PTH floor.
+#
+# `min_silk_clearance` is deliberately NOT mapped (issue 326): KiCad applies it to silk against
+# silk only (pcbnew/drc/drc_engine.cpp, DRC_ENGINE::loadImplicitRules: the "board setup
+# constraints silk" rule has m_LayerCondition {F.SilkS, B.SilkS}, and
+# drc_test_provider_silk_clearance.cpp, Run, evaluates SILK_CLEARANCE_CONSTRAINT on the other
+# item's layer). The fab's figure is silk to pad, so comparing the two raised a silk-to-silk
+# rule the fab never asked for. The raw value stays under `project_rules_raw`.
 _PROJECT_RULE_KEYS: dict[str, str] = {
     "min_clearance": "clearance_mm",
     "min_track_width": "track_width_mm",
@@ -68,10 +77,15 @@ _PROJECT_RULE_KEYS: dict[str, str] = {
     "min_through_hole_diameter": "through_hole_diameter_mm",
     "min_hole_to_hole": "hole_to_hole_mm",
     "min_copper_edge_clearance": "edge_clearance_mm",
-    "min_silk_clearance": "silk_clearance_mm",
     "min_text_height": "text_height_mm",
     "min_text_thickness": "text_thickness_mm",
 }
+# Project rule keys that feed a second row besides their _PROJECT_RULE_KEYS row (issue 331).
+_PROJECT_RULE_ALSO: dict[str, str] = {"min_via_annular_width": "annular_ring_mm"}
+
+
+def _project_rule_rows() -> list[tuple[str, str]]:
+    return [*_PROJECT_RULE_KEYS.items(), *_PROJECT_RULE_ALSO.items()]
 
 # `.kicad_pro` -> net_settings.classes[*] keys, mapped to canonical names.
 _NETCLASS_KEYS: dict[str, str] = {
@@ -86,10 +100,8 @@ _NETCLASS_KEYS: dict[str, str] = {
 # rules are still reported raw under `custom_rules`, they just don't
 # contribute to a single-scalar geometry minimum.
 #
-# `annular_width` is KiCad's DRU constraint type for via annular width
-# specifically (there is no separate PTH-annular-ring DRU constraint type),
-# so it maps to `via_annular_ring_mm` — same reasoning as
-# `min_via_annular_width` above.
+# `annular_width` and `hole_size` apply to vias and PTH pads alike in KiCad; the rows below are
+# only their default, and `_dru_canonical` picks the rows from the rule's condition (issue 319).
 #
 # archived backlog P1-24 (found on a real board, openMPPT v1.3): `hole_to_hole` and
 # `hole_clearance` are two distinct, real KiCad DRU constraint types —
@@ -208,6 +220,76 @@ def read_project_rules(project_path: str | Path) -> tuple[dict[str, Any], list[d
     return dict(raw_rules), [nc for nc in netclasses if isinstance(nc, dict)], dict(raw_defaults)
 
 
+# KiCad 10.0.7 PCB_LAYER_ID enum names (the names drc_rule_parser.cpp parseLayer matches against).
+_KICAD_LAYER_NAMES: tuple[str, ...] = (
+    "F.Cu", *(f"In{i}.Cu" for i in range(1, 31)), "B.Cu",
+    "F.Adhes", "B.Adhes", "F.Paste", "B.Paste", "F.SilkS", "B.SilkS", "F.Mask", "B.Mask",
+    "Dwgs.User", "Cmts.User", "Eco1.User", "Eco2.User", "Edge.Cuts", "Margin",
+    "F.CrtYd", "B.CrtYd", "F.Fab", "B.Fab", *(f"User.{i}" for i in range(1, 46)), "Rescue",
+)
+# Layers drc_test_provider_silk_clearance.cpp (KiCad 10.0.7, Run, the layerPairs list) never pairs with
+# silk: each silk layer is paired with its side's SilkS, Mask, Adhes, Paste, CrtYd, Fab and outer Cu,
+# plus Edge.Cuts and Margin, and EvalRules gets that second layer. A pad may carry any of those (the
+# board file parser accepts any known layer name in a pad's layer list), so only these are excluded.
+# This exclusion is for silk to pad only: drc_test_provider_edge_clearance.cpp tests silk to Edge.Cuts
+# with UNDEFINED_LAYER, so a rule on any layer enabled on the board acts there (why a Dwgs.User rule,
+# enabled on attiny1616, raised silk_edge_clearance markers). Dwgs.User still counts, conservatively.
+_SILK_NEVER_PAIRED = frozenset(
+    {*(f"In{i}.Cu" for i in range(1, 31)), "Cmts.User", "Eco1.User", "Eco2.User",
+     *(f"User.{i}" for i in range(1, 46)), "Rescue"}
+)
+
+
+def _silk_layer_reaches_pads(layer: str) -> bool:
+    """Whether a `.kicad_dru` `(layer ...)` may be evaluated against a pad (KiCad 10.0.7 parseLayer).
+
+    `outer` is the outer copper, `inner` the inner copper; any other string is a wxString::Matches
+    wildcard (`*` any run, `?` one character, whole name, case sensitive) against each canonical
+    layer name, as kicad-cli does (the GUI also matches user layer names). Only a layer set made up
+    entirely of layers the silk test never pairs feeds no row; everything else counts, including a
+    string that matches no canonical name (it may be a user layer name): unknown is never pass, and
+    counting risks only a false alarm.
+    """
+    if layer in ("outer", "inner"):
+        return layer == "outer"
+    pattern = re.compile("".join(".*" if c == "*" else "." if c == "?" else re.escape(c) for c in layer), re.S)
+    matched = {name for name in _KICAD_LAYER_NAMES if pattern.fullmatch(name)}
+    return not matched or not matched <= _SILK_NEVER_PAIRED
+
+
+def _dru_canonical(ctype: str | None, condition: str | None, layer: str | None) -> list[str]:
+    """The canonical rows a `.kicad_dru` constraint applies to; empty when its target is not proven.
+
+    `hole_size` and `annular_width` are one constraint each for vias and PTH pads in KiCad
+    (pcbnew/drc/drc_test_provider_annular_width.cpp, Run, evaluates ANNULAR_WIDTH_CONSTRAINT on
+    both), so the condition decides the rows (issue 319): `A.Type == 'Pad'` the PTH row only,
+    `A.Type == 'Via'` the via row only, no hole-kind test both; a condition that cannot be mapped
+    feeds neither. A `silk_clearance` rule counts toward silk to pad unless its layer is one the silk
+    test never pairs with silk (inner copper, user layers but Dwgs.User; issue 333, `_silk_layer_reaches_pads`).
+    """
+    if ctype in ("hole_size", "annular_width"):
+        from .compare import _hole_targets  # lazy: compare imports this module
+
+        kinds, unsure = _hole_targets(condition)
+        rows = (("via", "via_drill_mm"), ("pad_pth", "pth_drill_mm")) if ctype == "hole_size" else (
+            ("via", "via_annular_ring_mm"), ("pad_pth", "annular_ring_mm"))
+        return [] if unsure else [row for kind, row in rows if kind in kinds]
+    if ctype == "silk_clearance" and layer is not None and not _silk_layer_reaches_pads(layer):
+        return []
+    canonical = _DRU_CONSTRAINT_KEYS.get(ctype or "")
+    return [canonical] if canonical else []
+
+
+def zero_project_rules(project_rules: dict[str, Any]) -> dict[str, list[str]]:
+    """Canonical rows whose project rule the board declares as 0 (KiCad: no constraint), issue 326."""
+    out: dict[str, list[str]] = {}
+    for key, canonical in _project_rule_rows():
+        value = _to_mm(project_rules.get(key))
+        if value is not None and value <= 0:
+            out[canonical] = ["board_project_rules"]
+    return out
+
+
 def read_custom_rules(dru_path: str | Path) -> list[dict]:
     """Parse a ``.kicad_dru`` into structured rules via ``kicad_tools``' S-expression API.
 
@@ -248,7 +330,12 @@ def read_custom_rules(dru_path: str | Path) -> list[dict]:
                         str(condition.values[0]) if condition and condition.values else None
                     ),
                     "layer": str(layer.values[0]) if layer and layer.values else None,
-                    "canonical_rule": _DRU_CONSTRAINT_KEYS.get(ctype or ""),
+                    # the rows this rule applies to, the same list effective_rules uses (issue 326)
+                    "canonical_rule": _dru_canonical(
+                        ctype,
+                        str(condition.values[0]) if condition and condition.values else None,
+                        str(layer.values[0]) if layer and layer.values else None,
+                    ),
                 }
             )
     return rules
@@ -296,15 +383,16 @@ def resolve_effective_rules(
             return
         contributions.setdefault(canonical, {})[source] = value
 
-    for key, canonical in _PROJECT_RULE_KEYS.items():
+    for key, canonical in _project_rule_rows():
         add(canonical, "board_project_rules", _to_mm(project_rules.get(key)))
 
     for canonical, (value, source) in _netclass_contributions(netclasses).items():
         add(canonical, source, value)
 
     for rule in custom_rules:
-        canonical = rule.get("canonical_rule")
-        if canonical and rule.get("min_mm") is not None:
+        for canonical in _dru_canonical(rule.get("constraint_type"), rule.get("condition"), rule.get("layer")):
+            if rule.get("min_mm") is None:
+                continue
             label = f"board_custom_rule:{rule.get('name') or rule.get('constraint_type')}"
             existing = contributions.get(canonical, {}).get(label)
             value = float(rule["min_mm"])
@@ -395,6 +483,7 @@ def read_board_design_rules(pcb_path: str | Path) -> dict:
         "custom_rule_count": len(custom_rules),
         "custom_rules": custom_rules,
         "effective_rules": {name: r.to_dict() for name, r in effective.items()},
+        "zero_rules": zero_project_rules(project_rules),
         "resolution": (
             "most-restrictive-wins across board_project_rules, board_netclass:* "
             "(tightest netclass) and board_custom_rule:*; 0.0 or absent means "

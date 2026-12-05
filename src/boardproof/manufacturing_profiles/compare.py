@@ -22,7 +22,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .board_rules import BUILTIN_DEFAULTS, read_board_design_rules
+from .board_rules import BUILTIN_DEFAULTS, _dru_canonical, read_board_design_rules
 from .models import CANONICAL_FROM_FAB_FIELD
 from .registry import get_profile
 
@@ -37,6 +37,14 @@ VERDICTS: dict[str, str] = {
     "board_rule_unspecified": (
         "the board declares no rule for this constraint, so it cannot be compared - "
         "this is an unverified gap, not a pass"
+    ),
+    "board_rule_zero": (
+        "the board declares 0 for this rule, which KiCad reads as no constraint, so nothing "
+        "holds the board to the fab's minimum - an unverified gap, not a pass"
+    ),
+    "not_compared": (
+        "the board has no rule that means the same constraint as the fab's figure (see the "
+        "finding's note), so it was not compared - an unverified gap, not a pass"
     ),
     "board_rule_ambiguous": (
         "a custom rule below the fab's minimum targets this constraint but its condition could "
@@ -60,6 +68,20 @@ VERDICTS: dict[str, str] = {
 # applies to a subset only, so it can lower the value but never establish it alone.
 
 _CUSTOM_PREFIX = "board_custom_rule:"
+
+# Issue 326, from KiCad's source (tag 10.0.7): the board setup `min_silk_clearance` applies to silk against
+# silk only (pcbnew/drc/drc_engine.cpp, DRC_ENGINE::loadImplicitRules, layer condition F.SilkS and
+# B.SilkS). This tool counts a `.kicad_dru` `silk_clearance` rule toward silk to pad
+# unless its layer is one the silk test never pairs with silk: inner copper or a user layer
+# (drc_test_provider_silk_clearance.cpp, Run, layerPairs; issue 333). Rows: board_rules._dru_canonical.
+_SILK_NOTE = (
+    "the fab's figure is silk to pad; KiCad's board setup min_silk_clearance (here {}) is silk to silk "
+    "only, so it is not compared; this tool counts a .kicad_dru silk_clearance rule toward silk to pad "
+    "unless its layer is inner copper or a user layer (Cmts, Eco, User.N; Dwgs.User counts), which "
+    "KiCad's silk test never pairs with silk for silk to pad; every other layer counts, because a pad may carry silk, mask, "
+    "paste, adhesive, courtyard, fab or outer copper shapes (issue 333); a rule with a layer or a condition lowers but "
+    "never establishes the value"
+)
 _ALL_HOLES = frozenset({"via", "pad_pth", "pad_npth"})
 
 
@@ -77,6 +99,12 @@ def _hole_targets(condition: str | None) -> tuple[frozenset[str], bool]:
     (a net class, say) does not narrow the hole kind.
     """
     text = _norm(condition)
+    if "via_type" in text:
+        # `&& A.Via_Type != '...'` only narrows within vias (kicad_tools writes it), so it is dropped,
+        # but only beside `A.Type == 'via'`; any other Via_Type test cannot be mapped
+        text = re.sub(r"&&\s*\ba\.via_type\s*!=\s*'[^']*'", "", text)
+        if "via_type" in text or not re.search(r"\ba\.type\s*==\s*'via'", text):
+            return _ALL_HOLES, True
     if not re.search(r"\.type|pad_type|isplated", text):
         return _ALL_HOLES, False
     # B is the other item of a pair: a hole rule that tests it cannot be mapped to a hole kind
@@ -93,8 +121,10 @@ def _hole_targets(condition: str | None) -> tuple[frozenset[str], bool]:
     for kind in re.findall(r"pad_type\s*==\s*'([^']*)'", text):
         if kind.startswith("npth"):
             kinds &= {"pad_npth"}
-        elif kind.startswith(("through", "smd", "connector")):
+        elif kind.startswith("through"):
             kinds &= {"pad_pth"}
+        elif kind.startswith(("smd", "connector")):
+            kinds = frozenset()  # no hole: KiCad checks no ring or drill there
         else:
             return _ALL_HOLES, True
     if "isplated" in text:
@@ -220,14 +250,18 @@ def _placed_minima(pcb_path: str | Path) -> tuple[dict[str, float], dict[str, li
     return {k: min(v) for k, v in found.items() if v}, gaps
 
 
-def _custom_candidates(custom_rules: list[dict], notes: list[str]) -> tuple[list[tuple], list[tuple]]:
-    """(candidates, ambiguous), each (canonical, value, label, conditioned), one per mapped custom rule."""
+def _custom_candidates(
+    custom_rules: list[dict], notes: list[str]
+) -> tuple[list[tuple], list[tuple], dict[str, list[str]]]:
+    """(candidates, ambiguous, zero), the first two each (canonical, value, label, conditioned), one per
+    mapped custom rule; zero maps a row to the min-0 rules KiCad may apply to it (issue 334)."""
     cands: list[tuple] = []
     ambiguous: list[tuple] = []
+    zero: dict[str, list[str]] = {}
     for rule in custom_rules:
         value = rule.get("min_mm")
-        if value is None or value <= 0:
-            continue  # a max-only or zero rule never lowers or sets a minimum
+        if value is None:
+            continue  # a max-only rule never lowers or sets a minimum
         ctype = rule.get("constraint_type")
         label = f"{_CUSTOM_PREFIX}{rule.get('name') or ctype}"
         conditioned = bool(rule.get("condition") or rule.get("layer"))
@@ -239,12 +273,19 @@ def _custom_candidates(custom_rules: list[dict], notes: list[str]) -> tuple[list
                 targets = [c for k, c in (("via", "via_annular_ring_mm"), ("pad_pth", "annular_ring_mm")) if k in kinds]
             conditioned = bool(rule.get("layer")) or not _only_hole_kind(rule.get("condition"))
             if ctype == "hole_size" and not targets:
-                notes.append(f"{label}: hole_size rule targets NPTH pad holes only; no pad-drill row exists, so it was not compared")
-            for canonical in targets:
-                (ambiguous if unsure else cands).append((canonical, float(value), label, conditioned))
-        elif rule.get("canonical_rule"):
-            cands.append((rule["canonical_rule"], float(value), label, conditioned))
-    return cands, ambiguous
+                notes.append(f"{label}: hole_size rule targets no via or PTH pad hole (NPTH or SMD pads only); no pad-drill row exists for it, so it was not compared")
+        else:  # a silk_clearance rule on an exact silk or inner copper layer feeds no row (issue 326)
+            targets, unsure = _dru_canonical(ctype, rule.get("condition"), rule.get("layer")), False
+        for canonical in targets:
+            if value <= 0:
+                # KiCad applies the last matching rule and a min of 0 or less is no constraint (measured,
+                # kicad-cli 10.0.7, issue 334); only a later unconditioned positive rule overrides it.
+                zero.setdefault(canonical, []).append(label)
+                continue
+            if not unsure and not conditioned:
+                zero.pop(canonical, None)
+            (ambiguous if unsure else cands).append((canonical, float(value), label, conditioned))
+    return cands, ambiguous, zero
 
 
 def floor_board_values(board: dict, pcb_path: str | Path | None) -> tuple[dict[str, dict], list[str], bool]:
@@ -262,6 +303,7 @@ def floor_board_values(board: dict, pcb_path: str | Path | None) -> tuple[dict[s
     ambiguous: dict[str, dict[str, float]] = {}
     unmeasured: dict[str, list[str]] = {}
     has_custom = "custom_rules" in board
+    zero: dict[str, list[str]] = {}
     for canonical, rule in (board.get("effective_rules") or {}).items():
         value = rule.get("value_mm")
         cands = rule.get("candidates_mm") or ({rule.get("source", "board"): value} if value is not None else {})
@@ -270,7 +312,7 @@ def floor_board_values(board: dict, pcb_path: str | Path | None) -> tuple[dict[s
                 continue  # re-derived below, by hole type and condition
             general.setdefault(canonical, {})[label] = float(candidate)
     if has_custom:
-        cands, amb = _custom_candidates(board.get("custom_rules") or [], notes)
+        cands, amb, zero = _custom_candidates(board.get("custom_rules") or [], notes)
         for canonical, value, label, cond in cands:
             bucket = conditioned if cond else general
             bucket.setdefault(canonical, {})[label] = min(value, bucket.get(canonical, {}).get(label, value))
@@ -289,7 +331,7 @@ def floor_board_values(board: dict, pcb_path: str | Path | None) -> tuple[dict[s
             unreadable = Path(pcb_path).is_file()
 
     out: dict[str, dict] = {}
-    for canonical in set(general) | set(conditioned) | set(ambiguous) | set(unmeasured):
+    for canonical in set(general) | set(conditioned) | set(ambiguous) | set(unmeasured) | set(zero):
         g, c = general.get(canonical, {}), conditioned.get(canonical, {})
         allc = {**c, **g}
         source, value = min(allc.items(), key=lambda kv: kv[1]) if g else (None, None)
@@ -300,6 +342,7 @@ def floor_board_values(board: dict, pcb_path: str | Path | None) -> tuple[dict[s
             "conditioned_only": bool(c) and not g,
             "ambiguous_mm": ambiguous.get(canonical, {}),
             "unmeasured": unmeasured.get(canonical, []),
+            "zero_rules": zero.get(canonical, []),
         }
     return out, notes, unreadable
 
@@ -385,6 +428,10 @@ def compare_to_profile(
         fab_value = floor.get(canonical)
         board_rule = board_effective.get(canonical) or {}
         board_value = board_rule.get("value_mm")
+        note = None
+        if canonical == "silk_clearance_mm":  # every silk row says what was counted (issue 333)
+            silk = (board.get("project_rules_raw") or {}).get("min_silk_clearance")
+            note = _SILK_NOTE.format("not set" if silk is None else silk)
         if fab_value is None:
             verdict = "not_published_by_fab"
         elif board_value is not None and board_value < fab_value - 1e-9:
@@ -393,6 +440,10 @@ def compare_to_profile(
             v < fab_value - 1e-9 for v in (board_rule.get("ambiguous_mm") or {}).values()
         ):
             verdict = "board_rule_ambiguous"
+        elif board_rule.get("zero_rules") or (board_value is None and canonical in (board.get("zero_rules") or {})):
+            verdict = "board_rule_zero"
+        elif board_value is None and canonical == "silk_clearance_mm":
+            verdict = "not_compared"
         elif board_value is None:
             verdict = "board_rule_unspecified"
         else:
@@ -407,16 +458,19 @@ def compare_to_profile(
                 "board_conditioned_only": bool(board_rule.get("conditioned_only")),
                 "board_ambiguous_rules_mm": board_rule.get("ambiguous_mm", {}),
                 "board_unmeasured_pads": board_rule.get("unmeasured", []),
+                "board_zero_rules": board_rule.get("zero_rules", []),
                 "fab_floor_mm": fab_value,
                 "fab_floor_source": f"{profile.display_name} {fab_rules.config_id} "
                 f"({profile.source_url}, fetched {profile.source_fetched_date})",
                 "fab_field": fab_field,
                 "fab_field_note": fab_rules.field_notes.get(fab_field),
+                "note": note,
             }
         )
 
     below = [f for f in findings if f["verdict"] == "below_fab_floor"]
-    unspecified = [f for f in findings if f["verdict"] == "board_rule_unspecified"]
+    unspecified = [f for f in findings if f["verdict"] in ("board_rule_unspecified", "board_rule_zero", "not_compared")]
+    zero = [f for f in findings if f["verdict"] == "board_rule_zero"]
     ambiguous = [f for f in findings if f["verdict"] == "board_rule_ambiguous"]
     unpublished = [f for f in findings if f["verdict"] == "not_published_by_fab"]
 
@@ -452,6 +506,7 @@ def compare_to_profile(
         "below_fab_floor_count": len(below),
         "below_fab_floor": below,
         "unspecified_count": len(unspecified),
+        "zero_count": len(zero),
         "ambiguous_count": len(ambiguous),
         "board_value_method": (
             "the SMALLEST value any source allows (board setup, tightest netclass, custom rules whose "
@@ -468,8 +523,8 @@ def compare_to_profile(
         reasons = []
         if unspecified:
             reasons.append(
-                f"{len(unspecified)} rule(s) not declared by the board, so they could "
-                "not be compared against the fab floor"
+                f"{len(unspecified)} rule(s) not declared by the board, declared as 0 (no constraint) or "
+                "without a board rule of the same meaning, so they could not be compared against the fab floor"
             )
         if placed_unreadable:
             reasons.append("the board file exists but its placed items could not be read, so tracks and vias were not compared")

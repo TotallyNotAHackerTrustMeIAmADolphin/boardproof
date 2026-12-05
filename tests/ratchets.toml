@@ -894,6 +894,13 @@ proof = [
     "tests/test_track_merge.py::test_a_plan_that_moves_a_track_end_is_caught",
 ]
 note = "Issue 304; merges and duplicate removals are exact (integer nanometres, as KiCad stores them, no tolerance), so the copper outline is unchanged; reload compares every top-level node with the planned tree, no segment end per net and layer may be new, and a second kicad-cli DRC run on the copy must show no net with more unconnected pairs than before and no more track_dangling items."
+[writing_tool.confirm_track_edit]
+self_check = "reload-verify"
+proof = [
+    "tests/test_track_edit.py::test_self_check_fires_on_a_corrupted_write",
+    "tests/test_track_edit.py::test_self_check_fires_when_a_removed_segment_survives",
+]
+note = "Issue 298; reload compares the copy with the source node by node from the plan alone: exactly the planned segments are gone, exactly the planned coordinate tokens hold their targets, every other node and child is unchanged."
 
 [writing_tool.create_sheets]
 self_check = "reload-verify"
@@ -1296,6 +1303,14 @@ kind = "write_text"
 count = 1
 use = "stub"
 note = "Issue 311: a test-local .kicad_dru under tmp_path (the tolerated exception of P2) appears beside a copied board: the rules digest must change. Its content only has to differ from no file."
+
+[[test_kicad_write]]
+file = "test_silk_overlap.py"
+function = "test_gap_exactly_at_a_positive_clearance_matches_kicad"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "Issue 344: a test-local .kicad_dru under tmp_path (the tolerated exception of P2) with one silk_clearance rule, so kicad-cli shows how KiCad treats a gap exactly at a positive silk clearance. The write layer has no .kicad_dru kind."
 
 [[test_kicad_write]]
 file = "test_autonomy_run_pins.py"
