@@ -71,16 +71,15 @@ _CUSTOM_PREFIX = "board_custom_rule:"
 
 # Issue 326, from KiCad's source (tag 10.0.7): the board setup `min_silk_clearance` applies to silk against
 # silk only (pcbnew/drc/drc_engine.cpp, DRC_ENGINE::loadImplicitRules, layer condition F.SilkS and
-# B.SilkS). This tool counts a `.kicad_dru` `silk_clearance` rule toward silk to pad when it has no layer,
-# or any layer except an exact silk layer or an inner copper layer (of the copper layers, KiCad checks
-# silk only against outer copper: drc_test_provider_silk_clearance.cpp, Run); some counted layers, such
-# as Edge.Cuts or F.Fab, may not reach pads (issue 333). Rows: board_rules._dru_canonical.
+# B.SilkS). This tool counts a `.kicad_dru` `silk_clearance` rule toward silk to pad
+# unless its layer is one the silk test never pairs with silk: inner copper or a user layer
+# (drc_test_provider_silk_clearance.cpp, Run, layerPairs; issue 333). Rows: board_rules._dru_canonical.
 _SILK_NOTE = (
     "the fab's figure is silk to pad; KiCad's board setup min_silk_clearance (here {}) is silk to silk "
     "only, so it is not compared; this tool counts a .kicad_dru silk_clearance rule toward silk to pad "
-    "when it has no layer, or any layer except an exact silk layer (F.SilkS, B.SilkS) or an inner copper "
-    "layer (of the copper layers, KiCad checks silk only against outer copper); some counted layers, such "
-    "as Edge.Cuts or F.Fab, may not reach pads (issue 333); a rule with a layer or a condition lowers but "
+    "unless its layer is inner copper or a user layer (Cmts, Eco, User.N; Dwgs.User counts), which "
+    "KiCad's silk test never pairs with silk for silk to pad; every other layer counts, because a pad may carry silk, mask, "
+    "paste, adhesive, courtyard, fab or outer copper shapes (issue 333); a rule with a layer or a condition lowers but "
     "never establishes the value"
 )
 _ALL_HOLES = frozenset({"via", "pad_pth", "pad_npth"})

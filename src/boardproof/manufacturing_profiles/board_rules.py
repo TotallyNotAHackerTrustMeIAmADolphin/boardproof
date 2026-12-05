@@ -213,6 +213,43 @@ def read_project_rules(project_path: str | Path) -> tuple[dict[str, Any], list[d
     return dict(raw_rules), [nc for nc in netclasses if isinstance(nc, dict)], dict(raw_defaults)
 
 
+# KiCad 10.0.7 PCB_LAYER_ID enum names (the names drc_rule_parser.cpp parseLayer matches against).
+_KICAD_LAYER_NAMES: tuple[str, ...] = (
+    "F.Cu", *(f"In{i}.Cu" for i in range(1, 31)), "B.Cu",
+    "F.Adhes", "B.Adhes", "F.Paste", "B.Paste", "F.SilkS", "B.SilkS", "F.Mask", "B.Mask",
+    "Dwgs.User", "Cmts.User", "Eco1.User", "Eco2.User", "Edge.Cuts", "Margin",
+    "F.CrtYd", "B.CrtYd", "F.Fab", "B.Fab", *(f"User.{i}" for i in range(1, 46)), "Rescue",
+)
+# Layers drc_test_provider_silk_clearance.cpp (KiCad 10.0.7, Run, the layerPairs list) never pairs with
+# silk: each silk layer is paired with its side's SilkS, Mask, Adhes, Paste, CrtYd, Fab and outer Cu,
+# plus Edge.Cuts and Margin, and EvalRules gets that second layer. A pad may carry any of those (the
+# board file parser accepts any known layer name in a pad's layer list), so only these are excluded.
+# This exclusion is for silk to pad only: drc_test_provider_edge_clearance.cpp tests silk to Edge.Cuts
+# with UNDEFINED_LAYER, so a rule on any layer enabled on the board acts there (why a Dwgs.User rule,
+# enabled on attiny1616, raised silk_edge_clearance markers). Dwgs.User still counts, conservatively.
+_SILK_NEVER_PAIRED = frozenset(
+    {*(f"In{i}.Cu" for i in range(1, 31)), "Cmts.User", "Eco1.User", "Eco2.User",
+     *(f"User.{i}" for i in range(1, 46)), "Rescue"}
+)
+
+
+def _silk_layer_reaches_pads(layer: str) -> bool:
+    """Whether a `.kicad_dru` `(layer ...)` may be evaluated against a pad (KiCad 10.0.7 parseLayer).
+
+    `outer` is the outer copper, `inner` the inner copper; any other string is a wxString::Matches
+    wildcard (`*` any run, `?` one character, whole name, case sensitive) against each canonical
+    layer name, as kicad-cli does (the GUI also matches user layer names). Only a layer set made up
+    entirely of layers the silk test never pairs feeds no row; everything else counts, including a
+    string that matches no canonical name (it may be a user layer name): unknown is never pass, and
+    counting risks only a false alarm.
+    """
+    if layer in ("outer", "inner"):
+        return layer == "outer"
+    pattern = re.compile("".join(".*" if c == "*" else "." if c == "?" else re.escape(c) for c in layer), re.S)
+    matched = {name for name in _KICAD_LAYER_NAMES if pattern.fullmatch(name)}
+    return not matched or not matched <= _SILK_NEVER_PAIRED
+
+
 def _dru_canonical(ctype: str | None, condition: str | None, layer: str | None) -> list[str]:
     """The canonical rows a `.kicad_dru` constraint applies to; empty when its target is not proven.
 
@@ -220,12 +257,8 @@ def _dru_canonical(ctype: str | None, condition: str | None, layer: str | None) 
     (pcbnew/drc/drc_test_provider_annular_width.cpp, Run, evaluates ANNULAR_WIDTH_CONSTRAINT on
     both), so the condition decides the rows (issue 319): `A.Type == 'Pad'` the PTH row only,
     `A.Type == 'Via'` the via row only, no hole-kind test both; a condition that cannot be mapped
-    feeds neither. This tool counts a `silk_clearance` rule toward silk to pad when it has no layer
-    or any layer except an exact silk layer (F.SilkS, B.SilkS) or an inner copper layer; those two
-    feed no row (issue 326). Of the copper layers, KiCad checks silk only against outer copper
-    (KiCad 10.0.7: drc_test_provider_silk_clearance.cpp, Run; drc_rule_parser.cpp parseLayer reads
-    `outer` and wildcards such as `F.*` or `*`). Some counted layers, such as Edge.Cuts or F.Fab,
-    may not reach pads (issue 333).
+    feeds neither. A `silk_clearance` rule counts toward silk to pad unless its layer is one the silk
+    test never pairs with silk (inner copper, user layers but Dwgs.User; issue 333, `_silk_layer_reaches_pads`).
     """
     if ctype in ("hole_size", "annular_width"):
         from .compare import _hole_targets  # lazy: compare imports this module
@@ -234,7 +267,7 @@ def _dru_canonical(ctype: str | None, condition: str | None, layer: str | None) 
         rows = (("via", "via_drill_mm"), ("pad_pth", "pth_drill_mm")) if ctype == "hole_size" else (
             ("via", "via_annular_ring_mm"), ("pad_pth", "annular_ring_mm"))
         return [] if unsure else [row for kind, row in rows if kind in kinds]
-    if ctype == "silk_clearance" and layer is not None and re.fullmatch(r"[FB]\.SilkS|In\d+\.Cu", layer):
+    if ctype == "silk_clearance" and layer is not None and not _silk_layer_reaches_pads(layer):
         return []
     canonical = _DRU_CONSTRAINT_KEYS.get(ctype or "")
     return [canonical] if canonical else []

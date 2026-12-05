@@ -34,8 +34,8 @@ def test_a_silk_rule_on_a_layer_reaching_mask_or_outer_copper_lowers_the_value(t
     assert (f["verdict"], f["board_value_mm"]) == ("below_fab_floor", pytest.approx(0.01))
 
 
-@pytest.mark.parametrize("layer", ["In1.Cu", "In12.Cu", "F.SilkS", "B.SilkS"])
-def test_a_silk_rule_on_a_silk_or_inner_copper_layer_lowers_nothing(tmp_path: Path, layer: str) -> None:
+@pytest.mark.parametrize("layer", ["In1.Cu", "In12.Cu", "Cmts.User", "User.1"])
+def test_a_silk_rule_on_a_user_layer_lowers_nothing(tmp_path: Path, layer: str) -> None:
     f = _silk_pair(tmp_path, layer)
     assert (f["verdict"], f["board_value_mm"]) == ("ok", pytest.approx(0.5))
     assert "board_custom_rule:narrow" not in f["board_candidates_mm"]
@@ -75,7 +75,7 @@ def test_read_custom_rules_names_the_same_rows_as_effective_rules(tmp_path: Path
     pcb = _board_files(
         tmp_path,
         "(rule \"pad ring\" (condition \"A.Type == 'Pad'\") (constraint annular_width (min 0.18mm)))\n"
-        '(rule "silk silk" (layer "F.SilkS") (constraint silk_clearance (min 0.05mm)))\n'
+        '(rule "silk silk" (layer "Cmts.User") (constraint silk_clearance (min 0.05mm)))\n'
         '(rule "track" (constraint track_width (min 0.1mm)))\n',
     )
     rows = {r["name"]: r["canonical_rule"] for r in read_custom_rules(pcb.with_suffix(".kicad_dru"))}
@@ -99,7 +99,7 @@ def test_the_not_compared_note_never_says_inner_copper_lowers_the_value(tmp_path
     f = _finding(_check(pcb), "silk_clearance_mm")
     assert f["verdict"] == "not_compared"
     assert "or copper layer" not in f["note"]
-    assert "inner copper" in f["note"] and "exact silk layer" in f["note"]
+    assert "inner copper" in f["note"] and "user layer" in f["note"]
 
 
 def test_the_silk_note_names_issue_333_and_claims_no_pad_reach(tmp_path: Path) -> None:

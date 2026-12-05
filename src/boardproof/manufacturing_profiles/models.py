@@ -194,9 +194,8 @@ class FabDesignRules:
 #
 # `silk_clearance_mm` is silk to pad (the fab's figure). KiCad's board setup `min_silk_clearance`
 # is silk to silk only, so it never feeds this row. This tool counts a `.kicad_dru` `silk_clearance`
-# rule toward it when the rule has no layer or any layer except an exact silk layer (F.SilkS,
-# B.SilkS) or an inner copper layer; some counted layers, such as Edge.Cuts or F.Fab, may not reach
-# pads (issue 333; KiCad source cited in board_rules.py).
+# rule toward it unless the rule's layer is inner copper or a user layer other than Dwgs.User, which KiCad's silk test
+# never checks (issue 333; KiCad source cited in board_rules.py, _silk_layer_reaches_pads).
 CANONICAL_FROM_FAB_FIELD: dict[str, str] = {
     "clearance_mm": "min_trace_spacing_mm",
     "track_width_mm": "min_trace_width_mm",

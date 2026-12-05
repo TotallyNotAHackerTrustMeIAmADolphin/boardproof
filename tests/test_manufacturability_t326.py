@@ -130,11 +130,11 @@ def test_a_custom_silk_rule_reaching_mask_or_copper_is_compared(tmp_path: Path, 
         assert f["verdict"] == "not_compared"
 
 
-def test_a_custom_silk_rule_on_silk_only_is_not_compared(tmp_path: Path) -> None:
-    pcb = _board_files(tmp_path, '(rule "silk silk" (layer "F.SilkS") (constraint silk_clearance (min 0.05mm)))\n')
+def test_a_custom_silk_rule_on_a_user_layer_is_not_compared(tmp_path: Path) -> None:
+    pcb = _board_files(tmp_path, '(rule "silk silk" (layer "Cmts.User") (constraint silk_clearance (min 0.05mm)))\n')
     f = _finding(_check(pcb), "silk_clearance_mm")
     assert f["verdict"] == "not_compared"
-    assert f["board_candidates_mm"] == {}  # silk to silk never even lowers the silk-to-pad row
+    assert f["board_candidates_mm"] == {}  # a layer never paired with silk does not lower the silk-to-pad row
     assert "silk_clearance_mm" not in read_board_design_rules(pcb)["effective_rules"]
 
 
