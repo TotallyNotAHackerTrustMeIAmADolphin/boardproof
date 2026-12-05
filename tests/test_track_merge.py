@@ -169,8 +169,8 @@ def test_only_an_exactly_collinear_joint_in_integer_nm_merges(demo: Path, tmp_pa
 
 
 def test_tokens_are_read_as_kicad_rounds_them_half_away_from_zero() -> None:
-    assert [tm._nm(v) for v in (1.0000004, 1.0000006, -1.0000006, -1.0000004, 0.0, 12.5)] == [
-        1000000, 1000001, -1000001, -1000000, 0, 12500000]
+    assert [tm._nm(v) for v in (1.0000004, 1.0000006, -1.0000006, -1.0000004, 0.0, 12.5, 0.0000025, -0.0000025)] == [
+        1000000, 1000001, -1000001, -1000000, 0, 12500000, 3, -3]
 
 
 def test_the_reviewers_1_nm_board_is_not_merged(demo: Path, tmp_path: Path) -> None:
