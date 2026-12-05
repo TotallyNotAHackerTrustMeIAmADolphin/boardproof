@@ -69,10 +69,20 @@ def get_profile(manufacturer: str) -> ManufacturerProfile:
 
 
 def get_design_rules(
-    manufacturer: str, layer_count: int = 2, copper_weight_oz: float = 1.0
+    manufacturer: str,
+    layer_count: int | None = None,
+    copper_weight_oz: float | None = None,
+    config_id: str | None = None,
 ) -> FabDesignRules:
-    """Published capability set for one fab/layer-count/copper-weight combination."""
-    return get_profile(manufacturer).get_rules(layer_count, copper_weight_oz)
+    """Published capability set for one fab/layer-count/copper-weight combination.
+
+    ``config_id`` is validated by the profile's ``get_rules`` (required for
+    eurocircuits); without it layer_count and copper default to 2 and 1.0.
+    """
+    if config_id is None:
+        layer_count = 2 if layer_count is None else layer_count
+        copper_weight_oz = 1.0 if copper_weight_oz is None else copper_weight_oz
+    return get_profile(manufacturer).get_rules(layer_count, copper_weight_oz, config_id)
 
 
 def to_kicad_tools_design_rules(

@@ -154,9 +154,10 @@ def _resolve_rules(
     pcb_path: Path,
     explicit: dict[str, float | None],
     manufacturer: str | None,
-    layer_count: int,
-    copper_weight_oz: float,
+    layer_count: int | None,
+    copper_weight_oz: float | None,
     use_board_rules: bool,
+    config_id: str | None = None,
 ) -> dict:
     """Resolve the rule values a geometry check should run with, with sources.
 
@@ -172,10 +173,19 @@ def _resolve_rules(
     fab_floor = None
     profile_info = None
     label = None
+    if config_id is None:  # the pre-config_id defaults, as before
+        layer_count = 2 if layer_count is None else layer_count
+        copper_weight_oz = 1.0 if copper_weight_oz is None else copper_weight_oz
     if manufacturer:
         try:
             profile = get_profile(manufacturer)
-            fab_floor = profile.canonical_floor(layer_count, copper_weight_oz)
+            fab_floor = profile.canonical_floor(layer_count, copper_weight_oz, config_id)
+            if config_id is not None:  # echo the chosen config's values, not null (as compare_to_profile)
+                chosen = profile.get_rules(layer_count, copper_weight_oz, config_id)
+                if layer_count is None:
+                    layer_count = profile.config_layer_count(chosen.config_id)
+                if copper_weight_oz is None:
+                    copper_weight_oz = chosen.copper_weight_oz
         except (UnknownManufacturerError, UnsupportedConfigurationError) as exc:
             return {"error": str(exc)}
         label = profile.id
@@ -184,6 +194,7 @@ def _resolve_rules(
             "display_name": profile.display_name,
             "layer_count": layer_count,
             "copper_weight_oz": copper_weight_oz,
+            "config_id": config_id,
             "source_url": profile.source_url,
             "source_fetched_date": profile.source_fetched_date,
         }
@@ -314,9 +325,10 @@ def build(mcp: MCPServer) -> list[str]:
         edge_clearance_mm: float | None = None,
         hole_to_hole_mm: float | None = None,
         manufacturer: str | None = None,
-        layer_count: int = 2,
-        copper_weight_oz: float = 1.0,
+        layer_count: int | None = None,
+        copper_weight_oz: float | None = None,
         use_board_rules: bool = True,
+        config_id: str | None = None,
     ) -> dict:
         """Check footprint placement geometry only (pad clearance, courtyard
         overlap, edge clearance, hole-to-hole) — NOT a full DRC.
@@ -342,6 +354,10 @@ def build(mcp: MCPServer) -> list[str]:
 
         Set `use_board_rules=False` to check against fab/built-in values
         only, ignoring what the design declares.
+
+        `config_id` picks the fab's rule set by name, as in
+        `get_manufacturer_design_rules` (required for eurocircuits; without
+        it layer_count and copper_weight_oz default to 2 and 1.0).
         """
         path = Path(pcb_path)
         if not path.is_file():
@@ -358,6 +374,7 @@ def build(mcp: MCPServer) -> list[str]:
             layer_count,
             copper_weight_oz,
             use_board_rules,
+            config_id,
         )
         if "error" in resolved:
             return _incomplete(resolved["error"])
@@ -434,9 +451,10 @@ def build(mcp: MCPServer) -> list[str]:
         clearance_mm: float | None = None,
         courtyard_margin_mm: float | None = None,
         manufacturer: str | None = None,
-        layer_count: int = 2,
-        copper_weight_oz: float = 1.0,
+        layer_count: int | None = None,
+        copper_weight_oz: float | None = None,
         use_board_rules: bool = True,
+        config_id: str | None = None,
     ) -> dict:
         """Check every placed footprint for geometric overlap/clearance conflicts with its neighbors.
 
@@ -453,6 +471,10 @@ def build(mcp: MCPServer) -> list[str]:
         `pcb_check_placement` (explicit > board's own rules > `manufacturer`
         capability floor > built-in default) and reported with their source
         in `rules_applied`.
+
+        `config_id` picks the fab's rule set by name, as in
+        `get_manufacturer_design_rules` (required for eurocircuits; without
+        it layer_count and copper_weight_oz default to 2 and 1.0).
         """
         path = Path(pcb_path)
         if not path.is_file():
@@ -464,6 +486,7 @@ def build(mcp: MCPServer) -> list[str]:
             layer_count,
             copper_weight_oz,
             use_board_rules,
+            config_id,
         )
         if "error" in resolved:
             return _incomplete(resolved["error"])
@@ -493,9 +516,10 @@ def build(mcp: MCPServer) -> list[str]:
         clearance_mm: float | None = None,
         courtyard_margin_mm: float | None = None,
         manufacturer: str | None = None,
-        layer_count: int = 2,
-        copper_weight_oz: float = 1.0,
+        layer_count: int | None = None,
+        copper_weight_oz: float | None = None,
         use_board_rules: bool = True,
+        config_id: str | None = None,
     ) -> dict:
         """Check a batch of proposed footprint placements for collisions before committing them.
 
@@ -508,6 +532,10 @@ def build(mcp: MCPServer) -> list[str]:
         `pcb_check_placement` (explicit > board's own rules > `manufacturer`
         capability floor > built-in default) and reported with their source
         in `rules_applied`.
+
+        `config_id` picks the fab's rule set by name, as in
+        `get_manufacturer_design_rules` (required for eurocircuits; without
+        it layer_count and copper_weight_oz default to 2 and 1.0).
 
         A placement-geometry pre-check, never a statement that the board
         passes: only `verify_board` gives that verdict.
@@ -522,6 +550,7 @@ def build(mcp: MCPServer) -> list[str]:
             layer_count,
             copper_weight_oz,
             use_board_rules,
+            config_id,
         )
         if "error" in resolved:
             return _incomplete(resolved["error"])

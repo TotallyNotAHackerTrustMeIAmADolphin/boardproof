@@ -1915,7 +1915,9 @@ def _diagnose_krt_routing(
     return diagnosis
 
 
-def _krt_manufacturability(trial_pcb: Path, router_log: dict, manufacturer: str, layer_count: int) -> dict:
+def _krt_manufacturability(
+    trial_pcb: Path, router_log: dict, manufacturer: str, layer_count: int, config_id: str | None = None
+) -> dict:
     """The mandatory check for `escalation='fab'`: grade what KRT DELIVERED
     (its self-reported minimum clearance/track/via, overlaid onto the
     board's own rules) against the fab's published floor. Evidence-gated."""
@@ -1925,7 +1927,9 @@ def _krt_manufacturability(trial_pcb: Path, router_log: dict, manufacturer: str,
 
         board_rules = read_board_design_rules(trial_pcb)
         overlay = krt_backend.delivered_rules_overlay(board_rules, router_log)
-        result = compare_to_profile(trial_pcb, manufacturer, layer_count, 1.0, board_result=overlay)
+        result = compare_to_profile(
+            trial_pcb, manufacturer, layer_count, None if config_id else 1.0, board_result=overlay, config_id=config_id
+        )
         result["graded"] = (
             "the router's DELIVERED minimums (self-reported) overlaid on the board's own rules -- "
             "not the untouched project file, which would hide every descent"
@@ -2161,6 +2165,7 @@ def _propose_with_kicad_routing_tools(
     timeout_seconds: int,
     escalation: str,
     manufacturer: str,
+    config_id: str | None = None,
 ) -> dict:
     """The KRT attempt loop. Same contract as the Freerouting loop in
     `propose_route_with_retry`: never writes `path`; every attempt routes a
@@ -2286,7 +2291,9 @@ def _propose_with_kicad_routing_tools(
                 "via_count": len(via_specs),
             }
             if escalation == "fab":
-                record["manufacturability"] = _krt_manufacturability(trial_pcb, run["log"], manufacturer, layer_count)
+                record["manufacturability"] = _krt_manufacturability(
+                    trial_pcb, run["log"], manufacturer, layer_count, config_id
+                )
             attempts.append(record)
 
             record["router_flags"] = _router_flags(record)
@@ -2657,6 +2664,7 @@ def build(mcp: MCPServer) -> list[str]:
         manufacturer: str = "jlcpcb",
         acknowledge_unmodeled_zone_risk: bool = False,
         java_path: str | None = None,
+        config_id: str | None = None,
     ) -> dict:
         """Diagnose-and-retry autorouting (archived backlog P4-03/P4-05): run the
         chosen autorouter, score the result against real `kicad-cli` DRC
@@ -2688,7 +2696,10 @@ def build(mcp: MCPServer) -> list[str]:
         rules -- reaches connectivity by relaxing rules, so the result is
         additionally graded by `pcb_check_manufacturability` against
         `manufacturer` (default jlcpcb, whose tiers KRT's ladder mirrors) and
-        surfaced under `manufacturability`. "off" = exact sizes, no rescue
+        surfaced under `manufacturability`; `config_id` picks the fab's rule
+        set as in `get_manufacturer_design_rules` (required for eurocircuits;
+        the board's copper layer count must fit it); config_id applies only
+        with escalation='fab' on kicad_routing_tools and is ignored otherwise. "off" = exact sizes, no rescue
         (leaves a dangling via on the golden board; real DRC reports it).
         KRT's rewritten `.kicad_pro` is never adopted under any policy; every
         DRC number is against the board's ORIGINAL rules.
@@ -2810,6 +2821,7 @@ def build(mcp: MCPServer) -> list[str]:
                 timeout_seconds=timeout_seconds,
                 escalation=escalation,
                 manufacturer=manufacturer,
+                config_id=config_id,
             )
             if zone_obstacle_warning:
                 result.setdefault("zone_obstacle_warning", zone_obstacle_warning)
@@ -3121,7 +3133,9 @@ def build(mcp: MCPServer) -> list[str]:
             "categorize failures, retry with a targeted parameter adjustment (bounded, default 3 "
             "attempts), and propose the best-scoring attempt -- does NOT modify the board. "
             "escalation='board' (default) pins the board's own rules as a hard floor; 'fab' is an "
-            "explicit opt-in to relax them and is graded for manufacturability. Call confirm_route "
+            "explicit opt-in to relax them and is graded for manufacturability against `manufacturer`; "
+            "`config_id` picks the fab's rule set by name (required for eurocircuits); config_id applies "
+            "only with escalation='fab' on kicad_routing_tools. Call confirm_route "
             "with the returned revision_token to apply it. With freerouting, a board saved during the "
             "run is refused (code board_changed_during_routing, no proposal). The score only ranks "
             "attempts; it is not a verdict. Only a verify_board PASS on the confirmed board may be "
