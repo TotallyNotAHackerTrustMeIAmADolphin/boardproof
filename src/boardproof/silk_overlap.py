@@ -1,0 +1,174 @@
+"""Silk-to-silk overlap between footprints, read from the raw S-expression (issue 344).
+
+A pre-check that saves a KiCad DRC round after a footprint swap; the KiCad DRC (``silk_overlap``)
+stays the verdict. Semantics follow KiCad's ``pcbnew/drc/drc_test_provider_silk_clearance.cpp``
+on branch 10.0 (the installed KiCad is 10.0.7; read 2026-12-05; master differs only in the R-tree
+insert signature and an explicit tree build, no change in what is reported):
+
+- only F.SilkS against F.SilkS and B.SilkS against B.SilkS (its layer pairs);
+- two graphic shapes of the same footprint are never compared ("graphics are often compound
+  shapes"), so only shapes of two different footprints are;
+- the limit is the silk clearance constraint, by default the board setup ``min_silk_clearance``
+  (KiCad's default 0); KiCad reports a gap strictly below it, so strokes that touch at clearance 0,
+  or a gap exactly at a positive limit, are not reported (both measured with kicad-cli in the tests);
+- the stroke width counts (a shape is its centre line widened by half the stroke), and a filled
+  shape counts as its area.
+
+Differences kept. These make the check say less: silk text (``fp_text``, visible ``property``
+fields, text boxes), every board-level silk item (``gr_*``, dimensions, barcodes, tables) and bezier
+curves are not measured but listed in ``not_checked``; custom ``.kicad_dru`` silk_clearance rules are
+not applied (the caller passes one clearance); arcs and circles are compared as polylines whose
+chords lie up to 0.5 um inside the arc, so a pair with a curved shape is reported only when its gap
+is below the limit by more than that error. One difference can say more: KiCad skips silk outside
+the board outline, this check does not. Footprint shapes are placed with the footprint's own raw
+``(at x y angle)``; a back-side footprint's local coordinates are stored already mirrored in the
+file, so placing them is the same rotation and translation.
+"""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+from typing import Any
+
+from boardproof import footprint_silk, raw_geometry, write_layer
+
+SILK = ("F.SilkS", "B.SilkS")
+_SHAPES = {"fp_line", "fp_rect", "fp_circle", "fp_arc", "fp_poly"}
+_CURVED = {"fp_circle", "fp_arc"}  # compared as polylines whose chords cut inside the arc by up to _CHORD_TOL
+_TEXT = {"fp_text", "property", "fp_text_box"}
+_EPS = 1e-9
+
+
+def _layer(node: Any) -> str | None:
+    layer = node.find("layer")
+    return str(layer.values[0]) if layer is not None and layer.values else None
+
+
+def _silk_layer(node: Any) -> str | None:
+    """The node's own ``(layer ...)`` when it is a silk layer (dimensions, barcodes and tables carry one too)."""
+    own = _layer(node)
+    return own if own in SILK else None
+
+
+def _hidden(node: Any) -> bool:
+    for holder in (node, node.find("effects")):
+        if holder is None:
+            continue
+        if any(c.is_atom and str(c.value) == "hide" for c in holder.children):
+            return True
+        hide = holder.find("hide")
+        if hide is not None and (not hide.values or str(hide.values[0]) == "yes"):
+            return True
+    return False
+
+
+def _seg_dist(p: tuple, q: tuple, r: tuple, s: tuple) -> float:
+    def pt_seg(a: tuple, b: tuple, c: tuple) -> float:
+        dx, dy = c[0] - b[0], c[1] - b[1]
+        n = dx * dx + dy * dy
+        t = 0.0 if n == 0 else max(0.0, min(1.0, ((a[0] - b[0]) * dx + (a[1] - b[1]) * dy) / n))
+        return math.hypot(a[0] - b[0] - t * dx, a[1] - b[1] - t * dy)
+
+    def cross(a: tuple, b: tuple, c: tuple) -> float:
+        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+
+    d1, d2, d3, d4 = cross(r, s, p), cross(r, s, q), cross(p, q, r), cross(p, q, s)
+    if ((d1 > 0) != (d2 > 0)) and ((d3 > 0) != (d4 > 0)) and d1 * d2 < 0 and d3 * d4 < 0:
+        return 0.0
+    return min(pt_seg(p, r, s), pt_seg(q, r, s), pt_seg(r, p, q), pt_seg(s, p, q))
+
+
+def _inside(point: tuple, poly: list) -> bool:
+    x, y, inside = point[0], point[1], False
+    for (x0, y0), (x1, y1) in zip(poly, poly[1:] + poly[:1], strict=True):
+        if (y0 > y) != (y1 > y) and x < x0 + (y - y0) * (x1 - x0) / (y1 - y0):
+            inside = not inside
+    return inside
+
+
+def _segments(shape: dict) -> list:
+    pts = shape["pts"]
+    segs = list(zip(pts, pts[1:], strict=False)) or [(pts[0], pts[0])]
+    return segs + [(pts[-1], pts[0])] if shape["closed"] else segs
+
+
+def _gap(a: dict, b: dict) -> tuple[float, bool]:
+    """(gap between the stroked shapes, whether one lies inside the other's filled area)."""
+    dist = min(_seg_dist(p, q, r, s) for p, q in _segments(a) for r, s in _segments(b))
+    inside = (a["filled"] and _inside(b["pts"][0], a["pts"])) or (b["filled"] and _inside(a["pts"][0], b["pts"]))
+    return dist - a["half"] - b["half"], inside
+
+
+def _read(root: Any) -> tuple[list[dict], list[dict]]:
+    shapes: list[dict] = []
+    not_checked: list[dict] = []
+    for node in root.children:  # every board-level item on silk: gr_*, dimension, barcode, table, ...
+        if not node.is_atom and node.name != "footprint" and (layer := _silk_layer(node)):
+            not_checked.append({"footprint": "", "kind": node.name, "layer": layer,
+                                "reason": "board-level silk is not measured by this check"})
+    for index, fp in enumerate(c for c in root.children if not c.is_atom and c.name == "footprint"):
+        ref = raw_geometry.reference_of(fp)
+        try:
+            x, y, angle = raw_geometry.at_of(fp, f"footprint {ref or '?'}")
+        except raw_geometry.RawGeometryError as exc:
+            not_checked.append({"footprint": ref, "kind": "footprint", "layer": None, "reason": str(exc)})
+            continue
+        for node in fp.children:
+            if node.is_atom or not (layer := _silk_layer(node)):
+                continue
+            if node.name in _TEXT:
+                if not _hidden(node):
+                    not_checked.append({"footprint": ref, "kind": node.name, "layer": layer,
+                                        "reason": "silk text is not measured by this check"})
+                continue
+            if node.name == "fp_curve":
+                not_checked.append({"footprint": ref, "kind": node.name, "layer": layer,
+                                    "reason": "a bezier curve is not measured by this check"})
+                continue
+            if node.name not in _SHAPES:
+                not_checked.append({"footprint": ref, "kind": node.name, "layer": layer, "reason": "silk item not measured by this check"})
+                continue
+            try:
+                local, closed, _ = footprint_silk._points(node)
+                width = footprint_silk._width(node)
+                filled = footprint_silk._filled(node) and closed
+            except (footprint_silk.SilkError, raw_geometry.RawGeometryError, ValueError, TypeError) as exc:
+                not_checked.append({"footprint": ref, "kind": node.name, "layer": layer, "reason": str(exc)})
+                continue
+            pts = [raw_geometry.place((x, y), angle, p) for p in local]
+            half = width / 2
+            xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+            shapes.append({"footprint": ref, "fp_index": index, "uuid": raw_geometry.direct_uuid(node), "layer": layer, "pts": pts,
+                           "closed": closed, "filled": filled, "half": half,
+                           "tol": footprint_silk._CHORD_TOL if node.name in _CURVED else 0.0,
+                           "box": (min(xs) - half, min(ys) - half, max(xs) + half, max(ys) + half)})
+    return shapes, not_checked
+
+
+def find_overlaps(pcb_path: str | Path, clearance_mm: float) -> dict:
+    """Every pair of silk shapes of two different footprints on one silk layer whose stroked gap is
+    below ``clearance_mm`` (or that lie inside the other's filled area). ``status`` is complete,
+    partial (something on silk was not measured: see ``not_checked``) or incomplete (no result)."""
+    try:
+        shapes, not_checked = _read(write_layer.load(pcb_path))
+    except Exception as exc:  # noqa: BLE001 - unreadable means incomplete, never clear
+        return {"status": "incomplete", "reason": f"silk could not be read: {exc}", "overlaps": [], "not_checked": []}
+    overlaps = []
+    for i, a in enumerate(shapes):
+        for b in shapes[i + 1:]:
+            if a["layer"] != b["layer"] or a["fp_index"] == b["fp_index"]:  # KiCad: same parent footprint
+                continue
+            ab, bb, m = a["box"], b["box"], clearance_mm + 1e-6  # slack: the prefilter never decides a touching pair
+            if ab[0] - m > bb[2] or bb[0] - m > ab[2] or ab[1] - m > bb[3] or bb[1] - m > ab[3]:
+                continue
+            gap, inside = _gap(a, b)
+            # a curved shape's polyline may sit up to tol nearer than the true arc: count only what holds for the arc too
+            if inside or gap + a["tol"] + b["tol"] < clearance_mm - _EPS:
+                first, second = sorted((a, b), key=lambda s: s["footprint"])
+                overlaps.append({"footprints": [first["footprint"], second["footprint"]], "layer": a["layer"],
+                                 "items": [first["uuid"], second["uuid"]], "gap_mm": round(gap, 6),
+                                 "inside_filled_shape": inside})
+    overlaps.sort(key=lambda o: (o["footprints"], o["layer"], o["items"]))
+    return {"status": "partial" if not_checked else "complete", "clearance_mm": clearance_mm,
+            "overlap_count": len(overlaps), "overlaps": overlaps, "not_checked": not_checked}

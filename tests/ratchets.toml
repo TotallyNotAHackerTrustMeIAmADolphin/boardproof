@@ -1290,6 +1290,14 @@ use = "stub"
 note = "Issue 311: a test-local .kicad_dru under tmp_path (the tolerated exception of P2) appears beside a copied board: the rules digest must change. Its content only has to differ from no file."
 
 [[test_kicad_write]]
+file = "test_silk_overlap.py"
+function = "test_gap_exactly_at_a_positive_clearance_matches_kicad"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "Issue 344: a test-local .kicad_dru under tmp_path (the tolerated exception of P2) with one silk_clearance rule, so kicad-cli shows how KiCad treats a gap exactly at a positive silk clearance. The write layer has no .kicad_dru kind."
+
+[[test_kicad_write]]
 file = "test_autonomy_run_pins.py"
 function = "test_rules_and_whitespace_other_than_crlf_still_change_the_pin"
 kind = "write_bytes"

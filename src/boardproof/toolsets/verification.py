@@ -55,7 +55,7 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 
 from boardproof import write_layer
-from boardproof import erc_groups, kicad_cli, sense_pairs
+from boardproof import erc_groups, kicad_cli, sense_pairs, silk_overlap
 from boardproof.kicad_cli import ensure_kicad_cli_on_path
 from boardproof.manufacturing_profiles import (
     UnknownManufacturerError,
@@ -122,6 +122,41 @@ def _erc_grouping(raw: Any, listed: list[dict]) -> dict:
         return erc_groups.grouping_for(raw, listed)
     except Exception as exc:  # noqa: BLE001 - a grouping failure never hides the flat list
         return erc_groups.unavailable(f"grouping failed: {exc}", len(listed))
+
+
+def _silk_overlaps(path: Path) -> dict:
+    """Silk-to-silk pre-check at the board setup ``min_silk_clearance`` (KiCad's default 0 when unset)."""
+    try:
+        raw = (read_board_design_rules(path) or {}).get("project_rules_raw") or {}
+        value = raw.get("min_silk_clearance")
+        clearance = 0.0 if value is None else float(value)
+    except Exception as exc:  # noqa: BLE001 - an unknown limit means no result, never clear
+        return {"status": "incomplete", "reason": f"min_silk_clearance could not be read: {exc}",
+                "overlaps": [], "not_checked": []}
+    out = silk_overlap.find_overlaps(path, clearance)
+    out["clearance_source"] = "board setup min_silk_clearance" if value is not None else "KiCad default 0 (not set)"
+    out["kicad_severity"], out["kicad_severity_note"] = _silk_severity(path)
+    return out
+
+
+def _silk_severity(path: Path) -> tuple[str | None, str]:
+    """The project's ``rule_severities.silk_overlap``; None with a note when it is not known."""
+    project = path.with_suffix(".kicad_pro")
+    if not project.is_file():
+        return None, "no .kicad_pro next to the board: the severity KiCad applies is not known"
+    try:
+        design = json.loads(project.read_text(encoding="utf-8"))["board"]["design_settings"]
+        value = design.get("rule_severities", {}).get("silk_overlap")
+    except Exception as exc:  # noqa: BLE001 - unknown, never assumed
+        return None, f"the .kicad_pro could not be read ({exc}): the severity KiCad applies is not known"
+    if value is None:
+        # KiCad 10.0 pcbnew/board_design_settings.cpp: m_DRCSeverities[ DRCE_SILK_CLEARANCE ] = RPT_SEVERITY_WARNING
+        # (DRCE_SILK_CLEARANCE is the code behind "silk_overlap"; there is no DRCE_OVERLAPPING_SILK in 10.0).
+        return None, ("silk_overlap is not set in the .kicad_pro's rule_severities: KiCad's built-in default "
+                      "applies, which is warning in KiCad 10.0")
+    note = ("KiCad's DRC does not report these" if value == "ignore" else
+            f"KiCad's DRC reports these as {value} (except silk outside the board outline, which KiCad skips)")
+    return str(value), note
 
 
 def _incomplete(reason: str, **extra: Any) -> dict:
@@ -487,6 +522,19 @@ def build(mcp: MCPServer) -> list[str]:
         capability floor > built-in default) and reported with their source
         in `rules_applied`.
 
+        `silk_overlaps` is a pre-check of silk against silk between two
+        different footprints (KiCad's `silk_overlap`), read from the raw
+        silk shapes with their stroke widths, at the board setup
+        `min_silk_clearance` (0 when unset): each overlap names the two
+        footprints, the silk layer and the two item uuids. Silk text,
+        board-level silk, bezier curves and shapes it cannot read are listed
+        in `not_checked` (status `partial`), never counted as clear. A pair
+        with an arc or circle is reported only when its gap is short of the
+        limit by more than 0.5 um (the arc is compared as a polyline).
+        `kicad_severity` is the project's `silk_overlap` severity (null with
+        a note when unknown); with `ignore`, KiCad's DRC does not report
+        these. The KiCad DRC (`pcb_run_drc`) stays the verdict.
+
         `config_id` picks the fab's rule set by name, as in
         `get_manufacturer_design_rules` (required for eurocircuits; without
         it layer_count and copper_weight_oz default to 2 and 1.0).
@@ -521,6 +569,7 @@ def build(mcp: MCPServer) -> list[str]:
             "status": "complete",
             "collision_count": len(collisions),
             "collisions": collisions,
+            "silk_overlaps": _silk_overlaps(path),
             "rules_applied": resolved["rules_applied"],
             "rule_precedence": resolved["rule_precedence"],
         }
