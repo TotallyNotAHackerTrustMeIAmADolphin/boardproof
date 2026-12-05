@@ -280,3 +280,26 @@ def test_an_unreadable_sheet_tree_lists_nothing_as_stale(stale_tree):
     (root.parent / "b.kicad_sch").unlink()  # the root names a sheet file that is gone: the tree has problems
     assert sheet_tree.walk(root).problems
     assert schematic_toolset._stale_instance_refs(sub, old) == []
+
+
+def test_stale_instance_symbols_are_capped_with_a_count(stale_tree, monkeypatch):
+    """Issue 338: a count and the first 20 references; detail=true gives every one."""
+    _root, sub, _ = stale_tree
+    refs = [f"R{i}" for i in range(1, 26)]
+    monkeypatch.setattr(schematic_toolset, "_stale_instance_refs", lambda *_a: refs)
+    spec = [{"lib_id": "Device:R", "x": 101.6, "y": 50.8, "ref": "R99", "value": "3k"}]
+    short = _tools()["add_symbols"](str(sub), spec, dry_run=True)
+    assert short["stale_instance_symbols"] == refs[:20] and short["stale_instance_symbols_count"] == 25
+    assert short["stale_instance_symbols_truncated"] is True
+    full = _tools()["add_symbols"](str(sub), spec, dry_run=True, detail=True)
+    assert full["stale_instance_symbols"] == refs and full["stale_instance_symbols_count"] == 25
+    assert "stale_instance_symbols_truncated" not in full
+
+
+def test_add_symbols_description_states_the_stale_cap():
+    mcp = MCPServer("t")
+    schematic_toolset.build(mcp)
+    (tool,) = [t for t in mcp._tool_manager.list_tools() if t.name == "add_symbols"]  # type: ignore[attr-defined]
+    text = " ".join(tool.description.split())
+    assert "stale_instance_symbols lists its first 20 references with stale_instance_symbols_count" in text
+    assert "(references, first 20 unless detail=true, with stale_instance_symbols_count;" in text

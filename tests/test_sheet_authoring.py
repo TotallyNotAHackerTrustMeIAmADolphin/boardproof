@@ -705,3 +705,29 @@ def test_add_symbols_on_a_sheet_not_yet_attached_keeps_its_own_uuid_path(blank):
     assert placed["status"] == "ok", placed
     own = "/" + write_layer.load(sub).find_children("uuid")[0].get_string(0)
     assert {ref: [p for _, p in entries] for ref, entries in _instance_paths(sub).items()} == {"R1": [own], "R2": [own]}
+
+
+def test_find_overlaps_leaves_dot_folder_sheets_out_of_its_report(blank):
+    """Issue 338: editor backups in .history are not reported; a normal subfolder still is. Only the
+    report is filtered: the tree (and every write-path check on it) still sees both."""
+    for folder in (".history", "sub"):
+        (blank.parent / folder).mkdir()
+        shutil.copyfile(blank, blank.parent / folder / "copy.kicad_sch")
+    from boardproof.toolsets import schematic as schematic_toolset
+    from mcp.server.mcpserver import MCPServer
+    mcp = MCPServer("t")
+    schematic_toolset.build(mcp)
+    (tool,) = [t for t in mcp._tool_manager.list_tools() if t.name == "find_overlaps"]  # type: ignore[attr-defined]
+    assert tool.fn(str(blank))["unreferenced_sheets"] == ["sub/copy.kicad_sch"]
+    assert ("unreferenced_sheets leaves out sheet files inside folders whose name starts with a dot (editor backups "
+            "such as .history); the other tools still list them.") in " ".join(tool.description.split())
+    assert sheet_tree.walk(blank).unreferenced == (".history/copy.kicad_sch", "sub/copy.kicad_sch")
+
+
+def test_add_sheet_symbols_attaches_a_dot_folder_sheet_as_on_main(blank):
+    """Issue 338 review: a hand-placed sheet in a dot folder is attached exactly as before the change."""
+    (blank.parent / ".hw").mkdir()
+    assert sheet_authoring.create_sheets(str(blank), [{"file": ".hw/power.kicad_sch"}])["unreferenced_sheets"] == [".hw/power.kicad_sch"]
+    result = sheet_authoring.add_sheet_symbols(str(blank), [_spec(file=".hw/power.kicad_sch", name="Power", pins=PINS[:1])])
+    assert result["status"] == "ok", result
+    assert result["sheets"] == ["demo.kicad_sch", ".hw/power.kicad_sch"] and result["unreferenced_sheets"] == []

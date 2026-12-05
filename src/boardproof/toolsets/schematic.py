@@ -1532,7 +1532,8 @@ def build(mcp: MCPServer) -> list[str]:
         Size (issue 230): without detail (the default) the answer lists placed and symbols for the first 20 symbols only
         (placed_count and symbols_count are the full counts, `*_truncated: true` says a list was cut) and a symbol entry
         has pin_count and off_grid_pins but not its pins list; every symbol with an off-grid pin is listed in full under
-        off_grid_symbols ({reference, off_grid_pins}), snapped and stale_instance_symbols are never cut. In nets, created
+        off_grid_symbols ({reference, off_grid_pins}) and snapped are never cut; stale_instance_symbols lists its
+        first 20 references with stale_instance_symbols_count (the full count) and stale_instance_symbols_truncated. In nets, created
         (the nets of the new pins) lists its first 20 entries with created_count and created_truncated; extended,
         merged, renamed, split, removed and the counts stay in full. detail=true
         gives every symbol with its pins ({number, name, x, y}).
@@ -1547,7 +1548,8 @@ def build(mcp: MCPServer) -> list[str]:
         gets the project's name and one path per use of the sheet in the tree; on the root sheet,
         or a sheet no sheet symbol uses yet, it keeps the sheet's own uuid path. Symbols already on
         the sheet are never re-keyed; those that still carry the sheet's own uuid path are listed
-        in `stale_instance_symbols` (references; empty when none, and also when the sheet tree cannot be read).
+        in `stale_instance_symbols` (references, first 20 unless detail=true, with stale_instance_symbols_count; empty
+        when none, and also when the sheet tree cannot be read).
         The result's `instance_data` says which of these happened: {reattached, reason, note}; reattached
         false with reason root_sheet (a project's own root sheet), no_project (no readable project's tree holds the
         sheet), not_attached (a readable project exists and no sheet symbol uses the sheet) or no_new_symbols is
@@ -1663,7 +1665,7 @@ def build(mcp: MCPServer) -> list[str]:
                                         "detail_note": "symbols lack their pins list. " + output_detail.DETAIL_NOTE}),
                   "grid": grid,
                   "snapped": snapped_refs,
-                  "stale_instance_symbols": _stale_instance_refs(path, before_uuids),
+                  **output_detail.listing("stale_instance_symbols", _stale_instance_refs(path, before_uuids), detail),
                   "instance_data": instance_data,
                   "grid_note": "Positions are NOT snapped to the grid unless a spec says \"snap\": true; "
                                "off_grid_pins lists the pin numbers whose point is off the grid. "
@@ -4099,11 +4101,16 @@ def build(mcp: MCPServer) -> list[str]:
         length_inside, pin, page_mm, frame_margin_mm, over_frame_mm, over_paper_mm, covered_fraction, dnp), truncated, skipped
         (symbols whose library geometry is not in the sheet file, and outside_page gaps with a reason)
         and sheets_read. Refuses with invalid_spec, file_not_found, parent_not_in_tree, root_not_found or a
-        missing, unparseable or cyclic sheet (sheet_tree_incomplete).
+        missing, unparseable or cyclic sheet (sheet_tree_incomplete). unreferenced_sheets leaves out sheet files inside
+        folders whose name starts with a dot (editor backups such as .history); the other tools still list them.
         """
         from boardproof import sheet_overlaps
 
-        return sheet_overlaps.find_overlaps(sch_path, kinds, root_sch, max_findings)
+        result = sheet_overlaps.find_overlaps(sch_path, kinds, root_sch, max_findings)
+        if "unreferenced_sheets" in result:  # report only: dot folders (.history) hold editor backups (issue 338)
+            result["unreferenced_sheets"] = [r for r in result["unreferenced_sheets"]
+                                             if not any(p.startswith(".") for p in r.split("/")[:-1])]
+        return result
 
     @_read_only
     def check_connectivity(sch_path: str) -> dict:
