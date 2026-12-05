@@ -1505,7 +1505,7 @@ def build(mcp: MCPServer) -> list[str]:
         Library fields (issue 162): like a symbol placed by hand in KiCad, each new instance takes over every
         field of its library symbol -- Footprint, Datasheet, Description, LCSC and any custom field -- with the
         library's hidden state, and the library's Value unless the spec gives `value`. A field the library
-        lacks stays absent. Overrides win: `footprint` (as before) and `properties`, an object
+        lacks stays absent. ki_keywords and ki_fp_filters stay in the library symbol, as in KiCad (issue 342). Overrides win: `footprint` (as before) and `properties`, an object
         {field name: text | {value, hidden}} that sets or adds fields (a field the library lacks is added
         hidden unless "hidden": false; Reference, Value and a name with edge white space are refused as
         invalid_spec; giving the footprint in both `footprint` and `properties` is refused; units of one
@@ -3476,7 +3476,8 @@ def build(mcp: MCPServer) -> list[str]:
         pin that has no number). library_fields (default false, issue 162): true also takes over every field
         of the new library symbol like KiCad's Change Symbol with fields updated (Footprint, Datasheet,
         Description, LCSC and any custom field, with the library's hidden state; Reference and Value are
-        never touched, a field only the old symbol has stays); the default keeps the symbol's own field
+        never touched, a field only the old symbol has stays; ki_keywords and ki_fp_filters stay in the library symbol, as in
+        KiCad (issue 342)); the default keeps the symbol's own field
         texts, so a Footprint you assigned survives. The netlist after the change must carry the adopted
         fields, else the call is refused as a failed write check and the sheet stays unchanged; library_fields_taken in the result lists them per symbol. A part with several units placed on the sheet is refused
         (multi_unit_symbol); so is a unit the new symbol does not have (unit_missing).
@@ -3925,6 +3926,12 @@ def build(mcp: MCPServer) -> list[str]:
         multi_unit_note), so fill the field on every unit. Totals:
         placed_symbols, checked, symbols_with_gaps, gap_count and no_gaps (true when no symbol has a gap). Nothing is truncated: every
         symbol with a gap is listed.
+
+        library_only_fields (issue 342, with library_only_fields_count): every checked symbol whose instance carries a
+        ki_fp_filters field ({reference, uuid, unit, lib_id, sheet, field, fix}). KiCad keeps it in the library symbol; as an
+        instance field it reaches the netlist and the schematic-parity DRC reports it missing on the footprint, which no board
+        can satisfy. fix is the set_properties call that removes it. It does not count as a gap. A multi-unit part gives one row
+        per unit, each with the same fix; that one call by reference clears the field on every unit.
 
         Not checked, and listed apart under skipped with a count each (the first matching reason): power
         (a power symbol, or a reference starting with #), off_board (marked not on board) and dnp (marked do

@@ -158,6 +158,7 @@ def check_symbol_fields(sch_path: str, required_fields: Any = None, root_sch: st
         sheets: list[dict[str, Any]] = []
         skipped: dict[str, list[dict[str, Any]]] = {reason: [] for reason in _SKIP_ORDER}
         placed = 0
+        library_only: list[dict[str, Any]] = []
         for rel, rows in _walk(tree):
             version = _file_version(rows[0].parsed) if rows else None
             entry: dict[str, Any] = {"sheet": rel, "file_version": version, "checked": 0, "symbols_with_gaps": 0, "symbols": [], "folded": []}
@@ -177,6 +178,9 @@ def check_symbol_fields(sch_path: str, required_fields: Any = None, root_sch: st
                     skipped[why].append(head)
                     continue
                 props = _props(symbol)
+                if "ki_fp_filters" in props:  # issue 342: exported into the netlist, a parity finding no board can satisfy
+                    library_only.append({**head, "field": "ki_fp_filters",
+                                         "fix": {"tool": "set_properties", "items": [{"reference": refs[0], "remove": ["ki_fp_filters"]}]}})
                 entry["checked"] += 1
                 gaps = []
                 for name in required:
@@ -216,6 +220,7 @@ def check_symbol_fields(sch_path: str, required_fields: Any = None, root_sch: st
             "folded_count": sum(len(e["folded"]) for e in sheets), "multi_unit_note": _MULTI_UNIT_NOTE, "included": sorted(included),
             "gap_count": sum(len(s["gaps"]) for e in sheets for s in e["symbols"]),
             "sheets": sheets,
+            "library_only_fields": library_only, "library_only_fields_count": len(library_only),
             "skipped": skipped, "skipped_counts": {reason: len(rows) for reason, rows in skipped.items()},
             "skipped_note": "power symbols, off-board symbols and DNP symbols are not checked; each is listed under skipped by its first matching reason (power, off_board, dnp), and a symbol node with no lib_id is listed under no_lib_id",
             **{k: v for k, v in tree.report().items() if k != "sheets"},

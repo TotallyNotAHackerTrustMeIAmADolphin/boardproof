@@ -2096,17 +2096,24 @@ def library_hidden(prop: SExp) -> bool:
     return False
 
 
+# KiCad's parser reads these library properties into the symbol's keywords and footprint filters, not into fields, so a
+# symbol placed in KiCad never carries them (issue 342; SCH_IO_KICAD_SEXPR_PARSER::parseProperty).
+LIBRARY_ONLY_FIELDS = ("ki_keywords", "ki_fp_filters")
+
+
 def library_fields(entry: SExp) -> list[tuple[str, str, bool]]:
-    """``(name, value, hidden)`` of every property of an embedded library symbol except Reference and Value, in file order."""
+    """``(name, value, hidden)`` of every property of an embedded library symbol except Reference, Value and the
+    library-only ki_keywords and ki_fp_filters, in file order."""
     return [(p.get_string(0), p.get_string(1) or "", library_hidden(p)) for p in _kids(entry, "property")
-            if p.get_string(0) not in ("Reference", "Value")]
+            if p.get_string(0) not in ("Reference", "Value", *LIBRARY_ONLY_FIELDS)]
 
 
 def take_library_fields(node: SExp, entry: SExp, skip: frozenset[str] = frozenset()) -> dict[str, str]:
     """Copy every library field (Footprint, Datasheet, Description, LCSC and any custom one) from the embedded library
     symbol ``entry`` into the placed symbol ``node`` as KiCad does when it places a symbol (issue 162): the value and
     the hidden state of the library field; a field the instance lacks is added, one it has is overwritten; names in
-    ``skip`` are left alone; Reference and Value are never touched; a field the library lacks is neither added nor
+    ``skip`` are left alone; Reference and Value are never touched; ki_keywords and ki_fp_filters stay in the library
+    symbol, as in KiCad (issue 342); a field the library lacks is neither added nor
     removed. Returns name -> value of the fields written."""
     done: dict[str, str] = {}
     for name, value, hidden in library_fields(entry):
