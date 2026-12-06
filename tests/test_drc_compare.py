@@ -31,10 +31,11 @@ def v(kind: str, *items: dict) -> dict:
     return {"type": kind, "severity": "error", "description": kind, "items": list(items)}
 
 
-def run(violations=(), unconnected=(), rules=RULES, status="complete", severity_all=True) -> dict:
+def run(violations=(), unconnected=(), rules=RULES, status="complete", severity_all=True, all_track_errors=True) -> dict:
     return {
         "status": status,
         "severity_all": severity_all,
+        "all_track_errors": all_track_errors,
         "violations": list(violations),
         "unconnected_items": list(unconnected),
         "design_rules": copy.deepcopy(rules),
@@ -170,6 +171,20 @@ def test_runs_with_different_severity_all_are_incomplete() -> None:
     del b["severity_all"]
     assert drc_compare.compare_drc_results(b, run([CLR]))["status"] == "incomplete"
     assert drc_compare.compare_drc_results(b, copy.deepcopy(b))["status"] == "incomplete"
+
+
+def test_runs_in_different_drc_modes_are_incomplete() -> None:
+    r = drc_compare.compare_drc_results(run([CLR], all_track_errors=False), run([CLR]))
+    assert r["status"] == "incomplete" and any("all_track_errors" in s for s in r["incomplete_reasons"])
+
+
+def test_a_run_without_its_drc_mode_is_incomplete() -> None:
+    # issue 369: a result from before #330 records no mode; it is unknown, never guessed as first-error mode
+    b = run([CLR])
+    del b["all_track_errors"]
+    for pair in ((b, run([CLR])), (run([CLR]), b), (b, copy.deepcopy(b))):
+        r = drc_compare.compare_drc_results(*pair)
+        assert r["status"] == "incomplete" and any("all_track_errors" in s for s in r["incomplete_reasons"])
 
 
 def test_positions_match_to_a_ten_thousandth_mm_only() -> None:

@@ -82,6 +82,7 @@ async def test_pcb_run_drc_returns_structured_violations(mcp: MCPServer) -> None
     assert out["unconnected_items"], "unrouted fixture board is expected to have unconnected items"
     # issue 311: compare_drc_results needs these to tell whether two runs are comparable
     assert out["severity_all"] is True
+    assert out["all_track_errors"] is True
     digest = out["design_rules"]["rules_digest"]
     assert isinstance(digest, str) and len(digest) == 64
 

@@ -381,7 +381,8 @@ def build(mcp: MCPServer) -> list[str]:
         if not path.is_file():
             return _incomplete(f"file not found: {pcb_path}")
         try:
-            report = kicad_cli.run_drc(path, severity_all=severity_all)
+            all_track_errors = True  # recorded below; compare_drc_results checks it (issue 369)
+            report = kicad_cli.run_drc(path, severity_all=severity_all, all_track_errors=all_track_errors)
         except Exception as exc:  # noqa: BLE001 - deliberately broad: evidence-gated verdict
             return _incomplete(f"DRC could not complete: {exc}")
         violations = report.get("violations", [])
@@ -399,6 +400,7 @@ def build(mcp: MCPServer) -> list[str]:
         result = {
             "status": "complete",
             "severity_all": severity_all,
+            "all_track_errors": all_track_errors,
             "kicad_version": report.get("kicad_version"),
             "violation_count": len(violations),
             "violations": labelled,
@@ -1484,11 +1486,12 @@ def build(mcp: MCPServer) -> list[str]:
         findings that are gone; a moved or reworded finding reads as new plus resolved. lines is one tab-separated line per
         finding, sorted, for diffing. The runs are comparable only with the same design_rules.rules_digest (a sha256 of the
         .kicad_pro rule severities, exclusions, constraints and net settings with netclasses and their assignments, the
-        .kicad_dru text and the checks the DRC ignored; file paths are not in it) and the same severity_all. Status:
+        .kicad_dru text and the checks the DRC ignored; file paths are not in it), the same severity_all and the same all_track_errors (the DRC mode; a result without it,
+        from before that field existed, counts as unknown). Status:
         findings (at least one new; read summary.coverage_complete and incomplete_reasons), none_found (nothing new and every
         finding was read), incomplete (a violations or unconnected_items list missing, or nothing new but: a run has another
         status than the DRC tool's success status, a run names no project file, its design rules were read only partly or it
-        has no rules_digest, the digests or severity_all differ, or an entry was unreadable: never none_found). Runs no DRC
+        has no rules_digest, a run states no all_track_errors, the digests, severity_all or all_track_errors differ, or an entry was unreadable: never none_found). Runs no DRC
         and reads no file. Not a verdict on the board and not verify_board. Refusals: status error with a reason.
         """
         from boardproof import drc_compare

@@ -6,7 +6,8 @@ sorted list of its items' (description, x, y) agree; uuids are left out because 
 Matching is one to one. A finding whose key cannot be read counts as new, never as existing (P9).
 
 The two runs are comparable only when both carry the same ``rules_digest`` (see ``rules_digest``, which pcb_run_drc
-puts into its design_rules) and the same severity_all.
+puts into its design_rules), the same severity_all and the same DRC mode ``all_track_errors`` (issue 369). A result that
+records no mode (one stored before #330) counts as unknown, never as first-error mode.
 """
 
 from __future__ import annotations
@@ -84,6 +85,8 @@ def compare_drc_results(baseline: dict, current: dict) -> dict:
             reasons.append(f"{name} DRC run is not complete (status {run.get('status')!r})")
         if not isinstance(run.get("severity_all"), bool):
             reasons.append(f"{name} DRC run does not state its severity_all")
+        if not isinstance(run.get("all_track_errors"), bool):
+            reasons.append(f"{name} DRC run does not state its DRC mode (all_track_errors): unknown, not first-error")
         rules = run.get("design_rules")
         rules = rules if isinstance(rules, dict) else {}
         if not rules.get("project_file"):
@@ -97,6 +100,8 @@ def compare_drc_results(baseline: dict, current: dict) -> dict:
         reasons.append("the two DRC runs used other design rules (rules_digest differs)")
     if baseline.get("severity_all") != current.get("severity_all"):
         reasons.append("the two DRC runs differ in severity_all")
+    if baseline.get("all_track_errors") != current.get("all_track_errors"):
+        reasons.append("the two DRC runs used other DRC modes (all_track_errors differs)")
 
     pool: Counter = Counter()
     for section, entry in base:
