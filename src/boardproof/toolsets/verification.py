@@ -606,8 +606,12 @@ def build(mcp: MCPServer) -> list[str]:
         different footprints (KiCad's `silk_overlap`), read from the raw
         silk shapes with their stroke widths, at the board setup
         `min_silk_clearance` (0 when unset): each overlap names the two
-        footprints, the silk layer and the two item uuids. Silk text,
-        board-level silk, bezier curves and shapes it cannot read are listed
+        footprints, the silk layer and the two item uuids. Footprint silk
+        text is measured as a box larger than its glyphs, so a pair with
+        text (`over_approximated: true`) may be one KiCad does not report.
+        Text it cannot measure (variables other than ${REFERENCE}, TrueType
+        faces, no thickness), board-level silk, bezier curves and shapes it
+        cannot read are listed
         in `not_checked` (status `partial`), never counted as clear. A pair
         with an arc or circle is reported only when its gap is short of the
         limit by more than 0.5 um (the arc is compared as a polyline).

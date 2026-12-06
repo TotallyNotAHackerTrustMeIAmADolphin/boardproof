@@ -48,6 +48,11 @@ def _board(tmp_path: Path, name: str, footprints: list[str]) -> Path:
     pcb = tmp_path / f"{name}.kicad_pcb"
     shutil.copy(FIXTURE, pcb)
     root = write_layer.load(pcb)
+    # issue 351: the fixture's own silk references sit among the test shapes, and a text is measured as an
+    # over-approximating box; they are dropped (through the write layer) so each test compares only its shapes
+    for fp in [c for c in root.children if not c.is_atom and c.name == "footprint"]:
+        for text in [c for c in fp.children if not c.is_atom and c.name == "fp_text" and silk_overlap._layer(c) in silk_overlap.SILK]:
+            fp.remove(text)
     for text in footprints:
         root.append(parse_string(text))
     write_layer.save(root, pcb)
@@ -203,7 +208,7 @@ def test_filled_poly_containing_a_line_overlaps(tmp_path):
     assert _pairs(silk_overlap.find_overlaps(pcb, 0.0)) == {frozenset({_uid("p1"), _uid("p2")})} == _kicad_pairs(pcb)
 
 
-def test_silk_text_and_unreadable_shapes_are_reported_not_checked(tmp_path, monkeypatch):
+def test_unreadable_shapes_are_reported_not_checked_and_text_is_measured(tmp_path, monkeypatch):
     text = (f'(fp_text user "X" (at 0 0 0) (layer "{{layer}}") (uuid "{_uid("t1")}")'
             " (effects (font (size 1 1) (thickness 0.15))))")
     pcb = _board(tmp_path, "text", [_fp("S1", (145, 85, 0), "front", [text, _line("u1", (0, 0), (1, 0))])])
@@ -218,7 +223,7 @@ def test_silk_text_and_unreadable_shapes_are_reported_not_checked(tmp_path, monk
     result = silk_overlap.find_overlaps(pcb, 0.0)
     assert result["status"] == "partial"
     listed = {(n["footprint"], n["kind"]) for n in result["not_checked"]}
-    assert {("S1", "fp_text"), ("S1", "fp_line")} <= listed
+    assert ("S1", "fp_line") in listed and ("S1", "fp_text") not in listed  # issue 351: text is measured
 
 
 def test_hidden_text_is_not_listed(tmp_path):
@@ -321,3 +326,111 @@ def test_a_shape_without_a_finite_box_pairs_with_every_shape():
 def test_prefilter_keeps_boxes_within_the_clearance_only():
     shapes = [{"box": (0, 0, 1, 1)}, {"box": (1.5, 0, 2, 1)}, {"box": (2.6, 0, 4, 1)}, {"box": (5, 0, 6, 1)}]
     assert silk_overlap._candidate_pairs(shapes, 0.6) == [(0, 1), (1, 2)]
+
+
+# --- issue 351: footprint silk text, measured as an over-approximating box ---------------------------
+
+
+def _text(tag: str, value: str, at: tuple, extra: str = "", font: str = "(size 1 1) (thickness 0.15)") -> str:
+    return (f'(fp_text user "{value}" (at {at[0]} {at[1]} {at[2]}) (layer "{{layer}}") (uuid "{_uid(tag)}")'
+            f" (effects (font {font}){extra}))")
+
+
+@pytest.mark.parametrize(("text_angle", "kicad_hits"), [(0, True), (90, False)])
+def test_text_angle_is_board_absolute_and_matches_kicad(tmp_path, text_angle, kicad_hits):
+    # S1 is rotated 90; its text is stored with a board-absolute angle. At 0 the text runs along board x
+    # and crosses S2's vertical line 3 mm right of the anchor (145, 85); at 90 it runs along y and clears it.
+    pcb = _board(tmp_path, f"angle{text_angle}", [
+        _fp("S1", (145, 85, 90), "front", [_text("t1", "WWWWWWWW", (0, 0, text_angle))]),
+        _fp("S2", (148, 87, 0), "front", [_line("l2", (0, -4), (0, 0))]),
+    ])
+    result = silk_overlap.find_overlaps(pcb, 0.0)
+    want = {frozenset({_uid("t1"), _uid("l2")})} if kicad_hits else set()
+    assert _pairs(result) == want == _kicad_pairs(pcb)
+    assert all(o["over_approximated"] for o in result["overlaps"])
+
+
+def test_text_far_from_other_silk_reports_none_and_kicad_agrees(tmp_path):
+    pcb = _board(tmp_path, "textclear", [
+        _fp("S1", (145, 85, 0), "front", [_text("t1", "R1", (0, 0, 0))]),
+        _fp("S2", (150, 85, 0), "front", [_line("l2", (0, -1), (0, 1))]),
+    ])
+    result = silk_overlap.find_overlaps(pcb, 0.0)
+    assert result["overlaps"] == [] and _kicad_pairs(pcb) == set()
+    assert ("S1", "fp_text") not in {(n["footprint"], n["kind"]) for n in result["not_checked"]}
+
+
+def test_text_on_the_other_side_is_not_compared(tmp_path):
+    pcb = _board(tmp_path, "textside", [
+        _fp("S1", (145, 85, 0), "back", [_text("t1", "R1", (0, 0, 0), " (justify mirror)")]),
+        _fp("S2", (145, 85, 0), "front", [_line("l2", (-1, 0), (1, 0))]),
+    ])
+    assert silk_overlap.find_overlaps(pcb, 0.0)["overlaps"] == [] and _kicad_pairs(pcb) == set()
+
+
+@pytest.mark.parametrize(("value", "font", "why"), [
+    ("${{VALUE}}", "(size 1 1) (thickness 0.15)", "variable"),
+    ("X", '(face "Arial") (size 1 1) (thickness 0.15)', "TrueType"),
+    ("X", "(size 1 1)", "thickness"),
+])
+def test_unmeasurable_text_is_not_checked(tmp_path, value, font, why):
+    pcb = _board(tmp_path, "unmeasured", [
+        _fp("S1", (145, 85, 0), "front", [_text("t1", value, (0, 0, 0), font=font)]),
+        _fp("S2", (145, 85, 0), "front", [_line("l2", (-1, 0), (1, 0))]),
+    ])
+    result = silk_overlap.find_overlaps(pcb, 0.0)
+    assert result["status"] == "partial" and result["overlaps"] == []
+    assert [n for n in result["not_checked"] if n["footprint"] == "S1" and why in n["reason"]]
+
+
+def test_reference_variable_expands_to_the_reference():
+    node = parse_string('(fp_text user "${REFERENCE}" (at 0 0 0) (layer "F.SilkS")'
+                        " (effects (font (size 1 1) (thickness 0.2))))")
+    corners, angle, half = silk_overlap._text_outline(node, "R12")
+    assert (corners[2], angle, half) == ((3 * 1.37 / 2, 1.91 / 2), 0.0, 0.1)
+
+
+def test_justified_text_box_spans_both_sides():
+    """Left/right and top/bottom may be flipped by mirroring or keep-upright: the box covers both sides."""
+    node = parse_string('(fp_text user "AB" (at 0 0 0) (layer "F.SilkS")'
+                        " (effects (font (size 1 1) (thickness 0.2)) (justify left bottom mirror)))")
+    assert silk_overlap._text_outline(node, "S1")[0][2] == (2 * 1.37, 1.91)
+
+
+def _extent(value: str, font: str = "(size 1 1) (thickness 0.01)") -> tuple[float, float]:
+    """The text box's half-width and half-height, stroke included, for centred text of 1 mm."""
+    node = parse_string(f'(fp_text user "{value}" (at 0 0 0) (layer "F.SilkS") (effects (font {font})))')
+    corners, _, half = silk_overlap._text_outline(node, "S1")
+    return corners[2][0] + half, corners[2][1] + half
+
+
+# Figures KiCad 10's pcbnew draws (review of issue 351, measured with KiCad's bundled Python).
+@pytest.mark.parametrize(("value", "half_width"), [("mmmmmmmmmm", 12.923 / 2), ("m", 0.643), ("@@@@@@@@@@", 12.476 / 2)])
+def test_text_box_covers_the_widest_glyphs_kicad_draws(value, half_width):
+    assert _extent(value)[0] >= half_width
+
+
+def test_text_box_scales_with_line_spacing():
+    value = "A\\nB\\nC"
+    assert _extent(value, "(size 1 1) (thickness 0.01) (line_spacing 3)")[1] * 2 >= 10.99
+    assert _extent(value, "(size 1 1) (thickness 0.01) (line_spacing 3)")[1] > _extent(value)[1]
+
+
+@pytest.mark.parametrize("spacing", ["0", "-1", "abc"])
+def test_unreadable_line_spacing_is_not_measured(spacing):
+    with pytest.raises((ValueError, raw_geometry.RawGeometryError)):
+        _extent("A", f"(size 1 1) (thickness 0.1) (line_spacing {spacing})")
+
+
+def test_text_box_is_measured_by_its_corners():
+    node = parse_string('(fp_text_box "AB" (start 0 0) (end 4 2) (layer "F.SilkS")'
+                        " (effects (font (size 1 1) (thickness 0.15))))")
+    assert silk_overlap._text_outline(node, "S1") == ([(0, 0), (4, 0), (4, 2), (0, 2)], 0.0, 0.0)
+
+
+def test_cm5_minima_text_overlap_found_as_kicad_reports_it(kicad_demos_dir):
+    """kicad-cli 10.0.7 reports one silk_overlap with a text item on cm5_minima: the reference field of
+    kibuzzard-67795592 against a polygon of kibuzzard-67EBAC4C on B.SilkS."""
+    result = silk_overlap.find_overlaps(kicad_demos_dir / "cm5_minima" / "CM5_MINIMA_3.kicad_pcb", 0.0)
+    assert frozenset({"81af470a-276f-4ca2-a8b1-3fcbef9f4bc2", "ee92ab5d-e84d-4027-aeee-0ea26da54e87"}) in _pairs(result)
+    assert not [n for n in result["not_checked"] if n["kind"] in ("fp_text", "property")]
