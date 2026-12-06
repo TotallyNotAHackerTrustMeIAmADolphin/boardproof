@@ -6,11 +6,11 @@ The .kicad_dru texts here are written under tmp_path, the one tolerated hand-wri
 from __future__ import annotations
 
 import shutil
-import subprocess
 
 import pytest
 
 from boardproof import dru_diff
+from tests._hermetic_git import apply_hermetic_env, run_git
 
 # The downstream case: a mains-to-SELV rule lowered from 8.0 to 2.5 mm (clearance and creepage) next to an
 # intended change of another rule.
@@ -117,18 +117,13 @@ def test_file_against_file(tmp_path):
 
 
 @pytest.fixture
-def isolated_git(tmp_path, monkeypatch):
-    """The user's git config (hooks, signing, templates) never reaches the test repository."""
-    home = tmp_path / "home"
-    home.mkdir()
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(home))
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
+def isolated_git(monkeypatch):
+    """The user's git config (hooks, signing, templates) never reaches the test or the tool's own git call."""
+    apply_hermetic_env(monkeypatch, identity=True)
 
 
 def _git(cwd, *args):
-    subprocess.run(["git", "-c", "commit.gpgsign=false", *args], cwd=cwd, check=True, capture_output=True)
+    run_git(*args, cwd=cwd)
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
@@ -139,7 +134,7 @@ def test_file_against_a_git_revision(tmp_path, isolated_git):
     dru = repo / "hw" / "b.kicad_dru"
     dru.write_text(OLD, encoding="utf-8")
     _git(repo, "add", ".")
-    _git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "x")
+    _git(repo, "commit", "-qm", "x")
     dru.write_text(NEW, encoding="utf-8")
     r = dru_diff.compare_custom_rules(str(dru), git_revision="HEAD")
     assert r["loosened_rules"] == ["mains_selv"] and r["old_source"] == "HEAD:hw/b.kicad_dru"
