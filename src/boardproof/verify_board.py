@@ -236,7 +236,8 @@ def _ignored_keys(report: dict) -> list[str]:
 def snapshot_rules(pcb_path: str | Path, *, drc: _Drc | None = None) -> dict:
     """Pin the rule settings a board is graded against (one DRC run for ``ignored_checks``)."""
     pcb_path = Path(pcb_path)
-    run_drc = drc or kicad_cli.run_drc
+    # all_track_errors off: only ignored_checks is read, and the flag costs run time (issue 330).
+    run_drc = drc or functools.partial(kicad_cli.run_drc, all_track_errors=False)
     with _graded_copy(pcb_path) as board:
         # No refill: ignored_checks is a rule setting a zone fill cannot change (issue 323).
         report = run_drc(board, refill_zones=False, schematic_parity=False)
