@@ -220,19 +220,20 @@ def _uuid(node: Any) -> str:
     return _atom(found[0], 0) if found else ""
 
 
-def netlist_components(root: str | Path) -> list[dict[str, Any]]:
+def netlist_components(root: str | Path, timeout: float | None = None) -> list[dict[str, Any]]:
     """Components of ``kicad-cli sch export netlist`` of the root sheet, read from the raw
     S-expression: ``ref``, ``value``, ``footprint``, ``datasheet``, ``description``,
     ``lib_id``, ``fields`` (name -> value) and ``properties`` (name -> value; KiCad marks
     ``dnp``, ``exclude_from_bom`` and ``exclude_from_board`` this way). kicad-cli walks the
-    tree itself, from the root, one component per placed instance."""
+    tree itself, from the root, one component per placed instance. ``timeout``: the export's
+    limit in seconds (default: kicad_cli's)."""
     import tempfile
 
 
     from boardproof import kicad_cli
 
     with tempfile.TemporaryDirectory(prefix="boardproof-netlist-") as tmp:
-        out = kicad_cli.export_netlist(root, Path(tmp) / "netlist.net")
+        out = kicad_cli.export_netlist(root, Path(tmp) / "netlist.net", timeout)
         parsed = write_layer.load(out)
 
     def text(node: Any, tag: str) -> str:

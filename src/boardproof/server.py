@@ -71,6 +71,7 @@ def build_server() -> MCPServer:
         parity_reason: str | None = None,
         baseline: dict | None = None,
         detail: bool = False,
+        time_limit_s: int | None = None,
     ) -> dict:
         """The acceptance gate. Grades a board with real kicad-cli (a first kicad-cli run that refills a copy and saves it to compare the stored zone fill, then three
         refilled DRC runs, union of errors) and returns PASS, FAIL or INCOMPLETE plus the COMPLETE per-net unconnected list
@@ -107,7 +108,11 @@ def build_server() -> MCPServer:
         board for the findings' labels after the last run (25 s on jetson, no notification). Before the first run it sends a progress notification with the plan (number of
         runs, board size), then one per run (run n of m, finished or failed, seconds; after run 1 an
         estimate of the rest); the same lines are in `progress`
-        (progress.callback_error: why sending a notification raised, if it did). They never change the verdict."""
+        (progress.callback_error: why sending a notification raised, if it did). They never change the verdict.
+        time_limit_s: the limit of each kicad-cli run, the refill included: default and minimum 900 s,
+        maximum 3600 s; a value outside is clamped and a note says so. progress.time_limit_s echoes it and
+        progress.runs gives each run's seconds. A run that hits the limit makes the verdict INCOMPLETE;
+        a larger limit checks nothing less."""
         import anyio
         import anyio.from_thread
 
@@ -123,7 +128,8 @@ def build_server() -> MCPServer:
         def grade() -> tuple[dict, object]:
             snapshot = gate_state.begin_grading(pcb_path)  # before grading, never after
             result = gate.verify_board(
-                pcb_path, parity=parity, parity_reason=parity_reason, baseline=baseline, progress=tell
+                pcb_path, parity=parity, parity_reason=parity_reason, baseline=baseline, progress=tell,
+                time_limit_s=time_limit_s,
             )
             gate_state.record_verdict(pcb_path, result["verdict"], snapshot)
             return result, snapshot

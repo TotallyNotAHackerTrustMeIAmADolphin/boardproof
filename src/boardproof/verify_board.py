@@ -9,8 +9,10 @@ tampering (a downgrade leaves no trace in the report itself).
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
+import math
 import re
 import shutil
 import tempfile
@@ -575,7 +577,9 @@ def _units(units: set[str]) -> str:
     return ("unit " if len(ordered) == 1 else "units ") + ", ".join(ordered)
 
 
-def _netlist_count_problems(root_sheet: Path, notes: list[str] | None = None) -> list[str]:
+def _netlist_count_problems(
+    root_sheet: Path, notes: list[str] | None = None, timeout: float | None = None
+) -> list[str]:
     """Why kicad-cli's netlist of ``root_sheet`` cannot stand for the sheet tree, or ``[]``.
 
     KiCad leaves a sub-sheet it cannot read out of the design with exit 0 (a raw line break
@@ -599,7 +603,7 @@ def _netlist_count_problems(root_sheet: Path, notes: list[str] | None = None) ->
                 "the netlist parity compares against cannot be verified"
             ]
         records = sheet_tree.placed_instances(tree, on_board_only=True)
-        components = sheet_tree.netlist_components(root_sheet)
+        components = sheet_tree.netlist_components(root_sheet, timeout)
         disagreement = sheet_tree.netlist_disagreement(tree, [c["ref"] for c in components])
     except Exception as exc:  # noqa: BLE001 - the guard fails closed, never raises
         return [
@@ -665,11 +669,11 @@ def _netlist_count_problems(root_sheet: Path, notes: list[str] | None = None) ->
             "against a truncated netlist" + (": " + "; ".join(detail) if detail else "")
         )
     problems.extend(f"{_GUARD}: {p}" for p in disagreement)
-    problems.extend(_sheet_load_problems(tree))
+    problems.extend(_sheet_load_problems(tree, timeout))
     return problems
 
 
-def _sheet_load_problems(tree: Any) -> list[str]:
+def _sheet_load_problems(tree: Any, timeout: float | None = None) -> list[str]:
     """Sub-sheets ``kicad-cli sch upgrade`` cannot load on their own.
 
     A truncated sub-sheet can keep its parts (the fault after the last symbol) and so the
@@ -686,7 +690,7 @@ def _sheet_load_problems(tree: Any) -> list[str]:
             continue
         label = tree.rel(sheet)
         try:
-            proc = kicad_cli.upgrade_schematic(sheet)
+            proc = kicad_cli.upgrade_schematic(sheet, timeout)
         except Exception as exc:  # noqa: BLE001 - fail closed
             problems.append(
                 f"{_GUARD}: sheet {label} could not be load-checked ({type(exc).__name__}: {exc})"
@@ -869,9 +873,9 @@ FILL_COMPARISON_NOT_CHECKED = (
 _Refill = Callable[[Path], None]
 
 
-def kicad_refill_in_place(pcb_path: Path) -> None:
+def kicad_refill_in_place(pcb_path: Path, timeout: float | None = None) -> None:
     """Refill every zone of the SCRATCH copy ``pcb_path`` and save it there (kicad-cli)."""
-    kicad_cli.refill_and_save(pcb_path)
+    kicad_cli.refill_and_save(pcb_path, timeout)
 
 
 def _fill_geometry(zone: Any) -> dict[str, dict[str, Any]]:
@@ -1131,6 +1135,7 @@ def verify_board(
     drc: _Drc | None = None,
     refill: _Refill | None = None,
     progress: Callable[[str], None] | None = None,
+    time_limit_s: float | None = None,
 ) -> dict[str, Any]:
     """Grade a board against the acceptance gate.
 
@@ -1149,8 +1154,35 @@ def verify_board(
     never changes the verdict. ``progress`` receives the plan before the first ``kicad-cli`` run
     and one line per run (issue 323); the same lines are in ``result["progress"]``, whose ``callback_error`` holds the first
     exception the callback raised (later lines are then not sent). Reporting only.
+    ``time_limit_s`` is the limit of each kicad-cli run, the refill included (issue 362): default
+    and minimum ``kicad_cli._TIMEOUT_SECONDS``, maximum ``kicad_cli.MAX_TIMEOUT_SECONDS``; a value
+    outside is clamped with a note. ``progress["time_limit_s"]`` echoes the limit used. A run that
+    hits it is INCOMPLETE as before: the limit never changes what the verdict checks.
     """
-    return _verify_board(pcb_path, parity, parity_reason, baseline, drc, refill, _Progress(progress))
+    limit, note = time_limit(time_limit_s)
+    record = _Progress(progress)
+    record.record["time_limit_s"] = limit
+    if refill is kicad_refill_in_place or (refill is None and drc is None):
+        refill = functools.partial(kicad_refill_in_place, timeout=limit)
+    if drc is None:
+        drc = functools.partial(kicad_cli.run_drc, timeout=limit)
+    result = _verify_board(pcb_path, parity, parity_reason, baseline, drc, refill, record)
+    if note:
+        result["notes"] = [note, *result.get("notes", [])]
+    return result
+
+
+def time_limit(requested: float | None) -> tuple[float, str | None]:
+    """The per-run limit in seconds within the bounds, and a note when ``requested`` was clamped."""
+    low, high = kicad_cli._TIMEOUT_SECONDS, kicad_cli.MAX_TIMEOUT_SECONDS  # noqa: SLF001 - the default is the floor
+    if requested is None:
+        return low, None
+    if not math.isfinite(requested):
+        return low, f"time_limit_s {requested} is not a number of seconds: the default {low} s is used"
+    used = min(max(float(requested), low), high)
+    if used == requested:
+        return used, None
+    return used, f"time_limit_s {requested} is outside {low} to {high} s: clamped to {used:g} s"
 
 
 class _Progress:
@@ -1217,13 +1249,11 @@ def _verify_board(
     progress: _Progress,
 ) -> dict[str, Any]:
     pcb_path = Path(pcb_path)
-    run_drc = progress.timed("DRC with zone refill", drc or kicad_cli.run_drc)
+    run_drc = progress.timed("DRC with zone refill", drc)
     check_parity, incomplete_reasons = _check_parity(pcb_path, parity, parity_reason)
     notes: list[str] = []  # informational: never a reason, never changes the verdict
     stored_fill = stored_fill_report(pcb_path)
     notes.extend(f"stored fill: {problem}" for problem in stored_fill["problems"])
-    if refill is None and drc is None:
-        refill = kicad_refill_in_place
     progress.plan(GATE_RUNS + _refill_runs(stored_fill, refill), pcb_path)
     if refill is not None:
         refill = progress.timed("refill to compare the stored fill", refill)
@@ -1246,7 +1276,9 @@ def _verify_board(
                 # On the graded copy: the files the parity runs read. A failure is a reason,
                 # never an exception that would discard the evidence of the runs.
                 try:
-                    incomplete_reasons.extend(_netlist_count_problems(board.with_suffix(".kicad_sch"), notes))
+                    incomplete_reasons.extend(_netlist_count_problems(
+                        board.with_suffix(".kicad_sch"), notes, progress.record["time_limit_s"]
+                    ))
                 except Exception as exc:  # noqa: BLE001 - fail closed
                     incomplete_reasons.append(f"{_GUARD} could not run ({type(exc).__name__}: {exc})")
         if not reports:

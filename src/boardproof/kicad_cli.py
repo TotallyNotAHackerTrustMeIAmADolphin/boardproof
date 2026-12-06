@@ -98,7 +98,7 @@ def ensure_kicad_cli_on_path() -> Path:
 
 
 _TIMEOUT_SECONDS = 900
-REFILL_TIMEOUT_SECONDS = 300  # the stored-fill comparison's refill: a failure is only a note
+MAX_TIMEOUT_SECONDS = 3600  # the largest per-run limit a verify_board caller may set (issue 362)
 
 
 def _run(args: list[str], timeout: float | None = None) -> subprocess.CompletedProcess[str]:
@@ -162,6 +162,7 @@ def run_drc(
     refill_zones: bool = False,
     schematic_parity: bool = False,
     all_track_errors: bool = False,
+    timeout: float | None = None,
 ) -> dict:
     """Run ``kicad-cli pcb drc --format json`` and return the parsed report.
 
@@ -170,6 +171,7 @@ def run_drc(
 
     ``refill_zones`` fills zones in memory before checking (the input file is
     never modified: ``--save-board`` is deliberately never passed).
+    ``timeout``: the run's limit in seconds (default ``_TIMEOUT_SECONDS``).
     """
     extra = (
         *(("--refill-zones",) if refill_zones else ()),
@@ -185,13 +187,15 @@ def run_drc(
         # No --exit-code-violations is passed, so a healthy run always exits 0;
         # anything else (1-4) is a crash that must not read as a clean report.
         ok_exit_codes=(0,),
+        timeout=timeout,
     )
 
 
-def refill_and_save(pcb_path: str | Path) -> None:
+def refill_and_save(pcb_path: str | Path, timeout: float | None = None) -> None:
     """``kicad-cli pcb drc --refill-zones --save-board`` on ``pcb_path``: refills every zone and
     SAVES the board in place. Call it on a scratch copy only, never on the user's board (the
-    gate compares the copy's fresh fill with the stored fill of the original)."""
+    gate compares the copy's fresh fill with the stored fill of the original). ``timeout``: as
+    ``run_drc``'s (issue 362: the refill follows the DRC runs' limit)."""
     _run_report(
         ["pcb", "drc"],
         pcb_path,
@@ -199,7 +203,7 @@ def refill_and_save(pcb_path: str | Path) -> None:
         report_name="refill_report.json",
         extra_args=("--refill-zones", "--save-board"),
         ok_exit_codes=(0,),
-        timeout=REFILL_TIMEOUT_SECONDS,
+        timeout=_TIMEOUT_SECONDS if timeout is None else timeout,
     )
 
 
@@ -208,12 +212,12 @@ def run_erc(sch_path: str | Path, *, severity_all: bool = True) -> dict:
     return _run_report(["sch", "erc"], sch_path, severity_all=severity_all, report_name="erc_report.json")
 
 
-def export_netlist(sch_path: str | Path, out_path: str | Path) -> Path:
+def export_netlist(sch_path: str | Path, out_path: str | Path, timeout: float | None = None) -> Path:
     """``kicad-cli sch export netlist --format kicadsexpr`` of the root sheet ``sch_path``
     into ``out_path``. kicad-cli walks the sheet tree from that root itself."""
     out_path = Path(out_path)
     out_path.unlink(missing_ok=True)
-    proc = _run(["sch", "export", "netlist", "--format", "kicadsexpr", "--output", str(out_path), str(sch_path)])
+    proc = _run(["sch", "export", "netlist", "--format", "kicadsexpr", "--output", str(out_path), str(sch_path)], timeout)
     if proc.returncode != 0 or not out_path.is_file():
         raise KicadCliError(
             f"kicad-cli sch export netlist exited {proc.returncode}:\nstdout: {proc.stdout}\nstderr: {proc.stderr}"
@@ -221,7 +225,7 @@ def export_netlist(sch_path: str | Path, out_path: str | Path) -> Path:
     return out_path
 
 
-def upgrade_schematic(sch_path: str | Path) -> subprocess.CompletedProcess[str]:
+def upgrade_schematic(sch_path: str | Path, timeout: float | None = None) -> subprocess.CompletedProcess[str]:
     """``kicad-cli sch upgrade --force`` of the one sheet file ``sch_path``: KiCad loads that
     file alone and rewrites it in place, so call it on a copy only, never on the user's file.
 
@@ -229,7 +233,7 @@ def upgrade_schematic(sch_path: str | Path) -> subprocess.CompletedProcess[str]:
     string). Upgrading a root says "saved" with exit 0 even when a sub-sheet does not load,
     so each sheet file must be passed on its own. Returns the process for its exit code and
     output; a timeout raises ``KicadCliError``."""
-    return _run(["sch", "upgrade", "--force", str(sch_path)])
+    return _run(["sch", "upgrade", "--force", str(sch_path)], timeout)
 
 
 _DEFAULT_PCB_SVG_LAYERS = "F.Cu,B.Cu,F.Silkscreen,B.Silkscreen,Edge.Cuts"

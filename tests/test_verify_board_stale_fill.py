@@ -351,7 +351,7 @@ def test_f5_the_output_states_the_area_cap() -> None:
     assert "1.0 mm2" in gate.FILL_COMPARISON_TOLERANCE
 
 
-def test_f7_the_refill_has_a_shorter_bound_than_the_default(monkeypatch) -> None:
+def test_f7_the_refill_has_the_drc_runs_default_bound(monkeypatch) -> None:
     from boardproof import kicad_cli
 
     seen = {}
@@ -363,7 +363,7 @@ def test_f7_the_refill_has_a_shorter_bound_than_the_default(monkeypatch) -> None
     monkeypatch.setattr(kicad_cli, "_run", fake_run)
     with pytest.raises(kicad_cli.KicadCliError):
         kicad_cli.refill_and_save(Path("x.kicad_pcb"))
-    assert seen["timeout"] == 300 < kicad_cli._TIMEOUT_SECONDS
+    assert seen["timeout"] == kicad_cli._TIMEOUT_SECONDS  # issue 362: no shorter fixed bound
 
 
 def test_f7_a_refill_timeout_is_not_compared_and_the_verdict_is_unchanged(tmp_path: Path, monkeypatch) -> None:
