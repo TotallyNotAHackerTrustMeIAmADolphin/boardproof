@@ -829,13 +829,12 @@ def test_renet_without_copper_on_those_nets_is_allowed_even_with_other_copper(pc
     assert si.propose_schematic_import(rev, output_dir=tmp_path / "out2")["status"] == "proposed"
 
 
-def test_renamed_net_is_predicted_at_propose_not_failed_at_confirm(pcb: Path, tmp_path: Path) -> None:
+def test_renamed_net_without_copper_is_proposed(pcb: Path, tmp_path: Path) -> None:
+    # issue 347: the pads move and the old declaration goes (was: blocked)
     first = _first_revision(pcb, tmp_path)
     _edit_sch(first, _rename_label("UPDI", "UPDI_NEW"))
     result = si.propose_schematic_import(first / pcb.name, output_dir=tmp_path / "out2")
-    assert result["status"] == "blocked" and result["revision_token"] is None, result
-    assert "net renamed or removed in the schematic: reconcile the net table" in result["reason"]
-    assert "/UPDI -> /UPDI_NEW" in result["reason"]
+    assert result["status"] == "proposed" and result["stale_nets_removed"] == ["/UPDI"], result
 
 
 def test_staging_survives_outline_coordinates_with_many_decimals(pcb: Path, tmp_path: Path) -> None:

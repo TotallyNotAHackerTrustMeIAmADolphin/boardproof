@@ -317,7 +317,7 @@ def test_evidence_wrongly_calling_a_net_with_copper_unused_is_caught_by_the_relo
     the table no longer declares."""
     _add(board, _segment(_net_id(board, "VISO")))
     nid = _net_id(board, "VISO")
-    monkeypatch.setattr(si, "_stale_net_evidence", lambda path, stale: ({n: nid for n in stale}, {}))
+    monkeypatch.setattr(si, "_stale_net_evidence", lambda path, stale, movable=(): ({n: nid for n in stale}, {}))
     monkeypatch.setattr(si, "_remove_stale_nets", lambda root, plan: _drop_viso(root, nid))
     proposal = _propose(board, tmp_path)
     assert proposal["status"] == "proposed", proposal
@@ -355,8 +355,8 @@ def test_removal_works_only_on_the_copy_never_the_source_net_table(board: Path, 
     assert set(ORPHANS) <= set(_table(board))  # the source revision still declares them
 
 
-def test_a_renamed_net_keeps_the_old_refusal(board: Path, tmp_path: Path) -> None:
-    """A stale net whose pads exist is a rename, not an orphan: unchanged behaviour (ticket 17)."""
+def test_a_renamed_net_is_renamed_not_refused(board: Path, tmp_path: Path) -> None:
+    """A stale net whose pads all move to one new net is a rename: applied since issue 347 (was refused, ticket 17)."""
     root = write_layer.load(board.parent / f"{NAME}.kicad_sch")
     labels = [n for n in root.iter_all() if n.name in ("label", "global_label", "hierarchical_label") and n.values and str(n.values[0]) == "UPDI"]
     assert labels
@@ -364,10 +364,7 @@ def test_a_renamed_net_keeps_the_old_refusal(board: Path, tmp_path: Path) -> Non
         write_layer.set_string(n, 0, "UPDI_NEW")
     write_layer.save(root, board.parent / f"{NAME}.kicad_sch")
     result = _propose(board, tmp_path)
-    assert result["status"] == "blocked"
-    assert "net renamed or removed in the schematic: reconcile the net table" in result["reason"]
-    assert "/UPDI -> /UPDI_NEW" in result["reason"]
-    assert "Endstufe" not in result["reason"]
+    assert result["status"] == "proposed" and "/UPDI" in result["stale_nets_removed"], result
 
 
 # --- tool text (critical class) ------------------------------------------------------------------

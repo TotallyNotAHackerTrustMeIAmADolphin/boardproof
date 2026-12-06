@@ -49,7 +49,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, kicad_cli, output_detail, write_layer
+from boardproof import checkpoint, kicad_cli, output_detail, raw_geometry, write_layer
 from boardproof.board_view import OUTLINE_SHAPES, read_board_view
 from boardproof import verify_board as gate
 from boardproof.raw_geometry import RawGeometryError, net_name, net_node_name, net_table
@@ -772,11 +772,12 @@ def _check_schematic(sch_path: Path, netlist: Any, raw: list[dict], nodes: set[t
     return tree
 
 
-def _copper_on_nets(root: Any, names: set[str]) -> list[str]:
-    """``kind uuid (net)`` of every top-level segment/arc/via/zone on one of ``names``, from raw nodes."""
+def _copper_items(root: Any, names: set[str]) -> list[tuple[Any, str]]:
+    """``(node, net)`` of every top-level segment/arc/via/zone on one of ``names``, from raw nodes."""
     table = net_table(root)
-    hits: list[str] = []
-    for n in root.copper_children():
+    hits: list[tuple[Any, str]] = []
+    # the board view reads copper only when asked (ticket 153); a full parse holds it among the children
+    for n in root.copper_children() if hasattr(root, "copper_children") else root.children:
         if n.name not in ("segment", "arc", "via", "zone"):
             continue
         name = net_name(n, table)  # (net N), (net N "name") and (net "name"); an unknown form raises
@@ -784,9 +785,172 @@ def _copper_on_nets(root: Any, names: set[str]) -> list[str]:
             nn = n.find("net_name")
             name = str(nn.values[0]) if nn is not None and nn.values else ""
         if name in names:
-            uuid = n.find("uuid")
-            hits.append(f"{n.name} {uuid.values[0] if uuid is not None and uuid.values else '(no uuid)'} ({name})")
+            hits.append((n, name))
     return hits
+
+
+def _item_text(n: Any, name: str) -> str:
+    uuid = n.find("uuid")
+    return f"{n.name} {uuid.values[0] if uuid is not None and uuid.values else '(no uuid)'} ({name})"
+
+
+def _copper_on_nets(root: Any, names: set[str]) -> list[str]:
+    """``kind uuid (net)`` of every top-level segment/arc/via/zone on one of ``names``, from raw nodes."""
+    return [_item_text(n, name) for n, name in _copper_items(root, names)]
+
+
+def _islands(full: Any, items: list[tuple[Any, str]], pads: list[Any]) -> list[str]:
+    """``_item_text`` of every item in ``items`` (one net's top-level copper) that no chain of
+    touching copper links to one of ``pads`` (that net's ``PadGeometry``), from raw tokens.
+
+    Items touch where an end point equals another's on a shared layer (1e-4 mm; a via is on every
+    copper layer from its first to its last named layer), where a point lies inside a zone (its first
+    outline less its holes) on the zone's layer, or a pad covers it. A zone that is not a plain valid
+    polygon (an arc in it, a self-crossing) links nothing, so the zone fails closed as an island.
+    shortcut: a track end on the middle of another track (a T) is not a link, so such a chain is
+    refused as an island; read it as connected only when a case needs it."""
+    from shapely.geometry import Point as SPoint
+    from shapely.geometry import Polygon
+
+    zones = {z.uuid: z for z in raw_geometry.read_zones(full)}
+    stack = [name for name, _ in raw_geometry.board_copper_layers(full) or ()]
+
+    def span(layers: tuple[str, ...]) -> tuple[str, ...]:
+        idx = [stack.index(lay) for lay in layers if lay in stack]
+        return tuple(stack[min(idx): max(idx) + 1]) if len(idx) == len(layers) == 2 else ()
+
+    def zone_shape(z: Any) -> Any:
+        """The zone's copper area: its first contour less the later ones (KiCad's parser reads them as
+        holes); None for an arc in any contour or an invalid shape."""
+        contours = (z.outline, *z.holes)
+        if any(isinstance(item, raw_geometry.Arc) for c in contours for item in c.items):
+            return None
+        poly = Polygon(z.outline.corners(), [h.corners() for h in z.holes])
+        return poly if poly.is_valid else None
+
+    pts: list[list[tuple[tuple[float, float], tuple[str, ...]]]] = []
+    polys: list[tuple[Any, tuple[str, ...]] | None] = []
+    for n, _ in items:
+        what = _item_text(n, "")
+        if n.name == "zone":
+            z = zones.get(raw_geometry.direct_uuid(n))
+            if z is None:
+                raise _Blocked(f"{what}: the zone outline could not be read")
+            shape = zone_shape(z)
+            polys.append(None if shape is None else ([shape], z.layers))
+            pts.append([])
+            continue
+        layer = n.find("layer") if n.name != "via" else n.find("layers")
+        layers = tuple(str(v) for v in layer.values) if layer is not None else ()
+        if n.name == "via":
+            layers = span(layers)
+        keys = ("at",) if n.name == "via" else ("start", "end")
+        got = []
+        for k in keys:
+            node = n.find(k)
+            if node is None or len(node.values) < 2 or not layers:
+                raise _Blocked(f"{what}: its ({k} ...) or layer cannot be read")
+            got.append(((raw_geometry.num(node.values[0], what), raw_geometry.num(node.values[1], what)), layers))
+        pts.append(got)
+        polys.append(None)
+    parent = list(range(len(items)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    anchored: set[int] = set()
+    by_key: dict[tuple[int, int], list[tuple[int, tuple[str, ...]]]] = {}
+    for i, plist in enumerate(pts):
+        for (x, y), layers in plist:
+            for j, other in by_key.setdefault((round(x * 1e4), round(y * 1e4)), []):
+                if set(layers) & set(other):
+                    parent[find(i)] = find(j)
+            by_key[(round(x * 1e4), round(y * 1e4))].append((i, layers))
+            if any(raw_geometry.pads_cover(pads, lay, (x, y)) is True for lay in layers):
+                anchored.add(i)
+    for i, zp in enumerate(polys):
+        if zp is None:
+            continue
+        shapes, zlayers = zp
+
+        def inside(p: Any, shapes: list = shapes) -> bool:
+            return any(poly.covers(SPoint(p)) for poly in shapes)
+
+        for j, plist in enumerate(pts):
+            if any(set(lays) & set(zlayers) and inside(p) for p, lays in plist):
+                parent[find(i)] = find(j)
+        for pad in pads:
+            centre = raw_geometry.place(pad.at_mm, pad.angle_deg, pad.offset_mm)
+            if inside(centre) and any(raw_geometry.pad_covers(pad, lay, centre) is True for lay in zlayers):
+                anchored.add(i)
+    roots = {find(i) for i in anchored}
+    return [_item_text(n, name) for i, (n, name) in enumerate(items) if find(i) not in roots]
+
+
+def _net_map(
+    pcb_path: Path, pads: dict[tuple[str, str], set[str]], pin_net: dict[tuple[str, str], str], present: set[str],
+    renetted: list[dict],
+) -> tuple[dict[str, str], set[str]]:
+    """The old -> new net map of the board's copper, built from the pads (KiCad's ``m_oldToNewNets``,
+    GitHub issue 347), as ``(net_map, leaving)``: ``net_map`` holds every old net with top-level copper
+    whose pads all move to one new net; ``leaving`` every old net none of whose pads keeps it.
+
+    Refused (``_Blocked``) for an old net with copper: a split (its pads go to two or more nets, or some
+    stay), a merge (two renamed old nets go to one new net; an old net may join a net the board already
+    has, as KiCad's update does) and copper that touches no pad of the old net (an island, not guessed)."""
+    targets: dict[str, set[str]] = {}
+    for (ref, pad), board_nets in pads.items():
+        for old in board_nets - {""}:
+            new = pin_net.get((ref, pad)) if ref in present else None
+            targets.setdefault(old, set()).add(old if new is None else new)
+    moving = {old: t for old, t in targets.items() if t != {old}}
+    leaving = {old for old, t in moving.items() if old not in t}
+    if not moving:
+        return {}, leaving
+    full = _parse(pcb_path)
+    items = _copper_items(full, set(moving))
+    if not items:
+        return {}, leaving
+    with_copper = sorted({name for _, name in items})
+
+    def pads_of(old: str) -> str:
+        return ", ".join(f"{r['reference']}.{r['pad']}" for r in renetted if r["board_net"] == old)
+
+    problems = [
+        f"split: {old} (pads {pads_of(old)}) -> {', '.join(sorted(moving[old]))}"
+        for old in with_copper if len(moving[old]) > 1
+    ]
+    net_map = {old: next(iter(moving[old])) for old in with_copper if len(moving[old]) == 1}
+    sources: dict[str, list[str]] = {}
+    for old, new in net_map.items():
+        sources.setdefault(new, []).append(old)
+    problems += [f"merge: {', '.join(olds)} -> {new}" for new, olds in sorted(sources.items()) if len(olds) > 1]
+    copper_of = {old: "; ".join(_item_text(n, nm) for n, nm in items if nm == old) for old in with_copper}
+    problems += [  # a swap or chain: the new net's own pads move away, so the copper would follow the wrong pads
+        f"swap: {old} (pads {pads_of(old)}; {copper_of[old]}) -> {new} while {new} -> {', '.join(sorted(moving[new]))}"
+        for old, new in sorted(net_map.items()) if new in moving
+    ]
+    if problems:
+        raise _Blocked(
+            "renetting existing pads would move copper of one net to several nets or several nets onto one: "
+            + "; ".join(problems) + ". Only a one-to-one rename is applied; reconcile the board first"
+        )
+    geo = raw_geometry.read_footprints(full)
+    islands: list[str] = []
+    for old in with_copper:
+        old_pads = [p for fp in geo for p in fp.pads if old in pads.get((fp.reference, p.number), set())]
+        found = _islands(full, [(n, nm) for n, nm in items if nm == old], old_pads)
+        if found:
+            islands.append(f"{old} -> {net_map[old]} (pads {pads_of(old)}): " + "; ".join(found))
+    if islands:
+        raise _Blocked(
+            "renetting existing pads would leave copper on the old net that touches none of its pads: "
+            + " | ".join(islands) + ". Remove that copper or connect it first; an island is not guessed"
+        )
+    return net_map, leaving
 
 
 def _net_number(node: Any) -> int | None:
@@ -796,7 +960,9 @@ def _net_number(node: Any) -> int | None:
     return node.values[0]
 
 
-def _stale_net_evidence(pcb_path: Path, stale: Sequence[str]) -> tuple[dict[str, int], dict[str, list[str]]]:
+def _stale_net_evidence(
+    pcb_path: Path, stale: Sequence[str], movable: set[str] = frozenset()  # type: ignore[assignment]
+) -> tuple[dict[str, int], dict[str, list[str]]]:
     """Which of the net names ``stale`` (declared on the board, absent from the netlist) may be
     removed. ``(removable {name: number}, blocked {name: reasons})``.
 
@@ -806,7 +972,8 @@ def _stale_net_evidence(pcb_path: Path, stale: Sequence[str]) -> tuple[dict[str,
     tree (pads, segments, arcs, vias, zones, footprint-embedded zones) does a ``(net ...)`` node, a
     ``(net_name ...)`` or an ``(add_net ...)`` refer to it by number or by name. A ``(net ...)``
     reference whose number cannot be read could refer to any net, so it blocks every stale net.
-    Anything not shown to be unused is blocked, so the refusal stays."""
+    Anything not shown to be unused is blocked, so the refusal stays. For a name in ``movable``
+    (issue 347: the confirm moves its pads and top-level copper to the new net) those uses do not count."""
     root = _parse(pcb_path)
     table = net_table(root)
     declared: list[tuple[int | None, str]] = []
@@ -824,11 +991,19 @@ def _stale_net_evidence(pcb_path: Path, stale: Sequence[str]) -> tuple[dict[str,
         if num is not None:
             by_number.setdefault(num, []).append(nm)
     skip = {id(n) for n in table_nodes}
+    same_name: set[int] = set()
     stack = [(c, c.name) for c in root.children if id(c) not in skip]
     while stack:
         node, owner = stack.pop()
         if node.name == "pad":
             owner = "pad"
+        if node.name == "zone" and node.find("net") is not None:
+            try:
+                own = net_node_name(node.find("net"), table)
+            except RawGeometryError:
+                own = None
+            if own in movable:  # its (net_name ...) moves with it only when its (net ...) names the same net
+                same_name.update(id(c) for c in node.children if not c.is_atom and c.name == "net_name" and c.values and str(c.values[0]) == own)
         if node.name == "net":
             num = _net_number(node)
             try:
@@ -839,15 +1014,21 @@ def _stale_net_evidence(pcb_path: Path, stale: Sequence[str]) -> tuple[dict[str,
                 unreadable.append(f"{owner} (net {' '.join(str(v) for v in node.values)})")
             else:
                 for nm in wanted:
+                    if nm in movable and owner in ("pad", "segment", "arc", "via", "zone"):
+                        continue
                     if name == nm or (num is not None and num in numbers[nm]):
                         uses[nm].append(owner)
         elif node.name in ("net_name", "add_net") and node.values and str(node.values[0]) in wanted:
+            if id(node) in same_name:
+                continue
             uses[str(node.values[0])].append(f"{owner} ({node.name})")
         for child in node.children:
             if not child.is_atom:
                 stack.append((child, owner))
     for name in sorted(wanted):
         nums = numbers[name]
+        if not nums and not declared and name in movable and not uses[name] and not unreadable:
+            continue  # issue 347: no table to remove it from; its pads and copper move to the new net
         if not nums:
             blocked[name].append(
                 "its declaration could not be read" if declared else "the board has no net declarations (KiCad 10 files, version 20260206 and later, write none)"
@@ -863,7 +1044,7 @@ def _stale_net_evidence(pcb_path: Path, stale: Sequence[str]) -> tuple[dict[str,
             blocked[name].append(f"{len(uses[name])} use(s): {', '.join(kinds[:5])}")
         if unreadable:
             blocked[name].append(f"a (net ...) reference could not be read ({unreadable[0]})")
-    removable = {n: numbers[n][0] for n in sorted(wanted) if not blocked[n]}
+    removable = {n: numbers[n][0] for n in sorted(wanted) if not blocked[n] and numbers[n]}
     return removable, {n: r for n, r in blocked.items() if r}
 
 
@@ -877,7 +1058,7 @@ def _check_net_reconciliation(
     renetted: list[dict],
     blocked_stale: dict[str, list[str]],
 ) -> None:
-    """Raise ``_Blocked`` for the two changes this version cannot apply consistently.
+    """Raise ``_Blocked`` for a stale net this version cannot remove (renamed copper: ``_net_map``).
 
     ``blocked_stale`` holds the declared nets absent from the netlist that are NOT shown to be
     unused (GitHub issue 69); the unused ones are removed by the confirm instead."""
@@ -898,16 +1079,6 @@ def _check_net_reconciliation(
             + ". Not removed as an orphan because "
             + "; ".join(f"{old}: {'; '.join(blocked_stale[old])}" for old in sorted(blocked_stale))
         )
-    if renetted:
-        affected = {r["board_net"] for r in renetted} | {r["schematic_net"] for r in renetted}
-        copper = _copper_on_nets(root, affected)
-        if copper:
-            pads_txt = ", ".join(f"{r['reference']}.{r['pad']} {r['board_net']} -> {r['schematic_net']}" for r in renetted)
-            raise _Blocked(
-                f"renetting existing pads ({pads_txt}) would leave copper on the old net: "
-                + "; ".join(copper)
-                + ". Remove that copper or reconcile the board first (not supported in this version)"
-            )
 
 
 def _rel(path: Path, base: Path) -> str:
@@ -1000,7 +1171,8 @@ def _plan_board(
         for r, m in meta.items()
     }
     fab_text = _fab_text_defaults(pcb_path)
-    removable, blocked_stale = _stale_net_evidence(pcb_path, stale) if stale else ({}, {})
+    net_map, leaving = _net_map(pcb_path, pads, pin_net, present, renetted)
+    removable, blocked_stale = _stale_net_evidence(pcb_path, stale, leaving) if stale else ({}, {})
     _check_net_reconciliation(root, nets, pin_net, pads, present, components, renetted, blocked_stale)
     digest = hashlib.sha256(
         json.dumps(
@@ -1012,6 +1184,7 @@ def _plan_board(
                 ],
                 "unresolved": [(u["reference"], u["library_id"]) for u in unresolved],
                 "stale_nets": sorted(removable.items()),
+                "net_map": sorted(net_map.items()),
                 "symbol_fields": symbol_fields,
                 "fab_text": fab_text,
                 "project_libs": sorted((k, _rel(v, resolver.project_dir)) for k, v in resolver.project.items()),
@@ -1029,6 +1202,7 @@ def _plan_board(
         "orphans": orphans,
         "renetted": renetted,
         "stale_nets": removable,
+        "net_map": net_map,
         "staging": staging,
         "nets": nets,
         "plan_hash": digest,
@@ -1393,6 +1567,7 @@ def _build_inner(
     _sync_fields(board._sexp, plan, sync["targets"], sync["remove_extra"])
     stats = board.assign_nets_from_netlist(plan["netlist"])
     _set_pin_data(board._sexp, plan["netlist"])
+    _rename_copper(board._sexp, plan["net_map"])
     _remove_stale_nets(board._sexp, plan)
     if write_layer.drops_net_declarations(board._sexp):
         _drop_net_numbers(board._sexp)
@@ -1709,12 +1884,13 @@ def _fields_problem(fresh: Any, plan: dict, sync: dict) -> tuple[str, str, Any, 
 def _uuid_nets(root: Any) -> dict[str, str]:
     """uuid -> net name of every pad, segment, arc, via and zone, read from the raw board."""
     net_of: dict[str, str] = {}
+    table = net_table(root)  # a track's (net N) names no net without it
     for n in root.children:
         for item in [n, *n.children] if n.name == "footprint" else [n]:
             uid = item.find("uuid") if item.name in ("pad", "segment", "arc", "via", "zone") else None
             net = item.find("net") if uid is not None else None
             if uid is not None and uid.values and net is not None and net.values:
-                net_of[str(uid.values[0])] = net_node_name(net)
+                net_of[str(uid.values[0])] = net_node_name(net, table)
     return net_of
 
 
@@ -1737,14 +1913,18 @@ def _item_uuids(v: dict) -> list[str]:
 
 
 def _drc_problem(
-    src: Path, new: Path, fresh: Any, added: set[str], renetted: set[tuple[str, str]]
+    src: Path, new: Path, fresh: Any, added: set[str], renetted: set[tuple[str, str]],
+    net_map: dict[str, str] | None = None,
 ) -> tuple[tuple[str, str, Any, Any] | None, list[dict]]:
     """The common check of issue 343, as ``(problem, excluded)``: a fresh kicad-cli DRC of the
     revision shows no error-level violation that the source does not have (compared by type and
     item uuids) and no net with more unconnected items than the source. Left out of the
     comparison are only the unconnected items one of whose own items is a pad of an added
     footprint (staged parts are unrouted) or a renetted pad (its items move with it); ``excluded``
-    lists each with its pads. Anything unreadable raises, which refuses the confirm."""
+    lists each with its pads. A net renamed by ``net_map`` (issue 347) is counted before under its new
+    name, and a net that ``k`` source nets join may have ``k - 1`` more (the ratsnest edges that join
+    them). Anything unreadable raises, which refuses the confirm."""
+    net_map = net_map or {}
     before_root = _parse(src)
     labels = _pad_labels(fresh, renetted, added) | _pad_labels(before_root, renetted, set())
 
@@ -1761,7 +1941,7 @@ def _drc_problem(
 
     excluded: list[dict] = []
 
-    def per_net(report: dict, root: Any, record: bool) -> Counter:
+    def per_net(report: dict, root: Any, record: bool, rename: dict[str, str]) -> Counter:
         net_of = _uuid_nets(root)
         out: Counter = Counter()
         for v in report["unconnected_items"]:
@@ -1774,12 +1954,17 @@ def _drc_problem(
             nets = {net_of.get(u) for u in uuids} - {None}
             if len(nets) != 1:
                 raise ValueError(f"unconnected item with unreadable net: {v.get('description')}")
-            out[nets.pop()] += 1
+            net = nets.pop()
+            out[rename.get(net, net)] += 1
         return out
 
-    u0, u1 = per_net(before, before_root, False), per_net(after, fresh, True)
+    u0, u1 = per_net(before, before_root, False, net_map), per_net(after, fresh, True, {})
+    pads0, pads1 = _pad_nets(before_root), _pad_nets(fresh)
+    joined = Counter(net_map.values())
+    for new in joined:  # one more cluster only when the new net keeps one of its own pads
+        joined[new] += any(nets == {new} and pads1.get(k) == {new} for k, nets in pads0.items())
     for net in sorted(u1):
-        if u1[net] > u0[net]:
+        if u1[net] > u0[net] + max(joined[net] - 1, 0):
             return (f"net {net!r} has more unconnected items", f"DRC unconnected {net}", u0[net], u1[net]), excluded
     return None, excluded
 
@@ -1791,7 +1976,41 @@ def _drop_net_numbers(root: Any) -> None:
         for pad in fp.find_all("pad"):
             net = pad.find("net")
             if net is not None and len(net.values) == 2:
-                net.children[:] = [write_layer.string(net_node_name(net))]
+                net.children[:] = [write_layer.string(net_node_name(net, net_table(root)))]
+
+
+def _rename_copper(root: Any, net_map: dict[str, str]) -> None:
+    """Move every top-level segment, arc, via and zone on an old net of ``net_map`` to its new net
+    (issue 347), through the node list: ``(net N ...)`` takes the new net's number from the table the
+    netlist assignment left, ``(net "name")`` and ``(net_name ...)`` the new name."""
+    if not net_map:
+        return
+    number = {name: num for num, name in net_table(root).items()}
+    for n, old in _copper_items(root, set(net_map)):
+        new = net_map[old]
+        net = n.find("net")
+        if net is not None and net.values and isinstance(net.values[0], str):
+            write_layer.set_string(net, 0, new)
+        elif net is not None and net.values:
+            if new not in number:
+                raise checkpoint.Failed("error", f"net {new!r} has no number in the net table: nothing was written")
+            write_layer.set_number(net, 0, number[new])
+            if len(net.values) > 1:
+                write_layer.set_string(net, 1, new)
+        nn = n.find("net_name")
+        if nn is not None and nn.values:
+            write_layer.set_string(nn, 0, new)
+
+
+def _renamed_problem(fresh: Any, plan: dict) -> tuple[str, str, Any, Any] | None:
+    """The first top-level copper item still on an old net of the plan's map (issue 347)."""
+    try:
+        left = _copper_on_nets(fresh, set(plan.get("net_map", {})))
+    except RawGeometryError as exc:  # unreadable is a refusal, never a pass (P9)
+        return f"the copper nets cannot be read: {exc}", "renamed copper", "readable nets", str(exc)
+    if left:
+        return f"copper still on a renamed net: {left[0]}", "renamed copper", "the new net", left[0]
+    return None
 
 
 def _remove_stale_nets(root: Any, plan: dict) -> None:
@@ -1835,12 +2054,15 @@ def _verify_revision(tmp: Path, state: dict) -> dict:
     problem = _verify(fresh, state["before"], state["present"], state["plan"], state["before_facts"])
     problem = problem or _pin_data_problem(fresh, state["plan"]["netlist"])
     problem = problem or _fields_problem(fresh, state["plan"], state["sync"])
+    problem = problem or _renamed_problem(fresh, state["plan"])
     excluded: list[dict] = []
     if not problem:
         added = {f["reference"] for f in state["plan"]["footprints"]}
-        renetted = {(r["reference"], str(r["pad"])) for r in state["plan"]["renetted"]}
+        net_map = state["plan"].get("net_map", {})
+        # a renetted pad whose copper moves with it is compared, not left out (issue 347)
+        renetted = {(r["reference"], str(r["pad"])) for r in state["plan"]["renetted"] if r["board_net"] not in net_map}
         try:
-            problem, excluded = _drc_problem(state["src"], tmp_pcb, fresh, added, renetted)
+            problem, excluded = _drc_problem(state["src"], tmp_pcb, fresh, added, renetted, net_map)
         except Exception as exc:  # noqa: BLE001 - unreadable means refuse, never pass (P9)
             problem = (f"the DRC check could not be read: {exc}", "kicad-cli DRC", "a readable report", str(exc))
     if problem:
