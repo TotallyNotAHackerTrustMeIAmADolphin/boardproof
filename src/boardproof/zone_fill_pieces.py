@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from boardproof import decoupling_check as dc
-from boardproof import raw_geometry, write_layer
+from boardproof import output_detail, raw_geometry, write_layer
 from boardproof.copper_path_check import _ellipse, _layer, _num, _pad_polygon, _xy, _zones
 
 NOT_CHECKED = [
@@ -44,7 +44,7 @@ def _zone_layers(layers: tuple[str, ...], copper: list[str]) -> list[str]:
     return [c for c in copper if c in out]
 
 
-def find_zone_fill_pieces(pcb_path: str | Path, nets: list[str] | None = None) -> dict:
+def find_zone_fill_pieces(pcb_path: str | Path, nets: list[str] | None = None, detail: bool = False) -> dict:
     from shapely import make_valid
     from shapely.geometry import Polygon
     from shapely.ops import unary_union
@@ -158,8 +158,7 @@ def find_zone_fill_pieces(pcb_path: str | Path, nets: list[str] | None = None) -
     status = ("incomplete" if reasons else "nothing_checked") if not pieces else ("incomplete" if reasons else "listed")
     return {
         "status": status,
-        "pieces": pieces,
-        "lines": [p["line"] for p in pieces],
+        **output_detail.capped("pieces", pieces, detail, "island"),
         "totals": totals,
         "unreadable": unreadable,
         "incomplete_reasons": reasons,

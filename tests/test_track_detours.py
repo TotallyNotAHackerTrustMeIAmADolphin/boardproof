@@ -39,7 +39,7 @@ def test_a_detour_is_listed_with_path_straight_ratio_and_excess(tmp_path: Path) 
     assert d["net"] == "VCC" and d["pads"] == ["J1.1", "R1.1"]
     assert d["path_mm"] == pytest.approx(LOOP_LEN, abs=1e-4) and d["straight_mm"] == pytest.approx(STRAIGHT, abs=1e-4)
     assert d["ratio"] == pytest.approx(LOOP_LEN / STRAIGHT, abs=1e-3)
-    assert report["lines"] == [d["line"]] and "uuid" not in d["line"] and d["line"].startswith("VCC\tJ1.1 - R1.1\t")
+    assert [x["line"] for x in report["detours"]] == [d["line"]] and "uuid" not in d["line"] and d["line"].startswith("VCC\tJ1.1 - R1.1\t")
     assert "coordinator proposal" in report["parameters"]["defaults"]
 
 
@@ -117,7 +117,7 @@ def test_kicad_demo_pic_programmer_checked_against_the_raw_tokens(kicad_demos_di
     [d] = [d for d in report["detours"] if d["pads"] == ["U1.5", "U6.7"]]
     assert d["straight_mm"] == pytest.approx(6.35, abs=1e-4)
     assert d["path_mm"] == pytest.approx(2.54 + 3.5921 + 8.89 + 5.715, abs=2e-4)
-    assert report["lines"] == sorted(report["lines"])
+    assert [x["line"] for x in report["detours"]] == sorted([x["line"] for x in report["detours"]])
 
 
 def test_the_shortest_path_wins_over_the_first_one_found(tmp_path: Path) -> None:
@@ -144,3 +144,14 @@ def test_the_piece_count_is_the_segments_and_arcs_on_the_path(tmp_path: Path) ->
     assert d["pieces"] == 3 and "\tpieces 3\t" in d["line"]
     up = (seg(*J1, 141, 95), seg(141, 95, 147.5, 95, layer="B.Cu"), seg(147.5, 95, *R1), via(141, 95), via(147.5, 95))
     assert find(board(tmp_path / "v", *up))["detours"][0]["pieces"] == 3  # via joins are not pieces
+
+
+def test_detours_are_capped_by_default_and_all_listed_with_detail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # issue 364: a board with more than 50 detours needs many pad pairs; the cap is lowered here, in the test only
+    from boardproof import output_detail
+
+    monkeypatch.setattr(output_detail, "FINDINGS_LIMIT", 0)
+    pcb = board(tmp_path, *LOOP)
+    short, full = find(pcb), find(pcb, detail=True)
+    assert short["detours"] == [] and short["detours_truncated"] is True and short["detours_count"] == 1
+    assert len(full["detours"]) == 1 and full["detours_truncated"] is False and "lines" not in full

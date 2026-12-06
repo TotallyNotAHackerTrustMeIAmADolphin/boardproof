@@ -60,7 +60,7 @@ def test_a_small_sideways_step_is_a_jog_with_its_offset(tmp_path: Path) -> None:
     assert item["kind"] == "jog" and item["net"] == "VCC" and item["layer"] == "F.Cu"
     assert abs(item["offset_mm"] - 0.5) < 1e-6
     assert item["from"] == [145.0, 80.0] and item["to"] == [145.5, 80.5]
-    assert report["lines"] == ["VCC\tF.Cu\tjog\t(145.0000, 80.0000) -> (145.5000, 80.5000)\toffset 0.5000 mm"]
+    assert [x["line"] for x in report["findings"]] == ["VCC\tF.Cu\tjog\t(145.0000, 80.0000) -> (145.5000, 80.5000)\toffset 0.5000 mm"]
 
 
 def test_the_threshold_is_a_parameter_and_a_larger_step_is_not_a_jog(tmp_path: Path) -> None:
@@ -110,8 +110,8 @@ def test_results_are_sorted_and_independent_of_file_order(tmp_path: Path) -> Non
     a = (seg(140, 80, 145, 80, net=2), seg(145, 80, 145.5, 80.5, net=2), seg(145.5, 80.5, 150, 80.5, net=2))
     first = find(board(tmp_path / "x", *JOG, *a, seg(140, 90, 150, 93, layer="B.Cu", net=3)))
     second = find(board(tmp_path / "y", seg(140, 90, 150, 93, layer="B.Cu", net=3), *reversed(a), *reversed(JOG)))
-    assert first["lines"] == second["lines"] and len(first["lines"]) == 3
-    assert first["lines"] == sorted(first["lines"])
+    assert [x["line"] for x in first["findings"]] == [x["line"] for x in second["findings"]] and len([x["line"] for x in first["findings"]]) == 3
+    assert [x["line"] for x in first["findings"]] == sorted([x["line"] for x in first["findings"]])
     assert [i["net"] for i in first["findings"]] == ["GND", "LED_ANODE", "VCC"]
 
 
@@ -193,7 +193,7 @@ def test_kicad_demo_pic_programmer_figures_and_a_jog_checked_against_the_raw_tok
             ends[(tuple(float(v) for v in c.find("start").values[:2]), tuple(float(v) for v in c.find("end").values[:2]))] = str(c.find("layer").values[0])
     assert ends[(tuple(jog["from"]), tuple(jog["to"]))] == jog["layer"] == "B.Cu"
     again = find(pcb)
-    assert again["lines"] == report["lines"]
+    assert [x["line"] for x in again["findings"]] == [x["line"] for x in report["findings"]]
 
 
 def test_a_joint_on_a_pad_is_not_a_jog(tmp_path: Path) -> None:
@@ -215,8 +215,8 @@ def test_lines_do_not_depend_on_file_order_or_segment_direction(tmp_path: Path) 
     first = find(board(tmp_path / "x", *JOG, *second))
     swapped = find(board(tmp_path / "y", *second, *JOG))
     reversed_dir = find(board(tmp_path / "z", seg(150, 80.5, 145.5, 80.5), seg(145.5, 80.5, 145, 80), seg(145, 80, 140, 80), *second))
-    assert len(first["lines"]) == 2 and first["lines"] == sorted(first["lines"])
-    assert swapped["lines"] == first["lines"] == reversed_dir["lines"]
+    assert len([x["line"] for x in first["findings"]]) == 2 and [x["line"] for x in first["findings"]] == sorted([x["line"] for x in first["findings"]])
+    assert [x["line"] for x in swapped["findings"]] == [x["line"] for x in first["findings"]] == [x["line"] for x in reversed_dir["findings"]]
 
 
 def test_an_offset_equal_to_the_threshold_is_not_a_jog(tmp_path: Path) -> None:

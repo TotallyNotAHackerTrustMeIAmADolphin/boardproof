@@ -22,7 +22,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-from boardproof import raw_geometry, write_layer
+from boardproof import output_detail, raw_geometry, write_layer
 from boardproof.critical_nets import _arc_length
 from boardproof.track_jogs import _error, _key, _pt, _valid_number
 from boardproof.track_width_changes import TOUCH_MM, _dist_to_segment
@@ -89,6 +89,7 @@ def find_track_detours(
     nets: list[str] | None = None,
     max_ratio: float = DEFAULT_MAX_RATIO,
     min_excess_mm: float = DEFAULT_MIN_EXCESS_MM,
+    detail: bool = False,
 ) -> dict:
     src = Path(pcb_path)
     if not src.is_file():
@@ -228,8 +229,7 @@ def find_track_detours(
         status = "none_found" if measured else "nothing_checked"
     result: dict[str, Any] = {
         "status": status,
-        "detours": detours,
-        "lines": [d["line"] for d in detours],
+        **output_detail.capped("detours", detours, detail, None),
         "unreadable": unreadable,
         "incomplete_reasons": reasons,
         "unknown_nets": unknown,

@@ -85,7 +85,7 @@ def test_kicad_demo_pic_programmer_checked_against_the_raw_tokens(kicad_demos_di
     assert (report["status"], report["summary"]["segments_checked"]) == ("none_found", 370)
     wide = find(pcb, max_miss_mm=0.1)
     assert wide["status"] == "findings" and not wide["summary"]["coverage_complete"]
-    assert wide["lines"] == ["VCC\tB.Cu\tnear_miss\t(125.7300, 67.3100) -> (125.7300, 67.2300)\tpad L1.2, 0.080000 mm"]
+    assert [x["line"] for x in wide["findings"]] == ["VCC\tB.Cu\tnear_miss\t(125.7300, 67.3100) -> (125.7300, 67.2300)\tpad L1.2, 0.080000 mm"]
     assert len(wide["incomplete_reasons"]) == 1 and "pad JP1.1" in wide["incomplete_reasons"][0]
 
 

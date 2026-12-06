@@ -33,7 +33,7 @@ def test_a_width_change_on_a_straight_run_is_listed_with_widths_and_lengths(tmp_
     [item] = report["findings"]
     assert item["net"] == "VCC" and item["layer"] == "F.Cu" and item["joint"] == [145.0, 80.0]
     assert item["widths_mm"] == [0.25, 0.45] and item["lengths_mm"] == [5.0, 7.0]
-    assert report["lines"] == ["VCC\tF.Cu\t(145.0000, 80.0000)\twidth 0.2500 -> 0.4500 mm\tlength 5.0000 + 7.0000 mm"]
+    assert [x["line"] for x in report["findings"]] == ["VCC\tF.Cu\t(145.0000, 80.0000)\twidth 0.2500 -> 0.4500 mm\tlength 5.0000 + 7.0000 mm"]
     assert report["summary"]["width_changes"] == 1 and report["summary"]["coverage_complete"] is True
 
 
@@ -101,8 +101,8 @@ def test_lines_are_sorted_and_independent_of_file_order_and_direction(tmp_path: 
     first = find(board(tmp_path / "x", *STEP, *other))
     second = find(board(tmp_path / "y", seg(150, 90, 145, 90, 0.3, net=3), seg(145, 90, 140, 90, 0.2, net=3),
                         seg(152, 80, 145, 80, 0.45), seg(145, 80, 140, 80, 0.25)))
-    assert len(first["lines"]) == 2 and first["lines"] == sorted(first["lines"]) == second["lines"]
-    assert "uuid" not in "".join(first["lines"]) and "00000000" not in "".join(first["lines"])
+    assert len([x["line"] for x in first["findings"]]) == 2 and [x["line"] for x in first["findings"]] == sorted([x["line"] for x in first["findings"]]) == [x["line"] for x in second["findings"]]
+    assert "uuid" not in "".join([x["line"] for x in first["findings"]]) and "00000000" not in "".join([x["line"] for x in first["findings"]])
 
 
 def test_bad_parameters_and_missing_file_are_errors(tmp_path: Path) -> None:
@@ -136,8 +136,8 @@ def test_kicad_demo_pic_programmer_checked_against_the_raw_tokens(kicad_demos_di
                     float(c.find("width").values[0]))
     for item in report["findings"]:
         assert sorted(widths[(tuple(item["joint"]), item["layer"])]) == sorted(item["widths_mm"])
-    assert "/DATA-RB7	B.Cu	(205.7400, 52.0700)	width 0.5000 -> 0.4318 mm	length 5.7150 + 3.8100 mm" in report["lines"]
-    assert find(pcb)["lines"] == report["lines"]
+    assert "/DATA-RB7	B.Cu	(205.7400, 52.0700)	width 0.5000 -> 0.4318 mm	length 5.7150 + 3.8100 mm" in [x["line"] for x in report["findings"]]
+    assert [x["line"] for x in find(pcb)["findings"]] == [x["line"] for x in report["findings"]]
 
 
 EXPECTED_STATUS, EXPECTED_COUNT = "findings", 8

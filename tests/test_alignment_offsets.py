@@ -61,7 +61,7 @@ def test_two_vias_just_off_one_column_are_listed_with_axis_and_offset(tmp_path: 
     [f] = report["findings"]
     assert f["kind"] == "neighbour" and f["axis"] == "x" and abs(f["offset_mm"] - 0.05) < 1e-9
     assert f["item"] == "via VCC (150.0000, 80.0000)" and f["other"] == "via VCC (150.0500, 81.5000)"
-    assert report["lines"] == ["x\t0.0500\tneighbour\tvia VCC (150.0000, 80.0000)\tvia VCC (150.0500, 81.5000)"]
+    assert [x["line"] for x in report["findings"]] == ["x\t0.0500\tneighbour\tvia VCC (150.0000, 80.0000)\tvia VCC (150.0500, 81.5000)"]
 
 
 def test_a_row_offset_is_axis_y(tmp_path: Path) -> None:
@@ -127,8 +127,8 @@ def test_a_test_point_is_known_by_its_library_name_too(tmp_path: Path) -> None:
 
 
 def test_lines_do_not_depend_on_file_order(tmp_path: Path) -> None:
-    a = find(board(tmp_path / "a", via(150, 80), via(150.05, 81.5), via(152, 80.1)))["lines"]
-    b = find(board(tmp_path / "b", via(152, 80.1), via(150.05, 81.5), via(150, 80)))["lines"]
+    a = [x["line"] for x in find(board(tmp_path / "a", via(150, 80), via(150.05, 81.5), via(152, 80.1)))["findings"]]
+    b = [x["line"] for x in find(board(tmp_path / "b", via(152, 80.1), via(150.05, 81.5), via(150, 80)))["findings"]]
     assert a == b and a == sorted(a) and len(a) == 2
     assert all("uuid" not in line and "0000-4000" not in line for line in a)
 
@@ -153,7 +153,7 @@ def test_unreadable_is_sorted_not_in_file_order(tmp_path: Path) -> None:
 def test_lines_are_sorted_by_axis_first(tmp_path: Path) -> None:
     # the pair with the earlier labels has a y offset, the later pair an x offset
     report = find(board(tmp_path, via(150, 80), via(151.5, 80.1), via(155, 80), via(155.05, 81.5)))
-    assert [line[0] for line in report["lines"]] == ["x", "y"]
+    assert [line[0] for line in [x["line"] for x in report["findings"]]] == ["x", "y"]
 
 
 def test_an_unreadable_via_without_findings_is_incomplete(tmp_path: Path) -> None:

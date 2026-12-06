@@ -22,7 +22,7 @@ from itertools import combinations
 from pathlib import Path
 from typing import Any
 
-from boardproof import raw_geometry, write_layer
+from boardproof import output_detail, raw_geometry, write_layer
 
 DEFAULT_TOL_MM = 0.15
 DEFAULT_FLOOR_MM = 0.001
@@ -78,6 +78,7 @@ def find_alignment_offsets(
     tol_mm: float = DEFAULT_TOL_MM,
     floor_mm: float = DEFAULT_FLOOR_MM,
     neighbour_max_mm: float = DEFAULT_NEIGHBOUR_MAX_MM,
+    detail: bool = False,
 ) -> dict:
     src = Path(pcb_path)
     if not src.is_file():
@@ -176,8 +177,7 @@ def find_alignment_offsets(
         status = "incomplete" if reasons else "none_found"
     return {
         "status": status,
-        "findings": findings,
-        "lines": [f["line"] for f in findings],
+        **output_detail.capped("findings", findings, detail, "kind"),
         "unreadable": sorted(unreadable),
         "incomplete_reasons": reasons,
         "parameters": {"tol_mm": tol_mm, "floor_mm": floor_mm, "neighbour_max_mm": neighbour_max_mm},

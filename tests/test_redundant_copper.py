@@ -43,7 +43,7 @@ def test_a_stub_inside_its_pad_with_a_free_end_off_centre_is_a_dead_end(tmp_path
     [f] = report["findings"]
     assert f["kind"] == "dead_end_in_pad" and f["net"] == "VCC" and f["layer"] == "F.Cu" and f["pad"] == "J1.1"
     assert f["free_end"] == [141.5, 86.23]
-    assert report["lines"] == [f["line"]] and "uuid" not in f["line"]
+    assert [x["line"] for x in report["findings"]] == [f["line"]] and "uuid" not in f["line"]
 
 
 def test_no_dead_end_when_the_free_end_is_at_the_pad_centre_or_the_piece_leaves_the_pad(tmp_path: Path) -> None:
@@ -153,7 +153,7 @@ def test_the_board_is_not_changed(tmp_path: Path) -> None:
 def test_kicad_demo_pic_programmer(kicad_demos_dir: Path) -> None:
     """Read from the install, never written. KiCad 10.0.7's demo (a baseline, not a target); figures in the module docs."""
     report = find(kicad_demos_dir / "pic_programmer" / "pic_programmer.kicad_pcb")
-    assert report["lines"] == sorted(report["lines"])
+    assert [x["line"] for x in report["findings"]] == sorted([x["line"] for x in report["findings"]])
     s = report["summary"]
     assert (report["status"], s["pieces_checked"], s["dead_end_in_pad"], s["fully_covered"], s["parallel_overlap"],
             s["nets_not_checked"]) == ("findings", 370, 1, 8, 0, 2), s

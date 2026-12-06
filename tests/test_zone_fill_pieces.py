@@ -55,7 +55,7 @@ def test_pieces_are_listed_with_area_vias_pads_and_island_flags(tmp_path: Path) 
     assert rows[100.0]["vias"] == 0 and rows[100.0]["pads"] == 0 and rows[100.0]["island"] == "no_via_no_pad"
     assert rows[20.0]["vias"] == 1 and rows[20.0]["island"] is None
     assert rows[16.0]["pads"] == 1 and rows[16.0]["island"] is None  # a through-hole pad links the layers
-    assert report["lines"] == sorted(report["lines"]) and all("uuid" not in line and "0000-4000" not in line for line in report["lines"])
+    assert [x["line"] for x in report["pieces"]] == sorted([x["line"] for x in report["pieces"]]) and all("uuid" not in line and "0000-4000" not in line for line in [x["line"] for x in report["pieces"]])
     assert report["summary"]["islands"] == 1 and report["totals"] == [{"net": "GND", "layer": "F.Cu", "area_mm2": 136.0, "pieces": 3}]
     assert "last fill" in report["note"]
 

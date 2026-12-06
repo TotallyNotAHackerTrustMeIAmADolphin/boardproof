@@ -27,7 +27,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-from boardproof import raw_geometry, write_layer
+from boardproof import output_detail, raw_geometry, write_layer
 
 DEFAULT_JOG_MAX_MM = 1.0
 DEFAULT_ANGLE_TOL_DEG = 0.5
@@ -96,6 +96,7 @@ def find_track_jogs(
     nets: list[str] | None = None,
     jog_max_mm: float = DEFAULT_JOG_MAX_MM,
     angle_tol_deg: float = DEFAULT_ANGLE_TOL_DEG,
+    detail: bool = False,
 ) -> dict:
     src = Path(pcb_path)
     if not src.is_file():
@@ -224,8 +225,7 @@ def find_track_jogs(
     counts = {k: sum(1 for f in findings if f["kind"] == k) for k in ("jog", "hook", "off_angle", "zero_length")}
     result = {
         "status": status,
-        "findings": findings,
-        "lines": [f["line"] for f in findings],
+        **output_detail.capped("findings", findings, detail, "kind"),
         "unreadable": unreadable,
         "incomplete_reasons": reasons,
         "unknown_nets": unknown,

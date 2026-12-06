@@ -20,7 +20,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-from boardproof import raw_geometry, write_layer
+from boardproof import output_detail, raw_geometry, write_layer
 from boardproof.track_jogs import _error, _fmt, _key, _pt, _valid_number
 
 DEFAULT_STRAIGHT_TOL_MM = 0.001
@@ -51,6 +51,7 @@ def find_track_width_changes(
     pcb_path: str | Path,
     nets: list[str] | None = None,
     straight_tol_mm: float = DEFAULT_STRAIGHT_TOL_MM,
+    detail: bool = False,
 ) -> dict:
     src = Path(pcb_path)
     if not src.is_file():
@@ -164,8 +165,7 @@ def find_track_width_changes(
         status = "incomplete" if reasons else "none_found"
     result: dict[str, Any] = {
         "status": status,
-        "findings": findings,
-        "lines": [f["line"] for f in findings],
+        **output_detail.capped("findings", findings, detail, None),
         "unreadable": unreadable,
         "incomplete_reasons": reasons,
         "unknown_nets": unknown,

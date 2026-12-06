@@ -22,7 +22,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-from boardproof import raw_geometry, write_layer
+from boardproof import output_detail, raw_geometry, write_layer
 from boardproof.track_jogs import ZERO_LENGTH_MM, _error, _fmt, _pt, _valid_number
 
 DEFAULT_MAX_MISS_MM = 0.01
@@ -48,6 +48,7 @@ def find_track_end_misses(
     max_miss_mm: float = DEFAULT_MAX_MISS_MM,
     short_piece_mm: float = DEFAULT_SHORT_PIECE_MM,
     angle_tol_deg: float = DEFAULT_ANGLE_TOL_DEG,
+    detail: bool = False,
 ) -> dict:
     src = Path(pcb_path)
     if not src.is_file():
@@ -170,8 +171,7 @@ def find_track_end_misses(
         status = "incomplete" if reasons else "none_found"
     result = {
         "status": status,
-        "findings": findings,
-        "lines": [f["line"] for f in findings],
+        **output_detail.capped("findings", findings, detail, "kind"),
         "unreadable": unreadable,
         "incomplete_reasons": reasons,
         "unknown_nets": unknown,

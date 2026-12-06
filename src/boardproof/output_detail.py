@@ -25,3 +25,21 @@ def counted(name: str, items: list, detail: bool) -> dict[str, Any]:
     if detail:
         out[name] = list(items)
     return out
+
+
+FINDINGS_LIMIT = 50  # issue 364: one board gave 83 000 characters when findings and lines were both listed
+
+
+def capped(name: str, items: list, detail: bool, kind_key: str | None = "kind") -> dict[str, Any]:
+    """Counts first (``counts_by_kind`` by ``kind_key``, ``name_count``), then ``name_truncated`` (always present)
+    and the list: the first FINDINGS_LIMIT items without ``detail``, every item with it. Each item once."""
+    out: dict[str, Any] = {}
+    if kind_key:
+        kinds: dict[str, int] = {}
+        for item in items:
+            kinds[str(item.get(kind_key))] = kinds.get(str(item.get(kind_key)), 0) + 1
+        out["counts_by_kind"] = dict(sorted(kinds.items()))
+    out[f"{name}_count"] = len(items)
+    out[f"{name}_truncated"] = not detail and len(items) > FINDINGS_LIMIT
+    out[name] = list(items) if detail else list(items[:FINDINGS_LIMIT])
+    return out

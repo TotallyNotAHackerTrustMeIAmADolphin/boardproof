@@ -26,7 +26,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-from boardproof import raw_geometry, write_layer
+from boardproof import output_detail, raw_geometry, write_layer
 from boardproof.track_jogs import _error, _fmt, _key, _pt, _valid_number
 from boardproof.track_width_changes import TOUCH_MM, _dist_to_segment
 
@@ -83,6 +83,7 @@ def find_redundant_copper(
     max_exposed_mm2: float = DEFAULT_MAX_EXPOSED_MM2,
     min_overlap_mm: float = DEFAULT_MIN_OVERLAP_MM,
     parallel_tol_deg: float = DEFAULT_PARALLEL_TOL_DEG,
+    detail: bool = False,
 ) -> dict:
     src = Path(pcb_path)
     if not src.is_file():
@@ -231,8 +232,7 @@ def find_redundant_copper(
     by_kind = {k: sum(f["kind"] == k for f in findings) for k in ("dead_end_in_pad", "fully_covered", "parallel_overlap")}
     result: dict[str, Any] = {
         "status": status,
-        "findings": findings,
-        "lines": [f["line"] for f in findings],
+        **output_detail.capped("findings", findings, detail, "kind"),
         "unreadable": unreadable,
         "incomplete_reasons": reasons,
         "unknown_nets": unknown,
