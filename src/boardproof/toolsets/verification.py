@@ -1128,6 +1128,26 @@ def build(mcp: MCPServer) -> list[str]:
 
         return measured_clearance.report_measured_clearances(pcb_path, pairs, probe_mm=probe_mm, detail=detail)
 
+    def check_changed_copper(pcb_path: str, uuids: list[str] | None = None, confirm_result: dict | None = None) -> dict:
+        """Read-only quick copper check, in seconds, of only the items a stage changed. NOT a gate: the full DRC (pcb_run_drc) and verify_board still decide.
+
+        uuids: tracks, arcs, vias, pads, zones or footprints (a footprint stands for its pads and zones); confirm_result: the dict a
+        confirm tool returned, of which only string values under keys named "uuid", ending in "_uuid" or ending in "uuids" are read
+        (not under keys starting "remov" or "delet"); a confirm_result naming none is an error, so pass uuids then. An unknown uuid is an error.
+        Each changed item is measured against all foreign copper (tracks with round caps, vias, pads by shape, the stored zone fill) and
+        every hole, from the raw tokens. Required, in KiCad's order: a pad's or footprint's own clearance overrides everything (it can
+        lower the class value, never below min_clearance, or min_hole_clearance next to a hole); else custom rules in file order (one
+        whose condition holds replaces earlier values, one that may hold adds a candidate); else the larger net-class clearance of the
+        two nets, never below min_clearance, and min_hole_clearance for copper to a hole. Below every candidate is a violation,
+        between them rule_dependent (never clear).
+        Status incomplete (never a pass) when a net class or the rules file is unreadable, a zone has no stored fill on a copper layer,
+        or copper graphics are present (not checked).
+        Not checked: hole-to-hole, edge, courtyard, silk, creepage, net ties; KiCad's DRC epsilon is not applied (it can flag a hair more).
+        """
+        from boardproof import changed_copper
+
+        return changed_copper.check_changed_copper(pcb_path, uuids=uuids, confirm_result=confirm_result)
+
     def check_decoupling_placement(
         pcb_path: str,
         max_pad_gap_mm: float = 1.5,
@@ -1665,6 +1685,7 @@ def build(mcp: MCPServer) -> list[str]:
         pcb_check_manufacturability,
         report_clearance_coverage,
         report_measured_clearances,
+        check_changed_copper,
         check_decoupling_placement,
         check_ground_copper_paths,
         find_cut_off_zone_areas,
