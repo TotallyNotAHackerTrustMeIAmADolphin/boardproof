@@ -204,11 +204,11 @@ def test_the_board_is_not_changed(tmp_path: Path) -> None:
 
 
 def test_arc_points_follow_the_arc_on_the_side_of_the_mid_point() -> None:
-    pts = cp._arc_points((1.0, 0.0), (0.0, 1.0), (-1.0, 0.0))
+    pts = cp.arc_points((1.0, 0.0), (0.0, 1.0), (-1.0, 0.0))
     assert all(abs(x * x + y * y - 1) < 1e-9 for x, y in pts) and max(y for _x, y in pts) > 0.99
-    pts = cp._arc_points((1.0, 0.0), (0.0, -1.0), (-1.0, 0.0))
+    pts = cp.arc_points((1.0, 0.0), (0.0, -1.0), (-1.0, 0.0))
     assert min(y for _x, y in pts) < -0.99 and max(y for _x, y in pts) < 1e-9
-    assert cp._arc_points((0, 0), (1, 1), (2, 2)) == [(0, 0), (2, 2)]
+    assert cp.arc_points((0, 0), (1, 1), (2, 2)) == [(0, 0), (2, 2)]
 
 
 # --- review of 48de88b: duplicate pad numbers, the guards, the capacitor row, coverage -------------------------------
@@ -284,7 +284,7 @@ def test_a_pad_rotated_by_footprint_and_pad_angle_is_drawn_turned(tmp_path: Path
     assert [float(v) for v in raw_pad.find("at").values] == [-10.0, 0.0, 90.0]
     pad = next(p for f in raw_geometry.read_footprints(root) if f.reference == "U1" for p in f.pads if p.number == "1")
     assert pad.at_mm == pytest.approx((120.0, 110.0))
-    xs, ys = zip(*cp._pad_polygon(pad, "F.Cu"), strict=True)
+    xs, ys = zip(*cp.pad_polygon(pad, "F.Cu"), strict=True)
     assert (min(xs), max(xs)) == pytest.approx((119.5, 120.5)) and (min(ys), max(ys)) == pytest.approx((108.5, 111.5))
 
 

@@ -47,7 +47,7 @@ UNKNOWN_TOOL = "<unregistered>"
 RESULT_WORDS = frozenset(
     {
      "FAIL", "INCOMPLETE", "NOT_RUN", "NO_OFFICIAL_BATCH", "PASS", "RAN", "REFUSED", "SCORED",
-     "SETUP_FAILED", "UNAVAILABLE", "already_loaded", "adopted", "already_present", "degraded", "no_local_assets", "no_results", "no_structured_tables_found", "violations_found", "applied",
+     "SETUP_FAILED", "UNAVAILABLE", "already_loaded", "adopted", "already_present", "degraded", "no_local_assets", "no_results", "no_structured_tables_found", "violations_found", "applied", "stitched",
      # issue 304: confirm_track_cleanup's success word; a fixed literal
      "cleaned",
      # issue 284: pcb_check_manufacturability's new per-rule verdict; a fixed literal

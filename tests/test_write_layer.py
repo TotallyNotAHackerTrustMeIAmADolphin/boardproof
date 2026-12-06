@@ -1187,3 +1187,9 @@ def test_the_parse_check_runs_once_however_often_the_move_is_retried(tmp_path: P
     wl.save(root, target)
     assert len(flaky.events) == 3
     assert checks == [flaky.events[0][1]]
+
+
+def test_a_numpy_float_is_written_as_a_plain_number() -> None:
+    np = pytest.importorskip("numpy")
+    assert wl.format_number(np.float64(1.5)) == "1.5"
+    assert wl.format_number(np.float64(149.12)) == "149.12"

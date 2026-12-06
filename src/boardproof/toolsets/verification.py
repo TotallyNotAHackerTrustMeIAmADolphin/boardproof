@@ -1296,7 +1296,7 @@ def build(mcp: MCPServer) -> list[str]:
         Honest limits: approximate (the figures are good to about one cell; an area or a gap narrower than 3 grid cells, 0.75 mm by default, is dropped by a 3x3 opening); it reads the STORED fill, so refill the zones first (a
         stale fill is not detected here); clearance is the zone's own (connect_pads clearance, default 0.5 mm), not a net class or a
         custom rule; cells at the board edge are not looked at; board-level copper text (an estimated box) and copper lines, arcs, rectangles, circles and polygons are read as foreign copper, a text box, a curve or a footprint item on a copper layer makes coverage incomplete (unreadable); zones inside footprints are not read; a proposed
-        via is not a DRC result and nothing here places it (a checkpointed pair that does is a follow-up). Status: findings (areas listed),
+        via is not a DRC result and nothing here places it (propose_stitching_vias and confirm_stitching_vias do). Status: findings (areas listed),
         none_found (every net and layer was read and nothing was found; read it with summary.coverage_complete), incomplete (a zone with
         no stored fill, an outline with an arc, a grid over the cell cap: never none_found), nothing_checked (no zone of the named nets).
         Not a verdict on the board and not verify_board. Needs numpy, Pillow and scipy (the krt extra). Refusals: status error with a
@@ -1705,4 +1705,38 @@ def build(mcp: MCPServer) -> list[str]:
     ]
     for tool_fn in tools:
         mcp.add_tool(tool_fn, annotations=dict(_READ_ONLY_LOCAL))
-    return [tool_fn.__name__ for tool_fn in tools]
+
+    from boardproof import stitching_vias as _stitching
+
+    def propose_stitching_vias(pcb_path: str, nets: list[str] | None = None, min_area_mm2: float = 1.0, output_dir: str | None = None) -> dict:
+        """Dry run: the stitching vias find_cut_off_zone_areas proposes."""
+        return _stitching.propose_stitching_vias(pcb_path, nets, min_area_mm2, output_dir)
+
+    def confirm_stitching_vias(pcb_path: str, revision_token: str) -> dict:
+        """Apply a propose_stitching_vias proposal onto a new board revision."""
+        result = _stitching.confirm_stitching_vias(pcb_path, revision_token)
+        output = result.get("output_pcb")
+        return {**result, "pcb_path": output, "source_pcb": pcb_path} if isinstance(output, str) else result
+
+    mcp.add_tool(
+        propose_stitching_vias,
+        description=(
+            "Dry run of stitching vias for cut-off zone areas: runs find_cut_off_zone_areas (its defaults; nets omitted: every "
+            "zone net, min_area_mm2 filters) and lists in vias every area's proposed through via (net, x, y, size, drill, layers, "
+            "area_layer, area_mm2); areas with no via point are in areas_without_via, the check's summary in coverage. Writes "
+            "nothing and returns a revision_token (status nothing_to_do and no token when no area has a via point). One call "
+            "covers the board."
+        ),
+        annotations=dict(_READ_ONLY_LOCAL),
+    )
+    mcp.add_tool(
+        confirm_stitching_vias,
+        description=(
+            "Apply a propose_stitching_vias proposal: writes a NEW board revision with every proposed via, the original is "
+            "untouched. " + _stitching.CHECK_SENTENCE + " A board changed since the proposal is refused. The revision_token is "
+            "single use. fill_area_gained_mm2 lists the zone layers whose fill grew. This is not a routing or done claim: only "
+            "a verify_board PASS on the new revision may be reported as routed or done. " + write_layer.LOCK_SENTENCE
+        ),
+        annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    )
+    return [tool_fn.__name__ for tool_fn in tools] + ["propose_stitching_vias", "confirm_stitching_vias"]

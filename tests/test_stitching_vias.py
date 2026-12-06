@@ -1,0 +1,176 @@
+"""propose_stitching_vias / confirm_stitching_vias (GitHub issue 296) on the island board of test_zone_islands (real kicad-cli)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from kicad_tools.sexp import parse_string
+
+from boardproof import kicad_cli, stitching_vias as sv, write_layer, zone_islands
+from tests.test_zone_islands import island_board
+
+ZONE_B = "00000000-0000-4000-8000-0000000000e2"
+
+
+def _propose(tmp_path: Path) -> tuple[Path, dict, bytes]:
+    pcb = island_board(tmp_path)
+    proposal = sv.propose_stitching_vias(pcb, ["GND"], output_dir=tmp_path / "out")
+    assert proposal["status"] == "proposed", proposal
+    return pcb, proposal, pcb.read_bytes()
+
+
+def _second(hook):
+    """A seam wrapper that calls ``hook`` on the copy after the second real call (the one after the vias)."""
+    calls = []
+
+    def run(pcb, real):
+        out = real(pcb)
+        calls.append(pcb)
+        if len(calls) == 2:
+            out = hook(pcb, out)
+        return out
+    return calls, run
+
+
+def _refused(tmp_path: Path, pcb: Path, before: bytes, done: dict, reason: str) -> None:
+    assert done["ok"] is False and done["code"] == "write_not_verified", done
+    assert reason in done["reason"], done
+    assert pcb.read_bytes() == before
+    assert not (tmp_path / "out").exists()
+
+
+def test_propose_lists_the_via_and_writes_nothing(tmp_path: Path) -> None:
+    pcb, proposal, before = _propose(tmp_path)
+    [via] = proposal["vias"]
+    assert via["net"] == "GND" and via["area_layer"] == "B.Cu" and 145 < via["x"] < 153 and 81 < via["y"] < 91
+    assert via["layers"] == ["F.Cu", "B.Cu"] and via["size"] == 0.6 and via["drill"] == 0.3
+    assert pcb.read_bytes() == before and not (tmp_path / "out").exists()
+
+
+def test_confirm_places_the_via_refills_and_the_area_is_gone(tmp_path: Path) -> None:
+    pcb, proposal, before = _propose(tmp_path)
+    done = sv.confirm_stitching_vias(pcb, proposal["revision_token"])
+    assert done["status"] == "stitched", done
+    assert pcb.read_bytes() == before
+    out = Path(done["output_pcb"])
+    [via] = [n for n in write_layer.load(out).children if not n.is_atom and n.name == "via"]
+    assert [float(v) for v in via.find("at").values] == [proposal["vias"][0]["x"], proposal["vias"][0]["y"]]
+    assert any(k.startswith(ZONE_B) and g > 30 for k, g in done["fill_area_gained_mm2"].items()), done
+    assert zone_islands.find_cut_off_zone_areas(out, ["GND"])["status"] == "none_found"
+    assert "not a routing or done claim" in done["note"]
+    assert sv.confirm_stitching_vias(pcb, proposal["revision_token"])["status"] == "error"  # single use
+
+
+def test_nothing_to_do_without_a_cut_off_area(tmp_path: Path) -> None:
+    result = sv.propose_stitching_vias(island_board(tmp_path, ring=None), ["GND"])
+    assert result["status"] == "nothing_to_do" and result["revision_token"] is None
+
+
+def test_a_via_that_does_not_read_back_exactly_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pcb, proposal, before = _propose(tmp_path)
+    real = sv._via_node
+    monkeypatch.setattr(sv, "_via_node", lambda v, net, uid: real(v | {"x": v["x"] + 0.01}, net, uid))
+    _refused(tmp_path, pcb, before, sv.confirm_stitching_vias(pcb, proposal["revision_token"]), "do not read back")
+
+
+@pytest.mark.parametrize("field", ["size", "drill", "layers", "net"])
+def test_each_via_token_is_compared(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str) -> None:
+    pcb, proposal, before = _propose(tmp_path)
+    real_read = sv._read_via
+    wrong = {"size": 0.7, "drill": 0.2, "layers": ["B.Cu", "F.Cu"], "net": "VCC"}[field]
+    monkeypatch.setattr(sv, "_read_via", lambda node, table: real_read(node, table) | {field: wrong})
+    _refused(tmp_path, pcb, before, sv.confirm_stitching_vias(pcb, proposal["revision_token"]), "do not read back")
+
+
+def test_an_extra_via_is_refused(tmp_path: Path) -> None:
+    pcb, proposal, before = _propose(tmp_path)
+
+    def extra(copy, out):
+        root = write_layer.load(copy)
+        root.append(parse_string('(via (at 140 80) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "GND") (uuid "00000000-0000-4000-8000-00000000abcd"))'))
+        write_layer.save(root, copy)
+        return out
+    _calls, run = _second(extra)
+    done = sv.confirm_stitching_vias(pcb, proposal["revision_token"], fill=lambda p: run(p, kicad_cli.refill_and_save))
+    _refused(tmp_path, pcb, before, done, "via count")
+
+
+def test_a_shrunk_fill_area_is_refused(tmp_path: Path) -> None:
+    pcb, proposal, before = _propose(tmp_path)
+
+    def shrink(copy, out):
+        root = write_layer.load(copy)
+        zone = next(n for n in root.children if not n.is_atom and n.name == "zone")
+        zone.children.remove(zone.find_all("filled_polygon")[-1])
+        write_layer.save(root, copy)
+        return out
+    _calls, run = _second(shrink)
+    done = sv.confirm_stitching_vias(pcb, proposal["revision_token"], fill=lambda p: run(p, kicad_cli.refill_and_save))
+    _refused(tmp_path, pcb, before, done, "shrank")
+
+
+def _drc_with(hook):
+    _calls, run = _second(hook)
+    return lambda p: run(p, kicad_cli.run_drc)
+
+
+def test_a_new_drc_error_is_refused(tmp_path: Path) -> None:
+    pcb, proposal, before = _propose(tmp_path)
+    error = {"type": "clearance", "severity": "error", "description": "new", "items": [{"description": "via", "pos": {"x": 1, "y": 2}}]}
+    drc = _drc_with(lambda copy, r: r | {"violations": [*r.get("violations", []), error]})
+    _refused(tmp_path, pcb, before, sv.confirm_stitching_vias(pcb, proposal["revision_token"], drc=drc), "new error-level DRC")
+
+
+def test_a_moved_drc_error_counts_as_new_and_a_warning_does_not(tmp_path: Path) -> None:
+    item = [{"description": "via", "pos": {"x": 1, "y": 2}}]
+    old = {"violations": [{"type": "clearance", "severity": "error", "description": "d", "items": item}]}
+    moved = {"violations": [{"type": "clearance", "severity": "error", "description": "d", "items": [{"description": "via", "pos": {"x": 1, "y": 2.1}}]}]}
+    warn = {"violations": [*old["violations"], {"type": "clearance", "severity": "warning", "description": "d", "items": item}]}
+    assert sv._errors(moved, "b") - sv._errors(old, "b")
+    assert not sv._errors(warn, "b") - sv._errors(old, "b")
+    with pytest.raises(Exception, match="unreadable"):
+        sv._errors({"violations": [{"severity": "error", "items": [{"description": "x"}]}]}, "b")
+
+
+def test_more_unconnected_items_on_a_net_are_refused(tmp_path: Path) -> None:
+    pcb, proposal, before = _propose(tmp_path)
+    pair = {"type": "unconnected_items", "severity": "error", "description": "u",
+            "items": [{"uuid": ZONE_B, "description": "zone", "pos": {"x": 1, "y": 1}}, {"uuid": ZONE_B, "description": "zone", "pos": {"x": 2, "y": 2}}]}
+    drc = _drc_with(lambda copy, r: r | {"unconnected_items": [*r.get("unconnected_items", []), pair]})
+    _refused(tmp_path, pcb, before, sv.confirm_stitching_vias(pcb, proposal["revision_token"], drc=drc), "unconnected items rose")
+
+
+def test_fill_area_is_per_zone_and_layer() -> None:
+    root = parse_string(
+        '(kicad_pcb (zone (uuid "z") (filled_polygon (layer "F.Cu") (pts (xy 0 0) (xy 2 0) (xy 2 3) (xy 0 3)))'
+        ' (filled_polygon (layer "F.Cu") (pts (xy 0 0) (xy 1 0) (xy 1 1))) (filled_polygon (layer "B.Cu") (pts (xy 0 0) (xy 1 0) (xy 1 1) (xy 0 1)))))')
+    assert sv._fill_areas(root) == {"z F.Cu": 6.5, "z B.Cu": 1.0}
+
+
+def test_tools_are_registered_without_a_seam() -> None:
+    import inspect
+
+    from boardproof.toolsets import verification
+
+    src = inspect.getsource(verification)
+    assert "def confirm_stitching_vias(pcb_path: str, revision_token: str)" in src
+    assert "fill=" not in src.split("def confirm_stitching_vias")[1].split("mcp.add_tool")[0]
+
+
+def test_a_missing_violations_list_is_refused() -> None:
+    for bad in ({}, {"violations": None}, {"violations": "x"}):
+        with pytest.raises(Exception, match="unreadable"):
+            sv._errors(bad, "b")
+
+
+def test_a_board_with_a_net_table_gets_the_numbered_net_token(tmp_path: Path) -> None:
+    """_write on the unrefilled fixture, which is in the KiCad 9 form (a top-level (net N "name") table), so the via
+    gets (net N); the refill stub does nothing, so kicad-cli does not convert it to the KiCad 10 form."""
+    pcb = island_board(tmp_path, refill=False)
+    assert '(net 3 "GND")' in pcb.read_text(encoding="utf-8")
+    vias = [{"x": 149.0, "y": 86.0, "size": 0.6, "drill": 0.3, "layers": ["F.Cu", "B.Cu"], "net": "GND"}]
+    stub = {"violations": [], "unconnected_items": []}
+    state = sv._write(pcb, {"vias": vias}, tmp_path / "copy", lambda p: None, lambda p: stub)
+    [via] = [n for n in write_layer.load(state["pcb"]).children if not n.is_atom and n.name == "via"]
+    assert write_layer.serialise(via.find("net"), compact=True) == "(net 3)"

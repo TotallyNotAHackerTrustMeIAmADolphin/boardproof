@@ -1,0 +1,7 @@
+[writing_tool.confirm_stitching_vias]
+self_check = "reload-verify"
+proof = [
+    "tests/test_stitching_vias.py::test_a_via_that_does_not_read_back_exactly_is_refused",
+    "tests/test_stitching_vias.py::test_each_via_token_is_compared",
+]
+note = "Issue 296; the copy is refilled by kicad-cli as the baseline, the vias are added through the write layer and refilled; the reload must give each via exactly from its raw at, size, drill, layers and net tokens, the baseline via count plus the planned ones, no zone fill area (per zone and layer) smaller, no new error-level DRC finding and no net with more unconnected items (counted per net name)."

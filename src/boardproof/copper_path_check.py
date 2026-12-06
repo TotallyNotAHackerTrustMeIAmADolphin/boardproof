@@ -53,23 +53,23 @@ def _error(reason: str, **extra: Any) -> dict:
     return {"status": "error", "reason": reason, **extra}
 
 
-def _num(node: Any, name: str, index: int = 0) -> float:
+def node_num(node: Any, name: str, index: int = 0) -> float:
     child = node.find(name)
     if child is None or len(child.values) <= index:
         raise raw_geometry.RawGeometryError(f"({node.name} ...) has no ({name} ...) value {index}")
     return raw_geometry.num(child.values[index], f"({node.name} {name})")
 
 
-def _xy(node: Any, name: str) -> tuple[float, float]:
-    return _num(node, name, 0), _num(node, name, 1)
+def node_xy(node: Any, name: str) -> tuple[float, float]:
+    return node_num(node, name, 0), node_num(node, name, 1)
 
 
-def _layer(node: Any) -> str:
+def node_layer(node: Any) -> str:
     child = node.find("layer")
     return str(child.values[0]) if child is not None and child.values else ""
 
 
-def _arc_points(s: tuple[float, float], m: tuple[float, float], e: tuple[float, float]) -> list[tuple[float, float]]:
+def arc_points(s: tuple[float, float], m: tuple[float, float], e: tuple[float, float]) -> list[tuple[float, float]]:
     """A polyline for a three-point arc; a degenerate (collinear) arc is its chord."""
     d = 2 * (s[0] * (m[1] - e[1]) + m[0] * (e[1] - s[1]) + e[0] * (s[1] - m[1]))
     if abs(d) < 1e-12:
@@ -87,17 +87,17 @@ def _arc_points(s: tuple[float, float], m: tuple[float, float], e: tuple[float, 
     return [(ux + r * math.cos(a0 + sweep * i / n), uy + r * math.sin(a0 + sweep * i / n)) for i in range(n + 1)]
 
 
-def _ellipse(centre: tuple[float, float], size: tuple[float, float], angle_deg: float) -> list[tuple[float, float]]:
+def ellipse(centre: tuple[float, float], size: tuple[float, float], angle_deg: float) -> list[tuple[float, float]]:
     return [
         raw_geometry.place(centre, angle_deg, (size[0] / 2 * math.cos(t), size[1] / 2 * math.sin(t)))
         for t in (2 * math.pi * i / 24 for i in range(24))
     ]
 
 
-def _pad_polygon(pad: raw_geometry.PadGeometry, layer: str) -> list[tuple[float, float]]:
+def pad_polygon(pad: raw_geometry.PadGeometry, layer: str) -> list[tuple[float, float]]:
     copper = pad.copper_on(layer)  # raises RawGeometryError where the file puts no copper on the layer
     if copper.shape in ("circle", "oval"):
-        return _ellipse(pad.at_mm, copper.size_mm, pad.angle_deg)
+        return ellipse(pad.at_mm, copper.size_mm, pad.angle_deg)
     return dc.rect(pad.at_mm, copper.size_mm, pad.angle_deg)
 
 
@@ -142,7 +142,7 @@ def _build_net(net: str, root: Any, table: dict[int, str], layers: list[str], pa
         on: list[str] = []
         for layer in layers:
             try:
-                poly = _pad_polygon(pad, layer)
+                poly = pad_polygon(pad, layer)
             except raw_geometry.RawGeometryError:
                 continue
             shapes[layer].append(("poly", poly))
@@ -157,34 +157,34 @@ def _build_net(net: str, root: Any, table: dict[int, str], layers: list[str], pa
         if raw_geometry.net_name(node, table) != net:
             continue
         if node.name == "via":
-            at, size = _xy(node, "at"), _num(node, "size")
+            at, size = node_xy(node, "at"), node_num(node, "size")
             span = node.find("layers")
             names = [str(v) for v in span.values] if span is not None and span.values else [layers[0], layers[-1]]
             if any(n not in layers for n in names) or len(names) < 2:
                 g.reasons.append(f"a via at {at} names layers {names} that the board lacks")
                 continue
             lo, hi = sorted(layers.index(n) for n in (names[0], names[-1]))
-            disc = _ellipse(at, (size, size), 0.0)
+            disc = ellipse(at, (size, size), 0.0)
             on = layers[lo: hi + 1]
             for layer in on:
                 shapes[layer].append(("poly", disc))
             links.append((on, disc))
             continue
-        layer = _layer(node)
+        layer = node_layer(node)
         if layer not in shapes:
             continue  # copper on a layer the board table does not list is read as not there; the table check is below
-        width = _num(node, "width")
-        pts = [_xy(node, "start"), _xy(node, "end")]
+        width = node_num(node, "width")
+        pts = [node_xy(node, "start"), node_xy(node, "end")]
         if node.name == "arc":
-            pts = _arc_points(_xy(node, "start"), _xy(node, "mid"), _xy(node, "end"))
+            pts = arc_points(node_xy(node, "start"), node_xy(node, "mid"), node_xy(node, "end"))
         shapes[layer].append(("line", pts, width))
     for zone, geo in _zones(root):
         if geo.keepout or geo.net != net:
             continue
         wanted = [name for name in layers if name in geo.layers or "*.Cu" in geo.layers]
-        filled = {_layer(f): f for f in zone.find_all("filled_polygon")}
+        filled = {node_layer(f): f for f in zone.find_all("filled_polygon")}
         for fill in zone.find_all("filled_polygon"):
-            layer = _layer(fill)
+            layer = node_layer(fill)
             pts = fill.find("pts")
             if layer in shapes and pts is not None:
                 shapes[layer].append(("poly", [(float(xy.values[0]), float(xy.values[1])) for xy in pts.find_all("xy")]))

@@ -371,7 +371,7 @@ def format_number(value: int | float) -> str:
         return "-0" if math.copysign(1.0, value) < 0 else "0"
     if value.is_integer():
         return str(int(value))
-    text = repr(value)
+    text = repr(float(value))  # a float subclass (numpy.float64) reprs as np.float64(...)
     if "e" in text or "E" in text:
         text = format(Decimal(text), "f")
     return text

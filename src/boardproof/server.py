@@ -762,7 +762,7 @@ def _register_all_toolsets(registry: ToolsetRegistry) -> None:
     else:
         registry.register(
             "verification",
-            "Real kicad-cli DRC/ERC runs (single runs, NOT the acceptance gate: only verify_board gives a verdict) plus fast placement-geometry/collision checks (kicad-tools-backed) -- structured output, no image rendering required",
+            "Real kicad-cli DRC/ERC runs (single runs, NOT the acceptance gate: only verify_board gives a verdict) plus fast placement-geometry/collision checks (kicad-tools-backed) -- structured output, no image rendering required; also one writing pair, the checkpointed stitching vias (propose_stitching_vias / confirm_stitching_vias)",
             verification_toolset.build,
         )
 

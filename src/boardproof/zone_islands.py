@@ -2,7 +2,7 @@
 
 A zone fill removes islands (copper with no connection to the zone's net). When tracks of other nets enclose a
 stretch of the zone, that stretch is not filled and DRC says nothing: the copper is simply missing. This module finds
-such areas (read-only, ``find_cut_off_zone_areas``) and each result carries a proposed via point. The checkpointed pair that places the vias and refills is NOT built (follow-up).
+such areas (read-only, ``find_cut_off_zone_areas``) and each result carries a proposed via point. The checkpointed pair that places the vias and refills is ``stitching_vias`` (issue 296).
 
 Method (approximate, the figures say so): per copper layer, on a grid of ``grid_mm`` (default 0.25), a cell is a
 candidate when it lies inside the net's zone outline and inside the board outline (further than the zone clearance plus
@@ -114,15 +114,15 @@ def _graphic(node: Any) -> tuple:
     fill = node.find("fill")
     filled = fill is not None and bool(fill.values) and str(fill.values[0]) in ("yes", "solid") or (fill is not None and fill.find("type") is not None and str(fill.find("type").values[0]) in ("yes", "solid"))
     if node.name == "gr_line":
-        return ("line", [cp._xy(node, "start"), cp._xy(node, "end")], max(width, 0.01))
+        return ("line", [cp.node_xy(node, "start"), cp.node_xy(node, "end")], max(width, 0.01))
     if node.name == "gr_arc":
-        return ("line", cp._arc_points(cp._xy(node, "start"), cp._xy(node, "mid"), cp._xy(node, "end")), max(width, 0.01))
+        return ("line", cp.arc_points(cp.node_xy(node, "start"), cp.node_xy(node, "mid"), cp.node_xy(node, "end")), max(width, 0.01))
     if node.name == "gr_rect":
-        (x1, y1), (x2, y2) = cp._xy(node, "start"), cp._xy(node, "end")
+        (x1, y1), (x2, y2) = cp.node_xy(node, "start"), cp.node_xy(node, "end")
         ring = [(x1, y1), (x2, y1), (x2, y2), (x1, y2)]
     elif node.name == "gr_circle":
-        c, e = cp._xy(node, "center"), cp._xy(node, "end")
-        ring = cp._ellipse(c, (2 * math.hypot(e[0] - c[0], e[1] - c[1]),) * 2, 0.0)
+        c, e = cp.node_xy(node, "center"), cp.node_xy(node, "end")
+        ring = cp.ellipse(c, (2 * math.hypot(e[0] - c[0], e[1] - c[1]),) * 2, 0.0)
     else:
         ring = [(float(xy.values[0]), float(xy.values[1])) for xy in node.find("pts").find_all("xy")]
         if not ring:
@@ -148,11 +148,11 @@ class _Scene:
             for pad, pnode in zip(fp.pads, pad_nodes, strict=True):
                 net = dc.pad_net(pnode, table)
                 if pad.kind == "np_thru_hole":  # a hole: the fill keeps its clearance from it like from copper
-                    self.items += [(name, "\0hole", ("poly", cp._ellipse(pad.at_mm, pad.size_mm, pad.angle_deg))) for name in board]
+                    self.items += [(name, "\0hole", ("poly", cp.ellipse(pad.at_mm, pad.size_mm, pad.angle_deg))) for name in board]
                     continue
                 for name in board:
                     try:
-                        self.items.append((name, net, ("poly", cp._pad_polygon(pad, name))))
+                        self.items.append((name, net, ("poly", cp.pad_polygon(pad, name))))
                     except raw_geometry.RawGeometryError:
                         continue
         for node in root.children:
@@ -160,23 +160,23 @@ class _Scene:
                 continue
             net = raw_geometry.net_name(node, table)
             if node.name == "via":
-                at, size = cp._xy(node, "at"), cp._num(node, "size")
+                at, size = cp.node_xy(node, "at"), cp.node_num(node, "size")
                 span = node.find("layers")
                 names = [str(v) for v in span.values] if span is not None and span.values else [board[0], board[-1]]
                 if len(names) < 2 or any(n not in board for n in names):
                     self.reasons.append(f"a via at {at} names layers {names} that the board lacks")
                     continue
                 lo, hi = sorted(board.index(n) for n in (names[0], names[-1]))
-                disc = cp._ellipse(at, (size, size), 0.0)
+                disc = cp.ellipse(at, (size, size), 0.0)
                 self.items += [(name, net, ("poly", disc)) for name in board[lo: hi + 1]]
                 continue
-            layer = cp._layer(node)
+            layer = cp.node_layer(node)
             if layer not in board:
                 continue
-            pts = [cp._xy(node, "start"), cp._xy(node, "end")]
+            pts = [cp.node_xy(node, "start"), cp.node_xy(node, "end")]
             if node.name == "arc":
-                pts = cp._arc_points(cp._xy(node, "start"), cp._xy(node, "mid"), cp._xy(node, "end"))
-            self.items.append((layer, net, ("line", pts, cp._num(node, "width"))))
+                pts = cp.arc_points(cp.node_xy(node, "start"), cp.node_xy(node, "mid"), cp.node_xy(node, "end"))
+            self.items.append((layer, net, ("line", pts, cp.node_num(node, "width"))))
         self._graphics(root, board)
         zone_nodes = [c for c in root.children if not c.is_atom and c.name == "zone"]
         self.zones = list(zip(zone_nodes, raw_geometry.read_zones(root)[: len(zone_nodes)], strict=True))
@@ -189,7 +189,7 @@ class _Scene:
                         self.reasons.append(str(exc))
                 continue
             for fill in node.find_all("filled_polygon"):
-                layer, pts = cp._layer(fill), fill.find("pts")
+                layer, pts = cp.node_layer(fill), fill.find("pts")
                 if layer in board and pts is not None:
                     self.fills.append((layer, geo.net, [(float(xy.values[0]), float(xy.values[1])) for xy in pts.find_all("xy")]))
 
@@ -200,7 +200,7 @@ class _Scene:
         for node in root.children:
             if node.is_atom or not node.name.startswith("gr_"):
                 continue
-            layer = cp._layer(node)
+            layer = cp.node_layer(node)
             if layer not in board:
                 continue
             try:
@@ -214,7 +214,7 @@ class _Scene:
                 self.reasons.append(f"a {node.name} on {layer} could not be read: {exc}")
         owners = []
         for fp in (c for c in root.children if not c.is_atom and c.name == "footprint"):
-            if any(not i.is_atom and i.name.startswith("fp_") and cp._layer(i) in board for i in fp.children):
+            if any(not i.is_atom and i.name.startswith("fp_") and cp.node_layer(i) in board for i in fp.children):
                 owners.append(raw_geometry.direct_uuid(fp) or "(no uuid)")
         if owners:
             self.reasons.append(f"{len(owners)} footprint(s) carry fp_* items on a copper layer, which are not read (uuids: {', '.join(owners[:10])}{', ...' if len(owners) > 10 else ''})")
@@ -372,7 +372,7 @@ def _scan_net(scene: _Scene, net: str, grid: float, margin: float, min_area: flo
     candidates: dict[str, Any] = {}
     for lay in layers_of:
         mine = [(n, g, c) for n, g, c in ok_zones if lay in _zone_layers(g, board)]
-        unfilled = [g.name or g.uuid or "zone" for n, g, _c in mine if lay not in {cp._layer(f) for f in n.find_all("filled_polygon")}]
+        unfilled = [g.name or g.uuid or "zone" for n, g, _c in mine if lay not in {cp.node_layer(f) for f in n.find_all("filled_polygon")}]
         if unfilled:
             rows.append({"net": net, "layer": lay, "status": "incomplete", "areas": 0,
                          "reasons": [f"zone with no stored fill on {lay} ({', '.join(unfilled)}): refill the zones first"]})
@@ -424,7 +424,7 @@ def _via(region: dict, size: float, drill: float, board: list[str]) -> dict | No
     if best is None:
         region["reason"] = "no point inside the area keeps clearance on every copper layer with same-net copper on another layer under it"
         return None
-    return {"x": round(best["x"], 2), "y": round(best["y"], 2), "size": size, "drill": drill, "layers": [board[0], board[-1]],
+    return {"x": round(float(best["x"]), 2), "y": round(float(best["y"]), 2), "size": size, "drill": drill, "layers": [board[0], board[-1]],
             "net": region["net"], "connects_to_layer": best["to_layer"]}
 
 

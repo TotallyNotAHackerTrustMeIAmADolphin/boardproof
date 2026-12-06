@@ -243,7 +243,7 @@ def test_areas_come_largest_first_and_numbers_are_plain_floats(tmp_path: Path) -
     assert len(areas) == 2 and areas[0]["area_mm2"] > areas[1]["area_mm2"]
     assert areas[0]["bbox"][0] > 144 and areas[1]["bbox"][2] < 143  # the 8 x 10 ring's area first, the 4 x 5 one second
     for a in areas:
-        assert all(type(v) is float for v in [*a["bbox"], *a["centre"]])
+        assert all(type(v) is float for v in [*a["bbox"], *a["centre"], a["proposed_via"]["x"], a["proposed_via"]["y"]])
 
 
 def test_a_second_unfilled_zone_of_the_same_net_and_layer_is_incomplete(tmp_path: Path) -> None:

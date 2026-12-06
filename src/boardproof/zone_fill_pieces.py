@@ -18,7 +18,7 @@ from typing import Any
 
 from boardproof import decoupling_check as dc
 from boardproof import output_detail, raw_geometry, write_layer
-from boardproof.copper_path_check import _ellipse, _layer, _num, _pad_polygon, _xy, _zones
+from boardproof.copper_path_check import ellipse, node_layer, node_num, pad_polygon, node_xy, _zones
 
 NOT_CHECKED = [
     "The fill is the stored one (filled_polygon): the figures are as of the last fill; a fill older than the last board change is not detected here.",
@@ -82,7 +82,7 @@ def find_zone_fill_pieces(pcb_path: str | Path, nets: list[str] | None = None, d
         filled: set[str] = set()
         for fill in node.find_all("filled_polygon"):
             try:
-                layer = _layer(fill)
+                layer = node_layer(fill)
                 pts = fill.find("pts")
                 xy = [(raw_geometry.num(p.values[0], "xy"), raw_geometry.num(p.values[1], "xy")) for p in pts.find_all("xy")]
                 if layer not in copper:  # fewer than 3 points: shapely raises below
@@ -106,7 +106,7 @@ def find_zone_fill_pieces(pcb_path: str | Path, nets: list[str] | None = None, d
             span = node.find("layers")
             names = [str(v) for v in span.values] if span is not None and span.values else [copper[0], copper[-1]]
             lo, hi = sorted(copper.index(n) for n in (names[0], names[-1]))
-            vias.append((net, copper[lo: hi + 1], Polygon(_ellipse(_xy(node, "at"), (_num(node, "size"),) * 2, 0.0))))
+            vias.append((net, copper[lo: hi + 1], Polygon(ellipse(node_xy(node, "at"), (node_num(node, "size"),) * 2, 0.0))))
         except Exception as exc:  # noqa: BLE001
             unreadable.append(f"via: {exc}")
     pads: list[tuple[str, str, bool, Any]] = []  # net, layer, through-hole, copper
@@ -123,7 +123,7 @@ def find_zone_fill_pieces(pcb_path: str | Path, nets: list[str] | None = None, d
                 if layer not in on or (net, layer) not in polys:
                     continue  # not on this layer, or no fill there to touch
                 try:
-                    pads.append((net, layer, pad.kind == "thru_hole", Polygon(_pad_polygon(pad, layer))))
+                    pads.append((net, layer, pad.kind == "thru_hole", Polygon(pad_polygon(pad, layer))))
                 except raw_geometry.RawGeometryError as exc:  # on the layer, but its copper there is unknown
                     unreadable.append(f"{fp.reference or 'footprint'} {exc}")
     inner = sorted({z.footprint_reference or "?" for z in raw_geometry.read_zones(root)
