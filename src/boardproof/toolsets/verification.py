@@ -1001,7 +1001,7 @@ def build(mcp: MCPServer) -> list[str]:
         convenience properties), path_estimate_mm (a 45-degree-bend route over that offset, an estimate that ignores obstacles),
         manhattan_mm, centre_distance_mm and same_side (same board side; a through-hole pad counts for both). A capacitor is
         flagged too_far when its NEAREST same-side supply pin is more than max_pad_gap_mm (default 1.5, the rung-1 bound) away,
-        and different_side when no supply pin of its net is on its side. Rows come worst first (offset, limit up to 2000;
+        and different_side when no supply pin of its net is on its side. Rows come worst first (with detail=true: offset, limit up to 2000;
         summary counts cover all pages). Each supply pad of a capacitor is judged on its own net (a capacitor between +5V and +3V3
         gives two rows). skipped names, never drops: capacitors with no supply pin on their net, with both pads on one net, a
         duplicate_reference (every footprint sharing it), an empty_reference footprint or an unnumbered pad on a supply net.
@@ -1027,9 +1027,10 @@ def build(mcp: MCPServer) -> list[str]:
         route, inductance, via or return-path check, not a datasheet rule, and it does not know how many capacitors a pin needs.
         Only a rect pad is measured exactly (pad_boxes: exact); roundrect, oval, circle and custom pads are measured by their
         bounding rectangle (pad_boxes: bounding), which can read a smaller gap than the copper has.
-        Size: by default a row has no pairs list, only nearest, and pairs_total counts all pairs; pairs_cut (per row, and
-        in capacitors with a pairs_note) says when pairs were left out; detail=true adds pairs, every pair, to each row. Findings, statuses, summary and counts are the same either way (one board gave 205,240 characters for 32
-        rows with every pair).
+        Size: by default capacitors lists no items, only worst: the first 50 rows, worst first (listed_count, truncated),
+        each with nearest but no pairs list (pairs_total counts them; pairs_cut says so); summary.counts_by_status counts every row.
+        detail=true lists every row as items, paged by offset and limit (refused without detail), each with every pair. Statuses, summary and counts are the
+        same either way (one board gave 205,240 characters for 32 rows with every pair).
         Refusals: status error with a reason (file not found, bad parameter, unreadable board).
         """
         from boardproof import decoupling_check

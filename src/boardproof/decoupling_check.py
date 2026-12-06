@@ -55,6 +55,10 @@ NOT_CHECKED = [
 ]
 
 
+# issue 355: rows listed by default, worst first, as FINDINGS_CAP in toolsets/verification.py (issue 354)
+FINDINGS_CAP = 50
+
+
 def _error(reason: str, **extra: Any) -> dict:
     return {"status": "error", "reason": reason, **extra}
 
@@ -173,6 +177,8 @@ def check_decoupling_placement(
         return _error(f"limit must be an integer in [1, {MAX_LIMIT}]")
     if not isinstance(detail, bool):
         return _error("detail must be true or false")
+    if not detail and (offset != 0 or limit != DEFAULT_LIMIT):
+        return _error("offset and limit apply only with detail=true")
     for name, value in (("power_nets", power_nets), ("capacitors", capacitors), ("ics", ics)):
         if value is not None and (not isinstance(value, list) or not all(isinstance(v, str) for v in value)):
             return _error(f"{name} must be a list of strings")
@@ -332,7 +338,7 @@ def check_decoupling_placement(
         gaps.append("unclassified_shared_nets")
     if excluded:
         gaps.append("excluded_footprints_on_supply_nets")
-    page = rows[offset: offset + limit]
+    page = rows[offset: offset + limit] if detail else rows[:FINDINGS_CAP]
     end = offset + len(page)
     pairs_cut = any(r["pairs_cut"] for r in page)
     return {
@@ -342,6 +348,7 @@ def check_decoupling_placement(
         "verdict_is_layout_quality": False,
         "summary": {
             "checked": len(rows),
+            "counts_by_status": {st: sum(1 for r in rows if r["status"] == st) for st in ("too_far", "different_side", "ok")},
             "flagged": flagged,
             "ok": len(rows) - flagged,
             "skipped": len(skipped),
@@ -368,14 +375,13 @@ def check_decoupling_placement(
         "skipped": skipped,
         "capacitors": {
             "total": len(rows),
-            "offset": offset,
-            "returned": len(page),
-            "all_listed": end >= len(rows),
-            "next_offset": end if end < len(rows) else None,
+            **({"offset": offset, "returned": len(page), "all_listed": end >= len(rows), "next_offset": end if end < len(rows) else None}
+               if detail else {"listed_count": len(page), "truncated": len(page) < len(rows)}),
             "pairs_cut": pairs_cut,
             **({"pairs_note": "rows carry only nearest, not the list of pairs (pairs_total counts them); detail=true adds pairs to every row"}
                if pairs_cut else {}),
-            "items": page,
+            # issue 355: by default only the worst rows; detail=true lists every row (paged by offset, limit) with its pairs
+            ("items" if detail else "worst"): page,
         },
         "not_checked": NOT_CHECKED,
     }

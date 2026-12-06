@@ -10,6 +10,7 @@ a mutant of that board that turns exactly its verdict.
 from __future__ import annotations
 
 import importlib.util
+import json
 import math
 import shutil
 from pathlib import Path
@@ -60,13 +61,15 @@ def mutated(tmp_path: Path, *, c3_at=None, c3_side=None, name="mut.kicad_pcb") -
 
 
 def check(board, **kw) -> dict:
-    kw.setdefault("limit", dc.MAX_LIMIT)
     kw.setdefault("detail", True)  # the rule tests read every pair; the default cut has its own tests below
+    if kw["detail"] is True:  # offset and limit are refused without detail (issue 355)
+        kw.setdefault("limit", dc.MAX_LIMIT)
     return dc.check_decoupling_placement(board, **kw)
 
 
 def row(report: dict, ref: str) -> dict:
-    [item] = [c for c in report["capacitors"]["items"] if c["capacitor"] == ref]
+    caps = report["capacitors"]
+    [item] = [c for c in caps.get("items", caps.get("worst")) if c["capacitor"] == ref]  # worst: the default view (issue 355)
     return item
 
 
@@ -341,7 +344,7 @@ def test_over_the_installed_demo_boards_every_board_reads_and_the_counts_add_up(
     assert boards
     tally = {"all_within": 0, "ok_flagged": 0, "nothing_checked": 0}
     for board in boards:
-        report = dc.check_decoupling_placement(board, limit=dc.MAX_LIMIT)
+        report = dc.check_decoupling_placement(board)  # summary and total cover every row without detail
         assert report["status"] in ("ok", "nothing_checked"), (board, report)
         summary = report["summary"]
         assert summary["checked"] == summary["flagged"] + summary["ok"] == report["capacitors"]["total"]
@@ -640,7 +643,7 @@ def test_default_keeps_only_the_nearest_pair_and_says_it_is_a_cut() -> None:
     full = check(BOARD, detail=True)
     out = check(BOARD, detail=False)
     assert out["capacitors"]["pairs_cut"] is True and "detail=true" in out["capacitors"]["pairs_note"]
-    for item, ref_item in zip(out["capacitors"]["items"], full["capacitors"]["items"], strict=True):
+    for item, ref_item in zip(out["capacitors"]["worst"], full["capacitors"]["items"], strict=True):
         assert "pairs" not in item and item["pairs_total"] == len(ref_item["pairs"])
         assert item["pairs_cut"] is (item["pairs_total"] > 1)
     assert row(out, "C2")["pairs_cut"] is True
@@ -648,8 +651,9 @@ def test_default_keeps_only_the_nearest_pair_and_says_it_is_a_cut() -> None:
 
 def test_the_cut_changes_no_finding_status_or_count() -> None:
     def strip(report: dict) -> dict:
-        rows = [{k: v for k, v in r.items() if k not in ("pairs", "pairs_cut")} for r in report["capacitors"]["items"]]
-        return {**report, "capacitors": {k: v for k, v in report["capacitors"].items() if k not in ("pairs_cut", "pairs_note")} | {"items": rows}}
+        caps = report["capacitors"]
+        rows = [{k: v for k, v in r.items() if k not in ("pairs", "pairs_cut")} for r in caps.get("items", caps.get("worst"))]
+        return {**report, "capacitors": {"total": caps["total"], "rows": rows}}
 
     assert strip(check(BOARD, detail=False)) == strip(check(BOARD, detail=True))
 
@@ -681,8 +685,33 @@ async def test_tool_default_is_cut_and_detail_true_gives_every_pair() -> None:
         await client.call_tool("load_toolset", {"name": "verification"})
         default = json.loads((await client.call_tool("check_decoupling_placement", {"pcb_path": str(BOARD)})).content[0].text)
         full = json.loads((await client.call_tool("check_decoupling_placement", {"pcb_path": str(BOARD), "detail": True})).content[0].text)
-    assert default["capacitors"]["pairs_cut"] is True and all("pairs" not in c for c in default["capacitors"]["items"])
+    assert default["capacitors"]["pairs_cut"] is True and all("pairs" not in c for c in default["capacitors"]["worst"])
     assert full["capacitors"]["pairs_cut"] is False
     assert any(len(c["pairs"]) > 1 for c in full["capacitors"]["items"])
     assert default["summary"] == full["summary"]
     assert len(json.dumps(default)) < len(json.dumps(full))
+
+
+# --- issue 355: by default a summary and the worst rows (at most FINDINGS_CAP); detail=true keeps the full list ------
+
+
+def test_large_demo_default_is_summary_and_worst_rows_detail_is_the_full_list(kicad_demo) -> None:
+    board = next(kicad_demo("jetson-agx-thor-baseboard").rglob("*.kicad_pcb"))
+    default = dc.check_decoupling_placement(board)
+    full = dc.check_decoupling_placement(board, detail=True, limit=dc.MAX_LIMIT)
+    caps = default["capacitors"]
+    assert "items" not in caps and caps["total"] == full["capacitors"]["total"] > dc.FINDINGS_CAP
+    assert caps["listed_count"] == len(caps["worst"]) == dc.FINDINGS_CAP and caps["truncated"] is True
+    assert [r["capacitor"] for r in caps["worst"]] == [r["capacitor"] for r in full["capacitors"]["items"][: dc.FINDINGS_CAP]]
+    counts = default["summary"]["counts_by_status"]
+    assert sum(counts.values()) == caps["total"] and counts == full["summary"]["counts_by_status"]
+    items = full["capacitors"]["items"]
+    assert len(items) == caps["total"] and all(len(r["pairs"]) == r["pairs_total"] for r in items)
+    assert len(json.dumps(default)) < 60_000  # bounded: about 112,000 characters before issue 355
+
+
+def test_offset_or_limit_without_detail_is_refused() -> None:
+    for kw in ({"offset": 1}, {"limit": 5}):
+        out = dc.check_decoupling_placement(BOARD, **kw)
+        assert out["status"] == "error" and "offset and limit apply only with detail=true" in out["reason"], kw
+    assert dc.check_decoupling_placement(BOARD, offset=1, detail=True)["status"] == "ok"
