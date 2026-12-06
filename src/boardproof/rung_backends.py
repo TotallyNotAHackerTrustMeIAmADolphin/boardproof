@@ -1056,6 +1056,59 @@ def classify_necks(board: str | Path, items: list[dict], project: dict, *,
     return out
 
 
+# Issue 377: the custom-rule constraint types that can change each counted item (KiCad's via drill is hole_size).
+_RULE_KINDS = {"width": ("track_width", "clearance"), "diameter": ("via_diameter",), "drill": ("hole_size", "via_drill")}
+
+
+def mark_rule_dependent(board: Path, items: list[dict], project: dict) -> bool:
+    """Give each item a ``.kicad_dru`` rule of its constraint type may change ``may_be_overridden_by``
+    (rule names): a rule with a layer, or one whose condition ``dru.matches`` does not rule out for the
+    item's net against any board net (fail closed). Returns whether a rules file exists. A file KiCad
+    does not load (parse problems, ``dru.load_probe`` not True or failing) raises ``UnderWidthCheckError``:
+    the count is then unknown (P9)."""
+    from boardproof import board_rules, dru, kicad_cli, pour_step
+    from boardproof.verify_board import _MAX_COPY_BYTES
+
+    text, problem = board_rules._rules_text(board)
+    if problem:
+        raise UnderWidthCheckError(f".kicad_dru unreadable: {problem}")
+    if text is None:
+        return False
+    rules, _version, problems = dru.parse(text)
+    if problems:
+        raise UnderWidthCheckError(f".kicad_dru KiCad would not load: {'; '.join(problems)}"[:500])
+    try:
+        loading = dru.load_probe(board, text, kicad_cli.run_drc, max_bytes=_MAX_COPY_BYTES)
+    except Exception as exc:  # noqa: BLE001 - unknown loading is not evidence of loaded
+        raise UnderWidthCheckError(f".kicad_dru load probe could not run: {exc}") from exc
+    if loading.get("loaded") is not True:
+        raise UnderWidthCheckError(f".kicad_dru not known to load: {loading.get('reason')}")
+    ctx = {n: dru.NetCtx(n, tuple(board_rules._netclass_chain(project, n))) for n in pour_step.board_net_names(board) | {""}}
+    none = dru.NetCtx("", ())
+
+    def may(rule: Any, kinds: tuple[str, ...], a: Any) -> bool:
+        if not any(c.kind in kinds for c in rule.constraints):
+            return False
+        if rule.layer:
+            return True
+        # KiCad evaluates a one-item constraint with B = nullptr (drc_test_provider_track_width.cpp: EvalRules(..., item, nullptr));
+        # a clearance pairs the item with any neighbour, in either order
+        # with no B item every B.<field> is undefined and both == and != on it are false (libeval_compiler.cpp),
+        # which an empty NetCtx cannot model: a condition naming B may match (review of issue 377)
+        if any(k != "clearance" and k in kinds for k in (c.kind for c in rule.constraints)) and (
+                re.search(r"\bB\.", rule.condition or "") or dru.evaluate(rule.condition, a, none) is not False):
+            return True
+        return "clearance" in kinds and any(c.kind == "clearance" for c in rule.constraints) and any(
+            dru.matches(rule.condition, a, b) is not False for b in ctx.values())
+
+    for item in items:
+        a = ctx.get(item["net"]) or dru.NetCtx(item["net"], tuple(board_rules._netclass_chain(project, item["net"])))
+        names = [r.name for r in rules if may(r, _RULE_KINDS[item["dimension"]], a)]
+        if names:
+            item["may_be_overridden_by"] = list(dict.fromkeys(names))
+    return True
+
+
 def _not_judged(outcome: dict, facts: dict, check_error: str, error: str) -> dict:
     """The check could not run: recorded, and an attempt the router reported ``ok`` fails
     (``router-failure``); unknown is never evidence of none. A failed attempt stays failed."""
@@ -1130,6 +1183,7 @@ def with_under_width_check(backend: rung_runner.Backend) -> rung_runner.Backend:
         try:
             items, checked = under_width_items(board, before, project)
             items = classify_necks(board, items, project)
+            has_rules = mark_rule_dependent(board, items, project)
         except Exception as exc:  # noqa: BLE001
             error = f"under-width check could not run: {type(exc).__name__}: {exc}"[:1000]
             return _not_judged(outcome, facts, error, error)
@@ -1144,6 +1198,8 @@ def with_under_width_check(backend: rung_runner.Backend) -> rung_runner.Backend:
             "source": "raw (segment|arc|via ...) nodes of the graded board against its .kicad_pro "
                       "net classes and board-wide minimums; raw pad nodes for the neck verdicts",
         }
+        if has_rules:  # counted separately: items a custom rule may change (issue 377)
+            facts["under_width_check"]["may_be_overridden"] = sum("may_be_overridden_by" in i for i in items)
         return {**outcome, "facts": facts}
 
     run.__wrapped__ = backend  # type: ignore[attr-defined]

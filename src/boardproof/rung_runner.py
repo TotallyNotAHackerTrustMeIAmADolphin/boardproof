@@ -893,6 +893,12 @@ def run_rung(
         "autonomous_pass_necked": passed >= 1 and passed_necked == passed and not reasons and not unofficial,
         "autonomous_pass_label": (None if not (passed >= 1 and not reasons and not unofficial) else
                                   NECKED_LABEL if passed_necked == passed else "PASS"),
+        # issue 377: items a .kicad_dru rule may change, counted separately; only when a rules file was read
+        **({"may_be_overridden_count": sum(c.get("may_be_overridden", 0) for c in checks)}
+           if (checks := [a["router_facts"]["under_width_check"] for a in ran
+                          if isinstance(a.get("router_facts"), dict)
+                          and isinstance(a["router_facts"].get("under_width_check"), dict)
+                          and "may_be_overridden" in a["router_facts"]["under_width_check"]]) else {}),
         "assisted": bool(reasons),
         "assisted_reasons": reasons,
         "unofficial": unofficial,
