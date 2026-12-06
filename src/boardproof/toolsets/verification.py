@@ -54,7 +54,7 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import write_layer
+from boardproof import board_rules, dru, write_layer
 from boardproof import erc_groups, kicad_cli, sense_pairs, silk_overlap
 from boardproof.kicad_cli import ensure_kicad_cli_on_path
 from boardproof.manufacturing_profiles import (
@@ -138,6 +138,51 @@ def _check_board_rules(board: dict) -> dict:
         if nc.get("name") != "Default" and (nc.get("clearance_mm") or 0.0) > default_clear
     ]
     return {"effective_rules": {name: r.to_dict() for name, r in effective.items()}, "not_applied": not_applied}
+
+
+def _footprint_nets(board: Any, pcb_path: Path) -> dict[str, set[dru.NetCtx]]:
+    """Per footprint reference, the nets of its pads as a rule condition sees them. Empty when the project's net classes cannot be read, so every finding counts as unknown."""
+    try:
+        data = board_rules._read_project(pcb_path.with_suffix(".kicad_pro"))
+        # kicad_tools names the board edge "board_outline" or "<side>_edge" in a finding; edge items have no net
+        edge = {dru.NetCtx("", tuple(board_rules._netclass_chain(data, "")))}
+        out: dict[str, set[dru.NetCtx]] = {n: set(edge) for n in ("board_outline", "top_edge", "bottom_edge", "left_edge", "right_edge")}
+        for fp in board.footprints:
+            out.setdefault(fp.reference, set()).update(
+                # a pad with no net is net "" to a condition; an item-type condition still reads None
+                dru.NetCtx(p.net_name or "", tuple(board_rules._netclass_chain(data, p.net_name or "")))
+                for p in fp.pads
+            )
+        return out
+    except Exception:  # noqa: BLE001 - unknown nets fail closed
+        return {}
+
+
+def _may_touch(condition: str | None, refs: list, nets: dict[str, set[dru.NetCtx]]) -> bool:
+    """Whether a conditioned rule may apply to a finding between the footprints ``refs`` (issue 376).
+    Findings name footprints, not items, so every pad net pair of the two footprints is tried."""
+    sides = [nets.get(ref) for ref in refs]
+    if len(sides) != 2 or any(not s for s in sides):
+        return True  # nets unknown (no such footprint, the board edge, unreadable project) or no pads: fail closed
+    return any(dru.matches(condition, a, b) is not False for a in sides[0] for b in sides[1])
+
+
+def _split_rule_dependent(
+    findings: list[dict], refs_of: Any, conditioned: list[dict], board: Any, pcb_path: Path
+) -> tuple[list[dict], list[dict]]:
+    """Split findings into plain ones and those a conditioned or layer custom rule the check did not
+    apply may change; each of the latter names those rules in ``may_be_overridden_by``."""
+    if not conditioned or not findings:
+        return findings, []
+    nets = _footprint_nets(board, pcb_path)
+    plain: list[dict] = []
+    dependent: list[dict] = []
+    for f in findings:
+        names = list(dict.fromkeys(
+            r.get("name") for r in conditioned if r.get("layer") or _may_touch(r.get("condition"), refs_of(f), nets)
+        ))
+        (dependent.append({**f, "may_be_overridden_by": names}) if names else plain.append(f))
+    return plain, dependent
 
 
 def _to_jsonable(value: Any) -> Any:
@@ -292,6 +337,7 @@ def _resolve_rules(
         "rules": {name: entry["value_mm"] for name, entry in applied.items()},
         "rules_applied": applied,
         "not_applied": check_rules["not_applied"] if check_rules else [],
+        "conditioned_rules": [r for r in board.get("custom_rules") or [] if r.get("condition") or r.get("layer")],
         "rule_precedence": _PRECEDENCE_NOTE,
         "board_design_rules": _board_rules_summary(board) if board else None,
         "manufacturer_profile": profile_info,
@@ -461,12 +507,19 @@ def build(mcp: MCPServer) -> list[str]:
         Default net class and `.kicad_dru` rules without a condition or
         layer; a conditioned custom rule never sets the board-wide limit.
 
-        Output: `violation_count` and `counts_by_kind` count every finding;
+        Output: `violation_count` and `counts_by_kind` count every finding outside `rule_dependent`;
         `groups` (by kind and footprint pair, largest first) and `violations`
         list at most 50 items each (`truncated` says so); `detail=true`
         lists all. `not_applied` names the conditioned or layer custom rules
         and the net classes with a larger clearance than Default that the
-        board-wide limits leave out.
+        board-wide limits leave out. A finding such a custom rule may change
+        (its condition may hold for the nets of the two footprints' pads, it
+        names an item type or layer this check cannot read, the nets are
+        unknown, or the rule has a layer) is not counted as a violation: it is
+        counted in `rule_dependent_count` and listed in `rule_dependent`
+        with the rule names in `may_be_overridden_by`. `passed`, `clearance_count`,
+        `courtyard_count`, `edge_clearance_count` and `hole_to_hole_count`
+        still count every finding, rule-dependent ones included.
 
         Set `use_board_rules=False` to check against fab/built-in values
         only, ignoring what the design declares.
@@ -507,11 +560,16 @@ def build(mcp: MCPServer) -> list[str]:
         except Exception as exc:  # noqa: BLE001 - deliberately broad: evidence-gated verdict
             return _incomplete(f"placement check could not complete: {exc}")
         found = _to_jsonable(result)
-        violations = found.pop("violations")
+        violations, dependent = _split_rule_dependent(
+            found.pop("violations"), lambda f: f.get("components") or [], resolved["conditioned_rules"], board, path
+        )
         out = {
             "status": "complete",
             **found,
+            "violation_count": len(violations),
             **_bounded_findings(violations, "violations", detail),
+            "rule_dependent_count": len(dependent),
+            "rule_dependent": dependent[: None if detail else FINDINGS_CAP],
             "rules_applied": resolved["rules_applied"],
             "not_applied_count": len(resolved["not_applied"]),
             "not_applied": resolved["not_applied"][: None if detail else FINDINGS_CAP],
@@ -597,12 +655,17 @@ def build(mcp: MCPServer) -> list[str]:
         Without `edge_clearance_mm`, the board's `min_copper_edge_clearance`
         applies.
 
-        Output: `collision_count` and `counts_by_kind` count every finding;
+        Output: `collision_count` and `counts_by_kind` count every finding outside `rule_dependent`;
         `groups` (by kind and footprint pair, largest first) and `collisions`
         list at most 50 items each (`truncated` says so); `detail=true`
         lists all. `not_applied` names the conditioned or layer custom rules
         and the net classes with a larger clearance than Default that the
-        board-wide limits leave out.
+        board-wide limits leave out. A finding such a custom rule may change
+        (its condition may hold for the nets of the two footprints' pads, it
+        names an item type or layer this check cannot read, the nets are
+        unknown, or the rule has a layer) is not counted as a collision: it is
+        counted in `rule_dependent_count` and listed in `rule_dependent`
+        with the rule names in `may_be_overridden_by`.
 
         `silk_overlaps` is a pre-check of silk against silk between two
         different footprints (KiCad's `silk_overlap`), read from the raw
@@ -658,11 +721,16 @@ def build(mcp: MCPServer) -> list[str]:
             return _incomplete(f"collision check could not complete: {exc}")
 
         all_violations = _to_jsonable(result)["violations"]
-        collisions = [v for v in all_violations if v["type"] in _COLLISION_TYPES]
+        collisions, dependent = _split_rule_dependent(
+            [v for v in all_violations if v["type"] in _COLLISION_TYPES],
+            lambda f: f.get("components") or [], resolved["conditioned_rules"], board, path,
+        )
         return {
             "status": "complete",
             "collision_count": len(collisions),
             **_bounded_findings(collisions, "collisions", detail),
+            "rule_dependent_count": len(dependent),
+            "rule_dependent": dependent[: None if detail else FINDINGS_CAP],
             "silk_overlaps": _silk_overlaps(path),
             "rules_applied": resolved["rules_applied"],
             "not_applied_count": len(resolved["not_applied"]),
@@ -691,7 +759,11 @@ def build(mcp: MCPServer) -> list[str]:
         Clearance/courtyard values are resolved exactly as in
         `pcb_check_placement` (explicit > board's own rules > `manufacturer`
         capability floor > built-in default) and reported with their source
-        in `rules_applied`.
+        in `rules_applied`. A collision a conditioned or layer custom rule
+        may change is counted in `rule_dependent_count`, not in
+        `collision_count`, and listed in `rule_dependent` with the rule names
+        in `may_be_overridden_by`, as in `pcb_check_placement`. `is_valid`
+        still counts every collision, rule-dependent ones included.
 
         `config_id` picks the fab's rule set by name, as in
         `get_manufacturer_design_rules` (required for eurocircuits; without
@@ -726,9 +798,17 @@ def build(mcp: MCPServer) -> list[str]:
             )
         except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
             return _incomplete(f"placement validation could not complete: {exc}")
+        found = _to_jsonable(result)
+        collisions, dependent = _split_rule_dependent(
+            found.pop("collisions"), lambda c: [c.get("ref1"), c.get("ref2")], resolved["conditioned_rules"], board, path
+        )
         return {
             "status": "complete",
-            **_to_jsonable(result),
+            **found,
+            "collision_count": len(collisions),
+            "collisions": collisions,
+            "rule_dependent_count": len(dependent),
+            "rule_dependent": dependent,
             "rules_applied": resolved["rules_applied"],
             "rule_precedence": resolved["rule_precedence"],
         }
