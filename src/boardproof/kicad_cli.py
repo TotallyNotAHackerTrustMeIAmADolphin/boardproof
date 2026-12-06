@@ -161,8 +161,12 @@ def run_drc(
     severity_all: bool = True,
     refill_zones: bool = False,
     schematic_parity: bool = False,
+    all_track_errors: bool = False,
 ) -> dict:
     """Run ``kicad-cli pcb drc --format json`` and return the parsed report.
+
+    ``all_track_errors`` passes ``--all-track-errors``: without it KiCad reports only the first
+    violation it finds per track, which need not be the closest (issue 360).
 
     ``refill_zones`` fills zones in memory before checking (the input file is
     never modified: ``--save-board`` is deliberately never passed).
@@ -170,6 +174,7 @@ def run_drc(
     extra = (
         *(("--refill-zones",) if refill_zones else ()),
         *(("--schematic-parity",) if schematic_parity else ()),
+        *(("--all-track-errors",) if all_track_errors else ()),
     )
     return _run_report(
         ["pcb", "drc"],

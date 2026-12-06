@@ -192,6 +192,9 @@ SAVE_BYTES_CALLERS = frozenset(
         ("toolsets/library.py", "_write_table"),
         ("board_rules.py", "_write"),
         ("dru.py", "load_probe"),
+        # issue 360: the probe rules file of a scratch copy; its verify is the sentinel rules firing in the DRC report
+        # (no fire: the pair is incomplete; tests/test_measured_clearance.py::test_a_rules_file_kicad_did_not_load_is_incomplete)
+        ("measured_clearance.py", "_measure"),
     }
 )
 FIX_SAVE_BYTES = (

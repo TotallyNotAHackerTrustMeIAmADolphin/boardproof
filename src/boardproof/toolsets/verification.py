@@ -982,6 +982,24 @@ def build(mcp: MCPServer) -> list[str]:
 
         return clearance_coverage.report_clearance_coverage(pcb_path, check_loading=check_loading, offset=offset, limit=limit)
 
+    def report_measured_clearances(pcb_path: str, pairs: list[dict], probe_mm: float = 10.0, detail: bool = False) -> dict:
+        """Read-only batch: the smallest copper-to-copper distance KiCad's own DRC measures between two net classes, per pair.
+
+        pairs: 1 to 50 of {a, b, expect_mm?} (net class names). Independent of the project's rules file: each pair runs kicad-cli DRC
+        on a scratch copy whose rules file holds only one probe clearance rule of probe_mm (raised to expect_mm when that is larger);
+        the source project is never written. About 3 s per pair on a small board, about 60 s on an 88 MB board.
+
+        Per pair: status measured (min_mm is exact), at_least (nothing closer than at_least_mm, less KiCad's DRC epsilon; not a minimum) or incomplete with a
+        reason. Incomplete, never a pass: KiCad's cap of 499 clearance violations still hit after re-runs (min_mm_upper_bound), a
+        failed or timed-out run, a probe violation that does not parse, a clearance violation of any other rule, a rules file KiCad did not load, a short on the board,
+        clearance exclusions or an ignored clearance or short severity in the project, or an unreadable project. Also: items (the two closest items: uuid, copper layer, position from the raw tokens),
+        rule_mm (the value report_clearance_coverage resolves for the pair), below_expected (min_mm < expect_mm; null when unknown).
+        detail=true adds up to 50 closest rows. Zones are measured as saved (no refill). Creepage is not measured.
+        """
+        from boardproof import measured_clearance
+
+        return measured_clearance.report_measured_clearances(pcb_path, pairs, probe_mm=probe_mm, detail=detail)
+
     def check_decoupling_placement(
         pcb_path: str,
         max_pad_gap_mm: float = 1.5,
@@ -1469,6 +1487,7 @@ def build(mcp: MCPServer) -> list[str]:
         pcb_get_design_rules,
         pcb_check_manufacturability,
         report_clearance_coverage,
+        report_measured_clearances,
         check_decoupling_placement,
         check_ground_copper_paths,
         find_cut_off_zone_areas,
