@@ -70,6 +70,16 @@ def _proj(p: tuple[float, float], u: tuple[float, float]) -> float:
     return p[0] * u[0] + p[1] * u[1]
 
 
+def centre_distance(a: tuple, b: tuple, c: tuple, d: tuple, sin_tol: float) -> float | None:
+    """The bundle neighbour measure: distance of ``c``-``d``'s midpoint from the line ``a``-``b`` when the two are
+    parallel within ``sin_tol`` and overlap along it, else None (also used by ``track_jogs``, issue 372)."""
+    if _parallel_interval((a, b), (c, d), sin_tol) is None:
+        return None
+    length = math.dist(a, b)
+    u = ((b[0] - a[0]) / length, (b[1] - a[1]) / length)
+    return abs(_offset(((c[0] + d[0]) / 2, (c[1] + d[1]) / 2), a, u))
+
+
 def _root(parent: list[int], i: int) -> int:
     while parent[i] != i:
         parent[i] = parent[parent[i]]
@@ -169,12 +179,10 @@ def report_track_bundles(
         for i, s in enumerate(segs):
             for j in range(i + 1, len(segs)):
                 t = segs[j]
-                if s["net"] == t["net"] or _parallel_interval((s["a"], s["b"]), (t["a"], t["b"]), sin_tol) is None:
+                if s["net"] == t["net"]:
                     continue
-                u = ((s["b"][0] - s["a"][0]) / s["len"], (s["b"][1] - s["a"][1]) / s["len"])
-                mid = ((t["a"][0] + t["b"][0]) / 2, (t["a"][1] + t["b"][1]) / 2)
-                d = abs(_offset(mid, s["a"], u))
-                if d <= outlier_max_mm:
+                d = centre_distance(s["a"], s["b"], t["a"], t["b"], sin_tol)
+                if d is not None and d <= outlier_max_mm:
                     near[i].append((j, d))
                     near[j].append((i, d))
         parent = list(range(len(segs)))

@@ -1187,7 +1187,12 @@ def build(mcp: MCPServer) -> list[str]:
         outline not proven, an unreadable item, a .kicad_dru rule or no project file; reasons says which), never free when
         unknown. Only the piece is measured, not the joints it moves; keepout rule areas are not read, so a free piece may
         cross a track keepout; copper farther than the largest clearance plus 1 mm is not looked at (distance_mm null).
-        Run time: 0.3 s (pic_programmer), 5 s (coldfire, 214 jogs), 33 s (video demo, 1136 jogs). nets omitted: every net.
+        Each jog also has in_bundle: true when a track of another net beside straight_piece, at or beyond the pair's
+        clearance edge to edge (above 0 when the clearance is unknown), meets report_track_bundles' neighbour test at its
+        defaults (parallel within 1 degree, overlapping, centre distance at most 1.0 mm), listed in
+        bundle_neighbours (net, distance_mm); null with in_bundle_reason when none is found but an unreadable track or a
+        foreign arc may hide one; else false. summary.jogs_in_bundle counts the true ones.
+        Run time: under 1 s (pic_programmer), 5 to 10 s (coldfire, 214 jogs), 30 to 50 s (video demo, 1136 jogs). nets omitted: every net.
         Size: counts come first (counts_by_kind, findings_count, over every finding); findings holds the first 50, findings_truncated says when some were cut, and detail=true lists every one. Each finding is listed once, with line: one tab-separated text line, sorted, with no uuid and no file order in it, so two stages diff.
 
         Honest limits: only the three-segment form is read (a step of two diagonals, or one with a via, pad or arc on a joint, is

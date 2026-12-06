@@ -27,7 +27,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-from boardproof import board_rules, dru, output_detail, raw_geometry, write_layer
+from boardproof import board_rules, dru, output_detail, raw_geometry, track_bundles, write_layer
 from boardproof.edge_loops import point_segment_distance, shape_distance
 
 DEFAULT_JOG_MAX_MM = 1.0
@@ -226,6 +226,7 @@ def find_track_jogs(
                 pieces = [("first", p0, _foot(p0, u1, q), w1), ("third", _foot(q, u3, p0), q, w3)]
                 item["straight_piece"] = _best([copper_of.measure(net, layer, s, e, w, clearance) | {"on_line_of": side_name}
                                                 for side_name, s, e, w in pieces])
+                item.update(copper_of.bundle(net, layer, item["straight_piece"], clearance))
             findings.append(item)
     for f in findings:
         f["line"] = _line(f["net"], f["layer"], f["kind"], tuple(f["from"]), tuple(f["to"]), f["detail"])
@@ -267,6 +268,7 @@ def find_track_jogs(
             "arcs_not_checked": arcs,
             "coverage_complete": not reasons and bool(net_layers),
             **counts,
+            "jogs_in_bundle": sum(1 for f in findings if f.get("in_bundle") is True),
         },
         "not_checked": NOT_CHECKED,
         "note": "Read-only; coordinates are the stored page frame in mm. Not a verdict on the board and not verify_board.",
@@ -431,6 +433,37 @@ class _ForeignCopper:
             if (y1 > point[1]) != (y2 > point[1]) and point[0] < (x2 - x1) * (point[1] - y1) / (y2 - y1) + x1:
                 inside = not inside
         return inside
+
+    def bundle(self, net: str, layer: str, piece: dict, required: Any) -> dict:
+        """report_track_bundles' neighbour test (its default pitch and angle) between the straight piece and each foreign
+        track on the layer at or beyond the pair's clearance (edge to edge; above 0 when the clearance is unknown): a track
+        the piece would cross or crowd is what blocks it, not a neighbour. With none found, an unreadable track or a foreign
+        arc within the pitch leaves it unknown."""
+        s, e = sorted((tuple(piece["from"]), tuple(piece["to"])))
+        pitch = track_bundles.DEFAULT_MAX_PITCH_MM
+        sin_tol = math.sin(math.radians(track_bundles.DEFAULT_PARALLEL_TOL_DEG))
+        best: dict[str, float] = {}
+        arc_near = False
+        for kind, onet, data in self.grids[layer].near(_box([s, e], pitch)) if layer in self.grids else ():
+            if onet == net:
+                continue
+            if kind == "arc":
+                arc_near = True
+            elif kind == "track":
+                a, b = sorted(data[:2])
+                d = track_bundles.centre_distance(s, e, a, b, sin_tol)
+                if d is None or d > pitch or d >= best.get(onet, math.inf):
+                    continue
+                edge = shape_distance([s, e], False, [a, b], False) - piece["width_mm"] / 2 - data[2] / 2
+                if edge > 0 and edge >= (required(net, onet)[0] or 0.0) - 1e-9:
+                    best[onet] = d
+        found = [{"net": n, "distance_mm": round(best[n], 4)} for n in sorted(best)]
+        out: dict[str, Any] = {"in_bundle": bool(found), "bundle_neighbours": found}
+        why = [r for r in self.reasons_always if r.startswith("track")] + (["a foreign arc lies within the pitch (arcs are not analysed)"]
+                                                                          if arc_near else [])
+        if not found and why:
+            out.update(in_bundle=None, in_bundle_reason="; ".join(why))
+        return out
 
     def measure(self, net: str, layer: str, s: tuple, e: tuple, width: float, required: Any) -> dict:
         found: list[tuple[float, str, str]] = []  # (copper edge distance, label, other net)

@@ -262,3 +262,12 @@ def test_not_checked_says_the_pitch_is_centreline_spacing_and_no_false_claim(tmp
     text = " ".join(rep(board(tmp_path, *BUNDLE))["not_checked"])
     assert "The pitch is the centreline spacing, not a gap between copper edges." in text
     assert "clearances are not read" not in text
+
+
+def test_kicad_demo_video_report_is_byte_identical_to_before_the_neighbour_extraction(kicad_demos_dir: Path) -> None:
+    """Issue 372 moved the neighbour test into ``centre_distance``; the sha256 was taken on main 16d4261 (KiCad 10.0 demo)."""
+    import hashlib
+
+    report = rep(kicad_demos_dir / "video" / "video.kicad_pcb")
+    digest = hashlib.sha256(json.dumps(report, sort_keys=True).encode()).hexdigest()
+    assert digest == "22c0f5fc28f5755130df1d0972ef8cfe174ff7e7c57fd9d71fa3fdd89fac52d8"

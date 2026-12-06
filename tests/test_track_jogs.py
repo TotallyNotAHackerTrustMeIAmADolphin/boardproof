@@ -338,3 +338,62 @@ def test_an_unreadable_zone_fill_makes_the_pieces_on_its_layer_unknown(tmp_path:
     piece = copper.measure("VCC", "F.Cu", (140, 80), (150, 80), 0.25, lambda _a, _b: (0.2, None))
     assert piece["status"] == "unknown" and any("zone fill" in r for r in piece["reasons"]), piece
     assert copper.measure("VCC", "B.Cu", (140, 80), (150, 80), 0.25, lambda _a, _b: (0.2, None))["status"] == "free"
+
+
+# --- issue 372: whether a jog lies in a bundle (report_track_bundles' neighbour test beside its straight piece) ---
+
+def test_a_jog_with_a_parallel_foreign_track_within_the_pitch_is_in_a_bundle(tmp_path: Path) -> None:
+    report = find(board(tmp_path, *JOG, seg(140, 80.9, 150, 80.9, net=3)))
+    [item] = report["findings"]
+    assert item["straight_piece"]["from"][1] == 80.0  # the chosen piece lies on S1's line, 0.9 mm from the GND track
+    assert item["in_bundle"] is True and item["bundle_neighbours"] == [{"net": "GND", "distance_mm": 0.9}], item
+    assert report["summary"]["jogs_in_bundle"] == 1
+
+
+def test_a_foreign_track_inside_the_clearance_is_no_bundle_neighbour_one_at_a_legal_pitch_is(tmp_path: Path) -> None:
+    # GND at y 80.25 lies 0.25 mm (edge 0) from both candidate pieces (y 80 and 80.5; width 0.25, clearance 0.2)
+    [item] = find(board(tmp_path, *JOG, seg(140, 80.25, 150, 80.25, net=3)))["findings"]
+    assert item["straight_piece"]["status"] == "blocked" and item["in_bundle"] is False, item
+    # GND at y 79.55: the chosen piece is the farther one (y 80.5), 0.95 mm centre, a legal pitch: a neighbour
+    [item] = find(board(tmp_path / "b", *JOG, seg(140, 79.55, 150, 79.55, net=3)))["findings"]
+    assert item["in_bundle"] is True and item["bundle_neighbours"] == [{"net": "GND", "distance_mm": 0.95}], item
+    # exactly at the clearance still counts: GND 0.45 mm from the y 80.5 piece (edge 0.2) when y 80 is blocked by LED_ANODE
+    [item] = find(board(tmp_path / "c", *JOG, seg(140, 80.95, 150, 80.95, net=3), seg(140, 79.9, 150, 79.9, net=2)))["findings"]
+    assert item["straight_piece"]["from"][1] == 80.5 and item["bundle_neighbours"] == [
+        {"net": "GND", "distance_mm": 0.45}, {"net": "LED_ANODE", "distance_mm": 0.6}], item
+
+
+def _bundle_at(tmp_path: Path, y: float, need: float | None) -> dict:
+    """bundle() of a piece on y 80 (width 0.25) beside one GND track (width 0.25) at ``y``, the clearance stubbed."""
+    root = write_layer.load(board(tmp_path, *JOG))
+    segments = {("GND", "F.Cu"): [((140.0, y), (150.0, y), "u", 0.25)]}
+    copper = track_jogs._ForeignCopper(segments, [], [], [], root, raw_geometry.net_table(root), [], 0, 1.2)
+    piece = {"from": [140.0, 80.0], "to": [150.0, 80.0], "width_mm": 0.25}
+    return copper.bundle("VCC", "F.Cu", piece, lambda _a, _b: (need, None))
+
+
+def test_a_track_inside_the_clearance_but_not_touching_is_no_bundle_neighbour(tmp_path: Path) -> None:
+    assert _bundle_at(tmp_path, 80.35, 0.2)["in_bundle"] is False  # edge 0.1 mm < clearance 0.2 mm
+    assert _bundle_at(tmp_path / "b", 80.45, 0.2)["in_bundle"] is True  # edge 0.2 mm: at the clearance
+
+
+def test_with_the_clearance_unknown_a_track_counts_above_edge_0_and_not_at_0(tmp_path: Path) -> None:
+    assert _bundle_at(tmp_path, 80.35, None)["bundle_neighbours"] == [{"net": "GND", "distance_mm": 0.35}]
+    assert _bundle_at(tmp_path / "b", 80.25, None)["in_bundle"] is False  # edge 0: overlaps the piece
+
+
+def test_a_jog_with_no_parallel_foreign_track_within_the_pitch_is_not_in_a_bundle(tmp_path: Path) -> None:
+    report = find(board(tmp_path, *JOG, seg(140, 81.6, 150, 81.6, net=3), seg(147, 78, 147, 79, net=3)))
+    [item] = report["findings"]
+    assert item["in_bundle"] is False and item["bundle_neighbours"] == [] and report["summary"]["jogs_in_bundle"] == 0
+
+
+def test_an_unreadable_track_makes_a_jog_without_neighbours_unknown_never_false(tmp_path: Path) -> None:
+    broken = '(segment (start 140 80) (width 0.25) (layer "F.Cu") (net 3) (uuid "00000000-0000-4000-8000-0000000fffff"))'
+    [item] = find(board(tmp_path, *JOG, broken))["findings"]
+    assert item["in_bundle"] is None and item["in_bundle_reason"], item
+
+
+def test_a_foreign_arc_near_a_jog_without_neighbours_makes_it_unknown(tmp_path: Path) -> None:
+    [item] = find(board(tmp_path, *JOG, arc((147, 80.6), (147.3, 80.8), (147.6, 80.6), net=3)))["findings"]
+    assert item["in_bundle"] is None and "arc" in item["in_bundle_reason"], item
