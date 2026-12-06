@@ -14,7 +14,7 @@ from kicad_tools.sexp import SExp
 from boardproof import footprint_library_diff as fld
 from boardproof import footprint_library_update as flu
 from boardproof import write_layer
-from tests.test_footprint_library_diff import _n, _s, attr, board_fp, line, net, pad, point, setup, user_text, via_pad
+from tests.test_footprint_library_diff import _n, _s, _sym, attr, board_fp, line, net, pad, point, setup, user_text, via_pad
 
 def NO_DRC(pcb, **kw) -> dict:  # noqa: N802 - a constant-like stub
     return {}
@@ -390,3 +390,23 @@ def test_the_tools_say_what_stays_and_have_no_seam(name: str) -> None:
     found = {t.name: t for t in mcp._tool_manager.list_tools()}[name]  # type: ignore[attr-defined]
     assert not {"drc", "footprint_dirs", "_clock"} & set(found.parameters["properties"])
     assert "nets" in found.description and "refused" in found.description and "NUMBER" in found.description
+
+
+# --- issue 375: library items a board stores board-absolute are refused, never copied local ---
+
+
+# zone, dimension and image test this module's guard; barcode tests the diff module's earlier unknown-token refusal.
+@pytest.mark.parametrize("kind", ["zone", "dimension", "image", "barcode"])
+def test_a_library_footprint_with_a_board_absolute_or_unknown_item_is_refused_and_writes_nothing(tmp_path: Path, kind: str) -> None:
+    extra = SExp.list(kind, SExp.list("layer", _s("F.Cu")))
+    if kind == "dimension":  # the smallest form KiCad loads
+        extra = SExp.list(
+            "dimension", SExp.list("type", _sym("aligned")), SExp.list("layer", _s("F.Fab")),
+            SExp.list("pts", SExp.list("xy", _n(0), _n(0)), SExp.list("xy", _n(1), _n(0))), SExp.list("height", _n(1)),
+        )  # fmt: skip
+    board, libdir = setup(tmp_path / "p", [pad("1"), line((0, 0), (1, 0)), extra], [board_fp(net(pad("1")), angle=90.0, at=(50.0, 40.0))])
+    before = tree(board.parent)
+    found = propose(board, libdir, tmp_path)
+    assert found["status"] != "proposed" or not found.get("updates"), found
+    assert any(r["reference"] == "R1" and kind in r["reason"] for r in found["refused"]), found
+    assert tree(board.parent) == before and not (tmp_path / "out").exists()

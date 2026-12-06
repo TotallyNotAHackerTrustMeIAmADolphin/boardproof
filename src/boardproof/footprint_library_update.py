@@ -27,7 +27,8 @@ pad with no number or a non-plated hole needs no net. A pad to be removed that c
 number keeps is refused too.
 
 A footprint the diff reports unresolved or incomplete (library not found, unreadable file, back side, unknown token),
-or that holds ``tstamp`` items (old format), is refused whole, listed with the reason, never applied.
+or that holds ``tstamp`` items (old format), or whose library footprint has a zone, dimension, image or an item kind
+not on ``_LIB_KNOWN`` (issue 375: a board stores those board-absolute), is refused whole, listed with the reason, never applied.
 
 The new revision is built through ``checkpoint.build_revision`` (temporary sibling plus rename, source untouched). The
 self-check reloads the saved board and demands: every other top-level node unchanged; per edited footprint the other
@@ -59,13 +60,20 @@ _KEPT = "nothing was written and the revision_token is still valid"
 _MAX_COPY_BYTES = 512 * 1024 * 1024
 _CLASSES = ("pads", "graphics", "attributes")
 _NET_TOKENS = ("net", "pinfunction", "pintype")
+# Library item kinds an update may read (issue 375, the known-list idea of issue 348's swap): a board stores zones,
+# dimensions and images board-absolute, and _to_board moves only pads, texts and points, so those refuse the footprint.
+# Kinds the diff module does not know (barcode, table, fp_ellipse, group, ...) never reach this check: compare_board
+# already reports them incomplete (unknown token). Any other kind not listed here refuses too (fail-closed backstop).
+_LIB_KNOWN = (fld._GRAPHICS - {"zone", "dimension", "image"}) | fld._SETTINGS | fld._IGNORED
 
 UPDATE_SENTENCE = (
     "Only the chosen classes change (apply: pads, graphics, attributes): pads and graphic items the library has are added, "
     "changed pads are replaced, items only the board has are removed. Position, orientation, layer, nets, fields, uuids, locked "
     "state and library-level settings stay. A pad keeps its net by pad NUMBER (as KiCad's update from library does); a new "
     "copper pad whose number no board pad has gets no net and its footprint's pads are refused. A footprint that is unresolved, "
-    "incomplete (library not found, unreadable, back side, unknown token) or in the old tstamp format is refused and listed. "
+    "incomplete (library not found, unreadable, back side, unknown token), in the old tstamp format, or whose library "
+    "footprint has a zone, dimension, image or an item kind not on a known list (a board stores those board-absolute) is "
+    "refused and listed. "
     "The confirm reloads the new board, re-compares each edited footprint with its library file, checks nets by pad number, "
     "that nothing else changed, and runs kicad-cli DRC on it: no net may have more unconnected items than before."
 )
@@ -305,8 +313,13 @@ def _plan(pcb: Path, references: str, classes: list[str], dirs: list[str] | None
         if any(c.find("tstamp") is not None for c in fp.children if not c.is_atom and (c.name == "pad" or _is_graphic(c))):
             refused.append({"reference": ref, "class": "all", "reason": "the footprint is in the old tstamp format: not applied"})
             continue
+        lib = _load_library(resolver, cache, row["library_id"])
+        bad = sorted({c.name for c in lib.children if not c.is_atom} - _LIB_KNOWN)
+        if bad:
+            refused.append({"reference": ref, "class": "all", "reason": f"the library footprint has {', '.join(bad)}: a board stores these board-absolute, not supported"})
+            continue
         wanted = [c for c in classes if c in row["differences"]]
-        done, no = _edit_footprint(fp, _load_library(resolver, cache, row["library_id"]), wanted)
+        done, no = _edit_footprint(fp, lib, wanted)
         refused += [{"reference": ref, "class": c, "reason": r} for c, r in no.items()]
         if done:
             updates.append({"reference": ref, "index": slots[0], "library_id": row["library_id"], "classes": sorted(done), "changes": done})
