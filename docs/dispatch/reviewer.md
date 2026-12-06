@@ -63,5 +63,6 @@ plugin's `playbook:reviewer` where they differ (the review tree, the runs).
 FOLLOW-UP by `docs/dispatch/review-rules.md`, "What a finding blocks", plus severity, file:line and a reproduction
 (ideally phrased as the failing test that should exist); then CLEAN or NOT CLEAN, and the full
 head sha you reviewed. CLEAN means no BLOCKS finding. A delta review judges the delta and the
-findings it answers. The coordinator merges only that sha and records your verdict and review
+findings it answers. The coordinator merges only that sha, after running every test file that replaces a function
+whose signature the ticket changed (`docs/dispatch/builder.md`, Tests), and records your verdict and review
 text as a comment on the ticket's issue (reviewed sha, verdict, the BLOCKS and FOLLOW-UP lists).

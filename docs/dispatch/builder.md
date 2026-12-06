@@ -76,6 +76,8 @@ everything below and over the plugin's definition. The playbook is
   `KICAD_ROUTING_TOOLS_PATH` as your prompt says. While a batch gate runs, start no more than 2 other
   runs (the gate's timing basis, CLAUDE.md P11, assumes few other runs).
 - While working: your targeted tests plus `tests/test_ratchets.py`.
+- A change to a function's signature runs every test file that replaces that function, found by
+  name alone (a same-named function elsewhere only adds files): `grep -rnE "setattr\(.*[\"'.]<name>[\"']" tests/`.
 - At the end: the batch gate, `python <worktree>/scripts/batch_gate.py`, on a clean committed
   tree. It runs the full suite and the linter with all the worktree checks, takes about 43 minutes
   (longer than the Bash tool's 600 s limit) and ends with `BATCH GATE <sha7>: GREEN|RED (...)`.
