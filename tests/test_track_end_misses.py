@@ -164,3 +164,17 @@ def test_the_board_is_not_changed(tmp_path: Path) -> None:
     before = pcb.read_bytes()
     find(pcb)
     assert pcb.read_bytes() == before
+
+
+# --- issue 366: a miss below ROUNDING_MM is copper KiCad connects (the track ends overlap): counted, not listed ---
+
+def test_a_1_nm_miss_is_counted_not_listed(tmp_path: Path) -> None:
+    report = find(board(tmp_path, seg(140, 80, 145, 80), seg(145.000001, 80, 150, 80)))
+    assert report["findings"] == [] and report["summary"]["rounding_misses"] == 1, report
+    assert report["parameters"]["rounding_mm"] == track_end_misses.ROUNDING_MM == 0.001
+    assert report["status"] == "none_found"
+
+
+def test_a_miss_above_the_rounding_threshold_is_listed(tmp_path: Path) -> None:
+    report = find(board(tmp_path, seg(140, 80, 145, 80), seg(145.005, 80, 150, 80)))
+    assert kinds(report) == ["near_miss"] and report["summary"]["rounding_misses"] == 0

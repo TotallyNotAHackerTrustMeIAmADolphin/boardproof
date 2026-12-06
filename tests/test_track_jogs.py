@@ -6,6 +6,7 @@ hand-written ``(segment ...)`` and ``(arc ...)`` nodes added through the write l
 
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 
@@ -251,3 +252,89 @@ def test_a_joint_near_a_pad_of_unproven_shape_is_cut_and_incomplete(tmp_path: Pa
     assert report["status"] == "incomplete" and report["findings"] == []
     assert any("not proven" in r for r in report["incomplete_reasons"])
     assert find(board(tmp_path / "far", fp, *_jog_at(170, 90.1)))["status"] == "findings"
+
+
+# --- issue 366: the straight replacement piece of a jog, measured against foreign copper on its layer ---
+
+def test_a_jog_whose_straight_piece_crosses_a_foreign_track_is_blocked_at_distance_0(tmp_path: Path) -> None:
+    report = find(board(tmp_path, *JOG, seg(147, 79, 147, 82, net=3)))
+    [item] = report["findings"]
+    piece = item["straight_piece"]
+    assert piece["status"] == "blocked" and piece["distance_mm"] == 0.0 and piece["nearest"] == "track GND", piece
+    assert piece["required_mm"] == 0.2 and piece["width_mm"] == 0.25 and piece["meets_clearance"] is False
+
+
+def test_a_jog_whose_straight_piece_is_far_from_foreign_copper_is_free(tmp_path: Path) -> None:
+    report = find(board(tmp_path, *JOG, seg(140, 83, 150, 83, net=3)))
+    piece = report["findings"][0]["straight_piece"]
+    assert piece["status"] == "free", piece
+    # 3 mm away is beyond the search reach (largest clearance + 1 mm): not looked at, distance_mm null
+    assert piece["distance_mm"] is None and piece["meets_clearance"] is True and piece["required_mm"] == 0.2
+
+
+def test_an_unmeasurable_foreign_arc_near_the_piece_is_unknown_never_free(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *JOG, arc((147, 79.4), (147.3, 79.3), (147.6, 79.4), net=3),
+                arc((147, 81.1), (147.3, 81.2), (147.6, 81.1), net=3))
+    piece = find(pcb)["findings"][0]["straight_piece"]
+    assert piece["status"] == "unknown" and piece["meets_clearance"] is None and piece["reasons"], piece
+
+
+def test_the_clearance_is_the_larger_of_the_two_nets(tmp_path: Path) -> None:
+    # GND tracks 0.3 mm edge to edge from both straight pieces: free under Default 0.2, blocked once GND's class asks 0.5
+    pcb = board(tmp_path, *JOG, seg(140, 79.45, 150, 79.45, net=3), seg(140, 81.05, 150, 81.05, net=3))
+    assert find(pcb)["findings"][0]["straight_piece"]["status"] == "free"
+    pro = pcb.with_suffix(".kicad_pro")
+    data = json.loads(pro.read_text(encoding="utf-8"))
+    classes = data["net_settings"]["classes"]
+    classes.append({**classes[0], "name": "Wide", "clearance": 0.5, "priority": 0})
+    data["net_settings"]["netclass_patterns"] = [{"netclass": "Wide", "pattern": "GND"}]
+    write_layer.save_project(data, pro)
+    piece = find(pcb)["findings"][0]["straight_piece"]
+    assert piece["status"] == "blocked" and piece["required_mm"] == 0.5 and abs(piece["distance_mm"] - 0.3) < 1e-6, piece
+
+
+def test_without_a_project_file_the_clearance_is_unknown(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *JOG, seg(140, 83, 150, 83, net=3))
+    pcb.with_suffix(".kicad_pro").unlink()
+    piece = find(pcb)["findings"][0]["straight_piece"]
+    assert piece["status"] == "unknown" and piece["required_mm"] is None, piece
+
+
+def test_a_large_via_whose_centre_is_far_but_copper_is_inside_the_clearance_is_kept(tmp_path: Path) -> None:
+    # via diameter 3 mm on both sides of the jog: centre 1.765 mm from each piece's centreline, copper edge 0.14 mm from its edge
+    big = [f'(via (at 147 {y}) (size 3) (drill 0.3) (layers "F.Cu" "B.Cu") (net 3) (uuid "00000000-0000-4000-8000-{next(_N):012d}"))'
+           for y in (80 - 1.765, 80.5 + 1.765)]
+    piece = find(board(tmp_path, *JOG, *big))["findings"][0]["straight_piece"]
+    assert piece["status"] == "blocked" and abs(piece["distance_mm"] - 0.14) < 1e-6 and piece["nearest"] == "via GND", piece
+
+
+def test_a_kicad_9_zone_with_a_net_number_is_read_through_the_net_table(tmp_path: Path) -> None:
+    zone = ('(zone (net 3) (net_name "GND") (layer "F.Cu") (uuid "00000000-0000-4000-8000-00000000fe01") '
+            '(polygon (pts (xy 146 78) (xy 148 78) (xy 148 83) (xy 146 83))) '
+            '(filled_polygon (layer "F.Cu") (pts (xy 146 78) (xy 148 78) (xy 148 83) (xy 146 83))))')
+    piece = find(board(tmp_path, *JOG, zone))["findings"][0]["straight_piece"]
+    assert piece["status"] == "blocked" and piece["nearest"] == "zone fill GND" and piece["reasons"] == [], piece
+
+
+def test_copper_far_outside_the_reach_is_never_measured(tmp_path: Path, monkeypatch) -> None:
+    # load-independent run-time guard: the piece looks only at items whose box meets its own box grown by the reach
+    far = [seg(100, 100 + i, 110, 100 + i, net=3) for i in range(20)]
+    measured: list = []
+    real = track_jogs.shape_distance
+    monkeypatch.setattr(track_jogs, "shape_distance", lambda a, ac, b, bc, **kw: measured.append(b) or real(a, ac, b, bc, **kw))
+    report = find(board(tmp_path, *JOG, seg(140, 81.05, 150, 81.05, net=3), *far))
+    assert report["findings"][0]["straight_piece"]["nearest"] == "track GND"
+    assert measured and all(p[1] < 90 for pts in measured for p in pts), measured
+
+
+def test_an_unreadable_zone_fill_makes_the_pieces_on_its_layer_unknown(tmp_path: Path) -> None:
+    zone = ('(zone (net 3) (net_name "GND") (layer "F.Cu") (uuid "00000000-0000-4000-8000-00000000fe02") '
+            '(polygon (pts (xy 100 100) (xy 101 100) (xy 101 101))) '
+            '(filled_polygon (layer "F.Cu") (pts)))')
+    # KiCad itself refuses this file, so it is fed to the reader as parsed nodes, never written
+    root = write_layer.load(board(tmp_path, *JOG))
+    root.append(parse_string(zone))
+    copper = track_jogs._ForeignCopper({}, [], [], [], root, raw_geometry.net_table(root), [], 0, 1.2)
+    piece = copper.measure("VCC", "F.Cu", (140, 80), (150, 80), 0.25, lambda _a, _b: (0.2, None))
+    assert piece["status"] == "unknown" and any("zone fill" in r for r in piece["reasons"]), piece
+    assert copper.measure("VCC", "B.Cu", (140, 80), (150, 80), 0.25, lambda _a, _b: (0.2, None))["status"] == "free"

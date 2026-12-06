@@ -27,7 +27,8 @@ import math
 from pathlib import Path
 from typing import Any
 
-from boardproof import output_detail, raw_geometry, write_layer
+from boardproof import board_rules, dru, output_detail, raw_geometry, write_layer
+from boardproof.edge_loops import point_segment_distance, shape_distance
 
 DEFAULT_JOG_MAX_MM = 1.0
 DEFAULT_ANGLE_TOL_DEG = 0.5
@@ -44,7 +45,11 @@ NOT_CHECKED = [
     "joint when its copper on the joint's layer covers the point: the pad's layers and its exact circle, oval, rect or "
     "roundrect outline with its rotation. A pad of another shape (custom, trapezoid, chamfered, padstack roundrect) near "
     "the joint also cuts it and makes the result incomplete.",
-    "The offset is measured between the two parallel lines, not from track edges; width and clearance are not read.",
+    "The offset is measured between the two parallel lines, not from track edges.",
+    "straight_piece does not read keepout rule areas: a free piece may cross a track keepout. Copper farther than the "
+    "largest clearance plus 1 mm is not looked at (distance_mm is then null).",
+    "straight_piece measures the straight piece only (copper edge to copper edge, saved zone fill, every via on every layer), "
+    "not the joints it moves; the clearance is the net classes' and the board minimum, so a .kicad_dru rule makes it unknown.",
     "Not a verdict on the board and not verify_board.",
 ]
 
@@ -121,9 +126,21 @@ def find_track_jogs(
     unproven: set = set()  # (layer, joint key) where a pad of a shape not proven may cover the joint
 
     unreadable: list[str] = []
-    segments: dict[tuple[str, str], list[tuple[tuple[float, float], tuple[float, float], str]]] = {}
+    bad_pads = 0
+    pad_nets: list[tuple[str, Any]] = []  # (net, pad) for the straight-piece measure
+    fp_nodes = [n for n in root.children if not n.is_atom and n.name == "footprint"]
+    for fp, fnode in zip(footprints, fp_nodes, strict=True):
+        pnodes = [c for c in fnode.children if not c.is_atom and c.name == "pad"]
+        for pad, pn in zip(fp.pads, pnodes, strict=True):
+            try:
+                pad_nets.append((raw_geometry.net_name(pn, table), pad))
+            except raw_geometry.RawGeometryError as exc:
+                unreadable.append(f"pad {fp.reference or '?'}.{pad.number or '?'}: {exc}")
+                bad_pads += 1
+    segments: dict[tuple[str, str], list[tuple[tuple[float, float], tuple[float, float], str, float]]] = {}
     stops: dict[tuple[str, str], set] = {}  # per net and layer: keys where a via or an arc end ends a run
-    vias: list[tuple[str, tuple[float, float]]] = []  # net, at (a via is a stop on every layer of its net)
+    vias: list[tuple[str, tuple[float, float], float]] = []  # net, at, size (a via is a stop on every layer of its net)
+    arc_items: list[tuple[str, str, tuple, tuple, tuple, float]] = []  # net, layer, start, mid, end, width
     arcs = 0
     for node in root.children:
         if node.is_atom or node.name not in ("segment", "arc", "via"):
@@ -132,19 +149,21 @@ def find_track_jogs(
         try:
             net = raw_geometry.net_name(node, table)
             if node.name == "via":
-                vias.append((net, _pt(node, "at")))
+                size = node.find("size")
+                vias.append((net, _pt(node, "at"), raw_geometry.num(size.values[0], "size") if size is not None and size.values else math.nan))
                 continue
             layer_node = node.find("layer")
             layer = str(layer_node.values[0]) if layer_node is not None and layer_node.values else ""
             if layer not in copper:
                 raise raw_geometry.RawGeometryError(f"layer {layer!r} is not a copper layer of the board")
             start, end = _pt(node, "start"), _pt(node, "end")
+            width = _width(node)
             if node.name == "arc":
-                _pt(node, "mid")
+                arc_items.append((net, layer, start, _pt(node, "mid"), end, width))
                 arcs += 1
                 stops.setdefault((net, layer), set()).update((_key(start), _key(end)))
             else:
-                segments.setdefault((net, layer), []).append((start, end, uid))
+                segments.setdefault((net, layer), []).append((start, end, uid, width))
         except raw_geometry.RawGeometryError as exc:
             unreadable.append(f"{node.name} {uid}: {exc}")
     declared = set(table.values()) | {n for n, _layer in segments}
@@ -152,6 +171,9 @@ def find_track_jogs(
     wanted = set(nets) if nets is not None else None
 
     findings: list[dict] = []
+    clearance = _clearance_reader(src)
+    limit = SEARCH_MARGIN_MM + max([c for c in (clearance(n, n)[0] for n in set(table.values())) if c is not None], default=0.0)
+    copper_of = _ForeignCopper(segments, arc_items, vias, pad_nets, root, table, unreadable, bad_pads, limit)
     checked = net_layers = 0
     sin_tol = math.sin(math.radians(angle_tol_deg))
     for (net, layer), items in sorted(segments.items()):
@@ -160,12 +182,12 @@ def find_track_jogs(
         net_layers += 1
         checked += len(items)
         joints: dict[tuple[float, float], list[tuple[int, tuple[float, float]]]] = {}  # key -> (segment, its other end)
-        for i, (a, b, _uid) in enumerate(items):
+        for i, (a, b, _uid, _w) in enumerate(items):
             joints.setdefault(_key(a), []).append((i, b))
             joints.setdefault(_key(b), []).append((i, a))
-        blocked = stops.get((net, layer), set()) | {_key(at) for vnet, at in vias if vnet == net}
+        blocked = stops.get((net, layer), set()) | {_key(at) for vnet, at, _size in vias if vnet == net}
 
-        for i, (a, b, uid) in enumerate(items):
+        for i, (a, b, uid, _w) in enumerate(items):
             v = (b[0] - a[0], b[1] - a[1])
             length = math.hypot(*v)
             lo, hi = sorted((a, b))
@@ -196,15 +218,24 @@ def find_track_jogs(
             if abs(_cross(d1, v)) <= sin_tol * n1 * length or side >= jog_max_mm:
                 continue  # S2 runs along S1 (no step), or the offset is not small
             kind = "jog" if d1[0] * d3[0] + d1[1] * d3[1] > 0 else "hook"
-            findings.append({"net": net, "layer": layer, "kind": kind, "from": list(lo), "to": list(hi), "uuids": [items[i][2]],
-                             "offset_mm": round(side, 4), "detail": f"offset {side:.4f} mm"})
+            item = {"net": net, "layer": layer, "kind": kind, "from": list(lo), "to": list(hi), "uuids": [items[i][2]],
+                    "offset_mm": round(side, 4), "detail": f"offset {side:.4f} mm"}
+            if kind == "jog":
+                w1, w3 = _joint_width(items, joints, a, i), _joint_width(items, joints, b, i)
+                u1, u3 = (d1[0] / n1, d1[1] / n1), (d3[0] / n3, d3[1] / n3)
+                pieces = [("first", p0, _foot(p0, u1, q), w1), ("third", _foot(q, u3, p0), q, w3)]
+                item["straight_piece"] = _best([copper_of.measure(net, layer, s, e, w, clearance) | {"on_line_of": side_name}
+                                                for side_name, s, e, w in pieces])
+            findings.append(item)
     for f in findings:
         f["line"] = _line(f["net"], f["layer"], f["kind"], tuple(f["from"]), tuple(f["to"]), f["detail"])
     findings.sort(key=lambda f: f["line"])
 
     reasons: list[str] = []
-    if unreadable:
-        reasons.append(f"{len(unreadable)} track or via item(s) could not be read (see unreadable)")
+    if len(unreadable) > bad_pads:
+        reasons.append(f"{len(unreadable) - bad_pads} track or via item(s) could not be read (see unreadable)")
+    if bad_pads:
+        reasons.append(f"{bad_pads} pad(s) whose net could not be read (see unreadable)")
     if arcs:
         reasons.append(f"{arcs} arc(s) are not analysed (a curve has no direction); jogs made with an arc are not found")
     if unknown:
@@ -243,3 +274,260 @@ def find_track_jogs(
     if status_note:
         result["status_note"] = status_note
     return result
+
+
+# --- issue 366: the straight replacement piece of a jog against foreign copper on its layer ---
+
+_STATUS_RANK = {"free": 0, "unknown": 1, "blocked": 2}
+
+
+def _width(node: Any) -> float:
+    w = node.find("width")
+    if w is None or not w.values:
+        raise raw_geometry.RawGeometryError("no (width w)")
+    return raw_geometry.num(w.values[0], "width")
+
+
+def _joint_width(items: list, joints: dict, point: tuple[float, float], me: int) -> float:
+    return next(items[j][3] for j, _far in joints[_key(point)] if j != me)
+
+
+def _foot(origin: tuple[float, float], u: tuple[float, float], p: tuple[float, float]) -> tuple[float, float]:
+    """The foot of ``p`` on the line through ``origin`` with unit direction ``u``."""
+    t = (p[0] - origin[0]) * u[0] + (p[1] - origin[1]) * u[1]
+    return origin[0] + t * u[0], origin[1] + t * u[1]
+
+
+def _best(candidates: list[dict]) -> dict:
+    return min(candidates, key=lambda c: (_STATUS_RANK[c["status"]], -(c["distance_mm"] if c["distance_mm"] is not None else math.inf)))
+
+
+def _clearance_reader(pcb: Path) -> Any:
+    """``required(net_a, net_b) -> (mm or None, reason or None)``: the larger of the board minimum and the two nets'
+    net-class clearances (KiCad's resolution, ``board_rules._net_value``); None when the project or a rule is not read."""
+    try:
+        data = board_rules._read_project(pcb.with_suffix(".kicad_pro"))
+        text, problem = board_rules._rules_text(pcb)
+    except Exception as exc:  # noqa: BLE001 - a missing or unreadable project leaves the clearance unknown
+        why = f"the project file could not be read: {exc}"
+        return lambda _a, _b: (None, why)
+    if problem or (text is not None and any(dru.parse(text)[0::2])):
+        return lambda _a, _b: (None, "the board's .kicad_dru holds custom rules; the clearance that applies is not resolved here")
+    floor = board_rules._constraint_before(data, "min_clearance")[0] or 0.0
+
+    def required(a: str, b: str) -> tuple[float | None, str | None]:
+        try:
+            values = [board_rules._net_value(data, n, "clearance")[0] for n in (a, b)]
+        except Exception as exc:  # noqa: BLE001 - an unsupported net-class pattern
+            return None, f"net class not resolved: {exc}"
+        if None in values:
+            return None, "a net class defines no clearance"
+        return max(floor, *values), None
+
+    return required
+
+
+_CELL_MM = 2.0
+SEARCH_MARGIN_MM = 1.0  # distance_mm is measured up to the largest clearance plus this; farther copper is not looked at
+
+
+class _Grid:
+    """Items by bounding box in square cells, so a piece only looks at what may lie near it."""
+
+    def __init__(self) -> None:
+        self.cells: dict[tuple[int, int], list[int]] = {}
+        self.items: list[tuple[tuple[float, float, float, float], Any]] = []
+
+    def add(self, box: tuple[float, float, float, float], item: Any) -> None:
+        k = len(self.items)
+        self.items.append((box, item))
+        for cx in range(math.floor(box[0] / _CELL_MM), math.floor(box[2] / _CELL_MM) + 1):
+            for cy in range(math.floor(box[1] / _CELL_MM), math.floor(box[3] / _CELL_MM) + 1):
+                self.cells.setdefault((cx, cy), []).append(k)
+
+    def near(self, box: tuple[float, float, float, float]) -> list[Any]:
+        seen: set[int] = set()
+        out = []
+        for cx in range(math.floor(box[0] / _CELL_MM), math.floor(box[2] / _CELL_MM) + 1):
+            for cy in range(math.floor(box[1] / _CELL_MM), math.floor(box[3] / _CELL_MM) + 1):
+                for k in self.cells.get((cx, cy), ()):
+                    b, item = self.items[k]
+                    if k not in seen and b[0] <= box[2] and box[0] <= b[2] and b[1] <= box[3] and box[1] <= b[3]:
+                        seen.add(k)
+                        out.append(item)
+        return out
+
+
+def _box(points: list, grow: float) -> tuple[float, float, float, float]:
+    xs, ys = [p[0] for p in points], [p[1] for p in points]
+    return min(xs) - grow, min(ys) - grow, max(xs) + grow, max(ys) + grow
+
+
+class _ForeignCopper:
+    """Copper of other nets per layer, from the raw tokens ``find_track_jogs`` read, plus the saved zone fills, indexed
+    once per call by each item's full copper box (pad: its reach circle; arc: the circle about its mid point)."""
+
+    def __init__(self, segments: dict, arcs: list, vias: list, pads: list, root: Any, table: dict, unreadable: list[str],
+                 bad_pads: int, limit: float) -> None:
+        self.limit = limit
+        self.reasons_always: list[str] = []
+        if len(unreadable) > bad_pads:
+            self.reasons_always.append("track or via item(s) could not be read (see unreadable)")
+        if bad_pads:
+            self.reasons_always.append("pad(s) whose net could not be read (see unreadable)")
+        self.bad_fill_layers: set[str] = set()
+        self.grids: dict[str | None, _Grid] = {}  # layer -> grid; None: every layer (vias)
+        self.fills: list[tuple[list, dict[int, list]]] = []  # ring, edges by y band (for the inside test)
+
+        def grid(layer: str | None) -> _Grid:
+            return self.grids.setdefault(layer, _Grid())
+
+        for (onet, layer), items in segments.items():
+            for a, b, _u, w in items:
+                grid(layer).add(_box([a, b], w / 2), ("track", onet, (a, b, w)))
+        for onet, layer, a, m, b, w in arcs:
+            r = max(math.dist(m, a), math.dist(m, b)) + w / 2  # shortcut: holds for an arc under 180 degrees, the track case
+            grid(layer).add(_box([m], r), ("arc", onet, (a, m, b, w)))
+        for onet, at, size in vias:
+            if math.isnan(size):
+                self.reasons_always.append("a via without a readable (size) is on the board")
+            else:
+                grid(None).add(_box([at], size / 2), ("via", onet, (at, size)))
+        for onet, pad in pads:
+            cx, cy = raw_geometry.place(pad.at_mm, pad.angle_deg, pad.offset_mm)
+            grid(None).add(_box([(cx, cy)], _pad_reach(pad)), ("pad", onet, pad))
+        zone_nodes = [z for z in root.children if not z.is_atom and z.name == "zone"]
+        zone_nodes += [z for fp in root.children if not fp.is_atom and fp.name == "footprint"
+                       for z in fp.children if not z.is_atom and z.name == "zone"]
+        for z in zone_nodes:
+            try:
+                net: str | None = raw_geometry.net_name(z, table)
+            except raw_geometry.RawGeometryError:
+                net = None
+            for fill in z.find_all("filled_polygon"):
+                layer_node = fill.find("layer")
+                layer = str(layer_node.values[0]) if layer_node is not None and layer_node.values else ""
+                try:
+                    ring = [_pt_xy(xy) for xy in fill.find("pts").children if not xy.is_atom]
+                except (raw_geometry.RawGeometryError, AttributeError):
+                    ring = []
+                if net is None or len(ring) < 3:
+                    self.bad_fill_layers.add(layer)  # its extent is unknown: every piece on the layer is unknown
+                    continue
+                bands: dict[int, list] = {}
+                k = len(self.fills)
+                for i, p in enumerate(ring):
+                    q = ring[(i + 1) % len(ring)]
+                    grid(layer).add(_box([p, q], 0.0), ("edge", net, (p, q, k)))
+                    for band in range(math.floor(min(p[1], q[1]) / _CELL_MM), math.floor(max(p[1], q[1]) / _CELL_MM) + 1):
+                        bands.setdefault(band, []).append((p, q))
+                self.fills.append((ring, bands))
+                grid(layer).add(_box(ring, 0.0), ("fill", net, k))
+
+    def _inside(self, k: int, point: tuple[float, float]) -> bool:
+        """Even-odd ray cast to +x over the fill's edges in the point's y band only."""
+        inside = False
+        for (x1, y1), (x2, y2) in self.fills[k][1].get(math.floor(point[1] / _CELL_MM), ()):
+            if (y1 > point[1]) != (y2 > point[1]) and point[0] < (x2 - x1) * (point[1] - y1) / (y2 - y1) + x1:
+                inside = not inside
+        return inside
+
+    def measure(self, net: str, layer: str, s: tuple, e: tuple, width: float, required: Any) -> dict:
+        found: list[tuple[float, str, str]] = []  # (copper edge distance, label, other net)
+        reasons: list[str] = list(self.reasons_always)
+        if layer in self.bad_fill_layers:
+            reasons.append("a zone fill on the layer could not be read")
+        half = width / 2
+        box = _box([s, e], half + self.limit)
+        near = [x for key in (layer, None) if key in self.grids for x in self.grids[key].near(box)]
+
+        def bound(lower: float, label: str, other: str) -> None:
+            if lower < (required(net, other)[0] or math.inf):
+                reasons.append(f"{label}: its outline is not measured here and may lie closer than the clearance")
+
+        for kind, onet, data in near:
+            if onet == net:
+                continue
+            if kind == "track":
+                a, b, w = data
+                found.append((shape_distance([s, e], False, [a, b], False) - half - w / 2, f"track {onet}", onet))
+            elif kind == "arc":
+                a, m, b, w = data
+                bound(point_segment_distance(m, s, e) - max(math.dist(m, a), math.dist(m, b)) - half - w / 2, f"arc {onet}", onet)
+            elif kind == "via":
+                at, size = data
+                found.append((point_segment_distance(at, s, e) - half - size / 2, f"via {onet}", onet))
+            elif kind == "pad":
+                d = _pad_distance(data, layer, s, e)
+                if isinstance(d, tuple):
+                    bound(d[0] - half, f"pad {onet or '(no net)'}", onet)
+                elif d is not None:
+                    found.append((d - half, f"pad {onet or '(no net)'}", onet))
+            elif kind == "edge":
+                p, q, _k = data
+                found.append((shape_distance([s, e], False, [p, q], False) - half, f"zone fill {onet}", onet))
+            elif kind == "fill" and self._inside(data, s):
+                found.append((0.0, f"zone fill {onet}", onet))
+
+        out: dict[str, Any] = {"from": [round(v, 4) for v in s], "to": [round(v, 4) for v in e], "width_mm": width,
+                               "distance_mm": None, "nearest": None, "required_mm": None}
+        violation = False
+        for d, _label, onet in found:
+            need, why = required(net, onet)
+            if why:
+                reasons.append(why)
+            if d <= 0 or (need is not None and d < need - 1e-9):
+                violation = True
+        if found:
+            d, label, onet = min(found)
+            out.update(distance_mm=round(max(d, 0.0), 4), nearest=label, required_mm=required(net, onet)[0])
+        else:
+            need, why = required(net, net)
+            out["required_mm"] = need
+            reasons += [why] if why else []
+        status = "blocked" if violation else "unknown" if reasons else "free"
+        out.update(status=status, meets_clearance={"free": True, "blocked": False}.get(status), reasons=sorted(set(reasons)))
+        return out
+
+
+def _pad_reach(pad: Any) -> float:
+    box = pad.custom_box or (0.0, 0.0, 0.0, 0.0)
+    return max([math.hypot(*c.size_mm) / 2 for c in pad.copper] + [math.hypot(box[i], box[j]) for i in (0, 2) for j in (1, 3)])
+
+
+def _pt_xy(node: Any) -> tuple[float, float]:
+    if node.name != "xy" or len(node.values) < 2:
+        raise raw_geometry.RawGeometryError(f"({node.name} ...) in a zone fill")
+    return raw_geometry.num(node.values[0], "xy"), raw_geometry.num(node.values[1], "xy")
+
+
+def _pad_distance(pad: Any, layer: str, s: tuple, e: tuple) -> float | tuple[float] | None:
+    """Edge distance from the centreline ``s``-``e`` to the pad's copper on ``layer``; None when the pad has no copper
+    there; a one-tuple ``(lower bound,)`` when its outline is not proven (the shapes ``pad_covers`` does not prove)."""
+    cos, sin = raw_geometry.angle_cos_sin(pad.angle_deg)
+    cx, cy = raw_geometry.place(pad.at_mm, pad.angle_deg, pad.offset_mm)
+    reach = _pad_reach(pad)
+    try:
+        if layer not in pad._on_copper("pad"):
+            return None
+        copper = pad.copper_on(layer)
+    except raw_geometry.RawGeometryError:
+        return (point_segment_distance((cx, cy), s, e) - reach,)
+
+    def local(p: tuple) -> tuple[float, float]:
+        dx, dy = p[0] - cx, p[1] - cy
+        return dx * cos - dy * sin, dx * sin + dy * cos
+
+    w, h = copper.size_mm
+    if copper.shape == "circle":
+        return point_segment_distance((cx, cy), s, e) - w / 2
+    if copper.shape == "rect" and not pad.chamfered:
+        r = 0.0
+    elif copper.shape == "oval":
+        r = min(w, h) / 2
+    elif copper.shape == "roundrect" and copper.layer == "F.Cu" and not pad.chamfered:
+        r = min(max(pad.rratio, 0.0), 0.5) * min(w, h)
+    else:
+        return (point_segment_distance((cx, cy), s, e) - reach,)
+    hx, hy = w / 2 - r, h / 2 - r
+    return shape_distance([local(s), local(e)], False, [(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)], True) - r

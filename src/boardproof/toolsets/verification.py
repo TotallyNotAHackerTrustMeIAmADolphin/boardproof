@@ -1180,7 +1180,14 @@ def build(mcp: MCPServer) -> list[str]:
         angle_tol_deg (default 0.5); zero_length is a segment under 1 micrometre. A joint with a via, a pad, a third segment or an
         arc ends the run. A pad is on a joint when its copper on that layer covers it (the pad's layers and its exact circle, oval,
         rect or roundrect outline, rotated); a pad of another shape near a joint also ends the run and makes the result incomplete. Each finding has net, layer, kind, from and to (the middle or the off-angle segment's ends, page frame mm), uuids and
-        offset_mm or angle_deg. nets omitted: every net.
+        offset_mm or angle_deg. Each jog also has straight_piece: the straight replacement on the first or the third
+        segment's line (same width and layer; the better of the two), its smallest copper-edge distance_mm to copper of other
+        nets on that layer (tracks, vias, pads, saved zone fill), nearest, required_mm (the larger net-class clearance of the
+        two nets, or the board minimum) and status free, blocked (distance 0 or below required_mm) or unknown (an arc, a pad
+        outline not proven, an unreadable item, a .kicad_dru rule or no project file; reasons says which), never free when
+        unknown. Only the piece is measured, not the joints it moves; keepout rule areas are not read, so a free piece may
+        cross a track keepout; copper farther than the largest clearance plus 1 mm is not looked at (distance_mm null).
+        Run time: 0.3 s (pic_programmer), 5 s (coldfire, 214 jogs), 33 s (video demo, 1136 jogs). nets omitted: every net.
         Size: counts come first (counts_by_kind, findings_count, over every finding); findings holds the first 50, findings_truncated says when some were cut, and detail=true lists every one. Each finding is listed once, with line: one tab-separated text line, sorted, with no uuid and no file order in it, so two stages diff.
 
         Honest limits: only the three-segment form is read (a step of two diagonals, or one with a via, pad or arc on a joint, is
@@ -1415,7 +1422,9 @@ def build(mcp: MCPServer) -> list[str]:
         copper on that layer covers the end; a pair of ends is listed once, with target and distance_mm, and two points one
         segment joins are never a miss. short_off_angle: a segment not at a multiple of 45 degrees within angle_tol_deg
         (default 0.5) and shorter than short_piece_mm (default 0.2), with length_mm and off_grid_deg. The defaults are a
-        coordinator proposal pending owner confirmation and are stated in parameters. nets omitted: every net.
+        coordinator proposal pending owner confirmation and are stated in parameters. A miss under rounding_mm (0.001 mm)
+        is counted in summary.rounding_misses and not listed: KiCad connects copper that touches, and such ends overlap.
+        nets omitted: every net.
         Size: counts come first (counts_by_kind, findings_count, over every finding); findings holds the first 50, findings_truncated says when some were cut, and detail=true lists every one. Each finding is listed once, with line: one tab-separated text line, sorted, with no uuid and no file order in it, so two stages diff. Nothing is written; a snap is not offered.
 
         Honest limits: arcs are not analysed (an arc makes the result incomplete); an end near a segment's interior is not a

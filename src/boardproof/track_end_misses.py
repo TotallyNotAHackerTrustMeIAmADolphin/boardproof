@@ -32,6 +32,10 @@ MAX_SHORT_PIECE_MM = 10.0
 DEFAULT_ANGLE_TOL_DEG = 0.5
 MAX_ANGLE_TOL_DEG = 5.0
 MIN_MISS_MM = 5e-7  # KiCad stores whole nanometres: anything closer is the same point
+# KiCad connects two items when their copper shapes collide (ItemsTouchOnLayer, pcbnew/connectivity/connectivity_algo.cpp,
+# KiCad master 261e1b1): a track end within half its width of the target is connected copper. Below this a miss is
+# rounding: counted in summary.rounding_misses, not listed (coordinator decision, issue 366).
+ROUNDING_MM = 0.001
 
 NOT_CHECKED = [
     "Arcs are not analysed: their ends are neither checked nor targets, and a board with an arc is incomplete.",
@@ -150,6 +154,8 @@ def find_track_end_misses(
                                  "uuids": [uid], "length_mm": round(length, 4), "angle_deg": round(angle, 3),
                                  "off_grid_deg": round(off, 3),
                                  "detail": f"length {length:.4f} mm, angle {angle:.3f} deg, {off:.3f} deg off the 45 degree grid"})
+    rounding = [f for f in findings if f["kind"] == "near_miss" and f["distance_mm"] < ROUNDING_MM]
+    findings = [f for f in findings if not (f["kind"] == "near_miss" and f["distance_mm"] < ROUNDING_MM)]
     for f in findings:
         f["line"] = f"{f['net'] or '(no net)'}\t{f['layer']}\t{f['kind']}\t{_fmt(tuple(f['from']))} -> {_fmt(tuple(f['to']))}\t{f['detail']}"
     findings.sort(key=lambda f: f["line"])
@@ -175,11 +181,12 @@ def find_track_end_misses(
         "unreadable": unreadable,
         "incomplete_reasons": reasons,
         "unknown_nets": unknown,
-        "parameters": {"max_miss_mm": max_miss_mm, "short_piece_mm": short_piece_mm, "angle_tol_deg": angle_tol_deg},
+        "parameters": {"rounding_mm": ROUNDING_MM, "max_miss_mm": max_miss_mm, "short_piece_mm": short_piece_mm, "angle_tol_deg": angle_tol_deg},
         "summary": {
             "segments_checked": checked,
             "net_layers_checked": net_layers,
             "arcs_not_checked": arcs,
+            "rounding_misses": len(rounding),
             "coverage_complete": not reasons and bool(net_layers),
             **{k: sum(1 for f in findings if f["kind"] == k) for k in ("near_miss", "short_off_angle")},
         },
