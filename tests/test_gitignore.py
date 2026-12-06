@@ -50,6 +50,7 @@ IGNORED_CASES: list[tuple[str, tuple[str, ...]]] = [
     ("proj/.history/a/x", (".history/",)),
     ("proj/proj-backups/x.zip", ("*-backups/",)),
     ("proj/_autosave-board.kicad_pcb", ("_autosave-*",)),
+    ("proj/.boardproof/rule_baseline.json", (".boardproof/",)),
     ("proj/fp-info-cache", ("fp-info-cache",)),
     ("proj/board.kicad_pcb.bak", ("*.bak",)),
     ("userproj/board.kicad_prl", ("*.kicad_prl",)),

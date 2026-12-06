@@ -245,6 +245,46 @@ def snapshot_rules(pcb_path: str | Path, *, drc: _Drc | None = None) -> dict:
     return {**_current_rules(pcb_path, _ignored_keys(report)), "dru_text": _dru_text(pcb_path)}
 
 
+BASELINE_DIR = ".boardproof"  # next to the board, owned by boardproof, never read by KiCad (issue 363)
+
+
+def rules_digest(rules: dict) -> str:
+    """sha256 of the pinned keys (``dru_text`` and the digest itself left out), canonical JSON."""
+    pinned = {k: v for k, v in rules.items() if k not in ("dru_text", "rules_digest", "baseline_path")}
+    return hashlib.sha256(json.dumps(pinned, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def pin_baseline_file(pcb_path: str | Path, *, drc: _Drc | None = None) -> dict:
+    """Pin the rules and write them, with the .kicad_dru text, to ``.boardproof/<board>.rule_baseline.json``
+    beside the board. Returns the path and the digests, never the rules text (issue 363)."""
+    pcb_path = Path(pcb_path)
+    snapshot = snapshot_rules(pcb_path, drc=drc)
+    snapshot["rules_digest"] = rules_digest(snapshot)
+    path = pcb_path.parent / BASELINE_DIR / f"{pcb_path.stem}.rule_baseline.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(snapshot, indent=1), encoding="utf-8")
+    return {k: v for k, v in snapshot.items() if k != "dru_text"} | {"baseline_path": str(path)}
+
+
+def load_baseline_file(path: str | Path) -> tuple[dict | None, str | None]:
+    """The baseline a file holds, or why it cannot be used (missing, unreadable, malformed, edited)."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        return None, f"baseline file unusable ({type(exc).__name__}: {exc}); pin again"
+    if not isinstance(data, dict) or not isinstance(data.get("rules_digest"), str):
+        return None, "baseline file malformed: no rules_digest; pin again with pin_rule_baseline"
+    text = data.get("dru_text")
+    dru_sha = None
+    if text is not None:
+        if not isinstance(text, str):
+            return None, "baseline file malformed: dru_text is not text; pin again"
+        dru_sha = hashlib.sha256(re.sub(r"\s+", " ", text).strip().encode("utf-8")).hexdigest()
+    if rules_digest(data) != data["rules_digest"] or dru_sha != data.get("dru_sha256"):
+        return None, "baseline file edited: its contents no longer match the digests it records; pin again"
+    return data, None
+
+
 def _dru_text(pcb_path: Path) -> str | None:
     dru = pcb_path.with_suffix(".kicad_dru")
     return dru.read_text(encoding="utf-8") if dru.is_file() else None
@@ -253,7 +293,7 @@ def _dru_text(pcb_path: Path) -> str | None:
 def _rule_changes(baseline: dict, pcb_path: Path, notes: list[str]) -> dict | None:
     """The .kicad_dru diff behind a dru_sha256 mismatch; notes only, never a reason or a verdict input."""
     if "dru_text" not in baseline:
-        notes.append("rules file change list unavailable: the baseline has no dru_text (pinned before issue 357); pin again")
+        notes.append("rules file change list unavailable: the baseline has no dru_text (an inline pin result or one pinned before issue 357); pass baseline_path instead")
         return None
     old_text = baseline["dru_text"]
     if old_text is not None and not isinstance(old_text, str):
@@ -1137,8 +1177,13 @@ def verify_board(
     refill: _Refill | None = None,
     progress: Callable[[str], None] | None = None,
     time_limit_s: float | None = None,
+    baseline_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Grade a board against the acceptance gate.
+
+    ``baseline_path`` (issue 363) is the file ``pin_baseline_file`` wrote, an alternative to
+    ``baseline``: exactly one of the two; both are refused before any run. A missing, unreadable,
+    malformed or edited file is INCOMPLETE, never a pass.
 
     ``parity`` is mandatory: ``"required"`` or ``"not_applicable"`` (the latter needs
     ``parity_reason`` and is rejected when a schematic exists). ``drc`` and ``refill`` replace the
@@ -1167,7 +1212,14 @@ def verify_board(
         refill = functools.partial(kicad_refill_in_place, timeout=limit)
     if drc is None:
         drc = functools.partial(kicad_cli.run_drc, timeout=limit)
-    result = _verify_board(pcb_path, parity, parity_reason, baseline, drc, refill, record)
+    baseline_problem = None
+    if baseline is not None and baseline_path is not None:
+        return _incomplete_result(parity, parity_reason, [
+            "baseline and baseline_path both given: pass exactly one of the two"
+        ]) | {"progress": record.record}
+    if baseline_path is not None:
+        baseline, baseline_problem = load_baseline_file(baseline_path)
+    result = _verify_board(pcb_path, parity, parity_reason, baseline, drc, refill, record, baseline_problem)
     if note:
         result["notes"] = [note, *result.get("notes", [])]
     return result
@@ -1248,6 +1300,7 @@ def _verify_board(
     drc: _Drc | None,
     refill: _Refill | None,
     progress: _Progress,
+    baseline_problem: str | None = None,
 ) -> dict[str, Any]:
     pcb_path = Path(pcb_path)
     run_drc = progress.timed("DRC with zone refill", drc)
@@ -1321,11 +1374,13 @@ def _verify_board(
     for code in truncated:
         incomplete_reasons.append(f"report truncated at the KiCad cap for '{code}'")
     rule_changes = None
-    if baseline is None:
+    if baseline_problem is not None:
+        incomplete_reasons.append(baseline_problem)
+    elif baseline is None:
         incomplete_reasons.append(
             "rules not pinned: a PASS cannot be certified against unpinned rules; "
             "call pin_rule_baseline before the work and pass its result as baseline "
-            "(the snapshot is in baseline_snapshot)"
+            "(or its baseline_path)"
         )
     else:
         changed = sorted(key for key in current if current[key] != baseline.get(key))
@@ -1362,7 +1417,8 @@ def _verify_board(
         "incomplete_reasons": incomplete_reasons,
         "notes": notes,
         "parity": {"status": parity, "reason": parity_reason},
-        "baseline_snapshot": {**current, "dru_text": _dru_text(pcb_path)},
+        # Named by digests, never the rules text (issue 363): the pinned file holds the text.
+        "baseline_snapshot": {**current, "rules_digest": rules_digest(current)},
         "rule_changes": rule_changes,
         "stored_fill": stored_fill,
         "progress": progress.record,

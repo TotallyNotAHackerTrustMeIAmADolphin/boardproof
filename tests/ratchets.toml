@@ -138,6 +138,14 @@ kicad_file = false
 note = "groups.json (JSON, not a KiCad file) for place_simple, in the scratch run folder of one propose_placement_optimization call."
 
 [[raw_write]]
+file = "verify_board.py"
+function = "pin_baseline_file"
+kind = "write_text"
+code = '''path.write_text(json.dumps(snapshot, indent=1), encoding='utf-8')'''
+kicad_file = false
+note = "The rule baseline JSON in .boardproof beside the board (issue 363), not a KiCad file."
+
+[[raw_write]]
 file = "rung_runner.py"
 function = "_write_json"
 kind = "write_text"
@@ -1195,9 +1203,9 @@ reaches = [
     "write_layer.py | _check_sub_sheets | shutil.copyfile",
 ]
 
-[read_only_tool_writes.pin_rule_baseline]
-reason = "One DRC run on a scratch copy of the project (snapshot_rules)."
-reaches = ["verify_board.py | _copy_project | shutil.copytree"]
+[not_a_file_writer.pin_rule_baseline]
+reason = "One DRC run on a scratch copy of the project (snapshot_rules), then the baseline JSON in .boardproof beside the board, never a KiCad file (issue 363)."
+reaches = ["verify_board.py | _copy_project | shutil.copytree", "verify_board.py | pin_baseline_file | write_text"]
 
 [read_only_tool_writes.propose_placement_optimization]
 reason = "A copy of the board and the placer's groups.json, intent and output board, all inside a TemporaryDirectory; only the poses of the output board are read, the caller's board is never written."
@@ -2512,3 +2520,19 @@ kind = "write_text"
 count = 2
 use = "stub"
 note = "Issue 357 review: test-local .kicad_dru texts under tmp_path (the tolerated exception of P2), the pinned and changed states of a rules file; kicad_tools has no .kicad_dru writer."
+
+[[test_kicad_write]]
+file = "test_rule_baseline_file.py"
+function = "_pinned"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "Issue 363: test-local .kicad_dru texts under tmp_path (the tolerated exception of P2), the rules file a pinned baseline file records; kicad_tools has no .kicad_dru writer."
+
+[[test_kicad_write]]
+file = "test_rule_baseline_file.py"
+function = "test_a_path_baseline_still_lists_the_rule_changes"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "Issue 363: test-local .kicad_dru texts under tmp_path (the tolerated exception of P2), the rules file a pinned baseline file records; kicad_tools has no .kicad_dru writer."

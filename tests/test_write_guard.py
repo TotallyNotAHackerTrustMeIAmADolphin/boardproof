@@ -363,7 +363,7 @@ WRITING_TOOLS = _tool_registry.merged(WRITING_TOOLS, _tool_registry.writing_tool
 # Reviewed: tools that write no KiCad design file or library. Each reason is a claim for the reviewer.
 NOT_WRITING_TOOLS = {
     "list_toolsets": "registry", "load_toolset": "registry", "unload_toolset": "registry",
-    "verify_board": "reads a scratch copy", "pin_rule_baseline": "read-only snapshot",
+    "verify_board": "reads a scratch copy", "pin_rule_baseline": "writes its baseline JSON under .boardproof beside the board, no KiCad file",
     "propose_input_preparation": "dry run: writes nothing", "propose_pour_step": "dry run on scratch copies",
     "propose_schematic_import": "dry run", "propose_board_rules": "dry run", "propose_board_outline": "dry run",
     "propose_silkscreen_minimums": "dry run", "project_open": "read-only",
@@ -509,6 +509,7 @@ NON_KICAD_RAW = {
     ("routers/kicad_routing_tools.py", "write_fab_overrides"): "KRT --fab-overrides text file in a scratch dir",
     ("routers/kicad_routing_tools.py", "request_graceful_stop"): "a stop-request marker file for a router run",
     ("routers/kicad_placer_tools.py", "run_place_simple"): "groups.json for the placer in its own scratch run folder (issue 257)",
+    ("verify_board.py", "pin_baseline_file"): "the rule baseline JSON in .boardproof beside the board, never a KiCad file (issue 363)",
     ("rung_runner.py", "_write_json"): "run records (JSON) in the ladder's own run directory",
     ("sourcing/jlcpcb_basic.py", "write_index"): "the JLCPCB parts index (JSON), not a KiCad file",
     ("toolsets/routing.py", "_patch_dsn_with_pair_rules"): "the router's scratch DSN (Specctra text) in the trial copy directory, never a KiCad file (issue 212)",

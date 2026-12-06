@@ -72,6 +72,7 @@ def build_server() -> MCPServer:
         baseline: dict | None = None,
         detail: bool = False,
         time_limit_s: int | None = None,
+        baseline_path: str | None = None,
     ) -> dict:
         """The acceptance gate. Grades a board with real kicad-cli (a first kicad-cli run that refills a copy and saves it to compare the stored zone fill, then three
         refilled DRC runs, union of errors) and returns PASS, FAIL or INCOMPLETE plus the COMPLETE per-net unconnected list
@@ -88,8 +89,11 @@ def build_server() -> MCPServer:
         unstable: the error or unconnected sets differed between the three runs (refuses a PASS downstream).
         warnings_unstable: the warning sets differed between the runs (e.g. 3 in one, 2 in another);
         it is reported apart, never changes the verdict and never sets unstable.
-        baseline: the dict from pin_rule_baseline. Without it the verdict is INCOMPLETE,
-        because rule weakening (.kicad_dru severity ignore, rule_severities) would go unseen.
+        baseline_path: the baseline_path from pin_rule_baseline (preferred), or baseline: a pinned
+        rules dict. Pass exactly one; both at once are refused. Without either the verdict is INCOMPLETE,
+        because rule weakening (.kicad_dru severity ignore, rule_severities) would go unseen. A missing,
+        unreadable, malformed or edited baseline file is INCOMPLETE. baseline_snapshot names the
+        current rules by their digests (dru_sha256, rules_digest), never the .kicad_dru text.
         FAIL takes precedence over INCOMPLETE. incomplete_reasons say why a verdict is
         INCOMPLETE. notes are informational hints (e.g. the units of one part disagree on DNP):
         they are never reasons and never change the verdict, so a note neither doubts a PASS
@@ -127,9 +131,10 @@ def build_server() -> MCPServer:
 
         def grade() -> tuple[dict, object]:
             snapshot = gate_state.begin_grading(pcb_path)  # before grading, never after
+            by_path = {"baseline_path": baseline_path} if baseline_path is not None else {}
             result = gate.verify_board(
                 pcb_path, parity=parity, parity_reason=parity_reason, baseline=baseline, progress=tell,
-                time_limit_s=time_limit_s,
+                time_limit_s=time_limit_s, **by_path,
             )
             gate_state.record_verdict(pcb_path, result["verdict"], snapshot)
             return result, snapshot
@@ -140,7 +145,7 @@ def build_server() -> MCPServer:
 
     @mcp.tool(
         annotations={
-            "readOnlyHint": True,
+            "readOnlyHint": False,
             "destructiveHint": False,
             "idempotentHint": True,
             "openWorldHint": False,
@@ -148,14 +153,16 @@ def build_server() -> MCPServer:
     )
     def pin_rule_baseline(pcb_path: str) -> dict:
         """Snapshot the rule settings verify_board grades against (rule severities, netclass
-        limits, .kicad_dru severity clauses, ignored checks) and the .kicad_dru text, so verify_board can
-        list the rule changes behind a mismatch. Read-only: the caller stores the
-        result and passes it as `baseline`. Pin before the work, not after it.
+        limits, .kicad_dru severity clauses, ignored checks) and the .kicad_dru text into the file
+        .boardproof/<board>.rule_baseline.json beside the board (it touches no KiCad file), so verify_board can
+        list the rule changes behind a mismatch. Returns baseline_path, dru_sha256, rules_digest and the
+        pinned keys, never the .kicad_dru text; pass baseline_path to verify_board. Pin again overwrites
+        the file. Pin before the work, not after it.
         Duration: one kicad-cli DRC run without zone refill: seconds on a small board, 65 to 105 s on
         the 88.7 MB jetson demo (105 s under load), over 2 minutes reported on a large board. No progress notification."""
         from boardproof import verify_board as gate
 
-        return gate.snapshot_rules(pcb_path)
+        return gate.pin_baseline_file(pcb_path)
 
     _gate_every_toolset_tool(mcp, gate_state)
 

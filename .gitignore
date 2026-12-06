@@ -104,3 +104,6 @@ C[0-9]*.3dshapes/
 
 # The owner's private pattern file for the publishability check (never committed).
 publish-forbidden*
+
+# The rule baseline pin_rule_baseline writes beside a board (issue 363): local state, never tracked.
+.boardproof/
