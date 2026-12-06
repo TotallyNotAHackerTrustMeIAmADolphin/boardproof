@@ -81,9 +81,10 @@ NetlistExporter = Callable[[Path, Path], Any]
 DRC_SENTENCE = (
     "The confirm also writes pinfunction and pintype on every pad from the netlist, and runs kicad-cli DRC "
     "on the source and on the revision: a new error-level violation (by type and items) or a net with "
-    "more unconnected items refuses it and nothing is written. Left out of the comparison are only "
-    "unconnected items that include a pad of an added footprint or a renetted pad; drc_excluded "
-    "lists them."
+    "more unconnected items refuses it and nothing is written. The unconnected items are counted on "
+    "copies of both boards whose added-footprint and renetted pads have no net, so a break between "
+    "existing pads cannot hide behind an edge to a new pad; drc_excluded lists the revision's "
+    "unconnected items that include such a pad."
 )
 # Issue 346: the propose tool text names the field sync and its two flags.
 FIELDS_SENTENCE = (
@@ -2019,11 +2020,13 @@ def _drc_problem(
 ) -> tuple[tuple[str, str, Any, Any] | None, list[dict]]:
     """The common check of issue 343, as ``(problem, excluded)``: a fresh kicad-cli DRC of the
     revision shows no error-level violation that the source does not have (compared by type and
-    item uuids) and no net with more unconnected items than the source. Left out of the
-    comparison are only the unconnected items one of whose own items is a pad of an added
-    footprint (staged parts are unrouted) or a renetted pad (its items move with it); ``excluded``
-    lists each with its pads. A net renamed by ``net_map`` (issue 347) is counted before under its new
-    name, and a net that ``k`` source nets join may have ``k - 1`` more (the ratsnest edges that join
+    item uuids) and no net with more unconnected items than the source. The unconnected items are
+    counted on copies of both boards whose pads of an added footprint (staged parts are unrouted) and
+    the renetted pads passed in (those whose board net is not in ``net_map``; their copper stays on
+    the old net) have no net (issue 359: kicad-cli reports a spanning tree, so an edge to such a pad
+    can stand for a break between existing pads); ``excluded`` lists each unconnected item of the
+    revision that includes such a pad, with its pads. A net renamed by ``net_map`` (issue 347) is
+    counted before under its new name, and a net that ``k`` source nets join may have ``k - 1`` more (the ratsnest edges that join
     them). With ``parity`` (a footprint swap, issue 348) both runs pass ``--schematic-parity`` and its
     error-level entries count as violations too. Anything unreadable raises, which refuses the confirm."""
     net_map = net_map or {}
@@ -2042,13 +2045,21 @@ def _drc_problem(
         return (f"new error-level DRC violation {kind!r}", f"DRC {kind}", "absent", sorted(uuids)), []
 
     excluded: list[dict] = []
+    if labels:  # issue 359: kicad-cli's edges form a spanning tree, so a new break can hide behind an edge to a new pad
+        with tempfile.TemporaryDirectory(dir=new.parent, prefix="existing_pads_") as d:
+            plain0 = _drc_without_pads(src, set(labels), Path(d) / "before")
+            plain1 = _drc_without_pads(new, set(labels), Path(d) / "after")
+    else:
+        plain0, plain1 = before, after
 
-    def per_net(report: dict, root: Any, record: bool, rename: dict[str, str]) -> Counter:
+    def per_net(report: dict, root: Any, record: bool, rename: dict[str, str], plain: bool = False) -> Counter:
         net_of = _uuid_nets(root)
         out: Counter = Counter()
         for v in report["unconnected_items"]:
             uuids = _item_uuids(v)
             mine = sorted({labels[u] for u in uuids if u in labels})
+            if mine and plain:  # the copy left these pads without a net: one listed means it did not
+                raise ValueError(f"a pad left without a net still has an unconnected item: {mine}")
             if mine:
                 if record:
                     excluded.append({"pads": mine, "description": v.get("description", "")})
@@ -2060,7 +2071,8 @@ def _drc_problem(
             out[rename.get(net, net)] += 1
         return out
 
-    u0, u1 = per_net(before, before_root, False, net_map), per_net(after, fresh, True, {})
+    per_net(after, fresh, True, {})  # only to list drc_excluded
+    u0, u1 = per_net(plain0, before_root, False, net_map, True), per_net(plain1, fresh, False, {}, True)
     pads0, pads1 = _pad_nets(before_root), _pad_nets(fresh)
     joined = Counter(net_map.values())
     for new in joined:  # one more cluster only when the new net keeps one of its own pads
@@ -2069,6 +2081,20 @@ def _drc_problem(
         if u1[net] > u0[net] + max(joined[net] - 1, 0):
             return (f"net {net!r} has more unconnected items", f"DRC unconnected {net}", u0[net], u1[net]), excluded
     return None, excluded
+
+
+def _drc_without_pads(board: Path, pad_uuids: set[str], out_dir: Path) -> dict:
+    """kicad-cli DRC of a copy of ``board`` (saved through the write layer in ``out_dir``) whose pads in
+    ``pad_uuids`` have no net, so its unconnected items per net join only the other pads (issue 359)."""
+    root = _parse(board)
+    for fp in root.children:
+        for pad in fp.children if fp.name == "footprint" else ():
+            uid = pad.find("uuid") if pad.name == "pad" else None
+            if uid is not None and uid.values and str(uid.values[0]) in pad_uuids:
+                pad.children[:] = [c for c in pad.children if c.name != "net"]
+    out_dir.mkdir()  # no project file: unconnected items do not depend on rules, and every severity is reported
+    write_layer.save(root, out_dir / board.name)
+    return kicad_cli.run_drc(out_dir / board.name)
 
 
 def _drop_net_numbers(root: Any) -> None:

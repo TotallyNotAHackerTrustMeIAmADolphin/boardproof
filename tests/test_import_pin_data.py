@@ -339,6 +339,8 @@ def test_an_extra_unconnected_item_on_a_net_of_an_added_part_still_refuses(monke
     ref = _drop_part_on(imported, "GND")
 
     def extra(path: Path, report: dict) -> None:
+        if path.parent.name == "before":  # issue 359: the source's copy with the new pads netless
+            return
         nets = _uuid_net(path)
         other = [
             v for v in report["unconnected_items"]
