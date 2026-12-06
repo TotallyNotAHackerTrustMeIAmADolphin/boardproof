@@ -204,3 +204,12 @@ def test_custom_pad_counts_by_anchor_and_primitives_together() -> None:
     pad = _stub_pad('(pad "1" smd custom (at 0 0) (size 2 2) (layers "F.Cu") '
                     '(primitives (gr_line (start 0 0) (end 3 0) (width 0.2))))')
     assert _span(board_window._pad_polygon(pad)) == pytest.approx((-1.0, -1.0, 3.1, 1.0))
+
+
+def test_shared_helpers_are_public():
+    """Issue 385: board_window and track_merge reuse these helpers by their public names."""
+    from boardproof import dangling_copper, track_edit, track_merge
+
+    for module, name in ((track_merge, "pairs_per_net"), (dangling_copper, "net_of_uuids"), (track_edit, "xy"), (track_edit, "uuid"), (track_edit, "layer"), (track_edit, "frame")):
+        assert callable(getattr(module, name)), name
+        assert not hasattr(module, "_" + name), name

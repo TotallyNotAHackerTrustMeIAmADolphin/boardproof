@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from boardproof import checkpoint, raw_geometry, write_layer
-from boardproof.dangling_copper import _drc, _net_of_uuids, _uuid
+from boardproof.dangling_copper import _drc, net_of_uuids, _uuid
 from boardproof.placement_anchor import is_locked
 from boardproof.raw_geometry import RawGeometryError
 
@@ -242,7 +242,7 @@ def _apply(root: Any, plan: dict) -> None:
     root.children[:] = keep
 
 
-def _pairs_per_net(report: dict, nets: dict[str, str], name: str) -> dict[str, list[str]]:
+def pairs_per_net(report: dict, nets: dict[str, str], name: str) -> dict[str, list[str]]:
     """Every unconnected pair of the report, grouped by net. KiCad names any item of an island in a pair, so pairs
     are compared by count per net (islands minus 1), never by uuid. This holds only because a merge or duplicate
     removal is exact: every removed joint lies exactly on the merged line in integer nm and every removed
@@ -319,7 +319,7 @@ def _write(src: Path, entry: dict, tmp: Path, drc: Any) -> dict:
         raise checkpoint.Failed("error", _DRIFT, note="nothing was written; the proposal is stale and its revision_token is spent", stale=True)
     refill = any(n.name == "zone" for n in root.children if not n.is_atom)
     report = _drc(drc, tmp_pcb, refill)
-    before = _pairs_per_net(report, _net_of_uuids(root, raw_geometry.net_table(root)), tmp_pcb.name)
+    before = pairs_per_net(report, net_of_uuids(root, raw_geometry.net_table(root)), tmp_pcb.name)
     dangling = sum(len(v.get("items", [])) for v in report.get("violations", []) if v.get("type") == "track_dangling")
     ends_before = _segment_ends(root)
     _apply(root, plan)
@@ -336,7 +336,7 @@ def _verify(tmp: Path, state: dict) -> dict:
     name = pcb.name
     try:
         fresh = write_layer.load(pcb)
-        nets = _net_of_uuids(fresh, raw_geometry.net_table(fresh))
+        nets = net_of_uuids(fresh, raw_geometry.net_table(fresh))
         ends = _segment_ends(fresh)
     except Exception as exc:  # noqa: BLE001
         raise checkpoint.NotVerified(f"CRITICAL: file failed to re-parse: {exc}",
@@ -354,7 +354,7 @@ def _verify(tmp: Path, state: dict) -> dict:
     except Exception as exc:  # noqa: BLE001
         raise checkpoint.NotVerified(f"the connectivity check could not run on the written copy: {exc}",
                                      [checkpoint.mismatch(name, "kicad-cli DRC", "a report", str(exc))]) from exc
-    after = _pairs_per_net(report, nets, name)
+    after = pairs_per_net(report, nets, name)
     before = state["before"]
     rose = sorted(n for n in after if len(after[n]) > len(before.get(n, [])))
     if rose:

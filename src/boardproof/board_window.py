@@ -96,7 +96,7 @@ def _via_layers(node: Any, copper: list[str]) -> set[str]:
     child = node.find("layers")
     ends = [str(v) for v in (child.values if child is not None else [])]
     if len(ends) < 2 or any(e not in copper for e in ends[:2]):
-        raise rg.RawGeometryError(f"via {track_edit._uuid(node)} has no readable (layers start end)")
+        raise rg.RawGeometryError(f"via {track_edit.uuid(node)} has no readable (layers start end)")
     i, j = sorted(copper.index(e) for e in ends[:2])
     return set(copper[i : j + 1])
 
@@ -131,23 +131,23 @@ def _items(root: Any) -> list[dict]:
     for node in root.children:
         if node.is_atom or node.name not in ("segment", "arc", "via"):
             continue
-        uid, net = track_edit._uuid(node), rg.net_name(node, table)
+        uid, net = track_edit.uuid(node), rg.net_name(node, table)
         size = node.find("size") if node.name == "via" else node.find("width")
         if size is None or not size.values:
             raise rg.RawGeometryError(f"{node.name} {uid} has no ({'size' if node.name == 'via' else 'width'})")
         half = rg.num(size.values[0], f"{node.name} {uid} size") / 2
         if node.name == "via":
-            at = track_edit._xy(node, "at")
+            at = track_edit.xy(node, "at")
             row = {"kind": "via", "net": net, "at": list(at), "size": half * 2, "uuid": uid}
             out.append({"layers": _via_layers(node, copper), "near": lambda b, at=at: _rect_dist(at, b), "half": half, "row": row})
             continue
-        start, end = track_edit._xy(node, "start"), track_edit._xy(node, "end")
-        layer = track_edit._layer(node)
+        start, end = track_edit.xy(node, "start"), track_edit.xy(node, "end")
+        layer = track_edit.layer(node)
         if layer not in copper:
             raise rg.RawGeometryError(f"{node.name} {uid} has layer {layer or '(none)'!r}, not a copper layer of the board")
         row = {"kind": node.name, "net": net, "layer": layer, "start": list(start), "end": list(end), "width": half * 2, "uuid": uid}
         if node.name == "arc":
-            mid = track_edit._xy(node, "mid")
+            mid = track_edit.xy(node, "mid")
             row["mid"] = list(mid)
             pts = _arc_points(start, mid, end)
         else:
@@ -199,4 +199,4 @@ def query_board_window(pcb_path: str | Path, windows: list[dict], detail: bool =
             nets[row["net"]] = nets.get(row["net"], 0) + 1
         out.append({"index": index, "box": list(box), "layers": layers, "nets": dict(sorted(nets.items())),
                     **output_detail.capped("items", hits, detail, "kind")})
-    return {"status": "listed", **track_edit._frame(Path(pcb_path)), "windows": out}
+    return {"status": "listed", **track_edit.frame(Path(pcb_path)), "windows": out}

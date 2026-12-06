@@ -37,7 +37,7 @@ FRAME_SENTENCE = (
 )
 
 
-def _frame(pcb: Path) -> dict:
+def frame(pcb: Path) -> dict:
     """``frame`` and the board-local origin add_traces would apply, from the helper add_traces uses."""
     from boardproof.toolsets import placement  # lazy: the toolset imports this module
 
@@ -52,12 +52,14 @@ def _r(value: Any) -> float:
     return round(float(value), 6)
 
 
-def _uuid(node: Any) -> str:
+def uuid(node: Any) -> str:
+    """The uuid of a node, or "" when it has none."""
     child = node.find("uuid")
     return str(child.values[0]) if child is not None and child.values else ""
 
 
-def _xy(node: Any, tag: str) -> tuple[float, float]:
+def xy(node: Any, tag: str) -> tuple[float, float]:
+    """The rounded (x, y) of a node's (tag x y) child; raises when it is missing."""
     child = node.find(tag)
     if child is None or len(child.values) < 2:
         raise RawGeometryError(f"a {node.name} has no ({tag} x y)")
@@ -76,7 +78,7 @@ def _copper(root: Any) -> tuple[list[Any], dict[int, str]]:
     nodes = [n for n in root.children if not n.is_atom and n.name in ("segment", "arc", "via")]
     seen: set[str] = set()
     for node in nodes:
-        uid = _uuid(node)
+        uid = uuid(node)
         if not uid or uid in seen:
             raise RawGeometryError(f"a {node.name} has no uuid or shares it with another track or via")
         seen.add(uid)
@@ -95,7 +97,8 @@ def _members(root: Any) -> set[str]:
     return found
 
 
-def _layer(node: Any) -> str:
+def layer(node: Any) -> str:
+    """The layer name of a node, or "" when it has none."""
     child = node.find("layer")
     return str(child.values[0]) if child is not None and child.values else ""
 
@@ -107,7 +110,7 @@ def _plan_windows(root: Any, windows: list[dict]) -> dict:
     owner: dict[str, int] = {}
     for index, window in enumerate(windows):
         try:
-            net, layer, expected = str(window["net"]), str(window["layer"]), int(window["expected"])
+            net, on_layer, expected = str(window["net"]), str(window["layer"]), int(window["expected"])
             x0, y0, x1, y1 = (_r(window[k]) for k in ("x_min", "y_min", "x_max", "y_max"))
         except (KeyError, TypeError, ValueError) as exc:
             raise _Refused(f"window {index} needs net, layer, x_min, y_min, x_max, y_max and expected: {exc}") from exc
@@ -117,14 +120,14 @@ def _plan_windows(root: Any, windows: list[dict]) -> dict:
             n
             for n in nodes
             if n.name == "segment"
-            and _layer(n) == layer
+            and layer(n) == on_layer
             and net_name(n, table) == net
-            and all(x0 <= x <= x1 and y0 <= y <= y1 for x, y in (_xy(n, "start"), _xy(n, "end")))
+            and all(x0 <= x <= x1 and y0 <= y <= y1 for x, y in (xy(n, "start"), xy(n, "end")))
         ]
         if len(hits) != expected:
-            raise _Refused(f"window {index} expected {expected} segment(s) of {net} on {layer} and found {len(hits)}")
+            raise _Refused(f"window {index} expected {expected} segment(s) of {net} on {on_layer} and found {len(hits)}")
         for node in hits:
-            uid = _uuid(node)
+            uid = uuid(node)
             if uid in owner:
                 raise _Refused(f"segment {uid} lies in two windows ({owner[uid]} and {index})")
             if is_locked(node):
@@ -132,14 +135,14 @@ def _plan_windows(root: Any, windows: list[dict]) -> dict:
             if uid in members:
                 raise _Refused(f"segment {uid} is a group member")
             owner[uid] = index
-            removed.append({"uuid": uid, "window": index, "net": net, "layer": layer, "start": list(_xy(node, "start")), "end": list(_xy(node, "end"))})
+            removed.append({"uuid": uid, "window": index, "net": net, "layer": on_layer, "start": list(xy(node, "start")), "end": list(xy(node, "end"))})
     gone = set(owner)
     return {"remove": [c["uuid"] for c in removed], "moves": [], "removed": removed, "left_dangling": _left_dangling(nodes, table, removed, gone)}
 
 
 def _ends_at(nodes: list[Any], point: tuple[float, float]) -> list[tuple[Any, str]]:
-    found = [(n, "at") for n in nodes if n.name == "via" and _xy(n, "at") == point]
-    return found + [(n, t) for n in nodes if n.name != "via" for t in ("start", "end") if _xy(n, t) == point]
+    found = [(n, "at") for n in nodes if n.name == "via" and xy(n, "at") == point]
+    return found + [(n, t) for n in nodes if n.name != "via" for t in ("start", "end") if xy(n, t) == point]
 
 
 def _left_dangling(nodes: list[Any], table: dict[int, str], removed: list[dict], gone: set[str]) -> list[dict]:
@@ -148,17 +151,17 @@ def _left_dangling(nodes: list[Any], table: dict[int, str], removed: list[dict],
     propose_dangling_copper_removal."""
     out: dict[tuple[str, str], dict] = {}
     for seg in removed:
-        rest = [n for n in nodes if _uuid(n) not in gone and net_name(n, table) == seg["net"]]
+        rest = [n for n in nodes if uuid(n) not in gone and net_name(n, table) == seg["net"]]
         for point in (tuple(seg["start"]), tuple(seg["end"])):
             here = _ends_at(rest, point)
             for node, tag in here:
-                on = _layer(node)
+                on = layer(node)
                 partner = any(
-                    other is not node and (node.name == "via" or other.name == "via" or _layer(other) == on) for other, _ in here
+                    other is not node and (node.name == "via" or other.name == "via" or layer(other) == on) for other, _ in here
                 )
                 if node.name == "via" or on == seg["layer"]:
                     if not partner:
-                        out[(_uuid(node), tag)] = {"uuid": _uuid(node), "kind": node.name, "end": tag, "at": list(point), "net": seg["net"]}
+                        out[(uuid(node), tag)] = {"uuid": uuid(node), "kind": node.name, "end": tag, "at": list(point), "net": seg["net"]}
     return sorted(out.values(), key=lambda d: (d["uuid"], d["end"]))
 
 
@@ -168,7 +171,7 @@ def _plan_moves(root: Any, moves: list[dict]) -> dict:
     listed: list[dict] = []
     for index, move in enumerate(moves):
         try:
-            net, layer = str(move["net"]), str(move["layer"])
+            net, on_layer = str(move["net"]), str(move["layer"])
             expected, follow = int(move.get("expected", 1)), bool(move.get("follow", False))
         except (KeyError, TypeError, ValueError) as exc:
             raise _Refused(f"move {index} needs net, layer, from and to: {exc}") from exc
@@ -176,21 +179,21 @@ def _plan_moves(root: Any, moves: list[dict]) -> dict:
         hits: list[tuple[Any, str]] = []
         ours = [n for n in nodes if net_name(n, table) == net]
         # shortcut: any via of the net at `from` joins every layer (its layer span is not read); blind vias would over-join
-        via_here = any(n.name == "via" and _xy(n, "at") == src for n in ours)
+        via_here = any(n.name == "via" and xy(n, "at") == src for n in ours)
         for node in ours:
             if node.name == "via":
-                if follow and _xy(node, "at") == src:
+                if follow and xy(node, "at") == src:
                     hits.append((node, "at"))
                 continue
             for tag in ("start", "end"):
-                if _xy(node, tag) == src and (_layer(node) == layer or (follow and via_here)):
+                if xy(node, tag) == src and (layer(node) == on_layer or (follow and via_here)):
                     if node.name == "arc":
-                        raise _Refused(f"move {index}: arc {_uuid(node)} ends at {list(src)}; arcs are not moved")
+                        raise _Refused(f"move {index}: arc {uuid(node)} ends at {list(src)}; arcs are not moved")
                     hits.append((node, tag))
         if len(hits) != expected:
             raise _Refused(f"move {index} expected {expected} end(s) of {net} at {list(src)} and found {len(hits)}")
         for node, tag in hits:
-            key = (_uuid(node), tag)
+            key = (uuid(node), tag)
             if key in planned:
                 raise _Refused(f"move {index}: the {tag} of {key[0]} is moved twice")
             if is_locked(node):
@@ -198,11 +201,11 @@ def _plan_moves(root: Any, moves: list[dict]) -> dict:
             if src != dst:
                 planned[key] = dst
                 listed.append({"uuid": key[0], "kind": node.name, "end": tag, "from": list(src), "to": list(dst), "move": index})
-    by_uuid = {_uuid(n): n for n in nodes}
+    by_uuid = {uuid(n): n for n in nodes}
     for uid, _tag in planned:
         node = by_uuid[uid]
         if node.name == "segment":
-            ends = [planned.get((uid, t), _xy(node, t)) for t in ("start", "end")]
+            ends = [planned.get((uid, t), xy(node, t)) for t in ("start", "end")]
             if ends[0] == ends[1]:
                 raise _Refused(f"segment {uid} would have zero length")
     return {"remove": [], "moves": [[u, t, list(p)] for (u, t), p in planned.items()], "moved": listed}
@@ -211,10 +214,10 @@ def _plan_moves(root: Any, moves: list[dict]) -> dict:
 def _apply(root: Any, plan: dict) -> None:
     """Change the parsed board as planned: remove top-level segments by uuid, set coordinate tokens in place."""
     gone = set(plan["remove"])
-    by_uuid = {_uuid(n): n for n in root.children if not n.is_atom and n.name in ("segment", "via")}
+    by_uuid = {uuid(n): n for n in root.children if not n.is_atom and n.name in ("segment", "via")}
     if not gone <= set(by_uuid) or not all(u in by_uuid for u, _, _ in plan["moves"]):
         raise checkpoint.Failed("error", "a planned segment or via is missing from the board: nothing was written")
-    root.children[:] = [c for c in root.children if c.is_atom or c.name != "segment" or _uuid(c) not in gone]
+    root.children[:] = [c for c in root.children if c.is_atom or c.name != "segment" or uuid(c) not in gone]
     for uid, tag, (x, y) in plan["moves"]:
         child = by_uuid[uid].find(tag)
         write_layer.set_number(child, 0, x)
@@ -225,7 +228,7 @@ def _propose(pcb_path: str | Path, output_dir: str | Path | None, specs: Any, wh
     src = Path(pcb_path)
     if not src.is_file():
         return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
-    return {**_propose_plan(src, output_dir, specs, what, planner), **_frame(src)}
+    return {**_propose_plan(src, output_dir, specs, what, planner), **frame(src)}
 
 
 def _propose_plan(src: Path, output_dir: str | Path | None, specs: Any, what: str, planner: Any) -> dict:
@@ -275,7 +278,7 @@ def propose_track_end_moves(pcb_path: str | Path, moves: list[dict], output_dir:
 def _write(src: Path, plan: dict, tmp: Path) -> dict:
     tmp_pcb = checkpoint.copy_project(src, tmp, outputs=(f"{src.parent.name}_track_edit",), skip_suffixes=(".kicad_net",), max_bytes=_MAX_COPY_BYTES)
     root = write_layer.load(tmp_pcb)
-    source = [(n.name if not n.is_atom else None, _uuid(n) if not n.is_atom else "", n) for n in write_layer.load(tmp_pcb).children]
+    source = [(n.name if not n.is_atom else None, uuid(n) if not n.is_atom else "", n) for n in write_layer.load(tmp_pcb).children]
     _apply(root, plan)
     write_layer.save(root, tmp_pcb)
     return {"pcb": tmp_pcb, "source": source, "plan": plan}
@@ -317,7 +320,7 @@ def _verify(tmp: Path, state: dict) -> dict:
 
 def confirm_track_edit(pcb_path: str | Path, revision_token: str) -> dict:
     """Apply a propose_track_window_clear or propose_track_end_moves proposal onto a new revision, verified first."""
-    return {**_confirm(Path(pcb_path), revision_token), **_frame(Path(pcb_path))}
+    return {**_confirm(Path(pcb_path), revision_token), **frame(Path(pcb_path))}
 
 
 def _confirm(src: Path, revision_token: str) -> dict:

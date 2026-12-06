@@ -81,7 +81,7 @@ def _describe(node: Any, table: dict[int, str]) -> dict:
     }
 
 
-def _net_of_uuids(root: Any, table: dict[int, str]) -> dict[str, str]:
+def net_of_uuids(root: Any, table: dict[int, str]) -> dict[str, str]:
     """uuid -> net name of every pad, track, via and zone in the tree (an unknown net form raises)."""
     found: dict[str, str] = {}
     stack = list(root.children)
@@ -112,7 +112,7 @@ def _unconnected_pairs(report: dict, nets: dict[str, str]) -> set[tuple]:
 def _plan(pcb: Path, drc: Any) -> dict:
     root = write_layer.load(pcb)  # a full parse; an unknown net form raises before KiCad is asked anything
     table = net_table(root)
-    nets = _net_of_uuids(root, table)
+    nets = net_of_uuids(root, table)
     copper: dict[str, Any] = {}
     for node in root.children:
         if not node.is_atom and node.name in _COPPER:
@@ -286,7 +286,7 @@ def _verify(tmp: Path, state: dict) -> dict:
     try:
         fresh = write_layer.load(pcb)
         table = net_table(fresh)
-        nets = _net_of_uuids(fresh, table)
+        nets = net_of_uuids(fresh, table)
     except Exception as exc:  # noqa: BLE001
         raise checkpoint.NotVerified(
             f"CRITICAL: file failed to re-parse: {exc}", [checkpoint.mismatch(name, "board", "a board that parses", str(exc))]
