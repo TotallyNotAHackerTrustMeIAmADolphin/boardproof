@@ -93,6 +93,44 @@ def _item_index(pcb: Path) -> dict[str, Any]:
     return index
 
 
+def _item_classes(pcb: Path) -> dict[str, frozenset[str]]:
+    """uuid -> every constituent net class of the item's net (board_rules._netclass_chain), from the raw
+    tokens of pads, tracks, arcs, vias and zones. A pad stored without a uuid is absent: unresolved."""
+    from boardproof import board_rules
+
+    root = write_layer.load(pcb)
+    data = board_rules._read_project(pcb.with_suffix(".kicad_pro"))
+    table = raw_geometry.net_table(root)
+    out: dict[str, frozenset[str]] = {}
+    seen: set[str] = set()
+    dup: set[str] = set()
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        for child in node.children:
+            if child.is_atom:
+                continue
+            if child.name in {"pad", "segment", "arc", "via", "zone"}:
+                uuid = raw_geometry.direct_uuid(child)
+                if uuid:
+                    (dup if uuid in seen else seen).add(uuid)
+                    chain = board_rules._netclass_chain(data, raw_geometry.net_name(child, table))
+                    out[uuid] = frozenset((*chain, ",".join(chain)))  # constituents plus KiCad's effective name
+            else:
+                stack.append(child)
+    return {u: c for u, c in out.items() if u not in dup}  # a shared uuid: which item KiCad meant is unknown
+
+
+def _may_be_pair(v: dict, a: str, b: str, classes: dict[str, frozenset[str]]) -> bool:
+    """False only when both items resolve and they cannot be one item of class a and one of class b."""
+    items = v.get("items") or []
+    found = [classes.get(str(i.get("uuid", ""))) for i in items]
+    if len(found) != 2 or None in found:
+        return True  # unresolved: it may hide this pair's distance (P9)
+    c1, c2 = found
+    return (a in c1 and b in c2) or (b in c1 and a in c2)
+
+
 def _at_key(point: Any) -> str:
     return f"at {float(point[0]):.4f} {float(point[1]):.4f}"
 
@@ -116,7 +154,7 @@ def _item(raw: dict, index: dict[str, Any]) -> dict:
     }
 
 
-def _measure(copy: Path, a: str, b: str, t: float, drc: Any) -> dict:
+def _measure(copy: Path, a: str, b: str, t: float, drc: Any, classes: dict[str, frozenset[str]]) -> dict:
     """Probe runs for one pair; the per-pair verdict without the rule and expectation fields."""
     upper: float | None = None
     for _ in range(MAX_RUNS):
@@ -131,8 +169,12 @@ def _measure(copy: Path, a: str, b: str, t: float, drc: Any) -> dict:
         if any(v.get("type") == "shorting_items" for v in violations):
             return {"status": "incomplete", "reason": "the board has a short (distance 0), which KiCad reports as a short, not as clearance", "probe_mm": t}
         rows = []
+        unrelated = 0
         for v in violations:
             if v.get("type") != "clearance":
+                continue
+            if RULE_NAME not in str(v.get("description", "")) and not _may_be_pair(v, a, b, classes):
+                unrelated += 1  # between other classes: it cannot hide a distance of this pair
                 continue
             if RULE_NAME not in str(v.get("description", "")):  # only the probe rule may hold this pair apart
                 return {"status": "incomplete", "reason": f"a clearance violation not of the probe rule: {v.get('description')!r}", "probe_mm": t}
@@ -146,8 +188,8 @@ def _measure(copy: Path, a: str, b: str, t: float, drc: Any) -> dict:
             if not rows and upper is not None:  # a capped run saw a closer item: "at least" would be false
                 return {"status": "incomplete", "reason": f"a re-run below a capped run's smallest value ({upper} mm) found nothing", "probe_mm": t, "min_mm_upper_bound": upper}
             if not rows:
-                return {"status": "at_least", "at_least_mm": t, "probe_mm": t, "rows": [], "min_mm_upper_bound": upper}
-            return {"status": "measured", "probe_mm": t, "rows": rows}
+                return {"status": "at_least", "at_least_mm": t, "probe_mm": t, "rows": [], "min_mm_upper_bound": upper, "unrelated_clearance_violations": unrelated}
+            return {"status": "measured", "probe_mm": t, "rows": rows, "unrelated_clearance_violations": unrelated}
         if not rows or (upper is not None and rows[0][0] >= upper):
             break
         upper = rows[0][0]
@@ -212,6 +254,10 @@ def report_measured_clearances(
         index_note = None
     except Exception as exc:  # noqa: BLE001 - positions are context, the distance comes from KiCad
         index, index_note = {}, f"item positions not read from the raw tokens: {exc}"
+    try:
+        classes = _item_classes(src)
+    except Exception as exc:  # noqa: BLE001 - no class map: every non-probe clearance violation blocks (P9)
+        classes, index_note = {}, "; ".join(n for n in (index_note, f"item net classes not resolved: {exc}") if n)
 
     scratch = Path(tempfile.mkdtemp(prefix="boardproof_measure_"))
     results = []
@@ -220,7 +266,7 @@ def report_measured_clearances(
         for p in pairs:
             a, b, expect = p["a"], p["b"], p.get("expect_mm")
             t = float(max(probe_mm, expect or 0))  # T >= expect: no violation then proves "not below expected"
-            out = _measure(copy, a, b, t, drc) if blocker is None else {"status": "incomplete", "reason": blocker, "probe_mm": t}
+            out = _measure(copy, a, b, t, drc, classes) if blocker is None else {"status": "incomplete", "reason": blocker, "probe_mm": t}
             rows = out.pop("rows", None) or []
             minimum = rows[0][0] if out["status"] == "measured" else None
             rule_rows = [r for r in coverage["class_pairs"] if (r["a_class"], r["b_class"]) == tuple(sorted((a, b)))]

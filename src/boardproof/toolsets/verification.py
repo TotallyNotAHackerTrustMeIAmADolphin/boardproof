@@ -991,7 +991,7 @@ def build(mcp: MCPServer) -> list[str]:
 
         Per pair: status measured (min_mm is exact), at_least (nothing closer than at_least_mm, less KiCad's DRC epsilon; not a minimum) or incomplete with a
         reason. Incomplete, never a pass: KiCad's cap of 499 clearance violations still hit after re-runs (min_mm_upper_bound), a
-        failed or timed-out run, a probe violation that does not parse, a clearance violation of any other rule, a rules file KiCad did not load, a short on the board,
+        failed or timed-out run, a probe violation that does not parse, a clearance violation of any other rule between items that may be of the pair's two classes (an item whose class is not resolved counts; others are counted in unrelated_clearance_violations), a rules file KiCad did not load, a short on the board,
         clearance exclusions or an ignored clearance or short severity in the project, or an unreadable project. Also: items (the two closest items: uuid, copper layer, position from the raw tokens),
         rule_mm (the value report_clearance_coverage resolves for the pair), below_expected (min_mm < expect_mm; null when unknown).
         detail=true adds up to 50 closest rows. Zones are measured as saved (no refill). Creepage is not measured.

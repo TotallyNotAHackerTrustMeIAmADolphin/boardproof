@@ -206,3 +206,57 @@ def test_run_drc_asks_kicad_for_every_severity(monkeypatch) -> None:
 def test_a_clearance_violation_of_another_rule_is_incomplete(board: Path) -> None:
     [p] = run(board, fake([_violation(0.5), _violation(0.1, rule="netclass 'Default'"), SENTINEL]))["pairs"]
     assert p["status"] == "incomplete" and "probe rule" in p["reason"]
+
+
+# issue 361: a non-probe clearance violation blocks a pair only when its items may belong to the pair's classes
+VCC_TRACK = f"{fx.TRACK_UUID_PREFIX}-0000-4000-8000-000000000000"  # Mains
+GND_TRACK = f"{fx.TRACK_UUID_PREFIX}-0000-4000-8000-000000000001"  # Sense
+OTHER = "netclass 'Default'"
+
+
+def test_a_violation_between_other_classes_does_not_block_the_pair(board: Path) -> None:
+    drc = fake([_violation(0.5), _violation(0.1, rule=OTHER, uuids=(VCC_TRACK, GND_TRACK)), SENTINEL])
+    [p] = run(board, drc, pairs=[{"a": "Sense", "b": "Sense"}])["pairs"]
+    assert p["status"] == "measured" and p["min_mm"] == 0.5
+    assert p["unrelated_clearance_violations"] == 1
+
+
+@pytest.mark.parametrize("uuids", [(VCC_TRACK, GND_TRACK), (GND_TRACK, VCC_TRACK)])
+def test_a_violation_between_the_pair_classes_is_incomplete(board: Path, uuids) -> None:
+    drc = fake([_violation(0.5), _violation(0.1, rule=OTHER, uuids=uuids), SENTINEL])
+    [p] = run(board, drc)["pairs"]
+    assert p["status"] == "incomplete" and "probe rule" in p["reason"]
+
+
+@pytest.mark.parametrize("uuids", [(GND_TRACK, "x"), ("x", "y"), (GND_TRACK,), (GND_TRACK, GND_TRACK, VCC_TRACK)])
+def test_an_unresolved_item_class_is_incomplete(board: Path, uuids) -> None:
+    drc = fake([_violation(0.5), _violation(0.1, rule=OTHER, uuids=uuids), SENTINEL])
+    [p] = run(board, drc, pairs=[{"a": "Mains", "b": "Mains"}])["pairs"]
+    assert p["status"] == "incomplete"
+
+
+def test_unrelated_violations_alone_never_measure_without_the_probe(board: Path) -> None:
+    drc = fake([_violation(0.1, rule=OTHER, uuids=(VCC_TRACK, GND_TRACK))])  # no sentinel: rules file not loaded
+    [p] = run(board, drc, pairs=[{"a": "Sense", "b": "Sense"}])["pairs"]
+    assert p["status"] == "incomplete"
+
+
+def test_a_multi_class_pair_name_matches_its_items(board: Path, monkeypatch) -> None:
+    real = board_rules._netclass_chain
+    monkeypatch.setattr(board_rules, "_netclass_chain", lambda d, n: ["Mains", "Default"] if n == "VCC" else real(d, n))
+    classes = mc._item_classes(board)
+    assert "Mains,Default" in classes[VCC_TRACK]
+    v = _violation(0.1, rule=OTHER, uuids=(VCC_TRACK, GND_TRACK))
+    assert mc._may_be_pair(v, "Mains,Default", "Sense", classes)
+
+
+def test_a_uuid_two_raw_items_share_stays_unresolved(board: Path, monkeypatch) -> None:
+    monkeypatch.setattr(mc.raw_geometry, "direct_uuid", lambda _n: VCC_TRACK)
+    assert VCC_TRACK not in mc._item_classes(board)
+
+
+def test_an_unreadable_net_class_map_keeps_every_violation_blocking(board: Path, monkeypatch) -> None:
+    monkeypatch.setattr(mc, "_item_classes", lambda _pcb: (_ for _ in ()).throw(OSError("boom")))
+    drc = fake([_violation(0.5), _violation(0.1, rule=OTHER, uuids=(VCC_TRACK, GND_TRACK)), SENTINEL])
+    [p] = run(board, drc, pairs=[{"a": "Sense", "b": "Sense"}])["pairs"]
+    assert p["status"] == "incomplete"
