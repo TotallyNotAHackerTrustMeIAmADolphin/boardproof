@@ -416,10 +416,20 @@ def _move_footprint(board: Any, ref: str, x: float, y: float, rotation: float | 
 
 
 def _round_at_to_nm(board: Any, ref: str) -> None:
-    """Round the raw (at x y) of footprint ``ref`` to 1 nm through the write layer."""
-    at = board.get_footprint(ref)._sexp_node.find("at")
-    for i in (0, 1):
-        write_layer.set_number(at, i, _nm(float(str(at.children[i].value))))
+    """Round the raw (at x y) of footprint ``ref`` and the board-absolute points of its embedded
+    zones (which the setter re-places as raw float sums too, issue 349) to 1 nm through the
+    write layer."""
+    node = board.get_footprint(ref)._sexp_node
+    points = [node.find("at")]
+    for zone in (c for c in node.children if not c.is_atom and c.name == "zone"):
+        for pts in (p.find("pts") for p in zone.children if not p.is_atom and p.name in ("polygon", "filled_polygon")):
+            for point in pts.children if pts is not None else ():
+                if point.is_atom:
+                    continue
+                points += [point] if point.name == "xy" else [n for n in point.children if not n.is_atom and n.name in ("start", "mid", "end")]
+    for at in points:
+        for i in (0, 1):
+            write_layer.set_number(at, i, _nm(float(str(at.children[i].value))))
 
 
 def _on_edge_cuts(node: Any) -> bool:
