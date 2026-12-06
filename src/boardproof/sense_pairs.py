@@ -9,9 +9,14 @@ geometry helpers of ``critical_nets``. Coordinates are the stored ones (page fra
 * ``layers``: per copper layer the ``parallel_mm`` (the length of the shorter net's segments along which a segment of the other
   net runs parallel within ``parallel_tol_deg`` at a centreline spacing up to ``max_spacing_mm``, counted once) and the
   ``spacing_min_mm`` / ``spacing_max_mm`` (centreline, not a copper gap) over those segment pairs.
+* ``broadside``: per pair of different copper layers the same measurement with the shorter net's segments on one layer and
+  the other net's on the other (the pair stacked; any two copper layers, also non-adjacent ones with a plane between), ``broadside_mm`` with the lateral centreline ``offset_min_mm`` /
+  ``offset_max_mm``, bounded by the same ``max_spacing_mm``; ``broadside_mm`` and ``broadside_fraction`` per pair.
 * ``foreign_between``: per layer and other net the length of its parallel segments that lie strictly between the two pair
   tracks inside such a stretch.
-* ``findings``: ``apart`` when ``parallel_mm`` is below ``min_parallel_fraction`` of the shorter net's length;
+* ``paired_mm`` / ``paired_fraction``: the union of both along the shorter net, each stretch once (``parallel_mm`` plus
+  ``broadside_mm`` can exceed it).
+* ``findings``: ``apart`` when ``paired_mm`` is below ``min_parallel_fraction`` of the shorter net's length;
   ``foreign_between`` when another net's track runs between them.
 
 An arc anywhere on the board (not analysed for parallel runs), an unreadable item, a named net that is not on the board or a
@@ -75,7 +80,8 @@ def _keep(lo: float, hi: float, h, strict: bool) -> tuple[float, float] | None:
     return part if part[1] > part[0] else None
 
 
-def _pair_on_layer(mine: list, theirs: list, others: dict[str, list], max_spacing: float, sin_tol: float) -> tuple:
+def _pair_on_layer(mine: list, theirs: list, others: dict[str, list], max_spacing: float, sin_tol: float,
+                   covered: dict | None = None) -> tuple:
     """Parallel stretch along ``mine``, the spacings, and per foreign net the length between the two tracks.
 
     Offsets are taken along the shared stretch (both ends), never from a segment's midpoint: a long segment tilted within
@@ -108,6 +114,8 @@ def _pair_on_layer(mine: list, theirs: list, others: dict[str, list], max_spacin
                     if part:
                         between.setdefault(net, []).append(part)
         run += _union(spans)
+        if covered is not None:  # per segment of ``mine`` (by identity), for the union over all layers
+            covered.setdefault(id(a), []).extend(spans)
     return run, spacings, {net: _union(iv) for net, iv in between.items()}
 
 
@@ -183,11 +191,12 @@ def report_sense_pairs(
     for first, second in wanted:
         if first in unknown or second in unknown:
             continue
-        row: dict[str, Any] = {"nets": [first, second], "layers": [], "foreign_between": [], "findings": []}
+        row: dict[str, Any] = {"nets": [first, second], "layers": [], "broadside": [], "foreign_between": [], "findings": []}
         row["length_mm"] = {n: round(length.get(n, 0.0), 4) for n in (first, second)}
         row["vias"] = {n: vias.get(n, 0) for n in (first, second)}
         row["length_diff_mm"] = round(abs(length.get(first, 0.0) - length.get(second, 0.0)), 4)
         total = 0.0
+        covered: dict[int, list] = {}
         # measured along the shorter net, the length the fraction is taken of; a tie keeps name order
         short, long_ = (second, first) if length.get(second, 0.0) < length.get(first, 0.0) else (first, second)
         for layer in sorted(segments):
@@ -195,18 +204,33 @@ def report_sense_pairs(
             if first not in per or second not in per:
                 continue
             others = {n: s for n, s in sorted(per.items()) if n not in (first, second)}
-            run, spacings, between = _pair_on_layer(per[short], per[long_], others, max_spacing_mm, sin_tol)
+            run, spacings, between = _pair_on_layer(per[short], per[long_], others, max_spacing_mm, sin_tol, covered)
             if run > 0:
                 total += run
                 row["layers"].append({"layer": layer, "parallel_mm": round(run, 4), "spacing_min_mm": round(min(spacings), 4),
                                       "spacing_max_mm": round(max(spacings), 4)})
             row["foreign_between"] += [{"layer": layer, "net": n, "length_mm": round(v, 4)} for n, v in sorted(between.items()) if v > 0]
+        broad = 0.0
+        for la in sorted(segments):  # stacked: the same measurement across two layers, no foreign net (issue 365)
+            for lb in sorted(segments):
+                if la == lb or short not in segments[la] or long_ not in segments[lb]:
+                    continue
+                run, offsets, _ = _pair_on_layer(segments[la][short], segments[lb][long_], {}, max_spacing_mm, sin_tol, covered)
+                if run > 0:
+                    broad += run
+                    row["broadside"].append({"layers": [la, lb], "broadside_mm": round(run, 4),
+                                             "offset_min_mm": round(min(offsets), 4), "offset_max_mm": round(max(offsets), 4)})
         shorter = min(length.get(first, 0.0), length.get(second, 0.0))
         row["parallel_mm"] = round(total, 4)
         row["parallel_fraction"] = round(total / shorter, 4) if shorter > 0 else 0.0
+        row["broadside_mm"] = round(broad, 4)
+        row["broadside_fraction"] = round(broad / shorter, 4) if shorter > 0 else 0.0
+        paired = sum(_union(spans) for spans in covered.values())  # a stretch paired on two layers counts once
+        row["paired_mm"] = round(paired, 4)
+        row["paired_fraction"] = round(paired / shorter, 4) if shorter > 0 else 0.0
         if shorter <= 0:
             reasons.append(f"{_label(first)}|{_label(second)}: a net of the pair has no track (unrouted, or not on copper)")
-        elif total < min_parallel_fraction * shorter:
+        elif paired < min_parallel_fraction * shorter:
             row["findings"].append("apart")
         if row["foreign_between"]:
             row["findings"].append("foreign_between")
@@ -218,12 +242,14 @@ def report_sense_pairs(
         (n1, l1), (n2, l2) = row["length_mm"].items()
         lines.append(f"{head}\ttotal\tlength_mm={_f(l1)},{_f(l2)}\tlength_diff_mm={_f(row['length_diff_mm'])}"
                      f"\tvias={row['vias'][n1]},{row['vias'][n2]}\tparallel_mm={_f(row['parallel_mm'])}"
-                     f"\tparallel_fraction={_f(row['parallel_fraction'])}")
+                     f"\tparallel_fraction={_f(row['parallel_fraction'])}\tbroadside_mm={_f(row['broadside_mm'])}\tpaired_mm={_f(row['paired_mm'])}")
         lines += [f"{head}\t{x['layer']}\tparallel\tparallel_mm={_f(x['parallel_mm'])}\tspacing_min_mm={_f(x['spacing_min_mm'])}"
                   f"\tspacing_max_mm={_f(x['spacing_max_mm'])}" for x in row["layers"]]
+        lines += [f"{head}\t{x['layers'][0]}>{x['layers'][1]}\tbroadside\tbroadside_mm={_f(x['broadside_mm'])}"
+                  f"\toffset_min_mm={_f(x['offset_min_mm'])}\toffset_max_mm={_f(x['offset_max_mm'])}" for x in row["broadside"]]
         lines += [f"{head}\t{x['layer']}\tforeign_between\t{_label(x['net'])}\tlength_mm={_f(x['length_mm'])}" for x in row["foreign_between"]]
         if "apart" in row["findings"]:
-            lines.append(f"{head}\tapart\tparallel_fraction={_f(row['parallel_fraction'])}\tmin_parallel_fraction={_f(min_parallel_fraction)}")
+            lines.append(f"{head}\tapart\tpaired_fraction={_f(row['paired_fraction'])}\tmin_parallel_fraction={_f(min_parallel_fraction)}")
     lines.sort()
 
     if unreadable:

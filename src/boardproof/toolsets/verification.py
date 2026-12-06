@@ -1441,10 +1441,14 @@ def build(mcp: MCPServer) -> list[str]:
         parallel_mm (the length of the shorter net's segments along which a segment of the other net runs parallel within
         parallel_tol_deg (default 1.0) at a centreline spacing of at most max_spacing_mm (default 1.0), counted once) with
         spacing_min_mm and spacing_max_mm (centreline, not a copper gap); parallel_fraction is parallel_mm over the shorter
-        net's length. foreign_between lists per layer and other net the length of its parallel track lying strictly between the
-        two pair tracks inside such a stretch. findings: apart (parallel_fraction below min_parallel_fraction, default 0.5) and
+        net's length. broadside (issue 365): the same measurement with the two nets on two different copper layers (the pair
+        stacked; any two copper layers pair, also non-adjacent ones with a plane between), per layer pair broadside_mm with offset_min_mm and offset_max_mm, the lateral centreline offset, bounded by the
+        same max_spacing_mm; broadside_mm and broadside_fraction per pair; parallel_mm stays same-layer only. paired_mm and
+        paired_fraction are the union of both along the shorter net, each stretch once; parallel_fraction plus
+        broadside_fraction can exceed paired_fraction. foreign_between lists per layer and other net the length of its parallel track lying strictly between the
+        two pair tracks inside such a stretch. findings: apart (paired_fraction below min_parallel_fraction, default 0.5) and
         foreign_between. The defaults are a coordinator proposal pending owner confirmation (parameters.note). lines is the same as
-        one text line per pair, layer, foreign net and apart finding, tab separated, sorted, with no uuid and no file order in it.
+        one text line per pair, layer, layer pair, foreign net and apart finding, tab separated, sorted, with no uuid and no file order in it.
 
         Honest limits: arcs count in a length but are not analysed for parallel runs (an arc anywhere makes the result
         incomplete); only parallel straight segments count; pads, vias and zones of other nets are not read; the length is not

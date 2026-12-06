@@ -57,9 +57,27 @@ def test_a_spacing_equal_to_max_spacing_counts_and_above_does_not(tmp_path: Path
     assert rep(pcb, max_spacing_mm=0.999)["status"] == "findings"
 
 
-def test_pair_nets_on_different_layers_run_apart(tmp_path: Path) -> None:
+def test_a_pair_stacked_on_f_and_b_cu_is_broadside_not_apart(tmp_path: Path) -> None:
+    # issue 365: the two lines stacked on the two outer layers, 0.5 mm lateral offset
     r = rep(board(tmp_path, seg(140, 80, 150, 80, net=1), seg(140, 80.5, 150, 80.5, layer="B.Cu", net=2)))
-    assert r["pairs"][0]["findings"] == ["apart"] and r["pairs"][0]["parallel_mm"] == 0.0
+    [p] = r["pairs"]
+    assert p["parallel_mm"] == 0.0 and p["parallel_fraction"] == 0.0 and p["layers"] == []
+    assert p["broadside_mm"] == 10.0 and p["broadside_fraction"] == 1.0
+    assert p["broadside"] == [{"layers": ["B.Cu", "F.Cu"], "broadside_mm": 10.0, "offset_min_mm": 0.5, "offset_max_mm": 0.5}]
+    assert p["findings"] == [] and r["status"] == "none_found"
+    assert any("	broadside	broadside_mm=10" in line for line in r["lines"])
+
+
+def test_a_same_layer_pair_has_no_broadside(tmp_path: Path) -> None:
+    [p] = rep(board(tmp_path, seg(140, 80, 150, 80, net=1), seg(140, 80.5, 150, 80.5, net=2)))["pairs"]
+    assert p["parallel_mm"] == 10.0 and p["broadside_mm"] == 0.0 and p["broadside"] == []
+
+
+def test_a_stacked_pair_offset_beyond_max_spacing_is_apart(tmp_path: Path) -> None:
+    pcb = board(tmp_path, seg(140, 80, 150, 80, net=1), seg(140, 81.2, 150, 81.2, layer="B.Cu", net=2))
+    [p] = rep(pcb)["pairs"]
+    assert p["broadside_mm"] == 0.0 and p["findings"] == ["apart"]
+    assert rep(pcb, max_spacing_mm=1.2)["pairs"][0]["broadside_mm"] == 10.0
 
 
 def test_not_parallel_tracks_do_not_count(tmp_path: Path) -> None:
@@ -226,3 +244,19 @@ def test_a_foreign_track_on_a_pair_track_centreline_is_not_between(tmp_path: Pat
     for y in (0, 0.8):  # on VCC's or on LED_ANODE's centreline: strictly between only
         r = rep(board(tmp_path / str(y), seg(0, 0, 10, 0, net=1), seg(0, 0.8, 10, 0.8, net=2), seg(2, y, 8, y, net=3)))
         assert r["pairs"][0]["foreign_between"] == [], y
+
+
+def test_one_stretch_paired_on_two_layers_counts_once_for_apart(tmp_path: Path) -> None:
+    # review of issue 365: same-layer and broadside over the same 5 of 10 mm must not add up to 10
+    pcb = board(tmp_path, seg(140, 80, 150, 80, net=1), seg(140, 80.5, 145, 80.5, net=2),
+                seg(140, 80.3, 145, 80.3, layer="B.Cu", net=2), seg(140, 100, 150, 100, net=2))
+    [p] = rep(pcb, min_parallel_fraction=0.6)["pairs"]
+    assert (p["parallel_mm"], p["broadside_mm"], p["paired_mm"], p["paired_fraction"]) == (5.0, 5.0, 5.0, 0.5)
+    assert p["findings"] == ["apart"]
+
+
+def test_the_other_net_on_two_other_layers_under_one_stretch_counts_once(tmp_path: Path) -> None:
+    pcb = board(tmp_path, seg(140, 80, 150, 80, net=1), seg(140, 80.2, 150, 80.2, layer="In1.Cu", net=2),
+                 seg(140, 80.4, 150, 80.4, layer="B.Cu", net=2), seg(140, 100, 160, 100, net=2), inner=True)
+    [p] = rep(pcb)["pairs"]
+    assert p["broadside_mm"] == 20.0 and p["paired_mm"] == 10.0 and p["paired_fraction"] == 1.0
