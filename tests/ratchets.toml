@@ -74,6 +74,14 @@ kicad_file = false
 note = "Issue 212: rewrites the Specctra DSN that KiCad's exporter just wrote into the caller-created scratch directory of a route run, with the managed pair clearances added as class_class rules (add_class_class_rules); only when a rule was added. A router input, not a KiCad file; the board and its .kicad_dru are only read."
 
 [[raw_write]]
+file = "board_region.py"
+function = "render_board_region"
+kind = "write_bytes"
+code = '''target.write_bytes(data)'''
+kicad_file = false
+note = "Issue 381: writes each rendered board region PNG (a raster the child process made, checked for the PNG signature and IEND chunk) into the caller's output directory; not a KiCad file."
+
+[[raw_write]]
 file = "render_region.py"
 function = "render_region"
 kind = "write_bytes"
@@ -532,6 +540,13 @@ function = "_copy_libraries"
 kind = "shutil.copyfile"
 code = '''shutil.copyfile(member, dest)'''
 note = "Issue 129: copies the files the project's sym-lib-table and fp-lib-table name under ${KIPRJMOD} into the scratch directory check_project runs kicad-cli ERC in (bounded in files and bytes; a row outside the project folder is refused); the project is only read, never a target."
+
+[[commit]]
+file = "board_region.py"
+function = "render_board_region"
+kind = "shutil.copyfile"
+code = '''shutil.copyfile(board, copy)'''
+note = "Issue 381: copies the board into a new TemporaryDirectory so kicad-cli's PDF export never runs in the project folder; the board is only read, never a target."
 
 [[commit]]
 file = "sheet_authoring.py"
@@ -1238,6 +1253,13 @@ reaches = [
 [read_only_tool_writes.render_schematic_diagnostic]
 reason = "Optional PNG raster of the schematic in the caller's output directory (build ticket 83); no KiCad file is written."
 reaches = ["png_render.py | render_pdf_pages | shutil.move"]
+
+[read_only_tool_writes.render_board_region]
+reason = "Issue 381: copies the board into a TemporaryDirectory for the kicad-cli PDF export and writes the region PNGs into the caller's output directory; no KiCad file is written."
+reaches = [
+    "board_region.py | render_board_region | write_bytes",
+    "board_region.py | render_board_region | shutil.copyfile",
+]
 
 [read_only_tool_writes.render_region]
 reason = "Issue 98: copies the sheet tree into a TemporaryDirectory for the kicad-cli PDF export (which writes beside its input) and writes the region PNG into the caller's output directory; no KiCad file is written."

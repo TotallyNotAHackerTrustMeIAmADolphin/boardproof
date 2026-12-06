@@ -377,7 +377,7 @@ NOT_WRITING_TOOLS = {
     "lookup_jlcpcb_part_tiers": "read-only", "jlcpcb_library_status": "read-only", "resolve_jlcpcb_assets": "read-only",
     "fetch_datasheet": "writes a PDF", "inspect_datasheet": "reads a PDF, writes PNG crops",
     "list_package_types": "read-only", "render_board_diagnostic": "writes an image from a kicad-cli export",
-    "render_schematic_diagnostic": "writes an image", "check_project_portability": "read-only",
+    "render_schematic_diagnostic": "writes an image", "render_board_region": "writes region PNGs from a kicad-cli export of a scratch copy (issue 381)", "check_project_portability": "read-only",
     "validate_klc": "read-only", "check_footprint_silk": "read-only", "list_adopted_courtyard_errors": "read-only", "propose_adopt_parts": "dry run on scratch copies", "check_connectivity": "read-only", "get_symbol_pins": "read-only", "compare_sheet_pins": "read-only",
     "propose_autoplacement": "dry run", "propose_placement_optimization": "trial copies in scratch",
     "propose_remove_graphic_items": "dry run", "export_manufacturing_package": "writes fab outputs, no design file",
@@ -519,6 +519,7 @@ NON_KICAD_RAW = {
     ("toolsets/manufacturing.py", "_bom_from_root"): "BOM CSV output",
     ("toolsets/simulation.py", "run_spice_simulation"): "SPICE run output file",
     ("render_region.py", "render_region"): "the region PNG in the caller's output directory (issue 98)",
+    ("board_region.py", "render_board_region"): "the board region PNGs in the caller's output directory (issue 381)",
     ("sourcing/parts_index_refresh.py", "refresh"): "moves the validated downloaded parts index (a SQLite file) over the old one in the user's index directory, never a KiCad file; the target is refused inside a git repository or a KiCad project folder (issue 200)",
     ("schematic_diff.py", "materialise"): "writes the .kicad_sch, .kicad_pro and library table bytes of a git revision (from the object database) into a TemporaryDirectory of the tool (issues 98 and 125); a KiCad-file write, but on scratch only, never the caller's project folder (ratchets.toml: kicad_file = true with read_only_reach)"
 }

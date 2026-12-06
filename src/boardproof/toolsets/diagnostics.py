@@ -187,4 +187,40 @@ def build(mcp: MCPServer) -> list[str]:
             "openWorldHint": True,
         },
     )
-    return ["render_board_diagnostic", "render_schematic_diagnostic", "render_region"]
+    def render_board_region(pcb_path: str, regions: list[list[float]], output_dir: str, dpi: int = 300) -> dict:
+        """Render rectangular regions of a board as 2D copper PNGs (front and back copper, pads, vias).
+
+        regions: a list of [x1, y1, x2, y2] in the board's own millimetres (the numbers of the
+        .kicad_pcb file), each inside the board's Edge.Cuts box. dpi: 50-600, default 300.
+
+        NOT a correctness check -- see pcb_run_drc and verify_board for that.
+        """
+        from boardproof import board_region
+
+        return board_region.render_board_region(pcb_path, regions, output_dir, dpi)
+
+    mcp.add_tool(
+        render_board_region,
+        name="render_board_region",
+        description=(
+            "Render one or more rectangular regions of a PCB as 2D copper PNGs at a stated "
+            "resolution, as a non-authoritative, human-style look at a routing stage: front copper "
+            "(F.Cu) red on top of back copper (B.Cu) blue in KiCad's default theme, with pads and "
+            "vias; drill holes are white. Always returns authoritative: false: an image is never "
+            "evidence. Each region is [x1, y1, x2, y2] in the board's own millimetres (the numbers of "
+            "the .kicad_pcb file: x to the right, y downwards), x2 > x1, y2 > y1, inside the box of "
+            "the board's Edge.Cuts outline read from the file, else the call is refused; dpi is "
+            "50-600 (default 300) and a region of more than about 30 million pixels is refused. All "
+            "regions of a call come from one kicad-cli export of a scratch copy of the board, so the "
+            "project folder is not touched; the PNGs go to output_dir with their sizes in the result. "
+            "pcb_run_drc lists problems; it is not a verdict either. Only verify_board gives a "
+            "verdict on the board."
+        ),
+        annotations={
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": True,
+        },
+    )
+    return ["render_board_diagnostic", "render_schematic_diagnostic", "render_region", "render_board_region"]
