@@ -405,6 +405,13 @@ def compare_to_profile(
     Raises nothing for a bad manufacturer — that is the caller's job to turn
     into an evidence-gated tool error; this function propagates
     :class:`UnknownManufacturerError` so it cannot be swallowed silently.
+
+    A row's board value is the minimum over all its rule sources; KiCad's
+    custom-over-implicit precedence is not modelled (issue 339). The minimum can
+    only raise a false alarm, never a false ok. Any 0 rule on a row gives
+    ``board_rule_zero`` even when the geometry meets the floor: KiCad checks nothing.
+    Exception: a 0 ``min_clearance`` with positive net class clearances is not a zero rule
+    (``zero_project_rules``), because KiCad checks the net class clearance.
     """
     profile = get_profile(manufacturer)
     fab_rules = profile.get_rules(layer_count, copper_weight_oz, config_id)
@@ -440,7 +447,7 @@ def compare_to_profile(
             v < fab_value - 1e-9 for v in (board_rule.get("ambiguous_mm") or {}).values()
         ):
             verdict = "board_rule_ambiguous"
-        elif board_rule.get("zero_rules") or (board_value is None and canonical in (board.get("zero_rules") or {})):
+        elif board_rule.get("zero_rules") or canonical in (board.get("zero_rules") or {}):  # any 0 rule, issue 339
             verdict = "board_rule_zero"
         elif board_value is None and canonical == "silk_clearance_mm":
             verdict = "not_compared"

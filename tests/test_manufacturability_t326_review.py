@@ -63,6 +63,38 @@ def test_a_single_zero_row_alone_makes_the_result_partial() -> None:
     assert (result["status"], result["meets_fab_floor"]) == ("partial", None)
 
 
+def test_rings_that_meet_the_floor_with_a_zero_project_rule_are_zero_not_ok() -> None:
+    """Issue 339: a 0 rule means KiCad's DRC checks nothing, so meeting the floor today is no guarantee."""
+    board = _all_rows_meet_the_floor()  # the via rings meet the floor, as measured placed rings would
+    board["zero_rules"] = {"via_annular_ring_mm": ["board_project_rules"]}
+    result = compare_to_profile(MISSING, "jlcpcb", 2, 1.0, board_result=board)
+    assert _finding(result, "via_annular_ring_mm")["verdict"] == "board_rule_zero"
+    assert (result["status"], result["meets_fab_floor"]) == ("partial", None)
+
+
+def test_a_stock_zero_min_clearance_with_a_netclass_clearance_is_not_zero() -> None:
+    """Issue 339 review: KiCad's default min_clearance 0 leaves the net class clearance as the checked minimum."""
+    golden = Path(__file__).parent / "fixtures/golden_attiny1616_board/golden_attiny1616_board.kicad_pcb"
+    assert _finding(compare_to_profile(golden, "jlcpcb", 2, 1.0), "clearance_mm")["verdict"] == "ok"
+
+
+@pytest.mark.parametrize("clearance", [None, 0.0])
+def test_zero_min_clearance_without_a_positive_netclass_clearance_stays_zero(clearance: float | None) -> None:
+    netclasses = [{"name": "Default"} if clearance is None else {"name": "Default", "clearance": clearance}]
+    assert "clearance_mm" in br.zero_project_rules({"min_clearance": 0.0}, netclasses)
+
+
+def test_one_netclass_with_a_zero_clearance_keeps_the_zero_rule() -> None:
+    netclasses = [{"name": "Default", "clearance": 0.2}, {"name": "Loose", "clearance": 0.0}]
+    assert "clearance_mm" in br.zero_project_rules({"min_clearance": 0.0}, netclasses)
+
+
+def test_a_netclass_value_that_kicad_only_uses_as_opt_does_not_cancel_a_zero_rule() -> None:
+    """KiCad 10.0.7 loadImplicitRules: net class track width and via sizes set Opt, the minimum stays the setup's."""
+    zero = br.zero_project_rules({"min_track_width": 0.0}, [{"name": "Default", "track_width": 0.25}])
+    assert "track_width_mm" in zero
+
+
 def test_a_single_not_compared_silk_row_alone_makes_the_result_partial() -> None:
     board = _all_rows_meet_the_floor()
     del board["effective_rules"]["silk_clearance_mm"]

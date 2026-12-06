@@ -280,11 +280,21 @@ def _dru_canonical(ctype: str | None, condition: str | None, layer: str | None) 
     return [canonical] if canonical else []
 
 
-def zero_project_rules(project_rules: dict[str, Any]) -> dict[str, list[str]]:
-    """Canonical rows whose project rule the board declares as 0 (KiCad: no constraint), issue 326."""
+def zero_project_rules(project_rules: dict[str, Any], netclasses: list[dict] = ()) -> dict[str, list[str]]:
+    """Canonical rows whose project rule the board declares as 0 (KiCad: no constraint), issue 326.
+
+    Exception (issue 339): a 0 ``min_clearance`` is not a zero rule when a net class declares a
+    positive clearance, because KiCad 10.0.7 ``loadImplicitRules`` sets the net class clearance as
+    the checked minimum. Net class track width and via sizes only set the optimum there, so they
+    cancel nothing.
+    """
+    nc_clear = [_to_mm(nc.get("clearance")) for nc in netclasses if nc.get("clearance") is not None]
+    clearance_checked = bool(nc_clear) and all(v is not None and v > 0 for v in nc_clear)
     out: dict[str, list[str]] = {}
     for key, canonical in _project_rule_rows():
         value = _to_mm(project_rules.get(key))
+        if key == "min_clearance" and clearance_checked:
+            continue
         if value is not None and value <= 0:
             out[canonical] = ["board_project_rules"]
     return out
@@ -483,7 +493,7 @@ def read_board_design_rules(pcb_path: str | Path) -> dict:
         "custom_rule_count": len(custom_rules),
         "custom_rules": custom_rules,
         "effective_rules": {name: r.to_dict() for name, r in effective.items()},
-        "zero_rules": zero_project_rules(project_rules),
+        "zero_rules": zero_project_rules(project_rules, netclasses),
         "resolution": (
             "most-restrictive-wins across board_project_rules, board_netclass:* "
             "(tightest netclass) and board_custom_rule:*; 0.0 or absent means "
