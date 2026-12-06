@@ -35,6 +35,7 @@ expose them.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import os
 import re
@@ -97,6 +98,16 @@ STALE_NETS_SENTENCE = (
     "the netlist) are listed in stale_nets_removed and removed by the confirm, as KiCad's Update PCB "
     "from Schematic does; a net that still has a pad or copper, or whose use cannot be read, is never "
     "removed and keeps the refusal, which names it."
+)
+SWAP_SENTENCE = (
+    "replace_footprints=true (default false: mismatches are only listed) swaps each footprint_mismatches entry for the "
+    "schematic's library footprint, listed in footprints_replaced: same raw position, orientation, side, reference, uuid, "
+    "path and fields; pads, fp_ graphics and texts, attributes, settings and 3D models from the library; pad nets from "
+    "the kicad-cli netlist. The proposal is blocked, naming each, for a library id that does not resolve, a reference "
+    "held by several footprints, a footprint on the back side, a locked footprint (unless replace_locked=true), a library "
+    "footprint with zones, dimensions, images or an unknown item (swap not supported), a copper pad with no netlist node, "
+    "a netlist pin with no pad or a board pad with a net whose number the library footprint lacks; the confirm "
+    "refuses when kicad-cli DRC with --schematic-parity shows a new error or a net with more unconnected items."
 )
 
 
@@ -1105,6 +1116,9 @@ def _plan_board(
     spacing: float,
     footprint_dirs: Sequence[str | Path] | None,
     netlist_exporter: NetlistExporter | None,
+    *,
+    replace_footprints: bool = False,
+    replace_locked: bool = False,
 ) -> dict:
     netlist, raw, nodes = _load_netlist(sch_path, netlist_exporter)
     tree = _check_schematic(sch_path, netlist, raw, nodes)
@@ -1155,6 +1169,7 @@ def _plan_board(
         if components[r].footprint and facts[r]["name"] != components[r].footprint
     ]
     orphans = sorted(present - set(components), key=_natural_key)
+    swaps = _swap_plan(pcb_path, mismatches, resolver, nodes, replace_locked, pads) if replace_footprints else []
     renetted = []
     for (ref, pad), board_nets in sorted(pads.items(), key=lambda kv: (_natural_key(kv[0][0]), kv[0][1])):
         if ref not in components or ref not in present:
@@ -1174,9 +1189,11 @@ def _plan_board(
     net_map, leaving = _net_map(pcb_path, pads, pin_net, present, renetted)
     removable, blocked_stale = _stale_net_evidence(pcb_path, stale, leaving) if stale else ({}, {})
     _check_net_reconciliation(root, nets, pin_net, pads, present, components, renetted, blocked_stale)
+    hashed: dict[str, Any] = {"swaps": [(w["reference"], w["schematic"], w["file_sha256"]) for w in swaps]} if replace_footprints else {}
     digest = hashlib.sha256(
         json.dumps(
             {
+                **hashed,
                 "netlist": _netlist_digest(netlist),
                 "footprints": [
                     (f["reference"], f["library_id"], f["file_sha256"], f["staging_at"], f.get("path"))
@@ -1199,6 +1216,7 @@ def _plan_board(
         "unresolved": unresolved,
         "already_present": sorted((r for r in components if r in present), key=_natural_key),
         "footprint_mismatches": mismatches,
+        "swaps": swaps,
         "orphans": orphans,
         "renetted": renetted,
         "stale_nets": removable,
@@ -1206,10 +1224,70 @@ def _plan_board(
         "staging": staging,
         "nets": nets,
         "plan_hash": digest,
+        "replace_footprints": replace_footprints,
         "symbol_fields": symbol_fields,
         "fab_text": fab_text,
         "unreferenced_sheets": list(tree.unreferenced),  # from the walk of this call, not a second one
     }
+
+
+def _copper_pad(pad: Any) -> bool:
+    layers = pad.find("layers")
+    kind = str(pad.values[1]) if len(pad.values) > 1 else ""
+    return kind != "np_thru_hole" and layers is not None and any(str(v).endswith(".Cu") for v in layers.values)
+
+
+def _swap_plan(
+    pcb_path: Path, mismatches: list[dict], resolver: Resolver, nodes: set[tuple[str, str]], replace_locked: bool,
+    board_pads: dict[tuple[str, str], set[str]],
+) -> list[dict]:
+    """The footprint swaps of ``replace_footprints`` (issue 348), one per mismatch, or ``_Blocked`` naming
+    every one that cannot be proven: an unresolved library id, a footprint that is locked (without
+    ``replace_locked``), on the back side or not unique, a copper pad the netlist has no node for, or a
+    netlist pin the new footprint has no pad for (a net comes from the schematic, never by guess)."""
+    from boardproof.placement_anchor import is_locked
+
+    swaps: list[dict] = []
+    root = write_layer.load(pcb_path) if mismatches else None  # the board view drops (layer) and (locked)
+    refused: list[str] = []
+    for m in mismatches:
+        ref = m["reference"]
+        fps = [n for n in root.children if n.name == "footprint" and _reference_of(n) == ref]
+        f, source, reason = resolver.resolve(m["schematic"])
+        if f is None:
+            refused.append(f"{ref} ({m['schematic']}): {reason}")
+            continue
+        if len(fps) != 1:
+            refused.append(f"{ref}: held by {len(fps)} footprints, not unique")
+            continue
+        layer = fps[0].find("layer")
+        if layer is None or not layer.values or str(layer.values[0]) != "F.Cu":
+            refused.append(f"{ref}: not on the front side (F.Cu); a swap does not flip a footprint")
+            continue
+        if is_locked(fps[0]) and not replace_locked:
+            refused.append(f"{ref}: the footprint is locked (pass replace_locked=true to swap it)")
+            continue
+        lib = write_layer.load(f)
+        bad = sorted({c.name for c in lib.children if not c.is_atom} - _swap_lib_ok())
+        if bad:  # a board stores these board-absolute; the swap only moves pads, texts and points (review 348)
+            refused.append(f"{ref}: library footprint has {', '.join(bad)}; swap not supported")
+            continue
+        pads = [p for p in lib.children if p.name == "pad" and p.values]
+        numbers = {str(p.values[0]) for p in pads}
+        pins = {pin for r, pin in nodes if r == ref}
+        refused += [  # renetted and the net map read pads by number: a netted pad must survive the swap
+            f"{ref}: pad {pad} on net {', '.join(sorted(n))} has no pad in {m['schematic']}; its connection would be dropped"
+            for (r, pad), n in sorted(board_pads.items()) if r == ref and n - {""} and pad not in numbers
+        ]
+        refused += [
+            f"{ref}: pad {n or '(unnumbered)'} of {m['schematic']} is copper and has no netlist node"
+            for n in sorted({str(p.values[0]) for p in pads if _copper_pad(p)} - pins)
+        ]
+        refused += [f"{ref}: netlist pin {n} has no pad in {m['schematic']}" for n in sorted(pins - numbers)]
+        swaps.append({**m, "source": source, "file": str(f), "file_sha256": _sha256(f)})
+    if refused:
+        raise _Blocked("footprint swap refused, nothing was planned: " + "; ".join(refused))
+    return swaps
 
 
 def _unresolved_reason(unresolved: list[dict]) -> str:
@@ -1225,6 +1303,14 @@ def _default_output_dir(pcb_path: Path) -> Path:
 
 def _output_dir_problem(src: Path, out_dir: Path) -> str | None:
     return checkpoint.output_dir_problem(src, out_dir, what="the import")
+
+
+def _swap_listing(plan: dict) -> dict:
+    """``footprints_replaced`` only when the plan asked for swaps (no new key without the opt-in)."""
+    if not plan.get("replace_footprints"):
+        return {}
+    rows = [{k: w[k] for k in ("reference", "board", "schematic", "source")} for w in plan["swaps"]]
+    return output_detail.listing("footprints_replaced", rows, True)
 
 
 def _proposal_lists(plan: dict, detail: bool) -> dict:
@@ -1247,6 +1333,7 @@ def _proposal_lists(plan: dict, detail: bool) -> dict:
         out["nets_truncated"] = True
     # never read: kicad-cli and the walks start at the root (build ticket 26)
     out["unreferenced_sheets"] = plan["unreferenced_sheets"]
+    out.update(_swap_listing(plan))
     if not detail:
         out["detail_note"] = "already_present is counted only. " + output_detail.DETAIL_NOTE
     return out
@@ -1265,6 +1352,8 @@ def propose_schematic_import(
     detail: bool = False,
     update_fields: bool = False,
     remove_extra_fields: bool = False,
+    replace_footprints: bool = False,
+    replace_locked: bool = False,
 ) -> dict:
     """Dry run. Exports the kicad-cli netlist (to a temp file), resolves every
     footprint, plans the staging grid and the nets. Writes nothing. With any
@@ -1282,12 +1371,15 @@ def propose_schematic_import(
         return {"status": "error", "reason": "columns must be >= 1 and spacing > 0"}
     if remove_extra_fields and not update_fields:
         return {"status": "error", "reason": "remove_extra_fields needs update_fields=true"}
+    if replace_locked and not replace_footprints:
+        return {"status": "error", "reason": "replace_locked needs replace_footprints=true"}
+    swap = {"replace_footprints": True, "replace_locked": replace_locked} if replace_footprints else {}
     out_dir = Path(output_dir) if output_dir else _default_output_dir(src)
     problem = _output_dir_problem(src, out_dir)
     if problem:
         return {"status": "error", "reason": problem}
     try:
-        plan = _plan(src, sch, staging_origin, columns, spacing, footprint_dirs, netlist_exporter)
+        plan = _plan(src, sch, staging_origin, columns, spacing, footprint_dirs, netlist_exporter, **swap)
     except _Blocked as exc:
         return {"status": "blocked", "revision_token": None, "reason": str(exc)}
     except Exception as exc:  # noqa: BLE001
@@ -1314,6 +1406,7 @@ def propose_schematic_import(
         "staging_origin": staging_origin,
         "columns": columns,
         "spacing": spacing,
+        **swap,
     }
     try:  # the schematic may lie outside the board's directory tree: hashed on its own too
         token = _PENDING.issue(src, payload, extra_files=(sch,))
@@ -1431,8 +1524,11 @@ def _verify(
                 f"footprint:{ref} (at ...)", spec["staging_at"], got,
             )
     after_facts = _footprint_facts(fresh)
-    for ref, was in before_facts.items():  # re-import only adds: existing lib id and position stay
+    swapped = {w["reference"]: w["schematic"] for w in plan.get("swaps", [])}
+    for ref, was in before_facts.items():  # re-import only adds: position stays, the lib id unless swapped
         now = after_facts.get(ref)
+        if ref in swapped:
+            was = {**was, "name": swapped[ref]}
         if now != was:
             return f"{ref}: existing footprint changed (was {was}, now {now})", f"footprint:{ref}", was, now
     after = _tag_counts(fresh)
@@ -1460,7 +1556,7 @@ def _verify(
                 f"{key[0]}.{key[1]}: net is {sorted(pads[key])}, kicad-cli netlist says {name!r}",
                 f"pad {key[0]}.{key[1]} net", name, sorted(pads[key]),
             )
-    for key in sorted(k for k in pads if k[0] in planned and k not in wanted):
+    for key in sorted(k for k in pads if (k[0] in planned or k[0] in swapped) and k not in wanted):
         if pads[key] != {""}:
             return (
                 f"{key[0]}.{key[1]}: carries net {sorted(pads[key])} but is on no net in the netlist",
@@ -1525,6 +1621,7 @@ def _build_inner(
     plan = _plan(
         tmp_pcb, tmp_sch, entry["staging_origin"], entry["columns"], entry["spacing"],
         footprint_dirs, netlist_exporter,
+        **{k: entry[k] for k in ("replace_footprints", "replace_locked") if k in entry},
     )
     if plan["unresolved"]:
         raise checkpoint.Failed("error", _unresolved_reason(plan["unresolved"]), unresolved=plan["unresolved"])
@@ -1536,9 +1633,10 @@ def _build_inner(
             note="nothing was written; the proposal is stale and its revision_token is spent",
             stale=True,
         )
+    swapped = _swap_all(tmp_pcb, plan["swaps"])  # raw, saved, before kicad_tools reads its pads
     board = write_layer.load_pcb(tmp_pcb)
     before = _tag_counts(board._sexp)
-    before_facts = _footprint_facts(board._sexp)
+    before_facts = {**_footprint_facts(board._sexp), **swapped["facts"]}
     before_props = _property_snapshot(board._sexp)
     present = _board_refs(board._sexp)
     ox, oy = board._board_origin
@@ -1578,7 +1676,8 @@ def _build_inner(
             f"pads {stats['missing_pads']}, footprints {stats['missing_footprints']}",
         )
     write_layer.save_pcb(board, tmp_pcb)
-    return {"pcb": tmp_pcb, "plan": plan, "before": before, "present": present, "before_facts": before_facts, "src": src, "sync": sync}
+    return {"pcb": tmp_pcb, "plan": plan, "before": before, "present": present, "before_facts": before_facts, "src": src, "sync": sync,
+            "swapped": swapped["kept"]}
 
 
 _PIN_TOKENS = ("pinfunction", "pintype")
@@ -1915,6 +2014,8 @@ def _item_uuids(v: dict) -> list[str]:
 def _drc_problem(
     src: Path, new: Path, fresh: Any, added: set[str], renetted: set[tuple[str, str]],
     net_map: dict[str, str] | None = None,
+    *,
+    parity: bool = False,
 ) -> tuple[tuple[str, str, Any, Any] | None, list[dict]]:
     """The common check of issue 343, as ``(problem, excluded)``: a fresh kicad-cli DRC of the
     revision shows no error-level violation that the source does not have (compared by type and
@@ -1923,17 +2024,18 @@ def _drc_problem(
     footprint (staged parts are unrouted) or a renetted pad (its items move with it); ``excluded``
     lists each with its pads. A net renamed by ``net_map`` (issue 347) is counted before under its new
     name, and a net that ``k`` source nets join may have ``k - 1`` more (the ratsnest edges that join
-    them). Anything unreadable raises, which refuses the confirm."""
+    them). With ``parity`` (a footprint swap, issue 348) both runs pass ``--schematic-parity`` and its
+    error-level entries count as violations too. Anything unreadable raises, which refuses the confirm."""
     net_map = net_map or {}
     before_root = _parse(src)
     labels = _pad_labels(fresh, renetted, added) | _pad_labels(before_root, renetted, set())
 
     def errors(report: dict) -> Counter:
-        return Counter(
-            (v["type"], frozenset(_item_uuids(v))) for v in report["violations"] if v["severity"] == "error"
-        )
+        found = report["violations"] + (report["schematic_parity"] if parity else [])
+        return Counter((v["type"], frozenset(_item_uuids(v))) for v in found if v["severity"] == "error")
 
-    before, after = kicad_cli.run_drc(src), kicad_cli.run_drc(new)
+    run = (lambda p: kicad_cli.run_drc(p, schematic_parity=True)) if parity else kicad_cli.run_drc
+    before, after = run(src), run(new)
     grown = errors(after) - errors(before)
     if grown:
         kind, uuids = sorted(grown, key=lambda k: (k[0], sorted(k[1])))[0]
@@ -2041,6 +2143,125 @@ def _dangling_net_reference(fresh: Any) -> str | None:
     return None
 
 
+# --- footprint swap (issue 348) ---------------------------------------------------------
+# What KiCad's BOARD::ExchangeFootprint keeps when "update PCB from schematic" replaces a footprint, ported
+# as behaviour: position, orientation, side, locked state, the footprint uuid, path, sheetname, sheetfile,
+# component class and the fields; the matched pads keep their uuid. Everything else (pads, graphics, zones,
+# attributes but the per-instance flags, 3D models, clearance settings, descr, tags) comes from the library.
+# Pad nets then come from the netlist (assign_nets_from_netlist), never copied by pad number.
+_SWAP_KEEP = ("layer", "uuid", "at", "locked", "placed", "path", "sheetname", "sheetfile", "component_classes", "property", "units")
+_SWAP_LIB_SKIP = ("version", "generator", "generator_version", "layer", "uuid", "at", "locked", "placed", "property", "tedit", "group")
+
+def _swap_lib_ok() -> frozenset[str]:
+    """What a swap may copy from a library footprint; zones, dimensions and images are stored
+    board-absolute in a .kicad_pcb and are refused (lazy: footprint_library_diff imports this module)."""
+    from boardproof import footprint_library_diff as fld
+
+    return (fld._GRAPHICS - {"zone", "dimension", "image"}) | fld._SETTINGS | fld._IGNORED | {"tedit", "group", "embedded_files"}
+
+
+_SWAP_RAW = ("at", "layer", "uuid", "path", "sheetname", "sheetfile", "locked")
+
+
+def _is_field_text(c: Any) -> bool:  # KiCad 7 form of the Reference and Value fields
+    return c.name == "fp_text" and bool(c.values) and str(c.values[0]) in ("reference", "value")
+
+
+def _swap_footprint(fp: Any, spec: dict, lib: Any) -> None:
+    """Exchange ``fp``'s library body for ``lib``'s, in place (the node keeps its place in the board)."""
+    from boardproof import footprint_library_diff as fld
+    from boardproof import footprint_library_update as flu
+
+    at = fp.find("at")
+    pos = (float(at.values[0]), float(at.values[1]))
+    frame = float(at.values[2]) if len(at.values) > 2 else 0.0
+    old_uuid: dict[str, list[Any]] = {}
+    for p in fp.children:
+        if not p.is_atom and p.name == "pad" and p.values and p.find("uuid") is not None:
+            old_uuid.setdefault(str(p.values[0]), []).append(p.find("uuid"))
+    new_count = Counter(str(p.values[0]) for p in lib.children if not p.is_atom and p.name == "pad" and p.values)
+    instance = [str(c.value) for a in fp.children if not a.is_atom and a.name == "attr" for c in a.children
+                if c.is_atom and str(c.value) in fld._INSTANCE_FLAGS]
+    head = [c for c in fp.children if c.is_atom or c.name in _SWAP_KEEP or _is_field_text(c)]
+    body: list[Any] = []
+    for c in lib.children:
+        if c.is_atom or c.name in _SWAP_LIB_SKIP or _is_field_text(c):
+            continue
+        if c.name == "pad":
+            new = flu.board_pad(c, frame, pos)
+            number = str(new.values[0]) if new.values else ""
+            olds = old_uuid.get(number, [])
+            if len(olds) == 1 and new_count[number] == 1:  # a one-to-one match keeps its uuid, as KiCad does
+                new.append(copy.deepcopy(olds[0]))
+            else:
+                flu._fresh_uuid(new)
+        elif c.name == "attr":
+            flags = [str(v.value) for v in c.children if v.is_atom and str(v.value) not in fld._INSTANCE_FLAGS]
+            new = write_layer.SExp.list("attr", *[write_layer.symbol(f) for f in [*flags, *instance]])
+        else:
+            new = copy.deepcopy(c)
+            flu._to_board(new, frame, pos)
+            if flu._is_graphic(new) or new.name == "zone":
+                flu._fresh_uuid(new)
+        body.append(new)
+    if instance and not any(n.name == "attr" for n in body):
+        body.insert(0, write_layer.SExp.list("attr", *[write_layer.symbol(f) for f in instance]))
+    fp.children[:] = head + body
+    write_layer.set_string(fp, 0, spec["schematic"])
+    for prop in fp.children:
+        if not prop.is_atom and prop.name == "property" and len(prop.values) > 1 and str(prop.values[0]) == "Footprint":
+            write_layer.set_string(prop, 1, spec["schematic"])
+
+
+def _raw_tokens(fp: Any) -> dict[str, str | None]:
+    out: dict[str, str | None] = {}
+    for name in _SWAP_RAW:  # direct children only: a pad's own (uuid) may come before the footprint's
+        nodes = [c for c in fp.children if not c.is_atom and c.name == name]
+        out[name] = " ".join(write_layer.serialise(n, compact=True) for n in nodes) or None
+    return out
+
+
+def _lib_pads(file: str) -> list[str]:
+    return sorted(str(p.values[0]) for p in write_layer.load(file).children if p.name == "pad" and p.values)
+
+
+def _swap_all(pcb: Path, swaps: list[dict]) -> dict:
+    """Apply every planned swap on the raw board and save it through the write layer. Returns the facts and
+    the raw kept tokens from before, for the self-check."""
+    out: dict = {"facts": {}, "kept": {}}
+    if not swaps:
+        return out
+    root = write_layer.load(pcb)
+    facts = _footprint_facts(root)
+    for spec in swaps:
+        ref = spec["reference"]
+        fps = [n for n in root.children if n.name == "footprint" and _reference_of(n) == ref]
+        if len(fps) != 1:
+            raise checkpoint.Failed("error", f"{ref}: held by {len(fps)} footprints, nothing was written")
+        out["facts"][ref] = facts[ref]
+        out["kept"][ref] = {"raw": _raw_tokens(fps[0]), "schematic": spec["schematic"], "pads": _lib_pads(spec["file"])}
+        _swap_footprint(fps[0], spec, write_layer.load(spec["file"]))
+    write_layer.save(root, pcb)
+    return out
+
+
+def _swap_problem(fresh: Any, kept: dict) -> tuple[str, str, Any, Any] | None:
+    """Each swapped footprint, read raw: its kept tokens (at, layer, uuid, path, sheet, locked) unchanged
+    and the library's pad numbers."""
+    for ref, want in sorted(kept.items()):
+        fps = [n for n in fresh.children if n.name == "footprint" and _reference_of(n) == ref]
+        if len(fps) != 1:
+            return f"{ref}: {len(fps)} footprints after the swap", f"footprint:{ref}", 1, len(fps)
+        got = _raw_tokens(fps[0])
+        for name in _SWAP_RAW:
+            if got[name] != want["raw"][name]:
+                return f"{ref}: raw ({name} ...) changed by the swap", f"footprint:{ref} ({name} ...)", want["raw"][name], got[name]
+        pads = sorted(str(p.values[0]) for p in fps[0].children if not p.is_atom and p.name == "pad" and p.values)
+        if pads != want["pads"]:
+            return f"{ref}: pads differ from {want['schematic']}", f"footprint:{ref} pads", want["pads"], pads
+    return None
+
+
 def _verify_revision(tmp: Path, state: dict) -> dict:
     """Verify from a fresh parse of the saved file, never the in-memory tree."""
     tmp_pcb: Path = state["pcb"]
@@ -2055,6 +2276,7 @@ def _verify_revision(tmp: Path, state: dict) -> dict:
     problem = problem or _pin_data_problem(fresh, state["plan"]["netlist"])
     problem = problem or _fields_problem(fresh, state["plan"], state["sync"])
     problem = problem or _renamed_problem(fresh, state["plan"])
+    problem = problem or _swap_problem(fresh, state.get("swapped", {}))
     excluded: list[dict] = []
     if not problem:
         added = {f["reference"] for f in state["plan"]["footprints"]}
@@ -2062,7 +2284,9 @@ def _verify_revision(tmp: Path, state: dict) -> dict:
         # a renetted pad whose copper moves with it is compared, not left out (issue 347)
         renetted = {(r["reference"], str(r["pad"])) for r in state["plan"]["renetted"] if r["board_net"] not in net_map}
         try:
-            problem, excluded = _drc_problem(state["src"], tmp_pcb, fresh, added, renetted, net_map)
+            problem, excluded = _drc_problem(
+                state["src"], tmp_pcb, fresh, added, renetted, net_map, parity=bool(state["plan"]["swaps"])
+            )
         except Exception as exc:  # noqa: BLE001 - unreadable means refuse, never pass (P9)
             problem = (f"the DRC check could not be read: {exc}", "kicad-cli DRC", "a readable report", str(exc))
     if problem:
@@ -2086,6 +2310,7 @@ def _confirm_lists(plan: dict, detail: bool) -> dict:
     for key in ("footprint_mismatches", "orphans", "renetted"):
         out.update(output_detail.listing(key, plan[key], True))
     out.update(output_detail.listing("stale_nets_removed", sorted(plan["stale_nets"]), True))
+    out.update(_swap_listing(plan))
     out.update(staging=plan["staging"], nets=nets if detail else dict(list(nets.items())[: output_detail.LIMIT]), net_count=len(nets))
     if not detail and len(nets) > output_detail.LIMIT:
         out["nets_truncated"] = True

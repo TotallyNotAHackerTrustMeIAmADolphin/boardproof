@@ -376,6 +376,7 @@ def _register_layout_tools(mcp: MCPServer) -> None:
             "lists every one. unresolved, footprint_mismatches, orphans, renetted and stale_nets_removed are always full. "
             + schematic_import.FIELDS_SENTENCE + " "
             + schematic_import.STALE_NETS_SENTENCE + " "
+            + schematic_import.SWAP_SENTENCE + " "
             + _LAYOUT_ORDER
         ),
     )
@@ -389,6 +390,8 @@ def _register_layout_tools(mcp: MCPServer) -> None:
         detail: bool = False,
         update_fields: bool = False,
         remove_extra_fields: bool = False,
+        replace_footprints: bool = False,
+        replace_locked: bool = False,
     ) -> dict:
         from boardproof import schematic_import
 
@@ -402,6 +405,8 @@ def _register_layout_tools(mcp: MCPServer) -> None:
             detail=detail,
             update_fields=update_fields,
             remove_extra_fields=remove_extra_fields,
+            replace_footprints=replace_footprints,
+            replace_locked=replace_locked,
         )
 
     @mcp.tool(

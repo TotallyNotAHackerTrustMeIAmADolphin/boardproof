@@ -124,6 +124,15 @@ def _insert_index(fp: Any) -> int:
     return pads[-1] + 1 if pads else len(fp.children)
 
 
+def board_pad(lib_pad: Any, frame: float, pos: tuple[float, float]) -> Any:
+    """A copy of a library pad in the board's storage form, without uuid, net, pinfunction and pintype
+    (shared with the schematic import's footprint swap, issue 348)."""
+    new = copy.deepcopy(lib_pad)
+    _to_board(new, frame, pos)
+    _drop(new, ("uuid", *_NET_TOKENS))
+    return new
+
+
 # --- the three classes ------------------------------------------------------------------------
 
 
@@ -171,18 +180,14 @@ def _edit_pads(fp: Any, lib: Any, frame: float) -> dict:
             raise _Refuse(f"the new pad {number} has no board pad of that number to take a net from: a net comes from the schematic, not the library")
     pos = fld._position(fp)
     for old, new_lib in replace:
-        new = copy.deepcopy(new_lib)
-        _to_board(new, frame, pos)
-        _drop(new, ("uuid", *_NET_TOKENS))
+        new = board_pad(new_lib, frame, pos)
         new.children.extend(copy.deepcopy(c) for c in old.children if not c.is_atom and c.name in (*_NET_TOKENS, "uuid"))
         fp.children[fp.children.index(old)] = new
     for pad in remove:
         fp.children.remove(pad)
     at = _insert_index(fp)
     for pad in add:
-        new = copy.deepcopy(pad)
-        _to_board(new, frame, pos)
-        _drop(new, ("uuid", *_NET_TOKENS))
+        new = board_pad(pad, frame, pos)
         new.children.extend(copy.deepcopy(c) for c in nets_by_number.get(fld._pad_number(pad), []))
         _fresh_uuid(new)
         fp.children.insert(at, new)
