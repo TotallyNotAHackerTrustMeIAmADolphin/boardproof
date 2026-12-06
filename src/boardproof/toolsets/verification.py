@@ -87,6 +87,58 @@ _COLLISION_TYPES = {
     "off_board",
 }
 
+# Issue 354: listed findings and groups per call unless detail=true (one 233-footprint board gave
+# 2079 findings and about 735,000 characters).
+FINDINGS_CAP = 50
+
+
+def _bounded_findings(findings: list[dict], key: str, detail: bool) -> dict:
+    """Counts by kind, groups by kind and footprint pair (largest first), then the findings,
+    each list capped at FINDINGS_CAP unless ``detail``."""
+    by_kind: dict[str, int] = {}
+    pairs: dict[tuple, int] = {}
+    for f in findings:
+        by_kind[f["type"]] = by_kind.get(f["type"], 0) + 1
+        k = (f["type"], tuple(sorted(f.get("components") or [])))
+        pairs[k] = pairs.get(k, 0) + 1
+    groups = [{"type": t, "components": list(c), "count": n}
+              for (t, c), n in sorted(pairs.items(), key=lambda kv: -kv[1])]
+    cap = None if detail else FINDINGS_CAP
+    return {
+        "counts_by_kind": by_kind,
+        "group_count": len(groups),
+        "listed_count": len(findings[:cap]),
+        "truncated": len(findings[:cap]) < len(findings) or len(groups[:cap]) < len(groups),
+        "groups": groups[:cap],
+        key: findings[:cap],
+    }
+
+
+def _check_board_rules(board: dict) -> dict:
+    """The board rules a whole-board check may use (issue 354): the board setup, the Default net
+    class and custom rules without a condition or layer. A conditioned custom rule applies only
+    where its condition matches, so its value never becomes the board-wide limit."""
+    from boardproof.manufacturing_profiles.board_rules import _NETCLASS_KEYS, resolve_effective_rules
+
+    default = [
+        {raw: nc[canon] for raw, canon in _NETCLASS_KEYS.items() if canon in nc} | {"name": "Default"}
+        for nc in board.get("netclasses") or [] if nc.get("name") == "Default"
+    ]
+    custom = [r for r in board.get("custom_rules") or [] if not r.get("condition") and not r.get("layer")]
+    effective = resolve_effective_rules(board.get("project_rules_raw") or {}, default, custom)
+    default_clear = (default[0].get("clearance") if default else None) or 0.0
+    not_applied = [
+        {"source": "board_custom_rule", "name": r.get("name"), "kind": r.get("constraint_type"),
+         "value_mm": r.get("min_mm"), "reason": "condition or layer limits it; not checked board-wide"}
+        for r in board.get("custom_rules") or [] if r.get("condition") or r.get("layer")
+    ] + [
+        {"source": "board_netclass", "name": nc.get("name"), "kind": "clearance",
+         "value_mm": nc["clearance_mm"], "reason": "larger than Default; its nets are checked at the board-wide value"}
+        for nc in board.get("netclasses") or []
+        if nc.get("name") != "Default" and (nc.get("clearance_mm") or 0.0) > default_clear
+    ]
+    return {"effective_rules": {name: r.to_dict() for name, r in effective.items()}, "not_applied": not_applied}
+
 
 def _to_jsonable(value: Any) -> Any:
     """Recursively convert kicad_tools result objects into JSON-safe values.
@@ -234,10 +286,12 @@ def _resolve_rules(
             "source_fetched_date": profile.source_fetched_date,
         }
 
-    applied = resolve_check_rules(explicit, board, fab_floor, manufacturer_label=label)
+    check_rules = _check_board_rules(board) if board else None
+    applied = resolve_check_rules(explicit, check_rules, fab_floor, manufacturer_label=label)
     return {
         "rules": {name: entry["value_mm"] for name, entry in applied.items()},
         "rules_applied": applied,
+        "not_applied": check_rules["not_applied"] if check_rules else [],
         "rule_precedence": _PRECEDENCE_NOTE,
         "board_design_rules": _board_rules_summary(board) if board else None,
         "manufacturer_profile": profile_info,
@@ -379,6 +433,7 @@ def build(mcp: MCPServer) -> list[str]:
         copper_weight_oz: float | None = None,
         use_board_rules: bool = True,
         config_id: str | None = None,
+        detail: bool = False,
     ) -> dict:
         """Check footprint placement geometry only (pad clearance, courtyard
         overlap, edge clearance, hole-to-hole) — NOT a full DRC.
@@ -400,7 +455,16 @@ def build(mcp: MCPServer) -> list[str]:
         always tell whether `0.2` was the designer's netclass, a fab
         minimum, or a fallback literal. A board value of `0.0` counts as
         unspecified (KiCad writes that for constraints never set), not as
-        "no limit".
+        "no limit". The board's own value comes from the board setup, the
+        Default net class and `.kicad_dru` rules without a condition or
+        layer; a conditioned custom rule never sets the board-wide limit.
+
+        Output: `violation_count` and `counts_by_kind` count every finding;
+        `groups` (by kind and footprint pair, largest first) and `violations`
+        list at most 50 items each (`truncated` says so); `detail=true`
+        lists all. `not_applied` names the conditioned or layer custom rules
+        and the net classes with a larger clearance than Default that the
+        board-wide limits leave out.
 
         Set `use_board_rules=False` to check against fab/built-in values
         only, ignoring what the design declares.
@@ -440,10 +504,15 @@ def build(mcp: MCPServer) -> list[str]:
             )
         except Exception as exc:  # noqa: BLE001 - deliberately broad: evidence-gated verdict
             return _incomplete(f"placement check could not complete: {exc}")
+        found = _to_jsonable(result)
+        violations = found.pop("violations")
         out = {
             "status": "complete",
-            **_to_jsonable(result),
+            **found,
+            **_bounded_findings(violations, "violations", detail),
             "rules_applied": resolved["rules_applied"],
+            "not_applied_count": len(resolved["not_applied"]),
+            "not_applied": resolved["not_applied"][: None if detail else FINDINGS_CAP],
             "rule_precedence": resolved["rule_precedence"],
             "design_rules": resolved["board_design_rules"],
             "manufacturer_profile": resolved["manufacturer_profile"],
@@ -505,6 +574,8 @@ def build(mcp: MCPServer) -> list[str]:
         copper_weight_oz: float | None = None,
         use_board_rules: bool = True,
         config_id: str | None = None,
+        edge_clearance_mm: float | None = None,
+        detail: bool = False,
     ) -> dict:
         """Check every placed footprint for geometric overlap/clearance conflicts with its neighbors.
 
@@ -517,10 +588,19 @@ def build(mcp: MCPServer) -> list[str]:
         on top of each other," returned as data (component pair, actual
         vs. required distance) instead of requiring image inspection.
 
-        Clearance/courtyard values are resolved exactly as in
-        `pcb_check_placement` (explicit > board's own rules > `manufacturer`
-        capability floor > built-in default) and reported with their source
-        in `rules_applied`.
+        Clearance, courtyard, edge clearance and hole-to-hole are resolved
+        exactly as in `pcb_check_placement` (explicit > board's own rules,
+        never a conditioned custom rule > `manufacturer` capability floor >
+        built-in default) and reported with their source in `rules_applied`.
+        Without `edge_clearance_mm`, the board's `min_copper_edge_clearance`
+        applies.
+
+        Output: `collision_count` and `counts_by_kind` count every finding;
+        `groups` (by kind and footprint pair, largest first) and `collisions`
+        list at most 50 items each (`truncated` says so); `detail=true`
+        lists all. `not_applied` names the conditioned or layer custom rules
+        and the net classes with a larger clearance than Default that the
+        board-wide limits leave out.
 
         `silk_overlaps` is a pre-check of silk against silk between two
         different footprints (KiCad's `silk_overlap`), read from the raw
@@ -544,7 +624,12 @@ def build(mcp: MCPServer) -> list[str]:
             return _incomplete(f"file not found: {pcb_path}")
         resolved = _resolve_rules(
             path,
-            {"clearance_mm": clearance_mm, "courtyard_margin_mm": courtyard_margin_mm},
+            {
+                "clearance_mm": clearance_mm,
+                "courtyard_margin_mm": courtyard_margin_mm,
+                "edge_clearance_mm": edge_clearance_mm,
+                "hole_to_hole_mm": None,
+            },
             manufacturer,
             layer_count,
             copper_weight_oz,
@@ -558,7 +643,10 @@ def build(mcp: MCPServer) -> list[str]:
 
             board = write_layer.load_pcb(path)
             result = board.run_drc(
-                clearance=rules["clearance_mm"], courtyard_margin=rules["courtyard_margin_mm"]
+                clearance=rules["clearance_mm"],
+                courtyard_margin=rules["courtyard_margin_mm"],
+                edge_clearance=rules["edge_clearance_mm"],
+                hole_to_hole=rules["hole_to_hole_mm"],
             )
         except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
             return _incomplete(f"collision check could not complete: {exc}")
@@ -568,9 +656,11 @@ def build(mcp: MCPServer) -> list[str]:
         return {
             "status": "complete",
             "collision_count": len(collisions),
-            "collisions": collisions,
+            **_bounded_findings(collisions, "collisions", detail),
             "silk_overlaps": _silk_overlaps(path),
             "rules_applied": resolved["rules_applied"],
+            "not_applied_count": len(resolved["not_applied"]),
+            "not_applied": resolved["not_applied"][: None if detail else FINDINGS_CAP],
             "rule_precedence": resolved["rule_precedence"],
         }
 
