@@ -191,7 +191,7 @@ def test_a_broken_root_sheet_is_incomplete(kicad_demo) -> None:
 
 
 def test_a_guard_that_cannot_run_is_incomplete_and_keeps_fail_evidence(kicad_demo, monkeypatch) -> None:
-    def broken(root):
+    def broken(root, *_):
         raise kicad_cli.KicadCliError("kicad-cli sch export netlist exited 3")
 
     monkeypatch.setattr(sheet_tree, "netlist_components", broken)
@@ -208,8 +208,8 @@ def test_a_guard_that_cannot_run_is_incomplete_and_keeps_fail_evidence(kicad_dem
 def test_a_netlist_listing_a_part_twice_is_incomplete(kicad_demo, monkeypatch) -> None:
     real = sheet_tree.netlist_components
 
-    def doubled(root):
-        components = real(root)
+    def doubled(root, *rest):
+        components = real(root, *rest)
         return [*components, components[0]]
 
     monkeypatch.setattr(sheet_tree, "netlist_components", doubled)
@@ -527,10 +527,10 @@ def test_every_sub_sheet_is_load_checked_down_the_tree(kicad_demo) -> None:
 def test_a_load_check_that_cannot_run_is_incomplete(kicad_demo, monkeypatch) -> None:
     real = kicad_cli._run
 
-    def no_upgrade(args):
+    def no_upgrade(args, *rest, **kwargs):
         if args[:2] == ["sch", "upgrade"]:
             raise kicad_cli.KicadCliError("kicad-cli timed out after 600s")
-        return real(args)
+        return real(args, *rest, **kwargs)
 
     monkeypatch.setattr(kicad_cli, "_run", no_upgrade)
 
