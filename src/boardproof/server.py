@@ -400,6 +400,7 @@ def _register_layout_tools(mcp: MCPServer) -> None:
             "(footprints_added_count, net_count, nets_truncated) and counts already_present; footprint_mismatches, orphans, "
             "renetted and stale_nets_removed are always full; the optional detail=true lists everything. "
             + schematic_import.STALE_NETS_SENTENCE + " "
+            + schematic_import.DRC_SENTENCE + " "
             + _LAYOUT_ORDER
             + " "
             + write_layer.LOCK_SENTENCE

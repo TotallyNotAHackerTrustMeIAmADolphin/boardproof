@@ -49,7 +49,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, output_detail, write_layer
+from boardproof import checkpoint, kicad_cli, output_detail, write_layer
 from boardproof.board_view import OUTLINE_SHAPES, read_board_view
 from boardproof import verify_board as gate
 from boardproof.raw_geometry import RawGeometryError, net_name, net_node_name, net_table
@@ -77,6 +77,13 @@ _DEFAULT_SPACING = 15.0
 NetlistExporter = Callable[[Path, Path], Any]
 
 # Tool text (GitHub issue 69); tests/test_import_stale_nets.py pins it in both tool descriptions.
+DRC_SENTENCE = (
+    "The confirm also writes pinfunction and pintype on every pad from the netlist, and runs kicad-cli DRC "
+    "on the source and on the revision: a new error-level violation (by type and items) or a net with "
+    "more unconnected items refuses it and nothing is written. Left out of the comparison are only "
+    "unconnected items that include a pad of an added footprint or a renetted pad; drc_excluded "
+    "lists them."
+)
 STALE_NETS_SENTENCE = (
     "Orphaned nets (declared on the board, used by no pad, track, arc, via or zone, and absent from "
     "the netlist) are listed in stale_nets_removed and removed by the confirm, as KiCad's Update PCB "
@@ -1333,6 +1340,7 @@ def _build_inner(
         _apply_symbol_link(node, spec)
         node.set_value(0, spec["library_id"])  # nickname as KiCad's update-from-schematic writes it
     stats = board.assign_nets_from_netlist(plan["netlist"])
+    _set_pin_data(board._sexp, plan["netlist"])
     _remove_stale_nets(board._sexp, plan)
     if write_layer.drops_net_declarations(board._sexp):
         _drop_net_numbers(board._sexp)
@@ -1343,7 +1351,156 @@ def _build_inner(
             f"pads {stats['missing_pads']}, footprints {stats['missing_footprints']}",
         )
     write_layer.save_pcb(board, tmp_pcb)
-    return {"pcb": tmp_pcb, "plan": plan, "before": before, "present": present, "before_facts": before_facts}
+    return {"pcb": tmp_pcb, "plan": plan, "before": before, "present": present, "before_facts": before_facts, "src": src}
+
+
+_PIN_TOKENS = ("pinfunction", "pintype")
+# KiCad 10.0 pcb_io_kicad_sexpr.cpp writes these pad children, in this order, before (pinfunction)
+_PIN_ANCHORS = ("layers", "remove_unused_layers", "keep_end_layers", "zone_layer_connections",
+                "roundrect_rratio", "chamfer_ratio", "chamfer", "net")
+
+
+def _pin_data(netlist: Any) -> dict[tuple[str, str], tuple[str, str]]:
+    """(reference, pin) -> (pin function, pin type) of every netlist node, as kicad-cli wrote them."""
+    return {
+        (node.reference, str(node.pin)): (node.pin_function or "", node.pin_type or "")
+        for net in netlist.nets for node in net.nodes
+    }
+
+
+def _pad_pin_values(pad: Any, values: tuple[str, str]) -> tuple[str, str]:
+    """KiCad 10.0 ``updateComponentPadConnections`` clears the pin function of a pad on no copper
+    layer (``if( !net.IsValid() || !pad->IsOnCopperLayer() )``); its pin type stays."""
+    layers = pad.find("layers")
+    on_copper = layers is not None and any(str(v).endswith(".Cu") for v in layers.values)
+    return values if on_copper else ("", values[1])
+
+
+def _set_pin_data(root: Any, netlist: Any) -> None:
+    """Write ``(pinfunction ...)``/``(pintype ...)`` on every pad of every netlist component from its
+    node, and clear them on a pad with no node, as KiCad 10.0's
+    ``BOARD_NETLIST_UPDATER::updateComponentPadConnections`` does (no option gate). Like KiCad's
+    writer an empty value is omitted, and the tokens follow ``(net ...)``. Pin names keep a raw '/'
+    (only net names escape it as {slash})."""
+    from kicad_tools.sexp import SExp
+
+    pins = _pin_data(netlist)
+    refs = {c.reference for c in netlist.components} | {r for r, _ in pins}
+    for fp in root.children:
+        if fp.name != "footprint" or _reference_of(fp) not in refs:
+            continue
+        ref = _reference_of(fp)
+        for pad in fp.children:
+            if pad.name != "pad" or not pad.values:
+                continue
+            values = _pad_pin_values(pad, pins.get((ref, str(pad.values[0])), ("", "")))
+            # always re-placed right after the anchor: kicad_tools' net writer re-appends (net ...)
+            # at the pad's end, so keeping the old position would not be idempotent
+            pad.children[:] = [c for c in pad.children if c.name not in _PIN_TOKENS]
+            anchors = [i for i, c in enumerate(pad.children) if c.name in _PIN_ANCHORS]
+            at = anchors[-1] + 1 if anchors else len(pad.children)
+            pad.children[at:at] = [
+                SExp.list(key, write_layer.string(v)) for key, v in zip(_PIN_TOKENS, values, strict=True) if v
+            ]
+
+
+def _pin_data_problem(fresh: Any, netlist: Any) -> tuple[str, str, Any, Any] | None:
+    """The first pad of a netlist component whose raw pin tokens differ from the netlist."""
+    pins = _pin_data(netlist)
+    refs = {c.reference for c in netlist.components} | {r for r, _ in pins}
+    for fp in fresh.children:
+        if fp.name != "footprint" or _reference_of(fp) not in refs:
+            continue
+        ref = _reference_of(fp)
+        for pad in fp.children:
+            if pad.name != "pad" or not pad.values:
+                continue
+            want = [v or None for v in _pad_pin_values(pad, pins.get((ref, str(pad.values[0])), ("", "")))]
+            got = [[str(c.values[0]) if c.values else "" for c in pad.children if c.name == k] for k in _PIN_TOKENS]
+            if got != [[w] if w else [] for w in want]:
+                return (
+                    f"{ref}.{pad.values[0]}: pin function/type is {got}, kicad-cli netlist says {want}",
+                    f"pad {ref}.{pad.values[0]} pinfunction/pintype", want, got,
+                )
+    return None
+
+
+def _uuid_nets(root: Any) -> dict[str, str]:
+    """uuid -> net name of every pad, segment, arc, via and zone, read from the raw board."""
+    net_of: dict[str, str] = {}
+    for n in root.children:
+        for item in [n, *n.children] if n.name == "footprint" else [n]:
+            uid = item.find("uuid") if item.name in ("pad", "segment", "arc", "via", "zone") else None
+            net = item.find("net") if uid is not None else None
+            if uid is not None and uid.values and net is not None and net.values:
+                net_of[str(uid.values[0])] = net_node_name(net)
+    return net_of
+
+
+def _pad_labels(root: Any, pads: set[tuple[str, str]], refs: set[str]) -> dict[str, str]:
+    """uuid -> "REF.PAD" of every pad in ``pads`` and every pad of a footprint in ``refs``."""
+    out: dict[str, str] = {}
+    for fp in root.children:
+        if fp.name != "footprint":
+            continue
+        ref = _reference_of(fp)
+        for pad in fp.children:
+            uid = pad.find("uuid") if pad.name == "pad" and pad.values else None
+            if uid is not None and uid.values and (ref in refs or (ref, str(pad.values[0])) in pads):
+                out[str(uid.values[0])] = f"{ref}.{pad.values[0]}"
+    return out
+
+
+def _item_uuids(v: dict) -> list[str]:
+    return [str(i["uuid"]) for i in v["items"]]
+
+
+def _drc_problem(
+    src: Path, new: Path, fresh: Any, added: set[str], renetted: set[tuple[str, str]]
+) -> tuple[tuple[str, str, Any, Any] | None, list[dict]]:
+    """The common check of issue 343, as ``(problem, excluded)``: a fresh kicad-cli DRC of the
+    revision shows no error-level violation that the source does not have (compared by type and
+    item uuids) and no net with more unconnected items than the source. Left out of the
+    comparison are only the unconnected items one of whose own items is a pad of an added
+    footprint (staged parts are unrouted) or a renetted pad (its items move with it); ``excluded``
+    lists each with its pads. Anything unreadable raises, which refuses the confirm."""
+    before_root = _parse(src)
+    labels = _pad_labels(fresh, renetted, added) | _pad_labels(before_root, renetted, set())
+
+    def errors(report: dict) -> Counter:
+        return Counter(
+            (v["type"], frozenset(_item_uuids(v))) for v in report["violations"] if v["severity"] == "error"
+        )
+
+    before, after = kicad_cli.run_drc(src), kicad_cli.run_drc(new)
+    grown = errors(after) - errors(before)
+    if grown:
+        kind, uuids = sorted(grown, key=lambda k: (k[0], sorted(k[1])))[0]
+        return (f"new error-level DRC violation {kind!r}", f"DRC {kind}", "absent", sorted(uuids)), []
+
+    excluded: list[dict] = []
+
+    def per_net(report: dict, root: Any, record: bool) -> Counter:
+        net_of = _uuid_nets(root)
+        out: Counter = Counter()
+        for v in report["unconnected_items"]:
+            uuids = _item_uuids(v)
+            mine = sorted({labels[u] for u in uuids if u in labels})
+            if mine:
+                if record:
+                    excluded.append({"pads": mine, "description": v.get("description", "")})
+                continue
+            nets = {net_of.get(u) for u in uuids} - {None}
+            if len(nets) != 1:
+                raise ValueError(f"unconnected item with unreadable net: {v.get('description')}")
+            out[nets.pop()] += 1
+        return out
+
+    u0, u1 = per_net(before, before_root, False), per_net(after, fresh, True)
+    for net in sorted(u1):
+        if u1[net] > u0[net]:
+            return (f"net {net!r} has more unconnected items", f"DRC unconnected {net}", u0[net], u1[net]), excluded
+    return None, excluded
 
 
 def _drop_net_numbers(root: Any) -> None:
@@ -1395,12 +1552,21 @@ def _verify_revision(tmp: Path, state: dict) -> dict:
             [checkpoint.mismatch(tmp_pcb.name, "board", "a board that parses", str(exc))],
         ) from exc
     problem = _verify(fresh, state["before"], state["present"], state["plan"], state["before_facts"])
+    problem = problem or _pin_data_problem(fresh, state["plan"]["netlist"])
+    excluded: list[dict] = []
+    if not problem:
+        added = {f["reference"] for f in state["plan"]["footprints"]}
+        renetted = {(r["reference"], str(r["pad"])) for r in state["plan"]["renetted"]}
+        try:
+            problem, excluded = _drc_problem(state["src"], tmp_pcb, fresh, added, renetted)
+        except Exception as exc:  # noqa: BLE001 - unreadable means refuse, never pass (P9)
+            problem = (f"the DRC check could not be read: {exc}", "kicad-cli DRC", "a readable report", str(exc))
     if problem:
         reason, item, expected, actual = problem
         raise checkpoint.NotVerified(
             f"CRITICAL: {reason}", [checkpoint.mismatch(tmp_pcb.name, item, expected, actual)]
         )
-    return {"plan": state["plan"]}
+    return {"plan": state["plan"], "drc_excluded": excluded}
 
 
 def _confirm_lists(plan: dict, detail: bool) -> dict:
@@ -1458,7 +1624,11 @@ def confirm_schematic_import(
         "status": "imported",
         "output_pcb": str(out_dir / src.name),
         **_confirm_lists(plan, detail),
-        "verified": "reloaded from disk: footprint set, raw positions, every pad net equals the kicad-cli netlist",
+        "drc_excluded": {"count": len(built["drc_excluded"]), "items": built["drc_excluded"]},
+        "verified": (
+            "reloaded from disk: footprint set, raw positions, every pad net, pinfunction and pintype equal the "
+            "kicad-cli netlist; kicad-cli DRC before and after: no new error, no net with more unconnected items"
+        ),
         "note": (
             "footprints are staged, not placed; placement, rules and outline are separate steps. "
             "This is not a routing or done claim: only verify_board produces one."
