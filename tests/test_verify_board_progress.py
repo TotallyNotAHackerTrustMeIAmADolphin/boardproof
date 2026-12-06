@@ -166,6 +166,29 @@ async def test_the_description_states_the_measured_duration() -> None:
     assert "a user reported 15 to 30 minutes on their board" in text
 
 
+@pytest.mark.asyncio
+async def test_pin_rule_baseline_description_states_its_one_drc_run() -> None:
+    async with Client(build_server(), mode="auto") as client:
+        tools = {t.name: t for t in (await client.list_tools()).tools}
+    text = " ".join(tools["pin_rule_baseline"].description.split())
+    assert "Duration: one kicad-cli DRC run without zone refill" in text
+    assert "65 to 105 s on the 88.7 MB jetson demo (105 s under load)" in text
+
+
+def test_snapshot_rules_runs_exactly_one_drc_without_refill(tmp_path) -> None:
+    board = tmp_path / "simple_led.kicad_pcb"
+    shutil.copy(FIXTURES / "simple_led.kicad_pcb", board)
+    calls = []
+
+    def fake_drc(path, **kwargs):
+        calls.append(kwargs)
+        return {"ignored_checks": []}
+
+    gate.snapshot_rules(board, drc=fake_drc)
+    assert len(calls) == 1
+    assert calls[0]["refill_zones"] is False
+
+
 def _outcome(result: dict) -> tuple:
     return result["verdict"], result["runs"], result["incomplete_reasons"], result["unconnected"], result["violations"]
 
