@@ -48,6 +48,7 @@ from __future__ import annotations
 import dataclasses
 import enum
 import json
+import re
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -167,6 +168,33 @@ def _may_touch(condition: str | None, refs: list, nets: dict[str, set[dru.NetCtx
     return any(dru.matches(condition, a, b) is not False for a in sides[0] for b in sides[1])
 
 
+# Issue 387: the custom-rule constraint types that can change a finding of each kind. A kind not
+# listed here (off_board, anything new) and a rule without a known type are touched by every rule.
+_CHANGED_BY = {
+    "pad_clearance": {"clearance", "hole_clearance"},
+    "courtyard_overlap": {"courtyard_clearance"},
+    "edge_clearance": {"edge_clearance"},
+    "hole_to_hole": {"hole_to_hole"},
+    "silkscreen_pad": {"silk_clearance"},
+}
+# KiCad tests a courtyard rule on footprints: their net fields are undefined (libeval reads both == and
+# != on an undefined value as false) and hasNetclass gives 0, so the pad nets tried here are not what
+# KiCad sees; such a rule is listed as may-change (an over-approximation).
+_NET_FIELD = re.compile(r"\b[AB]\.(?:Net|hasNetclass\b)", re.IGNORECASE)
+
+
+def _rule_may_change(rule: dict, finding: dict, refs: list, nets: dict[str, set[dru.NetCtx]]) -> bool:
+    kinds = _CHANGED_BY.get(finding.get("type"))
+    ctype = rule.get("constraint_type")
+    if kinds is not None and ctype and ctype not in kinds:
+        return False
+    if rule.get("layer"):
+        return True
+    if ctype == "courtyard_clearance" and _NET_FIELD.search(rule.get("condition") or ""):
+        return True  # undefined net fields or hasNetclass: fail closed
+    return _may_touch(rule.get("condition"), refs, nets)
+
+
 def _split_rule_dependent(
     findings: list[dict], refs_of: Any, conditioned: list[dict], board: Any, pcb_path: Path
 ) -> tuple[list[dict], list[dict]]:
@@ -179,7 +207,7 @@ def _split_rule_dependent(
     dependent: list[dict] = []
     for f in findings:
         names = list(dict.fromkeys(
-            r.get("name") for r in conditioned if r.get("layer") or _may_touch(r.get("condition"), refs_of(f), nets)
+            r.get("name") for r in conditioned if _rule_may_change(r, f, refs_of(f), nets)
         ))
         (dependent.append({**f, "may_be_overridden_by": names}) if names else plain.append(f))
     return plain, dependent
@@ -515,7 +543,14 @@ def build(mcp: MCPServer) -> list[str]:
         board-wide limits leave out. A finding such a custom rule may change
         (its condition may hold for the nets of the two footprints' pads, it
         names an item type or layer this check cannot read, the nets are
-        unknown, or the rule has a layer) is not counted as a violation: it is
+        unknown, the rule has a layer, or it is a courtyard rule whose condition
+        reads a net field or calls hasNetclass, which KiCad cannot evaluate on a
+        footprint, so it is treated as may-change though KiCad may never apply
+        it to footprints), and
+        whose constraint type can change that kind (pad_clearance: clearance,
+        hole_clearance; courtyard_overlap: courtyard_clearance; edge_clearance:
+        edge_clearance; hole_to_hole: hole_to_hole; silkscreen_pad:
+        silk_clearance; other kinds: any type) is not counted as a violation: it is
         counted in `rule_dependent_count` and listed in `rule_dependent`
         with the rule names in `may_be_overridden_by`. `passed`, `clearance_count`,
         `courtyard_count`, `edge_clearance_count` and `hole_to_hole_count`
@@ -663,7 +698,14 @@ def build(mcp: MCPServer) -> list[str]:
         board-wide limits leave out. A finding such a custom rule may change
         (its condition may hold for the nets of the two footprints' pads, it
         names an item type or layer this check cannot read, the nets are
-        unknown, or the rule has a layer) is not counted as a collision: it is
+        unknown, the rule has a layer, or it is a courtyard rule whose condition
+        reads a net field or calls hasNetclass, which KiCad cannot evaluate on a
+        footprint, so it is treated as may-change though KiCad may never apply
+        it to footprints), and
+        whose constraint type can change that kind (pad_clearance: clearance,
+        hole_clearance; courtyard_overlap: courtyard_clearance; edge_clearance:
+        edge_clearance; hole_to_hole: hole_to_hole; silkscreen_pad:
+        silk_clearance; other kinds: any type) is not counted as a collision: it is
         counted in `rule_dependent_count` and listed in `rule_dependent`
         with the rule names in `may_be_overridden_by`.
 
