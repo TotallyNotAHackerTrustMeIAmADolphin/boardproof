@@ -238,7 +238,46 @@ def snapshot_rules(pcb_path: str | Path, *, drc: _Drc | None = None) -> dict:
     with _graded_copy(pcb_path) as board:
         # No refill: ignored_checks is a rule setting a zone fill cannot change (issue 323).
         report = run_drc(board, refill_zones=False, schematic_parity=False)
-    return _current_rules(pcb_path, _ignored_keys(report))
+    # dru_text is kept beside the pinned keys, never compared: it only lets a mismatch list the rule changes (issue 357).
+    return {**_current_rules(pcb_path, _ignored_keys(report)), "dru_text": _dru_text(pcb_path)}
+
+
+def _dru_text(pcb_path: Path) -> str | None:
+    dru = pcb_path.with_suffix(".kicad_dru")
+    return dru.read_text(encoding="utf-8") if dru.is_file() else None
+
+
+def _rule_changes(baseline: dict, pcb_path: Path, notes: list[str]) -> dict | None:
+    """The .kicad_dru diff behind a dru_sha256 mismatch; notes only, never a reason or a verdict input."""
+    if "dru_text" not in baseline:
+        notes.append("rules file change list unavailable: the baseline has no dru_text (pinned before issue 357); pin again")
+        return None
+    old_text = baseline["dru_text"]
+    if old_text is not None and not isinstance(old_text, str):
+        notes.append("rules file change list unavailable: the baseline's dru_text is not text; pin again")
+        return None
+    from boardproof import dru_diff
+
+    changes = dru_diff.diff_rules(old_text, _dru_text(pcb_path))  # capped at dru_diff.LISTED, counts complete
+    if changes.get("changes_truncated"):
+        notes.append(
+            f"rules file change list cut to the first {dru_diff.LISTED} of {changes['summary']['changes']} changes "
+            f"({changes['summary']['loosened']} loosened); compare_custom_rules with detail=true lists all"
+        )
+    for c in changes["changes"]:
+        values = ""
+        if c["change"] == "value_changed":
+            values = " " + ", ".join(
+                f"{k} {c['old'][k]} -> {c['new'][k]}" for k in ("min_mm", "opt_mm", "max_mm") if c["old"][k] != c["new"][k]
+            )
+        what = f"{c['constraint']} " if c["constraint"] else ""
+        notes.append(
+            f"rules file change since pinning: rule {c['rule']}: {what}{c['change']}{values}"
+            + (" (loosened)" if c["loosened"] else "")
+        )
+    if changes["incomplete_reasons"]:
+        notes.append("rules file change list incomplete: " + "; ".join(changes["incomplete_reasons"]))
+    return changes
 
 
 # --- schematic parity preconditions -------------------------------------------
@@ -1248,6 +1287,7 @@ def _verify_board(
     truncated = sorted({code for report in reports for code in _truncated_codes(report)})
     for code in truncated:
         incomplete_reasons.append(f"report truncated at the KiCad cap for '{code}'")
+    rule_changes = None
     if baseline is None:
         incomplete_reasons.append(
             "rules not pinned: a PASS cannot be certified against unpinned rules; "
@@ -1258,6 +1298,8 @@ def _verify_board(
         changed = sorted(key for key in current if current[key] != baseline.get(key))
         if changed:
             incomplete_reasons.append(f"rules changed since pinning: {', '.join(changed)}")
+        if "dru_sha256" in changed:
+            rule_changes = _rule_changes(baseline, pcb_path, notes)
 
     # Labels annotate the findings after the verdict's inputs are fixed: they never filter or count (issue 327).
     # One parse of the raw board for both lists (none when there are no findings).
@@ -1287,7 +1329,8 @@ def _verify_board(
         "incomplete_reasons": incomplete_reasons,
         "notes": notes,
         "parity": {"status": parity, "reason": parity_reason},
-        "baseline_snapshot": current,
+        "baseline_snapshot": {**current, "dru_text": _dru_text(pcb_path)},
+        "rule_changes": rule_changes,
         "stored_fill": stored_fill,
         "progress": progress.record,
     }

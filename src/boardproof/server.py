@@ -142,7 +142,8 @@ def build_server() -> MCPServer:
     )
     def pin_rule_baseline(pcb_path: str) -> dict:
         """Snapshot the rule settings verify_board grades against (rule severities, netclass
-        limits, .kicad_dru severity clauses, ignored checks). Read-only: the caller stores the
+        limits, .kicad_dru severity clauses, ignored checks) and the .kicad_dru text, so verify_board can
+        list the rule changes behind a mismatch. Read-only: the caller stores the
         result and passes it as `baseline`. Pin before the work, not after it.
         Duration: one kicad-cli DRC run without zone refill: seconds on a small board, 65 to 105 s on
         the 88.7 MB jetson demo (105 s under load), over 2 minutes reported on a large board. No progress notification."""

@@ -2456,3 +2456,59 @@ function = "test_an_unreadable_library_file_is_unresolved"
 kind = "rewrite_bytes"
 code = '''faults.rewrite_bytes(libdir / 'Test.pretty' / 'FP.kicad_mod', lambda data: data[:30])'''
 note = "Issue 274: a library footprint cut off after 30 bytes: compare_footprints_to_library must list the row as unresolved and the status as incomplete, never no difference."
+
+[[test_kicad_write]]
+file = "test_dru_diff.py"
+function = "test_file_against_a_git_revision"
+kind = "write_text"
+count = 3
+use = "stub"
+note = "Issue 357: test-local .kicad_dru texts under tmp_path (the tolerated exception of P2), the old and new states of a rules file whose rule-by-rule diff is under test; kicad_tools has no .kicad_dru writer."
+
+[[test_kicad_write]]
+file = "test_dru_diff.py"
+function = "test_file_against_file"
+kind = "write_text"
+count = 2
+use = "stub"
+note = "Issue 357: test-local .kicad_dru texts under tmp_path (the tolerated exception of P2), the old and new states of a rules file whose rule-by-rule diff is under test; kicad_tools has no .kicad_dru writer."
+
+[[test_kicad_write]]
+file = "test_verify_board_rule_changes.py"
+function = "test_a_mismatch_names_the_loosened_rule_and_the_verdict_stays"
+kind = "write_text"
+count = 2
+use = "stub"
+note = "Issue 357: test-local .kicad_dru texts under tmp_path (the tolerated exception of P2), the old and new states of a rules file whose rule-by-rule diff is under test; kicad_tools has no .kicad_dru writer."
+
+[[test_kicad_write]]
+file = "test_verify_board_rule_changes.py"
+function = "test_an_old_baseline_without_the_rules_text_says_the_list_is_unavailable"
+kind = "write_text"
+count = 2
+use = "stub"
+note = "Issue 357: test-local .kicad_dru texts under tmp_path (the tolerated exception of P2), the old and new states of a rules file whose rule-by-rule diff is under test; kicad_tools has no .kicad_dru writer."
+
+[[test_kicad_write]]
+file = "test_verify_board_rule_changes.py"
+function = "test_the_same_rules_pass_and_list_nothing"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "Issue 357: test-local .kicad_dru texts under tmp_path (the tolerated exception of P2), the old and new states of a rules file whose rule-by-rule diff is under test; kicad_tools has no .kicad_dru writer."
+
+[[test_kicad_write]]
+file = "test_verify_board_rule_changes.py"
+function = "test_a_baseline_dru_text_that_is_not_text_is_a_note_never_a_crash"
+kind = "write_text"
+count = 2
+use = "stub"
+note = "Issue 357 review: test-local .kicad_dru texts under tmp_path (the tolerated exception of P2), the pinned and changed states of a rules file; kicad_tools has no .kicad_dru writer."
+
+[[test_kicad_write]]
+file = "test_verify_board_rule_changes.py"
+function = "test_the_mismatch_list_and_notes_are_capped"
+kind = "write_text"
+count = 2
+use = "stub"
+note = "Issue 357 review: test-local .kicad_dru texts under tmp_path (the tolerated exception of P2), the pinned and changed states of a rules file; kicad_tools has no .kicad_dru writer."

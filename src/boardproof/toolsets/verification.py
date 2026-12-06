@@ -1470,6 +1470,29 @@ def build(mcp: MCPServer) -> list[str]:
 
         return drc_compare.compare_drc_results(baseline, current)
 
+    def compare_custom_rules(
+        dru_path: str,
+        other_dru_path: str | None = None,
+        git_revision: str | None = None,
+        detail: bool = False,
+    ) -> dict:
+        """Read-only: list every change between two states of a .kicad_dru custom rules file, rule by rule, and flag each change that can loosen a rule.
+
+        dru_path is the new state. The old state is other_dru_path, or dru_path at git_revision (read with git show; the
+        file must lie inside its git repository). Each change has rule, constraint, change, old and new (min_mm, opt_mm,
+        max_mm) and loosened. Loosened (fail closed): a lower or dropped min, a higher or dropped max, a removed or added rule
+        or constraint, a changed condition, layer or severity, a changed rule order (the last matching rule wins) and any
+        change the reader does not model (rule_text_changed). Not loosened: a raised min, a lowered max, a newly set min or
+        max, an opt change. The (version N) line is not compared. summary counts first; loosened_rules names every rule with a loosened change; changes lists
+        loosened first, at most 50 unless detail=true. Status: findings, none_found (both states read in full, no change),
+        incomplete (a state was not fully read or git failed: never none_found), error with a reason (bad path, both or
+        neither old state given, a revision that is not a plain name, a file outside the repository). Not a DRC run and not
+        verify_board.
+        """
+        from boardproof import dru_diff
+
+        return dru_diff.compare_custom_rules(dru_path, other_dru_path, git_revision, detail)
+
     _READ_ONLY_LOCAL = {
         "readOnlyHint": True,
         "destructiveHint": False,
@@ -1506,6 +1529,7 @@ def build(mcp: MCPServer) -> list[str]:
         find_track_end_misses,
         report_sense_pairs,
         compare_drc_results,
+        compare_custom_rules,
         compare_spice_netlist,
     ]
     for tool_fn in tools:

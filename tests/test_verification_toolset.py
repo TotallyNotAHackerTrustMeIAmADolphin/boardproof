@@ -62,6 +62,7 @@ def test_build_registers_expected_tools(mcp: MCPServer) -> None:
         "find_track_end_misses",
         "report_sense_pairs",
         "compare_drc_results",
+        "compare_custom_rules",
         "compare_spice_netlist",
     ]
 
