@@ -343,7 +343,7 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import dangling_copper as _dangling_copper, raw_geometry, track_edit as _track_edit, write_layer
+from boardproof import dangling_copper as _dangling_copper, raw_geometry, track_edit as _track_edit, track_merge as _track_merge, write_layer
 from boardproof.routers import kicad_routing_tools as krt_backend
 
 ROUTING_BACKENDS = ("freerouting", "kicad_routing_tools")
@@ -3278,6 +3278,41 @@ def build(mcp: MCPServer) -> list[str]:
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
+
+    def propose_track_cleanup(pcb_path: str, output_dir: str | None = None) -> dict:
+        """Dry run: duplicate tracks that would go and collinear track chains that would become one track."""
+        return _track_merge.propose_track_cleanup(pcb_path, output_dir)
+
+    def confirm_track_cleanup(pcb_path: str, revision_token: str) -> dict:
+        """Apply a propose_track_cleanup proposal onto a new board revision."""
+        result = _track_merge.confirm_track_cleanup(pcb_path, revision_token)
+        output = result.get("output_pcb")
+        return {**result, "pcb_path": output, "source_pcb": pcb_path} if isinstance(output, str) else result
+
+    mcp.add_tool(
+        propose_track_cleanup,
+        description=(
+            "Dry run of a track cleanup on a board: removing duplicate tracks and merging collinear joints into one "
+            "track; writes nothing and returns a revision_token. "
+            + _track_merge.CLEANUP_SENTENCE
+            + " duplicates lists each track the confirm would remove with the one it keeps; merges lists each chain "
+            "(kept uuid, removed uuids, new start and end, pieces); summary gives the counts."
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        confirm_track_cleanup,
+        description=(
+            "Apply a propose_track_cleanup proposal: writes a NEW board revision, reloaded from disk and compared with "
+            "the planned tree (exactly the listed tracks gone, the kept tracks with their new ends, every other node "
+            "unchanged, no track end that was not one before), then checked with a kicad-cli DRC run before and after "
+            "(no net with more unconnected pairs, no more dangling tracks); a mismatch returns ok false and writes nothing. A board "
+            "changed since the proposal is refused. The revision_token is single use. This is not a routing or done "
+            "claim: only a verify_board PASS on the new revision may be reported as routed or done. "
+            + write_layer.LOCK_SENTENCE
+        ),
+        annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    )
     return [
         "propose_track_window_clear",
         "propose_track_end_moves",
@@ -3290,4 +3325,6 @@ def build(mcp: MCPServer) -> list[str]:
         "diagnose_placement_congestion",
         "propose_dangling_copper_removal",
         "confirm_dangling_copper_removal",
+        "propose_track_cleanup",
+        "confirm_track_cleanup",
     ]
