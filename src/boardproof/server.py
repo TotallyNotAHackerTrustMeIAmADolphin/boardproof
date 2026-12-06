@@ -365,6 +365,7 @@ def _register_layout_tools(mcp: MCPServer) -> None:
             "in page mm (default: right of the Edge.Cuts box). The answer lists at most the first 20 footprints and nets "
             "(footprints_count, net_count, footprints_truncated, nets_truncated) and counts already_present; detail=true "
             "lists every one. unresolved, footprint_mismatches, orphans, renetted and stale_nets_removed are always full. "
+            + schematic_import.FIELDS_SENTENCE + " "
             + schematic_import.STALE_NETS_SENTENCE + " "
             + _LAYOUT_ORDER
         ),
@@ -377,6 +378,8 @@ def _register_layout_tools(mcp: MCPServer) -> None:
         columns: int = 5,
         spacing: float = 10.0,
         detail: bool = False,
+        update_fields: bool = False,
+        remove_extra_fields: bool = False,
     ) -> dict:
         from boardproof import schematic_import
 
@@ -388,6 +391,8 @@ def _register_layout_tools(mcp: MCPServer) -> None:
             columns=columns,
             spacing=spacing,
             detail=detail,
+            update_fields=update_fields,
+            remove_extra_fields=remove_extra_fields,
         )
 
     @mcp.tool(

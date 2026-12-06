@@ -84,6 +84,14 @@ DRC_SENTENCE = (
     "unconnected items that include a pad of an added footprint or a renetted pad; drc_excluded "
     "lists them."
 )
+# Issue 346: the propose tool text names the field sync and its two flags.
+FIELDS_SENTENCE = (
+    "New footprints always get the symbol's fields, DNP and exclude_from_bom; update_fields=true also "
+    "writes them to footprints already on the board (values only: position, layer and visibility stay), "
+    "and remove_extra_fields=true (only with update_fields) removes their other non-mandatory fields. "
+    "A new field is hidden on the Fab layer; a field named like a mandatory one, or a part with design "
+    "variants, blocks the proposal."
+)
 STALE_NETS_SENTENCE = (
     "Orphaned nets (declared on the board, used by no pad, track, arc, via or zone, and absent from "
     "the netlist) are listed in stale_nets_removed and removed by the confirm, as KiCad's Update PCB "
@@ -181,6 +189,12 @@ def _netlist_components(tree: Any) -> list[dict]:
                 dnp = True
             props[name] = first(prop, "value")
         sheetpath = comp.find("sheetpath")
+        # (fields (field (name "MPN") "value") ...): the symbol's fields as KiCad's update reads them
+        fields: dict[str, str] = {}
+        for block in (c for c in comp.children if c.name == "fields"):
+            for field in (c for c in block.children if c.name == "field"):
+                atoms = [str(a.value) for a in field.children if a.is_atom]
+                fields[first(field, "name")] = atoms[0] if atoms else ""
         out.append(
             {
                 "reference": first(comp, "ref"),
@@ -193,6 +207,10 @@ def _netlist_components(tree: Any) -> list[dict]:
                 "sheetname": props.get("Sheetname", ""),
                 "sheetfile": props.get("Sheetfile", ""),
                 "dnp": dnp,
+                "exclude_from_bom": "exclude_from_bom" in props,
+                "fields": fields,
+                # KiCad 10 overlays a variant's fields (firstAssociatedVariant); not modelled here
+                "variants": any(c.name in ("variant", "variants") for c in comp.children),
             }
         )
     return out
@@ -976,6 +994,12 @@ def _plan_board(
     # KiCad 10 files declare no nets: the names on the pads are then the declared ones (ticket 224).
     declared = (set(net_table(root).values()) | set().union(*pads.values())) - {""}
     stale = sorted(declared - set(nets))
+    symbol_fields = {
+        r: {"fields": m.get("fields", {}), "dnp": m["dnp"], "exclude_from_bom": m.get("exclude_from_bom", False),
+            "variants": m.get("variants", False)}
+        for r, m in meta.items()
+    }
+    fab_text = _fab_text_defaults(pcb_path)
     removable, blocked_stale = _stale_net_evidence(pcb_path, stale) if stale else ({}, {})
     _check_net_reconciliation(root, nets, pin_net, pads, present, components, renetted, blocked_stale)
     digest = hashlib.sha256(
@@ -988,6 +1012,8 @@ def _plan_board(
                 ],
                 "unresolved": [(u["reference"], u["library_id"]) for u in unresolved],
                 "stale_nets": sorted(removable.items()),
+                "symbol_fields": symbol_fields,
+                "fab_text": fab_text,
                 "project_libs": sorted((k, _rel(v, resolver.project_dir)) for k, v in resolver.project.items()),
                 "global_libs": sorted((k, str(v)) for k, v in resolver.global_libs.items()),
             },
@@ -1006,6 +1032,8 @@ def _plan_board(
         "staging": staging,
         "nets": nets,
         "plan_hash": digest,
+        "symbol_fields": symbol_fields,
+        "fab_text": fab_text,
         "unreferenced_sheets": list(tree.unreferenced),  # from the walk of this call, not a second one
     }
 
@@ -1061,10 +1089,15 @@ def propose_schematic_import(
     footprint_dirs: Sequence[str | Path] | None = None,
     netlist_exporter: NetlistExporter | None = None,
     detail: bool = False,
+    update_fields: bool = False,
+    remove_extra_fields: bool = False,
 ) -> dict:
     """Dry run. Exports the kicad-cli netlist (to a temp file), resolves every
     footprint, plans the staging grid and the nets. Writes nothing. With any
-    unresolved footprint the status is ``blocked`` and no token is issued."""
+    unresolved footprint the status is ``blocked`` and no token is issued.
+    New footprints always get the symbol's fields, DNP and exclude_from_bom; ``update_fields``
+    also syncs them to the footprints already on the board, ``remove_extra_fields`` (only with
+    ``update_fields``) also removes their non-mandatory properties the symbol does not have."""
     src = Path(pcb_path)
     if not src.is_file():
         return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
@@ -1073,6 +1106,8 @@ def propose_schematic_import(
         return {"status": "incomplete", "reason": f"schematic not found: {sch}"}
     if columns < 1 or spacing <= 0:
         return {"status": "error", "reason": "columns must be >= 1 and spacing > 0"}
+    if remove_extra_fields and not update_fields:
+        return {"status": "error", "reason": "remove_extra_fields needs update_fields=true"}
     out_dir = Path(output_dir) if output_dir else _default_output_dir(src)
     problem = _output_dir_problem(src, out_dir)
     if problem:
@@ -1087,8 +1122,18 @@ def propose_schematic_import(
     base = _proposal_lists(plan, detail)
     if plan["unresolved"]:
         return {"status": "blocked", "revision_token": None, "reason": _unresolved_reason(plan["unresolved"]), **base}
+    collisions = _field_collisions(plan, _field_targets(plan, update_fields))
+    if collisions:
+        return {
+            "status": "blocked", "revision_token": None,
+            "reason": "symbol fields that cannot be written (a name like a mandatory footprint field, or design variants): "
+            + ", ".join(collisions),
+            **base,
+        }
 
     payload = {
+        "update_fields": update_fields,
+        "remove_extra_fields": remove_extra_fields,
         "sch": _norm(sch),
         "out_dir": str(out_dir),
         "plan_hash": plan["plan_hash"],
@@ -1320,6 +1365,7 @@ def _build_inner(
     board = write_layer.load_pcb(tmp_pcb)
     before = _tag_counts(board._sexp)
     before_facts = _footprint_facts(board._sexp)
+    before_props = _property_snapshot(board._sexp)
     present = _board_refs(board._sexp)
     ox, oy = board._board_origin
     for spec in plan["footprints"]:
@@ -1339,6 +1385,12 @@ def _build_inner(
         node.name = "footprint"
         _apply_symbol_link(node, spec)
         node.set_value(0, spec["library_id"])  # nickname as KiCad's update-from-schematic writes it
+    sync = {
+        "targets": _field_targets(plan, entry.get("update_fields", False)),
+        "remove_extra": entry.get("remove_extra_fields", False),
+        "before_props": before_props,
+    }
+    _sync_fields(board._sexp, plan, sync["targets"], sync["remove_extra"])
     stats = board.assign_nets_from_netlist(plan["netlist"])
     _set_pin_data(board._sexp, plan["netlist"])
     _remove_stale_nets(board._sexp, plan)
@@ -1351,7 +1403,7 @@ def _build_inner(
             f"pads {stats['missing_pads']}, footprints {stats['missing_footprints']}",
         )
     write_layer.save_pcb(board, tmp_pcb)
-    return {"pcb": tmp_pcb, "plan": plan, "before": before, "present": present, "before_facts": before_facts, "src": src}
+    return {"pcb": tmp_pcb, "plan": plan, "before": before, "present": present, "before_facts": before_facts, "src": src, "sync": sync}
 
 
 _PIN_TOKENS = ("pinfunction", "pintype")
@@ -1421,6 +1473,235 @@ def _pin_data_problem(fresh: Any, netlist: Any) -> tuple[str, str, Any, Any] | N
                 return (
                     f"{ref}.{pad.values[0]}: pin function/type is {got}, kicad-cli netlist says {want}",
                     f"pad {ref}.{pad.values[0]} pinfunction/pintype", want, got,
+                )
+    return None
+
+
+# --- symbol fields, DNP and exclude_from_bom (issue 346) -----------------------------------
+# KiCad 10.0 BOARD_NETLIST_UPDATER::updateFootprintParameters (pcbnew/netlist_reader/
+# board_netlist_updater.cpp), gated by m_updateFields / m_removeExtraFields.
+
+_MANDATORY = ("Reference", "Value", "Footprint", "Datasheet", "Description")
+_SKIPPED = ("Reference", "Value", "Footprint", "Component Class")  # KiCad erases these names from the netlist fields
+_ATTR_ORDER = ("smd", "through_hole", "board_only", "exclude_from_pos_files", "exclude_from_bom",
+               "allow_missing_courtyard", "dnp", "allow_soldermask_bridges")  # pcb_io_kicad_sexpr.cpp
+
+
+def _field_targets(plan: dict, update_fields: bool) -> set[str]:
+    """New footprints always get the fields; existing ones only with ``update_fields``."""
+    new = {f["reference"] for f in plan["footprints"]}
+    return new | set(plan["already_present"]) if update_fields else new
+
+
+_FAB_STOCK = {"fab_text_size_h": 1.0, "fab_text_size_v": 1.0, "fab_text_thickness": 0.15, "fab_text_italic": False,
+              "fab_text_upright": False}
+
+
+def _fab_text_defaults(pcb_path: Path) -> dict:
+    """The board setup's Fab text defaults (``.kicad_pro`` board.design_settings.defaults), which
+    KiCad's ``StyleFromSettings`` gives a new field; KiCad's stock values where the project has none.
+    An unreadable or malformed project file blocks: unknown is never guessed."""
+    from kicad_tools.core import project_file
+
+    pro = pcb_path.with_suffix(".kicad_pro")
+    if not pro.is_file():
+        return dict(_FAB_STOCK)
+    try:
+        defaults = project_file.load_project(pro).get("board", {}).get("design_settings", {}).get("defaults", {})
+    except Exception as exc:  # noqa: BLE001
+        raise _Blocked(f"the project file cannot be read for the Fab text defaults: {exc}") from exc
+    out = {}
+    for key, stock in _FAB_STOCK.items():
+        value = defaults.get(key, stock)
+        ok = isinstance(value, bool) if isinstance(stock, bool) else (
+            isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value <= 100)
+        if not ok:
+            raise _Blocked(f"the project's {key} is {value!r}, not a usable value")
+        out[key] = value
+    return out
+
+
+def _field_collisions(plan: dict, targets: set[str]) -> list[str]:
+    """``ref: name`` of every symbol field that would land on a mandatory footprint field under
+    another spelling, or on Reference/Value, which the import does not set from fields."""
+    folded = {m.casefold() for m in _MANDATORY}
+    out = []
+    for ref in sorted(targets, key=_natural_key):
+        for name in plan["symbol_fields"].get(ref, {}).get("fields", {}):
+            if name.casefold() in folded and name not in ("Footprint", "Datasheet", "Description"):
+                out.append(f"{ref}: {name!r}")
+        if plan["symbol_fields"].get(ref, {}).get("variants"):
+            # coordinator decision, 2026-12-06: fail closed, never guess which variant applies
+            out.append(f"{ref}: has design variants, whose fields this import does not apply")
+    return out
+
+
+def _wanted_fields(plan: dict, ref: str) -> dict[str, str]:
+    fields = plan["symbol_fields"].get(ref, {}).get("fields", {})
+    return {k: v for k, v in fields.items() if k not in _SKIPPED}
+
+
+def _same_field(name: str, have: str, want: str) -> bool:
+    if name == "Datasheet" and {have, want} <= {"", "~"}:  # KiCad treats '' and '~' as no datasheet
+        return True
+    return have == want
+
+
+def _props(fp: Any) -> list[Any]:
+    return [c for c in fp.children if c.name == "property" and c.values]
+
+
+def _prop_rest(prop: Any) -> str:
+    """Everything of a ``(property name value ...)`` but its value: position, layer, hide, effects."""
+    return " ".join(write_layer.serialise(c, compact=True) for c in prop.children[2:])
+
+
+def _property_snapshot(root: Any) -> dict[str, list[tuple[str, str, str]]]:
+    out: dict[str, list[tuple[str, str, str]]] = {}
+    for fp in root.children:
+        if fp.name == "footprint":
+            out[_reference_of(fp)] = [
+                (str(p.values[0]), str(p.values[1]) if len(p.values) > 1 else "", _prop_rest(p)) for p in _props(fp)
+            ]
+    return out
+
+
+def _new_property(fp: Any, name: str, value: str, text: dict | None = None) -> Any:
+    """A new field the way KiCad's update adds one: hidden, on the Fab layer of the footprint's
+    side, at the footprint's position (local 0 0) with its orientation, styled by
+    ``StyleFromSettings(settings, true)``: the board setup's Fab text size, thickness, italic and upright,
+    mirrored on the back side."""
+    from kicad_tools.sexp import SExp
+
+    num = write_layer.number
+    layer = fp.find("layer")
+    side = "B" if layer is not None and layer.values and str(layer.values[0]).startswith("B.") else "F"
+    at = fp.find("at")
+    angle = float(at.values[2]) if at is not None and len(at.values) > 2 else 0
+    text = text or _FAB_STOCK
+    font = SExp.list(
+        "font", SExp.list("size", num(text["fab_text_size_h"]), num(text["fab_text_size_v"])),
+        SExp.list("thickness", num(text["fab_text_thickness"])),
+    )
+    if text["fab_text_italic"]:
+        font.append(SExp.list("italic", write_layer.symbol("yes")))
+    effects = SExp.list("effects", font)
+    if side == "B":
+        effects.append(SExp.list("justify", write_layer.symbol("mirror")))
+    # pcb_io_kicad_sexpr.cpp: a footprint text that is not keep-upright is written (unlocked yes)
+    unlocked = [] if text["fab_text_upright"] else [SExp.list("unlocked", write_layer.symbol("yes"))]
+    return SExp.list(
+        "property", write_layer.string(name), write_layer.string(value),
+        SExp.list("at", num(0), num(0), num(angle)), *unlocked,
+        SExp.list("layer", write_layer.string(f"{side}.Fab")),
+        SExp.list("hide", write_layer.symbol("yes")),
+        effects,
+    )
+
+
+def _attr_flags(fp: Any) -> list[str]:
+    attr = fp.find("attr")
+    return [str(v) for v in attr.values] if attr is not None else []
+
+
+def _sync_fields(root: Any, plan: dict, targets: set[str], remove_extra: bool) -> None:
+    """Set each target footprint's fields, DNP and exclude_from_bom from its symbol. An existing
+    property keeps its position, layer, hide and effects (only its value changes)."""
+    from kicad_tools.sexp import SExp
+
+    for fp in root.children:
+        ref = _reference_of(fp) if fp.name == "footprint" else None
+        if ref not in targets or ref not in plan["symbol_fields"]:
+            continue
+        want = _wanted_fields(plan, ref)
+        have = {str(p.values[0]): p for p in _props(fp)}
+        for name, value in want.items():
+            prop = have.get(name)
+            if prop is not None:
+                current = str(prop.values[1]) if len(prop.values) > 1 else ""
+                if not _same_field(name, current, value):
+                    write_layer.set_string(prop, 1, value)
+            elif value or name not in ("Datasheet", "Description"):  # an empty mandatory one is KiCad's default
+                last = max((i for i, c in enumerate(fp.children) if c.name == "property"), default=None)
+                at = last + 1 if last is not None else len(fp.children)
+                fp.children[at:at] = [_new_property(fp, name, value, plan.get("fab_text"))]
+        if remove_extra:
+            fp.children[:] = [
+                c for c in fp.children
+                if not (c.name == "property" and c.values and str(c.values[0]) not in want
+                        and str(c.values[0]) not in _MANDATORY)
+            ]
+        sym = plan["symbol_fields"][ref]
+        flags = _attr_flags(fp)
+        wanted = [f for f in flags if f not in ("dnp", "exclude_from_bom")]
+        wanted += [f for f in ("exclude_from_bom", "dnp") if sym[f]]
+        if set(wanted) == set(flags):
+            continue
+        ordered = sorted(wanted, key=lambda f: _ATTR_ORDER.index(f) if f in _ATTR_ORDER else len(_ATTR_ORDER))
+        attr = fp.find("attr")
+        if attr is None:
+            attr = SExp.list("attr")
+            fp.children.append(attr)
+        attr.children[:] = [write_layer.symbol(f) for f in ordered]
+        if not ordered:
+            fp.children.remove(attr)
+
+
+def _fields_problem(fresh: Any, plan: dict, sync: dict) -> tuple[str, str, Any, Any] | None:
+    """The first footprint whose raw properties or DNP/BOM flags differ from what the sync promised:
+    a target's field values equal the netlist, its earlier properties keep everything but the value,
+    an extra one is gone only with remove_extra; every other footprint's properties are unchanged."""
+    targets, before = sync["targets"], sync["before_props"]
+    after = _property_snapshot(fresh)
+    for fp in fresh.children:
+        if fp.name != "footprint":
+            continue
+        ref = _reference_of(fp)
+        was, now = before.get(ref), after.get(ref, [])
+        if ref not in targets or ref not in plan["symbol_fields"]:
+            if was is not None and now != was:
+                return f"{ref}: properties changed although fields were not synced", f"footprint:{ref} properties", was, now
+            continue
+        want = _wanted_fields(plan, ref)
+        have = {name: (value, rest) for name, value, rest in now}
+        for name, value in want.items():
+            got = have.get(name)
+            empty_default = name in ("Datasheet", "Description") and value in ("", "~")
+            if (got is None and not empty_default) or (got is not None and not _same_field(name, got[0], value)):
+                return (
+                    f"{ref}: raw property {name!r} is {got and got[0]!r}, kicad-cli netlist says {value!r}",
+                    f"footprint:{ref} property {name}", value, got and got[0],
+                )
+        for name, _value, rest in was or []:
+            if name in have:
+                if have[name][1] != rest:
+                    return (
+                        f"{ref}: property {name!r} changed besides its value",
+                        f"footprint:{ref} property {name}", rest, have[name][1],
+                    )
+            elif not (sync["remove_extra"] and name not in want and name not in _MANDATORY):
+                return f"{ref}: property {name!r} was removed", f"footprint:{ref} property {name}", name, None
+        earlier = {name for name, _v, _r in was or []}
+        for prop in _props(fp):
+            layer = prop.find("layer")
+            back = layer is not None and layer.values and str(layer.values[0]).startswith("B.")
+            justify = prop.find("justify")
+            mirrored = justify is not None and "mirror" in [str(v) for v in justify.values]
+            if str(prop.values[0]) not in earlier and back and not mirrored:
+                return (
+                    f"{ref}: new back-side property {prop.values[0]!r} is not mirrored",
+                    f"footprint:{ref} property {prop.values[0]}", "justify mirror", None,
+                )
+        if sync["remove_extra"]:
+            extra = sorted(n for n in have if n not in want and n not in _MANDATORY)
+            if extra:
+                return f"{ref}: extra properties {extra} were not removed", f"footprint:{ref} properties", [], extra
+        flags = _attr_flags(fp)
+        for flag in ("dnp", "exclude_from_bom"):
+            if (flag in flags) != bool(plan["symbol_fields"][ref][flag]):
+                return (
+                    f"{ref}: attribute {flag} is {flag in flags}, the schematic says {plan['symbol_fields'][ref][flag]}",
+                    f"footprint:{ref} (attr ...)", plan["symbol_fields"][ref][flag], flag in flags,
                 )
     return None
 
@@ -1553,6 +1834,7 @@ def _verify_revision(tmp: Path, state: dict) -> dict:
         ) from exc
     problem = _verify(fresh, state["before"], state["present"], state["plan"], state["before_facts"])
     problem = problem or _pin_data_problem(fresh, state["plan"]["netlist"])
+    problem = problem or _fields_problem(fresh, state["plan"], state["sync"])
     excluded: list[dict] = []
     if not problem:
         added = {f["reference"] for f in state["plan"]["footprints"]}
@@ -1627,7 +1909,8 @@ def confirm_schematic_import(
         "drc_excluded": {"count": len(built["drc_excluded"]), "items": built["drc_excluded"]},
         "verified": (
             "reloaded from disk: footprint set, raw positions, every pad net, pinfunction and pintype equal the "
-            "kicad-cli netlist; kicad-cli DRC before and after: no new error, no net with more unconnected items"
+            "kicad-cli netlist; the synced footprints' field values, dnp and exclude_from_bom equal the netlist, "
+            "their other properties changed only in value; kicad-cli DRC before and after: no new error, no net with more unconnected items"
         ),
         "note": (
             "footprints are staged, not placed; placement, rules and outline are separate steps. "
