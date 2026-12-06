@@ -87,6 +87,8 @@ One step, one topic, one commit. Never two DRC runs at once.
 4. **A board without its project file as script input**: DRC then runs with other rules (`compare_drc_results` reports it as incomplete).
 5. **Reporting done without an image and without the owner's view of tidy.**
 
+6. **Guessing thermal spokes from geometry.** A valid routing was discarded because the spokes of round through-hole pads were assumed at 0/90 degrees. KiCad stores a spoke angle (`thermal_bridge_angle`) on some pads, and a pad without one gets KiCad's default; the angle is not visible from the pad's shape, so do not assume 0/90. Do not count spokes yourself: `pcb_run_drc` reports a pad with too few spokes as a `starved_thermal` violation, naming the zone, the pad, its net and layer, the minimum (from the zone or a custom rule) and the actual count, or "connected to an isolated island". It does not report them when the project's rule severities ignore that check. It reads the stored fill, so refill first.
+
 Smaller: optimising via count and length before the sense lines.
 
 Related: `kicad-pcb` (placement, routing, the checkpoint), `kicad-verification` (what each check proves), `kicad-manufacture` (fab limits).
