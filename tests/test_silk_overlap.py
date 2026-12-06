@@ -293,3 +293,31 @@ async def test_pcb_check_collisions_reports_silk_overlaps(tmp_path):
     silk = out["silk_overlaps"]
     assert _measured(silk) and silk["clearance_mm"] == 0.0
     assert [o["footprints"] for o in silk["overlaps"]] == [["S1", "S2"]]
+
+
+def _all_pairs(shapes, clearance_mm):
+    """The pre-issue-350 loop's pairs: every i < j, the test oracle for the spatial prefilter."""
+    return [(i, j) for i in range(len(shapes)) for j in range(i + 1, len(shapes))]
+
+
+@pytest.mark.parametrize("board", ["pic_programmer/pic_programmer.kicad_pcb", "stickhub/StickHub.kicad_pcb",
+                                   "ecc83/ecc83-pp.kicad_pcb", "video/video.kicad_pcb"])
+@pytest.mark.parametrize("clearance", [0.0, 0.15, 1.0])
+def test_prefilter_gives_the_same_result_as_every_pair(kicad_demos_dir, monkeypatch, board, clearance):
+    """Issue 350: the STRtree prefilter keeps every overlap the all-pairs loop finds, and no other."""
+    path = kicad_demos_dir / board
+    new = silk_overlap.find_overlaps(path, clearance)
+    monkeypatch.setattr(silk_overlap, "_candidate_pairs", _all_pairs)
+    assert new == silk_overlap.find_overlaps(path, clearance)
+    assert new["status"] != "incomplete"
+
+
+def test_a_shape_without_a_finite_box_pairs_with_every_shape():
+    inf = float("inf")
+    shapes = [{"box": (0, 0, 1, 1)}, {"box": (50, 50, 51, 51)}, {"box": (0, 0, inf, 1)}, {"box": (90, 90, 91, 91)}]
+    assert silk_overlap._candidate_pairs(shapes, 0.0) == [(0, 2), (1, 2), (2, 3)]
+
+
+def test_prefilter_keeps_boxes_within_the_clearance_only():
+    shapes = [{"box": (0, 0, 1, 1)}, {"box": (1.5, 0, 2, 1)}, {"box": (2.6, 0, 4, 1)}, {"box": (5, 0, 6, 1)}]
+    assert silk_overlap._candidate_pairs(shapes, 0.6) == [(0, 1), (1, 2)]

@@ -31,6 +31,8 @@ import math
 from pathlib import Path
 from typing import Any
 
+from shapely import STRtree, box
+
 from boardproof import footprint_silk, raw_geometry, write_layer
 
 SILK = ("F.SilkS", "B.SilkS")
@@ -146,6 +148,21 @@ def _read(root: Any) -> tuple[list[dict], list[dict]]:
     return shapes, not_checked
 
 
+def _candidate_pairs(shapes: list[dict], clearance_mm: float) -> list[tuple[int, int]]:
+    """Index pairs (i < j, sorted) whose boxes may lie within the clearance: a superset of the pairs the
+    exact box test in ``find_overlaps`` keeps (issue 350). A shape whose box is not finite pairs with all."""
+    grow = max(clearance_mm, 0.0) + 1e-3  # wider than the exact test's slack, so the tree never drops a pair it keeps
+    ok = [i for i, s in enumerate(shapes) if all(math.isfinite(v) for v in s["box"])]
+    bad = set(range(len(shapes))) - set(ok)
+    pairs = {(min(i, j), max(i, j)) for i in bad for j in range(len(shapes)) if i != j}
+    if ok:
+        tree = STRtree([box(*shapes[i]["box"]) for i in ok])
+        grown = [box(b[0] - grow, b[1] - grow, b[2] + grow, b[3] + grow) for b in (shapes[i]["box"] for i in ok)]
+        src, hit = tree.query(grown, predicate="intersects")
+        pairs.update((ok[q], ok[t]) for q, t in zip(src.tolist(), hit.tolist(), strict=True) if ok[q] < ok[t])
+    return sorted(pairs)
+
+
 def find_overlaps(pcb_path: str | Path, clearance_mm: float) -> dict:
     """Every pair of silk shapes of two different footprints on one silk layer whose stroked gap is
     below ``clearance_mm`` (or that lie inside the other's filled area). ``status`` is complete,
@@ -155,20 +172,20 @@ def find_overlaps(pcb_path: str | Path, clearance_mm: float) -> dict:
     except Exception as exc:  # noqa: BLE001 - unreadable means incomplete, never clear
         return {"status": "incomplete", "reason": f"silk could not be read: {exc}", "overlaps": [], "not_checked": []}
     overlaps = []
-    for i, a in enumerate(shapes):
-        for b in shapes[i + 1:]:
-            if a["layer"] != b["layer"] or a["fp_index"] == b["fp_index"]:  # KiCad: same parent footprint
-                continue
-            ab, bb, m = a["box"], b["box"], clearance_mm + 1e-6  # slack: the prefilter never decides a touching pair
-            if ab[0] - m > bb[2] or bb[0] - m > ab[2] or ab[1] - m > bb[3] or bb[1] - m > ab[3]:
-                continue
-            gap, inside = _gap(a, b)
-            # a curved shape's polyline may sit up to tol nearer than the true arc: count only what holds for the arc too
-            if inside or gap + a["tol"] + b["tol"] < clearance_mm - _EPS:
-                first, second = sorted((a, b), key=lambda s: s["footprint"])
-                overlaps.append({"footprints": [first["footprint"], second["footprint"]], "layer": a["layer"],
-                                 "items": [first["uuid"], second["uuid"]], "gap_mm": round(gap, 6),
-                                 "inside_filled_shape": inside})
+    for i, j in _candidate_pairs(shapes, clearance_mm):
+        a, b = shapes[i], shapes[j]
+        if a["layer"] != b["layer"] or a["fp_index"] == b["fp_index"]:  # KiCad: same parent footprint
+            continue
+        ab, bb, m = a["box"], b["box"], clearance_mm + 1e-6  # slack: the prefilter never decides a touching pair
+        if ab[0] - m > bb[2] or bb[0] - m > ab[2] or ab[1] - m > bb[3] or bb[1] - m > ab[3]:
+            continue
+        gap, inside = _gap(a, b)
+        # a curved shape's polyline may sit up to tol nearer than the true arc: count only what holds for the arc too
+        if inside or gap + a["tol"] + b["tol"] < clearance_mm - _EPS:
+            first, second = sorted((a, b), key=lambda s: s["footprint"])
+            overlaps.append({"footprints": [first["footprint"], second["footprint"]], "layer": a["layer"],
+                             "items": [first["uuid"], second["uuid"]], "gap_mm": round(gap, 6),
+                             "inside_filled_shape": inside})
     overlaps.sort(key=lambda o: (o["footprints"], o["layer"], o["items"]))
     return {"status": "partial" if not_checked else "complete", "clearance_mm": clearance_mm,
             "overlap_count": len(overlaps), "overlaps": overlaps, "not_checked": not_checked}
