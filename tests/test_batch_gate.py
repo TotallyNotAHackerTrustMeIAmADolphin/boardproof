@@ -736,8 +736,10 @@ def test_checkout_of_another_commit_during_the_run_is_red(repo, capsys):
 
 
 def test_recheck_that_cannot_run_is_red(repo, capsys):
-    # git fails at the end (here: the repository is gone); the gate must not assume "unchanged"
-    rc, lines = run_main(repo, capsys, during=lambda: (repo / ".git").rename(repo / "git-moved"),
+    # git fails at the end (here: HEAD is garbage, so git no longer sees a repository); the gate must
+    # not assume "unchanged". Not a rename of .git: Windows refused that once while another process
+    # held a handle (issue 389).
+    rc, lines = run_main(repo, capsys, during=lambda: (repo / ".git" / "HEAD").write_text("garbage\n"),
                          at="lint_gate.py")
     assert rc == 1
     assert "the tree could not be rechecked at the end (git failed)" in lines[-1]
