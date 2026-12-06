@@ -54,6 +54,7 @@ def test_build_registers_expected_tools():
         "propose_track_window_clear",
         "propose_track_end_moves",
         "confirm_track_edit",
+        "query_board_window",
     }
 
 

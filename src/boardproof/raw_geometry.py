@@ -196,7 +196,8 @@ def _children(node: Any, name: str) -> list[Any]:
 
 
 def at_of(node: Any, what: str) -> tuple[float, float, float]:
-    at = node.find("at")
+    own = _children(node, "at")  # direct children only: find() also returns a nested pad's or text's (at)
+    at = own[0] if own else None
     if at is None or len(at.values) < 2:
         raise RawGeometryError(f"{what} has no (at x y)")
     values = at.values

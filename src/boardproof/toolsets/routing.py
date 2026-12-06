@@ -343,7 +343,7 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import dangling_copper as _dangling_copper, raw_geometry, track_edit as _track_edit, track_merge as _track_merge, write_layer
+from boardproof import board_window as _board_window, dangling_copper as _dangling_copper, raw_geometry, track_edit as _track_edit, track_merge as _track_merge, write_layer
 from boardproof.routers import kicad_routing_tools as krt_backend
 
 ROUTING_BACKENDS = ("freerouting", "kicad_routing_tools")
@@ -3313,7 +3313,26 @@ def build(mcp: MCPServer) -> list[str]:
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
+    def query_board_window(pcb_path: str, windows: list[dict], detail: bool = False) -> dict:
+        """Read-only: the nets, tracks, arcs, vias and pads inside each window."""
+        return _board_window.query_board_window(pcb_path, windows, detail)
+
+    mcp.add_tool(
+        query_board_window,
+        description=(
+            "Read-only window query; writes nothing. Each window {layers, x_min, y_min, x_max, y_max} (copper layer "
+            "names of this board) lists its nets with item counts and every top-level track segment (both ends), arc "
+            "(start, mid, end), via (at, size) and footprint pad (reference, number, board position, angle) on those "
+            "layers, read from the raw tokens. " + _board_window.INSIDE_SENTENCE + " Per window, counts_by_kind and "
+            "items_count come first; items is cut to the first 50 unless detail=true (items_truncated says so). Zones "
+            "are not read. An unreadable board or window returns status error, never an empty list. Coordinates are the "
+            "file's own page coordinates in mm as the raw tokens store them; subtract the origin_mm the result carries "
+            "(frame: page) to get add_traces' board-local frame (add_traces writes page = local + origin_mm)."
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
     return [
+        "query_board_window",
         "propose_track_window_clear",
         "propose_track_end_moves",
         "confirm_track_edit",

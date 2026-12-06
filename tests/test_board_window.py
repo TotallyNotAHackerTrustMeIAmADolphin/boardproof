@@ -1,0 +1,206 @@
+"""Issue 383: query_board_window lists the nets, track segments, arcs, vias and pads inside a rectangle.
+
+Board: KiCad's StickHub demo, read in place (never written). Every expected coordinate below was read from the raw
+tokens of that file: D4 (at 150.4 96.75 -90), its pad "1" (at -0.45 0 270) (size 0.4 0.6) on F.Cu; C36 on the back,
+(at 151.392893 88.342893 45), its pad "1" (at -0.675 0 45) on B.Cu; the arc (start 152.494224 93.454224)
+(mid 152.927769 94.10307) (end 153.08001 94.868437) (width 0.6) on F.Cu; the via (at 157.25 102.45) (size 0.5);
+the segment (start 143.69 85.34) (end 143.81 85.22) (width 0.15) on F.Cu.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from kicad_tools.sexp import parse_string as parse_sexp
+
+from boardproof import board_window, raw_geometry, write_layer
+from boardproof.board_window import query_board_window
+from boardproof.toolsets import routing
+
+
+@pytest.fixture()
+def stickhub(kicad_demos_dir: Path) -> Path:
+    return kicad_demos_dir / "stickhub" / "StickHub.kicad_pcb"
+
+
+def _one(pcb: Path, layers: list[str], x0: float, y0: float, x1: float, y1: float) -> dict:
+    out = query_board_window(str(pcb), [{"layers": layers, "x_min": x0, "y_min": y0, "x_max": x1, "y_max": y1}], detail=True)
+    assert out["status"] == "listed", out
+    return out["windows"][0]
+
+
+def _of(window: dict, kind: str) -> list[dict]:
+    return [i for i in window["items"] if i["kind"] == kind]
+
+
+def test_rotated_front_pad_counts_by_its_rotated_outline(stickhub: Path) -> None:
+    # page centre: x = 150.4 - 0 , y = 96.75 + (-0.45) -> (150.4, 96.3); turned 270 the 0.4 x 0.6 pad spans x +-0.3
+    win = _one(stickhub, ["F.Cu"], 150.65, 96.25, 150.8, 96.35)
+    pads = [p for p in _of(win, "pad") if p["reference"] == "D4"]
+    assert [p["number"] for p in pads] == ["1"]
+    assert pads[0]["at"] == pytest.approx([150.4, 96.3])
+
+
+def test_back_side_rotated_pad_and_layer_filter(stickhub: Path) -> None:
+    # 151.392893 + (-0.675) cos 45 = 150.915596 ; 88.342893 - (-0.675) sin 45 = 88.820190
+    box = (150.905, 88.81, 150.925, 88.83)
+    win = _one(stickhub, ["B.Cu"], *box)
+    pads = [p for p in _of(win, "pad") if p["reference"] == "C36"]
+    assert [p["number"] for p in pads] == ["1"] and pads[0]["at"] == pytest.approx([150.915596, 88.820190], abs=1e-6)
+    assert pads[0]["net"] in win["nets"]
+    front = _one(stickhub, ["F.Cu"], *box)
+    assert not [p for p in _of(front, "pad") if p["reference"] == "C36"]
+
+
+def test_arc_crossing_the_window_counts_though_both_ends_lie_outside(stickhub: Path) -> None:
+    win = _one(stickhub, ["F.Cu"], 152.9, 94.08, 152.95, 94.13)
+    arcs = [a for a in _of(win, "arc") if a["start"] == [152.494224, 93.454224]]
+    assert len(arcs) == 1 and arcs[0]["end"] == [153.08001, 94.868437] and arcs[0]["mid"] == [152.927769, 94.10307]
+
+
+def test_arc_bulge_counts_where_its_chord_would_miss(stickhub: Path) -> None:
+    # raw (start 153.689967 95.798661) (mid 153.826984 96.487491) (end 154.217175 97.071453) (width 0.15) on F.Cu:
+    # the mid lies 0.137 mm off the start-end chord, more than half the width
+    win = _one(stickhub, ["F.Cu"], 153.825, 96.485, 153.829, 96.489)
+    assert [a["mid"] for a in _of(win, "arc")] == [[153.826984, 96.487491]]
+
+
+def test_segment_and_via_that_only_cross_the_window_edge(stickhub: Path) -> None:
+    seg = _one(stickhub, ["F.Cu"], 143.70, 85.20, 143.76, 85.30)  # the centreline crosses, both ends outside
+    assert [s for s in _of(seg, "segment") if s["start"] == [143.69, 85.34] and s["end"] == [143.81, 85.22]]
+    # 0.06 mm beside the centreline (normal (1, 1)/sqrt 2 from its middle 143.75 85.28): inside the 0.15 mm copper
+    side = _one(stickhub, ["F.Cu"], 143.79, 85.32, 143.795, 85.325)
+    assert [s["uuid"] for s in _of(side, "segment")] == ["00a04fe8-6f8f-4077-864c-7740ef9cf243"]
+    via = _one(stickhub, ["B.Cu"], 157.45, 102.40, 157.60, 102.50)  # the 0.5 mm via reaches x 157.5
+    assert [v["at"] for v in _of(via, "via")] == [[157.25, 102.45]]
+    beside = _one(stickhub, ["B.Cu"], 157.51, 102.40, 157.60, 102.50)
+    assert not _of(beside, "via")
+
+
+def test_several_windows_in_one_call_and_cap(stickhub: Path) -> None:
+    out = query_board_window(str(stickhub), [
+        {"layers": ["F.Cu"], "x_min": 150.65, "y_min": 96.25, "x_max": 150.8, "y_max": 96.35},
+        {"layers": ["F.Cu", "B.Cu"], "x_min": 0, "y_min": 0, "x_max": 400, "y_max": 400},
+    ])
+    assert out["status"] == "listed" and len(out["windows"]) == 2
+    big = out["windows"][1]
+    assert big["items_truncated"] is True and len(big["items"]) == 50 and big["items_count"] > 50
+    assert out["frame"] == "page"
+
+
+@pytest.mark.parametrize("windows", [
+    [{"layers": ["X.Cu"], "x_min": 0, "y_min": 0, "x_max": 1, "y_max": 1}],
+    [{"layers": [], "x_min": 0, "y_min": 0, "x_max": 1, "y_max": 1}],
+    [{"layers": ["F.Cu"], "x_min": 2, "y_min": 0, "x_max": 1, "y_max": 1}],
+    [{"layers": ["F.Cu"], "x_min": 0, "y_min": 0}],
+])
+def test_bad_window_is_an_error_not_an_empty_list(stickhub: Path, windows: list) -> None:
+    out = query_board_window(str(stickhub), windows)
+    assert out["status"] == "error" and "windows" not in out and out["reason"]
+
+
+def test_unreadable_board_is_an_error_not_an_empty_list(tmp_path: Path) -> None:
+    bad = tmp_path / "not_a_board.txt"
+    bad.write_text("(this is not a board", encoding="utf-8")
+    for path in (bad, tmp_path / "missing.kicad_pcb"):
+        out = query_board_window(str(path), [{"layers": ["F.Cu"], "x_min": 0, "y_min": 0, "x_max": 1, "y_max": 1}])
+        assert out["status"] == "error" and "windows" not in out and out["reason"]
+
+
+# --- review of 51b7d49 (issue 383): frame direction, unreadable layers, footprint (at), padstack and custom boxes ---
+
+_BOX = [{"layers": ["F.Cu"], "x_min": 0, "y_min": 0, "x_max": 1, "y_max": 1}]
+
+
+@pytest.fixture()
+def edited(stickhub: Path, monkeypatch):
+    """The board as query_board_window reads it, with one node changed in the parsed tree; no file is written
+    (a variant KiCad could not load would fail write_layer.save's kicad-cli check)."""
+
+    def make(edit) -> Path:
+        root = write_layer.load(stickhub)
+        edit(root)
+        monkeypatch.setattr(board_window.write_layer, "load", lambda path: root)
+        return stickhub
+
+    return make
+
+
+def _first(root, name):
+    return next(c for c in root.children if not c.is_atom and c.name == name)
+
+
+def _footprint(root, ref: str):
+    return next(f for f in root.children if not f.is_atom and f.name == "footprint" and raw_geometry.reference_of(f) == ref)
+
+
+def _set_pad_layers(root, names: tuple[str, ...]) -> None:
+    pad = next(p for p in _footprint(root, "C36").children if not p.is_atom and p.name == "pad" and p.children[0].value == "1")
+    old = pad.find("layers")
+    pad.children[pad.children.index(old)] = parse_sexp("(layers " + " ".join(f'"{n}"' for n in names) + ")")
+
+
+def test_tool_text_says_subtract_origin_for_the_local_frame() -> None:
+    from mcp.server.mcpserver import MCPServer
+
+    mcp = MCPServer("t")
+    routing.build(mcp)
+    text = {t.name: t.description for t in mcp._tool_manager.list_tools()}["query_board_window"]  # type: ignore[attr-defined]
+    assert "subtract the origin_mm" in text and "add the origin_mm" not in text
+    assert "page = local + origin_mm" in " ".join(routing._TRACE_FRAME_RULE.split())  # the direction the text inverts
+
+
+@pytest.mark.parametrize("layer", [None, "In5.Cu"])
+@pytest.mark.parametrize("kind", ["segment", "arc"])
+def test_track_without_a_board_copper_layer_is_an_error(edited, kind: str, layer) -> None:
+    def edit(root):
+        node = _first(root, kind)
+        old = node.find("layer")
+        if layer is None:
+            node.children.remove(old)
+        else:
+            node.children[node.children.index(old)] = parse_sexp(f'(layer "{layer}")')
+
+    out = query_board_window(str(edited(edit)), _BOX)
+    assert out["status"] == "error" and "layer" in out["reason"], out
+
+
+@pytest.mark.parametrize("layers", [(), ("In5.Cu",)])
+def test_pad_without_a_board_copper_layer_is_an_error(edited, layers) -> None:
+    out = query_board_window(str(edited(lambda r: _set_pad_layers(r, layers))), _BOX)
+    assert out["status"] == "error" and "C36" in out["reason"], out
+
+
+def test_pad_on_mask_only_stays_out_without_error(edited) -> None:
+    pcb = edited(lambda r: _set_pad_layers(r, ("B.Mask", "B.Paste")))
+    win = _one(pcb, ["B.Cu", "F.Cu"], 150.905, 88.81, 150.925, 88.83)
+    assert not [p for p in _of(win, "pad") if p["reference"] == "C36"]
+
+
+def test_footprint_without_its_own_at_is_an_error_not_its_pad_at(stickhub: Path) -> None:
+    fp = _footprint(write_layer.load(stickhub), "C36")
+    fp.children.remove(fp.find("at"))
+    with pytest.raises(raw_geometry.RawGeometryError):
+        raw_geometry.at_of(fp, "footprint C36")
+
+
+def _stub_pad(text: str) -> raw_geometry.PadGeometry:
+    return raw_geometry.read_pad(parse_sexp(text), (0.0, 0.0), 0.0, "stub", (("F.Cu", ""), ("In1.Cu", ""), ("B.Cu", "")))
+
+
+def _span(poly: list) -> tuple[float, float, float, float]:
+    return (min(p[0] for p in poly), min(p[1] for p in poly), max(p[0] for p in poly), max(p[1] for p in poly))
+
+
+def test_padstack_pad_counts_by_its_largest_layer_size() -> None:
+    pad = _stub_pad('(pad "1" thru_hole circle (at 0 0) (size 1 1) (drill 0.5) (layers "*.Cu") '
+                    '(padstack (mode custom) (layer "In1.Cu" (shape circle) (size 1 1)) (layer "B.Cu" (shape circle) (size 3 2))))')
+    assert _span(board_window._pad_polygon(pad)) == pytest.approx((-1.5, -1.0, 1.5, 1.0))
+
+
+def test_custom_pad_counts_by_anchor_and_primitives_together() -> None:
+    pad = _stub_pad('(pad "1" smd custom (at 0 0) (size 2 2) (layers "F.Cu") '
+                    '(primitives (gr_line (start 0 0) (end 3 0) (width 0.2))))')
+    assert _span(board_window._pad_polygon(pad)) == pytest.approx((-1.0, -1.0, 3.1, 1.0))
