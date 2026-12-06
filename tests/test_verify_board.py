@@ -846,8 +846,9 @@ def test_a_sheet_file_leaving_the_project_is_incomplete(tmp_path: Path, name: st
     assert any("outside the project" in r and "outside.kicad_sch" in r for r in _reasons(result))
 
 
-def test_an_absolute_sheet_file_is_incomplete(tmp_path: Path) -> None:
-    other = _build_sheet(tmp_path.parent / f"{tmp_path.name}_abs.kicad_sch", placed=["R1"])
+def test_an_absolute_sheet_file_is_incomplete(tmp_path: Path, tmp_path_factory) -> None:
+    # Outside the project but in its own folder: a KiCad file in the temp root trips the issue 241 guard.
+    other = _build_sheet(tmp_path_factory.mktemp("outside") / "abs.kicad_sch", placed=["R1"])
     _, result = _gate(tmp_path, placed=["R1"], sub_sheets=[str(other)])
 
     assert any("outside the project" in r for r in _reasons(result))
