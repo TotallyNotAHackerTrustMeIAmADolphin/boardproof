@@ -58,6 +58,8 @@ RESULT_WORDS = frozenset(
      "board_rule_zero", "not_compared",
      # issue 360: report_measured_clearances' per-pair words; fixed literals
      "measured", "at_least",
+     # issue 366: find_track_jogs' straight-piece status (free/unknown/blocked); a fixed literal
+     "free",
      "below_fab_floor", "blocked", "board_rule_unspecified", "built", "complete", "confirmed",
      "connected", "created", "disconnected", "error", "errors", "fail", "failed", "failure",
      "imported", "incomplete", "invalid_params", "known", "loaded", "match",
