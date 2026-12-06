@@ -115,8 +115,10 @@ def build_server() -> MCPServer:
         (progress.callback_error: why sending a notification raised, if it did). They never change the verdict.
         time_limit_s: the limit of each kicad-cli run, the refill included: default and minimum 900 s,
         maximum 3600 s; a value outside is clamped and a note says so. progress.time_limit_s echoes it and
-        progress.runs gives each run's seconds. A run that hits the limit makes the verdict INCOMPLETE;
-        a larger limit checks nothing less."""
+        progress.runs gives each run's seconds. A run that hits the limit makes the verdict INCOMPLETE
+        (re-run with a higher limit); a larger limit checks nothing less. Measured (issue 373): a 2-layer board of about 2.6 MB with
+        parity took up to 834 s in one run (632, 834, 445 and 277 s) and passed three times at
+        time_limit_s 2400; pass a limit above the slowest run you expect, up to 3600."""
         import anyio
         import anyio.from_thread
 

@@ -75,3 +75,21 @@ def test_the_parity_netlist_export_and_sheet_upgrades_get_the_callers_limit(kica
     kinds = {args for args, _ in seen}
     assert ("sch", "export", "netlist") in kinds and ("sch", "upgrade", "--force") in kinds, kinds
     assert all(limit == 3600 for _, limit in seen), seen
+
+
+def test_tool_text_and_skill_state_the_measured_run_times():
+    """Issue 373: callers pick time_limit_s from measured figures, in the tool text and the skill."""
+    root = Path(__file__).parent.parent
+    for text in ((root / "src" / "boardproof" / "server.py").read_text(encoding="utf-8"),
+                 (root / ".claude" / "skills" / "kicad-verification" / "SKILL.md").read_text(encoding="utf-8")):
+        flat = " ".join(text.split())
+        assert "2.6 MB" in flat and "632, 834, 445 and 277 s" in flat and "2400" in flat
+
+
+def test_measured_run_times_are_not_extrapolated_to_larger_boards():
+    """Issue 373 review: the figures are one board's measurement, not advice for larger boards."""
+    root = Path(__file__).parent.parent
+    for text in ((root / "src" / "boardproof" / "server.py").read_text(encoding="utf-8"),
+                 (root / ".claude" / "skills" / "kicad-verification" / "SKILL.md").read_text(encoding="utf-8")):
+        flat = " ".join(text.split())
+        assert "or larger" not in flat
