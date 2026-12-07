@@ -133,5 +133,5 @@ def test_pack_footprints_densely_writes_whole_nanometres(ecc83):
     result = _tools()["pack_footprints_densely"](str(ecc83), ["P5", "R1", "R2", "P6", "C1"], 0.2)
     assert result["status"] in ("ok", "partial"), result
     moved = _moved(ecc83, before)
-    assert moved["P6"] == "155.215 93.98"
+    assert moved["P6"] == "156.015 93.98"  # packed at the board's clearance, not 0.2 (issue 378)
     assert not {r: a for r, a in moved.items() if LONG_DECIMALS.search(a)}

@@ -201,7 +201,9 @@ def test_pack_footprints_densely_produces_collision_free_result(board_with_three
     assert align_result["status"] == "ok"
 
     result = tools["pack_footprints_densely"](board_with_three_chips, ["R1", "R2", "R3"], min_clearance_mm=0.2)
-    assert result["status"] == "ok", result
+    # no .kicad_pro: the board rules are unknown, so every pair is packed at the floor and not checked (issue 378)
+    assert result["status"] == "partial", result
+    assert result["not_checked_count"] == 2
     assert result["post_pack_violation_count"] == 0
 
 

@@ -95,6 +95,65 @@ def _collision_fields(before_root: Any, path: Path, moved: set[str], detail: boo
     return placement_anchor.collision_fields(report, detail)
 
 
+# KiCad constraints measured between two items; any other is a one-item constraint, where a
+# condition naming B has no B to read, so it counts as may-match (issue 378).
+_TWO_ITEM_CONSTRAINTS = frozenset({
+    "clearance", "creepage", "hole_clearance", "hole_to_hole", "edge_clearance", "courtyard_clearance",
+    "silk_clearance", "physical_clearance", "physical_hole_clearance", "diff_pair_gap", "skew",
+})
+
+
+def _pack_pairs(path: Path, board: Any, ordered: list[str], floor: float) -> list[dict]:
+    """Per neighbouring pair of ``ordered``: the clearance to pack at (the largest net-class
+    clearance of their pad nets, the board minimum and unconditioned custom clearance rules, the
+    caller's ``floor``), its source, and whether a conditioned or layer custom rule may change it
+    (``checked`` false, ``may_be_overridden_by``). Unreadable rules: every pair at the floor, not checked."""
+    from boardproof import board_rules
+    from boardproof.manufacturing_profiles.board_rules import _to_mm, read_board_design_rules
+    from boardproof.toolsets.verification import _footprint_nets, _may_touch
+
+    rules = read_board_design_rules(path)
+    nets = _footprint_nets(board, path)
+    fp_clear: dict[str, tuple[float, str]] = {}
+    try:
+        if rules.get("status") != "complete" or not nets:
+            raise ValueError(rules.get("warnings") or rules.get("reason") or "net classes unreadable")
+        data = board_rules._read_project(path.with_suffix(".kicad_pro"))
+        for ref in ordered:
+            fp_clear[ref] = max(
+                ((v, f"netclass:{cls}") for ctx in nets[ref] for v, cls in [board_rules._net_value(data, ctx.name, "clearance")]
+                 if v is not None),
+                default=(0.0, "netclass:none"),
+            )
+    except Exception as exc:  # noqa: BLE001 - unknown rules fail closed: floor only, nothing checked
+        return [{"refs": [a, b], "class_pair": None, "clearance_mm": floor, "source": "caller_floor", "checked": False,
+                 "reason": f"board rules unreadable, packed at the caller value: {exc}"} for a, b in zip(ordered, ordered[1:], strict=False)]
+    custom = rules.get("custom_rules") or []
+    board_min = max(
+        [_to_mm((rules.get("project_rules_raw") or {}).get("min_clearance")) or 0.0]
+        + [r.get("min_mm") or 0.0 for r in custom
+           if r.get("constraint_type") == "clearance" and not r.get("condition") and not r.get("layer")]
+    )
+    # a two-item rule other than plain clearance (courtyard, physical, hole, creepage ...) is not packed for:
+    # wherever it may apply, conditioned or not, the pair is not checked (issue 378 review)
+    conditioned = [r for r in custom if r.get("condition") or r.get("layer")
+                   or r.get("constraint_type") in _TWO_ITEM_CONSTRAINTS - {"clearance"}]
+    pairs = []
+    for a, b in zip(ordered, ordered[1:], strict=False):
+        value, source = max([fp_clear[a], fp_clear[b], (board_min, "board_minimum"), (floor, "caller_floor")],
+                            key=lambda vs: vs[0])
+        names = list(dict.fromkeys(
+            r.get("name") for r in conditioned
+            if r.get("layer")
+            or (r.get("constraint_type") not in _TWO_ITEM_CONSTRAINTS and "B." in (r.get("condition") or ""))
+            or _may_touch(r.get("condition"), [a, b], nets)
+        ))
+        pair = {"refs": [a, b], "class_pair": "|".join(sorted(s.split(":", 1)[1] for s in (fp_clear[a][1], fp_clear[b][1]))),
+                "clearance_mm": value, "source": source, "checked": not names}
+        pairs.append(pair | ({"may_be_overridden_by": names} if names else {}))
+    return pairs
+
+
 def _hull_boxes(path: Path, refs: list[str]) -> tuple[dict[str, tuple[tuple[float, float, float, float], bool]], dict | None]:
     """({reference: (box, has_courtyard)}, refusal): the hull of each footprint's courtyard and
     pads, read from the raw tokens (issue 228: pads can reach outside the courtyard of an adopted
@@ -1212,7 +1271,11 @@ def build(mcp: MCPServer) -> list[str]:
     @_fail_closed
     def pack_footprints_densely(pcb_path: str, refs: list[str], min_clearance_mm: float = 0.2, detail: bool = False) -> dict:
         """Tighten spacing between an already-aligned row/column of
-        footprints toward min_clearance_mm, without violating clearance.
+        footprints toward the board's clearance per neighbouring pair: the largest net-class
+        clearance of their pad nets, the board minimum and unconditioned custom clearance
+        rules, with min_clearance_mm as a floor only (issue 378). A pair a conditioned or layer
+        custom rule, or a two-item rule of another type than clearance, may change is not checked (pairs[].checked false, may_be_overridden_by) and
+        makes the answer partial; so do unreadable board rules (every pair at the floor).
         Verifies the result with pcb_check_collisions before returning
         (evidence-gated -- if the packed result still collides, that's
         reported, not silently accepted). The answer also carries the courtyard collisions in which
@@ -1257,9 +1320,10 @@ def build(mcp: MCPServer) -> list[str]:
 
         ordered = sorted(refs, key=lambda r: (boxes[r][0][ai_min] + boxes[r][0][ai_max]) / 2)
 
+        pairs = _pack_pairs(path, board, ordered, min_clearance_mm)
         cursor = boxes[ordered[0]][0][ai_min]
         moved: list[dict] = []
-        for ref in ordered:
+        for i, ref in enumerate(ordered):
             bbox = boxes[ref][0]
             size = bbox[ai_max] - bbox[ai_min]
             fp = board.get_footprint(ref)
@@ -1271,7 +1335,7 @@ def build(mcp: MCPServer) -> list[str]:
                 new_x, new_y = cur_x, cur_y + shift
             _move_footprint(board, ref, new_x, new_y, None)
             moved.append({"reference": ref, "x": new_x, "y": new_y})
-            cursor += size + min_clearance_mm
+            cursor += size + (pairs[i]["clearance_mm"] if i < len(pairs) else 0.0)
 
         try:
             write_layer.save_pcb(board, path)
@@ -1298,13 +1362,18 @@ def build(mcp: MCPServer) -> list[str]:
         if violation_count is None and hasattr(collision_result, "violations"):
             violation_count = len(collision_result.violations)
         clean = (violation_count or 0) == 0
+        not_checked = [p for p in pairs if not p["checked"]]
         return {
-            "status": "ok" if clean else "partial",
+            "status": "ok" if clean and not not_checked else "partial",
             "axis": axis,
             "moved": moved,
+            "pairs": pairs,
+            "clearance_by_class_pair": {p["class_pair"]: {"clearance_mm": p["clearance_mm"], "source": p["source"]}
+                                        for p in pairs if p["class_pair"]},
+            "not_checked_count": len(not_checked),
             "post_pack_violation_count": violation_count,
             **(_collision_fields(before_root, path, set(refs), True) if not clean else collision),
-            "note": None if clean else "packed result still has DRC/placement violations at the requested clearance -- see post_pack_violation_count",
+            "note": None if clean else "packed result still has DRC/placement violations at the caller floor min_clearance_mm (the post-pack check runs there; pairs use their own gaps) -- see post_pack_violation_count",
         }
 
     @_with_frame
@@ -2227,7 +2296,7 @@ def build(mcp: MCPServer) -> list[str]:
     mcp.add_tool(
         pack_footprints_densely,
         name="pack_footprints_densely",
-        description=("Tighten spacing between an aligned row/column of footprints toward a minimum clearance between the hulls of courtyard and pads (refuses locked footprints; a custom pad counts by its anchor size here), then re-checked with the placement collision checker, which is not a verdict: only verify_board gives one. " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count (collisions_truncated when more); detail=true lists every one, and a partial answer always does." + " " + write_layer.LOCK_SENTENCE),
+        description=("Tighten spacing between an aligned row/column of footprints toward the board's clearance between the hulls of courtyard and pads of each neighbouring pair: the largest net-class clearance of their pad nets, the board minimum and unconditioned custom clearance rules, with min_clearance_mm (default 0.2) as a floor only. pairs lists each pair's clearance_mm and source (netclass:<name>, board_minimum, caller_floor) and clearance_by_class_pair the limit per class pair; a pair a conditioned or layer .kicad_dru rule, or a two-item rule of another type than clearance (courtyard_clearance, physical_clearance, hole_clearance, creepage and the like), may change is checked=false with may_be_overridden_by and counted in not_checked_count, and unreadable board rules pack every pair at the floor, not checked; either makes the answer partial (refuses locked footprints; a custom pad counts by its anchor size here), then re-checked with the placement collision checker, which is not a verdict: only verify_board gives one. " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count (collisions_truncated when more); detail=true lists every one, and a partial answer always does." + " " + write_layer.LOCK_SENTENCE),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
     )
     mcp.add_tool(
