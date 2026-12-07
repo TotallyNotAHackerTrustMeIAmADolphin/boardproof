@@ -113,3 +113,11 @@ net's track on the same layer gives only `tracks_crossing`; `shorting_items` nee
 copper. Rebuild with `python tests/fixtures/verify_b2_b3/build.py` (the via goes through the routing write layer,
 since add_traces takes no vias). verify_board ran twice on B3b: the build script cut off the first run's output,
 which was also FAIL.
+
+B3a checked with raw kicad-cli (2026-12-07, kicad-cli 10.0.7, the B3a track rebuilt through add_traces on a scratch
+copy of verify_pass_base). Before any KiCad save the file stores `(net "VCC")`; kicad-cli `pcb drc` on that copy
+already names the track "Leiterbahn [LED_ANODE]" and reports no short and no tracks_crossing (only a clearance error
+to the unfilled GND zone). After kicad-cli's refill and save the file itself stores `(net "LED_ANODE")`, and DRC
+reports only a `track_dangling` warning. So the B3a MISS is not a verifier fault: KiCad's connectivity gives a
+floating track the net of the copper it touches, kicad-cli has no fault to report, and verify_board agrees with it.
+The earlier "ASSUMED" for B3a is now measured.
