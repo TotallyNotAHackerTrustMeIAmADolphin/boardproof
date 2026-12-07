@@ -135,8 +135,11 @@ def test_a_stored_fill_that_does_not_match_a_fresh_refill_is_caught(tmp_path: Pa
                     write_layer.set_number(xy, 0, float(xy.children[0].value) + 0.5)
 
     monkeypatch.setattr(zr, "_transplant", shifted)
-    result = _run(pcb, tmp_path)
+    uuids = [z["uuid"] for z in gate.stored_fill_report(pcb)["zones"]]
+    result = _run(pcb, tmp_path)  # the real stored_fill_comparison, no stub (issue 397)
     assert result.get("code") == "write_not_verified", result
+    assert uuids and all(f"zone {u} " in str(result) for u in uuids), result
+    assert ": stale" in str(result), result
     assert not (tmp_path / "out").exists()
 
 

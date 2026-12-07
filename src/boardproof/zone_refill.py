@@ -162,19 +162,20 @@ def _verify(src: Path, pcb: Path, fill: Any) -> dict:
             "CRITICAL: something other than the zone fill changed",
             [checkpoint.mismatch(pcb.name, "board without filled_polygon", "equal to the original", "differs")],
         )
-    comparison = gate.stored_fill_comparison(pcb, gate.stored_fill_report(pcb), fill)
+    stored = gate.stored_fill_report(pcb)
+    comparison = gate.stored_fill_comparison(pcb, stored, fill)  # sets each zone's own comparison
     if comparison["status"] != "matches":
         bad = [
             f"zone {z.get('uuid')} (net {z.get('net') or '?'}, layers {', '.join(z.get('intended_layers') or []) or '?'}): "
             f"{z.get('comparison')}" + (" (no fill stored)" if z.get("comparison") == "none" else "")
-            for z in comparison["zones"] if z.get("comparison") != "matches"
+            for z in stored.get("zones", []) if z.get("comparison") != "matches"
         ]
         raise checkpoint.NotVerified(
             f"the stored fill does not match a fresh refill ({comparison['status']}; "
             f"{comparison.get('reason') or '; '.join(bad)})",
             [checkpoint.mismatch(pcb.name, "stored_fill.comparison", "matches", comparison["status"])],
         )
-    return {"stored_fill_comparison": "matches", "zones": {z["uuid"]: z["comparison"] for z in comparison["zones"]}}
+    return {"stored_fill_comparison": "matches", "zones": {z["uuid"]: z["comparison"] for z in stored["zones"]}}
 
 
 def confirm_zone_refill(pcb_path: str | Path, revision_token: str, *, fill: Any = None) -> dict:
