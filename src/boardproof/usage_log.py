@@ -60,6 +60,8 @@ RESULT_WORDS = frozenset(
      "measured", "at_least",
      # issue 366: find_track_jogs' straight-piece status (free/unknown/blocked); a fixed literal
      "free",
+     # issue 384: confirm_zone_refill's success word; a fixed literal
+     "refilled",
      "below_fab_floor", "blocked", "board_rule_unspecified", "built", "complete", "confirmed",
      "connected", "created", "disconnected", "error", "errors", "fail", "failed", "failure",
      "imported", "incomplete", "invalid_params", "known", "loaded", "match",

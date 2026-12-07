@@ -3331,7 +3331,52 @@ def build(mcp: MCPServer) -> list[str]:
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
+    def propose_zone_refill(pcb_path: str, output_dir: str | None = None) -> dict:
+        """Dry run: the copper zones whose fill the confirm would recompute and store."""
+        from boardproof import zone_refill
+
+        return zone_refill.propose_zone_refill(pcb_path, output_dir)
+
+    def confirm_zone_refill(pcb_path: str, revision_token: str) -> dict:
+        """Apply a propose_zone_refill proposal onto a new board revision."""
+        from boardproof import zone_refill
+
+        result = zone_refill.confirm_zone_refill(pcb_path, revision_token)
+        output = result.get("output_pcb")
+        return {**result, "pcb_path": output, "source_pcb": pcb_path} if isinstance(output, str) else result
+
+    mcp.add_tool(
+        propose_zone_refill,
+        description=(
+            "Dry run of storing a fresh zone fill: lists every copper zone (uuid, name, net, intended_layers, "
+            "stored_layers) whose fill the confirm would recompute with kicad-cli and store in a new board revision; "
+            "writes nothing and returns a revision_token. A board without copper zones returns nothing_to_do, copper zones "
+            "sharing a uuid return blocked. Use it "
+            "before reading the stored fill (zone fill pieces, cut-off zone areas, ground copper paths) or exporting "
+            "for fabrication when verify_board's stored_fill.comparison is not matches."
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        confirm_zone_refill,
+        description=(
+            "Apply a propose_zone_refill proposal: kicad-cli refills every zone of a scratch copy, and only each "
+            "copper zone's filled_polygon nodes and its fill node (with KiCad's filled flag) are carried by zone uuid "
+            "into a NEW board revision. The revision is reloaded from disk and checked: with the filled_polygon nodes "
+            "and the zones' filled flag removed it equals the original, and its stored fill matches a second refill by "
+            "the same kicad-cli on every intended layer of every copper zone (verify_board's tolerance). That second "
+            "check catches copy errors (a wrong uuid, a wrong layer, a missing zone); it is not an independent check "
+            "of KiCad's fill. A failed or timed-out refill, a zone left without fill (named by uuid, net and layers), "
+            "copper zones sharing a uuid, or any mismatch returns a failure and writes nothing. A board changed since "
+            "the proposal is refused. The revision_token is single use. This is not a "
+            "routing or done claim: only a verify_board PASS on the new revision may be reported as routed or done. "
+            + write_layer.LOCK_SENTENCE
+        ),
+        annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    )
     return [
+        "propose_zone_refill",
+        "confirm_zone_refill",
         "query_board_window",
         "propose_track_window_clear",
         "propose_track_end_moves",

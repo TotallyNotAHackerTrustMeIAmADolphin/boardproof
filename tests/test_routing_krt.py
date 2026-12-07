@@ -734,7 +734,9 @@ def test_no_new_tools_only_a_backend_parameter():
     propose/confirm pair, not a parallel `propose_route_with_kicad_routing_tools`
     tool family. `diagnose_placement_congestion` (ticket 11) is a genuinely
     separate diagnostic capability, not a routing-backend variant, so its
-    addition doesn't violate what this test guards."""
+    addition doesn't violate what this test guards; nor does the
+    `propose_zone_refill` / `confirm_zone_refill` pair (issue 384), a separate
+    zone-fill capability."""
     mcp = MCPServer("test")
     names = routing_toolset.build(mcp)
     assert set(names) == {
@@ -752,6 +754,8 @@ def test_no_new_tools_only_a_backend_parameter():
         "propose_track_end_moves",
         "confirm_track_edit",
         "query_board_window",
+        "propose_zone_refill",
+        "confirm_zone_refill",
     }
 
 
