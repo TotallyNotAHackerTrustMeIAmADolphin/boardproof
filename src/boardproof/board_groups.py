@@ -38,6 +38,7 @@ def resolve(root: Any) -> list[dict]:
             if uid:
                 kinds[uid] = node.name
     footprints = {raw_geometry.direct_uuid(f): f for f in _top(root, "footprint")}
+    zones = {raw_geometry.direct_uuid(z): z for z in _top(root, "zone")}
     group_ids = {raw_geometry.direct_uuid(g) for g in _top(root, "group")}
     groups = []
     for g in _top(root, "group"):
@@ -54,6 +55,7 @@ def resolve(root: Any) -> list[dict]:
                 "node": g,
                 "members": len(uuids),
                 "footprint_nodes": [footprints[u] for u in uuids if u in footprints],
+                "zone_nodes": [zones[u] for u in uuids if u in zones],
                 "nested_groups": [u for u in uuids if u in group_ids],
                 "other_members": other,
                 "unresolved": [u for u in uuids if u not in kinds],
