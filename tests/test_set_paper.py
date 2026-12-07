@@ -81,6 +81,20 @@ def _files(proj: Path) -> dict[str, Path]:
     return {"root": proj / "demo.kicad_sch", "sensors": proj / "sensors.kicad_sch", "deep": proj / "sub" / "deep.kicad_sch"}
 
 
+def test_the_erc_scope_is_the_project_with_root_sch_and_sheet_alone_without_a_project(proj, tmp_path):
+    """Issue 393: a sheet checked alone does not present its ERC count as the project's."""
+    with_root = _set(_files(proj)["deep"], [{"size": "A3"}], root_sch=str(_files(proj)["root"]), dry_run=True)
+    assert with_root["ok"] is True and with_root["erc"]["scope"] == "project", with_root
+    alone = tmp_path / "alone"
+    alone.mkdir()
+    shutil.copy(_files(proj)["sensors"], alone / "sensors.kicad_sch")
+    result = _set(alone / "sensors.kicad_sch", [{"size": "A3"}], dry_run=True)
+    assert result["ok"] is True and result["standalone_sheet"] is True, result
+    assert result["erc"]["scope"] == "sheet_alone" and "root_sch" in result["erc"]["note"]
+    found = _set(_files(proj)["deep"], [{"size": "A3"}], dry_run=True)  # discovery finds the one project
+    assert found["ok"] is True and found["erc"]["scope"] == "project", found
+
+
 def _snapshot(proj: Path) -> dict:
     return {str(p.relative_to(proj)): p.read_bytes() for p in proj.rglob("*") if p.is_file()}
 

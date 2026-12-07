@@ -232,6 +232,32 @@ def test_a_sub_sheet_alone_is_edited_through_sch_path(proj):
     assert changed == [str(Path("sub") / "deep.kicad_sch")]
 
 
+def test_with_root_sch_the_erc_of_a_sub_sheet_edit_is_the_projects(proj):
+    """Issue 393: the ERC a sub-sheet edit reports is counted on the project from its root."""
+    files = _sheet_files(proj)
+    result = _set(files["deep"], [{"title": "Deep sheet"}], root_sch=str(files["root"]), dry_run=True)
+    assert result["ok"] is True, result
+    assert result["erc"]["scope"] == "project" and "standalone_sheet" not in result
+
+
+def test_a_sheet_alone_labels_its_erc_as_counted_on_that_sheet_alone(proj, tmp_path):
+    """Issue 393: a sheet no project reaches is checked alone; its ERC is not presented as the project's."""
+    alone = tmp_path / "alone"
+    alone.mkdir()
+    shutil.copy(_sheet_files(proj)["sensors"], alone / "sensors.kicad_sch")
+    result = _set(alone / "sensors.kicad_sch", [{"title": "Alone"}], dry_run=True)
+    assert result["ok"] is True and result["standalone_sheet"] is True, result
+    assert result["erc"]["scope"] == "sheet_alone"
+    assert "root_sch" in result["erc"]["note"] and "cannot tell which sheet is the project root" in result["erc"]["note"]
+
+
+def test_a_sub_sheet_in_a_subfolder_finds_its_one_project_without_root_sch(proj):
+    """Issue 393: project discovery finds the one project holding sub/deep.kicad_sch, so the ERC is the project's."""
+    result = _set(_sheet_files(proj)["deep"], [{"title": "Deep sheet"}], dry_run=True)
+    assert result["ok"] is True and "standalone_sheet" not in result, result
+    assert result["erc"]["scope"] == "project"
+
+
 def test_the_sheet_key_is_found_from_the_project_folder_and_from_the_sheet_path_folder(proj):
     files = _sheet_files(proj)
     assert _set(files["deep"], [{"sheet": "deep.kicad_sch", "title": "A"}], root_sch=str(files["root"]))["written"] is True

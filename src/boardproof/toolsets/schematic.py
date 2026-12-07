@@ -2904,7 +2904,9 @@ def build(mcp: MCPServer) -> list[str]:
         unchanged fields), count, connectivity (nets before and after), erc (violation counts before and
         after), warnings, note and written. dry_run true computes and returns everything and writes nothing.
         A call that asks for what is already there writes nothing. root_sch names the project's root sheet
-        when sch_path is a sub-sheet and its folder holds several projects.
+        when sch_path is a sub-sheet and its folder holds several projects. erc.scope is project, or
+        sheet_alone when no project root reaches the sheet (standalone_sheet): that count is the sheet
+        alone, not the project's ERC; pass root_sch for the project's.
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
@@ -2951,7 +2953,9 @@ def build(mcp: MCPServer) -> list[str]:
         (nothing written). Each written file is reloaded and compared before it replaces the original; if one
         sheet fails, the sheets already written are restored. A call that asks for the paper already there
         writes nothing. Objects are not moved. root_sch names the project's root sheet when sch_path is a
-        sub-sheet and its folder holds several projects.
+        sub-sheet and its folder holds several projects. erc.scope is project, or sheet_alone when no project
+        root reaches the sheet (standalone_sheet): that count is the sheet alone, not the project's ERC; pass
+        root_sch for the project's.
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
@@ -3560,7 +3564,9 @@ def build(mcp: MCPServer) -> list[str]:
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file it would
         write; close the file in KiCad, then retry. root_sch names the project's root sheet when sch_path is a
-        sub-sheet and its folder holds several projects.
+        sub-sheet and its folder holds several projects. erc.scope is project, or sheet_alone when no project
+        root reaches the sheet (standalone_sheet; erc.note says why): that count is the sheet alone, not the
+        project's ERC; pass root_sch for the project's.
 
         Returns refreshed (per library symbol: placed_symbols and per placed symbol the pins moved, changed and
         added), unchanged, skipped, lib_name_symbols_left, count, erc, connectivity and written.

@@ -363,6 +363,7 @@ class Sheet:
         self.nets_before = nets_before  # callable -> kicad-cli's netlist of the project before the change (memoised)
         self.erc_for = erc_for  # callable(tree or None) -> kicad-cli's ERC census of the project with that sheet tree (None: as it is on disk)
         self.tree: sheet_tree.SheetTree | None = None  # the sheet tree the call checks connectivity in (set by ``_run``)
+        self.standalone = ""  # why the sheet is checked alone, "" in its project (set by ``_run``, issue 393)
         self.symbols = _kids(root, "symbol")
         self.wires = _kids(root, "wire")
         self.junctions = _kids(root, "junction")
@@ -909,21 +910,23 @@ def _expected_verify(new: SExp):
     return verify
 
 
-def _tree_for(path: Path, root_sch: str | None) -> tuple[sheet_tree.SheetTree, bool]:
+def _tree_for(path: Path, root_sch: str | None) -> tuple[sheet_tree.SheetTree, str]:
     """The sheet tree to check connectivity in: the project's, or the sheet alone when it is no
-    part of one (a new sheet no sheet symbol points at yet, or a folder without a project)."""
+    part of one (a new sheet no sheet symbol points at yet, or no project root is found for it).
+    The second value is "" for the project, else why the sheet is checked alone (truthy)."""
     try:
         root = sheet_authoring.find_root(path, root_sch)
-    except SheetAuthoringError:
+    except SheetAuthoringError as exc:
         if root_sch:
             raise
-        root = path
+        # issue 393: no project root found, so the sheet is checked alone and its ERC is not the project's
+        return sheet_authoring._require_tree(path), str(exc)
     tree = sheet_authoring._require_tree(root)
     if path.resolve() in {f.resolve() for f in tree.files}:
-        return tree, False
+        return tree, ""
     if root_sch:
         raise SheetAuthoringError("parent_not_in_tree", f"{path.name} is not reached from the root sheet {Path(root_sch).name}", **tree.report())
-    return sheet_authoring._require_tree(path), True
+    return sheet_authoring._require_tree(path), f"{path.name} is not reached from the project root {root.name}"
 
 
 def run(path: str, root_sch: str | None, mutate, *, allow_connectivity_change: bool, dry_run: bool) -> dict[str, Any]:
@@ -980,6 +983,7 @@ def _run(path: Path, root_sch: str | None, mutate, allow: bool, dry_run: bool) -
 
     sheet_index = Sheet(new, nets_before, erc_for)
     sheet_index.tree = tree
+    sheet_index.standalone = standalone
     try:
         outcome: Outcome = mutate(sheet_index, new)
     except write_layer.NonFiniteNumberError as exc:  # NaN or inf; the tree is a scratch copy, nothing is written yet

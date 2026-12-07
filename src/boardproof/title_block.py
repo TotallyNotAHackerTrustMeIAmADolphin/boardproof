@@ -277,6 +277,21 @@ def _scratch_project(tree: sheet_tree.SheetTree, replacements: dict[Path, SExp],
     return root
 
 
+def erc_scope(standalone: str) -> dict[str, Any]:
+    """The scope an ERC count was taken on (issue 393): a sheet checked alone is not the project, so its count
+    is labelled, says why (``standalone`` is ``_tree_for``'s reason) and is never shown as the project's ERC."""
+    if not standalone:
+        return {"scope": "project"}
+    return {"scope": "sheet_alone",
+            "note": f"counted on this sheet alone ({standalone}); a sub-sheet alone shows violations the project does not have. "
+                    "Pass root_sch (the project's root sheet) for the project's ERC."}
+
+
+def erc_report(erc_before: Counter, erc_after: Counter, standalone: str) -> dict[str, Any]:
+    """The ERC counts of a sheet edit with their scope."""
+    return {"violations_before": sum(erc_before.values()), "violations_after": sum(erc_after.values()), **erc_scope(standalone)}
+
+
 def _check_netlist_follows(tree: sheet_tree.SheetTree, expected: dict[Path, Fields], blocks: list[tuple[str, Fields]]) -> None:
     """Every sheet instance of the staged netlist shows a title block some file of that name has (after the
     edit), and every edited sheet shows exactly the asked block."""
@@ -338,7 +353,7 @@ def _run(path: Path, items: Any, root_sch: str | None, dry_run: Any) -> dict[str
         return _locked(tree, standalone, checked, warnings, dry_run)
 
 
-def _locked(tree: sheet_tree.SheetTree, standalone: bool, checked: list[dict], warnings: list[dict], dry_run: bool) -> dict[str, Any]:
+def _locked(tree: sheet_tree.SheetTree, standalone: str, checked: list[dict], warnings: list[dict], dry_run: bool) -> dict[str, Any]:
     originals: dict[Path, SExp] = {}
     staged: dict[Path, SExp] = {}
     before_fields: dict[Path, Fields] = {}
@@ -398,7 +413,7 @@ def _locked(tree: sheet_tree.SheetTree, standalone: bool, checked: list[dict], w
         raise SheetAuthoringError("write_not_verified", f"check erc_unchanged: kicad-cli's ERC of the result differs from before ({dict(erc_before)} -> {dict(erc_after)}); nothing was written",
                                   check="erc_unchanged")
     result["connectivity"] = {"nets_before": len(nets_before), "nets_after": len(nets_after), "changed": False}
-    result["erc"] = {"violations_before": sum(erc_before.values()), "violations_after": sum(erc_after.values())}
+    result["erc"] = erc_report(erc_before, erc_after, standalone)
     if dry_run:
         return result
     written: list[Path] = []

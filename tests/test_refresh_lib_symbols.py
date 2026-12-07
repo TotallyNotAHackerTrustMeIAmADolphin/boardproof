@@ -496,6 +496,23 @@ def test_the_erc_report_lists_what_dropped(sheet):
     assert out["erc"]["decreased"] == {"lib_symbol_mismatch/warning": 2} and out["erc"]["total_before"] == out["erc"]["total_after"] + 2
 
 
+def test_the_erc_scope_is_the_project_with_root_sch(sheet):
+    """Issue 393: the ERC counts are labelled with the scope they were counted on."""
+    _set_library(_project(sheet), _part(P1, _pin("2", "B", 0, -5.08, 90)), OTHER, DUAL)
+    out = _refresh(sheet, dry_run=True, root_sch=str(sheet))
+    assert out["ok"] is True and out["erc"]["scope"] == "project", out
+
+
+def test_a_sheet_no_project_reaches_labels_its_erc_sheet_alone_with_the_reason(sheet):
+    """Issue 393: with no project file the sheet is checked alone; the ERC says so, why, and names root_sch."""
+    _set_library(_project(sheet), _part(P1, _pin("2", "B", 0, -5.08, 90)), OTHER, DUAL)
+    sheet.with_suffix(".kicad_pro").unlink()  # the test's copy: no project file, so no root is found
+    out = _refresh(sheet, dry_run=True)
+    assert out["ok"] is True and out["standalone_sheet"] is True, out
+    assert out["erc"]["scope"] == "sheet_alone"
+    assert "root_sch" in out["erc"]["note"] and "cannot tell which sheet is the project root" in out["erc"]["note"]
+
+
 def test_the_same_symbol_embedded_twice_is_refused(sheet):
     root = _root(sheet)
     table = _kids(root, "lib_symbols")[0]

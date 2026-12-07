@@ -206,7 +206,7 @@ def _run(path: Path, items: Any, root_sch: str | None, dry_run: Any) -> dict[str
         return _locked(tree, standalone, checked, dry_run)
 
 
-def _locked(tree: sheet_tree.SheetTree, standalone: bool, checked: list[dict], dry_run: bool) -> dict[str, Any]:
+def _locked(tree: sheet_tree.SheetTree, standalone: str, checked: list[dict], dry_run: bool) -> dict[str, Any]:
     originals: dict[Path, SExp] = {}
     staged: dict[Path, SExp] = {}
     expected: dict[Path, tuple[float, float]] = {}
@@ -268,7 +268,7 @@ def _locked(tree: sheet_tree.SheetTree, standalone: bool, checked: list[dict], d
         raise SheetAuthoringError("write_not_verified", f"check erc_unchanged: kicad-cli's ERC of the result differs from before ({dict(erc_before)} -> {dict(erc_after)}); nothing was written",
                                   check="erc_unchanged")
     result["connectivity"] = {"nets_before": len(nets_before), "nets_after": len(nets_after), "changed": False}
-    result["erc"] = {"violations_before": sum(erc_before.values()), "violations_after": sum(erc_after.values())}
+    result["erc"] = title_block.erc_report(erc_before, erc_after, standalone)
     if dry_run:
         return result
     written: list[Path] = []

@@ -43,7 +43,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import kicad_cli, project_check, sheet_authoring, symbol_libs, write_layer
+from boardproof import kicad_cli, project_check, sheet_authoring, symbol_libs, title_block, write_layer
 from boardproof import sheet_editing as se
 from boardproof.sheet_authoring import SheetAuthoringError
 
@@ -288,7 +288,8 @@ def refresh(path: str, lib_ids: Any, root_sch: str | None, *, allow_connectivity
         gone_erc = {f"{t}/{sev}": erc_before[(t, sev)] - erc_after[(t, sev)] for (t, sev) in erc_before if erc_before[(t, sev)] > erc_after[(t, sev)]}
         outcome.report["erc"] = {"library_problems": problems_before, "total_before": sum(erc_before.values()), "total_after": sum(erc_after.values()), "increased": grew, "decreased": gone_erc,
                                  "lib_symbol_mismatch_before": sum(n for (t, _s), n in erc_before.items() if t == "lib_symbol_mismatch"),
-                                 "lib_symbol_mismatch_after": sum(n for (t, _s), n in erc_after.items() if t == "lib_symbol_mismatch")}
+                                 "lib_symbol_mismatch_after": sum(n for (t, _s), n in erc_after.items() if t == "lib_symbol_mismatch"),
+                                 **title_block.erc_scope(sheet.standalone)}
         if grew and not allow_connectivity_change:
             raise SheetAuthoringError(
                 "erc_changed", f"the refresh would add ERC violations ({grew}); nothing was written. Check them (a new pin that is not connected is one), "
