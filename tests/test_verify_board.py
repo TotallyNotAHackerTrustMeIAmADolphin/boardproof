@@ -183,7 +183,8 @@ def test_clean_runs_without_a_pinned_baseline_are_incomplete_and_carry_the_snaps
 
     assert result["verdict"] == "INCOMPLETE"
     assert any("not pinned" in reason for reason in result["incomplete_reasons"])
-    assert "rule_severities" in result["baseline_snapshot"]
+    # Digests only (issue 391): the pinned keys and the rules text stay in the baseline file.
+    assert set(result["baseline_snapshot"]) == {"dru_sha256", "rules_digest"}
 
 
 def test_a_check_silently_added_to_ignored_checks_is_incomplete() -> None:

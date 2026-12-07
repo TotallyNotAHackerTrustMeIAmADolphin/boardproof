@@ -73,7 +73,7 @@ def _comparison(result: dict) -> dict:
 
 
 def _states(result: dict) -> list[str]:
-    return [z["comparison"] for z in _comparison(result)["zones"]]
+    return [z["comparison"] for z in result["stored_fill"]["zones"]]
 
 
 # --- the acceptance: fixture 3 stale, fixture 2 none, a correct board matches -----------------
@@ -93,7 +93,8 @@ def test_fixture_3_a_zone_moved_without_a_refill_is_stale(tmp_path: Path) -> Non
 
     assert _comparison(result)["status"] == "stale"
     assert _states(result) == ["stale"]
-    zone = _comparison(result)["zones"][0]
+    zone = result["stored_fill"]["zones"][0]
+    assert "zones" not in _comparison(result)  # one zone list only (issue 391)
     assert any("F.Cu" in d for d in zone["differences"])
     stale = [n for n in result["notes"] if "is stale" in n]
     assert len(stale) == 1 and stale[0].startswith("stored fill:")
@@ -275,7 +276,7 @@ def test_f2_a_refill_that_drops_a_stored_layer_is_stale(tmp_path: Path) -> None:
         drc=_drc, refill=drop_fill,
     )
     assert _states(result) == ["stale"]
-    assert any("fill stored, none after the refill" in d for d in _comparison(result)["zones"][0]["differences"])
+    assert any("fill stored, none after the refill" in d for d in result["stored_fill"]["zones"][0]["differences"])
 
 
 @pytest.mark.parametrize(

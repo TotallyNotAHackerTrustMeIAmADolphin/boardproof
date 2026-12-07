@@ -92,8 +92,8 @@ def build_server() -> MCPServer:
         baseline_path: the baseline_path from pin_rule_baseline (preferred), or baseline: a pinned
         rules dict. Pass exactly one; both at once are refused. Without either the verdict is INCOMPLETE,
         because rule weakening (.kicad_dru severity ignore, rule_severities) would go unseen. A missing,
-        unreadable, malformed or edited baseline file is INCOMPLETE. baseline_snapshot names the
-        current rules by their digests (dru_sha256, rules_digest), never the .kicad_dru text.
+        unreadable, malformed or edited baseline file is INCOMPLETE. baseline_snapshot holds only the
+        current rules' digests (dru_sha256, rules_digest); the pinned keys and text stay in the file.
         FAIL takes precedence over INCOMPLETE. incomplete_reasons say why a verdict is
         INCOMPLETE. notes are informational hints (e.g. the units of one part disagree on DNP):
         they are never reasons and never change the verdict, so a note neither doubts a PASS
@@ -101,7 +101,8 @@ def build_server() -> MCPServer:
         The verdict grades the board after a refill in a scratch copy, not the fill stored in the
         file: a PASS never means the stored fill is correct. stored_fill (and a note starting
         "stored fill:") reports zones whose file holds no fill copper on an intended layer.
-        stored_fill.comparison compares the stored fill with a fresh refill per zone: matches or
+        stored_fill.comparison sums up, and each zone in stored_fill.zones carries, the comparison of
+        the stored fill with a fresh refill (zone field comparison): matches or
         stale (within the tolerance it states, with what it did not check). A stale zone is a
         note too: it never changes the verdict. The statement about the stored fill holds only when
         the comparison ran: stored_fill.comparison.status partly_compared or not_compared means some

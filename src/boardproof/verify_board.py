@@ -1021,16 +1021,14 @@ def _zone_nodes(root: Any) -> dict[str, Any]:
     return out
 
 
-def _comparison_summary(
-    status: str, zones: list[dict[str, Any]], reason: str | None = None
-) -> dict[str, Any]:
+def _comparison_summary(status: str, reason: str | None = None) -> dict[str, Any]:
+    # No zone list here: each zone of stored_fill["zones"] carries its own comparison (issue 391).
     return {
         "status": status,
         "reason": reason,
         "tolerance": FILL_COMPARISON_TOLERANCE,
         "verdict_effect": FILL_COMPARISON_VERDICT_EFFECT,
         "not_checked": list(FILL_COMPARISON_NOT_CHECKED),
-        "zones": zones,
     }
 
 
@@ -1054,16 +1052,16 @@ def stored_fill_comparison(
     ``not_compared`` (no refill available or it failed; ``reason`` says why). Never raises."""
     zones = stored_fill.get("zones", [])
     if stored_fill.get("status") == "unreadable":
-        return _comparison_summary("not_compared", [], "the stored fill could not be read")
+        return _comparison_summary("not_compared", "the stored fill could not be read")
     if not zones:
-        return _comparison_summary("no_copper_zones", [], "the board has no copper zone")
+        return _comparison_summary("no_copper_zones", "the board has no copper zone")
     for zone in zones:
         zone["comparison"] = "none" if not zone["filled_layers"] else "not_compared"
         zone["differences"] = []
     if not _fill_stored(stored_fill):
         return _summarise(zones)  # nothing stored, so no refill is needed
     if refill is None:
-        return _comparison_summary("not_compared", zones, "no refill was run (none supplied)")
+        return _comparison_summary("not_compared", "no refill was run (none supplied)")
     try:
         with _graded_copy(pcb_path) as scratch:
             refill(scratch)
@@ -1082,7 +1080,7 @@ def stored_fill_comparison(
             zone["comparison"] = "none" if not zone["filled_layers"] else "not_compared"
             zone["differences"] = []
         reason = f"the refill or the comparison failed ({type(exc).__name__}: {exc})"
-        return _comparison_summary("not_compared", zones, reason)
+        return _comparison_summary("not_compared", reason)
     return _summarise(zones)
 
 
@@ -1094,7 +1092,7 @@ def _summarise(zones: list[dict[str, Any]]) -> dict[str, Any]:
         status = "matches"
     else:
         status = "partly_compared"
-    return _comparison_summary(status, zones)
+    return _comparison_summary(status)
 
 
 def _stale_note(zone: dict[str, Any]) -> str:
@@ -1312,7 +1310,7 @@ def _verify_board(
     if refill is not None:
         refill = progress.timed("refill to compare the stored fill", refill)
     stored_fill["comparison"] = stored_fill_comparison(pcb_path, stored_fill, refill)
-    notes.extend(_stale_note(z) for z in stored_fill["comparison"]["zones"] if z.get("comparison") == "stale")
+    notes.extend(_stale_note(z) for z in stored_fill["zones"] if z.get("comparison") == "stale")
 
     reports: list[dict] = []
     try:
@@ -1417,8 +1415,8 @@ def _verify_board(
         "incomplete_reasons": incomplete_reasons,
         "notes": notes,
         "parity": {"status": parity, "reason": parity_reason},
-        # Named by digests, never the rules text (issue 363): the pinned file holds the text.
-        "baseline_snapshot": {**current, "rules_digest": rules_digest(current)},
+        # Digests only (issues 363, 391): the pinned file holds the keys and the text.
+        "baseline_snapshot": {"dru_sha256": current["dru_sha256"], "rules_digest": rules_digest(current)},
         "rule_changes": rule_changes,
         "stored_fill": stored_fill,
         "progress": progress.record,
