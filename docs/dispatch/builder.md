@@ -78,11 +78,12 @@ everything below and over the plugin's definition. The playbook is
 - While working: your targeted tests plus `tests/test_ratchets.py`.
 - A change to a function's signature runs every test file that replaces that function, found by
   name alone (a same-named function elsewhere only adds files): `grep -rnE "setattr\(.*[\"'.]<name>[\"']" tests/`.
-- At the end: the batch gate, `python <worktree>/scripts/batch_gate.py`, on a clean committed
+- At the end: no batch gate (owner rule of 2026-12-07); the targeted tests above, the lint gate and
+  the hand-back check. Only when your prompt orders a gate: `python <worktree>/scripts/batch_gate.py`, on a clean committed
   tree. It runs the full suite and the linter with all the worktree checks, takes about 43 minutes
   (longer than the Bash tool's 600 s limit) and ends with `BATCH GATE <sha7>: GREEN|RED (...)`.
   1. Commit all your work before you start the gate (the Answer is an issue comment, not a file).
-     The verdict goes in your final message only, and the sha you hand back is the gated sha.
+     The verdict goes in your final message only, and the sha you hand back is the gated sha when a gate ran.
   2. Start `timeout 10800 python <worktree>/scripts/batch_gate.py` with the Bash tool's
      `run_in_background: true`, with `KICAD_ROUTING_TOOLS_PATH` set as your prompt says (without it
      the gate is RED); the harness notifies you when it exits. `timeout 10800` (180 minutes) makes
@@ -109,8 +110,8 @@ everything below and over the plugin's definition. The playbook is
 - Order before hand-back: (1) finish the fixes, (2) merge local `main` into your ticket branch
   (`git merge main`, no rebase, no force; this is allowed and counts as the prompt's merge
   instruction, merging into `main` stays forbidden), (3) rerun the targeted tests on the merged tree,
-  (4) the batch gate where one applies, on a clean tree, (5) hand back the head sha, which is the
-  gated sha.
+  (4) the batch gate only when your prompt orders one (owner rule of 2026-12-07), on a clean tree,
+  (5) hand back the head sha (the gated sha when a gate ran).
 - Do not merge into `main` or touch `main`. Push only your own branch, `git push -u origin
   ticket-<n>`, as often as you commit: the plugin's hand-back gate refuses a branch with no upstream
   or with unpushed commits (CLAUDE.md P12). Never push `main`, never force-push and never delete

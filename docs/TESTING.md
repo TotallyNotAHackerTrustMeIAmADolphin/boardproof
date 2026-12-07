@@ -106,7 +106,7 @@ The v1 fixture (`tests/fixtures/golden_attiny1616_board/`) stays as a regression
 
 ## Test suite
 
-**When the full suite is required (owner decision 2026-10-29).** A change that only moves files, changes docs, or changes comments or docstrings gets a review plus targeted tests: the link test, the ratchets, the lint gate and every test file that names a changed path. The full suite is required for any change to behaviour, to tool text an LLM reads, or to pins or protocols, and once at each milestone (for example an export, which runs its own gate). Never run the full suite twice for one logical change. Edits to critical-class text (`CLAUDE.md`, `docs/CONTEXT.md`, `.claude/skills/**`, tool descriptions) are not "docs" for this purpose and need the full suite.
+**When the full suite is required (owner decision 2026-12-07, replacing that of 2026-10-29).** Every ticket gets a review plus targeted tests: the link test, the ratchets, the lint gate, every test file that names a changed path, every test file that replaces a changed function (found by name with `grep -rnE "setattr\(.*[\"'.]<name>[\"']" tests/`), and the tool-registry and description-wording tests when tool text changes. The full suite and the batch gate run only at a milestone (for example an export) or when the coordinator schedules one on `main`, never per ticket. Never run the full suite twice for one logical change.
 
 Several thousand tests; no document states a count, because a typed figure goes stale (one did, by more than half), and `tests/test_issue9_followups.py` fails on one. `python -m pytest --collect-only -q -m "not network"` prints the current count. These layers test code, not boards:
 
