@@ -54,6 +54,8 @@ RESULT_WORDS = frozenset(
      "board_rule_ambiguous",
      # issue 298: confirm_track_edit's success word; a fixed literal
      "edited",
+     # issue 295: confirm_track_widening's success word; a fixed literal
+     "widened",
      # issue 326: two more pcb_check_manufacturability verdicts
      "board_rule_zero", "not_compared",
      # issue 360: report_measured_clearances' per-pair words; fixed literals

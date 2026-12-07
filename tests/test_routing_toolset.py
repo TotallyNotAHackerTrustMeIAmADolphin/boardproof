@@ -57,6 +57,8 @@ def test_build_registers_expected_tools():
         "query_board_window",
         "propose_zone_refill",
         "confirm_zone_refill",
+        "propose_track_widening",
+        "confirm_track_widening",
     }
 
 

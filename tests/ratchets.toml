@@ -2566,3 +2566,30 @@ kind = "write_text"
 count = 1
 use = "stub"
 note = "Issue 363: test-local .kicad_dru texts under tmp_path (the tolerated exception of P2), the rules file a pinned baseline file records; kicad_tools has no .kicad_dru writer."
+
+[writing_tool.confirm_track_widening]
+self_check = "reload-verify"
+proof = [
+    "tests/test_track_widening.py::test_self_check_fires_on_a_stray_change",
+    "tests/test_track_widening.py::test_self_check_fires_on_a_width_the_copper_check_rejects",
+    "tests/test_track_widening.py::test_self_check_fires_on_a_new_drc_error",
+]
+note = "Issue 295; reload compares the copy with the source node by node (track_edit's comparison): only the planned width tokens changed, each to its planned value; check_changed_copper on the widened uuids must be clean, and a kicad-cli DRC run on the copy must show no error-level violation (type and items) the source's DRC lacks."
+
+[read_only_tool_writes.propose_track_widening]
+reason = "Issue 295: tries candidate widths on a scratch copy of the project (checkpoint.copy_project into a temporary directory beside the output directory, widths set through write_layer.save, the parse check's own copies) and runs check_changed_copper there; the caller's board is only read (tests/test_track_widening.py::test_free_space_widens_to_the_target_and_the_revision_holds_it)."
+reaches = [
+    "checkpoint.py | copy_project | shutil.copytree",
+    "write_layer.py | _commit | os.replace",
+    "write_layer.py | _write_temp | open",
+    "write_layer.py | parse_check | shutil.copyfile",
+    "write_layer.py | _check_sub_sheets | shutil.copyfile",
+]
+
+[[test_kicad_write]]
+file = "test_track_widening.py"
+function = "test_a_custom_width_rule_on_the_net_leaves_the_segment_not_checked"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "Issue 295: a test-local .kicad_dru under tmp_path (the tolerated exception of P2) with one track_width rule on the net, so the widening must leave the segment not_checked. The write layer has no .kicad_dru kind."

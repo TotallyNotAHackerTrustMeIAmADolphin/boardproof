@@ -343,7 +343,7 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import board_window as _board_window, dangling_copper as _dangling_copper, raw_geometry, track_edit as _track_edit, track_merge as _track_merge, write_layer
+from boardproof import board_window as _board_window, dangling_copper as _dangling_copper, raw_geometry, track_edit as _track_edit, track_merge as _track_merge, track_widening as _track_widening, write_layer
 from boardproof.routers import kicad_routing_tools as krt_backend
 
 ROUTING_BACKENDS = ("freerouting", "kicad_routing_tools")
@@ -3313,6 +3313,55 @@ def build(mcp: MCPServer) -> list[str]:
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
+
+    def propose_track_widening(pcb_path: str, nets: list[str], target_width_mm: float, step_mm: float = 0.05,
+                               output_dir: str | None = None) -> dict:
+        """Dry run: the width each track segment of the chosen nets would get."""
+        return _track_widening.propose_track_widening(pcb_path, nets, target_width_mm, step_mm, output_dir)
+
+    def confirm_track_widening(pcb_path: str, revision_token: str) -> dict:
+        """Apply a propose_track_widening proposal onto a new board revision."""
+        result = _track_widening.confirm_track_widening(pcb_path, revision_token)
+        output = result.get("output_pcb")
+        return {**result, "pcb_path": output, "source_pcb": pcb_path} if isinstance(output, str) else result
+
+    mcp.add_tool(
+        propose_track_widening,
+        description=(
+            "Dry run of widening every track segment of the nets named in `nets` (names or fnmatch patterns such as "
+            "\"+*V*\"); writes nothing and returns a revision_token. Per segment the width runs from target_width_mm "
+            "down in step_mm steps (default 0.05) to the current width, and the widest step at which the segment "
+            "clears every foreign track, arc, via, pad, stored zone fill and hole is kept; a segment is never "
+            "narrowed. The clearance per pair is resolved as KiCad does (a pad's own clearance, then .kicad_dru "
+            "clearance rules in file order, then the larger net-class clearance, never below the board minimum); a "
+            "neighbour of the same net class gets the net-class clearance, stricter than KiCad. Fail closed: a pair "
+            "a custom rule may change, a track_width rule that may match the net, any physical_clearance, "
+            "physical_hole_clearance, edge_clearance, diff_pair_gap, creepage or silk_clearance rule, or a segment "
+            "that already violates a clearance leaves the segment at its width, listed in kept with reason "
+            "not_checked (and the rule names) or the violation; a segment named in an error-level violation of the "
+            "board's kicad-cli DRC is kept with reason existing_drc_violation; locked segments and group members are "
+            "kept too. After the copper check settles, kicad-cli DRC runs on a scratch copy: a widened segment named "
+            "in an error-level violation the board did not have steps down one step until none is left (this also "
+            "covers board-edge clearance). The result carries gate: not_a_gate. This is not a routing or done "
+            "claim: only a verify_board PASS may be reported as routed or done."
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        confirm_track_widening,
+        description=(
+            "Apply a propose_track_widening proposal: writes a NEW board revision, reloaded from disk and compared "
+            "with the source (only the planned width tokens changed, each to its planned value), the widened "
+            "segments checked again against all foreign copper and holes, and a kicad-cli DRC run on the revision "
+            "compared with the source's (no error-level violation, keyed by type and item uuids, that the source lacks, and no widened segment named in a source error); a mismatch returns ok "
+            "false and writes nothing. A board changed since the proposal is refused. The "
+            "revision_token is single use. The result carries gate: not_a_gate. This is not a routing or done "
+            "claim: only a verify_board PASS on the new revision may be reported as routed or done. "
+            + write_layer.LOCK_SENTENCE
+        ),
+        annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    )
+
     def query_board_window(pcb_path: str, windows: list[dict], detail: bool = False) -> dict:
         """Read-only: the nets, tracks, arcs, vias and pads inside each window."""
         return _board_window.query_board_window(pcb_path, windows, detail)
@@ -3378,6 +3427,8 @@ def build(mcp: MCPServer) -> list[str]:
         "propose_zone_refill",
         "confirm_zone_refill",
         "query_board_window",
+        "propose_track_widening",
+        "confirm_track_widening",
         "propose_track_window_clear",
         "propose_track_end_moves",
         "confirm_track_edit",

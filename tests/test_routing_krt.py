@@ -736,7 +736,8 @@ def test_no_new_tools_only_a_backend_parameter():
     separate diagnostic capability, not a routing-backend variant, so its
     addition doesn't violate what this test guards; nor does the
     `propose_zone_refill` / `confirm_zone_refill` pair (issue 384), a separate
-    zone-fill capability."""
+    zone-fill capability, nor the
+    track-widening pair (issue 295)."""
     mcp = MCPServer("test")
     names = routing_toolset.build(mcp)
     assert set(names) == {
@@ -756,6 +757,8 @@ def test_no_new_tools_only_a_backend_parameter():
         "query_board_window",
         "propose_zone_refill",
         "confirm_zone_refill",
+        "propose_track_widening",
+        "confirm_track_widening",
     }
 
 

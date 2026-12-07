@@ -275,3 +275,19 @@ def test_the_wording_sweep_allows_a_case_file_phrase_for_its_own_tool_only(dummy
     _, _, wording = dummy_case_dir
     assert wording._CLAIM_WORD_ALLOWED[("t147_w", "t147 phrase")] == "why"
     assert ("t147_r", "t147 phrase") not in wording._CLAIM_WORD_ALLOWED
+
+
+_TOOLSET_MODULES = ("copilot", "diagnostics", "library", "manufacturing", "placement", "project",
+                    "routing", "schematic", "simulation", "sourcing", "verification")
+
+
+@pytest.mark.parametrize("name", _TOOLSET_MODULES)
+def test_build_returns_every_tool_it_registers(name):
+    """Kills: a tool registered with ``mcp.add_tool`` but missing from ``build``'s returned list
+    (issue 295: the track-widening pair), which the registry uses to load, unload and count."""
+    import asyncio
+    import importlib
+
+    mcp = MCPServer("t295")
+    returned = importlib.import_module(f"boardproof.toolsets.{name}").build(mcp)
+    assert set(returned) == {t.name for t in asyncio.run(mcp.list_tools())}
