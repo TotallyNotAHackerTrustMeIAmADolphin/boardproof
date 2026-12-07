@@ -53,6 +53,7 @@ def test_build_registers_expected_tools():
         "confirm_track_cleanup",
         "propose_track_window_clear",
         "propose_track_end_moves",
+        "propose_bundle_pitch",
         "confirm_track_edit",
         "query_board_window",
         "propose_zone_refill",

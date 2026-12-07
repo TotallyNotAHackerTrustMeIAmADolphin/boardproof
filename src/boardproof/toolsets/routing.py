@@ -343,7 +343,7 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import board_window as _board_window, dangling_copper as _dangling_copper, raw_geometry, track_edit as _track_edit, track_merge as _track_merge, track_widening as _track_widening, write_layer
+from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, dangling_copper as _dangling_copper, raw_geometry, track_edit as _track_edit, track_merge as _track_merge, track_widening as _track_widening, write_layer
 from boardproof.routers import kicad_routing_tools as krt_backend
 
 ROUTING_BACKENDS = ("freerouting", "kicad_routing_tools")
@@ -3232,8 +3232,12 @@ def build(mcp: MCPServer) -> list[str]:
         """Dry run: the track ends and vias each move would shift."""
         return _track_edit.propose_track_end_moves(pcb_path, moves, output_dir)
 
+    def propose_bundle_pitch(pcb_path: str, bundles: list[dict], output_dir: str | None = None) -> dict:
+        """Dry run: the member and joined track ends each bundle would shift onto its pitch."""
+        return _bundle_pitch.propose_bundle_pitch(pcb_path, bundles, output_dir)
+
     def confirm_track_edit(pcb_path: str, revision_token: str) -> dict:
-        """Apply a propose_track_window_clear or propose_track_end_moves proposal onto a new board revision."""
+        """Apply a propose_track_window_clear, propose_track_end_moves or propose_bundle_pitch proposal onto a new board revision."""
         result = _track_edit.confirm_track_edit(pcb_path, revision_token)
         output = result.get("output_pcb")
         return {**result, "pcb_path": output, "source_pcb": pcb_path} if isinstance(output, str) else result
@@ -3268,9 +3272,31 @@ def build(mcp: MCPServer) -> list[str]:
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
     mcp.add_tool(
+        propose_bundle_pitch,
+        description=(
+            "Dry run of setting a bundle pitch: pulls the parallel tracks of one bundle onto one even centre-to-centre "
+            "pitch; writes nothing to the board and returns a revision_token for confirm_track_edit. Each bundle "
+            "{layer, nets, member, pitch_mm} names a bundle that report_track_bundles (default parameters) finds on that "
+            "layer with exactly those nets and the member segment [[x, y], [x, y]] (its from and to as that report "
+            "lists them); use its "
+            "target_pitch_mm as pitch_mm. Each net must have one member segment there. The member with the smallest "
+            "offset stays; each other member moves sideways, both ends by one vector, so uuids stay. At each moved end, "
+            "every other segment end of the net on that layer is moved with it, so bends stay joined. The whole call is "
+            "refused when the bundle is not found exactly once, a via or arc of the net sits at a moved end, an item is "
+            "locked, an end would move twice or a segment would get zero length. Before a token is issued the edit is "
+            "written to a scratch copy and refused unless check_changed_copper on the moved tracks returns neither status error nor status incomplete, no "
+            "violation and no rule_dependent row (it reads the stored zone fill) and a kicad-cli DRC before and after "
+            "counts no more unconnected pairs on any net. A contact at a moved end other than a segment end, via or arc (an end "
+            "on a pad, a T-junction on a member's middle) is protected only by that per-net DRC proof. moved lists every end "
+            "with from and to. "
+            + _track_edit.FRAME_SENTENCE
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    mcp.add_tool(
         confirm_track_edit,
         description=(
-            "Apply a propose_track_window_clear or propose_track_end_moves proposal: writes a NEW board revision, "
+            "Apply a propose_track_window_clear, propose_track_end_moves or propose_bundle_pitch proposal: writes a NEW board revision, "
             "reloaded from disk and compared with the source (exactly the listed segments are gone, exactly the listed "
             "coordinates hold their targets, everything else is unchanged); a mismatch returns ok false and writes "
             "nothing. It runs no DRC. The revision_token is single use. This is not a routing or done claim: only a "
@@ -3431,6 +3457,7 @@ def build(mcp: MCPServer) -> list[str]:
         "confirm_track_widening",
         "propose_track_window_clear",
         "propose_track_end_moves",
+        "propose_bundle_pitch",
         "confirm_track_edit",
         "add_traces",
         "get_unrouted_nets",
