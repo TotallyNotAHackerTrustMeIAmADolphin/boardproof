@@ -421,6 +421,6 @@ def test_a_rename_to_a_new_net_gets_no_unconnected_allowance(monkeypatch) -> Non
 
     reports = {"src": report(1), "new": report(2)}
     monkeypatch.setattr(si, "_parse", lambda path: board("/OLD"))
-    monkeypatch.setattr(si.kicad_cli, "run_drc", lambda path: reports[str(path)])
+    monkeypatch.setattr(si.kicad_cli, "run_drc", lambda path, **_kw: reports[str(path)])
     problem, _ = si._drc_problem(Path("src"), Path("new"), board("/NEW"), set(), set(), {"/OLD": "/NEW"})
     assert problem is not None and problem[1] == "DRC unconnected /NEW", problem

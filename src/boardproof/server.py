@@ -430,15 +430,21 @@ def _register_layout_tools(mcp: MCPServer) -> None:
             "renetted and stale_nets_removed are always full; the optional detail=true lists everything. "
             + schematic_import.STALE_NETS_SENTENCE + " "
             + schematic_import.DRC_SENTENCE + " "
+            "time_limit_s limits each kicad-cli DRC run: default and minimum 900 s, maximum 3600 s; "
+            "a value outside is clamped and a note says so. "
             + _LAYOUT_ORDER
             + " "
             + write_layer.LOCK_SENTENCE
         ),
     )
-    def confirm_schematic_import(pcb_path: str, revision_token: str, detail: bool = False) -> dict:
+    def confirm_schematic_import(
+        pcb_path: str, revision_token: str, detail: bool = False, time_limit_s: int | None = None
+    ) -> dict:
         from boardproof import schematic_import
 
-        result = schematic_import.confirm_schematic_import(pcb_path, revision_token, detail=detail)
+        result = schematic_import.confirm_schematic_import(
+            pcb_path, revision_token, detail=detail, time_limit_s=time_limit_s
+        )
         return _as_revision(result, pcb_path)
 
     @mcp.tool(

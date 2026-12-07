@@ -1740,7 +1740,7 @@ def _build_inner(
         )
     write_layer.save_pcb(board, tmp_pcb)
     return {"pcb": tmp_pcb, "plan": plan, "before": before, "present": present, "before_facts": before_facts, "src": src, "sync": sync,
-            "swapped": swapped["kept"]}
+            "swapped": swapped["kept"], "timeout": entry.get("time_limit_s")}
 
 
 _PIN_TOKENS = ("pinfunction", "pintype")
@@ -2079,6 +2079,7 @@ def _drc_problem(
     net_map: dict[str, str] | None = None,
     *,
     parity: bool = False,
+    timeout: float | None = None,
 ) -> tuple[tuple[str, str, Any, Any] | None, list[dict]]:
     """The common check of issue 343, as ``(problem, excluded)``: a fresh kicad-cli DRC of the
     revision shows no error-level violation that the source does not have (compared by type and
@@ -2099,7 +2100,9 @@ def _drc_problem(
         found = report["violations"] + (report["schematic_parity"] if parity else [])
         return Counter((v["type"], frozenset(_item_uuids(v))) for v in found if v["severity"] == "error")
 
-    run = (lambda p: kicad_cli.run_drc(p, schematic_parity=True)) if parity else kicad_cli.run_drc
+    def run(p: Path) -> dict:
+        return kicad_cli.run_drc(p, schematic_parity=True, timeout=timeout) if parity else kicad_cli.run_drc(p, timeout=timeout)
+
     before, after = run(src), run(new)
     grown = errors(after) - errors(before)
     if grown:
@@ -2109,8 +2112,8 @@ def _drc_problem(
     excluded: list[dict] = []
     if labels:  # issue 359: kicad-cli's edges form a spanning tree, so a new break can hide behind an edge to a new pad
         with tempfile.TemporaryDirectory(dir=new.parent, prefix="existing_pads_") as d:
-            plain0 = _drc_without_pads(src, set(labels), Path(d) / "before")
-            plain1 = _drc_without_pads(new, set(labels), Path(d) / "after")
+            plain0 = _drc_without_pads(src, set(labels), Path(d) / "before", timeout)
+            plain1 = _drc_without_pads(new, set(labels), Path(d) / "after", timeout)
     else:
         plain0, plain1 = before, after
 
@@ -2145,7 +2148,7 @@ def _drc_problem(
     return None, excluded
 
 
-def _drc_without_pads(board: Path, pad_uuids: set[str], out_dir: Path) -> dict:
+def _drc_without_pads(board: Path, pad_uuids: set[str], out_dir: Path, timeout: float | None = None) -> dict:
     """kicad-cli DRC of a copy of ``board`` (saved through the write layer in ``out_dir``) whose pads in
     ``pad_uuids`` have no net, so its unconnected items per net join only the other pads (issue 359)."""
     root = _parse(board)
@@ -2156,7 +2159,7 @@ def _drc_without_pads(board: Path, pad_uuids: set[str], out_dir: Path) -> dict:
                 pad.children[:] = [c for c in pad.children if c.name != "net"]
     out_dir.mkdir()  # no project file: unconnected items do not depend on rules, and every severity is reported
     write_layer.save(root, out_dir / board.name)
-    return kicad_cli.run_drc(out_dir / board.name)
+    return kicad_cli.run_drc(out_dir / board.name, timeout=timeout)
 
 
 def _drop_net_numbers(root: Any) -> None:
@@ -2373,7 +2376,8 @@ def _verify_revision(tmp: Path, state: dict) -> dict:
         renetted = {(r["reference"], str(r["pad"])) for r in state["plan"]["renetted"] if r["board_net"] not in net_map}
         try:
             problem, excluded = _drc_problem(
-                state["src"], tmp_pcb, fresh, added, renetted, net_map, parity=bool(state["plan"]["swaps"])
+                state["src"], tmp_pcb, fresh, added, renetted, net_map, parity=bool(state["plan"]["swaps"]),
+                timeout=state.get("timeout"),
             )
         except Exception as exc:  # noqa: BLE001 - unreadable means refuse, never pass (P9)
             problem = (f"the DRC check could not be read: {exc}", "kicad-cli DRC", "a readable report", str(exc))
@@ -2414,12 +2418,17 @@ def confirm_schematic_import(
     footprint_dirs: Sequence[str | Path] | None = None,
     netlist_exporter: NetlistExporter | None = None,
     detail: bool = False,
+    time_limit_s: float | None = None,
 ) -> dict:
     """Apply a proposal: build the revision, reload it fresh, verify footprints,
     raw positions and every pad net against the kicad-cli netlist, then rename
     it into place. Any unresolved footprint fails the whole confirm and nothing
     is written. The token is consumed only by success, by detected source
-    drift or by a stale plan (the re-plan's hash differs); every other failure leaves it usable."""
+    drift or by a stale plan (the re-plan's hash differs); every other failure leaves it usable.
+    ``time_limit_s`` limits each kicad-cli DRC run, clamped as in verify_board (issue 399)."""
+    from boardproof.verify_board import time_limit
+
+    limit, limit_note = time_limit(time_limit_s)
     src = Path(pcb_path)
     entry, refused = _PENDING.claim(revision_token, src, drift_reason=_DRIFT)
     if refused:
@@ -2430,7 +2439,7 @@ def confirm_schematic_import(
     if problem:
         return {"status": "error", "reason": problem}
 
-    built = _build_revision(src, sch, entry, out_dir, footprint_dirs, netlist_exporter)
+    built = _build_revision(src, sch, {**entry, "time_limit_s": limit}, out_dir, footprint_dirs, netlist_exporter)
     if built["status"] != "built":
         if built.get("stale"):  # the proposal can no longer match: spend it, re-propose
             _PENDING.spend(revision_token)
@@ -2451,4 +2460,5 @@ def confirm_schematic_import(
             "footprints are staged, not placed; placement, rules and outline are separate steps. "
             "This is not a routing or done claim: only verify_board produces one."
         ),
+        **({"notes": [limit_note]} if limit_note else {}),
     }
