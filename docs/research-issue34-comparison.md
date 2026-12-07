@@ -73,3 +73,35 @@ a 0.06 mm track lying on a pad differently, which is unverified).
 2. F5 was measured through the `drc=` test seam. Getting a real kicad-cli report that hits the 499 cap needs a
    board with at least 499 clearance rows.
 3. kicad-cli runs in a German locale, so its descriptions are German. The F4b net name is unaffected.
+
+## Issue 396: the clean base and the missing rows
+
+Measured 2026-12-07 on `main` at `edd9772`, kicad-cli 10.0.7. The base is the new fixture
+`tests/fixtures/verify_pass_base/` (zone_obstacle plus six F.Cu tracks from `add_traces`, GND zone on F.Cu, fill
+stored by kicad-cli refill-and-save). Each fixture is a scratch copy with its own pinned rule baseline
+(`pin_baseline_file`), so these runs carry no "rules not pinned" reason. One `verify_board` run each, `parity="not_applicable"`,
+nothing re-run. Mutations went through the write layer (`load_pcb`, `add_trace`, `set_number`, node remove).
+
+| # | Mutation of the base | Board sha256 (12) | Verdict | Relevant raw findings | Expected | Result |
+|---|---|---|---|---|---|---|
+| F1 | none | c3cdb7e788e1 | PASS | 0 unconnected, 0 errors; `stored_fill` present, `comparison` matches | clean board: PASS | PASS |
+| B6 | none (control) | c3cdb7e788e1 | PASS | as F1 | PASS | PASS |
+| B1 | LED_ANODE segment (157.27,85.5)-(157.27,87.5) removed | 52ef38812b05 | FAIL | unconnected LED_ANODE: "Durchsteckpad 2 [LED_ANODE] von D1", track 7.77 mm; `comparison` stale | FAIL, net and pad named | PASS (pad named this time) |
+| B2 | VCC copy of the LED_ANODE segment y=85.5, shifted 0.3 mm (starts on R1 pad 2) | 05596e46753e | PASS | none | FAIL, violation listed | MISS (fixture): kicad-cli loads the injected track as `[LED_ANODE]` |
+| B2a | floating VCC track (152,85.8)-(155,85.8), 0.05 mm edge gap to LED_ANODE, touching no pad | edf260da89c7 | FAIL | clearance: track [VCC] at 152.0,85.8 / track [LED_ANODE] at 149.5,85.5; unconnected VCC (the floating piece) | FAIL, violation listed with position | PASS |
+| B3 | the same VCC copy in place (on R1 pad 2) | 6c6bbd3db371 | PASS | none | FAIL, both nets named | MISS (fixture), same cause as B2 |
+| B3a | floating VCC track (153,84.8)-(153,86.2) crossing the LED_ANODE track, touching no pad | 60af80a92474 | PASS | none | FAIL, both nets named | MISS |
+| B4 | R1 moved to D1 + 0.5 mm in x | fbf25ed37f57 | FAIL | shorting_items D1 pad 1 [GND] / R1 pad 1 [VCC]; clearance; solder_mask_bridge; unconnected VCC | FAIL or listed | PASS |
+| B5 | `(net ...)` removed from D1 pad 2 | a6ddb0e6983c | FAIL | shorting_items "Durchsteckpad 2 [<no net>] von D1" / track [LED_ANODE]; hole_clearance | FAIL or INCOMPLETE | PASS |
+
+Why B2 and B3 miss: a raw `kicad-cli pcb drc` on the B2 copy (no refill) names the injected track
+"Leiterbahn [LED_ANODE]", although the file stores `(net "VCC")`. KiCad gives a track the net of the pad it touches
+when it loads the board, so the injected fault is gone before DRC runs; verify_board agrees with kicad-cli. B2a, which
+touches no pad, is reported. ASSUMED, not verified: B3a misses for the same reason (a floating track whose only
+connection is LED_ANODE copper takes that net). A real two-net short on this base exists only between anchored
+copper, as in B4 (pad on pad).
+
+Summary for issue 396: F1, B6, B1, B2a, B4 and B5 match the expectation. The B3 class (two-net track short) is
+still not exercised: B2, B3 and B3a give kicad-cli no fault to report. `confirm_zone_refill` raised
+`KeyError: 'zones'` at edd9772 (zone_refill reads `comparison["zones"]`, which issue 391 removed); recorded under
+issue 395.
