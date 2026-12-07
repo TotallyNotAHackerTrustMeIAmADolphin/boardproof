@@ -142,9 +142,12 @@ def _copper_at(kind: str, centre: tuple[float, float], net_id: int, net: str):
         return _node("arc", _node("start", x, y), _node("mid", x + 0.05, y + 0.05), _node("end", x + 0.1, y),
                      _node("width", 0.1), _node("layer", "F.Cu"), _node("net", net_id), uid)
     d = 0.1
-    return _node("zone", _node("net", net_id), _node("net_name", net), _node("layer", "F.Cu"), uid,
-                 _node("polygon", _node("pts", _node("xy", x - d, y - d), _node("xy", x + d, y - d),
-                                    _node("xy", x + d, y + d), _node("xy", x - d, y + d))))
+    def ring():
+        return _node("pts", _node("xy", x - d, y - d), _node("xy", x + d, y - d),
+                     _node("xy", x + d, y + d), _node("xy", x - d, y + d))
+    fill = write_layer.SExp.list("fill", write_layer.symbol("yes"))  # KiCad connects a zone only when filled
+    return _node("zone", _node("net", net_id), _node("net_name", net), _node("layer", "F.Cu"), uid, fill,
+                 _node("polygon", ring()), _node("filled_polygon", _node("layer", "F.Cu"), ring()))
 
 
 @pytest.mark.parametrize("kind", ["via", "arc", "zone"])
@@ -215,14 +218,121 @@ def test_a_blind_via_links_only_the_layers_it_spans() -> None:
 
 def test_a_zone_hole_is_not_copper_and_an_arc_outline_fails_closed() -> None:
     # KiCad reads the first (polygon ...) of a zone as its outline and every later one as a hole
-    holed = ('(zone (net 1) (net_name "N") (layer "F.Cu") (uuid "z")'
+    holed = ('(zone (net 1) (net_name "N") (layer "F.Cu") (uuid "z") (fill yes)'
              ' (polygon (pts (xy -1 -1) (xy 20 -1) (xy 20 20) (xy -1 20)))'
-             ' (polygon (pts (xy 5 5) (xy 15 5) (xy 15 15) (xy 5 15))))'
+             ' (polygon (pts (xy 5 5) (xy 15 5) (xy 15 15) (xy 5 15)))'
+             f' {_FULL_FILL})'
              '(segment (start 8 8) (end 12 12) (width 0.1) (layer "F.Cu") (net 1) (uuid "s"))')
     assert _island_texts(holed) == ["segment s (N)"]
     arc = ('(zone (net 1) (net_name "N") (layer "F.Cu") (uuid "z")'
            ' (polygon (pts (xy -1 -1) (arc (start 1 -1) (mid 2 0) (end 1 1)) (xy -1 1))))')
     assert _island_texts(arc) == ["zone z (N)"]
+
+
+_FULL_FILL = '(filled_polygon (layer "F.Cu") (pts (xy -1 -1) (xy 20 -1) (xy 20 20) (xy -1 20)))'
+_ZONE = '(zone (net 1) (net_name "N") (layer "F.Cu") (uuid "z")%s (polygon (pts (xy -1 -1) (xy 20 -1) (xy 20 20) (xy -1 20))) %s)'
+_SEG = '(segment (start 8 8) (end 12 12) (width 0.1) (layer "F.Cu") (net 1) (uuid "s"))'
+# the fill covers the pad corner and leaves a gap at (8..12, 8..12) inside the outline
+_GAP_FILL = '(filled_polygon (layer "F.Cu") (pts (xy -1 -1) (xy 5 -1) (xy 5 5) (xy -1 5)))'
+
+
+def test_copper_in_a_gap_of_the_fill_is_an_island_though_inside_the_outline() -> None:
+    # issue 367: KiCad connects through the filled_polygon, not the outline
+    assert _island_texts(_ZONE % (" (fill yes)", _GAP_FILL) + _SEG) == ["segment s (N)"]
+    assert _island_texts(_ZONE % (" (fill yes)", _FULL_FILL) + _SEG) == []
+
+
+@pytest.mark.parametrize("fill_flag", ["", " (fill no)", " (fill)"])
+def test_a_zone_without_fill_yes_anchors_nothing(fill_flag: str) -> None:
+    # KiCad's IsFilled needs (fill yes); a stored ring under another flag is not copper
+    assert _island_texts(_ZONE % (fill_flag, _FULL_FILL) + _SEG) == ["zone z (N)", "segment s (N)"]
+
+
+def test_a_fill_outside_the_outline_or_on_another_layer_anchors_nothing() -> None:
+    stale = '(filled_polygon (layer "F.Cu") (pts (xy 30 30) (xy 40 30) (xy 40 40) (xy 30 40)))'
+    seg = '(segment (start 0 0) (end 35 35) (width 0.1) (layer "F.Cu") (net 1) (uuid "s"))'
+    # the segment touches the pad, so it is anchored; the zone's leftover fill does not link it
+    assert _island_texts(_ZONE % (" (fill yes)", stale) + seg) == ["zone z (N)"]
+    other = _FULL_FILL.replace("F.Cu", "B.Cu")
+    seg_b = _SEG.replace("F.Cu", "B.Cu")  # the stray B.Cu ring of an F.Cu zone must not link B.Cu copper
+    pad_b = '(via (at 0 0) (size 0.3) (drill 0.1) (layers "F.Cu" "B.Cu") (net 1) (uuid "v"))'
+    assert _island_texts(_ZONE % (" (fill yes)", other) + seg_b + pad_b) == ["zone z (N)", "segment s (N)"]
+
+
+def test_a_fractured_fill_ring_with_a_hole_anchors() -> None:
+    # KiCad stores a fill with a hole as one ring with a slit (not a valid simple polygon): it is copper
+    ring = '(filled_polygon (layer "F.Cu") (pts (xy -1 -1) (xy 20 -1) (xy 20 20) (xy -1 20) (xy -1 10) (xy 5 10)' \
+           ' (xy 5 15) (xy 15 15) (xy 15 5) (xy 5 5) (xy 5 10) (xy -1 10)))'
+    near = '(segment (start 2 2) (end 2 3) (width 0.1) (layer "F.Cu") (net 1) (uuid "a"))'
+    assert _island_texts(_ZONE % (" (fill yes)", ring) + near + _SEG) == ["segment s (N)"]
+
+
+def test_a_zone_with_a_fill_on_one_layer_but_not_another_is_refused_by_name() -> None:
+    zone = ('(zone (net 1) (net_name "N") (layers "F.Cu" "B.Cu") (uuid "z") (fill yes)'
+            ' (polygon (pts (xy -1 -1) (xy 20 -1) (xy 20 20) (xy -1 20))) %s)' % _FULL_FILL)
+    with pytest.raises(si._Blocked, match=r"zone z .*no stored fill on \['B.Cu'\]"):
+        _island_texts(zone + _SEG)
+
+
+def test_the_real_pic_programmer_gnd_pour_anchors(kicad_demo) -> None:
+    from kicad_tools.sexp import parse_string
+
+    pcb = kicad_demo("pic_programmer") / "pic_programmer.kicad_pcb"
+    root = parse_string(pcb.read_text(encoding="utf-8"))
+    table = raw_geometry.net_table(root)
+    gnd = set()  # (reference, pad number) of every GND pad, from the raw (net ...) tokens
+    for fp in root.find_all("footprint"):
+        ref = next(str(p.values[1]) for p in fp.find_all("property") if str(p.values[0]) == "Reference")
+        gnd |= {(ref, str(p.values[0])) for p in fp.find_all("pad")
+                if p.find("net") is not None and raw_geometry.net_name(p, table) == "GND"}
+    pads = [p for f in raw_geometry.read_footprints(root) for p in f.pads if (f.reference, p.number) in gnd]
+    assert pads
+    items = si._copper_items(root, {"GND"})
+    assert any(n.name == "zone" for n, _ in items)
+    assert si._islands(root, items, pads) == []
+
+
+def _pad_zone_islands(pad: str, at: tuple[float, float], layer: str = "F.Cu") -> list[str]:
+    """``_islands`` for one zone whose only fill is a 0.1 mm square at ``at`` and one pad of footprint
+    rotation 20 (the pad's own stored angle is board-absolute)."""
+    from kicad_tools.sexp import parse_string
+
+    x, y, d = at[0], at[1], 0.05
+    fill = (f'(filled_polygon (layer "{layer}") (pts (xy {x - d} {y - d}) (xy {x + d} {y - d})'
+            f' (xy {x + d} {y + d}) (xy {x - d} {y + d})))')
+    zone = (f'(zone (net 1) (net_name "N") (layer "{layer}") (uuid "z") (fill yes)'
+            f' (polygon (pts (xy -9 -9) (xy 9 -9) (xy 9 9) (xy -9 9))) {fill})')
+    fp = f'(footprint "x" (layer "F.Cu") (at 0 0 20) (property "Reference" "P1") {pad})'
+    root = parse_string(_TREE % (fp + zone))
+    pads = [p for f in raw_geometry.read_footprints(root) for p in f.pads]
+    return si._islands(root, si._copper_items(root, {"N"}), pads)
+
+
+_RECT = '(pad "1" smd rect (at 0 0 30) (size 4 1) (layers "F.Cu") (net 1 "N"))'
+_OVAL = '(pad "1" smd oval (at 0 0 30) (size 4 1) (layers "F.Cu") (net 1 "N"))'
+
+
+@pytest.mark.parametrize("pad", [_RECT, _OVAL])
+def test_a_fill_anchors_on_the_pad_turned_by_its_angle_not_the_opposite(pad: str) -> None:
+    real = raw_geometry.place((0.0, 0.0), 30.0, (2.04, 0.0))  # just past the pad's long end
+    wrong = raw_geometry.place((0.0, 0.0), -30.0, (2.04, 0.0))  # where the wrong rotation sign puts it
+    assert _pad_zone_islands(pad, real) == []
+    assert _pad_zone_islands(pad, wrong) == ["zone z (N)"]
+
+
+def test_a_fill_on_a_rect_pads_corner_anchors() -> None:
+    corner = raw_geometry.place((0.0, 0.0), 30.0, (2.02, 0.52))  # outside the inscribed ellipse
+    assert _pad_zone_islands(_RECT, corner) == []
+    assert _pad_zone_islands(_OVAL, corner) == ["zone z (N)"]
+
+
+def test_a_padstack_pad_is_measured_by_its_copper_on_the_fills_layer() -> None:
+    pad = ('(pad "1" thru_hole rect (at 0 0 30) (size 4 1) (drill 0.3) (layers "*.Cu") (net 1 "N")'
+           ' (padstack (mode front_inner_back) (layer "Inner" (shape rect) (size 4 1))'
+           ' (layer "B.Cu" (shape rect) (size 1 1))))')
+    tip = raw_geometry.place((0.0, 0.0), 30.0, (2.04, 0.0))
+    assert _pad_zone_islands(pad, tip, "F.Cu") == []
+    assert _pad_zone_islands(pad, tip, "B.Cu") == ["zone z (N)"]
 
 
 def test_a_swap_with_copper_is_refused_at_propose_naming_both_nets(rev: Path, tmp_path: Path) -> None:

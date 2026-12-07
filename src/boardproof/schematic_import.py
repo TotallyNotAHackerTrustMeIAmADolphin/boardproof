@@ -816,11 +816,15 @@ def _islands(full: Any, items: list[tuple[Any, str]], pads: list[Any]) -> list[s
     touching copper links to one of ``pads`` (that net's ``PadGeometry``), from raw tokens.
 
     Items touch where an end point equals another's on a shared layer (1e-4 mm; a via is on every
-    copper layer from its first to its last named layer), where a point lies inside a zone (its first
-    outline less its holes) on the zone's layer, or a pad covers it. A zone that is not a plain valid
-    polygon (an arc in it, a self-crossing) links nothing, so the zone fails closed as an island.
+    copper layer from its first to its last named layer), where a point lies in a zone's copper on
+    that layer, or a pad covers it. A zone's copper is its stored ``filled_polygon`` rings (a fractured
+    ring is repaired, not dropped), only with ``(fill yes)`` and clipped to its outline less its holes
+    (issue 367); a zone without a fill, or with an arc or invalid outline, links nothing and fails
+    closed as an island. A zone filled on some of its layers but not on another is refused by name.
     shortcut: a track end on the middle of another track (a T) is not a link, so such a chain is
-    refused as an island; read it as connected only when a case needs it."""
+    refused as an island; read it as connected only when a case needs it.
+    shortcut: only end points are tested against zones and pads; KiCad also links by shape collision
+    (connectivity_algo.cpp), so a track crossing a zone with no end in it fails closed as an island."""
     from shapely.geometry import Point as SPoint
     from shapely.geometry import Polygon
 
@@ -831,25 +835,65 @@ def _islands(full: Any, items: list[tuple[Any, str]], pads: list[Any]) -> list[s
         idx = [stack.index(lay) for lay in layers if lay in stack]
         return tuple(stack[min(idx): max(idx) + 1]) if len(idx) == len(layers) == 2 else ()
 
-    def zone_shape(z: Any) -> Any:
-        """The zone's copper area: its first contour less the later ones (KiCad's parser reads them as
-        holes); None for an arc in any contour or an invalid shape."""
+    def zone_shape(n: Any, z: Any) -> list[tuple[Any, str]]:
+        """The zone's copper, as ``(polygon, layer)``: its stored ``filled_polygon`` rings, clipped to its
+        outline (the first contour less the later ones, which KiCad reads as holes). Issue 367: KiCad
+        connects only through the fill and only when the zone carries ``(fill yes)`` (its IsFilled), so
+        an unfilled zone links nothing; the clip keeps a fill left over from a larger outline out.
+        Empty for an arc in any contour or an invalid shape. shortcut: a fill stale inside its outline
+        is trusted; a refill (verify_board.stored_fill_comparison) would catch it but needs kicad-cli."""
+        fill = n.find("fill")
+        if fill is None or not fill.values or str(fill.values[0]) != "yes":
+            return []
         contours = (z.outline, *z.holes)
         if any(isinstance(item, raw_geometry.Arc) for c in contours for item in c.items):
-            return None
-        poly = Polygon(z.outline.corners(), [h.corners() for h in z.holes])
-        return poly if poly.is_valid else None
+            return []
+        outline = Polygon(z.outline.corners(), [h.corners() for h in z.holes])
+        if not outline.is_valid:
+            return []
+        declared: set[str] = set()
+        for v in z.layers:
+            declared |= set(stack) if v == "*.Cu" else {"F.Cu", "B.Cu"} & set(stack) if v == "F&B.Cu" else {v}
+        got = []
+        for f in n.find_all("filled_polygon"):
+            pts = f.find("pts")
+            ring = [(raw_geometry.num(xy.values[0], "fill"), raw_geometry.num(xy.values[1], "fill"))
+                    for xy in (pts.find_all("xy") if pts is not None else [])]
+            lay = str(f.find("layer").values[0]) if f.find("layer") is not None and f.find("layer").values else ""
+            if len(ring) >= 3 and lay in declared:  # buffer(0) repairs KiCad's fractured ring (one ring with slits)
+                got.append((Polygon(ring).buffer(0).intersection(outline), lay))
+        missing = sorted(declared - {lay for _, lay in got})
+        if got and missing:  # a cheap stale-fill signal (as in changed_copper): refused, not guessed
+            raise _Blocked(f"zone {z.uuid or '(no uuid)'} has no stored fill on {missing}: refill it, "
+                           "its copper there is unknown")
+        return got
+
+    def pad_area(pad: Any, lay: str, centre: tuple[float, float]) -> Any:
+        """Copper surely inside the pad on ``lay`` (a fill's thermal spokes reach its edge, not its
+        centre), from ``copper_on(lay)`` as ``pad_covers`` reads it: the rect for a rect pad, the
+        ellipse inscribed in its size for a circle, oval or roundrect, the centre for any other shape.
+        Turned by ``raw_geometry.place``, the same rotation ``pad_covers`` inverts."""
+        import math
+
+        copper = pad.copper_on(lay)
+        w, h = copper.size_mm
+        if copper.shape == "rect":
+            local = [(-w / 2, -h / 2), (w / 2, -h / 2), (w / 2, h / 2), (-w / 2, h / 2)]
+        elif copper.shape in ("circle", "oval", "roundrect"):
+            local = [(w / 2 * math.cos(t * math.pi / 32), h / 2 * math.sin(t * math.pi / 32)) for t in range(64)]
+        else:
+            return SPoint(centre)
+        return Polygon([raw_geometry.place(centre, pad.angle_deg, p) for p in local])
 
     pts: list[list[tuple[tuple[float, float], tuple[str, ...]]]] = []
-    polys: list[tuple[Any, tuple[str, ...]] | None] = []
+    polys: list[list[tuple[Any, str]]] = []
     for n, _ in items:
         what = _item_text(n, "")
         if n.name == "zone":
             z = zones.get(raw_geometry.direct_uuid(n))
             if z is None:
                 raise _Blocked(f"{what}: the zone outline could not be read")
-            shape = zone_shape(z)
-            polys.append(None if shape is None else ([shape], z.layers))
+            polys.append(zone_shape(n, z))
             pts.append([])
             continue
         layer = n.find("layer") if n.name != "via" else n.find("layers")
@@ -864,7 +908,7 @@ def _islands(full: Any, items: list[tuple[Any, str]], pads: list[Any]) -> list[s
                 raise _Blocked(f"{what}: its ({k} ...) or layer cannot be read")
             got.append(((raw_geometry.num(node.values[0], what), raw_geometry.num(node.values[1], what)), layers))
         pts.append(got)
-        polys.append(None)
+        polys.append([])
     parent = list(range(len(items)))
 
     def find(i: int) -> int:
@@ -883,21 +927,15 @@ def _islands(full: Any, items: list[tuple[Any, str]], pads: list[Any]) -> list[s
             by_key[(round(x * 1e4), round(y * 1e4))].append((i, layers))
             if any(raw_geometry.pads_cover(pads, lay, (x, y)) is True for lay in layers):
                 anchored.add(i)
-    for i, zp in enumerate(polys):
-        if zp is None:
-            continue
-        shapes, zlayers = zp
-
-        def inside(p: Any, shapes: list = shapes) -> bool:
-            return any(poly.covers(SPoint(p)) for poly in shapes)
-
-        for j, plist in enumerate(pts):
-            if any(set(lays) & set(zlayers) and inside(p) for p, lays in plist):
-                parent[find(i)] = find(j)
-        for pad in pads:
-            centre = raw_geometry.place(pad.at_mm, pad.angle_deg, pad.offset_mm)
-            if inside(centre) and any(raw_geometry.pad_covers(pad, lay, centre) is True for lay in zlayers):
-                anchored.add(i)
+    for i, shapes in enumerate(polys):
+        for poly, lay in shapes:
+            for j, plist in enumerate(pts):
+                if any(lay in lays and poly.covers(SPoint(p)) for p, lays in plist):
+                    parent[find(i)] = find(j)
+            for pad in pads:
+                centre = raw_geometry.place(pad.at_mm, pad.angle_deg, pad.offset_mm)
+                if raw_geometry.pad_covers(pad, lay, centre) is True and poly.intersects(pad_area(pad, lay, centre)):
+                    anchored.add(i)
     roots = {find(i) for i in anchored}
     return [_item_text(n, name) for i, (n, name) in enumerate(items) if find(i) not in roots]
 
