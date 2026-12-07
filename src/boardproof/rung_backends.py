@@ -1057,13 +1057,24 @@ def classify_necks(board: str | Path, items: list[dict], project: dict, *,
 
 
 # Issue 377: the custom-rule constraint types that can change each counted item (KiCad's via drill is hole_size).
+# Issue 388: the net-class and board-minimum keys the count reads per constraint type (as in
+# under_width_items; clearance has no count of its own and is compared to the net-class clearance).
+_COUNT_FLOORS = {
+    "track_width": (("track_width", "min_track_width"),),
+    "clearance": (("clearance", "min_clearance"),),
+    "via_diameter": (("via_diameter", "min_via_diameter"), ("microvia_diameter", "min_microvia_diameter")),
+    "via_drill": (("via_drill", "min_through_hole_diameter"), ("microvia_drill", "min_microvia_drill")),
+    "hole_size": (("via_drill", "min_through_hole_diameter"), ("microvia_drill", "min_microvia_drill")),
+}
 _RULE_KINDS = {"width": ("track_width", "clearance"), "diameter": ("via_diameter",), "drill": ("hole_size", "via_drill")}
 
 
-def mark_rule_dependent(board: Path, items: list[dict], project: dict) -> bool:
+def mark_rule_dependent(board: Path, items: list[dict], project: dict) -> tuple[bool, list[str]]:
     """Give each item a ``.kicad_dru`` rule of its constraint type may change ``may_be_overridden_by``
     (rule names): a rule with a layer, or one whose condition ``dru.matches`` does not rule out for the
-    item's net against any board net (fail closed). Returns whether a rules file exists. A file KiCad
+    item's net against any board net (fail closed). Returns whether a rules file exists and the names of
+    the width or clearance rules that may match a board net and ask more than the net-class or board
+    minimum (issue 388): those make the count incomplete, it is not recomputed per rule. A file KiCad
     does not load (parse problems, ``dru.load_probe`` not True or failing) raises ``UnderWidthCheckError``:
     the count is then unknown (P9)."""
     from boardproof import board_rules, dru, kicad_cli, pour_step
@@ -1073,7 +1084,7 @@ def mark_rule_dependent(board: Path, items: list[dict], project: dict) -> bool:
     if problem:
         raise UnderWidthCheckError(f".kicad_dru unreadable: {problem}")
     if text is None:
-        return False
+        return False, []
     rules, _version, problems = dru.parse(text)
     if problems:
         raise UnderWidthCheckError(f".kicad_dru KiCad would not load: {'; '.join(problems)}"[:500])
@@ -1106,7 +1117,31 @@ def mark_rule_dependent(board: Path, items: list[dict], project: dict) -> bool:
         names = [r.name for r in rules if may(r, _RULE_KINDS[item["dimension"]], a)]
         if names:
             item["may_be_overridden_by"] = list(dict.fromkeys(names))
-    return True
+
+    def floor(net: str, kind: str) -> float | None:
+        """The smallest minimum the count may use for ``kind`` on ``net`` (via or micro via: the
+        smaller, fail closed); ``None`` when none resolves."""
+        found = []
+        for class_key, rule_key in _COUNT_FLOORS[kind]:
+            try:
+                found.append(_requirement(project, net, class_key, rule_key)[0])
+            except UnderWidthCheckError:
+                continue
+        return min(found, default=None)
+
+    def raises(rule: Any, net: str) -> bool:
+        for c in rule.constraints:
+            if c.kind in compared and c.min_mm is not None:
+                low = floor(net, c.kind)
+                if low is None or c.min_mm > low + _UNDER_WIDTH_TOLERANCE_MM:
+                    return True  # no minimum to compare against is unknown: fail closed
+        return False
+
+    # every constraint type the count compares (review F1, derived from _RULE_KINDS) and every board
+    # net, not only the under-width items: a raising rule can fail copper the count passed
+    compared = tuple(dict.fromkeys(k for kinds in _RULE_KINDS.values() for k in kinds))
+    raising = [r.name for r in rules if any(may(r, compared, a) and raises(r, n) for n, a in ctx.items())]
+    return True, list(dict.fromkeys(raising))
 
 
 def _not_judged(outcome: dict, facts: dict, check_error: str, error: str) -> dict:
@@ -1183,7 +1218,7 @@ def with_under_width_check(backend: rung_runner.Backend) -> rung_runner.Backend:
         try:
             items, checked = under_width_items(board, before, project)
             items = classify_necks(board, items, project)
-            has_rules = mark_rule_dependent(board, items, project)
+            has_rules, raising = mark_rule_dependent(board, items, project)
         except Exception as exc:  # noqa: BLE001
             error = f"under-width check could not run: {type(exc).__name__}: {exc}"[:1000]
             return _not_judged(outcome, facts, error, error)
@@ -1200,6 +1235,8 @@ def with_under_width_check(backend: rung_runner.Backend) -> rung_runner.Backend:
         }
         if has_rules:  # counted separately: items a custom rule may change (issue 377)
             facts["under_width_check"]["may_be_overridden"] = sum("may_be_overridden_by" in i for i in items)
+        if raising:  # issue 388: a rule asks more than the count used, so the count is incomplete
+            facts["under_width_check"].update(incomplete=True, incomplete_rules=raising)
         return {**outcome, "facts": facts}
 
     run.__wrapped__ = backend  # type: ignore[attr-defined]

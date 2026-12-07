@@ -49,10 +49,10 @@ def _run(tmp_path: Path, rules: str | None, monkeypatch, loaded=True) -> dict:
     return out
 
 
-def _rule(name: str, kind: str, condition: str | None = None, layer: str | None = None) -> str:
+def _rule(name: str, kind: str, condition: str | None = None, layer: str | None = None, value: str = "0.1mm") -> str:
     cond = f' (condition "{condition}")' if condition else ""
     lay = f" (layer {layer})" if layer else ""
-    return f'(version 1)\n(rule "{name}"{lay} (constraint {kind} (min 0.1mm)){cond})\n'
+    return f'(version 1)\n(rule "{name}"{lay} (constraint {kind} (min {value})){cond})\n'
 
 
 def test_without_a_rules_file_the_output_is_as_today(tmp_path, monkeypatch):
@@ -134,7 +134,7 @@ def test_a_clearance_rule_on_a_neighbour_without_a_net_marks_the_item(tmp_path, 
     assert out["facts"]["under_width_check"]["may_be_overridden"] == 38
 
 
-def _run_report(tmp_path: Path, rules: str | None, monkeypatch) -> dict:
+def _run_report(tmp_path: Path, rules: str | None, monkeypatch, plan: list | None = None) -> dict:
     from boardproof import rung_runner
 
     source = tmp_path / "input"
@@ -148,7 +148,7 @@ def _run_report(tmp_path: Path, rules: str | None, monkeypatch) -> dict:
         shutil.copyfile(TICKET04 / "out" / BOARD_NAME, b)
         return {"status": "ok", "cause": None, "facts": {}}
 
-    plan = rung_runner.load_protocol()["backends"]["freerouting"]["plan"][:1]
+    plan = plan or rung_runner.load_protocol()["backends"]["freerouting"]["plan"][:1]
     return rung_runner.run_rung(
         rung="issue377", backend_name="freerouting", board=board,
         rule_files=[board.with_suffix(".kicad_pro")], plan=plan,
@@ -165,3 +165,70 @@ def test_the_run_report_counts_the_marked_items_separately(tmp_path, monkeypatch
     report = _run_report(tmp_path / "a", _rule("vbus wide", "track_width", "A.NetName == 'VBUS'"), monkeypatch)
     assert report["may_be_overridden_count"] == 6
     assert "may_be_overridden_count" not in _run_report(tmp_path / "b", None, monkeypatch)
+
+
+# issue 388: a raising width or clearance rule that may match makes the count incomplete, rule named
+@pytest.mark.parametrize("kind, condition, layer", [
+    ("track_width", "A.NetName == 'VBUS'", None),  # condition may match
+    ("track_width", None, None),  # unconditioned
+    ("track_width", "A.NetName == 'nothing'", "outer"),  # layer rule
+    ("track_width", "B.NetName == 'GND'", None),  # one-item condition naming B
+    ("clearance", "A.NetName == 'VBUS'", None),
+    ("via_diameter", None, None),  # issue 388 review F1: every dimension the count compares
+    ("via_drill", None, None),
+    ("hole_size", None, None),
+])
+def test_a_raising_rule_that_may_match_makes_the_count_incomplete(tmp_path, monkeypatch, kind, condition, layer):
+    out = _run(tmp_path, _rule("wide", kind, condition, layer, value="5mm"), monkeypatch)
+    check = out["facts"]["under_width_check"]
+    assert check["incomplete"] is True and check["incomplete_rules"] == ["wide"]
+
+
+@pytest.mark.parametrize("rules", [
+    _rule("lower", "track_width", "A.NetName == 'VBUS'"),  # lowers: 0.1mm
+    _rule("never", "track_width", "A.NetName == 'nothing'", value="5mm"),  # certainly false
+    _rule("via", "via_diameter", value="0.01mm"),  # a via rule that lowers
+    _rule("ann", "annular_width", value="5mm"),  # a constraint type the count does not compare
+])
+def test_a_lowering_or_certainly_false_rule_leaves_the_count_complete(tmp_path, monkeypatch, rules):
+    check = _run(tmp_path, rules, monkeypatch)["facts"]["under_width_check"]
+    assert "incomplete" not in check and "incomplete_rules" not in check
+
+
+def test_the_run_report_names_the_rules_that_make_the_count_incomplete(tmp_path, monkeypatch):
+    report = _run_report(tmp_path / "a", _rule("wide", "track_width", value="5mm"), monkeypatch)
+    assert report["under_width_incomplete_rules"] == ["wide"]
+    assert "under_width_incomplete_rules" not in _run_report(tmp_path / "b", None, monkeypatch)
+
+
+def test_the_run_report_names_a_rule_once_across_attempts(tmp_path, monkeypatch):
+    from boardproof import rung_runner
+
+    plan = rung_runner.load_protocol()["backends"]["freerouting"]["plan"][:1] * 2
+    report = _run_report(tmp_path, _rule("wide", "track_width", value="5mm"), monkeypatch, plan=plan)
+    assert report["attempts_run"] == 2 and report["under_width_incomplete_rules"] == ["wide"]
+
+
+def test_a_rule_with_no_minimum_to_compare_against_makes_the_count_incomplete(tmp_path, monkeypatch):
+    real, mark = rung_backends._requirement, rung_backends.mark_rule_dependent
+    marking = []
+
+    def no_clearance(data, net, class_key, rule_key):  # only the rule comparison finds no minimum
+        if marking and class_key == "clearance":
+            raise rung_backends.UnderWidthCheckError("no clearance defined")
+        return real(data, net, class_key, rule_key)
+
+    def marked(*a):
+        marking.append(1)
+        return mark(*a)
+
+    monkeypatch.setattr(rung_backends, "_requirement", no_clearance)
+    monkeypatch.setattr(rung_backends, "mark_rule_dependent", marked)
+    check = _run(tmp_path, _rule("gap", "clearance", value="0.01mm"), monkeypatch)["facts"]["under_width_check"]
+    assert check.get("incomplete_rules") == ["gap"], check
+
+
+def test_a_via_rule_above_the_micro_via_minimum_makes_the_count_incomplete(tmp_path, monkeypatch):
+    """The count may judge a via as a micro via (0.3 mm here, the via asks 0.45 mm): the smaller minimum is compared."""
+    check = _run(tmp_path, _rule("mid", "via_diameter", value="0.4mm"), monkeypatch)["facts"]["under_width_check"]
+    assert check["incomplete_rules"] == ["mid"]

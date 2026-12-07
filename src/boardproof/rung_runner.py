@@ -899,6 +899,7 @@ def run_rung(
                           if isinstance(a.get("router_facts"), dict)
                           and isinstance(a["router_facts"].get("under_width_check"), dict)
                           and "may_be_overridden" in a["router_facts"]["under_width_check"]]) else {}),
+        **({"under_width_incomplete_rules": r} if (r := list(dict.fromkeys(n for a in ran if isinstance(a.get("router_facts"), dict) and isinstance(a["router_facts"].get("under_width_check"), dict) for n in a["router_facts"]["under_width_check"].get("incomplete_rules", [])))) else {}),  # issue 388
         "assisted": bool(reasons),
         "assisted_reasons": reasons,
         "unofficial": unofficial,
