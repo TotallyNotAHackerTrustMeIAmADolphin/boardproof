@@ -2,7 +2,7 @@
 
 **Question.** Has kicad-mcp-pro overtaken boardproof, or do the two projects have different goals? What should boardproof adopt? Which way forward: (a) continue as is, (b) specialise, or (c) stop and contribute to kicad-mcp-pro?
 
-**Sources.** The kicad-mcp-pro repository as of 2026-12-07: its README, LICENSING.md, ROADMAP.md, `docs/evidence/progressive-disclosure-profile-snapshot.json` and its issue 2069, read through the GitHub API. On boardproof's side, its own docs. This was a short pass with no clone and no run of their code. Every figure below is read from those sources; nothing is estimated.
+**Sources.** The kicad-mcp-pro repository as of 2026-12-07: its README, LICENSING.md, its roadmap file, `docs/evidence/progressive-disclosure-profile-snapshot.json` and its issue 2069, read through the GitHub API. On boardproof's side, its own docs. This was a short pass with no clone and no run of their code. Every figure below is read from those sources; nothing is estimated.
 
 ## Summary
 
