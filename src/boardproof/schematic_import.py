@@ -840,8 +840,10 @@ def _islands(full: Any, items: list[tuple[Any, str]], pads: list[Any]) -> list[s
         outline (the first contour less the later ones, which KiCad reads as holes). Issue 367: KiCad
         connects only through the fill and only when the zone carries ``(fill yes)`` (its IsFilled), so
         an unfilled zone links nothing; the clip keeps a fill left over from a larger outline out.
-        Empty for an arc in any contour or an invalid shape. shortcut: a fill stale inside its outline
-        is trusted; a refill (verify_board.stored_fill_comparison) would catch it but needs kicad-cli."""
+        Empty for an arc in any contour or an invalid shape. A fill that a scratch refill shows to be
+        stale beyond ``verify_board.FILL_COMPARISON_TOLERANCE`` is refused before this runs (``_stale_fills``,
+        issue 390). shortcut: that comparison checks polygon count, area, bounding box and centroid only,
+        so a stale lobe below the tolerance can still anchor; compare the refilled rings when a case needs it."""
         fill = n.find("fill")
         if fill is None or not fill.values or str(fill.values[0]) != "yes":
             return []
@@ -940,6 +942,27 @@ def _islands(full: Any, items: list[tuple[Any, str]], pads: list[Any]) -> list[s
     return [_item_text(n, name) for i, (n, name) in enumerate(items) if find(i) not in roots]
 
 
+def _refill_board(path: Path) -> None:
+    """Refill the SCRATCH copy ``path`` with kicad-cli under its timeout (a seam tests stub)."""
+    gate.kicad_refill_in_place(path)
+
+
+def _stale_fills(pcb_path: Path, uuids: set[str]) -> None:
+    """Refuse when a zone in ``uuids`` (the zones the island check anchors through) has a stored fill
+    that a fresh refill of a scratch copy does not match, or the refill cannot run (issue 390). One
+    kicad-cli refill per proposal, and none when the renamed copper holds no zone."""
+    if not uuids:
+        return
+    report = gate.stored_fill_report(pcb_path)
+    summary = gate.stored_fill_comparison(pcb_path, report, _refill_board)
+    bad = [f"zone {z['uuid']} ({z['comparison']}: {'; '.join(z['differences']) or summary['reason']})"
+           for z in report.get("zones", [])
+           if z.get("uuid") in uuids and z.get("comparison") in ("stale", "not_compared")]
+    if bad or summary["status"] == "not_compared":
+        raise _Blocked("the island check reads the stored zone fill, which a refill did not confirm: "
+                       + ("; ".join(bad) or str(summary["reason"])) + ". Refill the zones and save the board first")
+
+
 def _net_map(
     pcb_path: Path, pads: dict[tuple[str, str], set[str]], pin_net: dict[tuple[str, str], str], present: set[str],
     renetted: list[dict],
@@ -988,6 +1011,7 @@ def _net_map(
             "renetting existing pads would move copper of one net to several nets or several nets onto one: "
             + "; ".join(problems) + ". Only a one-to-one rename is applied; reconcile the board first"
         )
+    _stale_fills(pcb_path, {raw_geometry.direct_uuid(n) for n, _ in items if n.name == "zone"})
     geo = raw_geometry.read_footprints(full)
     islands: list[str] = []
     for old in with_copper:

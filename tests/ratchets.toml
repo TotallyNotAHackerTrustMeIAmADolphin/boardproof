@@ -1201,6 +1201,10 @@ reaches = [
 reason = "Copies the project into scratch directories for its three refilled kicad-cli DRC runs."
 reaches = ["verify_board.py | _copy_project | shutil.copytree"]
 
+[read_only_tool_writes.propose_schematic_import]
+reason = "Issue 390: the net-rename island check refills a scratch copy of the project (verify_board.stored_fill_comparison) to detect a stale zone fill; the board's own files are never written (tests/test_import_net_rename.py::_zone_rename compares the source bytes)."
+reaches = ["verify_board.py | _copy_project | shutil.copytree"]
+
 [read_only_tool_writes.report_measured_clearances]
 reason = "Issue 360: copies the project into a scratch directory (tempfile.mkdtemp), writes one probe clearance rule plus the dru.PROBE_RULES sentinels there as its .kicad_dru through write_layer.save_bytes and runs kicad-cli DRC on that copy per pair; the scratch directory is removed in a finally block and the board's own files are never written (tests/test_measured_clearance.py::test_a_lowered_rule_does_not_hide_the_real_distance compares the source bytes)."
 reaches = [

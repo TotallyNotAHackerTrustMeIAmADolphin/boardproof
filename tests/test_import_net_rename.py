@@ -150,8 +150,61 @@ def _copper_at(kind: str, centre: tuple[float, float], net_id: int, net: str):
                  _node("polygon", ring()), _node("filled_polygon", _node("layer", "F.Cu"), ring()))
 
 
+def _drop_fills(scratch: Path) -> None:
+    """A stub refill (issue 390): the fresh fill of every zone is empty, so the stored fill is stale."""
+    root = write_layer.load(scratch)
+    for zone in root.find_all("zone"):
+        for fp in zone.find_all("filled_polygon"):
+            zone.remove(fp)
+    write_layer.save(root, scratch)
+
+
+def _zone_rename(rev: Path, tmp_path: Path, monkeypatch, refill) -> dict:
+    calls: list[Path] = []
+    monkeypatch.setattr(si, "_refill_board", lambda p: (calls.append(p), refill(p)))
+    root = write_layer.load(rev)
+    net_id = {v: k for k, v in raw_geometry.net_table(root).items()}["/LED_A"]
+    root.append(_copper_at("zone", _pad_centre(rev, "/LED_A")[1], net_id, "/LED_A"))
+    write_layer.save(root, rev)
+    before = rev.read_bytes()
+    _edit_sch(rev.parent, _relabel({"LED_A": "LED_CTL"}))
+    result = si.propose_schematic_import(rev, output_dir=tmp_path / "out2")
+    assert len(calls) == 1 and calls[0] != rev and rev.read_bytes() == before  # one refill, on a copy
+    return result
+
+
+def test_a_stale_stored_fill_that_anchors_the_zone_is_refused(rev: Path, tmp_path: Path, monkeypatch) -> None:
+    # the stored fill reaches the old net's pad; a fresh refill would not
+    result = _zone_rename(rev, tmp_path, monkeypatch, _drop_fills)
+    assert result["status"] == "blocked", result
+    assert "a refill did not confirm" in result["reason"] and "stale" in result["reason"], result
+    assert "bbbbbbbb-0000-4000-8000-000000000347" in result["reason"], result
+
+
+def test_a_failed_refill_is_refused(rev: Path, tmp_path: Path, monkeypatch) -> None:
+    def boom(p: Path) -> None:
+        raise TimeoutError("kicad-cli timed out")
+
+    result = _zone_rename(rev, tmp_path, monkeypatch, boom)
+    assert result["status"] == "blocked", result
+    assert "a refill did not confirm" in result["reason"] and "kicad-cli timed out" in result["reason"], result
+
+
+def test_a_matching_fill_passes(rev: Path, tmp_path: Path, monkeypatch) -> None:
+    result = _zone_rename(rev, tmp_path, monkeypatch, lambda p: None)  # the refill keeps the stored fill
+    assert result["status"] == "proposed", result
+
+
+def test_a_rename_without_a_zone_runs_no_refill(rev: Path, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(si, "_refill_board", lambda p: pytest.fail("refilled without a zone"))
+    _stub(rev, "/LED_A")
+    _edit_sch(rev.parent, _relabel({"LED_A": "LED_CTL"}))
+    assert si.propose_schematic_import(rev, output_dir=tmp_path / "out2")["status"] == "proposed"
+
+
 @pytest.mark.parametrize("kind", ["via", "arc", "zone"])
-def test_a_via_an_arc_and_a_zone_are_renamed(rev: Path, tmp_path: Path, kind: str) -> None:
+def test_a_via_an_arc_and_a_zone_are_renamed(rev: Path, tmp_path: Path, kind: str, monkeypatch) -> None:
+    monkeypatch.setattr(si, "_refill_board", lambda p: None)  # a 0.2 mm test zone: the fill comparison is not tested here
     root = write_layer.load(rev)
     net_id = {v: k for k, v in raw_geometry.net_table(root).items()}["/LED_A"]
     root.append(_copper_at(kind, _pad_centre(rev, "/LED_A")[1], net_id, "/LED_A"))
