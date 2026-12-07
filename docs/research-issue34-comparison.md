@@ -91,6 +91,8 @@ nothing re-run. Mutations went through the write layer (`load_pcb`, `add_trace`,
 | B2a | floating VCC track (152,85.8)-(155,85.8), 0.05 mm edge gap to LED_ANODE, touching no pad | edf260da89c7 | FAIL | clearance: track [VCC] at 152.0,85.8 / track [LED_ANODE] at 149.5,85.5; unconnected VCC (the floating piece) | FAIL, violation listed with position | PASS |
 | B3 | the same VCC copy in place (on R1 pad 2) | 6c6bbd3db371 | PASS | none | FAIL, both nets named | MISS (fixture), same cause as B2 |
 | B3a | floating VCC track (153,84.8)-(153,86.2) crossing the LED_ANODE track, touching no pad | 60af80a92474 | PASS | none | FAIL, both nets named | MISS |
+| B2b (issue 398) | VCC stub from the VCC track at (143,85.5) to (143,88.47), then to (150,88.47): parallel to the GND track at y 88.77, 0.05 mm edge gap, touching no GND copper | 809417869ddf | FAIL | raw kicad-cli: 2 clearance errors, each track [VCC] / track [GND] on F.Cu; verify_board violation list not captured (output cut off by the build script, not re-run) | FAIL, both nets named | PASS (verdict); violation list taken from the raw kicad-cli run |
+| B3b (issue 398) | VCC stub from the VCC track at (143,85.5) to (143,88.77), plus a VCC via there on the GND track | 727edacedc1c | FAIL | shorting_items "Netze VCC und GND": via [VCC] / track [GND]; tracks_crossing track [GND] / track [VCC] | FAIL, both nets named | PASS |
 | B4 | R1 moved to D1 + 0.5 mm in x | fbf25ed37f57 | FAIL | shorting_items D1 pad 1 [GND] / R1 pad 1 [VCC]; clearance; solder_mask_bridge; unconnected VCC | FAIL or listed | PASS |
 | B5 | `(net ...)` removed from D1 pad 2 | a6ddb0e6983c | FAIL | shorting_items "Durchsteckpad 2 [<no net>] von D1" / track [LED_ANODE]; hole_clearance | FAIL or INCOMPLETE | PASS |
 
@@ -105,3 +107,9 @@ Summary for issue 396: F1, B6, B1, B2a, B4 and B5 match the expectation. The B3 
 still not exercised: B2, B3 and B3a give kicad-cli no fault to report. `confirm_zone_refill` raised
 `KeyError: 'zones'` at edd9772 (zone_refill reads `comparison["zones"]`, which issue 391 removed); recorded under
 issue 395.
+
+Issue 398 (B2b, B3b): both faults are anchored on VCC copper, so KiCad keeps the net. A track crossing another
+net's track on the same layer gives only `tracks_crossing`; `shorting_items` needs a via (or pad) on the other net's
+copper. Rebuild with `python tests/fixtures/verify_b2_b3/build.py` (the via goes through the routing write layer,
+since add_traces takes no vias). verify_board ran twice on B3b: the build script cut off the first run's output,
+which was also FAIL.
