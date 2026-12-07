@@ -1453,6 +1453,14 @@ note = "A board replaced mid-grading: the gate field fingerprints bytes, the con
 
 [[test_kicad_write]]
 file = "test_gate_field.py"
+function = "test_a_write_not_verified_refusal_keeps_the_pass_fresh"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "A stand-in board for the gate wrapper (issue 400): the gate field fingerprints bytes, the content is irrelevant."
+
+[[test_kicad_write]]
+file = "test_gate_field.py"
 function = "test_a_symlinked_library_directory_is_fingerprinted_and_cycles_terminate"
 kind = "write_text"
 count = 2

@@ -451,6 +451,27 @@ def test_a_mutation_during_grading_is_not_forgotten(tmp_path: Path) -> None:
     assert state.gate_field(pcb)["stale"] is True
 
 
+def test_a_write_not_verified_refusal_keeps_the_pass_fresh(tmp_path: Path) -> None:
+    """Issue 400: confirm_schematic_import refused with write_not_verified (DRC timeout) wrote no
+    board file, yet the wrapper counted the call as a mutation and made the PASS stale."""
+    from boardproof.gate_state import attach_gate_field, GateState
+
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text("(kicad_pcb)\n", encoding="utf-8")
+    state = GateState()
+    state.record_verdict(pcb, "PASS", state.begin_grading(pcb))
+    refusal = {"status": "error", "ok": False, "code": "write_not_verified", "reason": "DRC timed out"}
+    wrapped = attach_gate_field(lambda pcb_path, revision_token: dict(refusal), {}, state)
+
+    out = wrapped(pcb_path=str(pcb), revision_token="t")
+
+    assert out["gate"]["stale"] is False
+    assert out["gate"]["verdict"] == "PASS"
+    # any other failing write still counts as a mutation (fail safe)
+    wrapped = attach_gate_field(lambda pcb_path: {"status": "incomplete"}, {}, state)
+    assert wrapped(pcb_path=str(pcb))["gate"]["stale"] is True
+
+
 def test_board_suffix_match_ignores_case(tmp_path: Path) -> None:
     from boardproof.gate_state import attach_gate_field, GateState
 

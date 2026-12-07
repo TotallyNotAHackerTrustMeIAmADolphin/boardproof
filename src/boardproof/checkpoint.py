@@ -45,6 +45,8 @@ if not hasattr(gate_state.GateState, "_fingerprint"):  # the gate field's hashin
 
 TTL_SECONDS = 60 * 60
 MAX_ENTRIES = 32
+# Contract (issue 400): a tool returns this code only when nothing real changed: refused before the write, or
+# every written file restored. gate_state does not count such a result as a mutation.
 WRITE_NOT_VERIFIED = "write_not_verified"
 UNKNOWN_TOKEN = "unknown or expired revision_token"
 PATH_MISMATCH = "pcb_path does not match the path this proposal was made for"

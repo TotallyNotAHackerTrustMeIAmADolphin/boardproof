@@ -427,6 +427,10 @@ def attach_gate_field(fn, annotations: Any, state: GateState):
     def _mark_mutation(arguments: dict, result: Any) -> None:
         if read_only:
             return
+        if isinstance(result, dict) and result.get("code") == "write_not_verified":
+            # Issue 400: this code means the check refused before anything real was written
+            # (or the call restored what it changed); the hashes still catch any byte change.
+            return
         touched = _board_paths(arguments, result)
         for name in _MUTATION_ARGS:
             touched += _str_paths(arguments.get(name))
