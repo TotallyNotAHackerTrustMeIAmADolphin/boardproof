@@ -4029,6 +4029,55 @@ def build(mcp: MCPServer) -> list[str]:
         return property_rename.confirm_rename_property(sch_path, revision_token)
 
     @_read_only
+    def list_assembly_variants(sch_path: str, root_sch: str | None = None) -> dict:
+        """List the KiCad 10 assembly variants of a project: each variant's name and description from the
+        .kicad_pro (schematic.variants), in_project_file, and symbols: one entry per reference that differs in that
+        variant, with dnp (the variant's DNP, or the symbol's own when the variant leaves it) and fields (the field
+        values the variant overrides). Every sheet of the tree is read (root_sch, optional as for the other sheet
+        tools). Refusals: file_not_found, parent_not_in_tree, project_not_found (no .kicad_pro beside the root sheet).
+        """
+        from boardproof import assembly_variants
+
+        return assembly_variants.list_assembly_variants(sch_path, root_sch)
+
+    @_read_only
+    def propose_assembly_variants(sch_path: str, variants: list[dict], root_sch: str | None = None) -> dict:
+        """Propose creating or updating KiCad 10 assembly variants, many symbols per call, for example one variant
+        per fab with its own LCSC numbers and DNP parts. It writes nothing; it returns a revision_token for
+        confirm_assembly_variants.
+
+        variants: a list of {name, description?, symbols: [{reference, dnp?, fields?: {name: value}}]}; each symbol
+        entry needs dnp or fields. An existing variant is updated: the fields given are set, the others it already
+        overrides are kept, and so are its other settings (exclude_from_sim, in_bom, on_board, in_pos_files, symbol
+        and pin-map overrides), unchanged and in their order; a value equal to the symbol's own is dropped (KiCad
+        stores only differences). Every unit and every sheet instance with that reference is covered. reference is
+        the instance reference as stored in the file; a file saved by a newer KiCad can store a multi-unit part's
+        reference with its unit suffix (U1A), and then U1 is refused with symbol_not_found. Refusals (nothing is written): symbol_not_found
+        (a reference matches no placed symbol), field_not_found (the symbol has no such field; add it first with
+        set_properties), variant_name_case (the name differs only in case from an existing variant), invalid_spec
+        (empty or edge-white-space names, line breaks, the name "< Default >", the Reference field, a name or
+        reference given twice), file_not_found, parent_not_in_tree, project_not_found. The result lists registry
+        (the new schematic.variants) and symbols (variant, reference, dnp, fields, units).
+        """
+        from boardproof import assembly_variants
+
+        return assembly_variants.propose_assembly_variants(sch_path, variants, root_sch)
+
+    def confirm_assembly_variants(sch_path: str, revision_token: str) -> dict:
+        """Apply variants from propose_assembly_variants: the same sch_path and its revision_token. Refused when a
+        sheet or the .kicad_pro changed since the proposal (drift_detected; propose again) or a file is open in
+        KiCad. Each changed sheet is staged and checked first, then the sheets and the project file are saved with a
+        reload compare, and kicad-cli sch export bom --variant is read for each variant: when an override or DNP
+        does not show, every file is restored and the call is refused (write_not_verified). Returns written_files,
+        registry and symbols.
+        Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
+        it would write; close the file in KiCad, then retry.
+        """
+        from boardproof import assembly_variants
+
+        return assembly_variants.confirm_assembly_variants(sch_path, revision_token)
+
+    @_read_only
     def find_overlaps(
         sch_path: str, kinds: list[str] | None = None, root_sch: str | None = None, max_findings: int = 500,
     ) -> dict:

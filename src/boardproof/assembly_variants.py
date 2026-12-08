@@ -1,0 +1,403 @@
+"""Assembly variants (issue 418): list, propose and confirm KiCad 10 variants with per-symbol field overrides and DNP.
+
+Storage format, from the KiCad source (``.tools/kicad-src``, master; read by kicad-cli 10.0.7 as the tests show):
+
+* the registry is ``schematic.variants`` of the ``.kicad_pro``, a list of ``{"name": ..., "description": ...}``
+  (``eeschema/schematic_settings.cpp``, the ``"variants"`` PARAM_LAMBDA; KiCad 10's own demo
+  ``pic_programmer.kicad_pro`` carries the key as an empty list);
+* the per-symbol data sits in the symbol's instance, ``(instances (project "<name>" (path "/..." (reference "R1")
+  (unit 1) (variant (name "X") (dnp yes) (field (name "LCSC") (value "C1"))))))``
+  (``eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr.cpp``, the writer, and ``..._parser.cpp`` ``T_variant``).
+  KiCad writes a variant only when it differs from the base symbol; ``(dnp ...)`` only when it differs from the
+  symbol's own DNP. KiCad's names compare without case and ``< Default >`` is the UI placeholder for no variant.
+
+Checkpoint pattern (``checkpoint.Pending``, as ``property_rename``): the proposal writes nothing and returns a
+``revision_token`` bound to the root sheet, every sheet file and the ``.kicad_pro``. Confirm stages every sheet,
+checks each staged tree (``sheet_editing._staged_check``: only the addressed symbols changed) and that the staged
+variants read back as requested, saves each sheet and then the project with a reload compare, and finally reads
+the result back through ``kicad-cli sch export bom --variant``; a mismatch restores every file
+(``write_not_verified``).
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+from kicad_tools.sexp import SExp
+
+from boardproof import checkpoint, field_check, kicad_cli, sheet_authoring, sheet_editing, write_layer
+from boardproof.sheet_authoring import SheetAuthoringError
+
+
+def _clock() -> float:
+    return time.monotonic()
+
+
+_PENDING = checkpoint.Pending(clock=lambda: _clock())
+_DRIFT = "drift_detected: a sheet or the project file changed since the proposal; propose again"
+_DEFAULT = "< Default >"
+_BOM_FIELDS = ("Reference", "Value", "Footprint", "Datasheet", "Description")  # kicad-cli BOM fields that are not user fields
+
+
+def _kids(node: SExp, tag: str) -> list[SExp]:
+    return [c for c in node.children if not c.is_atom and c.name == tag]
+
+
+def _text(value: Any, what: str) -> str:
+    if not isinstance(value, str) or not value or value != value.strip():
+        raise SheetAuthoringError("invalid_spec", f"{what} must be a non-empty string without white space at the ends: {value!r}")
+    try:
+        write_layer.check_text(value)
+    except ValueError as exc:
+        raise SheetAuthoringError("invalid_spec", f"{what} {value!r}: {exc}") from exc
+    if any(ch in value for ch in "\r\n\t  \x85"):
+        raise SheetAuthoringError("invalid_spec", f"{what} {value!r} holds a line break or tab")
+    return value
+
+
+def _project_file(root_file: Path) -> Path:
+    pro = root_file.with_suffix(".kicad_pro")
+    if not pro.is_file():
+        raise SheetAuthoringError("project_not_found", f"no {pro.name} beside the root sheet {root_file.name}; variants live in the project file")
+    return pro
+
+
+def _registry(pro: Path) -> list[dict]:
+    data = json.loads(pro.read_text(encoding="utf-8"))
+    return list((data.get("schematic") or {}).get("variants") or [])
+
+
+def _instances(symbol: SExp, root_uuid: str) -> list[SExp]:
+    """The (path ...) instance nodes of ``symbol`` in the hierarchy of the root sheet ``root_uuid``.
+
+    Matched by path, not by the ``(project "...")`` name: KiCad writes the top-level sheet's instances under the
+    current project's name whatever older files say, and tools write other names (the fixture has "project")."""
+    return [p for inst in _kids(symbol, "instances") for proj in _kids(inst, "project") for p in _kids(proj, "path")
+            if (p.get_string(0) or "").split("/")[1:2] == [root_uuid]]
+
+
+def _variant_rows(path_node: SExp) -> dict[str, dict]:
+    out = {}
+    for v in _kids(path_node, "variant"):
+        name = next((n.get_string(0) for n in _kids(v, "name")), "") or ""
+        row: dict[str, Any] = {"fields": {}}
+        for d in _kids(v, "dnp"):
+            row["dnp"] = d.get_string(0) == "yes"
+        for f in _kids(v, "field"):
+            fname = next((n.get_string(0) for n in _kids(f, "name")), "") or ""
+            row["fields"][fname] = next((n.get_string(0) for n in _kids(f, "value")), "") or ""
+        out[name] = row
+    return out
+
+
+def _symbol_dnp(symbol: SExp) -> bool:
+    return any(d.get_string(0) == "yes" for d in _kids(symbol, "dnp"))
+
+
+def _scan(tree: Any, root_file: Path) -> dict[str, list[tuple[Path, SExp, SExp, SExp]]]:
+    """reference -> [(file, root, symbol, path node)] for every placed symbol instance of the project."""
+    out: dict[str, list] = {}
+    root_uuid = sheet_editing._uuid(write_layer.load(root_file))
+    for path in tree.files:
+        root = write_layer.load(path)
+        for sym in _kids(root, "symbol"):
+            for p in _instances(sym, root_uuid):
+                ref = next((r.get_string(0) for r in _kids(p, "reference")), "") or ""
+                out.setdefault(ref, []).append((path, root, sym, p))
+    return out
+
+
+def _resolve(sch_path: str, root_sch: str | None) -> tuple[Path, Any, Path]:
+    root_file, tree = field_check._resolve(sch_path, root_sch)
+    return root_file, tree, _project_file(root_file)
+
+
+def list_assembly_variants(sch_path: str, root_sch: str | None = None) -> dict[str, Any]:
+    try:
+        root_file, tree, pro = _resolve(sch_path, root_sch)
+        registry = _registry(pro)
+        found: dict[str, list[dict]] = {}
+        for ref, rows in sorted(_scan(tree, root_file).items()):
+            seen = set()
+            for _f, _r, sym, p in rows:
+                for name, row in _variant_rows(p).items():
+                    key = (name, json.dumps(row, sort_keys=True))
+                    if key in seen:  # the units of one part carry the same entry
+                        continue
+                    seen.add(key)
+                    dnp = row.get("dnp", _symbol_dnp(sym))
+                    found.setdefault(name, []).append({"reference": ref, "dnp": dnp, "fields": row["fields"]})
+        names = [e.get("name", "") for e in registry] + sorted(set(found) - {e.get("name", "") for e in registry})
+        variants = [{"name": n, "description": next((e.get("description", "") for e in registry if e.get("name") == n), ""),
+                     "in_project_file": any(e.get("name") == n for e in registry), "symbols": found.get(n, [])} for n in names]
+        return {"status": "ok", "ok": True, "root": tree.rel(root_file), "project_file": pro.name, "variants": variants,
+                "variant_count": len(variants)}
+    except SheetAuthoringError as exc:
+        return sheet_authoring.refusal(exc)
+
+
+def _normalise(variants: Any) -> list[dict]:
+    if not isinstance(variants, list) or not variants:
+        raise SheetAuthoringError("invalid_spec", "variants must be a non-empty list of {name, description?, symbols}")
+    out, names = [], set()
+    for v in variants:
+        if not isinstance(v, dict) or set(v) - {"name", "description", "symbols"}:
+            raise SheetAuthoringError("invalid_spec", f"a variant is {{name, description?, symbols}}: {v!r}")
+        name = _text(v.get("name"), "variant name")
+        if name.lower() == _DEFAULT.lower():
+            raise SheetAuthoringError("invalid_spec", f"{_DEFAULT!r} is KiCad's placeholder for no variant, not a variant name")
+        if name.lower() in names:
+            raise SheetAuthoringError("invalid_spec", f"variant {name!r} is given twice (KiCad compares names without case)")
+        names.add(name.lower())
+        desc = v.get("description", None)
+        if desc is not None and not isinstance(desc, str):
+            raise SheetAuthoringError("invalid_spec", f"description of {name!r} must be a string")
+        symbols = v.get("symbols")
+        if not isinstance(symbols, list) or not symbols:
+            raise SheetAuthoringError("invalid_spec", f"symbols of variant {name!r} must be a non-empty list of {{reference, dnp?, fields?}}")
+        rows, refs = [], set()
+        for s in symbols:
+            if not isinstance(s, dict) or set(s) - {"reference", "dnp", "fields"} or not ({"dnp", "fields"} & set(s)):
+                raise SheetAuthoringError("invalid_spec", f"a symbol entry is {{reference, dnp and/or fields}}: {s!r}")
+            ref = _text(s.get("reference"), "reference")
+            if ref in refs:
+                raise SheetAuthoringError("invalid_spec", f"reference {ref!r} is given twice in variant {name!r}")
+            refs.add(ref)
+            if "dnp" in s and not isinstance(s["dnp"], bool):
+                raise SheetAuthoringError("invalid_spec", f"dnp of {ref!r} must be true or false")
+            fields = s.get("fields", {})
+            if not isinstance(fields, dict):
+                raise SheetAuthoringError("invalid_spec", f"fields of {ref!r} must be an object {{name: value}}")
+            for fname, fval in fields.items():
+                _text(fname, "field name")
+                if fname == "Reference":
+                    raise SheetAuthoringError("invalid_spec", "the Reference field cannot differ per variant")
+                if not isinstance(fval, str) or any(ch in fval for ch in "\r\n  \x85"):
+                    raise SheetAuthoringError("invalid_spec", f"value of {fname!r} on {ref!r} must be a string without line breaks")
+                write_layer.check_text(fval)
+            rows.append({"reference": ref, **({"dnp": s["dnp"]} if "dnp" in s else {}), "fields": dict(fields)})
+        out.append({"name": name, "description": desc, "symbols": rows})
+    return out
+
+
+def _check_names(spec: list[dict], registry: list[dict], found_names: set[str]) -> None:
+    known = {e.get("name", "") for e in registry} | found_names
+    for v in spec:
+        clash = [k for k in known if k.lower() == v["name"].lower() and k != v["name"]]
+        if clash:
+            raise SheetAuthoringError("variant_name_case", f"variant {v['name']!r} differs only in case from the existing {clash[0]!r}; "
+                                      "KiCad compares names without case: use the existing spelling")
+
+
+def _apply(scan: dict, spec: list[dict]) -> tuple[dict[int, set[str]], list[dict]]:
+    """Write ``spec`` into the loaded trees of ``scan`` in place; ({id of changed sheet root: changed symbol uuids}, plan rows)."""
+    changed_roots: dict[int, set[str]] = {}
+    plan = []
+    missing, bad_fields = [], []
+    for v in spec:
+        for s in v["symbols"]:
+            rows = scan.get(s["reference"])
+            if not rows:
+                missing.append({"variant": v["name"], "reference": s["reference"]})
+                continue
+            unknown = sorted({f for f in s["fields"] for _a, _b, sym, _p in rows if not any(p.get_string(0) == f for p in _kids(sym, "property"))})
+            if unknown:
+                bad_fields.append({"variant": v["name"], "reference": s["reference"], "fields": unknown})
+    if missing:
+        raise SheetAuthoringError("symbol_not_found", f"{len(missing)} reference(s) match no placed symbol of the project; nothing was written",
+                                  not_found=missing)
+    if bad_fields:
+        raise SheetAuthoringError("field_not_found", "a variant may only override a field the symbol has (add it first with set_properties); "
+                                  "nothing was written", unknown_fields=bad_fields)
+    for v in spec:
+        for s in v["symbols"]:
+            for _f, root, sym, p in scan[s["reference"]]:
+                old = next((n for n in _kids(p, "variant") if any(x.get_string(0) == v["name"] for x in _kids(n, "name"))), None)
+                cur = _variant_rows(p).get(v["name"], {"fields": {}})
+                dnp = s.get("dnp", cur.get("dnp", _symbol_dnp(sym)))
+                fields = {**cur["fields"], **s["fields"]}
+                base = {q.get_string(0): q.get_string(1) or "" for q in _kids(sym, "property")}
+                fields = {k: val for k, val in fields.items() if base.get(k) != val}  # KiCad keeps only differences
+                # Children the tool does not own (exclude_from_sim, in_bom, on_board, in_pos_files, symbol_override,
+                # pin map: sch_io_kicad_sexpr.cpp, variant writer) are kept in their order; name, dnp and field are rebuilt.
+                kept = [c for c in (old.children if old is not None else []) if c.is_atom or c.name not in ("name", "dnp", "field")]
+                first_field = next((i for i, c in enumerate(old.children) if not c.is_atom and c.name == "field"), None) if old is not None else None
+                before_fields = [c for c in kept if first_field is None or old.children.index(c) < first_field]
+                after_fields = [c for c in kept if c not in before_fields]
+                node = SExp.list("variant", SExp.list("name", write_layer.string(v["name"])))
+                if dnp != _symbol_dnp(sym):
+                    node.children.append(SExp.list("dnp", write_layer.symbol("yes" if dnp else "no")))
+                node.children += before_fields
+                for k, val in fields.items():
+                    node.children.append(SExp.list("field", SExp.list("name", write_layer.string(k)), SExp.list("value", write_layer.string(val))))
+                node.children += after_fields
+                differs = len(node.children) > 1
+                if old is not None and write_layer.serialise(old, compact=True) == write_layer.serialise(node, compact=True):
+                    continue
+                if old is not None:
+                    idx = p.children.index(old)
+                    if differs:
+                        p.children[idx] = node
+                    else:
+                        del p.children[idx]
+                elif differs:
+                    p.children.append(node)
+                else:
+                    continue
+                changed_roots.setdefault(id(root), set()).add(sheet_editing._uuid(sym))
+            rows = scan[s["reference"]]
+            plan.append({"variant": v["name"], "reference": s["reference"], "dnp": s.get("dnp"), "fields": s["fields"],
+                         "units": len(rows)})
+    return changed_roots, plan
+
+
+def _new_registry(registry: list[dict], spec: list[dict]) -> list[dict]:
+    out = [dict(e) for e in registry]
+    for v in spec:
+        entry = next((e for e in out if e.get("name") == v["name"]), None)
+        if entry is None:
+            entry = {"name": v["name"]}
+            out.append(entry)
+        if v["description"] is not None:
+            if v["description"]:
+                entry["description"] = v["description"]
+            else:
+                entry.pop("description", None)
+    return out
+
+
+def _plan(sch_path: str, spec: list[dict], root_sch: str | None) -> tuple[Path, Any, Path, dict, dict[int, set[str]], list[dict], list[dict]]:
+    root_file, tree, pro = _resolve(sch_path, root_sch)
+    registry = _registry(pro)
+    scan = _scan(tree, root_file)
+    found = {n for rows in scan.values() for *_x, p in rows for n in _variant_rows(p)}
+    _check_names(spec, registry, found)
+    changed, plan = _apply(scan, spec)
+    return root_file, tree, pro, scan, changed, plan, _new_registry(registry, spec)
+
+
+def propose_assembly_variants(sch_path: str, variants: Any, root_sch: str | None = None) -> dict[str, Any]:
+    try:
+        spec = _normalise(variants)
+        root_file, tree, pro, _scan_, _changed, plan, registry = _plan(sch_path, spec, root_sch)
+        try:
+            token = _PENDING.issue(root_file, {"variants": spec, "root_sch": str(root_file)}, extra_files=[*tree.files, pro])
+        except checkpoint.Refused as exc:
+            return {"status": "incomplete", "ok": False, "written": False, "code": "no_project_hash", "reason": str(exc)}
+        return {"status": "ok", "ok": True, "written": False, "revision_token": token, "root": tree.rel(root_file),
+                "variants": [v["name"] for v in spec], "registry": registry, "symbols": plan}
+    except SheetAuthoringError as exc:
+        return sheet_authoring.refusal(exc)
+
+
+def _bom(root_file: Path, variant: str, fields: list[str], scratch: Path) -> dict[str, dict]:
+    """reference -> {field: value, "DNP": ...} from kicad-cli's BOM of ``variant`` (no grouping)."""
+    out = scratch / f"bom-{abs(hash(variant))}.csv"
+    cols = ["Reference", "${DNP}", *fields]
+    proc = kicad_cli._run(["sch", "export", "bom", "--variant", variant, "--fields", ",".join(cols),
+                           "--labels", ",".join(["Reference", "DNP", *fields]), "--group-by", "",
+                           "--output", str(out), str(root_file)], timeout=300)
+    if proc.returncode != 0 or not out.is_file():
+        raise SheetAuthoringError("write_not_verified", f"kicad-cli sch export bom --variant {variant!r} exited {proc.returncode}: {proc.stderr.strip()}")
+    rows = {}
+    with out.open(encoding="utf-8-sig", newline="") as fh:
+        for row in csv.DictReader(fh):
+            for ref in (row.get("Reference") or "").split(","):
+                if ref.strip():
+                    rows[ref.strip()] = row
+    return rows
+
+
+def _read_back(root_file: Path, spec: list[dict]) -> list[dict]:
+    """Mismatches between ``spec`` and what kicad-cli's BOM reports per variant."""
+    bad = []
+    with tempfile.TemporaryDirectory(prefix="bp-variants-") as tmp:
+        for v in spec:
+            fields = sorted({f for s in v["symbols"] for f in s["fields"]})
+            rows = _bom(root_file, v["name"], fields, Path(tmp))
+            for s in v["symbols"]:
+                row = rows.get(s["reference"])
+                if row is None:
+                    bad.append({"variant": v["name"], "reference": s["reference"], "problem": "not in the kicad-cli BOM"})
+                    continue
+                if "dnp" in s and bool((row.get("DNP") or "").strip()) != s["dnp"]:
+                    bad.append({"variant": v["name"], "reference": s["reference"], "dnp_expected": s["dnp"], "dnp_read": row.get("DNP")})
+                for f, val in s["fields"].items():
+                    if (row.get(f) or "") != val:
+                        bad.append({"variant": v["name"], "reference": s["reference"], "field": f, "expected": val, "read": row.get(f)})
+    return bad
+
+
+def _write(root_file: Path, tree: Any, pro: Path, scan: dict, changed: dict[int, set[str]], spec: list[dict], registry: list[dict]) -> list[str]:
+    roots = {}
+    for rows in scan.values():
+        for f, root, _s, _p in rows:
+            if id(root) in changed:
+                roots[f] = root
+    files = list(roots)
+    originals = {f: write_layer.load(f) for f in files}
+    for f in files:
+        sheet_editing._staged_check(originals[f], roots[f], sheet_editing.Outcome(changed=changed[id(roots[f])]))
+    pro_bytes = pro.read_bytes()
+    data = json.loads(pro_bytes.decode("utf-8"))
+    data.setdefault("schematic", {})["variants"] = registry
+    write_layer.check_writable(*files, pro)
+    written: list[Path] = []
+    try:
+        for f in files:
+            write_layer.save(roots[f], f, verify=sheet_editing._expected_verify(roots[f]))
+            written.append(f)
+        write_layer.save_project(data, pro, verify=lambda p: _verify_registry(p, registry))
+        written.append(pro)
+        if bad := _read_back(root_file, spec):
+            raise SheetAuthoringError("write_not_verified", "kicad-cli's BOM per variant does not show what was written; every file was "
+                                      "restored", mismatches=bad)
+    except BaseException as failure:
+        not_restored = []
+        for f in written:
+            try:
+                if f == pro:
+                    write_layer.save_project(json.loads(pro_bytes.decode("utf-8")), pro)
+                else:
+                    write_layer.save(originals[f], f)
+            except Exception:  # noqa: BLE001 - reported below, never swallowed
+                not_restored.append(f.name)
+        if not_restored:
+            raise SheetAuthoringError("write_not_verified", f"the write failed ({failure}) and these files could NOT be restored: "
+                                      f"{', '.join(not_restored)}", restore_failed=not_restored) from failure
+        raise
+    return [tree.rel(f) for f in files] + [pro.name]
+
+
+def _verify_registry(path: Path, registry: list[dict]) -> None:
+    got = (json.loads(Path(path).read_text(encoding="utf-8")).get("schematic") or {}).get("variants")
+    if got != registry:
+        raise write_layer.WriteLayerError("write_not_verified", f"the project file's schematic.variants reads back as {got!r}")
+
+
+def confirm_assembly_variants(sch_path: str, revision_token: str) -> dict[str, Any]:
+    try:
+        root_file = sheet_authoring.find_root(Path(sch_path), None)
+        _, locked_tree = field_check._resolve(sch_path, str(root_file))
+        pro = _project_file(root_file)
+        with write_layer.path_lock(sorted({f.resolve() for f in [*locked_tree.files, pro]})):
+            payload, refusal = _PENDING.claim(revision_token, root_file, drift_reason=_DRIFT)
+            if refusal is not None:
+                return {**refusal, "ok": False, "written": False}
+            spec = payload["variants"]
+            root_file, tree, pro, scan, changed, plan, registry = _plan(sch_path, spec, payload["root_sch"])
+            written = _write(root_file, tree, pro, scan, changed, spec, registry)
+        _PENDING.spend(revision_token)
+        return {"status": "ok", "ok": True, "written": True, "written_files": written, "variants": [v["name"] for v in spec],
+                "registry": registry, "symbols": plan, "read_back": "kicad-cli sch export bom --variant matched every override and DNP"}
+    except SheetAuthoringError as exc:
+        return {**sheet_authoring.refusal(exc), "written": False}
+    except write_layer.WriteLayerError as exc:
+        if (locked := write_layer.as_lock_refusal(exc)) is not None:
+            return locked
+        return {"status": "incomplete", "ok": False, "written": False, "code": exc.code, "reason": str(exc), **exc.details}

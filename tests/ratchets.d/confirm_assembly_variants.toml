@@ -1,0 +1,9 @@
+[writing_tool.confirm_assembly_variants]
+self_check = "reload-verify"
+note = "Issue 418: assembly_variants writes (variant ...) nodes into symbol instance paths of every sheet on in-memory copies (SExp.list with write_layer atoms), checks each staged tree with sheet_editing._staged_check, saves each sheet through write_layer.save and the .kicad_pro through write_layer.save_project with a reload compare, then reads kicad-cli sch export bom --variant back and restores every file on a mismatch. The token is bound to the project hash, every sheet and the .kicad_pro (checkpoint.Pending), so drift is refused."
+proof = [
+    "tests/test_assembly_variants.py::test_a_read_back_mismatch_restores_every_file",
+    "tests/test_assembly_variants.py::test_a_failed_project_save_restores_the_sheets",
+    "tests/test_assembly_variants.py::test_the_staged_check_refuses_a_change_to_a_symbol_not_addressed",
+    "tests/test_assembly_variants.py::test_the_project_file_compare_refuses_a_wrong_registry",
+]
