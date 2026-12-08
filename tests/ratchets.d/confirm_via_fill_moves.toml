@@ -1,0 +1,10 @@
+[writing_tool.confirm_via_fill_moves]
+self_check = "reload-verify"
+proof = [
+    "tests/test_dangling_via_move.py::test_a_via_that_does_not_read_back_at_its_point_is_refused",
+    "tests/test_dangling_via_move.py::test_a_via_left_outside_the_fill_after_the_refill_is_refused",
+    "tests/test_dangling_via_move.py::test_a_rise_in_unconnected_items_is_refused",
+    "tests/test_dangling_via_move.py::test_a_new_drc_error_after_the_move_is_refused",
+    "tests/test_dangling_via_move.py::test_a_moved_via_still_dangling_after_the_move_is_refused",
+]
+note = "Issue 411; after a kicad-cli refill the copy is reloaded: each moved via must read back at its planned raw (at) and lie inside its net's stored fill on every zone layer it spans, and a second kicad-cli DRC run must show no via_dangling naming a moved via (not connected, or connected on only one layer), no new error-level finding and no net with more unconnected items than the refilled baseline."

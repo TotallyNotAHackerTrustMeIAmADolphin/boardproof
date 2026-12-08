@@ -343,7 +343,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, dangling_copper as _dangling_copper, raw_geometry, track_edit as _track_edit, track_merge as _track_merge, track_widening as _track_widening, write_layer
+from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, dangling_copper as _dangling_copper, raw_geometry, track_edit as _track_edit, track_merge as _track_merge, track_widening as _track_widening, via_fill_move as _via_fill_move, write_layer
 from boardproof.routers import kicad_routing_tools as krt_backend
 from boardproof.toolsets import verification
 
@@ -3236,6 +3236,41 @@ def build(mcp: MCPServer) -> list[str]:
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
+
+    def propose_via_fill_moves(pcb_path: str, output_dir: str | None = None) -> dict:
+        """Dry run: each via outside its net's stored zone fill with the point it would move to."""
+        return _via_fill_move.propose_via_fill_moves(pcb_path, output_dir)
+
+    def confirm_via_fill_moves(pcb_path: str, revision_token: str, move_locked: list[str] | None = None) -> dict:
+        """Apply a propose_via_fill_moves proposal onto a new board revision."""
+        result = _via_fill_move.confirm_via_fill_moves(pcb_path, revision_token, move_locked)
+        output = result.get("output_pcb")
+        return {**result, "pcb_path": output, "source_pcb": pcb_path} if isinstance(output, str) else result
+
+    mcp.add_tool(
+        propose_via_fill_moves,
+        description=(
+            "Dry run of moving every via that lies outside its net's zone fill into the fill (the sibling of "
+            "propose_dangling_copper_removal, which only removes copper); writes nothing and returns a revision_token. "
+            + _via_fill_move.MOVE_SENTENCE
+            + " moves lists each via (uuid, net, at, to, distance_mm, locked); incomplete lists vias that could not be judged."
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        confirm_via_fill_moves,
+        description=(
+            "Apply a propose_via_fill_moves proposal: writes a NEW board revision with each unlocked listed via, and each "
+            "locked one named in move_locked, at its proposed point, refilled with kicad-cli; reloaded from disk it refuses "
+            "(ok false, nothing written) unless every moved via reads back at its point and inside its net's stored fill "
+            "on every zone layer it spans, kicad-cli DRC reports no via_dangling for any moved via (a moved via that "
+            "touches copper on only one layer is refused too), there is no new error-level DRC finding and no net has "
+            "more unconnected items. "
+            "The revision_token is single use. This is not a routing or done claim: only a verify_board PASS on the new "
+            "revision may be reported as routed or done. " + write_layer.LOCK_SENTENCE
+        ),
+        annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    )
     def propose_track_window_clear(pcb_path: str, windows: list[dict], output_dir: str | None = None) -> dict:
         """Dry run: the segments each window would remove."""
         return _track_edit.propose_track_window_clear(pcb_path, windows, output_dir)
@@ -3479,6 +3514,8 @@ def build(mcp: MCPServer) -> list[str]:
         "diagnose_placement_congestion",
         "propose_dangling_copper_removal",
         "confirm_dangling_copper_removal",
+        "propose_via_fill_moves",
+        "confirm_via_fill_moves",
         "propose_track_cleanup",
         "confirm_track_cleanup",
     ]
