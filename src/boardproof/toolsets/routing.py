@@ -343,7 +343,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, dangling_copper as _dangling_copper, net_propagation, raw_geometry, track_edit as _track_edit, track_merge as _track_merge, track_widening as _track_widening, via_fill_move as _via_fill_move, write_layer
+from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, dangling_copper as _dangling_copper, net_propagation, raw_geometry, track_edit as _track_edit, track_merge as _track_merge, track_widening as _track_widening, via_fill_move as _via_fill_move, via_reduction as _via_reduction, write_layer
 from boardproof.routers import kicad_routing_tools as krt_backend
 from boardproof.toolsets import verification
 
@@ -3498,6 +3498,54 @@ def build(mcp: MCPServer) -> list[str]:
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
+    def propose_via_reduction(
+        pcb_path: str,
+        nets: list[str],
+        parity: str,
+        parity_reason: str | None = None,
+        baseline: dict | None = None,
+        via_cost: int = _via_reduction.DEFAULT_VIA_COST,
+        output_dir: str | None = None,
+        timeout_s: int = _via_reduction.DEFAULT_TIMEOUT_S,
+    ) -> dict:
+        """Dry run: reroute each named net with KRT and a raised via cost; keep only checked improvements."""
+        return _via_reduction.propose_via_reduction(
+            pcb_path, nets, parity=parity, parity_reason=parity_reason, baseline=baseline, via_cost=via_cost,
+            output_dir=output_dir, timeout_s=timeout_s,
+        )
+
+    def confirm_via_reduction(pcb_path: str, revision_token: str) -> dict:
+        """Apply a propose_via_reduction proposal onto a new board revision."""
+        result = _via_reduction.confirm_via_reduction(pcb_path, revision_token)
+        return _revision_checked(result, pcb_path)
+
+    mcp.add_tool(
+        propose_via_reduction,
+        description=(
+            "Dry run of reducing the vias of a list of nets (exact names, at most "
+            f"{_via_reduction.MAX_NETS}) with KiCadRoutingTools; writes nothing and returns a revision_token. "
+            + _via_reduction.VIA_REDUCTION_SENTENCE
+            + f" via_cost is KRT's --via-cost in 0.1 mm of track per via (default {_via_reduction.DEFAULT_VIA_COST}, "
+            "KRT's own default is 75); timeout_s bounds each router run. parity, parity_reason and baseline are passed "
+            "to verify_board as in verify_board. nets lists each net with vias_before, vias_after and status kept, "
+            "rejected or skipped with the reason. This is not a routing or done claim: only a verify_board PASS on the "
+            "confirmed board may be reported as routed or done."
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        confirm_via_reduction,
+        description=(
+            "Apply a propose_via_reduction proposal: writes a NEW board revision in which only the kept nets' tracks "
+            "and vias are replaced by the proposed ones, reloaded from disk and compared (every other node unchanged); "
+            "a mismatch returns ok false and writes nothing. A board changed since the proposal is refused. The "
+            "revision_token is single use. This is not a routing or done claim: only a verify_board PASS on the new "
+            "revision may be reported as routed or done. The revision keeps the old zone fill: run the pour step or "
+            "zone refill next. "
+            + net_propagation.SENTENCE + " " + write_layer.LOCK_SENTENCE
+        ),
+        annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    )
     mcp.add_tool(
         confirm_zone_refill,
         description=(
@@ -3533,6 +3581,8 @@ def build(mcp: MCPServer) -> list[str]:
         "diagnose_placement_congestion",
         "propose_dangling_copper_removal",
         "confirm_dangling_copper_removal",
+        "propose_via_reduction",
+        "confirm_via_reduction",
         "propose_via_fill_moves",
         "confirm_via_fill_moves",
         "propose_track_cleanup",

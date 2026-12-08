@@ -1361,6 +1361,47 @@ def run_kicad_routing_tools(
     return run
 
 
+# Via reduction (issue 414): the one call path that passes --force-reroute. It stays denied as an
+# advanced flag; only this function, owned by the via_reduction propose step, emits it.
+VIA_REDUCTION_ENV = {"KICAD_RIP_PREEXISTING": "0", "KICAD_FINALIZE_RIP": "0"}
+
+
+def via_reduction_args(input_pcb: str | Path, output_pcb: str | Path, *, net: str, via_cost: int,
+                       fab_overrides: str | Path | None = None, clearance_mm: float | None = None,
+                       json_out: str | Path | None = None) -> list[str]:
+    """`build_route_args` scoped to exactly one net (no pattern), plus `--force-reroute --via-cost`."""
+    if any(c in net for c in "*?[]"):
+        raise ValueError(f"net {net!r} holds a pattern character: via reduction takes exact net names")
+    if isinstance(via_cost, bool) or not isinstance(via_cost, int) or not 1 <= via_cost <= 100000:
+        raise ValueError(f"via_cost must be an integer in [1, 100000], got {via_cost!r}")
+    args = build_route_args(input_pcb, output_pcb, nets=(net,), clearance_mm=clearance_mm,
+                            fab_overrides=fab_overrides, json_out=json_out)
+    return [*args, "--force-reroute", "--via-cost", str(via_cost)]
+
+
+def run_via_reduction(input_pcb: str | Path, output_pcb: str | Path, *, net: str, via_cost: int,
+                      fab_overrides: str | Path | None = None, clearance_mm: float | None = None,
+                      timeout: int = 300) -> dict:
+    """Force-reroute one net of a disposable copy with a raised via cost, with
+    `KICAD_RIP_PREEXISTING=0` and `KICAD_FINALIZE_RIP=0` pinned (no other net may be ripped)."""
+    load_cli_snapshot()
+    output_pcb = Path(output_pcb)
+    json_out = output_pcb.with_name(output_pcb.stem + ".krt_summary.json")
+    args = via_reduction_args(input_pcb, output_pcb, net=net, via_cost=via_cost, fab_overrides=fab_overrides,
+                              clearance_mm=clearance_mm, json_out=json_out)
+    run = run_router_script("route.py", args, output_pcb=output_pcb, original_pcb=input_pcb, timeout=timeout,
+                            env_overrides=VIA_REDUCTION_ENV)
+    json_text = json_out.read_text(encoding="utf-8") if json_out.is_file() else None
+    log = parse_route_log(run.pop("stdout_text"), json_text)
+    run.update({
+        "log": log,
+        "arguments": args[2:],
+        "pinned_environment": dict(VIA_REDUCTION_ENV),
+        "strict_sizes_violated": run["exit_code"] == STRICT_SIZES_EXIT_CODE or bool(log.get("delivered_below_requested")),
+    })
+    return run
+
+
 # ---------------------------------------------------------------------------
 # KRT_PARSE_GAP (issue 2): footprints whose pads KRT's parser did not read.
 #
@@ -1526,6 +1567,7 @@ def run_router_script(
     original_pcb: str | Path,
     timeout: int = 300,
     stop_after: str | None = None,
+    env_overrides: dict[str, str] | None = None,
 ) -> dict:
     """Run one pinned KRT script (`ROUTER_SCRIPTS`) as a subprocess, then put
     the original project file back before returning -- for EVERY script, not
@@ -1551,6 +1593,7 @@ def run_router_script(
     env = dict(os.environ)
     env.setdefault("PYTHONIOENCODING", "utf-8")
     env.setdefault("PYTHONUTF8", "1")
+    env.update(env_overrides or {})  # pinned last: the caller's environment never wins over them
 
     # Wire up the graceful-stop path (see request_graceful_stop()'s
     # docstring for the real, verified evidence this works). Always set,

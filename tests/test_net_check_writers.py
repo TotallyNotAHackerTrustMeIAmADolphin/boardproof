@@ -17,7 +17,7 @@ from mcp.client.client import Client
 from mcp.server.mcpserver import MCPServer
 
 from boardproof import (bundle_pitch, dangling_copper, net_propagation, pour_step, track_edit, track_merge,
-                        track_widening, via_fill_move, write_layer)
+                        track_widening, via_fill_move, via_reduction, write_layer)
 from boardproof.server import build_server
 from boardproof.toolsets import routing as routing_toolset
 from tests._fixture_copy import copy_fixture
@@ -61,6 +61,7 @@ WRITERS = [  # tool name, module, module function, call args after (pcb, token)
     ("confirm_track_cleanup", track_merge, "confirm_track_cleanup", ()),
     ("confirm_track_widening", track_widening, "confirm_track_widening", ()),
     ("confirm_dangling_copper_removal", dangling_copper, "confirm_dangling_copper_removal", ()),
+    ("confirm_via_reduction", via_reduction, "confirm_via_reduction", ()),
 ]
 
 
