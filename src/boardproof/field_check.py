@@ -146,6 +146,25 @@ def _props(symbol: Any) -> dict[str, str]:
     return {sheet_tree._atom(p, 0): sheet_tree._atom(p, 1) for p in reversed(symbol.find_children("property"))}
 
 
+ALIAS_GROUPS = (  # issue 407: names that mean one field; the first is the one the project uses
+    ("LCSC", "LCSC Part", "LCSC#", "JLCPCB Part #"),
+    ("MPN", "Mfr. Part #", "Manufacturer_Part_Number"),
+    ("Manufacturer", "MFR"),
+)
+
+
+def _alias_variants(used: list[tuple[str, dict[str, str]]]) -> list[dict[str, Any]]:
+    """One finding per known alias group in which some part uses a name other than the group's first, with the references per name."""
+    found = []
+    for group in ALIAS_GROUPS:
+        names = {name: sorted({ref for ref, props in used if name in props}) for name in group}
+        names = {name: refs for name, refs in names.items() if refs}
+        if any(name != group[0] for name in names):
+            found.append({"group": list(group), "names": names, "fix": {"tool": "propose_rename_property", "new_name": group[0],
+                                                                         "old_names": [n for n in names if n != group[0]]}})
+    return found
+
+
 def check_symbol_fields(sch_path: str, required_fields: Any = None, root_sch: str | None = None, include: Any = None) -> dict[str, Any]:
     """Read-only: every placed symbol of the project with a gap in ``required_fields``, per sheet file.
 
@@ -159,6 +178,7 @@ def check_symbol_fields(sch_path: str, required_fields: Any = None, root_sch: st
         skipped: dict[str, list[dict[str, Any]]] = {reason: [] for reason in _SKIP_ORDER}
         placed = 0
         library_only: list[dict[str, Any]] = []
+        used: list[tuple[str, dict[str, str]]] = []
         for rel, rows in _walk(tree):
             version = _file_version(rows[0].parsed) if rows else None
             entry: dict[str, Any] = {"sheet": rel, "file_version": version, "checked": 0, "symbols_with_gaps": 0, "symbols": [], "folded": []}
@@ -178,6 +198,7 @@ def check_symbol_fields(sch_path: str, required_fields: Any = None, root_sch: st
                     skipped[why].append(head)
                     continue
                 props = _props(symbol)
+                used.append((refs[0], props))
                 if "ki_fp_filters" in props:  # issue 342: exported into the netlist, a parity finding no board can satisfy
                     library_only.append({**head, "field": "ki_fp_filters",
                                          "fix": {"tool": "set_properties", "items": [{"reference": refs[0], "remove": ["ki_fp_filters"]}]}})
@@ -220,6 +241,7 @@ def check_symbol_fields(sch_path: str, required_fields: Any = None, root_sch: st
             "folded_count": sum(len(e["folded"]) for e in sheets), "multi_unit_note": _MULTI_UNIT_NOTE, "included": sorted(included),
             "gap_count": sum(len(s["gaps"]) for e in sheets for s in e["symbols"]),
             "sheets": sheets,
+            "alias_variants": _alias_variants(used),
             "library_only_fields": library_only, "library_only_fields_count": len(library_only),
             "skipped": skipped, "skipped_counts": {reason: len(rows) for reason, rows in skipped.items()},
             "skipped_note": "power symbols, off-board symbols and DNP symbols are not checked; each is listed under skipped by its first matching reason (power, off_board, dnp), and a symbol node with no lib_id is listed under no_lib_id",
@@ -265,6 +287,7 @@ def get_properties(sch_path: str, references: Any = None, uuids: Any = None, pro
         sheets: list[dict[str, Any]] = []
         placed = returned = 0
         absent_total = 0
+        used: list[tuple[str, dict[str, str]]] = []
         for rel, rows in _walk(tree):
             entry: dict[str, Any] = {"sheet": rel, "symbols": []}
             for sym in rows:
@@ -280,6 +303,7 @@ def get_properties(sch_path: str, references: Any = None, uuids: Any = None, pro
                     if hit_uuid:
                         found_uuids.add(sym.uuid.lower())
                 props = _props(symbol)
+                used.append((sym.refs[0], props))
                 values = {name: props[name] for name in asked if name in props}
                 absent = []
                 for name in asked:
@@ -310,6 +334,7 @@ def get_properties(sch_path: str, references: Any = None, uuids: Any = None, pro
             "placed_symbols": placed, "returned": returned, "absent_count": absent_total,
             "selected_by": "references and uuids" if refs_wanted is not None and uuids_wanted is not None else
                            "references" if refs_wanted is not None else "uuids" if uuids_wanted is not None else "all",
+            "alias_variants": _alias_variants(used),
             "not_found": not_found, "all_found": not (not_found["references"] or not_found["uuids"]),
             "sheets": sheets,
             "note": "properties holds the requested names that exist (an empty value is present, as \"\"); absent lists the requested names the "

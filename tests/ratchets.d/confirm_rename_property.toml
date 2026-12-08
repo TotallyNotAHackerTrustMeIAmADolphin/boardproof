@@ -1,0 +1,7 @@
+[writing_tool.confirm_rename_property]
+self_check = "reload-verify"
+note = "Issue 407: property_rename renames a property name in the placed symbols and lib_symbols entries of every sheet on in-memory copies (write_layer.set_string), checks each staged tree with sheet_editing._staged_check and that the old name is left nowhere, then saves each changed file through write_layer.save with a reload-and-compare, restoring the files already written when a later write fails. The token is bound to the project hash and every sheet file (checkpoint.Pending), so drift is refused."
+proof = [
+    "tests/test_rename_property.py::test_the_no_old_name_check_fires_on_a_staged_tree_that_still_has_the_old_name",
+    "tests/test_rename_property.py::test_a_failure_on_the_second_sheet_restores_the_first",
+]

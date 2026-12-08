@@ -1,0 +1,168 @@
+"""propose_rename_property / confirm_rename_property (issue 407): rename one field across the project.
+
+Every sheet file of the tree (from the root sheet) is covered: the placed symbols and the entries of its
+``lib_symbols`` table, so no copy of the old name remains. The value is kept. A part (or library entry) that
+already has the new name keeps it when the values agree (the old copy is dropped) and refuses the whole call when
+they differ (``conflicting_values``).
+
+Checkpoint pattern (``checkpoint.Pending``): the proposal writes nothing and returns a ``revision_token`` bound to
+the root sheet and every sheet file's hash; confirm refuses on drift, then stages every changed sheet in memory, checks
+each staged tree (``sheet_editing._staged_check``, and the old name is left nowhere: ``write_not_verified``), and saves each
+with ``write_layer.save`` and a reload compare, restoring the files already written when a later one fails
+(the pattern of ``sheet_rename``).
+"""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+from typing import Any
+
+from boardproof import checkpoint, field_check, sheet_authoring, sheet_editing, write_layer
+from boardproof.sheet_authoring import SheetAuthoringError
+
+
+def _clock() -> float:
+    return time.monotonic()
+
+
+_PENDING = checkpoint.Pending(clock=lambda: _clock())
+_PROTECTED = ("Reference", "Value", "Footprint", "Datasheet", "Description")
+_DRIFT = "drift_detected: a sheet of the project changed since the proposal; propose again"
+
+
+def _names(old: Any, new: Any) -> tuple[str, str]:
+    old = sheet_editing._property_name(old, "old_name")
+    new = sheet_editing._property_name(new, "new_name")
+    if old == new:
+        raise SheetAuthoringError("invalid_spec", "old_name and new_name are the same")
+    if {old.lower(), new.lower()} & {f.lower() for f in _PROTECTED}:
+        raise SheetAuthoringError("invalid_spec", "the KiCad standard fields " + ", ".join(_PROTECTED) + " are not renamed by this tool")
+    return old, new
+
+
+def _owners(root: Any) -> list[tuple[str, Any]]:
+    """(label, node) of every placed symbol and every lib_symbols entry of one sheet tree."""
+    out = [(sheet_editing._ref(s) or sheet_editing._uuid(s), s) for s in root.find_children("symbol")]
+    for table in root.find_children("lib_symbols"):
+        out += [("lib_symbols:" + (e.get_string(0) or ""), e) for e in table.find_children("symbol")]
+    return out
+
+
+def _rename(root: Any, old: str, new: str) -> tuple[list[dict], list[dict]]:
+    """Rename ``old`` to ``new`` in ``root`` in place; (renamed rows, conflicts). Nothing is renamed when there is a conflict."""
+    done, conflicts, edits = [], [], []
+    for label, node in _owners(root):
+        olds = [p for p in node.find_children("property") if p.get_string(0) == old]
+        if not olds:
+            continue
+        value = olds[0].get_string(1) or ""
+        news = [p for p in node.find_children("property") if p.get_string(0) == new]
+        have = news[0] if news else None
+        row = {"reference": label, "uuid": sheet_editing._uuid(node), "value": value, "library": label.startswith("lib_symbols:")}
+        values = {p.get_string(1) or "" for p in olds + news}
+        if len(values) > 1:  # any copy of either name with another value
+            conflicts.append({**row, old: sorted({p.get_string(1) or "" for p in olds}), new: sorted({p.get_string(1) or "" for p in news})})
+            continue
+        edits.append((node, olds, have))
+        done.append(row)
+    if not conflicts:
+        for node, olds, have in edits:
+            if have is None:
+                write_layer.set_string(olds[0], 0, new)
+                olds = olds[1:]
+            sheet_editing._remove(node, olds)
+    return done, conflicts
+
+
+def _plan(sch_path: str, old: str, new: str, root_sch: str | None) -> tuple[Any, Any, list[dict]]:
+    root_file, tree = field_check._resolve(sch_path, root_sch)
+    plan, conflicts = [], []
+    for path in tree.files:
+        done, clash = _rename(write_layer.load(path), old, new)
+        conflicts += [{**c, "sheet": tree.rel(path)} for c in clash]
+        if done:
+            plan.append({"sheet": tree.rel(path), "path": str(path), "renamed": done})
+    if conflicts:
+        raise SheetAuthoringError("conflicting_values", f"{len(conflicts)} part(s) carry both {old!r} and {new!r} with different values; "
+                                  "make them agree (set_properties) or remove one, then propose again; nothing was written", conflicts=conflicts)
+    return root_file, tree, plan
+
+
+def _summary(plan: list[dict]) -> dict[str, Any]:
+    return {"sheets": [{"sheet": p["sheet"], "renamed": p["renamed"]} for p in plan],
+            "renamed_count": sum(len(p["renamed"]) for p in plan)}
+
+
+def propose_rename_property(sch_path: str, old_name: Any, new_name: Any, root_sch: str | None = None) -> dict[str, Any]:
+    try:
+        old, new = _names(old_name, new_name)
+        root_file, tree, plan = _plan(sch_path, old, new, root_sch)
+        if not plan:
+            raise SheetAuthoringError("property_not_found", f"no placed symbol or library symbol of the project has a field {old!r}")
+        try:
+            token = _PENDING.issue(root_file, {"old": old, "new": new, "root_sch": str(root_file)}, extra_files=tree.files)
+        except checkpoint.Refused as exc:
+            return {"status": "incomplete", "ok": False, "written": False, "code": "no_project_hash", "reason": str(exc)}
+        return {"status": "ok", "ok": True, "written": False, "old_name": old, "new_name": new, "revision_token": token,
+                "root": tree.rel(root_file), **_summary(plan)}
+    except SheetAuthoringError as exc:
+        return sheet_authoring.refusal(exc)
+
+
+def _left(root: Any, old: str) -> list[str]:
+    return [label for label, node in _owners(root) if any(q.get_string(0) == old for q in node.find_children("property"))]
+
+
+def _write(tree: Any, plan: list[dict], old: str, new: str) -> list[str]:
+    """Stage every sheet, self-check the staged trees, then save each with a reload compare; a failure restores the files already written."""
+    files = [Path(item["path"]) for item in plan]
+    originals = {f: write_layer.load(f) for f in files}
+    news = {f: write_layer.load(f) for f in files}
+    for f in files:
+        done, _ = _rename(news[f], old, new)
+        outcome = sheet_editing.Outcome(changed={r["uuid"] for r in done if not r["library"]},
+                                        lib_changed={r["reference"].removeprefix("lib_symbols:") for r in done if r["library"]})
+        sheet_editing._staged_check(originals[f], news[f], outcome)
+        if left := _left(news[f], old):
+            raise SheetAuthoringError("write_not_verified", f"check no_old_name_left: {old!r} is still on {tree.rel(f)} "
+                                      + ", ".join(left[:10]) + "; nothing was written", check="no_old_name_left")
+    write_layer.check_writable(*files)
+    written: list[Path] = []
+    try:
+        for f in files:
+            write_layer.save(news[f], f, verify=sheet_editing._expected_verify(news[f]))
+            written.append(f)
+    except BaseException as failure:
+        not_restored = []
+        for f in written:
+            try:
+                write_layer.save(originals[f], f)
+            except Exception:  # noqa: BLE001 - reported below, never swallowed
+                not_restored.append(tree.rel(f))
+        if not_restored:
+            raise SheetAuthoringError("write_not_verified", f"the write failed ({failure}) and these files could NOT be restored and now "
+                                      f"hold the new name: {', '.join(not_restored)}", restore_failed=not_restored) from failure
+        raise
+    return [tree.rel(f) for f in files]
+
+
+def confirm_rename_property(sch_path: str, revision_token: str) -> dict[str, Any]:
+    try:
+        root_file = sheet_authoring.find_root(Path(sch_path), None)
+        _, locked_tree = field_check._resolve(sch_path, str(root_file))
+        with write_layer.path_lock(sorted({f.resolve() for f in locked_tree.files})):  # claim, plan and write under one lock
+            payload, refusal = _PENDING.claim(revision_token, root_file, drift_reason=_DRIFT)
+            if refusal is not None:
+                return {**refusal, "ok": False, "written": False}
+            old, new = payload["old"], payload["new"]
+            _, tree, plan = _plan(sch_path, old, new, payload["root_sch"])
+            written = _write(tree, plan, old, new)
+        _PENDING.spend(revision_token)
+        return {"status": "ok", "ok": True, "written": True, "old_name": old, "new_name": new, "written_sheets": written, **_summary(plan)}
+    except SheetAuthoringError as exc:
+        return {**sheet_authoring.refusal(exc), "written": False}
+    except write_layer.WriteLayerError as exc:
+        if (locked := write_layer.as_lock_refusal(exc)) is not None:
+            return locked
+        return {"status": "incomplete", "ok": False, "written": False, "code": exc.code, "reason": str(exc), **exc.details}

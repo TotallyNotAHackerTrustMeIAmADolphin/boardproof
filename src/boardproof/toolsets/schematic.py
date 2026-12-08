@@ -3944,6 +3944,9 @@ def build(mcp: MCPServer) -> list[str]:
         not populate), plus no_lib_id (a symbol node without a library id). placed_symbols = checked + all skipped. include: a list drawn from dnp and off_board;
         a dnp symbol is in the netlist, an off_board symbol is not in the netlist (kicad-cli leaves out parts marked off board);
         both are checked on request only, each entry then carries flags, and neither is skipped. To repair a gap use set_properties; no_gaps is not a verdict on the board.
+        alias_variants: one entry per known group of names for one field (LCSC, LCSC Part, LCSC#, JLCPCB Part #;
+        MPN, Mfr. Part #, Manufacturer_Part_Number; Manufacturer, MFR) in which a checked symbol uses a name other
+        than the first, with names ({name: references}) and the fix (propose_rename_property).
         """
         from boardproof import field_check
 
@@ -3981,6 +3984,9 @@ def build(mcp: MCPServer) -> list[str]:
         units, the netlist reads unit 1's value when it is not empty, and when unit 1 is empty and other units hold different
         values the order of the symbols in the file decides. Totals: placed_symbols, returned, absent_count, and
         not_found (the references and uuids that matched no symbol) with all_found. Nothing is truncated.
+        alias_variants: one entry per known group of names for one field (LCSC, LCSC Part, LCSC#, JLCPCB Part #;
+        MPN, Mfr. Part #, Manufacturer_Part_Number; Manufacturer, MFR) in which a returned symbol uses a name other
+        than the first, with names ({name: references}) and the fix (propose_rename_property).
 
         A selection list must be non-empty and hold distinct strings, and a property name must have no white
         space at the ends (invalid_spec). Other refusals: file_not_found, parent_not_in_tree, root_not_found, and a
@@ -3990,6 +3996,36 @@ def build(mcp: MCPServer) -> list[str]:
         from boardproof import field_check
 
         return field_check.get_properties(sch_path, references, uuids, properties, root_sch)
+
+    @_read_only
+    def propose_rename_property(sch_path: str, old_name: str, new_name: str, root_sch: str | None = None) -> dict:
+        """Propose renaming one property (field) name across the whole project in one call, for example "LCSC Part"
+        to "LCSC" or "MFR" to "Manufacturer", the fix that check_symbol_fields and get_properties name under
+        alias_variants. It writes nothing; it returns a revision_token for confirm_rename_property.
+
+        Covered: every sheet file of the tree (from the root sheet: root_sch, optional when sch_path is the root or
+        the only .kicad_pro of its folder names it), each placed symbol and each entry of the sheet's lib_symbols
+        table, so no copy of old_name is left. The value is kept. A symbol that already has new_name with the same
+        value keeps it and loses the old copy; with a different value the whole call is refused (conflicting_values,
+        listing each such symbol with both values). The result: sheets, each with renamed (reference or
+        lib_symbols:<name>, uuid, value, library), and renamed_count. Refusals: invalid_spec (equal names, a name
+        with white space at the ends, or a KiCad standard field: Reference, Value, Footprint, Datasheet,
+        Description), property_not_found (no symbol has old_name), file_not_found, parent_not_in_tree.
+        """
+        from boardproof import property_rename
+
+        return property_rename.propose_rename_property(sch_path, old_name, new_name, root_sch)
+
+    def confirm_rename_property(sch_path: str, revision_token: str) -> dict:
+        """Apply a rename from propose_rename_property: the same sch_path (the root sheet is found from it) and its
+        revision_token. Refused when a sheet of the project changed since the proposal (drift_detected; propose
+        again) or a sheet is open in KiCad. Each changed sheet is staged in memory first; when anything else in it
+        changed or old_name is still in it, the call is refused (write_not_verified) and no sheet is saved. Then
+        each sheet is saved with a reload compare; when a later sheet fails, the sheets already saved are restored. Returns written_sheets and the renamed list.
+        """
+        from boardproof import property_rename
+
+        return property_rename.confirm_rename_property(sch_path, revision_token)
 
     @_read_only
     def find_overlaps(
