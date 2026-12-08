@@ -434,3 +434,12 @@ def test_cm5_minima_text_overlap_found_as_kicad_reports_it(kicad_demos_dir):
     result = silk_overlap.find_overlaps(kicad_demos_dir / "cm5_minima" / "CM5_MINIMA_3.kicad_pcb", 0.0)
     assert frozenset({"81af470a-276f-4ca2-a8b1-3fcbef9f4bc2", "ee92ab5d-e84d-4027-aeee-0ea26da54e87"}) in _pairs(result)
     assert not [n for n in result["not_checked"] if n["kind"] in ("fp_text", "property")]
+
+
+def test_edge_snap_joins_only_onto_an_unmoved_end():
+    # issue 425: ends at 0, 8 and 16 um along one line; 8 joins 0, while 16 is 16 um from that anchor and stays
+    from types import SimpleNamespace
+    items = [SimpleNamespace(kind="line", uuid=str(i), points=((x, 0.0), (x, 5.0 + i)))
+             for i, x in enumerate((0.0, 0.008, 0.016))]
+    starts = [line.coords[0] for line in silk_overlap._edge_lines(SimpleNamespace(items=items))]
+    assert starts == [(0.0, 0.0), (0.0, 0.0), (0.016, 0.0)]

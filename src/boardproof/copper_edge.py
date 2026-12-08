@@ -6,10 +6,13 @@ copper that reaches past the outline). Measured: tracks (``segment``, ``arc``), 
 and zone fills (``filled_polygon``), on every copper layer. The board area is the closed faces of
 the Edge.Cuts lines (the outline reading of ``silk_overlap.find_edge_clearance``, issue 416); a face
 inside another is a cut-out. Pads are measured as their rotated ``(size)`` rectangle (a round or
-rounded pad is over-approximated: its corners can be reported when only they reach out). Edge arcs
-are polylines whose chords lie up to 0.5 um inside the arc, so copper past the outline by less than
-1 um is not reported. A board, outline or item that cannot be read, or an outline that encloses no
-area, makes the result ``incomplete``, never clear.
+rounded pad is over-approximated: its corners can be reported when only they reach out); an NPTH pad
+KiCad flashes no copper for (``PadGeometry.carries_copper``, issue 423) is skipped, and an NPTH with
+a padstack makes the result ``incomplete``. Edge arcs are polylines whose chords lie up to 0.5 um
+inside the arc, so copper past the outline by less than 1 um is not reported. Outline ends within
+10 um are joined into one point, KiCad's ``DEFAULT_CHAINING_EPSILON_MM`` (pcbnew/board.h), so copper
+within 10 um of a joined corner may be reported or missed. A board, outline or item that cannot be
+read, or an outline that encloses no area, makes the result ``incomplete``, never clear.
 """
 
 from __future__ import annotations
@@ -65,8 +68,10 @@ def _copper(root: Any) -> list[dict]:
         items.append({"kind": node.name, "item": uid, "layer": "/".join(layers), "footprint": None, "geom": geom})
     for fp in raw_geometry.read_footprints(root):
         for pad in fp.pads:
-            # flashed as if every layer were kept: an np_thru_hole or remove_unused_layers pad then says more, never less
-            stack = replace(pad, kind="smd" if pad.kind == "np_thru_hole" else pad.kind, remove_unused_layers=False)
+            if not pad.carries_copper:  # an NPTH no larger than its hole: KiCad's PAD::FlashLayer gives it no copper
+                continue
+            # flashed as if every layer were kept: a remove_unused_layers pad then says more, never less
+            stack = replace(pad, remove_unused_layers=False)
             for layer in sorted(stack._on_copper(f"pad {pad.number} of {fp.reference}")):
                 cu = stack.copper_on(layer)  # raises on copper it cannot resolve: the result is then incomplete
                 w, h = cu.size_mm

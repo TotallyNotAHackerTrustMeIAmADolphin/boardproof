@@ -181,3 +181,29 @@ async def test_pcb_check_collisions_reports_copper_edge(tmp_path):
 
 def test_unreadable_board_is_incomplete(tmp_path):
     assert copper_edge.find_copper_outside_edge(tmp_path / "nope.kicad_pcb")["status"] == "incomplete"
+
+
+def _npth(name, size, drill, extra=""):
+    return (f'(footprint "T:{name}" (layer "F.Cu") (uuid "{_uid(name)}") (at 161 90 0)'
+            f' (property "Reference" "{name}" (at 0 0 0) (layer "F.Fab") (uuid "{_uid(name + "/ref")}")'
+            ' (effects (font (size 1 1) (thickness 0.15))))'
+            f' (pad "" np_thru_hole circle (at 0 0 0) (size {size} {size}) (drill {drill}) (layers "*.Cu" "*.Mask")'
+            f'{extra} (uuid "{_uid(name + "/pad")}")))')
+
+
+def test_npth_with_a_padstack_is_incomplete(tmp_path):
+    # its per-layer padstack copper is not resolved, so the check cannot clear it
+    stack = ' (padstack (mode custom) (layer "B.Cu" (shape circle) (size 4 4)))'
+    result = copper_edge.find_copper_outside_edge(_with(tmp_path, "npthstack", [_npth("H3", 3, 2, stack)]))
+    assert result["status"] == "incomplete" and "np_thru_hole" in result["reason"]
+
+
+def test_npth_no_larger_than_its_drill_is_not_copper(tmp_path):
+    # issue 425: KiCad's PAD::FlashLayer gives this hole no copper, so nothing reaches past the edge
+    result = copper_edge.find_copper_outside_edge(_with(tmp_path, "npth", [_npth("H1", 2, 2)]))
+    assert result["status"] == "complete" and result["findings"] == []
+
+
+def test_npth_ring_larger_than_its_drill_is_found(tmp_path):
+    result = copper_edge.find_copper_outside_edge(_with(tmp_path, "npthring", [_npth("H2", 3, 2)]))
+    assert result["status"] == "complete" and {f["item"] for f in result["findings"]} == {_uid("H2/pad")}
