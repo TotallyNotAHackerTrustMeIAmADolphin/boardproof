@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import csv
 import json
+import shutil
 import tempfile
 import time
 from pathlib import Path
@@ -39,7 +40,7 @@ def _clock() -> float:
 
 
 _PENDING = checkpoint.Pending(clock=lambda: _clock())
-_DRIFT = "drift_detected: a sheet or the project file changed since the proposal; propose again"
+_DRIFT = "drift_detected: a sheet, the project file or the board changed since the proposal; propose again"
 _DEFAULT = "< Default >"
 _BOM_FIELDS = ("Reference", "Value", "Footprint", "Datasheet", "Description")  # kicad-cli BOM fields that are not user fields
 
@@ -95,6 +96,133 @@ def _variant_rows(path_node: SExp) -> dict[str, dict]:
     return out
 
 
+def _board_file(root_file: Path) -> Path | None:
+    pcb = root_file.with_suffix(".kicad_pcb")
+    return pcb if pcb.is_file() else None
+
+
+def _footprints(board: SExp) -> dict[str, SExp]:
+    """reference -> footprint node, read from the raw (property "Reference" ...) token."""
+    out = {}
+    for fp in _kids(board, "footprint"):
+        ref = next((p.get_string(1) for p in _kids(fp, "property") if p.get_string(0) == "Reference"), None)
+        if ref:
+            out[ref] = fp
+    return out
+
+
+def _fp_dnp(fp: SExp) -> bool:
+    return any(c.is_atom and c.value == "dnp" for a in _kids(fp, "attr") for c in a.children)
+
+
+def _fp_variant_dnp(fp: SExp, name: str) -> bool:
+    """The footprint's DNP in variant ``name``: the variant's (dnp ...) or the footprint's own (GetDNPForVariant)."""
+    row = _variant_rows(fp).get(name, {})
+    return row.get("dnp", _fp_dnp(fp))
+
+
+def _apply_board(board: SExp, spec: list[dict], registry: list[dict]) -> list[dict]:
+    """Write ``spec`` into the loaded board in place; returns findings for references with no footprint.
+
+    Format from KiCad 10 (``pcbnew/pcb_io/kicad_sexpr/pcb_io_kicad_sexpr.cpp``): the board list
+    ``(variants (variant (name "X") (description "d")))`` after the header's properties (formatVariants), and per
+    footprint ``(variant (name "X") (dnp yes) (field (name "Value") (value "22k")))`` where dnp and each field are
+    written only when they differ from the footprint's own (format of FOOTPRINT, "Save variants")."""
+    findings = []
+    fps = _footprints(board)
+    for v in spec:
+        for s in v["symbols"]:
+            fp = fps.get(s["reference"])
+            if fp is None:
+                findings.append({"variant": v["name"], "reference": s["reference"], "problem": "no footprint on the board"})
+                continue
+            old = next((n for n in _kids(fp, "variant") if any(x.get_string(0) == v["name"] for x in _kids(n, "name"))), None)
+            cur = _variant_rows(fp).get(v["name"], {"fields": {}})
+            dnp = s.get("dnp", cur.get("dnp", _fp_dnp(fp)))
+            base = {q.get_string(0): q.get_string(1) or "" for q in _kids(fp, "property")}
+            fields = {k: val for k, val in {**cur["fields"], **s["fields"]}.items() if base.get(k, "") != val}
+            node = SExp.list("variant", SExp.list("name", write_layer.string(v["name"])))
+            if dnp != _fp_dnp(fp):
+                node.children.append(SExp.list("dnp", write_layer.symbol("yes" if dnp else "no")))
+            # exclude_from_bom, exclude_from_sim, exclude_from_pos_files are kept as they were
+            node.children += [c for c in (old.children if old is not None else []) if not c.is_atom and c.name.startswith("exclude_")]
+            for k, val in fields.items():
+                node.children.append(SExp.list("field", SExp.list("name", write_layer.string(k)), SExp.list("value", write_layer.string(val))))
+            if old is not None:
+                fp.children[fp.children.index(old)] = node
+            else:
+                fp.children.append(node)
+    lst = next(iter(_kids(board, "variants")), None)
+    have = {n.get_string(0) for v in (_kids(lst, "variant") if lst is not None else []) for n in _kids(v, "name")}
+    if lst is None:
+        lst = SExp.list("variants")
+        anchor = (_kids(board, "property") or _kids(board, "setup") or _kids(board, "layers"))[-1]
+        board.children.insert(board.children.index(anchor) + 1, lst)
+    for e in registry:
+        name = e.get("name", "")
+        desc = [SExp.list("description", write_layer.string(e["description"]))] if e.get("description") else []
+        node = SExp.list("variant", SExp.list("name", write_layer.string(name)), *desc)
+        if name in have:
+            old = next(v for v in _kids(lst, "variant") if any(n.get_string(0) == name for n in _kids(v, "name")))
+            lst.children[lst.children.index(old)] = node
+        else:
+            lst.children.append(node)
+    return findings
+
+
+def _pos_rows(pcb: Path, variant: str | None, scratch: Path) -> dict[str, dict]:
+    """reference -> row of kicad-cli's position file (csv, DNP excluded) of ``variant`` (None: the default)."""
+    return {r["Ref"]: r for r in csv.DictReader(_pos_text(pcb, variant, scratch).splitlines())}
+
+
+def _pos_text(pcb: Path, variant: str | None, scratch: Path) -> str:
+    # kicad-cli writes or creates the .kicad_prl beside the board it reads: export from copies, never the user's folder
+    work = scratch / f"in-{abs(hash(variant))}"
+    work.mkdir(exist_ok=True)
+    shutil.copyfile(pcb, work / pcb.name)
+    if pcb.with_suffix(".kicad_pro").is_file():
+        shutil.copyfile(pcb.with_suffix(".kicad_pro"), work / pcb.with_suffix(".kicad_pro").name)
+    out = scratch / f"pos-{abs(hash(variant))}.csv"
+    args = ["pcb", "export", "pos", "--format", "csv", "--units", "mm", "--exclude-dnp", "--output", str(out), str(work / pcb.name)]
+    if variant is not None:
+        args[3:3] = ["--variant", variant]
+    proc = kicad_cli._run(args, timeout=300)
+    if proc.returncode != 0 or not out.is_file():
+        raise SheetAuthoringError("write_not_verified", f"kicad-cli pcb export pos --variant {variant!r} exited {proc.returncode}: {proc.stderr.strip()}")
+    return out.read_text(encoding="utf-8-sig")
+
+
+def _board_disagreements(sch_variants: dict[str, list[dict]], board: SExp, sch_base: dict[str, bool]) -> list[dict]:
+    """Every place where the board's variant data differs from the schematic's (issue 421, never a silent pass).
+
+    ``sch_base``: reference -> the symbol's own DNP. Effective DNP is compared per variant on both sides."""
+    out = []
+    lst = next(iter(_kids(board, "variants")), None)
+    board_names = {n.get_string(0) for v in (_kids(lst, "variant") if lst is not None else []) for n in _kids(v, "name")}
+    fps = _footprints(board)
+    for ref, fp in sorted(fps.items()):
+        if ref in sch_base and _fp_dnp(fp) != sch_base[ref]:
+            out.append({"reference": ref, "problem": "base DNP differs between board and schematic", "schematic_dnp": sch_base[ref],
+                        "board_dnp": _fp_dnp(fp)})
+    for name, rows in sch_variants.items():
+        if name not in board_names:
+            out.append({"variant": name, "problem": "variant missing from the board's variant list"})
+        for row in rows:
+            fp = fps.get(row["reference"])
+            if fp is None:
+                out.append({"variant": name, "reference": row["reference"], "problem": "no footprint on the board"})
+            elif _fp_variant_dnp(fp, name) != row["dnp"]:
+                out.append({"variant": name, "reference": row["reference"], "schematic_dnp": row["dnp"], "board_dnp": _fp_variant_dnp(fp, name)})
+        listed = {row["reference"] for row in rows}
+        for ref, fp in sorted(fps.items()):
+            if ref not in listed and ref in sch_base and _fp_variant_dnp(fp, name) != sch_base[ref]:
+                out.append({"variant": name, "reference": ref, "problem": "DNP differs in this variant on the board only",
+                            "schematic_dnp": sch_base[ref], "board_dnp": _fp_variant_dnp(fp, name)})
+    for name in sorted(board_names - set(sch_variants)):
+        out.append({"variant": name, "problem": "variant on the board only"})
+    return out
+
+
 def _symbol_dnp(symbol: SExp) -> bool:
     return any(d.get_string(0) == "yes" for d in _kids(symbol, "dnp"))
 
@@ -122,7 +250,9 @@ def list_assembly_variants(sch_path: str, root_sch: str | None = None) -> dict[s
         root_file, tree, pro = _resolve(sch_path, root_sch)
         registry = _registry(pro)
         found: dict[str, list[dict]] = {}
-        for ref, rows in sorted(_scan(tree, root_file).items()):
+        scan = _scan(tree, root_file)
+        sch_base = {ref: _symbol_dnp(rows[0][2]) for ref, rows in scan.items()}
+        for ref, rows in sorted(scan.items()):
             seen = set()
             for _f, _r, sym, p in rows:
                 for name, row in _variant_rows(p).items():
@@ -135,8 +265,11 @@ def list_assembly_variants(sch_path: str, root_sch: str | None = None) -> dict[s
         names = [e.get("name", "") for e in registry] + sorted(set(found) - {e.get("name", "") for e in registry})
         variants = [{"name": n, "description": next((e.get("description", "") for e in registry if e.get("name") == n), ""),
                      "in_project_file": any(e.get("name") == n for e in registry), "symbols": found.get(n, [])} for n in names]
-        return {"status": "ok", "ok": True, "root": tree.rel(root_file), "project_file": pro.name, "variants": variants,
-                "variant_count": len(variants)}
+        pcb = _board_file(root_file)
+        findings = _board_disagreements({v["name"]: v["symbols"] for v in variants}, write_layer.load(pcb), sch_base) if pcb else []
+        return {"status": "differs" if findings else "ok", "ok": True, "root": tree.rel(root_file), "project_file": pro.name,
+                "variants": variants, "variant_count": len(variants), "board_file": pcb.name if pcb else None,
+                "board_findings": findings}
     except SheetAuthoringError as exc:
         return sheet_authoring.refusal(exc)
 
@@ -286,7 +419,7 @@ def propose_assembly_variants(sch_path: str, variants: Any, root_sch: str | None
         spec = _normalise(variants)
         root_file, tree, pro, _scan_, _changed, plan, registry = _plan(sch_path, spec, root_sch)
         try:
-            token = _PENDING.issue(root_file, {"variants": spec, "root_sch": str(root_file)}, extra_files=[*tree.files, pro])
+            token = _PENDING.issue(root_file, {"variants": spec, "root_sch": str(root_file)}, extra_files=[*tree.files, pro, *filter(None, [_board_file(root_file)])])
         except checkpoint.Refused as exc:
             return {"status": "incomplete", "ok": False, "written": False, "code": "no_project_hash", "reason": str(exc)}
         return {"status": "ok", "ok": True, "written": False, "revision_token": token, "root": tree.rel(root_file),
@@ -315,6 +448,19 @@ def _bom(root_file: Path, variant: str, fields: list[str], scratch: Path) -> dic
 
 def _read_back(root_file: Path, spec: list[dict]) -> list[dict]:
     """Mismatches between ``spec`` and what kicad-cli's BOM reports per variant."""
+    # kicad-cli sch export writes or creates the project's .kicad_prl (viewer state): put it back as it was
+    prl = root_file.with_suffix(".kicad_prl")
+    saved = prl.read_bytes() if prl.is_file() else None
+    try:
+        return _read_back_bom(root_file, spec)
+    finally:
+        if saved is None:
+            prl.unlink(missing_ok=True)
+        elif prl.read_bytes() != saved:
+            prl.write_bytes(saved)
+
+
+def _read_back_bom(root_file: Path, spec: list[dict]) -> list[dict]:
     bad = []
     with tempfile.TemporaryDirectory(prefix="bp-variants-") as tmp:
         for v in spec:
@@ -333,7 +479,8 @@ def _read_back(root_file: Path, spec: list[dict]) -> list[dict]:
     return bad
 
 
-def _write(root_file: Path, tree: Any, pro: Path, scan: dict, changed: dict[int, set[str]], spec: list[dict], registry: list[dict]) -> list[str]:
+def _write(root_file: Path, tree: Any, pro: Path, scan: dict, changed: dict[int, set[str]], spec: list[dict],
+           registry: list[dict]) -> tuple[list[str], list[dict]]:
     roots = {}
     for rows in scan.values():
         for f, root, _s, _p in rows:
@@ -346,7 +493,10 @@ def _write(root_file: Path, tree: Any, pro: Path, scan: dict, changed: dict[int,
     pro_bytes = pro.read_bytes()
     data = json.loads(pro_bytes.decode("utf-8"))
     data.setdefault("schematic", {})["variants"] = registry
-    write_layer.check_writable(*files, pro)
+    pcb = _board_file(root_file)
+    pcb_original = write_layer.load(pcb) if pcb else None
+    findings: list[dict] = []
+    write_layer.check_writable(*files, pro, *([pcb] if pcb else []))
     written: list[Path] = []
     try:
         for f in files:
@@ -357,12 +507,17 @@ def _write(root_file: Path, tree: Any, pro: Path, scan: dict, changed: dict[int,
         if bad := _read_back(root_file, spec):
             raise SheetAuthoringError("write_not_verified", "kicad-cli's BOM per variant does not show what was written; every file was "
                                       "restored", mismatches=bad)
+        if pcb:
+            written.append(pcb)  # before the write: a refused read-back restores the board too
+            findings = _write_board(pcb, spec, registry)
     except BaseException as failure:
         not_restored = []
         for f in written:
             try:
                 if f == pro:
                     write_layer.save_project(json.loads(pro_bytes.decode("utf-8")), pro)
+                elif f == pcb:
+                    write_layer.save(pcb_original, pcb)
                 else:
                     write_layer.save(originals[f], f)
             except Exception:  # noqa: BLE001 - reported below, never swallowed
@@ -371,7 +526,42 @@ def _write(root_file: Path, tree: Any, pro: Path, scan: dict, changed: dict[int,
             raise SheetAuthoringError("write_not_verified", f"the write failed ({failure}) and these files could NOT be restored: "
                                       f"{', '.join(not_restored)}", restore_failed=not_restored) from failure
         raise
-    return [tree.rel(f) for f in files] + [pro.name]
+    board_written = pcb is not None and write_layer.serialise(write_layer.load(pcb), compact=True) != write_layer.serialise(pcb_original, compact=True)
+    return [tree.rel(f) for f in files] + [pro.name] + ([pcb.name] if board_written else []), findings
+
+
+def _write_board(pcb: Path, spec: list[dict], registry: list[dict]) -> list[dict]:
+    """Write the board side and prove it with kicad-cli pcb export pos: per variant the DNP parts are left out,
+    the others kept, and the default position file is unchanged. Raises write_not_verified on any mismatch."""
+    board = write_layer.load(pcb)
+    findings = _apply_board(board, spec, registry)
+    with tempfile.TemporaryDirectory(prefix="bp-variants-pos-") as tmp:
+        default_before = _pos_text(pcb, None, Path(tmp))
+        if write_layer.serialise(board, compact=True) != write_layer.serialise(write_layer.load(pcb), compact=True):
+            write_layer.save(board, pcb, verify=sheet_editing._expected_verify(board))
+        bad = []
+        if _pos_text(pcb, None, Path(tmp)) != default_before:
+            bad.append({"variant": None, "problem": "the default position file changed"})
+        fps = _footprints(board)
+        for v in spec:
+            rows = _pos_rows(pcb, v["name"], Path(tmp))
+            for s in v["symbols"]:
+                fp = fps.get(s["reference"])
+                if fp is None:
+                    continue
+                dnp = _fp_variant_dnp(fp, v["name"])
+                if (s["reference"] in rows) == dnp:
+                    bad.append({"variant": v["name"], "reference": s["reference"], "dnp": dnp, "in_position_file": s["reference"] in rows})
+                elif not dnp and "Value" in s["fields"]:  # the position file shows Value only; other fields are not read back
+                    want = _variant_rows(fp).get(v["name"], {"fields": {}})["fields"].get(
+                        "Value", next((q.get_string(1) for q in _kids(fp, "property") if q.get_string(0) == "Value"), ""))
+                    if rows[s["reference"]].get("Val") != want:
+                        bad.append({"variant": v["name"], "reference": s["reference"], "field": "Value", "expected": want,
+                                    "read": rows[s["reference"]].get("Val")})
+    if bad:
+        raise SheetAuthoringError("write_not_verified", "kicad-cli pcb export pos --variant does not show what was written; every file "
+                                  "was restored", mismatches=bad)
+    return findings
 
 
 def _verify_registry(path: Path, registry: list[dict]) -> None:
@@ -385,16 +575,20 @@ def confirm_assembly_variants(sch_path: str, revision_token: str) -> dict[str, A
         root_file = sheet_authoring.find_root(Path(sch_path), None)
         _, locked_tree = field_check._resolve(sch_path, str(root_file))
         pro = _project_file(root_file)
-        with write_layer.path_lock(sorted({f.resolve() for f in [*locked_tree.files, pro]})):
+        board = [b] if (b := _board_file(root_file)) else []
+        with write_layer.path_lock(sorted({f.resolve() for f in [*locked_tree.files, pro, *board]})):
             payload, refusal = _PENDING.claim(revision_token, root_file, drift_reason=_DRIFT)
             if refusal is not None:
                 return {**refusal, "ok": False, "written": False}
             spec = payload["variants"]
             root_file, tree, pro, scan, changed, plan, registry = _plan(sch_path, spec, payload["root_sch"])
-            written = _write(root_file, tree, pro, scan, changed, spec, registry)
+            written, findings = _write(root_file, tree, pro, scan, changed, spec, registry)
         _PENDING.spend(revision_token)
-        return {"status": "ok", "ok": True, "written": True, "written_files": written, "variants": [v["name"] for v in spec],
-                "registry": registry, "symbols": plan, "read_back": "kicad-cli sch export bom --variant matched every override and DNP"}
+        return {"status": "differs" if findings else "ok", "ok": True, "written": True, "written_files": written,
+                "variants": [v["name"] for v in spec], "registry": registry, "symbols": plan, "board_findings": findings,
+                "read_back": "kicad-cli sch export bom --variant matched every override and DNP"
+                + ("; kicad-cli pcb export pos --variant left out exactly the DNP footprints and the default position file is unchanged"
+                   if _board_file(root_file) else "; no .kicad_pcb beside the root sheet, board not written")}
     except SheetAuthoringError as exc:
         return {**sheet_authoring.refusal(exc), "written": False}
     except write_layer.WriteLayerError as exc:

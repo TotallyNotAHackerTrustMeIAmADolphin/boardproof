@@ -48,6 +48,14 @@ note = "Issue 213: reads a symbol library file (.kicad_sym), not a board or sche
 # Ticket 07: 18 sites; this scan finds 19 (os.open in rung_runner._append_line, below).
 
 [[raw_write]]
+file = "assembly_variants.py"
+function = "_read_back"
+kind = "write_bytes"
+code = '''prl.write_bytes(saved)'''
+kicad_file = false
+note = "Puts the project's .kicad_prl (viewer state JSON, not one of the six KiCad file types) back byte for byte after kicad-cli sch export bom rewrote it during the variant read-back (issue 421); writes only when the bytes differ."
+
+[[raw_write]]
 file = "routers/kicad_routing_tools.py"
 function = "_restore_original_project"
 kind = "write_bytes"
@@ -1322,6 +1330,14 @@ reaches = ["toolsets/simulation.py | run_spice_simulation | write_text"]
 # Frozen 2026-10-20 on ticket-74 (main 3633af3, merged with 6b0bcfd): 76 entries, 91 sites.
 # Round 1, 2026-10-21 (merged with main f7c8ca1): 78 entries, 93 sites. Only shrinks.
 # ============================================================================================
+
+[[test_kicad_write]]
+file = "test_assembly_variants_board.py"
+function = "test_the_pos_proof_leaves_the_user_folder_alone"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "Writes a minimal user .kicad_prl (viewer state JSON, not one of the six hand-edit types; no write-layer saver exists for it) on a tmp_path copy, so the test proves the variant read-back restores it byte for byte (issue 421, review F10)."
 
 [[test_kicad_write]]
 file = "_kicad_faults.py"
@@ -2744,3 +2760,17 @@ kind = "write_text"
 count = 2
 use = "fixture"
 note = "Issue 73 review round 3: a test-local custom-rules file (.kicad_dru, the tolerated exception of P2) with hand rules before the managed block, read by check_fab_rules."
+
+[[commit]]
+file = "assembly_variants.py"
+function = "_pos_text"
+kind = "shutil.copyfile"
+code = '''shutil.copyfile(pcb, work / pcb.name)'''
+note = "Copies the board into a TemporaryDirectory so kicad-cli pcb export pos writes its .kicad_prl there, not into the project (issue 421); never onto a project file."
+
+[[commit]]
+file = "assembly_variants.py"
+function = "_pos_text"
+kind = "shutil.copyfile"
+code = '''shutil.copyfile(pcb.with_suffix('.kicad_pro'), work / pcb.with_suffix('.kicad_pro').name)'''
+note = "Copies the .kicad_pro beside the board copy in the same TemporaryDirectory so the variant list resolves there (issue 421); never onto a project file."

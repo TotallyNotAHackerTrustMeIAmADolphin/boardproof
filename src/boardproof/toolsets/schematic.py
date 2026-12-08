@@ -4034,7 +4034,11 @@ def build(mcp: MCPServer) -> list[str]:
         .kicad_pro (schematic.variants), in_project_file, and symbols: one entry per reference that differs in that
         variant, with dnp (the variant's DNP, or the symbol's own when the variant leaves it) and fields (the field
         values the variant overrides). Every sheet of the tree is read (root_sch, optional as for the other sheet
-        tools). Refusals: file_not_found, parent_not_in_tree, project_not_found (no .kicad_pro beside the root sheet).
+        tools). When a .kicad_pcb sits beside the root sheet, its variant data is compared with the schematic's:
+        status is differs and board_findings lists each disagreement (a variant missing from the board's list or only
+        on the board, a reference with no footprint, a variant DNP that differs, and a base DNP that differs between
+        board and schematic). Refusals: file_not_found,
+        parent_not_in_tree, project_not_found (no .kicad_pro beside the root sheet).
         """
         from boardproof import assembly_variants
 
@@ -4068,8 +4072,16 @@ def build(mcp: MCPServer) -> list[str]:
         sheet or the .kicad_pro changed since the proposal (drift_detected; propose again) or a file is open in
         KiCad. Each changed sheet is staged and checked first, then the sheets and the project file are saved with a
         reload compare, and kicad-cli sch export bom --variant is read for each variant: when an override or DNP
-        does not show, every file is restored and the call is refused (write_not_verified). Returns written_files,
-        registry and symbols.
+        does not show, every file is restored and the call is refused (write_not_verified). When a .kicad_pcb sits
+        beside the root sheet, the board gets the same variants (its variant list and each footprint's variant DNP and
+        fields) and kicad-cli pcb export pos --variant --exclude-dnp is read for each variant: a DNP footprint must be
+        left out, the others kept, and the default position file must stay unchanged, or every file is restored
+        and the call is refused with the same code. On the board a Value override is read back from the position
+        file; other board field overrides are written but not read back. The footprints' exclude_from_bom,
+        exclude_from_sim and exclude_from_pos_files settings are kept as they are and cannot be set here. The position
+        file exports run on copies in a temporary folder; the schematic BOM export runs in place, and the project's
+        .kicad_prl is saved before it and restored afterwards (deleted if it did not exist). A reference with no footprint on the board gives status differs with board_findings,
+        never hidden. Returns written_files, registry, symbols and board_findings.
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
         """
