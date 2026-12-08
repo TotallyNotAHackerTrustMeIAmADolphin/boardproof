@@ -25,6 +25,11 @@ def _report() -> dict:
     return {"violations": [], "unconnected_items": [], "schematic_parity": [], "ignored_checks": []}
 
 
+def _pinned() -> dict:
+    # Pinned rules (issue 402 review): without them the verdict is INCOMPLETE whatever the runs do.
+    return gate.snapshot_rules(GOLDEN_PCB, drc=lambda board, **_: _report())
+
+
 class _Drc:
     def __init__(self, fail_on: int | None = None) -> None:
         self.calls = 0
@@ -61,11 +66,13 @@ def test_plan_is_stated_before_the_first_run_and_each_run_is_reported() -> None:
 
 def test_a_failed_run_is_reported_failed_and_the_verdict_is_unchanged() -> None:
     messages: list[str] = []
-    result = gate.verify_board(GOLDEN_PCB, parity="required", drc=_Drc(fail_on=2), progress=messages.append)
+    result = gate.verify_board(GOLDEN_PCB, parity="required", baseline=_pinned(), drc=_Drc(fail_on=2), progress=messages.append)
 
-    assert [m.split(":")[0] for m in messages[1:]] == ["run 1 of 3 finished", "run 2 of 3 failed"]
-    assert [r["status"] for r in result["progress"]["runs"]] == ["finished", "failed"]
-    baseline = gate.verify_board(GOLDEN_PCB, parity="required", drc=_Drc(fail_on=2))
+    # Issue 402: the runs run at once, so every run reports; one of them failed.
+    assert sorted(m.split(":")[0].split(" ", 4)[-1] for m in messages[1:]) == ["failed", "finished", "finished"]
+    assert sorted(r["status"] for r in result["progress"]["runs"]) == ["failed", "finished", "finished"]
+    assert result["verdict"] == "INCOMPLETE"
+    baseline = gate.verify_board(GOLDEN_PCB, parity="required", baseline=_pinned(), drc=_Drc(fail_on=2))
     assert {k: v for k, v in result.items() if k != "progress"} == {
         k: v for k, v in baseline.items() if k != "progress"
     }
@@ -220,9 +227,10 @@ def test_a_failing_callback_never_changes_the_outcome(make) -> None:
 
 
 def test_progress_is_kept_when_the_first_run_fails() -> None:
-    result = gate.verify_board(GOLDEN_PCB, parity="required", drc=_Drc(fail_on=1))
+    result = gate.verify_board(GOLDEN_PCB, parity="required", baseline=_pinned(), drc=_Drc(fail_on=1))
     assert result["verdict"] == "INCOMPLETE"
-    assert [(r["run"], r["status"]) for r in result["progress"]["runs"]] == [(1, "failed")]
+    # Issue 402: the other parallel runs still finish; the failed one keeps the verdict INCOMPLETE.
+    assert sorted(r["status"] for r in result["progress"]["runs"]) == ["failed", "finished", "finished"]
 
 
 def test_progress_is_kept_when_the_copy_fails(monkeypatch: pytest.MonkeyPatch) -> None:

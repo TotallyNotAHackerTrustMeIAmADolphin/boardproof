@@ -16,9 +16,11 @@ import math
 import re
 import shutil
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any, Literal, get_args
 
@@ -1241,6 +1243,7 @@ class _Progress:
 
     def __init__(self, tell: Callable[[str], None] | None) -> None:
         self._callback = tell
+        self._lock = threading.Lock()
         self.record: dict[str, Any] = {"planned_runs": 0, "plan": None, "runs": [], "callback_error": None}
 
     def _tell(self, message: str) -> None:
@@ -1277,6 +1280,10 @@ class _Progress:
         return run
 
     def _done(self, kind: str, status: str, seconds: float) -> None:
+        with self._lock:  # the gate runs report from parallel threads (issue 402)
+            self._done_locked(kind, status, seconds)
+
+    def _done_locked(self, kind: str, status: str, seconds: float) -> None:
         runs, planned = self.record["runs"], self.record["planned_runs"]
         runs.append({"run": len(runs) + 1, "kind": kind, "status": status, "seconds": round(seconds, 1)})
         line = f"run {len(runs)} of {planned} {status}: {kind}, {seconds:.1f} s"
@@ -1314,16 +1321,24 @@ def _verify_board(
 
     reports: list[dict] = []
     try:
-        with _graded_copy(pcb_path) as board:
-            for _ in range(GATE_RUNS):
+        with ExitStack() as copies:
+            # Issue 402: the runs run at once, each on its own copy (no shared file or lock).
+            boards = [copies.enter_context(_graded_copy(pcb_path)) for _ in range(GATE_RUNS)]
+            board = boards[0]
+
+            def gate_run(copy: Path) -> dict:
+                report = run_drc(copy, refill_zones=True, schematic_parity=check_parity)
+                if "unconnected_items" not in report:
+                    raise ValueError("the DRC report has no 'unconnected_items' (not read as clean)")
+                return report
+
+            with ThreadPoolExecutor(max_workers=GATE_RUNS) as pool:
+                futures = [pool.submit(gate_run, copy) for copy in boards]
+            for future in futures:
                 try:
-                    report = run_drc(board, refill_zones=True, schematic_parity=check_parity)
-                    if "unconnected_items" not in report:
-                        raise ValueError("the DRC report has no 'unconnected_items' (not read as clean)")
-                    reports.append(report)
+                    reports.append(future.result())
                 except (kicad_cli.KicadCliError, OSError, ValueError) as exc:
                     incomplete_reasons.append(f"kicad-cli could not complete a run: {exc}")
-                    break
             if reports and parity == "required" and pcb_path.with_suffix(".kicad_sch").is_file():
                 # On the graded copy: the files the parity runs read. A failure is a reason,
                 # never an exception that would discard the evidence of the runs.
