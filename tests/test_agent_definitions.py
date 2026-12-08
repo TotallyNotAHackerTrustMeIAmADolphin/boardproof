@@ -48,7 +48,7 @@ REQUIRED = {
         ") go in SMALL SEPARATE runs (each aimed at under about 20 minutes), in the background (`run_in_background`) with their own log outside the worktree, waiting for the completion notification (no sleep loops), each printing its own summary line",  # noqa: E501
         "(1) finish the fixes, (2) merge local `main` into your ticket branch (`git merge main`, no rebase, no force;",  # noqa: E501
         "merging into `main` stays forbidden), (3) rerun the targeted tests on the merged tree",
-        "the batch gate, `python <worktree>/scripts/batch_gate.py`, on a clean committed tree",
+        "Only when your prompt orders a gate: `python <worktree>/scripts/batch_gate.py`, on a clean committed tree",
         "the harness notifies you when it exits",
         "no polling, no `sleep`",
         "no second run",
@@ -268,9 +268,9 @@ def _section(path: Path, heading: str) -> str:
         # P11 (docs/HISTORY.md keeps the pinned text)
         (HISTORY, "run by the builder at the end of its ticket and by the coordinator before a merge"),
         (HISTORY, "so it runs in the background (`docs/dispatch/builder.md`, Tests)"),
-        (CLAUDE, "run by the builder at the end of its ticket on a committed, clean tree in the background (`docs/dispatch/builder.md`, Tests)"),  # noqa: E501
+        (CLAUDE, "run only at a milestone or when the coordinator schedules one on `main`, in the background"),  # noqa: E501
         # the builder dispatch template
-        (BRIEFS / "builder.md", "targeted tests in small separate background runs and the batch gate in the background"),
+        (BRIEFS / "builder.md", "targeted tests in small separate background runs, no batch gate unless the prompt orders one"),
     ],
 )
 def test_the_rules_agree_on_background_gate(path, anchor):

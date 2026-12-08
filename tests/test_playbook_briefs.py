@@ -56,7 +56,7 @@ COMMON = [
 ]
 
 BUILDER_ONLY = [
-    "(1) finish the fixes, (2) merge local `main` into your ticket branch (`git merge main`, no rebase, no force; this is allowed and counts as the prompt's merge instruction, merging into `main` stays forbidden), (3) rerun the targeted tests on the merged tree, (4) the batch gate where one applies, on a clean tree, (5) hand back the head sha, which is the gated sha.",  # noqa: E501
+    "(1) finish the fixes, (2) merge local `main` into your ticket branch (`git merge main`, no rebase, no force; this is allowed and counts as the prompt's merge instruction, merging into `main` stays forbidden), (3) rerun the targeted tests on the merged tree, (4) the batch gate only when your prompt orders one (owner rule of 2026-12-07), on a clean tree, (5) hand back the head sha (the gated sha when a gate ran).",  # noqa: E501
     "If `main` moves after the hand-back the coordinator decides whether a re-merge is needed.",
     "coordinator decision of 2026-11-05, pending owner confirmation in issue 148",
 ]
