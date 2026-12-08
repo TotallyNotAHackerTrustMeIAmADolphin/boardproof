@@ -24,7 +24,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any, Literal, get_args
 
-from boardproof import drc_labels, kicad_cli, kicad_lock, raw_geometry, write_layer
+from boardproof import drc_labels, kicad_cli, kicad_lock, net_propagation, raw_geometry, write_layer
 
 Parity = Literal["required", "not_applicable"]
 PARITY_MODES: tuple[str, ...] = get_args(Parity)
@@ -1121,6 +1121,9 @@ def _incomplete_result(
         "verdict": "INCOMPLETE",
         "unconnected": [],
         "violations": [],
+        "net_differences": [],
+        "net_propagation_checked": False,
+        "nets_assigned_by_kicad": [],
         "warnings": [],
         "unstable": False,
         "warnings_unstable": False,
@@ -1293,6 +1296,13 @@ class _Progress:
         self._tell(line)
 
 
+def _load_or_error(path: Path) -> Any:
+    try:
+        return write_layer.load(path)
+    except Exception as exc:  # noqa: BLE001 - reported as a reason by the caller
+        return exc
+
+
 def _refill_runs(stored_fill: dict[str, Any], refill: _Refill | None) -> bool:
     """Whether stored_fill_comparison will call ``refill``."""
     return refill is not None and _fill_stored(stored_fill)
@@ -1318,6 +1328,8 @@ def _verify_board(
     # (measured equal to a plain refill DRC on verify_pass_base); only with the real DRC too,
     # never mixed with an injected one, and a stub's None is never a run.
     reused: list[dict] = []
+    saved: list[Any] = []  # issue 332: KiCad's saved scratch copy (its propagated nets), parsed
+    real_drc = isinstance(drc, functools.partial) and drc.func is kicad_cli.run_drc
     reuse = all(isinstance(f, functools.partial) for f in (refill, drc)) and (
         refill.func is kicad_refill_in_place and drc.func is kicad_cli.run_drc  # type: ignore[union-attr]
     )
@@ -1329,8 +1341,10 @@ def _verify_board(
 
         def refill(path: Path) -> Any:
             report = timed_refill(path)
-            if reuse and isinstance(report, dict) and "unconnected_items" in report:
-                reused.append(report)
+            if reuse:
+                saved.append(_load_or_error(path))  # the refill saved this scratch copy
+                if isinstance(report, dict) and "unconnected_items" in report:
+                    reused.append(report)
             return report
     stored_fill["comparison"] = stored_fill_comparison(pcb_path, stored_fill, refill)
     notes.extend(_stale_note(z) for z in stored_fill["zones"] if z.get("comparison") == "stale")
@@ -1344,8 +1358,17 @@ def _verify_board(
             boards = [copies.enter_context(_graded_copy(pcb_path)) for _ in range(GATE_RUNS - len(reused))]
             board = boards[0]
 
+            # Issue 332: with the real DRC, gate run 1 also saves its scratch copy (same flags,
+            # issue 403), so KiCad's propagated nets come at no extra run.
+            save_run = progress.timed("DRC with zone refill", functools.partial(
+                kicad_cli.refill_and_save, timeout=drc.keywords.get("timeout") if real_drc else None))
+
             def gate_run(copy: Path) -> dict:
-                report = run_drc(copy, refill_zones=True, schematic_parity=check_parity)
+                if real_drc and not saved and copy is board:
+                    report = save_run(copy, schematic_parity=check_parity)
+                    saved.append(_load_or_error(copy))
+                else:
+                    report = run_drc(copy, refill_zones=True, schematic_parity=check_parity)
                 if "unconnected_items" not in report:
                     raise ValueError("the DRC report has no 'unconnected_items' (not read as clean)")
                 return report
@@ -1379,6 +1402,21 @@ def _verify_board(
             notes,
             stored_fill,
         ) | {"progress": progress.record}
+
+    net_differences: list[dict] = []
+    nets_assigned_by_kicad: list[dict] = []
+    propagation_checked = False
+    if saved:
+        try:
+            if isinstance(saved[0], Exception):
+                raise saved[0]
+            net_differences, nets_assigned_by_kicad = net_propagation.compare(write_layer.load(pcb_path), saved[0])
+            propagation_checked = True
+        except Exception as exc:  # noqa: BLE001 - fail closed: unchecked is never clean
+            incomplete_reasons.append(
+                f"KiCad's propagated nets could not be compared ({type(exc).__name__}: {exc})")
+    elif real_drc:
+        incomplete_reasons.append("KiCad's propagated nets were not compared: no saved copy of the board")
 
     classified = [_classify(report) for report in reports]
     errors_by_run = [errors for errors, _, _ in classified]
@@ -1427,7 +1465,7 @@ def _verify_board(
     labelled_errors, labelled_warnings = labelled[: len(errors)], labelled[len(errors):]
 
     # FAIL (demonstrably bad board) takes precedence over INCOMPLETE (missing evidence).
-    if unconnected_entries or errors:
+    if unconnected_entries or errors or net_differences:
         verdict = "FAIL"
     elif incomplete_reasons:
         verdict = "INCOMPLETE"
@@ -1440,6 +1478,11 @@ def _verify_board(
             for (net, _, _), entry in unconnected_entries.items()
         ],
         "violations": labelled_errors,
+        # FAIL reasons: the file states a net KiCad does not give this copper (issue 332).
+        "net_differences": net_differences,
+        "net_propagation_checked": propagation_checked,  # True only after compare returned (an injected DRC never compares)
+        # Informational: copper the file puts on no net and KiCad on one (no claim, never a reason).
+        "nets_assigned_by_kicad": nets_assigned_by_kicad,
         "warnings": labelled_warnings,
         "labels_error": labels_error,
         "unstable": unstable,

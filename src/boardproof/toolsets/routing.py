@@ -343,7 +343,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, dangling_copper as _dangling_copper, raw_geometry, track_edit as _track_edit, track_merge as _track_merge, track_widening as _track_widening, via_fill_move as _via_fill_move, write_layer
+from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, dangling_copper as _dangling_copper, net_propagation, raw_geometry, track_edit as _track_edit, track_merge as _track_merge, track_widening as _track_widening, via_fill_move as _via_fill_move, write_layer
 from boardproof.routers import kicad_routing_tools as krt_backend
 from boardproof.toolsets import verification
 
@@ -2539,6 +2539,12 @@ def build(mcp: MCPServer) -> list[str]:
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
+
+        After writing, one kicad-cli DRC on a scratch copy checks the net KiCad gives each new
+        track: a track that touches only another net's copper is put on that net by KiCad, so the
+        result is incomplete, listing net_differences (uuid, written net, KiCad's net). Nothing is
+        corrected; the board file is never saved by KiCad. The check costs one kicad-cli DRC with
+        zone refill per call that writes; if it fails or times out, the result is incomplete.
         """
         path = Path(pcb_path)
         if not path.is_file():
@@ -2579,6 +2585,12 @@ def build(mcp: MCPServer) -> list[str]:
                 if (locked := write_layer.as_lock_refusal(exc)) is not None:
                     return locked
                 return _incomplete(f"traces added in memory but save failed: {exc}", added=added)
+            written = {str(u.values[0]) for c in board._sexp.children if id(c) not in before
+                       and c.name == "segment" and (u := c.find("uuid")) is not None and u.values}
+            check = net_propagation.check_written(path, written)
+            if not check["ok"]:
+                return _incomplete(check["reason"], added=added, errors=errors,
+                                   net_differences=check["net_differences"], **frame)
 
         status = "complete" if not errors else ("partial" if added else "error")
         return {"status": status, "added": added, "errors": errors, **frame}

@@ -98,6 +98,10 @@ def build_server() -> MCPServer:
         INCOMPLETE. notes are informational hints (e.g. the units of one part disagree on DNP):
         they are never reasons and never change the verdict, so a note neither doubts a PASS
         nor excuses a FAIL or INCOMPLETE.
+        net_differences: tracks, vias and copper shapes whose net in the file differs from the net
+        KiCad gives them (it touches only another net's copper); any entry makes the verdict FAIL.
+        nets_assigned_by_kicad: copper the file puts on no net and KiCad puts on one; informational.
+        net_propagation_checked: whether that comparison ran; false means the verdict is never PASS.
         The verdict grades the board after a refill in a scratch copy, not the fill stored in the
         file: a PASS never means the stored fill is correct. stored_fill (and a note starting
         "stored fill:") reports zones whose file holds no fill copper on an intended layer.
