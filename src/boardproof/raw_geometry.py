@@ -105,8 +105,8 @@ class PadGeometry:
         layer, not copper, and it and any other token naming copper refuse every layer); an
         ``np_thru_hole`` pad KiCad flashes nowhere (``npth_ring``) or one with a padstack; a ``remove_unused_layers`` pad on a
         layer neither ``keep_end_layers`` nor ``zone_layer_connections`` keeps (KiCad flashes it
-        only where a track or via connects, which the file does not state); a layer the
-        padstack holds no entry for."""
+        only where a track or via connects, which the file does not state); a layer a
+        front_inner_back padstack holds no entry for (a custom one falls back to the pad's own shape)."""
         what = f"pad {self.number or '?'} ({self.uuid or 'no uuid'})"
         if layer != "F.Cu" and layer != "B.Cu" and not _is_inner(layer):
             raise RawGeometryError(f"{what}: {layer!r} is not a copper layer")
@@ -132,6 +132,10 @@ class PadGeometry:
         for entry in self.copper[1:]:
             if entry.layer == key:
                 return entry
+        if self.stack_mode == "custom":
+            # PADSTACK::EffectiveLayerFor (pcbnew/padstack.cpp): custom mode with no entry for the layer uses
+            # ALL_LAYERS (== F_Cu, the pad's own shape); front_inner_back always holds all sides, so a gap stays unread.
+            return self.copper[0]
         raise RawGeometryError(f"{what}: its {self.stack_mode} padstack holds no {key!r} entry")
 
     def _on_copper(self, what: str) -> set[str]:

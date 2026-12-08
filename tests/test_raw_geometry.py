@@ -813,9 +813,10 @@ def test_a_copper_layer_the_padstack_does_not_hold_is_refused():
     (fp,) = raw_geometry.read_footprints(_pad_tree(_mode("custom"), _stack_layer("B.Cu")))
     (pad,) = fp.pads
     assert pad.copper_on("B.Cu").size_mm == (1.0, 0.5)
-    for layer in ("In1.Cu", "F.SilkS"):
-        with pytest.raises(raw_geometry.RawGeometryError, match="pad 7"):
-            pad.copper_on(layer)
+    with pytest.raises(raw_geometry.RawGeometryError, match="pad 7"):
+        pad.copper_on("F.SilkS")
+    # issue 424: KiCad's PADSTACK::EffectiveLayerFor falls back, in custom mode, to ALL_LAYERS (the pad's own shape)
+    assert pad.copper_on("In1.Cu") == pad.copper[0]
     (fp,) = raw_geometry.read_footprints(_pad_tree(_mode("front_inner_back"), _stack_layer("B.Cu")))
     with pytest.raises(raw_geometry.RawGeometryError, match="Inner"):
         fp.pads[0].copper_on("In1.Cu")
