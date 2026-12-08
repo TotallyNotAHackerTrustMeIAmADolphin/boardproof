@@ -1,0 +1,9 @@
+[writing_tool.confirm_silk_trim]
+self_check = "reload-verify"
+note = "Issue 417: silk_trim cuts fp_line silk in the project library footprints (write_layer on the raw tree, new uuids for the pieces) inside checkpoint.build_revision; the reload demands the silk lines equal the planned set, no silk line closer than the gap to a pad (footprint_silk.check), every other footprint node unchanged and the board bytes unchanged."
+proof = [
+    "tests/test_silk_trim.py::test_a_wrong_cut_is_caught_by_the_self_check",
+    "tests/test_silk_trim.py::test_a_line_kept_too_close_is_caught_by_the_gap_guard",
+    "tests/test_silk_trim.py::test_another_node_changed_is_caught",
+    "tests/test_silk_trim.py::test_a_changed_board_is_caught",
+]

@@ -96,7 +96,9 @@ class _Pad:
             raise SilkError(f"pad {self.number!r} has no readable (at) and (size)")
         self.cx, self.cy = float(at.values[0]), float(at.values[1])
         # a pad's angle in a board footprint is board-absolute: take the footprint's own away
-        angle = math.radians((float(at.values[2]) if len(at.values) > 2 else 0.0) - fp_angle)
+        # KiCad turns counterclockwise on screen with y down: in these y-down coordinates that is the negative angle
+        # (kicad-cli fp export svg draws a pad at 30 degrees toward +x, -y; issue 417)
+        angle = -math.radians((float(at.values[2]) if len(at.values) > 2 else 0.0) - fp_angle)
         self.cos, self.sin = math.cos(angle), math.sin(angle)
         self.a, self.b = abs(float(size.values[0])) / 2, abs(float(size.values[1])) / 2
         if next((c for c in pad.children if not c.is_atom and c.name == "padstack"), None) is not None:

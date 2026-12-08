@@ -337,9 +337,23 @@ def test_the_copper_is_shifted_by_the_drill_offset_and_turned_with_the_pad() -> 
     assert gaps(measure(_th(), vline(1.0 + 0.1 + 0.075))) == [pytest.approx(0.1, abs=1e-3)]
     plain = pad(shape="circle", kind="thru_hole", layers=("*.Cu", "*.Mask"))
     assert gaps(measure(plain, vline(1.0 + 0.1 + 0.075))) == []
-    # turned by 90 degrees the offset points along y: copper centre (0, 0.5)
-    assert gaps(measure(_th(90), hline(1.0 + 0.1 + 0.075))) == [pytest.approx(0.1, abs=1e-3)]
+    # turned by 90 degrees (counterclockwise on screen, y down) the offset points to -y: copper centre (0, -0.5)
+    assert gaps(measure(_th(90), hline(-(1.0 + 0.1 + 0.075)))) == [pytest.approx(0.1, abs=1e-3)]
+    assert gaps(measure(_th(90), hline(1.0 + 0.1 + 0.075))) == []
     assert gaps(measure(_th(90), vline(1.0 + 0.1 + 0.075))) == []
+
+
+def test_a_pad_at_30_degrees_points_up_right_as_kicad_draws_it() -> None:
+    # kicad-cli 10.0 fp export svg of pad 2 x 0.5 at (0 0 30): corners (0.25,1.433) (0,1.0) (1.732,0) in the svg
+    # (y down), so the long axis runs toward +x, -y. Its end at 0.9 along that axis is (0.779, -0.45); the
+    # mirrored point (0.779, 0.45) is clear of the copper.
+    turned = pad(size=(2, 0.5), angle=30)
+
+    def short(y):
+        return line((0.7, y), (0.86, y))
+
+    assert gaps(measure(turned, short(-0.45))) and gaps(measure(turned, short(-0.45)))[0] < 0  # on the copper
+    assert gaps(measure(turned, short(0.45))) == []  # in the clear, more than 0.15 away
 
 
 def test_a_padstack_is_unmeasured_not_guessed() -> None:

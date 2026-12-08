@@ -68,6 +68,7 @@ from kicad_tools.sexp.parser import SExp
 from boardproof import footprint_courtyard, footprint_library_diff, footprint_silk, kicad_lock, symbol_flag_parity, write_layer
 from boardproof.courtyard_rewrite import REWRITE_SENTENCE
 from boardproof.footprint_library_update import UPDATE_SENTENCE
+from boardproof.silk_trim import TRIM_SENTENCE
 
 _TableKind = Literal["sym", "fp"]
 
@@ -999,6 +1000,27 @@ def build(mcp: MCPServer) -> list[str]:
             return {**result, "pcb_path": output, "source_pcb": pcb_path}
         return result
 
+    def propose_silk_trim(
+        pcb_path: str,
+        footprints: list[str],
+        gap_mm: float = 0.2,
+        library_name: str = "project_parts",
+        library_dir: str = "lib",
+        output_dir: str | None = None,
+    ) -> dict:
+        from boardproof import silk_trim
+
+        return silk_trim.propose_silk_trim(pcb_path, footprints, gap_mm, library_name, library_dir, output_dir)
+
+    def confirm_silk_trim(pcb_path: str, revision_token: str) -> dict:
+        from boardproof import silk_trim
+
+        result = silk_trim.confirm_silk_trim(pcb_path, revision_token)
+        output = result.get("output_pcb")
+        if isinstance(output, str):  # the gate field marks the source and the revision
+            return {**result, "pcb_path": output, "source_pcb": pcb_path}
+        return result
+
     def propose_library_footprint_update(
         pcb_path: str, references: str = "*", apply: list[str] | None = None, output_dir: str | None = None
     ) -> dict:
@@ -1095,6 +1117,28 @@ def build(mcp: MCPServer) -> list[str]:
             "and leaves the source as it was. After it, list_adopted_courtyard_errors on the new "
             "revision's board lists none of the rewritten footprints. The revision_token is single use and is refused if the "
             "project changed since the proposal. " + write_layer.LOCK_SENTENCE
+        ),
+        annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        propose_silk_trim,
+        name="propose_silk_trim",
+        description=(
+            "Dry run: for a list of footprint names in the project's own library (library_dir/library_name.pretty beside "
+            "the board; check_footprint_silk finds silk too close to pads) show, per footprint, each silk line that comes "
+            "closer than gap_mm (default 0.2) to a pad and the pieces that stay. Writes nothing; returns a revision_token "
+            "for confirm_silk_trim. Refuses a library_dir that is absolute or holds '..'. " + TRIM_SENTENCE
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        confirm_silk_trim,
+        name="confirm_silk_trim",
+        description=(
+            "Apply a propose_silk_trim proposal onto a new project revision (output_pcb; the source stays untouched), "
+            "reload it, verify it and only then move it into place. " + TRIM_SENTENCE + " A failed check returns ok false "
+            "and leaves the source as it was. The revision_token is single use and is refused if the project changed "
+            "since the proposal. " + write_layer.LOCK_SENTENCE
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
@@ -1242,4 +1286,4 @@ def build(mcp: MCPServer) -> list[str]:
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
-    return ["register_library_asset", "check_project_portability", "validate_klc", "check_footprint_silk", "compare_footprints_to_library", "check_symbol_flag_parity", "list_adopted_courtyard_errors", "propose_courtyard_rewrite", "confirm_courtyard_rewrite", "propose_library_footprint_update", "confirm_library_footprint_update", "propose_adopt_parts", "confirm_adopt_parts"]
+    return ["register_library_asset", "check_project_portability", "validate_klc", "check_footprint_silk", "compare_footprints_to_library", "check_symbol_flag_parity", "list_adopted_courtyard_errors", "propose_courtyard_rewrite", "confirm_courtyard_rewrite", "propose_silk_trim", "confirm_silk_trim", "propose_library_footprint_update", "confirm_library_footprint_update", "propose_adopt_parts", "confirm_adopt_parts"]
