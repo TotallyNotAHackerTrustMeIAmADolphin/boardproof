@@ -1,0 +1,118 @@
+"""Copper outside the Edge.Cuts outline (issue 420), read from the raw S-expression.
+
+A pre-check; KiCad's ``copper_edge_clearance`` DRC stays the verdict (it also flags copper inside
+the board that sits closer to the edge than ``min_copper_edge_clearance``; this check reports only
+copper that reaches past the outline). Measured: tracks (``segment``, ``arc``), vias, footprint pads
+and zone fills (``filled_polygon``), on every copper layer. The board area is the closed faces of
+the Edge.Cuts lines (the outline reading of ``silk_overlap.find_edge_clearance``, issue 416); a face
+inside another is a cut-out. Pads are measured as their rotated ``(size)`` rectangle (a round or
+rounded pad is over-approximated: its corners can be reported when only they reach out). Edge arcs
+are polylines whose chords lie up to 0.5 um inside the arc, so copper past the outline by less than
+1 um is not reported. A board, outline or item that cannot be read, or an outline that encloses no
+area, makes the result ``incomplete``, never clear.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from functools import reduce
+from pathlib import Path
+from typing import Any
+
+from shapely import LineString, Point, Polygon
+from shapely.ops import polygonize_full, unary_union
+
+from boardproof import footprint_silk, raw_geometry, silk_overlap, write_layer
+
+_SLACK = 1e-3  # mm: edge arc chord error (0.5 um) plus float noise
+
+
+def _board_area(root: Any) -> Any:
+    outline = raw_geometry.read_board_outline(root)
+    if outline.problems:
+        raise ValueError("; ".join(outline.problems))
+    if not outline.items:
+        raise ValueError("the board has no Edge.Cuts outline")
+    polys, cuts, dangles, invalid = polygonize_full(unary_union(silk_overlap._edge_lines(outline)))
+    if not polys.geoms or not (cuts.is_empty and dangles.is_empty and invalid.is_empty):
+        raise ValueError("the Edge.Cuts outline is not closed (an edge line bounds no area)")
+    faces = [Polygon(f.exterior) for f in polys.geoms]
+    return reduce(lambda a, b: a.symmetric_difference(b), faces)  # nested faces are cut-outs
+
+
+def _pt(node: Any, what: str) -> tuple[float, float]:
+    return raw_geometry._point(node, what)
+
+
+def _copper(root: Any) -> list[dict]:
+    items = []
+    for node in root.children:
+        if node.is_atom or node.name not in ("segment", "arc", "via"):
+            continue
+        uid, what = raw_geometry._uuid(node), f"{node.name} {raw_geometry._uuid(node) or '?'}"
+        if node.name == "via":
+            # shortcut: the largest padstack size on every layer of the via; per-layer attribution if ever needed
+            sizes = [node.find("size")] + [s for ps in raw_geometry._children(node, "padstack")
+                                           for lay in raw_geometry._children(ps, "layer") for s in raw_geometry._children(lay, "size")]
+            r = max(raw_geometry.num(s.values[0], f"{what} size") for s in sizes) / 2
+            geom, layers = Point(_pt(node.find("at"), what)).buffer(r), [str(v) for v in node.find("layers").values]
+        else:
+            pts = [_pt(node.find("start"), what), _pt(node.find("end"), what)]
+            if node.name == "arc":
+                pts = footprint_silk._three_point_arc(pts[0], _pt(node.find("mid"), what), pts[1])
+            w = raw_geometry.num(node.find("width").values[0], f"{what} width")
+            geom, layers = LineString(pts).buffer(w / 2), [str(node.find("layer").values[0])]
+        items.append({"kind": node.name, "item": uid, "layer": "/".join(layers), "footprint": None, "geom": geom})
+    for fp in raw_geometry.read_footprints(root):
+        for pad in fp.pads:
+            # flashed as if every layer were kept: an np_thru_hole or remove_unused_layers pad then says more, never less
+            stack = replace(pad, kind="smd" if pad.kind == "np_thru_hole" else pad.kind, remove_unused_layers=False)
+            for layer in sorted(stack._on_copper(f"pad {pad.number} of {fp.reference}")):
+                cu = stack.copper_on(layer)  # raises on copper it cannot resolve: the result is then incomplete
+                w, h = cu.size_mm
+                own = pad.custom_box if cu is pad.copper[0] and pad.custom_box else (-w / 2, -h / 2, w / 2, h / 2)
+                x0, y0, x1, y1 = own
+                ox, oy = pad.offset_mm
+                corners = [raw_geometry.place(pad.at_mm, pad.angle_deg, (x + ox, y + oy))
+                           for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+                items.append({"kind": "pad", "item": pad.uuid or f"{fp.reference}:{pad.number}", "layer": layer,
+                              "footprint": fp.reference, "geom": Polygon(corners)})
+    zones = raw_geometry._children(root, "zone")
+    for fp in raw_geometry._children(root, "footprint"):
+        zones += raw_geometry._children(fp, "zone")
+    for zone in zones:
+        uid = raw_geometry._uuid(zone)
+        for fill in raw_geometry._children(zone, "filled_polygon"):
+            contour = raw_geometry._contour(fill.find("pts"), f"zone {uid} fill")
+            pts = []
+            for c in contour.items:
+                pts += footprint_silk._three_point_arc(c.start, c.mid, c.end) if isinstance(c, raw_geometry.Arc) else [c]
+            items.append({"kind": "zone_fill", "item": uid, "layer": str(fill.find("layer").values[0]),
+                          "footprint": None, "geom": Polygon(pts).buffer(0)})
+    return items
+
+
+def find_copper_outside_edge(pcb_path: str | Path) -> dict:
+    """Every copper item (track, via, pad, zone fill) that reaches past the Edge.Cuts outline, one
+    finding per item: ``kind``, ``item`` (uuid), ``layer``, ``footprint`` (pads), ``wholly_outside``,
+    ``outside_area_mm2`` and ``position_mm`` (a point of the copper outside). ``status`` is complete or
+    incomplete (no result: the board, its outline or a copper item could not be read)."""
+    try:
+        root = write_layer.load(pcb_path)
+        area = _board_area(root)
+        items = _copper(root)
+    except Exception as exc:  # noqa: BLE001 - unreadable means incomplete, never clear
+        return {"status": "incomplete", "reason": f"copper or board edge could not be read: {exc}", "findings": []}
+    grown = area.buffer(_SLACK)
+    findings = []
+    for it in items:
+        out = it["geom"].difference(grown)
+        if out.is_empty:
+            continue
+        p = out.representative_point()
+        findings.append({"kind": it["kind"], "item": it["item"], "layer": it["layer"], "footprint": it["footprint"],
+                         "wholly_outside": not it["geom"].intersects(area),
+                         "outside_area_mm2": round(it["geom"].difference(area).area, 6),
+                         "position_mm": [round(p.x, 6), round(p.y, 6)]})
+    findings.sort(key=lambda f: (f["kind"], f["footprint"] or "", f["item"]))
+    return {"status": "complete", "finding_count": len(findings), "findings": findings}

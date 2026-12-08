@@ -59,7 +59,7 @@ import anyio.from_thread
 from mcp.server.mcpserver import Context, MCPServer
 
 from boardproof import board_rules, dru, write_layer
-from boardproof import erc_groups, kicad_cli, sense_pairs, silk_overlap
+from boardproof import copper_edge, erc_groups, kicad_cli, sense_pairs, silk_overlap
 from boardproof.kicad_cli import ensure_kicad_cli_on_path
 from boardproof.manufacturing_profiles import (
     UnknownManufacturerError,
@@ -803,6 +803,17 @@ def build(mcp: MCPServer) -> list[str]:
         (status `partial`); an Edge.Cuts shape it cannot read (a bezier
         curve) makes it `incomplete`, never clear.
 
+        `copper_edge` lists every copper item (track, via, pad, zone fill)
+        that reaches past the Edge.Cuts outline, one finding per item with
+        `kind`, `item` uuid, `layer`, `footprint` (pads), `wholly_outside`,
+        `outside_area_mm2` and `position_mm`. KiCad 10.0.7's DRC does not
+        report a via wholly outside the board, so read this list too. A pad
+        is measured per copper layer as its padstack size rectangle (round
+        corners may be over-reported); a via at its largest padstack size.
+        Copper graphics (`gr_*`, `fp_*` on copper layers) are not read. A
+        missing, open or unreadable outline, or an unreadable item, makes it
+        `incomplete`, never clear.
+
         `config_id` picks the fab's rule set by name, as in
         `get_manufacturer_design_rules` (required for eurocircuits; without
         it layer_count and copper_weight_oz default to 2 and 1.0).
@@ -852,6 +863,7 @@ def build(mcp: MCPServer) -> list[str]:
             "rule_dependent": dependent[: None if detail else FINDINGS_CAP],
             "silk_overlaps": _silk_overlaps(path),
             "silk_edge": _silk_edge(path),
+            "copper_edge": copper_edge.find_copper_outside_edge(path),
             "rules_applied": resolved["rules_applied"],
             "not_applied_count": len(resolved["not_applied"]),
             "not_applied": resolved["not_applied"][: None if detail else FINDINGS_CAP],

@@ -48,6 +48,9 @@ _SHAPES = {"fp_line", "fp_rect", "fp_circle", "fp_arc", "fp_poly"}
 _CURVED = {"fp_circle", "fp_arc"}  # compared as polylines whose chords cut inside the arc by up to _CHORD_TOL
 _TEXT = {"fp_text", "property", "fp_text_box"}
 _EPS = 1e-9
+# mm: Edge.Cuts ends this close are one point, KiCad's DEFAULT_CHAINING_EPSILON_MM (pcbnew/board.h).
+# An end moves only onto an unmoved end, so no point moves further than this.
+_SNAP = 0.01
 
 
 def _layer(node: Any) -> str | None:
@@ -286,8 +289,14 @@ def _edge_lines(outline: Any) -> list:
             pts.append(pts[0])
         else:  # a bezier curve: not measured, so the edge is unknown
             raise ValueError(f"Edge.Cuts {item.kind} {item.uuid or '?'} is not measured by this check")
-        lines.append(LineString(pts))
-    return lines
+        lines.append(pts)
+    # KiCad files store a shape's end a few 1e-12 mm off the next one's start (issue 420): join ends within _SNAP
+    ends: list = []
+    for pts in lines:
+        for i in (0, -1):
+            pts[i] = next((e for e in ends if math.dist(e, pts[i]) <= _SNAP), pts[i])
+            ends.append(pts[i])
+    return [LineString(pts) for pts in lines]
 
 
 def _silk_geometry(shape: dict) -> Any:

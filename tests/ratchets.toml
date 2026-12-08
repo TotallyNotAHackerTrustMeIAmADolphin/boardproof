@@ -2640,6 +2640,23 @@ kind = "end"
 count = 1
 path = "cross-checked"
 note = "Issue 416: raw_geometry.Arc.end of an Edge.Cuts poly contour arc, the raw (end ...) token; not a kicad_tools property."
+
+[[convenience_read]]
+file = "copper_edge.py"
+function = "_copper"
+kind = "start"
+count = 1
+path = "cross-checked"
+note = "Issue 420: raw_geometry.Arc.start of a zone filled_polygon arc, the raw (start ...) token; not a kicad_tools property."
+
+[[convenience_read]]
+file = "copper_edge.py"
+function = "_copper"
+kind = "end"
+count = 1
+path = "cross-checked"
+note = "Issue 420: raw_geometry.Arc.end of a zone filled_polygon arc, the raw (end ...) token; not a kicad_tools property."
+
 [[test_kicad_write]]
 file = "test_fab_rules.py"
 function = "test_hand_written_rules_stay_byte_for_byte"

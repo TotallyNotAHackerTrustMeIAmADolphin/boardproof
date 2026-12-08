@@ -97,3 +97,17 @@ async def test_pcb_check_collisions_reports_silk_edge(tmp_path):
     out = json.loads((await server.call_tool("pcb_check_collisions", {"pcb_path": str(pcb)})).content[0].text)
     edge = out["silk_edge"]
     assert edge["clearance_mm"] == 0.0 and [f["footprint"] for f in edge["findings"]] == ["E1"]
+
+
+def test_edge_end_float_drift_still_closes(tmp_path):
+    # issue 420: an arc end 2e-12 mm off the next line's start is one outline point, as in KiCad
+    from tests.test_copper_edge import _rounded_cutout
+
+    pcb = _board(tmp_path, "drift", CROSS)
+    root = write_layer.load(pcb)
+    for text in _rounded_cutout("157.000000000002"):
+        root.append(parse_string(text))
+    write_layer.save(root, pcb)
+    result = silk_overlap.find_edge_clearance(pcb, 0.0)
+    assert result["status"] in ("complete", "partial")
+    assert [f["footprint"] for f in result["findings"]] == ["E1"]
