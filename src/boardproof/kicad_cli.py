@@ -104,6 +104,7 @@ MAX_TIMEOUT_SECONDS = 3600  # the largest per-run limit a verify_board caller ma
 def _run(args: list[str], timeout: float | None = None) -> subprocess.CompletedProcess[str]:
     cli = find_kicad_cli()
     limit = _TIMEOUT_SECONDS if timeout is None else timeout
+    locks_before = _project_locks_present(args)
     try:
         return subprocess.run(
             [str(cli), *args],
@@ -113,9 +114,33 @@ def _run(args: list[str], timeout: float | None = None) -> subprocess.CompletedP
             timeout=limit,
         )
     except subprocess.TimeoutExpired as exc:
+        removed = _remove_new_project_locks(args, locks_before)
+        note = f"; removed the project lock(s) it left: {removed}" if removed else ""
         raise KicadCliError(
-            f"kicad-cli timed out after {limit}s: {exc.cmd}"
+            f"kicad-cli timed out after {limit}s: {exc.cmd}{note}"
         ) from exc
+
+
+def _project_locks_present(args: list[str]) -> set[Path]:
+    """Project locks (``~<name>.kicad_pro.lck``) beside any file argument, as they exist now."""
+    from boardproof.kicad_lock import _project_locks_in
+
+    dirs = {Path(os.path.abspath(a)).parent for a in args if os.path.isfile(a)}
+    return {lock for d in dirs for lock in _project_locks_in(d) if os.path.lexists(lock)}
+
+
+def _remove_new_project_locks(args: list[str], before: set[Path]) -> list[str]:
+    """Issue 401: the killed kicad-cli cannot remove its own project lock, so remove
+    only locks that appeared during the run; a lock that existed before may be a GUI's.
+    Known gap: a GUI that opened the same project during the run is not told apart."""
+    removed = []
+    for lock in sorted(_project_locks_present(args) - before):
+        try:
+            lock.unlink()
+            removed.append(str(lock))
+        except OSError:
+            pass  # left in place; the lock guard still reports it
+    return removed
 
 
 def _run_report(
