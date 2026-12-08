@@ -118,9 +118,9 @@ def propose_zone_refill(pcb_path: str | Path, output_dir: str | Path | None = No
 
 def _transplant(target: Any, refilled: Any) -> None:
     """Replace the ``filled_polygon`` nodes of each copper zone of ``target`` with those of the
-    same-uuid zone of ``refilled`` (appended at the zone's end, where KiCad writes them), and its
-    ``(fill ...)`` node with the refilled one, which carries the ``yes`` flag. The self-check allows
-    only the flag to differ in it, so a setting KiCad rewrote there refuses the write."""
+    same-uuid zone of ``refilled`` (appended at the zone's end, where KiCad writes them), and set
+    the ``yes`` flag of the refilled ``(fill ...)`` in the zone's own ``(fill ...)``, whose settings
+    stay as the original wrote them (KiCad's save rewrites defaults there, issue 395)."""
     dup = _duplicates(_zone_uuids(target)) or _duplicates(_zone_uuids(refilled))
     if dup:
         raise checkpoint.Failed("blocked", f"several copper zones share a uuid ({', '.join(dup)}): nothing was written")
@@ -131,11 +131,17 @@ def _transplant(target: Any, refilled: Any) -> None:
             raise checkpoint.Failed("error", f"the refilled copy has no zone {uuid}: nothing was written")
         zone.children[:] = [c for c in zone.children if c.is_atom or c.name != "filled_polygon"]
         zone.children.extend(source.find_all("filled_polygon"))
-        new_fill = source.find("fill")
-        if new_fill is not None:
-            zone.children[:] = [new_fill if (not c.is_atom and c.name == "fill") else c for c in zone.children]
-            if zone.find("fill") is not new_fill:
-                zone.children.append(new_fill)
+        new_fill, old_fill = source.find("fill"), zone.find("fill")
+        if new_fill is None:
+            continue
+        if old_fill is None:
+            zone.children.append(new_fill)
+            continue
+        # Only the flag moves: KiCad 10 rewrites settings it reads as defaults, e.g. it always
+        # writes (island_removal_mode 0), which KiCad 9 left out (issue 395).
+        flag = next((c for c in new_fill.children if _is_yes(c)), None)
+        if flag is not None and not any(_is_yes(c) for c in old_fill.children):
+            old_fill.children.insert(0, flag)
 
 
 def _write(src: Path, tmp: Path, fill: Any) -> Path:

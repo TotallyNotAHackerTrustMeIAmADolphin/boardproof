@@ -227,3 +227,11 @@ def test_a_zone_that_fills_to_nothing_is_named(tmp_path: Path) -> None:
     assert result["status"] != "refilled"
     text = str(result)
     assert uuid in text and "F.Cu" in text or uuid in text and "B.Cu" in text, result
+
+
+def test_the_rung1_board_refills_without_a_self_check_refusal(tmp_path: Path) -> None:
+    """Issue 395: confirm refused this board with "something other than the zone fill changed"."""
+    pcb = _copy(FIXTURES / "uw" / "r1fr" / "out", tmp_path)
+    result = _run(pcb, tmp_path)
+    assert result["status"] == "refilled", result
+    assert _stripped(Path(result["output_pcb"])) == _stripped(pcb)
