@@ -163,6 +163,9 @@ def test_protocol_8_slots_rung_1_filled_rung_2_empty_and_older_protocols_beside_
     for backend in ("krt", "freerouting"):
         one = rung_runner.rung_result(tmp_path / "runs", 1, backend)
         assert one["reported"] is not None and one["reported"]["protocol_version"] == "8"
+        # the measured outcome (0 of 5, no necked pass) is pinned, so a hand-merge cannot flip it
+        assert (one["reported"]["passed"], one["reported"].get("passed_necked", 0), one["reported"]["planned"]) == (0, 0, 5)
+        assert one["batches_with_pass"] == 0
         assert {"5", "6"} <= {b["protocol_version"] for b in one["other_protocol_batches"]}
         two = rung_runner.rung_result(tmp_path / "runs", 2, backend)
         assert two["status"] in ("NOT_RUN", "UNAVAILABLE", "REFUSED")
