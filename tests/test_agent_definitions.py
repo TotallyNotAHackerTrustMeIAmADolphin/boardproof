@@ -340,7 +340,7 @@ def test_claude_md_points_to_the_finding_rule():
     assert _norm("A BLOCKS finding becomes a failing test before its fix") in text
     assert _norm("FOLLOW-UPs go into build tickets at the merge") not in text
     assert _norm("A FOLLOW-UP that is a pure fix is fixed in the same ticket before the merge") in text
-    assert _norm("stop after the third delta review and escalate") in text
+    assert _norm("stop after the fifth delta review and escalate") in text
     assert _norm("The stop rule never permits a merge without CLEAN") in text
     assert _norm("Each finding becomes a failing test before its fix") not in text
     assert "`docs/dispatch/review-rules.md`" in text

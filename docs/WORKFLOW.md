@@ -43,7 +43,7 @@ The rules of the playbook (`docs/playbook/AGENT-WORKFLOW-PLAYBOOK.md`, a submodu
 project's answers P1-P17 in `CLAUDE.md` and the agent and review rules in `docs/dispatch/`) stay as
 they are: every build ticket gets an
 adversarial review; every finding is classed BLOCKS or FOLLOW-UP; a BLOCKS finding becomes a failing
-test before its fix; the delta is re-reviewed until CLEAN; after the third delta review the
+test before its fix; the delta is re-reviewed until CLEAN; after the fifth delta review the
 coordinator stops and escalates; the stop rule never permits a merge without CLEAN; the batch gate
 runs on the committed head. Only the place of the record moved, from files to issues. Worktrees need
 no special handling for planning records: there is nothing to link or copy.

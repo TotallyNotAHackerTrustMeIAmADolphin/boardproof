@@ -62,15 +62,7 @@ file; the reviewer and the coordinator follow it. Why the rules exist: `docs/HIS
   - "No merge without CLEAN" and the stop rule below stay as they are. Findings from rounds before
     2026-10-21 are classed by the ticket's next review.
 - **Each BLOCKS finding becomes a failing test before its fix; a FOLLOW-UP's test is written in the same fix round.** The reviewer's report gives each finding as the failing test that should exist.
-- **A stop rule for deep review loops (section 5):** after the third delta review of one module,
-  no reviewer is dispatched again without the owner. The module's claims shrink to what it proves
-  (per-item `proven | unproven`, a `proves` field), and the authority stays with the gate. The
-  coordinator checks the latest diff against the open BLOCKS findings and escalates to the owner.
-  The owner may grant one more fix round, or move the open findings into a ticket by scope decision (an
-  exception to the FOLLOW-UP rule above; never a hard-rule breach); either way one more delta review judges what is left and gives the verdict.
-  See incidents 2 and 6. The stop rule never permits a merge without a CLEAN verdict: it
-  escalates, it does not wave through.
-- **A stop rule for deep review loops (section 5):** after the third delta review of one module,
+- **A stop rule for deep review loops (section 5):** after the fifth delta review of one module (owner, 2026-12-08; it was the third),
   no reviewer is dispatched again without the owner. The module's claims shrink to what it proves
   (per-item `proven | unproven`, a `proves` field), and the authority stays with the gate. The
   coordinator checks the latest diff against the open BLOCKS findings and escalates to the owner.

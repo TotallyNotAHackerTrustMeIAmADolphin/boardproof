@@ -39,7 +39,7 @@ def test_every_other_working_rule_is_still_there():
         "- **Don't over-wait.**",
         "- Use the `mcp-builder` skill when defining tool schemas.",
         "The stop rule never permits a merge without CLEAN.",
-        "stop after the third delta review and escalate",
+        "stop after the fifth delta review and escalate",
         "Never force-push, never delete `main`.",
     ):
         assert opening in text, opening
