@@ -161,8 +161,10 @@ def build_server() -> MCPServer:
         list the rule changes behind a mismatch. Returns baseline_path, dru_sha256, rules_digest and the
         pinned keys, never the .kicad_dru text; pass baseline_path to verify_board. Pin again overwrites
         the file. Pin before the work, not after it.
-        Duration: one kicad-cli DRC run without zone refill: seconds on a small board, 65 to 105 s on
-        the 88.7 MB jetson demo (105 s under load), over 2 minutes reported on a large board. No progress notification."""
+        Duration: one kicad-cli DRC run without zone refill. Measured: about 2 s on boards up to
+        2 MB (8 to 272 footprints), 5 to 7 s at 2.5 to 4.7 MB, 65 to 105 s on the 88.7 MB jetson demo
+        (105 s under load); one 233-footprint, 6-zone board was reported at over 2 minutes, cause not
+        measured. Footprint count alone does not predict it. No progress notification."""
         from boardproof import verify_board as gate
 
         return gate.pin_baseline_file(pcb_path)
