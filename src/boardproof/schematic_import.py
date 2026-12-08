@@ -81,11 +81,15 @@ NetlistExporter = Callable[[Path, Path], Any]
 # Tool text (GitHub issue 69); tests/test_import_stale_nets.py pins it in both tool descriptions.
 DRC_SENTENCE = (
     "The confirm also writes pinfunction and pintype on every pad from the netlist, and runs kicad-cli DRC "
-    "on the source and on the revision: a new error-level violation (by type and items) or a net with "
+    "with --refill-zones (in memory; the revision keeps the stored fill, which the pour step refills) on the source "
+    "and on the revision: a new error-level violation (by type and items) or a net with "
     "more unconnected items refuses it and nothing is written. The unconnected items are counted on "
-    "copies of both boards whose added-footprint and renetted pads have no net, so a break between "
+    "copies of both boards (stored fill, not refilled) whose added-footprint and renetted pads have no net, so a break between "
     "existing pads cannot hide behind an edge to a new pad; drc_excluded lists the revision's "
-    "unconnected items that include such a pad."
+    "unconnected items that include such a pad. A track, arc or via touching, or not proven clear of, a swapped footprint's "
+    "pads that KiCad loads on another net than the file says (a foreign track under a new pad) refuses it too; "
+    "this fails closed, so it also refuses when a swapped pad is renetted and a track touches only that pad, "
+    "and when the source already had that file-versus-KiCad net difference."
 )
 # Issue 346: the propose tool text names the field sync and its two flags.
 FIELDS_SENTENCE = (
@@ -2329,10 +2333,11 @@ def _drc_problem(
     cleared: set[str] | None = None,
     unconnected: list[dict] | None = None,
 ) -> tuple[tuple[str, str, Any, Any] | None, list[dict]]:
-    """The common check of issue 343, as ``(problem, excluded)``: a fresh kicad-cli DRC of the
-    revision shows no error-level violation that the source does not have (compared by type and
+    """The common check of issue 343, as ``(problem, excluded)``: kicad-cli DRC of the source and of the
+    revision, each with its zones refilled in memory (issue 432), shows no error-level violation that the source does not have (compared by type and
     item uuids) and no net with more unconnected items than the source. The unconnected items are
-    counted on copies of both boards whose pads of an added footprint (staged parts are unrouted) and
+    counted on copies of both boards (their stored fill, not refilled: the copies differ only at pads that
+    have no net in either) whose pads of an added footprint (staged parts are unrouted) and
     the renetted pads passed in (those whose board net is not in ``net_map``; their copper stays on
     the old net) have no net (issue 359: kicad-cli reports a spanning tree, so an edge to such a pad
     can stand for a break between existing pads); ``excluded`` lists each unconnected item of the
@@ -2352,7 +2357,8 @@ def _drc_problem(
         return Counter((v["type"], frozenset(_item_uuids(v))) for v in found if v["severity"] == "error")
 
     def run(p: Path) -> dict:
-        return kicad_cli.run_drc(p, schematic_parity=True, timeout=timeout) if parity else kicad_cli.run_drc(p, timeout=timeout)
+        # issue 432: refilled in memory, so a stored fill that still has the old pad outline is not a new violation
+        return kicad_cli.run_drc(p, refill_zones=True, schematic_parity=parity, timeout=timeout)
 
     before, after = run(src), run(new)
     grown = errors(after) - errors(before)
@@ -2624,6 +2630,26 @@ def _swap_problem(fresh: Any, kept: dict, gone: set[str] | None = None) -> tuple
     return None
 
 
+def _swap_net_problem(tmp_pcb: Path, refs: set[str]) -> tuple[str, str, Any, Any] | None:
+    """Issue 432: KiCad gives a track that touches only one pad that pad's net on load, so a foreign track under a
+    swapped footprint's new pad is no short in DRC but a different net than the file says. Every item touching a
+    swapped footprint's pads (or not proven clear of them) must keep its written net in a kicad-cli save."""
+    from boardproof import net_propagation
+
+    if not refs:
+        return None
+    root = write_layer.load(tmp_pcb)
+    pads = [p for f in raw_geometry.read_footprints(root, refs) for p in f.pads if p.carries_copper]
+    layers = [n for n, _ in raw_geometry.board_copper_layers(root) or ()]
+    ids = {raw_geometry.direct_uuid(n) for n in root.children
+           if not n.is_atom and n.name in _COPPER_ITEMS and any(_touches(n, p, layers) is not False for p in pads)}
+    check = net_propagation.check_written(tmp_pcb, ids - {None})
+    if check["ok"]:
+        return None
+    return (f"copper at a swapped footprint takes another net in KiCad: {check['reason']}", "net propagation",
+            "the written net", check["net_differences"])
+
+
 def _verify_revision(tmp: Path, state: dict) -> dict:
     """Verify from a fresh parse of the saved file, never the in-memory tree."""
     tmp_pcb: Path = state["pcb"]
@@ -2639,6 +2665,7 @@ def _verify_revision(tmp: Path, state: dict) -> dict:
     problem = problem or _fields_problem(fresh, state["plan"], state["sync"])
     problem = problem or _renamed_problem(fresh, state["plan"])
     problem = problem or _swap_problem(fresh, state.get("swapped", {}), state.get("gone"))
+    problem = problem or _swap_net_problem(tmp_pcb, {s["reference"] for s in state["plan"]["swaps"]})
     excluded: list[dict] = []
     unconnected: list[dict] = []
     if not problem:

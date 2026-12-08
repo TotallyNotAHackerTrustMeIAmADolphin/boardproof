@@ -80,8 +80,9 @@ def test_without_the_opt_in_the_crossing_track_refuses_the_swap(rev: Path, tmp_p
     _edit_sch(rev.parent, _set_footprint("R1", R1206))
     proposal, result = _swap(rev, tmp_path, replace_footprints=True)
     assert proposal["status"] == "proposed" and "conflicting_copper" not in proposal, proposal
-    # The refusal is _drc_problem's unreadable-net path (an unconnected item whose uuids map to no single net in the file).
-    assert result["status"] != "imported" and "unconnected item with unreadable net" in result["reason"], result
+    # Issue 432: KiCad loads the GND track under the new /CC1 pad as /CC1; the net check names it before the DRC compare.
+    assert result["status"] != "imported" and "takes another net in KiCad" in result["reason"], result
+    assert "aaaaaaaa-0431-4000-8000-000000000001" in result["reason"], result
     assert not (tmp_path / "out2" / rev.name).exists()
 
 
