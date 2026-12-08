@@ -204,3 +204,43 @@ run per fixture, nothing re-run to improve an outcome. Fixtures were rebuilt in 
    and its first verify_board output was cut off by the build script.
 7. **T2-B2b's violation list is now captured from verify_board** (the 10.0.7 row took it from a raw kicad-cli run):
    the same two clearance errors.
+
+## Input hashes (issue 408)
+
+The board hashes in the tables above are superseded. They were taken from checkout bytes, not git blobs: a Windows
+checkout with `core.autocrlf` wrote CRLF line ends, so a hash of the checked-out file did not equal the committed
+file (for example the committed `verify_pass_base` board is `95f350a0…` as a blob, `c3cdb7e7…` in table 2). Since
+commit 89bdc3a, `.gitattributes` keeps the committed bytes of every `*.kicad_*` file. The recorded F2 hash
+(`2fad29d7…`) matches neither the LF blob nor its CRLF form; its byte form was not recorded.
+
+Every scratch case now has committed inputs: a base board and a build script that mutates it through the write layer
+or `add_traces` (no file edited as text). Rebuild a case with
+`python tests/fixtures/issue34_cases/build.py OUTDIR [case ...]` (cases `T1-base`, `T1-F2` … `T1-B5`, `T2-B1` …
+`T2-B5`); T2-B2b and T2-B3b with `python tests/fixtures/verify_b2_b3/build.py`.
+
+Each hash below is `git show <commit>:<path> | sha256sum` of the committed blob; `tests/test_issue34_hashes.py`
+checks that it equals the blob at HEAD.
+
+| Rows | Commit | Path | Blob sha256 |
+|---|---|---|---|
+| T1 (all rows) | 04d91b9 | `tests/fixtures/uw/r1fr/out/rung1_usbc_attiny1616.kicad_pcb` | 4e4d0119fe83c4df34abb3315b2aa05c714f008125101a1df3a096ded8cc31d1 |
+| T1 (all rows), T2-B1 to B5 | this file's commit | `tests/fixtures/issue34_cases/build.py` | 64efca1eb60ac2b30b4bba6e5685fa3aff1a38128cf9c3ac89c94c40673fa7e1 |
+| T2 base (F1, B6), T2-B1 to B5 | d7b098d | `tests/fixtures/verify_pass_base/verify_pass_base.kicad_pcb` | 95f350a08f765fb23270dafd0587c1b5326db91100a8754f17afd604306c6c82 |
+| T2 base | d7b098d | `tests/fixtures/verify_pass_base/build.py` | 6f6ac5fefef55f1938d8915e38f066208e1e77edf127aa627f5e5e1dc054f118 |
+| T2-B2b, T2-B3b | b692ab1 | `tests/fixtures/verify_b2_b3/build.py` | 6255cae45a4bf6c9f862ec0370c469cf9cd545976efd7f9dd184a540cc108ad8 |
+| T2-B2b | b692ab1 | `tests/fixtures/verify_b2_b3/b2_clearance.kicad_pcb` | 39f190f92c8cad3f351fb98452e1be3b1e1fb8086d259197cb5da80903f97e31 |
+| T2-B3b | b692ab1 | `tests/fixtures/verify_b2_b3/b3_short.kicad_pcb` | 78c3cb758828618f2f28769f01eb1632fbc1492ada7386954ca0c172bb3b50b7 |
+
+The commit of the build.py row is the commit that adds this section (`git log --diff-filter=A -1 -- tests/fixtures/issue34_cases/build.py`).
+
+Per row:
+
+- **T1 rows (base, F3, F4, F4b, F5, B1 to B5): rebuilt, not the measured bytes.** The base is a kicad-cli
+  refill-and-save, which is not byte-stable (finding 2 above), so only the inputs are pinned. The first measurement
+  did not record which `/LED_A` segment B2 and B3 copied; the script uses the longest one, as the 10.0.8 rebuild did.
+  F2 is the committed board itself.
+- **T2-B1, B2, B2a, B3, B3a, B4, B5: regenerated at measure time from the committed base, no refill.** A rebuild
+  with the script on 2026-12-08 gave boards whose sha256 equals the 12-digit prefixes recorded in table 2 for every
+  one of these rows.
+- **T2 base, T2-B2b, T2-B3b: committed boards.** Their blob hashes above replace the table hashes. Their build
+  scripts refill with kicad-cli, so a rebuild is not guaranteed to reproduce the committed bytes.
