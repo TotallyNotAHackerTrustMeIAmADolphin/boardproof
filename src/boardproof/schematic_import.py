@@ -40,6 +40,7 @@ import hashlib
 import os
 import re
 import json
+import math
 import shutil
 import subprocess
 import tempfile
@@ -112,6 +113,21 @@ SWAP_SENTENCE = (
     "footprint with zones, dimensions, images or an unknown item (swap not supported), a copper pad with no netlist node, "
     "a netlist pin with no pad or a board pad with a net whose number the library footprint lacks; the confirm "
     "refuses when kicad-cli DRC with --schematic-parity shows a new error or a net with more unconnected items."
+)
+# Issue 431: the opt-in removal of the copper a swap would leave across the pads.
+COPPER_SENTENCE = (
+    "remove_conflicting_copper=true (only with replace_footprints; default false) lists in conflicting_copper every "
+    "top-level track, arc and via whose copper touches an old or a new pad of a swapped footprint (raw pad and track "
+    "geometry, a blind or buried via on the layers it spans) and the confirm removes them; locked copper, a group member "
+    "or copper near a pad whose shape is not measured blocks the proposal, naming each. On the nets that lost copper more unconnected items are "
+    "allowed: the confirm lists the revision's unconnected items on those nets in unconnected_after_removal, and "
+    "verify_board still counts every one of them. KiCad's own update never removes copper."
+)
+COPPER_CONFIRM_SENTENCE = (
+    "With remove_conflicting_copper the confirm removes the listed conflicting_copper, lets the nets that lost it have "
+    "more unconnected items (listed in unconnected_after_removal; verify_board still counts every one), and then "
+    "compares the net KiCad gives each copper item of the revision with the net in the file: a difference, or a check "
+    "that could not run, makes the status incomplete with net_differences; the revision stays as written."
 )
 
 
@@ -1193,6 +1209,7 @@ def _plan_board(
     *,
     replace_footprints: bool = False,
     replace_locked: bool = False,
+    remove_conflicting_copper: bool = False,
 ) -> dict:
     netlist, raw, nodes = _load_netlist(sch_path, netlist_exporter)
     tree = _check_schematic(sch_path, netlist, raw, nodes)
@@ -1276,6 +1293,9 @@ def _plan_board(
     removable, blocked_stale = _stale_net_evidence(pcb_path, stale, leaving) if stale else ({}, {})
     _check_net_reconciliation(root, nets, pin_net, pads, present, components, renetted, blocked_stale)
     hashed: dict[str, Any] = {"swaps": [(w["reference"], w["schematic"], w["file_sha256"]) for w in swaps]} if replace_footprints else {}
+    conflicting = _conflicting_copper(pcb_path, swaps) if remove_conflicting_copper else []
+    if remove_conflicting_copper:
+        hashed["conflicting_copper"] = sorted(c["uuid"] for c in conflicting)
     digest = hashlib.sha256(
         json.dumps(
             {
@@ -1312,6 +1332,8 @@ def _plan_board(
         "nets": nets,
         "plan_hash": digest,
         "replace_footprints": replace_footprints,
+        "remove_conflicting_copper": remove_conflicting_copper,
+        "conflicting_copper": conflicting,
         "symbol_fields": symbol_fields,
         "fab_text": fab_text,
         "unreferenced_sheets": list(tree.unreferenced),  # from the walk of this call, not a second one
@@ -1377,6 +1399,177 @@ def _swap_plan(
     return swaps
 
 
+_COPPER_ITEMS = ("segment", "arc", "via")
+_TOUCH_EPS = 1e-6
+
+
+def _pad_gap(pad: Any, layer: str, point: tuple[float, float]) -> float | None:
+    """Distance from ``point`` (page mm) to the pad's copper on ``layer`` (<= 0 inside), ``inf`` when the pad is not
+    on that layer, None when the shape is not measured. The outline math of ``raw_geometry.pad_covers``."""
+    try:
+        if layer not in pad._on_copper("pad"):
+            return math.inf
+        copper = pad.copper_on(layer)
+    except RawGeometryError:
+        return None
+    cos, sin = raw_geometry.angle_cos_sin(pad.angle_deg)
+    cx, cy = raw_geometry.place(pad.at_mm, pad.angle_deg, pad.offset_mm)
+    dx, dy = point[0] - cx, point[1] - cy
+    lx, ly = dx * cos - dy * sin, dx * sin + dy * cos
+    w, h = copper.size_mm
+    if copper.shape == "circle":
+        return math.hypot(lx, ly) - w / 2
+    if copper.shape == "rect" and not pad.chamfered:
+        r = 0.0
+    elif copper.shape == "oval":
+        r = min(w, h) / 2
+    elif copper.shape == "roundrect" and copper.layer == "F.Cu" and not pad.chamfered:
+        r = min(max(pad.rratio, 0.0), 0.5) * min(w, h)
+    else:
+        return None
+    return math.hypot(max(abs(lx) - (w / 2 - r), 0.0), max(abs(ly) - (h / 2 - r), 0.0)) - r
+
+
+def _segment_gap(pad: Any, layer: str, a: tuple[float, float], b: tuple[float, float]) -> float | None:
+    """The least ``_pad_gap`` along the segment a-b. The gap of a convex outline is convex along a line,
+    so a ternary search finds its minimum."""
+    cx, cy = raw_geometry.place(pad.at_mm, pad.angle_deg, pad.offset_mm)
+    box = pad.custom_box or (0.0, 0.0, 0.0, 0.0)  # a custom pad reaches as far as its primitives
+    reach = max([math.hypot(*c.size_mm) / 2 for c in pad.copper] + [math.hypot(box[i], box[j]) for i in (0, 2) for j in (1, 3)])
+    vx, vy = b[0] - a[0], b[1] - a[1]
+    t0 = 0.0 if vx == vy == 0 else min(max(((cx - a[0]) * vx + (cy - a[1]) * vy) / (vx * vx + vy * vy), 0.0), 1.0)
+    if math.hypot(a[0] + t0 * vx - cx, a[1] + t0 * vy - cy) > reach:
+        return math.inf  # outside even the pad's bounding circle
+
+    def gap(t: float) -> float | None:
+        return _pad_gap(pad, layer, (a[0] + t * vx, a[1] + t * vy))
+
+    lo, hi = 0.0, 1.0
+    for _ in range(80):
+        m1, m2 = lo + (hi - lo) / 3, hi - (hi - lo) / 3
+        g1, g2 = gap(m1), gap(m2)
+        if g1 is None or g2 is None:
+            return None
+        lo, hi = (lo, m2) if g1 <= g2 else (m1, hi)
+    ends = [gap(0.0), gap(1.0), gap((lo + hi) / 2)]
+    return None if None in ends else min(ends)  # type: ignore[type-var]
+
+
+def _arc_points(start: list[float], mid: list[float], end: list[float]) -> list[tuple[float, float]]:
+    """An arc as a polyline of 32 chords through its raw start, mid and end.
+    shortcut: a chord lies inside the arc by at most r(1 - cos(pi/32)), 0.5 % of r; exact arc distance if that matters."""
+    (x1, y1), (x2, y2), (x3, y3) = start[:2], mid[:2], end[:2]
+    d = 2 * (x1 * (y2 - y3) + x2 * (y3 - y1) + x3 * (y1 - y2))
+    if abs(d) < 1e-12:
+        return [(x1, y1), (x3, y3)]
+    ux = ((x1**2 + y1**2) * (y2 - y3) + (x2**2 + y2**2) * (y3 - y1) + (x3**2 + y3**2) * (y1 - y2)) / d
+    uy = ((x1**2 + y1**2) * (x3 - x2) + (x2**2 + y2**2) * (x1 - x3) + (x3**2 + y3**2) * (x2 - x1)) / d
+    r = math.hypot(x1 - ux, y1 - uy)
+    a1, a2, a3 = (math.atan2(y - uy, x - ux) for x, y in ((x1, y1), (x2, y2), (x3, y3)))
+    sweep = (a3 - a1) % (2 * math.pi)
+    if (a2 - a1) % (2 * math.pi) > sweep:  # the mid point lies on the other way round
+        sweep -= 2 * math.pi
+    return [(ux + r * math.cos(a1 + sweep * i / 32), uy + r * math.sin(a1 + sweep * i / 32)) for i in range(33)]
+
+
+def _item_shape(node: Any, board_layers: list[str]) -> tuple[list[str], float, list[tuple[float, float]]]:
+    """``(layers, half width, polyline)`` of a top-level track, arc or via, from its raw tokens."""
+    def nums(name: str) -> list[float]:
+        child = node.find(name)
+        if child is None or not child.values:
+            raise RawGeometryError(f"a {node.name} has no ({name} ...)")
+        return [float(v) for v in child.values]
+
+    if node.name == "via":
+        names = [str(v) for v in node.find("layers").values] if node.find("layers") is not None else []
+        ends = [board_layers.index(n) for n in names if n in board_layers]
+        if len(ends) != 2:
+            raise RawGeometryError(f"via {raw_geometry.direct_uuid(node)}: layers {names} are not two board copper layers")
+        # a blind or buried via counts on the layers it spans, from its first to its last named layer
+        at = nums("at")
+        return board_layers[min(ends): max(ends) + 1], nums("size")[0] / 2, [(at[0], at[1])]
+    layer = str(node.find("layer").values[0]) if node.find("layer") is not None else ""
+    if node.name == "arc":
+        points = _arc_points(nums("start"), nums("mid"), nums("end"))
+    else:
+        points = [tuple(nums("start")[:2]), tuple(nums("end")[:2])]
+    return [layer], nums("width")[0] / 2, points  # type: ignore[return-value]
+
+
+def _touches(node: Any, pad: Any, board_layers: list[str]) -> bool | None:
+    """Whether the item's copper touches the pad's copper on a shared layer; None when not proven."""
+    layers, half, points = _item_shape(node, board_layers)
+    pairs = list(zip(points, points[1:], strict=False)) or [(points[0], points[0])]
+    unknown = False
+    for layer in layers:
+        for a, b in pairs:
+            g = _segment_gap(pad, layer, a, b)
+            if g is None:
+                unknown = True
+            elif g <= half + _TOUCH_EPS:
+                return True
+    return None if unknown else False
+
+
+def _conflicting_copper(pcb_path: Path, swaps: list[dict]) -> list[dict]:
+    """The ``remove_conflicting_copper`` plan (issue 431): every top-level track, arc and via whose copper touches
+    a copper pad of a swapped footprint, before the swap (the board's raw pads) or after it (the library pads as
+    ``_swap_footprint`` places them, on a copy). ``_Blocked`` names locked copper, group members, copper without
+    a uuid and an item near a pad whose shape is not measured: nothing is removed by guess."""
+    from boardproof.dangling_copper import _describe
+    from boardproof.placement_anchor import is_locked
+
+    if not swaps:
+        return []
+    root = write_layer.load(pcb_path)
+    refs = {w["reference"] for w in swaps}
+    swapped = copy.deepcopy(root)
+    for spec in swaps:
+        fp = next(n for n in swapped.children if n.name == "footprint" and _reference_of(n) == spec["reference"])
+        _swap_footprint(fp, spec, write_layer.load(spec["file"]))
+    pads = [(f.reference, p) for tree in (root, swapped) for f in raw_geometry.read_footprints(tree, refs)
+            for p in f.pads if p.carries_copper]
+    board_layers = [n for n, _ in raw_geometry.board_copper_layers(root) or ()]
+    members: set[str] = set()  # a group names its members by uuid (dangling_copper's walk)
+    stack = list(root.children)
+    while stack:
+        node = stack.pop()
+        if not node.is_atom:
+            if node.name == "members":
+                members.update(str(v) for v in node.values)
+            stack.extend(node.children)
+    table = net_table(root)
+    found: list[dict] = []
+    refused: list[str] = []
+    for node in root.children:
+        if node.is_atom or node.name not in _COPPER_ITEMS:
+            continue
+        uid = raw_geometry.direct_uuid(node)
+        hit: set[str] = set()
+        unknown: set[str] = set()
+        for ref, pad in pads:
+            t = _touches(node, pad, board_layers)
+            if t:
+                hit.add(ref)
+            elif t is None:
+                unknown.add(f"{ref} pad {pad.number or '?'}")
+        if not hit:
+            if unknown:
+                refused.append(f"{node.name} {uid or '(no uuid)'}: its distance to {', '.join(sorted(unknown))} is not measured")
+            continue
+        if not uid:
+            refused.append(f"a {node.name} touching {', '.join(sorted(hit))} has no uuid")
+        elif is_locked(node):
+            refused.append(f"{node.name} {uid} is locked")
+        elif uid in members:
+            refused.append(f"{node.name} {uid} is a group member")
+        else:
+            found.append({"uuid": uid, **_describe(node, table), "reference": ", ".join(sorted(hit, key=_natural_key))})
+    if refused:
+        raise _Blocked("remove_conflicting_copper refused, nothing was planned: " + "; ".join(refused))
+    return sorted(found, key=lambda c: (c["net"], c["uuid"]))
+
+
 def _unresolved_reason(unresolved: list[dict]) -> str:
     return "unresolved footprint(s), nothing written: " + "; ".join(
         f"{u['reference']} ({u['library_id'] or 'no footprint'}): {u['reason']}" for u in unresolved
@@ -1397,7 +1590,10 @@ def _swap_listing(plan: dict) -> dict:
     if not plan.get("replace_footprints"):
         return {}
     rows = [{k: w[k] for k in ("reference", "board", "schematic", "source")} for w in plan["swaps"]]
-    return output_detail.listing("footprints_replaced", rows, True)
+    out = output_detail.listing("footprints_replaced", rows, True)
+    if plan.get("remove_conflicting_copper"):  # issue 431: always full, the caller decides on it
+        out.update(output_detail.listing("conflicting_copper", plan["conflicting_copper"], True))
+    return out
 
 
 def _proposal_lists(plan: dict, detail: bool) -> dict:
@@ -1441,6 +1637,7 @@ def propose_schematic_import(
     remove_extra_fields: bool = False,
     replace_footprints: bool = False,
     replace_locked: bool = False,
+    remove_conflicting_copper: bool = False,
 ) -> dict:
     """Dry run. Exports the kicad-cli netlist (to a temp file), resolves every
     footprint, plans the staging grid and the nets. Writes nothing. With any
@@ -1460,7 +1657,11 @@ def propose_schematic_import(
         return {"status": "error", "reason": "remove_extra_fields needs update_fields=true"}
     if replace_locked and not replace_footprints:
         return {"status": "error", "reason": "replace_locked needs replace_footprints=true"}
-    swap = {"replace_footprints": True, "replace_locked": replace_locked} if replace_footprints else {}
+    if remove_conflicting_copper and not replace_footprints:
+        return {"status": "error", "reason": "remove_conflicting_copper needs replace_footprints=true"}
+    swap: dict[str, bool] = {"replace_footprints": True, "replace_locked": replace_locked} if replace_footprints else {}
+    if remove_conflicting_copper:  # no new key without the opt-in: the plan hash stays as before
+        swap["remove_conflicting_copper"] = True
     out_dir = Path(output_dir) if output_dir else _default_output_dir(src)
     problem = _output_dir_problem(src, out_dir)
     if problem:
@@ -1709,7 +1910,7 @@ def _build_inner(
     plan = _plan(
         tmp_pcb, tmp_sch, entry["staging_origin"], entry["columns"], entry["spacing"],
         footprint_dirs, netlist_exporter,
-        **{k: entry[k] for k in ("replace_footprints", "replace_locked") if k in entry},
+        **{k: entry[k] for k in ("replace_footprints", "replace_locked", "remove_conflicting_copper") if k in entry},
     )
     if plan["unresolved"]:
         raise checkpoint.Failed("error", _unresolved_reason(plan["unresolved"]), unresolved=plan["unresolved"])
@@ -1721,7 +1922,8 @@ def _build_inner(
             note="nothing was written; the proposal is stale and its revision_token is spent",
             stale=True,
         )
-    swapped = _swap_all(tmp_pcb, plan["swaps"])  # raw, saved, before kicad_tools reads its pads
+    gone = {c["uuid"] for c in plan.get("conflicting_copper", [])}
+    swapped = _swap_all(tmp_pcb, plan["swaps"], gone)  # raw, saved, before kicad_tools reads its pads
     board = write_layer.load_pcb(tmp_pcb)
     before = _tag_counts(board._sexp)
     before_facts = {**_footprint_facts(board._sexp), **swapped["facts"]}
@@ -1765,7 +1967,7 @@ def _build_inner(
         )
     write_layer.save_pcb(board, tmp_pcb)
     return {"pcb": tmp_pcb, "plan": plan, "before": before, "present": present, "before_facts": before_facts, "src": src, "sync": sync,
-            "swapped": swapped["kept"], "timeout": entry.get("time_limit_s")}
+            "swapped": swapped["kept"], "gone": gone, "timeout": entry.get("time_limit_s")}
 
 
 _PIN_TOKENS = ("pinfunction", "pintype")
@@ -2124,6 +2326,8 @@ def _drc_problem(
     *,
     parity: bool = False,
     timeout: float | None = None,
+    cleared: set[str] | None = None,
+    unconnected: list[dict] | None = None,
 ) -> tuple[tuple[str, str, Any, Any] | None, list[dict]]:
     """The common check of issue 343, as ``(problem, excluded)``: a fresh kicad-cli DRC of the
     revision shows no error-level violation that the source does not have (compared by type and
@@ -2135,7 +2339,10 @@ def _drc_problem(
     revision that includes such a pad, with its pads. A net renamed by ``net_map`` (issue 347) is
     counted before under its new name, and a net that ``k`` source nets join may have ``k - 1`` more (the ratsnest edges that join
     them). With ``parity`` (a footprint swap, issue 348) both runs pass ``--schematic-parity`` and its
-    error-level entries count as violations too. Anything unreadable raises, which refuses the confirm."""
+    error-level entries count as violations too. A net in ``cleared`` lost copper on purpose
+    (``remove_conflicting_copper``, issue 431): it may have more unconnected items, and every unconnected
+    item of the revision on it is appended to ``unconnected``. Anything unreadable raises, which refuses the confirm."""
+    cleared = cleared or set()
     net_map = net_map or {}
     before_root = _parse(src)
     labels = _pad_labels(fresh, renetted, added) | _pad_labels(before_root, renetted, set())
@@ -2181,12 +2388,18 @@ def _drc_problem(
         return out
 
     per_net(after, fresh, True, {})  # only to list drc_excluded
+    if cleared and unconnected is not None:
+        net_of = _uuid_nets(fresh)
+        for v in after["unconnected_items"]:
+            nets = sorted({net_of.get(u) for u in _item_uuids(v)} - {None})
+            if set(nets) & cleared:
+                unconnected.append({"nets": nets, "description": v.get("description", ""), "items": _item_uuids(v)})
     u0, u1 = per_net(plain0, before_root, False, net_map, True), per_net(plain1, fresh, False, {}, True)
     pads0, pads1 = _pad_nets(before_root), _pad_nets(fresh)
     joined = Counter(net_map.values())
     for new in joined:  # one more cluster only when the new net keeps one of its own pads
         joined[new] += any(nets == {new} and pads1.get(k) == {new} for k, nets in pads0.items())
-    for net in sorted(u1):
+    for net in sorted(set(u1) - cleared):
         if u1[net] > u0[net] + max(joined[net] - 1, 0):
             return (f"net {net!r} has more unconnected items", f"DRC unconnected {net}", u0[net], u1[net]), excluded
     return None, excluded
@@ -2360,7 +2573,15 @@ def _lib_pads(file: str) -> list[str]:
     return sorted(str(p.values[0]) for p in write_layer.load(file).children if p.name == "pad" and p.values)
 
 
-def _swap_all(pcb: Path, swaps: list[dict]) -> dict:
+def _drop_copper(root: Any, gone: set[str]) -> None:
+    """Remove the top-level tracks, arcs and vias with a uuid in ``gone`` (issue 431; dangling_copper's removal)."""
+    drop = {id(n) for n in root.children if not n.is_atom and n.name in _COPPER_ITEMS and raw_geometry.direct_uuid(n) in gone}
+    if len(drop) != len(gone):
+        raise checkpoint.Failed("error", f"expected to remove {len(gone)} copper item(s) and found {len(drop)}: nothing was written")
+    root.children[:] = [c for c in root.children if id(c) not in drop]
+
+
+def _swap_all(pcb: Path, swaps: list[dict], gone: set[str] | None = None) -> dict:
     """Apply every planned swap on the raw board and save it through the write layer. Returns the facts and
     the raw kept tokens from before, for the self-check."""
     out: dict = {"facts": {}, "kept": {}}
@@ -2376,13 +2597,19 @@ def _swap_all(pcb: Path, swaps: list[dict]) -> dict:
         out["facts"][ref] = facts[ref]
         out["kept"][ref] = {"raw": _raw_tokens(fps[0]), "schematic": spec["schematic"], "pads": _lib_pads(spec["file"])}
         _swap_footprint(fps[0], spec, write_layer.load(spec["file"]))
+    if gone:
+        _drop_copper(root, gone)
     write_layer.save(root, pcb)
     return out
 
 
-def _swap_problem(fresh: Any, kept: dict) -> tuple[str, str, Any, Any] | None:
+def _swap_problem(fresh: Any, kept: dict, gone: set[str] | None = None) -> tuple[str, str, Any, Any] | None:
     """Each swapped footprint, read raw: its kept tokens (at, layer, uuid, path, sheet, locked) unchanged
-    and the library's pad numbers."""
+    and the library's pad numbers; no copper planned for removal is left (issue 431)."""
+    left = sorted(raw_geometry.direct_uuid(n) for n in fresh.children
+                  if not n.is_atom and n.name in _COPPER_ITEMS and raw_geometry.direct_uuid(n) in (gone or set()))
+    if left:
+        return "conflicting copper planned for removal is still on the board", "copper removal", [], left
     for ref, want in sorted(kept.items()):
         fps = [n for n in fresh.children if n.name == "footprint" and _reference_of(n) == ref]
         if len(fps) != 1:
@@ -2411,8 +2638,9 @@ def _verify_revision(tmp: Path, state: dict) -> dict:
     problem = problem or _pin_data_problem(fresh, state["plan"]["netlist"])
     problem = problem or _fields_problem(fresh, state["plan"], state["sync"])
     problem = problem or _renamed_problem(fresh, state["plan"])
-    problem = problem or _swap_problem(fresh, state.get("swapped", {}))
+    problem = problem or _swap_problem(fresh, state.get("swapped", {}), state.get("gone"))
     excluded: list[dict] = []
+    unconnected: list[dict] = []
     if not problem:
         added = {f["reference"] for f in state["plan"]["footprints"]}
         net_map = state["plan"].get("net_map", {})
@@ -2422,6 +2650,7 @@ def _verify_revision(tmp: Path, state: dict) -> dict:
             problem, excluded = _drc_problem(
                 state["src"], tmp_pcb, fresh, added, renetted, net_map, parity=bool(state["plan"]["swaps"]),
                 timeout=state.get("timeout"),
+                cleared={c["net"] for c in state["plan"].get("conflicting_copper", [])}, unconnected=unconnected,
             )
         except Exception as exc:  # noqa: BLE001 - unreadable means refuse, never pass (P9)
             problem = (f"the DRC check could not be read: {exc}", "kicad-cli DRC", "a readable report", str(exc))
@@ -2430,7 +2659,7 @@ def _verify_revision(tmp: Path, state: dict) -> dict:
         raise checkpoint.NotVerified(
             f"CRITICAL: {reason}", [checkpoint.mismatch(tmp_pcb.name, item, expected, actual)]
         )
-    return {"plan": state["plan"], "drc_excluded": excluded}
+    return {"plan": state["plan"], "drc_excluded": excluded, "unconnected_after_removal": unconnected}
 
 
 def _confirm_lists(plan: dict, detail: bool) -> dict:
@@ -2490,7 +2719,7 @@ def confirm_schematic_import(
         return built
     _PENDING.spend(revision_token)
     plan = built["plan"]
-    return {
+    result = {
         "status": "imported",
         "output_pcb": str(out_dir / src.name),
         **_confirm_lists(plan, detail),
@@ -2506,3 +2735,11 @@ def confirm_schematic_import(
         ),
         **({"notes": [limit_note]} if limit_note else {}),
     }
+    if not plan.get("remove_conflicting_copper"):
+        return result
+    from boardproof import net_propagation
+
+    items = built["unconnected_after_removal"]
+    result["unconnected_after_removal"] = {"count": len(items), "items": items}
+    # issue 429: KiCad's net for the revision's copper, checked after the write that removed copper
+    return net_propagation.with_net_check(result, src, out_dir / src.name)

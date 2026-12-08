@@ -403,6 +403,7 @@ def _register_layout_tools(mcp: MCPServer) -> None:
             + schematic_import.FIELDS_SENTENCE + " "
             + schematic_import.STALE_NETS_SENTENCE + " "
             + schematic_import.SWAP_SENTENCE + " "
+            + schematic_import.COPPER_SENTENCE + " "
             + _LAYOUT_ORDER
         ),
     )
@@ -418,6 +419,7 @@ def _register_layout_tools(mcp: MCPServer) -> None:
         remove_extra_fields: bool = False,
         replace_footprints: bool = False,
         replace_locked: bool = False,
+        remove_conflicting_copper: bool = False,
     ) -> dict:
         from boardproof import schematic_import
 
@@ -433,6 +435,7 @@ def _register_layout_tools(mcp: MCPServer) -> None:
             remove_extra_fields=remove_extra_fields,
             replace_footprints=replace_footprints,
             replace_locked=replace_locked,
+            remove_conflicting_copper=remove_conflicting_copper,
         )
 
     @mcp.tool(
@@ -446,6 +449,7 @@ def _register_layout_tools(mcp: MCPServer) -> None:
             "renetted and stale_nets_removed are always full; the optional detail=true lists everything. "
             + schematic_import.STALE_NETS_SENTENCE + " "
             + schematic_import.DRC_SENTENCE + " "
+            + schematic_import.COPPER_CONFIRM_SENTENCE + " "
             "time_limit_s limits each kicad-cli DRC run: default and minimum 900 s, maximum 3600 s; "
             "a value outside is clamped and a note says so. "
             + _LAYOUT_ORDER
