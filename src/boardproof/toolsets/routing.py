@@ -341,10 +341,11 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
 
 from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, dangling_copper as _dangling_copper, raw_geometry, track_edit as _track_edit, track_merge as _track_merge, track_widening as _track_widening, write_layer
 from boardproof.routers import kicad_routing_tools as krt_backend
+from boardproof.toolsets import verification
 
 ROUTING_BACKENDS = ("freerouting", "kicad_routing_tools")
 
@@ -3192,9 +3193,18 @@ def build(mcp: MCPServer) -> list[str]:
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True},
     )
 
-    def propose_dangling_copper_removal(pcb_path: str, output_dir: str | None = None) -> dict:
+    def propose_dangling_copper_removal(pcb_path: str, output_dir: str | None = None, ctx: Context | None = None) -> dict:
         """Dry run: the dangling vias and track stubs KiCad's DRC reports, each with net, position, layer and reason."""
-        return _dangling_copper.propose_dangling_copper_removal(pcb_path, output_dir)
+        plan = (
+            f"plan: one kicad-cli DRC run per round (zone refill when the board has zones), at most "
+            f"{_dangling_copper.MAX_ROUNDS + 1} rounds, on {verification.board_size(pcb_path)}; "
+            "expected duration: no estimate, the number of rounds is not known before the run, and a run with "
+            "zone refill takes longer than one without and was not measured for this tool; for a run without refill, "
+            f"{verification.DRC_RUN_MEASURED}"
+        )
+        return verification.announced_and_timed(
+            ctx, plan, lambda: _dangling_copper.propose_dangling_copper_removal(pcb_path, output_dir)
+        )
 
     def confirm_dangling_copper_removal(pcb_path: str, revision_token: str) -> dict:
         """Apply a propose_dangling_copper_removal proposal onto a new board revision."""
@@ -3209,6 +3219,8 @@ def build(mcp: MCPServer) -> list[str]:
             "writes nothing and returns a revision_token. "
             + _dangling_copper.DANGLING_SENTENCE
             + " dangling_removed lists each item the confirm would remove (net, position, layer, reason), kept the rest with the reason."
+            " wall_time_s is the measured seconds of this call; before the first DRC run one progress notification "
+            "states the board size and what the expected duration is based on (also in progress.plan)."
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )

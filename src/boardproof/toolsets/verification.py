@@ -50,10 +50,13 @@ import enum
 import json
 import re
 import tempfile
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from mcp.server.mcpserver import MCPServer
+import anyio.from_thread
+from mcp.server.mcpserver import Context, MCPServer
 
 from boardproof import board_rules, dru, write_layer
 from boardproof import erc_groups, kicad_cli, sense_pairs, silk_overlap
@@ -392,10 +395,56 @@ def _manufacturability(
         return {"status": "incomplete", "reason": f"manufacturability check failed: {exc}"}
 
 
+# Measured for pin_rule_baseline (issue 326), the same kind of kicad-cli DRC run, on one machine.
+DRC_RUN_MEASURED = (
+    "one kicad-cli DRC run without zone refill was measured (for pin_rule_baseline, issue 326, on one machine) "
+    "at about 2 s on boards up to 2 MB, 5 to 7 s at 2.5 to 4.7 MB and 65 to 105 s on the 88.7 MB jetson demo "
+    "(105 s under load); one 233-footprint, 6-zone board was reported at over 2 minutes, cause not measured; "
+    "footprint count alone does not predict it"
+)
+
+
+def board_size(pcb_path: str) -> str:
+    """``a 1.2 MB board``, or no size for a path that is not a file (issue 412 review)."""
+    path = Path(pcb_path)
+    return f"a {path.stat().st_size / 1e6:.1f} MB board" if path.is_file() else "a board of unknown size (not a file)"
+
+
+def announced_and_timed(ctx: Context | None, plan: str, call: Callable[[], dict]) -> dict:
+    """Send ``plan`` once as an MCP progress notification (as verify_board does, issue 323), run ``call``
+    and add its measured ``wall_time_s``. A failing notification is recorded, never raised (issue 412)."""
+    started = time.monotonic()
+    error = None
+    if ctx is not None:
+        try:
+            anyio.from_thread.run(ctx.report_progress, 0, None, plan)
+        except Exception as exc:  # noqa: BLE001 - the notification only reports
+            error = f"{type(exc).__name__}: {exc}"
+    result = call()
+    return {**result, "wall_time_s": round(time.monotonic() - started, 2), "progress": {"plan": plan, "callback_error": error}}
+
+
 def build(mcp: MCPServer) -> list[str]:
     """Register the verification toolset. See toolsets/registry.py for the contract."""
 
     def pcb_run_drc(
+        pcb_path: str,
+        severity_all: bool = True,
+        manufacturer: str | None = None,
+        layer_count: int = 2,
+        copper_weight_oz: float | None = None,
+        config_id: str | None = None,
+        ctx: Context | None = None,
+    ) -> dict:
+        plan = (
+            f"plan: one kicad-cli DRC run without zone refill on {board_size(pcb_path)}; "
+            f"expected duration: not measured for this tool; {DRC_RUN_MEASURED}"
+        )
+        return announced_and_timed(ctx, plan, lambda: _pcb_run_drc(
+            pcb_path, severity_all, manufacturer, layer_count, copper_weight_oz, config_id,
+        ))
+
+    def _pcb_run_drc(
         pcb_path: str,
         severity_all: bool = True,
         manufacturer: str | None = None,
@@ -450,6 +499,10 @@ def build(mcp: MCPServer) -> list[str]:
         proven to be a tied net),
         `undeclared_bridge`, `netless_pad`, or `unknown`. Labels never
         remove, waive or recount a finding.
+
+        Duration: wall_time_s is the measured seconds of this call. Before the
+        DRC run one progress notification states the board size and what the
+        expected duration is based on; the same line is progress.plan.
         """
         path = Path(pcb_path)
         if not path.is_file():
@@ -1669,6 +1722,7 @@ def build(mcp: MCPServer) -> list[str]:
         "idempotentHint": True,
         "openWorldHint": False,
     }
+    pcb_run_drc.__doc__ = _pcb_run_drc.__doc__
     tools = [
         pcb_run_drc,
         pcb_check_placement,
