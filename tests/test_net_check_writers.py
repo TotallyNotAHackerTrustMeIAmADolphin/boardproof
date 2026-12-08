@@ -174,7 +174,64 @@ def test_real_kicad_finds_v1_in_a_revision(tiny_tapeout, tmp_path):
     write_layer.save_pcb(board, rev)
     result = net_propagation.with_net_check({"status": "edited"}, tiny_tapeout, rev)
     assert result["status"] == "incomplete", result
-    assert [(d["written_net"], d["kicad_net"]) for d in result["net_differences"]] == [("VBUS", "HK_CSB")]
+    assert [(d["written_net"], d["kicad_net"], d["in_source"]) for d in result["net_differences"]] == [
+        ("VBUS", "HK_CSB", False)]  # the new track is not in the source
+
+
+# --- in_source: was the difference already in the source board? (issue 430) ---
+
+
+def _zone_change(tmp_path: Path) -> tuple:
+    """The source tree and a revision that removes the source's zone (a write that changes a zone)."""
+    src = _base(tmp_path)
+    before = write_layer.load(src)
+    out = src.parent / "rev" / src.name
+    out.parent.mkdir()
+    for f in src.parent.iterdir():
+        if f.is_file():
+            shutil.copy(f, out.parent / f.name)
+    root = write_layer.load(out)
+    root.children.remove(next(n for n in root.children if getattr(n, "name", None) == "zone"))
+    write_layer.save(root, out)
+    return before, out
+
+
+def _has_zone(root) -> bool:
+    return any(getattr(n, "name", None) == "zone" for n in root.children)
+
+
+def test_a_difference_the_source_already_had_is_in_source(tmp_path, monkeypatch):
+    before, out = _zone_change(tmp_path)
+    _stub_kicad(monkeypatch, _flip)  # KiCad flips the segment on the source and on the revision
+    result = net_propagation.with_net_check({"status": "ok"}, before, out)
+    assert result["status"] == "incomplete"
+    (diff,) = result["net_differences"]
+    assert diff["in_source"] is True and "in_source_note" not in result
+
+
+def test_a_difference_the_write_made_is_not_in_source(tmp_path, monkeypatch):
+    before, out = _zone_change(tmp_path)
+    _stub_kicad(monkeypatch, lambda root: None if _has_zone(root) else _flip(root))  # the revision only
+    result = net_propagation.with_net_check({"status": "ok"}, before, out)
+    assert result["status"] == "incomplete"
+    (diff,) = result["net_differences"]
+    assert diff["in_source"] is False
+
+
+def test_an_unchecked_source_leaves_in_source_out_and_says_so(tmp_path, monkeypatch):
+    before, out = _zone_change(tmp_path)
+
+    def change(root):
+        if _has_zone(root):
+            raise RuntimeError("source run failed")
+        _flip(root)
+
+    _stub_kicad(monkeypatch, change)
+    result = net_propagation.with_net_check({"status": "ok"}, before, out)
+    assert result["status"] == "incomplete"
+    (diff,) = result["net_differences"]
+    assert "in_source" not in diff
+    assert "source board's nets could not be checked" in result["in_source_note"]
 
 
 @pytest.fixture

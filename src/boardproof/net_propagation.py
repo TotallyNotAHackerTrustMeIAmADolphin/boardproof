@@ -119,7 +119,9 @@ SENTENCE = (
     "net KiCad gives each added or changed track, arc, via and copper shape (every one of them when the write "
     "removed copper or added, changed or removed a zone) with "
     "the net in the file; a difference, or a check that could not run, makes the result status incomplete "
-    "with net_differences (uuid, written net, KiCad's net) and the reason; the written board stays as "
+    "with net_differences (uuid, written net, KiCad's net, and in_source: true when the source board already "
+    "had that same difference, false when this write made it; when the source could not be checked, "
+    "in_source is left out and in_source_note says why) and the reason; the written board stays as "
     "written and nothing is corrected."
 )
 
@@ -144,6 +146,34 @@ def changed_ids(before: Any, after: Any) -> set[str]:
     return {u for u, text in new.items() if old.get(u) != text}
 
 
+def source_differences(before: Any, written: str | Path, ids: set[str]) -> list[dict]:
+    """:func:`differences` of the source board's loaded tree ``before`` for ``ids``, by the same
+    scratch-copy ``kicad-cli pcb drc --refill-zones --save-board`` as :func:`check_written`: the
+    tree is saved into a scratch copy of ``written``'s project first. Raises when it cannot run."""
+    from boardproof.verify_board import _graded_copy  # lazy: verify_board imports us
+
+    # The source is graded with the written project's rules files (.kicad_pro, .kicad_dru).
+    with _graded_copy(Path(written)) as scratch:
+        write_layer.save(before, scratch)
+        kicad_cli.refill_and_save(scratch)
+        return differences(before, write_layer.load(scratch), ids)
+
+
+def _mark_in_source(check: dict, before: Any, written: str | Path) -> None:
+    """Give each difference ``in_source``: the source already had it (same uuid, written net and
+    KiCad net). Fail closed: when the source cannot be checked, no ``in_source`` and a note."""
+    found = check["net_differences"]
+    try:
+        old = source_differences(before, written, {d["uuid"] for d in found})
+    except Exception as exc:  # noqa: BLE001 - never guess: an unchecked source marks nothing
+        check["in_source_note"] = (f"in_source is left out: the source board's nets could not be checked "
+                                   f"({type(exc).__name__}: {exc})")
+        return
+    seen = {(d["uuid"], d["written_net"], d["kicad_net"]) for d in old}
+    for d in found:
+        d["in_source"] = (d["uuid"], d["written_net"], d["kicad_net"]) in seen
+
+
 def with_net_check(result: dict, before: Any, written: str | Path) -> dict:
     """The writers' shared step: ``result`` unchanged when KiCad gives every new or changed
     copper item of ``written`` its written net, else status ``incomplete`` with the reason and
@@ -160,7 +190,11 @@ def with_net_check(result: dict, before: Any, written: str | Path) -> dict:
         check = check_written(written, ids)
     if check["ok"]:
         return result
+    if check["net_differences"]:
+        _mark_in_source(check, before, written)
     out = {**result, "status": "incomplete", "reason": check["reason"], "net_differences": check["net_differences"]}
+    if "in_source_note" in check:
+        out["in_source_note"] = check["in_source_note"]
     if "ok" in result:
         out["ok"] = False
     return out
