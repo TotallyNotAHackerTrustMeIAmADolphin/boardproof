@@ -89,7 +89,7 @@ DRC_SENTENCE = (
 # Issue 346: the propose tool text names the field sync and its two flags.
 FIELDS_SENTENCE = (
     "New footprints always get the symbol's fields, DNP and exclude_from_bom; update_fields=true also "
-    "writes them to footprints already on the board (values only: position, layer and visibility stay), "
+    "writes them to footprints already on the board (values only: position, layer and visibility stay) and also overwrites their Value from the netlist, "
     "and remove_extra_fields=true (only with update_fields) removes their other non-mandatory fields. "
     "A new field is hidden on the Fab layer; a field named like a mandatory one, or a part with design "
     "variants, blocks the proposal."
@@ -1245,7 +1245,7 @@ def _plan_board(
     stale = sorted(declared - set(nets))
     symbol_fields = {
         r: {"fields": m.get("fields", {}), "dnp": m["dnp"], "exclude_from_bom": m.get("exclude_from_bom", False),
-            "variants": m.get("variants", False)}
+            "variants": m.get("variants", False), "value": components[r].value if r in components else None}
         for r, m in meta.items()
     }
     fab_text = _fab_text_defaults(pcb_path)
@@ -1874,8 +1874,11 @@ def _field_collisions(plan: dict, targets: set[str]) -> list[str]:
 
 
 def _wanted_fields(plan: dict, ref: str) -> dict[str, str]:
-    fields = plan["symbol_fields"].get(ref, {}).get("fields", {})
-    return {k: v for k, v in fields.items() if k not in _SKIPPED}
+    sym = plan["symbol_fields"].get(ref, {})
+    out = {k: v for k, v in sym.get("fields", {}).items() if k not in _SKIPPED}
+    if sym.get("value") is not None:  # issue 404: KiCad's update sets Value from the netlist's (value ...)
+        out["Value"] = sym["value"]
+    return out
 
 
 def _same_field(name: str, have: str, want: str) -> bool:
@@ -2453,7 +2456,7 @@ def confirm_schematic_import(
         "drc_excluded": {"count": len(built["drc_excluded"]), "items": built["drc_excluded"]},
         "verified": (
             "reloaded from disk: footprint set, raw positions, every pad net, pinfunction and pintype equal the "
-            "kicad-cli netlist; the synced footprints' field values, dnp and exclude_from_bom equal the netlist, "
+            "kicad-cli netlist; the synced footprints' Value, field values, dnp and exclude_from_bom equal the netlist, "
             "their other properties changed only in value; kicad-cli DRC before and after: no new error, no net with more unconnected items"
         ),
         "note": (

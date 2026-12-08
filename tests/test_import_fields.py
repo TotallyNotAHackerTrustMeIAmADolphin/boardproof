@@ -242,6 +242,7 @@ def test_the_propose_tool_text_names_the_field_sync() -> None:
     server = (REPO / "src" / "boardproof" / "server.py").read_text(encoding="utf-8")
     assert server.count("schematic_import.FIELDS_SENTENCE") == 1
     assert "update_fields" in si.FIELDS_SENTENCE and "remove_extra_fields" in si.FIELDS_SENTENCE
+    assert "also overwrites their Value from the netlist" in si.FIELDS_SENTENCE  # issue 404
 
 
 def _plan_for(fields: dict, layer: str = "F.Cu") -> tuple[SExp, SExp, dict]:
@@ -321,3 +322,32 @@ def test_fab_text_upright_decides_the_unlocked_token(upright: bool, token: bool)
     plan["fab_text"] = {**si._FAB_STOCK, "fab_text_upright": upright}
     si._sync_fields(root, plan, {""}, False)
     assert ("(unlocked yes)" in write_layer.serialise(_prop(fp, "MPN"), compact=True)) is token
+
+
+@needs_cli
+def test_update_fields_writes_the_netlist_value_issue_404(imported: Path, tmp_path: Path) -> None:
+    truth = str(_prop(_fp(write_layer.load(imported), "C1"), "Value").values[1])
+    _edit(imported, lambda r: write_layer.set_string(_prop(_fp(r, "C1"), "Value"), 1, "OLDVALUE"))
+    assert _import(imported, tmp_path / "out", update_fields=True)["status"] == "imported"
+    fp = _fp(parse_file(str(tmp_path / "out" / imported.name)), "C1")
+    assert str(_prop(fp, "Value").values[1]) == truth != "OLDVALUE"
+
+
+@needs_cli
+def test_without_update_fields_a_stale_value_stays(imported: Path, tmp_path: Path) -> None:
+    _edit(imported, lambda r: write_layer.set_string(_prop(_fp(r, "C1"), "Value"), 1, "OLDVALUE"))
+    assert _import(imported, tmp_path / "out")["status"] == "imported"
+    assert str(_prop(_fp(parse_file(str(tmp_path / "out" / imported.name)), "C1"), "Value").values[1]) == "OLDVALUE"
+
+
+@needs_cli
+def test_a_sync_that_leaves_the_value_stale_is_not_verified_issue_404(monkeypatch, imported: Path, tmp_path: Path) -> None:
+    real = si._sync_fields
+
+    def bad(root, plan, targets, remove_extra):
+        real(root, plan, targets, remove_extra)
+        write_layer.set_string(_prop(_fp(root, "C1"), "Value"), 1, "OLDVALUE")
+
+    monkeypatch.setattr(si, "_sync_fields", bad)
+    result = _import(imported, tmp_path / "out", update_fields=True)
+    assert result.get("code") == "write_not_verified" and "Value" in str(result), result
