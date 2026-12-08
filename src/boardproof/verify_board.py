@@ -913,12 +913,13 @@ FILL_COMPARISON_NOT_CHECKED = (
     "keepout rule areas (they carry no fill)",
     "whether KiCad itself would refill the zone on its next open",
 )
-_Refill = Callable[[Path], None]
+_Refill = Callable[[Path], Any]
 
 
-def kicad_refill_in_place(pcb_path: Path, timeout: float | None = None) -> None:
-    """Refill every zone of the SCRATCH copy ``pcb_path`` and save it there (kicad-cli)."""
-    kicad_cli.refill_and_save(pcb_path, timeout)
+def kicad_refill_in_place(pcb_path: Path, timeout: float | None = None, schematic_parity: bool = False) -> dict:
+    """Refill every zone of the SCRATCH copy ``pcb_path`` and save it there (kicad-cli); returns
+    the DRC report of that run, which verify_board counts as gate run 1 (issue 403)."""
+    return kicad_cli.refill_and_save(pcb_path, timeout, schematic_parity=schematic_parity)
 
 
 def _fill_geometry(zone: Any) -> dict[str, dict[str, Any]]:
@@ -1313,17 +1314,34 @@ def _verify_board(
     notes: list[str] = []  # informational: never a reason, never changes the verdict
     stored_fill = stored_fill_report(pcb_path)
     notes.extend(f"stored fill: {problem}" for problem in stored_fill["problems"])
-    progress.plan(GATE_RUNS + _refill_runs(stored_fill, refill), pcb_path)
+    # Issue 403: the default refill runs the gate's DRC flags, so its report is gate run 1
+    # (measured equal to a plain refill DRC on verify_pass_base); only with the real DRC too,
+    # never mixed with an injected one, and a stub's None is never a run.
+    reused: list[dict] = []
+    reuse = all(isinstance(f, functools.partial) for f in (refill, drc)) and (
+        refill.func is kicad_refill_in_place and drc.func is kicad_cli.run_drc  # type: ignore[union-attr]
+    )
+    if reuse:
+        refill = functools.partial(refill, schematic_parity=check_parity)
+    progress.plan(GATE_RUNS + (_refill_runs(stored_fill, refill) and not reuse), pcb_path)
     if refill is not None:
-        refill = progress.timed("refill to compare the stored fill", refill)
+        timed_refill = progress.timed("refill to compare the stored fill", refill)
+
+        def refill(path: Path) -> Any:
+            report = timed_refill(path)
+            if reuse and isinstance(report, dict) and "unconnected_items" in report:
+                reused.append(report)
+            return report
     stored_fill["comparison"] = stored_fill_comparison(pcb_path, stored_fill, refill)
     notes.extend(_stale_note(z) for z in stored_fill["zones"] if z.get("comparison") == "stale")
+    if reuse and _refill_runs(stored_fill, refill) and not reused:
+        progress.plan(GATE_RUNS + 1, pcb_path)  # the refill ran but is not a gate run: re-plan
 
     reports: list[dict] = []
     try:
         with ExitStack() as copies:
             # Issue 402: the runs run at once, each on its own copy (no shared file or lock).
-            boards = [copies.enter_context(_graded_copy(pcb_path)) for _ in range(GATE_RUNS)]
+            boards = [copies.enter_context(_graded_copy(pcb_path)) for _ in range(GATE_RUNS - len(reused))]
             board = boards[0]
 
             def gate_run(copy: Path) -> dict:
@@ -1334,6 +1352,7 @@ def _verify_board(
 
             with ThreadPoolExecutor(max_workers=GATE_RUNS) as pool:
                 futures = [pool.submit(gate_run, copy) for copy in boards]
+            reports.extend(reused)
             for future in futures:
                 try:
                     reports.append(future.result())

@@ -46,7 +46,7 @@ def test_every_kicad_cli_run_and_the_refill_get_the_callers_limit(tmp_path: Path
     assert any("clamped to 3600" in note for note in result["notes"])
     # wall time of every run, the refill included, next to the limit
     kinds = [run["kind"] for run in result["progress"]["runs"]]
-    assert "refill to compare the stored fill" in kinds and kinds.count("DRC with zone refill") == gate.GATE_RUNS
+    assert "refill to compare the stored fill" in kinds and kinds.count("DRC with zone refill") == gate.GATE_RUNS - 1  # issue 403: the refill is run 1
     assert all(isinstance(run["seconds"], float) for run in result["progress"]["runs"])
 
 

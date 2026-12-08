@@ -217,17 +217,23 @@ def run_drc(
     )
 
 
-def refill_and_save(pcb_path: str | Path, timeout: float | None = None) -> None:
+def refill_and_save(
+    pcb_path: str | Path, timeout: float | None = None, *, schematic_parity: bool = False
+) -> dict:
     """``kicad-cli pcb drc --refill-zones --save-board`` on ``pcb_path``: refills every zone and
     SAVES the board in place. Call it on a scratch copy only, never on the user's board (the
     gate compares the copy's fresh fill with the stored fill of the original). ``timeout``: as
-    ``run_drc``'s (issue 362: the refill follows the DRC runs' limit)."""
-    _run_report(
+    ``run_drc``'s (issue 362: the refill follows the DRC runs' limit). Returns the DRC report,
+    with ``--all-track-errors`` as ``run_drc``'s default, so the gate counts it as a run (issue 403)."""
+    return _run_report(
         ["pcb", "drc"],
         pcb_path,
         severity_all=True,
         report_name="refill_report.json",
-        extra_args=("--refill-zones", "--save-board"),
+        extra_args=(
+            "--refill-zones", "--save-board", "--all-track-errors",
+            *(("--schematic-parity",) if schematic_parity else ()),
+        ),
         ok_exit_codes=(0,),
         timeout=_TIMEOUT_SECONDS if timeout is None else timeout,
     )
