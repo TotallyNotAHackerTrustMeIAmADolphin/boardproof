@@ -1,3 +1,5 @@
 # Shell scripts run by git or bash must keep LF endings on Windows checkouts (build ticket 45).
 scripts/git-hooks/* text eol=lf
 *.sh text eol=lf
+# KiCad files keep their committed bytes on Windows checkouts, so published sha256 sums match the git blobs (issue 34 hash question).
+*.kicad_* -text
