@@ -186,7 +186,7 @@ def _read_items(root: Any, notes: list[str]) -> tuple[dict[str, _Item], dict[str
                 item.local_clearance = raw_geometry.num(own[0].values[0], "pad clearance")
             elif fp_clear is not None:
                 item.local_clearance = fp_clear
-            if pad.kind != "np_thru_hole":
+            if pad.carries_copper:
                 for layer in layers:
                     try:
                         entry = pad.copper_on(layer)

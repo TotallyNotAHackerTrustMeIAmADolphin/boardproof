@@ -36,7 +36,7 @@ from typing import Any
 from boardproof import silk_minimums, write_layer
 from boardproof.manufacturing_profiles.models import UnknownManufacturerError, UnsupportedConfigurationError
 from boardproof.manufacturing_profiles.registry import get_design_rules, list_manufacturer_ids
-from boardproof.raw_geometry import RawGeometryError, primitive_box
+from boardproof.raw_geometry import RawGeometryError, npth_ring, primitive_box
 
 _EPS = 1e-6
 _CHORD_TOL = 0.0005
@@ -105,7 +105,7 @@ class _Pad:
             raise SilkError(f"pad {self.number!r} has a (padstack): per-layer shapes are not measured")
         drill = next((c for c in pad.children if not c.is_atom and c.name == "drill"), None)
         offset = drill.find("offset") if drill is not None else None
-        self.carries_copper = self.kind != "np_thru_hole" or _npth_ring(self.shape, self.a, self.b, drill, offset)
+        self.carries_copper = self.kind != "np_thru_hole" or npth_ring(self.shape, self.a, self.b, drill, offset)
         if offset is not None and len(offset.values) >= 2:
             # the copper is shifted from the hole (the pad's (at)) by the offset, turned with the pad
             ox, oy = float(offset.values[0]), float(offset.values[1])
@@ -156,24 +156,6 @@ class _Pad:
             return max(math.hypot(x, max(y - (self.b - self.a), 0.0)) - self.a, 0.0)
         r = self.radius
         return max(math.hypot(max(x - (self.a - r), 0.0), max(y - (self.b - r), 0.0)) - r, 0.0)
-
-
-def _npth_ring(shape: str, a: float, b: float, drill: Any, offset: Any) -> bool:
-    """Whether KiCad gives an np_thru_hole pad copper, as ``PAD::IsOnCopperLayer`` does (issue 422,
-    measured with kicad-cli 10.0 fp export svg) and ``PAD::FlashLayer`` decides: none only for a
-    circle pad on a round drill or an oval pad on an oblong drill, centred and no larger than it;
-    any other shape pairing, an offset or an unreadable drill counts as copper."""
-    values = drill.values if drill is not None else []
-    sizes = [float(v) for v in values if not isinstance(v, str)]
-    if not sizes or (offset is not None and any(float(v) for v in offset.values)):
-        return True
-    oblong = "oval" in values
-    dx, dy = sizes[0], sizes[1] if len(sizes) > 1 else sizes[0]
-    if shape == "circle" and not oblong:
-        return 2 * a > dx
-    if shape == "oval" and oblong:
-        return 2 * a > dx or 2 * b > dy
-    return True
 
 
 def _trapezoid(pad: Any, hx: float, hy: float, number: str) -> list[Pt]:

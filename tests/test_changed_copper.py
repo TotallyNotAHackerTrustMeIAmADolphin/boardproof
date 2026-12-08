@@ -154,6 +154,27 @@ def test_a_via_moved_next_to_a_foreign_pad_hole_uses_the_hole_clearance(kicad_de
     assert holes[0]["required_mm"] == 0.25 and holes[0]["source"] == "custom rule 'holes'"
 
 
+def test_a_via_on_the_copper_ring_of_a_non_plated_hole_is_flagged(kicad_demo) -> None:
+    """An np_thru_hole pad larger than its drill carries copper (KiCad's PAD::FlashLayer, issue 423):
+    a foreign via on that ring is a clearance violation, not skipped."""
+    pcb = _board(kicad_demo)
+    root = write_layer.load(pcb)
+    a, _b, table = _pick_two_vias(root)
+    ua = raw_geometry.direct_uuid(a)
+    fp, pad = next(
+        (fp, p) for fp in _nodes(root, "footprint") for p in _nodes(fp, "pad")
+        if p.values[1] == "thru_hole" and p.values[2] == "circle" and p.find("drill").values[0] != "oval"
+        and raw_geometry.net_name(p, table) not in ("", raw_geometry.net_name(a, table))
+    )
+    write_layer.set_symbol(pad, 1, "np_thru_hole")
+    write_layer.save(root, pcb)
+    geo = raw_geometry.read_pad(pad, _xy(fp, "at"), float(fp.find("at").values[2]) if len(fp.find("at").values) > 2 else 0.0, "fp", raw_geometry.board_copper_layers(root))
+    assert geo.carries_copper
+    _move_via(pcb, ua, geo.at_mm)  # right on the pad
+    out = cc.check_changed_copper(pcb, uuids=[ua])
+    assert [v for v in out["violations"] if v["kind"] == "clearance" and v["other"]["uuid"] == geo.uuid], out
+
+
 def _via_beside_overridden_pad(pcb: Path, override: float, gap: float, rules: str):
     """A round through-hole pad of another net gets (clearance override); via a is put gap mm from its copper,
     on a side where nothing else is near. Returns (via uuid, pad uuid) or skips."""

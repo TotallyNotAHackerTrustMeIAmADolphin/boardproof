@@ -499,7 +499,7 @@ def _file_shape(kicad_shape):
 def _undetermined(pad):
     """Pads whose flashed copper the file alone does not settle: copper_on may refuse a layer
     KiCad flashes (fail closed), never answer one it does not."""
-    return pad.kind == "np_thru_hole" or pad.remove_unused_layers
+    return (pad.kind == "np_thru_hole" and pad.stack_mode != "normal") or pad.remove_unused_layers
 
 
 @pytest.mark.parametrize("name", PAD_BOARDS)
@@ -758,11 +758,31 @@ def test_a_malformed_remove_unused_layers_flag_is_refused_naming_the_pad():
         _one_pad(extra=(_flag("remove_unused_layers", "maybe"),))
 
 
-def test_an_np_thru_hole_pad_is_refused_on_copper():
-    """KiCad flashes an np_thru_hole pad's copper only where the pad reaches past its hole;
-    this reader does not resolve that, so it refuses rather than guess."""
-    pad = _one_pad(kind="np_thru_hole")
+def _drill(*values):
+    from boardproof import write_layer as wl
+    from kicad_tools.sexp import SExp
+
+    return SExp.list("drill", *(wl.symbol(v) if isinstance(v, str) else wl.number(v) for v in values))
+
+
+def test_an_np_thru_hole_pad_larger_than_its_drill_has_copper():
+    """KiCad's PAD::FlashLayer (issue 423): an np_thru_hole pad reaching past its hole is copper."""
+    pad = _one_pad(kind="np_thru_hole", extra=(_drill(1.0),))  # 1.6 mm circle on a 1.0 mm hole
+    assert pad.carries_copper and pad.copper_on("F.Cu") == pad.copper[0]
+
+
+@pytest.mark.parametrize("shape, drill", [("circle", (1.6,)), ("circle", (2.0,)), ("oval", ("oval", 1.6, 1.6))])
+def test_an_np_thru_hole_pad_no_larger_than_its_drill_is_refused_on_copper(shape, drill):
+    pad = _one_pad(kind="np_thru_hole", shape=shape, extra=(_drill(*drill),))
+    assert not pad.carries_copper
     assert "np_thru_hole" in (_refused(pad, "F.Cu") or "answered")
+
+
+def test_a_padstack_np_thru_hole_pad_is_refused_on_copper():
+    """Per-layer NPTH copper is not resolved: refuse rather than guess."""
+    (fp,) = raw_geometry.read_footprints(_pad_tree(_mode("custom"), _stack_layer("B.Cu"), kind="np_thru_hole", extra=(_drill(1.0),)))
+    (pad,) = fp.pads
+    assert "np_thru_hole" in (_refused(pad, "B.Cu") or "answered")
 
 
 def test_a_pad_with_two_padstacks_is_refused_naming_the_pad():

@@ -92,6 +92,7 @@ class PadGeometry:
     rratio: float = 0.25  # the pad's own (roundrect_rratio r); KiCad's default when absent
     chamfered: bool = False  # the pad has (chamfer_ratio ...) or (chamfer ...): its outline is not a plain roundrect
     offset_mm: Point = (0.0, 0.0)  # (drill (offset x y)): the copper centre is (at) plus this, turned with the pad
+    carries_copper: bool = True  # False only for an np_thru_hole pad KiCad flashes nowhere (npth_ring)
 
     def copper_on(self, layer: str) -> PadCopper:
         """The pad's copper shape and size on the copper ``layer`` (a canonical name: "F.Cu",
@@ -102,8 +103,7 @@ class PadGeometry:
         pad's ``(layers ...)`` (wildcards ``*.Cu`` and ``F&B.Cu`` resolved against the board's
         table; only canonical names count: a board user layer name there is KiCad's Rescue
         layer, not copper, and it and any other token naming copper refuse every layer); an
-        ``np_thru_hole`` pad (KiCad
-        flashes it only where it reaches past its hole); a ``remove_unused_layers`` pad on a
+        ``np_thru_hole`` pad KiCad flashes nowhere (``npth_ring``) or one with a padstack; a ``remove_unused_layers`` pad on a
         layer neither ``keep_end_layers`` nor ``zone_layer_connections`` keeps (KiCad flashes it
         only where a track or via connects, which the file does not state); a layer the
         padstack holds no entry for."""
@@ -117,10 +117,10 @@ class PadGeometry:
             raise RawGeometryError(f"{what}: the board has no copper layer {layer!r} (it has {board})")
         if layer not in self._on_copper(what):
             raise RawGeometryError(f"{what} is not on {layer!r} (its layers: {list(self.layers)})")
-        if self.kind == "np_thru_hole":
+        if self.kind == "np_thru_hole" and (not self.carries_copper or self.stack_mode != "normal"):
             raise RawGeometryError(
-                f"{what} is np_thru_hole: KiCad flashes its copper only where the pad reaches past "
-                "its hole, which this reader does not resolve")
+                f"{what} is np_thru_hole: " + ("no larger than its hole, so KiCad flashes no copper" if not self.carries_copper
+                                               else "its per-layer padstack copper is not resolved"))
         if self.remove_unused_layers and layer not in self.zone_layer_connections and not (
                 self.keep_end_layers and layer in ("F.Cu", "B.Cu")):
             raise RawGeometryError(
@@ -359,6 +359,9 @@ def _pad(pad: Any, fp_at: Point, fp_angle: float, owner: str,
         rratio=_rratio(pad, what),
         chamfered=any(not c.is_atom and c.name in ("chamfer", "chamfer_ratio") for c in pad.children),
         offset_mm=_drill_offset(pad, what),
+        carries_copper=atoms[1:2] != ["np_thru_hole"] or npth_ring(
+            shape, front.size_mm[0] / 2, front.size_mm[1] / 2, drill := pad.find("drill"),
+            drill.find("offset") if drill is not None else None),
     )
 
 
@@ -371,6 +374,24 @@ def read_pad(pad: Any, fp_at: Point, fp_angle: float, owner: str,
 def _rratio(pad: Any, what: str) -> float:
     node = pad.find("roundrect_rratio")
     return num(node.values[0], f"{what} roundrect_rratio") if node is not None and node.values else 0.25
+
+
+def npth_ring(shape: str, a: float, b: float, drill: Any, offset: Any) -> bool:
+    """Whether KiCad gives an np_thru_hole pad copper, as ``PAD::IsOnCopperLayer`` does (issue 422,
+    measured with kicad-cli 10.0 fp export svg) and ``PAD::FlashLayer`` decides: none only for a
+    circle pad on a round drill or an oval pad on an oblong drill, centred and no larger than it;
+    any other shape pairing, an offset or an unreadable drill counts as copper."""
+    values = drill.values if drill is not None else []
+    sizes = [float(v) for v in values if not isinstance(v, str)]
+    if not sizes or (offset is not None and any(float(v) for v in offset.values)):
+        return True
+    oblong = "oval" in values
+    dx, dy = sizes[0], sizes[1] if len(sizes) > 1 else sizes[0]
+    if shape == "circle" and not oblong:
+        return 2 * a > dx
+    if shape == "oval" and oblong:
+        return 2 * a > dx or 2 * b > dy
+    return True
 
 
 def _drill_offset(pad: Any, what: str) -> Point:
@@ -388,7 +409,7 @@ def pad_covers(pad: PadGeometry, layer: str, point: Point) -> bool | None:
     bounding circle; True or False from the exact outline of a circle, oval, rect or roundrect (its rratio), turned
     by the pad's board-absolute angle about its copper centre (``(at)`` plus the drill offset). None (not proven)
     for any other shape (custom, trapezoid, a chamfered rect), a padstack roundrect (its per-layer ratio is not
-    read), and every case ``copper_on`` refuses (np_thru_hole, remove_unused_layers, an unresolved layer)."""
+    read), and every case ``copper_on`` refuses (an np_thru_hole pad with no copper or a padstack, remove_unused_layers, an unresolved layer)."""
     cos, sin = angle_cos_sin(pad.angle_deg)
     cx, cy = place(pad.at_mm, pad.angle_deg, pad.offset_mm)
     dx, dy = point[0] - cx, point[1] - cy
