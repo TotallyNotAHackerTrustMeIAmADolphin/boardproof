@@ -2650,6 +2650,578 @@
     "verify_board_sha256": "2fbffd4c63241cfa15f9d2cbb754a670c9fdba1c668dc426e4dda35e83a25a46"
    }
   },
+  "history/1/freerouting/20261208T074722Z": {
+   "attempts": [
+    {
+     "cause": "unconnected-nets",
+     "delivered_below_requested_count": 4,
+     "delivered_below_requested_policy_hit": true,
+     "detail": "1 net(s) unconnected: +3V3; under-width delivery: 4 item(s)",
+     "gate_verdict": "FAIL",
+     "index": 0,
+     "invariant_violations": [],
+     "lever": "baseline-neck200",
+     "necked_count": 0,
+     "necked_length_mm": 0.0,
+     "parameters": {
+      "fanout_enabled": false,
+      "max_passes": 10,
+      "neck_width_um": 200,
+      "optimization_strategy": null,
+      "selection_strategy": null
+     },
+     "removed_copper": null,
+     "status": "FAIL",
+     "status_label": "FAIL",
+     "unconnected_count": 1,
+     "violation_count": 2
+    },
+    {
+     "cause": "unconnected-nets",
+     "delivered_below_requested_count": 4,
+     "delivered_below_requested_policy_hit": true,
+     "detail": "1 net(s) unconnected: +3V3; under-width delivery: 4 item(s)",
+     "gate_verdict": "FAIL",
+     "index": 1,
+     "invariant_violations": [],
+     "lever": "more-passes-neck200",
+     "necked_count": 0,
+     "necked_length_mm": 0.0,
+     "parameters": {
+      "fanout_enabled": false,
+      "max_passes": 40,
+      "neck_width_um": 200,
+      "optimization_strategy": null,
+      "selection_strategy": null
+     },
+     "removed_copper": null,
+     "status": "FAIL",
+     "status_label": "FAIL",
+     "unconnected_count": 1,
+     "violation_count": 2
+    },
+    {
+     "cause": "unconnected-nets",
+     "delivered_below_requested_count": 4,
+     "delivered_below_requested_policy_hit": true,
+     "detail": "1 net(s) unconnected: +3V3; under-width delivery: 4 item(s)",
+     "gate_verdict": "FAIL",
+     "index": 2,
+     "invariant_violations": [],
+     "lever": "global-optimization-neck200",
+     "necked_count": 0,
+     "necked_length_mm": 0.0,
+     "parameters": {
+      "fanout_enabled": false,
+      "max_passes": 10,
+      "neck_width_um": 200,
+      "optimization_strategy": "global",
+      "selection_strategy": null
+     },
+     "removed_copper": null,
+     "status": "FAIL",
+     "status_label": "FAIL",
+     "unconnected_count": 1,
+     "violation_count": 2
+    },
+    {
+     "cause": "unconnected-nets",
+     "delivered_below_requested_count": 4,
+     "delivered_below_requested_policy_hit": true,
+     "detail": "1 net(s) unconnected: +3V3; under-width delivery: 4 item(s)",
+     "gate_verdict": "FAIL",
+     "index": 3,
+     "invariant_violations": [],
+     "lever": "prioritized-selection-neck200",
+     "necked_count": 0,
+     "necked_length_mm": 0.0,
+     "parameters": {
+      "fanout_enabled": false,
+      "max_passes": 10,
+      "neck_width_um": 200,
+      "optimization_strategy": null,
+      "selection_strategy": "prioritized"
+     },
+     "removed_copper": null,
+     "status": "FAIL",
+     "status_label": "FAIL",
+     "unconnected_count": 1,
+     "violation_count": 2
+    },
+    {
+     "cause": "unconnected-nets",
+     "delivered_below_requested_count": 4,
+     "delivered_below_requested_policy_hit": true,
+     "detail": "1 net(s) unconnected: +3V3; under-width delivery: 4 item(s)",
+     "gate_verdict": "FAIL",
+     "index": 4,
+     "invariant_violations": [],
+     "lever": "more-passes-hybrid-prioritized-neck200",
+     "necked_count": 0,
+     "necked_length_mm": 0.0,
+     "parameters": {
+      "fanout_enabled": false,
+      "max_passes": 40,
+      "neck_width_um": 200,
+      "optimization_strategy": "hybrid",
+      "selection_strategy": "prioritized"
+     },
+     "removed_copper": null,
+     "status": "FAIL",
+     "status_label": "FAIL",
+     "unconnected_count": 1,
+     "violation_count": 2
+    }
+   ],
+   "best_attempt": 0,
+   "best_attempt_gate": {
+    "incomplete_reasons": [],
+    "list_complete": true,
+    "unconnected": [
+     {
+      "items": [
+       {
+        "description": "Pad 4 [+3V3] von U1 auf F.Cu",
+        "pos": {
+         "x": 151.55,
+         "y": 107.9
+        },
+        "uuid": "07764231-ea99-5a52-9c79-e2351d3b9e85"
+       },
+       {
+        "description": "Leiterbahn [+3V3] auf F.Cu, L\u00e4nge 3,0275 mm",
+        "pos": {
+         "x": 150.068,
+         "y": 108.239
+        },
+        "uuid": "04111bcc-e21e-5789-a3ee-584c783f69ad"
+       }
+      ],
+      "net": "+3V3"
+     }
+    ],
+    "unstable": false,
+    "verdict": "FAIL",
+    "violations": [
+     {
+      "description": "Leiterbahnbreite (Einschr\u00e4nkungen aus Platinenkonfiguration min Breite 0,1270 mm; tats\u00e4chlich 0,0952 mm)",
+      "items": [
+       {
+        "description": "Leiterbahn [GND] auf F.Cu, L\u00e4nge 1,0467 mm",
+        "pos": {
+         "x": 150.3942,
+         "y": 107.3909
+        },
+        "uuid": "1cd86714-9078-53df-a080-491966ec9714"
+       }
+      ],
+      "labels": [],
+      "severity": "error",
+      "type": "track_width"
+     },
+     {
+      "description": "Leiterbahnbreite (Einschr\u00e4nkungen aus Platinenkonfiguration min Breite 0,1270 mm; tats\u00e4chlich 0,0952 mm)",
+      "items": [
+       {
+        "description": "Leiterbahn [GND] auf F.Cu, L\u00e4nge 0,1543 mm",
+        "pos": {
+         "x": 151.4409,
+         "y": 107.3909
+        },
+        "uuid": "d7e1ff36-af77-542b-bd75-9caf32f8d7e7"
+       }
+      ],
+      "labels": [],
+      "severity": "error",
+      "type": "track_width"
+     }
+    ],
+    "warnings": [
+     {
+      "description": "Silkscreen clipped by board edge",
+      "items": [
+       {
+        "description": "Abschnitt auf Edge.Cuts",
+        "pos": {
+         "x": 128.5,
+         "y": 90.0
+        },
+        "uuid": "9d5b16fe-5cd9-42e2-924b-37253d556954"
+       },
+       {
+        "description": "Referenzfeld von H1",
+        "pos": {
+         "x": 131.2,
+         "y": 89.55
+        },
+        "uuid": "aa04577e-fab0-4436-9a63-2563a0cb21b8"
+       }
+      ],
+      "labels": [
+       {
+        "label": "unknown",
+        "reason": "item uuid not found in the raw board",
+        "uuid": "aa04577e-fab0-4436-9a63-2563a0cb21b8"
+       }
+      ],
+      "severity": "warning",
+      "type": "silk_edge_clearance"
+     },
+     {
+      "description": "Silkscreen clipped by board edge",
+      "items": [
+       {
+        "description": "Abschnitt auf Edge.Cuts",
+        "pos": {
+         "x": 128.5,
+         "y": 90.0
+        },
+        "uuid": "9d5b16fe-5cd9-42e2-924b-37253d556954"
+       },
+       {
+        "description": "Referenzfeld von H2",
+        "pos": {
+         "x": 159.8,
+         "y": 89.55
+        },
+        "uuid": "a45135c5-5890-4332-b544-a81dc578ef0d"
+       }
+      ],
+      "labels": [
+       {
+        "label": "unknown",
+        "reason": "item uuid not found in the raw board",
+        "uuid": "a45135c5-5890-4332-b544-a81dc578ef0d"
+       }
+      ],
+      "severity": "warning",
+      "type": "silk_edge_clearance"
+     },
+     {
+      "description": "Silkscreen clearance",
+      "items": [
+       {
+        "description": "Referenzfeld von J1",
+        "pos": {
+         "x": 138.5,
+         "y": 103.6
+        },
+        "uuid": "0addefaa-ee76-4a9f-ac44-27e92916b3e2"
+       },
+       {
+        "description": "Abschnitt von F1 auf F.Silkscreen",
+        "pos": {
+         "x": 138.241422,
+         "y": 103.71
+        },
+        "uuid": "1fb0268f-ace8-459a-af92-7fdb37792961"
+       }
+      ],
+      "labels": [
+       {
+        "label": "unknown",
+        "reason": "item uuid not found in the raw board",
+        "uuid": "0addefaa-ee76-4a9f-ac44-27e92916b3e2"
+       },
+       {
+        "label": "unknown",
+        "reason": "item uuid not found in the raw board",
+        "uuid": "1fb0268f-ace8-459a-af92-7fdb37792961"
+       }
+      ],
+      "severity": "warning",
+      "type": "silk_overlap"
+     },
+     {
+      "description": "Silkscreen clipped by solder mask",
+      "items": [
+       {
+        "description": "Referenzfeld von H4",
+        "pos": {
+         "x": 159.8,
+         "y": 107.15
+        },
+        "uuid": "178085a3-1bbc-44fa-bf70-376779908eaf"
+       },
+       {
+        "description": "Pad 2 [/LED_A] von D2 auf F.Cu",
+        "pos": {
+         "x": 158.8875,
+         "y": 106.2
+        },
+        "uuid": "fbbef25b-12c8-53cd-abad-515ade2f69d5"
+       }
+      ],
+      "labels": [
+       {
+        "label": "unknown",
+        "reason": "item uuid not found in the raw board",
+        "uuid": "178085a3-1bbc-44fa-bf70-376779908eaf"
+       }
+      ],
+      "severity": "warning",
+      "type": "silk_over_copper"
+     },
+     {
+      "description": "Silkscreen clipped by solder mask",
+      "items": [
+       {
+        "description": "Referenzfeld von J1",
+        "pos": {
+         "x": 138.5,
+         "y": 103.6
+        },
+        "uuid": "0addefaa-ee76-4a9f-ac44-27e92916b3e2"
+       },
+       {
+        "description": "Pad 2 [/VBUS_F] von F1 auf F.Cu",
+        "pos": {
+         "x": 139.4375,
+         "y": 103.0
+        },
+        "uuid": "61988e9e-e492-54c9-bb03-abb3f7dac23d"
+       }
+      ],
+      "labels": [
+       {
+        "label": "unknown",
+        "reason": "item uuid not found in the raw board",
+        "uuid": "0addefaa-ee76-4a9f-ac44-27e92916b3e2"
+       }
+      ],
+      "severity": "warning",
+      "type": "silk_over_copper"
+     },
+     {
+      "description": "Fehlendes Symbolfeld \"LCSC\" in Footprint",
+      "items": [
+       {
+        "description": "Footprint C1",
+        "pos": {
+         "x": 146.1,
+         "y": 102.5
+        },
+        "uuid": "af5e36b1-4b19-5149-aa45-ec7c71d1b98b"
+       }
+      ],
+      "labels": [],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch"
+     },
+     {
+      "description": "Fehlendes Symbolfeld \"LCSC\" in Footprint",
+      "items": [
+       {
+        "description": "Footprint C2",
+        "pos": {
+         "x": 155.5,
+         "y": 98.0
+        },
+        "uuid": "0723eba4-7bb2-5606-a15a-6b7465b2a387"
+       }
+      ],
+      "labels": [],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch"
+     },
+     {
+      "description": "Fehlendes Symbolfeld \"LCSC\" in Footprint",
+      "items": [
+       {
+        "description": "Footprint C3",
+        "pos": {
+         "x": 149.293,
+         "y": 108.239
+        },
+        "uuid": "a087709a-1935-5891-8af1-88c4a11eff9f"
+       }
+      ],
+      "labels": [],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch"
+     },
+     {
+      "description": "Fehlendes Symbolfeld \"LCSC\" in Footprint",
+      "items": [
+       {
+        "description": "Footprint D1",
+        "pos": {
+         "x": 138.5,
+         "y": 98.5
+        },
+        "uuid": "65a27777-b5aa-552f-9212-92f3104fd131"
+       }
+      ],
+      "labels": [],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch"
+     },
+     {
+      "description": "Fehlendes Symbolfeld \"LCSC\" in Footprint",
+      "items": [
+       {
+        "description": "Footprint D2",
+        "pos": {
+         "x": 158.1,
+         "y": 106.2
+        },
+        "uuid": "44317463-4d59-5b96-97df-d783ab075dcb"
+       }
+      ],
+      "labels": [],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch"
+     },
+     {
+      "description": "Fehlendes Symbolfeld \"LCSC\" in Footprint",
+      "items": [
+       {
+        "description": "Footprint F1",
+        "pos": {
+         "x": 138.5,
+         "y": 103.0
+        },
+        "uuid": "e9a47d49-f498-5fd8-b1d2-40f9c1ed76d2"
+       }
+      ],
+      "labels": [],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch"
+     },
+     {
+      "description": "Fehlendes Symbolfeld \"LCSC\" in Footprint",
+      "items": [
+       {
+        "description": "Footprint J1",
+        "pos": {
+         "x": 138.5,
+         "y": 108.0
+        },
+        "uuid": "4f6e2517-b11d-5603-8918-767e44aa03af"
+       }
+      ],
+      "labels": [],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch"
+     },
+     {
+      "description": "Fehlendes Symbolfeld \"LCSC\" in Footprint",
+      "items": [
+       {
+        "description": "Footprint J2",
+        "pos": {
+         "x": 159.1,
+         "y": 97.5
+        },
+        "uuid": "e33ed40c-07e5-5635-9733-36461edb8fb7"
+       }
+      ],
+      "labels": [],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch"
+     },
+     {
+      "description": "Fehlendes Symbolfeld \"LCSC\" in Footprint",
+      "items": [
+       {
+        "description": "Footprint R1",
+        "pos": {
+         "x": 146.1,
+         "y": 105.8
+        },
+        "uuid": "5ff5b5db-575c-585b-996c-cdbcdc917a10"
+       }
+      ],
+      "labels": [],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch"
+     },
+     {
+      "description": "Fehlendes Symbolfeld \"LCSC\" in Footprint",
+      "items": [
+       {
+        "description": "Footprint R2",
+        "pos": {
+         "x": 146.1,
+         "y": 108.6
+        },
+        "uuid": "79972742-08a5-513f-a41e-8200b970b43b"
+       }
+      ],
+      "labels": [],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch"
+     },
+     {
+      "description": "Fehlendes Symbolfeld \"LCSC\" in Footprint",
+      "items": [
+       {
+        "description": "Footprint R3",
+        "pos": {
+         "x": 150.0,
+         "y": 103.5
+        },
+        "uuid": "187716ec-b234-56b5-8037-0d85aa776056"
+       }
+      ],
+      "labels": [],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch"
+     },
+     {
+      "description": "Fehlendes Symbolfeld \"LCSC\" in Footprint",
+      "items": [
+       {
+        "description": "Footprint U1",
+        "pos": {
+         "x": 153.0,
+         "y": 107.5
+        },
+        "uuid": "9e59ccc1-4281-503d-8dbb-2867e6a304e1"
+       }
+      ],
+      "labels": [],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch"
+     },
+     {
+      "description": "Fehlendes Symbolfeld \"LCSC\" in Footprint",
+      "items": [
+       {
+        "description": "Footprint U2",
+        "pos": {
+         "x": 149.5,
+         "y": 98.0
+        },
+        "uuid": "19836ba3-6694-5f19-959f-112c5adf2c9e"
+       }
+      ],
+      "labels": [],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch"
+     }
+    ]
+   },
+   "date_started": "2026-12-08T07:47:22.575083+00:00",
+   "input_floor_reasons": [
+    "input grades FAIL",
+    "26 net(s) unconnected before routing"
+   ],
+   "tool_versions": {
+    "autonomy_protocol_sha256": "b81515a45344c9ba411e984967b8758b40a5fe884b251bce9adbd8e1d42a766c",
+    "backend_available": true,
+    "freerouting": "2.5.0",
+    "freerouting_jar": "<path>",
+    "freerouting_jar_sha256": "f6f51bb02245e8e717f9359bd260cc9c5c0b1bc0acc8b7cb2cd5b8ffeb5de3c7",
+    "java": "<path>",
+    "kicad_cli": "10.0.7",
+    "kicad_python": "<path>",
+    "kicad_tools": "0.24.0",
+    "pcbnew": "10.0.7",
+    "python": "3.12.10",
+    "verify_board_sha256": "d5443aba20d60a7dd321d1831b2557bf1277cbe5c821dbdee7a8d1dcc3092e9a"
+   }
+  },
   "history/1/krt/20261011T201701Z": {
    "attempts": [
     {
@@ -5789,6 +6361,516 @@
     "router": "0.23.1",
     "router_python": "3.12.10",
     "verify_board_sha256": "2fbffd4c63241cfa15f9d2cbb754a670c9fdba1c668dc426e4dda35e83a25a46"
+   }
+  },
+  "history/1/krt/20261208T074846Z": {
+   "attempts": [
+    {
+     "cause": "delivered-below-requested",
+     "delivered_below_requested_count": 5,
+     "delivered_below_requested_policy_hit": true,
+     "detail": null,
+     "gate_verdict": "PASS",
+     "index": 0,
+     "invariant_violations": [],
+     "lever": "baseline",
+     "necked_count": 1,
+     "necked_length_mm": 1.5,
+     "parameters": {
+      "escalation": "board",
+      "grid_step_mm": null,
+      "max_iterations": null,
+      "ordering": null
+     },
+     "removed_copper": null,
+     "status": "FAIL",
+     "status_label": "FAIL",
+     "unconnected_count": 0,
+     "violation_count": 0
+    },
+    {
+     "cause": "unconnected-nets",
+     "delivered_below_requested_count": 4,
+     "delivered_below_requested_policy_hit": true,
+     "detail": "1 net(s) unconnected: +3V3; under-width delivery: 4 item(s); strict sizes violated",
+     "gate_verdict": "FAIL",
+     "index": 1,
+     "invariant_violations": [],
+     "lever": "finer-grid",
+     "necked_count": 0,
+     "necked_length_mm": 0.0,
+     "parameters": {
+      "escalation": "board",
+      "grid_step_mm": 0.05,
+      "max_iterations": null,
+      "ordering": null
+     },
+     "removed_copper": null,
+     "status": "FAIL",
+     "status_label": "FAIL",
+     "unconnected_count": 1,
+     "violation_count": 0
+    },
+    {
+     "cause": "delivered-below-requested",
+     "delivered_below_requested_count": 5,
+     "delivered_below_requested_policy_hit": true,
+     "detail": null,
+     "gate_verdict": "PASS",
+     "index": 2,
+     "invariant_violations": [],
+     "lever": "more-iterations",
+     "necked_count": 1,
+     "necked_length_mm": 1.5,
+     "parameters": {
+      "escalation": "board",
+      "grid_step_mm": null,
+      "max_iterations": 800000,
+      "ordering": null
+     },
+     "removed_copper": null,
+     "status": "FAIL",
+     "status_label": "FAIL",
+     "unconnected_count": 0,
+     "violation_count": 0
+    },
+    {
+     "cause": "delivered-below-requested",
+     "delivered_below_requested_count": 5,
+     "delivered_below_requested_policy_hit": true,
+     "detail": null,
+     "gate_verdict": "PASS",
+     "index": 3,
+     "invariant_violations": [],
+     "lever": "ordering-inside-out",
+     "necked_count": 1,
+     "necked_length_mm": 1.5,
+     "parameters": {
+      "escalation": "board",
+      "grid_step_mm": null,
+      "max_iterations": null,
+      "ordering": "inside_out"
+     },
+     "removed_copper": null,
+     "status": "FAIL",
+     "status_label": "FAIL",
+     "unconnected_count": 0,
+     "violation_count": 0
+    },
+    {
+     "cause": "unconnected-nets",
+     "delivered_below_requested_count": 4,
+     "delivered_below_requested_policy_hit": true,
+     "detail": "1 net(s) unconnected: +3V3; under-width delivery: 4 item(s); strict sizes violated",
+     "gate_verdict": "FAIL",
+     "index": 4,
+     "invariant_violations": [],
+     "lever": "finer-grid-more-iterations-inside-out",
+     "necked_count": 0,
+     "necked_length_mm": 0.0,
+     "parameters": {
+      "escalation": "board",
+      "grid_step_mm": 0.05,
+      "max_iterations": 800000,
+      "ordering": "inside_out"
+     },
+     "removed_copper": null,
+     "status": "FAIL",
+     "status_label": "FAIL",
+     "unconnected_count": 1,
+     "violation_count": 0
+    }
+   ],
+   "best_attempt": 0,
+   "best_attempt_gate": {
+    "incomplete_reasons": [],
+    "list_complete": true,
+    "unconnected": [],
+    "unstable": false,
+    "verdict": "PASS",
+    "violations": [],
+    "warnings": [
+     {
+      "description": "Silkscreen clipped by board edge",
+      "items": [
+       {
+        "description": "Abschnitt auf Edge.Cuts",
+        "pos": {
+         "x": 128.5,
+         "y": 90.0
+        },
+        "uuid": "9d5b16fe-5cd9-42e2-924b-37253d556954"
+       },
+       {
+        "description": "Referenzfeld von H1",
+        "pos": {
+         "x": 131.2,
+         "y": 89.55
+        },
+        "uuid": "9bb0edd6-6583-4907-9591-fb6c656fef73"
+       }
+      ],
+      "labels": [
+       {
+        "label": "unknown",
+        "reason": "item uuid not found in the raw board",
+        "uuid": "9bb0edd6-6583-4907-9591-fb6c656fef73"
+       }
+      ],
+      "severity": "warning",
+      "type": "silk_edge_clearance"
+     },
+     {
+      "description": "Silkscreen clipped by board edge",
+      "items": [
+       {
+        "description": "Abschnitt auf Edge.Cuts",
+        "pos": {
+         "x": 128.5,
+         "y": 90.0
+        },
+        "uuid": "9d5b16fe-5cd9-42e2-924b-37253d556954"
+       },
+       {
+        "description": "Referenzfeld von H2",
+        "pos": {
+         "x": 159.8,
+         "y": 89.55
+        },
+        "uuid": "bc9d0aa8-0c86-4f6a-af3d-b2e8f3a1608f"
+       }
+      ],
+      "labels": [
+       {
+        "label": "unknown",
+        "reason": "item uuid not found in the raw board",
+        "uuid": "bc9d0aa8-0c86-4f6a-af3d-b2e8f3a1608f"
+       }
+      ],
+      "severity": "warning",
+      "type": "silk_edge_clearance"
+     },
+     {
+      "description": "Silkscreen clearance",
+      "items": [
+       {
+        "description": "Referenzfeld von J1",
+        "pos": {
+         "x": 138.5,
+         "y": 103.6
+        },
+        "uuid": "2d059c34-cf08-41c5-8dba-486e0fe2bdd4"
+       },
+       {
+        "description": "Abschnitt von F1 auf F.Silkscreen",
+        "pos": {
+         "x": 138.241422,
+         "y": 103.71
+        },
+        "uuid": "c60107b0-94ee-4819-8e35-ec87bbe88f3b"
+       }
+      ],
+      "labels": [
+       {
+        "label": "unknown",
+        "reason": "item uuid not found in the raw board",
+        "uuid": "2d059c34-cf08-41c5-8dba-486e0fe2bdd4"
+       },
+       {
+        "label": "unknown",
+        "reason": "item uuid not found in the raw board",
+        "uuid": "c60107b0-94ee-4819-8e35-ec87bbe88f3b"
+       }
+      ],
+      "severity": "warning",
+      "type": "silk_overlap"
+     },
+     {
+      "description": "Silkscreen clipped by solder mask",
+      "items": [
+       {
+        "description": "Referenzfeld von H4",
+        "pos": {
+         "x": 159.8,
+         "y": 107.15
+        },
+        "uuid": "5d73e116-aa08-45d1-b6b5-ba1878ffae22"
+       },
+       {
+        "description": "Pad 2 [/LED_A] von D2 auf F.Cu",
+        "pos": {
+         "x": 158.8875,
+         "y": 106.2
+        },
+        "uuid": "fbbef25b-12c8-53cd-abad-515ade2f69d5"
+       }
+      ],
+      "labels": [
+       {
+        "label": "unknown",
+        "reason": "item uuid not found in the raw board",
+        "uuid": "5d73e116-aa08-45d1-b6b5-ba1878ffae22"
+       }
+      ],
+      "severity": "warning",
+      "type": "silk_over_copper"
+     },
+     {
+      "description": "Silkscreen clipped by solder mask",
+      "items": [
+       {
+        "description": "Referenzfeld von J1",
+        "pos": {
+         "x": 138.5,
+         "y": 103.6
+        },
+        "uuid": "2d059c34-cf08-41c5-8dba-486e0fe2bdd4"
+       },
+       {
+        "description": "Pad 2 [/VBUS_F] von F1 auf F.Cu",
+        "pos": {
+         "x": 139.4375,
+         "y": 103.0
+        },
+        "uuid": "61988e9e-e492-54c9-bb03-abb3f7dac23d"
+       }
+      ],
+      "labels": [
+       {
+        "label": "unknown",
+        "reason": "item uuid not found in the raw board",
+        "uuid": "2d059c34-cf08-41c5-8dba-486e0fe2bdd4"
+       }
+      ],
+      "severity": "warning",
+      "type": "silk_over_copper"
+     },
+     {
+      "description": "Fehlendes Symbolfeld \"LCSC\" in Footprint",
+      "items": [
+       {
+        "description": "Footprint C1",
+        "pos": {
+         "x": 146.1,
+         "y": 102.5
+        },
+        "uuid": "af5e36b1-4b19-5149-aa45-ec7c71d1b98b"
+       }
+      ],
+      "labels": [],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch"
+     },
+     {
+      "description": "Fehlendes Symbolfeld \"LCSC\" in Footprint",
+      "items": [
+       {
+        "description": "Footprint C2",
+        "pos": {
+         "x": 155.5,
+         "y": 98.0
+        },
+        "uuid": "0723eba4-7bb2-5606-a15a-6b7465b2a387"
+       }
+      ],
+      "labels": [],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch"
+     },
+     {
+      "description": "Fehlendes Symbolfeld \"LCSC\" in Footprint",
+      "items": [
+       {
+        "description": "Footprint C3",
+        "pos": {
+         "x": 149.293,
+         "y": 108.239
+        },
+        "uuid": "a087709a-1935-5891-8af1-88c4a11eff9f"
+       }
+      ],
+      "labels": [],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch"
+     },
+     {
+      "description": "Fehlendes Symbolfeld \"LCSC\" in Footprint",
+      "items": [
+       {
+        "description": "Footprint D1",
+        "pos": {
+         "x": 138.5,
+         "y": 98.5
+        },
+        "uuid": "65a27777-b5aa-552f-9212-92f3104fd131"
+       }
+      ],
+      "labels": [],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch"
+     },
+     {
+      "description": "Fehlendes Symbolfeld \"LCSC\" in Footprint",
+      "items": [
+       {
+        "description": "Footprint D2",
+        "pos": {
+         "x": 158.1,
+         "y": 106.2
+        },
+        "uuid": "44317463-4d59-5b96-97df-d783ab075dcb"
+       }
+      ],
+      "labels": [],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch"
+     },
+     {
+      "description": "Fehlendes Symbolfeld \"LCSC\" in Footprint",
+      "items": [
+       {
+        "description": "Footprint F1",
+        "pos": {
+         "x": 138.5,
+         "y": 103.0
+        },
+        "uuid": "e9a47d49-f498-5fd8-b1d2-40f9c1ed76d2"
+       }
+      ],
+      "labels": [],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch"
+     },
+     {
+      "description": "Fehlendes Symbolfeld \"LCSC\" in Footprint",
+      "items": [
+       {
+        "description": "Footprint J1",
+        "pos": {
+         "x": 138.5,
+         "y": 108.0
+        },
+        "uuid": "4f6e2517-b11d-5603-8918-767e44aa03af"
+       }
+      ],
+      "labels": [],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch"
+     },
+     {
+      "description": "Fehlendes Symbolfeld \"LCSC\" in Footprint",
+      "items": [
+       {
+        "description": "Footprint J2",
+        "pos": {
+         "x": 159.1,
+         "y": 97.5
+        },
+        "uuid": "e33ed40c-07e5-5635-9733-36461edb8fb7"
+       }
+      ],
+      "labels": [],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch"
+     },
+     {
+      "description": "Fehlendes Symbolfeld \"LCSC\" in Footprint",
+      "items": [
+       {
+        "description": "Footprint R1",
+        "pos": {
+         "x": 146.1,
+         "y": 105.8
+        },
+        "uuid": "5ff5b5db-575c-585b-996c-cdbcdc917a10"
+       }
+      ],
+      "labels": [],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch"
+     },
+     {
+      "description": "Fehlendes Symbolfeld \"LCSC\" in Footprint",
+      "items": [
+       {
+        "description": "Footprint R2",
+        "pos": {
+         "x": 146.1,
+         "y": 108.6
+        },
+        "uuid": "79972742-08a5-513f-a41e-8200b970b43b"
+       }
+      ],
+      "labels": [],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch"
+     },
+     {
+      "description": "Fehlendes Symbolfeld \"LCSC\" in Footprint",
+      "items": [
+       {
+        "description": "Footprint R3",
+        "pos": {
+         "x": 150.0,
+         "y": 103.5
+        },
+        "uuid": "187716ec-b234-56b5-8037-0d85aa776056"
+       }
+      ],
+      "labels": [],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch"
+     },
+     {
+      "description": "Fehlendes Symbolfeld \"LCSC\" in Footprint",
+      "items": [
+       {
+        "description": "Footprint U1",
+        "pos": {
+         "x": 153.0,
+         "y": 107.5
+        },
+        "uuid": "9e59ccc1-4281-503d-8dbb-2867e6a304e1"
+       }
+      ],
+      "labels": [],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch"
+     },
+     {
+      "description": "Fehlendes Symbolfeld \"LCSC\" in Footprint",
+      "items": [
+       {
+        "description": "Footprint U2",
+        "pos": {
+         "x": 149.5,
+         "y": 98.0
+        },
+        "uuid": "19836ba3-6694-5f19-959f-112c5adf2c9e"
+       }
+      ],
+      "labels": [],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch"
+     }
+    ]
+   },
+   "date_started": "2026-12-08T07:48:46.821252+00:00",
+   "input_floor_reasons": [
+    "input grades FAIL",
+    "26 net(s) unconnected before routing"
+   ],
+   "tool_versions": {
+    "autonomy_protocol_sha256": "b81515a45344c9ba411e984967b8758b40a5fe884b251bce9adbd8e1d42a766c",
+    "backend_available": true,
+    "grid_router": "0.23.7",
+    "kicad_cli": "10.0.7",
+    "kicad_tools": "0.24.0",
+    "python": "3.12.10",
+    "router": "0.23.8",
+    "router_commit": "c64c0db25e6cf23afa6769ee05665c7ea22b3ff2",
+    "router_python": "3.12.10",
+    "verify_board_sha256": "d5443aba20d60a7dd321d1831b2557bf1277cbe5c821dbdee7a8d1dcc3092e9a"
    }
   },
   "history/2/freerouting/20261019T154548Z": {
@@ -11526,6 +12608,88 @@
    "removed_copper_attempts": 0,
    "run": 5,
    "run_dir": "history/1/freerouting/20261028T230531Z",
+   "rung": 1,
+   "unofficial": false,
+   "unofficial_reasons": []
+  },
+  {
+   "backend": "freerouting",
+   "board_sha256": "f027fc2c80b3304d04121fa55987f8950fb587b5c879d70dda638db767efb82b",
+   "date": "2026-12-08T07:47:22.575083+00:00",
+   "input_fail_floor": true,
+   "kind": "started",
+   "manifest_sha": "ebf4be97edfdc165d3c452533293652778024832eeb8109330655f563b719b1a",
+   "plan_sha256": "3b8a4eca024766386567d7bdd50903265995a062862fb8ab86b8958d733d0a10",
+   "planned": 5,
+   "protocol_sha256": "b81515a45344c9ba411e984967b8758b40a5fe884b251bce9adbd8e1d42a766c",
+   "protocol_version": "8",
+   "run_dir": "history/1/freerouting/20261208T074722Z",
+   "rung": 1,
+   "unofficial": false,
+   "unofficial_reasons": []
+  },
+  {
+   "assisted": false,
+   "autonomous_pass": false,
+   "autonomous_pass_necked": false,
+   "backend": "freerouting",
+   "board_sha256": "f027fc2c80b3304d04121fa55987f8950fb587b5c879d70dda638db767efb82b",
+   "crashed": false,
+   "date": "2026-12-08T07:47:22.575083+00:00",
+   "delivered_below_requested_attempts": 5,
+   "input_fail_floor": true,
+   "kind": "batch",
+   "manifest_sha": "ebf4be97edfdc165d3c452533293652778024832eeb8109330655f563b719b1a",
+   "passed": 0,
+   "passed_necked": 0,
+   "plan_sha256": "3b8a4eca024766386567d7bdd50903265995a062862fb8ab86b8958d733d0a10",
+   "planned": 5,
+   "protocol_sha256": "b81515a45344c9ba411e984967b8758b40a5fe884b251bce9adbd8e1d42a766c",
+   "protocol_version": "8",
+   "removed_copper_attempts": 0,
+   "run": 5,
+   "run_dir": "history/1/freerouting/20261208T074722Z",
+   "rung": 1,
+   "unofficial": false,
+   "unofficial_reasons": []
+  },
+  {
+   "backend": "krt",
+   "board_sha256": "f027fc2c80b3304d04121fa55987f8950fb587b5c879d70dda638db767efb82b",
+   "date": "2026-12-08T07:48:46.821252+00:00",
+   "input_fail_floor": true,
+   "kind": "started",
+   "manifest_sha": "0d3c8a4bd630acd2646ea8d84297f4b5e12fb5bae074e9ca7835e8caa58e75a7",
+   "plan_sha256": "8e153cdcfe839adf118574e30530cfcffd03e6c1f7b9438410afc9d200772cb9",
+   "planned": 5,
+   "protocol_sha256": "b81515a45344c9ba411e984967b8758b40a5fe884b251bce9adbd8e1d42a766c",
+   "protocol_version": "8",
+   "run_dir": "history/1/krt/20261208T074846Z",
+   "rung": 1,
+   "unofficial": false,
+   "unofficial_reasons": []
+  },
+  {
+   "assisted": false,
+   "autonomous_pass": false,
+   "autonomous_pass_necked": false,
+   "backend": "krt",
+   "board_sha256": "f027fc2c80b3304d04121fa55987f8950fb587b5c879d70dda638db767efb82b",
+   "crashed": false,
+   "date": "2026-12-08T07:48:46.821252+00:00",
+   "delivered_below_requested_attempts": 5,
+   "input_fail_floor": true,
+   "kind": "batch",
+   "manifest_sha": "0d3c8a4bd630acd2646ea8d84297f4b5e12fb5bae074e9ca7835e8caa58e75a7",
+   "passed": 0,
+   "passed_necked": 0,
+   "plan_sha256": "8e153cdcfe839adf118574e30530cfcffd03e6c1f7b9438410afc9d200772cb9",
+   "planned": 5,
+   "protocol_sha256": "b81515a45344c9ba411e984967b8758b40a5fe884b251bce9adbd8e1d42a766c",
+   "protocol_version": "8",
+   "removed_copper_attempts": 0,
+   "run": 5,
+   "run_dir": "history/1/krt/20261208T074846Z",
    "rung": 1,
    "unofficial": false,
    "unofficial_reasons": []
