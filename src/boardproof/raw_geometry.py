@@ -92,6 +92,9 @@ class PadGeometry:
     rratio: float = 0.25  # the pad's own (roundrect_rratio r); KiCad's default when absent
     chamfered: bool = False  # the pad has (chamfer_ratio ...) or (chamfer ...): its outline is not a plain roundrect
     offset_mm: Point = (0.0, 0.0)  # (drill (offset x y)): the copper centre is (at) plus this, turned with the pad
+    # carries_copper decides from the front copper only, while KiCad's PAD::FlashLayer decides per layer. Kept on
+    # purpose: measured in the issue 425 review, an NPTH 2 mm pad on a 2 mm drill with a 4 mm B.Cu padstack circle at
+    # the board edge gets no report from KiCad 10 DRC and none from copper_edge. Do not "fix" this into a divergence.
     carries_copper: bool = True  # False only for an np_thru_hole pad KiCad flashes nowhere (npth_ring)
 
     def copper_on(self, layer: str) -> PadCopper:
@@ -484,6 +487,8 @@ def _padstack(pad: Any, what: str) -> tuple[str, tuple[PadCopper, ...]]:
     entries: list[PadCopper] = []
     for layer in _children(node, "layer"):
         name = str(layer.values[0]) if layer.values else ""
+        # A custom "F.Cu" entry is refused although KiCad accepts it: parsePadstack (pcb_io_kicad_sexpr_parser.cpp,
+        # case T_layer) takes any copper layer and its props replace the pad's own F_Cu shape (issue 426).
         allowed = (name in ("Inner", "B.Cu") if mode == "front_inner_back"
                    else mode == "custom" and (name == "B.Cu" or _is_inner(name)))
         if not allowed:

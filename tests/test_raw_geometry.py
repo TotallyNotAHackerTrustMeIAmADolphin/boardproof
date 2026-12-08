@@ -802,7 +802,10 @@ def test_a_pad_with_two_padstacks_is_refused_naming_the_pad():
     ((_mode("custom"), _stack_layer("B.Cu", size=None)), "size"),
     ((_mode("custom"), _stack_layer("B.Cu", shape=None)), "shape"),
     ((_stack_layer("B.Cu"),), "mode"),
-], ids=["unknown-mode", "fib-named-layer", "duplicate", "custom-inner", "no-size", "no-shape", "no-mode"])
+    # issue 426: KiCad's parsePadstack would let this entry replace the pad's own F.Cu shape
+    ((_mode("custom"), _stack_layer("F.Cu"), _stack_layer("B.Cu")), "F.Cu"),
+], ids=["unknown-mode", "fib-named-layer", "duplicate", "custom-inner", "no-size", "no-shape", "no-mode",
+        "custom-front"])
 def test_a_padstack_the_reader_cannot_interpret_is_refused_naming_the_pad(stack, why):
     with pytest.raises(raw_geometry.RawGeometryError) as caught:
         raw_geometry.read_footprints(_pad_tree(*stack))
