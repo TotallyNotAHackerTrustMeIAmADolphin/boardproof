@@ -127,8 +127,28 @@ def test_silk_on_the_other_side_is_not_measured_against_a_front_pad() -> None:
     assert len(gaps(measure(pad(layers=("*.Cu", "*.Mask"), kind="thru_hole"), vline(0.55, layer="B.SilkS")))) == 1
 
 
-def test_a_mounting_hole_carries_no_copper() -> None:
-    assert gaps(measure(pad(kind="np_thru_hole", shape="circle", layers=("*.Cu", "*.Mask")), vline(0.55))) == []
+def npth(size, drill, shape="circle", drill_extra=()):
+    return pad(kind="np_thru_hole", shape=shape, size=size, layers=("*.Cu", "*.Mask"), extra=(SExp.list("drill", *drill_extra, *map(_n, drill)),))
+
+
+def test_a_mounting_hole_no_larger_than_its_drill_carries_no_copper() -> None:
+    assert gaps(measure(npth((1, 1), (1,)), vline(0.55))) == []
+    assert gaps(measure(npth((1, 2), (1, 2), shape="oval", drill_extra=(_sym("oval"),)), vline(0.55))) == []
+
+
+def test_an_npth_pad_larger_than_its_drill_has_a_copper_ring() -> None:
+    # issue 422: kicad-cli 10.0 fp export svg draws an np_thru_hole circle pad of size 3, drill 2, layers *.Cu
+    # as an F.Cu disc of radius 1.5 (as for thru_hole); with size 2 it draws only the hole
+    assert gaps(measure(npth((1, 1), (0.6,)), at_gap(0.10))) == [pytest.approx(0.10, abs=1e-3)]
+    assert gaps(measure(npth((1, 2), (0.6, 1.2), shape="oval", drill_extra=(_sym("oval"),)), at_gap(0.10)))
+    # only y reaches past the drill: the 2*b > dy half on its own
+    assert gaps(measure(npth((1, 2), (1, 1.2), shape="oval", drill_extra=(_sym("oval"),)), at_gap(0.10)))
+
+
+def test_an_npth_pad_whose_shape_differs_from_its_drill_shape_has_copper() -> None:
+    # review of 422: PAD::FlashLayer removes copper only for circle pad + round drill or oval pad + oblong drill
+    assert gaps(measure(npth((1, 1), (1, 1), drill_extra=(_sym("oval"),)), at_gap(0.10)))  # circle pad, oval drill
+    assert gaps(measure(npth((1, 2), (2,), shape="oval"), at_gap(0.10)))  # oval pad, round drill
 
 
 def test_arc_and_polygon_silk_are_measured() -> None:
@@ -371,7 +391,7 @@ def test_the_tool_text_names_what_is_not_measured() -> None:
     mcp = MCPServer("test")
     library_toolset.build(mcp)
     text = next(t.description for t in mcp._tool_manager.list_tools() if t.name == "check_footprint_silk")  # type: ignore[attr-defined]
-    for phrase in ("silk text against pads", "non-plated holes", "back-side"):
+    for phrase in ("silk text against pads", "larger than its drill", "back-side"):
         assert phrase in text
 
 

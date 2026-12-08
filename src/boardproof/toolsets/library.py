@@ -1186,8 +1186,8 @@ def build(mcp: MCPServer) -> list[str]:
             "silk closer to its own footprint's pads than the rule, silk strokes thinner than the minimum line width, "
             "silk text below the minimum height or stroke, and solid pin-1 dots too small to print. path: a .kicad_mod, "
             "a .pretty folder or a .kicad_pcb (every front-side copy is measured; identical findings are grouped with a copies count). "
-            "Every measured item that breaks a limit is listed, per footprint; approximate figures are flagged. NOT measured: silk text against pads, "
-            "non-plated holes, back-side board footprints, a pad with a padstack; the last two are listed in unmeasured. Unknown "
+            "Every measured item that breaks a limit is listed, per footprint; approximate figures are flagged. A non-plated hole counts as a pad where its pad is larger than its drill (KiCad gives it copper there). NOT measured: "
+            "silk text against pads, back-side board footprints, a pad with a padstack; the last two are listed in unmeasured. Unknown "
             "limits and unmeasurable items make the status incomplete, never none_found. `config_id` picks the fab's rule set by name "
             "(required for eurocircuits). A measurement, not a pass claim; writes nothing."
         ),

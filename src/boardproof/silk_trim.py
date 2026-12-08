@@ -44,7 +44,7 @@ TRIM_SENTENCE = (
     "closer than gap_mm to a pad on the same side (edge to edge, stroke included) is removed and the rest stays as "
     "lines with the same stroke and layer; leftovers under 0.01 mm are dropped. A custom pad is measured as the box of "
     "its primitives and a chamfered pad as if its corners were not cut, so silk near them may be cut more than needed, "
-    "never less; non-plated holes (np_thru_hole pads) are not trimmed around. Arcs, circles, rectangles, polygons, "
+    "never less; a non-plated hole (np_thru_hole pad) is trimmed around only where its pad is larger than its drill. Arcs, circles, rectangles, polygons, "
     "curves and text are never cut; one that is too close is listed under not_trimmed. Placed copies on the board are "
     "not changed: propose_library_footprint_update brings the trimmed silk onto the board. A footprint that is not in "
     "the library, has nothing to trim or cannot be measured is refused and listed with the reason. The confirm "
@@ -108,7 +108,7 @@ def _plan_footprint(root: Any, gap: float) -> dict:
         raise footprint_silk.SilkError("; ".join(u["reason"] for u in check["unmeasured"]))
     fp_at = next((c for c in root.children if not c.is_atom and c.name == "at"), None)
     fp_angle = float(fp_at.values[2]) if fp_at is not None and len(fp_at.values) > 2 else 0.0
-    pads = [p for p in (footprint_silk._Pad(n, fp_angle) for n in root.find_all("pad")) if p.kind != "np_thru_hole"]
+    pads = [p for p in (footprint_silk._Pad(n, fp_angle) for n in root.find_all("pad")) if p.carries_copper]
     lines = []
     for index, node in enumerate(root.children):
         if node.is_atom or node.name != "fp_line" or footprint_silk._layer(node) not in footprint_silk.SILK_LAYERS:

@@ -181,3 +181,16 @@ def test_a_custom_pad_is_cut_around_the_box_of_its_primitives(tmp_path: Path) ->
     # an L of reach 1 measured as the box +-1 (never smaller than the copper): 0.2 below it, reach 0.261 -> dx 0.1677
     pieces = found["trim"][0]["lines"][0]["pieces"]
     assert [v for p in pieces for v in (p[0], p[2])] == pytest.approx([-3, -1.1677, 1.1677, 3], abs=2e-3)
+
+
+def test_silk_over_an_npth_copper_ring_is_trimmed_and_over_a_bare_hole_is_not() -> None:
+    # issue 422: KiCad gives an np_thru_hole pad larger than its drill copper (kicad-cli 10.0 fp export svg)
+    def fp(size: float) -> SExp:
+        hole = SExp.list(
+            "pad", _s(""), write_layer.symbol("np_thru_hole"), write_layer.symbol("circle"), SExp.list("at", _n(0), _n(0)),
+            SExp.list("size", _n(size), _n(size)), SExp.list("drill", _n(2)), SExp.list("layers", _s("*.Cu"), _s("*.Mask")),
+        )  # fmt: skip
+        return SExp.list("footprint", _s("H"), SExp.list("version", _n(20241229)), SExp.list("layer", _s("F.Cu")), hole, _line(-3, -1.2, 3, -1.2))
+
+    assert len(silk_trim._plan_footprint(fp(3), 0.2)["lines"]) == 1
+    assert silk_trim._plan_footprint(fp(2), 0.2)["lines"] == []

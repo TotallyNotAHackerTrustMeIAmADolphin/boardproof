@@ -21,8 +21,8 @@ What is approximate is said on the finding (``approximate`` with ``approximate_r
 measured by the bounding box of its primitives (a box is never smaller than the pad, so a gap is only
 ever too small), a chamfered pad as if its corners were not cut (likewise only too small), a bezier
 curve by 32 points. A trapezoid pad is measured exactly, from its corners built as KiCad builds them. Arcs and circles are flattened to a chord error
-below 0.0005 mm. A filled silk polygon or rectangle is measured by its outline. Not measured: silk
-text against pads, non-plated holes, a pad with a ``(padstack)``, a footprint on the back of a board. Anything that cannot be
+below 0.0005 mm. A non-plated hole counts as a pad only where it is larger than its drill (issue 422). A filled silk polygon or rectangle is measured by its outline. Not measured: silk
+text against pads, a pad with a ``(padstack)``, a footprint on the back of a board. Anything that cannot be
 measured is listed in ``unmeasured``, and a limit the profile does not publish in ``not_checked``;
 either makes the status ``incomplete``, never clean.
 """
@@ -105,6 +105,7 @@ class _Pad:
             raise SilkError(f"pad {self.number!r} has a (padstack): per-layer shapes are not measured")
         drill = next((c for c in pad.children if not c.is_atom and c.name == "drill"), None)
         offset = drill.find("offset") if drill is not None else None
+        self.carries_copper = self.kind != "np_thru_hole" or _npth_ring(self.shape, self.a, self.b, drill, offset)
         if offset is not None and len(offset.values) >= 2:
             # the copper is shifted from the hole (the pad's (at)) by the offset, turned with the pad
             ox, oy = float(offset.values[0]), float(offset.values[1])
@@ -155,6 +156,24 @@ class _Pad:
             return max(math.hypot(x, max(y - (self.b - self.a), 0.0)) - self.a, 0.0)
         r = self.radius
         return max(math.hypot(max(x - (self.a - r), 0.0), max(y - (self.b - r), 0.0)) - r, 0.0)
+
+
+def _npth_ring(shape: str, a: float, b: float, drill: Any, offset: Any) -> bool:
+    """Whether KiCad gives an np_thru_hole pad copper, as ``PAD::IsOnCopperLayer`` does (issue 422,
+    measured with kicad-cli 10.0 fp export svg) and ``PAD::FlashLayer`` decides: none only for a
+    circle pad on a round drill or an oval pad on an oblong drill, centred and no larger than it;
+    any other shape pairing, an offset or an unreadable drill counts as copper."""
+    values = drill.values if drill is not None else []
+    sizes = [float(v) for v in values if not isinstance(v, str)]
+    if not sizes or (offset is not None and any(float(v) for v in offset.values)):
+        return True
+    oblong = "oval" in values
+    dx, dy = sizes[0], sizes[1] if len(sizes) > 1 else sizes[0]
+    if shape == "circle" and not oblong:
+        return 2 * a > dx
+    if shape == "oval" and oblong:
+        return 2 * a > dx or 2 * b > dy
+    return True
 
 
 def _trapezoid(pad: Any, hx: float, hy: float, number: str) -> list[Pt]:
@@ -289,7 +308,7 @@ def check(root: Any, silk_to_pad: float | None, line_width: float | None, text_h
         except (SilkError, ValueError, IndexError, TypeError) as exc:
             unmeasured.append({"item": "pad", "reason": str(exc)})
             continue
-        if p.kind != "np_thru_hole":  # a mounting hole carries no copper
+        if p.carries_copper:  # a mounting hole no larger than its drill has none
             pads.append(p)
     not_checked = [
         name for name, limit in (("silk_to_pad", silk_to_pad), ("line_width", line_width), ("text_height", text_height)) if limit is None
