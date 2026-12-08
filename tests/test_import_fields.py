@@ -282,20 +282,95 @@ def test_fab_text_defaults_are_read_from_the_project_and_bad_ones_block(tmp_path
         si._fab_text_defaults(pcb)
 
 
-@needs_cli
-def test_a_part_with_design_variants_blocks_the_proposal(monkeypatch, tmp_path: Path) -> None:
+def _two_variant_parts(monkeypatch, pcb: Path, tmp_path: Path) -> tuple[str, str]:
+    """Marks the netlist's first two parts as having variants; returns (base-footprint ref, held ref).
+    The held ref's board footprint is renamed to another library id, as a variant's footprint would be."""
     real = si._netlist_components
+    marked: list[str] = []
 
     def with_variants(tree):
         comps = real(tree)
-        comps[0]["variants"] = True
+        for c in comps[:2]:
+            c["variants"] = True
+        marked[:] = [c["reference"] for c in comps[:2]]
         return comps
 
     monkeypatch.setattr(si, "_netlist_components", with_variants)
-    copy_fixture(RUNG1 / "project", tmp_path / "proj")
-    pcb = tmp_path / "proj" / f"{NAME}.kicad_pcb"
-    result = si.propose_schematic_import(pcb, output_dir=tmp_path / "o")
-    assert result["status"] == "blocked" and "variants" in result["reason"], result
+    si.propose_schematic_import(pcb, output_dir=tmp_path / "probe")
+    base, held = marked
+    node = '(variant (name "JLCPCB") (dnp yes) (field (name "MPN") (value "X")))'
+
+    def mark(root):
+        from kicad_tools.sexp import parse_string
+        for ref in (base, held):
+            fp = _fp(root, ref)
+            fp.append(parse_string(node))
+            write_layer.set_string(_prop(fp, "Value"), 1, "stale")
+        write_layer.set_string(_fp(root, held), 0, "Variant:Other_Footprint")
+
+    _edit(pcb, mark)
+    return base, held
+
+
+def _variant_nodes(pcb: Path, ref: str) -> list[str]:
+    return [c.to_string() for c in _fp(parse_file(str(pcb)), ref).children if c.name == "variant"]
+
+
+@needs_cli
+def test_a_part_with_design_variants_gets_base_fields_and_keeps_its_variant_nodes(
+        imported: Path, monkeypatch, tmp_path: Path) -> None:
+    """Issue 428: variants no longer block; a variant part on its base footprint gets the base fields,
+    one on another footprint (maybe a variant's, KiCad's firstAssociatedVariant) is not written; both
+    keep their (variant ...) nodes byte for byte, and the result names them."""
+    base, held = _two_variant_parts(monkeypatch, imported, tmp_path)
+    before = {r: _variant_nodes(imported, r) for r in (base, held)}
+    assert all(before.values())
+    proposal = si.propose_schematic_import(imported, output_dir=tmp_path / "second", update_fields=True, detail=True)
+    assert proposal["status"] == "proposed", proposal
+    assert proposal["variant_refs"] == sorted([base, held], key=si._natural_key)
+    assert proposal["variant_held"] == [held] and "confirm_assembly_variants" in proposal["variant_note"]
+    assert held not in [m["reference"] for m in proposal.get("footprint_mismatches", [])]
+    assert si.confirm_schematic_import(imported, proposal["revision_token"])["status"] == "imported"
+    out = tmp_path / "second" / imported.name
+    root = parse_file(str(out))
+    assert str(_prop(_fp(root, base), "Value").values[1]) != "stale"
+    assert str(_prop(_fp(root, held), "Value").values[1]) == "stale"
+    assert {r: _variant_nodes(out, r) for r in (base, held)} == before
+
+
+@needs_cli
+def test_replace_footprints_never_swaps_a_variant_part_on_another_footprint(
+        imported: Path, monkeypatch, tmp_path: Path) -> None:
+    _, held = _two_variant_parts(monkeypatch, imported, tmp_path)
+    proposal = si.propose_schematic_import(imported, output_dir=tmp_path / "second", replace_footprints=True, detail=True)
+    assert proposal["status"] == "proposed", proposal
+    assert held not in [w["reference"] for w in proposal.get("footprints_replaced", [])]
+    assert si.confirm_schematic_import(imported, proposal["revision_token"])["status"] == "imported"
+    assert str(_fp(parse_file(str(tmp_path / "second" / imported.name)), held).values[0]) == "Variant:Other_Footprint"
+
+
+@needs_cli
+@pytest.mark.parametrize("board_only", [True, False])
+def test_a_board_only_footprint_is_not_an_orphan(imported: Path, tmp_path: Path, board_only: bool) -> None:
+    """Issue 428 side finding: a 'Not in schematic' footprint (attr board_only) has no symbol by design;
+    KiCad never deletes one (FP_BOARD_ONLY), so it is not listed as an orphan. Control: without the flag it is."""
+    from kicad_tools.sexp import parse_string
+
+
+    def add(root):
+        fp = next(c for c in root.children if c.name == "footprint")
+        write_layer.set_string(_prop(fp, "Reference"), 1, "HS1")
+        if board_only:
+            old = next((c for c in fp.children if c.name == "attr"), None)
+            if old is not None:
+                write_layer.set_symbol(old, len(old.children), "board_only")
+            else:
+                fp.append(parse_string("(attr board_only)"))
+
+    _edit(imported, add)
+    got = si.propose_schematic_import(imported, output_dir=tmp_path / "o", detail=True)
+    assert got["status"] == "proposed", got
+    assert ("HS1" in got["orphans"]) is not board_only, got["orphans"]
 
 
 def test_the_variant_reader_sees_a_variants_block() -> None:
@@ -322,6 +397,16 @@ def test_fab_text_upright_decides_the_unlocked_token(upright: bool, token: bool)
     plan["fab_text"] = {**si._FAB_STOCK, "fab_text_upright": upright}
     si._sync_fields(root, plan, {""}, False)
     assert ("(unlocked yes)" in write_layer.serialise(_prop(fp, "MPN"), compact=True)) is token
+
+
+def test_a_custom_field_named_dnp_is_not_the_dnp_flag() -> None:
+    """Issue 428 delta: the DNP flag is (property (name "dnp")) with no value; a custom field named dnp
+    carries a (value ..) and is no flag (the rule of sheet_editing, issue 273)."""
+    from kicad_tools.sexp import parse_string
+    tree = parse_string('(export (components (comp (ref "R1") (value "1k") (property (name "dnp") (value "no")))'
+                        ' (comp (ref "R2") (value "1k") (property (name "dnp")))))')
+    got = {c["reference"]: c["dnp"] for c in si._netlist_components(tree)}
+    assert got == {"R1": False, "R2": True}
 
 
 @needs_cli

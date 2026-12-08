@@ -34,7 +34,7 @@ from typing import Any
 OUTLINE_SHAPES = ("gr_line", "gr_arc", "gr_rect", "gr_circle", "gr_poly", "gr_curve")
 EAGER = frozenset({"footprint", "net", *OUTLINE_SHAPES})
 COPPER = frozenset({"segment", "arc", "via", "zone"})
-FOOTPRINT_KEEP = frozenset({"at", "fp_text", "pad"})  # plus the Reference property, see _eager_text
+FOOTPRINT_KEEP = frozenset({"at", "attr", "fp_text", "pad"})  # plus the Reference property, see _eager_text; attr: board_only (issue 428)
 
 # Lexical classes of kicad_tools' own parser: a quoted string (a backslash escapes the next
 # character), an atom (starts with none of whitespace ( ) " # ;), whitespace, and a comment (# or ;

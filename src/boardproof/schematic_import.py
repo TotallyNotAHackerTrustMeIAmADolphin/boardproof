@@ -91,8 +91,11 @@ FIELDS_SENTENCE = (
     "New footprints always get the symbol's fields, DNP and exclude_from_bom; update_fields=true also "
     "writes them to footprints already on the board (values only: position, layer and visibility stay) and also overwrites their Value from the netlist, "
     "and remove_extra_fields=true (only with update_fields) removes their other non-mandatory fields. "
-    "A new field is hidden on the Fab layer; a field named like a mandatory one, or a part with design "
-    "variants, blocks the proposal."
+    "A new field is hidden on the Fab layer; a field named like a mandatory one blocks the proposal. "
+    "variant_refs lists the parts with design variants: their board (variant ...) nodes are kept and their "
+    "variant overrides are not applied (confirm_assembly_variants writes them); one whose board footprint "
+    "is the base footprint gets the base fields, and one with another footprint (variant_held) gets no "
+    "fields and is not replaced (its pad nets and pin data are still updated)."
 )
 STALE_NETS_SENTENCE = (
     "Orphaned nets (declared on the board, used by no pad, track, arc, via or zone, and absent from "
@@ -195,9 +198,12 @@ def _netlist_components(tree: Any) -> list[dict]:
 
         props: dict[str, str] = {}
         dnp = False
-        for prop in comp.find_all("property"):
+        # direct children only: find_all would also read a (variants (variant (property (name "dnp"))))
+        # override as the base DNP (issue 428, seen in a kicad-cli 10.0.7 netlist)
+        for prop in (c for c in comp.children if c.name == "property"):
             name = first(prop, "name")
-            if name == "dnp":
+            # the flag has no (value ..); a custom field named dnp has one and is no flag (issue 273)
+            if name == "dnp" and prop.find("value") is None:
                 dnp = True
             props[name] = first(prop, "value")
         sheetpath = comp.find("sheetpath")
@@ -422,6 +428,11 @@ def _outline_bbox(root: Any) -> tuple[float, float, float, float] | None:
     if not xs:
         return None
     return min(xs), min(ys), max(xs), max(ys)
+
+
+def _is_board_only(fp: Any) -> bool:
+    """``(attr ... board_only)``: KiCad's "Not in schematic" flag (FP_BOARD_ONLY)."""
+    return any(c.name == "attr" and "board_only" in map(str, c.values) for c in fp.children)
 
 
 def _footprint_facts(root: Any) -> dict[str, dict]:
@@ -1226,12 +1237,24 @@ def _plan_board(
     nets = {n.name: sorted(f"{x.reference}.{x.pin}" for x in n.nodes) for n in netlist.nets if n.name}
     pin_net = {(x.reference, str(x.pin)): n.name for n in netlist.nets if n.name for x in n.nodes}
     pads = _pad_nets(root)
+    # issue 428: a part with design variants whose board footprint is not the base one may carry a
+    # variant's footprint; KiCad then applies that variant's fields and never swaps it
+    # (board_netlist_updater.cpp, firstAssociatedVariant). Such a footprint is left untouched here.
+    variant_held = sorted(
+        (r for r in present & set(components)
+         if meta.get(r, {}).get("variants") and components[r].footprint
+         and facts[r]["name"] != components[r].footprint),
+        key=_natural_key,
+    )
     mismatches = [
         {"reference": r, "board": facts[r]["name"], "schematic": components[r].footprint}
         for r in sorted(present & set(components), key=_natural_key)
-        if components[r].footprint and facts[r]["name"] != components[r].footprint
+        if components[r].footprint and facts[r]["name"] != components[r].footprint and r not in variant_held
     ]
-    orphans = sorted(present - set(components), key=_natural_key)
+    # issue 428: a board-only footprint ("Not in schematic") has no symbol by design; KiCad never deletes
+    # one (board_netlist_updater.cpp, the FP_BOARD_ONLY check in the unused-footprint deletion)
+    board_only = {_reference_of(n) for n in root.children if n.name == "footprint" and _is_board_only(n)}
+    orphans = sorted(present - set(components) - board_only, key=_natural_key)
     swaps = _swap_plan(pcb_path, mismatches, resolver, nodes, replace_locked, pads) if replace_footprints else []
     renetted = []
     for (ref, pad), board_nets in sorted(pads.items(), key=lambda kv: (_natural_key(kv[0][0]), kv[0][1])):
@@ -1279,6 +1302,7 @@ def _plan_board(
         "unresolved": unresolved,
         "already_present": sorted((r for r in components if r in present), key=_natural_key),
         "footprint_mismatches": mismatches,
+        "variant_held": variant_held,
         "swaps": swaps,
         "orphans": orphans,
         "renetted": renetted,
@@ -1455,7 +1479,7 @@ def propose_schematic_import(
     if collisions:
         return {
             "status": "blocked", "revision_token": None,
-            "reason": "symbol fields that cannot be written (a name like a mandatory footprint field, or design variants): "
+            "reason": "symbol fields that cannot be written (a name like a mandatory footprint field): "
             + ", ".join(collisions),
             **base,
         }
@@ -1483,6 +1507,7 @@ def propose_schematic_import(
             "creates a new board revision; the original is untouched. Footprints are staged on a grid "
             "(not placed). Call confirm_schematic_import with this revision_token to apply."
         ),
+        **_variant_note(plan),
         **base,
     }
 
@@ -1827,7 +1852,8 @@ _ATTR_ORDER = ("smd", "through_hole", "board_only", "exclude_from_pos_files", "e
 def _field_targets(plan: dict, update_fields: bool) -> set[str]:
     """New footprints always get the fields; existing ones only with ``update_fields``."""
     new = {f["reference"] for f in plan["footprints"]}
-    return new | set(plan["already_present"]) if update_fields else new
+    held = set(plan.get("variant_held", ()))
+    return (new | set(plan["already_present"])) - held if update_fields else new
 
 
 _FAB_STOCK = {"fab_text_size_h": 1.0, "fab_text_size_v": 1.0, "fab_text_thickness": 0.15, "fab_text_italic": False,
@@ -1867,10 +1893,25 @@ def _field_collisions(plan: dict, targets: set[str]) -> list[str]:
         for name in plan["symbol_fields"].get(ref, {}).get("fields", {}):
             if name.casefold() in folded and name not in ("Footprint", "Datasheet", "Description"):
                 out.append(f"{ref}: {name!r}")
-        if plan["symbol_fields"].get(ref, {}).get("variants"):
-            # coordinator decision, 2026-12-06: fail closed, never guess which variant applies
-            out.append(f"{ref}: has design variants, whose fields this import does not apply")
     return out
+
+
+def _variant_note(plan: dict) -> dict:
+    """Issue 428: parts with design variants get their base fields, as KiCad 10's
+    BOARD_NETLIST_UPDATER::updateFootprintParameters does for a footprint whose FPID is the base one
+    (it uses a variant's fields only when the board footprint carries that variant's footprint). A variant
+    part on any other footprint is held (``variant_held``): no fields, no swap, and it leaves
+    ``footprint_mismatches``, even when that footprint is plainly wrong rather than a variant's.
+    Variant overrides belong to confirm_assembly_variants."""
+    held = plan.get("variant_held", [])
+    refs = sorted((r for r, s in plan["symbol_fields"].items() if s.get("variants")), key=_natural_key)
+    if not refs:
+        return {}
+    return {"variant_refs": refs, "variant_held": held, "variant_note": (
+        "these parts have design variants: the board's (variant ...) nodes are kept unchanged and their variant "
+        "overrides come from confirm_assembly_variants. A part whose board footprint is the base footprint gets "
+        "its base fields (with update_fields); a part listed in variant_held has another footprint on the board, "
+        "which may be a variant's, so the import neither writes its fields nor replaces it")}
 
 
 def _wanted_fields(plan: dict, ref: str) -> dict[str, str]:

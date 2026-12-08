@@ -73,7 +73,7 @@ def _plan(pcb: Path, sch: Path, netlist_exporter: Any) -> dict:
     kept: dict[str, list[str]] = {}
     for fp in fps:
         ref = si._reference_of(fp)
-        if ref in components:
+        if ref in components or si._is_board_only(fp):  # issue 428: KiCad never deletes FP_BOARD_ONLY
             continue
         why: list[str] = []
         if not ref:

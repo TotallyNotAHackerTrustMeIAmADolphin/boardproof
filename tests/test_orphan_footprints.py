@@ -172,3 +172,19 @@ def test_corrupted_write_that_removes_nothing_is_caught(board: Path, tmp_path: P
     monkeypatch.setattr(write_layer, "save", lambda root, path, **kw: Path(path))  # the file keeps the orphans
     result = of.confirm_orphan_footprint_removal(board, proposal["revision_token"])
     assert result["ok"] is False and result["code"] == checkpoint.WRITE_NOT_VERIFIED, result
+
+
+@pytest.mark.parametrize("board_only", [True, False])
+def test_a_board_only_footprint_is_never_an_orphan(tmp_path: Path, board_only: bool) -> None:
+    """Issue 428: KiCad never deletes a 'Not in schematic' footprint (FP_BOARD_ONLY); the import does
+    not list it either, so the two orphan lists agree. Control: without the flag ZZ1 is removable."""
+    pcb = make_board(tmp_path)
+    if board_only:
+        root = write_layer.load(pcb)
+        fp = next(f for f in root.children if f.name == "footprint" and si._reference_of(f) == "ZZ1")
+        attr = next(c for c in fp.children if c.name == "attr")
+        write_layer.set_symbol(attr, len(attr.children), "board_only")
+        write_layer.save(root, pcb)
+    got = _propose(pcb, tmp_path)
+    listed = set(got["orphans_removed"]) | set(got["orphans_kept"])
+    assert ("ZZ1" in listed) is not board_only, got
