@@ -42,9 +42,10 @@ def test_run_drc_passes_the_flag_by_default(monkeypatch) -> None:
 def test_every_gate_drc_run_passes_the_flag(tmp_path: Path, monkeypatch) -> None:
     seen = _record(monkeypatch)
     gate.verify_board(_board(tmp_path), parity="not_applicable", parity_reason="fixture")
-    drc_runs = [args for args in seen if "--save-board" not in args]
-    assert len(drc_runs) == gate.GATE_RUNS
-    assert all("--all-track-errors" in args for args in drc_runs), drc_runs
+    # issue 403: the refill-and-save DRC counts as gate run 1, so it is one of the gate's runs
+    assert sum("--save-board" in args for args in seen) == 1, seen
+    assert len(seen) == gate.GATE_RUNS
+    assert all("--all-track-errors" in args for args in seen), seen
 
 
 def test_snapshot_rules_skips_the_flag(tmp_path: Path, monkeypatch) -> None:

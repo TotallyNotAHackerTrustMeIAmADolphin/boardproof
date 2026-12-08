@@ -185,3 +185,16 @@ def test_a_failure_on_the_second_sheet_restores_the_first(project, tools, monkey
     result = tools["confirm_rename_property"](str(project), proposal["revision_token"])
     assert result["ok"] is False and result["written"] is False, result
     assert _names_everywhere(project).count("MFR") == 2
+
+
+@pytest.mark.parametrize("locked", ["mcu.kicad_sch", "connectors.kicad_sch"])  # one of them is written second
+def test_a_kicad_lock_file_on_a_written_sheet_refuses_and_no_sheet_changes(project, tools, locked) -> None:
+    _set(tools, project, "mcu.kicad_sch", "R20", {"MFR": "Yageo"})
+    _set(tools, project, "connectors.kicad_sch", "R10", {"MFR": "Vishay"})
+    proposal = tools["propose_rename_property"](str(project), "MFR", "Manufacturer")
+    before = _sheet_bytes(project)
+    (project.parent / f"~{locked}.lck").write_bytes(b'{"hostname":"SOMEONE-ELSES-PC","username":"someone"}')
+    result = tools["confirm_rename_property"](str(project), proposal["revision_token"])
+    assert result["ok"] is False and result["code"] == "file_open_in_kicad" and result.get("lock_file"), result
+    assert result.get("locks") and result.get("hint"), result  # the lock refusal's full field set reaches the result
+    assert _sheet_bytes(project) == before

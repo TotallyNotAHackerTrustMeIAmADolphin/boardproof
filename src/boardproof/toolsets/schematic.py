@@ -4019,7 +4019,8 @@ def build(mcp: MCPServer) -> list[str]:
     def confirm_rename_property(sch_path: str, revision_token: str) -> dict:
         """Apply a rename from propose_rename_property: the same sch_path (the root sheet is found from it) and its
         revision_token. Refused when a sheet of the project changed since the proposal (drift_detected; propose
-        again) or a sheet is open in KiCad. Each changed sheet is staged in memory first; when anything else in it
+        again). Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
+        it would write; close the file in KiCad, then retry. Each changed sheet is staged in memory first; when anything else in it
         changed or old_name is still in it, the call is refused (write_not_verified) and no sheet is saved. Then
         each sheet is saved with a reload compare; when a later sheet fails, the sheets already saved are restored. Returns written_sheets and the renamed list.
         """
