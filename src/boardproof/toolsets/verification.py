@@ -1675,6 +1675,32 @@ def build(mcp: MCPServer) -> list[str]:
 
         return track_end_misses.find_track_end_misses(pcb_path, nets, max_miss_mm, short_piece_mm, angle_tol_deg, detail)
 
+    def find_copper_shorts(pcb_path: str, nets: list[str] | None = None, detail: bool = False) -> dict:
+        """Read-only fast short check in seconds, for use after each routing or editing step before the full DRC: every track, arc or via that touches, or comes closer than the pair's clearance to, a pad, track or via of another net. Zones are excluded.
+
+        From the raw (segment), (arc), (via) and pad tokens, page frame mm. kind short: the copper of two nets touches
+        (gap_mm 0); kind clearance: the gap is above 0 and below required_mm (the larger of the board minimum and the
+        two net classes' clearances; a pad under a local (clearance) on itself or its footprint gets no clearance finding,
+        only shorts, and makes the result incomplete). Each finding: a and b (kind, net, uuid, raw-token position; a pad's ref), layer,
+        gap_mm, required_mm. nets omitted: every net; named: findings where either side is on a named net.
+        Size: counts come first (counts_by_kind, findings_count); findings holds the first 50, findings_truncated says when some were cut, and detail=true lists every one. Each finding has line: one sorted tab-separated text line so two stages diff.
+        unconnected_estimate: pads of a net joined by touching tracks, arcs and vias, per net; zones are not read and
+        nets with a zone are left out. It is a fast estimate, not gate evidence.
+
+        Honest limits: zones, pad to pad, graphic copper and hole clearance (KiCad's hole_clearance) are not checked;
+        copper farther apart than the larger of 1 mm and the largest net-class clearance is not measured;
+        a via counts on every layer of its span. Status: findings (incomplete_reasons says what was not covered), none_found,
+        incomplete (an unreadable item such as a via with a per-layer padstack, a pad outline not proven near copper, a
+        clearance not resolved, a local pad or footprint clearance, or a named net
+        not on the board: never none_found), nothing_checked (no track, arc or via is on the named nets, or on the
+        board when nets is omitted; nothing was found and nothing is incomplete; foreign copper is still measured against
+        the named nets' pads). This is not a DRC and not a verify_board verdict; only a
+        verify_board PASS may call a board routed or done. Refusals: status error with a reason.
+        """
+        from boardproof import copper_shorts
+
+        return copper_shorts.find_copper_shorts(pcb_path, nets, detail)
+
     def report_sense_pairs(
         pcb_path: str,
         pairs: list[list[str]],
@@ -1789,6 +1815,7 @@ def build(mcp: MCPServer) -> list[str]:
         find_track_detours,
         find_redundant_copper,
         find_track_end_misses,
+        find_copper_shorts,
         report_sense_pairs,
         compare_drc_results,
         compare_custom_rules,

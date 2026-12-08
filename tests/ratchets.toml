@@ -2641,6 +2641,14 @@ reaches = [
     "write_layer.py | _commit | os.replace",
 ]
 
+[[test_kicad_write]]
+file = "test_copper_shorts.py"
+function = "test_a_custom_dru_clearance_makes_the_result_incomplete_whatever_the_distance"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "Issue 409 review: a test-local .kicad_dru under tmp_path (the tolerated exception of P2) with one custom clearance rule, so the short check must report incomplete whatever the distance. The write layer has no .kicad_dru kind."
+
 [[convenience_read]]
 file = "silk_overlap.py"
 function = "_edge_lines"
