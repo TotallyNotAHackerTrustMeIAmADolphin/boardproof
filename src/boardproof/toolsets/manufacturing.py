@@ -757,4 +757,84 @@ def build(mcp: MCPServer) -> list[str]:
             "openWorldHint": False,
         },
     )
-    return ["export_manufacturing_package", "panelize_board"]
+    _fab_rule_tools(mcp)
+    return ["export_manufacturing_package", "panelize_board", "propose_fab_rules", "confirm_fab_rules", "check_fab_rules"]
+
+
+_FAB_LIMITS = (
+    "A custom rule REPLACES the board setup minimum (and for clearance every net class clearance) for the items "
+    "it matches, so a fab value below what the board's .kicad_pro already demands is left out (not_written, "
+    "reason board_stricter), never written as a loosening. A profile value the fab does not publish, or one "
+    "marked DERIVED, NOT STATED or ASSUMED, is left out too (reason unverified). No creepage rule is written."
+)
+
+
+def _fab_rule_tools(mcp: MCPServer) -> None:
+    from boardproof import fab_rules
+
+    def propose_fab_rules(
+        pcb_path: str,
+        manufacturer: str,
+        layer_count: int | None = None,
+        copper_weight_oz: float | None = None,
+        config_id: str | None = None,
+        output_dir: str | None = None,
+    ) -> dict:
+        return fab_rules.propose_fab_rules(
+            pcb_path, manufacturer, layer_count=layer_count, copper_weight_oz=copper_weight_oz,
+            config_id=config_id, output_dir=output_dir,
+        )
+
+    def confirm_fab_rules(pcb_path: str, revision_token: str) -> dict:
+        return fab_rules.confirm_fab_rules(pcb_path, revision_token)
+
+    def check_fab_rules(
+        pcb_path: str,
+        manufacturer: str,
+        layer_count: int | None = None,
+        copper_weight_oz: float | None = None,
+        config_id: str | None = None,
+    ) -> dict:
+        return fab_rules.check_fab_rules(
+            pcb_path, manufacturer, layer_count=layer_count, copper_weight_oz=copper_weight_oz, config_id=config_id
+        )
+
+    mcp.add_tool(
+        propose_fab_rules,
+        name="propose_fab_rules",
+        description=(
+            "Dry run: all of a manufacturer's published fabrication limits (list_manufacturer_profiles) as custom "
+            "rules in ONE managed block of the board's .kicad_dru, right after its (version N) line, each rule with "
+            "a comment naming the profile field, source page and fetch date. Hand-written rules are kept byte for "
+            "byte and, coming later, win for the items they match. " + _FAB_LIMITS + " Writes nothing; returns a "
+            "revision_token for confirm_fab_rules."
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        confirm_fab_rules,
+        name="confirm_fab_rules",
+        description=(
+            "Apply a propose_fab_rules proposal: writes a NEW project revision (the original is untouched) whose "
+            ".kicad_dru carries the fab rules, then reloads it, compares every rule and runs kicad-cli DRC on a copy "
+            "to check that KiCad loads the file (KiCad silently ignores a whole rules file with one defect); a mismatch "
+            "returns ok false with code write_not_verified and leaves nothing behind. Changed rules void every "
+            "earlier verdict: run verify_board on the new revision. " + write_layer.LOCK_SENTENCE
+        ),
+        annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        check_fab_rules,
+        name="check_fab_rules",
+        description=(
+            "Read-only: compare a board's .kicad_dru with a manufacturer profile. Lists for every fab limit whether "
+            "the file has a rule of that constraint and condition (matches, differs or missing). KiCad uses the last "
+            "matching rule, so a later rule below the fab value makes it differs (same or no condition) or unknown "
+            "(another condition, whose overlap is not judged), never matches; a later rule of that constraint "
+            "with a severity other than error makes it unknown. Also lists every rule whose minimum "
+            "lies below the fab floor for its condition, file defects, and the "
+            "profile values not checked because they are unverified. Checks the rules file only; board setup and "
+            "net classes are pcb_check_manufacturability's. Not a verdict on the board (verify_board is)."
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )

@@ -1105,6 +1105,14 @@ proof = [
 ]
 note = "Checkpoint module; requires fresh == updated everywhere."
 
+[writing_tool.confirm_fab_rules]
+self_check = "reload-verify"
+proof = [
+    "tests/test_fab_rules.py::test_corrupted_write_is_not_verified_and_leaves_nothing",
+    "tests/test_fab_rules.py::test_changed_hand_text_is_not_verified",
+]
+note = "Issue 73: checkpoint module; fab_rules._verify reloads the new .kicad_dru, compares the managed rules and the text outside the block, then dru.load_probe."
+
 [writing_tool.confirm_adopt_parts]
 self_check = "reload-verify"
 proof = [
@@ -2632,3 +2640,90 @@ kind = "end"
 count = 1
 path = "cross-checked"
 note = "Issue 416: raw_geometry.Arc.end of an Edge.Cuts poly contour arc, the raw (end ...) token; not a kicad_tools property."
+[[test_kicad_write]]
+file = "test_fab_rules.py"
+function = "test_hand_written_rules_stay_byte_for_byte"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "Issue 73: a hand-written custom-rules file (.kicad_dru, the tolerated test-local exception of P2) whose bytes the fab rules block must keep; the write layer has no .kicad_dru kind."
+
+[[test_kicad_write]]
+file = "test_fab_rules.py"
+function = "test_check_flags_missing_rules_and_rules_below_the_fab_floor"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "Issue 73: a custom-rules file (.kicad_dru) with a rule below the fab floor, read by check_fab_rules only."
+
+[[test_kicad_write]]
+file = "test_fab_rules.py"
+function = "test_a_file_with_exactly_the_profile_rules_matches"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "Issue 73 review: a test-local custom-rules file (.kicad_dru, the tolerated exception of P2) read by the fab rules tools; the write layer has no .kicad_dru kind."
+
+[[test_kicad_write]]
+file = "test_fab_rules.py"
+function = "test_a_later_looser_rule_is_flagged_and_never_matches"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "Issue 73 review: a test-local custom-rules file (.kicad_dru, the tolerated exception of P2) read by the fab rules tools; the write layer has no .kicad_dru kind."
+
+[[test_kicad_write]]
+file = "test_fab_rules.py"
+function = "test_a_later_rule_with_another_condition_is_unknown"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "Issue 73 review: a test-local custom-rules file (.kicad_dru, the tolerated exception of P2) read by the fab rules tools; the write layer has no .kicad_dru kind."
+
+[[test_kicad_write]]
+file = "test_fab_rules.py"
+function = "test_a_hand_rule_named_like_a_managed_rule_never_matches"
+kind = "write_text"
+count = 2
+use = "fixture"
+note = "Issue 73 review round 2: a test-local custom-rules file (.kicad_dru, the tolerated exception of P2) read by check_fab_rules or by kicad-cli DRC; the write layer has no .kicad_dru kind."
+
+[[test_kicad_write]]
+file = "test_fab_rules.py"
+function = "test_a_later_max_only_rule_keeps_the_floor"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "Issue 73 review round 2: a test-local custom-rules file (.kicad_dru, the tolerated exception of P2) read by check_fab_rules or by kicad-cli DRC; the write layer has no .kicad_dru kind."
+
+[[test_kicad_write]]
+file = "test_fab_rules.py"
+function = "test_a_later_rule_not_proven_to_enforce_the_floor_is_unknown"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "Issue 73 review round 2: a test-local custom-rules file (.kicad_dru, the tolerated exception of P2) read by check_fab_rules or by kicad-cli DRC; the write layer has no .kicad_dru kind."
+
+[[test_kicad_write]]
+file = "test_fab_rules.py"
+function = "test_kicad_keeps_or_drops_the_floor"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "Issue 73 review round 2: a test-local custom-rules file (.kicad_dru, the tolerated exception of P2) read by check_fab_rules or by kicad-cli DRC; the write layer has no .kicad_dru kind."
+
+[[test_kicad_write]]
+file = "test_fab_rules.py"
+function = "test_crlf_hand_file_keeps_its_bytes_outside_the_block"
+kind = "write_bytes"
+count = 1
+use = "fixture"
+note = "Issue 73 review: a test-local custom-rules file (.kicad_dru, the tolerated exception of P2) read by the fab rules tools; the write layer has no .kicad_dru kind."
+
+[[test_kicad_write]]
+file = "test_fab_rules.py"
+function = "test_hand_rules_before_the_block_do_not_shift_the_managed_rules"
+kind = "write_text"
+count = 2
+use = "fixture"
+note = "Issue 73 review round 3: a test-local custom-rules file (.kicad_dru, the tolerated exception of P2) with hand rules before the managed block, read by check_fab_rules."

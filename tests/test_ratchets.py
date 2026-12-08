@@ -191,6 +191,8 @@ SAVE_BYTES_CALLERS = frozenset(
     {
         ("toolsets/library.py", "_write_table"),
         ("board_rules.py", "_write"),
+        # issue 73: the managed fab rules block; verify is fab_rules._verify (reload, compare, outside text, load_probe)
+        ("fab_rules.py", "confirm_fab_rules.write"),
         ("dru.py", "load_probe"),
         # issue 360: the probe rules file of a scratch copy; its verify is the sentinel rules firing in the DRC report
         # (no fire: the pair is incomplete; tests/test_measured_clearance.py::test_a_rules_file_kicad_did_not_load_is_incomplete)
