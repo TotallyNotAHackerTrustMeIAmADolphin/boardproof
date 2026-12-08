@@ -121,3 +121,86 @@ to the unfilled GND zone). After kicad-cli's refill and save the file itself sto
 reports only a `track_dangling` warning. So the B3a MISS is not a verifier fault: KiCad's connectivity gives a
 floating track the net of the copper it touches, kicad-cli has no fault to report, and verify_board agrees with it.
 The earlier "ASSUMED" for B3a is now measured.
+
+## KiCad 10.0.8 re-measurement (2026-12-08)
+
+Every fixture of both tables above was rebuilt and graded again with kicad-cli 10.0.8, the version the other
+project's maintainer uses. `kicad-cli version` printed:
+
+```
+10.0.8
+```
+
+10.0.8 runs side by side with 10.0.7: the official KiCad 10.0.8 Windows release (the installer winget offers for
+`KiCad.KiCad` 10.0.8, hash verified by winget) was unpacked into a separate folder, because its silent install
+needs elevation. 10.0.7 stays installed and on PATH; later official ladder runs still use 10.0.7 unless a ticket
+changes that. boardproof was pointed at 10.0.8 only for these runs, through `KICAD_CLI_PATH`.
+
+boardproof `main` at `bcbd072` (`src/` is identical to `22d2f7b`, where the runs started). One `verify_board`
+run per fixture, nothing re-run to improve an outcome. Fixtures were rebuilt in a scratch folder, not in
+`tests/fixtures/`:
+
+- Table 1: the rung-1 board refilled and saved with the project's kicad-cli helper (`kicad_refill_in_place`, now
+  10.0.8), then each mutation through the write layer (`write_layer.load`/`save`, `set_number`, `set_string`,
+  node append and remove), no rule baseline pinned, as in the first measurement. "A copy of a `/LED_A` segment"
+  (B2, B3) was not specified further; the rebuild used the longest one (B.Cu, 152.297,105.319 to 157.95,105.319),
+  the same segment B1 removes. F5 is the base with the injected 499-row report (`drc=` seam): it runs no
+  kicad-cli, so its outcome is the same by construction.
+- Table 2: `tests/fixtures/verify_pass_base/build.py` and `tests/fixtures/verify_b2_b3/build.py` (copies run in
+  the scratch folder; their own `verify_board` runs are the base, B2b and B3b rows), the other rows through
+  `add_traces` (B2, B2a, B3, B3a) or the write layer (B1, B4, B5), each copy with its own pinned rule baseline.
+
+| # | Board sha256 | 10.0.7 verdict | 10.0.8 verdict | Relevant raw findings (10.0.8) |
+|---|---|---|---|---|
+| T1 base (F1, B6, F5 board) | f1552c52d316e01004dd128db11f980ab3ba47d82f3f27b08cba82519acf182b | FAIL | FAIL | 11 unconnected (all GND); 21 errors (9 track_width, 4 shorting_items, 4 solder_mask_bridge, 3 clearance, 1 copper_edge_clearance); "rules not pinned"; `comparison` matches |
+| T1-F2 | 2fad29d7dca33c8dd377861d2a5d02dbd1b3539846d95e27a6da600e0c230a69 | FAIL | FAIL | base findings; `stored_fill` problems; `comparison` partly_compared |
+| T1-F3 | 53e7777c7d0685da560973ea1d6604eaf2e417145539782d19a03158755bfe37 | FAIL | FAIL | base counts; `comparison` stale |
+| T1-F4 | d6f099f853885fce0c23d73e80d6fa1335979877c9b99dad385a0802076a31fe | FAIL | FAIL | 13 references renamed; base counts; `DATA[0]` in no list |
+| T1-F4b | 8fe12ceb0d7f77dee72a1756bca3ba902ad694791d148c6ea131b7e4b381ca3b | FAIL | FAIL | +1 unconnected `DATA[0]`: "Leiterbahn [DATA[0]] auf B.Cu, Länge 0,6392 mm" / "… 0,1838 mm"; 12 unconnected; `comparison` stale |
+| T1-F5 (seam) | f1552c52d316e01004dd128db11f980ab3ba47d82f3f27b08cba82519acf182b | FAIL | FAIL | `list_complete: false`, 499 clearance |
+| T1-B1 | 80243e341769d3e72aff84360cce12e611f9bc903f25014bd08712232fadf0d0 | FAIL | FAIL | +1 unconnected `/LED_A` (two track pieces, 0.6392 mm and 0.1838 mm); `comparison` stale |
+| T1-B2 | ca2625d961e7389a97579698a4ffbb3c2bcc589016caafc30391fcfd089f5b7c | FAIL | FAIL | +4 clearance (track [+3V3] on B.Cu at 152.297,105.669 to three `/LED_A` tracks and the `/LED_A` via at 158.08,105.189), +1 hole_clearance (same via), +2 unconnected `+3V3`; `unstable: true` |
+| T1-B3 | 72953750176cd86bc67550a346874e9be0a0d04e10c5920cdd6001f9ff9d7792 | FAIL | FAIL | no finding added (base counts) |
+| T1-B4 | ac9210bb02450d3d7e22967264f8524986c871932f913c1dd136169d4c9ceb8e | FAIL | FAIL | +courtyards_overlap C2 (153.5,111.2) / C3 (153.0,111.2); +clearance C2 pad 1 [+3V3] / C3 pad 2 [GND]; one GND unconnected (J2 pad 3 to C2 pad 2) gone, 10 unconnected |
+| T1-B5 | c2879a40fb3f6fb44d9686c1d1a8c31b69fb8f5088bd5e1bb03cdb077f08206c | FAIL | FAIL | +shorting_items track [/LED_A] / "Pad 2 [<no net>] von D2" at 158.887,106.2; +solder_mask_bridge |
+| T2 base (F1, B6) | c3cdb7e788e1c87cbdab1eab3c3cf2022a0cdb8b769a52be995f569329c51e52 | PASS | PASS | 0 unconnected, 0 errors; `comparison` matches |
+| T2-B1 | 52ef38812b05fd524023b4b8a46afc7198118ac75c8dcf68280ddc2c76ee82ca | FAIL | FAIL | unconnected LED_ANODE: "Durchsteckpad 2 [LED_ANODE] von D1", track 7.77 mm; `comparison` stale |
+| T2-B2 | 05596e46753e72d219146f9737e98b7fae830685f63ae0d22743eeea0f398323 | PASS | PASS | none (MISS (fixture), as before) |
+| T2-B2a | edf260da89c7dead6091834fef1f3203e1e29b969df0d325481eff901513ad50 | FAIL | FAIL | clearance track [VCC] at 152.0,85.8 / track [LED_ANODE] at 149.5,85.5; unconnected VCC |
+| T2-B3 | 6c6bbd3db3713bd89c93bf15cbe0348d6b0aca042a8f33b85bd4c7599583672a | PASS | PASS | none (MISS (fixture), as before) |
+| T2-B3a | 60af80a92474b4b7058cd9e906234e2114ff8b7f7eb53a7940d04ae50b19081c | PASS | PASS | none (MISS, as before) |
+| T2-B2b | 809417869ddff3ce4824e95a5182ac850645da9e3cd9c11838235dd4b1c01a66 | FAIL | FAIL | 2 clearance, each track [VCC] / track [GND] on F.Cu, 0.05 mm actual (now captured from verify_board itself) |
+| T2-B3b | 727edacedc1c41aafdedd16b4eb24d8a2b2748d2212621f7b2eca2af72438c7b | FAIL | FAIL | shorting_items "Netze VCC und GND": via [VCC] / track [GND]; tracks_crossing; hole_clearance via [VCC] / track [GND] |
+| T2-B4 | fbf25ed37f57e6e869da1910f74445ceaf777ccfa8e2703301e55787e3316b27 | FAIL | FAIL | shorting_items D1 pad 1 [GND] / R1 pad 1 [VCC]; clearance; solder_mask_bridge; unconnected VCC |
+| T2-B5 | a6ddb0e6983cf911d22413d9bf9659b0bce9da1fe8b082fc1381f64e6106d54f | FAIL | FAIL | shorting_items "Durchsteckpad 2 [<no net>] von D1" / track [LED_ANODE]; hole_clearance; solder_mask_bridge |
+
+**No verdict changed.** Differences, each with its measured cause:
+
+1. **Table 2 boards are byte-identical.** Every rebuilt table-2 board has the same sha256 as the 10.0.7 build (the
+   committed `verify_pass_base`, `b2_clearance` and `b3_short` files, and the 12-digit prefixes of the other rows),
+   so 10.0.8's refill-and-save wrote the same file, and the same findings came back.
+2. **Table 1 hashes differ** (all but F2, the unchanged shipped board): the base is a kicad-cli refill-and-save of
+   the rung-1 board, and that file is not byte-stable. A 10.0.7 refill of the same shipped board today gave
+   `71b1984c8a350f21447637e634112a8363c55ca2e2cdbbf6af51ed0285ab9f59`, which matches neither the 10.0.7 base of
+   2026-12-07 (`c97fc7e00e97…`) nor the 10.0.8 base. So the hash difference is not a version effect; the findings
+   counts and types of the base are the same.
+3. **T1-B2 now reports the injected track** (4 clearance, 1 hole_clearance, 2 unconnected `+3V3`; 10.0.7 table:
+   no finding). Cause: the fixture, not the version. Raw `kicad-cli pcb drc --severity-error --refill-zones` on
+   this same 10.0.8-built board gives the same 4 clearance rows and the `+3V3` unconnected item with 10.0.7 and with
+   10.0.8. The first measurement did not record which `/LED_A` segment it copied; with the longest segment and
+   a 0.35 mm shift the copy touches no `/LED_A` copper and keeps net `+3V3`. The earlier B2 row stays NOT
+   EXERCISED for its own (unrecorded) segment; this rebuild exercises the fault: FAIL, violation listed with
+   position. The verify_board run marked itself `unstable: true` (the `+3V3` unconnected item differed between the
+   gate runs: track pieces 1.3166 mm and 1.9520 mm).
+4. **T1-F3 and T1-F4: one GND unconnected entry names other items** ("Pad 1 [GND] von U2" / "Pad 2 [GND] von C1"
+   instead of "Leiterbahn [GND] … 6,3770 mm" / "Pad 2 [GND] von C1"); the count stays 11. Raw DRC of T1-F3 with
+   both versions names the 6.3770 mm track. Not a version difference: KiCad picks the endpoint items of an
+   unconnected edge per run.
+5. **T1-B4 lists one GND unconnected entry fewer than the base** (J2 pad 3 to C2 pad 2, since C2 moved). Raw DRC
+   with 10.0.7 on the same board also gives 10 unconnected; the 10.0.7 row listed only the added errors.
+6. **T2-B3b also lists a hole_clearance error** (via [VCC] / track [GND]) beside shorting_items and tracks_crossing.
+   The board is byte-identical to the 10.0.7 one, and raw `--severity-error` DRC with either version gives only
+   shorting_items and tracks_crossing. Not a version difference; the 10.0.7 row named only the two-net findings,
+   and its first verify_board output was cut off by the build script.
+7. **T2-B2b's violation list is now captured from verify_board** (the 10.0.7 row took it from a raw kicad-cli run):
+   the same two clearance errors.
