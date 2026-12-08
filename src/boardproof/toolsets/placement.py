@@ -21,7 +21,7 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import output_detail, placement_anchor, raw_geometry, write_layer
+from boardproof import output_detail, placement_anchor, raw_geometry, reference_text_placement, write_layer
 from boardproof.group_edit import CREATE_GROUP_SENTENCE, MOVE_GROUP_SENTENCE
 from boardproof.group_lock import GROUP_LOCK_SENTENCE
 
@@ -1466,6 +1466,16 @@ def build(mcp: MCPServer) -> list[str]:
 
         return _named_revision(group_edit.confirm_move_group(pcb_path, revision_token, detail), pcb_path)
 
+    def propose_reference_text_placement(pcb_path: str, refs: list[str], output_dir: str | None = None, clearance_mm: float = reference_text_placement.DEFAULT_CLEARANCE_MM) -> dict:
+        from boardproof import reference_text_placement
+
+        return reference_text_placement.propose_reference_text_placement(pcb_path, refs, output_dir, clearance_mm)
+
+    def confirm_reference_text_placement(pcb_path: str, revision_token: str) -> dict:
+        from boardproof import reference_text_placement
+
+        return _named_revision(reference_text_placement.confirm_reference_text_placement(pcb_path, revision_token), pcb_path)
+
     def propose_create_group(pcb_path: str, name: str, members: list[str], output_dir: str | None = None) -> dict:
         from boardproof import group_edit
 
@@ -2270,6 +2280,31 @@ def build(mcp: MCPServer) -> list[str]:
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
     )
     mcp.add_tool(
+        propose_reference_text_placement,
+        name="propose_reference_text_placement",
+        description=(
+            "Dry run: for a list of footprint references, pick for each silk Reference text a position around its footprint "
+            "(above, below, left or right of its pads and silk) where the text clears every pad, every other silk item and the "
+            "board edge by clearance_mm (default 0.15); the text angle and layer stay. Lists moved (old and new footprint-local "
+            "(at x y)), already_clear, and not_placed with the reason (no free position, locked footprint, hidden text, "
+            "text not on a silk layer, silk or a non-pad mask opening on that side this tool cannot measure, unknown reference); a not_placed text is never moved. Writes nothing; "
+            "returns a revision_token for confirm_reference_text_placement when something moves."
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        confirm_reference_text_placement,
+        name="confirm_reference_text_placement",
+        description=(
+            "Apply a propose_reference_text_placement proposal onto a new board revision (output_pcb; the source stays "
+            "untouched): only each moved text's (at x y) changes. The revision is reloaded and checked (every reference text at "
+            "its planned position, each moved text clear) before it is moved into place; a failed check returns ok false. The "
+            "revision_token is single use and is refused if the board changed since the proposal. Only a verify_board PASS is a "
+            "verdict on a board. " + write_layer.LOCK_SENTENCE
+        ),
+        annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+    )
+    mcp.add_tool(
         move_reference_designators_to_layer,
         name="move_reference_designators_to_layer",
         description=("Move a batch of footprints' reference-designator silkscreen TEXT to a different layer (e.g. F.Fab) in one call -- does not change which side the footprint itself is mounted on." + " " + write_layer.LOCK_SENTENCE),
@@ -2346,6 +2381,8 @@ def build(mcp: MCPServer) -> list[str]:
         "confirm_move_group",
         "propose_create_group",
         "confirm_create_group",
+        "propose_reference_text_placement",
+        "confirm_reference_text_placement",
         "move_reference_designators_to_layer",
         "align_footprints",
         "distribute_footprints",

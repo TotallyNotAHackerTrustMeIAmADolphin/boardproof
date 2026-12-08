@@ -1,0 +1,8 @@
+[writing_tool.confirm_reference_text_placement]
+self_check = "reload-verify"
+proof = [
+    "tests/test_reference_text_placement.py::test_the_self_check_fires_on_a_corrupted_write",
+    "tests/test_reference_text_placement.py::test_the_self_check_fires_when_the_written_slot_is_not_clear",
+    "tests/test_reference_text_placement.py::test_the_self_check_fires_when_a_top_level_node_is_added",
+]
+note = "Build ticket 415; reference_text_placement reloads the saved revision, compares top-level node counts and every footprint's reference text (at) with the plan, and re-plans the moved texts, which must all be found clear."

@@ -59,6 +59,8 @@ def test_build_registers_expected_tools():
         "propose_create_group",
         "confirm_create_group",
         "move_reference_designators_to_layer",
+        "propose_reference_text_placement",
+        "confirm_reference_text_placement",
         "align_footprints",
         "distribute_footprints",
         "snap_footprints_to_grid",
