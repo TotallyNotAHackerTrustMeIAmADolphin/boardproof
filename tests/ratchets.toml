@@ -2616,3 +2616,19 @@ reaches = [
     "write_layer.py | _check_sub_sheets | shutil.copyfile",
     "write_layer.py | _commit | os.replace",
 ]
+
+[[convenience_read]]
+file = "silk_overlap.py"
+function = "_edge_lines"
+kind = "start"
+count = 1
+path = "cross-checked"
+note = "Issue 416: raw_geometry.Arc.start of an Edge.Cuts poly contour arc, the raw (start ...) token; not a kicad_tools property."
+
+[[convenience_read]]
+file = "silk_overlap.py"
+function = "_edge_lines"
+kind = "end"
+count = 1
+path = "cross-checked"
+note = "Issue 416: raw_geometry.Arc.end of an Edge.Cuts poly contour arc, the raw (end ...) token; not a kicad_tools property."

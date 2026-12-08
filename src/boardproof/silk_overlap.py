@@ -38,6 +38,8 @@ from pathlib import Path
 from typing import Any
 
 from shapely import STRtree, box
+from shapely.geometry import LineString, Point, Polygon
+from shapely.ops import nearest_points, unary_union
 
 from boardproof import footprint_silk, raw_geometry, write_layer
 
@@ -259,3 +261,73 @@ def find_overlaps(pcb_path: str | Path, clearance_mm: float) -> dict:
     overlaps.sort(key=lambda o: (o["footprints"], o["layer"], o["items"]))
     return {"status": "partial" if not_checked else "complete", "clearance_mm": clearance_mm,
             "overlap_count": len(overlaps), "overlaps": overlaps, "not_checked": not_checked}
+
+
+def _edge_lines(outline: Any) -> list:
+    """Every Edge.Cuts item as a centre-line polyline (KiCad's edge DRC sets the edge width to 0)."""
+    lines = []
+    for item in outline.items:
+        p = item.points
+        if item.kind == "line":
+            pts = list(p)
+        elif item.kind == "arc":
+            pts = footprint_silk._three_point_arc(*p)
+        elif item.kind == "circle":
+            r = math.hypot(p[1][0] - p[0][0], p[1][1] - p[0][1])
+            pts = footprint_silk._arc_points(p[0][0], p[0][1], r, 0.0, 2 * math.pi)
+        elif item.kind == "rect":
+            (x0, y0), (x1, y1) = p
+            pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
+        elif item.kind == "poly":
+            pts = []
+            for c in item.contour.items:
+                arc = isinstance(c, raw_geometry.Arc)
+                pts += footprint_silk._three_point_arc(c.start, c.mid, c.end) if arc else [c]
+            pts.append(pts[0])
+        else:  # a bezier curve: not measured, so the edge is unknown
+            raise ValueError(f"Edge.Cuts {item.kind} {item.uuid or '?'} is not measured by this check")
+        lines.append(LineString(pts))
+    return lines
+
+
+def _silk_geometry(shape: dict) -> Any:
+    pts = shape["pts"]
+    if shape["filled"] and len(pts) > 2:
+        return Polygon(pts)
+    if len(pts) == 1:
+        return Point(pts[0])
+    return LineString(pts + pts[:1] if shape["closed"] else pts)
+
+
+def find_edge_clearance(pcb_path: str | Path, clearance_mm: float) -> dict:
+    """Every footprint silk shape that crosses Edge.Cuts or whose stroke lies closer than ``clearance_mm``
+    to it (KiCad's ``silk_edge_clearance``; issue 416), one finding per item. ``position_mm`` is the silk
+    point nearest the edge, placed from the raw ``(at ...)`` tokens. ``status``: complete, partial (silk
+    not measured, see ``not_checked``) or incomplete (no result: the board or an Edge.Cuts shape could not
+    be read). Like ``find_overlaps``, board-level silk is listed in ``not_checked``, not measured."""
+    try:
+        root = write_layer.load(pcb_path)
+        shapes, not_checked = _read(root)
+        outline = raw_geometry.read_board_outline(root)
+        if outline.problems:
+            raise ValueError("; ".join(outline.problems))
+        if not outline.items:
+            raise ValueError("the board has no Edge.Cuts outline")
+        edge = unary_union(_edge_lines(outline))
+    except Exception as exc:  # noqa: BLE001 - unreadable means incomplete, never clear
+        return {"status": "incomplete", "reason": f"silk or board edge could not be read: {exc}",
+                "findings": [], "not_checked": []}
+    findings = []
+    for s in shapes:
+        geom = _silk_geometry(s)
+        crosses = bool(geom.intersects(edge))
+        gap = geom.distance(edge) - s["half"]
+        # a curved shape's polyline may sit up to tol nearer than the true arc: count only what holds for the arc too
+        if crosses or gap + s["tol"] < clearance_mm - _EPS:
+            near = nearest_points(geom.boundary if isinstance(geom, Polygon) else geom, edge)[0]
+            findings.append({"footprint": s["footprint"], "layer": s["layer"], "item": s["uuid"],
+                             "position_mm": [round(near.x, 6), round(near.y, 6)], "gap_mm": round(gap, 6),
+                             "crosses_edge": crosses, "over_approximated": s["text"]})
+    findings.sort(key=lambda f: (f["footprint"], f["layer"], f["item"]))
+    return {"status": "partial" if not_checked else "complete", "clearance_mm": clearance_mm,
+            "finding_count": len(findings), "findings": findings, "not_checked": not_checked}

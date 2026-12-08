@@ -254,16 +254,27 @@ def _erc_grouping(raw: Any, listed: list[dict]) -> dict:
 
 def _silk_overlaps(path: Path) -> dict:
     """Silk-to-silk pre-check at the board setup ``min_silk_clearance`` (KiCad's default 0 when unset)."""
+    out = _at_silk_clearance(path, silk_overlap.find_overlaps, "overlaps")
+    if "clearance_source" in out:
+        out["kicad_severity"], out["kicad_severity_note"] = _silk_severity(path)
+    return out
+
+
+def _silk_edge(path: Path) -> dict:
+    """Silk-to-edge pre-check (issue 416): KiCad's silk_edge_clearance uses the same silk clearance constraint."""
+    return _at_silk_clearance(path, silk_overlap.find_edge_clearance, "findings")
+
+
+def _at_silk_clearance(path: Path, check: Any, listed: str) -> dict:
     try:
         raw = (read_board_design_rules(path) or {}).get("project_rules_raw") or {}
         value = raw.get("min_silk_clearance")
         clearance = 0.0 if value is None else float(value)
     except Exception as exc:  # noqa: BLE001 - an unknown limit means no result, never clear
         return {"status": "incomplete", "reason": f"min_silk_clearance could not be read: {exc}",
-                "overlaps": [], "not_checked": []}
-    out = silk_overlap.find_overlaps(path, clearance)
+                listed: [], "not_checked": []}
+    out = check(path, clearance)
     out["clearance_source"] = "board setup min_silk_clearance" if value is not None else "KiCad default 0 (not set)"
-    out["kicad_severity"], out["kicad_severity_note"] = _silk_severity(path)
     return out
 
 
@@ -779,6 +790,19 @@ def build(mcp: MCPServer) -> list[str]:
         a note when unknown); with `ignore`, KiCad's DRC does not report
         these. The KiCad DRC (`pcb_run_drc`) stays the verdict.
 
+        `silk_edge` is a pre-check of footprint silk against Edge.Cuts
+        (KiCad's `silk_edge_clearance`) at the same clearance: one finding
+        per silk item that crosses the edge (`crosses_edge`) or lies closer
+        than the clearance, with its footprint, layer, item uuid, `gap_mm`
+        and `position_mm` (the silk point nearest the edge, placed from the
+        raw tokens). An arc or circle (silk or edge) is compared as a
+        polyline, so a silk arc is reported only when its gap is short of the
+        limit by more than 0.5 um, and an edge arc may place the edge up to
+        0.5 um off the true arc, on the arc's centre side; the two errors can
+        add up (silk arc against edge arc: up to about 1 um). Silk it cannot measure is listed in `not_checked`
+        (status `partial`); an Edge.Cuts shape it cannot read (a bezier
+        curve) makes it `incomplete`, never clear.
+
         `config_id` picks the fab's rule set by name, as in
         `get_manufacturer_design_rules` (required for eurocircuits; without
         it layer_count and copper_weight_oz default to 2 and 1.0).
@@ -827,6 +851,7 @@ def build(mcp: MCPServer) -> list[str]:
             "rule_dependent_count": len(dependent),
             "rule_dependent": dependent[: None if detail else FINDINGS_CAP],
             "silk_overlaps": _silk_overlaps(path),
+            "silk_edge": _silk_edge(path),
             "rules_applied": resolved["rules_applied"],
             "not_applied_count": len(resolved["not_applied"]),
             "not_applied": resolved["not_applied"][: None if detail else FINDINGS_CAP],
