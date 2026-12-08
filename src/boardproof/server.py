@@ -309,6 +309,13 @@ def build_server() -> MCPServer:
         In the result, pcb_path is the new revision (same as output_pcb) and source_pcb is the
         board you passed in; both gates are stale until verify_board runs on the revision.
 
+        When the write added or changed copper, one kicad-cli DRC with zone refill on a scratch copy
+        compares the net KiCad gives each added or changed track, arc, via and copper shape (every
+        one of them when the write added, changed or removed a zone, as a pour does, or removed
+        copper) with the net in the file; a difference, or a check
+        that could not run, makes the result status incomplete with net_differences (uuid, written
+        net, KiCad's net) and the reason; the revision stays as written and nothing is corrected.
+
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry."""
         from boardproof import pour_step
@@ -322,7 +329,10 @@ def build_server() -> MCPServer:
         )
         output = result.get("output_pcb")
         if isinstance(output, str):
-            result = {**result, "pcb_path": output, "source_pcb": pcb_path}
+            from boardproof import net_propagation
+
+            result = net_propagation.with_net_check({**result, "pcb_path": output, "source_pcb": pcb_path},
+                                                    pcb_path, output)
         return result
 
     # Layout checkpoint pairs (ticket 21): after the gate-field wrapper, always available.

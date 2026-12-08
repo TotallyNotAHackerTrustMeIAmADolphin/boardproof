@@ -111,3 +111,56 @@ def check_written(
     names = "; ".join(f"{d['uuid']}: written {d['written_net']!r}, KiCad {d['kicad_net']!r}" for d in found)
     return {"ok": False, "reason": f"{REASON} for {len(found)} written item(s) ({names}); nothing was corrected",
             "net_differences": found}
+
+
+# Tool-text sentence for every writer wired through with_net_check (issue 429).
+SENTENCE = (
+    "When the write added or changed copper, one kicad-cli DRC with zone refill on a scratch copy compares the "
+    "net KiCad gives each added or changed track, arc, via and copper shape (every one of them when the write "
+    "removed copper or added, changed or removed a zone) with "
+    "the net in the file; a difference, or a check that could not run, makes the result status incomplete "
+    "with net_differences (uuid, written net, KiCad's net) and the reason; the written board stays as "
+    "written and nothing is corrected."
+)
+
+
+def _copper_text(root: Any) -> dict[str, str]:
+    """``{uuid: node text}`` of the items :func:`copper_nets` reads."""
+    ids = copper_nets(root)  # raises on a missing or repeated id, as the comparison would
+    return {_item_id(n): n.to_string() for n in root.children if _item_id(n) in ids}
+
+
+def changed_ids(before: Any, after: Any) -> set[str]:
+    """Ids of ``after``'s copper items that are new or differ from ``before``; every copper
+    item of ``after`` when any item of ``before`` is gone or any zone was added, changed or removed
+    (either can re-cluster the rest)."""
+    old, new = _copper_text(before), _copper_text(after)
+
+    def zones(root: Any) -> list[str]:
+        return sorted(n.to_string() for n in root.children if getattr(n, "name", None) == "zone")
+
+    if old.keys() - new.keys() or zones(before) != zones(after):
+        return set(new)
+    return {u for u, text in new.items() if old.get(u) != text}
+
+
+def with_net_check(result: dict, before: Any, written: str | Path) -> dict:
+    """The writers' shared step: ``result`` unchanged when KiCad gives every new or changed
+    copper item of ``written`` its written net, else status ``incomplete`` with the reason and
+    ``net_differences``. ``before`` is the board before the write: its loaded tree, or the path of
+    an untouched source (a writer of a new revision)."""
+    try:
+        if isinstance(before, (str, Path)):
+            before = write_layer.load(before)
+        ids = changed_ids(before, write_layer.load(written))
+    except Exception as exc:  # noqa: BLE001 - fail closed: unchecked is never clean
+        check = {"ok": False, "reason": f"KiCad's net propagation could not be checked ({type(exc).__name__}: {exc})",
+                 "net_differences": []}
+    else:
+        check = check_written(written, ids)
+    if check["ok"]:
+        return result
+    out = {**result, "status": "incomplete", "reason": check["reason"], "net_differences": check["net_differences"]}
+    if "ok" in result:
+        out["ok"] = False
+    return out

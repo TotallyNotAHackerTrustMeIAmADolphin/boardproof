@@ -2420,6 +2420,14 @@ def _propose_with_kicad_routing_tools(
 # ---------------------------------------------------------------------------
 
 _PENDING_ROUTES: dict[str, tuple[dict, float]] = {}
+
+
+def _revision_checked(result: dict, pcb_path: str) -> dict:
+    """A confirm that wrote a new revision: name it as pcb_path, then KiCad's net check (issue 429)."""
+    output = result.get("output_pcb")
+    if not isinstance(output, str):
+        return result
+    return net_propagation.with_net_check({**result, "pcb_path": output, "source_pcb": pcb_path}, pcb_path, output)
 _PENDING_ROUTE_TTL_SECONDS = 60 * 60
 _PENDING_ROUTE_MAX_ENTRIES = 1000
 
@@ -3060,6 +3068,10 @@ def build(mcp: MCPServer) -> list[str]:
             }
 
         try:
+            before: Any = write_layer.load(pcb_path)
+        except Exception as exc:  # noqa: BLE001 - kept for the net check, which then reports it unchecked
+            before = exc
+        try:
             write_check = _apply_specs(pcb_path, proposal["trace_specs"], proposal["via_specs"],
                                        expected_copper=proposal.get("expected_copper"))
         except write_layer.WriteLayerError as exc:
@@ -3093,7 +3105,7 @@ def build(mcp: MCPServer) -> list[str]:
         }
         if router_flags:
             confirmed["router_flags_acknowledged"] = router_flags
-        return confirmed
+        return net_propagation.with_net_check(confirmed, before, pcb_path)
 
     def diagnose_placement_congestion(
         pcb_path: str, krt_log_path: str, proximity_mm: float = 15.0, max_suggestions: int = 10
@@ -3180,7 +3192,7 @@ def build(mcp: MCPServer) -> list[str]:
             "wires, added more copper than the session holds, or a count was unreadable), "
             "arcs_not_applied (the router's arcs are not applied; those connections stay open), "
             "existing_copper_removed. "
-            + write_layer.LOCK_SENTENCE
+            + net_propagation.SENTENCE + " " + write_layer.LOCK_SENTENCE
         ),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
     )
@@ -3221,8 +3233,7 @@ def build(mcp: MCPServer) -> list[str]:
     def confirm_dangling_copper_removal(pcb_path: str, revision_token: str) -> dict:
         """Apply a propose_dangling_copper_removal proposal onto a new board revision."""
         result = _dangling_copper.confirm_dangling_copper_removal(pcb_path, revision_token)
-        output = result.get("output_pcb")
-        return {**result, "pcb_path": output, "source_pcb": pcb_path} if isinstance(output, str) else result
+        return _revision_checked(result, pcb_path)
 
     mcp.add_tool(
         propose_dangling_copper_removal,
@@ -3244,7 +3255,7 @@ def build(mcp: MCPServer) -> list[str]:
             "checked with a second kicad-cli DRC run (no unconnected pair may be new); a mismatch returns ok false "
             "and writes nothing. The revision_token is single use. This is not a routing or done claim: only a "
             "verify_board PASS on the new revision may be reported as routed or done. "
-            + write_layer.LOCK_SENTENCE
+            + net_propagation.SENTENCE + " " + write_layer.LOCK_SENTENCE
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
@@ -3256,8 +3267,7 @@ def build(mcp: MCPServer) -> list[str]:
     def confirm_via_fill_moves(pcb_path: str, revision_token: str, move_locked: list[str] | None = None) -> dict:
         """Apply a propose_via_fill_moves proposal onto a new board revision."""
         result = _via_fill_move.confirm_via_fill_moves(pcb_path, revision_token, move_locked)
-        output = result.get("output_pcb")
-        return {**result, "pcb_path": output, "source_pcb": pcb_path} if isinstance(output, str) else result
+        return _revision_checked(result, pcb_path)
 
     mcp.add_tool(
         propose_via_fill_moves,
@@ -3279,7 +3289,7 @@ def build(mcp: MCPServer) -> list[str]:
             "touches copper on only one layer is refused too), there is no new error-level DRC finding and no net has "
             "more unconnected items. "
             "The revision_token is single use. This is not a routing or done claim: only a verify_board PASS on the new "
-            "revision may be reported as routed or done. " + write_layer.LOCK_SENTENCE
+            "revision may be reported as routed or done. " + net_propagation.SENTENCE + " " + write_layer.LOCK_SENTENCE
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
@@ -3298,8 +3308,7 @@ def build(mcp: MCPServer) -> list[str]:
     def confirm_track_edit(pcb_path: str, revision_token: str) -> dict:
         """Apply a propose_track_window_clear, propose_track_end_moves or propose_bundle_pitch proposal onto a new board revision."""
         result = _track_edit.confirm_track_edit(pcb_path, revision_token)
-        output = result.get("output_pcb")
-        return {**result, "pcb_path": output, "source_pcb": pcb_path} if isinstance(output, str) else result
+        return _revision_checked(result, pcb_path)
 
     mcp.add_tool(
         propose_track_window_clear,
@@ -3358,8 +3367,8 @@ def build(mcp: MCPServer) -> list[str]:
             "Apply a propose_track_window_clear, propose_track_end_moves or propose_bundle_pitch proposal: writes a NEW board revision, "
             "reloaded from disk and compared with the source (exactly the listed segments are gone, exactly the listed "
             "coordinates hold their targets, everything else is unchanged); a mismatch returns ok false and writes "
-            "nothing. It runs no DRC. The revision_token is single use. This is not a routing or done claim: only a "
-            "verify_board PASS on the new revision may be reported as routed or done. " + write_layer.LOCK_SENTENCE
+            "nothing. The revision_token is single use. This is not a routing or done claim: only a "
+            "verify_board PASS on the new revision may be reported as routed or done. " + net_propagation.SENTENCE + " " + write_layer.LOCK_SENTENCE
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
@@ -3371,8 +3380,7 @@ def build(mcp: MCPServer) -> list[str]:
     def confirm_track_cleanup(pcb_path: str, revision_token: str) -> dict:
         """Apply a propose_track_cleanup proposal onto a new board revision."""
         result = _track_merge.confirm_track_cleanup(pcb_path, revision_token)
-        output = result.get("output_pcb")
-        return {**result, "pcb_path": output, "source_pcb": pcb_path} if isinstance(output, str) else result
+        return _revision_checked(result, pcb_path)
 
     mcp.add_tool(
         propose_track_cleanup,
@@ -3394,7 +3402,7 @@ def build(mcp: MCPServer) -> list[str]:
             "(no net with more unconnected pairs, no more dangling tracks); a mismatch returns ok false and writes nothing. A board "
             "changed since the proposal is refused. The revision_token is single use. This is not a routing or done "
             "claim: only a verify_board PASS on the new revision may be reported as routed or done. "
-            + write_layer.LOCK_SENTENCE
+            + net_propagation.SENTENCE + " " + write_layer.LOCK_SENTENCE
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
@@ -3407,8 +3415,7 @@ def build(mcp: MCPServer) -> list[str]:
     def confirm_track_widening(pcb_path: str, revision_token: str) -> dict:
         """Apply a propose_track_widening proposal onto a new board revision."""
         result = _track_widening.confirm_track_widening(pcb_path, revision_token)
-        output = result.get("output_pcb")
-        return {**result, "pcb_path": output, "source_pcb": pcb_path} if isinstance(output, str) else result
+        return _revision_checked(result, pcb_path)
 
     mcp.add_tool(
         propose_track_widening,
@@ -3442,7 +3449,7 @@ def build(mcp: MCPServer) -> list[str]:
             "false and writes nothing. A board changed since the proposal is refused. The "
             "revision_token is single use. The result carries gate: not_a_gate. This is not a routing or done "
             "claim: only a verify_board PASS on the new revision may be reported as routed or done. "
-            + write_layer.LOCK_SENTENCE
+            + net_propagation.SENTENCE + " " + write_layer.LOCK_SENTENCE
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
