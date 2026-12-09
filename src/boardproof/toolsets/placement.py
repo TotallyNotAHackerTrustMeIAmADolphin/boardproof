@@ -24,6 +24,7 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import output_detail, placement_anchor, raw_geometry, reference_text_placement, write_layer
 from boardproof.group_edit import CREATE_GROUP_SENTENCE, MOVE_GROUP_SENTENCE
 from boardproof.group_lock import GROUP_LOCK_SENTENCE
+from boardproof.krt_decoupling_placement import SENTENCE as DECOUPLING_PLACEMENT_SENTENCE
 
 
 _footprint_dir_checked = False
@@ -1456,6 +1457,21 @@ def build(mcp: MCPServer) -> list[str]:
             return {**result, "pcb_path": output, "source_pcb": pcb_path}
         return result
 
+    def propose_decoupling_placement(pcb_path: str, capacitors: list[str] | None = None, power_nets: list[str] | None = None,
+                                     seed: int = 0, timeout_seconds: int = 300, output_dir: str | None = None) -> dict:
+        from boardproof import krt_decoupling_placement
+
+        return krt_decoupling_placement.propose_decoupling_placement(pcb_path, capacitors, power_nets, seed, timeout_seconds, output_dir)
+
+    def confirm_decoupling_placement(pcb_path: str, revision_token: str) -> dict:
+        from boardproof import krt_decoupling_placement
+
+        result = krt_decoupling_placement.confirm_decoupling_placement(pcb_path, revision_token)
+        output = result.get("output_pcb")
+        if isinstance(output, str):  # the gate field marks the source and the revision
+            return {**result, "pcb_path": output, "source_pcb": pcb_path}
+        return result
+
     def propose_move_group(pcb_path: str, groups: list[str], dx: float, dy: float, output_dir: str | None = None, detail: bool = False) -> dict:
         from boardproof import group_edit
 
@@ -2359,6 +2375,32 @@ def build(mcp: MCPServer) -> list[str]:
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
     mcp.add_tool(
+        propose_decoupling_placement,
+        name="propose_decoupling_placement",
+        description=(
+            "Dry run: propose new poses (page (at x y angle)) for a collection of decoupling capacitors so each supply pad "
+            "sits next to its IC supply pin. Writes nothing; returns a revision_token for confirm_decoupling_placement, "
+            "the targets, moved (from, to), grading_before and grading_after per capacitor and supply pad, "
+            "not_within_bound_after, ic_changed, seed and placer (script and KiCadRoutingTools version). " + DECOUPLING_PLACEMENT_SENTENCE
+            + " Unavailable (code placer_unavailable) when place_simple, the pinned KiCadRoutingTools version, numpy, "
+            "scipy or shapely are missing. Only a verify_board PASS is a verdict on a board."
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        confirm_decoupling_placement,
+        name="confirm_decoupling_placement",
+        description=(
+            "Apply a propose_decoupling_placement proposal onto a new board revision (output_pcb; the source stays untouched): "
+            "only the target capacitors' (at x y angle) change, pad and text angles turn with them. The revision is reloaded and "
+            "every footprint pose compared with the proposal; only a match is moved into place, a mismatch returns ok false "
+            "and writes nothing. The revision_token is single use; a project changed since the proposal is refused "
+            "with drift_detected. Run check_decoupling_placement and pcb_check_placement on output_pcb afterwards. Only a "
+            "verify_board PASS is a verdict on a board. " + write_layer.LOCK_SENTENCE
+        ),
+        annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+    )
+    mcp.add_tool(
         propose_remove_graphic_items,
         name="propose_remove_graphic_items",
         description="Propose removing a batch of board-level graphic items (gr_rect/gr_poly/gr_line/gr_circle/gr_arc/zone) matching layer/net/shape/bbox filters. Returns a proposal + revision_token; does not modify the board. Call confirm_remove_graphic_items to apply.",
@@ -2392,6 +2434,8 @@ def build(mcp: MCPServer) -> list[str]:
         "confirm_autoplacement",
         "propose_placement_optimization",
         "confirm_placement_optimization",
+        "propose_decoupling_placement",
+        "confirm_decoupling_placement",
         "propose_remove_graphic_items",
         "confirm_remove_graphic_items",
     ]
