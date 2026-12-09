@@ -404,6 +404,7 @@ def _register_layout_tools(mcp: MCPServer) -> None:
             + schematic_import.STALE_NETS_SENTENCE + " "
             + schematic_import.SWAP_SENTENCE + " "
             + schematic_import.COPPER_SENTENCE + " "
+            + schematic_import.ALIGN_SENTENCE + " "
             + _LAYOUT_ORDER
         ),
     )
@@ -420,6 +421,7 @@ def _register_layout_tools(mcp: MCPServer) -> None:
         replace_footprints: bool = False,
         replace_locked: bool = False,
         remove_conflicting_copper: bool = False,
+        align: str = "origin",
     ) -> dict:
         from boardproof import schematic_import
 
@@ -436,6 +438,7 @@ def _register_layout_tools(mcp: MCPServer) -> None:
             replace_footprints=replace_footprints,
             replace_locked=replace_locked,
             remove_conflicting_copper=remove_conflicting_copper,
+            align=align,
         )
 
     @mcp.tool(

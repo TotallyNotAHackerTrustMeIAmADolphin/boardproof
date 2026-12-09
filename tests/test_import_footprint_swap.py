@@ -6,6 +6,7 @@ from the kicad-cli netlist. Built on the rung-1 project (R1 is an R_0603 on the 
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import pytest
@@ -268,3 +269,138 @@ def test_without_the_opt_in_the_plan_hash_has_mains_keys_only(rev: Path, monkeyp
     digest = si._plan(rev, sch, None, 5, 15.0, None, None)["plan_hash"]
     assert len(seen) == 1 and set(seen[0]) == MAIN_HASH_KEYS, [sorted(s) for s in seen]
     assert digest == hashlib.sha256(real(seen[0], sort_keys=True).encode()).hexdigest()
+
+
+# --- issue 433: align -------------------------------------------------------------------------
+HEADER = "Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical"  # origin at pad 1; the 0603's is the body centre
+
+
+def _pad1(pcb: Path, ref: str) -> tuple[float, float]:
+    from boardproof import raw_geometry
+
+    (fp,) = raw_geometry.read_footprints(write_layer.load(pcb), {ref})
+    (pad,) = [p for p in fp.pads if p.number == "1"]
+    return pad.at_mm
+
+
+def _crtyd_centre(pcb: Path, ref: str) -> tuple[float, float]:
+    from boardproof import raw_geometry
+
+    fp = _fp(pcb, ref)
+    x, y, a = raw_geometry.at_of(fp, "fp")
+    return raw_geometry.place((x, y), a, si._anchor(fp, "courtyard"))
+
+
+def _swapped_copy(rev: Path, tmp_path: Path, align: str) -> tuple[dict, Path]:
+    """The proposal, and the swap applied by the confirm's own writer on a copy (the header may fail the DRC)."""
+    import shutil
+
+    proposal = si.propose_schematic_import(rev, output_dir=tmp_path / "out2", replace_footprints=True, align=align)
+    assert proposal["status"] == "proposed", proposal
+    plan = si._plan(rev, rev.with_suffix(".kicad_sch"), None, 5, 10.0, None, None, replace_footprints=True, align=align)
+    out = tmp_path / f"{align}.kicad_pcb"
+    shutil.copy(rev, out)
+    si._swap_all(out, plan["swaps"])
+    return proposal, out
+
+
+@pytest.mark.parametrize("align,anchor", [("pad1", _pad1), ("courtyard", _crtyd_centre)])
+def test_align_keeps_the_anchor_where_it_was(rev: Path, tmp_path: Path, align, anchor) -> None:
+    before = anchor(rev, "R1")
+    _edit_sch(rev.parent, _set_footprint("R1", HEADER))
+    proposal, out = _swapped_copy(rev, tmp_path, align)
+    (row,) = proposal["footprints_replaced"]
+    assert row["align"] == align and row["offset"] != [0.0, 0.0], row
+    after = anchor(out, "R1")
+    assert after == pytest.approx(before, abs=1e-5), (before, after)
+    old_at = [float(v) for v in _raw(_fp(rev, "R1"), "at")]
+    new_at = [float(v) for v in _raw(_fp(out, "R1"), "at")]
+    assert new_at[0] - old_at[0] == pytest.approx(row["offset"][0]) and new_at[1] - old_at[1] == pytest.approx(row["offset"][1])
+    assert new_at[2:] == old_at[2:]  # the orientation is kept
+
+
+def test_align_origin_is_the_default_and_moves_pad_1(rev: Path, tmp_path: Path) -> None:
+    before = _pad1(rev, "R1")
+    _edit_sch(rev.parent, _set_footprint("R1", HEADER))
+    proposal, out = _swapped_copy(rev, tmp_path, "origin")
+    assert "offset" not in proposal["footprints_replaced"][0]
+    assert _raw(_fp(out, "R1"), "at") == _raw(_fp(rev, "R1"), "at")
+    assert _pad1(out, "R1") != pytest.approx(before, abs=1e-3)
+
+
+# The 0603's pad 1 sits at (-0.825, 0) in its own frame, the header's at its origin, so the header's (at) must
+# land on the old pad 1: (at) + (lx cos a + ly sin a, -lx sin a + ly cos a), worked out by hand (y points down).
+@pytest.mark.parametrize("angle,move", [(0, (-0.825, 0.0)), (90, (0.0, 0.825)), (30, (-0.714471, 0.4125))])
+def test_align_is_applied_on_a_rotated_footprint(rev: Path, tmp_path: Path, angle, move) -> None:
+    root = write_layer.load(rev)
+    fp = next(n for n in root.children if n.name == "footprint" and si._reference_of(n) == "R1")
+    write_layer.set_number(fp.find("at"), 2, angle)  # pads keep their stored angle: only the footprint frame turns
+    write_layer.save(root, rev)
+    x, y = (float(v) for v in _raw(_fp(rev, "R1"), "at")[:2])
+    _edit_sch(rev.parent, _set_footprint("R1", HEADER))
+    proposal, out = _swapped_copy(rev, tmp_path, "pad1")
+    assert proposal["footprints_replaced"][0]["offset"] == pytest.approx(list(move), abs=1e-6)
+    assert [float(v) for v in _raw(_fp(out, "R1"), "at")[:2]] == pytest.approx([x + move[0], y + move[1]], abs=1e-6)
+
+
+def test_an_npth_numbered_1_is_no_pad_1() -> None:
+    lib = write_layer.load(si.Resolver(Path("."), None).resolve(HEADER)[0])
+    pad1 = next(p for p in lib.children if p.name == "pad" and str(p.values[0]) == "1")
+    write_layer.set_symbol(pad1, 1, "np_thru_hole")
+    with pytest.raises(si.RawGeometryError, match="0 copper pads numbered 1"):
+        si._anchor(lib, "pad1")
+
+
+def test_a_part_without_pad_1_blocks_align_pad1(rev: Path, tmp_path: Path) -> None:
+    _edit_sch(rev.parent, _set_footprint("R1", "MountingHole:MountingHole_3.2mm_M3"))
+    proposal = si.propose_schematic_import(rev, output_dir=tmp_path / "o", replace_footprints=True, align="pad1")
+    assert proposal["status"] == "blocked" and "R1: align=pad1: 0 copper pads numbered 1" in proposal["reason"], proposal
+
+
+def test_a_footprint_without_courtyard_has_no_courtyard_anchor() -> None:
+    lib = write_layer.load(si.Resolver(Path("."), None).resolve(HEADER)[0])
+    lib.children[:] = [c for c in lib.children if c.is_atom or c.find("layer") is None
+                       or str(c.find("layer").values[0]) != "F.CrtYd"]
+    with pytest.raises(si.RawGeometryError, match="no courtyard"):
+        si._anchor(lib, "courtyard")
+
+
+def test_align_needs_replace_footprints_and_a_known_mode(rev: Path, tmp_path: Path) -> None:
+    assert si.propose_schematic_import(rev, align="pad1")["reason"] == "align needs replace_footprints=true"
+    assert "align must be" in si.propose_schematic_import(rev, replace_footprints=True, align="x")["reason"]
+
+
+def test_the_confirm_replans_with_align_and_writes_the_aligned_position(rev: Path, tmp_path: Path) -> None:
+    before = _pad1(rev, "R1")
+    _edit_sch(rev.parent, _set_footprint("R1", HEADER))
+    proposal, result = _swap(rev, tmp_path, replace_footprints=True, align="pad1")
+    assert proposal["status"] == "proposed", proposal
+    assert "changed since the proposal" not in str(result.get("reason")), result  # align is in the token and the plan hash
+    assert result["status"] == "imported", result
+    assert _pad1(tmp_path / "out2" / rev.name, "R1") == pytest.approx(before, abs=1e-5)
+
+
+def test_conflicting_copper_is_found_at_the_aligned_pads(rev: Path, tmp_path: Path) -> None:
+    """Issue 433 item 5: a via on the aligned new pad 2 is listed; with the origin kept it is clear of every pad."""
+    from boardproof import raw_geometry
+    from tests.test_import_conflicting_copper import _node
+
+    _edit_sch(rev.parent, _set_footprint("R1", HEADER))
+    _, out = _swapped_copy(rev, tmp_path, "pad1")
+    (fp,) = raw_geometry.read_footprints(write_layer.load(out), {"R1"})
+    x, y = next(p for p in fp.pads if p.number == "2").at_mm
+    (row,) = si._plan(rev, rev.with_suffix(".kicad_sch"), None, 5, 10.0, None, None, replace_footprints=True, align="pad1")["swaps"]
+    dx, dy = row["offset"]
+    k = 0.8 / math.hypot(dx, dy)  # inside the aligned 1.7 mm pad, on its side away from the unaligned one
+    x, y = x + dx * k, y + dy * k
+    uid = "aaaaaaaa-0433-4000-8000-000000000001"
+    root = write_layer.load(rev)
+    root.children.append(_node("via", _node("at", x, y), _node("size", 0.3), _node("drill", 0.2),
+                               _node("layers", write_layer.string("F.Cu"), write_layer.string("B.Cu")),
+                               _node("net", 0), _node("uuid", write_layer.string(uid))))
+    write_layer.save(root, rev)
+    sch = rev.with_suffix(".kicad_sch")
+    origin = si._plan(rev, sch, None, 5, 10.0, None, None, replace_footprints=True)
+    aligned = si._plan(rev, sch, None, 5, 10.0, None, None, replace_footprints=True, align="pad1")
+    assert si._conflicting_copper(rev, origin["swaps"]) == []
+    assert [c["uuid"] for c in si._conflicting_copper(rev, aligned["swaps"])] == [uid]

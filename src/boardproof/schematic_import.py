@@ -118,6 +118,15 @@ SWAP_SENTENCE = (
     "a netlist pin with no pad or a board pad with a net whose number the library footprint lacks; the confirm "
     "refuses when kicad-cli DRC with --schematic-parity shows a new error or a net with more unconnected items."
 )
+# Issue 433: a new library footprint whose origin sits elsewhere than the old one's would move the part.
+ALIGN_SENTENCE = (
+    "align (only with replace_footprints) picks what stays put: origin (default) keeps the raw (at ...); pad1 moves the "
+    "footprint so the new pad 1 lands where the old pad 1 was; courtyard so the centre of the new F.CrtYd box lands where "
+    "the old one was (raw footprint-local geometry turned by the footprint's angle). With pad1 or courtyard each "
+    "footprints_replaced entry gives align and offset [dx, dy] in mm, the move of the (at ...); a footprint with no "
+    "single copper pad 1, or with no readable courtyard, blocks the proposal, naming it. The conflicting_copper list and the "
+    "net check use the aligned position."
+)
 # Issue 431: the opt-in removal of the copper a swap would leave across the pads.
 COPPER_SENTENCE = (
     "remove_conflicting_copper=true (only with replace_footprints; default false) lists in conflicting_copper every "
@@ -1214,6 +1223,7 @@ def _plan_board(
     replace_footprints: bool = False,
     replace_locked: bool = False,
     remove_conflicting_copper: bool = False,
+    align: str = "origin",
 ) -> dict:
     netlist, raw, nodes = _load_netlist(sch_path, netlist_exporter)
     tree = _check_schematic(sch_path, netlist, raw, nodes)
@@ -1276,7 +1286,7 @@ def _plan_board(
     # one (board_netlist_updater.cpp, the FP_BOARD_ONLY check in the unused-footprint deletion)
     board_only = {_reference_of(n) for n in root.children if n.name == "footprint" and _is_board_only(n)}
     orphans = sorted(present - set(components) - board_only, key=_natural_key)
-    swaps = _swap_plan(pcb_path, mismatches, resolver, nodes, replace_locked, pads) if replace_footprints else []
+    swaps = _swap_plan(pcb_path, mismatches, resolver, nodes, replace_locked, pads, align) if replace_footprints else []
     renetted = []
     for (ref, pad), board_nets in sorted(pads.items(), key=lambda kv: (_natural_key(kv[0][0]), kv[0][1])):
         if ref not in components or ref not in present:
@@ -1297,6 +1307,8 @@ def _plan_board(
     removable, blocked_stale = _stale_net_evidence(pcb_path, stale, leaving) if stale else ({}, {})
     _check_net_reconciliation(root, nets, pin_net, pads, present, components, renetted, blocked_stale)
     hashed: dict[str, Any] = {"swaps": [(w["reference"], w["schematic"], w["file_sha256"]) for w in swaps]} if replace_footprints else {}
+    if align != "origin":  # no new key for the default: the plan hash stays as before
+        hashed["align"] = align
     conflicting = _conflicting_copper(pcb_path, swaps) if remove_conflicting_copper else []
     if remove_conflicting_copper:
         hashed["conflicting_copper"] = sorted(c["uuid"] for c in conflicting)
@@ -1337,6 +1349,7 @@ def _plan_board(
         "plan_hash": digest,
         "replace_footprints": replace_footprints,
         "remove_conflicting_copper": remove_conflicting_copper,
+        "align": align,
         "conflicting_copper": conflicting,
         "symbol_fields": symbol_fields,
         "fab_text": fab_text,
@@ -1352,7 +1365,7 @@ def _copper_pad(pad: Any) -> bool:
 
 def _swap_plan(
     pcb_path: Path, mismatches: list[dict], resolver: Resolver, nodes: set[tuple[str, str]], replace_locked: bool,
-    board_pads: dict[tuple[str, str], set[str]],
+    board_pads: dict[tuple[str, str], set[str]], align: str = "origin",
 ) -> list[dict]:
     """The footprint swaps of ``replace_footprints`` (issue 348), one per mismatch, or ``_Blocked`` naming
     every one that cannot be proven: an unresolved library id, a footprint that is locked (without
@@ -1397,10 +1410,50 @@ def _swap_plan(
             for n in sorted({str(p.values[0]) for p in pads if _copper_pad(p)} - pins)
         ]
         refused += [f"{ref}: netlist pin {n} has no pad in {m['schematic']}" for n in sorted(pins - numbers)]
-        swaps.append({**m, "source": source, "file": str(f), "file_sha256": _sha256(f)})
+        spec = {**m, "source": source, "file": str(f), "file_sha256": _sha256(f)}
+        if align != "origin":
+            try:
+                spec["offset"] = _align_offset(fps[0], lib, align)
+            except RawGeometryError as exc:
+                refused.append(f"{ref}: align={align}: {exc}")
+                continue
+        swaps.append(spec)
     if refused:
         raise _Blocked("footprint swap refused, nothing was planned: " + "; ".join(refused))
     return swaps
+
+
+def _anchor(fp: Any, align: str) -> tuple[float, float]:
+    """The footprint-local point ``align`` keeps in place, from raw tokens: pad 1's (at x y) (a pad's position is
+    stored footprint-local, only its angle board-absolute) or the centre of the F.CrtYd centre-line box."""
+    if align == "pad1":  # a hole is no pin: only a copper pad numbered 1 counts
+        ones = [p for p in fp.children if not p.is_atom and p.name == "pad" and p.values and str(p.values[0]) == "1"
+                and _copper_pad(p)]
+        if len(ones) != 1:
+            raise RawGeometryError(f"{len(ones)} copper pads numbered 1, need exactly one")
+        x, y, _ = raw_geometry.at_of(ones[0], "pad 1")
+        return x, y
+    pts = raw_geometry.courtyard_extent(fp)
+    if not pts:
+        raise RawGeometryError("no courtyard (F.CrtYd)")
+    return (min(p[0] for p in pts) + max(p[0] for p in pts)) / 2, (min(p[1] for p in pts) + max(p[1] for p in pts)) / 2
+
+
+def _align_offset(fp: Any, lib: Any, align: str) -> list[float]:
+    """The board move of the (at ...) that keeps ``align``'s anchor in place: the local difference, old minus new,
+    turned by the footprint's angle (KiCad's rotation, ``raw_geometry.place``). Only front-side footprints swap."""
+    _, _, angle = raw_geometry.at_of(fp, "footprint")
+    (ox, oy), (nx, ny) = _anchor(fp, align), _anchor(lib, align)
+    dx, dy = raw_geometry.place((0.0, 0.0), angle, (ox - nx, oy - ny))
+    return [round(dx, 6), round(dy, 6)]
+
+
+def _shift_at(fp: Any, spec: dict) -> None:
+    off = spec.get("offset")
+    if off:
+        at = fp.find("at")
+        write_layer.set_number(at, 0, round(float(at.values[0]) + off[0], 6))
+        write_layer.set_number(at, 1, round(float(at.values[1]) + off[1], 6))
 
 
 _COPPER_ITEMS = ("segment", "arc", "via")
@@ -1593,7 +1646,8 @@ def _swap_listing(plan: dict) -> dict:
     """``footprints_replaced`` only when the plan asked for swaps (no new key without the opt-in)."""
     if not plan.get("replace_footprints"):
         return {}
-    rows = [{k: w[k] for k in ("reference", "board", "schematic", "source")} for w in plan["swaps"]]
+    rows = [{**{k: w[k] for k in ("reference", "board", "schematic", "source")},
+             **({"align": plan["align"], "offset": w["offset"]} if "offset" in w else {})} for w in plan["swaps"]]
     out = output_detail.listing("footprints_replaced", rows, True)
     if plan.get("remove_conflicting_copper"):  # issue 431: always full, the caller decides on it
         out.update(output_detail.listing("conflicting_copper", plan["conflicting_copper"], True))
@@ -1642,6 +1696,7 @@ def propose_schematic_import(
     replace_footprints: bool = False,
     replace_locked: bool = False,
     remove_conflicting_copper: bool = False,
+    align: str = "origin",
 ) -> dict:
     """Dry run. Exports the kicad-cli netlist (to a temp file), resolves every
     footprint, plans the staging grid and the nets. Writes nothing. With any
@@ -1663,7 +1718,13 @@ def propose_schematic_import(
         return {"status": "error", "reason": "replace_locked needs replace_footprints=true"}
     if remove_conflicting_copper and not replace_footprints:
         return {"status": "error", "reason": "remove_conflicting_copper needs replace_footprints=true"}
-    swap: dict[str, bool] = {"replace_footprints": True, "replace_locked": replace_locked} if replace_footprints else {}
+    if align not in ("origin", "pad1", "courtyard"):
+        return {"status": "error", "reason": f"align must be origin, pad1 or courtyard, not {align!r}"}
+    if align != "origin" and not replace_footprints:
+        return {"status": "error", "reason": "align needs replace_footprints=true"}
+    swap: dict[str, Any] = {"replace_footprints": True, "replace_locked": replace_locked} if replace_footprints else {}
+    if align != "origin":  # no new key without the opt-in
+        swap["align"] = align
     if remove_conflicting_copper:  # no new key without the opt-in: the plan hash stays as before
         swap["remove_conflicting_copper"] = True
     out_dir = Path(output_dir) if output_dir else _default_output_dir(src)
@@ -1914,7 +1975,7 @@ def _build_inner(
     plan = _plan(
         tmp_pcb, tmp_sch, entry["staging_origin"], entry["columns"], entry["spacing"],
         footprint_dirs, netlist_exporter,
-        **{k: entry[k] for k in ("replace_footprints", "replace_locked", "remove_conflicting_copper") if k in entry},
+        **{k: entry[k] for k in ("replace_footprints", "replace_locked", "remove_conflicting_copper", "align") if k in entry},
     )
     if plan["unresolved"]:
         raise checkpoint.Failed("error", _unresolved_reason(plan["unresolved"]), unresolved=plan["unresolved"])
@@ -2526,6 +2587,7 @@ def _swap_footprint(fp: Any, spec: dict, lib: Any) -> None:
     from boardproof import footprint_library_diff as fld
     from boardproof import footprint_library_update as flu
 
+    _shift_at(fp, spec)  # issue 433: the aligned (at ...); every later step reads it from here
     at = fp.find("at")
     pos = (float(at.values[0]), float(at.values[1]))
     frame = float(at.values[2]) if len(at.values) > 2 else 0.0
@@ -2600,8 +2662,10 @@ def _swap_all(pcb: Path, swaps: list[dict], gone: set[str] | None = None) -> dic
         fps = [n for n in root.children if n.name == "footprint" and _reference_of(n) == ref]
         if len(fps) != 1:
             raise checkpoint.Failed("error", f"{ref}: held by {len(fps)} footprints, nothing was written")
-        out["facts"][ref] = facts[ref]
-        out["kept"][ref] = {"raw": _raw_tokens(fps[0]), "schematic": spec["schematic"], "pads": _lib_pads(spec["file"])}
+        expected = copy.deepcopy(fps[0])
+        _shift_at(expected, spec)  # the self-checks compare against the aligned (at ...)
+        out["facts"][ref] = {**facts[ref], "at": [float(v) for v in expected.find("at").values[:2]]}
+        out["kept"][ref] = {"raw": _raw_tokens(expected), "schematic": spec["schematic"], "pads": _lib_pads(spec["file"])}
         _swap_footprint(fps[0], spec, write_layer.load(spec["file"]))
     if gone:
         _drop_copper(root, gone)

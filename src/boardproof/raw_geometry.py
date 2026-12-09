@@ -742,6 +742,24 @@ class BoardOutline:
 _SHAPES = ("line", "arc", "circle", "rect", "poly", "curve")
 
 
+def courtyard_extent(footprint: Any, layer: str = "F.CrtYd") -> list[Point]:
+    """Points whose box is the footprint's courtyard on ``layer``, in the footprint's own frame from the raw
+    ``fp_*`` shapes, centre lines only (stroke width ignored). Empty when there is none; RawGeometryError for an
+    item on that layer that is no shape or an arc that cannot be read (issue 433)."""
+    points: list[Point] = []
+    for node in footprint.children:
+        lay = None if node.is_atom else node.find("layer")
+        if lay is None or not lay.values or str(lay.values[0]) != layer or not (node.name or "").startswith("fp_"):
+            continue
+        if node.name[3:] not in _SHAPES:
+            raise RawGeometryError(f"{node.name} on {layer} is not a shape")
+        found = extent(_outline_item(node, "fp_", None, (0.0, 0.0), 0.0))
+        if found is None:
+            raise RawGeometryError(f"a collinear arc on {layer}")
+        points += found
+    return points
+
+
 def _on_edge_cuts(node: Any) -> bool:
     layer = node.find("layer")
     return layer is not None and bool(layer.values) and layer.values[0] == "Edge.Cuts"

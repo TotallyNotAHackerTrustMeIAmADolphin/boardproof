@@ -128,6 +128,8 @@ The server (`server.py`) starts with 23 tools and keeps 179 more in ten lazy too
 
 ## Known facts and gotchas
 
+- **The footprint swap's `align=courtyard` anchor is the box of the F.CrtYd centre lines, stroke width ignored (coordinator decision 2026-12-09, issue 433).** `raw_geometry.courtyard_extent` reads it from the raw `fp_*` shapes in the footprint's own frame; old and new footprint use the same rule, so the offset is consistent.
+
 - **Until issue 417, `check_footprint_silk` mirrored pads at angles that are not multiples of 90 degrees.** `footprint_silk._Pad` turned the pad (and its drill offset) by the stored angle with the wrong sign; KiCad turns counterclockwise on screen with y down (`kicad-cli fp export svg` draws a 2 x 0.5 mm pad at 30 degrees toward +x, -y). A 90 degree drill offset pointed to +y instead of -y.
 
 - **A custom rule that asks more than the count uses makes the under-width count incomplete (issue 388).** When a `.kicad_dru` rule of a type the count compares (`track_width`, `clearance`, `via_diameter`, `via_drill`, `hole_size`; derived from `rung_backends._RULE_KINDS`) may match a board net (the #377 may-match test) and its `min` is larger than the net-class or board minimum (for vias the smaller of via and micro via), `under_width_check` carries `incomplete: true` and `incomplete_rules` (names), and the run report carries `under_width_incomplete_rules` (deduplicated over attempts). The count is not recomputed per rule, and the attempt's status is unchanged.
