@@ -78,7 +78,7 @@ def test_the_drill_offset_moves_the_copper() -> None:
     '(pad "1" smd trapezoid (at 0 0) (size 2 1) (rect_delta 0.2 0) (layers "F.Cu"))',
     '(pad "1" smd roundrect (at 0 0) (size 2 1) (chamfer_ratio 0.2) (chamfer top_left) (layers "F.Cu"))',
     '(pad "1" smd roundrect (at 0 0) (size 2 1) (chamfer top_left) (layers "F.Cu"))',
-    '(pad "1" np_thru_hole circle (at 0 0) (size 2 2) (drill 1) (layers "*.Cu"))',
+    '(pad "1" np_thru_hole circle (at 0 0) (size 1 1) (drill 1) (layers "*.Cu"))',  # no ring: KiCad flashes no copper
     '(pad "1" thru_hole circle (at 0 0) (size 2 2) (drill 1) (layers "*.Cu") (remove_unused_layers yes))',
     '(pad "1" smd rect (at 0 0) (size 2 1) (layers "*In.Cu"))',
     '(pad "1" thru_hole roundrect (at 0 0) (size 2 1) (drill 0.4) (layers "*.Cu") '
@@ -127,3 +127,9 @@ def test_the_roundrect_ratio_is_capped_at_one_half() -> None:
     # rratio 0.8 is read as 0.5 (an oval-ended 2 x 1): (0.95, 0) is on it; an uncapped 0.8 radius would leave it off
     p = smd("roundrect", extra="(roundrect_rratio 0.8)")
     assert raw_geometry.pad_covers(p, "F.Cu", (100.95, 50.0)) is True
+
+
+def test_an_npth_pad_with_an_annular_ring_has_copper() -> None:
+    # KiCad PAD::IsOnCopperLayer: an NPTH circle larger than its drill keeps an annular ring (issue 423).
+    p = pad('(pad "1" np_thru_hole circle (at 0 0) (size 2 2) (drill 1) (layers "*.Cu"))')
+    assert raw_geometry.pad_covers(p, "F.Cu", (100.1, 50.1)) is True

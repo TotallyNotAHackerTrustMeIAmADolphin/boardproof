@@ -49,6 +49,8 @@ def test_build_registers_expected_tools():
         "diagnose_placement_congestion",
         "propose_dangling_copper_removal",
         "confirm_dangling_copper_removal",
+        "propose_via_reduction",
+        "confirm_via_reduction",
         "propose_via_fill_moves",
         "confirm_via_fill_moves",
         "propose_track_cleanup",
