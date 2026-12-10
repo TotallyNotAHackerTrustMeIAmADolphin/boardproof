@@ -6,10 +6,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OLD = "has not yet produced a board that passes the acceptance gate"
+# issue 439: follows CLAUDE.md's current sentence (protocol 8 batch results); CLAUDE.md is the owner's text
 NEW = (
     "**Rung 1 has boards with `PASS (necked)` from the gate (official batches under protocol 6: Freerouting 5 of 5; "
-    "a PASS with forced necks, counted and labelled, never a plain PASS). No plain PASS exists yet, and the rung-1 "
-    "board changed afterwards (protocols 7 and 8) and has no official batch under the current protocol.**"
+    "a PASS with forced necks, counted and labelled, never a plain PASS). No rung has been passed with a plain PASS. "
+    "The rung-1 board changed afterwards (protocols 7 and 8). The official batches under the current protocol 8 "
+    "scored KRT 0 of 5 and Freerouting 0 of 5, with no `PASS (necked)`. Three KRT attempts got a `verify_board` PASS "
+    "but failed the rung on vias delivered below the requested Power class (docs/TESTING.md).**"
 )
 
 

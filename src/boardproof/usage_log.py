@@ -64,6 +64,9 @@ RESULT_WORDS = frozenset(
      "free",
      # issue 384: confirm_zone_refill's success word; a fixed literal
      "refilled",
+     # issue 439: fixed literals of confirm_decoupling_placement (placed, missing), the pour step
+     # (stored, no_zones), the silkscreen trim (trimmed) and the via reduction (reduced, kept, skipped)
+     "placed", "missing", "stored", "no_zones", "trimmed", "reduced", "kept", "skipped",
      "below_fab_floor", "blocked", "board_rule_unspecified", "built", "complete", "confirmed",
      "connected", "created", "disconnected", "error", "errors", "fail", "failed", "failure",
      "imported", "incomplete", "invalid_params", "known", "loaded", "match",

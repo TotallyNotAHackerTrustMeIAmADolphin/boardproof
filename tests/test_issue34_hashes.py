@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import re
-import subprocess
 from pathlib import Path
+
+from tests._hermetic_git import run_git
 
 ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / "docs" / "research-issue34-comparison.md"
@@ -22,7 +23,7 @@ def _rows() -> list[tuple[str, str, str]]:
 
 
 def _blob_sha(rev: str, path: str) -> str:
-    blob = subprocess.run(["git", "show", f"{rev}:{path}"], cwd=ROOT, capture_output=True, check=True).stdout
+    blob = run_git("show", f"{rev}:{path}", cwd=ROOT).stdout
     return hashlib.sha256(blob).hexdigest()
 
 

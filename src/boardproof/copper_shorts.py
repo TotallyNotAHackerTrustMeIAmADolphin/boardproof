@@ -35,7 +35,7 @@ NOT_CHECKED = [
     "Hole clearance (KiCad's hole_clearance: copper against a drilled hole) is not checked.",
     f"Arcs are measured as chords within {ARC_SAGITTA_MM} mm of the arc.",
     "A via is copper on every layer of its (layers a b) span; unused-layer removal on vias is not read.",
-    "Not a DRC and not a verify_board verdict; only a verify_board PASS may call a board routed or done.",
+    "Not a DRC and not a verify_board verdict; only a verify_board PASS certifies a board.",
 ]
 
 
@@ -281,7 +281,7 @@ def find_copper_shorts(pcb_path: str | Path, nets: list[str] | None = None, deta
         "parameters": {"search_margin_mm": margin, "arc_sagitta_mm": ARC_SAGITTA_MM},
         "not_checked": NOT_CHECKED,
         "note": ("Read-only; coordinates are the stored page frame in mm. This is not a DRC and not a verify_board "
-                 "verdict: a board is routed or done only on a verify_board PASS."),
+                 "verdict: only a verify_board PASS certifies a board."),
     }
     if status == "findings" and reasons:
         result["status_note"] = "findings are listed; the coverage is incomplete (see incomplete_reasons)"

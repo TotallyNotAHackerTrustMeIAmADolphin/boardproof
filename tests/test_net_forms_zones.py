@@ -41,11 +41,16 @@ def test_stored_fill_reads_the_zone_net(root, monkeypatch) -> None:
     assert [z["net"] for z in fill["zones"]] == ["GND"]
 
 
-def test_stored_fill_with_an_unknown_net_declaration_is_unreadable(monkeypatch) -> None:
+def test_stored_fill_with_an_unknown_net_declaration_still_reads_the_zone(monkeypatch) -> None:
+    # Issue 56 (a3103ad), issue 439: an unreadable net table no longer makes the fill "unreadable"; the net is
+    # only the zone's label here (zones are matched by uuid), read from the zone's own (net "GND") name form,
+    # else "?". The fill still needs a stored_fill_comparison "matches" against a proven refill and the nets
+    # are graded by kicad-cli, so this report never helps a PASS on its own.
     root = write_layer.load(KICAD10)
     root.insert(0, SExp.list("net", 1, 2, 3))
     monkeypatch.setattr(verify_board.write_layer, "load", lambda _p: root)
-    assert verify_board.stored_fill_report(KICAD10)["status"] == "unreadable"
+    report = verify_board.stored_fill_report(KICAD10)
+    assert report["status"] == "present" and [z["net"] for z in report["zones"]] == ["GND"], report
 
 
 def test_isolation_pour_reports_the_zone_net(root) -> None:
