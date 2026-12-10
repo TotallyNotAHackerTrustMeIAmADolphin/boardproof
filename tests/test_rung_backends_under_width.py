@@ -486,6 +486,8 @@ def test_every_real_backend_is_built_behind_the_one_check(name):
     from boardproof import rung_backends
 
     backend = rung_backends.make_backend(name)
+    assert getattr(backend, "fill_stored", False) is True  # issue 56 part B: outermost, after the check
+    backend = backend.__wrapped__
     assert getattr(backend, "under_width_checked", False) is True
     assert backend.__wrapped__.__qualname__ == f"{name}_backend.<locals>.run"
 

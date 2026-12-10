@@ -96,7 +96,7 @@ def test_fixture_3_a_zone_moved_without_a_refill_is_stale(tmp_path: Path) -> Non
     zone = result["stored_fill"]["zones"][0]
     assert "zones" not in _comparison(result)  # one zone list only (issue 391)
     assert any("F.Cu" in d for d in zone["differences"])
-    stale = [n for n in result["notes"] if "is stale" in n]
+    stale = [n for n in result["stored_fill"]["findings"] if "is stale" in n]  # issue 56: a finding
     assert len(stale) == 1 and stale[0].startswith("stored fill:")
 
 
@@ -112,16 +112,50 @@ def test_fixture_2_a_stored_empty_fill_is_none_and_needs_no_refill() -> None:
     assert _comparison(result)["status"] == "partly_compared"  # nothing stored to compare
 
 
-def test_stale_never_changes_the_verdict(tmp_path: Path) -> None:
+
+
+def test_issue56_a_stale_stored_fill_fails_with_a_finding_per_zone(tmp_path: Path) -> None:
     good = _grade(_copy(OBSTACLE, tmp_path / "good"))
     pcb = _copy(OBSTACLE, tmp_path / "stale")
     _move_outline(pcb, 1.0)
     stale = _grade(pcb)
 
-    assert _comparison(stale)["status"] == "stale"
-    for key in ("verdict", "incomplete_reasons", "violations", "unconnected"):
-        assert stale[key] == good[key], key
-    assert "never changes the verdict" in _comparison(stale)["verdict_effect"]
+    assert good["stored_fill"]["findings"] == []
+    assert good["verdict"] != "FAIL"
+    assert stale["verdict"] == "FAIL"
+    findings = stale["stored_fill"]["findings"]
+    assert len(findings) == 1 and "is stale" in findings[0]
+    assert "FAIL" in _comparison(stale)["verdict_effect"]
+    assert "stored fill" in stale["scope"]
+
+
+def test_issue56_f2_a_missing_stored_fill_fails() -> None:
+    result = gate.verify_board(
+        next(R1FR.glob("*.kicad_pcb")), parity="not_applicable", parity_reason="fixture", drc=_drc,
+        refill=gate.kicad_refill_in_place,
+    )
+    assert result["verdict"] == "FAIL"
+    assert len(result["stored_fill"]["findings"]) == 1
+
+
+def test_issue56_a_board_that_cannot_be_compared_is_never_pass(tmp_path: Path, monkeypatch) -> None:
+    pcb = _copy(OBSTACLE, tmp_path)
+
+    def broken(_path):
+        raise OSError("refill unavailable")
+
+    monkeypatch.setattr(gate, "_current_rules", lambda *_a: {"dru_sha256": "x"})
+    result = gate.verify_board(
+        pcb, parity="not_applicable", parity_reason="fixture", drc=_drc, refill=broken,
+        baseline={"dru_sha256": "x"},
+    )
+    assert result["verdict"] == "INCOMPLETE"
+    assert any("could not be compared" in r for r in result["incomplete_reasons"])
+    good = gate.verify_board(
+        pcb, parity="not_applicable", parity_reason="fixture", drc=_drc,
+        refill=gate.kicad_refill_in_place, baseline={"dru_sha256": "x"},
+    )
+    assert good["verdict"] == "PASS"
 
 
 # --- the tolerance, inside and outside ---------------------------------------------------------
@@ -236,13 +270,21 @@ SQUARE = "(xy 0 0) (xy 10 0) (xy 10 10) (xy 0 10)"
 
 
 def test_f1_a_zone_filled_on_one_of_two_layers_is_partial_never_matches() -> None:
+    """Partial only when the refill has fill on the layer the file left empty (issue 56 review)."""
     zone = _z(_fp(SQUARE))
-    result = gate.compare_zone_fill(zone, _z(_fp(SQUARE)), ["F.Cu", "B.Cu"])
+    result = gate.compare_zone_fill(zone, _z(_fp(SQUARE) + " " + _fp(SQUARE, "B.Cu")), ["F.Cu", "B.Cu"])
     assert result["comparison"] == "partial"
 
 
-def test_f1_partial_through_the_write_layer(tmp_path: Path) -> None:
-    """A two-layer zone (layers F.Cu B.Cu) with fill stored on F.Cu only, refill as stored."""
+def test_f1_a_side_the_refill_leaves_empty_too_matches() -> None:
+    """Issue 56 review: one side of a two-layer zone fully blocked is empty in KiCad's refill too."""
+    result = gate.compare_zone_fill(_z(_fp(SQUARE)), _z(_fp(SQUARE)), ["F.Cu", "B.Cu"])
+    assert result["comparison"] == "matches"
+
+
+def test_f1_one_empty_side_through_the_write_layer_matches_its_refill(tmp_path: Path) -> None:
+    """A two-layer zone (layers F.Cu B.Cu) with fill stored on F.Cu only, refill as stored: the
+    empty B.Cu side is empty in the refill too, so it matches and is no finding (issue 56 review)."""
     pcb = _copy(OBSTACLE, tmp_path)
     root = write_layer.load(pcb)
     zone = root.find("zone")
@@ -259,8 +301,9 @@ def test_f1_partial_through_the_write_layer(tmp_path: Path) -> None:
     result = gate.verify_board(
         pcb, parity="not_applicable", parity_reason="fixture", drc=_drc, refill=keep
     )
-    assert _states(result) == ["partial"]
-    assert _comparison(result)["status"] == "partly_compared"
+    assert _states(result) == ["matches"]
+    assert _comparison(result)["status"] == "matches"
+    assert not [f for f in result.get("stored_fill", {}).get("findings", [])]
 
 
 def test_f2_a_refill_that_drops_a_stored_layer_is_stale(tmp_path: Path) -> None:
@@ -382,5 +425,8 @@ def test_f7_a_refill_timeout_is_not_compared_and_the_verdict_is_unchanged(tmp_pa
     slow = _grade(_copy(OBSTACLE, tmp_path / "slow"))
     assert _comparison(slow)["status"] == "not_compared"
     assert "timed out" in _comparison(slow)["reason"]
-    for key in ("verdict", "incomplete_reasons", "violations", "unconnected"):
+    for key in ("violations", "unconnected"):
         assert slow[key] == good[key], key
+    # issue 56: not compared is an incomplete reason, never a PASS
+    assert slow["verdict"] == "INCOMPLETE"
+    assert any("could not be compared" in r and "timed out" in r for r in slow["incomplete_reasons"])

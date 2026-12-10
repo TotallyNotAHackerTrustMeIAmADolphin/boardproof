@@ -1711,3 +1711,39 @@ def _carry_over(
             "Call verify_board on output_pcb for a verdict bound to the file."
         ),
     }
+
+
+def store_refilled_fill(pcb_path: str | Path, *, fill: Callable[[Path], Any] | None = None) -> dict:
+    """Store KiCad's refilled zone fill IN PLACE in ``pcb_path`` (issue 56, part B: a ladder run's
+    delivered board carries the fill verify_board compares with a fresh refill).
+
+    Reuses the zone refill step (issue 384): a scratch copy is refilled and saved by kicad-cli, and
+    only the ``filled_polygon`` nodes (and the fill flag) of each copper zone are spliced into a copy
+    of the board through the write layer. Self-check before the board is replaced: the copy without
+    fill equals the board without fill, and its stored fill ``matches`` a second fresh refill for
+    every zone (``filled_in_file`` true). Any failure returns ``ok: false`` (``write_not_verified``
+    when the self-check fired) and leaves the board untouched. A board without copper zones is left
+    as it is. ``fill`` is a test seam of this Python function only."""
+    from boardproof import checkpoint, zone_refill  # lazy, as the other late imports here
+
+    fill = fill or gate.kicad_refill_in_place
+    src = Path(pcb_path)
+    try:
+        if not zone_refill._zone_uuids(write_layer.load(src)):
+            return {"ok": True, "status": "no_zones", "zones": {}}
+        with tempfile.TemporaryDirectory(prefix="boardproof-store-fill-") as tmp:
+            revision = zone_refill._write(src, Path(tmp) / "revision", fill)
+            checked = zone_refill._verify(src, revision, fill)
+            expected = write_layer.serialise(write_layer.load(revision), compact=True)
+
+            def same_as_verified(written: Path) -> None:
+                if write_layer.serialise(write_layer.load(written), compact=True) != expected:
+                    raise checkpoint.NotVerified("the board written differs from the verified revision")
+
+            write_layer.save(write_layer.load(revision), src, verify=same_as_verified)
+    except checkpoint.NotVerified as exc:
+        return {"ok": False, "code": checkpoint.WRITE_NOT_VERIFIED, "reason": exc.reason,
+                "mismatches": exc.mismatches}
+    except Exception as exc:  # noqa: BLE001 - a failed refill or write is reported, the board untouched
+        return {"ok": False, "code": "fill_not_stored", "reason": f"{type(exc).__name__}: {exc}"[:1000]}
+    return {"ok": True, "status": "stored", "zones": checked["zones"]}

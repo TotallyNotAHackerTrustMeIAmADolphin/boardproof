@@ -1244,6 +1244,31 @@ def with_under_width_check(backend: rung_runner.Backend) -> rung_runner.Backend:
     return run
 
 
+def with_stored_fill(backend: rung_runner.Backend, store: Callable[[Path], dict] | None = None) -> rung_runner.Backend:
+    """Protocol 9 (issue 56, part B): after the router, KiCad's refilled zone fill is stored in the
+    delivered board (``pour_step.store_refilled_fill``), so verify_board's stored-fill check grades
+    the copper a reader of the file sees. The input stays outline-only (``_pour_problem``); the
+    store runs only on the router's output. A store that fails turns an ``ok`` attempt into a
+    failure (``fill-not-stored``): unknown is never evidence of a stored fill. ``store`` is a test
+    seam of this Python function only."""
+
+    def run(board: Path, params: dict, timeout_s: float, log: Path) -> dict:
+        outcome = backend(board, params, timeout_s, log)
+        if not isinstance(outcome, dict) or outcome.get("status", "ok") != "ok" or not Path(board).exists():
+            return outcome
+        from boardproof import pour_step
+
+        stored = (store or pour_step.store_refilled_fill)(Path(board))
+        facts = {**(outcome["facts"] if isinstance(outcome.get("facts"), dict) else {}), "fill_store": stored}
+        if not stored.get("ok"):
+            return {**outcome, "status": "failure", "cause": "fill-not-stored", "facts": facts}
+        return {**outcome, "facts": facts}
+
+    run.__wrapped__ = backend  # type: ignore[attr-defined]
+    run.fill_stored = True  # type: ignore[attr-defined]
+    return run
+
+
 _BACKEND_FACTORIES: dict[str, Callable[[], rung_runner.Backend]] = {
     "krt": krt_backend,
     "freerouting": freerouting_backend,
@@ -1251,8 +1276,8 @@ _BACKEND_FACTORIES: dict[str, Callable[[], rung_runner.Backend]] = {
 
 
 def make_backend(backend_name: str) -> Callable[..., dict]:
-    """A real backend, always behind the shared under-width check."""
+    """A real backend, always behind the shared under-width check, its fill stored after it."""
     factory = _BACKEND_FACTORIES.get(backend_name)
     if factory is None:
         raise ValueError(f"unknown backend {backend_name!r}")
-    return with_under_width_check(factory())
+    return with_stored_fill(with_under_width_check(factory()))

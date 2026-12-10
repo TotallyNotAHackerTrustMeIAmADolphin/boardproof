@@ -128,7 +128,7 @@ SEAMS_ENFORCED = True
 CAUSE_TAGS = (
     "delivered-below-requested", "unconnected-nets",
     "router-timeout", "router-failure", "budget-exceeded", "rules-conflict", "input-floor",
-    "invariant-violated", "input-refused",
+    "invariant-violated", "input-refused", "fill-not-stored",
 )
 
 # The label of a PASS that carries forced necks (policies.necked_pad_entry.label, build ticket 109).

@@ -305,6 +305,10 @@ def test_routing_proceeds_on_the_poured_revision_and_welds_the_pending_pad(real_
     args = krt.build_route_args(pcb, out / NAME, nets=("*",), pour_info=pour_info)
     run = krt.run_router_script("route.py", args, output_pcb=out / NAME, original_pcb=pcb, timeout=180)
     assert run["exit_code"] == 0
+    # issue 56: the gate grades the stored fill, so the routed copy stores it first (as protocol 9 does)
+    from boardproof import pour_step
+
+    assert pour_step.store_refilled_fill(out / NAME)["ok"] is True
     graded = gate.verify_board(out / NAME, baseline=real_pour["baseline"], **PARITY)
     assert graded["unconnected"] == []
     assert graded["verdict"] == "PASS"

@@ -154,19 +154,16 @@ def test_protocols_5_and_6_are_history_with_their_official_slot_filled(tmp_path,
         assert result["batches_with_pass"] == (1 if row["autonomous_pass"] else 0)
 
 
-def test_protocol_8_slots_rung_1_filled_rung_2_empty_and_older_protocols_beside_them(tmp_path):
-    """Protocol 8's rung-1 batches (2026-12-08, both backends) are committed history and fill the
-    current slot; rung 2's slots are still empty. The older official batches are listed as other
-    protocols, never pooled. Protocol 7 never had a batch."""
-    assert rung_runner.PROTOCOL_VERSION == "8"
-    assert not [r for r in history_rows() if r["protocol_version"] == "7"]
+def test_protocol_9_slots_are_empty_and_older_protocols_stand_beside_them(tmp_path):
+    """Protocol 9 (issue 56: stored fill graded and stored) starts a fresh count: no slot is filled,
+    and the official batches of protocol 8 (rung 1, both backends, 0 of 5) and older are listed as
+    other protocols, never pooled. Protocol 7 never had a batch."""
+    assert rung_runner.PROTOCOL_VERSION == "9"
+    assert not [r for r in history_rows() if r["protocol_version"] in ("7", "9")]
     for backend in ("krt", "freerouting"):
         one = rung_runner.rung_result(tmp_path / "runs", 1, backend)
-        assert one["reported"] is not None and one["reported"]["protocol_version"] == "8"
-        # the measured outcome (0 of 5, no necked pass) is pinned, so a hand-merge cannot flip it
-        assert (one["reported"]["passed"], one["reported"].get("passed_necked", 0), one["reported"]["planned"]) == (0, 0, 5)
-        assert one["batches_with_pass"] == 0
-        assert {"5", "6"} <= {b["protocol_version"] for b in one["other_protocol_batches"]}
+        assert one["reported"] is None and one["batches_with_pass"] == 0
+        assert {"5", "6", "8"} <= {b["protocol_version"] for b in one["other_protocol_batches"]}
         two = rung_runner.rung_result(tmp_path / "runs", 2, backend)
         assert two["status"] in ("NOT_RUN", "UNAVAILABLE", "REFUSED")
         assert two["reported"] is None and two["batches_with_pass"] == 0

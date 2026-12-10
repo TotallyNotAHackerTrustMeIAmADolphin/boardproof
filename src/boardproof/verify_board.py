@@ -751,19 +751,25 @@ def _sheet_load_problems(tree: Any, timeout: float | None = None) -> list[str]:
 
 # --- the stored fill of the original file ------------------------------------------
 #
-# The gate refills every zone in a scratch copy, so its verdict is about the board as KiCad
-# fills it (property A). The fill stored in the original file (property B) is another fact:
-# a board can PASS with zero stored fill copper, and a tool that reads the file without
-# refilling (a viewer, an export from the stored fill) sees no pour. This block only
-# reports it, from the raw S-expression; it never changes the verdict.
+# The gate refills every zone in a scratch copy and grades the board as KiCad fills it
+# (property A). The fill stored in the original file (property B) is graded too (issue 56): a
+# tool that reads the file without refilling (a viewer, an export from the stored fill) sees
+# only the stored copper. This block reads it from the raw S-expression; a missing or stale
+# stored fill is a finding (FAIL), a fill that could not be compared an incomplete reason.
 
 STORED_FILL_SCOPE = (
-    "The verdict grades the board after kicad-cli refilled every zone in a scratch copy; it says "
-    "nothing about the fill stored in the file, and a PASS does not mean the stored fill is "
-    "correct. stored_fill reports whether the file itself carries fill copper on each intended "
+    "The verdict grades the board after kicad-cli refilled every zone in a scratch copy, and the "
+    "fill stored in the file itself. stored_fill reports whether the file itself carries fill copper on each intended "
     "layer (status, zones) and, in stored_fill.comparison, whether that stored fill still matches "
-    "the freshly calculated one (matches or stale per zone, within a stated tolerance). Both are "
-    "notes: neither changes the verdict."
+    "the freshly calculated one (matches or stale per zone, within a stated tolerance). Since "
+    "issue 56 both decide the verdict too: a zone with a missing or stale stored fill is a "
+    "finding in stored_fill.findings and makes the verdict FAIL; a stored fill that could not be "
+    "compared is an incomplete reason, never a PASS."
+)
+VERDICT_SCOPE = (
+    "the board after kicad-cli refilled every zone in a scratch copy (DRC, unconnected items, "
+    "rules) and the stored fill in the file itself (present on every intended layer and equal "
+    "to a fresh refill within the stated tolerance, per copper zone)"
 )
 _MIN_FILL_POINTS = 3
 
@@ -818,7 +824,10 @@ def _read_stored_fill(pcb_path: str | Path) -> dict[str, Any]:
             name = entry.values[0] if entry.values else None  # (0 "F.Cu" signal): number is the node name
             if isinstance(name, str) and name.endswith(".Cu"):
                 board_copper.append(name)
-    net_names = raw_geometry.net_table(root)  # raises on an unknown declaration: the fill reads "unreadable"
+    try:
+        net_names: dict[int, str] | None = raw_geometry.net_table(root)
+    except raw_geometry.RawGeometryError:
+        net_names = None  # the net is only the zone's label here; the fill is matched by uuid
     zones: list[dict[str, Any]] = []
     # Board-level zones and zones nested in footprints: both are copper the file may hold.
     candidates = [c for c in root.children if c.name == "zone"]
@@ -853,7 +862,7 @@ def _read_stored_fill(pcb_path: str | Path) -> dict[str, Any]:
             {
                 "uuid": str(uuid.values[0]) if uuid is not None and uuid.values else "",
                 "name": str(name.values[0]) if name is not None and name.values else "",
-                "net": raw_geometry.net_name(zone, net_names),
+                "net": _zone_net_label(zone, net_names),
                 "intended_layers": intended,
                 "filled_layers": sorted(set(filled)),
                 "missing_layers": missing,
@@ -863,6 +872,16 @@ def _read_stored_fill(pcb_path: str | Path) -> dict[str, Any]:
     problems = [_stored_fill_problem(z) for z in zones if z["status"] != "present"]
     status = "no_copper_zones" if not zones else ("present" if not problems else "problems")
     return {"scope": STORED_FILL_SCOPE, "status": status, "zones": zones, "problems": problems}
+
+
+def _zone_net_label(zone: Any, table: dict[int, str] | None) -> str:
+    """The zone's net name for the stored-fill report, "?" when the raw net cannot be resolved: the
+    label never decides the fill check (zones are matched by uuid), and the gate's net checks read
+    the nets on their own (issue 56: an unresolvable label made every such fill "unreadable")."""
+    try:
+        return raw_geometry.net_name(zone, table)
+    except raw_geometry.RawGeometryError:
+        return "?"
 
 
 def _stored_fill_problem(zone: dict[str, Any]) -> str:
@@ -888,7 +907,7 @@ def _stored_fill_problem(zone: dict[str, Any]) -> str:
 # entries of the original are then compared per zone and layer with the refilled ones, read from
 # the raw S-expression (never ``Zone.polygon``). The refill is not bit-identical across runs and
 # versions, so the comparison is on summary geometry with a stated tolerance, not on points.
-# A result is a note; it never changes the verdict (an open question for the owner).
+# Since issue 56 a stale or missing stored fill fails the verdict; not compared is incomplete.
 
 FILL_AREA_REL_TOL = 0.01  # |stored - refilled| area, as a fraction of the refilled area ...
 FILL_AREA_MAX_TOL_MM2 = 1.0  # ... but never more than this, so a few mm2 on a large pour is stale
@@ -901,8 +920,8 @@ FILL_COMPARISON_TOLERANCE = (
     "number of fill polygons, per zone and copper layer"
 )
 FILL_COMPARISON_VERDICT_EFFECT = (
-    "none: a stale stored fill is reported as a note and never changes the verdict (PASS, FAIL "
-    "or INCOMPLETE); whether it should is an open question"
+    "a stale or missing stored fill is a finding per zone and makes the verdict FAIL; a stored "
+    "fill that could not be compared makes a PASS INCOMPLETE (issue 56)"
 )
 FILL_COMPARISON_NOT_CHECKED = (
     "the stored fill's own electrical correctness (islands, clearances to other nets, thermal "
@@ -1006,7 +1025,8 @@ def compare_zone_fill(stored_zone: Any, refilled_zone: Any | None, intended: lis
         differences.extend(f"{layer}: {d}" for d in _layer_difference(stored[layer], fresh[layer]))
     if differences:
         return {"comparison": "stale", "differences": differences}
-    missing = [layer for layer in intended if layer not in stored]
+    # A layer the refill leaves empty too (e.g. one side of a zone fully blocked) is not missing.
+    missing = [layer for layer in intended if layer not in stored and layer in fresh]
     return {"comparison": "partial" if missing else "matches", "differences": []}
 
 
@@ -1098,13 +1118,36 @@ def _summarise(zones: list[dict[str, Any]]) -> dict[str, Any]:
     return _comparison_summary(status)
 
 
-def _stale_note(zone: dict[str, Any]) -> str:
+def _stale_finding(zone: dict[str, Any]) -> str:
     label = f"zone {zone['name'] or zone['uuid'] or '?'} (net {zone['net'] or '?'})"
     return (
         f"stored fill: {label} is stale: the stored fill differs from a fresh refill beyond "
         f"the tolerance ({'; '.join(zone['differences'])}); a reader that does not refill sees "
-        "the old copper. This note does not change the verdict"
+        "the old copper"
     )
+
+
+def _stored_fill_verdict(stored_fill: dict[str, Any] | None) -> tuple[list[str], list[str]]:
+    """Issue 56: (findings, incomplete reasons) of the stored fill. A missing or stale fill is a
+    finding (FAIL); anything not compared or undetermined is a reason (never a PASS)."""
+    if stored_fill is None:
+        return [], ["stored fill: could not be compared (not read)"]
+    if stored_fill.get("status") == "unreadable":
+        return [], [f"stored fill: could not be compared ({p})" for p in stored_fill.get("problems", [])]
+    findings: list[str] = []
+    reasons: list[str] = []
+    for zone in stored_fill.get("zones", []):
+        if zone.get("comparison") == "stale":
+            findings.append(_stale_finding(zone))
+        elif zone.get("status") in ("none", "partial") and zone.get("comparison") != "matches":
+            findings.append(f"stored fill: {_stored_fill_problem(zone)}")
+        elif zone.get("status") == "undetermined":
+            reasons.append(f"stored fill: {_stored_fill_problem(zone)}")
+        elif zone.get("comparison") != "matches":
+            label = f"zone {zone.get('name') or zone.get('uuid') or '?'} (net {zone.get('net') or '?'})"
+            why = (stored_fill.get("comparison") or {}).get("reason") or "; ".join(zone.get("differences", []))
+            reasons.append(f"stored fill: {label} could not be compared ({why or zone.get('status')})")
+    return findings, reasons
 
 
 # --- the gate ----------------------------------------------------------------
@@ -1197,11 +1240,11 @@ def verify_board(
     already collected still counts (``FAIL`` takes precedence over ``INCOMPLETE``).
     ``notes`` are informational (for example, the units of one part disagree on DNP): never
     a reason, they never change the verdict. ``stored_fill`` reports what the original file
-    itself stores as zone fill (property B); the verdict grades the refilled board (property
-    A), so a PASS never means the stored fill is correct, and an empty stored fill is a note,
-    never a reason. ``stored_fill["comparison"]`` compares the stored fill with a fresh refill per
-    zone (``matches`` or ``stale`` within a stated tolerance, issue 101); it is a note too and
-    never changes the verdict. ``progress`` receives the plan before the first ``kicad-cli`` run
+    itself stores as zone fill (property B) and ``stored_fill["comparison"]`` compares it with a
+    fresh refill per zone (``matches`` or ``stale`` within a stated tolerance, issue 101). Since
+    issue 56 the verdict covers both properties (``scope``): a missing or stale stored fill is a
+    finding in ``stored_fill["findings"]`` and the verdict is FAIL; a stored fill that could not be
+    compared is an incomplete reason, never a PASS. ``progress`` receives the plan before the first ``kicad-cli`` run
     and one line per run (issue 323); the same lines are in ``result["progress"]``, whose ``callback_error`` holds the first
     exception the callback raised (later lines are then not sent). Reporting only.
     ``time_limit_s`` is the limit of each kicad-cli run, the refill included (issue 362): default
@@ -1224,6 +1267,15 @@ def verify_board(
     if baseline_path is not None:
         baseline, baseline_problem = load_baseline_file(baseline_path)
     result = _verify_board(pcb_path, parity, parity_reason, baseline, drc, refill, record, baseline_problem)
+    findings, reasons = _stored_fill_verdict(result.get("stored_fill"))
+    if result.get("stored_fill") is not None:
+        result["stored_fill"]["findings"] = findings
+    result["incomplete_reasons"] = [*result["incomplete_reasons"], *reasons]
+    if findings:
+        result["verdict"] = "FAIL"
+    elif reasons and result["verdict"] == "PASS":
+        result["verdict"] = "INCOMPLETE"
+    result["scope"] = VERDICT_SCOPE
     if note:
         result["notes"] = [note, *result.get("notes", [])]
     return result
@@ -1323,7 +1375,6 @@ def _verify_board(
     check_parity, incomplete_reasons = _check_parity(pcb_path, parity, parity_reason)
     notes: list[str] = []  # informational: never a reason, never changes the verdict
     stored_fill = stored_fill_report(pcb_path)
-    notes.extend(f"stored fill: {problem}" for problem in stored_fill["problems"])
     # Issue 403: the default refill runs the gate's DRC flags, so its report is gate run 1
     # (measured equal to a plain refill DRC on verify_pass_base); only with the real DRC too,
     # never mixed with an injected one, and a stub's None is never a run.
@@ -1347,7 +1398,6 @@ def _verify_board(
                     reused.append(report)
             return report
     stored_fill["comparison"] = stored_fill_comparison(pcb_path, stored_fill, refill)
-    notes.extend(_stale_note(z) for z in stored_fill["zones"] if z.get("comparison") == "stale")
     if reuse and _refill_runs(stored_fill, refill) and not reused:
         progress.plan(GATE_RUNS + 1, pcb_path)  # the refill ran but is not a gate run: re-plan
 

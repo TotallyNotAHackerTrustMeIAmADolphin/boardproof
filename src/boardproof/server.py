@@ -102,15 +102,14 @@ def build_server() -> MCPServer:
         KiCad gives them (it touches only another net's copper); any entry makes the verdict FAIL.
         nets_assigned_by_kicad: copper the file puts on no net and KiCad puts on one; informational.
         net_propagation_checked: whether that comparison ran; false means the verdict is never PASS.
-        The verdict grades the board after a refill in a scratch copy, not the fill stored in the
-        file: a PASS never means the stored fill is correct. stored_fill (and a note starting
-        "stored fill:") reports zones whose file holds no fill copper on an intended layer.
-        stored_fill.comparison sums up, and each zone in stored_fill.zones carries, the comparison of
-        the stored fill with a fresh refill (zone field comparison): matches or
-        stale (within the tolerance it states, with what it did not check). A stale zone is a
-        note too: it never changes the verdict. The statement about the stored fill holds only when
-        the comparison ran: stored_fill.comparison.status partly_compared or not_compared means some
-        zone was not compared (a failed refill, an unreadable fill, or no stored fill), so say so.
+        scope states what the verdict covers: the board after a refill in a scratch copy, and the
+        fill stored in the file. stored_fill.comparison sums up, and each zone in stored_fill.zones
+        carries, the comparison of the stored fill with a fresh refill (zone field comparison):
+        matches or stale (within the tolerance it states, with what it did not check). A zone whose
+        file holds no fill on an intended layer, or whose stored fill is stale, is a finding in
+        stored_fill.findings (each starting "stored fill:") and makes the verdict FAIL. A stored
+        fill that could not be compared is an incomplete reason starting "stored fill:": the
+        verdict is then never PASS.
         Duration: up to four full kicad-cli runs (plus short netlist and schematic-upgrade calls
         for the parity check, not counted): seconds on a small board, 1.5 to 2.6 minutes per run on
         the 88.7 MB jetson demo (about 9 minutes in all on one machine; a user reported 15 to 30 minutes on their board), plus one read of the

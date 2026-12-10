@@ -92,7 +92,8 @@ def test_real_router_and_real_gate_on_an_outline_only_pour_leave_no_violation(tm
     board = _zone_board(tmp_path, "real", strip_fill=True)
     baseline = verify_board.snapshot_rules(board)
     (tmp_path / "a").mkdir()
-    outcome = rung_backends.krt_backend()(board, dict(KRT_BASELINE), 120.0, tmp_path / "a" / "router.log")
+    # issue 56 part B: the fill is stored after the router, as make_backend does (protocol 9)
+    outcome = rung_backends.with_stored_fill(rung_backends.krt_backend())(board, dict(KRT_BASELINE), 120.0, tmp_path / "a" / "router.log")
     assert outcome["status"] == "ok", outcome
     graded = verify_board.verify_board(
         board, parity="not_applicable", parity_reason="fixture has no schematic", baseline=baseline)

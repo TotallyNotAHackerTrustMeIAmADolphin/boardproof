@@ -268,9 +268,10 @@ def test_the_protocol_sha_ignores_only_line_endings(tmp_path):
 
 def test_protocol_8_keeps_the_history_and_pins_rung_1_with_the_decoupling_capacitor_placed():
     protocol = rung_runner.load_protocol()
-    assert protocol["protocol_version"] == "8"
+    assert protocol["protocol_version"] == "9"
     history = protocol["version_history"]
-    assert set(history) == {"1", "2", "3", "4", "5", "6", "7", "8"}
+    assert set(history) == {"1", "2", "3", "4", "5", "6", "7", "8", "9"}
+    assert "issue 56" in history["9"] and "stale" in history["9"]
     # Build ticket 114: the owner's design observation of 2026-10-29, before any official batch, equal for both routers.
     assert "build ticket 114" in history["8"] and "2026-10-29" in history["8"]
     assert "decoupling capacitor" in history["8"] and "equal for both routers" in history["8"]

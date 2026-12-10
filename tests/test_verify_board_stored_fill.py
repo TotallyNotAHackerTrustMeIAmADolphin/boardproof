@@ -55,7 +55,9 @@ def _grade(pcb: Path) -> dict:
 
 
 def _stored_notes(result: dict) -> list[str]:
-    return [n for n in result["notes"] if n.startswith("stored fill:")]
+    # Issue 56: findings (FAIL) and reasons (INCOMPLETE), no longer notes.
+    reasons = [r for r in result["incomplete_reasons"] if r.startswith("stored fill:")]
+    return [*result["stored_fill"].get("findings", []), *reasons]
 
 
 # --- the reproduction: raw counts, and the verdict beside an empty stored fill ----------------
@@ -86,14 +88,13 @@ def test_an_empty_stored_fill_is_a_note_and_a_field(directory: Path, tmp_path: P
 
 
 @pytest.mark.parametrize("directory", RUNG1)
-def test_the_note_never_changes_the_verdict_or_adds_a_reason(directory: Path, tmp_path: Path) -> None:
-    """Same board with the fill in and out: the verdict, reasons and lists are identical."""
-    pcb = _copy(directory, tmp_path)
-    without = _grade(pcb)
-    assert without["verdict"] == "INCOMPLETE"  # no pinned baseline: the only reason is that one
-    assert not any("fill" in r for r in without["incomplete_reasons"])
-    keys = ("verdict", "incomplete_reasons", "unconnected", "violations", "warnings", "runs")
-    assert {k: without[k] for k in keys} == {k: _grade_without_fill_check(pcb)[k] for k in keys}
+def test_issue56_an_empty_stored_fill_fails_the_verdict(directory: Path, tmp_path: Path) -> None:
+    """F2: the delivered rung-1 boards store no fill, so the verdict is FAIL (was a note)."""
+    result = _grade(_copy(directory, tmp_path))
+    assert result["verdict"] == "FAIL"
+    assert result["stored_fill"]["findings"] == _stored_notes(result)
+    assert not [n for n in result["notes"] if n.startswith("stored fill:")]
+    assert result["verdict"] != _grade_without_fill_check(_copy(directory, tmp_path / "b"))["verdict"]
 
 
 def _grade_without_fill_check(pcb: Path) -> dict:
@@ -106,10 +107,10 @@ def _grade_without_fill_check(pcb: Path) -> dict:
         gate.stored_fill_report = original
 
 
-def test_the_scope_text_says_a_pass_is_not_the_stored_fill(tmp_path: Path) -> None:
+def test_the_scope_text_says_the_stored_fill_is_graded_too(tmp_path: Path) -> None:
     result = _grade(_copy(OBSTACLE, tmp_path))
     scope = " ".join(result["stored_fill"]["scope"].split())
-    assert "does not mean the stored fill is correct" in scope
+    assert "and the fill stored in the file itself" in scope  # issue 56: it decides the verdict
     assert "kicad-cli refilled every zone in a scratch copy" in scope
 
 
@@ -121,7 +122,9 @@ def test_a_stored_fill_on_the_intended_layer_has_no_note(tmp_path: Path) -> None
 
     assert result["stored_fill"]["status"] == "present"
     assert result["stored_fill"]["zones"][0]["filled_layers"] == ["F.Cu"]
-    assert _stored_notes(result) == []
+    assert result["stored_fill"]["findings"] == []
+    # no refill supplied here: issue 56 makes that a "could not be compared" reason, not a finding
+    assert all("could not be compared" in n for n in _stored_notes(result))
 
 
 def test_a_board_without_copper_zones_reports_none_and_no_note(tmp_path: Path) -> None:
@@ -230,7 +233,7 @@ def test_an_incomplete_result_still_carries_the_stored_fill(tmp_path: Path) -> N
     pcb = _copy(RUNG1[0], tmp_path)
     result = gate.verify_board(pcb, parity="not_applicable", parity_reason="fixture", drc=failing)
 
-    assert result["verdict"] == "INCOMPLETE"
+    assert result["verdict"] == "FAIL"  # issue 56: the missing stored fill is a finding
     assert result["stored_fill"]["status"] == "problems"
     assert len(_stored_notes(result)) == 1
 
@@ -262,16 +265,16 @@ async def test_the_tool_description_says_a_pass_is_not_the_stored_fill() -> None
         tools = {t.name: t for t in (await client.list_tools()).tools}
     description = " ".join(tools["verify_board"].description.split())
 
-    assert "not the fill stored in the file" in description
-    assert "a PASS never means the stored fill is correct" in description
-    assert 'a note starting "stored fill:"' in description
+    assert "and the fill stored in the file" in description
+    assert "makes the verdict FAIL" in description
+    assert "could not be compared" in description and "never PASS" in description
 
 
 def test_the_docstring_says_a_pass_is_not_the_stored_fill() -> None:
     doc = " ".join((gate.verify_board.__doc__ or "").split())
 
-    assert "a PASS never means the stored fill is correct" in doc
-    assert "an empty stored fill is a note, never a reason" in doc
+    assert "the verdict covers both properties" in doc
+    assert "could not be compared is an incomplete reason, never a PASS" in doc
 
 
 def test_a_zone_nested_in_a_footprint_is_examined(tmp_path: Path) -> None:
@@ -427,3 +430,43 @@ def test_a_nested_multilayer_zone_through_the_write_layer_on_a_tmp_copy(tmp_path
 
     assert [(z["status"], z["missing_layers"]) for z in result["stored_fill"]["zones"]] == [("partial", ["B.Cu"])]
     assert len(_stored_notes(result)) == 1
+
+
+def test_an_unresolvable_zone_net_only_blanks_the_label_and_the_fill_is_still_read(monkeypatch) -> None:
+    """Issue 56: the net is the zone's label only; a (net N) no table declares no longer makes the
+    whole stored fill unreadable (which, since part A, refused every such board as INCOMPLETE)."""
+    zone = f'(zone (net 7) (layer "F.Cu") (uuid "z") {_fill("F.Cu")})'
+    report = _report_for(monkeypatch, f'(kicad_pcb (layers (0 "F.Cu" signal)) {zone})')
+
+    assert report["status"] == "present"
+    assert report["zones"][0]["net"] == "?" and report["zones"][0]["filled_layers"] == ["F.Cu"]
+
+
+def test_the_stored_fill_scope_no_longer_says_the_stored_fill_does_not_count() -> None:
+    """Issue 56 review: since part A the stored fill decides the verdict, so the scope says so."""
+    assert "says nothing about the fill stored" not in gate.STORED_FILL_SCOPE
+    assert "does not mean the stored fill is correct" not in gate.STORED_FILL_SCOPE
+    assert "never a PASS" in gate.STORED_FILL_SCOPE
+
+
+def _two_layer(stored: str) -> str:
+    return f'(zone (net 1) (layers "F.Cu" "B.Cu") (uuid "z") {stored})'
+
+
+def _graded_zone(monkeypatch, stored: str, fresh: str) -> tuple[list, list]:
+    report = _report_for(monkeypatch, f"(kicad_pcb {_BOARD_LAYERS} {_two_layer(stored)})")
+    zone = report["zones"][0]
+    zone.update(gate.compare_zone_fill(parse_string(_two_layer(stored)), parse_string(_two_layer(fresh)),
+                                       zone["intended_layers"]))
+    return gate._stored_fill_verdict(report)
+
+
+def test_a_side_that_refills_empty_and_is_stored_empty_is_no_finding(monkeypatch) -> None:
+    """Issue 56 review: a two-layer zone whose B.Cu side KiCad leaves empty matches its refill."""
+    findings, reasons = _graded_zone(monkeypatch, _fill("F.Cu"), _fill("F.Cu"))
+    assert findings == [] and reasons == []
+
+
+def test_a_side_stored_empty_where_the_refill_has_fill_is_still_a_finding(monkeypatch) -> None:
+    findings, _ = _graded_zone(monkeypatch, _fill("F.Cu"), _fill("F.Cu") + " " + _fill("B.Cu"))
+    assert findings and "B.Cu" in findings[0]

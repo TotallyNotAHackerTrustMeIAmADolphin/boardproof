@@ -26,6 +26,14 @@ import pytest
 from boardproof import kicad_cli, sheet_tree
 from boardproof.verify_board import snapshot_rules, verify_board
 from tests._fixture_copy import copy_fixture
+from boardproof import verify_board as _gate
+
+
+@pytest.fixture(autouse=True)
+def _no_stored_fill_check(monkeypatch):
+    # Issue 56: these tests inject a DRC stub and no refill, so the stored-fill check would add a
+    # "could not be compared" reason; this file grades only the netlist guard.
+    monkeypatch.setattr(_gate, "_stored_fill_verdict", lambda _fill: ([], []))
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNG1_INPUT = ROOT / "evals" / "rung1" / "layout_run" / "07_poured"

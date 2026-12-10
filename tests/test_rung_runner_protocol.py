@@ -19,7 +19,7 @@ from test_rung_runner import PASS, Clock, project  # noqa: F401  (fixture reuse)
 
 def test_protocol_file_declares_the_ticket_constants():
     protocol = rung_runner.load_protocol()
-    assert protocol["protocol_version"] == "8"
+    assert protocol["protocol_version"] == "9"
     assert protocol["attempts"] == 5
     assert protocol["budget_s"] == 1800
     assert protocol["attempt_timeout_s"] == 300
