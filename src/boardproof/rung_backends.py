@@ -839,6 +839,15 @@ def _anchor_kind(pad: Any) -> str:
     return str(anchor.values[0]) if anchor is not None and anchor.values else ""
 
 
+def _half_stroke(prim: Any) -> float | None:
+    """Half a primitive's ``(width x)`` stroke; 0 with no width, ``None`` for a malformed one."""
+    stroke = prim.find("width")
+    if stroke is None:
+        return 0.0
+    w = _numbers(stroke.values[:1])
+    return w[0] / 2 if w else None
+
+
 def _pad_local_box(pad: Any) -> tuple[float, float, float, float] | None:
     """The bounding box of a pad's copper in the pad's own frame, from its raw shape, ``(size)``,
     ``(options (anchor ...))`` and ``(primitives (gr_poly (pts ...) (width ..)))``; ``None`` for a shape
@@ -870,10 +879,16 @@ def _pad_local_box(pad: Any) -> tuple[float, float, float, float] | None:
         if prim.name != "gr_poly":
             return None
         pts = prim.find("pts")
-        stroke = prim.find("width")
-        half = float(stroke.values[0]) / 2 if stroke is not None and stroke.values else 0.0
-        for xy in pts.find_all("xy") if pts is not None else []:
-            x, y = float(xy.values[0]), float(xy.values[1])
+        half = _half_stroke(prim)
+        if pts is None or not pts.children or half is None:
+            return None  # no outline or an unread stroke: the anchor box alone could understate the pad
+        for xy in pts.children:
+            # Issue 438: KiCad also writes (arc ...) in pts; a box from its points alone misses the
+            # bulge, so anything but a well-formed (xy) makes the pad unreadable.
+            coords = _numbers(xy.values[:2]) if xy.name == "xy" else []
+            if len(coords) != 2:
+                return None
+            x, y = coords
             box = [min(box[0], x - half), min(box[1], y - half), max(box[2], x + half), max(box[3], y + half)]
     return (box[0], box[1], box[2], box[3])
 
@@ -905,8 +920,9 @@ def _primitive_reach(prim: Any) -> float:
     """How far one custom-pad primitive reaches from the pad centre (stroke included); ``inf`` for a
     primitive this check cannot bound. An arc lies on the circle through its three points, a Bezier curve
     in the hull of its control points (issue 437, F3)."""
-    stroke = prim.find("width")
-    half = float(stroke.values[0]) / 2 if stroke is not None and stroke.values else 0.0
+    half = _half_stroke(prim)
+    if half is None:
+        return math.inf
     points = {k: _numbers(n.values[:2]) for k in ("start", "mid", "end", "center")
               if (n := prim.find(k)) is not None}
     if any(len(v) < 2 for v in points.values()):
