@@ -69,6 +69,25 @@ def test_a_failed_refill_writes_nothing(tmp_path: Path) -> None:
     assert pcb.read_bytes() == original
 
 
+def test_a_zone_the_saved_refill_leaves_empty_is_stored_ok(tmp_path: Path) -> None:
+    """Issue 435: nothing stored and nothing after a refill that saved matches."""
+    pcb = _outline_only(tmp_path)
+
+    def empty_refill(path, *_a, **_k):
+        write_layer.save(zone_refill.without_fill(write_layer.load(path)), path)
+
+    assert pour_step.store_refilled_fill(pcb, fill=empty_refill)["ok"] is True
+
+
+def test_a_refill_that_saves_nothing_is_not_stored(tmp_path: Path) -> None:
+    """Issue 435 / 332: an unchanged scratch copy is no proof the refill ran."""
+    pcb = _outline_only(tmp_path)
+    original = pcb.read_bytes()
+    result = pour_step.store_refilled_fill(pcb, fill=lambda *_a, **_k: None)
+    assert result["ok"] is False, result
+    assert pcb.read_bytes() == original
+
+
 def _router(status="ok"):
     return lambda board, params, timeout_s, log: {"status": status, "cause": None, "facts": {"x": 1}}
 

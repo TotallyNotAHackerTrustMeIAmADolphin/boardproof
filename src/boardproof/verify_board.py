@@ -1003,18 +1003,29 @@ def _layer_difference(stored: dict[str, Any], fresh: dict[str, Any]) -> list[str
     return out
 
 
-def compare_zone_fill(stored_zone: Any, refilled_zone: Any | None, intended: list[str]) -> dict[str, Any]:
+def compare_zone_fill(
+    stored_zone: Any, refilled_zone: Any | None, intended: list[str], *, refill_saved: bool = False
+) -> dict[str, Any]:
     """``comparison`` of one zone: ``matches`` (every intended layer stored and equal within the
     tolerance), ``stale`` (a stored layer differs), ``none`` (no stored fill to compare),
     ``partial`` (the stored layers match, others are missing) or ``not_compared`` (anything
-    unreadable, or the refilled copy has no such zone: never read as fine)."""
+    unreadable, or the refilled copy has no such zone: never read as fine). Issue 435: a zone empty
+    in the file and after the refill ``matches`` only when ``refill_saved`` proves the refill saved
+    the copy (issue 332: ``--save-board`` can exit 0 and save nothing); else ``not_compared``."""
     try:
         stored = _fill_geometry(stored_zone)
-        if not stored:
+        if not stored and refilled_zone is None:
             return {"comparison": "none", "differences": []}
         if refilled_zone is None:
             return {"comparison": "not_compared", "differences": ["the refilled copy has no such zone"]}
         fresh = _fill_geometry(refilled_zone)
+        if not stored:
+            if fresh:
+                return {"comparison": "none", "differences": [f"no fill stored; the refill fills {', '.join(sorted(fresh))}"]}
+            if not refill_saved:
+                return {"comparison": "not_compared", "differences": [
+                    "no fill stored and none after the refill, but the refill saved nothing (no proof it ran)"]}
+            return {"comparison": "matches", "differences": []}
     except (ValueError, IndexError, TypeError) as exc:
         return {"comparison": "not_compared", "differences": [f"fill not readable: {exc}"]}
     differences: list[str] = []
@@ -1056,11 +1067,10 @@ def _comparison_summary(status: str, reason: str | None = None) -> dict[str, Any
 
 
 def _fill_stored(stored_fill: dict[str, Any]) -> bool:
-    """A readable stored fill with copper on some zone: the only case a refill is compared with
-    (shared by stored_fill_comparison and the run plan, issue 323)."""
-    return stored_fill.get("status") != "unreadable" and any(
-        z["filled_layers"] for z in stored_fill.get("zones", [])
-    )
+    """A readable stored fill with some copper zone: the case a refill is compared with (shared by
+    stored_fill_comparison and the run plan, issue 323). Since issue 435 a zone that stores nothing
+    is compared too: KiCad's refill may leave it empty as well."""
+    return stored_fill.get("status") != "unreadable" and bool(stored_fill.get("zones"))
 
 
 def stored_fill_comparison(
@@ -1081,23 +1091,21 @@ def stored_fill_comparison(
     for zone in zones:
         zone["comparison"] = "none" if not zone["filled_layers"] else "not_compared"
         zone["differences"] = []
-    if not _fill_stored(stored_fill):
-        return _summarise(zones)  # nothing stored, so no refill is needed
     if refill is None:
         return _comparison_summary("not_compared", "no refill was run (none supplied)")
     try:
         with _graded_copy(pcb_path) as scratch:
+            before = (scratch.read_bytes(), scratch.stat().st_mtime_ns)
             refill(scratch)
+            saved = (scratch.read_bytes(), scratch.stat().st_mtime_ns) != before  # issue 435: proof of a save
             fresh = _zone_nodes(write_layer.load(scratch))
         stored_nodes = _zone_nodes(write_layer.load(pcb_path))
         for zone in zones:
-            if zone["comparison"] == "none":
-                continue
             node = stored_nodes.get(zone["uuid"])
             if node is None:
                 zone["differences"] = ["the zone has no uuid in the original"]
                 continue
-            zone.update(compare_zone_fill(node, fresh.get(zone["uuid"]), zone["intended_layers"]))
+            zone.update(compare_zone_fill(node, fresh.get(zone["uuid"]), zone["intended_layers"], refill_saved=saved))
     except Exception as exc:  # noqa: BLE001 - fail closed: a failed refill is never "matches"
         for zone in zones:
             zone["comparison"] = "none" if not zone["filled_layers"] else "not_compared"

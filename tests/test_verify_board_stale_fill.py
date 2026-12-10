@@ -100,18 +100,58 @@ def test_fixture_3_a_zone_moved_without_a_refill_is_stale(tmp_path: Path) -> Non
     assert len(stale) == 1 and stale[0].startswith("stored fill:")
 
 
-def test_fixture_2_a_stored_empty_fill_is_none_and_needs_no_refill() -> None:
-    def never(_path):
-        raise AssertionError("nothing is stored, so no refill may run")
+def test_fixture_2_a_stored_empty_fill_with_a_failed_refill_stays_none() -> None:
+    def broken(_path):
+        raise RuntimeError("refill crashed")
 
     result = gate.verify_board(
         next(R1FR.glob("*.kicad_pcb")), parity="not_applicable", parity_reason="fixture",
-        drc=_drc, refill=never,
+        drc=_drc, refill=broken,
     )
     assert _states(result) == ["none"]
-    assert _comparison(result)["status"] == "partly_compared"  # nothing stored to compare
+    assert result["verdict"] != "PASS"
 
 
+def _strip(path) -> None:
+    root = write_layer.load(path)
+    for zone in root.find_all("zone"):
+        zone.children[:] = [c for c in zone.children if c.is_atom or c.name != "filled_polygon"]
+    write_layer.save(root, path)
+
+
+def test_issue435_a_zone_empty_in_the_file_and_after_a_saved_refill_matches(tmp_path: Path) -> None:
+    pcb = _copy(OBSTACLE, tmp_path)
+    _strip(pcb)
+    result = gate.verify_board(pcb, parity="not_applicable", parity_reason="fixture", drc=_drc, refill=_strip)
+    assert _states(result) == ["matches"]
+    assert result["stored_fill"]["findings"] == []
+    assert not [r for r in result["incomplete_reasons"] if r.startswith("stored fill:")]
+
+
+def test_issue435_a_refill_that_saves_nothing_on_an_empty_fill_is_never_pass(tmp_path: Path) -> None:
+    """Issue 332: --save-board can exit 0 and save nothing; an unchanged scratch copy is no proof."""
+    pcb = _copy(OBSTACLE, tmp_path)
+    _strip(pcb)
+    result = gate.verify_board(pcb, parity="not_applicable", parity_reason="fixture", drc=_drc,
+                               refill=lambda _path: None)
+    assert result["verdict"] != "PASS"
+    assert _states(result) == ["not_compared"]
+    assert result["stored_fill"]["findings"] or any(
+        r.startswith("stored fill:") for r in result["incomplete_reasons"])
+
+
+def test_issue435_a_stored_empty_fill_the_refill_fills_stays_none(tmp_path: Path) -> None:
+    pcb = _copy(OBSTACLE, tmp_path / "empty")
+    _strip(pcb)
+    filled = _copy(OBSTACLE, tmp_path / "filled")
+
+    def fill_like_kicad(path):
+        path.write_bytes(filled.read_bytes())
+
+    result = gate.verify_board(pcb, parity="not_applicable", parity_reason="fixture", drc=_drc,
+                               refill=fill_like_kicad)
+    assert _states(result) == ["none"]
+    assert result["verdict"] == "FAIL"
 
 
 def test_issue56_a_stale_stored_fill_fails_with_a_finding_per_zone(tmp_path: Path) -> None:

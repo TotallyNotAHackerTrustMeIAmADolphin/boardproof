@@ -96,13 +96,23 @@ def test_a_failed_refill_is_refused_and_writes_nothing(tmp_path: Path) -> None:
     assert not (tmp_path / "out").exists()
 
 
-def test_a_refill_that_fills_nothing_is_refused(tmp_path: Path) -> None:
+def test_a_refill_that_fills_nothing_and_saves_is_stored_empty(tmp_path: Path) -> None:
+    """Issue 435: a zone KiCad's saved refill leaves empty is what KiCad fills."""
     pcb = _copy(OBSTACLE, tmp_path)
 
     def empty(path, timeout=None):
         _strip_fill(path)
 
     result = _run(pcb, tmp_path, fill=empty)
+    assert result["status"] == "refilled", result
+
+
+def test_a_refill_that_saves_nothing_on_an_empty_fill_is_refused(tmp_path: Path) -> None:
+    """Issue 435 / 332: no proof the refill saved, so an empty fill is not stored."""
+    pcb = _copy(OBSTACLE, tmp_path)
+    _strip_fill(pcb)
+
+    result = _run(pcb, tmp_path, fill=lambda path, timeout=None: None)
     assert result["status"] != "refilled"
     assert not (tmp_path / "out").exists()
 
@@ -214,16 +224,14 @@ def test_duplicate_zone_uuids_are_refused_at_confirm(tmp_path: Path) -> None:
         raise AssertionError("duplicate uuids were not refused")
 
 
-def test_a_zone_that_fills_to_nothing_is_named(tmp_path: Path) -> None:
+def test_a_zone_left_empty_by_an_unsaved_refill_is_named(tmp_path: Path) -> None:
     pcb = _copy(OBSTACLE, tmp_path)
+    _strip_fill(pcb)
     root = write_layer.load(pcb)
     zone = root.find("zone")
     uuid = str(zone.find("uuid").values[0])
 
-    def empty(path, timeout=None):
-        _strip_fill(path)
-
-    result = _run(pcb, tmp_path, fill=empty)
+    result = _run(pcb, tmp_path, fill=lambda path, timeout=None: None)
     assert result["status"] != "refilled"
     text = str(result)
     assert uuid in text and "F.Cu" in text or uuid in text and "B.Cu" in text, result
