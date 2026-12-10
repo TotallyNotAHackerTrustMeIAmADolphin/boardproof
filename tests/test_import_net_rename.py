@@ -150,6 +150,11 @@ def _copper_at(kind: str, centre: tuple[float, float], net_id: int, net: str):
                  _node("polygon", ring()), _node("filled_polygon", _node("layer", "F.Cu"), ring()))
 
 
+def _resave(scratch: Path) -> None:
+    """A stub refill that saves the stored fill again: a save is the proof it ran (issue 436)."""
+    write_layer.save(write_layer.load(scratch), scratch)
+
+
 def _drop_fills(scratch: Path) -> None:
     """A stub refill (issue 390): the fresh fill of every zone is empty, so the stored fill is stale."""
     root = write_layer.load(scratch)
@@ -191,7 +196,7 @@ def test_a_failed_refill_is_refused(rev: Path, tmp_path: Path, monkeypatch) -> N
 
 
 def test_a_matching_fill_passes(rev: Path, tmp_path: Path, monkeypatch) -> None:
-    result = _zone_rename(rev, tmp_path, monkeypatch, lambda p: None)  # the refill keeps the stored fill
+    result = _zone_rename(rev, tmp_path, monkeypatch, _resave)  # the refill keeps the stored fill
     assert result["status"] == "proposed", result
 
 
@@ -204,7 +209,7 @@ def test_a_rename_without_a_zone_runs_no_refill(rev: Path, tmp_path: Path, monke
 
 @pytest.mark.parametrize("kind", ["via", "arc", "zone"])
 def test_a_via_an_arc_and_a_zone_are_renamed(rev: Path, tmp_path: Path, kind: str, monkeypatch) -> None:
-    monkeypatch.setattr(si, "_refill_board", lambda p: None)  # a 0.2 mm test zone: the fill comparison is not tested here
+    monkeypatch.setattr(si, "_refill_board", _resave)  # a 0.2 mm test zone: the fill comparison is not tested here
     root = write_layer.load(rev)
     net_id = {v: k for k, v in raw_geometry.net_table(root).items()}["/LED_A"]
     root.append(_copper_at(kind, _pad_centre(rev, "/LED_A")[1], net_id, "/LED_A"))

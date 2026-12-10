@@ -1105,6 +1105,9 @@ def stored_fill_comparison(
             if node is None:
                 zone["differences"] = ["the zone has no uuid in the original"]
                 continue
+            if zone["filled_layers"] and not saved:  # issue 436: an unsaved copy equals the stored fill
+                zone["differences"] = ["the refill saved nothing (no proof it ran)"]
+                continue
             zone.update(compare_zone_fill(node, fresh.get(zone["uuid"]), zone["intended_layers"], refill_saved=saved))
     except Exception as exc:  # noqa: BLE001 - fail closed: a failed refill is never "matches"
         for zone in zones:

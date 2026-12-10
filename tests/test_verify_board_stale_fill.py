@@ -335,8 +335,8 @@ def test_f1_one_empty_side_through_the_write_layer_matches_its_refill(tmp_path: 
     zone.children[zone.children.index(layer)] = layers
     write_layer.save(root, pcb)
 
-    def keep(_path):
-        return None  # the scratch copy keeps the stored fill: nothing differs
+    def keep(path):
+        write_layer.save(write_layer.load(path), path)  # a refill that saves the stored fill again
 
     result = gate.verify_board(
         pcb, parity="not_applicable", parity_reason="fixture", drc=_drc, refill=keep
@@ -470,3 +470,16 @@ def test_f7_a_refill_timeout_is_not_compared_and_the_verdict_is_unchanged(tmp_pa
     # issue 56: not compared is an incomplete reason, never a PASS
     assert slow["verdict"] == "INCOMPLETE"
     assert any("could not be compared" in r and "timed out" in r for r in slow["incomplete_reasons"])
+
+
+def test_a_refill_that_saves_nothing_never_reads_a_stored_fill_as_matches(tmp_path: Path) -> None:
+    """Issue 436: a refill that exits 0 and saves nothing (issue 332) leaves the scratch copy equal
+    to the stored fill, so a stale stored fill would read as matches. Without proof of a save the
+    zone is not_compared, a finding, and the verdict is never PASS."""
+    result = gate.verify_board(
+        _copy(OBSTACLE, tmp_path), parity="not_applicable", parity_reason="fixture",
+        drc=_drc, refill=lambda _path: None,
+    )
+    assert _states(result) == ["not_compared"]
+    assert _comparison(result)["status"] != "matches"
+    assert result["verdict"] != "PASS"
