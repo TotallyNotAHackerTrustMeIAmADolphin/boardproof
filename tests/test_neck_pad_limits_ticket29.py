@@ -27,13 +27,13 @@ CONTACT = '(pad "1" smd rect (at 0 0) (size 0.8 0.2) (layers "F.Cu") (net 1 "+3V
 TRACK = [((120.0, 120.0), (119.0, 120.0), 0.15)]
 
 
-def _footprint(board_path: Path, *neighbours: str):
+def _footprint(board_path: Path, *neighbours: str, track=TRACK):
     root = write_layer.load(board_path)
     root.children.append(parse_string(
         '(footprint "TEST:TP" (layer "F.Cu") (at 120 120) (property "Reference" "TP1") '
         + CONTACT + " " + " ".join(neighbours) + ")"))
     write_layer.save(root, board_path)
-    _add(board_path, TRACK)
+    _add(board_path, track)
 
 
 def test_a_rect_neighbour_beside_the_contact_forces_the_neck(board):

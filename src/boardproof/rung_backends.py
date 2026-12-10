@@ -842,7 +842,11 @@ def _anchor_kind(pad: Any) -> str:
 def _pad_local_box(pad: Any) -> tuple[float, float, float, float] | None:
     """The bounding box of a pad's copper in the pad's own frame, from its raw shape, ``(size)``,
     ``(options (anchor ...))`` and ``(primitives (gr_poly (pts ...) (width ..)))``; ``None`` for a shape
-    this check does not read."""
+    this check does not read, and for a pad with per-layer ``(padstack ...)`` shapes (issue 437: the
+    copper on a layer may differ from the top-level ``(size)``; such a pad is only a reach-bounded
+    unreadable neighbour, never a contact)."""
+    if pad.find("padstack") is not None:
+        return None
     shape = str(pad.values[2]) if len(pad.values) > 2 else ""
     size = pad.find("size")
     if size is None or len(size.values) < 2:
@@ -874,19 +878,90 @@ def _pad_local_box(pad: Any) -> tuple[float, float, float, float] | None:
     return (box[0], box[1], box[2], box[3])
 
 
-def _pad_radius(pad: Any) -> float:
-    """An upper bound on how far a pad's copper reaches from its centre, rotation and side aside;
-    ``inf`` when the shape gives none (a custom pad this check does not read, no size)."""
-    box = _pad_local_box(pad)
-    if box is not None:
-        return max(math.hypot(x, y) for x in box[::2] for y in box[1::2])
-    size = pad.find("size")
-    shape = str(pad.values[2]) if len(pad.values) > 2 else ""
-    if size is None or len(size.values) < 2 or shape == "custom":
+def _arc_reach(a, b, c) -> float:
+    """Reach of the arc through ``a``, ``b``, ``c``: its circumcircle (a straight piece when collinear)."""
+    (ax, ay), (bx, by), (cx, cy) = a, b, c
+    d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+    if abs(d) < 1e-12:
+        return max(math.hypot(ax, ay), math.hypot(cx, cy), math.hypot(bx, by))
+    ux = ((ax * ax + ay * ay) * (by - cy) + (bx * bx + by * by) * (cy - ay) + (cx * cx + cy * cy) * (ay - by)) / d
+    uy = ((ax * ax + ay * ay) * (cx - bx) + (bx * bx + by * by) * (ax - cx) + (cx * cx + cy * cy) * (bx - ax)) / d
+    return math.hypot(ux, uy) + math.dist((ux, uy), (ax, ay))
+
+
+def _pts_item_reach(item: Any) -> float:
+    """One entry of a polygon's ``(pts ...)``: an ``(xy)`` point or an ``(arc (start) (mid) (end))``
+    (KiCad's formatPolyPts writes both); anything else or a malformed entry is unbounded."""
+    if item.name == "xy":
+        xy = _numbers(item.values[:2])
+        return math.hypot(*xy) if len(xy) == 2 else math.inf
+    if item.name == "arc":
+        ends = [_numbers(n.values[:2]) if (n := item.find(k)) is not None else [] for k in ("start", "mid", "end")]
+        return _arc_reach(*ends) if all(len(e) == 2 for e in ends) else math.inf
+    return math.inf
+
+
+def _primitive_reach(prim: Any) -> float:
+    """How far one custom-pad primitive reaches from the pad centre (stroke included); ``inf`` for a
+    primitive this check cannot bound. An arc lies on the circle through its three points, a Bezier curve
+    in the hull of its control points (issue 437, F3)."""
+    stroke = prim.find("width")
+    half = float(stroke.values[0]) / 2 if stroke is not None and stroke.values else 0.0
+    points = {k: _numbers(n.values[:2]) for k in ("start", "mid", "end", "center")
+              if (n := prim.find(k)) is not None}
+    if any(len(v) < 2 for v in points.values()):
         return math.inf
-    delta = pad.find("rect_delta")
-    grow = sum(abs(float(v)) for v in delta.values[:2]) if delta is not None else 0.0
-    return math.hypot(float(size.values[0]) + grow, float(size.values[1]) + grow) / 2
+    if prim.name in ("gr_poly", "gr_curve"):
+        pts = prim.find("pts")
+        reaches = [_pts_item_reach(item) for item in (pts.children if pts is not None else [])]
+        return max(reaches) + half if reaches else math.inf
+    if prim.name in ("gr_line", "gr_rect") and {"start", "end"} <= points.keys():
+        (sx, sy), (ex, ey) = points["start"], points["end"]
+        return max(math.hypot(x, y) for x in (sx, ex) for y in (sy, ey)) + half
+    if prim.name == "gr_circle" and {"center", "end"} <= points.keys():
+        c = points["center"]
+        return math.hypot(*c) + math.dist(c, points["end"]) + half
+    if prim.name == "gr_arc" and {"start", "mid", "end"} <= points.keys():
+        return _arc_reach(points["start"], points["mid"], points["end"]) + half
+    return math.inf
+
+
+def _shape_reach(node: Any, shape: str) -> float:
+    """A reach bound for one pad shape on one layer: its ``(size)`` and ``(rect_delta)`` (the pad node or
+    a padstack ``(layer ...)`` node), plus ``(offset)`` where the node carries one, and for a custom shape
+    its anchor and every primitive."""
+    size = node.find("size")
+    sizes = _numbers(size.values[:2]) if size is not None else []
+    if len(sizes) < 2:
+        return math.inf
+    offset = node.find("offset")
+    off = _numbers(offset.values[:2]) if offset is not None else [0.0, 0.0]
+    if len(off) < 2:
+        return math.inf
+    shift = math.hypot(*off)
+    delta = node.find("rect_delta")
+    grow = sum(abs(v) for v in _numbers(delta.values[:2])) if delta is not None else 0.0
+    reach = math.hypot(sizes[0] + grow, sizes[1] + grow) / 2
+    if shape == "custom":
+        primitives = node.find("primitives")
+        for prim in primitives.children if primitives is not None else []:
+            reach = max(reach, _primitive_reach(prim))
+    return reach + shift
+
+
+def _pad_radius(pad: Any) -> float:
+    """An upper bound on how far a pad's copper reaches from its centre, rotation and side aside: the
+    largest over the top-level shape and every per-layer ``(padstack (layer ...))`` shape; ``inf`` when a
+    shape gives none (a custom primitive with no bound, no size)."""
+    shape = str(pad.values[2]) if len(pad.values) > 2 else ""
+    box = _pad_local_box(pad)
+    reach = (max(math.hypot(x, y) for x in box[::2] for y in box[1::2]) if box is not None
+             else _shape_reach(pad, shape))
+    stack = pad.find("padstack")
+    for layer in stack.find_all("layer") if stack is not None else []:
+        kind = layer.find("shape")
+        reach = max(reach, _shape_reach(layer, str(kind.values[0]) if kind is not None and kind.values else shape))
+    return reach
 
 
 def _numbers(values: Any) -> list[float]:
@@ -960,6 +1035,43 @@ def _projection(points: list[tuple[float, float]], axis: tuple[float, float]) ->
     return min(values), max(values)
 
 
+def _point_segment_distance(p, a, b) -> float:
+    ab = (b[0] - a[0], b[1] - a[1])
+    length2 = ab[0] ** 2 + ab[1] ** 2
+    t = 0.0 if length2 == 0 else max(0.0, min(1.0, ((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / length2))
+    return math.dist(p, (a[0] + t * ab[0], a[1] + t * ab[1]))
+
+
+def _edges(poly):
+    return list(zip(poly, poly[1:] + poly[:1], strict=True))
+
+
+def _inside_convex(p, quad) -> bool:
+    signs = [(b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) for a, b in _edges(quad)]
+    return all(s >= -1e-12 for s in signs) or all(s <= 1e-12 for s in signs)
+
+
+def _quad_distance(p: list[tuple[float, float]], q: list[tuple[float, float]]) -> float:
+    """Edge-to-edge distance of two convex quadrilaterals (corner lists in order); 0 when they overlap
+    (a corner inside the other or crossing edges, which the vertex-to-edge minimum then also gives 0)."""
+    if any(_inside_convex(c, q) for c in p) or any(_inside_convex(c, p) for c in q):
+        return 0.0
+    best = min(_point_segment_distance(c, a, b) for c in p for a, b in _edges(q))
+    best = min(best, min(_point_segment_distance(c, a, b) for c in q for a, b in _edges(p)))
+    if best > 0:  # two crossing edges with no corner inside (a plus sign) still overlap
+        for a, b in _edges(p):
+            for c, d in _edges(q):
+                if _segments_cross(a, b, c, d):
+                    return 0.0
+    return best
+
+
+def _segments_cross(a, b, c, d) -> bool:
+    def side(p, q, r):
+        return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    return side(a, b, c) * side(a, b, d) < 0 and side(c, d, a) * side(c, d, b) < 0
+
+
 def _entry_limit(contact: _NeckPad, direction: tuple[float, float], pads: list[_NeckPad], layer: str,
                  project: dict) -> float:
     """The widest track that fits through ``contact`` entered along ``direction`` (a unit vector out of
@@ -988,8 +1100,8 @@ def _entry_limit(contact: _NeckPad, direction: tuple[float, float], pads: list[_
         o_d_lo, o_d_hi = _projection(corners_o, direction)
         if min(d_hi, o_d_hi) - max(d_lo, o_d_lo) <= _NECK_FORCE_TOL_MM:
             continue  # in front of or behind the entry, not beside it
-        o_n_lo, o_n_hi = _projection(corners_o, across)
-        gap = max(o_n_lo - n_hi, n_lo - o_n_hi, 0.0)
+        # true edge distance (issue 437): a 1-D projected gap can be smaller and force a neck wrongly
+        gap = _quad_distance(corners, corners_o)
         c_other = _requirement(project, other.net, "clearance", "min_clearance")[0] if other.net else c_own
         best = min(best, (n_hi - n_lo) + 2.0 * (gap - max(c_own, c_other)))
     return best
