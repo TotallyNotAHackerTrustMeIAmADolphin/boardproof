@@ -760,7 +760,7 @@ def under_width_items(board: str | Path, before: Counter, project: dict) -> tupl
 
 _NECK_NODE_TOL_MM = 1e-4  # two track ends closer than this are one node (routers write 4 to 6 decimals)
 _NECK_FORCE_TOL_MM = 1e-6
-_NECK_NEIGHBOUR_REACH_MM = 3.0  # an unreadable pad this close to a contact pad stops the judgement
+_NECK_NEIGHBOUR_REACH_MM = 3.0  # an unreadable pad whose edge is this close to a contact pad's stops the judgement
 
 
 def necked_pad_entry_policy() -> dict:
@@ -779,13 +779,17 @@ class _NeckPad:
     """One copper pad from its raw ``(pad ...)`` node: world centre, board-absolute angle, the local
     bounding box of its copper, and the copper layers it is on. ``box`` is ``None`` when the shape
     cannot be read (a flipped footprint, a custom pad with a primitive other than ``gr_poly``, a
-    trapezoid): such a pad never forces a neck and, near a contact pad, stops the judgement."""
+    trapezoid): such a pad never forces a neck and, near a contact pad, stops the judgement. ``nbox`` is
+    the box used when the pad is a NEIGHBOUR: a custom pad's anchor alone (its polygon's bounding box can
+    claim copper that is not there, which would force a neck; issue 29). ``radius`` bounds the copper's
+    distance from the centre in any orientation (``inf`` when even that is unknown)."""
 
-    __slots__ = ("ref", "number", "net", "layers", "centre", "angle", "box")
+    __slots__ = ("ref", "number", "net", "layers", "centre", "angle", "box", "nbox", "radius")
 
-    def __init__(self, ref, number, net, layers, centre, angle, box):
+    def __init__(self, ref, number, net, layers, centre, angle, box, nbox=None, radius=math.inf):
         self.ref, self.number, self.net, self.layers = ref, number, net, layers
         self.centre, self.angle, self.box = centre, angle, box
+        self.nbox, self.radius = (box if nbox is None else nbox), radius
 
     @property
     def name(self) -> str:
@@ -798,8 +802,8 @@ class _NeckPad:
     def to_local(self, x: float, y: float) -> tuple[float, float]:
         return _kicad_rot(x - self.centre[0], y - self.centre[1], -self.angle)
 
-    def corners(self) -> list[tuple[float, float]]:
-        x0, y0, x1, y1 = self.box
+    def corners(self, box: tuple[float, float, float, float] | None = None) -> list[tuple[float, float]]:
+        x0, y0, x1, y1 = self.box if box is None else box
         return [self.to_world(x0, y0), self.to_world(x1, y0), self.to_world(x1, y1), self.to_world(x0, y1)]
 
     def contains(self, point: tuple[float, float]) -> bool:
@@ -828,6 +832,13 @@ class _NeckPad:
         return (t1 - t0) * math.dist(a, b)
 
 
+def _anchor_kind(pad: Any) -> str:
+    """A custom pad's ``(options (anchor ...))`` kind; ``""`` when the node is missing (unreadable)."""
+    options = pad.find("options")
+    anchor = options.find("anchor") if options is not None else None
+    return str(anchor.values[0]) if anchor is not None and anchor.values else ""
+
+
 def _pad_local_box(pad: Any) -> tuple[float, float, float, float] | None:
     """The bounding box of a pad's copper in the pad's own frame, from its raw shape, ``(size)``,
     ``(options (anchor ...))`` and ``(primitives (gr_poly (pts ...) (width ..)))``; ``None`` for a shape
@@ -843,9 +854,7 @@ def _pad_local_box(pad: Any) -> tuple[float, float, float, float] | None:
         return (-sx / 2, -sx / 2, sx / 2, sx / 2)
     if shape != "custom":
         return None
-    options = pad.find("options")
-    anchor = options.find("anchor") if options is not None else None
-    kind = str(anchor.values[0]) if anchor is not None and anchor.values else ""
+    kind = _anchor_kind(pad)
     if kind == "circle":
         box = [-sx / 2, -sx / 2, sx / 2, sx / 2]
     elif kind == "rect":
@@ -863,6 +872,50 @@ def _pad_local_box(pad: Any) -> tuple[float, float, float, float] | None:
             x, y = float(xy.values[0]), float(xy.values[1])
             box = [min(box[0], x - half), min(box[1], y - half), max(box[2], x + half), max(box[3], y + half)]
     return (box[0], box[1], box[2], box[3])
+
+
+def _pad_radius(pad: Any) -> float:
+    """An upper bound on how far a pad's copper reaches from its centre, rotation and side aside;
+    ``inf`` when the shape gives none (a custom pad this check does not read, no size)."""
+    box = _pad_local_box(pad)
+    if box is not None:
+        return max(math.hypot(x, y) for x in box[::2] for y in box[1::2])
+    size = pad.find("size")
+    shape = str(pad.values[2]) if len(pad.values) > 2 else ""
+    if size is None or len(size.values) < 2 or shape == "custom":
+        return math.inf
+    delta = pad.find("rect_delta")
+    grow = sum(abs(float(v)) for v in delta.values[:2]) if delta is not None else 0.0
+    return math.hypot(float(size.values[0]) + grow, float(size.values[1]) + grow) / 2
+
+
+def _numbers(values: Any) -> list[float]:
+    out = []
+    for v in values:
+        try:
+            out.append(float(v))
+        except (TypeError, ValueError):
+            continue  # "oval" and the like
+    return out
+
+
+def _npth_without_copper(pad: Any) -> bool:
+    """KiCad ``PAD::IsOnCopperLayer`` (pcbnew/pad.cpp): an NPTH pad has no copper only when it is a
+    circle (size x no larger than drill x) or an oval (both axes no larger than the drill) with no drill
+    offset. Every other NPTH pad on a copper layer keeps copper and stays a neighbour (issues 29, 423)."""
+    if len(pad.values) < 3 or str(pad.values[1]) != "np_thru_hole":
+        return False
+    shape = str(pad.values[2])
+    size, drill = pad.find("size"), pad.find("drill")
+    sizes = _numbers(size.values[:2]) if size is not None else []
+    holes = _numbers(drill.values) if drill is not None else []
+    if shape not in ("circle", "oval") or not holes or len(sizes) < 2:
+        return False
+    offset = drill.find("offset")
+    if offset is not None and any(v != 0 for v in _numbers(offset.values)):
+        return False
+    hole = holes[:2] if len(holes) > 1 else holes * 2
+    return sizes[0] <= hole[0] and (shape == "circle" or sizes[1] <= hole[1])
 
 
 def _neck_pads(root: Any, copper: list[str]) -> list[_NeckPad]:
@@ -883,7 +936,7 @@ def _neck_pads(root: Any, copper: list[str]) -> list[_NeckPad]:
             layers_node = pad.find("layers")
             for token in layers_node.values if layers_node is not None else []:
                 on.update(krt_tools._expand_layer_token(str(token), copper))
-            if not on:
+            if not on or _npth_without_copper(pad):
                 continue  # paste, mask or hole only: no copper
             at = pad.find("at")
             px, py = (float(at.values[0]), float(at.values[1])) if at is not None else (0.0, 0.0)
@@ -891,8 +944,14 @@ def _neck_pads(root: Any, copper: list[str]) -> list[_NeckPad]:
             # A pad's own angle is stored board-absolute, footprint rotation included (CLAUDE.md, hard rule 1).
             angle = float(at.values[2]) if at is not None and len(at.values) > 2 else 0.0
             box = None if flipped else _pad_local_box(pad)
+            nbox = box
+            if box is not None and len(pad.values) > 2 and str(pad.values[2]) == "custom":
+                sx, sy = (float(v) for v in pad.find("size").values[:2])
+                sy = sx if _anchor_kind(pad) == "circle" else sy
+                nbox = (-sx / 2, -sy / 2, sx / 2, sy / 2)
             pads.append(_NeckPad(ref, str(pad.values[0]) if pad.values else "",
-                                 raw_geometry.net_name(pad, table), on, (fx + rx, fy + ry), angle, box))
+                                 raw_geometry.net_name(pad, table), on, (fx + rx, fy + ry), angle, box,
+                                 nbox, _pad_radius(pad)))
     return pads
 
 
@@ -919,11 +978,13 @@ def _entry_limit(contact: _NeckPad, direction: tuple[float, float], pads: list[_
         if other is contact or other.net == contact.net or layer not in other.layers:
             continue
         if other.box is None:
-            if math.dist(other.centre, contact.centre) < _NECK_NEIGHBOUR_REACH_MM:
+            # edge to edge (issue 29): a large pad whose centre is far can still sit right beside the contact
+            contact_radius = max(math.dist(c, contact.centre) for c in corners)
+            if math.dist(other.centre, contact.centre) - other.radius - contact_radius < _NECK_NEIGHBOUR_REACH_MM:
                 raise UnderWidthCheckError(f"pad {other.name} next to {contact.name} has a shape or footprint "
                                            "side this check does not read: no neck can be judged there")
             continue
-        corners_o = other.corners()
+        corners_o = other.corners(other.nbox)
         o_d_lo, o_d_hi = _projection(corners_o, direction)
         if min(d_hi, o_d_hi) - max(d_lo, o_d_lo) <= _NECK_FORCE_TOL_MM:
             continue  # in front of or behind the entry, not beside it

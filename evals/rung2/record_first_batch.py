@@ -31,6 +31,9 @@ def record(report: dict, krt_summary: dict, freerouting: dict | None) -> dict:
         "input_fail_floor": report["input_fail_floor"], "input_floor_reasons": report["input_floor_reasons"],
         "unofficial": report["unofficial"], "unofficial_reasons": report["unofficial_reasons"],
         "assisted": report["assisted"], "autonomous_pass": report["autonomous_pass"],
+        # protocol 6 on (issue 29): a necked pass is never a plain pass; older reports have neither field
+        "attempts_passed_necked": report.get("attempts_passed_necked", 0),
+        "autonomous_pass_label": report.get("autonomous_pass_label"),
         "total_wall_s": round(report["total_wall_s"], 1), "tool_versions": report["tool_versions"],
         "attempts": rows, "freerouting": freerouting,
         "source": source(report["protocol_version"]),
