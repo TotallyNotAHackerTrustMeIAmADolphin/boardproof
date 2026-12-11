@@ -308,6 +308,8 @@ class IpcBackend:
                     "reader decodes symbols only (boardproof.ipc.sch_wire)"
                 )
             else:
+                if getattr(schematic, "labels_scope", None):
+                    result["labels_scope"] = schematic.labels_scope
                 wanted = "counts" in sections
                 labels = list(schematic.get_labels()) if wanted or "labels" in sections else []
                 sheets = list(schematic.get_sheet_symbols()) if wanted or "sheets" in sections else []

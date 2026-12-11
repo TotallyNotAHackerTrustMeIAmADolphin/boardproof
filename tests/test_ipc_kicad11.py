@@ -84,6 +84,7 @@ class _FakeClient:
     def send(self, command, response_type):
         from kipy.proto.common.types import base_types_pb2
 
+        self.command = command
         reply = response_type()
         reply.status = getattr(base_types_pb2, self.status)
         for url, value in self.items:
@@ -119,8 +120,157 @@ class TestRawSchematicReplyChecks:
         assert result["status"] != "ok"
 
 
+# LocalLabel, GlobalLabel and HierarchicalLabel share 1 id{1}, 2 position, 3 text{5};
+# SheetSymbol: 1 id{1}, 2 position, 7 name field, 8 filename field. Read from a live
+# reply of the nightly on the tiny_tapeout demo (see sch_wire's docstring).
+LABEL_BYTES = (
+    _ld(1, _ld(1, b"31fa2a6a-0d2a-412b-b9af-cf277aca382c"))
+    + _ld(2, _vi(1, 33_020_000) + _vi(2, 30_480_000))
+    + _ld(3, _ld(2, _vi(1, 33_020_000)) + _ld(5, b"BOOT_MODE"))
+    + _vi(4, 1)
+)
+SHEET_BYTES = (
+    _ld(1, _ld(1, b"5384e408-8f0c-411c-b558-df35c2e889ec"))
+    + _ld(2, _vi(1, 234_315_000) + _vi(2, 104_140_000))
+    + _ld(7, _field("Sheetname", "RP2040"))
+    + _ld(8, _field("Sheetfile", "rp2040.kicad_sch"))
+)
+_URL = "type.googleapis.com/kiapi.schematic.types."
+
+
+class TestLabelAndSheetWireDecode:
+    def test_label_decodes_text_uuid_position(self) -> None:
+        lbl = sch_wire.decode_label(LABEL_BYTES)
+        assert lbl.text.value == "BOOT_MODE"
+        assert lbl.id.value == "31fa2a6a-0d2a-412b-b9af-cf277aca382c"
+        assert (lbl.position.x, lbl.position.y) == (33_020_000, 30_480_000)
+
+    @pytest.mark.parametrize("drop", [1, 3])
+    def test_label_without_id_or_text_raises(self, drop: int) -> None:
+        parts = {1: _ld(1, _ld(1, b"u")), 2: _ld(2, _vi(1, 1)), 3: _ld(3, _ld(5, b"N"))}
+        with pytest.raises(sch_wire.WireDecodeError):
+            sch_wire.decode_label(b"".join(v for k, v in parts.items() if k != drop))
+
+    def test_sheet_decodes_name_and_filename(self) -> None:
+        sheet = sch_wire.decode_sheet(SHEET_BYTES)
+        assert sheet.name_field.value == "RP2040"
+        assert sheet.filename_field.value == "rp2040.kicad_sch"
+        assert sheet.id.value == "5384e408-8f0c-411c-b558-df35c2e889ec"
+
+    @pytest.mark.parametrize("drop", [1, 7, 8])
+    def test_sheet_missing_required_field_raises(self, drop: int) -> None:
+        parts = {
+            1: _ld(1, _ld(1, b"u")),
+            7: _ld(7, _field("Sheetname", "A")),
+            8: _ld(8, _field("Sheetfile", "a.kicad_sch")),
+        }
+        with pytest.raises(sch_wire.WireDecodeError):
+            sch_wire.decode_sheet(b"".join(v for k, v in parts.items() if k != drop))
+
+
+class TestRawSchematicLabelsAndSheets:
+    def _raw(self, status, items):
+        from kipy.proto.common.types import DocumentSpecifier
+
+        doc = DocumentSpecifier()
+        doc.sheet_path.path_human_readable = "/"
+        return sch_wire.RawSchematic(_FakeClient(status, items), doc)
+
+    def test_three_label_kinds_decode(self) -> None:
+        from kipy.proto.common.types import KiCadObjectType as K
+
+        kinds = {K.KOT_SCH_LABEL: "LocalLabel", K.KOT_SCH_GLOBAL_LABEL: "GlobalLabel", K.KOT_SCH_HIER_LABEL: "HierarchicalLabel"}
+        raw = self._raw("IRS_OK", [])
+        send = raw._client.send  # noqa: SLF001
+
+        def by_kind(command, response_type):
+            raw._client.items = [(_URL + kinds[command.types[0]], LABEL_BYTES)]  # noqa: SLF001
+            return send(command, response_type)
+
+        raw._client.send = by_kind  # noqa: SLF001
+        assert len(raw.get_labels()) == 3
+
+    def test_requests_read_the_whole_hierarchy_not_the_root_sheet(self) -> None:
+        # KiCad lists the document with sheet_path "/", which filters GetItems to the root screen
+        raw = self._raw("IRS_OK", [(_URL + "SheetSymbol", SHEET_BYTES)])
+        assert len(raw.get_sheet_symbols()) == 1
+        assert not raw._client.command.header.document.HasField("sheet_path")  # noqa: SLF001
+        raw._client.items = [(_SYM_URL, SYMBOL_BYTES)]  # noqa: SLF001
+        raw.get_symbols()
+        assert not raw._client.command.header.document.HasField("sheet_path")  # noqa: SLF001
+
+    def test_unexpected_type_in_label_reply_raises(self) -> None:
+        with pytest.raises(sch_wire.WireDecodeError, match="SheetSymbol"):
+            self._raw("IRS_OK", [(_URL + "SheetSymbol", SHEET_BYTES)]).get_labels()
+
+    def test_non_ok_sheet_reply_raises(self) -> None:
+        with pytest.raises(sch_wire.WireDecodeError, match="IRS_DOCUMENT_NOT_FOUND"):
+            self._raw("IRS_DOCUMENT_NOT_FOUND", []).get_sheet_symbols()
+
+    def test_schematic_state_fills_label_and_sheet_counts(self) -> None:
+        from kipy.proto.common.types import DocumentSpecifier
+        from kipy.proto.common.types import KiCadObjectType as K
+
+        class _Client(_FakeClient):
+            def send(self, command, response_type):
+                kind = command.types[0]
+                if kind == K.KOT_SCH_SYMBOL:
+                    self.items = [(_SYM_URL, SYMBOL_BYTES)]
+                elif kind == K.KOT_SCH_SHEET:
+                    self.items = [(_URL + "SheetSymbol", SHEET_BYTES)]
+                elif kind == K.KOT_SCH_GLOBAL_LABEL:
+                    self.items = [(_URL + "GlobalLabel", LABEL_BYTES)] * 2
+                else:
+                    self.items = []
+                return super().send(command, response_type)
+
+        raw = sch_wire.RawSchematic(_Client("IRS_OK", []), DocumentSpecifier())
+        result = adapter.IpcBackend(SimpleNamespace(schematic=lambda: raw)).schematic_state(
+            include=["counts", "labels", "sheets"]
+        )
+        assert result["status"] == "ok", result
+        assert result["counts"] == {"symbols": 1, "labels": 2, "sheet_symbols": 1}
+        assert result["labels"]["items"][0]["text"] == "BOOT_MODE"
+        assert result["sheets"]["items"][0]["filename"] == "rp2040.kicad_sch"
+        assert "per sheet instance" in result["labels_scope"]
+        assert "directive" in result["labels_scope"]
+
+    def test_each_label_kind_is_its_own_request(self) -> None:
+        # KiCad drops an unserved type from a mixed request and still answers IRS_OK
+        raw = self._raw("IRS_OK", [])
+        sent = []
+        send = raw._client.send  # noqa: SLF001
+
+        def record(command, response_type):
+            sent.append(list(command.types))
+            return send(command, response_type)
+
+        raw._client.send = record  # noqa: SLF001
+        raw.get_labels()
+        assert len(sent) == 3 and all(len(t) == 1 for t in sent)
+
+    def test_one_unserved_label_kind_makes_the_result_not_ok(self) -> None:
+        from kipy.proto.common.types import DocumentSpecifier
+        from kipy.proto.common.types import KiCadObjectType as K
+
+        class _Client(_FakeClient):
+            def send(self, command, response_type):
+                if command.types[0] == K.KOT_SCH_HIER_LABEL:
+                    raise RuntimeError("AS_BAD_REQUEST: none of the requested types are valid")
+                self.items = [] if command.types[0] != K.KOT_SCH_SYMBOL else [(_SYM_URL, SYMBOL_BYTES)]
+                return super().send(command, response_type)
+
+        raw = sch_wire.RawSchematic(_Client("IRS_OK", []), DocumentSpecifier())
+        result = adapter.IpcBackend(SimpleNamespace(schematic=lambda: raw)).schematic_state(
+            include=["counts"]
+        )
+        assert result["status"] != "ok"
+        assert "counts" not in result or result.get("partial_result", {}).get("counts") is None
+
+
 class _FakeSchematic:
-    unsupported_sections = sch_wire.RawSchematic.unsupported_sections
+    # a reader that cannot serve labels and sheets: the adapter must report null, never zero
+    unsupported_sections = ("labels", "sheets")
 
     def get_symbols(self):
         return [sch_wire.decode_symbol(SYMBOL_BYTES)]
@@ -292,6 +442,7 @@ def test_live_schematic_read() -> None:
     assert result["status"] == "ok", result
     rows = result["symbols"]["items"]
     assert rows and all(r["reference"] and r["uuid"] for r in rows)
+    assert result["counts"]["labels"] is not None and result["counts"]["sheet_symbols"] is not None
 
 
 def _fp(conn, ref):

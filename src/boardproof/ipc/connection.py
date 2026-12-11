@@ -306,9 +306,9 @@ class IpcConnection:
         wheel's own ``kipy/common_types.py`` has no ``PageSettings`` class
         at all (added later on the GitLab ``main`` branch, per a
         source diff, but not yet in a release; 0.9.3 is no better). When
-        the import fails, a symbol-only reader
+        the import fails, a raw reader
         (:class:`boardproof.ipc.sch_wire.RawSchematic`) is returned instead;
-        it marks labels and sheets as unsupported rather than empty.
+        it reads symbols, labels and sheet symbols of the whole hierarchy.
         """
         try:
             from kipy.schematic import Schematic

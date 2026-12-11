@@ -17,6 +17,12 @@ The field numbers below were read from a live reply of KiCad
 ``.kicad_sch`` (``#FLG05`` at 53.34, 55.88 mm). They are not a published
 schema: a later nightly may renumber them, which is why a missing reference
 raises :class:`WireDecodeError` instead of returning a partial row.
+Label (local, global, hierarchical) and sheet-symbol field numbers were read the
+same way on the tiny_tapeout demo; the live counts (295 symbols, 32 local, 198
+global, 39 hierarchical labels, 1 sheet) equal the token counts of its two files.
+Requests read the whole hierarchy per sheet instance: a sheet placed twice yields
+its items twice, with the same uuids. Directive labels are not read. A failed or
+unserved request makes the whole read fail (the adapter reports partial), never zero.
 shortcut: hand-decoded field numbers; replace with the generated classes once a
 kicad-python release ships the schematic protobufs (follow-up after KiCad 11).
 """
@@ -114,30 +120,85 @@ def decode_symbol(buf: bytes) -> SimpleNamespace:
     )
 
 
+def _required(buf: bytes, what: str, *path: int) -> str:
+    value = _text(buf, *path)
+    if value is None:
+        raise WireDecodeError(
+            f"{what} missing in the reply; KiCad may have changed the schema "
+            f"(verified only against {VERIFIED_KICAD_BUILD})"
+        )
+    return value
+
+
+def _position(buf: bytes) -> SimpleNamespace:
+    return SimpleNamespace(x=_signed(_sub(buf, 2, 1)), y=_signed(_sub(buf, 2, 2)))
+
+
+def decode_label(buf: bytes) -> SimpleNamespace:
+    """One LocalLabel, GlobalLabel or HierarchicalLabel: 1 id{1}, 2 position, 3 text{5}."""
+    return SimpleNamespace(
+        id=SimpleNamespace(value=_required(buf, "label id", 1, 1)),
+        position=_position(buf),
+        text=SimpleNamespace(value=_required(buf, "label text", 3, 5)),
+    )
+
+
+def decode_sheet(buf: bytes) -> SimpleNamespace:
+    """One SheetSymbol: 1 id{1}, 2 position, 7 name field, 8 filename field (field text 3{5})."""
+    return SimpleNamespace(
+        id=SimpleNamespace(value=_required(buf, "sheet id", 1, 1)),
+        position=_position(buf),
+        name_field=SimpleNamespace(value=_required(buf, "sheet name", 7, 3, 5)),
+        filename_field=SimpleNamespace(value=_required(buf, "sheet filename", 8, 3, 5)),
+    )
+
+
 class RawSchematic:
     """The live schematic, read with the generic ``GetItems`` command."""
 
-    unsupported_sections = ("labels", "sheets")
+    unsupported_sections = ()
+    labels_scope = (
+        "live: local, global and hierarchical labels (directive labels excluded) of every "
+        "sheet, counted per sheet instance (a sheet placed twice counts twice)"
+    )
 
     def __init__(self, client: Any, document: Any) -> None:
         self._client = client
         self._document = document
         self.name = getattr(getattr(document, "project", None), "name", None)
 
-    def get_symbols(self) -> list[SimpleNamespace]:
+    def _get(self, kinds: dict[str, str], what: str) -> list[bytes]:
         from kipy.proto.common.commands import editor_commands_pb2
-        from kipy.proto.common.types import KiCadObjectType
+        from kipy.proto.common.types import KiCadObjectType, base_types_pb2
 
         command = editor_commands_pb2.GetItems()
         command.header.document.CopyFrom(self._document)
-        command.types.append(KiCadObjectType.KOT_SCH_SYMBOL)
-        from kipy.proto.common.types import base_types_pb2
-
+        # KiCad lists the document with sheet_path "/", which limits GetItems to the
+        # root sheet; without it the reply covers every sheet of the hierarchy.
+        command.header.document.ClearField("sheet_path")
+        command.types.extend(getattr(KiCadObjectType, k) for k in kinds)
         reply = self._client.send(command, editor_commands_pb2.GetItemsResponse)
         if reply.status != base_types_pb2.IRS_OK:
             status = base_types_pb2.ItemRequestStatus.Name(reply.status)
-            raise WireDecodeError(f"KiCad answered the symbol request with {status}")
+            raise WireDecodeError(f"KiCad answered the {what} request with {status}")
         for item in reply.items:
-            if not item.type_url.endswith(".SchematicSymbolInstance"):
-                raise WireDecodeError(f"unexpected item type {item.type_url} in a symbol reply")
-        return [decode_symbol(item.value) for item in reply.items]
+            if item.type_url.rsplit(".", 1)[-1] not in kinds.values():
+                raise WireDecodeError(f"unexpected item type {item.type_url} in a {what} reply")
+        return [item.value for item in reply.items]
+
+    def get_symbols(self) -> list[SimpleNamespace]:
+        raw = self._get({"KOT_SCH_SYMBOL": "SchematicSymbolInstance"}, "symbol")
+        return [decode_symbol(b) for b in raw]
+
+    def get_labels(self) -> list[SimpleNamespace]:
+        # One request per kind: KiCad silently drops an unserved type from a mixed
+        # request and still answers IRS_OK; alone, an unserved type is an error.
+        kinds = {
+            "KOT_SCH_LABEL": "LocalLabel",
+            "KOT_SCH_GLOBAL_LABEL": "GlobalLabel",
+            "KOT_SCH_HIER_LABEL": "HierarchicalLabel",
+        }
+        return [decode_label(b) for k, v in kinds.items() for b in self._get({k: v}, "label")]
+
+    def get_sheet_symbols(self) -> list[SimpleNamespace]:
+        return [decode_sheet(b) for b in self._get({"KOT_SCH_SHEET": "SheetSymbol"}, "sheet")]
