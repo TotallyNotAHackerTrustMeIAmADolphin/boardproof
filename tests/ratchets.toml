@@ -1184,7 +1184,8 @@ reaches = ["sourcing/datasheet.py | _write_png_without_replacing | open"]
 
 [not_a_file_writer.export_manufacturing_package]
 reason = "Writes gerbers, drill, BOM and CPL exports, not KiCad source files (ticket 07)."
-reaches = ["toolsets/manufacturing.py | _fill_lcsc_column | open", "toolsets/manufacturing.py | _bom_from_root | write_text"]
+reaches = ["toolsets/manufacturing.py | _fill_lcsc_column | open", "toolsets/manufacturing.py | _bom_from_root | write_text", "verify_board.py | _copy_project | shutil.copytree"]
+# Issue 320: the stale-fill refusal refills a scratch copy (verify_board.stored_fill_comparison); the board is never written.
 
 [not_a_file_writer.copilot_connect]
 reason = "Opens an IPC connection; no file."

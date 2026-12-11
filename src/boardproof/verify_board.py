@@ -893,6 +893,8 @@ def _read_stored_fill(pcb_path: str | Path) -> dict[str, Any]:
                 "filled_layers": sorted(set(filled)),
                 "missing_layers": missing,
                 "status": status,
+                # KiCad 10 saves teardrop zones without name or uuid; (attr (teardrop ...)) marks them (issue 320)
+                "teardrop": any(a.find("teardrop") is not None for a in zone.find_all("attr")),
             }
         )
     problems = [_stored_fill_problem(z) for z in zones if z["status"] != "present"]

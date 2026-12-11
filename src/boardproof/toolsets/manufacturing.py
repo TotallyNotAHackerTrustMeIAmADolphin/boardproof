@@ -110,8 +110,9 @@ def export_manufacturing_package(
     lcsc_overrides: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Export the manufacturing files (gerbers, drill, BOM, CPL) for a
-    PCB, in one call -- never call this once per file format. Checks
-    nothing about the board: only verify_board gives a verdict.
+    PCB, in one call -- never call this once per file format. Refuses a
+    board whose stored zone fill a fresh refill does not confirm (issue
+    320); checks nothing else: only verify_board gives a verdict.
 
     `lcsc_overrides` (optional) maps reference designator -> LCSC part
     number (e.g. from this project's own sourcing pipeline) and is used
@@ -140,6 +141,10 @@ def export_manufacturing_package(
         write_layer.load_pcb(pcb_path)  # validate the board loads before attempting export
     except Exception as exc:  # noqa: BLE001
         return {"status": "incomplete", "reason": f"failed to load PCB: {exc}"}
+
+    refusal = _unconfirmed_fill(pcb_path)
+    if refusal:
+        return refusal
 
     output_dir.mkdir(parents=True, exist_ok=True)
     # AssemblyConfig has no create_zip field (that only exists on the
@@ -190,6 +195,45 @@ def export_manufacturing_package(
     if errors:
         response["errors"] = errors
     return response
+
+
+def _refill_board(path: Path) -> None:
+    """Refill the SCRATCH copy ``path`` with kicad-cli under its timeout (a seam tests stub)."""
+    from boardproof import verify_board as gate
+
+    gate.kicad_refill_in_place(path)
+
+
+def _unconfirmed_fill(pcb_path: Path) -> dict[str, Any] | None:
+    """Issue 320: a refusal when the stored fill is stale or could not be compared (unknown refuses),
+    else None. Reuses verify_board's comparison (one refill of a scratch copy, as schematic_import's
+    _stale_fills); a board with no copper zone needs no refill."""
+    from boardproof import verify_board as gate
+
+    report = gate.stored_fill_report(pcb_path)
+    summary = gate.stored_fill_comparison(pcb_path, report, _refill_board)
+    if summary["status"] in ("matches", "no_copper_zones"):
+        return None
+    zones = [
+        {"zone": z.get("name") or z.get("uuid"), "net": z.get("net"), "comparison": z.get("comparison"),
+         "differences": z.get("differences", []), "teardrop": bool(z.get("teardrop"))}
+        for z in report.get("zones", []) if z.get("comparison") != "matches"
+    ]
+    # KiCad writes teardrop zones without uuid, so the uuid match cannot compare them (issue 445): a refill never helps.
+    teardrops = [z for z in zones if z["teardrop"] and z["comparison"] == "not_compared"]
+    others = [z for z in zones if z not in teardrops]
+    cap = 5
+    named = "; ".join(f"zone {z['zone']} (net {z['net']}): {z['comparison']}" for z in others[:cap])
+    if len(others) > cap:
+        named += f"; and {len(others) - cap} more (see stale_zones)"
+    parts = [f"the stored zone fill is {summary['status']}" + (f" ({summary['reason']})" if summary.get("reason") else "")]
+    if teardrops:
+        parts.append(f"{len(teardrops)} teardrop zones cannot be compared yet (issue 445); boards with teardrops are "
+                     "refused until then")
+    if others or not teardrops:
+        parts.append((f"{named}. " if named else "") + "Gerbers would carry this fill. Refill the zones (routing "
+                     "toolset: propose_zone_refill / confirm_zone_refill), then export again")
+    return {"status": "refused", "reason": ". ".join(parts), "stale_zones": zones}
 
 
 _LCSC_FIELDS = ("lcsc", "lcsc_pn", "lcsc part", "lcsc part #", "jlc", "jlcpcb")
@@ -717,7 +761,8 @@ def build(mcp: MCPServer) -> list[str]:
             "targeting a manufacturer's expected format (default 'jlcpcb', which produces "
             "JLCPCB's standard BOM/CPL CSV column shapes). Pass 'lcsc_overrides' (ref -> LCSC "
             "part number, from this project's own sourcing pipeline) to populate the BOM's LCSC "
-            "column -- never call this once per output format. Exporting checks nothing: the "
+            "column -- never call this once per output format. It refuses a board whose stored zone "
+            "fill a fresh refill does not confirm; it checks nothing else: the "
             "files are written for any board that loads, unrouted or failing DRC included, and "
             "status 'ok' means only that the export reported no errors. Run verify_board first: "
             "only its "

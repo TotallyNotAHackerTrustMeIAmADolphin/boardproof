@@ -22,6 +22,15 @@ from tests._sheet_tree_fixture import STRAY_REF, build_stray_project, oracle_net
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 
 
+@pytest.fixture(autouse=True)
+def _no_fill_check(monkeypatch):
+    """These tests are about the BOM; the stale-fill refusal (issue 320) has its own tests in
+    tests/test_export_stale_fill.py, and the demo boards' teardrop zones are not comparable."""
+    from boardproof.toolsets import manufacturing
+
+    monkeypatch.setattr(manufacturing, "_unconfirmed_fill", lambda _pcb: None)
+
+
 def _tools(module) -> dict:
     mcp = MCPServer("test")
     module.build(mcp)
