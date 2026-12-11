@@ -96,6 +96,7 @@ class FakeRunner:
         self.all_rc = all_rc
         self.import_path = import_path if import_path is not None else str(root / "src" / "boardproof" / "__init__.py")
         self.calls: list[list[str]] = []
+        self.import_prefix = ""  # lines the probe prints before boardproof.__file__
 
     def __call__(self, cmd, env, cwd, timeout, out_path):
         self.calls.append(cmd)
@@ -106,7 +107,7 @@ class FakeRunner:
         assert env["PYTHONPATH"] == str(self.root / "src")
         assert Path(cwd) == self.root
         if cmd[1] == "-c":
-            Path(out_path).write_text(self.import_path + "\n", encoding="utf-8")
+            Path(out_path).write_text(self.import_prefix + self.import_path + "\n", encoding="utf-8")
             return self.import_rc
         if cmd[-1].endswith("lint_gate.py"):
             Path(out_path).write_text("lint: OK\n" if self.lint_rc == 0 else "lint: FAILED\n", encoding="utf-8")
@@ -260,6 +261,34 @@ def test_boardproof_from_the_main_checkout_stops_the_run(root):
     res, said = run(root, runner)
     assert "boardproof is not imported from this worktree's src" in res.reasons
     assert not any("not network" in c for c in runner.calls), "the suite must not run"
+
+
+@pytest.mark.parametrize("prefix,shown", [
+    ("kicad_tools 0.25.1\n", "kicad_tools 0.25.1"),
+    ("kicad_tools unknown\n", "kicad_tools unknown"),  # package missing
+    ("garbage\nkicad_tools\n", "kicad_tools unknown"),  # bad output
+    ("", "kicad_tools unknown"),
+])
+def test_kicad_tools_version_is_printed_and_never_red(root, prefix, shown):
+    runner = FakeRunner(root)
+    runner.import_prefix = prefix
+    res, said = run(root, runner)
+    assert shown in said.splitlines()
+    assert res.green, res.reasons
+
+
+def test_import_probe_prints_the_real_kicad_tools_version_first(tmp_path):
+    import importlib.metadata
+    import subprocess
+    import sys
+    pkg = tmp_path / "boardproof"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    out = subprocess.run([sys.executable, "-c", gate.IMPORT_PROBE], cwd=tmp_path, capture_output=True,
+                         text=True, timeout=60, env={**__import__("os").environ, "PYTHONPATH": str(tmp_path)})
+    lines = out.stdout.splitlines()
+    assert lines[0] == f"kicad_tools {importlib.metadata.version('kicad-tools')}"
+    assert lines[-1] == str(pkg / "__init__.py")
 
 
 def test_sibling_directory_with_a_shared_prefix_is_not_inside(root):

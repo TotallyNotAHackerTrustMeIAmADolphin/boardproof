@@ -397,6 +397,14 @@ class Result:
         return not self.reasons
 
 
+# One probe of the gate's interpreter: the kicad_tools version first (unknown when not installed),
+# then boardproof.__file__ on the last line.
+IMPORT_PROBE = ("import importlib.metadata as m\n"
+                "try:\n    print('kicad_tools', m.version('kicad-tools'))\n"
+                "except Exception:\n    print('kicad_tools unknown')\n"
+                "import boardproof; print(boardproof.__file__)")
+
+
 def run_gate(
     *,
     root: Path,
@@ -497,9 +505,11 @@ def run_gate(
 
     # Which boardproof does this interpreter import?
     probe_out = log_dir / f"{s7}.import.out"
-    rc = runner([python, "-c", "import boardproof; print(boardproof.__file__)"], env, root, IMPORT_TIMEOUT_S,
-                probe_out)
+    rc = runner([python, "-c", IMPORT_PROBE], env, root, IMPORT_TIMEOUT_S, probe_out)
     probe = _read(probe_out).strip().splitlines()
+    # Which kicad_tools does it test (issue 441)? Information only, never a reason for RED.
+    versions = [p.split()[1] for p in probe if len(p.split()) == 2 and p.split()[0] == "kicad_tools"]
+    say(f"kicad_tools {versions[0] if versions else 'unknown'}")
     imported = probe[-1].strip() if probe else ""
     say(f"boardproof.__file__: {imported or '(nothing printed)'}")
     if rc != 0 or not imported or not inside(imported, root / "src"):
