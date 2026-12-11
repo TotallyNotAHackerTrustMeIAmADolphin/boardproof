@@ -207,6 +207,19 @@ class TestAddTracks:
         assert bad_layer["status"] == "error" and "X.Cu" in bad_layer["reason"]
         assert board.created == [] and board.pushed == []
 
+    @pytest.mark.parametrize("layer", ["F.SilkS", "Edge.Cuts", "B.Mask", "User.1"])
+    def test_non_copper_layer_writes_nothing(self, layer: str) -> None:
+        board = _FakeBoard()
+        out = self._backend(board).add_tracks(
+            [
+                {"start_mm": [0, 0], "end_mm": [1, 0], "width_mm": 0.2, "layer": "F.Cu"},
+                {"start_mm": [0, 0], "end_mm": [1, 0], "width_mm": 0.2, "layer": layer},
+            ],
+            message="m",
+        )
+        assert out["status"] == "error" and layer in out["reason"] and "copper" in out["reason"]
+        assert board.created == [] and board.pushed == []
+
     @pytest.mark.parametrize(
         "spec",
         [

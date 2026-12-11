@@ -490,6 +490,8 @@ class IpcBackend:
             layer_key = "BL_" + str(spec.get("layer", "")).replace(".", "_")
             if layer_key not in BoardLayer.keys():
                 return {"status": "error", "reason": f"unknown layer {spec.get('layer')!r}"}
+            if not layer_key.endswith("_Cu"):  # F_Cu, B_Cu, In<n>_Cu are KiCad's only copper layers
+                return {"status": "error", "reason": f"layer {spec.get('layer')!r} is not a copper layer"}
             net_name = spec.get("net")
             if net_name is not None and net_name not in nets:
                 return {"status": "error", "reason": f"no net {net_name!r} on the live board"}

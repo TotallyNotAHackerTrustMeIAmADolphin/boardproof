@@ -536,6 +536,52 @@ def _copilot_apply_proposal(
     return _truncate(choice.annotate(result))
 
 
+def _copilot_add_tracks(
+    tracks: list[dict],
+    message: str = "boardproof copilot tracks",
+    acknowledge_large_batch: bool = False,
+    socket_url: str | None = None,
+) -> dict:
+    """Add a batch of copper track segments to the board open in the running KiCad, as one undo step.
+
+    Live only: with no reachable KiCad it refuses and writes nothing --
+    there is no file fallback, because the open editor may hold unsaved
+    work. The whole batch is validated before anything is written; one
+    bad entry (unknown layer or net, missing or non-numeric coordinate,
+    width <= 0) refuses the batch. The tracks land in KiCad's editor,
+    unsaved; the human decides whether to keep and save them. Adding
+    tracks is not routing: only a verify_board PASS says anything about
+    the board. There is no propose/confirm pair: the edit is one undo
+    step in KiCad's editor and reaches no file until the human saves.
+    Copper layers only (F.Cu, B.Cu, In<n>.Cu); any other layer refuses
+    the batch.
+
+    Args:
+        tracks: Segments, each {"start_mm": [x, y], "end_mm": [x, y],
+            "width_mm": 0.25, "layer": "F.Cu", "net": "GND"}; "net" is optional.
+        message: Undo-step label shown in KiCad.
+        acknowledge_large_batch: Required above the copilot granularity threshold.
+        socket_url: IPC socket override.
+    """
+    if not tracks:
+        return {"status": "error", "reason": "tracks must not be empty"}
+    if not all(isinstance(t, dict) for t in tracks):
+        return {"status": "error", "reason": "every track must be an object"}
+    if len(tracks) > COPILOT_GRANULARITY_THRESHOLD and not acknowledge_large_batch:
+        return {
+            "status": "needs_acknowledgement",
+            "reason": (
+                f"{len(tracks)} tracks at once is above the copilot granularity threshold of "
+                f"{COPILOT_GRANULARITY_THRESHOLD}; nothing was written"
+            ),
+            "remedy": "confirm with the human, then retry with acknowledge_large_batch=true -- or split the batch",
+        }
+    choice = adapter.resolve_backend(adapter.MODE_COPILOT, socket_url=socket_url, for_mutation=True)
+    if not choice.ok:
+        return _truncate(choice.error or {"status": "error", "reason": "no live KiCad connection"})
+    return _truncate(choice.annotate(choice.backend.add_tracks(tracks, message=message)))
+
+
 def _close(a: tuple, b: tuple, tolerance: float = 1e-4) -> bool:
     for left, right in zip(a, b):
         if left is None or right is None:
@@ -629,6 +675,12 @@ def build(mcp: MCPServer) -> list[str]:
             _copilot_apply_proposal,
             "copilot_apply_proposal",
             "Apply a copilot proposal to the running KiCad session as one undo step, refusing if the human has since moved anything.",
+            mutating,
+        ),
+        (
+            _copilot_add_tracks,
+            "copilot_add_tracks",
+            "Add a batch of track segments (copper layers only) to the board open in the running KiCad as one undo step; live only, refuses without KiCad and never writes the file.",
             mutating,
         ),
     ]

@@ -387,6 +387,7 @@ NOT_WRITING_TOOLS = {
     "copilot_get_board_state": "IPC read", "copilot_get_schematic_state": "IPC read", "copilot_get_selection": "IPC read",
     "copilot_highlight": "IPC: the open KiCad itself", "copilot_propose_moves": "dry run",
     "copilot_apply_proposal": "applied by the running KiCad itself, which owns the lock",
+    "copilot_add_tracks": "applied by the running KiCad itself, which owns the lock",
     "export_spice_netlist": "writes a netlist", "run_spice_simulation": "writes simulation output",
 }
 NOT_WRITING_TOOLS = _tool_registry.merged(NOT_WRITING_TOOLS, _tool_registry.not_writing_tools(TOOL_CASES), "NOT_WRITING_TOOLS")

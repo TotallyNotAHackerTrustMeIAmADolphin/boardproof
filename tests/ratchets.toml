@@ -1198,6 +1198,10 @@ reaches = []
 reason = "Sets the selection in the live editor; no file."
 reaches = []
 
+[not_a_file_writer.copilot_add_tracks]
+reason = "Adds tracks in the live KiCad editor over IPC as one undo step, the human saves; no file fallback (issue 442)."
+reaches = []
+
 [not_a_file_writer.copilot_apply_proposal]
 reason = "Writes into the live KiCad editor over IPC, the human saves; return-value check (ticket 07, not counted)."
 reaches = []

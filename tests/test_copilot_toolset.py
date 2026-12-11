@@ -80,6 +80,7 @@ def test_build_registers_expected_tools() -> None:
         "copilot_highlight",
         "copilot_propose_moves",
         "copilot_apply_proposal",
+        "copilot_add_tracks",
     }
 
 
@@ -161,6 +162,46 @@ async def test_copilot_propose_moves_requires_live_connection(mcp: MCPServer) ->
         mcp, "copilot_propose_moves", moves=[{"reference": "C1", "x_mm": 1.0, "y_mm": 1.0}]
     )
     assert out["status"] == "not_connected"
+
+
+_TRACK = {"start_mm": [1.0, 1.0], "end_mm": [5.0, 1.0], "width_mm": 0.25, "layer": "F.Cu"}
+
+
+@pytest.mark.asyncio
+async def test_copilot_add_tracks_refuses_without_live_kicad(mcp: MCPServer) -> None:
+    out = await _call(mcp, "copilot_add_tracks", tracks=[_TRACK])
+    assert out["status"] == "not_connected"
+    assert out["fail_closed"] is True
+
+
+@pytest.mark.asyncio
+async def test_copilot_add_tracks_refuses_empty_and_large_batches(mcp: MCPServer) -> None:
+    assert (await _call(mcp, "copilot_add_tracks", tracks=[]))["status"] == "error"
+    many = [_TRACK] * (copilot_toolset.COPILOT_GRANULARITY_THRESHOLD + 1)
+    assert (await _call(mcp, "copilot_add_tracks", tracks=many))["status"] == "needs_acknowledgement"
+
+
+@pytest.mark.asyncio
+async def test_copilot_add_tracks_goes_through_resolve_backend_for_mutation(
+    mcp: MCPServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: dict = {}
+
+    class _Backend:
+        mode, source = "copilot", "ipc"
+
+        def add_tracks(self, tracks, *, message):
+            seen["tracks"], seen["message"] = list(tracks), message
+            return {"status": "applied", "applied_count": len(tracks)}
+
+    def _resolve(mode, **kwargs):
+        seen["mode"], seen["for_mutation"] = mode, kwargs.get("for_mutation")
+        return adapter.BackendChoice(_Backend(), requested_mode=mode)
+
+    monkeypatch.setattr(copilot_toolset.adapter, "resolve_backend", _resolve)
+    out = await _call(mcp, "copilot_add_tracks", tracks=[_TRACK, _TRACK], message="m")
+    assert out["status"] == "applied" and out["applied_count"] == 2
+    assert seen == {"mode": "copilot", "for_mutation": True, "tracks": [_TRACK, _TRACK], "message": "m"}
 
 
 @pytest.mark.asyncio

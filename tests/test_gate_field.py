@@ -201,6 +201,7 @@ _SWEEP_ARGUMENTS = {
     "propose_placement_optimization": {"seed": 0, "timeout_seconds": 60},
     "copilot_propose_moves": {"moves": [{"reference": "R1", "x_mm": 1.0, "y_mm": 1.0}]},
     "copilot_highlight": {"references": ["R1"]},
+    "copilot_add_tracks": {"tracks": [{"start_mm": [1.0, 1.0], "end_mm": [2.0, 1.0], "width_mm": 0.25, "layer": "F.Cu"}]},
     "copilot_get_board_state": {"mode": "autopilot"},
     "copilot_get_selection": {"document": "pcb"},
     "copilot_connect": {"timeout_ms": 500},
