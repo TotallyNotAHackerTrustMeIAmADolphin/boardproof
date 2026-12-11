@@ -290,7 +290,8 @@ def test_the_publish_step_fits_inside_the_printed_worst_case():
     # the figures quoted in docs/TESTING.md and the playbook stay as they were.
     assert gate.PUBLISH_BUDGET_S + gate.LINT_TIMEOUT_S == 300
     assert gate.worst_case_s(gate.SUITE_TIMEOUT_S) == 10110  # about 168 min, as before
-    assert gate.worst_case_s(gate.SUITE_TIMEOUT_S) + 600 <= 10800  # builder.md's outer timeout
+    assert gate.worst_case_s(gate.SUITE_TIMEOUT_PARALLEL_S) == 21660  # about 361 min (issue 159)
+    assert gate.worst_case_s(gate.SUITE_TIMEOUT_PARALLEL_S) + 600 <= 22800  # builder.md's outer timeout
 
 
 # --------------------------------------------------------------------------- --publishable-only

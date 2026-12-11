@@ -54,15 +54,16 @@ candidate and is still RED. A known-red entry matches by test id only: a known-r
 for a new reason still counts as known.
 
 The verdict is the last line: ``BATCH GATE <sha7>: GREEN`` or ``BATCH GATE <sha7>: RED (...)``.
-``--workers N`` (N from 1 to 4, default 1, build ticket 154) runs the suite step with pytest-xdist,
+``--workers N`` (N from 1 to 4, default 4 since issue 159; build ticket 154) runs the suite step with pytest-xdist,
 ``-n N --dist load`` on the command line (never ``addopts``; ``EXPECTED_PYTEST_CONFIG`` is unchanged),
-and nothing else changes at the default. xdist prints ``N workers [M items]`` (M = selected tests)
+and ``--workers 1`` is the serial gate as before. xdist prints ``N workers [M items]`` (M = selected tests)
 instead of the ``collected`` line and no deselected count, so under workers the gate requires that
 line with exactly N workers and an M equal to the full collection less the network-marked tests (a
 ``deselected`` part in the summary must be 0 or the network count); skip, failure and summary lines
 keep their serial shapes, and every RED condition above holds. The parallel mode has its own measured
-basis and timeout (``SUITE_MEASURED_PARALLEL_S``, ``SUITE_TIMEOUT_PARALLEL_S``, not yet measured on a quiet
-machine, so the timeout equals the serial one; ``--timeout`` overrides), and the printed line names the mode. Reruns stay serial. The per-test times
+basis and timeout (``SUITE_MEASURED_PARALLEL_S``, ``SUITE_TIMEOUT_PARALLEL_S``, from a quiet-machine run at
+``--workers 4``; ``--timeout`` overrides), and the printed line names the mode. The serial suite no longer
+fits its timeout (issue 159), so the default is ``--workers 4``. Reruns stay serial. The per-test times
 file (issue 65) is one file per worker, ``<run>.times-gwN.out``: the controller writes none.
 Exit code 0 for GREEN, 1 for RED (2 for a bad argument). The first lines give the expected duration
 and the worst case (``worst_case_s``; builder.md's outer ``timeout`` lies above it). Full output:
@@ -119,20 +120,23 @@ SUITE_MEASURED_WHEN = "374c526 on 2026-10-21, several gates in parallel, only ot
 KRT_DEFAULT_DIR = Path(".tools") / "KiCadRoutingTools"
 KRT_SETUP_HINT = "restore it with: python scripts/setup_krt.py (clones the pinned checkout into .tools/KiCadRoutingTools and verifies the router binary)"
 SUITE_TIMEOUT_S = 7650
+# The serial basis above no longer fits the suite: fd49a97 (2026-12-01, quiet machine) timed out
+# serially at 7650 s at about 85 % with no failures, while --workers 4 on the same sha took 4127 s
+# (issue 159). The serial constants stay as history; the gate says so and points to --workers 4.
+SERIAL_DOES_NOT_FIT = "fd49a97 on 2026-12-01 timed out serially at 7650 s at about 85 %, issue 159"
 # The parallel mode (``--workers N``, build ticket 154, stage 2 of issue 70): pytest-xdist ``-n N
-# --dist load``. NO quiet-machine parallel run is logged yet. The only full run, 3ea6b3c/d4900c2 on
-# 2026-11-05, took 3772 s with other agents' tests running (serial f82764e: 3694 s, also loaded), so
-# no speed-up is shown; the 2.05x of the issue 70 trial was measured on file subsets. Until a run on a
-# quiet machine is logged, the parallel mode is never given less time than the serial one.
+# --dist load``. The basis is the quiet-machine run of issue 159: 3712fed at --workers 4, no other
+# agent or test run active, "pytest finished in 6399 s" for 12183 items (the 9 failures are issue
+# 439). The earlier 3772 s (3ea6b3c/d4900c2, loaded machine) was a smaller suite. The timeout is
+# about 3x the basis (fork P10): 3 * 6399 - 60 = 19137, rounded up to 19200.
 # TO RE-BASE: run ``batch_gate.py --workers 4`` alone on a quiet machine (no other pytest or
 # kicad-cli process), take "pytest finished in N s" from its log, set SUITE_MEASURED_PARALLEL_S to the
 # slowest such N, set SUITE_TIMEOUT_PARALLEL_S to about 3x it (fork P10), set
 # SUITE_MEASURED_PARALLEL_QUIET to True, and update docs/TESTING.md and fork P11 to the same figures.
-SUITE_MEASURED_PARALLEL_S = 3772
-SUITE_MEASURED_PARALLEL_QUIET = False
-SUITE_MEASURED_PARALLEL_WHEN = (
-    "one loaded-machine run, no speed-up shown; re-base after a quiet-machine run")
-SUITE_TIMEOUT_PARALLEL_S = 7650
+SUITE_MEASURED_PARALLEL_S = 6399
+SUITE_MEASURED_PARALLEL_QUIET = True
+SUITE_MEASURED_PARALLEL_WHEN = "3712fed, quiet machine, 12183 items, issue 159"
+SUITE_TIMEOUT_PARALLEL_S = 19200
 MAX_WORKERS = 4  # more gives nothing (trial: -n 8 no gain) and one -n 4 run needs about 4-7 GB of RAM
 WAIT_SLICE_S = 5.0  # default_runner checks the wall-clock deadline this often
 IMPORT_TIMEOUT_S = 120
@@ -928,7 +932,7 @@ def recheck_tree(root: Path, sha: str, dirty: list[str], say: Callable[[str], No
 # listing's cached copy, which Windows does not update while a file is open for writing).
 LOG_MAX_AGE_S = 14 * 24 * 3600  # a run older than this is removed
 LOG_KEEP_RUNS = 100  # beyond the newest 100 runs, a run is removed once it is older than LOG_MIN_AGE_S
-# A gate run lasts at most its printed worst case (about 168 min; builder.md's outer timeout 180
+# A gate run lasts at most its printed worst case (about 361 min at --workers 4; builder.md's outer timeout 380
 # min), so a run whose newest file is older than a day has ended. Every file a run writes is
 # created during the run, so its mtime is no older than the run's start.
 LOG_MIN_AGE_S = 24 * 3600
@@ -1094,22 +1098,22 @@ def expected_duration(suite_timeout: float, workers: int = 1) -> str:
             " (fork playbook P11, docs/TESTING.md)")
     if workers > 1:
         quiet = "" if SUITE_MEASURED_PARALLEL_QUIET else "; not yet measured on a quiet machine"
-        return (f"expected duration: --workers {workers} (pytest-xdist -n {workers} --dist load): no expected"
-                f" duration yet (pytest took {SUITE_MEASURED_PARALLEL_S} s in {SUITE_MEASURED_PARALLEL_WHEN}{quiet});"
-                f" {tail}")
-    return (f"expected duration: about {round((SUITE_MEASURED_S + OVERHEAD_S) / 60)} min (pytest took up to"
-            f" {SUITE_MEASURED_S} s, {SUITE_MEASURED_WHEN}); {tail}")
+        return (f"expected duration: --workers {workers} (pytest-xdist -n {workers} --dist load): about"
+                f" {round((SUITE_MEASURED_PARALLEL_S + OVERHEAD_S) / 60)} min (pytest took {SUITE_MEASURED_PARALLEL_S} s"
+                f" at --workers {MAX_WORKERS}, {SUITE_MEASURED_PARALLEL_WHEN}{quiet}); {tail}")
+    return (f"expected duration: none, the serial suite no longer fits its timeout ({SERIAL_DOES_NOT_FIT});"
+            f" use --workers {MAX_WORKERS}; {tail}")
 
 
 def main(argv: list[str] | None = None, *, root: Path = ROOT, runner: Runner = default_runner) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--python", help="interpreter for pytest and lint (default: the shared .venv)")
     ap.add_argument("--timeout", type=_timeout, default=None,
-                    help=f"suite timeout in seconds (default {SUITE_TIMEOUT_S}, about 3x the slowest measured suite with only other gates known to be running; enforced on the wall clock;"
-                         f" with --workers above 1 the default is {SUITE_TIMEOUT_PARALLEL_S})")
-    ap.add_argument("--workers", type=_workers, default=1,
-                    help=f"run the suite with pytest-xdist (-n N --dist load), N from 1 to {MAX_WORKERS} (default 1: the"
-                         " serial gate, unchanged); about 4-7 GB of RAM at 4, so no other 4-worker run at the same time")
+                    help=f"suite timeout in seconds (default {SUITE_TIMEOUT_PARALLEL_S}, about 3x the quiet-machine run"
+                         f" at --workers 4; {SUITE_TIMEOUT_S} with --workers 1; enforced on the wall clock)")
+    ap.add_argument("--workers", type=_workers, default=MAX_WORKERS,
+                    help=f"run the suite with pytest-xdist (-n N --dist load), N from 1 to {MAX_WORKERS} (default"
+                         f" {MAX_WORKERS}; 1 is the serial gate, which no longer fits the full suite, issue 159); about 4-7 GB of RAM at 4, so no other 4-worker run at the same time")
     ap.add_argument("--publishable-only", action="store_true",
                     help="run only the publishability check over the tracked files (for a push); prints"
                          " PUBLISHABLE: OK or PUBLISHABLE: RED (...) and exits 0 or 1")

@@ -31,19 +31,19 @@ prints no summary line). It overrode A2 and every generic rule that has the revi
 > `kicad-cli` and router jobs run under `timeout`.
 
 > **Project rule P11: Full-suite command, known reds.** The test gate is the batch script
-> (general A9, build ticket 45): `python <checkout or worktree>/scripts/batch_gate.py`, run by the
+> (general A9, build ticket 45): `python <checkout or worktree>/scripts/batch_gate.py` (default `--workers 4` since issue 159), run by the
 > builder at the end of its ticket and by the coordinator before a merge, each on a committed,
 > clean tree with no agent editing it (otherwise the number is not a
 > verdict). There is no hosted CI: this local run is the test gate, permanently (owner,
 > 2026-10-19). When the full suite is required at all is set by the owner rule of 2026-10-29 in CLAUDE.md and docs/TESTING.md ("Test suite"): not after a change that only moves files or edits docs or comments. It runs `<shared .venv>/python.exe -m pytest -m "not network" -rfEs -p
 > no:cacheprovider` (no `-q`) from the tree's root with `PYTHONPATH=<tree>/src` and
-> `KICAD_DEMOS_REQUIRED=1` and `KICAD_ROUTING_TOOLS_REQUIRED=1` under a 7650 s timeout (about 3x the slowest measured suite with only other gates running, P10; build tickets 70 and 88), checks `boardproof.__file__`, the
+> `KICAD_DEMOS_REQUIRED=1` and `KICAD_ROUTING_TOOLS_REQUIRED=1` under a 19200 s timeout at `--workers 4` (about 3x the quiet-machine run of 6399 s, P10; issue 159; the serial 7650 s timeout no longer fits the suite, so a serial full gate is not supported), checks `boardproof.__file__`, the
 > `rootdir:` line and `configfile: pyproject.toml` (P6), prints the collected count and every new
 > failure by id, re-runs each new failure once alone (a pass is a flaky candidate and still RED),
 > runs the lint gate (P6), and ends with `BATCH GATE <sha7>: GREEN` or `RED (<reasons>)`; logs go
-> to the system temp directory's `boardproof-batch-gate/`. It takes 8-43 minutes (460-870 s of
+> to the system temp directory's `boardproof-batch-gate/`. It takes about 107 minutes at `--workers 4` (serial history: 460-870 s of
 > pytest on 2026-10-20 with one gate at a time, up to 2545 s on 2026-10-21 with several gates in parallel and only other gates known to be running; the 5331 s run c1c8f1b of that day is excluded from the timeout's basis: a reviewer's targeted tests ran at the same time and the machine was in standby for 3770 s of it; it exited 0 and ended GREEN under the 4200 s timeout then in force, because Popen.wait(timeout) does not count standby time on Windows; the gate now enforces the timeout on the wall clock; the
-> gate prints its expected duration and worst case, about 168 min, at its start), so it runs in the
+> gate prints its expected duration and worst case, about 361 min, at its start), so it runs in the
 > background (`docs/dispatch/builder.md`, Tests). For the batch gate, the suite's timeout is about 3x
 > the slowest measured run with only other gates known to be running and every other step has a fixed bound, so the worst case the gate
 > prints at its start is its stop point. It is RED when
@@ -55,14 +55,13 @@ prints no summary line). It overrode A2 and every generic rule that has the revi
 > `EXPECTED_PYTEST_CONFIG` in the script, or when a tracked `tests/test_*.py` file is missing from
 > a full `--collect-only` run. Adding a skip entry, raising a maximum or changing the pytest
 > configuration needs a ticket and a review, like a known red.
-> **Parallel option (build ticket 154).** `batch_gate.py --workers N` (N from 1 to 4, default 1 = all of
-> the above unchanged) runs the suite with `-n N --dist load` (pytest-xdist) on the command line, never in
+> **Parallel option (build ticket 154).** `batch_gate.py --workers N` (N from 1 to 4, default 4 since issue 159;
+> `--workers 1` is the serial gate, which no longer fits the suite) runs the suite with `-n N --dist load` (pytest-xdist) on the command line, never in
 > `addopts`. It reads xdist's `N workers [M items]` line in place of the `collected` line and checks M
 > against the full collection less the network-marked tests (xdist prints no deselected count); every RED
-> condition above holds. Its own basis and timeout are `SUITE_MEASURED_PARALLEL_S` (3772 s, one
-> loaded-machine run, no speed-up shown) and `SUITE_TIMEOUT_PARALLEL_S` (7650 s, the serial timeout until a
-> quiet-machine run is logged); the gate prints no expected duration for the mode ("not yet measured on a
-> quiet machine"), only the worst case, and names the mode. Run no other 4-worker run at the same time (4-7 GB of RAM).
+> condition above holds. Its own basis and timeout are `SUITE_MEASURED_PARALLEL_S` (6399 s, `3712fed`
+> at `--workers 4` on a quiet machine, 12183 items, issue 159) and `SUITE_TIMEOUT_PARALLEL_S` (19200 s, at
+> least 3x the basis less 60 s); the gate prints the mode's expected duration and worst case and names the mode. Run no other 4-worker run at the same time (4-7 GB of RAM).
 > **Known reds are only the entries of `scripts/known-red.txt`**, each naming its owning ticket (an
 > entry without one turns the gate RED). Adding an entry needs its own ticket and an adversarial
 > review; any failure not on the list blocks the merge or commit. Entries match by test id only: a

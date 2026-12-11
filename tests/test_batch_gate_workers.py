@@ -349,12 +349,50 @@ def test_main_with_workers_4_is_green_on_xdist_output_and_red_on_serial_output(r
     assert rc == 1 and "workers line" in lines[-1]
 
 
-def test_main_default_still_rejects_nothing_new_and_runs_serial(repo, capsys):
+def test_main_default_is_workers_4(repo, capsys):
+    # issue 159 review: the serial suite no longer fits its timeout, so a bare `batch_gate.py` (as
+    # CLAUDE.md P11 runs it) must be the --workers 4 gate. Fails when the default goes back to 1.
+    rec = TimeoutRecorder(repo, suite_out=xdist_output(repo))
+    capsys.readouterr()
+    rc = gate.main(["--python", "py", "--log-dir", str(repo.parent / "logs")], root=repo, runner=rec)
+    lines = capsys.readouterr().out.splitlines()
+    assert rc == 0, lines[-1]
+    assert ("suite", gate.SUITE_TIMEOUT_PARALLEL_S) in rec.timeouts
+    assert any(line.startswith("workers: 4") for line in lines)
+
+
+_LIVE_DOCS = ("CLAUDE.md", "README.md", "CONTRIBUTING.md", "docs", ".claude")
+
+
+def test_every_live_doc_invocation_of_the_gate_runs_it_at_workers_4():
+    # A live invocation either relies on the default (4) or names --workers 4; research records
+    # (docs/research-*) and the playbook submodule are history, --publishable-only runs no suite.
+    bad = []
+    for top in _LIVE_DOCS:
+        start = ROOT / top
+        files = [start] if start.is_file() else [p for p in start.rglob("*.md")]
+        for path in files:
+            rel = path.relative_to(ROOT).as_posix()
+            if rel.startswith(("docs/playbook/", "docs/research-")):
+                continue
+            for m in re.finditer(r"batch_gate\.py((?: [^`\n]*)?)`", path.read_text(encoding="utf-8")):
+                args = m.group(1)
+                if "--publishable-only" in args:
+                    continue
+                w = re.search(r"--workers[ =](\S+)", args)
+                if w and w.group(1) not in ("4", "N"):  # N: the option described, not a run
+                    bad.append(f"{rel}: {m.group(0)}")
+    assert bad == []
+
+
+def test_main_with_explicit_workers_1_rejects_nothing_new_and_runs_serial(repo, capsys):
     rec = WorkersRunner(repo, suite_out=base.pytest_output(repo))
-    rc, lines = run_main(repo, capsys, runner=rec)
+    rc, lines = run_main(repo, capsys, "--workers", "1", runner=rec)
     assert rc == 0, lines[-1]
     assert all("-n" not in c for c in rec.suite_cmds)
-    assert not any("workers" in line for line in lines if line.startswith(("workers", "expected")))
+    assert not any(line.startswith("workers") for line in lines)
+    # the serial expected line only points to --workers 4 (issue 159); it names no xdist mode
+    assert not any("xdist" in line for line in lines if line.startswith("expected"))
 
 
 def test_parallel_mode_has_its_own_timeout_unless_one_is_asked_for(repo, capsys):
@@ -369,13 +407,17 @@ def test_parallel_mode_has_its_own_timeout_unless_one_is_asked_for(repo, capsys)
     assert ("suite", gate.SUITE_TIMEOUT_S) in rec.timeouts
 
 
-def test_parallel_timeout_is_never_below_the_serial_one_until_a_quiet_run_is_logged():
-    # No quiet-machine parallel run exists: the only full run took 3772 s on a loaded machine, with no
-    # speed-up over the serial one (3694 s). A claimed 3x basis of an unmeasured figure was the trap.
-    assert gate.SUITE_MEASURED_PARALLEL_QUIET is False
+# The quiet-machine run of issue 159: 3712fed, --workers 4, pytest finished in 6399 s (12183 items).
+QUIET_PARALLEL_RUN_S = 6399
+
+
+def test_parallel_timeout_is_3x_the_quiet_machine_run():
+    # The basis is a logged quiet-machine run (issue 159), never a figure no run produced.
+    assert gate.SUITE_MEASURED_PARALLEL_QUIET is True
+    assert gate.SUITE_MEASURED_PARALLEL_S >= QUIET_PARALLEL_RUN_S
+    assert gate.SUITE_TIMEOUT_PARALLEL_S >= 3 * gate.SUITE_MEASURED_PARALLEL_S - 60
     assert gate.SUITE_TIMEOUT_PARALLEL_S >= gate.SUITE_TIMEOUT_S
-    assert gate.SUITE_MEASURED_PARALLEL_S == 3772
-    assert "no speed-up shown" in gate.SUITE_MEASURED_PARALLEL_WHEN
+    assert "3712fed" in gate.SUITE_MEASURED_PARALLEL_WHEN and "quiet" in gate.SUITE_MEASURED_PARALLEL_WHEN
     assert gate.MAX_WORKERS == 4
     source = (ROOT / "scripts" / "batch_gate.py").read_text(encoding="utf-8")
     assert "TO RE-BASE" in source
@@ -388,18 +430,20 @@ def test_expected_duration_names_the_mode_and_the_worst_case_follows(repo, capsy
     assert "--workers 4" in expected and "pytest-xdist" in expected
     assert f"the suite times out at {gate.SUITE_TIMEOUT_PARALLEL_S} s" in expected
     assert f"at worst about {round(worst / 60)} min" in expected
-    assert "not yet measured on a quiet machine" in expected and "no expected duration yet" in expected
-    assert "about 22 min" not in expected and "1250" not in expected, "no duration that no run produced"
+    assert f"about {round((gate.SUITE_MEASURED_PARALLEL_S + gate.OVERHEAD_S) / 60)} min" in expected
+    assert f"pytest took {gate.SUITE_MEASURED_PARALLEL_S} s at --workers 4" in expected
+    assert "not yet measured" not in expected
     serial = gate.expected_duration(gate.SUITE_TIMEOUT_S)
-    assert "workers" not in serial, "the serial line stays as it was"
+    assert "use --workers 4" in serial, "the serial line says the serial suite no longer fits"
     assert any(line.startswith("workers: 4") for line in lines)
 
 
-def test_the_serial_expected_duration_line_is_byte_for_byte_the_old_one():
+def test_the_serial_expected_duration_line_says_the_serial_suite_no_longer_fits():
+    # issue 159: fd49a97 timed out serially at 7650 s at about 85 %, so no serial duration is promised.
     worst = gate.worst_case_s(gate.SUITE_TIMEOUT_S)
     assert gate.expected_duration(gate.SUITE_TIMEOUT_S) == (
-        f"expected duration: about {round((gate.SUITE_MEASURED_S + gate.OVERHEAD_S) / 60)} min (pytest took up to"
-        f" {gate.SUITE_MEASURED_S} s, {gate.SUITE_MEASURED_WHEN}); the suite times out at"
+        f"expected duration: none, the serial suite no longer fits its timeout ({gate.SERIAL_DOES_NOT_FIT});"
+        f" use --workers 4; the suite times out at"
         f" {gate.SUITE_TIMEOUT_S} s and the gate ends at worst about {round(worst / 60)} min after its start."
         " A run still going after that has hung: stop it and escalate (fork playbook P11, docs/TESTING.md)")
 

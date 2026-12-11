@@ -48,7 +48,7 @@ REQUIRED = {
         ") go in SMALL SEPARATE runs (each aimed at under about 20 minutes), in the background (`run_in_background`) with their own log outside the worktree, waiting for the completion notification (no sleep loops), each printing its own summary line",  # noqa: E501
         "(1) finish the fixes, (2) merge local `main` into your ticket branch (`git merge main`, no rebase, no force;",  # noqa: E501
         "merging into `main` stays forbidden), (3) rerun the targeted tests on the merged tree",
-        "Only when your prompt orders a gate: `python <worktree>/scripts/batch_gate.py`, on a clean committed tree",
+        "Only when your prompt orders a gate: `python <worktree>/scripts/batch_gate.py --workers 4`, on a clean committed tree",
         "the harness notifies you when it exits",
         "no polling, no `sleep`",
         "no second run",
@@ -67,7 +67,7 @@ REQUIRED = {
         # fix round 2, N2: the whole start sentence, so "with" cannot flip to "without"; the bound
         # lies above the gate's own printed worst case (build ticket 70; test_batch_gate.py checks it
         # against batch_gate.worst_case_s), so the gate's RED-on-timeout fires first
-        "Start `timeout 10800 python <worktree>/scripts/batch_gate.py` with the Bash tool's `run_in_background: true`",  # noqa: E501
+        "Start `timeout 22800 python <worktree>/scripts/batch_gate.py --workers 4` with the Bash tool's `run_in_background: true`",  # noqa: E501
         "so the gate's own timeouts fire first and end in RED",
         "with `KICAD_ROUTING_TOOLS_PATH` set as your prompt says",
         "No `BATCH GATE <sha7>:` line means no verdict: never report GREEN",

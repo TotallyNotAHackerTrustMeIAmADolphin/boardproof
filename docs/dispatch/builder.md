@@ -79,15 +79,15 @@ everything below and over the plugin's definition. The playbook is
 - A change to a function's signature runs every test file that replaces that function, found by
   name alone (a same-named function elsewhere only adds files): `grep -rnE "setattr\(.*[\"'.]<name>[\"']" tests/`.
 - At the end: no batch gate (owner rule of 2026-12-07); the targeted tests above, the lint gate and
-  the hand-back check. Only when your prompt orders a gate: `python <worktree>/scripts/batch_gate.py`, on a clean committed
-  tree. It runs the full suite and the linter with all the worktree checks, takes about 43 minutes
+  the hand-back check. Only when your prompt orders a gate: `python <worktree>/scripts/batch_gate.py --workers 4`, on a clean committed
+  tree (the serial gate no longer fits the full suite, issue 159). It runs the full suite and the linter with all the worktree checks, takes about 107 minutes
   (longer than the Bash tool's 600 s limit) and ends with `BATCH GATE <sha7>: GREEN|RED (...)`.
   1. Commit all your work before you start the gate (the Answer is an issue comment, not a file).
      The verdict goes in your final message only, and the sha you hand back is the gated sha when a gate ran.
-  2. Start `timeout 10800 python <worktree>/scripts/batch_gate.py` with the Bash tool's
+  2. Start `timeout 22800 python <worktree>/scripts/batch_gate.py --workers 4` with the Bash tool's
      `run_in_background: true`, with `KICAD_ROUTING_TOOLS_PATH` set as your prompt says (without it
-     the gate is RED); the harness notifies you when it exits. `timeout 10800` (180 minutes) makes
-     sure it exits. It lies above the worst case the gate prints at its start (about 168 minutes),
+     the gate is RED); the harness notifies you when it exits. `timeout 22800` (380 minutes) makes
+     sure it exits. It lies above the worst case the gate prints at its start (about 361 minutes),
      so the gate's own timeouts fire first and end in RED.
   3. Until the notification: no polling, no `sleep`, no second run, and never edit the worktree
      while it runs (no file edit, commit, checkout or merge). The gate rereads HEAD and the status

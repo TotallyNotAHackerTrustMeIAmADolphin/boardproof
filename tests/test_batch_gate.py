@@ -660,7 +660,9 @@ def run_main(repo, capsys, *argv, during=None, at="not network", runner=None):
         return fake(cmd, env, cwd, timeout, out)
 
     capsys.readouterr()
-    rc = gate.main(["--python", "py", "--log-dir", str(repo.parent / "logs"), *argv], root=repo, runner=stub)
+    # explicit serial: these fakes print serial output; the default is --workers 4 since issue 159
+    rc = gate.main(["--python", "py", "--log-dir", str(repo.parent / "logs"), "--workers", "1", *argv],
+                   root=repo, runner=stub)
     return rc, capsys.readouterr().out.splitlines()
 
 
@@ -858,7 +860,7 @@ def test_expected_duration_and_worst_case_are_printed_before_any_step(repo, caps
              + gate.GIT_CALLS * gate.GIT_TIMEOUT_S + gate.PUBLISH_BUDGET_S)
     assert gate.worst_case_s(gate.SUITE_TIMEOUT_S) == worst
     assert f"at worst about {round(worst / 60)} min" in lines[expected]
-    assert f"{gate.SUITE_MEASURED_S} s" in lines[expected]
+    assert "use --workers 4" in lines[expected]  # issue 159: the serial suite no longer fits
 
 
 def test_printed_worst_case_follows_the_timeout_override(repo, capsys):
@@ -890,10 +892,10 @@ def test_builder_wraps_the_gate_in_a_timeout_above_its_own_worst_case():
     # The gate's own timeouts must fire first, so its RED-on-timeout always reaches the builder
     # (ticket 70 review round 1, medium 2): the outer `timeout N` is the worst case plus 10 minutes.
     text = (ROOT / "docs" / "dispatch" / "builder.md").read_text(encoding="utf-8")
-    found = re.findall(r"`timeout (\d+) python <worktree>/scripts/batch_gate\.py`", text)
-    assert found, "builder.md starts the gate under timeout N"
+    found = re.findall(r"`timeout (\d+) python <worktree>/scripts/batch_gate\.py --workers 4`", text)
+    assert found, "builder.md starts the gate at --workers 4 under timeout N (issue 159: serial no longer fits)"
     for n in found:
-        assert int(n) >= gate.worst_case_s(gate.SUITE_TIMEOUT_S) + 600, n
+        assert int(n) >= gate.worst_case_s(gate.SUITE_TIMEOUT_PARALLEL_S) + 600, n
 
 
 def _prose(path: Path) -> str:
@@ -960,7 +962,7 @@ def test_no_free_log_name_is_red(repo, capsys, monkeypatch):
 def test_log_dir_inside_the_tree_is_red(repo, capsys):
     rec = TimeoutRecorder(repo)
     capsys.readouterr()
-    rc = gate.main(["--python", "py", "--log-dir", str(repo / "build" / "logs")], root=repo, runner=rec)
+    rc = gate.main(["--python", "py", "--log-dir", str(repo / "build" / "logs"), "--workers", "1"], root=repo, runner=rec)
     lines = capsys.readouterr().out.splitlines()
     assert rc == 1
     assert "RED (" in lines[-1] and "--log-dir" in lines[-1]
@@ -1081,7 +1083,7 @@ def test_git_failure_at_the_start_prints_a_red_verdict_line(root, capsys, monkey
     setup(root, monkeypatch)
     rec = TimeoutRecorder(root)
     capsys.readouterr()
-    rc = gate.main(["--python", "py", "--log-dir", str(root.parent / "logs")], root=root, runner=rec)
+    rc = gate.main(["--python", "py", "--log-dir", str(root.parent / "logs"), "--workers", "1"], root=root, runner=rec)
     out = capsys.readouterr().out.splitlines()
     assert rc == 1
     assert out[-1].startswith(START_RED + detail), out
@@ -1102,7 +1104,7 @@ def test_git_failure_while_finding_the_interpreter_prints_a_red_verdict_line(rep
     monkeypatch.setattr(gate.subprocess, "run", common_dir_fails)
     rec = TimeoutRecorder(repo)
     capsys.readouterr()
-    rc = gate.main(["--log-dir", str(repo.parent / "logs")], root=repo, runner=rec)
+    rc = gate.main(["--log-dir", str(repo.parent / "logs"), "--workers", "1"], root=repo, runner=rec)
     out = capsys.readouterr().out.splitlines()
     assert rc == 1
     assert out[-1] == (f"BATCH GATE {sha7}: RED (could not read the tree at the start:"
@@ -1309,7 +1311,7 @@ def start_red(root, capsys, *argv, log_dir=None):
     nothing run. Returns that line."""
     rec = TimeoutRecorder(root)
     capsys.readouterr()
-    rc = gate.main([*argv, "--log-dir", str(log_dir or root.parent / "logs")], root=root, runner=rec)
+    rc = gate.main(["--workers", "1", *argv, "--log-dir", str(log_dir or root.parent / "logs")], root=root, runner=rec)
     out = capsys.readouterr().out.splitlines()
     assert rc == 1, out
     verdicts = [line for line in out if line.startswith("BATCH GATE")]
@@ -1375,25 +1377,29 @@ def test_input_file_that_cannot_be_read_prints_a_red_verdict_line(repo, capsys, 
 def test_figures_quoted_in_builder_and_testing_follow_the_gate():
     # builder.md and docs/TESTING.md repeat the gate's timeout, worst case and expected duration in prose;
     # a timeout raised without them left "about 111 minutes" against a printed 131 (build ticket 88).
-    worst_min = round(gate.worst_case_s(gate.SUITE_TIMEOUT_S) / 60)
-    expected_min = round((gate.SUITE_MEASURED_S + gate.OVERHEAD_S) / 60)
+    # Since issue 159 the figures are the --workers 4 ones: the serial suite no longer fits its timeout.
+    worst_min = round(gate.worst_case_s(gate.SUITE_TIMEOUT_PARALLEL_S) / 60)
+    expected_min = round((gate.SUITE_MEASURED_PARALLEL_S + gate.OVERHEAD_S) / 60)
     builder = _prose(ROOT / "docs" / "dispatch" / "builder.md")
-    (outer,) = set(re.findall(r"`timeout (\d+) python <worktree>/scripts/batch_gate\.py`", builder))
+    (outer,) = set(re.findall(r"`timeout (\d+) python <worktree>/scripts/batch_gate\.py --workers 4`", builder))
     assert f"`timeout {outer}` ({round(int(outer) / 60)} minutes) makes sure it exits" in builder
     assert f"the worst case the gate prints at its start (about {worst_min} minutes)" in builder
     assert f"takes about {expected_min} minutes" in builder
     testing = _prose(ROOT / "docs/TESTING.md")
     assert f"up to {gate.SUITE_MEASURED_S} s with several builders' gates in parallel" in testing
+    assert f"pytest at `--workers 4` took {gate.SUITE_MEASURED_PARALLEL_S} s" in testing
     assert f"its expected duration (about {expected_min} min) and its worst case (about {worst_min} min," in testing
-    assert f"times the suite out at {gate.SUITE_TIMEOUT_S} s (`SUITE_TIMEOUT_S`" in testing
+    assert f"times the suite out at {gate.SUITE_TIMEOUT_PARALLEL_S} s at `--workers N` (`SUITE_TIMEOUT_PARALLEL_S`" in testing
+    assert f"and at {gate.SUITE_TIMEOUT_S} s serially (`SUITE_TIMEOUT_S`" in testing
     assert f"Builders wrap it in `timeout {outer}`" in testing
     # fork P11 carries the same figures (ticket 88 review round 1)
     playbook = _prose(ROOT / "docs" / "HISTORY.md")
     p11 = playbook.split("**Project rule P11:", 1)[1].split("## Fork rule P8", 1)[0]
-    assert f"under a {gate.SUITE_TIMEOUT_S} s timeout" in p11
+    assert f"under a {gate.SUITE_TIMEOUT_PARALLEL_S} s timeout at `--workers 4`" in p11
+    assert f"the serial {gate.SUITE_TIMEOUT_S} s timeout no longer fits" in p11
     assert f"up to {gate.SUITE_MEASURED_S} s" in p11
     assert f"about {worst_min} min, at its start" in p11
-    assert f"It takes 8-{expected_min} minutes" in p11
+    assert f"It takes about {expected_min} minutes at `--workers 4`" in p11
 
 
 # --------------------------------------------------------------------------- publish-prep ticket 03a
