@@ -81,6 +81,7 @@ def test_build_registers_expected_tools() -> None:
         "copilot_propose_moves",
         "copilot_apply_proposal",
         "copilot_add_tracks",
+        "copilot_move_symbols",
     }
 
 
@@ -202,6 +203,59 @@ async def test_copilot_add_tracks_goes_through_resolve_backend_for_mutation(
     out = await _call(mcp, "copilot_add_tracks", tracks=[_TRACK, _TRACK], message="m")
     assert out["status"] == "applied" and out["applied_count"] == 2
     assert seen == {"mode": "copilot", "for_mutation": True, "tracks": [_TRACK, _TRACK], "message": "m"}
+
+
+_MOVE = {"reference": "R1", "x_mm": 10.16, "y_mm": 20.32}
+
+
+@pytest.mark.asyncio
+async def test_copilot_move_symbols_refuses_without_live_kicad(mcp: MCPServer) -> None:
+    out = await _call(mcp, "copilot_move_symbols", moves=[_MOVE])
+    assert out["status"] == "not_connected"
+    assert out["fail_closed"] is True
+
+
+@pytest.mark.asyncio
+async def test_copilot_move_symbols_refuses_empty_and_large_batches(mcp: MCPServer) -> None:
+    assert (await _call(mcp, "copilot_move_symbols", moves=[]))["status"] == "error"
+    many = [_MOVE] * (copilot_toolset.COPILOT_GRANULARITY_THRESHOLD + 1)
+    assert (await _call(mcp, "copilot_move_symbols", moves=many))["status"] == "needs_acknowledgement"
+
+
+def test_copilot_move_symbols_refuses_non_object_move(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _resolve(mode, **kwargs):
+        raise AssertionError("backend must not be resolved")
+
+    monkeypatch.setattr(copilot_toolset.adapter, "resolve_backend", _resolve)
+    out = copilot_toolset._copilot_move_symbols([_MOVE, "R1"])
+    assert out["status"] == "error"
+
+
+@pytest.mark.asyncio
+async def test_copilot_move_symbols_passes_backend_result_through(
+    mcp: MCPServer, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    seen: dict = {}
+    reply = {"status": "incomplete", "applied": None, "reason": "drop unanswered"}
+
+    class _Backend:
+        mode, source = "copilot", "ipc"
+
+        def move_symbols(self, moves, *, message):
+            seen["moves"], seen["message"] = list(moves), message
+            return dict(reply)
+
+    def _resolve(mode, **kwargs):
+        seen["mode"], seen["for_mutation"] = mode, kwargs.get("for_mutation")
+        return adapter.BackendChoice(_Backend(), requested_mode=mode)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(copilot_toolset.adapter, "resolve_backend", _resolve)
+    many = [_MOVE] * (copilot_toolset.COPILOT_GRANULARITY_THRESHOLD + 1)
+    out = await _call(mcp, "copilot_move_symbols", moves=many, message="m", acknowledge_large_batch=True)
+    assert {k: out[k] for k in reply} == reply
+    assert seen == {"mode": "copilot", "for_mutation": True, "moves": many, "message": "m"}
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.asyncio

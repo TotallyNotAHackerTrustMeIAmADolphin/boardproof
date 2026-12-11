@@ -1203,6 +1203,10 @@ reaches = []
 reason = "Adds tracks in the live KiCad editor over IPC as one undo step, the human saves; no file fallback (issue 442)."
 reaches = []
 
+[not_a_file_writer.copilot_move_symbols]
+reason = "Moves symbols in the live eeschema over IPC as one commit, the human saves; no file fallback (issue 442)."
+reaches = []
+
 [not_a_file_writer.copilot_apply_proposal]
 reason = "Writes into the live KiCad editor over IPC, the human saves; return-value check (ticket 07, not counted)."
 reaches = []

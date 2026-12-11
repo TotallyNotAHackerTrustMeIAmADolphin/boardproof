@@ -582,6 +582,52 @@ def _copilot_add_tracks(
     return _truncate(choice.annotate(choice.backend.add_tracks(tracks, message=message)))
 
 
+def _copilot_move_symbols(
+    moves: list[dict],
+    message: str = "boardproof copilot symbol moves",
+    acknowledge_large_batch: bool = False,
+    socket_url: str | None = None,
+) -> dict:
+    """Move a batch of schematic symbols in the running eeschema, as one commit.
+
+    Live only: with no reachable KiCad it refuses and writes nothing --
+    there is no file fallback. Position only: rotation, mirroring and
+    every other property stay as they are; each symbol's fields move
+    with it. Only symbols on the root sheet move, and only while the root
+    sheet is open in eeschema. The whole batch is checked before the
+    commit; one bad entry (unknown or shared reference, duplicate, bad
+    number, symbol changed by the human between reads) refuses the batch.
+    eeschema has no API undo: the human undoes with Ctrl+Z in the editor.
+    There is no propose/confirm pair: nothing reaches a file until the
+    human saves.
+
+    Args:
+        moves: Each {"reference": "R1", "x_mm": 10.16, "y_mm": 20.32};
+            give "uuid" (the unit's uuid) instead of "reference" for a
+            reference that several units or sheets share.
+        message: Commit label.
+        acknowledge_large_batch: Required above the copilot granularity threshold.
+        socket_url: IPC socket override.
+    """
+    if not moves:
+        return {"status": "error", "reason": "moves must not be empty"}
+    if not all(isinstance(m, dict) for m in moves):
+        return {"status": "error", "reason": "every move must be an object"}
+    if len(moves) > COPILOT_GRANULARITY_THRESHOLD and not acknowledge_large_batch:
+        return {
+            "status": "needs_acknowledgement",
+            "reason": (
+                f"{len(moves)} symbol moves at once is above the copilot granularity threshold of "
+                f"{COPILOT_GRANULARITY_THRESHOLD}; nothing was written"
+            ),
+            "remedy": "confirm with the human, then retry with acknowledge_large_batch=true -- or split the batch",
+        }
+    choice = adapter.resolve_backend(adapter.MODE_COPILOT, socket_url=socket_url, for_mutation=True)
+    if not choice.ok:
+        return _truncate(choice.error or {"status": "error", "reason": "no live KiCad connection"})
+    return _truncate(choice.annotate(choice.backend.move_symbols(moves, message=message)))
+
+
 def _close(a: tuple, b: tuple, tolerance: float = 1e-4) -> bool:
     for left, right in zip(a, b):
         if left is None or right is None:
@@ -681,6 +727,12 @@ def build(mcp: MCPServer) -> list[str]:
             _copilot_add_tracks,
             "copilot_add_tracks",
             "Add a batch of track segments (copper layers only) to the board open in the running KiCad as one undo step; live only, refuses without KiCad and never writes the file.",
+            mutating,
+        ),
+        (
+            _copilot_move_symbols,
+            "copilot_move_symbols",
+            "Move a batch of root-sheet symbols (position only, root sheet open) in the running eeschema as one commit; live only, refuses without KiCad and never writes the file; no API undo, the human undoes with Ctrl+Z.",
             mutating,
         ),
     ]
