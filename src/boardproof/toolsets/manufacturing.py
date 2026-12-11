@@ -219,20 +219,13 @@ def _unconfirmed_fill(pcb_path: Path) -> dict[str, Any] | None:
          "differences": z.get("differences", []), "teardrop": bool(z.get("teardrop"))}
         for z in report.get("zones", []) if z.get("comparison") != "matches"
     ]
-    # KiCad writes teardrop zones without uuid, so the uuid match cannot compare them (issue 445): a refill never helps.
-    teardrops = [z for z in zones if z["teardrop"] and z["comparison"] == "not_compared"]
-    others = [z for z in zones if z not in teardrops]
     cap = 5
-    named = "; ".join(f"zone {z['zone']} (net {z['net']}): {z['comparison']}" for z in others[:cap])
-    if len(others) > cap:
-        named += f"; and {len(others) - cap} more (see stale_zones)"
-    parts = [f"the stored zone fill is {summary['status']}" + (f" ({summary['reason']})" if summary.get("reason") else "")]
-    if teardrops:
-        parts.append(f"{len(teardrops)} teardrop zones cannot be compared yet (issue 445); boards with teardrops are "
-                     "refused until then")
-    if others or not teardrops:
-        parts.append((f"{named}. " if named else "") + "Gerbers would carry this fill. Refill the zones (routing "
-                     "toolset: propose_zone_refill / confirm_zone_refill), then export again")
+    named = "; ".join(f"zone {z['zone']} (net {z['net']}): {z['comparison']}" for z in zones[:cap])
+    if len(zones) > cap:
+        named += f"; and {len(zones) - cap} more (see stale_zones)"
+    parts = [f"the stored zone fill is {summary['status']}" + (f" ({summary['reason']})" if summary.get("reason") else ""),
+             (f"{named}. " if named else "") + "Gerbers would carry this fill. Refill the zones (routing "
+             "toolset: propose_zone_refill / confirm_zone_refill), then export again"]
     return {"status": "refused", "reason": ". ".join(parts), "stale_zones": zones}
 
 
