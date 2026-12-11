@@ -23,7 +23,7 @@ from mcp.server.mcpserver import MCPServer
 
 from boardproof.ipc import adapter, connection, discovery
 from boardproof.toolsets import copilot as copilot_toolset
-from tests.test_ipc import requires_live_kicad  # reuse the same live-KiCad gate
+from tests.test_ipc import pin_live_socket, requires_live_kicad  # reuse the same live-KiCad gate
 
 FIXTURES = Path(__file__).parent / "fixtures"
 PCB_FIXTURE = FIXTURES / "simple_led.kicad_pcb"
@@ -371,8 +371,8 @@ class TestLiveCopilotMutation:
     @pytest.fixture(autouse=True)
     def _real_socket(self, monkeypatch: pytest.MonkeyPatch):
         # Live tests must NOT inherit the unreachable-socket override from
-        # the module-level autouse fixture above.
-        monkeypatch.delenv(discovery.SOCKET_ENV_VAR, raising=False)
+        # the module-level autouse fixture above: use the socket the skip check pinged.
+        pin_live_socket(monkeypatch)
 
     def test_propose_apply_verify_and_stale_rejection(self) -> None:
         choice = adapter.resolve_backend(adapter.MODE_COPILOT)

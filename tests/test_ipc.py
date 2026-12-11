@@ -21,8 +21,8 @@ hit a local IPC socket that most CI runners simply won't have.
 
 from __future__ import annotations
 
+import ast
 import json
-import os
 from pathlib import Path
 
 import pytest
@@ -34,13 +34,23 @@ PCB_FIXTURE = FIXTURES / "simple_led.kicad_pcb"
 SCH_FIXTURE = FIXTURES / "simple_led.kicad_sch"
 
 
+#: The socket the live skip check pings, fixed at import so a test that later
+#: changes KICAD_API_SOCKET cannot send a live test to a different socket.
+LIVE_SOCKET_URL = discovery.resolve_socket(probe=False).socket_url
+
+
+def pin_live_socket(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Point every connection in a live test at the socket the skip check examined."""
+    monkeypatch.setenv(discovery.SOCKET_ENV_VAR, LIVE_SOCKET_URL)
+
+
 def _live_kicad_available() -> bool:
     """True only if a real KiCad instance answers a ping right now."""
     try:
         import kipy  # noqa: F401
     except ImportError:
         return False
-    conn = connection.IpcConnection(timeout_ms=500)
+    conn = connection.IpcConnection(socket_url=LIVE_SOCKET_URL, timeout_ms=500)
     try:
         conn.kicad()
     except connection.IpcUnavailableError:
@@ -93,12 +103,12 @@ class TestSocketResolution:
         assert resolution.socket_url.startswith("ipc://")
         assert "kicad" in resolution.socket_url.lower()
 
-    def test_matches_kipy_default_when_kipy_installed(self) -> None:
+    def test_matches_kipy_default_when_kipy_installed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Our reimplementation must not drift from kipy's own default."""
         kipy = pytest.importorskip("kipy")
         from kipy.kicad import _default_socket_path
 
-        os.environ.pop(discovery.SOCKET_ENV_VAR, None)
+        monkeypatch.delenv(discovery.SOCKET_ENV_VAR, raising=False)
         ours = discovery.resolve_socket(probe=False).socket_url
         theirs = _default_socket_path()
         assert ours == theirs
@@ -354,6 +364,67 @@ def test_paginate_helper_shape() -> None:
 # ---------------------------------------------------------------------------
 
 
+def _live_class_problems(path: Path) -> tuple[list[str], int]:
+    """Problems in live classes (no autouse pin_live_socket, socket variable deleted) and their count."""
+    problems = []
+    count = 0
+    for cls in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if not isinstance(cls, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        if not any(isinstance(d, ast.Name) and d.id == "requires_live_kicad" for d in cls.decorator_list):
+            continue
+        if not isinstance(cls, ast.ClassDef):
+            problems.append(f"{path.name}:{cls.name} is a live function; put it in a class with the socket pin")
+            continue
+        count += 1
+        pinned = False
+        for fn in cls.body:
+            if not isinstance(fn, ast.FunctionDef):
+                continue
+            autouse = any(
+                isinstance(d, ast.Call) and any(k.arg == "autouse" and getattr(k.value, "value", False) for k in d.keywords)
+                for d in fn.decorator_list
+            )
+            calls = [n.func for n in ast.walk(fn) if isinstance(n, ast.Call)]
+            if autouse and any(isinstance(c, ast.Name) and c.id == "pin_live_socket" for c in calls):
+                pinned = True
+        if not pinned:
+            problems.append(f"{path.name}:{cls.name} has no autouse fixture calling pin_live_socket")
+        for node in ast.walk(cls):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ("delenv", "pop"):
+                if "SOCKET_ENV_VAR" in ast.dump(node) or "KICAD_API_SOCKET" in ast.dump(node):
+                    problems.append(f"{path.name}:{cls.name} deletes the socket variable")
+    return problems, count
+
+
+def test_every_live_class_pins_the_socket_the_skip_check_pinged() -> None:
+    """Issue 443: live tests connect to exactly the socket requires_live_kicad examined."""
+    here = Path(__file__).parent
+    files = [here / "test_ipc.py", here / "test_copilot_toolset.py"]
+    results = [_live_class_problems(f) for f in files]
+    assert [p for problems, _ in results for p in problems] == []
+    assert sum(n for _, n in results) == 2  # the scan must still see both live classes
+
+
+def test_skip_check_pings_the_pinned_socket(monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("kipy")
+    seen = []
+
+    class _Recorder:
+        def __init__(self, socket_url=None, **_kw):
+            seen.append(socket_url)
+
+        def kicad(self):
+            raise connection.IpcUnavailableError("recorder", reason_code="test")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(connection, "IpcConnection", _Recorder)
+    assert _live_kicad_available() is False
+    assert seen == [LIVE_SOCKET_URL]
+
+
 @requires_live_kicad
 class TestLiveKicadConnection:
     """Exercised for real during development against KiCad 10.0.5 pcbnew.exe
@@ -362,6 +433,10 @@ class TestLiveKicadConnection:
     any machine that happens to have a live, API-enabled KiCad up -- and
     skips cleanly everywhere else.
     """
+
+    @pytest.fixture(autouse=True)
+    def _live_socket(self, monkeypatch: pytest.MonkeyPatch):
+        pin_live_socket(monkeypatch)
 
     def test_ping_and_version(self) -> None:
         conn = connection.IpcConnection(timeout_ms=2000)
