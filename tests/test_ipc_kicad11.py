@@ -304,22 +304,67 @@ class _FakeBoard:
         self.created: list = []
         self.pushed: list = []
         self.dropped = False
+        self.fail = ""  # "begin", "push" or "drop" makes that call raise
 
     def get_nets(self):
         return self.nets
 
     def begin_commit(self):
+        if self.fail == "begin":
+            raise RuntimeError("busy")
         return "c"
 
     def create_items(self, items):
         self.created.extend(items)
         return items
 
+    def get_footprints(self):
+        return [SimpleNamespace(reference_field=SimpleNamespace(text=SimpleNamespace(value="C1")))]
+
+    def update_items(self, items):
+        if self.fail == "update":
+            raise RuntimeError("refused")
+        return items
+
     def push_commit(self, commit, message):
+        if self.fail in ("push", "drop"):
+            raise RuntimeError("busy")
         self.pushed.append(message)
 
     def drop_commit(self, commit):
+        if self.fail == "drop":
+            raise RuntimeError("busy")
         self.dropped = True
+
+
+class TestBoardCommitFailures:
+    """add_tracks and apply_footprint_moves report a rollback only when one happened."""
+
+    _TRACK = {"start_mm": [0, 0], "end_mm": [1, 0], "width_mm": 0.2, "layer": "F.Cu"}
+
+    def _run(self, kind: str, fail: str) -> tuple[dict, _FakeBoard]:
+        board = _FakeBoard()
+        board.fail = fail
+        backend = adapter.IpcBackend(SimpleNamespace(board=lambda: board))
+        if kind == "tracks":
+            return backend.add_tracks([self._TRACK], message="m"), board
+        return backend.apply_footprint_moves([{"reference": "C1", "x_mm": 1, "y_mm": 2}], message="m"), board
+
+    @pytest.mark.parametrize("kind", ["tracks", "moves"])
+    def test_failed_push_is_dropped(self, kind) -> None:
+        result, board = self._run(kind, "push")
+        assert result["status"] == "error" and result["applied"] is False and board.dropped
+
+    @pytest.mark.parametrize("kind", ["tracks", "moves"])
+    def test_failed_begin_says_nothing_was_sent(self, kind) -> None:
+        result, board = self._run(kind, "begin")
+        assert result["status"] == "error" and result["applied"] is False
+        assert "nothing was sent" in result["reason"]
+
+    @pytest.mark.parametrize("kind", ["tracks", "moves"])
+    def test_failed_drop_is_incomplete(self, kind) -> None:
+        result, _ = self._run(kind, "drop")
+        assert result["status"] == "incomplete" and result["applied"] is None, result
 
 
 class TestAddTracks:
@@ -395,6 +440,236 @@ class TestAddTracks:
         )
         assert result["status"] == "error"
         assert board.created == [] and board.pushed == []
+
+
+# ---------------------------------------------------------------------------
+# Schematic symbol moves (issue 442, item 3)
+# ---------------------------------------------------------------------------
+
+
+def _sym(uuid: str, ref: str, x: int = 1_000_000, y: int = 2_000_000) -> bytes:
+    return (
+        _ld(1, _ld(1, uuid.encode()))
+        + _ld(3, _vi(1, x) + _vi(2, y))
+        + _ld(6, _ld(1, _ld(1, b"lib") + _ld(2, b"R")))
+        + _ld(7, _field("Reference", ref))
+        + _vi(23, 7)
+    )
+
+
+# R1 on the root sheet; U1 has two units; R9 lives on a sub-sheet only.
+_ALL = {"a": _sym("a", "R1"), "u1": _sym("u1", "U1"), "u2": _sym("u2", "U1"), "s": _sym("s", "R9")}
+_ROOT = ("a", "u1", "u2")
+
+
+class _SchClient:
+    """Answers GetItems, BeginCommit, UpdateItems and EndCommit like the nightly."""
+
+    def __init__(self, item_code: str = "ISC_OK", fail_update: bool = False, fail: str = "", edited: bool = False) -> None:
+        # fail: "begin", "commit" or "drop" makes that request raise; edited: the
+        # whole-hierarchy read sees R1 changed after the sheet read (a concurrent edit)
+        self.item_code, self.fail_update, self.fail, self.edited = item_code, fail_update, fail, edited
+        self.updates: list = []
+        self.ends: list = []
+        self.begun = 0
+
+    def send(self, command, response_type):
+        from kipy.proto.common.commands import editor_commands_pb2 as ec
+        from kipy.proto.common.types import base_types_pb2
+
+        reply = response_type()
+        if isinstance(command, ec.GetItems):
+            root = command.header.document.HasField("sheet_path")
+            reply.status = base_types_pb2.IRS_OK
+            for key, value in _ALL.items():
+                if not root and self.edited and key == "a":
+                    value = _sym("a", "R1", x=9)
+                if not root or key in _ROOT:
+                    reply.items.add(type_url=_SYM_URL, value=value)
+        elif isinstance(command, ec.BeginCommit):
+            if self.fail == "begin":
+                raise RuntimeError("KiCad returned error: busy")
+            self.begun += 1
+            reply.id.value = "commit-1"
+        elif isinstance(command, ec.UpdateItems):
+            if self.fail_update:
+                raise RuntimeError("KiCad returned error: boom")
+            self.updates.append(command)
+            reply.status = base_types_pb2.IRS_OK
+            for item in command.items:
+                result = reply.updated_items.add()
+                result.status.code = getattr(ec, self.item_code)
+                result.item.CopyFrom(item)
+        elif isinstance(command, ec.EndCommit):
+            self.ends.append((command.action, command.message))
+            if (self.fail, command.action) in (("commit", ec.CMA_COMMIT), ("drop", ec.CMA_DROP)):
+                raise RuntimeError("KiCad returned error: busy")
+        return reply
+
+
+def _sch_backend(client, sheet: str = "/"):
+    from kipy.proto.common.types import DocumentSpecifier
+
+    doc = DocumentSpecifier()
+    doc.sheet_path.path.add(value="root")
+    doc.sheet_path.path_human_readable = sheet
+    raw = sch_wire.RawSchematic(client, doc)
+    return adapter.IpcBackend(SimpleNamespace(schematic=lambda: raw))
+
+
+class TestWithPosition:
+    def test_replaces_only_the_position(self) -> None:
+        out = sch_wire.position_update(_ALL["a"], 5_000_000, -3_000_000)
+        sym = sch_wire.decode_symbol(out)
+        assert (sym.position.x, sym.position.y) == (5_000_000, -3_000_000)
+        rest = {k: v for k, v in sch_wire._fields(out).items() if k not in (3, 7)}  # noqa: SLF001
+        assert rest == {k: v for k, v in sch_wire._fields(_ALL["a"]).items() if k not in (3, 6, 7)}  # noqa: SLF001
+
+    def test_fields_move_with_the_symbol(self) -> None:
+        # positions are absolute (as in the file); a user field (19) at (0, 0) carries
+        # no position message and still moves, as KiCad's own move does
+        user = _ld(2, b"Sim.Type") + _ld(3, _ld(5, b"EXP"))
+        out = sch_wire.position_update(_ALL["a"] + _ld(19, user) + _ld(19, user), 5_000_000, -3_000_000)
+        ref = sch_wire._sub(out, 7, 3, 2)  # noqa: SLF001
+        assert (sch_wire._sub(ref, 1), sch_wire._signed(sch_wire._sub(ref, 2))) == (4_000_001, -4_999_998)  # noqa: SLF001
+        for f in sch_wire._fields(out)[19]:  # noqa: SLF001
+            p = sch_wire._sub(f, 3, 2)  # noqa: SLF001
+            assert (sch_wire._sub(p, 1), sch_wire._signed(sch_wire._sub(p, 2))) == (4_000_000, -5_000_000)  # noqa: SLF001
+            assert sch_wire._text(f, 3, 5) == "EXP"  # noqa: SLF001
+
+    def test_field_without_text_raises(self) -> None:
+        with pytest.raises(sch_wire.WireDecodeError):
+            sch_wire.position_update(_ALL["a"] + _ld(19, _ld(2, b"X")), 0, 0)
+
+    def test_update_carries_no_definition(self) -> None:
+        # Live 2026-12-11: an update that carried the definition re-linked #PWR08 from
+        # "ecc83-pp:GND" to a new embedded "GND_1"; without it KiCad keeps the lib link.
+        assert 6 not in sch_wire._fields(sch_wire.position_update(_ALL["a"], 0, 0))  # noqa: SLF001
+
+    def test_zero_coordinate_reads_as_zero_not_unknown(self) -> None:
+        # proto3 leaves a zero coordinate out; it is 0, while a missing position stays None
+        sym = sch_wire.decode_symbol(_sym("z", "R1", x=0, y=0).replace(_ld(3, _vi(1, 0) + _vi(2, 0)), _ld(3, b"")))
+        assert (sym.position.x, sym.position.y) == (0, 0)
+        assert sch_wire.decode_symbol(_ld(7, _field("Reference", "R1"))).position.x is None
+        label = sch_wire.decode_label(_ld(1, _ld(1, b"l")) + _ld(2, _vi(1, 5)) + _ld(3, _ld(5, b"N")))
+        assert (label.position.x, label.position.y) == (5, 0)
+
+    def test_symbol_without_position_raises(self) -> None:
+        with pytest.raises(sch_wire.WireDecodeError):
+            sch_wire.position_update(_ld(1, _ld(1, b"a")) + _ld(7, _field("Reference", "R1")), 0, 0)
+
+
+class TestMoveSymbols:
+    def test_batch_by_reference_and_unit_uuid_is_one_commit(self) -> None:
+        client = _SchClient()
+        result = _sch_backend(client).move_symbols(
+            [{"reference": "R1", "x_mm": 10, "y_mm": 20.5}, {"uuid": "u2", "x_mm": -1.27, "y_mm": 0}],
+            message="m",
+        )
+        assert result["status"] == "applied", result
+        assert result["applied_count"] == 2
+        assert client.begun == 1 and len(client.updates) == 1
+        sent = [sch_wire.decode_symbol(i.value) for i in client.updates[0].items]
+        assert [(s.id.value, s.position.x, s.position.y) for s in sent] == [
+            ("a", 10_000_000, 20_500_000),
+            ("u2", -1_270_000, 0),
+        ]
+        # the update targets the root sheet the document names
+        assert client.updates[0].header.document.HasField("sheet_path")
+        from kipy.proto.common.commands import editor_commands_pb2 as ec
+
+        assert client.ends == [(ec.CMA_COMMIT, "m")]
+
+    @pytest.mark.parametrize(
+        "move",
+        [
+            {"reference": "U1", "x_mm": 1, "y_mm": 1},  # two units share the reference
+            {"reference": "R404", "x_mm": 1, "y_mm": 1},
+            {"uuid": "nope", "x_mm": 1, "y_mm": 1},
+            {"reference": "R9", "x_mm": 1, "y_mm": 1},  # not on the root sheet
+            {"reference": "R1", "uuid": "a", "x_mm": 1, "y_mm": 1},
+            {"x_mm": 1, "y_mm": 1},
+            {"reference": "R1", "x_mm": True, "y_mm": 1},
+            {"reference": "R1", "x_mm": "1", "y_mm": 1},
+            {"reference": "R1", "x_mm": float("nan"), "y_mm": 1},
+            {"reference": "R1", "x_mm": 1, "y_mm": float("inf")},
+            {"reference": "R1", "x_mm": 1},
+            {"reference": "R1", "x_mm": 1e12, "y_mm": 1},
+            {"reference": 1, "x_mm": 1, "y_mm": 1},
+            {"reference": "R1", "x_mm": 1, "y_mm": 1, "rotation": 90},
+            "R1",
+        ],
+    )
+    def test_bad_entry_refuses_the_whole_batch_and_writes_nothing(self, move) -> None:
+        client = _SchClient()
+        result = _sch_backend(client).move_symbols(
+            [{"uuid": "u1", "x_mm": 1, "y_mm": 1}, move], message="m"
+        )
+        assert result["status"] == "error", result
+        assert client.begun == 0 and client.updates == []
+
+    def test_same_symbol_twice_is_refused(self) -> None:
+        client = _SchClient()
+        result = _sch_backend(client).move_symbols(
+            [{"reference": "R1", "x_mm": 1, "y_mm": 1}, {"uuid": "a", "x_mm": 2, "y_mm": 2}], message="m"
+        )
+        assert result["status"] == "error" and client.begun == 0
+
+    def test_empty_batch_is_refused(self) -> None:
+        client = _SchClient()
+        assert _sch_backend(client).move_symbols([], message="m")["status"] == "error"
+        assert client.begun == 0
+
+    @pytest.mark.parametrize("kwargs", [{"item_code": "ISC_INVALID_DATA"}, {"fail_update": True}])
+    def test_kicad_refusal_drops_the_commit(self, kwargs) -> None:
+        from kipy.proto.common.commands import editor_commands_pb2 as ec
+
+        client = _SchClient(**kwargs)
+        result = _sch_backend(client).move_symbols([{"reference": "R1", "x_mm": 1, "y_mm": 1}], message="m")
+        assert result["status"] == "error" and result["applied"] is False
+        assert [a for a, _ in client.ends] == [ec.CMA_DROP]
+
+    def test_failed_commit_is_dropped_and_reported_rolled_back(self) -> None:
+        from kipy.proto.common.commands import editor_commands_pb2 as ec
+
+        client = _SchClient(fail="commit")
+        result = _sch_backend(client).move_symbols([{"reference": "R1", "x_mm": 1, "y_mm": 1}], message="m")
+        assert result["status"] == "error" and result["applied"] is False, result
+        assert [a for a, _ in client.ends] == [ec.CMA_COMMIT, ec.CMA_DROP]
+
+    def test_failed_begin_sends_nothing_and_says_so(self) -> None:
+        client = _SchClient(fail="begin")
+        result = _sch_backend(client).move_symbols([{"reference": "R1", "x_mm": 1, "y_mm": 1}], message="m")
+        assert result["status"] == "error" and result["applied"] is False
+        assert "rolled back" not in result["reason"] and "nothing was sent" in result["reason"]
+        assert client.updates == [] and client.ends == []
+
+    @pytest.mark.parametrize("kwargs", [{"fail": "drop", "fail_update": True}, {"fail": "drop", "item_code": "ISC_INVALID_DATA"}])
+    def test_failed_drop_is_incomplete_not_rolled_back(self, kwargs) -> None:
+        result = _sch_backend(_SchClient(**kwargs)).move_symbols(
+            [{"reference": "R1", "x_mm": 1, "y_mm": 1}], message="m"
+        )
+        assert result["status"] == "incomplete" and result["applied"] is None, result
+        assert "rolled back" not in result["reason"].replace("rollback failed", "")
+
+    def test_sheet_other_than_root_open_is_refused(self) -> None:
+        client = _SchClient()
+        result = _sch_backend(client, sheet="/sub/").move_symbols(
+            [{"reference": "R1", "x_mm": 1, "y_mm": 1}], message="m"
+        )
+        assert result["status"] == "error" and "root sheet" in result["reason"]
+        assert client.begun == 0
+
+    def test_symbol_changed_between_reads_is_refused(self) -> None:
+        client = _SchClient(edited=True)
+        result = _sch_backend(client).move_symbols([{"reference": "R1", "x_mm": 1, "y_mm": 1}], message="m")
+        assert result["status"] == "error" and "changed" in result["reason"]
+        assert client.begun == 0
+
+    def test_kipy_schematic_reader_is_unsupported(self) -> None:
+        backend = adapter.IpcBackend(SimpleNamespace(schematic=lambda: object()))
+        result = backend.move_symbols([{"reference": "R1", "x_mm": 1, "y_mm": 1}], message="m")
+        assert result["status"] == "unsupported"
 
 
 # ---------------------------------------------------------------------------
@@ -480,3 +755,50 @@ def test_live_track_read_back_on_second_connection_and_undo() -> None:
     assert len(reader.board().get_tracks()) == before + 1
     writer.kicad().run_action("common.Interactive.undo")
     assert len(reader.board().get_tracks()) == before
+
+
+def _raw_by_uuid(conn) -> dict:
+    return {sch_wire.decode_symbol(b).id.value: b for b in conn.schematic().symbol_items()}
+
+
+@pytest.mark.skipif("schematic" not in _LIVE, reason=_NO_LIVE.format(kind="schematic"))
+@pytest.mark.skipif(not _WRITES, reason=_NO_WRITES)
+def test_live_symbol_moves_read_back_on_second_connection_and_move_back() -> None:
+    # eeschema serves no RunAction (only pcbnew registers it), so the edit is
+    # reversed with a second batch instead of an API undo.
+    writer = connection.IpcConnection(client_name="t442-writer")
+    reader = connection.IpcConnection(client_name="t442-reader")
+    before = _raw_by_uuid(reader)
+    rows = [sch_wire.decode_symbol(b) for b in before.values()]
+    refs = [r.reference_field.value for r in rows]
+    # one symbol by reference (one with user fields when the sheet has them, e.g.
+    # simulation/v_i_sources) and one unit of a multi-unit part by uuid (e.g. U1 of ecc83)
+    singles = [r for r in rows if refs.count(r.reference_field.value) == 1]
+    single = max(singles, key=lambda r: len(sch_wire._fields(before[r.id.value]).get(19, [])))  # noqa: SLF001
+    units = [r for r in rows if refs.count(r.reference_field.value) > 1][:1]
+    targets = (single, *units)
+    deltas = ((5_080_000, 0), (0, 2_540_000))[: len(targets)]
+    moves = [{"reference": single.reference_field.value}] + [{"uuid": u.id.value} for u in units]
+    for move, t, (dx, dy) in zip(moves, targets, deltas, strict=True):
+        move.update(x_mm=(t.position.x + dx) / 1e6, y_mm=(t.position.y + dy) / 1e6)
+    backend = adapter.IpcBackend(writer)
+    assert backend.move_symbols(moves, message="t442 live move")["status"] == "applied"
+    after = _raw_by_uuid(reader)
+    try:
+        moved = {t.id.value: sch_wire.decode_symbol(after[t.id.value]).position for t in targets}
+        for t, (dx, dy) in zip(targets, deltas, strict=True):
+            assert (moved[t.id.value].x, moved[t.id.value].y) == (t.position.x + dx, t.position.y + dy)
+        for t, (dx, dy) in zip(targets, deltas, strict=True):
+            # KiCad's own serialization equals what was sent: fields moved by the same
+            # offset, the definition (not sent) unchanged, every other byte kept
+            sent = sch_wire.position_update(before[t.id.value], t.position.x + dx, t.position.y + dy)
+            got = sch_wire._fields(after[t.id.value])  # noqa: SLF001
+            assert got.pop(6) == sch_wire._fields(before[t.id.value])[6]  # noqa: SLF001
+            assert got == sch_wire._fields(sent)  # noqa: SLF001
+        assert {u: b for u, b in after.items() if u not in moved} == {
+            u: b for u, b in before.items() if u not in moved
+        }
+    finally:
+        back = [{"uuid": t.id.value, "x_mm": t.position.x / 1e6, "y_mm": t.position.y / 1e6} for t in targets]
+        assert backend.move_symbols(back, message="t442 move back")["status"] == "applied"
+    assert _raw_by_uuid(reader) == before

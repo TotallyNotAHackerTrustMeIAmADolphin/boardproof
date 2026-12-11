@@ -112,7 +112,7 @@ def decode_symbol(buf: bytes) -> SimpleNamespace:
     nickname, entry = _text(buf, _DEF, 1, 1), _text(buf, _DEF, 1, 2)
     return SimpleNamespace(
         id=SimpleNamespace(value=_text(buf, _ID, 1)),
-        position=SimpleNamespace(x=_signed(_sub(buf, _POS, 1)), y=_signed(_sub(buf, _POS, 2))),
+        position=_xy(buf, _POS),
         reference_field=SimpleNamespace(value=reference),
         value_field=SimpleNamespace(value=_text(buf, _VAL, 3, 5)),
         footprint_field=None,
@@ -130,8 +130,107 @@ def _required(buf: bytes, what: str, *path: int) -> str:
     return value
 
 
+def _xy(buf: bytes, number: int) -> SimpleNamespace:
+    # proto3 leaves a zero coordinate out: inside a present position it is 0, not unknown
+    if not isinstance(_sub(buf, number), bytes):
+        return SimpleNamespace(x=None, y=None)
+    return SimpleNamespace(x=_signed(_sub(buf, number, 1)) or 0, y=_signed(_sub(buf, number, 2)) or 0)
+
+
 def _position(buf: bytes) -> SimpleNamespace:
-    return SimpleNamespace(x=_signed(_sub(buf, 2, 1)), y=_signed(_sub(buf, 2, 2)))
+    return _xy(buf, 2)
+
+
+def _encode_varint(value: int) -> bytes:
+    value &= (1 << 64) - 1  # int64 as two's complement
+    out = bytearray()
+    while True:
+        b, value = value & 0x7F, value >> 7
+        out.append(b | (0x80 if value else 0))
+        if not value:
+            return bytes(out)
+
+
+def _ld_bytes(number: int, payload: bytes) -> bytes:
+    return _encode_varint(number << 3 | 2) + _encode_varint(len(payload)) + payload
+
+
+def _point(x_nm: int, y_nm: int) -> bytes:
+    # proto3 leaves zero out, as KiCad does: the read-back then equals what was sent byte for byte
+    x = _encode_varint(1 << 3) + _encode_varint(x_nm) if x_nm else b""
+    return x + (_encode_varint(2 << 3) + _encode_varint(y_nm) if y_nm else b"")
+
+
+def _rewrite(buf: bytes, edits: dict[int, Any], add_missing: tuple[int, ...] = ()) -> bytes:
+    """``buf`` with every occurrence of a field in ``edits`` replaced by edit(value).
+
+    An edit returning None drops the field; for a field of ``add_missing`` that
+    ``buf`` lacks, edit(b"") is appended. Every other byte is kept verbatim.
+    """
+    _fields(buf)  # refuses unknown wire types and truncation first
+    out, seen, i = bytearray(), set(), 0
+    while i < len(buf):
+        start = i
+        key, i = _varint(buf, i)
+        if key & 7 == 0:
+            _, i = _varint(buf, i)
+        elif key & 7 == 2:
+            size, i = _varint(buf, i)
+            i += size
+        else:
+            i += 8 if key & 7 == 1 else 4
+        number = key >> 3
+        if number not in edits:
+            out += buf[start:i]
+            continue
+        seen.add(number)
+        if key & 7 != 2:
+            raise WireDecodeError(f"field {number} is not a message")
+        new = edits[number](_fields(buf[start:i])[number][0])
+        if new is not None:
+            out += _ld_bytes(number, new)
+    for number in sorted(set(add_missing) - seen):
+        new = edits[number](b"")
+        if new is not None:
+            out += _ld_bytes(number, new)
+    return bytes(out)
+
+
+# Mandatory fields (reference, value, footprint, datasheet, description) and the
+# repeated user fields (19, read live from Sim.* fields of the v_i_sources demo).
+# A field: 3 text { 2 position }; positions are absolute, as in the file.
+_SYMBOL_FIELDS = (7, 8, 9, 10, 11, 19)
+
+
+def position_update(buf: bytes, x_nm: int, y_nm: int) -> bytes:
+    """The UpdateItems body that moves this symbol to (x_nm, y_nm), as a GUI move does.
+
+    KiCad replaces the whole symbol from the message, so every other byte is kept.
+    Every field position moves by the same offset: KiCad stores them absolute, and
+    sent verbatim the labels stay behind (seen live, 2026-12-11). The definition
+    (field 6) is dropped: with it, the nightly re-linked #PWR08 of ecc83 from
+    "ecc83-pp:GND" to a new embedded "GND_1" (live, 2026-12-11); a definition-less
+    update keeps the existing library link and pins (KiCad source,
+    API_HANDLER_SCH::handleCreateUpdateItemsInternal).
+    """
+    if _POS not in _fields(buf):
+        raise WireDecodeError(f"symbol has no position field (verified only against {VERIFIED_KICAD_BUILD})")
+    dx = x_nm - (_signed(_sub(buf, _POS, 1)) or 0)
+    dy = y_nm - (_signed(_sub(buf, _POS, 2)) or 0)
+
+    def shift_point(p: bytes) -> bytes:
+        return _point((_signed(_sub(p, 1)) or 0) + dx, (_signed(_sub(p, 2)) or 0) + dy)
+
+    def shift_field(field: bytes) -> bytes:
+        if 3 not in _fields(field):
+            raise WireDecodeError(f"symbol field without text {field[:40]!r}; refusing to guess its position")
+        return _rewrite(field, {3: lambda text: _rewrite(text, {2: shift_point}, add_missing=(2,))})
+
+    def drop(_: bytes) -> None:
+        return None
+
+    edits = {_POS: lambda _: _point(x_nm, y_nm), _DEF: drop, **{n: shift_field for n in _SYMBOL_FIELDS}}
+    return _rewrite(buf, edits)
 
 
 def decode_label(buf: bytes) -> SimpleNamespace:
@@ -167,15 +266,16 @@ class RawSchematic:
         self._document = document
         self.name = getattr(getattr(document, "project", None), "name", None)
 
-    def _get(self, kinds: dict[str, str], what: str) -> list[bytes]:
+    def _get(self, kinds: dict[str, str], what: str, *, root_only: bool = False) -> list[bytes]:
         from kipy.proto.common.commands import editor_commands_pb2
         from kipy.proto.common.types import KiCadObjectType, base_types_pb2
 
         command = editor_commands_pb2.GetItems()
         command.header.document.CopyFrom(self._document)
-        # KiCad lists the document with sheet_path "/", which limits GetItems to the
-        # root sheet; without it the reply covers every sheet of the hierarchy.
-        command.header.document.ClearField("sheet_path")
+        # The document's sheet_path is the sheet the human is viewing and limits
+        # GetItems to it; without it the reply covers every sheet of the hierarchy.
+        if not root_only:
+            command.header.document.ClearField("sheet_path")
         command.types.extend(getattr(KiCadObjectType, k) for k in kinds)
         reply = self._client.send(command, editor_commands_pb2.GetItemsResponse)
         if reply.status != base_types_pb2.IRS_OK:
@@ -189,6 +289,57 @@ class RawSchematic:
     def get_symbols(self) -> list[SimpleNamespace]:
         raw = self._get({"KOT_SCH_SYMBOL": "SchematicSymbolInstance"}, "symbol")
         return [decode_symbol(b) for b in raw]
+
+    def symbol_items(self, *, root_only: bool = False) -> list[bytes]:
+        """Raw SchematicSymbolInstance messages; root_only keeps the document's sheet_path (the open sheet)."""
+        return self._get({"KOT_SCH_SYMBOL": "SchematicSymbolInstance"}, "symbol", root_only=root_only)
+
+    @property
+    def open_sheet(self) -> str:
+        """The sheet the human is viewing (GetOpenDocuments reports GetCurrentSheet)."""
+        return self._document.sheet_path.path_human_readable
+
+    # Commit calls mirror kipy's Board (begin_commit, push_commit, drop_commit) so
+    # the adapter runs one commit helper for boards and schematics.
+    def begin_commit(self):
+        from kipy.proto.common.commands import editor_commands_pb2 as ec
+
+        # kicad-python 0.8.0's BeginCommit has no header; eeschema serves it alone.
+        return self._client.send(ec.BeginCommit(), ec.BeginCommitResponse)
+
+    def update_items(self, items: list[bytes]) -> None:
+        """Send raw SchematicSymbolInstance ``items`` as one UpdateItems.
+
+        Raises on a request error, a status other than IRS_OK, an item status
+        other than ISC_OK or a missing item result.
+        """
+        from kipy.proto.common.commands import editor_commands_pb2 as ec
+        from kipy.proto.common.types import base_types_pb2
+
+        url = "type.googleapis.com/kiapi.schematic.types.SchematicSymbolInstance"
+        command = ec.UpdateItems()
+        command.header.document.CopyFrom(self._document)  # the open sheet; callers require the root
+        for value in items:
+            command.items.add(type_url=url, value=value)
+        reply = self._client.send(command, ec.UpdateItemsResponse)
+        if reply.status != base_types_pb2.IRS_OK:
+            raise WireDecodeError(
+                f"KiCad answered the update with {base_types_pb2.ItemRequestStatus.Name(reply.status)}"
+            )
+        codes = [r.status.code for r in reply.updated_items]
+        if len(codes) != len(items) or any(c != ec.ISC_OK for c in codes):
+            errors = [r.status.error_message for r in reply.updated_items if r.status.code != ec.ISC_OK]
+            raise WireDecodeError(f"KiCad refused {len(items) - codes.count(ec.ISC_OK)} item(s): {errors}")
+
+    def push_commit(self, commit, message: str) -> None:
+        from kipy.proto.common.commands import editor_commands_pb2 as ec
+
+        self._client.send(ec.EndCommit(id=commit.id, action=ec.CMA_COMMIT, message=message), ec.EndCommitResponse)
+
+    def drop_commit(self, commit) -> None:
+        from kipy.proto.common.commands import editor_commands_pb2 as ec
+
+        self._client.send(ec.EndCommit(id=commit.id, action=ec.CMA_DROP), ec.EndCommitResponse)
 
     def get_labels(self) -> list[SimpleNamespace]:
         # One request per kind: KiCad silently drops an unserved type from a mixed

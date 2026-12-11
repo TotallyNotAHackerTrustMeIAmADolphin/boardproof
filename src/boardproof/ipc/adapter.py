@@ -50,7 +50,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Protocol, Sequence, runtime_checkable
+from typing import Any, Callable, Iterable, Protocol, Sequence, runtime_checkable
 
 from boardproof import write_layer
 from boardproof.ipc import connection as ipc_connection
@@ -180,6 +180,35 @@ class DesignBackend(Protocol):
 BOARD_SECTIONS = ("counts", "footprints", "nets", "stackup")
 SCHEMATIC_SECTIONS = ("counts", "symbols", "labels", "sheets")
 
+
+
+def _commit(target: Any, stage: Callable[[], Any], message: str) -> dict | None:
+    """Run ``stage`` inside one commit; None when committed, else the error dict.
+
+    "Rolled back" is claimed only when nothing was staged or KiCad answered the
+    drop; a failed drop leaves the edit state unknown and reports incomplete.
+    """
+    try:
+        commit = target.begin_commit()
+    except Exception as exc:  # noqa: BLE001 - evidence-gated return
+        return {"status": "error", "reason": f"KiCad refused to open a commit; nothing was sent: {exc}", "applied": False}
+    try:
+        stage()
+        target.push_commit(commit, message)
+    except Exception as exc:  # noqa: BLE001 - evidence-gated return
+        try:
+            target.drop_commit(commit)
+        except Exception as drop_exc:  # noqa: BLE001 - reported, never swallowed
+            return {
+                "status": "incomplete",
+                "reason": (
+                    f"KiCad rejected the live edit ({exc}) and the rollback failed ({drop_exc}); "
+                    "the staged changes may still be live in the editor with the commit open: check the editor"
+                ),
+                "applied": None,
+            }
+        return {"status": "error", "reason": f"KiCad rejected the live edit and it was rolled back: {exc}", "applied": False}
+    return None
 
 class IpcBackend:
     """Reads a **running** KiCad instance. Copilot mode."""
@@ -432,9 +461,7 @@ class IpcBackend:
                 "known_references": sorted(by_reference),
             }
 
-        commit = None
-        try:
-            commit = board.begin_commit()
+        def _stage() -> None:
             changed = []
             for move in moves:
                 fp = by_reference[move["reference"]]
@@ -444,18 +471,9 @@ class IpcBackend:
                     fp.orientation = Angle.from_degrees(float(move["rotation_degrees"]))
                 changed.append(fp)
             board.update_items(changed)
-            board.push_commit(commit, message)
-        except Exception as exc:  # noqa: BLE001 - evidence-gated return
-            if commit is not None:
-                try:
-                    board.drop_commit(commit)
-                except Exception:  # noqa: BLE001 - best-effort rollback
-                    pass
-            return {
-                "status": "error",
-                "reason": f"KiCad rejected the live edit and it was rolled back: {exc}",
-                "applied": False,
-            }
+
+        if (failed := _commit(board, _stage, message)) is not None:
+            return failed
         return {
             "status": "applied",
             "mode": self.mode,
@@ -530,22 +548,8 @@ class IpcBackend:
                 track.net = nets[net_name]
             built.append(track)
 
-        commit = None
-        try:
-            commit = board.begin_commit()
-            board.create_items(built)
-            board.push_commit(commit, message)
-        except Exception as exc:  # noqa: BLE001 - evidence-gated return
-            if commit is not None:
-                try:
-                    board.drop_commit(commit)
-                except Exception:  # noqa: BLE001 - best-effort rollback
-                    pass
-            return {
-                "status": "error",
-                "reason": f"KiCad rejected the live edit and it was rolled back: {exc}",
-                "applied": False,
-            }
+        if (failed := _commit(board, lambda: board.create_items(built), message)) is not None:
+            return failed
         return {
             "status": "applied",
             "mode": self.mode,
@@ -557,6 +561,99 @@ class IpcBackend:
                 "editor only, not saved to disk. Adding tracks is not routing: only a "
                 "verify_board PASS on the saved file says anything about the board."
             ),
+        }
+
+    def move_symbols(self, moves: Sequence[dict], *, message: str) -> dict:
+        """Move a batch of schematic symbols in the running eeschema as one undo step.
+
+        Each move: exactly one of ``reference`` or ``uuid`` (a unit's uuid for a
+        multi-unit part), plus ``x_mm`` and ``y_mm``. A reference that several
+        symbols share (units, or the same reference on another sheet) is refused:
+        give the uuid. The update targets the sheet the human is viewing, so the
+        batch is refused unless the root sheet is open, and only root-sheet
+        symbols move (shortcut: per-sheet targeting when needed). The symbols are
+        read twice (whole hierarchy, then the open sheet) and a moved symbol whose
+        bytes differ between the reads is refused, so a human edit made between
+        them is never overwritten; an edit between the second read and
+        UpdateItems is still overwritten (no compare-and-set in the API).
+        Everything is checked before the commit opens; a bad entry writes nothing.
+        Never falls back to the file.
+        """
+        from boardproof.ipc.sch_wire import RawSchematic, decode_symbol, position_update
+
+        if not moves:
+            return {"status": "error", "reason": "empty batch: give at least one move"}
+        try:
+            schematic = self._conn.schematic()
+        except IpcUnavailableError as exc:
+            return exc.to_dict()
+        if not isinstance(schematic, RawSchematic):
+            return _unsupported("live symbol moves are built on the raw schematic reader (boardproof.ipc.sch_wire) only")
+        if schematic.open_sheet != "/":
+            return {
+                "status": "error",
+                "reason": f"the root sheet must be open in eeschema; the open sheet is {schematic.open_sheet!r}",
+            }
+        try:
+            raw_all = schematic.symbol_items()
+            decoded = [decode_symbol(b) for b in raw_all]
+            everywhere = [s.id.value for s in decoded]
+            first_read = dict(zip(everywhere, raw_all, strict=True))
+            all_refs = [s.reference_field.value for s in decoded]
+            root = {decode_symbol(b).id.value: b for b in schematic.symbol_items(root_only=True)}
+        except Exception as exc:  # noqa: BLE001 - a failed read writes nothing
+            return {"status": "error", "reason": f"could not read the live schematic: {exc}"}
+
+        def _num(v: Any) -> float:
+            if isinstance(v, (bool, str, bytes)) or not isinstance(v, (int, float)):
+                raise TypeError(f"{v!r} is not a number")
+            if not math.isfinite(v) or abs(v) > 10_000:
+                raise ValueError(f"{v!r} is not a finite coordinate within 10 m")
+            return float(v)
+
+        updates: dict[str, bytes] = {}
+        for move in moves:
+            if not isinstance(move, dict) or set(move) - {"reference", "uuid", "x_mm", "y_mm"}:
+                return {"status": "error", "reason": f"malformed move {move!r}: keys reference|uuid, x_mm, y_mm"}
+            keys = [k for k in ("reference", "uuid") if k in move]
+            if len(keys) != 1 or not isinstance(move[keys[0]], str):
+                return {"status": "error", "reason": f"move {move!r} needs exactly one text reference or uuid"}
+            try:
+                x, y = _num(move["x_mm"]), _num(move["y_mm"])
+            except (KeyError, TypeError, ValueError) as exc:
+                return {"status": "error", "reason": f"malformed move {move!r}: {exc!r}"}
+            if keys == ["reference"]:
+                matches = [u for u, r in zip(everywhere, all_refs, strict=True) if r == move["reference"]]
+                if len(matches) != 1:
+                    why = "is not in the live schematic" if not matches else (
+                        f"is shared by {len(matches)} symbols (units or sheets); give the uuid of one: {matches}"
+                    )
+                    return {"status": "error", "reason": f"reference {move['reference']!r} {why}"}
+                uuid = matches[0]
+            else:
+                uuid = move["uuid"]
+                if everywhere.count(uuid) != 1:
+                    return {
+                        "status": "error",
+                        "reason": f"uuid {uuid!r} is in the live schematic {everywhere.count(uuid)} times, not once",
+                    }
+            if uuid not in root:
+                return {"status": "error", "reason": f"symbol {uuid!r} is not on the root sheet; only root-sheet symbols move"}
+            if root[uuid] != first_read[uuid]:
+                return {"status": "error", "reason": f"symbol {uuid!r} changed between two reads (a live edit?); retry"}
+            if uuid in updates:
+                return {"status": "error", "reason": f"symbol {uuid!r} is moved twice in one batch"}
+            updates[uuid] = position_update(root[uuid], round(x * NM_PER_MM), round(y * NM_PER_MM))
+
+        if (failed := _commit(schematic, lambda: schematic.update_items(list(updates.values())), message)) is not None:
+            return failed
+        return {
+            "status": "applied",
+            "mode": self.mode,
+            "source": self.source,
+            "applied_count": len(updates),
+            "undo_step_message": message,
+            "note": "applied as a single KiCad commit (one Ctrl+Z undoes the batch); in eeschema only, not saved to disk.",
         }
 
     def set_selection(self, references: Iterable[str], *, document: str = "pcb") -> dict:
