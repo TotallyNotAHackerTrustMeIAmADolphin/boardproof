@@ -19,15 +19,10 @@ dependencies = [
     # (boardproof.write_layer, build ticket 42), because 0.22.0+'s own
     # PCB.save fails on Windows (upstream #7478). 0.24.0 since build ticket
     # 71 (all eight upstream issues of build ticket 48 fixed; facts pinned
-    # per version in tests/test_kicad_tools_facts.py). Capped below 0.25
-    # (issue 6): 0.25 escapes a carriage return itself, which the tests now
-    # follow on both versions, but its fix_annotation renumbers the references
-    # of every project-library power symbol of an annotated sheet
-    # (complex_hierarchy: 33 references in 2 files). Issue 35 fixed that in
-    # the tool (it pins the library's power predicate to the 0.24 rule and
-    # checks the library's plan), and the targeted schematic tests are green
-    # on 0.25.1. The cap stays until a full-suite run on 0.25 is green (the
-    # owner rule forbids starting one from a ticket). This
+    # per version in tests/test_kicad_tools_facts.py). 0.25.x since issue 204
+    # (issue 6's differences: the carriage-return escape is followed by the
+    # tests on both versions, the fix_annotation change is handled in the tool
+    # by issue 35); capped below 0.26 until that release is checked. This
     # project still reaches
     # into kicad_tools internals that aren't a documented public API
     # (sexp.parser.SExp's _original_str/_originally_quoted/_originally_bare
@@ -35,7 +30,7 @@ dependencies = [
     # footprints.fp_lib_table, export.ses._extract_balanced) on a
     # single-maintainer 0.x package, so re-run the full suite on every
     # upgrade; test_write_layer.py pins the serialiser's behaviour.
-    "kicad-tools>=0.24.0,<0.25",
+    "kicad-tools>=0.25.0,<0.26",
     "pydantic>=2.0",
     "httpx>=0.27",
     "pdfplumber>=0.11",
