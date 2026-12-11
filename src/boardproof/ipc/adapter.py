@@ -47,6 +47,7 @@ reaches the same conclusion; docs/ARCHITECTURE.md records it).
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Protocol, Sequence, runtime_checkable
@@ -286,19 +287,35 @@ class IpcBackend:
             "sections": sorted(sections),
             "schematic": {"name": getattr(schematic, "name", None), "path": None},
         }
+        unsupported = set(getattr(schematic, "unsupported_sections", ()))
+        refused = sorted(unsupported & set(sections))
+        if refused:
+            return {
+                "status": "incomplete",
+                "mode": self.mode,
+                "source": self.source,
+                "reason": (
+                    f"the live reader cannot read {refused} yet: the installed kicad-python "
+                    "cannot load its schematic module (boardproof.ipc.sch_wire)"
+                ),
+            }
         try:
             symbols = list(schematic.get_symbols())
-            labels = list(schematic.get_labels()) if "labels" in sections or "counts" in sections else []
-            sheets = (
-                list(schematic.get_sheet_symbols())
-                if "sheets" in sections or "counts" in sections
-                else []
-            )
+            if unsupported:
+                labels = sheets = None
+                result["note"] = (
+                    "labels and sheet_symbols counts are unknown (null), not zero: the live "
+                    "reader decodes symbols only (boardproof.ipc.sch_wire)"
+                )
+            else:
+                wanted = "counts" in sections
+                labels = list(schematic.get_labels()) if wanted or "labels" in sections else []
+                sheets = list(schematic.get_sheet_symbols()) if wanted or "sheets" in sections else []
             if "counts" in sections:
                 result["counts"] = {
                     "symbols": len(symbols),
-                    "labels": len(labels),
-                    "sheet_symbols": len(sheets),
+                    "labels": None if labels is None else len(labels),
+                    "sheet_symbols": None if sheets is None else len(sheets),
                 }
             if "symbols" in sections:
                 rows = [_ipc_symbol_row(sym) for sym in symbols]
@@ -447,6 +464,94 @@ class IpcBackend:
                 "applied as a single KiCad commit -- the human can undo the whole batch with "
                 "one Ctrl+Z. Changes are in KiCad's editor, not yet saved to disk; the human "
                 "decides when to save."
+            ),
+        }
+
+    def add_tracks(self, tracks: Sequence[dict], *, message: str) -> dict:
+        """Add a batch of track segments to the live board as one undo step.
+
+        Each track: ``start_mm`` and ``end_mm`` ([x, y]), ``width_mm``, ``layer``
+        (KiCad's name, e.g. ``F.Cu``) and an optional ``net`` name. Every
+        layer and net is checked before the commit opens, so a bad entry
+        writes nothing.
+        """
+        try:
+            board = self._conn.board()
+        except IpcUnavailableError as exc:
+            return exc.to_dict()
+
+        from kipy.board_types import Track
+        from kipy.geometry import Vector2
+        from kipy.proto.board.board_types_pb2 import BoardLayer
+
+        nets = {getattr(n, "name", None): n for n in board.get_nets()}
+        built = []
+        for spec in tracks:
+            layer_key = "BL_" + str(spec.get("layer", "")).replace(".", "_")
+            if layer_key not in BoardLayer.keys():
+                return {"status": "error", "reason": f"unknown layer {spec.get('layer')!r}"}
+            net_name = spec.get("net")
+            if net_name is not None and net_name not in nets:
+                return {"status": "error", "reason": f"no net {net_name!r} on the live board"}
+            def _num(v: Any) -> float:
+                # float() would take True as 1 and "0.2" as 0.2: refuse both
+                if isinstance(v, (bool, str, bytes)):
+                    raise TypeError(f"{v!r} is not a number")
+                return float(v)
+
+            def _seq(v: Any) -> Any:
+                if isinstance(v, (str, bytes)):
+                    raise TypeError(f"{v!r} is not an [x, y] point")
+                return v
+
+            try:
+                start, end = (
+                    tuple(_num(v) for v in _seq(spec[k])) for k in ("start_mm", "end_mm")
+                )
+                width = _num(spec["width_mm"])
+            except (KeyError, TypeError, ValueError) as exc:
+                return {"status": "error", "reason": f"malformed track {spec!r}: {exc!r}"}
+            numbers = (*start, *end, width)
+            if len(start) != 2 or len(end) != 2 or not all(math.isfinite(v) for v in numbers) or width <= 0:
+                return {
+                    "status": "error",
+                    "reason": f"track {spec!r} needs [x, y] points and a finite width above 0",
+                }
+            track = Track()
+            track.start = Vector2.from_xy_mm(*start)
+            track.end = Vector2.from_xy_mm(*end)
+            track.width = round(width * NM_PER_MM)
+            track.layer = BoardLayer.Value(layer_key)
+            if net_name is not None:
+                track.net = nets[net_name]
+            built.append(track)
+
+        commit = None
+        try:
+            commit = board.begin_commit()
+            board.create_items(built)
+            board.push_commit(commit, message)
+        except Exception as exc:  # noqa: BLE001 - evidence-gated return
+            if commit is not None:
+                try:
+                    board.drop_commit(commit)
+                except Exception:  # noqa: BLE001 - best-effort rollback
+                    pass
+            return {
+                "status": "error",
+                "reason": f"KiCad rejected the live edit and it was rolled back: {exc}",
+                "applied": False,
+            }
+        return {
+            "status": "applied",
+            "mode": self.mode,
+            "source": self.source,
+            "applied_count": len(built),
+            "undo_step_message": message,
+            "note": (
+                "applied as a single KiCad commit (one Ctrl+Z undoes the batch); in KiCad's "
+                "editor only, not saved to disk. Adding tracks is not routing: only a "
+                "verify_board PASS on the saved file says anything about the board."
             ),
         }
 

@@ -305,27 +305,17 @@ class IpcConnection:
         ``from kipy.common_types import ... PageSettings ...``, and that
         wheel's own ``kipy/common_types.py`` has no ``PageSettings`` class
         at all (added later on the GitLab ``main`` branch, per a
-        source diff, but not yet in a release). It's a real
-        release/packaging mismatch in kipy itself, not a bug in this
-        project or a transport problem -- caught here and turned into the
-        same actionable, fail-closed shape as an unreachable socket,
-        rather than letting a raw ``ImportError`` escape a tool call.
+        source diff, but not yet in a release; 0.9.3 is no better). When
+        the import fails, a symbol-only reader
+        (:class:`boardproof.ipc.sch_wire.RawSchematic`) is returned instead;
+        it marks labels and sheets as unsupported rather than empty.
         """
         try:
             from kipy.schematic import Schematic
-        except ImportError as exc:
-            raise IpcUnavailableError(
-                f"the installed kicad-python cannot load its schematic API module ({exc})",
-                reason_code=REASON_API_ERROR,
-                remedy=(
-                    "this is a known packaging defect in kicad-python 0.8.0 (PyPI): "
-                    "kipy/schematic.py imports PageSettings from kipy.common_types, but that "
-                    "release's own common_types.py doesn't define it yet (it exists on the "
-                    "project's main branch but wasn't in the 0.8.0 release). Live schematic "
-                    "reads are unavailable until a fixed kicad-python release ships; live PCB "
-                    "reads/writes are unaffected. Track kicad-python's changelog for a fix."
-                ),
-            ) from None
+        except ImportError:
+            # Still true for kicad-python 0.9.3 (2026-12-11): fall back to the
+            # symbol-only reader of build ticket 287 (boardproof.ipc.sch_wire).
+            Schematic = None
 
         docs = self.open_documents("schematic")
         if not docs:
@@ -334,7 +324,12 @@ class IpcConnection:
                 reason_code=REASON_NO_DOCUMENT,
                 remedy="Open the schematic (.kicad_sch) in KiCad's Schematic Editor, then retry.",
             )
-        return Schematic(self._connect_or_raise()._client, docs[0])  # noqa: SLF001
+        client = self._connect_or_raise()._client  # noqa: SLF001
+        if Schematic is None:
+            from boardproof.ipc.sch_wire import RawSchematic
+
+            return RawSchematic(client, docs[0])
+        return Schematic(client, docs[0])
 
     # -- reporting -----------------------------------------------------
 

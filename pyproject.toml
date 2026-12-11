@@ -58,7 +58,8 @@ dev = [
 # and fails closed with an actionable message even when this extra isn't
 # installed -- autopilot-only users pay nothing for it either way.
 copilot = [
-    "kicad-python>=0.8.0",
+    # pinned to the version verified live on KiCad nightly 10.99.0-7296-g8ccc629833 (build ticket 287)
+    "kicad-python==0.8.0",
 ]
 # KiCadRoutingTools (MIT) is not a package: it runs as a subprocess from its own
 # checkout (KICAD_ROUTING_TOOLS_PATH) under KICAD_ROUTING_TOOLS_PYTHON, which defaults
