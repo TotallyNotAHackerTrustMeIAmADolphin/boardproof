@@ -252,6 +252,25 @@ def decode_sheet(buf: bytes) -> SimpleNamespace:
     )
 
 
+def check_item_reply(reply: Any, results: Any, count: int, what: str) -> None:
+    """Raise unless ``reply`` is IRS_OK with exactly ``count`` ISC_OK item results.
+
+    Shared by the schematic and PCB write paths: kicad-python 0.8.0's
+    Board.update_items/create_items discard these statuses.
+    """
+    from kipy.proto.common.commands import editor_commands_pb2 as ec
+    from kipy.proto.common.types import base_types_pb2
+
+    if reply.status != base_types_pb2.IRS_OK:
+        raise WireDecodeError(f"KiCad answered the {what} with {base_types_pb2.ItemRequestStatus.Name(reply.status)}")
+    codes = [r.status.code for r in results]
+    if len(codes) != count or any(c != ec.ISC_OK for c in codes):
+        errors = [r.status.error_message for r in results if r.status.code != ec.ISC_OK]
+        raise WireDecodeError(
+            f"KiCad refused {count - codes.count(ec.ISC_OK)} of {count} item(s) in the {what}: {errors}"
+        )
+
+
 class RawSchematic:
     """The live schematic, read with the generic ``GetItems`` command."""
 
@@ -314,7 +333,6 @@ class RawSchematic:
         other than ISC_OK or a missing item result.
         """
         from kipy.proto.common.commands import editor_commands_pb2 as ec
-        from kipy.proto.common.types import base_types_pb2
 
         url = "type.googleapis.com/kiapi.schematic.types.SchematicSymbolInstance"
         command = ec.UpdateItems()
@@ -322,14 +340,7 @@ class RawSchematic:
         for value in items:
             command.items.add(type_url=url, value=value)
         reply = self._client.send(command, ec.UpdateItemsResponse)
-        if reply.status != base_types_pb2.IRS_OK:
-            raise WireDecodeError(
-                f"KiCad answered the update with {base_types_pb2.ItemRequestStatus.Name(reply.status)}"
-            )
-        codes = [r.status.code for r in reply.updated_items]
-        if len(codes) != len(items) or any(c != ec.ISC_OK for c in codes):
-            errors = [r.status.error_message for r in reply.updated_items if r.status.code != ec.ISC_OK]
-            raise WireDecodeError(f"KiCad refused {len(items) - codes.count(ec.ISC_OK)} item(s): {errors}")
+        check_item_reply(reply, reply.updated_items, len(items), "update")
 
     def push_commit(self, commit, message: str) -> None:
         from kipy.proto.common.commands import editor_commands_pb2 as ec

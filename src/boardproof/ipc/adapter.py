@@ -210,6 +210,26 @@ def _commit(target: Any, stage: Callable[[], Any], message: str) -> dict | None:
         return {"status": "error", "reason": f"KiCad rejected the live edit and it was rolled back: {exc}", "applied": False}
     return None
 
+def _send_board_items(board: Any, create: bool, items: Sequence[Any]) -> None:
+    """Send ``items`` as one CreateItems/UpdateItems and raise unless KiCad took every one.
+
+    kicad-python 0.8.0's Board.create_items/update_items discard the request and
+    item statuses, so a refused item would still be committed (issue 444).
+    """
+    from kipy.proto.common.commands import editor_commands_pb2 as ec
+    from kipy.util import pack_any
+
+    from boardproof.ipc.sch_wire import check_item_reply
+
+    # shortcut: reads kicad-python's private board._doc and board._kicad (pinned 0.8.0); drop when kicad-python checks item statuses
+    command = ec.CreateItems() if create else ec.UpdateItems()
+    command.header.document.CopyFrom(board._doc)
+    command.items.extend(pack_any(i.proto) for i in items)
+    reply = board._kicad.send(command, ec.CreateItemsResponse if create else ec.UpdateItemsResponse)
+    check_item_reply(reply, reply.created_items if create else reply.updated_items, len(items),
+                     "create" if create else "update")
+
+
 class IpcBackend:
     """Reads a **running** KiCad instance. Copilot mode."""
 
@@ -440,6 +460,8 @@ class IpcBackend:
         in their undo history for the whole batch -- important when someone
         is watching live and may want to take it straight back out.
         """
+        if not moves:
+            return {"status": "error", "reason": "empty batch: give at least one move"}
         try:
             board = self._conn.board()
         except IpcUnavailableError as exc:
@@ -470,7 +492,7 @@ class IpcBackend:
                 if move.get("rotation_degrees") is not None:
                     fp.orientation = Angle.from_degrees(float(move["rotation_degrees"]))
                 changed.append(fp)
-            board.update_items(changed)
+            _send_board_items(board, False, changed)
 
         if (failed := _commit(board, _stage, message)) is not None:
             return failed
@@ -548,7 +570,7 @@ class IpcBackend:
                 track.net = nets[net_name]
             built.append(track)
 
-        if (failed := _commit(board, lambda: board.create_items(built), message)) is not None:
+        if (failed := _commit(board, lambda: _send_board_items(board, True, built), message)) is not None:
             return failed
         return {
             "status": "applied",

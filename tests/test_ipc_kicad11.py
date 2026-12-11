@@ -295,6 +295,8 @@ class TestSchematicStateOnRawReader:
 class _FakeBoard:
     def __init__(self, nets=("GND",)) -> None:
         from kipy.board_types import Net
+        from kipy.proto.common.commands import editor_commands_pb2 as ec
+        from kipy.proto.common.types import DocumentSpecifier, base_types_pb2
 
         self.nets = []
         for name in nets:
@@ -304,7 +306,12 @@ class _FakeBoard:
         self.created: list = []
         self.pushed: list = []
         self.dropped = False
-        self.fail = ""  # "begin", "push" or "drop" makes that call raise
+        self.fail = ""  # "begin", "update", "push" or "drop" makes that call raise
+        self.item_code = ec.ISC_OK  # the status of every item result
+        self.request_status = base_types_pb2.IRS_OK
+        self.missing = 0  # drop this many item results from the reply
+        self._doc = DocumentSpecifier()
+        self._kicad = SimpleNamespace(send=self._send)  # kicad-python's client, which the fix calls directly
 
     def get_nets(self):
         return self.nets
@@ -314,17 +321,31 @@ class _FakeBoard:
             raise RuntimeError("busy")
         return "c"
 
-    def create_items(self, items):
-        self.created.extend(items)
-        return items
-
     def get_footprints(self):
-        return [SimpleNamespace(reference_field=SimpleNamespace(text=SimpleNamespace(value="C1")))]
+        from kipy.board_types import FootprintInstance
 
-    def update_items(self, items):
+        fp = FootprintInstance()
+        fp.reference_field.text.value = "C1"
+        return [fp]
+
+    def _send(self, command, response_cls):
+        """Answer like pcbnew: a request status, then one result per item with ``item_code``."""
+        from kipy.board_types import unwrap
+        from kipy.proto.common.commands import editor_commands_pb2 as ec
+
         if self.fail == "update":
             raise RuntimeError("refused")
-        return items
+        reply = response_cls()
+        reply.status = self.request_status
+        creating = isinstance(command, ec.CreateItems)
+        results = reply.created_items if creating else reply.updated_items
+        for packed in list(command.items)[: len(command.items) - self.missing]:
+            r = results.add()
+            r.status.code = self.item_code
+            r.item.CopyFrom(packed)
+        if creating:
+            self.created.extend(unwrap(a) for a in command.items)
+        return reply
 
     def push_commit(self, commit, message):
         if self.fail in ("push", "drop"):
@@ -345,15 +366,42 @@ class TestBoardCommitFailures:
     def _run(self, kind: str, fail: str) -> tuple[dict, _FakeBoard]:
         board = _FakeBoard()
         board.fail = fail
+        return self._call(board, kind), board
+
+    def _call(self, board: "_FakeBoard", kind: str) -> dict:
         backend = adapter.IpcBackend(SimpleNamespace(board=lambda: board))
         if kind == "tracks":
-            return backend.add_tracks([self._TRACK], message="m"), board
-        return backend.apply_footprint_moves([{"reference": "C1", "x_mm": 1, "y_mm": 2}], message="m"), board
+            return backend.add_tracks([self._TRACK], message="m")
+        return backend.apply_footprint_moves([{"reference": "C1", "x_mm": 1, "y_mm": 2}], message="m")
 
     @pytest.mark.parametrize("kind", ["tracks", "moves"])
     def test_failed_push_is_dropped(self, kind) -> None:
         result, board = self._run(kind, "push")
         assert result["status"] == "error" and result["applied"] is False and board.dropped
+
+    @pytest.mark.parametrize("kind", ["tracks", "moves"])
+    @pytest.mark.parametrize("refusal", ["item", "request", "missing"])
+    def test_refused_item_is_dropped_not_applied(self, kind, refusal) -> None:
+        """Issue 444: an item status other than ISC_OK, a bad request status or a missing result drops the commit."""
+        from kipy.proto.common.commands import editor_commands_pb2 as ec
+        from kipy.proto.common.types import base_types_pb2
+
+        board = _FakeBoard()
+        if refusal == "item":
+            board.item_code = ec.ISC_INVALID_DATA
+        elif refusal == "request":
+            board.request_status = base_types_pb2.IRS_DOCUMENT_NOT_FOUND
+        else:
+            board.missing = 1
+        result = self._call(board, kind)
+        assert result["status"] == "error" and result["applied"] is False, result
+        assert board.dropped and board.pushed == []
+
+    def test_empty_move_batch_is_refused_without_a_commit(self) -> None:
+        board = _FakeBoard()
+        result = adapter.IpcBackend(SimpleNamespace(board=lambda: board)).apply_footprint_moves([], message="m")
+        assert result["status"] == "error" and "empty" in result["reason"]
+        assert board.pushed == [] and not board.dropped
 
     @pytest.mark.parametrize("kind", ["tracks", "moves"])
     def test_failed_begin_says_nothing_was_sent(self, kind) -> None:
