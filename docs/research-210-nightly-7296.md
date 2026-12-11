@@ -106,9 +106,30 @@ Proposed follow-up ticket (not filed):
 > both versions before recommending in tool text). Keep refilling before comparing rule results across
 > versions.
 
+## Replacement forms (issue 440, VERIFIED, run)
+
+Same setup (stored fill, a one-rule-group `.kicad_dru` in a scratch copy, `kicad-cli pcb drc --severity-all
+--format json`, Python subprocess timeout 540 s). The demo's condition with `(A.Layer == B.Layer)` replaced by
+the form named; "per layer" means one rule per copper layer (F.Cu, In1.Cu to In8.Cu, B.Cu).
+
+| form | 10.0.7 clearance (total) | nightly 7296 clearance (total) |
+|---|---|---|
+| `A.Layer == B.Layer` (control) | 357 (578) | 0 (228) |
+| clause dropped (first builder's run) | 499 (720) | 499 (727) |
+| `B.existsOnLayer(A.Layer)` | **357 (578)** | **357 (585)** |
+| per layer: `A.existsOnLayer('L') && B.existsOnLayer('L')` | 499 (720) | 499 (727) |
+| per layer: `(layer L)` with `B.existsOnLayer('L')` | 499 (720) | 499 (727) |
+| `B.isOnLayer(...)` (any form) | rules file not loaded (clearance 0, total 221) | refused: expression error, no report |
+
+`isOnLayer` is not a KiCad rule function (`existsOnLayer` is); 10.0.7 drops the file silently, the nightly
+fails the run. Only `B.existsOnLayer(A.Layer)` restores the 357 on both versions; the per-layer forms match
+as much as dropping the clause (not explained; ASSUMED: a multi-layer A item, such as a pad or via, meets a
+zone on that layer that the single-`Layer` comparison excluded). The nightly's 7 extra totals are the silk
+items above. One board measured; the verify_board note names the form with that limit.
+
 ## Open points
 
-1. Not measured: whether `B.isOnLayer('F.Cu')` or a `(layer ...)` clause restores the 357 on the nightly.
+1. Answered by issue 440 (table above): `B.existsOnLayer(A.Layer)` gives the 357 on both versions.
 2. Not reported upstream. Whether this is intended (the commit comment says ordinary zones "use a layer set,
    not a single layer") or a regression for existing rules is KiCad's call; filing is a human step (P1).
 3. The nightly's extra `silk_over_copper` (11 vs 5) and `silk_overlap` (1) were not explained.

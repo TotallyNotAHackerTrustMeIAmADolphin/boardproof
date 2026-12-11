@@ -2825,3 +2825,11 @@ function = "test_an_unreadable_board_is_a_parse_gap"
 kind = "rewrite_bytes"
 code = '''faults.rewrite_bytes(board, lambda data: data[:30])'''
 note = "Issue 27: a board cut off after 30 bytes, which cannot be parsed: propose_decoupling_placement must refuse as parse_gap."
+
+[[test_kicad_write]]
+file = "test_verify_board_zone_layer_rules.py"
+function = "_run"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "Issue 440: a test-local .kicad_dru text under tmp_path (the tolerated exception of P2) whose rule conditions verify_board scans for zone Layer reads; kicad_tools has no .kicad_dru writer."

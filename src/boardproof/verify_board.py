@@ -292,6 +292,32 @@ def _dru_text(pcb_path: Path) -> str | None:
     return dru.read_text(encoding="utf-8") if dru.is_file() else None
 
 
+_LAYER_READ = re.compile(r"\b[AB]\.Layer\b")
+# The measured replacement B.existsOnLayer(A.Layer) reads A's Layer only as a layer argument (issue 440).
+_EXISTS_ON_LAYER_ARG = re.compile(r"existsOnLayer\(\s*[AB]\.Layer\s*\)")
+
+
+def _zone_layer_rules(pcb_path: Path, kicad_version: str, notes: list[str]) -> dict:
+    """Issue 440: rules whose condition reads ``A.Layer``/``B.Layer``. Either item can be a zone, and
+    KiCad master (commits 7c357727, 57cee3a9) gives an ordinary zone's Layer no value, so such a rule
+    silently stops matching zones there. A finding beside the DRC result; never a verdict input."""
+    from boardproof import dru
+
+    text = _dru_text(pcb_path)
+    rules, _version, problems = dru.parse(text) if text is not None else ([], None, [])
+    hits = [{"rule": r.name, "condition": r.condition} for r in rules if r.condition and _LAYER_READ.search(_EXISTS_ON_LAYER_ARG.sub("", r.condition))]
+    for hit in hits:
+        notes.append(
+            f"rule {hit['rule']} reads a zone's Layer in its condition; DRC ran on KiCad {kicad_version}: "
+            "on KiCad master (11) an ordinary zone's Layer has no value and the rule silently stops matching zones; "
+            "B.existsOnLayer(A.Layer) in place of A.Layer == B.Layer gave the same result on 10.0.7 and the "
+            "nightly 10.99.0-7296 (issue 440, one board measured)"
+        )
+    if problems:
+        notes.append(f"zone Layer check incomplete: the rules file was not fully read ({'; '.join(problems)})")
+    return {"kicad_version": kicad_version, "rules": hits, "problems": problems}
+
+
 def _rule_changes(baseline: dict, pcb_path: Path, notes: list[str]) -> dict | None:
     """The .kicad_dru diff behind a dru_sha256 mismatch; notes only, never a reason or a verdict input."""
     if "dru_text" not in baseline:
@@ -1556,6 +1582,7 @@ def _verify_board(
         # Digests only (issues 363, 391): the pinned file holds the keys and the text.
         "baseline_snapshot": {"dru_sha256": current["dru_sha256"], "rules_digest": rules_digest(current)},
         "rule_changes": rule_changes,
+        "zone_layer_rules": _zone_layer_rules(pcb_path, str(reports[0].get("kicad_version") or "unknown"), notes),
         "stored_fill": stored_fill,
         "progress": progress.record,
     }
