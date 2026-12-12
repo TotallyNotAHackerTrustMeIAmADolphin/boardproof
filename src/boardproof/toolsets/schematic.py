@@ -1987,7 +1987,12 @@ def build(mcp: MCPServer) -> list[str]:
             return refused
         power_ids = [spec.get("text") for spec in specs if spec.get("kind") == "power"]
         label_justify: list[tuple[str, str, list[str], int]] = []
+        # local like the other handlers: build() imports sheet_authoring locally, so a module-level name is shadowed
+        from boardproof import sheet_authoring
+
         for i, spec in enumerate(specs):
+            if spec.get("kind") in ("label", "global", "hier") and any(ch in sheet_authoring.LABEL_BREAKS for ch in str(spec.get("text", ""))):
+                return _incomplete(f"specs[{i}].text holds a line break, tab, line separator or DEL; a label is one line without them; nothing was written")
             if "justify" not in spec:
                 continue
             if spec.get("kind") not in ("label", "global", "hier"):

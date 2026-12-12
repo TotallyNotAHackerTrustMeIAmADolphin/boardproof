@@ -37,6 +37,9 @@ SCHEMATIC_VERSION = 20260306  # what KiCad 10.0 writes; measured with `kicad-cli
 GENERATOR = "eeschema"
 GENERATOR_VERSION = "10.0"
 GRID = 1.27  # KiCad's default connection grid, in mm
+# characters no label text may hold: every line break, tab, DEL and the Unicode line separators. Measured
+# (kicad-cli 10.0.7 netlist): U+2028, U+2029, U+0085 and DEL stay verbatim in the net name, an invisible distinct net
+LABEL_BREAKS = frozenset("\t\r\n\x0b\x0c\x1c\x1d\x1e\x1f\x7f\x85  ")
 PIN_DIRECTIONS = ("input", "output", "bidirectional", "passive")
 SIDES = ("left", "right", "top", "bottom")
 DEFAULT_SIDE = {"input": "left", "output": "right", "bidirectional": "left", "passive": "left"}
@@ -144,7 +147,7 @@ def _number(spec: dict, key: str, where: str, *, required: bool = True, default:
 def _name(value: Any, where: str) -> str:
     if not isinstance(value, str) or not value or value != value.strip():
         raise SheetAuthoringError("invalid_spec", f"{where} must be a non-empty string without leading or trailing space, got {value!r}")
-    if any(ord(c) < 0x20 for c in value) or len(value) > 255:
+    if any(ord(c) < 0x20 or c in LABEL_BREAKS for c in value) or len(value) > 255:
         raise SheetAuthoringError("invalid_spec", f"{where} holds a control character (a line break among them) or is over 255 characters: {value!r}")
     return value
 

@@ -169,6 +169,15 @@ def test_need_b_four_outputs_create_four_labels_and_leave_the_child_symbols_and_
     assert sheet_tree.netlist_disagreement(sheet_tree.walk(root), [c["ref"] for c in sheet_tree.netlist_components(root)]) == []
 
 
+@pytest.mark.parametrize("brk", ["\x7f", "\x85", " ", " "])
+def test_a_pin_name_with_a_line_separator_or_del_is_refused(root, tools, brk):
+    # the name becomes a hierarchical label in the child; kicad-cli keeps these verbatim, an invisible distinct net
+    before = {p: p.read_bytes() for p in root.parent.iterdir() if p.is_file()}
+    result = tools["add_sheet_pins"](str(root), [{"sheet": "Connectors", "pins": [{"name": f"A{brk}B", "direction": "input"}]}])
+    assert result.get("code") == "invalid_spec" and "control character" in result.get("reason", ""), result
+    assert {p: p.read_bytes() for p in root.parent.iterdir() if p.is_file()} == before
+
+
 def test_the_listed_pin_position_is_the_point_add_wires_must_reach(root, tools):
     """The reported ``at`` of a new sheet pin, wired to R1 with add_wires, puts R1.1 and R10.1 (in the
     child, behind the reused label) on one net in kicad-cli's netlist."""

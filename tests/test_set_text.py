@@ -215,7 +215,7 @@ def test_a_refusal_names_its_code_and_writes_nothing(sheet, tools, items, code):
 
 
 @pytest.mark.parametrize("tag", ["label", "global_label"])
-@pytest.mark.parametrize("text", ["A\nB", "A\rB", "A\tB"])
+@pytest.mark.parametrize("text", ["A\nB", "A\rB", "A\tB", "A\x0bB", "A\x85B", "A B", "A B", "A\x7fB"])
 def test_a_line_break_or_tab_in_a_label_is_refused_when_picked_by_uuid_alone(sheet, tools, tag, text):
     before = _bytes(sheet)
     result = tools["set_text"](str(sheet), [{"uuid": _uuid_of(sheet, tag, "NETA" if tag == "label" else "GLOB"), "text": text}],
@@ -234,7 +234,9 @@ def test_leading_or_trailing_whitespace_in_a_label_is_a_listed_warning(sheet, to
     uid = _uuid_of(sheet, "label", "NETA")
     result = tools["set_text"](str(sheet), [{"uuid": uid, "text": " NETB "}], allow_connectivity_change=True, dry_run=True)
     assert result["ok"] is True, result
-    assert {"code": "label_whitespace", "uuid": uid, "text": " NETB "} in result["warnings"], result
+    warning = next(w for w in result["warnings"] if w["code"] == "label_whitespace")
+    assert (warning["uuid"], warning["text"]) == (uid, " NETB "), result
+    assert "different net" in warning["note"], warning
     clean = tools["set_text"](str(sheet), [{"uuid": uid, "text": "NETB"}], allow_connectivity_change=True, dry_run=True)
     assert "warnings" not in clean, clean
     free = tools["set_text"](str(sheet), [{"kind": "text", "old_text": "NOTE", "text": " padded "}], dry_run=True)
@@ -400,3 +402,23 @@ def test_the_connectivity_guard_fires_even_when_the_netlist_sees_no_rename(sheet
     assert result["ok"] is False and result["code"] == "connectivity_changed", result
     assert [c["type"] for c in result["connectivity"]["changes"]["items"]] == ["label_renamed"]
     assert _bytes(sheet) == before
+
+
+@pytest.mark.parametrize("kind", ["label", "global", "hier"])
+@pytest.mark.parametrize("brk", sorted(sheet_authoring.LABEL_BREAKS))
+def test_add_labels_refuses_a_line_break_or_separator(sheet, tools, kind, brk):
+    before = _bytes(sheet)
+    result = tools["add_labels"](str(sheet), [
+        {"kind": kind, "x": 63.5, "y": 40.64, "text": "FINE", "snap": False},
+        {"kind": kind, "x": 63.5, "y": 40.64, "text": f"A{brk}B", "snap": False},
+    ])
+    assert result["status"] == "incomplete" and "specs[1].text" in result["reason"]  # CR has an older refusal of its own, result
+    assert _bytes(sheet) == before
+
+
+def test_an_unchanged_padded_label_still_warns(sheet, tools):
+    # the call changes nothing, but a caller restating " NETB " should learn it is not the net "NETB"
+    uid = _uuid_of(sheet, "label", "NETA")
+    assert tools["set_text"](str(sheet), [{"uuid": uid, "text": " NETB "}], allow_connectivity_change=True)["written"] is True
+    again = tools["set_text"](str(sheet), [{"uuid": uid, "text": " NETB "}], allow_connectivity_change=True, dry_run=True)
+    assert [w["code"] for w in again["warnings"]] == ["label_whitespace"], again

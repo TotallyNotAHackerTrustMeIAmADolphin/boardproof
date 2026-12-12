@@ -1565,12 +1565,14 @@ def set_text(path: str, items: list[dict], root_sch: str | None, *, allow_connec
         listed, renames, hier_renames, whitespace = [], [], [], []
         for i, (item, node) in enumerate(zip(specs, nodes, strict=True)):
             if node.name in LABEL_TAGS:
-                if any(ch in item["text"] for ch in "\r\n\t"):
+                if any(ch in sheet_authoring.LABEL_BREAKS for ch in item["text"]):
                     raise SheetAuthoringError(
-                        "invalid_spec", f"items[{i}].text holds a line break or tab; a label is one line without tabs "
-                        "(only a free text object may hold them); nothing was written")
+                        "invalid_spec", f"items[{i}].text holds a line break, tab, line separator or DEL; a label is one line "
+                        "without them (only a free text object may hold them); nothing was written")
+                # an unchanged padded label warns too: a caller restating it learns it is not the trimmed net
                 if item["text"] != item["text"].strip():
-                    whitespace.append({"code": "label_whitespace", "uuid": _uuid(node), "text": item["text"]})
+                    whitespace.append({"code": "label_whitespace", "uuid": _uuid(node), "text": item["text"],
+                                       "note": "a label with a leading or trailing space is a different net from the trimmed name"})
         for item, node in zip(specs, nodes, strict=True):
             old, new = node.get_string(0), item["text"]
             x, y, _a = _at(node)
