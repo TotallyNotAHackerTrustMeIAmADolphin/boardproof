@@ -731,7 +731,11 @@ def compare_sheet_pins(parent_sch: str, sheets: list[str] | None = None, root_sc
 
 def sync_sheet_pins(parent_sch: str, sheets: list[str] | None = None, root_sch: str | None = None, *, allow_connectivity_change: bool = False,
                     dry_run: bool = False) -> dict[str, Any]:
-    return _pipeline("sync", parent_sch, sheets, root_sch, allow=allow_connectivity_change, dry_run=dry_run)
+    result = _pipeline("sync", parent_sch, sheets, root_sch, allow=allow_connectivity_change, dry_run=dry_run)
+    if result.get("ok") and result.get("differences_left"):
+        # strict (issue 183): pins may have been written, but the sheets are not in sync; a caller checking only ok must see it
+        result.update(status="incomplete", ok=False, code="differences_left")
+    return result
 
 
 # --------------------------------------------------------------------------- the entry points

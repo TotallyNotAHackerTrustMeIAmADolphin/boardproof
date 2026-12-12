@@ -139,7 +139,9 @@ def test_sync_creates_the_missing_pins_from_the_labels_with_their_direction(drif
     child = drifted.parent / "connectors.kicad_sch"
     child_before = child.read_bytes()
     result = tools["sync_sheet_pins"](str(drifted))
-    assert result["ok"] is True and result["written"] is True and result["count"] == 3, result
+    # differences are left (OLD, CLK): a caller checking only ok must see it (issue 183, former issue 150 item 3)
+    assert result["ok"] is False and result["status"] == "incomplete" and result["code"] == "differences_left", result
+    assert result["written"] is True and result["count"] == 3 and result["differences_left"] == 2, result
     assert _pins(drifted, "Connectors").keys() == {"PT_A", "PT_B"}
     assert {n: p[0] for n, p in _pins(drifted, "Connectors").items()} == {"PT_A": "bidirectional", "PT_B": "bidirectional"}
     assert _pins(drifted, "MCU").keys() == {"SER", "CLK", "OLD", "EXTRA"}
@@ -416,7 +418,7 @@ def test_compare_reports_a_label_twice_in_the_child(root, tools):
 def test_sync_skips_a_label_twice_with_two_directions_and_still_creates_the_other_pins(root, tools):
     _add_duplicate_label(root, tools)
     result = tools["sync_sheet_pins"](str(root), ["Connectors"])
-    assert result["ok"] is True and result["written"] is True and result["count"] == 2, result
+    assert result["ok"] is False and result["code"] == "differences_left" and result["written"] is True and result["count"] == 2, result
     assert set(_pins(root, "Connectors")) == {"PT_A", "PT_B"}, "a pin for the label with two directions was made or the others were not"
     assert [d["name"] for d in result["unresolved"]["duplicate_labels"]] == ["DUP"], result["unresolved"]
     assert result["differences_left"] >= 1
@@ -434,7 +436,8 @@ def test_the_no_op_note_does_not_claim_all_labels_have_a_pin_when_one_was_skippe
     write_layer.save(node, child)
     before = _bytes(root.parent)
     result = tools["sync_sheet_pins"](str(root), dry_run=dry_run)
-    assert result["ok"] is True and result["count"] == 0 and result["written"] is False and result["dry_run"] is dry_run, result
+    assert result["ok"] is False and result["status"] == "incomplete" and result["code"] == "differences_left", result
+    assert result["count"] == 0 and result["written"] is False and result["dry_run"] is dry_run, result
     assert [u["name"] for u in result["unresolved"]["unsupported_directions"]] == ["ODD"], result["unresolved"]
     assert "already has a pin" not in result["note"], result["note"]
     assert _bytes(root.parent) == before

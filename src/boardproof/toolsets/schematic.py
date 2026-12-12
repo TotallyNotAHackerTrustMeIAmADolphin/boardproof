@@ -2454,8 +2454,9 @@ def build(mcp: MCPServer) -> list[str]:
         a pin: which side is right is for the caller to decide. What it leaves comes back under unresolved:
         missing_labels (a pin with no label), direction_mismatches (pin and label disagree; use
         remove_sheet_pins and add_sheet_pins, or change the label with the label tools), duplicate_labels
-        and unsupported_directions, with differences_left counting them. A second call with nothing to
-        create writes nothing (count 0).
+        and unsupported_directions, with differences_left counting them. While differences_left is not 0
+        the result is ok false, status incomplete, code differences_left, even when pins were written
+        (written true). A second call with nothing to create writes nothing (count 0).
 
         The same safety as add_sheet_pins: the change is built on scratch copies, every node not selected
         stays unchanged, kicad-cli's ERC may show no new violation type besides the unconnected new pins,

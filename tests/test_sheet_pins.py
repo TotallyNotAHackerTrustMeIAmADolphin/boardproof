@@ -702,6 +702,34 @@ def test_a_held_file_makes_add_sheet_pins_never_start_through_the_wrapper(root, 
     assert _bytes(root.parent) == before
 
 
+def test_add_sheet_symbols_refuses_an_ancestor_file_held_by_another_call_instead_of_waiting(root, monkeypatch):
+    """Issue 183 (former issue 150 item 1): the root is a referenced file, so it is refused without waiting for its lock."""
+    import threading
+
+    from boardproof import sheet_authoring
+
+    monkeypatch.setattr(write_layer, "LOCK_TIMEOUT_S", 0.3)
+    before = _bytes(root.parent)
+    taken, release = threading.Event(), threading.Event()
+
+    def holder() -> None:  # a stalled sync_sheet_pins(root) holds the root
+        with write_layer.path_lock([root]):
+            taken.set()
+            release.wait(30)
+
+    t = threading.Thread(target=holder)
+    t.start()
+    assert taken.wait(5)
+    try:
+        result = sheet_authoring.add_sheet_symbols(str(root.parent / "mcu.kicad_sch"), [
+            {"file": root.name, "name": "Loop", "x": 101.6, "y": 50.8, "pins": [{"name": "A", "direction": "input"}]}])
+    finally:
+        release.set()
+        t.join(10)
+    assert result["ok"] is False and result["code"] == "sheet_already_referenced", result
+    assert _bytes(root.parent) == before
+
+
 # --------------------------------------------------------------------------- the text an LLM reads
 
 

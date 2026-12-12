@@ -495,8 +495,14 @@ def add_sheet_symbols(parent_sch: str, specs: list[dict], root_sch: str | None =
         # ``parent_sch``, so an ``add_labels`` on a child was overwritten by the rewrite of its labels and instances). Not the
         # root: it is only read, and a call never waits for a file above its own parent (a call on the root holds the root and
         # then the parent, so holding the parent and asking for the root deadlocks until the lock timeout).
-        with write_layer.path_lock([parent, *_spec_files(parent.parent, specs)]):
-            return _add_sheet_symbols(parent, specs, root_sch)
+        # A spec file the tree already references (the root, an ancestor) is refused inside without being written, so it is
+        # not locked: waiting for it behind a call on that ancestor would turn sheet_already_referenced into file_busy (issue 183).
+        try:
+            referenced = {f.resolve() for f in _require_tree(find_root(parent, root_sch)).files}
+        except (SheetAuthoringError, OSError):
+            referenced = set()  # the locked part reports the problem
+        with write_layer.path_lock([parent, *(f for f in _spec_files(parent.parent, specs) if f not in referenced)]):
+            return _add_sheet_symbols(parent, specs, root_sch, unlocked=referenced)
     except SheetAuthoringError as exc:
         return refusal(exc)
     except write_layer.WriteLayerError as exc:
@@ -644,7 +650,7 @@ def _verify_staged(staged_root: Path, before: Counter, names: list[str], referen
     return {"erc_new_violations": new, "netlist_sheets": seen}
 
 
-def _add_sheet_symbols(parent: Path, specs: list[dict], root_sch: str | None) -> dict[str, Any]:
+def _add_sheet_symbols(parent: Path, specs: list[dict], root_sch: str | None, unlocked: set[Path] = frozenset()) -> dict[str, Any]:
     if not isinstance(specs, list) or not specs:
         raise SheetAuthoringError("invalid_spec", "specs must be a non-empty list of sheet symbols")
     if not parent.is_file():
@@ -666,7 +672,7 @@ def _add_sheet_symbols(parent: Path, specs: list[dict], root_sch: str | None) ->
         seen_files.add(plan["file"])
         if not plan["file"].is_file():
             raise SheetAuthoringError("sheet_file_missing", f"specs[{i}].file {rel} does not exist; create it with create_sheets first")
-        if plan["file"] not in unreferenced:
+        if plan["file"] not in unreferenced or plan["file"] in unlocked:  # unlocked: referenced when the call started, so not locked
             raise SheetAuthoringError(
                 "sheet_already_referenced", f"{rel} is already a sheet of this project (or is the parent itself); nothing was written"
             )

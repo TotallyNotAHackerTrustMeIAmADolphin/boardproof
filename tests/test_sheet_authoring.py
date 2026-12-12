@@ -338,6 +338,27 @@ def test_insert_refuses_a_second_sheet_with_the_same_name_or_file(blank):
     assert _insert(blank, [_spec(file="a.kicad_sch", name="A")])["code"] == "sheet_already_referenced"
 
 
+def test_insert_refuses_a_file_that_was_referenced_at_the_unlocked_walk_and_is_not_any_more(blank, monkeypatch):
+    """Issue 183 (former issue 150): such a file was left out of the lock, so it must not be written even when the tree
+    changed meanwhile and the locked walk sees it unreferenced."""
+    sheet_authoring.create_sheets(str(blank), [{"file": "a.kicad_sch"}])
+    spec_file = (blank.parent / "a.kicad_sch").resolve()
+    before = spec_file.read_bytes()
+    real, calls = sheet_authoring._require_tree, []
+
+    def require_tree(root):
+        tree = real(root)
+        calls.append(root)
+        if len(calls) == 1:  # the unlocked walk still saw a sheet symbol on a.kicad_sch
+            return type("Seen", (), {"files": [*tree.files, spec_file]})()
+        return tree
+
+    monkeypatch.setattr(sheet_authoring, "_require_tree", require_tree)
+    result = _insert(blank, [_spec(file="a.kicad_sch", name="A", pins=[{"name": "X", "direction": "input"}])])
+    assert len(calls) == 2 and result["code"] == "sheet_already_referenced", result
+    assert spec_file.read_bytes() == before
+
+
 def test_insert_refuses_a_parent_the_root_does_not_reach(blank):
     sheet_authoring.create_sheets(str(blank), [{"file": "a.kicad_sch"}, {"file": "b.kicad_sch"}])
     result = _insert(blank.parent / "a.kicad_sch", [_spec(file="b.kicad_sch", name="B")], root_sch=str(blank))
