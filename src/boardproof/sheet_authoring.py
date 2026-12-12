@@ -726,7 +726,9 @@ def _add_sheet_symbols(parent: Path, specs: list[dict], root_sch: str | None) ->
             staged_parent, write_layer.load(staged_dir / p["file"].relative_to(base)), p["file"].relative_to(parent_key.parent).as_posix())]
         if mismatches:
             raise SheetAuthoringError("write_not_verified", "sheet pins and hierarchical labels disagree after the insert: " + "; ".join(mismatches))
-        allowed = {"pin_not_connected": sum(len(p["pins"]) for p in plans), "label_dangling": sum(len(r["labels_added"]) for r in report)}
+        # the ERC counts each sheet pin once per use of the parent, but a child label once: the uses share one screen (issue 183)
+        allowed = {"pin_not_connected": max(1, len(uses)) * sum(len(p["pins"]) for p in plans),
+                   "label_dangling": sum(len(r["labels_added"]) for r in report)}
         proof = _verify_staged(staged_root, before, [p["name"] for p in plans], [tree.rel(p["file"]) for p in plans], allowed,
                                disagreements_before)
     finally:

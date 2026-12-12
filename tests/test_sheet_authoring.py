@@ -731,3 +731,111 @@ def test_add_sheet_symbols_attaches_a_dot_folder_sheet_as_on_main(blank):
     result = sheet_authoring.add_sheet_symbols(str(blank), [_spec(file=".hw/power.kicad_sch", name="Power", pins=PINS[:1])])
     assert result["status"] == "ok", result
     assert result["sheets"] == ["demo.kicad_sch", ".hw/power.kicad_sch"] and result["unreferenced_sheets"] == []
+
+
+# --------------------------------------------------------------------------- follow-ups of build ticket 75 (issue 183, former issue 82)
+
+
+def _mid_used_twice(blank: Path) -> Path:
+    """sub.kicad_sch attached twice below the root, then an empty leaf.kicad_sch made (not attached)."""
+    mid = _attach(blank)
+    _use_a_second_time(blank)
+    assert len([p for f, p in sheet_tree.walk(blank).uses if f == mid.resolve()]) == 2
+    assert sheet_authoring.create_sheets(str(blank), [{"file": "leaf.kicad_sch"}])["status"] == "ok"
+    return mid
+
+
+LEAF = {"file": "leaf.kicad_sch", "name": "Leaf", "x": 101.6, "y": 50.8, "pins": [{"name": "B", "direction": "input"}]}
+
+
+def test_attaching_into_a_parent_used_twice_succeeds(blank):
+    mid = _mid_used_twice(blank)
+    result = sheet_authoring.add_sheet_symbols(str(mid), [LEAF])
+    assert result["status"] == "ok", result
+    leaf = (blank.parent / "leaf.kicad_sch").resolve()
+    assert len([p for f, p in sheet_tree.walk(blank).uses if f == leaf]) == 2
+
+
+def test_attaching_into_a_parent_used_twice_still_refuses_an_excess_violation(blank, monkeypatch):
+    mid = _mid_used_twice(blank)
+    real = sheet_authoring.erc_census
+
+    def erc(root):
+        counts = real(root)
+        if "staged" in str(root):
+            counts[("pin_not_connected", "error")] += 1
+        return counts
+
+    monkeypatch.setattr(sheet_authoring, "erc_census", erc)
+    snapshot = {p.name: p.read_bytes() for p in blank.parent.iterdir()}
+    result = sheet_authoring.add_sheet_symbols(str(mid), [LEAF])
+    assert result["ok"] is False and result["code"] == "write_not_verified", result
+    assert "pin_not_connected" in result["reason"]
+    assert {p.name: p.read_bytes() for p in blank.parent.iterdir()} == snapshot
+
+
+def test_attaching_into_a_parent_used_twice_refuses_an_extra_dangling_label(blank, monkeypatch):
+    """Both uses share one child screen, so the ERC counts a new child label once, not once per use."""
+    mid = _mid_used_twice(blank)
+    real = sheet_authoring.erc_census
+
+    def erc(root):
+        counts = real(root)
+        if "staged" in str(root):
+            counts[("label_dangling", "error")] += 1
+        return counts
+
+    monkeypatch.setattr(sheet_authoring, "erc_census", erc)
+    result = sheet_authoring.add_sheet_symbols(str(mid), [LEAF])
+    assert result["ok"] is False and result["code"] == "write_not_verified", result
+    assert "label_dangling" in result["reason"]
+
+
+def test_a_leaf_with_a_part_under_a_parent_used_twice_is_refused_for_its_repeated_reference(blank):
+    """Issue 183 note: the multi-path rewrite cannot succeed end to end yet; the one reference repeats on both
+    uses (per-use annotation, former issue 88 item 4), so the instance check refuses. Pinned here so a change shows."""
+    mid = _mid_used_twice(blank)
+    leaf = blank.parent / "leaf.kicad_sch"
+    assert _place(leaf, refs=("R9",))["status"] == "ok"
+    result = sheet_authoring.add_sheet_symbols(str(mid), [LEAF])
+    assert result["ok"] is False and result["code"] == "write_not_verified", result
+    assert "instance data of the symbols does not match" in result["reason"], result["reason"]
+
+
+def test_rewrite_child_instances_writes_one_entry_per_use_path(blank):
+    sub = _child_with_parts(blank)
+    child = write_layer.load(sub)
+    paths = ["/aaaaaaaa-0000-4000-8000-000000000001/x", "/aaaaaaaa-0000-4000-8000-000000000002/y"]
+    assert sheet_authoring.rewrite_child_instances(child, "demo", paths) == 2
+    write_layer.save(child, sub)
+    for ref, entries in _instance_paths(sub).items():
+        assert sorted(entries) == [("demo", p) for p in paths], (ref, entries)
+
+
+def test_instance_disagreements_the_project_had_before_do_not_refuse_the_insert(blank):
+    sub = _attach(blank)
+    assert _place(sub)["status"] == "ok"
+    _use_a_second_time(blank)  # R1 and R2 now repeat on both uses: a disagreement before the insert
+    assert _agrees(blank)
+    assert sheet_authoring.create_sheets(str(blank), [{"file": "sensors.kicad_sch"}])["status"] == "ok"
+    result = _insert(blank, [_spec(y=152.4)])
+    assert result["status"] == "ok", result
+
+
+@pytest.mark.parametrize("which", ["child", "parent"])
+def test_the_lock_check_refuses_before_any_save_is_called(blank, which, monkeypatch):
+    from tests.test_write_guard import OTHER_HOST
+
+    sheet_authoring.create_sheets(str(blank), [{"file": "sensors.kicad_sch"}])
+    target = blank.parent / "sensors.kicad_sch" if which == "child" else blank
+    target.with_name(f"~{target.name}.lck").write_bytes(OTHER_HOST)
+    saved, real = [], write_layer.save
+
+    def spy(root, path, **kw):
+        saved.append(Path(path))
+        return real(root, path, **kw)
+
+    monkeypatch.setattr(write_layer, "save", spy)
+    result = _insert(blank)
+    assert result["ok"] is False, result
+    assert saved == []  # not even a scratch copy: the lock check comes before any work
