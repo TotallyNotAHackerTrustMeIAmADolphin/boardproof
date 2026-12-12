@@ -53,7 +53,8 @@ def _sheet(extra: str = "", *, hide: str = "(hide yes)", second: bool = False, n
     if power_value is not None:
         parts.append(f'(symbol (lib_id "power:P") (at 50 50 0) (property "Reference" "#PWR1") (property "Value" "{power_value}"))')
         if wired_power:
-            parts.append("(wire (pts (xy 50 50) (xy 50 60)))")
+            # the wire must reach something (a dangling stub joins nothing): a power symbol of another value
+            parts.append('(wire (pts (xy 50 50) (xy 50 60))) (symbol (lib_id "power:P") (at 50 60 0) (property "Reference" "#PWR2") (property "Value" "X"))')
     parts.append(extra)
     return parse_string("(kicad_sch (version 20250114) " + " ".join(parts) + ")")
 
@@ -94,8 +95,9 @@ def test_a_power_symbol_of_another_value_joins_nothing():
     assert _open(_sheet(power_value="GND")) == {("U1", "1")}
 
 
-def test_a_local_power_symbol_does_not_join_a_global_power_pin():
-    assert _open(_sheet(power_value="VCC", power_local=True)) == {("U1", "1")}
+def test_a_local_power_symbol_joins_a_global_power_pin_on_its_sheet():
+    """Measured with kicad-cli 10.0.7 (case local_power_member below, issue 183)."""
+    assert _open(_sheet(power_value="VCC", power_local=True)) == set()
 
 
 def test_a_label_of_that_text_on_the_same_sheet_joins_the_pin():
@@ -117,10 +119,10 @@ def test_a_hidden_pin_that_is_not_power_in_does_not_join_by_name():
     assert _open(_sheet(ptype="passive", second=True)) == {("U1", "1"), ("U2", "1")}
 
 
-def test_a_pin_with_a_no_connect_marker_is_no_member_of_the_net():
-    """A design choice, not measured: the marked pin says "left open", so it gives its name-net no partner."""
+def test_a_pin_with_a_no_connect_marker_is_a_member_of_the_net():
+    """Measured with kicad-cli 10.0.7 (case marked_member below, issue 183): ERC flags neither pin."""
     found, marked = connectivity_check.unconnected_pins(_sheet("(no_connect (at 10 30))", second=True), "", [])
-    assert [(p["reference"], p["pin_number"]) for p in found] == [("U1", "1")]
+    assert found == []
     assert [(p["reference"], p["via"]) for p in marked] == [("U2", "no_connect_marker")]
 
 
@@ -134,17 +136,36 @@ def test_hide_no_and_the_bare_hide_atom():
     assert _open(_sheet(hide="hide", second=True)) == set()
 
 
-def test_a_wired_hidden_pin_is_connected_and_still_joins_its_name_net():
+def test_a_wired_hidden_pin_still_joins_its_name_net():
     """Measured with kicad-cli 10.0.7: ERC accepts the unwired U2 pin when U1's pin of that name carries
     a wire (see test_the_reader_agrees_with_erc_across_sheets), although KiCad's source comment says a
-    wired invisible pin is skipped."""
-    assert _open(_sheet("(wire (pts (xy 10 10) (xy 20 10)))")) == set()
+    wired invisible pin is skipped. A lone pin with a dangling stub is flagged (case lone_stub)."""
+    assert _open(_sheet("(wire (pts (xy 10 10) (xy 20 10)))")) == {("U1", "1")}
     assert _open(_sheet("(wire (pts (xy 10 10) (xy 20 10)))", second=True)) == set()
 
 
 def test_a_hidden_pin_with_a_no_connect_marker_is_listed_as_marked():
     found, marked = connectivity_check.unconnected_pins(_sheet("(no_connect (at 10 10))"), "", [])
     assert found == [] and [m["via"] for m in marked] == ["no_connect_marker"]
+
+
+def test_a_dangling_stub_is_no_attachment_but_a_wire_to_a_pin_or_label_is():
+    lib = '(lib_symbols (symbol "L:R" (pin passive line (at 0 0 0) (length 2.54) (name "~") (number "1"))))'
+    r1 = '(symbol (lib_id "L:R") (at 10 10 0) (property "Reference" "R1") (property "Value" "x"))'
+    r2 = '(symbol (lib_id "L:R") (at 30 20 0) (property "Reference" "R2") (property "Value" "x"))'
+
+    def sheet(*items):
+        return parse_string("(kicad_sch " + " ".join((lib, r1, r2) + items) + ")")
+
+    stub = "(wire (pts (xy 10 10) (xy 20 10)))"
+    assert _open(sheet(stub)) == {("R1", "1"), ("R2", "1")}
+    assert _open(sheet(stub, '(label "N" (at 20 10 0))')) == {("R2", "1")}
+    # two hops to R2, the second over a junction on a wire body; without the junction R2 is not reached
+    hop = "(wire (pts (xy 20 0) (xy 20 20)))"
+    leg = "(wire (pts (xy 20 20) (xy 30 20)))"
+    assert _open(sheet("(wire (pts (xy 10 10) (xy 20 10)))", "(wire (pts (xy 20 10) (xy 20 20)))", leg)) == set()
+    assert _open(sheet(stub, hop, leg)) == {("R1", "1"), ("R2", "1")}
+    assert _open(sheet(stub, hop, leg, "(junction (at 20 10))")) == set()
 
 
 def test_global_names_counts_the_members_of_one_sheet():
@@ -302,11 +323,55 @@ def _stub_from(tools: dict, sch: Path) -> None:
     assert tools["add_wires"](str(sch), [_wire(pin, [pin[0], pin[1] + 5.08])])["status"] == "ok"
 
 
+def _r_stub(tools: dict, sch: Path) -> None:
+    pin = _pin(tools, sch, "R1", "1")
+    assert tools["add_wires"](str(sch), [_wire(pin, [pin[0], pin[1] - 5.08])])["status"] == "ok"
+
+
+def _nc_on_u1_7(tools: dict, sch: Path) -> None:
+    x, y = _pin(tools, sch, "U1", "7")
+    assert tools["add_labels"](str(sch), [{"kind": "no_connect", "x": x, "y": y, "snap": False}])["status"] == "ok"
+
+
+def _local_gnd(tools: dict, sch: Path) -> None:
+    """Make the embedded power:GND a (power local) symbol (low-level API, as _hide_power_pins) and wire R1.2 to it."""
+    root = write_layer.load(sch)
+    for table in root.find_children("lib_symbols"):
+        for lib in table.find_children("symbol"):
+            if lib.get_string(0) == "power:GND":
+                flag = lib.find_children("power")[0]
+                flag.children[:] = [write_layer.symbol("local")]  # replaces a "global" atom if present
+    write_layer.save(root, sch)
+    assert tools["add_wires"](str(sch), [_wire(_pin(tools, sch, "R1", "2"), _pin(tools, sch, "#PWR01", "1"))])["status"] == "ok"
+
+
+def _power_stub(tools: dict, sch: Path) -> None:
+    pin = _pin(tools, sch, "#PWR01", "1")
+    assert tools["add_wires"](str(sch), [_wire(pin, [pin[0], pin[1] + 5.08])])["status"] == "ok"
+
+
+def _power_pair(tools: dict, sch: Path) -> None:
+    assert tools["add_wires"](str(sch), [_wire(_pin(tools, sch, "#PWR01", "1"), _pin(tools, sch, "#PWR02", "1"))])["status"] == "ok"
+
+
+def _stack_r_pins(tools: dict, sch: Path) -> None:
+    """Move pin 2 of the embedded Device:R onto pin 1 (low-level API), so R1's two pins are stacked."""
+    root = write_layer.load(sch)
+    for table in root.find_children("lib_symbols"):
+        for lib in table.find_children("symbol"):
+            if lib.get_string(0) != "Device:R":
+                continue
+            pins = {p.find_children("number")[0].get_string(0): p for u in lib.find_children("symbol") for p in u.find_children("pin")}
+            pins["2"].find_children("at")[0].children[:] = list(pins["1"].find_children("at")[0].children)
+    write_layer.save(root, sch)
+
+
 def _to_resistor(tools: dict, sch: Path) -> None:
     pin, target = _pin(tools, sch, "U1", "7"), _pin(tools, sch, "R1", "1")
     assert tools["add_wires"](str(sch), [_wire(pin, [pin[0], target[1]]), _wire([pin[0], target[1]], target)])["status"] == "ok"
 
 
+_GND1 = {"lib_id": "power:GND", "x": 140, "y": 130, "ref": "#PWR01", "value": "GND"}
 _RESISTOR = {"lib_id": "Device:R", "x": 140, "y": 100, "ref": "R1", "value": "1k"}
 # name: (root symbols, child symbols or None, extra on the root, extra on the child, what ERC flags, measured with kicad-cli 10.0.7)
 _ACROSS = {
@@ -317,8 +382,23 @@ _ACROSS = {
     "root_label_lone_child_pin": ([], [_gate(5, "U2", 60)], "GND", None, {("U2", "7"), ("U2", "14")}),
     "global_label_same_sheet": ([_gate(5, "U1", 60)], None, "global:GND", None, {("U1", "14")}),
     "global_label_child_vs_root_pin": ([_gate(5, "U1", 60)], [], None, "global:GND", {("U1", "7"), ("U1", "14")}),
+    # issue 183 (former 143) item 3: a dangling stub is no attachment
+    "lone_stub": ([_gate(5, "U1", 60)], None, "stub", None, {("U1", "7"), ("U1", "14")}),
+    "resistor_stub": ([_RESISTOR], None, "r_stub", None, {("R1", "1"), ("R1", "2")}),
+    # items 1 and 2: a no-connect-marked hidden pin and a (power local) symbol are members
+    "marked_member": ([_gate(5, "U1", 60), _gate(5, "U2", 100)], None, "nc_u1_7", None, set()),
+    "local_power_member": ([_gate(5, "U1", 60), _RESISTOR, {"lib_id": "power:GND", "x": 140, "y": 130, "ref": "#PWR01", "value": "GND"}],
+                           None, "local_gnd", None, {("R1", "1"), ("U1", "14")}),
+    # review of bec740e: a power symbol joins its net only when its pin reaches something; stacked pins
+    "power_stub": ([_gate(5, "U1", 60), _GND1], None, "power_stub", None, {("U1", "7"), ("U1", "14")}),
+    "power_pair": ([_gate(5, "U1", 60), _GND1, {**_GND1, "ref": "#PWR02", "x": 180}], None, "power_pair", None, {("U1", "14")}),
+    "stacked": ([_RESISTOR], None, "stacked", None, {("R1", "1")}),
     "child_label_lone_root_pin": ([_gate(5, "U1", 60)], [], None, "GND", {("U1", "7"), ("U1", "14")}),
 }
+
+
+_ERC_VARIES = {"power_stub": {("U1", "14")}, "stacked": {("R1", "2")}}
+_EXTRAS = {"power_stub": _power_stub, "power_pair": _power_pair, "stacked": _stack_r_pins, "r_stub": _r_stub, "nc_u1_7": _nc_on_u1_7, "local_gnd": _local_gnd}
 
 
 @pytest.mark.parametrize("case", list(_ACROSS))
@@ -345,11 +425,20 @@ def test_the_reader_agrees_with_erc_across_sheets(case, tools, tmp_path, _need_k
         _stub_from(tools, root)
     elif root_extra == "to_r":
         _to_resistor(tools, root)
+    elif root_extra in _EXTRAS:
+        _EXTRAS[root_extra](tools, root)
     elif root_extra:
         assert tools["add_labels"](str(root), [_label_item(root_extra)])["status"] == "ok"
     if child_extra:
         assert tools["add_labels"](str(child), [_label_item(child_extra)])["status"] == "ok"
     erc = _erc_open(root, tmp_path)
     mine = _tool_open(tools, root, tmp_path)
+    if case in _ERC_VARIES:
+        # ERC's verdict varies between runs (measured): for a pin whose only partner is a power symbol
+        # joined to nothing it sometimes accepts the pin (the reader flags it, fails closed); for a stack
+        # it flags one pin of the stack, R1.1 or R1.2 (the reader lists the lowest number)
+        assert erc in (expected, _ERC_VARIES[case]), erc
+        assert mine == expected, (mine, erc)
+        return
     assert erc == expected, erc
     assert mine == erc, (mine, erc)

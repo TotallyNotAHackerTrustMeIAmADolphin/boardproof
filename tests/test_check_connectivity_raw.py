@@ -313,15 +313,19 @@ def _one_pin_sheet(extra: str):
     "extra",
     [
         '(sheet (at 10 10) (size 5 5) (pin "SIG" input (at 10 10 180)))',  # a sheet pin on the pin
-        "(junction (at 10 10)) (wire (pts (xy 0 10) (xy 20 10)))",  # a wire passes over the pin, a junction joins it
+        # a wire passes over the pin, a junction joins it; the wire must lead somewhere (a dangling stub
+        # joins nothing, ERC flags the pin: issue 183), so a label sits at its end
+        "(junction (at 10 10)) (wire (pts (xy 0 10) (xy 20 10))) (label \"N\" (at 20 10 0))",
         '(label "NET" (at 10 10 0))',
+        '(wire (pts (xy 10 10) (xy 20 10))) (label "N" (at 20 10 0))',
         "(wire (pts (xy 10 10) (xy 20 10)))",
     ],
-    ids=["sheet_pin", "junction", "label", "wire_end"],
+    ids=["sheet_pin", "junction", "label", "wire_to_label", "dangling_stub"],
 )
 def test_each_kind_of_attachment_connects_a_pin(extra):
     found, marked = connectivity_check.unconnected_pins(_one_pin_sheet(extra), "", [])
-    assert found == [] and marked == []
+    assert marked == []
+    assert len(found) == (1 if extra == "(wire (pts (xy 10 10) (xy 20 10)))" else 0)
 
 
 def test_a_pin_with_nothing_on_it_is_unconnected():
@@ -401,7 +405,10 @@ def test_a_do_not_place_symbol_with_open_pins_is_listed_and_says_dnp():
 
 def test_a_no_connect_marker_on_a_wired_pin_says_the_pin_is_attached():
     """A marked pin is listed apart whether or not something else lies on it; the entry shows which."""
-    wired = "(no_connect (at 10 10)) (wire (pts (xy 10 10) (xy 20 10)))"
+    wired = '(no_connect (at 10 10)) (wire (pts (xy 10 10) (xy 20 10))) (label "N" (at 20 10 0))'
+    stub = "(no_connect (at 10 10)) (wire (pts (xy 10 10) (xy 20 10)))"
+    _, marked = connectivity_check.unconnected_pins(_one_pin_sheet(stub), "", [])
+    assert [m["attached"] for m in marked] == [False]  # a dangling stub joins nothing (issue 183)
     _, marked = connectivity_check.unconnected_pins(_one_pin_sheet(wired), "", [])
     assert [(m["via"], m["attached"]) for m in marked] == [("no_connect_marker", True)]
     _, marked = connectivity_check.unconnected_pins(_one_pin_sheet("(no_connect (at 10 10))"), "", [])

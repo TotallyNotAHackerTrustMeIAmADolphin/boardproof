@@ -50,13 +50,6 @@ def is_power(root: SExp, symbol: SExp) -> bool:
     return lib is not None and bool(lib.find_children("power"))
 
 
-def _local_power(root: SExp, symbol: SExp) -> bool:
-    """True when the library symbol is a ``(power local)`` symbol, which joins nets of its own sheet only."""
-    lib = se._lib_symbol(root, symbol)
-    flags = lib.find_children("power") if lib is not None else []
-    return bool(flags) and any(c.is_atom and str(c.value) == "local" for c in flags[0].children)
-
-
 def _dnp(symbol: SExp) -> bool:
     found = symbol.find_children("dnp")
     return bool(found) and bool(found[0].children) and str(found[0].children[0].value) == "yes"
@@ -93,21 +86,45 @@ class Points:
                 self.wires.append((ends[0], ends[-1]))
         self.wire_ends = [end for pair in self.wires for end in pair]
         self.pins: list[tuple[str, str, float, float]] = []  # (reference, number, x, y)
+        self.names: dict[tuple[str, str], str] = {}  # (reference, number) -> pin name
         for symbol in _placed(root):
             for pin in se.pin_positions(root, symbol):
                 self.pins.append((se._ref(symbol), pin["number"], pin["x"], pin["y"]))
+                self.names[(se._ref(symbol), pin["number"])] = pin["name"]
         self.labels = [se._at(n)[:2] for n in sheet.labels]
         self.junctions = [se._at(n)[:2] for n in sheet.junctions]
         self.no_connects = [se._at(n)[:2] for n in sheet.no_connects]
         self.sheet_pins = [se._at(p)[:2] for s in sheet.sheets for p in se._kids(s, "pin")]
 
-    def pin_attached(self, point: tuple[float, float], reference: str, number: str) -> bool:
-        """True when a wire end, another pin, a label, a sheet pin or a junction with a wire passing over it lies on ``point``."""
-        if any(_any(point, group) for group in (self.wire_ends, self.labels, self.sheet_pins)):
-            return True
-        if _any(point, self.junctions) and self.on_wire_body(point):
-            return True  # a junction joins a wire passing over the pin; alone it joins nothing (ERC: pin_not_connected)
-        return any(se._same(point, (x, y)) for r, n, x, y in self.pins if (r, n) != (reference, number))
+    def pin_joined(self, point: tuple[float, float], reference: str, number: str) -> bool:
+        """True when another pin, a label or a sheet pin lies on ``point`` or is reached from it over wires
+        (wire ends meet, or a junction joins a wire passing over it). A wire that leads nowhere is a
+        dangling stub and joins nothing: ERC flags the pin (measured with kicad-cli 10.0.7, issue 183).
+        A pin stacked on this one (same symbol, same point, same name; KiCad's ``SCH_PIN::IsStacked``)
+        is no other connection: ERC flags the stack (measured)."""
+        seen, todo = set(), [point]
+        while todo:
+            p = todo.pop()
+            key = (round(p[0], 4), round(p[1], 4))
+            if key in seen:
+                continue
+            seen.add(key)
+            if _any(p, self.labels) or _any(p, self.sheet_pins):
+                return True
+            if any(se._same(p, (x, y)) for r, n, x, y in self.pins
+                   if (r, n) != (reference, number) and not self.stacked(reference, number, r, n, (x, y), point)):
+                return True
+            junction = _any(p, self.junctions)
+            for a, b in self.wires:
+                if se._same(p, a) or se._same(p, b) or (junction and se._segment_contains(a, b, p)):
+                    todo += [a, b] + [j for j in self.junctions if se._segment_contains(a, b, j)]
+        return False
+
+    def stacked(self, reference: str, number: str, other_ref: str, other_number: str,
+                other_point: tuple[float, float], point: tuple[float, float]) -> bool:
+        """True when the other pin is stacked on the pin ``(reference, number)`` at ``point``."""
+        return (other_ref == reference and se._same(other_point, point)
+                and self.names.get((other_ref, other_number)) == self.names.get((reference, number)))
 
     def wire_end_attached(self, point: tuple[float, float], own: tuple[int, int]) -> bool:
         """True when a pin, a sheet pin, a label, a junction, a no-connect marker or the end of a
@@ -128,25 +145,23 @@ class Points:
         without a wire (``SCH_PIN::IsGlobalPower`` and ``CONNECTION_GRAPH::generateGlobalPowerPinSubGraphs``
         in eeschema/sch_pin.cpp and eeschema/connection_graph.cpp). Members, counted on one sheet because
         kicad-cli 10.0.7 ERC counts one sheet at a time: such a pin (its shown pin name is the net name),
-        wired or not, a power symbol of that Value whose pin has something on it, and a label of that
+        wired or not, a power symbol of that Value whose pin reaches another pin, a label or a sheet pin
+        (``pin_joined``; a dangling stub is not enough, a second power symbol is: measured, issue 183), and a label of that
         text on the sheet, plain or global (a global label on another sheet is no member).
-        Two choices not measured: a pin with a no-connect marker is no member, and a ``(power local)``
-        symbol is no member."""
+        A pin with a no-connect marker and a ``(power local)`` symbol on the sheet are members too
+        (measured, issue 183)."""
         names: Counter = Counter()
         for symbol in _placed(self.root):
             power = is_power(self.root, symbol)
-            if power and _local_power(self.root, symbol):
-                continue
             reference = se._ref(symbol)
             for pin in se.pin_positions(self.root, symbol, with_type=True, with_hidden=True):
                 point = (pin["x"], pin["y"])
                 if power:
                     name = _value(symbol)
-                    if name and self.pin_attached(point, reference, pin["number"]):
+                    if name and self.pin_joined(point, reference, pin["number"]):
                         names[name] += 1
                 elif _hidden_power_in(pin):
-                    if not _any(point, self.no_connects):
-                        names[pin["name"]] += 1
+                    names[pin["name"]] += 1
         for node in _labels(self.root):
             if node.name in ("global_label", "label"):
                 text = node.get_string(0) or ""
@@ -167,13 +182,13 @@ def unconnected_pins(root: SExp, sheet_name: str, fallback: list[Any]) -> tuple[
 
     Skips ``power:`` symbols (``analyze_schematic`` skips them by default). A do-not-place symbol whose
     library symbol is embedded is read like any other and its entries say ``dnp`` (kicad-cli's ERC flags
-    its open pins). A pin counts as connected when a wire end, another symbol's pin, a label, a sheet pin
-    or a junction with a wire passing over it lies on it, or when it is an invisible ``power_in`` pin
+    its open pins). A pin counts as connected when another symbol's pin, a label or a sheet pin lies on
+    it or is reached from it over wires (``Points.pin_joined``; a dangling stub joins nothing), or when it is an invisible ``power_in`` pin
     whose global power net name has another member on the same sheet (``Points.global_names``, issue 118;
     kicad-cli's ERC counts the members of the sheet only, even though the netlist joins the sheets). It is
     left out of the findings (and listed apart, with ``via``) when a no-connect marker lies on it, or its
     electrical type is ``no_connect`` and nothing is attached (KiCad's ERC accepts both); a marked pin
-    that also has something else on it says ``attached`` true. A symbol whose library symbol is not
+    that also reaches another pin, a label or a sheet pin (``pin_joined``) says ``attached`` true. A symbol whose library symbol is not
     embedded in the sheet cannot be read here, so the ``kicad_tools`` records for it (``fallback``) stand;
     ``analyze_schematic`` drops do-not-place symbols, so the open pins of such a symbol are not listed
     although ERC flags them."""
@@ -199,16 +214,25 @@ def unconnected_pins(root: SExp, sheet_name: str, fallback: list[Any]) -> tuple[
             if _dnp(symbol):
                 record["dnp"] = True  # ERC flags the open pins of a do-not-place part like any other (measured, issue 184)
             if _any(point, points.no_connects):
-                marked.append({**record, "via": "no_connect_marker", "attached": points.pin_attached(point, reference, pin["number"])})
-            elif points.pin_attached(point, reference, pin["number"]):
+                marked.append({**record, "via": "no_connect_marker", "attached": points.pin_joined(point, reference, pin["number"])})
+            elif points.pin_joined(point, reference, pin["number"]):
                 continue
             elif _hidden_power_in(pin) and global_names[pin["name"]] >= 2:
                 continue  # joined by name to another member of its global power net (issue 118)
             elif pin["type"] == "no_connect":
                 marked.append({**record, "via": "pin_type_no_connect"})
             else:
-                found.append(record)
+                stack = [f for f in found if f["reference"] == reference and f["pin_name"] == pin["name"]
+                         and se._same(point, tuple(f["position"]))]
+                if not stack:
+                    found.append(record)
+                elif _number_key(pin["number"]) < _number_key(stack[0]["pin_number"]):
+                    found[found.index(stack[0])] = record  # one pin per stack, as ERC (measured, issue 183); ERC picks either pin, here the lowest number
     return found, marked
+
+
+def _number_key(number: str) -> tuple:
+    return (0, int(number), "") if number.isdigit() else (1, 0, number)
 
 
 def _as_dict(record: Any, position: tuple[float, float]) -> dict:

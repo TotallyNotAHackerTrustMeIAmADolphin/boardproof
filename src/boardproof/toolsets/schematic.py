@@ -4245,14 +4245,14 @@ def build(mcp: MCPServer) -> list[str]:
         here or from ERC says nothing about the board, and only verify_board
         gives one.
 
-        Reads every sheet's raw nodes. unconnected_pins lists pins with nothing on them: no wire end, other
-        pin, label or sheet pin, and no junction with a wire passing over it; a wire that only runs over a pin joins nothing, so that pin is listed.
+        Reads every sheet's raw nodes. unconnected_pins lists pins that reach no other pin, label or sheet pin, either
+        on the pin or over wires (wire ends meet, or a junction joins a wire passing over); a dangling wire stub, a wire that only runs over a pin, or a pin stacked on it (same symbol, point and name) joins nothing, so that pin is listed (one per stack).
         An invisible power_in pin of an ordinary symbol (KiCad joins it to the net of its pin name without a wire)
-        is not listed when that name has another member on the same sheet: another such pin (wired or not), an attached power
-        symbol of that value or a label of that text on that sheet; a lone one is listed, as ERC does.
+        is not listed when that name has another member on the same sheet: another such pin (wired or not), a power
+        symbol of that value (also a local one) whose pin reaches another pin, label or sheet pin, or a label of that text on that sheet; a no-connect-marked pin counts too. A lone one is listed, as ERC does.
         A pin with a no-connect marker on it (or an electrical type no_connect) is not a finding and is listed
-        apart in no_connect_pins (via says which; attached: true says something else, such as a wire end, also lies on
-        a marked pin). A do-not-place symbol (dnp) whose library symbol is embedded is read like any other and its entries say
+        apart in no_connect_pins (via says which; attached: true says the marked pin also reaches another pin,
+        label or sheet pin). A do-not-place symbol (dnp) whose library symbol is embedded is read like any other and its entries say
         dnp: true, because ERC flags its open pins. A symbol whose library symbol is not embedded in its sheet file cannot
         be read raw: its pins are the kicad_tools records, without the readings above, and those records leave out
         do-not-place symbols, so their open pins are not listed although ERC flags them. connection_issues has possible_floating_wire for a wire end
