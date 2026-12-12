@@ -19,14 +19,14 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
-import math
 import enum
 import inspect
 import io
 import json
+import math
 import os
-import threading
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -1519,8 +1519,9 @@ def build(mcp: MCPServer) -> list[str]:
         then the mirror: "y" flips the symbol left to right (a connector's pins that were on its left
         are on its right, each pin keeping its row), "x" flips it top to bottom. It is stored as
         (mirror x|y) after (at ..) and read back in `symbols` as `mirror`, with the pin points already
-        transformed. A key that is not listed, a missing required key, a non-numeric x or y or any other
-        mirror value is refused as invalid_spec naming it (nothing written).
+        transformed. rotation is the number 0, 90, 180 or 270 and unit a whole number from 1, both as JSON
+        numbers (a string such as "90" or "1", or unit 1.0, is refused, not converted). A key that is not listed,
+        a missing required key, a non-numeric x or y or any other mirror value is refused as invalid_spec naming it (nothing written).
 
         Positions are placed as given (issue 86): the origin is NOT rounded to the 1.27 mm grid
         unless a spec carries "snap": true, because existing callers place at arbitrary

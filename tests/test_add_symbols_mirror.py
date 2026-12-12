@@ -250,7 +250,7 @@ def test_the_mirror_node_sits_right_after_the_at_node(tools, sch):
 @pytest.mark.parametrize("key, bad", [
     ("x", float("nan")), ("y", float("inf")), ("x", float("-inf")),
     ("rotation", 45), ("rotation", "90"), ("rotation", True), ("rotation", float("nan")),
-    ("unit", 0), ("unit", -1), ("unit", 1.5), ("unit", "1"), ("unit", True),
+    ("unit", 0), ("unit", -1), ("unit", 1.5), ("unit", "1"), ("unit", 1.0), ("unit", True),
 ])
 def test_non_finite_coordinates_and_bad_rotation_or_unit_are_refused_as_invalid_spec(tools, sch, key, bad):
     before = sch.read_bytes()
@@ -272,3 +272,34 @@ def test_apply_mirrors_never_touches_a_symbol_that_was_already_on_the_sheet(tool
     assert not [c for c in root.children if not c.is_atom and c.name == "symbol" and c.find_children("mirror")]
     module._apply_mirrors(root, ["y"], set())
     assert [c for c in root.children if not c.is_atom and c.name == "symbol" and c.find_children("mirror")]
+
+
+def test_a_second_call_placing_the_same_reference_and_unit_mirrored_checks_only_the_new_symbol(tools, sch):
+    """Issue 183 (former 146 item 1): the mirror self-check skips symbols that were on the sheet before the call (old_uuids)."""
+    assert tools["add_symbols"](str(sch), [_spec("J1")])["status"] == "ok"
+    res = tools["add_symbols"](str(sch), [_spec("J1", x=150.0, mirror="y")])
+    assert res["status"] == "ok", res
+    j1 = [c for c in write_layer.load(sch).children
+          if not c.is_atom and c.name == "symbol" and c.find_children("lib_id") and sheet_editing._ref(c) == "J1"]
+    mirrors = [str(c.find_children("mirror")[0].children[0].value) if c.find_children("mirror") else "" for c in j1]
+    assert mirrors == ["", "y"]  # file order: the old symbol first, still unmirrored
+
+
+def test_pins_of_units_with_mixed_mirrors_land_on_their_labels_in_the_netlist(tools, sch):
+    """Issue 183 (former 146 item 4): a label on each read-back pin point of every unit joins that pin in kicad-cli's netlist."""
+    specs = [{**_unit_spec("U1", 1, 50.8), "y": 50.8},
+             {**_unit_spec("U1", 2, 101.6, mirror="y"), "y": 50.8},
+             {**_unit_spec("U1", 3, 50.8, mirror="x", rotation=90), "y": 127.0},
+             {**_unit_spec("U1", 4, 101.6, mirror="y", rotation=180), "y": 127.0}]
+    res = tools["add_symbols"](str(sch), specs, detail=True)
+    assert res["status"] == "ok", res
+    assert [(e["unit"], e["mirror"]) for e in res["symbols"]] == [(1, ""), (2, "y"), (3, "x"), (4, "y")]
+    labels = [{"text": f"N_U{e['unit']}_{p['number']}", "x": p["x"], "y": p["y"], "kind": "label", "snap": False}
+              for e in res["symbols"] for p in e["pins"]]
+    assert len(labels) == 12, labels  # three pins per op-amp unit
+    assert tools["add_labels"](str(sch), labels)["status"] in ("ok", "partial")
+    nets = sheet_editing.nets_from(sch)
+    for label in labels:
+        number = label["text"].split("_")[-1]
+        hits = [n for n in nets if n.endswith(label["text"])]
+        assert hits and any(("U1", number) in {(m[0], m[1]) for m in nets[n]} for n in hits), (label, hits)
