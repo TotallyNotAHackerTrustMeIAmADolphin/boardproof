@@ -310,8 +310,13 @@ class RawSchematic:
         return [decode_symbol(b) for b in raw]
 
     def symbol_items(self, *, root_only: bool = False) -> list[bytes]:
-        """Raw SchematicSymbolInstance messages; root_only keeps the document's sheet_path (the open sheet)."""
+        """Raw SchematicSymbolInstance messages; root_only keeps the document's sheet_path, so only the open sheet instance is read."""
         return self._get({"KOT_SCH_SYMBOL": "SchematicSymbolInstance"}, "symbol", root_only=root_only)
+
+    @property
+    def has_open_sheet(self) -> bool:
+        """KiCad sends no sheet_path when eeschema has no current sheet."""
+        return bool(self._document.sheet_path.path)
 
     @property
     def open_sheet(self) -> str:
@@ -336,7 +341,7 @@ class RawSchematic:
 
         url = "type.googleapis.com/kiapi.schematic.types.SchematicSymbolInstance"
         command = ec.UpdateItems()
-        command.header.document.CopyFrom(self._document)  # the open sheet; callers require the root
+        command.header.document.CopyFrom(self._document)  # explicit open-sheet path: KiCad resolves the update there
         for value in items:
             command.items.add(type_url=url, value=value)
         reply = self._client.send(command, ec.UpdateItemsResponse)

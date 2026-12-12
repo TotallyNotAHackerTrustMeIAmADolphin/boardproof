@@ -589,16 +589,18 @@ class IpcBackend:
         """Move a batch of schematic symbols in the running eeschema as one undo step.
 
         Each move: exactly one of ``reference`` or ``uuid`` (a unit's uuid for a
-        multi-unit part), plus ``x_mm`` and ``y_mm``. A reference that several
-        symbols share (units, or the same reference on another sheet) is refused:
-        give the uuid. The update targets the sheet the human is viewing, so the
-        batch is refused unless the root sheet is open, and only root-sheet
-        symbols move (shortcut: per-sheet targeting when needed). The symbols are
-        read twice (whole hierarchy, then the open sheet) and a moved symbol whose
-        bytes differ between the reads is refused, so a human edit made between
-        them is never overwritten; an edit between the second read and
-        UpdateItems is still overwritten (no compare-and-set in the API).
-        Everything is checked before the commit opens; a bad entry writes nothing.
+        multi-unit part), plus ``x_mm`` and ``y_mm``. Only symbols of the sheet
+        open in eeschema move: a reference is looked up as annotated on that
+        sheet instance, and a reference several of its symbols share (units)
+        needs the uuid. UpdateItems is sent with the same explicit sheet path
+        the reads used. A symbol on another sheet, or of a sheet used more than
+        once (one screen, so the move would land in every instance), refuses the
+        batch. The symbols are read twice (whole hierarchy, then the open sheet)
+        and a moved symbol whose bytes differ between the reads is refused, so a
+        human edit made between them is never overwritten; an edit between the
+        second read and UpdateItems is still overwritten (no compare-and-set in
+        the API). Everything is checked before the commit opens; a bad entry
+        writes nothing.
         Never falls back to the file.
         """
         from boardproof.ipc.sch_wire import RawSchematic, decode_symbol, position_update
@@ -611,18 +613,19 @@ class IpcBackend:
             return exc.to_dict()
         if not isinstance(schematic, RawSchematic):
             return _unsupported("live symbol moves are built on the raw schematic reader (boardproof.ipc.sch_wire) only")
-        if schematic.open_sheet != "/":
-            return {
-                "status": "error",
-                "reason": f"the root sheet must be open in eeschema; the open sheet is {schematic.open_sheet!r}",
-            }
+        if not schematic.has_open_sheet:
+            # without a sheet_path the "open sheet" read would cover the whole hierarchy
+            return {"status": "error", "reason": "eeschema reports no open sheet (no sheet_path); open a sheet and retry"}
         try:
             raw_all = schematic.symbol_items()
             decoded = [decode_symbol(b) for b in raw_all]
             everywhere = [s.id.value for s in decoded]
             first_read = dict(zip(everywhere, raw_all, strict=True))
             all_refs = [s.reference_field.value for s in decoded]
-            root = {decode_symbol(b).id.value: b for b in schematic.symbol_items(root_only=True)}
+            open_raw = schematic.symbol_items(root_only=True)
+            open_decoded = [decode_symbol(b) for b in open_raw]
+            on_sheet = {s.id.value: b for s, b in zip(open_decoded, open_raw, strict=True)}
+            sheet = schematic.open_sheet
         except Exception as exc:  # noqa: BLE001 - a failed read writes nothing
             return {"status": "error", "reason": f"could not read the live schematic: {exc}"}
 
@@ -645,27 +648,34 @@ class IpcBackend:
             except (KeyError, TypeError, ValueError) as exc:
                 return {"status": "error", "reason": f"malformed move {move!r}: {exc!r}"}
             if keys == ["reference"]:
-                matches = [u for u, r in zip(everywhere, all_refs, strict=True) if r == move["reference"]]
+                matches = [s.id.value for s in open_decoded if s.reference_field.value == move["reference"]]
                 if len(matches) != 1:
-                    why = "is not in the live schematic" if not matches else (
-                        f"is shared by {len(matches)} symbols (units or sheets); give the uuid of one: {matches}"
+                    why = (
+                        f"is shared by {len(matches)} symbols (units); give the uuid of one: {matches}" if matches
+                        else f"is not on the open sheet {sheet!r}" if move["reference"] in all_refs
+                        else "is not in the live schematic"
                     )
                     return {"status": "error", "reason": f"reference {move['reference']!r} {why}"}
                 uuid = matches[0]
             else:
                 uuid = move["uuid"]
-                if everywhere.count(uuid) != 1:
-                    return {
-                        "status": "error",
-                        "reason": f"uuid {uuid!r} is in the live schematic {everywhere.count(uuid)} times, not once",
-                    }
-            if uuid not in root:
-                return {"status": "error", "reason": f"symbol {uuid!r} is not on the root sheet; only root-sheet symbols move"}
-            if root[uuid] != first_read[uuid]:
+                if uuid not in everywhere:
+                    return {"status": "error", "reason": f"uuid {uuid!r} is not in the live schematic"}
+            if uuid not in on_sheet:
+                return {"status": "error", "reason": f"symbol {uuid!r} is not on the open sheet {sheet!r}; only its symbols move"}
+            if everywhere.count(uuid) != 1:
+                return {
+                    "status": "error",
+                    "reason": (
+                        f"symbol {uuid!r} is listed for {everywhere.count(uuid)} sheet instances (a sheet used more "
+                        "than once shares one screen, so a move would land in every instance); refused"
+                    ),
+                }
+            if on_sheet[uuid] != first_read[uuid]:
                 return {"status": "error", "reason": f"symbol {uuid!r} changed between two reads (a live edit?); retry"}
             if uuid in updates:
                 return {"status": "error", "reason": f"symbol {uuid!r} is moved twice in one batch"}
-            updates[uuid] = position_update(root[uuid], round(x * NM_PER_MM), round(y * NM_PER_MM))
+            updates[uuid] = position_update(on_sheet[uuid], round(x * NM_PER_MM), round(y * NM_PER_MM))
 
         if (failed := _commit(schematic, lambda: schematic.update_items(list(updates.values())), message)) is not None:
             return failed

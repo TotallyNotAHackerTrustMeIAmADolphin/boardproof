@@ -593,8 +593,9 @@ def _copilot_move_symbols(
     Live only: with no reachable KiCad it refuses and writes nothing --
     there is no file fallback. Position only: rotation, mirroring and
     every other property stay as they are; each symbol's fields move
-    with it. Only symbols on the root sheet move, and only while the root
-    sheet is open in eeschema. The whole batch is checked before the
+    with it. Only symbols of the sheet open in eeschema move (a reference
+    as annotated there); a symbol on another sheet or on a sheet used more
+    than once refuses the batch. The whole batch is checked before the
     commit; one bad entry (unknown or shared reference, duplicate, bad
     number, symbol changed by the human between reads) refuses the batch.
     eeschema has no API undo: the human undoes with Ctrl+Z in the editor.
@@ -732,7 +733,7 @@ def build(mcp: MCPServer) -> list[str]:
         (
             _copilot_move_symbols,
             "copilot_move_symbols",
-            "Move a batch of root-sheet symbols (position only, root sheet open) in the running eeschema as one commit; live only, refuses without KiCad and never writes the file; no API undo, the human undoes with Ctrl+Z.",
+            "Move a batch of symbols on the sheet open in eeschema (position only; not a sheet used more than once) in the running eeschema as one commit; live only, refuses without KiCad and never writes the file; no API undo, the human undoes with Ctrl+Z.",
             mutating,
         ),
     ]

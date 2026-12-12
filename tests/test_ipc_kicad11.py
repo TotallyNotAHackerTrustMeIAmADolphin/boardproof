@@ -513,10 +513,16 @@ _ROOT = ("a", "u1", "u2")
 class _SchClient:
     """Answers GetItems, BeginCommit, UpdateItems and EndCommit like the nightly."""
 
-    def __init__(self, item_code: str = "ISC_OK", fail_update: bool = False, fail: str = "", edited: bool = False) -> None:
+    def __init__(
+        self, item_code: str = "ISC_OK", fail_update: bool = False, fail: str = "", edited: bool = False,
+        open_keys: tuple = _ROOT, extra: tuple = (),
+    ) -> None:
+        # open_keys: the symbols on the open sheet instance; extra: (open?, bytes) items a
+        # whole-hierarchy read adds, e.g. one per further instance of a reused sheet
         # fail: "begin", "commit" or "drop" makes that request raise; edited: the
         # whole-hierarchy read sees R1 changed after the sheet read (a concurrent edit)
         self.item_code, self.fail_update, self.fail, self.edited = item_code, fail_update, fail, edited
+        self.open_keys, self.extra = open_keys, extra
         self.updates: list = []
         self.ends: list = []
         self.begun = 0
@@ -532,7 +538,10 @@ class _SchClient:
             for key, value in _ALL.items():
                 if not root and self.edited and key == "a":
                     value = _sym("a", "R1", x=9)
-                if not root or key in _ROOT:
+                if not root or key in self.open_keys:
+                    reply.items.add(type_url=_SYM_URL, value=value)
+            for on_open, value in self.extra:
+                if not root or on_open:
                     reply.items.add(type_url=_SYM_URL, value=value)
         elif isinstance(command, ec.BeginCommit):
             if self.fail == "begin":
@@ -559,7 +568,12 @@ def _sch_backend(client, sheet: str = "/"):
     from kipy.proto.common.types import DocumentSpecifier
 
     doc = DocumentSpecifier()
+    if sheet is None:  # KiCad sends no sheet_path without a current sheet
+        raw = sch_wire.RawSchematic(client, doc)
+        return adapter.IpcBackend(SimpleNamespace(schematic=lambda: raw))
     doc.sheet_path.path.add(value="root")
+    if sheet != "/":
+        doc.sheet_path.path.add(value="sub-instance")
     doc.sheet_path.path_human_readable = sheet
     raw = sch_wire.RawSchematic(client, doc)
     return adapter.IpcBackend(SimpleNamespace(schematic=lambda: raw))
@@ -622,7 +636,7 @@ class TestMoveSymbols:
             ("a", 10_000_000, 20_500_000),
             ("u2", -1_270_000, 0),
         ]
-        # the update targets the root sheet the document names
+        # the update targets the open sheet the document names
         assert client.updates[0].header.document.HasField("sheet_path")
         from kipy.proto.common.commands import editor_commands_pb2 as ec
 
@@ -700,12 +714,42 @@ class TestMoveSymbols:
         assert result["status"] == "incomplete" and result["applied"] is None, result
         assert "rolled back" not in result["reason"].replace("rollback failed", "")
 
-    def test_sheet_other_than_root_open_is_refused(self) -> None:
-        client = _SchClient()
+    def test_symbol_on_the_open_sub_sheet_moves_against_that_sheet_path(self) -> None:
+        client = _SchClient(open_keys=("s",))
         result = _sch_backend(client, sheet="/sub/").move_symbols(
-            [{"reference": "R1", "x_mm": 1, "y_mm": 1}], message="m"
+            [{"reference": "R9", "x_mm": 1, "y_mm": 2}], message="m"
         )
-        assert result["status"] == "error" and "root sheet" in result["reason"]
+        assert result["status"] == "applied", result
+        doc = client.updates[0].header.document
+        assert [k.value for k in doc.sheet_path.path] == ["root", "sub-instance"]
+        assert sch_wire.decode_symbol(client.updates[0].items[0].value).id.value == "s"
+
+    def test_reference_also_used_on_another_sheet_moves_the_open_sheet_symbol(self) -> None:
+        # R9 on the root (uuid x) and on the open sub-sheet (uuid s): looked up on the open sheet only
+        client = _SchClient(open_keys=("s",), extra=((False, _sym("x", "R9")),))
+        result = _sch_backend(client, sheet="/sub/").move_symbols([{"reference": "R9", "x_mm": 1, "y_mm": 2}], message="m")
+        assert result["status"] == "applied", result
+        assert sch_wire.decode_symbol(client.updates[0].items[0].value).id.value == "s"
+
+    def test_document_without_sheet_path_is_refused(self) -> None:
+        client = _SchClient()
+        result = _sch_backend(client, sheet=None).move_symbols([{"reference": "R1", "x_mm": 1, "y_mm": 1}], message="m")
+        assert result["status"] == "error" and "no open sheet" in result["reason"], result
+        assert client.begun == 0 and client.updates == []
+
+    @pytest.mark.parametrize("move", [{"reference": "R1", "x_mm": 1, "y_mm": 1}, {"uuid": "a", "x_mm": 1, "y_mm": 1}])
+    def test_symbol_on_another_sheet_is_refused(self, move) -> None:
+        client = _SchClient(open_keys=("s",))
+        result = _sch_backend(client, sheet="/sub/").move_symbols([move], message="m")
+        assert result["status"] == "error" and "open sheet" in result["reason"], result
+        assert client.begun == 0
+
+    @pytest.mark.parametrize("move", [{"reference": "R5", "x_mm": 1, "y_mm": 1}, {"uuid": "m", "x_mm": 1, "y_mm": 1}])
+    def test_symbol_of_a_sheet_used_twice_is_refused(self, move) -> None:
+        # one screen, two instances: the same uuid is listed once per instance (R5, R105)
+        client = _SchClient(open_keys=(), extra=((True, _sym("m", "R5")), (False, _sym("m", "R105"))))
+        result = _sch_backend(client, sheet="/sub/").move_symbols([move], message="m")
+        assert result["status"] == "error" and "instances" in result["reason"], result
         assert client.begun == 0
 
     def test_symbol_changed_between_reads_is_refused(self) -> None:
