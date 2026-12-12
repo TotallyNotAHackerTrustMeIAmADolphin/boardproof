@@ -589,7 +589,10 @@ class IpcBackend:
         """Move a batch of schematic symbols in the running eeschema as one undo step.
 
         Each move: exactly one of ``reference`` or ``uuid`` (a unit's uuid for a
-        multi-unit part), plus ``x_mm`` and ``y_mm``. Only symbols of the sheet
+        multi-unit part), plus ``x_mm`` and ``y_mm``, and optionally the final
+        ``rotation_deg`` (integer 0/90/180/270) and ``mirror`` ("none"/"x"/"y"); a
+        missing one keeps the current value, and fields stay fixed relative to the
+        body as in KiCad's own rotate (sch_wire.position_update). Only symbols of the sheet
         open in eeschema move: a reference is looked up as annotated on that
         sheet instance, and a reference several of its symbols share (units)
         needs the uuid. UpdateItems is sent with the same explicit sheet path
@@ -603,7 +606,7 @@ class IpcBackend:
         writes nothing.
         Never falls back to the file.
         """
-        from boardproof.ipc.sch_wire import RawSchematic, decode_symbol, position_update
+        from boardproof.ipc.sch_wire import RawSchematic, decode_symbol, orientation, position_update
 
         if not moves:
             return {"status": "error", "reason": "empty batch: give at least one move"}
@@ -638,8 +641,16 @@ class IpcBackend:
 
         updates: dict[str, bytes] = {}
         for move in moves:
-            if not isinstance(move, dict) or set(move) - {"reference", "uuid", "x_mm", "y_mm"}:
-                return {"status": "error", "reason": f"malformed move {move!r}: keys reference|uuid, x_mm, y_mm"}
+            if not isinstance(move, dict) or set(move) - {"reference", "uuid", "x_mm", "y_mm", "rotation_deg", "mirror"}:
+                return {
+                    "status": "error",
+                    "reason": f"malformed move {move!r}: keys reference|uuid, x_mm, y_mm, optional rotation_deg, mirror",
+                }
+            rot, mirror = move.get("rotation_deg"), move.get("mirror")
+            if "rotation_deg" in move and (type(rot) is not int or rot not in (0, 90, 180, 270)):
+                return {"status": "error", "reason": f"move {move!r}: rotation_deg must be the integer 0, 90, 180 or 270"}
+            if "mirror" in move and mirror not in ("none", "x", "y"):
+                return {"status": "error", "reason": f"move {move!r}: mirror must be \"none\", \"x\" or \"y\""}
             keys = [k for k in ("reference", "uuid") if k in move]
             if len(keys) != 1 or not isinstance(move[keys[0]], str):
                 return {"status": "error", "reason": f"move {move!r} needs exactly one text reference or uuid"}
@@ -675,7 +686,17 @@ class IpcBackend:
                 return {"status": "error", "reason": f"symbol {uuid!r} changed between two reads (a live edit?); retry"}
             if uuid in updates:
                 return {"status": "error", "reason": f"symbol {uuid!r} is moved twice in one batch"}
-            updates[uuid] = position_update(on_sheet[uuid], round(x * NM_PER_MM), round(y * NM_PER_MM))
+            orient = None
+            if "rotation_deg" in move or "mirror" in move:
+                try:
+                    angle, mx, my = orientation(on_sheet[uuid])
+                except Exception as exc:  # noqa: BLE001 - an unreadable orientation writes nothing
+                    return {"status": "error", "reason": f"symbol {uuid!r}: {exc}"}
+                if mx and my and "mirror" not in move:
+                    return {"status": "error", "reason": f"symbol {uuid!r} is mirrored on both axes; give mirror"}
+                # a missing key keeps the current value
+                orient = (rot if "rotation_deg" in move else angle, mirror if "mirror" in move else "x" if mx else "y" if my else "none")
+            updates[uuid] = position_update(on_sheet[uuid], round(x * NM_PER_MM), round(y * NM_PER_MM), orient)
 
         if (failed := _commit(schematic, lambda: schematic.update_items(list(updates.values())), message)) is not None:
             return failed

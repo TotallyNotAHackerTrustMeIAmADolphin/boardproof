@@ -202,7 +202,47 @@ def _rewrite(buf: bytes, edits: dict[int, Any], add_missing: tuple[int, ...] = (
 _SYMBOL_FIELDS = (7, 8, 9, 10, 11, 19)
 
 
-def position_update(buf: bytes, x_nm: int, y_nm: int) -> bytes:
+# SchematicSymbolInstance 4 transform{1 orientation enum (1=0, 2=90, 3=180, 4=270 deg), 2 mirror_x, 3 mirror_y}.
+_TRANSFORM = 4
+_ORIENT_ENUM = {0: 1, 90: 2, 180: 3, 270: 4}
+
+
+def _orient_matrix(angle: int, mirror_x: bool, mirror_y: bool) -> tuple[int, int, int, int]:
+    """KiCad's TRANSFORM (x1, y1, x2, y2) for SCH_SYMBOL::SetOrientation(angle + mirrors)."""
+    def comp(m, t):
+        return (m[0] * t[0] + m[2] * t[1], m[1] * t[0] + m[3] * t[1], m[0] * t[2] + m[2] * t[3], m[1] * t[2] + m[3] * t[3])
+    m = (1, 0, 0, 1)
+    for step in {0: [], 90: [(0, 1, -1, 0)], 180: [(0, 1, -1, 0)] * 2, 270: [(0, -1, 1, 0)]}[angle]:
+        m = comp(m, step)
+    if mirror_x:
+        m = comp(m, (1, 0, 0, -1))
+    if mirror_y:
+        m = comp(m, (-1, 0, 0, 1))
+    return m
+
+
+# What to send for each final matrix: KiCad's own canonical (angle, mirror_x, mirror_y), the form
+# SCH_SYMBOL::GetOrientation reports. Deserialize applies angle, then SetMirrorX, then SetMirrorY,
+# each through GetOrientation's canonical code; a non-canonical triple can be lost (180 + mirror x
+# lands at 0 deg unmirrored), the canonical one lands exactly (ported and checked, sch_symbol.cpp).
+_CANONICAL = {
+    _orient_matrix(*k): k
+    for k in ((0, False, False), (0, True, False), (0, False, True), (90, False, False),
+              (90, True, False), (270, True, False), (180, False, False), (270, False, False))
+}
+
+
+def orientation(buf: bytes) -> tuple[int, bool, bool]:
+    """The symbol's (angle, mirror_x, mirror_y) as read back."""
+    t = _sub(buf, _TRANSFORM)
+    enum = _sub(t, 1) if isinstance(t, bytes) else None
+    angle = {v: k for k, v in _ORIENT_ENUM.items()}.get(enum)
+    if angle is None:
+        raise WireDecodeError(f"symbol orientation {enum!r} unknown (verified only against {VERIFIED_KICAD_BUILD})")
+    return angle, bool(_sub(t, 2)), bool(_sub(t, 3))
+
+
+def position_update(buf: bytes, x_nm: int, y_nm: int, orient: tuple[int, str] | None = None) -> bytes:
     """The UpdateItems body that moves this symbol to (x_nm, y_nm), as a GUI move does.
 
     KiCad replaces the whole symbol from the message, so every other byte is kept.
@@ -212,14 +252,32 @@ def position_update(buf: bytes, x_nm: int, y_nm: int) -> bytes:
     "ecc83-pp:GND" to a new embedded "GND_1" (live, 2026-12-11); a definition-less
     update keeps the existing library link and pins (KiCad source,
     API_HANDLER_SCH::handleCreateUpdateItemsInternal).
+
+    ``orient`` (angle in 0/90/180/270, mirror "none"/"x"/"y") sets the final orientation;
+    each field then lands where SCH_SYMBOL::Rotate/Mirror puts it (fixed relative to the
+    body): KiCad keeps a field's position in the symbol's unrotated frame and the API
+    sends it transformed (SCH_FIELD::GetPosition/SetPosition), so new = P' + T' T^-1 (f - P).
+    eeschema's optional field autoplace after a GUI rotate is not applied.
     """
     if _POS not in _fields(buf):
         raise WireDecodeError(f"symbol has no position field (verified only against {VERIFIED_KICAD_BUILD})")
-    dx = x_nm - (_signed(_sub(buf, _POS, 1)) or 0)
-    dy = y_nm - (_signed(_sub(buf, _POS, 2)) or 0)
+    px, py = _signed(_sub(buf, _POS, 1)) or 0, _signed(_sub(buf, _POS, 2)) or 0
+    m = (1, 0, 0, 1)  # T' T^-1; identity keeps the plain shift
+    edits: dict[int, Any] = {}
+    if orient is not None:
+        old = _orient_matrix(*orientation(buf))
+        new = _orient_matrix(orient[0], orient[1] == "x", orient[1] == "y")
+        inv = (old[0], old[2], old[1], old[3])  # orthogonal: inverse is the transpose
+        m = (new[0] * inv[0] + new[1] * inv[2], new[0] * inv[1] + new[1] * inv[3],
+             new[2] * inv[0] + new[3] * inv[2], new[2] * inv[1] + new[3] * inv[3])
+        angle, mx, my = _CANONICAL[new]
+        body = _encode_varint(1 << 3) + _encode_varint(_ORIENT_ENUM[angle])
+        body += (b"\x10\x01" if mx else b"") + (b"\x18\x01" if my else b"")
+        edits[_TRANSFORM] = lambda _: body
 
     def shift_point(p: bytes) -> bytes:
-        return _point((_signed(_sub(p, 1)) or 0) + dx, (_signed(_sub(p, 2)) or 0) + dy)
+        rx, ry = (_signed(_sub(p, 1)) or 0) - px, (_signed(_sub(p, 2)) or 0) - py
+        return _point(x_nm + m[0] * rx + m[1] * ry, y_nm + m[2] * rx + m[3] * ry)
 
     def shift_field(field: bytes) -> bytes:
         if 3 not in _fields(field):
@@ -229,8 +287,8 @@ def position_update(buf: bytes, x_nm: int, y_nm: int) -> bytes:
     def drop(_: bytes) -> None:
         return None
 
-    edits = {_POS: lambda _: _point(x_nm, y_nm), _DEF: drop, **{n: shift_field for n in _SYMBOL_FIELDS}}
-    return _rewrite(buf, edits)
+    edits |= {_POS: lambda _: _point(x_nm, y_nm), _DEF: drop, **{n: shift_field for n in _SYMBOL_FIELDS}}
+    return _rewrite(buf, edits, add_missing=(_TRANSFORM,) if orient is not None else ())
 
 
 def decode_label(buf: bytes) -> SimpleNamespace:

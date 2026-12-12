@@ -894,3 +894,85 @@ def test_live_symbol_moves_read_back_on_second_connection_and_move_back() -> Non
         back = [{"uuid": t.id.value, "x_mm": t.position.x / 1e6, "y_mm": t.position.y / 1e6} for t in targets]
         assert backend.move_symbols(back, message="t442 move back")["status"] == "applied"
     assert _raw_by_uuid(reader) == before
+
+
+def _oriented(enum: int = 1, mirror_x: bool = False) -> bytes:
+    # R1 at (1 mm, 2 mm), its Reference field 1000 nm to the right; transform {1 enum, 2 mirror_x}
+    ref = _ld(2, b"Reference") + _ld(3, _ld(2, _vi(1, 1_001_000) + _vi(2, 2_000_000)) + _ld(5, b"R1"))
+    transform = _ld(4, _vi(1, enum) + (_vi(2, 1) if mirror_x else b""))
+    return _ld(1, _ld(1, b"a")) + _ld(3, _vi(1, 1_000_000) + _vi(2, 2_000_000)) + transform + _ld(7, ref)
+
+
+def _ref_xy(buf: bytes) -> tuple:
+    p = sch_wire._sub(buf, 7, 3, 2)  # noqa: SLF001
+    return (sch_wire._signed(sch_wire._sub(p, 1)) or 0, sch_wire._signed(sch_wire._sub(p, 2)) or 0)  # noqa: SLF001
+
+
+class TestOrientation:
+    def test_rotate_90_sets_transform_and_turns_fields_like_kicad(self) -> None:
+        # SCH_FIELD keeps an unrotated offset; KiCad's 90 deg TRANSFORM (0, 1, -1, 0) maps (1000, 0) to (0, -1000)
+        out = sch_wire.position_update(_oriented(), 1_000_000, 2_000_000, (90, "none"))
+        assert sch_wire._sub(out, 4) == _vi(1, 2)  # noqa: SLF001
+        assert _ref_xy(out) == (1_000_000, 1_999_000)
+        back = sch_wire.position_update(out, 1_000_000, 2_000_000, (0, "none"))
+        assert back == sch_wire.position_update(_oriented(), 1_000_000, 2_000_000)
+
+    def test_mirror_y_flips_the_field_offset(self) -> None:
+        out = sch_wire.position_update(_oriented(), 3_000_000, 2_000_000, (0, "y"))
+        assert sch_wire._sub(out, 4) == _vi(1, 1) + _vi(3, 1)  # noqa: SLF001
+        assert _ref_xy(out) == (2_999_000, 2_000_000)
+
+    def test_non_canonical_request_is_sent_in_kicads_form(self) -> None:
+        # 180 + mirror x is the matrix of 0 + mirror y; KiCad's deserialize would lose the former
+        out = sch_wire.position_update(_oriented(), 1_000_000, 2_000_000, (180, "x"))
+        assert sch_wire._sub(out, 4) == _vi(1, 1) + _vi(3, 1)  # noqa: SLF001
+        assert _ref_xy(out) == (999_000, 2_000_000)
+
+    def test_from_a_mirrored_symbol_the_offset_is_unmirrored_first(self) -> None:
+        # 0 + mirror x leaves (1000, 0) unchanged; at 90 deg it becomes (0, -1000)
+        out = sch_wire.position_update(_oriented(1, mirror_x=True), 1_000_000, 2_000_000, (90, "none"))
+        assert _ref_xy(out) == (1_000_000, 1_999_000)
+
+    def test_backend_applies_rotation_and_keeps_missing_mirror(self, monkeypatch) -> None:
+        monkeypatch.setitem(_ALL, "a", _oriented(1, mirror_x=True))
+        client = _SchClient()
+        move = {"reference": "R1", "x_mm": 1, "y_mm": 2, "rotation_deg": 270}
+        result = _sch_backend(client).move_symbols([move], message="m")
+        assert result["status"] == "applied", result
+        sent = client.updates[0].items[0].value
+        assert sch_wire._sub(sent, 4) == _vi(1, 4) + _vi(2, 1)  # noqa: SLF001
+
+    def test_mirror_only_keeps_the_current_rotation(self, monkeypatch) -> None:
+        monkeypatch.setitem(_ALL, "a", _oriented(2))  # at 90 deg
+        client = _SchClient()
+        result = _sch_backend(client).move_symbols([{"reference": "R1", "x_mm": 1, "y_mm": 2, "mirror": "x"}], message="m")
+        assert result["status"] == "applied", result
+        assert sch_wire._sub(client.updates[0].items[0].value, 4) == _vi(1, 2) + _vi(2, 1)  # noqa: SLF001
+
+    def test_both_mirrors_without_mirror_key_refuses(self, monkeypatch) -> None:
+        monkeypatch.setitem(_ALL, "a", _oriented(1, mirror_x=True).replace(_ld(4, _vi(1, 1) + _vi(2, 1)), _ld(4, _vi(1, 1) + _vi(2, 1) + _vi(3, 1))))
+        client = _SchClient()
+        result = _sch_backend(client).move_symbols([{"reference": "R1", "x_mm": 1, "y_mm": 2, "rotation_deg": 90}], message="m")
+        assert result["status"] == "error", result
+        assert client.begun == 0 and client.updates == []
+
+    def test_unreadable_orientation_refuses(self) -> None:
+        client = _SchClient()  # the fake symbols carry no transform
+        result = _sch_backend(client).move_symbols([{"reference": "R1", "x_mm": 1, "y_mm": 2, "mirror": "x"}], message="m")
+        assert result["status"] == "error" and client.begun == 0
+
+    @pytest.mark.parametrize(
+        "extra",
+        [{"rotation_deg": 45}, {"rotation_deg": 90.0}, {"rotation_deg": True}, {"rotation_deg": False}, {"rotation_deg": "90"},
+         {"mirror": "xy"}, {"mirror": None}, {"mirror": True}],
+    )
+    def test_bad_orientation_refuses_the_batch(self, extra, monkeypatch) -> None:
+        monkeypatch.setitem(_ALL, "a", _oriented())  # readable orientation: only the bad value can refuse
+        client = _SchClient()
+        move = {"reference": "R1", "x_mm": 1, "y_mm": 1, **extra}
+        result = _sch_backend(client).move_symbols([{"uuid": "u1", "x_mm": 1, "y_mm": 1}, move], message="m")
+        assert result["status"] == "error", result
+        assert client.begun == 0 and client.updates == []
+
+    def test_move_without_orientation_keys_is_unchanged(self) -> None:
+        assert sch_wire.position_update(_oriented(), 5, 6, None) == sch_wire.position_update(_oriented(), 5, 6)

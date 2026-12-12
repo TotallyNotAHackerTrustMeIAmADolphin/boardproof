@@ -591,9 +591,10 @@ def _copilot_move_symbols(
     """Move a batch of schematic symbols in the running eeschema, as one commit.
 
     Live only: with no reachable KiCad it refuses and writes nothing --
-    there is no file fallback. Position only: rotation, mirroring and
-    every other property stay as they are; each symbol's fields move
-    with it. Only symbols of the sheet open in eeschema move (a reference
+    there is no file fallback. Position, and optionally the final rotation
+    and mirror; every other property stays as it is. Fields keep their
+    place relative to the symbol body, as KiCad's own move and rotate do
+    (eeschema's optional field autoplace is not run). Only symbols of the sheet open in eeschema move (a reference
     as annotated there); a symbol on another sheet or on a sheet used more
     than once refuses the batch. The whole batch is checked before the
     commit; one bad entry (unknown or shared reference, duplicate, bad
@@ -605,7 +606,10 @@ def _copilot_move_symbols(
     Args:
         moves: Each {"reference": "R1", "x_mm": 10.16, "y_mm": 20.32};
             give "uuid" (the unit's uuid) instead of "reference" for a
-            reference that several units or sheets share.
+            reference that several units or sheets share. Optional
+            "rotation_deg" (integer 0, 90, 180 or 270) and "mirror"
+            ("none", "x" or "y") give the final orientation; a missing one
+            keeps the current value. Any other value refuses the batch.
         message: Commit label.
         acknowledge_large_batch: Required above the copilot granularity threshold.
         socket_url: IPC socket override.
@@ -733,7 +737,7 @@ def build(mcp: MCPServer) -> list[str]:
         (
             _copilot_move_symbols,
             "copilot_move_symbols",
-            "Move a batch of symbols on the sheet open in eeschema (position only; not a sheet used more than once) in the running eeschema as one commit; live only, refuses without KiCad and never writes the file; no API undo, the human undoes with Ctrl+Z.",
+            "Move a batch of symbols on the sheet open in eeschema (position, optional final rotation 0/90/180/270 and mirror none/x/y; not a sheet used more than once) in the running eeschema as one commit; live only, refuses without KiCad and never writes the file; no API undo, the human undoes with Ctrl+Z.",
             mutating,
         ),
     ]
