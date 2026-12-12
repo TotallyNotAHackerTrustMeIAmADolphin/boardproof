@@ -31,7 +31,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import sheet_authoring, sheet_editing, sheet_extents, sheet_tree, title_block, write_layer
+from boardproof import kicad_cli, sheet_authoring, sheet_editing, sheet_extents, sheet_tree, title_block, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError
 
 _ITEM_KEYS = {"sheet", "size", "portrait", "width", "height"}
@@ -184,6 +184,8 @@ def set_paper(path: str, items: list[dict], root_sch: str | None, *, dry_run: bo
         if (locked := write_layer.as_lock_refusal(exc)) is not None:
             return locked
         return {"status": "incomplete", "ok": False, "code": exc.code, "reason": str(exc), **exc.details}
+    except kicad_cli.KicadCliError as exc:
+        return sheet_authoring.kicad_cli_refusal(exc, path)
 
 
 def _run(path: Path, items: Any, root_sch: str | None, dry_run: Any) -> dict[str, Any]:

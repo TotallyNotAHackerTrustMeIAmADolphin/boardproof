@@ -277,6 +277,29 @@ def test_a_kicad_cli_failure_in_the_netlist_is_a_structured_refusal(tools, copy,
     assert copy.read_bytes() == before
 
 
+@pytest.mark.parametrize(("tool", "args"), [
+    ("move_labels", [{"texts": ["NETA"], "offset": [2.54, 0]}]),
+    ("move_symbols", [{"references": ["R1"], "offset": [2.54, 0]}]),
+    ("delete_labels", [{"texts": ["OFFGRID"]}]),
+    ("set_text", [{"kind": "label", "old_text": "OFFGRID", "text": "OTHER"}]),
+    ("set_properties", [{"reference": "R1", "set": {"Value": "22k"}}]),
+])
+def test_an_unloadable_sheet_in_the_staged_netlist_check_is_a_refusal_naming_the_sheet(tools, copy, monkeypatch, tool, args):
+    """Issue 183 (former issue 142): kicad-cli refusing to load the project in read_nets is a refusal with a code,
+    the sheet and kicad-cli's message, never an exception, and the sheet bytes stay unchanged."""
+    before = copy.read_bytes()
+
+    def unloadable(*_a, **_k):
+        raise kicad_cli.KicadCliError("Failed to load schematic (simulated)")
+
+    monkeypatch.setattr(kicad_cli, "export_netlist", unloadable)
+    result = tools[tool](str(copy), args)
+    assert result["ok"] is False and result["code"] == "kicad_cli_failed", result
+    assert result["sheet"] == copy.name and copy.name in result["reason"] and "Failed to load schematic" in result["reason"], result
+    assert result["written"] is False
+    assert copy.read_bytes() == before
+
+
 def test_a_kicad_cli_failure_in_the_erc_census_is_a_structured_refusal(tools, copy, monkeypatch):
     before = copy.read_bytes()
 

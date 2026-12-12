@@ -34,6 +34,7 @@ from mcp.server.mcpserver import MCPServer
 
 from boardproof import connectivity_check, output_detail, pin_wiring, symbol_libs, write_layer
 from boardproof.kicad_cli import ensure_kicad_cli_on_path, find_kicad_cli
+from boardproof import kicad_cli
 
 _symbol_dir_checked = False
 
@@ -1641,6 +1642,9 @@ def build(mcp: MCPServer) -> list[str]:
                                   field_overrides=_library_field_overrides(specs), hide_power_references=True, dry_run=dry_run, report=stage)
         except SchematicWriteNotVerified as exc:
             return _not_verified_result(exc)
+        except kicad_cli.KicadCliError as exc:  # the netlist check runs before the file is replaced (issue 183)
+            from boardproof import sheet_authoring
+            return sheet_authoring.kicad_cli_refusal(exc, path)
         except InstanceDataUnproven as exc:
             return _instance_refusal(exc)
         except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
@@ -1846,6 +1850,9 @@ def build(mcp: MCPServer) -> list[str]:
                 _write_schematic_utf8(sch, path, dry_run=dry_run, report=stage)
             except SchematicWriteNotVerified as exc:
                 return {**_not_verified_result(exc), "errors": errors}
+            except kicad_cli.KicadCliError as exc:  # the netlist check runs before the file is replaced (issue 183)
+                from boardproof import sheet_authoring
+                return sheet_authoring.kicad_cli_refusal(exc, path)
             except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
                 if (locked := write_layer.as_lock_refusal(exc)) is not None:
                     return locked
@@ -1900,6 +1907,9 @@ def build(mcp: MCPServer) -> list[str]:
             _write_schematic_utf8(sch, path)
         except SchematicWriteNotVerified as exc:
             return _not_verified_result(exc)
+        except kicad_cli.KicadCliError as exc:  # the netlist check runs before the file is replaced (issue 183)
+            from boardproof import sheet_authoring
+            return sheet_authoring.kicad_cli_refusal(exc, path)
         except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
             if (locked := write_layer.as_lock_refusal(exc)) is not None:
                 return locked
@@ -2043,6 +2053,9 @@ def build(mcp: MCPServer) -> list[str]:
                                                   label_justify=label_justify, old_label_uuids=before_labels)
         except SchematicWriteNotVerified as exc:
             return _not_verified_result(exc)
+        except kicad_cli.KicadCliError as exc:  # the netlist check runs before the file is replaced (issue 183)
+            from boardproof import sheet_authoring
+            return sheet_authoring.kicad_cli_refusal(exc, path)
         except InstanceDataUnproven as exc:
             return _instance_refusal(exc)
         except Exception as exc:  # noqa: BLE001 - evidence-gated verdict

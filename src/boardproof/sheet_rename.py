@@ -52,7 +52,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import sheet_authoring, sheet_editing as se, sheet_tree, write_layer
+from boardproof import kicad_cli, sheet_authoring, sheet_editing as se, sheet_tree, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError
 
 MAX_LISTED = se.MAX_LISTED
@@ -448,6 +448,8 @@ def _guarded(sch_path: str, root_sch: str | None, dry_run: Any, plan) -> dict[st
         if (locked := write_layer.as_lock_refusal(exc)) is not None:
             return locked
         return {"status": "incomplete", "ok": False, "code": exc.code, "reason": str(exc), **exc.details}
+    except kicad_cli.KicadCliError as exc:
+        return sheet_authoring.kicad_cli_refusal(exc, sch_path)
 
 
 def rename_net(sch_path: str, renames: list[dict], root_sch: str | None = None, *, merge: bool = False,

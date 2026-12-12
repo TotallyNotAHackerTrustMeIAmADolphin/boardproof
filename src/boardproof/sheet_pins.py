@@ -65,7 +65,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import sheet_authoring, sheet_editing as se, sheet_tree, write_layer
+from boardproof import kicad_cli, sheet_authoring, sheet_editing as se, sheet_tree, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError
 
 GRID = sheet_authoring.GRID
@@ -746,6 +746,8 @@ def _pipeline(op: str, parent_sch: str, specs: Any, root_sch: str | None, *, all
         if (locked := write_layer.as_lock_refusal(exc)) is not None:
             return locked
         return {"status": "incomplete", "ok": False, "code": exc.code, "reason": str(exc), **exc.details}
+    except kicad_cli.KicadCliError as exc:
+        return sheet_authoring.kicad_cli_refusal(exc, parent_sch)
 
 
 def _run(op: str, parent: Path, specs: Any, root_sch: str | None, allow: Any, dry_run: Any, remove_child_labels: bool) -> dict[str, Any]:

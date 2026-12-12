@@ -31,7 +31,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import _self_check, sheet_tree, write_layer
+from boardproof import _self_check, kicad_cli, sheet_tree, write_layer
 
 SCHEMATIC_VERSION = 20260306  # what KiCad 10.0 writes; measured with `kicad-cli sch upgrade`
 GENERATOR = "eeschema"
@@ -63,6 +63,14 @@ class SheetAuthoringError(RuntimeError):
 
 def refusal(exc: SheetAuthoringError) -> dict[str, Any]:
     return {"status": "incomplete", "ok": False, "code": exc.code, "reason": str(exc), **exc.details}
+
+
+def kicad_cli_refusal(exc: Exception, sheet: str | Path) -> dict[str, Any]:
+    """The refusal of a sheet tool whose staged check failed in kicad-cli (an unloadable sheet among others, issue 183):
+    every netlist and ERC export runs on a scratch copy before the save, so nothing was written."""
+    name = Path(sheet).name
+    return {"status": "incomplete", "ok": False, "code": "kicad_cli_failed", "written": False, "sheet": name,
+            "reason": f"kicad-cli failed while the change to {name} was being checked, so nothing was written: {exc}"}
 
 
 # --------------------------------------------------------------------------- node building
@@ -492,6 +500,8 @@ def add_sheet_symbols(parent_sch: str, specs: list[dict], root_sch: str | None =
         if (locked := write_layer.as_lock_refusal(exc)) is not None:
             return locked
         return {"status": "incomplete", "ok": False, "code": exc.code, "reason": str(exc), **exc.details}
+    except kicad_cli.KicadCliError as exc:
+        return kicad_cli_refusal(exc, parent_sch)
 
 
 def _copy_project(tree: sheet_tree.SheetTree, extra: list[Path], scratch: Path) -> Path:

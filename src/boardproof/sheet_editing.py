@@ -940,9 +940,7 @@ def run(path: str, root_sch: str | None, mutate, *, allow_connectivity_change: b
             return locked
         return {"status": "incomplete", "ok": False, "code": exc.code, "reason": str(exc), **exc.details}
     except kicad_cli.KicadCliError as exc:
-        # the netlist or ERC export of a scratch copy failed: nothing was written (the exports come before the save)
-        return {"status": "incomplete", "ok": False, "code": "kicad_cli_failed", "written": False,
-                "reason": f"kicad-cli failed while the change was being checked, so nothing was written: {exc}"}
+        return sheet_authoring.kicad_cli_refusal(exc, path)
 
 
 def _run(path: Path, root_sch: str | None, mutate, allow: bool, dry_run: bool) -> dict[str, Any]:
