@@ -96,6 +96,7 @@ def test_a_parse_that_eats_the_whole_cap_is_a_timeout_and_the_router_never_start
     stubbed_krt["parse_cost"] = 100.0
     outcome = _run_adapter(tmp_path, 100.0)
     assert outcome["status"] == "timeout" and outcome["cause"] == "router-timeout"
+    assert outcome["facts"]["error"].startswith("the pad parse used the attempt's 100 s cap")
     assert outcome["router_elapsed_s"] == pytest.approx(100.0)
     assert stubbed_krt["router_timeout"] is None  # the router was not started
 

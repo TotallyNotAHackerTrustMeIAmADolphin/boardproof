@@ -840,7 +840,7 @@ def router_commit(checkout: str | Path) -> str | None:
     tag from a later commit (issue 54), so the pin is the commit."""
     try:
         return _read_router_commit(Path(checkout))
-    except (OSError, ValueError):  # ValueError: a NUL byte in a path, undecodable text
+    except (OSError, ValueError, RuntimeError):  # ValueError: a NUL byte in a path, undecodable text; RuntimeError: a symlink loop before Python 3.13
         return None
 
 

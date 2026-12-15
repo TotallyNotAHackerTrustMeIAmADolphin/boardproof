@@ -268,6 +268,27 @@ def test_router_commit_is_none_without_git_or_with_a_broken_head(tmp_path):
     assert krt.router_commit(junk) is None
 
 
+def test_router_commit_is_none_on_a_symlink_loop(tmp_path):
+    # Path.resolve raises RuntimeError on a loop before Python 3.13 (OSError after); router_commit never raises
+    (tmp_path / ".git").write_text("gitdir: loop\n", encoding="utf-8")
+    try:
+        (tmp_path / "loop").symlink_to(tmp_path / "loop")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks cannot be created here")
+    assert krt.router_commit(tmp_path) is None
+
+
+def test_router_commit_is_none_when_resolve_reports_a_loop(tmp_path, monkeypatch):
+    # the same loop where symlinks cannot be created: Path.resolve raises as it does on a real loop
+    (tmp_path / ".git").write_text("gitdir: loop\n", encoding="utf-8")
+
+    def loop(self, strict=False):
+        raise RuntimeError(f"Symlink loop from {self!r}")
+
+    monkeypatch.setattr(krt.Path, "resolve", loop)
+    assert krt.router_commit(tmp_path) is None
+
+
 def test_the_snapshot_pins_the_commit_not_only_the_version():
     snapshot = krt.load_cli_snapshot()
     assert snapshot["router_commit"] == PINNED_COMMIT
