@@ -497,7 +497,8 @@ def test_the_netlist_check_fires_when_kicad_shows_other_text_than_asked(proj, mo
 
 def test_the_netlist_check_fires_when_the_netlist_shows_a_title_block_no_sheet_file_holds(proj, monkeypatch):
     real = title_block._read_netlist
-    monkeypatch.setattr(title_block, "_read_netlist", lambda root: (lambda r: (r[0], [*r[1], ("sensors.kicad_sch", {"title": "ghost"})]))(real(root)))
+    # a sub-sheet instance (the netlist lists the root first) shows a block its file does not hold
+    monkeypatch.setattr(title_block, "_read_netlist", lambda root: (lambda r: (r[0], [*r[1][:-1], (r[1][-1][0], {"title": "ghost"})]))(real(root)))
     before = _snapshot(proj)
     result = _set(_sheet_files(proj)["root"], [{"title": "X"}])
     assert result["ok"] is False and result["check"] == "netlist_follows_edit" and result["netlist_title_block"] == {"title": "ghost"}, result
@@ -632,3 +633,95 @@ def test_a_variable_the_project_defines_is_refused_by_netlist_follows_edit(proj)
     got = _set(sch, [{"title": "${FOO}"}])
     assert got["ok"] is False and got["code"] == "write_not_verified" and got["check"] == "netlist_follows_edit", got
     assert _snapshot(proj) == before
+
+
+@pytest.fixture
+def twin_proj(proj) -> Path:
+    """``proj`` plus two sheet files of one basename, ``a/x.kicad_sch`` and ``b/x.kicad_sch``, and
+    ``sensors.kicad_sch`` used a second time (issue 183, former issue 179 point 2)."""
+    tools = _tools()
+    sch = proj / "demo.kicad_sch"
+    (proj / "a").mkdir()
+    (proj / "b").mkdir()
+    assert tools["create_sheets"](str(sch), [{"file": "a/x.kicad_sch"}, {"file": "b/x.kicad_sch"}])["status"] == "ok"
+    pins = [{"name": "SER", "direction": "input"}]
+    added = tools["add_sheet_symbols"](str(sch), [
+        {"file": "a/x.kicad_sch", "name": "XA", "x": 152.4, "y": 30.48, "pins": pins},
+        {"file": "b/x.kicad_sch", "name": "XB", "x": 152.4, "y": 76.2, "pins": pins}])
+    assert added["status"] == "ok", added
+    # The tools refuse a second use of one file, so the sheet node is copied through the write layer
+    # (the pattern of test_set_properties._reused_sheet).
+    def sensors(tree: SExp) -> SExp:
+        return next(c for c in tree.children if not c.is_atom and c.name == "sheet"
+                    and any(p.get_string(0) == "Sheetfile" and p.get_string(1) == "sensors.kicad_sch"
+                            for p in sheet_editing._kids(c, "property")))
+
+    root = write_layer.load(sch)
+    node = sensors(root)
+    twin_node = sensors(write_layer.load(sch))
+    twin_node.find_children("uuid")[0].children[0] = write_layer.string("33333333-3333-3333-3333-333333333333")
+    for prop in sheet_editing._kids(twin_node, "property"):
+        if prop.get_string(0) == "Sheetname":
+            write_layer.set_string(prop, 1, "Sensors2")
+    at = twin_node.find_children("at")[0]
+    write_layer.set_number(at, 0, 203.2)
+    root.children.insert(root.children.index(node) + 1, twin_node)
+    write_layer.save(root, sch)
+    return proj
+
+
+def test_same_basename_sheets_and_a_sheet_used_twice_are_written_and_confirmed(twin_proj):
+    sch = twin_proj / "demo.kicad_sch"
+    got = _set(sch, [{"sheet": "a/x.kicad_sch", "title": "Same"}, {"sheet": "b/x.kicad_sch", "title": "Other"},
+                     {"sheet": "sensors.kicad_sch", "title": "Twice"}])
+    assert got["ok"] is True, got
+    assert _fields(twin_proj / "b" / "x.kicad_sch")["title"] == "Other"
+
+
+def test_a_block_of_the_same_basename_file_never_confirms_another_files_edit(twin_proj, monkeypatch):
+    """b/x is set to the text a/x already holds; the netlist is doctored to lose one instance's block.
+    This proves the pairing check: an instance missing from the netlist refuses (matching by basename
+    found the text under x.kicad_sch and said confirmed)."""
+    sch = twin_proj / "demo.kicad_sch"
+    assert _set(sch, [{"sheet": "a/x.kicad_sch", "title": "Same"}])["ok"] is True
+    real = title_block._read_netlist
+    calls = []
+
+    def doctored(root):
+        nets, blocks = real(root)
+        calls.append(1)
+        if len(calls) == 2:  # the netlist of the result
+            hit = [i for i, b in enumerate(blocks) if b[-1].get("title") == "Same"]
+            assert len(hit) == 2, blocks
+            blocks = blocks[:hit[-1]] + blocks[hit[-1] + 1:]
+        return nets, blocks
+
+    monkeypatch.setattr(title_block, "_read_netlist", doctored)
+    before = _snapshot(twin_proj)
+    got = _set(sch, [{"sheet": "b/x.kicad_sch", "title": "Same"}])
+    assert got["ok"] is False and got["code"] == "write_not_verified" and got["check"] == "netlist_follows_edit", got
+    assert _snapshot(twin_proj) == before
+
+
+def test_b_x_showing_a_x_block_with_every_instance_present_refuses(twin_proj, monkeypatch):
+    """The result netlist keeps every instance, but b/x's instance carries the block a/x holds instead of
+    the asked one. Only matching by instance path catches it: a basename lookup finds a/x's block."""
+    sch = twin_proj / "demo.kicad_sch"
+    assert _set(sch, [{"sheet": "a/x.kicad_sch", "title": "Same"}])["ok"] is True
+    real = title_block._read_netlist
+    calls = []
+
+    def doctored(root):
+        nets, blocks = real(root)
+        calls.append(1)
+        if len(calls) == 2:  # the netlist of the result
+            hit = [i for i, b in enumerate(blocks) if b[-1].get("title") == "Other"]
+            assert len(hit) == 1, blocks
+            blocks = [(b[0], {"title": "Same"}) if i == hit[0] else b for i, b in enumerate(blocks)]
+        return nets, blocks
+
+    monkeypatch.setattr(title_block, "_read_netlist", doctored)
+    before = _snapshot(twin_proj)
+    got = _set(sch, [{"sheet": "b/x.kicad_sch", "title": "Other"}])
+    assert got["ok"] is False and got["code"] == "write_not_verified" and got["check"] == "netlist_follows_edit", got
+    assert _snapshot(twin_proj) == before

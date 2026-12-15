@@ -233,7 +233,9 @@ def _resolve_sheet(tree: sheet_tree.SheetTree, path: Path, sheet: str | None, wh
 
 def _read_netlist(root: Path) -> tuple[dict[str, frozenset], list[tuple[str, Fields]]]:
     """kicad-cli's netlist of the project at ``root`` (a scratch copy): nets as ``sheet_editing.nets_from``
-    reads them, and the title block of every sheet instance as (source file name, fields)."""
+    reads them, and the title block of every sheet instance as (instance path, fields). The path is the
+    sheet's ``tstamps`` (KiCad's PathAsString: sheet uuids below the root, the root itself is ``/``); the
+    block's ``source`` is only the file's basename (netlist_exporter_xml.cpp), which two files can share."""
 
     from boardproof import kicad_cli
 
@@ -248,15 +250,14 @@ def _read_netlist(root: Path) -> tuple[dict[str, frozenset], list[tuple[str, Fie
     blocks: list[tuple[str, Fields]] = []
     for design in parsed.find_children("design"):
         for sheet in design.find_children("sheet"):
+            stamps = sheet.find("tstamps")
+            source = str(stamps.children[0].value) if stamps is not None and stamps.children else ""
             for tb in sheet.find_children("title_block"):
                 fields: Fields = {}
-                source = ""
                 for child in tb.children:
                     if child.is_atom:
                         continue
-                    if child.name == "source":
-                        source = str(child.children[0].value) if child.children else ""
-                    elif child.name in TEXT_FIELDS:
+                    if child.name in TEXT_FIELDS:
                         if child.children:
                             fields[child.name] = str(child.children[0].value)
                     elif child.name == "comment":
@@ -293,29 +294,32 @@ def erc_report(erc_before: Counter, erc_after: Counter, standalone: str) -> dict
 
 
 def _check_netlist_follows(tree: sheet_tree.SheetTree, expected: dict[Path, Fields], blocks: list[tuple[str, Fields]]) -> None:
-    """Every sheet instance of the staged netlist shows a title block some file of that name has (after the
-    edit), and every edited sheet shows exactly the asked block."""
+    """Every sheet instance of the staged netlist shows exactly the block its own file holds after the
+    edit. Instances are matched by path (``tree.uses`` against the netlist's tstamps), never by file
+    name: two files a/x and b/x share the netlist's ``source`` (issue 183, former issue 179 point 2)."""
     after: dict[Path, Fields] = {}
     for file in tree.files:
         key = file.resolve()
         after[key] = expected[key] if key in expected else read_fields(write_layer.load(file), tree.rel(file))
-    by_name: dict[str, list[Fields]] = {}
-    for key, fields in after.items():
-        by_name.setdefault(key.name, []).append(fields)
-    shown: dict[str, list[Fields]] = {}
-    for source, fields in blocks:
-        shown.setdefault(source, []).append(fields)
-        if fields not in by_name.get(source, []):
+    by_path: dict[tuple[str, ...] | None, Path] = {}
+    for file, path in tree.uses:
+        key = sheet_tree.path_key(path)
+        by_path[None if key is None else key[1:]] = file.resolve()  # the netlist leaves the root's uuid out
+    shown: dict[tuple[str, ...] | None, Fields] = {}
+    for stamps, fields in blocks:
+        shown[sheet_tree.path_key(stamps)] = fields
+    if None in by_path or len(by_path) != len(tree.uses) or shown.keys() != by_path.keys() or len(shown) != len(blocks):
+        raise SheetAuthoringError(
+            "write_not_verified",
+            "check netlist_follows_edit: the sheet instances of kicad-cli's netlist of the result do not match the sheet tree one to one; nothing was written",
+            check="netlist_follows_edit")
+    for key, file in by_path.items():
+        if shown[key] != after[file]:
             raise SheetAuthoringError(
                 "write_not_verified",
-                f"check netlist_follows_edit: kicad-cli's netlist of the result shows a title block for {source} that no sheet file of that name holds: "
-                f"{fields!r}; nothing was written", check="netlist_follows_edit", netlist_title_block=fields)
-    for key, fields in expected.items():
-        if fields not in shown.get(key.name, []):
-            raise SheetAuthoringError(
-                "write_not_verified",
-                f"check netlist_follows_edit: kicad-cli's netlist of the result does not show the asked title block for {tree.rel(key)}: "
-                f"asked {fields!r}, netlist has {shown.get(key.name, [])!r}; nothing was written", check="netlist_follows_edit")
+                f"check netlist_follows_edit: kicad-cli's netlist of the result shows another title block for an instance of {tree.rel(file)}: "
+                f"file holds {after[file]!r}, netlist has {shown[key]!r}; nothing was written", check="netlist_follows_edit",
+                netlist_title_block=shown[key])
 
 
 # --------------------------------------------------------------------------- the call
