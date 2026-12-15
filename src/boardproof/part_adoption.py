@@ -202,8 +202,8 @@ def _pin_pad_comparison(symbol: SExp, footprint: SExp) -> dict:
     """Compare the symbol's pin numbers with the footprint's pad numbers, read from the raw
     ``(pin ...)`` and ``(pad ...)`` nodes. A pad number that several pads share (stacked pads) and a
     pin number that several pins share are one number. Unmatched pads that cannot carry a signal
-    (non-plated holes, unnumbered pads, shield and mounting names) are listed as mechanical, not as
-    errors. ``verdict``: ``match``, ``match_with_mechanical_pads`` or ``mismatch`` (a pin without a
+    (non-plated holes, unnumbered pads) and plated pads with a shield or mounting name are listed as
+    mechanical, not as errors; a named plated pad may still carry a signal or ground (confirm warns). ``verdict``: ``match``, ``match_with_mechanical_pads`` or ``mismatch`` (a pin without a
     pad or a numbered pad without a pin)."""
     pins: dict[str, dict] = {}
     for rec in _pin_records(symbol):
@@ -1281,6 +1281,12 @@ def _verify(state: dict, render: Callable[[Path, Path, str], dict]) -> dict:
                 "footprint pads with no symbol pin (they cannot be connected): "
                 + ", ".join(p["number"] for p in comparison["pads_without_pin"])
             )
+        elif named := [p["number"] for p in comparison["mechanical_pads"] if p["kind"] == "shield_or_mounting_pad"]:
+            # only the name says mechanical; these pads are plated and may carry a signal or ground
+            pin_pad_status, pin_pad_detail = "warn", (
+                "plated pads with no symbol pin, treated as mechanical by their shield or mounting name only "
+                "(check the datasheet): " + ", ".join(named)
+            )
         else:
             pin_pad_status, pin_pad_detail = "pass", f"verdict {comparison['verdict']}"
         checks.append({"check": "pin_pad_numbers", "status": pin_pad_status, "detail": pin_pad_detail})
@@ -1378,6 +1384,19 @@ def confirm_adopt_parts(
         warning = (
             f" PIN/PAD WARNING: {', '.join(warned)} have footprint pads with no symbol pin (check pin_pad_numbers, "
             "pin_pad_check.pads_without_pin): those pads cannot be connected. Tell the user."
+        )
+    named = {
+        str(p["lcsc_id"]): [
+            m["number"] for m in p["pin_pad_check"]["mechanical_pads"] if m["kind"] == "shield_or_mounting_pad"
+        ]
+        for p in built["parts"]
+    }
+    named = {k: v for k, v in named.items() if v}
+    if named:
+        warning = (warning or " PIN/PAD WARNING:") + (
+            " " + "; ".join(f"{k}: {', '.join(v)}" for k, v in named.items())
+            + " are plated pads with no symbol pin that count as mechanical by shield or mounting name only "
+            "(check the datasheet). Tell the user."
         )
     return {
         **built,

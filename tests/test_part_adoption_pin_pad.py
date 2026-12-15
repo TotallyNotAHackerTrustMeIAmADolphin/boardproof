@@ -353,3 +353,30 @@ def test_the_skill_tells_the_agent_to_show_the_list_before_confirming() -> None:
     assert "Show the user every entry of `pin_pad_check.pads_without_pin`" in skill
     assert "before `confirm_adopt_parts`" in skill
     assert "report `pin_pad_verdict: mismatch` after it" in skill
+
+
+@needs_cli
+def test_confirm_warns_on_a_plated_shield_named_pad_without_a_pin(project: Path, tmp_path: Path) -> None:
+    # issue 185 (former 175, item 1): a plated MP1 may be a signal or ground pad; never a silent pass
+    part = _part_assets(tmp_path, "C100")
+    _add_pad(part, "MP1", "smd")
+    proposed = _propose(project, [part], tmp_path / "rev")
+    result = pa.confirm_adopt_parts(project, proposed["revision_token"])
+    assert result["status"] == "adopted", result
+    check = next(c for c in result["parts"][0]["checks"] if c["check"] == "pin_pad_numbers")
+    assert check["status"] == "warn" and "MP1" in check["detail"], check
+    assert result["pin_pad_verdict"] == "match_with_mechanical_pads"
+    assert "PIN/PAD WARNING: C100" in result["note"] and "MP1" in result["note"], result["note"]
+    assert "shield or mounting name only" in result["note"]
+
+
+@needs_cli
+def test_confirm_does_not_warn_on_a_non_plated_sh_hole(project: Path, tmp_path: Path) -> None:
+    part = _part_assets(tmp_path, "C100")
+    _add_pad(part, "SH", "np_thru_hole")
+    proposed = _propose(project, [part], tmp_path / "rev")
+    result = pa.confirm_adopt_parts(project, proposed["revision_token"])
+    assert result["status"] == "adopted", result
+    check = next(c for c in result["parts"][0]["checks"] if c["check"] == "pin_pad_numbers")
+    assert check["status"] == "pass", check
+    assert "PIN/PAD" not in result["note"]
