@@ -805,8 +805,12 @@ def _verify_schematic_write(path: Path, written: Path, added_refs: set[str], exp
             got = comps[0]["fields"].get(name)
             if "${" in value or (got or "") == (value if value != "~" else ""):
                 continue
+            from boardproof import sheet_editing
+
+            cause = sheet_editing._cause(name, value, got)  # the same cause classes as set_properties
             mismatches.append({"file": path.name, "check": "netlist_follows_fields", "expected": f"{ref} field {name} = {value!r}",
-                               "actual": "no such field" if got is None else repr(got)})
+                               "actual": ("no such field" if got is None else repr(got))
+                               + ("" if cause == "elsewhere" else f" (likely cause: {sheet_editing._CAUSES[cause]})")})
     net_of = {node: i for i, net in enumerate(after["nets"]) for node in net}
     for net in before["nets"]:
         landed = {net_of.get(node) for node in net}
@@ -1168,6 +1172,33 @@ def _apply_library_fields(root: Any, overrides: list[dict], old_uuids: set[str])
     for ref in conflicting:
         expected.pop(ref, None)
     return expected
+
+
+def _duplicate_reference_refusal(path: Path, specs: list[dict]) -> dict | None:
+    """Refuse (``duplicate_reference``, former issue 170) a spec whose annotated reference and unit is already placed on
+    this sheet or appears twice in this call. Unannotated references (``?``) and another unit of a placed reference are no duplicates. Only this sheet is read:
+    a reference on another sheet of the project is not looked for here (fix_annotation reports it)."""
+    from boardproof import sheet_authoring, sheet_editing
+
+    try:
+        root = write_layer.load(path)
+    except Exception:  # noqa: BLE001 - the write path reports an unreadable sheet itself
+        return None
+    held = {(sheet_editing._ref(n), _unit_of(n)) for n in root.children
+            if not n.is_atom and n.name == "symbol" and n.find_children("lib_id")}
+    clash = []
+    for s in specs:
+        key = (s["ref"], s.get("unit", 1))
+        if s["ref"].endswith("?"):
+            continue
+        if key in held:
+            clash.append(f"{key[0]} unit {key[1]}")
+        held.add(key)
+    if not clash:
+        return None
+    return sheet_authoring.refusal(sheet_authoring.SheetAuthoringError(
+        "duplicate_reference", f"{', '.join(clash)} already on the sheet or earlier in this call: a second symbol with the same reference and unit would be a "
+        "duplicate reference; use another reference, or the next unit of the part; nothing was written"))
 
 
 def _unit_of(node: Any) -> int:
@@ -1670,6 +1701,8 @@ def build(mcp: MCPServer) -> list[str]:
         add_symbols and add_labels always hide a # Reference, and set_properties shows one afterwards. Existing symbols
         are not touched.
 
+        A spec whose ref (not ending in ?) and unit are already on the sheet is refused as duplicate_reference, nothing written.
+
         Library fields (issue 162): like a symbol placed by hand in KiCad, each new instance takes over every
         field of its library symbol -- Footprint, Datasheet, Description, LCSC and any custom field -- with the
         library's hidden state, and the library's Value unless the spec gives `value`. A field the library
@@ -1769,6 +1802,8 @@ def build(mcp: MCPServer) -> list[str]:
             return refused
         _ensure_kicad_symbol_dir_set()
         if (refused := _old_format_refusal(path)) is not None:
+            return refused
+        if (refused := _duplicate_reference_refusal(path, specs)) is not None:
             return refused
         lib_ids = [spec.get("lib_id") for spec in specs]
         libs = symbol_libs.resolve_symbol_libraries(path, lib_ids)
@@ -3709,7 +3744,7 @@ def build(mcp: MCPServer) -> list[str]:
         pin that has no number). library_fields (default false, issue 162): true also takes over every field
         of the new library symbol like KiCad's Change Symbol with fields updated (Footprint, Datasheet,
         Description, LCSC and any custom field, with the library's hidden state; Reference and Value are
-        never touched, a field only the old symbol has stays; ki_keywords and ki_fp_filters stay in the library symbol, as in
+        never touched, a field only the old symbol has stays, an empty library text never replaces a filled field; ki_keywords and ki_fp_filters stay in the library symbol, as in
         KiCad (issue 342)); the default keeps the symbol's own field
         texts, so a Footprint you assigned survives. The netlist after the change must carry the adopted
         fields, else the call is refused as a failed write check and the sheet stays unchanged; library_fields_taken in the result lists them per symbol. A part with several units placed on the sheet is refused

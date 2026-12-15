@@ -49,7 +49,25 @@ def _root(tmp_path) -> Path:
 def _place(tools, sch: Path, *items: tuple[str, str, float, float, dict]) -> None:
     for lib, ref, x, y, extra in items:
         result = tools["add_symbols"](str(sch), [{"lib_id": lib, "x": x, "y": y, "ref": ref, **extra}])
+        if result.get("code") == "duplicate_reference":  # add_symbols refuses it: the faulty sheet is made through the write layer
+            result = tools["add_symbols"](str(sch), [{"lib_id": lib, "x": x, "y": y, "ref": "DUPTMP1", **extra}])
+            _rename(sch, "DUPTMP1", ref)
         assert result["status"] == "ok", result
+
+
+def _rename(sch: Path, old: str, new: str) -> None:
+    """Every Reference property and instance reference reading ``old`` now reads ``new``."""
+    tree = write_layer.load(sch)
+    stack = [tree]
+    while stack:
+        node = stack.pop()
+        if node.is_atom:
+            continue
+        if (node.name == "reference" or (node.name == "property" and node.get_string(0) == "Reference")) \
+                and node.get_string(1 if node.name == "property" else 0) == old:
+            write_layer.set_string(node, 1 if node.name == "property" else 0, new)
+        stack.extend(node.children)
+    write_layer.save(tree, sch)
 
 
 def _erc_types(sch: Path) -> set[str]:

@@ -344,11 +344,10 @@ def test_a_wire_joining_two_nets_passes_the_netlist_check(sch_tools, kicad_demo)
 
 # ------------------------------------------------- the netlist check's own branches (round 1)
 
-def test_add_symbols_with_a_duplicate_reference_is_refused_as_a_net_split(sch_tools, kicad_demo) -> None:
-    """The net branch of the netlist check, through the real tool and kicad-cli: a new part
-    that reuses C104 (already on complex_hierarchy) merges its pins into C104's, and the
-    netlist after holds 54 nets where it held 52. Every net before must lie within one net
-    after, so the write is refused and the sheet stays byte-identical."""
+def test_add_symbols_with_a_duplicate_reference_is_refused_before_any_write(sch_tools, kicad_demo) -> None:
+    """A new part that reuses C104 (already on complex_hierarchy) is refused as duplicate_reference before the write
+    (issue 183, former issue 170); before that refusal the netlist check caught it as a net split (52 -> 54 nets),
+    a branch the _verify_with_netlists tests below still pin. Every file stays byte-identical."""
     project = kicad_demo("complex_hierarchy")
     sheet = project / "complex_hierarchy.kicad_sch"
     before = {p.name: p.read_bytes() for p in project.iterdir() if p.is_file()}
@@ -356,10 +355,8 @@ def test_add_symbols_with_a_duplicate_reference_is_refused_as_a_net_split(sch_to
 
     result = sch_tools["add_symbols"](str(sheet), parts)
 
-    _assert_not_verified(result, project, before)
-    assert (result["netlist_check"]["before"]["nets"], result["netlist_check"]["after"]["nets"]) == (52, 54)
-    assert {m["actual"] for m in result["mismatches"]["items"]} == {"split or pin lost"}
-    assert all(m["expected"].startswith("one net holding ") for m in result["mismatches"]["items"])
+    assert result["ok"] is False and result["code"] == "duplicate_reference" and "C104" in result["reason"], result
+    assert {p.name: p.read_bytes() for p in project.iterdir() if p.is_file()} == before
 
 
 def _verify_with_netlists(sheet: Path, monkeypatch, before: dict, after: dict, added: set[str]) -> dict:

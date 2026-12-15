@@ -274,15 +274,15 @@ def test_apply_mirrors_never_touches_a_symbol_that_was_already_on_the_sheet(tool
     assert [c for c in root.children if not c.is_atom and c.name == "symbol" and c.find_children("mirror")]
 
 
-def test_a_second_call_placing_the_same_reference_and_unit_mirrored_checks_only_the_new_symbol(tools, sch):
-    """Issue 183 (former 146 item 1): the mirror self-check skips symbols that were on the sheet before the call (old_uuids)."""
+def test_a_second_call_placing_a_new_reference_mirrored_checks_only_the_new_symbol(tools, sch):
+    """Issue 183 (former 146 item 1): the mirror self-check skips symbols that were on the sheet before the call (old_uuids).
+    The same reference and unit again is a duplicate_reference now (former 170), so the second symbol has its own reference."""
     assert tools["add_symbols"](str(sch), [_spec("J1")])["status"] == "ok"
-    res = tools["add_symbols"](str(sch), [_spec("J1", x=150.0, mirror="y")])
+    res = tools["add_symbols"](str(sch), [_spec("J2", x=150.0, mirror="y")])
     assert res["status"] == "ok", res
-    j1 = [c for c in write_layer.load(sch).children
-          if not c.is_atom and c.name == "symbol" and c.find_children("lib_id") and sheet_editing._ref(c) == "J1"]
-    mirrors = [str(c.find_children("mirror")[0].children[0].value) if c.find_children("mirror") else "" for c in j1]
-    assert mirrors == ["", "y"]  # file order: the old symbol first, still unmirrored
+    mirrors = {sheet_editing._ref(c): (str(c.find_children("mirror")[0].children[0].value) if c.find_children("mirror") else "")
+               for c in write_layer.load(sch).children if not c.is_atom and c.name == "symbol" and c.find_children("lib_id")}
+    assert mirrors == {"J1": "", "J2": "y"}
 
 
 def test_pins_of_units_with_mixed_mirrors_land_on_their_labels_in_the_netlist(tools, sch):

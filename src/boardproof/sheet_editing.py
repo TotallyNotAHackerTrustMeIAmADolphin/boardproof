@@ -1894,7 +1894,7 @@ def replace_symbols(path: str, replacements: Any, root_sch: str | None, *, allow
             outcome.changed.add(uid)
             fields_taken: dict[str, str] = {}
             if spec.get("library_fields"):  # issue 162: adopt every field of the new library symbol (never Reference or Value)
-                fields_taken = take_library_fields(node, entry)
+                fields_taken = take_library_fields(node, entry, keep_filled=True)
                 taken_expected.append({"uuid": uid, "set": {n: ("" if v == "~" else v) for n, v in fields_taken.items()}, "remove": []})
 
             for o in unmapped:
@@ -2105,28 +2105,40 @@ def library_hidden(prop: SExp) -> bool:
 LIBRARY_ONLY_FIELDS = ("ki_keywords", "ki_fp_filters")
 
 
-def library_fields(entry: SExp) -> list[tuple[str, str, bool]]:
-    """``(name, value, hidden)`` of every property of an embedded library symbol except Reference, Value and the
-    library-only ki_keywords and ki_fp_filters, in file order."""
-    return [(p.get_string(0), p.get_string(1) or "", library_hidden(p)) for p in _kids(entry, "property")
-            if p.get_string(0) not in ("Reference", "Value", *LIBRARY_ONLY_FIELDS)]
+def library_fields(entry: SExp) -> list[tuple[str, str, bool, tuple[float, float]]]:
+    """``(name, value, hidden, (x, y))`` of every property of an embedded library symbol except Reference, Value and the
+    library-only ki_keywords and ki_fp_filters, in file order; ``(x, y)`` is the raw library ``(at)`` (Y up), (0, 0) when it has none."""
+    out = []
+    for p in _kids(entry, "property"):
+        if p.get_string(0) in ("Reference", "Value", *LIBRARY_ONLY_FIELDS):
+            continue
+        at = p.find_children("at")
+        pos = (at[0].get_float(0), at[0].get_float(1)) if at and len(at[0].children) >= 2 else (0.0, 0.0)
+        out.append((p.get_string(0), p.get_string(1) or "", library_hidden(p), pos))
+    return out
 
 
-def take_library_fields(node: SExp, entry: SExp, skip: frozenset[str] = frozenset()) -> dict[str, str]:
+def take_library_fields(node: SExp, entry: SExp, skip: frozenset[str] = frozenset(), keep_filled: bool = False) -> dict[str, str]:
     """Copy every library field (Footprint, Datasheet, Description, LCSC and any custom one) from the embedded library
     symbol ``entry`` into the placed symbol ``node`` as KiCad does when it places a symbol (issue 162): the value and
     the hidden state of the library field; a field the instance lacks is added, one it has is overwritten; names in
-    ``skip`` are left alone; Reference and Value are never touched; ki_keywords and ki_fp_filters stay in the library
+    ``skip`` are left alone; with ``keep_filled`` an empty or ``~`` library text does not replace a filled field of the instance (replace_symbols: an
+    assigned Footprint survives a library that has none; a new symbol's placeholder fields are replaced as before); a field added is put at the library offset, rotated and mirrored like the symbol
+    (its text angle stays 0, not measured); Reference and Value are never touched; ki_keywords and ki_fp_filters stay in the library
     symbol, as in KiCad (issue 342); a field the library lacks is neither added nor
     removed. Returns name -> value of the fields written."""
     done: dict[str, str] = {}
-    for name, value, hidden in library_fields(entry):
+    _x, _y, rot = _at(node)
+    for name, value, hidden, (lx, ly) in library_fields(entry):
         if name in skip:
             continue
         prop = _property(node, name)
         if prop is None:
-            _new_property(node, name, value, hidden)
+            _new_property(node, name, value, hidden, place(lx, ly, rot, _mirror(node)))
         else:
+            # "~" counts as empty: older sheet files read it as empty (_CAUSES["tilde"]), and standard libraries use it
+            if keep_filled and value in ("", "~") and (prop.get_string(1) or "") not in ("", "~"):
+                continue
             if (prop.get_string(1) or "") != value:
                 write_layer.set_string(prop, 1, value)
             if _hidden(prop) != hidden:
@@ -2135,9 +2147,10 @@ def take_library_fields(node: SExp, entry: SExp, skip: frozenset[str] = frozense
     return done
 
 
-def _new_property(symbol: SExp, name: str, value: str, hidden: bool) -> SExp:
-    """A property node at the own ``(at)`` of the symbol with the usual font, after its last property."""
+def _new_property(symbol: SExp, name: str, value: str, hidden: bool, offset: tuple[float, float] = (0.0, 0.0)) -> SExp:
+    """A property node at the own ``(at)`` of the symbol (plus ``offset`` on the sheet) with the usual font, after its last property."""
     x, y, _angle = _at(symbol)
+    x, y = x + offset[0], y + offset[1]
     prop = SExp.list("property", write_layer.string(name), write_layer.string(value),
                      SExp.list("at", write_layer.number(_r(x)), write_layer.number(_r(y)), write_layer.number(0)),
                      SExp.list("effects", SExp.list("font", SExp.list("size", write_layer.number(1.27), write_layer.number(1.27)))))

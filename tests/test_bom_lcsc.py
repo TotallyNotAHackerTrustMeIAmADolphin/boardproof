@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from boardproof import bom_lcsc
+from boardproof import bom_lcsc, write_layer
 from boardproof.sourcing.models import PartResult
 from tests import _kicad_faults as _faults
 from tests import test_check_symbol_fields as _check
@@ -222,8 +222,15 @@ def test_a_multi_unit_part_is_one_line_and_disagreeing_units_are_named(project, 
 
 def _two_units(project, tools, unit2: int, props_by_uuid_order):
     spec = {"lib_id": "Amplifier_Operational:LM324", "ref": "U9", "value": "LM324", "y": 40.0}
-    placed = tools["add_symbols"](str(project), [{**spec, "x": 150.0, "unit": 1}, {**spec, "x": 190.0, "unit": unit2}])
+    placed = tools["add_symbols"](str(project), [{**spec, "x": 150.0, "unit": 1}, {**spec, "x": 190.0, "unit": 2}])
     assert placed["status"] == "ok", placed
+    if unit2 == 1:  # add_symbols refuses a duplicate unit, so the faulty sheet is made through the write layer
+        root = write_layer.load(project)
+        second = [n for n in root.children if not n.is_atom and n.name == "symbol" and n.find_children("unit")
+                  and n.find_children("unit")[0].get_float(0) == 2]
+        assert len(second) == 1
+        write_layer.set_number(second[0].find_children("unit")[0], 0, 1)
+        write_layer.save(root, project)
     real = bom_lcsc.field_check._props
     seen: list[dict] = []
 
