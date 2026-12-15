@@ -215,7 +215,8 @@ def test_a_refusal_names_its_code_and_writes_nothing(sheet, tools, items, code):
 
 
 @pytest.mark.parametrize("tag", ["label", "global_label"])
-@pytest.mark.parametrize("text", ["A\nB", "A\rB", "A\tB", "A\x0bB", "A\x85B", "A B", "A B", "A\x7fB"])
+@pytest.mark.parametrize("text", ["A\nB", "A\rB", "A\tB", "A\x0bB", "A\x85B", "A B", "A B", "A\x7fB",
+                                  *[f"A{c}B" for c in ["\u200b", "\ufeff", "\u200e", "\u200f", "\u2060"]]])
 def test_a_line_break_or_tab_in_a_label_is_refused_when_picked_by_uuid_alone(sheet, tools, tag, text):
     before = _bytes(sheet)
     result = tools["set_text"](str(sheet), [{"uuid": _uuid_of(sheet, tag, "NETA" if tag == "label" else "GLOB"), "text": text}],
@@ -405,7 +406,7 @@ def test_the_connectivity_guard_fires_even_when_the_netlist_sees_no_rename(sheet
 
 
 @pytest.mark.parametrize("kind", ["label", "global", "hier"])
-@pytest.mark.parametrize("brk", sorted(sheet_authoring.LABEL_BREAKS))
+@pytest.mark.parametrize("brk", [*sorted(sheet_authoring.LABEL_BREAKS), *["\u200b", "\ufeff", "\u200e", "\u200f", "\u2060"]])
 def test_add_labels_refuses_a_line_break_or_separator(sheet, tools, kind, brk):
     before = _bytes(sheet)
     result = tools["add_labels"](str(sheet), [

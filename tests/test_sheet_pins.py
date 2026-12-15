@@ -169,7 +169,7 @@ def test_need_b_four_outputs_create_four_labels_and_leave_the_child_symbols_and_
     assert sheet_tree.netlist_disagreement(sheet_tree.walk(root), [c["ref"] for c in sheet_tree.netlist_components(root)]) == []
 
 
-@pytest.mark.parametrize("brk", ["\x7f", "\x85", " ", " "])
+@pytest.mark.parametrize("brk", ["\x7f", "\x85", " ", " ", *["\u200b", "\ufeff", "\u200e", "\u200f", "\u2060"]])
 def test_a_pin_name_with_a_line_separator_or_del_is_refused(root, tools, brk):
     # the name becomes a hierarchical label in the child; kicad-cli keeps these verbatim, an invisible distinct net
     before = {p: p.read_bytes() for p in root.parent.iterdir() if p.is_file()}

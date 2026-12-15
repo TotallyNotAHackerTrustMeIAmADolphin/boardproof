@@ -195,6 +195,9 @@ def test_unknown_automatic_and_malformed_requests_refuse(root, tools):
     _refuses(tools["rename_net"](str(root), [{"old": "/NOPE", "new": "X"}]), "not_found", before, root)
     _refuses(tools["rename_net"](str(root), [{"old": "unconnected-(R2-Pad2)", "new": "X"}]), "net_not_named", before, root)
     _refuses(tools["rename_net"](str(root), [{"old": "/Nope/SDA", "new": "X"}]), "not_found", before, root)
+    for bad in ("A\u200bB", "A\ufeffB", "A\u2060B"):
+        result = tools["rename_net"](str(root), [{"old": "GL", "new": bad}])
+        assert result["ok"] is False and result["code"] == "invalid_spec" and "format character" in result["reason"], (bad, result)
     for bad in ("A/B", "D[0..3]", " X", "X\n", ""):
         result = tools["rename_net"](str(root), [{"old": "GL", "new": bad}])
         assert result["ok"] is False and result["code"] in ("invalid_spec", "bus_name_unsupported"), (bad, result)

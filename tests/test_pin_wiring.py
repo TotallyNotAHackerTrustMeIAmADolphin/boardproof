@@ -312,7 +312,7 @@ def test_net_label_names_the_net(tmp_path, tools):
     assert clash["code"] == "connectivity_changed" and any(c["type"] == "merged" for c in clash["connectivity"]["changes"]["items"]), clash
 
 
-@pytest.mark.parametrize("brk", sorted(sheet_authoring.LABEL_BREAKS))
+@pytest.mark.parametrize("brk", [*sorted(sheet_authoring.LABEL_BREAKS), *["\u200b", "\ufeff", "\u200e", "\u200f", "\u2060"]])  # Cf: kicad-cli keeps them verbatim
 def test_a_net_label_with_a_line_break_or_separator_is_refused(tmp_path, tools, brk):
     # measured: kicad-cli keeps U+2028, U+2029, U+0085 and DEL verbatim in the net name, an invisible distinct net
     sch = _project(tmp_path, tools, [_r("R1", 50.8, 50.8), _r("R2", 76.2, 50.8)])

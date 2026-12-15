@@ -24,6 +24,7 @@ from __future__ import annotations
 import copy
 import shutil
 import tempfile
+import unicodedata
 import uuid
 from collections import Counter
 from pathlib import Path
@@ -37,9 +38,17 @@ SCHEMATIC_VERSION = 20260306  # what KiCad 10.0 writes; measured with `kicad-cli
 GENERATOR = "eeschema"
 GENERATOR_VERSION = "10.0"
 GRID = 1.27  # KiCad's default connection grid, in mm
-# characters no label text may hold: every line break, tab, DEL and the Unicode line separators. Measured
-# (kicad-cli 10.0.7 netlist): U+2028, U+2029, U+0085 and DEL stay verbatim in the net name, an invisible distinct net
+# characters no label text may hold: every line break, tab, DEL, the Unicode line separators and every Unicode format
+# character (category Cf, see has_label_break). Measured (kicad-cli 10.0.7 netlist): U+2028, U+2029, U+0085, DEL and
+# the Cf characters U+200B, U+200E, U+200F, U+2060 and U+FEFF stay verbatim in the net name, an invisible distinct net
 LABEL_BREAKS = frozenset("\t\r\n\x0b\x0c\x1c\x1d\x1e\x1f\x7f\x85  ")
+
+
+def has_label_break(text: str) -> bool:
+    """True when text holds a LABEL_BREAKS member or a Unicode format character (category Cf)."""
+    return any(ch in LABEL_BREAKS or unicodedata.category(ch) == "Cf" for ch in text)
+
+
 PIN_DIRECTIONS = ("input", "output", "bidirectional", "passive")
 SIDES = ("left", "right", "top", "bottom")
 DEFAULT_SIDE = {"input": "left", "output": "right", "bidirectional": "left", "passive": "left"}
@@ -147,7 +156,7 @@ def _number(spec: dict, key: str, where: str, *, required: bool = True, default:
 def _name(value: Any, where: str) -> str:
     if not isinstance(value, str) or not value or value != value.strip():
         raise SheetAuthoringError("invalid_spec", f"{where} must be a non-empty string without leading or trailing space, got {value!r}")
-    if any(ord(c) < 0x20 or c in LABEL_BREAKS for c in value) or len(value) > 255:
+    if any(ord(c) < 0x20 for c in value) or has_label_break(value) or len(value) > 255:
         raise SheetAuthoringError("invalid_spec", f"{where} holds a control character (a line break among them) or is over 255 characters: {value!r}")
     return value
 

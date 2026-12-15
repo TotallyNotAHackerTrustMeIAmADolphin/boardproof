@@ -1991,8 +1991,8 @@ def build(mcp: MCPServer) -> list[str]:
         from boardproof import sheet_authoring
 
         for i, spec in enumerate(specs):
-            if spec.get("kind") in ("label", "global", "hier") and any(ch in sheet_authoring.LABEL_BREAKS for ch in str(spec.get("text", ""))):
-                return _incomplete(f"specs[{i}].text holds a line break, tab, line separator or DEL; a label is one line without them; nothing was written")
+            if spec.get("kind") in ("label", "global", "hier") and sheet_authoring.has_label_break(str(spec.get("text", ""))):
+                return _incomplete(f"specs[{i}].text holds a line break, tab, line separator, DEL or Unicode format character; a label is one line without them; nothing was written")
             if "justify" not in spec:
                 continue
             if spec.get("kind") not in ("label", "global", "hier"):
@@ -2857,7 +2857,7 @@ def build(mcp: MCPServer) -> list[str]:
         (its current text, exact); `point` [x, y] (mm) tells apart several objects of the same kind and
         text. More than one match is refused (ambiguous, candidates listed with uuid and position), none is
         refused (not_found), and so is an object picked twice, an unknown key or kind, a text that is not a
-        string or holds a control character, and a line break or tab in a label, however the label is picked
+        string or holds a control character, and a line break, tab, Unicode line separator, DEL or invisible format character (zero-width space, BOM, direction marks) in a label, however the label is picked
         (invalid_spec; empty_text for an empty or blank text). Free text may hold several lines; a label is one
         line. Leading or trailing whitespace in a label is written and listed as a label_whitespace warning.
 

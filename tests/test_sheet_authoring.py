@@ -294,7 +294,7 @@ def test_a_label_the_child_already_has_is_reused_not_duplicated(blank):
         ({"pins": [{"name": "A", "direction": "input"}, {"name": "A", "direction": "output"}]}, "invalid_spec", "twice"),
         ({"pins": [{"name": "A\nB", "direction": "input"}]}, "invalid_spec", "control character"),
         *[({"pins": [{"name": f"A{brk}B", "direction": "input"}]}, "invalid_spec", "control character")
-          for brk in ("\x7f", "\x85", " ", " ")],
+          for brk in ("\x7f", "\x85", " ", " ", *["\u200b", "\ufeff", "\u200e", "\u200f", "\u2060"])],
         ({"pins": [{"name": "A", "direction": "input", "side": "middle"}]}, "invalid_spec", "side"),
         ({"pins": [{"name": "A", "direction": "input", "offset": 1.0}]}, "invalid_spec", "multiple of 1.27"),
         ({"height": 15.24, "pins": [{"name": "A", "direction": "input", "offset": 99.06}]}, "invalid_spec", "strictly inside"),
