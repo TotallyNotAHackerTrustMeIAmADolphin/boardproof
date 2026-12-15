@@ -120,7 +120,7 @@ def _forms(path: str) -> list[str]:
 
 
 def _detoken(text: str, dirs: list[str], forward: bool) -> str:
-    """forward: replace each directory by its token; else the token by the directory (backslash form)."""
+    """forward: replace each directory by its token; else the token is replaced by the directory as given (native form); text after it stays as stored."""
     if forward:
         for i, d in enumerate(dirs):
             for form in _forms(d):

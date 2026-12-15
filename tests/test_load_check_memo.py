@@ -150,19 +150,20 @@ def test_the_key_names_the_executable_size_and_mtime(tmp_path: Path) -> None:
     assert wl._load_check_key("sch", plain, cli) != base
 
 
-def test_the_autouse_fixture_clears_the_memo(request) -> None:
-    """Issue 176. Mutant M9: the autouse fixture in tests/conftest.py without ``clear_load_check_memo()``.
-    The fixture's own generator is run here after the memo was filled: it must leave the memo empty (every
-    other memo test clears the memo itself, so removing the call showed nothing before)."""
-    name = "_write_layer_load_memo_is_per_test"
-    defs = request._fixturemanager.getfixturedefs(name, request.node)
-    assert defs, "the autouse fixture is gone from tests/conftest.py"
-    assert name in request.fixturenames or any(d.argname == name for d in defs)
+def test_the_memo_fixture_is_autouse(request) -> None:
+    """Issue 186 (former 177, item 1): the fixture in tests/conftest.py must be autouse. This test never asks
+    for it, so it is in ``request.fixturenames`` only when autouse (public API, no pytest internals)."""
+    assert "_write_layer_load_memo_is_per_test" in request.fixturenames
+
+
+def test_a_memo_fill_left_for_the_next_test() -> None:
+    """First of a pair: leaves an entry in the memo and does not clear it. The pair guards the clear only in a
+    serial run (under xdist ``--dist load`` the two may land on different workers); the fixturenames test
+    above guards autouse always."""
     wl._remember_load_ok(("leftover", 1))
     assert wl._load_check_memo_size() >= 1
-    gen = defs[-1].func()
-    next(gen)
-    try:
-        assert wl._load_check_memo_size() == 0
-    finally:
-        gen.close()
+
+
+def test_the_next_test_starts_with_an_empty_memo() -> None:
+    """Second of the pair (Mutant M9: the fixture without ``clear_load_check_memo()``): no explicit clear here."""
+    assert wl._load_check_memo_size() == 0

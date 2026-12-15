@@ -8,6 +8,7 @@ test replays the real ``kicad-cli sch upgrade`` and compares with a fresh run.
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -30,6 +31,7 @@ class FakeCli:
         self.extra_file: str | None = None
         self.drop: str | None = None
         self.noise = 0
+        self.slash = False
 
     def __call__(self, argv, **kw):
         argv = [str(a) for a in argv]
@@ -49,7 +51,7 @@ class FakeCli:
             (target.parent / self.extra_file).write_bytes(b"side effect of " + str(target.parent).encode())
         if self.drop:
             (target.parent / self.drop).unlink()
-        return subprocess.CompletedProcess(argv, 1 if b"BROKEN" in data else 0, f"upgraded {target} n{self.noise}\n", "")
+        return subprocess.CompletedProcess(argv, 1 if b"BROKEN" in data else 0, f"upgraded {target.as_posix() if self.slash else target} n{self.noise}\n", "")
 
     def upgrades(self) -> int:
         return sum(1 for c in self.calls if "upgrade" in c)
@@ -93,6 +95,19 @@ def test_the_same_project_in_another_directory_is_replayed_exactly(fake, tmp_pat
     assert second.stdout == f"upgraded {b} n1\n", "the path in the output is the new directory's"
     assert b.read_bytes() == a.read_bytes() == b"(kicad_sch)(upgraded)"
     assert rp._stats["hit"] == 1
+
+
+@pytest.mark.skipif(os.sep != "\\", reason="the native form differs from the slash form only on Windows")
+def test_a_replayed_forward_slash_path_comes_back_in_native_backslash_form(fake, tmp_path) -> None:
+    """Issue 186 (former 177, item 2): pinned, not endorsed. A real run printed ``C:/.../a/s``; its replay in
+    another directory prints that directory in native backslash form, while the part after it keeps the stored slash."""
+    fake.slash = True
+    a = _project(tmp_path / "a", "s.kicad_sch")
+    b = _project(tmp_path / "b", "s.kicad_sch")
+    assert _upgrade(a).stdout == f"upgraded {a.as_posix()} n1\n"
+    second = _upgrade(b)
+    assert fake.upgrades() == 1, "the second call must be a replay"
+    assert second.stdout == f"upgraded {b.parent}/s.kicad_sch n1\n", "directory native, the rest as stored"
 
 
 def test_a_changed_input_byte_misses(fake, tmp_path) -> None:
