@@ -120,7 +120,8 @@ def _erc_unchanged(sheet: se.Sheet, new: SExp):
                      for (t, s) in sorted(set(old) | set(now)) if old.get((t, s), 0) != now.get((t, s), 0)}
             raise SheetAuthoringError(
                 "write_not_verified", f"check erc_unchanged: kicad-cli's ERC of the project changed with the new text (before, after: {moved}); nothing was written",
-                check="erc_unchanged", changed=moved)
+                check="erc_unchanged", changed=moved,
+                **sheet_authoring.unresolved_variable_hint(old, now))
 
     return check
 

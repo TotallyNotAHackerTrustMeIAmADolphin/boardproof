@@ -413,7 +413,8 @@ def _locked(tree: sheet_tree.SheetTree, standalone: str, checked: list[dict], wa
                                   check="netlist_unchanged")
     if Counter(erc_before) != Counter(erc_after):
         raise SheetAuthoringError("write_not_verified", f"check erc_unchanged: kicad-cli's ERC of the result differs from before ({dict(erc_before)} -> {dict(erc_after)}); nothing was written",
-                                  check="erc_unchanged")
+                                  check="erc_unchanged",
+                                  **sheet_authoring.unresolved_variable_hint(erc_before, erc_after))
     result["connectivity"] = {"nets_before": len(nets_before), "nets_after": len(nets_after), "changed": False}
     result["erc"] = erc_report(erc_before, erc_after, standalone)
     if dry_run:

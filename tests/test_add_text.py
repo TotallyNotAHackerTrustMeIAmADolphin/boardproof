@@ -366,3 +366,29 @@ def test_there_is_no_connectivity_override(tools):
     import inspect
 
     assert "allow_connectivity_change" not in inspect.signature(tools["add_text"]).parameters
+
+
+def test_an_undefined_text_variable_is_refused_as_unresolved_variable_and_nothing_is_written(sheet, tools):
+    """Issue 183: ERC reports unresolved_variable for ${FOO}; the refusal names that cause."""
+    before = _bytes(sheet)
+    result = tools["add_text"](str(sheet), [{"text": "${FOO}", "x": 25.4, "y": 25.4}])
+    assert result["ok"] is False and result["code"] == "write_not_verified" and result["check"] == "erc_unchanged", result
+    assert result["hint"].startswith("unresolved_variable"), result
+    assert _bytes(sheet) == before
+
+
+def _plant_unresolved(sheet: Path, tools) -> None:
+    """A text already holding ${BAR}: written through add_text as BAR, then its string set via the write layer."""
+    uuid = tools["add_text"](str(sheet), [{"text": "BAR", "x": 25.4, "y": 38.1}])["added"][0]["uuid"]
+    root = write_layer.load(sheet)
+    node = next(c for c in root.children if not c.is_atom and c.name == "text" and sheet_editing._uuid(c) == uuid)
+    write_layer.set_string(node, 0, "${BAR}")
+    write_layer.save(root, sheet)
+
+
+def test_a_second_undefined_variable_is_named_even_when_one_was_there_before(sheet, tools):
+    _plant_unresolved(sheet, tools)
+    before = _bytes(sheet)
+    result = tools["add_text"](str(sheet), [{"text": "${FOO}", "x": 25.4, "y": 25.4}])
+    assert result["ok"] is False and result["hint"].startswith("unresolved_variable"), result
+    assert _bytes(sheet) == before

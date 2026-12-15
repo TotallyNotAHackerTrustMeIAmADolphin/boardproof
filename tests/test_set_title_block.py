@@ -585,3 +585,35 @@ def _description() -> str:
     mcp = MCPServer("test")
     schematic_toolset.build(mcp)
     return next(t.description for t in mcp._tool_manager.list_tools() if t.name == "set_title_block")  # type: ignore[attr-defined]
+
+
+def test_an_undefined_text_variable_is_refused_as_unresolved_variable_and_nothing_is_written(proj):
+    """Issue 183: ERC reports unresolved_variable for ${FOO}; the refusal names that cause."""
+    before = _snapshot(proj)
+    result = _set(proj / "demo.kicad_sch", [{"title": "${FOO}"}])
+    assert result["ok"] is False and result["code"] == "write_not_verified" and result["check"] == "erc_unchanged", result
+    assert "unresolved_variable" in result["reason"] and result["hint"].startswith("unresolved_variable"), result
+    assert _snapshot(proj) == before
+
+
+def test_a_second_undefined_variable_is_named_even_when_one_was_there_before(proj):
+    sch = proj / "demo.kicad_sch"
+    assert _set(sch, [{"comments": {"1": "BAR"}}])["ok"] is True
+    root = write_layer.load(sch)
+    tb = next(c for c in root.children if not c.is_atom and c.name == "title_block")
+    write_layer.set_string(tb.find_children("comment")[0], 1, "${BAR}")
+    write_layer.save(root, sch)
+    before = _snapshot(proj)
+    result = _set(sch, [{"title": "${FOO}"}])
+    assert result["ok"] is False and result["hint"].startswith("unresolved_variable"), result
+    assert _snapshot(proj) == before
+
+
+def test_title_inside_a_title_block_field_is_refused_as_unresolved_variable(proj):
+    """Measured with kicad-cli 10: ${TITLE} in a title block field is reported as unresolved_variable; nothing is written.
+    (A variable defined in the .kicad_pro is refused by netlist_follows_edit; not pinned: the ratchet forbids raw .kicad_pro writes in tests.)"""
+    sch = proj / "demo.kicad_sch"
+    before = _snapshot(proj)
+    got = _set(sch, [{"title": "Board", "comments": {"1": "${TITLE}"}}])
+    assert got["ok"] is False and got["check"] == "erc_unchanged" and got["hint"].startswith("unresolved_variable"), got
+    assert _snapshot(proj) == before

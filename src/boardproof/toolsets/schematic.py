@@ -3120,10 +3120,12 @@ def build(mcp: MCPServer) -> list[str]:
         kicad-cli's netlist of the project is read after the change and must show exactly the asked text on
         each edited sheet (a line break comes back as a line break) with the same nets as before, and the
         ERC violation counts of the project must be the same as before, or the call is refused with
-        write_not_verified (nothing written). Each written file is reloaded and compared before it replaces
+        write_not_verified (nothing written). A field holding a text variable (${...}) is refused and nothing is written: one the project does not define, and ${TITLE} inside a
+        title block field, because ERC reports unresolved_variable (named in hint); one the project defines, because kicad-cli's netlist
+        shows its value instead of the asked text (check netlist_follows_edit).
+        Each written file is reloaded and compared before it replaces
         the original; if one sheet fails, the sheets already written are restored. A title block has no
-        position, so the 1.27 mm grid does not apply and nothing on the sheet moves. The sheet's text
-        variables such as ${TITLE} are not expanded here: the text is stored as given.
+        position, so the 1.27 mm grid does not apply and nothing on the sheet moves.
 
         Returns sheets (per sheet: changed with field, from, to and action added, changed or removed;
         unchanged fields), count, connectivity (nets before and after), erc (violation counts before and
@@ -3211,7 +3213,9 @@ def build(mcp: MCPServer) -> list[str]:
         Checks before anything is written: kicad-cli's netlist of the project, read from a scratch copy
         before and after, must show no change (connectivity_changed otherwise; there is no override), and
         its ERC census of the project must be the same before and after, otherwise the call is refused
-        (write_not_verified, the sheet unchanged). Every other node of the sheet is checked against the
+        (write_not_verified, the sheet unchanged). A text holding a text variable the project does not define (such as ${FOO}) meets this refusal, because ERC reports
+        unresolved_variable (named in hint), and nothing is written; one the project defines (text_variables in the .kicad_pro) is written.
+        Every other node of the sheet is checked against the
         original, and the written file is reloaded and compared before it replaces the original. dry_run
         true computes and returns everything (would_add) and writes nothing. Works on a sheet that a parent
         sheet symbol uses (no instance data is touched). root_sch names the project's root sheet when

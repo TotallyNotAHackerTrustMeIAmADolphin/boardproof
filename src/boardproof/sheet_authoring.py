@@ -550,6 +550,16 @@ def erc_census(root: Path) -> Counter:
     return counts
 
 
+def unresolved_variable_hint(before: Counter, after: Counter) -> dict[str, str]:
+    """``{"hint": ...}`` when the ERC census (counts per ``(type, severity)``) gained an
+    unresolved_variable, else ``{}``: the cause of an erc_unchanged refusal of a text tool (issue 183)."""
+    def count(census: Counter) -> int:
+        return sum(n for (t, _), n in census.items() if t == "unresolved_variable")
+    if count(after) > count(before):
+        return {"hint": "unresolved_variable: the text holds a text variable (${...}) kicad-cli cannot resolve, such as one the project does not define; write the text without it"}
+    return {}
+
+
 def netlist_sheet_names(root: Path) -> list[str]:
     """The sheet names kicad-cli's netlist export lists, from ``(design (sheet (name ...)))``."""
 
