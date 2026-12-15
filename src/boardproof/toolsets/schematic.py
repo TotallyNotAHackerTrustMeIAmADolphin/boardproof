@@ -4025,8 +4025,8 @@ def build(mcp: MCPServer) -> list[str]:
         sheet file (checked, symbols_with_gaps and symbols: reference, uuid, unit, lib_id, uses, gaps, each
         {field, problem, value}); a sheet file used twice is listed once, reports the reference of its first
         use and lists the references of every use under use_references; a multi-unit part is checked per placed unit and each
-        entry names part_units (the netlist reads unit 1's copy when it holds a value; see
-        multi_unit_note), so fill the field on every unit. Totals:
+        entry names part_units (the netlist reads one unit's copy, not necessarily unit 1's: it depends on the
+        order of the symbols in the file; see multi_unit_note), so fill the field on every unit. Totals:
         placed_symbols, checked, symbols_with_gaps, gap_count and no_gaps (true when no symbol has a gap). Nothing is truncated: every
         symbol with a gap is listed.
 
@@ -4078,8 +4078,9 @@ def build(mcp: MCPServer) -> list[str]:
         and the netlist can differ from them. Measured differences: a literal ~ in Footprint or Datasheet reads as empty in a sheet
         file below file version 20250318 and as the text ~ from it on; KiCad folds a lowercase footprint property into
         Footprint (this tool lists it as absent, with case_variant); and when a multi-unit part has different values on its
-        units, the netlist reads unit 1's value when it is not empty, and when unit 1 is empty and other units hold different
-        values the order of the symbols in the file decides. Totals: placed_symbols, returned, absent_count, and
+        units, the netlist reads one unit's value and unit 1 is not preferred: the order of the symbols in the file and the
+        number of units decide (unit 1's value loses in some orders even when every unit is filled, and also when unit 1 is
+        empty or not placed). Totals: placed_symbols, returned, absent_count, and
         not_found (the references and uuids that matched no symbol) with all_found. Nothing is truncated.
         alias_variants: one entry per known group of names for one field (LCSC, LCSC Part, LCSC#, JLCPCB Part #;
         MPN, Mfr. Part #, Manufacturer_Part_Number; Manufacturer, MFR) in which a returned symbol uses a name other

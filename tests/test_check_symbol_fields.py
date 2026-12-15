@@ -463,7 +463,7 @@ def test_the_tool_text_and_the_skill_state_the_file_version_fold_units_and_inclu
     schematic_toolset.build(mcp)
     text = " ".join(next(t for t in mcp._tool_manager.list_tools() if t.name == "check_symbol_fields").description.split())  # type: ignore[attr-defined]
     for needle in ("file version 20250318", "file_version", "meaning", "folded_count", "property named footprint (lowercase)", "use_references",
-                   "part_units", "multi_unit_note", "unit 1's copy when it holds a value", "include: a list drawn from dnp and off_board"):
+                   "part_units", "multi_unit_note", "not necessarily unit 1's", "include: a list drawn from dnp and off_board"):
         assert needle in text, needle
     repo = Path(__file__).resolve().parents[1]
     skill = " ".join((repo / ".claude" / "skills" / "kicad-schematic" / "SKILL.md").read_text(encoding="utf-8").split())

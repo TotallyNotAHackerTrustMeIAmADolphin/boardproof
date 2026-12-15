@@ -211,6 +211,20 @@ def test_fact2_the_winner_depends_on_the_order_of_the_units_in_the_file_when_the
     assert nl["U1"]["footprint"] == expected
 
 
+@pytest.mark.parametrize("order,expected", [
+    ([1, 2], 1), ([2, 1], 2), ([1, 2, 3], 2), ([2, 1, 3], 1), ([3, 1, 2], 1), ([3, 2, 1], 2),
+    ([2, 3], 2), ([3, 2], 2),  # unit 1 not placed: still one unit's copy, by file order
+])
+def test_fact2_with_every_unit_filled_unit_1_is_not_the_one_the_netlist_reads_in_every_order(proj, tools, tmp_path, order, expected):
+    """Measured 2026-12 with kicad-cli 10.0.7: unit 1 wins for [1,2], [2,1,3] and [3,1,2] and loses for [2,1], [1,2,3] and [3,2,1]
+    (issue 184); the tool text therefore does not promise unit 1."""
+    _units(tools, proj, {u: "x" for u in order}, order=order)
+    _field_per_unit(proj, "Footprint", {u: f"Pkg:{u}" for u in order})
+    assert _file_order(proj) == order
+    nl, _ = netlist(proj, tmp_path)
+    assert nl["U1"]["footprint"] == f"Pkg:{expected}"
+
+
 # ---- fact 3: a lowercase property name ------------------------------------------------------------------
 
 def test_fact3_a_lowercase_footprint_property_is_read_as_the_footprint_field(proj, tools, tmp_path):

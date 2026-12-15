@@ -81,8 +81,10 @@ PLACEHOLDER_MEANING = {
 }
 _MEASURED_PLACEHOLDER = ("Footprint", "Datasheet")  # the fields measured in tests/test_kicad_field_rules.py
 _MULTI_UNIT_NOTE = ("a part with several units on one sheet is checked per placed unit; the netlist of KiCad reads the Footprint or Datasheet of one "
-                    "unit copy: unit 1's when it holds a value, and when unit 1 is empty and other units hold different values, the order of the "
-                    "symbols in the file decides; so a gap on one unit may or may not show in the netlist; fill the field on every unit")
+                    "unit copy when the units hold different values, and unit 1 is not preferred: which copy wins depends on the order of the "
+                    "symbols in the file and on the number of units placed (measured: unit 1's value wins in some orders and loses in others, "
+                    "also when every unit is filled, when unit 1 is empty, and when unit 1 is not placed at all); so a gap on one unit may or may "
+                    "not show in the netlist; fill the field with the same value on every unit")
 
 
 def _include(value: Any) -> set[str]:
