@@ -255,15 +255,15 @@ def test_add_symbols_escapes_a_line_feed_in_value_and_footprint(project: Path, s
 
 
 @pytest.mark.parametrize("kind", ["label", "global", "hier"])
-def test_add_labels_escapes_a_line_feed_in_the_label_text(project: Path, sch_tools: dict, kind: str, tmp_path: Path) -> None:
+def test_add_labels_refuses_a_line_feed_in_the_label_text(project: Path, sch_tools: dict, kind: str) -> None:
+    """A label is one line: a LF in its text is refused by name and nothing is written
+    (issue 183, the shared label check; it was escaped and written before)."""
+    before = _snapshot(project)
     text = f"{kind.upper()}_A\nB"
     result = sch_tools["add_labels"](str(project / SUB), [{"kind": kind, "text": text, "x": 50.8, "y": 50.8}])
-    assert result["status"] == "ok", result
-
-    assert raw_breaks_in(project) == {}
-    count, _ = netlist(project)
-    assert count == COMPONENTS
-    assert text in kicad_reads(project / SUB, "sch", tmp_path)
+    assert result["status"] == "incomplete", result
+    assert "specs[0].text" in str(result) and "nothing was written" in str(result), result
+    assert _snapshot(project) == before
 
 
 @pytest.mark.parametrize(
@@ -660,7 +660,7 @@ def test_kicad_itself_writes_a_sheet_pin_name_with_a_raw_line_break(project: Pat
 @pytest.mark.parametrize("brk", BREAKS, ids=list(BREAKS))
 def test_a_hierarchical_label_with_a_line_break_is_escaped(project: Path, brk: str, tmp_path: Path) -> None:
     """The demo's sub-sheet has no hierarchical label; one is added through the write layer
-    (``add_labels`` with ``kind: "hier"`` is the tool path, tested above)."""
+    (``add_labels`` with ``kind: "hier"`` is the tool path; it refuses a line break, tested above)."""
     text = f"HIER{BREAKS[brk]}label"
     root = wl.load(project / SUB)
     _insert_before(root, "symbol", _hierarchical_label(text, 50.8, 50.8))
