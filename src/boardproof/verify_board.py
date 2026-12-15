@@ -790,7 +790,9 @@ STORED_FILL_SCOPE = (
     "the freshly calculated one (matches or stale per zone, within a stated tolerance). Since "
     "issue 56 both decide the verdict too: a zone with a missing or stale stored fill is a "
     "finding in stored_fill.findings and makes the verdict FAIL; a stored fill that could not be "
-    "compared is an incomplete reason, never a PASS."
+    "compared is an incomplete reason, never a PASS. A zone's comparison can also be none (no "
+    "fill stored), partial (fill stored on some intended layers only) or not_compared (refill "
+    "failed, zone lost or fill unreadable): matches or stale holds only where the comparison ran."
 )
 VERDICT_SCOPE = (
     "the board after kicad-cli refilled every zone in a scratch copy (DRC, unconnected items, "

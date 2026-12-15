@@ -105,7 +105,11 @@ def build_server() -> MCPServer:
         scope states what the verdict covers: the board after a refill in a scratch copy, and the
         fill stored in the file. stored_fill.comparison sums up, and each zone in stored_fill.zones
         carries, the comparison of the stored fill with a fresh refill (zone field comparison):
-        matches or stale (within the tolerance it states, with what it did not check). A zone whose
+        a zone is matches, stale, none, partial or not_compared (within the tolerance it states,
+        with what it did not check). The summary is matches, stale, partly_compared when no zone is
+        stale but some zone has no or a partial stored fill or was not compared, no_copper_zones
+        when the board has none, or not_compared when the refill failed or did not run or the fill
+        was unreadable. A zone whose
         file holds no fill on an intended layer, or whose stored fill is stale, is a finding in
         stored_fill.findings (each starting "stored fill:") and makes the verdict FAIL. A stored
         fill that could not be compared is an incomplete reason starting "stored fill:": the

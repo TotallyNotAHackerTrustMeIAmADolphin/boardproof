@@ -268,6 +268,9 @@ async def test_the_tool_description_says_a_pass_is_not_the_stored_fill() -> None
     assert "and the fill stored in the file" in description
     assert "makes the verdict FAIL" in description
     assert "could not be compared" in description and "never PASS" in description
+    # Issue 186 review: every summary and zone state is named.
+    assert "not_compared when the refill failed or did not run or the fill was unreadable" in description
+    assert "matches, stale, none, partial or not_compared" in description
 
 
 def test_the_docstring_says_a_pass_is_not_the_stored_fill() -> None:
@@ -470,3 +473,25 @@ def test_a_side_that_refills_empty_and_is_stored_empty_is_no_finding(monkeypatch
 def test_a_side_stored_empty_where_the_refill_has_fill_is_still_a_finding(monkeypatch) -> None:
     findings, _ = _graded_zone(monkeypatch, _fill("F.Cu"), _fill("F.Cu") + " " + _fill("B.Cu"))
     assert findings and "B.Cu" in findings[0]
+
+
+def test_the_stored_fill_scope_names_the_unconfirmed_states() -> None:
+    """Issue 186 (former 103, item 2): the scope names none, partial and not_compared and says the
+    match statement holds only where the comparison ran."""
+    for state in ("none", "partial", "not_compared"):
+        assert state in gate.STORED_FILL_SCOPE
+    assert "only where the comparison ran" in gate.STORED_FILL_SCOPE
+
+
+def test_no_refill_gives_not_compared_with_its_own_reason() -> None:
+    """Issue 186 (former 103, item 4): the refill-is-None early return is pinned by its reason;
+    the broad except would also give not_compared, with another reason."""
+    summary = gate.stored_fill_comparison(_pcb(OBSTACLE), gate.stored_fill_report(_pcb(OBSTACLE)), None)
+    assert summary["status"] == "not_compared"
+    assert summary["reason"] == "no refill was run (none supplied)"
+
+
+def test_zone_obstacle_reports_its_zone_net() -> None:
+    """Issue 186 (former 103, item 5): the stale note once said "net ?" for zone_obstacle; the
+    raw net reader (issue 239) now resolves it from the raw (net "GND") token."""
+    assert [z["net"] for z in gate.stored_fill_report(_pcb(OBSTACLE))["zones"]] == ["GND"]
