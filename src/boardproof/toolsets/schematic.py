@@ -826,36 +826,88 @@ def _verify_schematic_write(path: Path, written: Path, added_refs: set[str], exp
     return sheet_editing.net_change(before["named_nets"], after["named_nets"])
 
 
-def _power_reference(number: int) -> str:
+def _power_reference(number: int, prefix: str = "#PWR") -> str:
     """A power symbol's reference as KiCad writes it: ``#PWR01`` .. ``#PWR099``, then ``#PWR0100`` and up
-    (kicad_tools' own ``#PWR{n:02d}`` gave ``#PWR604``, issue 121)."""
-    return f"#PWR{number:02d}" if number < 100 else f"#PWR0{number}"
+    (kicad_tools' own ``#PWR{n:02d}`` gave ``#PWR604``, issue 121); ``prefix`` ``#FLG`` for a PWR_FLAG (issue 183)."""
+    return f"{prefix}{number:02d}" if number < 100 else f"{prefix}0{number}"
 
 
-def _highest_power_number(path: Path) -> int:
-    """The highest ``#PWR<n>`` number among the symbols of ``path`` and of every sheet of the project's
-    tree (``0`` when there is none), so a power symbol added next gets a reference new tree-wide."""
+class _ReferenceScanUnreadable(Exception):
+    """The sheet tree around a sheet cannot be read whole, so the highest reference number of the tree is unknown."""
+
+
+def _highest_power_numbers(path: Path) -> dict[str, int]:
+    """The highest ``#PWR<n>`` and ``#FLG<n>`` numbers (``0`` when there is none) among the symbols of ``path`` and of
+    every sheet of the tree ``_reattach_to_tree`` re-keys the new symbols into, so a power symbol or PWR_FLAG added
+    next gets a reference new tree-wide.
+
+    The tree is the one ``sheet_authoring.discover_projects`` finds, as in ``_reattach_to_tree``: the one other project
+    whose tree holds the sheet (also when the sheet has a ``.kicad_pro`` of its own beside it), else the sheet's own
+    project, else the sheet alone (no project holds it, or the project's root does not reach it: an orphan sheet's
+    numbers do not count for the tree). A project around the sheet that does not read whole, two projects holding it,
+    a lookup that raises, or a tree file that fails to load raises ``_ReferenceScanUnreadable``: a lower number from a
+    partial read could repeat a reference (P9, issue 183)."""
     import re
 
-    from boardproof import sheet_authoring, sheet_tree
+    from boardproof import sheet_authoring
 
-    files = [path]
+    here = path.resolve()
     try:
-        tree = sheet_tree.walk(sheet_authoring.find_root(path, None))
-        if not tree.problems and path.resolve() in {Path(f).resolve() for f in tree.files}:
-            files = list(tree.files)
-    except Exception:  # noqa: BLE001 - a sheet written alone
-        pass
-    highest = 0
+        found = sheet_authoring.discover_projects(path)
+    except Exception as exc:  # noqa: BLE001 - named, not swallowed
+        raise _ReferenceScanUnreadable(f"the projects around {path.name} could not be looked up: {exc}") from exc
+    parents = [(r, t) for r, t in found["contains"] if Path(r).resolve() != here]
+    own = [(r, t) for r, t in found["contains"] if Path(r).resolve() == here]
+    own_unreadable = [u for u in found["unreadable"] if u.startswith(f"{here}: ")]
+    unreadable = [u for u in found["unreadable"] if u not in own_unreadable]
+    if unreadable:
+        raise _ReferenceScanUnreadable(f"a project around {path.name} does not read whole: {'; '.join(unreadable)}")
+    if len(parents) > 1:
+        raise _ReferenceScanUnreadable(f"several projects hold {path.name} ({', '.join(str(r) for r, _t in parents)})")
+    if parents:
+        files = list(parents[0][1].files)
+    elif own:
+        files = list(own[0][1].files)
+    elif own_unreadable:
+        raise _ReferenceScanUnreadable(f"the sheet tree of {path.name} does not read whole: {'; '.join(own_unreadable)}")
+    else:
+        files = [path]
+    highest = {"#PWR": 0, "#FLG": 0}
     for file in files:
-        for node in write_layer.load(Path(file)).children:
+        try:
+            nodes = write_layer.load(Path(file)).children
+        except Exception as exc:  # noqa: BLE001 - a sheet that cannot be read hides its numbers
+            raise _ReferenceScanUnreadable(f"sheet {Path(file).name} of the sheet tree could not be read: {exc}") from exc
+        for node in nodes:
             if node.is_atom or node.name != "symbol":
                 continue
             for prop in node.find_children("property"):
-                match = re.fullmatch(r"#PWR0*(\d+)", prop.get_string(1)) if prop.get_string(0) == "Reference" else None
+                match = re.fullmatch(r"(#PWR|#FLG)0*(\d+)", prop.get_string(1)) if prop.get_string(0) == "Reference" else None
                 if match:
-                    highest = max(highest, int(match.group(1)))
+                    highest[match.group(1)] = max(highest[match.group(1)], int(match.group(2)))
     return highest
+
+
+class _ReferencePrefixUnknown(Exception):
+    """The Reference field of the library definition about to be placed could not be read."""
+
+
+def _reference_prefix(sch: Any, lib_id: str) -> str:
+    """``#FLG`` or ``#PWR``: the start of the Reference field of the symbol definition ``sch`` will place for ``lib_id``
+    (the definition kicad_tools embeds in the staged sheet, loaded by the same call ``add_symbol`` makes and kept in
+    its cache). A flag (PWR_FLAG, or a project-library symbol whose Reference starts with ``#FLG``) is numbered apart
+    from the power symbols, as KiCad does. A definition that cannot be loaded, parsed or has no such field raises
+    ``_ReferencePrefixUnknown`` (never a silent ``#PWR``, issue 183)."""
+    try:
+        definition = sch._symbol_defs.get(lib_id) or sch._load_symbol_def(lib_id)
+        sch._symbol_defs[lib_id] = definition
+        node = write_layer.parse_string(definition.get_embedded_sexp())
+        refs = [p.get_string(1) for p in node.find_children("property") if p.get_string(0) == "Reference"]
+    except Exception as exc:  # noqa: BLE001 - a library that fails to load ends as a structured refusal
+        raise _ReferencePrefixUnknown(f"the symbol {lib_id} could not be loaded: {exc}") from exc
+    if not refs or not refs[0]:
+        raise _ReferencePrefixUnknown(f"the library symbol {lib_id} has no Reference field")
+    return "#FLG" if refs[0].startswith("#FLG") else "#PWR"
 
 
 def _stale_instance_refs(path: Path, old_uuids: Any) -> list[str]:
@@ -902,6 +954,18 @@ def _instance_refusal(exc: InstanceDataUnproven) -> dict:
         "unproven_instance_data", f"{exc}; nothing was written", instance_reason=exc.reason))
 
 
+def _sheet_symbol_uuids(path: Path) -> set[str]:
+    """The uuids of the symbols on ``path`` now (empty when it cannot be read)."""
+    try:
+        return {
+            str(c.find("uuid").values[0])
+            for c in write_layer.load(path).children
+            if not c.is_atom and c.name == "symbol" and c.find("uuid") is not None and c.find("uuid").values
+        }
+    except OSError:
+        return set()
+
+
 def _reattach_to_tree(content: str, path: Path) -> tuple[str, dict]:
     """``(text, instance_data)``: ``content`` (the text about to replace ``path``) with the instance data of the
     symbols keyed on the sheet's own uuid moved to every use path of the project's sheet tree (GitHub issue 79), by
@@ -940,8 +1004,15 @@ def _reattach_to_tree(content: str, path: Path) -> tuple[str, dict]:
                               "the instance paths depend on which one is meant")
     if not parents:
         if own_unreadable or any(Path(r).resolve() == here for r, _t in found["contains"]):
-            return keep("root_sheet", "the sheet is a project's own root sheet and no other project uses it: "
-                                      "it keeps the sheet's own uuid path")
+            # issue 183: kicad_tools writes the project name "project"; a root sheet names its own project (the
+            # .kicad_pro beside it), at the same own-uuid path. Only the symbols this call adds are touched.
+            node = write_layer.parse_string(content)
+            own_path = "/" + node.find_children("uuid")[0].get_string(0)
+            if sheet_authoring.rewrite_child_instances(node, here.stem, [own_path], frozenset(_sheet_symbol_uuids(path))):
+                content = write_layer.serialise(node) + chr(10)
+            return content, {"reattached": False, "reason": "root_sheet",
+                             "note": "the sheet is a project's own root sheet and no other project uses it: it keeps the "
+                                     f"sheet's own uuid path, under the project name {here.stem!r}"}
         if found["excluded"]:
             return keep("not_attached", f"a readable project exists and no sheet symbol of its tree uses {path.name}: the "
                                         "symbols carry the sheet's own uuid path, which add_sheet_symbols re-keys when a "
@@ -955,14 +1026,7 @@ def _reattach_to_tree(content: str, path: Path) -> tuple[str, dict]:
     node = write_layer.parse_string(content)
     # Only the symbols this call adds are re-keyed: an old symbol is kept unchanged (the "tools only add"
     # check refuses a changed one), stale instance data on it is the sheet's own business (GitHub issue 107).
-    try:
-        old = {
-            str(c.find("uuid").values[0])
-            for c in write_layer.load(path).children
-            if not c.is_atom and c.name == "symbol" and c.find("uuid") is not None and c.find("uuid").values
-        }
-    except OSError:
-        old = set()
+    old = _sheet_symbol_uuids(path)
     if not sheet_authoring.rewrite_child_instances(node, Path(root_sch).stem, uses, frozenset(old)):
         return keep("no_new_symbols", "this call placed no symbol, so there is no instance data to re-key")
     return write_layer.serialise(node) + chr(10), {
@@ -2029,8 +2093,8 @@ def build(mcp: MCPServer) -> list[str]:
         "power" it's the power symbol lib_id, e.g. "power:GND", resolved through the project
         sym-lib-table, then the global one, then KiCad's folder, as add_symbols does; the symbol is placed as
         add_symbols places a power lib_id (its #PWR Reference text is hidden, issue 202), so its instance data is the same: the project's name and the
-        use path(s) on an attached sheet, and a reference #PWR01.. that is new in the whole sheet tree; a call with a
-        power spec is refused as unproven_instance_data when the project's tree cannot prove where the sheet is used,
+        use path(s) on an attached sheet, and a reference #PWR01.. that is new in the whole sheet tree (a flag symbol, power:PWR_FLAG or a library symbol whose Reference field starts with #FLG, gets #FLG01.., counted apart, as KiCad does); a call with a
+        power spec is refused as unproven_instance_data (instance_reason tree_problems, nothing written) when the sheet tree cannot be read whole, so the next number is not known, and also when the project's tree cannot prove where the sheet is used,
         and its result carries `instance_data` {reattached, reason, note} as add_symbols' does; labels, no-connects
         and the other kinds hold no instance data and do not depend on the tree; kind no_connect puts a marker at the
         given point and looks up no pin: a marker off a pin silences nothing, and add_no_connects, which picks pins from
@@ -2119,7 +2183,8 @@ def build(mcp: MCPServer) -> list[str]:
             symbol_libs.seed_symbol_defs(sch, libs, power_ids)
             pins = pin_wiring.connector_points(write_layer.load(path))
             grid = float(getattr(sch, "grid", 1.27) or 1.27)
-            next_power = _highest_power_number(path)
+            prefixes = {t: _reference_prefix(sch, t) for t in power_ids}
+            next_numbers = _highest_power_numbers(path) if power_ids else {"#PWR": 0, "#FLG": 0}  # labels hold no references
             before_uuids = pin_wiring.symbol_uuids(write_layer.load(path))
             before_labels = {n.find_children("uuid")[0].get_string(0) for n in write_layer.load(path).children
                              if not n.is_atom and n.name in _LABEL_TAG.values() and n.find_children("uuid")}
@@ -2145,8 +2210,9 @@ def build(mcp: MCPServer) -> list[str]:
                 elif kind == "power":
                     # issue 121: placed exactly as add_symbols places a power lib_id (same instance data:
                     # the project's name, the sheet-tree use paths), with a reference that is new tree-wide.
-                    next_power += 1
-                    sch.add_symbol(lib_id=spec["text"], x=x, y=y, ref=_power_reference(next_power),
+                    prefix = prefixes[spec["text"]]  # a flag is numbered apart, as KiCad does
+                    next_numbers[prefix] += 1
+                    sch.add_symbol(lib_id=spec["text"], x=x, y=y, ref=_power_reference(next_numbers[prefix], prefix),
                                    rotation=rotation, snap=snap)
                 elif kind == "no_connect":
                     sch.add_no_connect(x, y, snap=snap)
@@ -2167,6 +2233,13 @@ def build(mcp: MCPServer) -> list[str]:
             return sheet_authoring.kicad_cli_refusal(exc, path)
         except InstanceDataUnproven as exc:
             return _instance_refusal(exc)
+        except _ReferencePrefixUnknown as exc:
+            return _incomplete(f"{exc}; nothing was written", code="reference_prefix_unknown")
+        except _ReferenceScanUnreadable as exc:
+            from boardproof import sheet_authoring  # same refusal family as the instance data: the tree is not proven
+            return sheet_authoring.refusal(sheet_authoring.SheetAuthoringError(
+                "unproven_instance_data", f"{exc}; the next power reference cannot be numbered tree-wide; nothing was written",
+                instance_reason="tree_problems"))
         except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
             if (locked := write_layer.as_lock_refusal(exc)) is not None:
                 return locked

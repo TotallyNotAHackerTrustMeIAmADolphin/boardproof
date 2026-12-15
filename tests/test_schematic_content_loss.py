@@ -232,9 +232,10 @@ def test_writing_tool_keeps_every_count_but_its_own_addition(tool: str, demo: st
     if tool == "assign_footprints":  # the one symbol whose Footprint it set
         assert len(lost) == 1 and " (symbol " in next(iter(lost)), [text[:160] for text in lost]
     elif tool == "fix_annotation":  # the two power symbols it was given: their references and
-        # their instances' project name, which kicad_tools' add_power writes as "project"
+        # references: interf_u loses one text (its first GND already has the right project name, issue 183), and
+        # complex_hierarchy two (fix_annotation renumbers both duplicates, whatever the project name)
         assert result["changed"] is True
-        assert sum(lost.values()) == 2, [text[:160] for text in lost]
+        assert sum(lost.values()) == {"complex_hierarchy": 2, "interf_u": 1}[demo], [text[:160] for text in lost]
         assert all(' (symbol (lib_id "power:GND")' in text for text in lost), [text[:160] for text in lost]
     else:
         assert not lost, [text[:160] for text in lost]
