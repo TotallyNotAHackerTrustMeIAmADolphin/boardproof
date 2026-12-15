@@ -3908,7 +3908,7 @@ def build(mcp: MCPServer) -> list[str]:
         path) of a selected symbol is never touched. The netlist of the edited project (kicad-cli, scratch copy) must carry every field
         asked for, found by the reference of the instance data of each sheet use (the one KiCad uses, which may
         differ from the Reference text): Value as the component value, the other fields by name, a removed
-        standard field as empty and a removed custom field as absent; power symbols and off-board symbols are not
+        standard field as empty and a removed custom field as absent (Footprint, Datasheet or Description set to ~ in a sheet file below version 20250318 is KiCad's empty field and matches an empty one); power symbols and off-board symbols are not
         in the netlist and are not compared. Any mismatch, or a reference that is not exactly one component, is a
         refusal (write_not_verified, the sheet unchanged) that names the reference, the field, the asked value and
         the netlist value. The written file is read back and compared (write_not_verified, the sheet unchanged).

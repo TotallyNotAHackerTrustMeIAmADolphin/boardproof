@@ -1022,7 +1022,7 @@ def test_the_reason_names_the_cause_by_class(sheet, tools, monkeypatch):
     expanded = tools["set_properties"](str(sheet), [{"reference": "R2", "set": {"Value": "${REFERENCE}x"}}])
     _refused_by_the_netlist(expanded, "text variable")
     tilde = tools["set_properties"](str(sheet), [{"reference": "R2", "set": {"Datasheet": "~", "LCSC": "C2"}}])  # something else changes, so the netlist is looked at
-    _refused_by_the_netlist(tilde, "Datasheet", "placeholder ~")
+    assert tilde["ok"] is True and tilde["written"] is True, tilde  # issue 183: ~ is KiCad's empty field below 20250318, an ordinary edit
 
 
 # --------------------------------------------------------------------------- issue 291: no instance record, no ok
@@ -1047,3 +1047,46 @@ def test_the_edit_netlist_check_refuses_a_symbol_with_no_instance_record_at_all(
     with pytest.raises(sheet_authoring.SheetAuthoringError) as caught:
         check([{"ref": "R1", "value": "", "fields": {"LCSC": "C1"}}])
     assert caught.value.code == "write_not_verified" and "no instance" in str(caught.value)
+
+
+# --------------------------------------------------------------------------- issue 183 (former 161): follow-ups of the issue 120 review
+
+
+def _follows(set_=None, remove=(), fields=None, version=None):
+    check = sheet_editing._netlist_follows([{"uuid": "u1", "set": set_ or {}, "remove": list(remove)}], {"u1": [{"ref": "R1"}]}, version)
+    check([{"ref": "R1", "value": "", "fields": fields or {}}])
+
+
+@pytest.mark.parametrize("name", ["Datasheet", "Description", "Footprint"])
+def test_a_tilde_below_the_literal_version_is_an_ordinary_edit_to_an_empty_field(name):
+    _follows({name: "~"}, fields={name: ""}, version=20231120)  # KiCad writes ~ as an empty field: no refusal
+
+
+def test_a_tilde_from_the_literal_version_on_or_of_unknown_version_must_stay_literal():
+    for version in (20250318, None):
+        with pytest.raises(sheet_authoring.SheetAuthoringError):
+            _follows({"Datasheet": "~"}, fields={"Datasheet": ""}, version=version)
+
+
+def test_a_tilde_in_a_custom_field_is_still_compared_literally():
+    with pytest.raises(sheet_authoring.SheetAuthoringError):
+        _follows({"LCSC": "~"}, fields={"LCSC": ""}, version=20231120)
+
+
+@pytest.mark.parametrize("set_, remove", [({"footprint": "F:x"}, ()), ({}, ("datasheet",))])
+def test_the_cause_text_names_the_field_name_case(set_, remove):
+    with pytest.raises(sheet_authoring.SheetAuthoringError) as caught:
+        _follows(set_, remove, fields={"footprint": "other", "datasheet": "d"})
+    assert caught.value.details["causes"] == ["case"] and "only by case" in str(caught.value)
+
+
+def test_the_cause_classes_have_negative_boundaries():
+    assert sheet_editing._cause("Datasheet", "~", "x", 20231120) == "elsewhere"  # the netlist has text, not the empty placeholder
+    assert sheet_editing._cause("Value", " x ", "y") == "elsewhere"  # not the trimmed value
+    assert sheet_editing._cause("Value", " x ", "x") == "space"
+    assert sheet_editing._cause("Datasheet", "~", "", 20231120) == "tilde"
+
+
+def test_a_tilde_below_the_literal_version_still_refuses_a_netlist_with_text():
+    with pytest.raises(sheet_authoring.SheetAuthoringError):
+        _follows({"Datasheet": "~"}, fields={"Datasheet": "x"}, version=20231120)

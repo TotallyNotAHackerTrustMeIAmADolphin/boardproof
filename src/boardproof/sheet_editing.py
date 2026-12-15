@@ -2301,6 +2301,13 @@ def _cause(name: str, asked: str, got: str | None, version: int | None = None) -
     return "elsewhere"
 
 
+def _empty_tilde(name: str, asked: str, got: str | None, version: int | None) -> bool:
+    """A standard field set to ``~`` in a sheet below ``_TILDE_LITERAL_FROM``: KiCad writes it as an empty field, an ordinary
+    edit (issue 183, former 161; coordinator decision, 2026-12-15 (issue 183)). An unknown version claims nothing."""
+    return (name in _STANDARD_FIELDS and asked == "~" and got in (None, "")
+            and version is not None and version < _TILDE_LITERAL_FROM)
+
+
 def _root_version(root: SExp) -> int | None:
     """The file version of a sheet root, None when it is missing or not a number (an unknown version claims nothing)."""
     nodes = root.find_children("version")
@@ -2358,7 +2365,7 @@ def _netlist_follows(expected: list[dict], records: dict[str, list[dict]], versi
                 comp = comps[0]
                 for name, value in item["set"].items():
                     got = comp["value"] if name == "Value" else comp["fields"].get(name)
-                    if got != value:
+                    if got != value and not _empty_tilde(name, value, got, version):
                         problems.append(f"{ref}: {name} asked {value!r}, netlist has " + (repr(got) if got is not None else "no such field"))
                         causes.append(_cause(name, value, got, version))
                 for name in item["remove"]:
