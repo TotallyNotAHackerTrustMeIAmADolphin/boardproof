@@ -416,6 +416,12 @@ def test_hierarchical_tree_gives_one_png_per_sheet(tmp_path):
     assert result["status"] == "ok"
     assert len(result["images"]) == 3
     assert len(result["png_images"]) == len(result["images"])
+    # Issue 453 item 1: each PNG page is named by the page number of its sheet instance in the root.
+    assert [(s["png"], s["sheet"], s["file"], s["page"]) for s in result["png_sheets"]] == [
+        (result["png_images"][0], "/", root.name, "1"),
+        (result["png_images"][1], "A", "a.kicad_sch", "2"),
+        (result["png_images"][2], "B", "b.kicad_sch", "3"),
+    ]
 
 
 def test_a_rerun_into_the_same_dir_lists_the_rewritten_svgs_not_stale(tmp_path):
@@ -436,5 +442,59 @@ def test_descriptions_name_stale_files_and_pdf():
     mcp = MCPServer("test")
     diagnostics_toolset.build(mcp)
     desc = {t.name: t.description for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
-    assert "stale_files" in desc["render_schematic_diagnostic"] and "pdf" in desc["render_schematic_diagnostic"]
+    assert "stale_files" in desc["render_schematic_diagnostic"]
+    assert "the PDF they came from in pdf" in desc["render_schematic_diagnostic"]
+    assert "png_sheets" in desc["render_schematic_diagnostic"]
+    assert "the root is sheet / and always first, its sheets follow by page number" in desc["render_schematic_diagnostic"]
     assert "stale_files" in desc["render_board_diagnostic"]
+
+
+def test_png_sheets_single_sheet_and_count_mismatch_is_unknown(tmp_path, monkeypatch):
+    """Issue 453 item 1: a page count that does not match the PNGs names nothing (fail closed)."""
+    fn = _schematic_fn()
+    one = fn(str(FIXTURES / "simple_led.kicad_sch"), str(tmp_path / "a"), png_dpi=50)
+    assert one["status"] == "ok"
+    assert [(s["sheet"], s["page"]) for s in one["png_sheets"]] == [("/", "1")]
+    two = [{"sheet": "/", "file": "x", "page": "1"}, {"sheet": "S", "file": "s", "page": "2"}]
+    monkeypatch.setattr(diagnostics_toolset, "_sheet_pages", lambda p: two)
+    res = fn(str(FIXTURES / "simple_led.kicad_sch"), str(tmp_path / "b"), png_dpi=50)
+    assert res["status"] == "ok"
+    assert "png_sheets" not in res
+    assert res["png_sheets_unknown"] == "2 sheets in the root, 1 PNG pages"
+
+
+def _pages_root(tmp_path, root_page, child_pages):
+    """A root with sheets in file order a, b, c whose pages are rewritten through the write layer."""
+    from boardproof import sheet_authoring, write_layer
+    from boardproof.toolsets import project as project_toolset
+
+    root = Path(project_toolset._project_create(str(tmp_path / "proj"), "demo")["schematic_path"])
+    names = [f"{c}.kicad_sch" for c in "abc"[: len(child_pages)]]
+    assert sheet_authoring.create_sheets(str(root), [{"file": n} for n in names])["status"] == "ok"
+    pin = [{"name": "A", "direction": "input"}]
+    for i, n in enumerate(names):
+        assert sheet_authoring.add_sheet_symbols(
+            str(root), [{"file": n, "name": n[0].upper(), "x": 101.6, "y": 50.8 * (i + 1), "pins": pin}])["status"] == "ok"
+    tree = write_layer.load(root)
+    for si in tree.find_children("sheet_instances"):
+        for p in si.find_children("path"):
+            p.find_children("page")[0].children[0].value = root_page
+    for sheet, page in zip(tree.find_children("sheet"), child_pages, strict=True):
+        for inst in sheet.find_children("instances"):
+            for proj in inst.find_children("project"):
+                for p in proj.find_children("path"):
+                    p.find_children("page")[0].children[0].value = page
+    write_layer.save(tree, root)
+    return root
+
+
+def test_sheet_pages_root_first_then_children_by_page_number(tmp_path):
+    """Issue 453 review: KiCad plots the root first (SortByHierarchicalPageNumbers), whatever its number."""
+    root = _pages_root(tmp_path, "3", ["2", "1"])
+    pages = diagnostics_toolset._sheet_pages(root)
+    assert [(e["sheet"], e["page"]) for e in pages] == [("/", "3"), ("B", "1"), ("A", "2")]
+
+
+def test_sheet_pages_unicode_digit_and_leading_zero_duplicate_are_unknown(tmp_path):
+    assert isinstance(diagnostics_toolset._sheet_pages(_pages_root(tmp_path / "u", "1", ["\u00b2"])), str)
+    assert isinstance(diagnostics_toolset._sheet_pages(_pages_root(tmp_path / "z", "1", ["01"])), str)

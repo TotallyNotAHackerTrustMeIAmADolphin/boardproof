@@ -15,6 +15,7 @@ from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
 
+from boardproof import sheet_tree, write_layer
 from boardproof.kicad_cli import KicadCliError, export_sch_pdf, export_svg
 from boardproof.png_render import PngRenderError, render_pdf_pages
 
@@ -82,6 +83,40 @@ def _png_pages(sch_path: Path, output_dir: Path, dpi: int) -> tuple[Path, list[s
     return pdf, render_pdf_pages(pdf, output_dir, sch_path.stem, dpi)
 
 
+def _sheet_pages(sch_path: Path) -> list[dict] | str:
+    """The root and each sheet symbol of the root, ordered by page number, from raw tokens.
+
+    The PDF bookmarks are in the installed KiCad's language, so the page number of each sheet
+    instance in the root file names a PNG page. KiCad's plotter orders the pages with
+    SCH_SHEET_LIST::SortByHierarchicalPageNumbers (eeschema/sch_plotter.cpp, sch_sheet_path.cpp): a
+    parent before its children, so the root is always first whatever its number, and siblings by
+    SCH_SHEET::ComparePageNum (numeric for integer page numbers). A reason string when that is not certain.
+    """
+    try:
+        root = write_layer.load(sch_path)
+    except Exception as exc:  # noqa: BLE001 -- any parse failure leaves the pages unnamed, never guessed
+        return f"root_unreadable: {exc}"
+    def page_of(paths: list, *wanted: str | None) -> str | None:
+        found = [pg.get_string(0) for p in paths if p.get_string(0) in wanted for pg in p.find_children("page")]
+        return found[0] if len(found) == 1 else None
+
+    uuids = root.find_children("uuid")
+    root_path = f"/{uuids[0].get_string(0)}" if len(uuids) == 1 else None
+    pages = [{"sheet": "/", "file": sch_path.name,
+              "page": page_of([p for si in root.find_children("sheet_instances") for p in si.find_children("path")],
+                              "/", root_path)}]  # newer files write "/", older ones the root uuid
+    for sheet in root.find_children("sheet"):
+        paths = [p for inst in sheet.find_children("instances") for proj in inst.find_children("project")
+                 for p in proj.find_children("path")]
+        pages.append({"sheet": sheet_tree.sheet_name_property(sheet), "file": sheet_tree.sheet_file_property(sheet)[0],
+                      "page": page_of(paths, root_path)})
+    numbers = [e["page"] for e in pages]
+    # ASCII digits only ("\u00b2" is isdigit); "1" and "01" are one number, so their order is undecided
+    if not all(n and n.isascii() and n.isdigit() for n in numbers) or len({int(n) for n in numbers}) != len(numbers):
+        return f"page numbers not all distinct numbers: {numbers}"
+    return pages[:1] + sorted(pages[1:], key=lambda e: int(e["page"]))
+
+
 def build(mcp: MCPServer) -> list[str]:
     def render_board_diagnostic(pcb_path: str, output_dir: str, layers: str | None = None) -> dict:
         """Render a .kicad_pcb to SVG for human/vision-assisted sanity checking.
@@ -115,6 +150,13 @@ def build(mcp: MCPServer) -> list[str]:
         try:
             pdf, result["png_images"] = _png_pages(Path(sch_path), Path(output_dir), png_dpi)
             result["pdf"] = str(pdf)
+            pages = _sheet_pages(Path(sch_path))
+            if isinstance(pages, list) and len(pages) != len(result["png_images"]):  # e.g. nested sheets
+                pages = f"{len(pages)} sheets in the root, {len(result['png_images'])} PNG pages"
+            if isinstance(pages, str):
+                result["png_sheets_unknown"] = pages
+            else:
+                result["png_sheets"] = [{"png": png, **e} for png, e in zip(result["png_images"], pages, strict=True)]
             stale = [str(p) for p in sorted(Path(output_dir).glob(f"{Path(sch_path).stem}-page*.png"))
                      if str(p) not in result["png_images"]]
             if stale:
@@ -190,7 +232,10 @@ def build(mcp: MCPServer) -> list[str]:
             "visual sanity check (wiring that is electrically valid but hard to read). Always "
             "returns authoritative: false: an image is never evidence. The SVG is A4-sized "
             "(about 1123 x 794 px); pass png_dpi (50-600, e.g. 200) to also get one PNG per sheet "
-            "at that resolution in png_images, and the PDF they came from in pdf. Images of an "
+            "at that resolution in png_images, and the PDF they came from in pdf. png_sheets names each PNG's sheet "
+            "(png, sheet, file, page; the root is sheet / and always first, its sheets follow by page "
+            "number) from the page numbers in the root file; when they "
+            "do not decide it (nested sheets, missing or repeated numbers) png_sheets_unknown says why. Images of an "
             "older run left in output_dir are not listed but named in stale_files. sch_run_erc lists ERC "
             "violations; it is not a verdict either. Only verify_board gives a verdict on the "
             "board."
