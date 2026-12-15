@@ -380,3 +380,54 @@ def test_confirm_does_not_warn_on_a_non_plated_sh_hole(project: Path, tmp_path: 
     check = next(c for c in result["parts"][0]["checks"] if c["check"] == "pin_pad_numbers")
     assert check["status"] == "pass", check
     assert "PIN/PAD" not in result["note"]
+
+
+def test_a_pad_written_without_a_number_is_unnumbered_not_number_smd() -> None:
+    # issue 454 item 1: KiCad writes the number first and always quoted ("" when empty,
+    # pcb_io_kicad_sexpr.cpp); a raw (pad smd rect ...) has no number, the type is not the number
+    footprint = SExp.list(
+        "footprint", write_layer.string("X"),
+        SExp.list("pad", write_layer.string("1"), write_layer.symbol("smd"), write_layer.symbol("rect"),
+                  SExp.list("at", 0, 0), SExp.list("size", 1, 1)),
+        SExp.list("pad", write_layer.symbol("smd"), write_layer.symbol("rect"),
+                  SExp.list("at", 2, 0), SExp.list("size", 1, 1)),
+    )  # fmt: skip
+    assert pa._pad_records(footprint) == [("1", "smd"), ("", "smd")]
+    assert pa._pad_numbers(footprint) == ["", "1"]
+    result = pa._pin_pad_comparison(_sym_with(["1"]), footprint)
+    assert result["pads_without_pin"] == []
+    assert result["mechanical_pads"][0]["kind"] == "unnumbered_pad"
+
+
+@needs_cli
+def test_confirm_note_holds_both_a_pad_without_a_pin_and_a_shield_named_pad(project: Path, tmp_path: Path) -> None:
+    # issue 454 item 4: both warnings are joined into one note
+    part = _part_assets(tmp_path, "C100")
+    _add_pad(part, "3")
+    _add_pad(part, "MP1", "smd")
+    proposed = _propose(project, [part], tmp_path / "rev")
+    result = pa.confirm_adopt_parts(project, proposed["revision_token"])
+    assert result["status"] == "adopted", result
+    assert result["pin_pad_verdict"] == "mismatch"
+    note = result["note"]
+    assert note.count("PIN/PAD WARNING:") == 1, note
+    assert "C100 have footprint pads with no symbol pin" in note, note
+    assert "C100: MP1 are plated pads with no symbol pin" in note and "shield or mounting name only" in note, note
+
+
+def test_a_pad_numbered_like_a_type_keeps_its_number() -> None:
+    footprint = SExp.list(
+        "footprint", write_layer.string("X"),
+        SExp.list("pad", write_layer.string("smd"), write_layer.symbol("smd"), write_layer.symbol("rect"),
+                  SExp.list("at", 0, 0), SExp.list("size", 1, 1)),
+    )  # fmt: skip
+    assert pa._pad_records(footprint) == [("smd", "smd")]
+
+
+def test_a_numberless_thru_hole_pad_counts_for_the_tail_intervals() -> None:
+    footprint = SExp.list(
+        "footprint", write_layer.string("X"),
+        SExp.list("pad", write_layer.symbol("thru_hole"), write_layer.symbol("circle"),
+                  SExp.list("at", 2, 0), SExp.list("size", 1, 1)),
+    )  # fmt: skip
+    assert pa._tail_intervals_mm(footprint) == [(1.5, 2.5)]

@@ -161,8 +161,21 @@ def _pins(symbol: SExp) -> list[tuple[str, str]]:
     return sorted((str(n), str(m)) for n, m in pins)
 
 
+_PAD_TYPES = {"thru_hole", "smd", "connect", "np_thru_hole"}
+
+
+def _pad_number_and_type(pad: SExp) -> tuple[str, str]:
+    """Read by position: KiCad writes ``(pad "<number>" <type> <shape> ...)`` with the number always
+    quoted ("" when empty). A raw pad whose first token is a pad type and whose second is not has no
+    number (issue 454), so ``(pad smd rect ...)`` is an unnumbered smd pad, never pad number smd."""
+    first, second = str(pad.get_string(0)), str(pad.get_string(1))
+    if first in _PAD_TYPES and second not in _PAD_TYPES:
+        return "", first
+    return first, second
+
+
 def _pad_numbers(footprint: SExp) -> list[str]:
-    return sorted(str(p.get_string(0)) for p in _children(footprint, "pad"))
+    return sorted(_pad_number_and_type(p)[0] for p in _children(footprint, "pad"))
 
 
 _SHIELD_PAD = re.compile(r"(SH|SHD|SHLD|SHIELD|SHELL|MH|MP|MT|MOUNT|MOUNTING|MECH|CASE)[_-]?\d*", re.IGNORECASE)
@@ -195,7 +208,7 @@ def _pin_records(symbol: SExp) -> list[dict]:
 
 def _pad_records(footprint: SExp) -> list[tuple[str, str]]:
     """``(number, pad type)`` of every raw ``(pad ...)`` of the footprint."""
-    return [(str(p.get_string(0)), str(p.get_string(1))) for p in _children(footprint, "pad")]
+    return [_pad_number_and_type(p) for p in _children(footprint, "pad")]
 
 
 def _pin_pad_comparison(symbol: SExp, footprint: SExp) -> dict:
@@ -277,7 +290,7 @@ def _tail_intervals_mm(footprint: SExp) -> list[tuple[float, float]] | None:
     by ``angle`` covers ``|w cos| + |h sin|``. X is the front view's horizontal axis."""
     spans: list[tuple[float, float]] = []
     for pad in _children(footprint, "pad"):
-        if len(pad.children) < 2 or pad.children[1].value != "thru_hole":
+        if _pad_number_and_type(pad)[1] != "thru_hole":
             continue
         at, size = _floats(pad.find("at")), _floats(pad.find("size"))
         if not at or len(at) < 2 or not size:
