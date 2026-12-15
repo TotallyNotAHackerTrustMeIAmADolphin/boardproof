@@ -5,8 +5,8 @@ list, a ``~/.config/git/ignore``) must not decide a test verdict. ``hermetic_env
 global and system configuration and puts a fixed global file of its own in its place:
 
 - ``core.excludesFile`` is the null device, ``core.autocrlf`` is false, ``init.defaultBranch`` is main;
-- ``safe.directory = *`` (git honours that key only from a global or system file, never from ``-c`` or
-  the repository), so read-only calls on this checkout work whoever owns it;
+- ``safe.directory = *`` (git ignores that key in the repository's own config; ``-c``, the environment
+  config and a global file are honoured), so read-only calls on this checkout work whoever owns it;
 - no commit identity: a test that commits passes ``identity=True`` (fixed name and address through the
   environment) or sets its own ``-c user.*`` or ``git config``, which wins over nothing it should not.
 

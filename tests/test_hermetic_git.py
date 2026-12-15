@@ -3,8 +3,8 @@
 - ``tests/_hermetic_git.py`` cuts off the user's global git settings; the tests here run it against a
   hostile configuration (a global ignore file, autocrlf on, a commit identity, no safe.directory) and
   show each setting is neutralised; each has a control run without the helper that DOES leak.
-- Ratchet: no test module runs a bare ``["git", ...]`` command (``tests/*.py`` is scanned by AST); a
-  call must go through ``run_git`` or pass an environment built by ``hermetic_env``.
+- Ratchet: no test module runs a bare ``["git", ...]`` command (``tests/**/*.py`` is scanned by AST); a
+  call must go through ``run_git`` or pass ``env=hermetic_env(...)`` directly (limits: ``bare_git_calls``).
 - The default wiring of ``test_gitignore._git`` and ``run_git`` passes the isolated environment.
 """
 
@@ -166,38 +166,55 @@ def test_the_default_wiring_check_fires_on_a_call_without_the_isolation(monkeypa
 _SUBPROCESS_FUNCS = {"run", "Popen", "call", "check_call", "check_output"}
 
 
+def _is_git(node: ast.AST) -> bool:
+    """The literal ``"git"`` or ``shutil.which("git")`` / ``which("git")``."""
+    if isinstance(node, ast.Constant):
+        return node.value == "git"
+    return (isinstance(node, ast.Call) and _name(node.func) == "which" and bool(node.args)
+            and isinstance(node.args[0], ast.Constant) and node.args[0].value == "git")
+
+
 def _is_git_list(node: ast.AST) -> bool:
-    return (isinstance(node, (ast.List, ast.Tuple)) and bool(node.elts)
-            and isinstance(node.elts[0], ast.Constant) and node.elts[0].value == "git")
+    return isinstance(node, (ast.List, ast.Tuple)) and bool(node.elts) and _is_git(node.elts[0])
+
+
+def _name(fn: ast.AST) -> str:
+    return fn.attr if isinstance(fn, ast.Attribute) else fn.id if isinstance(fn, ast.Name) else ""
 
 
 def bare_git_calls(source: str) -> list[int]:
-    """Line numbers of subprocess calls that run git (a literal ``["git", ...]`` argv) without an
-    ``env=`` built by ``hermetic_env``. A shell string that runs git is out of its sight."""
+    """Line numbers of subprocess calls that run git (an argv list, positional or ``args=``, starting
+    with ``"git"`` or ``which("git")``) whose ``env=`` is not a direct ``hermetic_env(...)`` call; an
+    expression that merely contains one (``hermetic_env() | os.environ``) does not count. A conditional
+    ``hermetic_env(...) if ... else env`` (a bare name) passes: its default is hermetic, the other branch is the caller's.
+
+    Out of its sight: an argv held in a variable, a shell string, ``os.system`` and calls outside
+    ``subprocess``'s names (run, Popen, call, check_call, check_output)."""
     hits: list[int] = []
     for node in ast.walk(ast.parse(source)):
-        if not isinstance(node, ast.Call):
+        if not isinstance(node, ast.Call) or _name(node.func) not in _SUBPROCESS_FUNCS:
             continue
-        fn = node.func
-        name = fn.attr if isinstance(fn, ast.Attribute) else fn.id if isinstance(fn, ast.Name) else ""
-        if name not in _SUBPROCESS_FUNCS:
-            continue
-        if not any(_is_git_list(a) for a in node.args):
+        argv = [*node.args, *(k.value for k in node.keywords if k.arg == "args")]
+        if not any(_is_git_list(a) for a in argv):
             continue
         env = next((k.value for k in node.keywords if k.arg == "env"), None)
-        if env is None or "hermetic_env" not in ast.unparse(env):
+        if isinstance(env, ast.IfExp) and isinstance(env.orelse, ast.Name):  # ``... else env``: the caller's own
+            env = env.body
+        if not (isinstance(env, ast.Call) and _name(env.func) in ("hermetic_env", "_hermetic_env")):
             hits.append(node.lineno)
     return hits
 
 
+def _scanned() -> list[Path]:
+    return [p for p in sorted(TESTS.rglob("*.py")) if p.name not in (HELPER, Path(__file__).name)]
+
+
 def test_no_test_runs_a_bare_subprocess_git_call():
     found = {}
-    for path in sorted(TESTS.glob("*.py")):
-        if path.name in (HELPER, Path(__file__).name):
-            continue
+    for path in _scanned():
         lines = bare_git_calls(path.read_text(encoding="utf-8"))
         if lines:
-            found[path.name] = lines
+            found[path.relative_to(TESTS).as_posix()] = lines
     assert found == {}, f"use tests._hermetic_git.run_git (or env=hermetic_env(...)): {found}"
 
 
@@ -208,3 +225,46 @@ def test_the_ratchet_flags_a_bare_call_and_accepts_the_helper():
     assert bare_git_calls('subprocess.run(["git", "status"], env=hermetic_env(x))\n') == []
     assert bare_git_calls('run_git("status")\n') == []
     assert bare_git_calls('subprocess.run(["git", *a], env=_hermetic_env(dict(os.environ)))\n') == []
+
+
+@pytest.mark.parametrize("src", [
+    'subprocess.run(["git", "status"], env=hermetic_env() | os.environ)\n',
+    'subprocess.run(["git", "status"], env={**hermetic_env(), "GIT_CONFIG_GLOBAL": "x"})\n',
+    'subprocess.run(args=["git", "status"])\n',
+    'subprocess.run([shutil.which("git"), "status"], env=None)\n',
+    'subprocess.run([which("git"), "status"])\n',
+])
+def test_the_ratchet_closes_the_issue_178_blind_spots(src):
+    assert bare_git_calls(src) == [1]
+
+
+def test_the_ratchet_scans_subdirectories_of_tests():
+    assert any(p.parent != TESTS for p in _scanned()), "tests/ subdirectories are not scanned"
+
+
+def _owner_check(repo: Path, *pre: str, extra: dict[str, str] | None = None) -> bool:
+    """True when git trusts ``repo`` while it pretends a different owner owns it."""
+    env = hg.hermetic_env()
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_TEST_ASSUME_DIFFERENT_OWNER="1", **(extra or {}))
+    r = subprocess.run(["git", *pre, "rev-parse", "--git-dir"], cwd=repo, env=env, capture_output=True,
+                       text=True, timeout=60)
+    return r.returncode == 0
+
+
+def test_safe_directory_is_ignored_only_from_the_repository_config(repo):
+    if _owner_check(repo):
+        pytest.skip("this git does not support GIT_TEST_ASSUME_DIFFERENT_OWNER")
+    assert _owner_check(repo, "-c", "safe.directory=*")
+    assert _owner_check(repo, extra={"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory",
+                                     "GIT_CONFIG_VALUE_0": "*"})
+    with open(repo / ".git" / "config", "a", encoding="utf-8") as f:
+        f.write("[safe]\n\tdirectory = *\n")
+    assert not _owner_check(repo)
+
+
+@pytest.mark.parametrize("src", [
+    'subprocess.run(["git", "status"], env=hermetic_env() if x else os.environ)\n',
+    'subprocess.run(["git", "status"], env=not_hermetic_env())\n',
+])
+def test_the_ratchet_wants_a_bare_name_else_branch_and_the_exact_helper_name(src):
+    assert bare_git_calls(src) == [1]

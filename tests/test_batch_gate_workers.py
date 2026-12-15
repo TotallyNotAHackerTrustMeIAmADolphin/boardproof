@@ -30,6 +30,7 @@ from tests._hermetic_git import apply_hermetic_env
 from tests.test_batch_gate import ALL_COLLECTED, IPC_SKIP, KNOWN, NETWORK, FakeRunner, TimeoutRecorder, run, run_main
 
 gate = base.gate
+hostile_git = base.hostile_git
 ROOT = Path(__file__).resolve().parents[1]
 WORKERS = 4
 SELECTED = 400  # tests that pytest_output selects by default (passed=400)
@@ -645,3 +646,7 @@ def test_the_role_guard_only_honours_a_role_set_by_this_very_process(monkeypatch
     assert t._path() is None
     monkeypatch.delenv(t.ROLE_ENV)
     assert t._path() == path
+
+
+def test_the_repo_fixture_keeps_a_hostile_user_git_config_from_the_gate(hostile_git, repo):
+    base.assert_gate_git_is_hermetic(repo)

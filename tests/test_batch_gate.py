@@ -1493,3 +1493,23 @@ def test_exit_code_3_of_the_temp_guard_names_the_stray_file(root):
     res, said = run(root, FakeRunner(root, suite_rc=3, suite_out=out))
     assert not res.green
     assert any("temp guard" in r and "/t/a.kicad_pcb" in r and "delete" in r for r in res.reasons), res.reasons
+
+
+@pytest.fixture
+def hostile_git(tmp_path, monkeypatch):
+    """A user git config that ignores ``planted.txt`` and turns autocrlf on; requested before ``repo``,
+    so the ``repo`` fixture's apply_hermetic_env must override it (issue 186, former 178 item 1)."""
+    from tests.test_hermetic_git import _hostile_base
+
+    for key, value in _hostile_base(tmp_path).items():
+        monkeypatch.setenv(key, value)
+
+
+def assert_gate_git_is_hermetic(repo):
+    (repo / "planted.txt").write_text("x\n", encoding="utf-8")
+    assert "planted.txt" in gate._git("status", "--porcelain", "--untracked-files=all", root=repo)
+    assert gate._git("config", "--get", "core.autocrlf", root=repo) == "false"
+
+
+def test_the_repo_fixture_keeps_a_hostile_user_git_config_from_the_gate(hostile_git, repo):
+    assert_gate_git_is_hermetic(repo)
