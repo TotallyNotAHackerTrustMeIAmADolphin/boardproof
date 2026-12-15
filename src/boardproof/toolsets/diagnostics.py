@@ -40,33 +40,46 @@ def _render(input_path: str | Path, output_dir: str | Path, note: str, **extra_a
         Path(output_dir).mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         return _unwritable(exc)
+    before = _mtimes(Path(output_dir), "*.svg")
     try:
         out_dir = export_svg(input_path, output_dir, **extra_args)
     except KicadCliError as exc:
         return {"status": "incomplete", "reason": str(exc), "authoritative": False}
     except OSError as exc:  # e.g. kicad-cli could not start
         return {"status": "incomplete", "reason": f"os_error: {exc}", "authoritative": False}
-    images = sorted(str(p) for p in Path(out_dir).glob("*.svg"))
+    # only files this run wrote; an older run's SVG stays on disk and is reported as stale
+    # shortcut: coarse-timestamp filesystems (FAT/exFAT, some shares) can misreport a same-tick rewrite as stale;
+    # with no fresh SVG left the result is incomplete, never ok. Upgrade to a per-run output folder if that bites.
+    images, stale = [], []
+    for p, mtime in sorted(_mtimes(Path(out_dir), "*.svg").items()):
+        (stale if before.get(p) == mtime else images).append(str(p))
     if not images:
         return {
             "status": "incomplete",
             "reason": "kicad-cli reported success but no .svg files were found in the output directory",
             "authoritative": False,
         }
-    return {"status": "ok", "images": images, "authoritative": False, "note": note}
+    result = {"status": "ok", "images": images, "authoritative": False, "note": note}
+    if stale:
+        result["stale_files"] = stale
+    return result
+
+
+def _mtimes(folder: Path, pattern: str) -> dict[Path, int]:
+    return {p: p.stat().st_mtime_ns for p in folder.glob(pattern)}
 
 
 _PNG_DPI_MIN, _PNG_DPI_MAX = 50, 600
 
 
-def _png_pages(sch_path: Path, output_dir: Path, dpi: int) -> list[str]:
+def _png_pages(sch_path: Path, output_dir: Path, dpi: int) -> tuple[Path, list[str]]:
     """Rasterise the schematic's PDF export (one PNG per sheet) at ``dpi``.
 
     The raster step runs in a child process (boardproof.png_render): PDFium is not thread-safe
     and a native crash there must not take the server down (build ticket 104).
     """
     pdf = export_sch_pdf(sch_path, output_dir / f"{sch_path.stem}.pdf")
-    return render_pdf_pages(pdf, output_dir, sch_path.stem, dpi)
+    return pdf, render_pdf_pages(pdf, output_dir, sch_path.stem, dpi)
 
 
 def build(mcp: MCPServer) -> list[str]:
@@ -100,7 +113,12 @@ def build(mcp: MCPServer) -> list[str]:
         if png_dpi is None or result["status"] != "ok":
             return result
         try:
-            result["png_images"] = _png_pages(Path(sch_path), Path(output_dir), png_dpi)
+            pdf, result["png_images"] = _png_pages(Path(sch_path), Path(output_dir), png_dpi)
+            result["pdf"] = str(pdf)
+            stale = [str(p) for p in sorted(Path(output_dir).glob(f"{Path(sch_path).stem}-page*.png"))
+                     if str(p) not in result["png_images"]]
+            if stale:
+                result["stale_files"] = result.get("stale_files", []) + stale
         except KicadCliError as exc:
             return {"status": "incomplete", "reason": str(exc), "authoritative": False}
         except OSError as exc:  # e.g. the PDF's folder cannot be created; the SVGs stay returned
@@ -150,7 +168,8 @@ def build(mcp: MCPServer) -> list[str]:
             "sanity check (silkscreen legibility, a layout that looks wrong). Always returns "
             "authoritative: false: an image is never evidence. pcb_run_drc and "
             "pcb_check_collisions list problems; neither is a verdict. Only verify_board gives "
-            "one, and only its PASS may be reported as routed or done."
+            "one, and only its PASS may be reported as routed or done. SVGs of an older run "
+            "left in output_dir are not listed in images but named in stale_files."
         ),
         annotations={
             "readOnlyHint": True,
@@ -171,7 +190,8 @@ def build(mcp: MCPServer) -> list[str]:
             "visual sanity check (wiring that is electrically valid but hard to read). Always "
             "returns authoritative: false: an image is never evidence. The SVG is A4-sized "
             "(about 1123 x 794 px); pass png_dpi (50-600, e.g. 200) to also get one PNG per sheet "
-            "at that resolution in png_images. sch_run_erc lists ERC "
+            "at that resolution in png_images, and the PDF they came from in pdf. Images of an "
+            "older run left in output_dir are not listed but named in stale_files. sch_run_erc lists ERC "
             "violations; it is not a verdict either. Only verify_board gives a verdict on the "
             "board."
         ),

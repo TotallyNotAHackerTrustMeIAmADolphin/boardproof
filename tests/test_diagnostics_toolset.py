@@ -111,6 +111,7 @@ def test_render_schematic_diagnostic_description_mentions_png_dpi():
     desc = {t.name: t.description for t in mcp._tool_manager.list_tools()}["render_schematic_diagnostic"]  # type: ignore[attr-defined]
     assert "png_dpi" in desc
     assert "PNG" in desc
+    assert "png_dpi (50-600, e.g. 200)" in desc  # the range and the example (issue 185)
 
 
 def _schematic_fn():
@@ -371,3 +372,69 @@ def test_render_kicad_cli_start_oserror_is_neutral_os_error(tmp_path, monkeypatc
     assert result["status"] == "incomplete"
     assert result["authoritative"] is False
     assert result["reason"].startswith("os_error:"), result["reason"]
+
+
+def test_garbage_pdf_is_png_render_failed_not_an_exception(tmp_path, monkeypatch):
+    """Issue 185 (former 85, item 1): a corrupt PDF gives an incomplete result, never a raised error."""
+
+    def garbage_pdf(sch, out):
+        Path(out).write_bytes(b"not a pdf at all")
+        return Path(out)
+
+    monkeypatch.setattr(diagnostics_toolset, "export_sch_pdf", garbage_pdf)
+    result = _schematic_fn()(str(FIXTURES / "simple_led.kicad_sch"), str(tmp_path), png_dpi=100)
+    assert result["status"] == "incomplete"
+    assert result["refusal"] == "png_render_failed"
+    assert result["authoritative"] is False
+
+
+def test_stale_svg_and_png_are_reported_not_listed_and_the_pdf_is_named(tmp_path):
+    """Issue 185 (former 85, item 2): files of an older run are never listed as this run's images."""
+    (tmp_path / "old.svg").write_text("<svg/>")
+    stale_png = tmp_path / "simple_led-page9.png"
+    stale_png.write_bytes(b"x")
+    result = _schematic_fn()(str(FIXTURES / "simple_led.kicad_sch"), str(tmp_path), png_dpi=60)
+    assert result["status"] == "ok"
+    assert str(tmp_path / "old.svg") not in result["images"]
+    assert str(stale_png) not in result["png_images"]
+    assert sorted(result["stale_files"]) == sorted([str(tmp_path / "old.svg"), str(stale_png)])
+    assert result["pdf"] == str(tmp_path / "simple_led.pdf")
+
+
+def test_hierarchical_tree_gives_one_png_per_sheet(tmp_path):
+    """Issue 185 (former 85, item 3): a three-sheet tree gives as many PNGs as SVGs."""
+    from boardproof import sheet_authoring
+    from boardproof.toolsets import project as project_toolset
+
+    root = Path(project_toolset._project_create(str(tmp_path / "proj"), "demo")["schematic_path"])
+    assert sheet_authoring.create_sheets(str(root), [{"file": "a.kicad_sch"}, {"file": "b.kicad_sch"}])["status"] == "ok"
+    pin = [{"name": "A", "direction": "input"}]
+    for name, y in (("a.kicad_sch", 50.8), ("b.kicad_sch", 101.6)):
+        assert sheet_authoring.add_sheet_symbols(
+            str(root), [{"file": name, "name": name[0].upper(), "x": 101.6, "y": y, "pins": pin}])["status"] == "ok"
+    result = _schematic_fn()(str(root), str(tmp_path / "out"), png_dpi=50)
+    assert result["status"] == "ok"
+    assert len(result["images"]) == 3
+    assert len(result["png_images"]) == len(result["images"])
+
+
+def test_a_rerun_into_the_same_dir_lists_the_rewritten_svgs_not_stale(tmp_path):
+    """Issue 185 review: a file this run rewrote is listed even though it existed before."""
+    import os
+
+    fn = _schematic_fn()
+    first = fn(str(FIXTURES / "simple_led.kicad_sch"), str(tmp_path))
+    for p in first["images"]:
+        os.utime(p, ns=(1_000_000_000, 1_000_000_000))  # an older run's timestamp
+    second = fn(str(FIXTURES / "simple_led.kicad_sch"), str(tmp_path))
+    assert second["status"] == "ok"
+    assert second["images"] == first["images"]
+    assert "stale_files" not in second
+
+
+def test_descriptions_name_stale_files_and_pdf():
+    mcp = MCPServer("test")
+    diagnostics_toolset.build(mcp)
+    desc = {t.name: t.description for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+    assert "stale_files" in desc["render_schematic_diagnostic"] and "pdf" in desc["render_schematic_diagnostic"]
+    assert "stale_files" in desc["render_board_diagnostic"]
