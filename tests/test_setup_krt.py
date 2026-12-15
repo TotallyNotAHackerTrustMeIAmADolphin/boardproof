@@ -275,7 +275,8 @@ def test_a_dirty_tree_at_the_pin_is_never_reported_unchanged(env, capsys):
     assert net.urls == []
 
 
-@pytest.mark.parametrize("remote", ["https://example.org/other/KiCadRoutingTools", "ssh://github.com/someone/KiCadRoutingTools.git"])
+@pytest.mark.parametrize("remote", ["https://example.org/other/KiCadRoutingTools", "ssh://github.com/someone/KiCadRoutingTools.git",
+                                    setup.REPO_URL.replace("https://", "https://token@")])
 def test_a_checkout_whose_origin_is_not_upstream_is_refused(env, capsys, remote):
     tmp_path, git, net = env
     (tmp_path / ".tools" / "KiCadRoutingTools" / ".git").mkdir(parents=True)
@@ -360,6 +361,26 @@ def test_an_ordinary_test_does_not_see_the_default_router_folder_of_this_machine
     platform glob see; conftest points the default-folder discovery at an empty directory."""
     from boardproof.routers import kicad_routing_tools as krt
 
-    real_root = Path(krt.__file__).resolve().parents[3]
+    real_root = ROOT
     assert krt.REPO_ROOT.resolve() != real_root
     assert not any(c.exists() for c in krt.default_checkout_candidates(krt.REPO_ROOT))
+
+
+def test_a_failed_install_leaves_no_temporary_file_and_no_target(env, monkeypatch):
+    """Issue 186 (former 72 item 1): the binary goes through <name>.part and os.replace; a failure
+    after the download leaves neither the .part file nor the target."""
+    tmp_path, _, _ = env
+    monkeypatch.setattr(setup, "_sha256_file", lambda path: "0" * 64)
+    assert run(tmp_path) == 2
+    rust = tmp_path / ".tools" / "KiCadRoutingTools" / "rust_router"
+    assert list(rust.iterdir()) == []
+
+
+def test_a_relative_gitdir_is_resolved_against_the_worktree(tmp_path, monkeypatch):
+    """Issue 186 (former 72 item 3): git worktree.useRelativePaths writes a relative gitdir."""
+    from boardproof.routers import kicad_routing_tools as krt
+
+    main, wt = _git_dirs(tmp_path)
+    (wt / ".git").write_text("gitdir: ../main/.git/worktrees/wt\n", encoding="utf-8")
+    monkeypatch.chdir(main / ".git")
+    assert krt.main_checkout_of(wt).resolve() == main.resolve()

@@ -244,7 +244,7 @@ def main_checkout_of(root: Path) -> Path | None:
         return None
     if not first.startswith("gitdir:"):
         return None
-    gitdir = Path(first[len("gitdir:"):].strip())
+    gitdir = Path(root) / first[len("gitdir:"):].strip()  # a relative gitdir is relative to the worktree
     if gitdir.parent.name != "worktrees":
         return None
     return gitdir.parent.parent.parent

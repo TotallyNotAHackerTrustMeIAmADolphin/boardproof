@@ -45,7 +45,7 @@ def test_confirm_adopt_parts_description_pins_not_caught_by():
     assert _having("library.py", "Apply a propose_adopt_parts proposal", NOT_CAUGHT + " it")
 
 
-MISSING_PACKAGE = "If `fetch_part_assets` returns `status: incomplete` because the easyeda2kicad package is missing"
+MISSING_PACKAGE = "rather than leaving the part without one, except as follows: if `fetch_part_assets` returns `status: incomplete` because the easyeda2kicad package is missing"
 
 
 def test_skill_pins_missing_package_handling():
