@@ -191,3 +191,16 @@ def test_both_renderers_share_one_child_runner(tmp_path, monkeypatch):
     assert got.failures == {0: "shared fault"}
     with pytest.raises(png_render.PngRenderError, match="shared fault"):
         png_render.render_pdf_pages(tmp_path / "x.pdf", tmp_path / "out", "s", 100)
+
+
+def test_a_crash_s_stderr_line_is_in_the_fault_of_both_renderers(tmp_path, monkeypatch):
+    # Issue 455 item 2: the stderr tail of a crashed worker reaches the fault text of both callers.
+    w = tmp_path / "crash_worker.py"
+    w.write_text("import sys\nsys.stderr.write('pdfium said xyzzy\\n')\nsys.exit(7)\n", encoding="utf-8")
+    monkeypatch.setattr(png_render, "_WORKER", w)
+    monkeypatch.setattr(png_render, "_CROP_WORKER", w)
+    with pytest.raises(png_render.PngRenderError, match="code 7: pdfium said xyzzy"):
+        png_render.render_pdf_pages(tmp_path / "x.pdf", tmp_path / "out", "s", 72)
+    regions = png_render.render_pdf_regions(tmp_path / "x.pdf", [(1, None)], 72)
+    assert regions.images == [None]
+    assert "code 7: pdfium said xyzzy" in regions.failures[0]

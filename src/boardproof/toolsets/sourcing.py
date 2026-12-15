@@ -730,6 +730,8 @@ def build(mcp: MCPServer) -> list[str]:
         datasheet), or false with a reason and, with image_dir, PNG crops of
         the candidate pages. Pin diagrams are usually images; on false,
         the numbering is UNVERIFIED and a symbol must not be passed on it.
+        A page image that could not be rendered gives status incomplete with
+        refusal png_render_failed; the extracted tables are still returned.
         """
         return _inspect_datasheet(pdf_path, query, package, image_dir)
 
