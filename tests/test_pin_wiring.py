@@ -417,7 +417,7 @@ def test_add_wires_snaps_a_free_point_and_a_point_near_a_pin_lands_on_the_pin(tm
     assert result["landed_on_pin"][0] == {"spec": 0, "point": "p1", "asked": [60.004, 116.186], "now": [60.0, 116.19]}, result
     snapped = {(s["spec"], s["point"]): s for s in result["snapped"]}
     assert snapped[(0, "p2")]["now"] == [88.9, 116.84] or snapped[(0, "p2")]["now"][0] == 88.9, snapped
-    assert (59.69, 129.54) in [e for ws in _wire_ends(sch) for e in ws]          # 130 rounds to 129.54 (102 * 1.27)
+    assert (60.0, 129.54) in [e for ws in _wire_ends(sch) for e in ws]           # the vertical request stays vertical (issue 102); 130 rounds to 129.54 (102 * 1.27)
     assert result["grid"] == 1.27
 
 
@@ -609,7 +609,8 @@ def test_the_description_names_the_side_by_side_case_where_via_is_the_way(tmp_pa
 
 
 def test_an_existing_wire_running_through_both_pins_blocks_the_straight_route(tmp_path, tools):
-    """Neither wire end lies on the route and both route ends are the pins, so only the overlap check sees it."""
+    """A behaviour test of connect_pins (the straight route is not taken), not a test of the _overlap guard itself:
+    the guard is pinned directly by test_blockers_report_a_wire_lying_along_a_segment_with_both_ends_beyond_it."""
     sch = _project(tmp_path, tools, [_r("R1", 50.8, 50.8), _r("R2", 50.8, 76.2)])
     clear = tools["connect_pins"](str(sch), [{"from": "R1.2", "to": "R2.1"}], dry_run=True)
     assert clear["ok"] is True and clear["would_connect"][0]["shape"] == "straight", clear
@@ -626,3 +627,53 @@ def test_blockers_report_a_wire_lying_along_a_segment_with_both_ends_beyond_it()
     world.wires = [("w1", (50.8, 40.64), (50.8, 86.36))]
     found = world.blockers([(50.8, 54.61), (50.8, 72.39)], (50.8, 54.61), (50.8, 72.39))
     assert [item["type"] for item in found] == ["wire_overlap"], found
+
+
+# --------------------------------------------------------------------------- issue 102 follow-ups: land and snap
+
+
+def test_land_takes_the_nearest_connector_not_the_first():
+    got, how = pin_wiring.land((10.0, 10.0), [(10.009, 10.0), (10.002, 10.0)], 1.27, True)
+    assert (got, how) == ((10.002, 10.0), "pin")
+
+
+def test_add_wires_keeps_a_vertical_request_vertical_when_one_end_lands_and_the_other_snaps(tmp_path, tools):
+    sch = _project(tmp_path, tools, [_r("R9", 60.0, 120.0)])
+    assert tools["add_labels"](str(sch), [{"kind": "label", "x": 100.5, "y": 50.2, "text": "LBL", "snap": False}])["status"] == "ok"
+    result = tools["add_wires"](str(sch), [{"p1": [100.5, 50.2], "p2": [100.5, 80.0], "route": "direct"}])
+    assert result["status"] == "ok", result
+    (a, b), = _wire_ends(sch)
+    assert a[0] == b[0] == 100.5, (a, b)
+    assert "warnings" not in result
+
+
+def test_add_wires_warns_when_two_landings_make_an_axis_aligned_request_diagonal(tmp_path, tools):
+    sch = _project(tmp_path, tools, [_r("R9", 60.0, 120.0)])
+    assert tools["add_labels"](str(sch), [{"kind": "label", "x": 100.5, "y": 50.2, "text": "A", "snap": False},
+                                          {"kind": "label", "x": 100.51, "y": 80.0, "text": "B", "snap": False}])["status"] == "ok"
+    result = tools["add_wires"](str(sch), [{"p1": [100.504, 50.2], "p2": [100.504, 80.0], "route": "direct"}])
+    assert result["status"] == "ok", result
+    assert result["warnings"] and "diagonal" in result["warnings"][0], result
+
+
+def test_add_wires_lands_a_later_spec_on_an_end_drawn_by_an_earlier_one(tmp_path, tools):
+    sch = _project(tmp_path, tools, [_r("R9", 60.0, 120.0)])
+    result = tools["add_wires"](str(sch), [
+        {"p1": [10.1, 10.1], "p2": [10.1, 20.3], "route": "direct", "snap": False},
+        {"p1": [10.1, 20.305], "p2": [30.0, 20.305], "route": "direct"},
+    ])
+    assert result["status"] == "ok", result
+    ends = [e for ws in _wire_ends(sch) for e in ws]
+    assert ends.count((10.1, 20.3)) == 2, ends
+    assert any(item["spec"] == 1 and item["point"] == "p1" for item in result["landed_on_pin"]), result
+
+
+def test_the_alignment_warning_with_the_default_route_matches_a_small_jog(tmp_path, tools):
+    sch = _project(tmp_path, tools, [_r("R9", 60.0, 120.0)])
+    assert tools["add_labels"](str(sch), [{"kind": "label", "x": 100.5, "y": 50.2, "text": "A", "snap": False},
+                                          {"kind": "label", "x": 100.51, "y": 80.0, "text": "B", "snap": False}])["status"] == "ok"
+    result = tools["add_wires"](str(sch), [{"p1": [100.504, 50.2], "p2": [100.504, 80.0]}])
+    assert result["status"] == "ok", result
+    assert result["warnings"] and "not axis-aligned" in result["warnings"][0] and "jog" in result["warnings"][0], result
+    xs = {round(pt[0], 3) for ws in _wire_ends(sch) for pt in ws}
+    assert xs == {100.5, 100.51} and len([w for w in _wire_ends(sch) for _ in w[1:]]) > 1, _wire_ends(sch)

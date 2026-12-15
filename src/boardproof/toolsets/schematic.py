@@ -1882,8 +1882,12 @@ def build(mcp: MCPServer) -> list[str]:
         pin, a no-connect marker or the end of a wire. What is there wins: the point lands exactly on
         it, on the grid or not (a point that already equals it stays). The result says what
         happened: `snapped` ({spec, point, asked, now}) for the points the grid moved,
-        `landed_on_pin` for the points moved onto such a connector point, and `grid`. The corners of
-        an L or Z derive from the two end points. With "snap": false NOTHING is moved or rounded,
+        `landed_on_pin` for the points moved onto such a connector point (despite the key's name, a label, a
+        junction, a sheet pin, a no-connect marker or the end of a wire counts, not only a symbol pin; the wires
+        of earlier specs of the same call count too), and `grid`. A request that was vertical or horizontal stays
+        so: a free end the grid moved follows the other end's coordinate; when both ends land on different
+        connectors the result carries `warnings` (the wire is not axis-aligned: diagonal with route direct, a small jog otherwise). The corners of an L or Z derive from the
+        two end points. With "snap": false NOTHING is moved or rounded,
         not even next to a pin (for a free wire end that is off the grid on purpose). Take a pin's coordinates from get_symbol_pins, or better wire by pin with
         connect_pins.
 
@@ -1894,8 +1898,8 @@ def build(mcp: MCPServer) -> list[str]:
         need none and get none.
 
         Returns `count` (specs drawn), `segments` (wire segments actually
-        emitted, >= count once any spec takes an L or Z path), `grid`, `snapped`
-        and `landed_on_pin`.
+        emitted, >= count once any spec takes an L or Z path), `grid`, `snapped`,
+        `landed_on_pin` and, when there is one, `warnings`.
 
         Refuses a sheet older than KiCad 8's format (error old_sheet_format, nothing
         written): kicad_tools would rewrite it and drop what it does not model. Before
@@ -1958,20 +1962,25 @@ def build(mcp: MCPServer) -> list[str]:
         errors: list[dict] = []
         snapped: list[dict] = []
         landed: list[dict] = []
+        warnings: list[str] = []
         for i, spec in enumerate(specs):
             try:
                 p1 = (float(spec["p1"][0]), float(spec["p1"][1]))
                 p2 = (float(spec["p2"][0]), float(spec["p2"][1]))
                 snap_on = bool(spec.get("snap", True))
-                for label, asked in (("p1", p1), ("p2", p2)):
+                asked_pts = (p1, p2)
+                got_pts, hows = [], []
+                for asked in asked_pts:
                     got, how = pin_wiring.land(asked, pins, grid, snap_on)
-                    if how != "unchanged":
+                    got_pts.append(got)
+                    hows.append(how)
+                if snap_on and (warning := pin_wiring.keep_aligned(asked_pts, got_pts, (hows[0], hows[1]))) is not None:
+                    warnings.append(f"spec {i}: {warning}")
+                for label, asked, got, how in zip(("p1", "p2"), asked_pts, got_pts, hows, strict=True):
+                    if how != "unchanged" or got != asked:
                         (landed if how == "pin" else snapped).append(
                             {"spec": i, "point": label, "asked": [asked[0], asked[1]], "now": [got[0], got[1]]})
-                    if label == "p1":
-                        p1 = got
-                    else:
-                        p2 = got
+                p1, p2 = got_pts
                 route = spec.get("route", "orthogonal")
                 if route not in _ROUTE_MODES:
                     raise ValueError(f"unknown route mode {route!r} (expected one of {list(_ROUTE_MODES)})")
@@ -1991,6 +2000,7 @@ def build(mcp: MCPServer) -> list[str]:
                 # pin-exact end off an off-grid pin. Do NOT pass snap=True here.
                 sch.add_wire_path(*points, snap=False)
                 drawn.append(list(points))
+                pins = [*pins, *points]  # a later spec lands on an end this one drew
                 segments += len(points) - 1
                 added += 1
             except Exception as exc:  # noqa: BLE001 - evidence-gated, per-spec
@@ -2034,6 +2044,8 @@ def build(mcp: MCPServer) -> list[str]:
                   "grid": grid, "snapped": snapped, "landed_on_pin": landed, "nets": stage["nets"], "written": not dry_run, **notice}
         if auto_junction:
             result["junctions_added"] = junctions_added
+        if warnings:
+            result["warnings"] = warnings
         if errors:
             result["errors"] = errors
         if dry_run:

@@ -147,11 +147,27 @@ def land(point: Point, targets: list[Point], grid: float, snap: bool) -> tuple[P
     which: ``"pin"`` (landed on a target), ``"snapped"`` or ``"unchanged"``."""
     if not snap:
         return point, "unchanged"
-    for target in targets:
-        if abs(target[0] - point[0]) <= PIN_LANDING_TOL and abs(target[1] - point[1]) <= PIN_LANDING_TOL:
-            return target, ("unchanged" if se._same(target, point) else "pin")
+    near = [t for t in targets if abs(t[0] - point[0]) <= PIN_LANDING_TOL and abs(t[1] - point[1]) <= PIN_LANDING_TOL]
+    if near:
+        target = min(near, key=lambda t: (t[0] - point[0]) ** 2 + (t[1] - point[1]) ** 2)
+        return target, ("unchanged" if se._same(target, point) else "pin")
     got = (snap_value(point[0], grid), snap_value(point[1], grid))
     return got, ("unchanged" if abs(got[0] - point[0]) < 1e-9 and abs(got[1] - point[1]) < 1e-9 else "snapped")
+
+
+def keep_aligned(asked: tuple[Point, Point], got: list[Point], how: tuple[str, str]) -> str | None:
+    """A request that was vertical or horizontal stays so: when rounding moved one end off the other's
+    coordinate, that end takes it (only an end the grid moved; an end on a connector never moves). ``got`` is
+    changed in place. Returns a warning when no end is free to follow, else None."""
+    for axis, name in ((0, "vertical"), (1, "horizontal")):
+        if asked[0][axis] != asked[1][axis] or got[0][axis] == got[1][axis]:
+            continue
+        free = [i for i in (0, 1) if how[i] == "snapped"]  # only an end the grid moved is free to follow
+        if not free:
+            return f"the {name} request ends on connectors that differ by {abs(got[0][axis] - got[1][axis]):.3f} mm: the wire is not axis-aligned (diagonal with route direct, a small jog otherwise)"
+        i = free[0]
+        got[i] = (got[1 - i][0], got[i][1]) if axis == 0 else (got[i][0], got[1 - i][1])
+    return None
 
 
 # --------------------------------------------------------------------------- the connectors of the sheet
