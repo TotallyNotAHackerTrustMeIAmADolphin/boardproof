@@ -11,6 +11,7 @@ registered tool forwards (guarded below).
 from __future__ import annotations
 
 import hashlib
+import subprocess
 import struct
 import zlib
 from pathlib import Path
@@ -928,6 +929,47 @@ def test_an_old_format_footprint_with_arcs_gets_a_scratch_board_kicad_cli_loads(
         assert len(pa._pad_numbers(placed)) == 4
         assert (placed.find("model") is not None) == with_model
     assert write_layer.load(footprint_file).name == "module"  # the adopted file is untouched
+
+
+@needs_cli
+def test_a_kicad6_footprint_with_old_arcs_gets_a_scratch_board_kicad_cli_loads(tmp_path: Path) -> None:
+    """Issue 185 (former 81): a `(footprint ... (version 20210925))` file that still carries an
+    old `(fp_arc (start) (end) (angle))` is upgraded too, not only a `(module ...)` file. KiCad
+    reads old arcs up to version 20210925 (LEGACY_ARC_FORMATTING); a later version with old arcs
+    does not load at all, so the 20211014 of the ticket text is not a loadable case."""
+    text = _EASYEDA_MODULE.format(name=EASYEDA_NAME).replace("(module", "(footprint", 1)
+    text = text.replace("(tedit 5DC5F6A4)", "(version 20210925) (generator pcbnew)")
+    pretty = tmp_path / "k6.pretty"
+    pretty.mkdir()
+    footprint_file = pretty / f"{EASYEDA_NAME}.kicad_mod"
+    write_layer.save(write_layer.parse_string(text), footprint_file)
+    board, _ = pa._scratch_board(tmp_path, footprint_file, ".probe.kicad_pcb", with_model=False)
+    placed = pa._children(write_layer.load(board), "footprint")[0]
+    arcs = pa._children(placed, "fp_arc")
+    assert arcs and all(a.find("mid") is not None for a in arcs)
+
+
+@needs_cli
+def test_a_failed_fp_upgrade_is_incomplete_and_leaves_no_temp_dir(project: Path, tmp_path: Path, monkeypatch) -> None:
+    """Issue 185 (former 81): `kicad-cli fp upgrade` itself failing (exit 2) gives an incomplete
+    check, and its temporary directory is gone afterwards."""
+    proposed = _propose(project, [_easyeda_delivered(tmp_path, "C7435105")], tmp_path / "rev")
+    temp_root = tmp_path / "temp"
+    temp_root.mkdir()
+    monkeypatch.setattr(pa.tempfile, "tempdir", str(temp_root))
+    real_run = subprocess.run
+
+    def fp_upgrade_fails(cmd, *args, **kwargs):
+        if list(cmd)[1:3] == ["fp", "upgrade"] and "boardproof_fp_upgrade_" in str(cmd[-1]):  # the scratch copy only
+            return subprocess.CompletedProcess(cmd, 2, "", "error")
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", fp_upgrade_fails)
+    result = pa.confirm_adopt_parts(project, proposed["revision_token"])
+    assert result["status"] == "incomplete"
+    detail = result["problems"][0]["detail"]
+    assert "fp upgrade exited 2" in detail
+    assert not any(temp_root.glob("boardproof_fp_upgrade_*"))
 
 
 @needs_cli

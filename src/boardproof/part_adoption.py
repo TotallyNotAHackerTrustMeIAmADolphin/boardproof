@@ -855,7 +855,7 @@ def _raw_board_thickness(board_root: SExp) -> float:
 
 
 def _upgraded_footprint(footprint_file: Path) -> SExp:
-    """The footprint of an old ``(module ...)`` file in the current format. Embedded in a current
+    """The footprint of an old ``(module ...)`` file, or of any file with an arc without ``mid``, in the current format. Embedded in a current
     board as it is, an old ``(fp_arc (start) (end) (angle))`` fails kicad-cli's parse ("Expected
     'mid'") and kicad-cli 10.0.7 then crashes with 0xC0000005 (issue 80); ``kicad-cli fp upgrade``
     on a scratch copy rewrites the arcs. The adopted file itself is never touched."""
@@ -882,8 +882,8 @@ def _scratch_board(project: Path, footprint_file: Path, name: str, *, with_model
     adopted footprint at its middle, saved by the write layer; returns it and its thickness read
     from the raw ``(general (thickness ...))``."""
     footprint = write_layer.load(footprint_file)
-    if footprint.name == "module":
-        footprint = _upgraded_footprint(footprint_file)
+    if footprint.name == "module" or any(a.find("mid") is None for a in _children(footprint, "fp_arc")):
+        footprint = _upgraded_footprint(footprint_file)  # an old arc also sits in KiCad 6 style files
     if not with_model:
         for node in _model_nodes(footprint):
             footprint.remove(node)
