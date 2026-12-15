@@ -1567,7 +1567,7 @@ def set_text(path: str, items: list[dict], root_sch: str | None, *, allow_connec
             if node.name in LABEL_TAGS:
                 if sheet_authoring.has_label_break(item["text"]):
                     raise SheetAuthoringError(
-                        "invalid_spec", f"items[{i}].text holds a line break, tab, line separator, DEL or Unicode format character; a label is one line "
+                        "invalid_spec", f"items[{i}].text holds a control character, line break, tab, line separator, DEL or Unicode format character; a label is one line "
                         "without them (only a free text object may hold them); nothing was written")
                 # an unchanged padded label warns too: a caller restating it learns it is not the trimmed net
                 if item["text"] != item["text"].strip():

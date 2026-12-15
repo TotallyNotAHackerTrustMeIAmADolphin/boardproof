@@ -198,6 +198,9 @@ def test_unknown_automatic_and_malformed_requests_refuse(root, tools):
     for bad in ("A\u200bB", "A\ufeffB", "A\u2060B"):
         result = tools["rename_net"](str(root), [{"old": "GL", "new": bad}])
         assert result["ok"] is False and result["code"] == "invalid_spec" and "format character" in result["reason"], (bad, result)
+    for bad in ("A\x00B", "A\x01B", "A\x08B", "A\x0eB", "A\x1bB"):  # the write layer also refuses C0 later ("cannot be written"); the _specs reason pins that has_label_break refuses it first
+        result = tools["rename_net"](str(root), [{"old": "GL", "new": bad}])
+        assert result["ok"] is False and result["code"] == "invalid_spec" and "holds a control character, line break" in result["reason"], (bad, result)
     for bad in ("A/B", "D[0..3]", " X", "X\n", ""):
         result = tools["rename_net"](str(root), [{"old": "GL", "new": bad}])
         assert result["ok"] is False and result["code"] in ("invalid_spec", "bus_name_unsupported"), (bad, result)

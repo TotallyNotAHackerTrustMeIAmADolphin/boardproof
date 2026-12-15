@@ -406,7 +406,7 @@ def test_the_connectivity_guard_fires_even_when_the_netlist_sees_no_rename(sheet
 
 
 @pytest.mark.parametrize("kind", ["label", "global", "hier"])
-@pytest.mark.parametrize("brk", [*sorted(sheet_authoring.LABEL_BREAKS), *["\u200b", "\ufeff", "\u200e", "\u200f", "\u2060"]])
+@pytest.mark.parametrize("brk", [*sorted(sheet_authoring.LABEL_BREAKS), *["\u200b", "\ufeff", "\u200e", "\u200f", "\u2060", "\x00", "\x01", "\x08", "\x0e", "\x1b"]])
 def test_add_labels_refuses_a_line_break_or_separator(sheet, tools, kind, brk):
     before = _bytes(sheet)
     result = tools["add_labels"](str(sheet), [

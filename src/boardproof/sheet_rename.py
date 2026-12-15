@@ -57,7 +57,6 @@ from boardproof.sheet_authoring import SheetAuthoringError
 
 MAX_LISTED = se.MAX_LISTED
 _SPEC_KEYS = {"old", "new"}
-_CONTROL = re.compile(r"[\x00-\x1f\x7f\u0085  ]")
 _BUS = re.compile(r"\[.*\]|\{.*\}")
 
 
@@ -92,7 +91,7 @@ def _specs(value: Any, what: str) -> list[tuple[str, str]]:
         for key in ("old", "new"):
             if not isinstance(item[key], str) or not item[key]:
                 raise SheetAuthoringError("invalid_spec", f"{where}.{key} must be a non-empty string, got {item[key]!r}")
-            if _CONTROL.search(item[key]) or sheet_authoring.has_label_break(item[key]):
+            if sheet_authoring.has_label_break(item[key]):
                 raise SheetAuthoringError("invalid_spec", f"{where}.{key} holds a control character, line break or invisible format character")
             if item[key] != item[key].strip():
                 raise SheetAuthoringError("invalid_spec", f"{where}.{key} has leading or trailing white space: {item[key]!r}")

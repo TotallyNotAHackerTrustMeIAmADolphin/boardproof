@@ -45,8 +45,8 @@ LABEL_BREAKS = frozenset("\t\r\n\x0b\x0c\x1c\x1d\x1e\x1f\x7f\x85  ")
 
 
 def has_label_break(text: str) -> bool:
-    """True when text holds a LABEL_BREAKS member or a Unicode format character (category Cf)."""
-    return any(ch in LABEL_BREAKS or unicodedata.category(ch) == "Cf" for ch in text)
+    """True when text holds a LABEL_BREAKS member, any C0 control (below U+0020) or a Unicode format character (category Cf)."""
+    return any(ch in LABEL_BREAKS or ch < " " or unicodedata.category(ch) == "Cf" for ch in text)
 
 
 PIN_DIRECTIONS = ("input", "output", "bidirectional", "passive")

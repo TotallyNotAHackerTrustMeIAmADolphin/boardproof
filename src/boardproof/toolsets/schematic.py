@@ -1992,7 +1992,7 @@ def build(mcp: MCPServer) -> list[str]:
 
         for i, spec in enumerate(specs):
             if spec.get("kind") in ("label", "global", "hier") and sheet_authoring.has_label_break(str(spec.get("text", ""))):
-                return _incomplete(f"specs[{i}].text holds a line break, tab, line separator, DEL or Unicode format character; a label is one line without them; nothing was written")
+                return _incomplete(f"specs[{i}].text holds a control character, line break, tab, line separator, DEL or Unicode format character; a label is one line without them; nothing was written")
             if "justify" not in spec:
                 continue
             if spec.get("kind") not in ("label", "global", "hier"):

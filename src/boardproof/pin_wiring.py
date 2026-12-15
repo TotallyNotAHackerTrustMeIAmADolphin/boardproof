@@ -567,7 +567,7 @@ def connect_pins(path: str, connections: list[dict], root_sch: str | None, *, sn
             if text is not None and (not isinstance(text, str) or not text.strip()):
                 raise SheetAuthoringError("invalid_spec", f"{where}.net_label must be a non-empty string")
             if text is not None and sheet_authoring.has_label_break(text):
-                raise SheetAuthoringError("invalid_spec", f"{where}.net_label holds a line break, tab, line separator, DEL or Unicode format character")
+                raise SheetAuthoringError("invalid_spec", f"{where}.net_label holds a control character, line break, tab, line separator, DEL or Unicode format character")
             if start["id"] == end["id"] and start["unit"] == end["unit"]:
                 raise SheetAuthoringError("invalid_spec", f"{where}: from and to are the same pin {start['id']}")
             if "via" in item:
