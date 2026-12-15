@@ -611,9 +611,24 @@ def test_a_second_undefined_variable_is_named_even_when_one_was_there_before(pro
 
 def test_title_inside_a_title_block_field_is_refused_as_unresolved_variable(proj):
     """Measured with kicad-cli 10: ${TITLE} in a title block field is reported as unresolved_variable; nothing is written.
-    (A variable defined in the .kicad_pro is refused by netlist_follows_edit; not pinned: the ratchet forbids raw .kicad_pro writes in tests.)"""
+    (A variable defined in the .kicad_pro is refused by netlist_follows_edit: pinned below, issue 446.)"""
     sch = proj / "demo.kicad_sch"
     before = _snapshot(proj)
     got = _set(sch, [{"title": "Board", "comments": {"1": "${TITLE}"}}])
     assert got["ok"] is False and got["check"] == "erc_unchanged" and got["hint"].startswith("unresolved_variable"), got
+    assert _snapshot(proj) == before
+
+
+def test_a_variable_the_project_defines_is_refused_by_netlist_follows_edit(proj):
+    """Issue 446: the netlist shows the value, not the asked ${FOO}, so the edit is refused and nothing is written."""
+    import json
+
+    sch = proj / "demo.kicad_sch"
+    pro = sch.with_suffix(".kicad_pro")
+    data = json.loads(pro.read_text(encoding="utf-8"))
+    data["text_variables"] = {"FOO": "hello"}
+    write_layer.save_project(data, pro)
+    before = _snapshot(proj)
+    got = _set(sch, [{"title": "${FOO}"}])
+    assert got["ok"] is False and got["code"] == "write_not_verified" and got["check"] == "netlist_follows_edit", got
     assert _snapshot(proj) == before

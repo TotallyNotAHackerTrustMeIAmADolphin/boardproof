@@ -392,3 +392,21 @@ def test_a_second_undefined_variable_is_named_even_when_one_was_there_before(she
     result = tools["add_text"](str(sheet), [{"text": "${FOO}", "x": 25.4, "y": 25.4}])
     assert result["ok"] is False and result["hint"].startswith("unresolved_variable"), result
     assert _bytes(sheet) == before
+
+
+def _define_variable(sch: Path, name: str, value: str) -> None:
+    """text_variables in the test's own .kicad_pro, written through write_layer.save_project (issue 446)."""
+    import json
+
+    pro = sch.with_suffix(".kicad_pro")
+    data = json.loads(pro.read_text(encoding="utf-8"))
+    data["text_variables"] = {name: value}
+    write_layer.save_project(data, pro)
+
+
+def test_a_text_variable_the_project_defines_is_written(sheet, tools):
+    """Issue 446: a text holding a variable defined in the .kicad_pro passes the checks and is written."""
+    _define_variable(sheet, "FOO", "hello")
+    result = tools["add_text"](str(sheet), [{"text": "${FOO}", "x": 25.4, "y": 25.4}])
+    assert result["status"] == "ok", result
+    assert any(t.get_string(0) == "${FOO}" for t in _texts(sheet))
