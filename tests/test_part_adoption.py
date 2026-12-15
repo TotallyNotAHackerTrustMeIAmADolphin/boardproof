@@ -1214,3 +1214,35 @@ def test_stock_through_hole_parts_shifted_below_the_board_are_never_adopted(tmp_
 def test_the_tool_text_names_the_through_hole_rule() -> None:
     text = _tools()[1]["confirm_adopt_parts"].description
     assert "0.1 mm for an SMD" in text and "thru_hole" in text and "wide" in text
+
+
+@needs_cli
+def test_a_through_hole_part_notes_that_z_was_judged_against_the_slab_only(project: Path, tmp_path: Path) -> None:
+    result = _confirm(project, tmp_path, _pinned_part(tmp_path, tail_mm=1.45))
+    assert result["status"] == "adopted", result
+    assert "against the board slab only" in result["parts"][0]["note"]
+
+
+@needs_cli
+def test_an_smd_part_carries_no_slab_note(project: Path, tmp_path: Path) -> None:
+    result = _confirm(project, tmp_path, _pinned_part(tmp_path, tail_mm=0.0, through_hole=False))
+    assert result["status"] == "adopted", result
+    assert "note" not in result["parts"][0]
+
+
+@needs_cli
+@pytest.mark.parametrize("board_mm", [20.0, 40.0])
+def test_the_wide_through_hole_board_keeps_a_deep_tail_measurable(
+    project: Path, tmp_path: Path, monkeypatch, board_mm: float
+) -> None:
+    # issue 160: a 9.5 mm tail is cut off at the image edge on a 20 mm board and measured on 40 mm
+    if board_mm == 20.0:
+        monkeypatch.setattr(pa, "THT_BOARD_MIN_MM", 20.0)
+    result = _confirm(project, tmp_path, _pinned_part(tmp_path, tail_mm=9.5))
+    if board_mm == 20.0:
+        assert result["status"] == "incomplete", result
+        return
+    assert result["status"] == "adopted", result
+    check, evidence = _render_part(result)
+    assert check["status"] == "pass"
+    assert evidence["body_below_board_mm"] > 9.5 * 0.8

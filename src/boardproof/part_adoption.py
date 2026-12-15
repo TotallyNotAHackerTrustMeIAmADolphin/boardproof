@@ -305,8 +305,9 @@ def _tail_span_mm(footprint: SExp) -> float | None:
 
 def _board_width_mm(footprint: SExp) -> float:
     """The width of the scratch board ``_scratch_board`` makes around the footprint."""
-    # a through-hole part gets a wider board, which lowers the render's scale so that pin tails up to
-    # about 8 mm (a vertical TO-220) stay inside the image instead of being cut off at its edge
+    # a through-hole part gets a wider board, which lowers the render's scale. Measured (issue 160):
+    # tails up to about 8 mm read the same on 20 and 40 mm, but a 9.5 mm tail is cut off at the image
+    # edge on 20 mm (incomplete) and measured on 40 mm; a 0.3 mm tail reads 0.24 on 20 and 0.32 on 40
     smallest = THT_BOARD_MIN_MM if _tail_intervals_mm(footprint) is not None else 20.0
     return max(smallest, math.ceil(2 * _pad_extent(footprint)[0] + 10))
 
@@ -1308,6 +1309,12 @@ def _verify(state: dict, render: Callable[[Path, Path, str], dict]) -> dict:
                 "evidence": evidence,
             }
         )
+        if _tail_intervals_mm(fp_root) is not None:
+            parts_out[-1]["note"] = (
+                "through-hole part: its pin tails may stand below the board, so the model's Z offset was judged "
+                "against the board slab only (a body shifted down by less than the board's thickness passes): "
+                "look at the side-view renders in evidence"
+            )
     failed = [(p["lcsc_id"], c) for p in parts_out for c in p["checks"] if c["status"] == "fail"]
     unrun = [(p["lcsc_id"], c) for p in parts_out for c in p["checks"] if c["status"] == "incomplete"]
     if failed or unrun:
