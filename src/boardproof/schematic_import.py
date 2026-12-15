@@ -425,7 +425,8 @@ def _board_refs(root: Any) -> set[str]:
 
 
 def _outline_bbox(root: Any) -> tuple[float, float, float, float] | None:
-    """Bounding box of the raw Edge.Cuts nodes (lines, arcs, rects, circles, polygons)."""
+    """Bounding box of the raw Edge.Cuts nodes (lines, arcs, rects, circles, polygons, curves).
+    A curve's box comes from its control points, so it can be slightly larger than the curve."""
     xs: list[float] = []
     ys: list[float] = []
     for node in root.children:
@@ -441,10 +442,13 @@ def _outline_bbox(root: Any) -> tuple[float, float, float, float] | None:
             coords = [(float(p.values[0]), float(p.values[1])) for p in pts]
         else:
             coords = []
-            for key in ("start", "mid", "end", "center", "pts"):
+            for key in ("start", "mid", "end", "center"):
                 n = node.find(key)
                 if n is not None and len(n.values) >= 2:
                     coords.append((float(n.values[0]), float(n.values[1])))
+            pts_node = node.find("pts")  # gr_curve (pts (xy ..)): Bezier control points bound the curve
+            if pts_node is not None:
+                coords += [(float(c.values[0]), float(c.values[1])) for c in pts_node.children if c.name == "xy"]
             if node.name == "gr_circle":
                 c, e = node.find("center"), node.find("end")
                 if c is not None and e is not None:

@@ -411,7 +411,7 @@ OUTLINE_CASES = {
     "gr_arc": ('(gr_arc (start 0 0) (mid 5 3) (end 10 0) (layer "Edge.Cuts"))', (0.0, 0.0, 10.0, 3.0)),
     "gr_circle": ('(gr_circle (center 50 60) (end 60 60) (layer "Edge.Cuts"))', (40.0, 50.0, 60.0, 70.0)),
     "gr_poly": ('(gr_poly (pts (xy 3 4) (xy 20 4) (xy 20 25)) (layer "Edge.Cuts"))', (3.0, 4.0, 20.0, 25.0)),
-    # a (pts (xy ..)) curve makes _outline_bbox raise, on the full parse too
+    # the start/end form; the (pts (xy ..)) form is pinned in test_schematic_import
     "gr_curve": ('(gr_curve (start -40 5) (end 3 3) (layer "Edge.Cuts"))', (-40.0, 3.0, 3.0, 5.0)),
 }
 

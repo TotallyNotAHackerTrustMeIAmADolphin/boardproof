@@ -1180,3 +1180,40 @@ def test_kicad10_confirm_leaves_one_net_form_and_no_net_table(pcb: Path, tmp_pat
     nets = [p.find("net") for fp in root.children if fp.name == "footprint" for p in fp.children
             if p.name == "pad" and p.find("net") is not None]
     assert nets and all(len(n.values) == 1 and isinstance(n.values[0], str) for n in nets)
+
+
+def test_outline_bbox_reads_a_gr_curve_written_with_pts():
+    # KiCad writes a Bezier edge as (gr_curve (pts (xy ..) x4)); it raised TypeError (issue 185).
+    # The control points bound the curve, so their box is a safe superset of the outline.
+    from kicad_tools.sexp import parse_sexp
+
+    root = parse_sexp(
+        '(kicad_pcb (gr_curve (pts (xy 0 0) (xy 10 -5) (xy 20 5) (xy 30 0)) (layer "Edge.Cuts")))'
+    )
+    assert si._outline_bbox(root) == (0.0, -5.0, 30.0, 5.0)
+
+
+def test_the_default_exporter_builds_the_netlist_and_raw_readers_inside_the_timeout(tmp_path, monkeypatch):
+    # Netlist.from_sexp and both raw readers must run on the _call_with_timeout thread (issue 185).
+    import threading
+
+    import kicad_tools.operations.netlist as nl
+
+    main = threading.current_thread()
+    threads: dict[str, object] = {}
+
+    def record(name, value):
+        def fn(*_a, **_k):
+            threads[name] = threading.current_thread()
+            return value
+        return fn
+
+    monkeypatch.setattr(si, "_kicad_cli_export", lambda sch, out: Path(out).write_text("(export)"))
+    monkeypatch.setattr(si, "_parse", record("parse", object()))
+    monkeypatch.setattr(nl.Netlist, "from_sexp", classmethod(lambda cls, t: record("from_sexp", "N")()))
+    monkeypatch.setattr(si, "_netlist_components", record("components", []))
+    monkeypatch.setattr(si, "_netlist_nodes", record("nodes", set()))
+
+    assert si._load_netlist(tmp_path / "x.kicad_sch", None) == ("N", [], set())
+    assert set(threads) == {"parse", "from_sexp", "components", "nodes"}
+    assert all(t is not main for t in threads.values()), threads
