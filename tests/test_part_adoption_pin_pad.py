@@ -133,7 +133,7 @@ def test_a_symbol_pin_without_a_pad_is_a_mismatch_with_name_and_alternates() -> 
     result = pa._pin_pad_comparison(sym, _fp_with([("1", "smd")]))
     assert result["verdict"] == "mismatch"
     assert result["pins_without_pad"] == [
-        {"number": "3", "name": "~", "alternates": ["RX"], "reason": "no pad of this number"}
+        {"number": "3", "name": "~", "alternates": ["RX"], "types": ["passive"], "hidden": False, "reason": "no pad of this number"}
     ]
 
 
@@ -503,3 +503,69 @@ def test_a_partial_acknowledgement_names_the_part_still_missing(project: Path, t
     assert result["status"] == "needs_acknowledgement", result
     assert result["pin_pad_acknowledgement_required"] == ["C300"]
     assert not (tmp_path / "rev").exists()
+
+
+# --------------------------------------------------------------------------- types and hidden pins (issue 454 item 3)
+
+
+def _typed_pin(number: str, kind: str, name: str, hide: str | None) -> SExp:
+    """``hide``: None, "new" for ``(hide yes)``, "old" for the bare pre-2024 ``hide`` atom
+    (both read by KiCad's parseSymbolPin)."""
+    pin = SExp.list("pin", write_layer.symbol(kind), write_layer.symbol("line"))
+    if hide == "old":
+        pin.append(write_layer.symbol("hide"))
+    pin.append(SExp.list("at", 0, 0, 0))
+    if hide == "new":
+        pin.append(SExp.list("hide", write_layer.symbol("yes")))
+    pin.append(SExp.list("name", write_layer.string(name)))
+    pin.append(SExp.list("number", write_layer.string(number)))
+    return pin
+
+
+@pytest.mark.parametrize("hide", ["new", "old"])
+def test_a_hidden_power_pin_is_listed_with_its_type_and_still_needs_a_pad(hide: str) -> None:
+    sym = SExp.list(
+        "symbol", write_layer.string("X"),
+        SExp.list("symbol", write_layer.string("X_1_1"),
+                  _typed_pin("1", "input", "IN", None), _typed_pin("2", "power_in", "GND", hide)),
+    )  # fmt: skip
+    matched = pa._pin_pad_comparison(sym, _fp_with([("1", "smd"), ("2", "smd")]))
+    assert matched["verdict"] == "match"
+    assert [(m["number"], m["types"], m["hidden"]) for m in matched["matched"]] == [
+        ("1", ["input"], False), ("2", ["power_in"], True)
+    ]  # fmt: skip
+    assert matched["hidden_power_pins"] == [{"number": "2", "name": "GND"}]
+    missing = pa._pin_pad_comparison(sym, _fp_with([("1", "smd")]))
+    assert missing["verdict"] == "mismatch"
+    assert [(p["number"], p["types"], p["hidden"]) for p in missing["pins_without_pad"]] == [("2", ["power_in"], True)]
+    assert missing["hidden_power_pins"] == [{"number": "2", "name": "GND"}]
+
+
+def test_a_visible_power_pin_is_not_a_hidden_power_pin() -> None:
+    sym = SExp.list("symbol", write_layer.string("X"), _typed_pin("1", "power_in", "VCC", None))
+    assert pa._pin_pad_comparison(sym, _fp_with([("1", "smd")]))["hidden_power_pins"] == []
+
+
+@pytest.mark.parametrize("kind", ["input", "passive"])
+def test_a_hidden_pin_of_another_type_is_not_a_hidden_power_pin(kind: str) -> None:
+    sym = SExp.list("symbol", write_layer.string("X"), _typed_pin("1", kind, "A", "new"))
+    result = pa._pin_pad_comparison(sym, _fp_with([("1", "smd")]))
+    assert result["matched"][0]["hidden"] is True
+    assert result["hidden_power_pins"] == []
+
+
+def test_hide_no_is_a_visible_pin() -> None:
+    pin = _typed_pin("1", "power_in", "VCC", None)
+    pin.append(SExp.list("hide", write_layer.symbol("no")))
+    result = pa._pin_pad_comparison(SExp.list("symbol", write_layer.string("X"), pin), _fp_with([("1", "smd")]))
+    assert result["matched"][0]["hidden"] is False
+    assert result["hidden_power_pins"] == []
+
+
+def test_a_hidden_power_pin_in_both_body_styles_is_listed_once() -> None:
+    sym = SExp.list(
+        "symbol", write_layer.string("X"),
+        SExp.list("symbol", write_layer.string("X_1_1"), _typed_pin("2", "power_in", "GND", "new")),
+        SExp.list("symbol", write_layer.string("X_1_2"), _typed_pin("2", "power_in", "GND", "new")),
+    )  # fmt: skip
+    assert pa._pin_pad_comparison(sym, _fp_with([("2", "smd")]))["hidden_power_pins"] == [{"number": "2", "name": "GND"}]

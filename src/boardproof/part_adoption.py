@@ -197,6 +197,11 @@ def _pin_records(symbol: SExp) -> list[dict]:
                         "number": str(number.get_string(0)) if number is not None else "",
                         "name": str(name.get_string(0)) if name is not None else "",
                         "alternates": [str(a.get_string(0)) for a in _children(child, "alternate")],
+                        # KiCad parseSymbolPin: the type is the first token; hidden is (hide yes) or
+                        # the bare pre-2024 hide atom
+                        "type": str(child.get_string(0)),
+                        "hidden": any(c.is_atom and str(c.value) == "hide" for c in child.children)
+                        or any(str(h.get_string(0)) == "yes" for h in _children(child, "hide")),
                     }
                 )
             elif child.name == "symbol":
@@ -220,7 +225,10 @@ def _pin_pad_comparison(symbol: SExp, footprint: SExp) -> dict:
     pad or a numbered pad without a pin)."""
     pins: dict[str, dict] = {}
     for rec in _pin_records(symbol):
-        slot = pins.setdefault(rec["number"], {"names": [], "alternates": []})
+        slot = pins.setdefault(rec["number"], {"names": [], "alternates": [], "types": [], "hidden": False})
+        if rec["type"] not in slot["types"]:
+            slot["types"].append(rec["type"])
+        slot["hidden"] = slot["hidden"] or rec["hidden"]
         if rec["name"] not in slot["names"]:
             slot["names"].append(rec["name"])
         for alt in rec["alternates"]:
@@ -234,7 +242,8 @@ def _pin_pad_comparison(symbol: SExp, footprint: SExp) -> dict:
         return number != "" and any(k != "np_thru_hole" for k in pads.get(number, []))
 
     matched = [
-        {"number": n, "name": "/".join(v["names"]), "alternates": v["alternates"], "pads": len(pads[n])}
+        {"number": n, "name": "/".join(v["names"]), "alternates": v["alternates"],
+         "types": sorted(v["types"]), "hidden": v["hidden"], "pads": len(pads[n])}
         for n, v in sorted(pins.items()) if carries_copper(n)
     ]  # fmt: skip
     pins_without_pad = [
@@ -242,6 +251,8 @@ def _pin_pad_comparison(symbol: SExp, footprint: SExp) -> dict:
             "number": n,
             "name": "/".join(v["names"]),
             "alternates": v["alternates"],
+            "types": sorted(v["types"]),
+            "hidden": v["hidden"],
             "reason": "the only pad of this number is a non-plated hole" if n in pads and n != "" else "no pad of this number",
         }
         for n, v in sorted(pins.items()) if not carries_copper(n)
@@ -276,6 +287,12 @@ def _pin_pad_comparison(symbol: SExp, footprint: SExp) -> dict:
         "pins_without_pad": pins_without_pad,
         "pads_without_pin": pads_without_pin,
         "mechanical_pads": mechanical,
+        # A hidden power_in pin joins the global net of its name in KiCad; it counts as a pin like any
+        # other and is listed so the user sees the implicit connection.
+        "hidden_power_pins": [
+            {"number": n, "name": "/".join(v["names"])}
+            for n, v in sorted(pins.items()) if v["hidden"] and "power_in" in v["types"]
+        ],  # fmt: skip
     }
 
 
