@@ -52,8 +52,11 @@ def _write(kind: str, nodeid: str) -> None:
     if not path:
         return
     stamp = datetime.now().isoformat(timespec="milliseconds")
-    with open(path, "a", encoding="utf-8") as f:
-        f.write(f"{stamp} {kind} {nodeid}\n")
+    try:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(f"{stamp} {kind} {nodeid}\n")
+    except OSError:
+        pass  # best effort (issue 452): a missing directory never breaks the run; the gate treats no file as not red
 
 
 def pytest_runtest_logstart(nodeid, location):

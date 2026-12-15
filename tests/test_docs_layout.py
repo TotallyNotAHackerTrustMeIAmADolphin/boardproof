@@ -26,6 +26,8 @@ EXEMPT_FILES = {"evals/ladder_results.json", "tests/test_docs_layout.py"}
 def _tracked() -> list[str]:
     if shutil.which("git") is None:
         pytest.skip("git is not available")
+    if not (ROOT / ".git").exists():
+        pytest.skip("not a git checkout (a git archive export has no .git; issue 452)")
     out = run_git("ls-files", "-z", cwd=ROOT).stdout
     return [f for f in out.decode("utf-8").split("\0") if f]
 
@@ -82,3 +84,10 @@ def test_carried_over_defects_and_deferred_domains_stay_in_the_roadmap_until_iss
 def test_the_roadmap_has_no_dangling_ladder_reference():
     text = (ROOT / "docs" / "ROADMAP.md").read_text(encoding="utf-8")
     assert "batches above" not in text
+
+
+def test_an_export_without_git_skips_with_a_reason(tmp_path, monkeypatch):
+    """Issue 452 item 4: a git archive export has no .git; the check skips, it does not error."""
+    monkeypatch.setitem(globals(), "ROOT", tmp_path)
+    with pytest.raises(pytest.skip.Exception, match="not a git checkout"):
+        _tracked()

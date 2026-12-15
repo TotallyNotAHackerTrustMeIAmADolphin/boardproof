@@ -141,3 +141,31 @@ def test_no_tracked_doc_calls_easyeda2kicad_optional_or_an_assets_extra():
         assert "optional `[assets]`" not in text, name
     arch = " ".join((root / "docs/ARCHITECTURE.md").read_text(encoding="utf-8").split())
     assert "easyeda2kicad AGPL-3.0 (subprocess, core dependency)" in arch
+
+
+def test_a_genuinely_absent_module_is_found_missing_without_a_stub(tmp_path, monkeypatch):
+    """Issue 452 item 5: the real find_spec on a name no interpreter has, and the subprocess would
+    run that same name, so findable and runnable name one module."""
+    import boardproof.sourcing.asset_fetch as af
+
+    monkeypatch.setattr(af, "_MODULE", "boardproof_issue452_absent_module")
+    monkeypatch.setattr(af.subprocess, "run", lambda *a, **k: pytest.fail("the subprocess must not start"))
+    result = fetch_part_assets("C2040", tmp_path)
+    assert result["status"] == "incomplete" and result["reason"] == MISSING_MODULE_REASON
+
+
+def test_the_subprocess_runs_the_module_that_was_found(tmp_path, monkeypatch):
+    import subprocess
+
+    import boardproof.sourcing.asset_fetch as af
+
+    monkeypatch.setattr(af, "_MODULE", "json")  # findable in every interpreter
+    seen = {}
+
+    def fake(cmd, *a, **k):
+        seen["cmd"] = cmd
+        return subprocess.CompletedProcess(cmd, 1, "", "boom")
+
+    monkeypatch.setattr(af.subprocess, "run", fake)
+    fetch_part_assets("C2040", tmp_path)
+    assert seen["cmd"][1:3] == ["-m", "json"]

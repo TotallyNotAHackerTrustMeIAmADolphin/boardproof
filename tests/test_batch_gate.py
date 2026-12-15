@@ -1479,6 +1479,24 @@ def test_gate_names_a_times_file_for_the_suite_run_and_prints_its_path(root, mon
     assert f"per-test times: {seen['var']}" in said
 
 
+def test_the_times_variable_reaches_neither_the_rerun_nor_the_lint_step(root, monkeypatch):
+    """Issue 452 item 2: the leak spy above runs no rerun; here a failed test forces one."""
+    monkeypatch.setenv("BOARDPROOF_TEST_TIMES", "/outer/gate/run.times.out")
+    seen = {}
+
+    class Spy(FakeRunner):
+        def __call__(self, cmd, env, cwd, timeout, out_path):
+            step = ("suite" if "not network" in cmd else "lint" if cmd[-1].endswith("lint_gate.py")
+                    else "rerun" if "--collect-only" not in cmd and cmd[1] != "-c" else "other")
+            seen.setdefault(step, []).append(env.get("BOARDPROOF_TEST_TIMES"))
+            return super().__call__(cmd, env, cwd, timeout, out_path)
+
+    out = pytest_output(root, failed=["tests/test_b.py::test_flaky"])
+    run(root, Spy(root, suite_rc=1, suite_out=out, rerun_rc=0))
+    assert seen["rerun"] and seen["lint"], seen
+    assert set(seen["rerun"]) == {None} and set(seen["lint"]) == {None}, seen
+
+
 def test_missing_times_file_is_not_red(root):
     res, _ = run(root, FakeRunner(root))  # the fake runner never writes it
     assert res.green, res.reasons

@@ -34,6 +34,7 @@ _LCSC_ID_RE = re.compile(r"^C\d+$")
 
 # easyeda2kicad is a core dependency (issue 67), still run only as a subprocess. A venv built
 # without it must give this actionable answer, not the raw "No module named" of the child.
+_MODULE = "easyeda2kicad"  # one name for the find_spec check and the subprocess (issue 452)
 MISSING_MODULE_REASON = (
     "easyeda2kicad is not installed for this interpreter; install it with "
     "`python -m pip install \"easyeda2kicad>=1.0.1\"` (or reinstall boardproof) and retry"
@@ -53,7 +54,7 @@ def fetch_part_assets(lcsc_id: str, output_dir: str | Path, *, overwrite: bool =
 
     # find_spec only locates the module (no import, so no AGPL code is loaded) for the same
     # interpreter that runs the subprocess below.
-    if importlib.util.find_spec("easyeda2kicad") is None:
+    if importlib.util.find_spec(_MODULE) is None:
         return {
             "status": "incomplete",
             "lcsc_id": lcsc_id,
@@ -74,7 +75,7 @@ def fetch_part_assets(lcsc_id: str, output_dir: str | Path, *, overwrite: bool =
     cmd = [
         sys.executable,
         "-m",
-        "easyeda2kicad",
+        _MODULE,
         f"--lcsc_id={lcsc_id}",
         "--full",
         f"--output={lib_base}",

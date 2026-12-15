@@ -376,6 +376,24 @@ def test_a_failed_install_leaves_no_temporary_file_and_no_target(env, monkeypatc
     assert list(rust.iterdir()) == []
 
 
+def test_a_successful_install_writes_the_part_file_and_moves_it_with_os_replace(env, monkeypatch):
+    """Issue 452 item 7: the success path goes through <name>.part and os.replace onto the target,
+    and the target does not exist before the move."""
+    tmp_path, _, _ = env
+    target = tmp_path / ".tools" / "KiCadRoutingTools" / "rust_router" / "grid_router.pyd"
+    moves = []
+    real = setup.os.replace
+
+    def spy(src, dst):
+        moves.append((Path(src), Path(dst), Path(src).read_bytes(), Path(dst).exists()))
+        return real(src, dst)
+
+    monkeypatch.setattr(setup.os, "replace", spy)
+    assert run(tmp_path) == 0
+    assert moves == [(target.with_name("grid_router.pyd.part"), target, BINARY, False)]
+    assert target.read_bytes() == BINARY and not target.with_name("grid_router.pyd.part").exists()
+
+
 def test_a_relative_gitdir_is_resolved_against_the_worktree(tmp_path, monkeypatch):
     """Issue 186 (former 72 item 3): git worktree.useRelativePaths writes a relative gitdir."""
     from boardproof.routers import kicad_routing_tools as krt

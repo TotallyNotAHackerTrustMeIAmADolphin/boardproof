@@ -12,6 +12,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 VAR = "BOARDPROOF_TEST_TIMES"
 LINE = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3} (START|END) (\S+)$")
@@ -48,3 +50,28 @@ def test_the_committed_conftest_carries_the_hooks():
     from tests import _test_times, conftest
     assert conftest.pytest_runtest_logstart is _test_times.pytest_runtest_logstart
     assert conftest.pytest_runtest_logfinish is _test_times.pytest_runtest_logfinish
+
+
+def test_a_times_file_in_a_missing_directory_is_no_internal_error(tmp_path):
+    """Issue 452 item 3: per-test times are best effort; an unwritable path must not break the run."""
+    proc = _pytest(tmp_path, tmp_path / "no" / "such" / "dir" / "t.times.out")
+    assert "INTERNALERROR" not in proc.stdout + proc.stderr, proc.stdout[-2000:]
+    assert "1 failed, 1 passed" in proc.stdout, proc.stdout[-2000:]
+
+
+def test_the_testing_md_awk_example_lists_each_test_with_its_duration(tmp_path):
+    """Issue 452 item 6: the awk line of docs/TESTING.md runs on a real times file."""
+    import shutil
+
+    text = (ROOT / "docs/TESTING.md").read_text(encoding="utf-8")
+    line = next(x.strip() for x in text.splitlines() if x.strip().startswith("awk '") and "<run>.times*.out" in x)
+    program = line[len("awk '"):line.index("' <run>.times*.out")]
+    times = tmp_path / "t.times.out"
+    _pytest(tmp_path, times)
+    awk = shutil.which("awk")
+    if not awk:
+        pytest.skip("awk not on PATH")
+    out = subprocess.run([awk, program, str(times)], capture_output=True, text=True, timeout=60, check=True).stdout
+    rows = [r.split(" ", 1) for r in out.splitlines()]
+    assert [r[1].split("::")[-1] for r in rows] == ["test_ok", "test_bad"], out
+    assert all(0 <= float(r[0]) < 60 for r in rows), out
