@@ -1,6 +1,6 @@
 ---
 name: kicad-schematic
-description: Use when building, wiring, or editing a KiCad schematic -- e.g. "draw the schematic", "add a symbol/component to the schematic", "wire these pins", "connect VCC to the MCU", "add a power flag or net label", "assign footprints", "fix the annotation", "why does ERC say this pin is unconnected". Wraps this project's own `schematic` MCP toolset (`list_toolsets` shows it, `load_toolset` loads it, and the server then lists every one of its tools by name; this description does not repeat that list)).
+description: Use when building, wiring, or editing a KiCad schematic -- e.g. "draw the schematic", "add a symbol/component to the schematic", "wire these pins", "connect VCC to the MCU", "add a power flag or net label", "assign footprints", "fix the annotation", "why does ERC say this pin is unconnected". Wraps this project's own `schematic` MCP toolset (`list_toolsets` shows it, `load_toolset` loads it, and the server then lists every one of its tools by name; this description does not repeat that list).
 ---
 
 # Schematic construction workflow

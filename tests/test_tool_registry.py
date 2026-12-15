@@ -96,6 +96,13 @@ def _case(directory: Path, tool: str, body: str, *, file: str | None = None) -> 
     return path
 
 
+def test_an_underscore_file_in_the_cases_directory_is_ignored_and_needs_no_tool(tmp_path):
+    """Kills: the underscore skip in load_cases removed (a shared helper module would be loaded as a case and refused for its missing TOOL)."""
+    (tmp_path / "_helper.py").write_text("def shared():\n    return 1\n", encoding="utf-8")
+    _case(tmp_path, "t164_r", "WRITES = False\nNOT_WRITING_REASON = 'read-only'\n")
+    assert set(registry.load_cases(tmp_path)) == {"t164_r"}
+
+
 def test_a_complete_case_file_is_accepted_and_flows_into_the_derived_sets(tmp_path):
     """Kills: a loader that drops WRITES, not-writing reasons or wording phrases."""
     _case(tmp_path, "t147_w", "WRITES = True\ndef scenario(h):\n    return ('factory', h)\nWORDING_ALLOWED = {'a phrase': 'why'}\n")
@@ -223,6 +230,11 @@ def test_the_schematic_skill_description_lists_no_tool_and_says_how_to_find_them
     assert "`list_toolsets`" in description and "`load_toolset`" in description
     assert "`schematic` MCP toolset" in description
     assert 'e.g. "draw the schematic"' in description  # the trigger phrases stay
+    depth = 0
+    for char in description:
+        depth += {"(": 1, ")": -1}.get(char, 0)
+        assert depth >= 0, "the description closes a parenthesis it never opened"
+    assert depth == 0, "the description leaves a parenthesis open"
 
 
 # --------------------------------------------------------------------------- the central tests read the case files
