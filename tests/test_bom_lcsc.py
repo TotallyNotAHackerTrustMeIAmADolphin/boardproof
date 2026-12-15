@@ -212,7 +212,48 @@ def test_a_multi_unit_part_is_one_line_and_disagreeing_units_are_named(project, 
     write_layer.save(tree, project)
     rows = _lines(bom_lcsc.check_bom(str(project), references=["U9"]))
     assert list(rows) == ["U9"]
-    assert "units_disagree" in {f["code"] for f in rows["U9"]["findings"]}
+    line = rows["U9"]
+    assert {(f["code"], f["severity"]) for f in line["findings"]} == {("units_disagree", "error")}
+    assert line["severity"] == "error" and line["lcsc"] == "" and line["lcsc_status"] == "unresolved" and line["placed_footprint"] == ""
+    assert {f["unit"]: f["LCSC"] for f in line["units_disagree"]} == {"1": "C7955", "2": "C1525"} and all(f["uuid"] for f in line["units_disagree"])  # every unit's value is kept
+    whole = bom_lcsc.check_bom(str(project), references=["U9"])
+    assert whole["has_errors"] is True and whole["error_references"] == ["U9"]
+
+
+def _two_units(project, tools, unit2: int, props_by_uuid_order):
+    spec = {"lib_id": "Amplifier_Operational:LM324", "ref": "U9", "value": "LM324", "y": 40.0}
+    placed = tools["add_symbols"](str(project), [{**spec, "x": 150.0, "unit": 1}, {**spec, "x": 190.0, "unit": unit2}])
+    assert placed["status"] == "ok", placed
+    real = bom_lcsc.field_check._props
+    seen: list[dict] = []
+
+    def fake(node):
+        got = dict(real(node))
+        if got.get("Reference") == "U9":
+            got.pop("LCSC", None)
+            vals = props_by_uuid_order[len(seen) % len(props_by_uuid_order)]
+            seen.append(got)
+            if vals is not None:
+                got["LCSC"] = vals
+        return got
+    return fake
+
+
+@pytest.mark.parametrize("unit2", [1, 2])
+@pytest.mark.parametrize("values", [("C7955", "C1525"), ("C7955", ""), ("C7955", None)])
+def test_units_that_disagree_are_an_error_line_even_with_the_same_unit_twice_or_one_field_empty_or_missing(project, tools, monkeypatch, unit2, values) -> None:
+    fake = _two_units(project, tools, unit2, list(values))
+    monkeypatch.setattr(bom_lcsc.field_check, "_props", fake)
+    line = _lines(bom_lcsc.check_bom(str(project), references=["U9"]))["U9"]
+    assert [f["code"] for f in line["findings"]] == ["units_disagree"] and line["severity"] == "error" and line["lcsc"] == ""
+    assert len(line["units_disagree"]) == 2 and len({f["uuid"] for f in line["units_disagree"]}) == 2
+
+
+@pytest.mark.parametrize("unit2", [1, 2])
+def test_units_that_carry_the_same_values_are_one_resolved_line(project, tools, monkeypatch, unit2) -> None:
+    monkeypatch.setattr(bom_lcsc.field_check, "_props", _two_units(project, tools, unit2, ["C7955", "C7955"]))
+    line = _lines(bom_lcsc.check_bom(str(project), references=["U9"]))["U9"]
+    assert "units_disagree" not in {f["code"] for f in line["findings"]} and "units_disagree" not in line and line["lcsc"] == "C7955"
 
 
 # ---------------------------------------------------------------------------- offline behaviour and stock

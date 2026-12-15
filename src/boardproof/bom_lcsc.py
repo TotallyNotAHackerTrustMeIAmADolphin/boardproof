@@ -211,6 +211,21 @@ def _stock_for(numbers: list[str], max_lookups: int, registry: Any) -> dict[str,
     return out
 
 
+def _unresolved_line(line: dict[str, Any]) -> dict[str, Any]:
+    """A multi-unit part whose units disagree on LCSC or Footprint: an error line with no part, stage, stock or fit guessed."""
+    msg = (f"the units of this part carry different LCSC or Footprint values: {line['units_disagree']}; the netlist may read any of them, "
+           "so no LCSC number or footprint is used for this line until every unit carries the same values")
+    out: dict[str, Any] = {k: line[k] for k in ("reference", "uuid", "sheet", "lib_id", "value", "units")}
+    out.update({
+        "lcsc": "", "lcsc_status": "unresolved", "stage": TIER_LABELS[None], "tier": None, "stage_source": None,
+        "stock": {"status": "unknown", "qty": None, "source": None, "reason": "units disagree: no LCSC number is used"},
+        "placed_footprint": "", "placed_footprint_source": "unresolved", "units_disagree": line["units_disagree"],
+        "footprint_fit": {**footprint_fit(None, ""), "part_package_source": None},
+        "findings": [{"severity": "error", "code": "units_disagree", "message": msg}], "severity": "error",
+    })
+    return out
+
+
 def check_bom(
     sch_path: str, references: Any = None, root_sch: str | None = None, pcb_path: str | None = None,
     include_stock: bool = False, max_stock_lookups: int = DEFAULT_MAX_STOCK_LOOKUPS,
@@ -256,18 +271,22 @@ def check_bom(
                         skipped[why].append(head)
                         continue
                     row = {**head, "value": props.get("Value", ""), "props": props}
+                    fields = {"unit": sym.unit, "uuid": sym.uuid, **{n: props.get(n) for n in ("LCSC", "Footprint")}}
                     if ref in by_ref:  # another unit of a multi-unit part: one line, the units' fields compared
                         first = by_ref[ref]
-                        diff = [n for n in ("LCSC", "Footprint") if first["props"].get(n, "") != props.get(n, "")]
-                        if diff:
-                            first.setdefault("units_disagree", {})[sym.unit] = {n: props.get(n) for n in diff}
                         first["units"].append(sym.unit)
+                        first["unit_fields"].append(fields)
                     else:
                         row["units"] = [sym.unit]
+                        row["unit_fields"] = [fields]
                         by_ref[ref] = row
 
+        for line in by_ref.values():  # an empty field counts as different from a filled one
+            if len({tuple(f[n] or "" for n in ("LCSC", "Footprint")) for f in line["unit_fields"]}) > 1:
+                line["units_disagree"] = line["unit_fields"]
+
         lines = [by_ref[k] for k in sorted(by_ref, key=lambda r: (by_ref[r]["sheet"], r))]
-        numbers = sorted({n for line in lines if (n := _lcsc_state(line["props"])[0]) and LCSC_RE.match(n)})
+        numbers = sorted({n for line in lines if "units_disagree" not in line and (n := _lcsc_state(line["props"])[0]) and LCSC_RE.match(n)})
         tiers = jlc.classify_parts(numbers, index=index) if numbers else {"status": "ok", "results": []}
         index_unavailable = tiers.get("status") == "unavailable"
         entry_by_number: dict[str, dict] = {}
@@ -281,13 +300,16 @@ def check_bom(
             stock = _stock_for(numbers, max_stock_lookups, registry if registry is not None else PROVIDER_REGISTRY)
         needed: dict[str, int] = {}
         for line in lines:
-            n = _lcsc_state(line["props"])[0]
+            n = _lcsc_state(line["props"])[0] if "units_disagree" not in line else ""
             if n:
                 needed[n] = needed.get(n, 0) + 1
 
         out_lines: list[dict[str, Any]] = []
         for line in lines:
             props = line.pop("props")
+            if "units_disagree" in line:  # fail closed: the netlist may read another unit, so no unit's value is used
+                out_lines.append(_unresolved_line(line))
+                continue
             number, state, variants = _lcsc_state(props)
             findings: list[dict[str, str]] = []
             sch_fp = props.get("Footprint", "")
@@ -348,9 +370,6 @@ def check_bom(
             out["footprint_fit"] = fit
             if fit["fit"] == "mismatch":
                 findings.append({"severity": "error", "code": "package_footprint_mismatch", "message": fit["reason"]})
-            if "units_disagree" in line:
-                findings.append({"severity": "warning", "code": "units_disagree",
-                                 "message": f"other units carry different LCSC or Footprint values: {line['units_disagree']}; the first unit is used"})
             out["findings"] = findings
             out["severity"] = "error" if any(f["severity"] == "error" for f in findings) else \
                 "warning" if any(f["severity"] == "warning" for f in findings) else "info" if findings else "ok"
