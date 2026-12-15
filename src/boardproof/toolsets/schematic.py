@@ -4001,9 +4001,10 @@ def build(mcp: MCPServer) -> list[str]:
         symbol whose Value is that text, on every sheet. `/<path>/<text>`: the local labels and hierarchical labels
         with that text on that sheet, and, for a hierarchical label, the sheet pins of that name on every sheet
         symbol that uses the sheet's file. A sheet pin that is only wired to a renamed label keeps its own name (the
-        net is named by the label). KiCad joins a local label and a global label of the same text, so a rename that would
-        leave them apart is refused as write_not_verified by the netlist comparison. Not handled (follow-ups): net-class patterns that match the new name only through a character class, and net names that
-        themselves contain a slash. A sheet file used by more than one sheet symbol cannot have a local name renamed
+        net is named by the label). KiCad joins a local label and a global label of the same text, so a rename
+        that would leave them apart is refused as write_not_verified by the netlist comparison. A label text
+        with a slash, typed as A/B or stored as A{slash}B, is named /A{slash}B in the netlist and is renamed by that
+        name. A sheet file used by more than one sheet symbol cannot have a local name renamed
         for one use only and is refused (sheet_used_more_than_once). Every touched object keeps its uuid, position and
         effects; the project file, the libraries and the board are never touched.
 
@@ -4013,7 +4014,11 @@ def build(mcp: MCPServer) -> list[str]:
         under connectivity.merged (from, into, pins_joined); without merge connectivity never changes. A net-class
         assignment or pattern of the project file that names the old net and would stop matching the new name is
         refused (net_rule_orphaned, rules listed), because the project file is not edited here;
-        allow_orphaned_net_rules true renames anyway and lists the orphaned rules as a warning. A custom rules file
+        allow_orphaned_net_rules true renames anyway and lists the orphaned rules as a warning. A pattern that
+        matches the new name but not the old one is a warning (net_rule_gained): the net joins that class on the
+        board. Patterns are read as KiCad reads them: a pattern matches as a wildcard (* and ?) or as an anchored
+        regex, case-sensitively; a pattern with regex syntax outside what board_rules can read as KiCad does is
+        the warning net_rule_uncertain. A custom rules file
         that mentions the old name is listed as a warning (rules_file_mentions_net). The board keeps its old net
         names until it is updated from the schematic.
 
@@ -4022,8 +4027,9 @@ def build(mcp: MCPServer) -> list[str]:
         any other difference refuses the call (write_not_verified, the sheet unchanged, differences listed). Every
         node of every sheet the call did not select is checked unchanged, no sheet pin and hierarchical label may
         disagree that did not before, and every written file is reloaded and compared before it replaces the
-        original; if a write fails the files already written are restored to the same content (not necessarily the same bytes) and a file that could not be restored is named in restore_failed. dry_run true runs all of this and writes
-        nothing (would_rename). sch_path is any sheet of the project; root_sch names the root sheet when it cannot be
+        original; if a write fails the files already written are restored to the same content (not necessarily
+        the same bytes) and a file that could not be restored is named in restore_failed. dry_run true runs all
+        of this and writes nothing (would_rename). sch_path is any sheet of the project; root_sch names the root sheet when it cannot be
         found. Returns renamed (per net: old, new, merge, targets with sheet, kind, uuid, from, to), count,
         connectivity, files_changed, warnings and written.
 

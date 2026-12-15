@@ -262,6 +262,60 @@ def test_a_rule_that_still_matches_does_not_block_and_the_override_lists_the_orp
     assert result["ok"] is True and result["warnings"][-1]["code"] == "net_rule_orphaned", result
 
 
+def test_a_rename_into_a_net_class_pattern_is_a_warning(root, tools):
+    """Issue 183 (former 182 point 2). Mutant: drop the new-direction check -> no warning."""
+    _set_project(root, netclass_patterns=[{"netclass": "Power", "pattern": "/PWR_*"}])
+    result = tools["rename_net"](str(root), [{"old": "/SDA", "new": "PWR_SDA"}])
+    assert result["ok"] is True, result
+    assert result["warnings"] == [{"code": "net_rule_gained", "rules": [{"rule": "netclass_pattern", "pattern": "/PWR_*", "netclass": "Power", "net": "/PWR_SDA"}],
+                                   "note": "the new name matches these net-class patterns, so the net joins their class on the board; check that this is meant"}]
+
+
+@pytest.mark.parametrize(("pattern", "old"), [("/S.A", "/SDA"), ("/[S]DA", "/SDA"), ("VCC[0-9]*", "VCC"), ("/SD|NONE", "/SDA")])
+def test_a_net_class_pattern_is_also_read_as_a_regex_as_in_kicad(root, tools, pattern, old):
+    """KiCad's CTX_NETCLASS match is an anchored regex OR the * ? wildcard (eda_pattern_match.cpp).
+    Mutant: wildcard only -> the regex rules are not reported as orphaned."""
+    _set_project(root, netclass_patterns=[{"netclass": "Fast", "pattern": pattern}])
+    before = F.snapshot(root)
+    result = tools["rename_net"](str(root), [{"old": old, "new": "DATA"}])
+    _refuses(result, "net_rule_orphaned", before, root)
+    assert result["orphaned_rules"] == [{"rule": "netclass_pattern", "pattern": pattern, "netclass": "Fast", "net": old}]
+
+
+def test_a_pattern_outside_the_board_rules_allowlist_is_a_warning_not_a_silent_ok(root, tools):
+    """Coordinator decision: a pattern board_rules._pattern_syntax_problem flags is uncertain (Python re stands in for wxRegEx only inside the allowlist)."""
+    _set_project(root, netclass_patterns=[{"netclass": "Fast", "pattern": "/S{1}DA"}])
+    result = tools["rename_net"](str(root), [{"old": "/SDA", "new": "DATA"}])
+    assert result["ok"] is True, result
+    assert [w for w in result["warnings"] if w["code"] == "net_rule_uncertain"][0]["patterns"] == ["/S{1}DA"]
+
+
+def test_a_label_stored_with_an_escaped_slash_is_renamed(root, tools):
+    """KiCad's label dialog stores A/B as A{slash}B; both forms carry the net /A{slash}B."""
+    assert tools["add_labels"](str(root), [{"kind": "label", "x": 63.5, "y": 105.41, "text": "A{slash}B", "snap": False}])["status"] == "ok"
+    assert F.nets(root).get("/A{slash}B") == ["R2.2"]
+    result = tools["rename_net"](str(root), [{"old": "/A{slash}B", "new": "AB"}])
+    assert result["ok"] is True and result["written"] is True, result
+    assert F.nets(root)["/AB"] == ["R2.2"]
+
+
+def test_a_local_label_text_with_a_slash_is_renamed(root, tools):
+    """Issue 183 (former 182 point 3): kicad-cli names the net of label A/B on the root /A{slash}B."""
+    assert tools["add_labels"](str(root), [{"kind": "label", "x": 63.5, "y": 105.41, "text": "A/B", "snap": False}])["status"] == "ok"
+    old = next(n for n in F.nets(root) if "R2.2" in F.nets(root)[n])
+    assert old == "/A{slash}B"
+    result = tools["rename_net"](str(root), [{"old": old, "new": "AB"}])
+    assert result["ok"] is True and result["written"] is True, result
+    assert F.nets(root)["/AB"] == ["R2.2"]
+
+
+def test_renaming_only_the_global_side_of_a_local_global_pair_is_refused(root, tools):
+    """Issue 183 (former 182 point 4): KiCad joins local X and global X; renaming the global one would split them."""
+    assert tools["add_labels"](str(root), [{"kind": "label", "x": 63.5, "y": 105.41, "text": "GL", "snap": False}])["status"] == "ok"
+    before = F.snapshot(root)
+    _refuses(tools["rename_net"](str(root), [{"old": "GL", "new": "GLOB"}]), "write_not_verified", before, root)
+
+
 def test_a_custom_rules_file_that_mentions_the_net_is_a_warning(root, tools, monkeypatch):
     """The text of the rules file is handed in by a patched reader: a test may not write a .kicad_dru by hand."""
     real = sheet_rename._project_rules

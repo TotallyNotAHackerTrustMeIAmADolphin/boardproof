@@ -42,7 +42,6 @@ is updated from the schematic.
 
 from __future__ import annotations
 
-import fnmatch
 import json
 import re
 import tempfile
@@ -52,7 +51,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import kicad_cli, sheet_authoring, sheet_editing as se, sheet_tree, write_layer
+from boardproof import board_rules, kicad_cli, sheet_authoring, sheet_editing as se, sheet_tree, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError
 
 MAX_LISTED = se.MAX_LISTED
@@ -206,11 +205,25 @@ def _is_power(root: SExp, symbol: SExp) -> bool:
 
 
 def _scope(net: str) -> tuple[str, str]:
-    """('/Sub/', 'SDA') for ``/Sub/SDA``; ('', 'VCC') for a global name."""
+    """('/Sub/', 'SDA') for ``/Sub/SDA``; ('', 'VCC') for a global name. kicad-cli writes a slash inside a
+    label text as ``{slash}``, so the label text gets its slash back."""
     if net.startswith("/"):
         prefix, _, text = net.rpartition("/")
-        return prefix + "/", text
-    return "", net
+        return prefix + "/", text.replace("{slash}", "/")
+    return "", net.replace("{slash}", "/")
+
+
+def _same(stored: str, text: str) -> bool:
+    """A label text equals ``text`` as typed (A/B) or as KiCad's label dialog stores it (A{slash}B)."""
+    return stored.replace("{slash}", "/") == text
+
+
+def _wildcard(pattern: str, net: str) -> bool | None:
+    """KiCad's net-class match, owned by board_rules (wildcard or anchored regex, measured against KiCad).
+    None for a pattern outside board_rules' allowlist: Python's re cannot stand in for wxRegEx there."""
+    if board_rules._pattern_syntax_problem(pattern) is not None:
+        return None
+    return board_rules._pattern_matches(pattern, net)
 
 
 def _find_targets(session: Session, names: dict[str, str], prefix: str, text: str, *, count_only: bool = False) -> list[_Target]:
@@ -231,20 +244,20 @@ def _find_targets(session: Session, names: dict[str, str], prefix: str, text: st
                     f"({', '.join(names[p] + text for p in uses)}) and one rename cannot change only one of them; nothing was written",
                     uses=[names[p] for p in uses])
             root = session.news[file]
-            out += [_Target(file, n, "label", text) for n in _kids(root, "label") if n.get_string(0) == text]
-            hier = [n for n in _kids(root, "hierarchical_label") if n.get_string(0) == text]
+            out += [_Target(file, n, "label", text) for n in _kids(root, "label") if _same(n.get_string(0), text)]
+            hier = [n for n in _kids(root, "hierarchical_label") if _same(n.get_string(0), text)]
             out += [_Target(file, n, "hierarchical_label", text) for n in hier]
             if hier and not count_only:
                 for parent in session.news:
                     for sheet in _kids(session.news[parent], "sheet"):
                         if _sheet_file(tree, parent, sheet) == file:
-                            out += [_Target(parent, p, "sheet_pin", text, sheet) for p in _kids(sheet, "pin") if p.get_string(0) == text]
+                            out += [_Target(parent, p, "sheet_pin", text, sheet) for p in _kids(sheet, "pin") if _same(p.get_string(0), text)]
         return out
     for file, root in session.news.items():
-        out += [_Target(file, n, "global_label", text) for n in _kids(root, "global_label") if n.get_string(0) == text]
+        out += [_Target(file, n, "global_label", text) for n in _kids(root, "global_label") if _same(n.get_string(0), text)]
         for symbol in _kids(root, "symbol"):
             value = se._property(symbol, "Value")
-            if value is not None and value.get_string(1) == text and _is_power(root, symbol):
+            if value is not None and _same(value.get_string(1), text) and _is_power(root, symbol):
                 out.append(_Target(file, symbol, "power_symbol", text))
     return out
 
@@ -286,6 +299,8 @@ def _plan_nets(session: Session, specs: list[tuple[str, str]], merge: bool, allo
     mapping: dict[str, str] = {}
     rows: list[dict[str, Any]] = []
     orphaned: list[dict[str, str]] = []
+    gained: list[dict[str, str]] = []
+    uncertain: list[str] = []
     warnings: list[dict[str, Any]] = []
     seen_nodes: set[int] = set()
     for i, (old, new) in enumerate(specs):
@@ -327,8 +342,13 @@ def _plan_nets(session: Session, specs: list[tuple[str, str]], merge: bool, allo
                 raise SheetAuthoringError("invalid_spec", f"{where}: {t.kind} {se._uuid(t.node)} is already renamed by an earlier item")
             seen_nodes.add(id(t.node))
         for pattern, klass in patterns:
-            if fnmatch.fnmatchcase(old, pattern) and not fnmatch.fnmatchcase(new_net, pattern):
+            was, will = _wildcard(pattern, old), _wildcard(pattern, new_net)
+            if None in (was, will):
+                uncertain.append(pattern)
+            elif was and not will:
                 orphaned.append({"rule": "netclass_pattern", "pattern": pattern, "netclass": klass, "net": old})
+            elif will and not was:
+                gained.append({"rule": "netclass_pattern", "pattern": pattern, "netclass": klass, "net": new_net})
         if old in assignments and new_net not in assignments:
             orphaned.append({"rule": "netclass_assignment", "net": old})
         if dru_text and old in dru_text:
@@ -342,6 +362,12 @@ def _plan_nets(session: Session, specs: list[tuple[str, str]], merge: bool, allo
             orphaned_rules=orphaned[:MAX_LISTED])
     if orphaned:
         warnings.append({"code": "net_rule_orphaned", "rules": orphaned[:MAX_LISTED], "note": "these rules no longer match; fix them in KiCad's board setup"})
+    if uncertain:
+        warnings.append({"code": "net_rule_uncertain", "patterns": sorted(set(uncertain))[:MAX_LISTED],
+                         "note": "these net-class patterns use regex syntax outside what this project can read as KiCad does, so whether they match the old or new name is unknown; check them in KiCad's board setup"})
+    if gained:
+        warnings.append({"code": "net_rule_gained", "rules": gained[:MAX_LISTED],
+                         "note": "the new name matches these net-class patterns, so the net joins their class on the board; check that this is meant"})
     # apply: every target is a node of the in-memory copy, picked before any change
     for row in rows:
         listed = []
