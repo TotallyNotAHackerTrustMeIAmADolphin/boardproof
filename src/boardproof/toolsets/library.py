@@ -1053,10 +1053,12 @@ def build(mcp: MCPServer) -> list[str]:
             pcb_path, parts, library_name, library_dir, license, source, source_version, output_dir
         )
 
-    def confirm_adopt_parts(pcb_path: str, revision_token: str) -> dict:
+    def confirm_adopt_parts(
+        pcb_path: str, revision_token: str, acknowledge_pin_pad: list[str] | None = None
+    ) -> dict:
         from boardproof import part_adoption
 
-        result = part_adoption.confirm_adopt_parts(pcb_path, revision_token)
+        result = part_adoption.confirm_adopt_parts(pcb_path, revision_token, acknowledge_pin_pad=acknowledge_pin_pad)
         output = result.get("output_pcb")
         if isinstance(output, str):  # the gate field marks the source and the revision
             return {**result, "pcb_path": output, "source_pcb": pcb_path}
@@ -1283,7 +1285,12 @@ def build(mcp: MCPServer) -> list[str]:
             "never a measurement); a cut-off sink, or a cut-off rise below the needed height, is incomplete. The render check sees the height profile only: a model shifted sideways or rotated about the "
             "vertical axis is not caught by it, so tell the user to look at the front and top images in the "
             "revision's adoption_evidence folder before relying on the 3D model. It does not judge whether the "
-            "model is the right part. The revision_token is single use and is refused with an error if the "
+            "model is the right part. A part with a PIN/PAD warning (a pad without a pin, or a plated pad "
+            "mechanical by its shield or mounting name only; the proposal lists them in "
+            "pin_pad_acknowledgement_required) is adopted only when acknowledge_pin_pad (a list of LCSC ids) "
+            "names it: otherwise status needs_acknowledgement, nothing is written and the token stays valid. "
+            "Pass it only after the user has seen those parts' pin_pad_check; the warning stays in the note "
+            "and pin_pad_acknowledged lists the parts. The revision_token is single use and is refused with an error if the "
             "project or a part file changed since the proposal." + " " + write_layer.LOCK_SENTENCE)
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},

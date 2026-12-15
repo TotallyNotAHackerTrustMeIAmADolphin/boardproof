@@ -668,6 +668,14 @@ def _public(part: dict) -> dict:
     return {k: v for k, v in part.items() if k not in ("sources", "index")} | {"position": part["index"]}
 
 
+def _pin_pad_warned(check: dict) -> bool:
+    """A pad without a pin, or a plated pad mechanical by its shield or mounting name only: the
+    PIN/PAD warnings confirm_adopt_parts refuses to pass without acknowledge_pin_pad."""
+    return bool(check["pads_without_pin"]) or any(
+        m["kind"] == "shield_or_mounting_pad" for m in check["mechanical_pads"]
+    )
+
+
 def propose_adopt_parts(
     pcb_path: str | Path,
     parts: list[dict],
@@ -720,6 +728,7 @@ def propose_adopt_parts(
         "parts": [
             {k: p[k] for k in ("lcsc_id", "symbol", "footprint", "model", "properties", "sources", "normalised")} for p in ready
         ],
+        "ack_required": sorted({str(p["lcsc_id"]) for p in ready if _pin_pad_warned(p["pin_pad_check"])}),
     }
     try:
         token = _PENDING.issue(src, payload, extra_files=sources)
@@ -736,12 +745,18 @@ def propose_adopt_parts(
             "pin_pad_check.pads_without_pin): that pad can never be connected in the netlist. Show the list to "
             "the user and confirm only if those pads are meant to stay open or are shield pads."
         )
+    if payload["ack_required"]:
+        pin_pad_note += (
+            f" confirm_adopt_parts refuses until acknowledge_pin_pad names {', '.join(payload['ack_required'])}: "
+            "pass it only after the user has seen each part's pin_pad_check."
+        )
     return {
         "status": "proposed",
         **base,
         "pin_pad_verdict": "mismatch" if unpinned else (
             "match_with_mechanical_pads" if "match_with_mechanical_pads" in verdicts.values() else "match"
         ),
+        "pin_pad_acknowledgement_required": payload["ack_required"],
         "output_pcb": str(out_dir / src.name),
         "revision_token": token,
         "note": (
@@ -1365,12 +1380,23 @@ def confirm_adopt_parts(
     pcb_path: str | Path,
     revision_token: str,
     render: Callable[[Path, Path, str], dict] | None = None,
+    acknowledge_pin_pad: list[str] | None = None,
 ) -> dict:
-    """Apply a proposal. ``render`` is for the module's own tests: no registered tool forwards it."""
+    """Apply a proposal. ``render`` is for the module's own tests: no registered tool forwards it.
+    A part with a PIN/PAD warning is adopted only when ``acknowledge_pin_pad`` names its LCSC id."""
     src = Path(pcb_path)
     payload, refused = _PENDING.claim(revision_token, src, drift_reason=_DRIFT)
     if refused:
         return refused
+    required = payload.get("ack_required", [])
+    missing = sorted(set(required) - {str(a) for a in acknowledge_pin_pad or []})
+    if missing:
+        return {
+            "status": "needs_acknowledgement",
+            "pin_pad_acknowledgement_required": missing,
+            "reason": f"PIN/PAD warning on {', '.join(missing)} (see the proposal's pin_pad_check): show it to the "
+            "user, then retry with acknowledge_pin_pad naming those parts; " + checkpoint.KEPT_NOTE,
+        }
     out_dir = Path(payload["out_dir"])
     problem = checkpoint.output_dir_problem(src, out_dir, what="the adopted project")
     if problem:
@@ -1415,6 +1441,7 @@ def confirm_adopt_parts(
         **built,
         "output_pcb": str(out_dir / src.name),
         "output_dir": str(out_dir),
+        "pin_pad_acknowledged": required,
         "pin_pad_verdict": "mismatch" if warned else (
             "match_with_mechanical_pads"
             if any(p["pin_pad_check"]["verdict"] == "match_with_mechanical_pads" for p in built["parts"])
