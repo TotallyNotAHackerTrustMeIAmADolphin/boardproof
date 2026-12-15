@@ -30,26 +30,30 @@ class PngRenderError(RuntimeError):
     """The PNG renderer crashed, timed out or reported nothing usable."""
 
 
+def _run_child(cmd: list[str]) -> tuple[str, str | None]:
+    """Run one worker under the timeout; return ``(stdout, None)`` or ``("", fault reason)``."""
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=PNG_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        return "", f"PNG renderer timed out after {PNG_TIMEOUT_SECONDS}s"
+    except OSError as exc:
+        return "", f"PNG renderer could not start: {exc}"
+    if proc.returncode != 0:
+        tail = (proc.stderr or "").strip().splitlines()[-3:]
+        return "", f"PNG renderer exited with code {proc.returncode}" + (": " + " | ".join(tail) if tail else "")
+    return proc.stdout or "", None
+
+
 def render_pdf_pages(pdf: str | Path, output_dir: str | Path, stem: str, dpi: int) -> list[str]:
     """Render every page of ``pdf`` to ``<output_dir>/<stem>-page<N>.png``; return the paths."""
     output_dir = Path(output_dir)
     with PDFIUM_LOCK, tempfile.TemporaryDirectory(prefix="png_render_") as tmp:
         cmd = [sys.executable, "-I", str(_WORKER), str(pdf), tmp, stem, str(int(dpi))]
+        stdout, fault = _run_child(cmd)
+        if fault is not None:
+            raise PngRenderError(fault)
         try:
-            proc = subprocess.run(
-                cmd, capture_output=True, text=True, check=False, timeout=PNG_TIMEOUT_SECONDS
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise PngRenderError(f"PNG renderer timed out after {PNG_TIMEOUT_SECONDS}s") from exc
-        except OSError as exc:
-            raise PngRenderError(f"PNG renderer could not start: {exc}") from exc
-        if proc.returncode != 0:
-            tail = (proc.stderr or "").strip().splitlines()[-3:]
-            raise PngRenderError(
-                f"PNG renderer exited with code {proc.returncode}" + (": " + " | ".join(tail) if tail else "")
-            )
-        try:
-            names = [Path(p).name for p in json.loads(proc.stdout)]
+            names = [Path(p).name for p in json.loads(stdout)]
         except (ValueError, TypeError) as exc:
             raise PngRenderError("PNG renderer printed no usable page list") from exc
         if not names or not all((Path(tmp) / n).is_file() for n in names):
@@ -97,24 +101,12 @@ def render_pdf_regions(
         cmd = [sys.executable, "-I", str(_CROP_WORKER), str(pdf), tmp, str(int(dpi)), payload]
         child_errors: dict[str, str] = {}
         fault: str | None = None
-        try:
-            proc = subprocess.run(
-                cmd, capture_output=True, text=True, check=False, timeout=PNG_TIMEOUT_SECONDS
-            )
-            if proc.returncode != 0:
-                tail = (proc.stderr or "").strip().splitlines()[-3:]
-                fault = f"PNG renderer exited with code {proc.returncode}" + (
-                    ": " + " | ".join(tail) if tail else ""
-                )
-            else:
-                try:
-                    child_errors = {str(k): str(v) for k, v in json.loads(proc.stdout)["errors"].items()}
-                except (ValueError, TypeError, KeyError, AttributeError):
-                    fault = "PNG renderer printed no usable result"
-        except subprocess.TimeoutExpired:
-            fault = f"PNG renderer timed out after {PNG_TIMEOUT_SECONDS}s"
-        except OSError as exc:
-            fault = f"PNG renderer could not start: {exc}"
+        stdout, fault = _run_child(cmd)
+        if fault is None:
+            try:
+                child_errors = {str(k): str(v) for k, v in json.loads(stdout)["errors"].items()}
+            except (ValueError, TypeError, KeyError, AttributeError):
+                fault = "PNG renderer printed no usable result"
         for k in range(len(regions)):
             png = Path(tmp) / f"region-{k}.png"
             try:

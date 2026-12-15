@@ -182,3 +182,12 @@ def test_truncated_png_from_a_killed_worker_is_rejected_not_returned(tmp_path, m
     _fake(tmp_path, monkeypatch, body)  # the stub has the PNG signature but no IEND chunk
     got = png_render.render_pdf_regions(_two_page_pdf(tmp_path), [(1, None)], 100)
     assert got.images == [None] and "139" in got.failures[0]
+
+
+def test_both_renderers_share_one_child_runner(tmp_path, monkeypatch):
+    # Issue 185 (former 158): one helper spawns the worker, so a fault reaches both callers alike.
+    monkeypatch.setattr(png_render, "_run_child", lambda cmd: ("", "shared fault"))
+    got = png_render.render_pdf_regions(tmp_path / "x.pdf", [(1, None)], 100)
+    assert got.failures == {0: "shared fault"}
+    with pytest.raises(png_render.PngRenderError, match="shared fault"):
+        png_render.render_pdf_pages(tmp_path / "x.pdf", tmp_path / "out", "s", 100)
