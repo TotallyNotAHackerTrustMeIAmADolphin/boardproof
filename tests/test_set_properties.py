@@ -1090,3 +1090,65 @@ def test_the_cause_classes_have_negative_boundaries():
 def test_a_tilde_below_the_literal_version_still_refuses_a_netlist_with_text():
     with pytest.raises(sheet_authoring.SheetAuthoringError):
         _follows({"Datasheet": "~"}, fields={"Datasheet": "x"}, version=20231120)
+
+
+def test_two_unannotated_parts_sharing_a_reference_are_refused_up_front(tmp_path, tools):
+    """Issue 183, former issue 161 point 2: KiCad's netlist keeps one component per reference, so an edit of one
+    of two parts both named R? cannot be read back; it is refused before any write, naming the reference."""
+    made = project_toolset._project_create(str(tmp_path / "proj"), "demo")
+    sch = Path(made["schematic_path"])
+    assert tools["add_symbols"](str(sch), [
+        {"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R?"},
+        {"lib_id": "Device:R", "x": 76.2, "y": 50.8, "ref": "R?"}])["status"] == "ok"
+    first = next(s for s in _root(sch).children if not s.is_atom and s.name == "symbol")
+    before = _bytes(sch)
+    refused = tools["set_properties"](str(sch), [{"uuid": sheet_editing._uuid(first), "set": {"LCSC": "C1"}}])
+    assert refused["ok"] is False and refused["code"] == "shared_unannotated_reference", refused
+    assert "'R?'" in refused["reason"] and "fix_annotation" in refused["reason"], refused
+    assert _bytes(sch) == before
+
+
+def test_an_unannotated_reference_shared_with_another_sheet_and_lib_id_is_refused_up_front(tmp_path, tools, monkeypatch):
+    """Review FOLLOW-UP 1: an R? on another sheet with another lib_id is still the same netlist reference. The tools
+    cannot build that tree (their own netlist check refuses the second R?), so the project index is given directly."""
+    made = project_toolset._project_create(str(tmp_path / "proj"), "demo")
+    sch = Path(made["schematic_path"])
+    assert tools["add_symbols"](str(sch), [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R?"}])["status"] == "ok"
+    other = {("R?", "Device:R_Small"): [{"sheet": "child.kicad_sch", "unit": 1, "uuid": "u-other"}]}
+    monkeypatch.setattr(sheet_editing, "_part_index", lambda *a, **k: (other, None))
+    before = _bytes(sch)
+    refused = tools["set_properties"](str(sch), [{"reference": "R?", "set": {"LCSC": "C1"}}])
+    assert refused["ok"] is False and refused["code"] == "shared_unannotated_reference", refused
+    assert "'R?'" in refused["reason"], refused
+    assert _bytes(sch) == before
+
+
+def test_one_of_several_unannotated_power_symbols_is_refused_by_uuid(tmp_path, tools):
+    """Review FOLLOW-UP 2: #PWR? power symbols share one unannotated reference like R? does."""
+    made = project_toolset._project_create(str(tmp_path / "proj"), "demo")
+    sch = Path(made["schematic_path"])
+    assert tools["add_symbols"](str(sch), [
+        {"lib_id": "power:GND", "x": 50.8, "y": 54.61, "ref": "#PWR?", "value": "GND"},
+        {"lib_id": "power:GND", "x": 76.2, "y": 54.61, "ref": "#PWR?", "value": "GND"},
+        {"lib_id": "power:GND", "x": 101.6, "y": 54.61, "ref": "#PWR?", "value": "GND"}])["status"] == "ok"
+    first = next(s for s in _root(sch).children if not s.is_atom and s.name == "symbol")
+    before = _bytes(sch)
+    refused = tools["set_properties"](str(sch), [{"uuid": sheet_editing._uuid(first), "set": {"LCSC": "C1"}}])
+    assert refused["ok"] is False and refused["code"] == "shared_unannotated_reference", refused
+    assert _bytes(sch) == before
+
+
+def test_the_shared_unannotated_check_reads_the_instance_reference(tmp_path, tools, monkeypatch):
+    """Delta review FOLLOW-UP: the Reference field says R5, the instance reference (the netlist's) is R?."""
+    made = project_toolset._project_create(str(tmp_path / "proj"), "demo")
+    sch = Path(made["schematic_path"])
+    placed = tools["add_symbols"](str(sch), [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R?"}])
+    uid = placed["symbols"][0]["uuid"]
+    _set_reference_property(sch, uid, "R5")
+    other = {("R?", "Device:R_Small"): [{"sheet": "child.kicad_sch", "unit": 1, "uuid": "u-other"}]}
+    monkeypatch.setattr(sheet_editing, "_part_index", lambda *a, **k: (other, None))
+    before = _bytes(sch)
+    refused = tools["set_properties"](str(sch), [{"uuid": uid, "set": {"LCSC": "C1"}}])
+    assert refused["ok"] is False and refused["code"] == "shared_unannotated_reference", refused
+    assert "'R?'" in refused["reason"], refused
+    assert _bytes(sch) == before

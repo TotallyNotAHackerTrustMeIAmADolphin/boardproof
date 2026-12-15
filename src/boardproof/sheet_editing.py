@@ -2403,6 +2403,18 @@ def set_properties(path: str, items: list[dict], root_sch: str | None, *, allow_
         for i, item in enumerate(checked):
             by_uuid = "uuids" in item["selector"]
             part = _part_of(sheet, select(sheet, "symbol", [item["selector"]]), by_uuid, f"items[{i}]")
+            # any lib_id: the netlist keys components by reference alone
+            # the instance reference (the netlist's), as _check_part_on_one_sheet reads it
+            refs = {r["ref"] for n in part for r in records.get(_uuid(n), [])} or {_ref(part[0])}
+            unannotated = sorted(r for r in refs if r.endswith("?"))
+            twins = [n for n in sheet.symbols if ({r["ref"] for r in records.get(_uuid(n), [])} or {_ref(n)}) & set(unannotated) and all(n is not m for m in part)]
+            twins += [u for (ref, _lib), units in (part_index or {}).items() if ref in unannotated for u in units]
+            if twins:
+                raise SheetAuthoringError(
+                    "shared_unannotated_reference",
+                    f"items[{i}]: the unannotated reference {', '.join(map(repr, unannotated))} is shared with {len(twins)} other symbol(s) of the project; "
+                    "KiCad's netlist keeps one component per reference, so the edit cannot be checked; run fix_annotation first; "
+                    "nothing was written")
             _check_part_on_one_sheet(part_index, part, records, f"items[{i}]")
             if any(id(n) in taken for n in part):
                 raise SheetAuthoringError("invalid_spec", f"items[{i}] selects {_ref(part[0])} again; put all its changes in one item")
