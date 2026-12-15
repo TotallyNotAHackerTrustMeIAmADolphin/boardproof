@@ -12,6 +12,7 @@ everything below and over the plugin's definition. The playbook is
   `WorktreeCreate` hook made the worktree from a fresh `origin/main`; the coordinator pushed local
   `main` first, so it is the current local `main` (CLAUDE.md P5). Rename the branch to the prompt's
   name as the plugin definition says. Never edit the main checkout or another ticket's worktree.
+- Never kill a process you did not start; if a foreign process blocks you (lock, port), report it to the coordinator.
 - Read the ticket, a GitHub issue, with `python scripts/issues.py show <n>` (issue text and comments;
   `docs/WORKFLOW.md`). Its acceptance list is your contract.
   Read `docs/CONTEXT.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md` and `docs/TESTING.md` as CLAUDE.md requires, and
@@ -65,7 +66,7 @@ everything below and over the plugin's definition. The playbook is
   sub-agent template, the definition's "foreground under `timeout`, never a background command"):
   targeted test runs and the batch gate run in the background as below; every other command runs
   in the foreground.
-- Targeted test runs (coordinator decision of 2026-11-05, pending owner confirmation in issue 148: the
+- Targeted test runs (coordinator proposal of 2026-11-05, confirmed by the owner on 2026-11-05 in issue 148: the
   foreground limit is 10 minutes and a run killed by it prints no summary line) go in SMALL SEPARATE runs (each aimed at under about 20 minutes), in the
   background (`run_in_background`) with their own log outside the worktree, waiting for the
   completion notification (no sleep loops), each printing its own summary line (a run killed by a

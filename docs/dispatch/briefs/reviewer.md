@@ -62,7 +62,8 @@ family means refuse everything not proven. The design is then the finding.
   CLEAN only with no BLOCKS finding.
 - Report ONCE, then stop. If the hand-back tool fails, retry the same tool once, then state the report as the final message; do not invent another channel.
 - The report names: the reviewed sha, the verdict, each finding with its class and evidence, each
-  mutation you ran and its result, each run with its summary line. Then remove your review worktree.
+  mutation you ran and its result, each run with its summary line.
+- Remove your review worktree (`git worktree remove --force <path>`), then report: the hand-back ends your run.
 
 ## Every reviewer dispatch adds (coordinator)
 

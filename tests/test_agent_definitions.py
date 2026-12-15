@@ -41,10 +41,10 @@ REQUIRED = {
         # review round 1: the reads CLAUDE.md requires, never skipped
         "`docs/CONTEXT.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md` and `docs/TESTING.md`",
         "scripts/known-skips.toml",
-        # build ticket 148 (coordinator decision of 2026-11-05, pending owner confirmation in
+        # build ticket 148 (coordinator proposal of 2026-11-05, confirmed by the owner in
         # issue 148): targeted runs are small separate background runs; the foreground limit is 10
         # minutes and a run killed by it prints no summary line
-        "coordinator decision of 2026-11-05, pending owner confirmation in issue 148",
+        "coordinator proposal of 2026-11-05, confirmed by the owner on 2026-11-05 in issue 148",
         ") go in SMALL SEPARATE runs (each aimed at under about 20 minutes), in the background (`run_in_background`) with their own log outside the worktree, waiting for the completion notification (no sleep loops), each printing its own summary line",  # noqa: E501
         "(1) finish the fixes, (2) merge local `main` into your ticket branch (`git merge main`, no rebase, no force;",  # noqa: E501
         "merging into `main` stays forbidden), (3) rerun the targeted tests on the merged tree",
@@ -349,9 +349,46 @@ def test_claude_md_points_to_the_finding_rule():
 def test_claude_md_overrides_name_targeted_runs_and_the_reviewer_worktree():
     header = _section(CLAUDE, "## Overrides of the playbook")
     assert _norm("and for targeted test runs, which go in small separate background runs") in header
-    assert _norm("coordinator decision of 2026-11-05, pending owner confirmation in issue 148") in header
+    assert _norm("coordinator proposal of 2026-11-05, confirmed by the owner on 2026-11-05 in issue 148") in header
     assert _norm("This file also overrides A2 and every generic rule that has the reviewer work in a `git archive` export") in header  # noqa: E501
     assert _norm("a reviewer works in its own detached git worktree of the reviewed sha") in header
+
+
+def test_no_pending_owner_confirmation_for_targeted_runs():
+    # Issue 186 (former 151), item 1: the owner confirmed the targeted-run rule (issue 148).
+    for path in (CLAUDE, *AGENTS.glob("**/*.md")):
+        assert "pending owner confirmation in issue 148" not in _norm(_read(path)), path
+
+
+def test_claude_md_overrides_name_the_foreground_nudge():
+    # Issue 186 (former 151), item 2: the generic playbook's nudge to rerun in the foreground.
+    header = _section(CLAUDE, "## Overrides of the playbook")
+    assert _norm(
+        "the generic playbook's bullet \"Tests in the foreground under `timeout`\" with its nudge "
+        "to rerun in the foreground"
+    ) in header
+
+
+def test_reviewer_removes_its_worktree_before_the_report():
+    # Issue 186 (former 151), item 3: the hand-back ends the run, so removal comes first.
+    for path in (AGENTS / "reviewer.md", BRIEFS / "reviewer.md"):
+        text = _norm(_read(path))
+        assert "then remove your review worktree" not in text.lower(), path
+        assert _norm("Remove your review worktree (`git worktree remove --force <path>`), then report") in text, path
+
+
+@pytest.mark.parametrize(
+    ("name", "sentence"),
+    [
+        ("builder.md", "Never kill a process you did not start; if a foreign process blocks you (lock, port), report it to the coordinator."),  # noqa: E501
+        ("reviewer.md", "Never kill a process you did not start; if a foreign process blocks you (lock, port), report it to"),  # noqa: E501
+        ("reviewer.md", "While a batch gate runs, start no more than 2 other runs"),
+        ("builder.md", "While a batch gate runs, start no more than 2 other runs"),
+    ],
+)
+def test_definitions_carry_the_process_rules(name, sentence):
+    # Issue 186 (former 151), item 4.
+    assert _norm(sentence) in _norm(_read(AGENTS / name))
 
 
 def test_reviewer_dispatch_rule_names_the_review_worktree():
@@ -366,7 +403,7 @@ def test_reviewer_dispatch_rule_names_the_review_worktree():
 
 
 def test_no_unrecorded_owner_decision_claim():
-    # The targeted-run rule is a coordinator decision pending owner confirmation (issue 148).
+    # The targeted-run rule is a coordinator proposal the owner confirmed (issue 148); no "owner decision" wording.
     # CLAUDE.md legitimately quotes recorded owner decisions (2026-10-19 and others), as before issue 155.
     for path in AGENTS.glob("**/*.md"):
         assert "owner decision" not in _norm(path.read_text(encoding="utf-8")).lower(), path
@@ -378,7 +415,9 @@ def test_claude_md_names_the_background_gate_exception():
     header = _section(CLAUDE, "## Overrides of the playbook")
     assert _norm(
         "Except: P6 and P11 override A1, the resources table's background-jobs row, the sub-agent "
-        "template and the plugin builder's \"foreground under `timeout`, never a background command\" "
+        "template, the plugin builder's \"foreground under `timeout`, never a background command\" and the "
+        "generic playbook's bullet \"Tests in the foreground under `timeout`\" with its nudge to rerun "
+        "in the foreground "
         "for the batch gate, which runs in the background (build ticket 66)"
     ) in header
 
