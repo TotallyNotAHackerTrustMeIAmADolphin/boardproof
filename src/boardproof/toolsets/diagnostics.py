@@ -28,14 +28,24 @@ _SCH_NOTE = (
 )
 
 
+def _unwritable(exc: OSError) -> dict:
+    return {"status": "incomplete", "reason": f"output_dir_unwritable: {exc}", "authoritative": False}
+
+
 def _render(input_path: str | Path, output_dir: str | Path, note: str, **extra_args: str) -> dict:
     input_path = Path(input_path)
     if not input_path.is_file():
         return {"status": "incomplete", "reason": f"file not found: {input_path}", "authoritative": False}
+    try:  # created here so a failure is named for what was checked
+        Path(output_dir).mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return _unwritable(exc)
     try:
         out_dir = export_svg(input_path, output_dir, **extra_args)
     except KicadCliError as exc:
         return {"status": "incomplete", "reason": str(exc), "authoritative": False}
+    except OSError as exc:  # e.g. kicad-cli could not start
+        return {"status": "incomplete", "reason": f"os_error: {exc}", "authoritative": False}
     images = sorted(str(p) for p in Path(out_dir).glob("*.svg"))
     if not images:
         return {
@@ -93,6 +103,14 @@ def build(mcp: MCPServer) -> list[str]:
             result["png_images"] = _png_pages(Path(sch_path), Path(output_dir), png_dpi)
         except KicadCliError as exc:
             return {"status": "incomplete", "reason": str(exc), "authoritative": False}
+        except OSError as exc:  # e.g. the PDF's folder cannot be created; the SVGs stay returned
+            return {
+                "status": "incomplete",
+                "refusal": "png_export_failed",
+                "reason": f"png_export_failed: {exc}",
+                "images": result["images"],
+                "authoritative": False,
+            }
         except PngRenderError as exc:
             # The SVGs (and the PDF, where kicad-cli wrote it) stay returned.
             pdf = Path(output_dir) / f"{Path(sch_path).stem}.pdf"

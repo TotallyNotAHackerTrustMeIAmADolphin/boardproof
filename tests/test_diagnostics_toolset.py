@@ -330,3 +330,44 @@ def test_failed_cleanup_unlink_still_surfaces_png_render_error(tmp_path, monkeyp
     monkeypatch.setattr(Path, "unlink", bad_unlink)
     with pytest.raises(png_render.PngRenderError, match="denied"):
         png_render.render_pdf_pages(tmp_path / "x.pdf", tmp_path / "out", "s", 100)
+
+
+def test_render_diagnostics_unwritable_output_dir_is_incomplete_not_an_exception(tmp_path):
+    blocker = tmp_path / "f"
+    blocker.write_text("a regular file, not a directory")
+    out = str(blocker / "sub")
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp, diagnostics_toolset)
+    for name, src in (("render_board_diagnostic", "simple_led.kicad_pcb"), ("render_schematic_diagnostic", "simple_led.kicad_sch")):
+        result = tools[name](str(FIXTURES / src), out)
+        assert result["status"] == "incomplete", name
+        assert result["authoritative"] is False
+        assert result["reason"].startswith("output_dir_unwritable:"), result["reason"]
+
+
+def test_render_schematic_png_pdf_dir_unwritable_is_incomplete_not_an_exception(tmp_path, monkeypatch):
+    def failing_pdf(sch, pdf_path, *a, **k):
+        raise FileExistsError(17, "Cannot create a file when that file already exists", str(pdf_path.parent))
+
+    monkeypatch.setattr(diagnostics_toolset, "export_sch_pdf", failing_pdf)
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp, diagnostics_toolset)
+    result = tools["render_schematic_diagnostic"](str(FIXTURES / "simple_led.kicad_sch"), str(tmp_path), png_dpi=100)
+    assert result["status"] == "incomplete"
+    assert result["authoritative"] is False
+    assert result["refusal"] == "png_export_failed"
+    assert result["reason"].startswith("png_export_failed:"), result["reason"]
+    assert result["images"] and all(Path(i).is_file() for i in result["images"])
+
+
+def test_render_kicad_cli_start_oserror_is_neutral_os_error(tmp_path, monkeypatch):
+    def failing_svg(*a, **k):
+        raise FileNotFoundError(2, "The system cannot find the file specified", "kicad-cli")
+
+    monkeypatch.setattr(diagnostics_toolset, "export_svg", failing_svg)
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp, diagnostics_toolset)
+    result = tools["render_board_diagnostic"](str(FIXTURES / "simple_led.kicad_pcb"), str(tmp_path / "out"))
+    assert result["status"] == "incomplete"
+    assert result["authoritative"] is False
+    assert result["reason"].startswith("os_error:"), result["reason"]
