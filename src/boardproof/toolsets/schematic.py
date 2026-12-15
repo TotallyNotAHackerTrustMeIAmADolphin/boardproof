@@ -25,6 +25,7 @@ import io
 import json
 import math
 import os
+import re
 import tempfile
 import threading
 from pathlib import Path
@@ -104,20 +105,56 @@ def _stock_power_predicate(sym: dict) -> bool:
     return str(sym.get("lib_id", "")).startswith(_STOCK_POWER_PREFIX)
 
 
+_TAKEN_PREFIX = "taken:"
+
+
+def _taken_aware(original: Any, taken: frozenset[str]) -> Any:
+    """``build_rename_plan`` that also knows the references symbols outside the stock rule hold (issue 184).
+
+    The library plans from the power symbols its predicate selects, so a number a project-library power symbol
+    (or any other unit) already holds looks free and a stock symbol was renumbered onto it. Each taken
+    ``#PWR``/``#FLG`` reference goes in front of the list as a stand-in stock symbol: the first holder keeps its
+    number and reserves it, the real stock symbols get another one. A stand-in is never part of the plan."""
+    def build(ordered: list[dict]) -> dict:
+        stand_ins = [
+            {"reference": ref, "lib_id": "power:PWR_FLAG" if ref.startswith("#FLG") else "power:GND",
+             "uuid": f"{_TAKEN_PREFIX}{i}"}
+            for i, ref in enumerate(sorted(taken)) if re.fullmatch(r"#(PWR|FLG)\d{2,}", ref)
+        ]
+        plan = original(stand_ins + ordered)
+        return {uid: v for uid, v in plan.items() if not str(uid).startswith(_TAKEN_PREFIX)}
+
+    return build
+
+
 @contextlib.contextmanager
-def _stock_power_rule(module: Any):
-    """Pin ``module._is_power_symbol`` to the stock-library rule; yields False (and pins nothing)
-    when the installed kicad_tools has no such attribute. Restored on exit."""
+def _stock_power_rule(module: Any, taken: frozenset[str] = frozenset()):
+    """Pin ``module._is_power_symbol`` to the stock-library rule (and make the plan avoid ``taken``
+    references); yields False (and pins nothing) when the installed kicad_tools has no such attribute.
+    Restored on exit."""
     with _pin_lock:
         original = getattr(module, "_is_power_symbol", None)
         if original is None:
             yield False
             return
         module._is_power_symbol = _stock_power_predicate
+        builder = getattr(module, "build_rename_plan", None)
+        if builder is not None and taken:
+            module.build_rename_plan = _taken_aware(builder, taken)
         try:
             yield True
         finally:
             module._is_power_symbol = original
+            if builder is not None:
+                module.build_rename_plan = builder
+
+
+def _held_by_others(tree: Any) -> frozenset[str]:
+    """Every reference a placed unit of the tree holds in a use, except the stock power symbols' own."""
+    from boardproof import sheet_tree
+
+    stock = _stock_power_uuids(tree)
+    return frozenset(r["ref"] for r in sheet_tree.placed_instances(tree) if r["uuid"] not in stock)
 
 
 def _dry_run_plan(run: Any, path: Path, capture: io.StringIO) -> int:
@@ -141,14 +178,37 @@ def _stock_power_uuids(tree: Any) -> set[str]:
     return out
 
 
-def _fix_annotation_plan(run: Any, path: Path, tree: Any) -> dict | None:
+def _annotation_left(tree: Any) -> list[dict]:
+    """References still wrong after fix_annotation (issue 184): a placed unit whose reference ends in ``?``
+    (``unannotated``) and a reference two units of the tree share with the same unit number or another
+    library symbol (``duplicate``). kicad-cli 10.0.7's ERC reports neither, so this is the only reading."""
+    from boardproof import sheet_tree
+
+    records = sheet_tree.placed_instances(tree)
+    out: list[dict] = []
+    by_ref: dict[str, list[dict]] = {}
+    for rec in records:
+        by_ref.setdefault(rec["ref"], []).append(rec)
+    for ref, group in sorted(by_ref.items()):
+        if ref.endswith("?"):
+            kind = "unannotated"
+        elif len({r["unit"] for r in group}) < len(group) or len({r["lib_id"] for r in group}) > 1:
+            kind = "duplicate"
+        else:
+            continue
+        out.append({"reference": ref, "kind": kind,
+                    "at": [{"sheet": r["sheet"], "uuid": r["uuid"], "unit": r["unit"]} for r in group]})
+    return out
+
+
+def _fix_annotation_plan(run: Any, path: Path, tree: Any, taken: frozenset[str] = frozenset()) -> dict | None:
     """Dry-run the library under the pin and refuse when it plans a rename outside the stock rule.
 
     Returns None when every planned rename names a stock ``power:`` symbol, else the refusal dict."""
     from kicad_tools.cli import sch_fix_annotation as module
 
     captured = io.StringIO()
-    with _stock_power_rule(module) as pinned:
+    with _stock_power_rule(module, taken) as pinned:
         if not pinned:
             return {
                 "status": "incomplete",
@@ -2200,7 +2260,10 @@ def build(mcp: MCPServer) -> list[str]:
         net-name styled ones (`#GNDD`, `#PWR?`), and their instance data.
         The reference of any other symbol is never changed, and neither is that of a power symbol of a
         project library (a library symbol flagged `(power)` under another id): a resistor with two
-        `R1` is not renumbered here. Before it writes, it checks the library's plan and refuses
+        `R1` is not renumbered here, and an unannotated `R?` stays. Such references are listed under
+        `annotation_left` and the call answers status incomplete, code annotation_left (the power
+        repairs it made stay written); kicad-cli 10.0.7's ERC reports no annotation finding at all, so
+        an ERC without annotation findings proves nothing about annotation. Renumber them with rename_ref. Before it writes, it checks the library's plan and refuses
         (`fix_annotation_out_of_scope`, nothing written) when the plan names any other symbol.
         Before writing, it copies every sheet to the returned `backup_dir`, outside the project.
 
@@ -2228,11 +2291,12 @@ def build(mcp: MCPServer) -> list[str]:
             # every placed instance of every sheet, not the root file's symbols only
             before_refs = sorted(ref for ref, _ in sheet_tree.placed_references(tree))
             write_layer.check_writable(*tree.files)  # before the backup and before the in-place write
-            planned = _fix_annotation_plan(run_fix_annotation, path, tree)
+            taken = _held_by_others(tree)
+            planned = _fix_annotation_plan(run_fix_annotation, path, tree, taken)
             if planned is not None:
                 return {**planned, **tree.report()}
             backup_dir = _backup_outside_project(tree)
-            with _stock_power_rule(fix_annotation_module) as pinned:
+            with _stock_power_rule(fix_annotation_module, taken) as pinned:
                 if not pinned:  # unreachable after the plan check; kept so a pin is never skipped
                     return _incomplete("the predicate pin was lost between the plan and the write", backup_dir=str(backup_dir))
                 with contextlib.redirect_stdout(io.StringIO()):  # the library prints its report; stdout is the server's
@@ -2248,7 +2312,7 @@ def build(mcp: MCPServer) -> list[str]:
         except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
             extra = {"backup_dir": str(backup_dir)} if backup_dir is not None else {}
             return _incomplete(f"could not fix annotation: {exc}", **extra)
-        return {
+        result = {
             "status": "ok",
             "references_before": before_refs,
             "references_after": after_refs,
@@ -2256,6 +2320,19 @@ def build(mcp: MCPServer) -> list[str]:
             "backup_dir": str(backup_dir),
             **tree.report(),
         }
+        try:
+            left = _annotation_left(sheet_tree.walk(path))
+        except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
+            return {**result, **_incomplete(f"could not read the references left after the run: {exc}")}
+        if left:
+            result.update(
+                status="incomplete", code="annotation_left", annotation_left=left,
+                reason=f"{len(left)} reference(s) not repaired: fix_annotation repairs stock power: symbols only, so a "
+                "duplicated or unannotated ordinary symbol stays as it is (see annotation_left). kicad-cli 10.0.7's ERC "
+                "reports no annotation finding at all, so an ERC without annotation findings does not show the sheet is annotated; "
+                "renumber these with rename_ref.",
+            )
+        return result
 
     def create_sheets(root_sch: str, specs: list[dict]) -> dict:
         """Create one or more new, empty sub-sheets (.kicad_sch) inside an existing project in one call.

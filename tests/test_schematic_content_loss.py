@@ -223,7 +223,7 @@ def test_writing_tool_keeps_every_count_but_its_own_addition(tool: str, demo: st
 
     result = _call(tool, sch_tools, project / root, demo)
 
-    assert result["status"] == "ok", result
+    assert result["status"] == "ok", result  # also interf_u: its project-library GND holds #PWR01, the run keeps clear of it (issue 184)
     after = _census(project, root)
     for name in ("components", "nets", "Description", *CONTENT, "wire", "junction", "label", "symbol"):
         assert after.get(name, 0) == before.get(name, 0) + ADDED[tool].get(name, 0), name
