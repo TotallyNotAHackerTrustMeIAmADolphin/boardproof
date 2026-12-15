@@ -625,7 +625,9 @@ def test_search_parts_description_status_claims_match_behaviour():
     assert res["fallback"]["tool"] == "lookup_jlcpcb_part_tiers"
 
 
-@pytest.mark.parametrize("bad", ["yesterday", "2026-13-45", "20260102", 12345, "2026-01", "x" * 40])
+@pytest.mark.parametrize("bad", ["yesterday", "2026-13-45", "20260102", 12345, "2026-01", "x" * 40,
+                                 # ticket 185: ISO week dates and separators other than T or a space are not the documented form
+                                 "2026-W01-1", "2026-W01-1T03:04:05", "2026-01-02x03:04:05", "2026-01-02_03:04:05"])
 def test_index_info_reports_a_malformed_date_instead_of_passing_it_through(bad):
     """Issue 49: a malformed commit_date is neither shown as the date nor silently dropped."""
     from boardproof.sourcing import jlcpcb_basic as jlc
@@ -638,7 +640,8 @@ def test_index_info_reports_a_malformed_date_instead_of_passing_it_through(bad):
 
 
 @pytest.mark.parametrize("good,shown", [("2026-01-02T03:04:05+00:00", "2026-01-02"), ("2026-01-02T03:04:05Z", "2026-01-02"),
-                                        ("2026-01-02", "2026-01-02")])
+                                        ("2026-01-02", "2026-01-02"),
+                                        ("2026-01-02 03:04:05+00:00", "2026-01-02")])
 def test_index_info_accepts_iso_dates(good, shown):
     from boardproof.sourcing import jlcpcb_basic as jlc
 

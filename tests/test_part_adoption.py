@@ -729,6 +729,31 @@ def test_the_tool_texts_name_the_new_behaviour() -> None:
     assert "cut-off sink" in tools["confirm_adopt_parts"].description and "is incomplete" in tools["confirm_adopt_parts"].description
 
 
+CLIPPED_SENTENCE = (
+    "A body height the render cut off at the image edge is reported as clipped (an at-least figure, never a "
+    "measurement); a cut-off sink, or a cut-off rise below the needed height, is incomplete."
+)
+
+
+def test_the_clipped_height_sentence_is_one_complete_sentence() -> None:
+    """Ticket 185: the sentence is pinned whole, so a split or a dropped clause fails."""
+    assert CLIPPED_SENTENCE in _tools()[1]["confirm_adopt_parts"].description
+
+
+def test_a_padless_footprint_is_blocked_before_a_clipped_render_could_make_it_incomplete(
+    project: Path, tmp_path: Path
+) -> None:
+    """Ticket 185: when the footprint has no pads and its render would be clipped, the fail-closed
+    rejection at the proposal wins: blocked with no token, so no confirm and no render can follow."""
+    part = _part_assets(tmp_path, "C100")
+    _edit_footprint(part, lambda root: [root.remove(pad) for pad in pa._children(root, "pad")])
+    proposed = _propose(project, [part], tmp_path / "rev")
+    assert proposed["status"] == "blocked", proposed
+    assert proposed["revision_token"] is None
+    assert any("no pads" in p for p in proposed["parts"][0]["problems"])
+    assert not (tmp_path / "rev").exists()
+
+
 def _render_with(project: Path, tmp_path: Path, bare: tuple[int, int], with_model: tuple[int, int]) -> dict:
     proposed = _propose(project, [_part_assets(tmp_path, "C100")], tmp_path / "rev")
 

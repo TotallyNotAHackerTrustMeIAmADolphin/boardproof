@@ -255,7 +255,9 @@ def test_commit_date_is_read_from_git_for_the_named_commit(tmp_path, monkeypatch
     assert seen["cmd"][:3] == ["git", "-C", str(tmp_path)] and COMMIT_A in seen["cmd"] and "--format=%cI" in seen["cmd"]
 
 
-@pytest.mark.parametrize("returncode,stdout", [(128, ""), (0, "not a date\n"), (0, "")])
+@pytest.mark.parametrize("returncode,stdout", [(128, ""), (0, "not a date\n"), (0, ""),
+                                                 # ticket 185: a non-zero return code wins over a date on stdout
+                                                 (128, DATE_A + "\n")])
 def test_commit_date_is_none_when_git_cannot_say(tmp_path, monkeypatch, returncode, stdout):
     monkeypatch.setattr(refresh.subprocess, "run",
                         lambda cmd, **_kw: subprocess.CompletedProcess(cmd, returncode, stdout=stdout, stderr="bad"))

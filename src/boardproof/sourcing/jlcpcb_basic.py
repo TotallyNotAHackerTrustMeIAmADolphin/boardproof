@@ -318,7 +318,12 @@ def _result_for(identifier: str, match_type: str | None, entries: Sequence[dict]
 
 
 def valid_index_date(raw: Any) -> str | None:
-    """The ``YYYY-MM-DD`` part of an ISO 8601 date or datetime, or None when ``raw`` is not one."""
+    """The ``YYYY-MM-DD`` part of an ISO 8601 calendar date or datetime, or None when ``raw`` is not one.
+
+    Accepted: ``YYYY-MM-DD`` alone, or followed by ``T`` or a single space and a time (``git show
+    --format=%cI`` writes ``T``). Rejected: ordinal and basic forms, and ISO week dates (``2026-W01-1``)
+    and other separators, the last two of which ``datetime.fromisoformat`` itself accepts (ticket 185).
+    """
     if not isinstance(raw, str):
         return None
     text = raw.strip()
@@ -326,7 +331,7 @@ def valid_index_date(raw: Any) -> str | None:
         parsed = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
     except ValueError:
         return None
-    if len(text) < 10 or text[4] != "-":
+    if len(text) < 10 or text[4] != "-" or text[7] != "-" or (len(text) > 10 and text[10] not in "T "):
         return None
     return parsed.date().isoformat()
 
