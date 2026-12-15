@@ -76,9 +76,9 @@ def _item_sheet(item: Any) -> str:
 
 
 def _group_connectivity(result: dict[str, Any], tree: Any, root_rel: str) -> tuple[dict[str, dict[str, list]], dict[str, list]]:
-    """The engine's lists split per sheet file. The engine names a sheet by "" (the root) or its file's
-    base name; a base name shared by two files, or one no file has, is not guessed: it goes to the
-    unattributed lists."""
+    """The engine's lists split per sheet file. The engine names a sheet by "" (the root) or its path relative
+    to the root's folder (issue 184); a bare base name shared by two files, or a name no file has, is not
+    guessed: it goes to the unattributed lists."""
     rels = [tree.rel(f) for f in tree.files]
     by_name: dict[str, list[str]] = {}
     for rel in rels:
@@ -88,7 +88,7 @@ def _group_connectivity(result: dict[str, Any], tree: Any, root_rel: str) -> tup
     for key in _CONNECTIVITY_LISTS:
         for item in result.get(key, []):
             name = _item_sheet(item)
-            targets = [root_rel] if name == "" else by_name.get(name, [])
+            targets = [root_rel] if name == "" else [name] if name in grouped else by_name.get(name, [])
             if len(targets) == 1:
                 grouped[targets[0]][key].append(item)
             else:

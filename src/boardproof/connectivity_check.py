@@ -267,6 +267,13 @@ def refine_issues(root: SExp, issues: list[Any], sheet_name: str) -> list[Any]:
     return kept
 
 
+def unembedded_references(root: SExp) -> set[str]:
+    """References of the placed non-power symbols whose library symbol is not embedded in the sheet: their pins
+    come from the ``kicad_tools`` records only."""
+    return {se._ref(s) for s in _placed(root)
+            if not (s.find_children("lib_id")[0].get_string(0) or "").startswith("power:") and se._lib_symbol(root, s) is None}
+
+
 def power_symbol_references(root: SExp) -> set[str]:
     """References of the placed symbols whose library symbol is a power symbol; kicad-cli never
     lists them in a netlist."""

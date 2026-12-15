@@ -1475,23 +1475,66 @@ def _axis_at(index: list[tuple[Point, str | None]], point: Point, tol: float = _
 
 
 
-def _refine_connectivity(tree: Any, root_path: Path, unconnected: list, issues: list, missing: list):
+def _attribute_records(tree: Any, root_path: Path, records: list) -> tuple[list, list]:
+    """Records of ``kicad_tools`` name a sheet by "" (the root) or its file's base name. Return (records with
+    the sheet renamed to the path relative to the project root, records whose base name two sheet files
+    share): such a record is never guessed onto one of them (issue 184)."""
+    root_resolved = root_path.resolve()
+    by_name: dict[str, list[str]] = {}
+    for sheet in tree.files:
+        if sheet.resolve() != root_resolved:
+            by_name.setdefault(sheet.name, []).append(tree.rel(sheet))
+    kept: list = []
+    ambiguous: list = []
+    for record in records:
+        targets = by_name.get(getattr(record, "sheet", ""), [])
+        if len(targets) > 1:
+            ambiguous.append(record)
+        elif targets and dataclasses.is_dataclass(record):
+            kept.append(dataclasses.replace(record, sheet=targets[0]))
+        else:
+            kept.append(record)
+    return kept, ambiguous
+
+
+def _refine_connectivity(tree: Any, root_path: Path, unconnected: list, issues: list, missing: list, own: tuple[list, list] = ([], [])):
     """Replace the unconnected pins and floating-wire findings of ``kicad_tools`` by the raw reading
-    of ``connectivity_check`` and drop power symbols from ``missing`` (they are never in a netlist)."""
+    of ``connectivity_check`` and drop power symbols from ``missing`` (they are never in a netlist).
+    A sheet is named by its path relative to the project root, "" for the root (issue 184); a
+    ``kicad_tools`` record that names only a base name shared by two sheet files is attributed to neither:
+    it makes the check incomplete when it could matter (a missing_from_netlist entry, an issue other than
+    possible_floating_wire, or a pin of a symbol whose library symbol is not embedded)."""
     found: list[dict] = []
     marked: list[dict] = []
     kept_issues: list = []
     power: set[tuple[str, str]] = set()
     root_resolved = root_path.resolve()
+    unconnected, amb_unconnected = _attribute_records(tree, root_path, unconnected)
+    issues, amb_issues = _attribute_records(tree, root_path, issues)
+    missing, amb_missing = _attribute_records(tree, root_path, missing)
+    unconnected += own[0]  # read by this code per sheet file, already named by relative path: never ambiguous
+    issues += own[1]
+    amb_issues = [i for i in amb_issues if getattr(i, "type", "") != "possible_floating_wire"]  # re-read raw for every sheet
+    names = {}
+    amb_libless: set[str] = set()
     for sheet in tree.files:
-        name = "" if sheet.resolve() == root_resolved else sheet.name
+        name = "" if sheet.resolve() == root_resolved else tree.rel(sheet)
+        names[sheet] = name
         raw = write_layer.load(sheet)
         sub_found, sub_marked = connectivity_check.unconnected_pins(raw, name, unconnected)
         found += sub_found
         marked += sub_marked
         kept_issues += connectivity_check.refine_issues(raw, [i for i in issues if getattr(i, "sheet", "") == name], name)
         power |= {(name, ref) for ref in connectivity_check.power_symbol_references(raw)}
-    kept_issues += [i for i in issues if getattr(i, "sheet", "") not in {("" if s.resolve() == root_resolved else s.name) for s in tree.files}]
+        if any(u.reference in connectivity_check.unembedded_references(raw) and u.sheet == sheet.name for u in amb_unconnected):
+            amb_libless.add(sheet.name)
+    if amb_missing or amb_issues or amb_libless:
+        raise ValueError(
+            "a kicad_tools record names only a base name that two sheet files share, so it cannot be attributed to one sheet: "
+            + ", ".join(sorted({r.sheet for r in amb_missing + amb_issues} | amb_libless))
+        )
+    known = set(names.values())
+    kept_issues += [i for i in issues if getattr(i, "sheet", "") not in known]
     missing = [m for m in missing if (m.sheet, m.reference) not in power]
     return found, marked, kept_issues, missing
 
@@ -4344,6 +4387,11 @@ def build(mcp: MCPServer) -> list[str]:
         that touches no pin, sheet pin, label, junction, no-connect marker or second wire end; its description
         says whether the end lies on the middle of another wire (a junction is missing there). Power symbols
         (library symbol flagged power, whatever the library's name) are never in missing_from_netlist.
+        Every entry's sheet is "" for the root sheet and the path of its sheet file relative to the root's folder, with
+        forward slashes ("a/power.kicad_sch"), so two sheet files with one base name in different folders stay apart. A
+        kicad_tools record that names only a base name two sheet files share is attributed to neither; when it could
+        matter (a missing_from_netlist entry, an issue other than possible_floating_wire, or a pin of a symbol whose
+        library symbol is not embedded) the status is incomplete and the reason names the base name.
         """
         path = Path(sch_path)
         if not path.is_file():
@@ -4379,19 +4427,18 @@ def build(mcp: MCPServer) -> list[str]:
                     **tree.report(),
                 )
             analysed = [tree.rel(f) for f in tree.files if f in walked]
+            own: tuple[list, list] = ([], [])
             for sheet in tree.files:
                 if sheet in walked:
                     continue
                 analysed.append(tree.rel(sheet))
                 sub_unconnected, sub_issues, _ = analyze_schematic(write_layer.load_model(Schematic, sheet), root_path=None)
-                unconnected += [dataclasses.replace(u, sheet=sheet.name) for u in sub_unconnected]
-                issues += [
-                    dataclasses.replace(i, sheet=sheet.name) if hasattr(i, "sheet") else i for i in sub_issues
-                ]
+                own[0].extend(dataclasses.replace(u, sheet=tree.rel(sheet)) for u in sub_unconnected)
+                own[1].extend(dataclasses.replace(i, sheet=tree.rel(sheet)) if hasattr(i, "sheet") else i for i in sub_issues)
             # kicad_tools' wire graph knows nothing of no-connect markers, direct pin-to-pin touches,
             # wire ends on pins and project-library power symbols (issue 109): re-read each sheet raw.
             unconnected, no_connect_pins, issues, missing_from_netlist = _refine_connectivity(
-                tree, path, unconnected, issues, missing_from_netlist
+                tree, path, unconnected, issues, missing_from_netlist, own
             )
         except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
             return _incomplete(f"connectivity check could not complete: {exc}")
