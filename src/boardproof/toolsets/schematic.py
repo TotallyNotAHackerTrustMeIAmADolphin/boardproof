@@ -1667,10 +1667,21 @@ def _as_dry_run(result: dict, renames: dict[str, str]) -> dict:
 
 def _read_only(tool_fn):
     """Mark a tool function of ``build`` as read-only (``readOnlyHint`` true). Every function defined
-    in ``build`` is a tool and is registered by the end of ``build`` (issue 147): there is no list to
-    add a new tool to. A tool without this mark is a writing tool (destructive, not read-only)."""
+    in ``build`` is a tool and is registered by the end of ``build`` (issue 147), except one whose name
+    starts with an underscore, which is a helper and is never registered (issue 447): there is no list
+    to add a new tool to. A tool without this mark is a writing tool (destructive, not read-only)."""
     tool_fn._kicad_read_only = True
     return tool_fn
+
+
+def _tool_functions(build_locals: dict) -> list:
+    """The tools among ``build``'s locals: every function defined in ``build`` (issue 147) except one whose
+    name starts with an underscore, which is a helper and is never registered (issue 447)."""
+    return [
+        tool_fn for name, tool_fn in build_locals.items()
+        if inspect.isfunction(tool_fn) and tool_fn.__qualname__.startswith("build.<locals>.")
+        and not name.startswith("_")  # the binding name: functools.wraps copies __name__
+    ]
 
 
 def _nets_shown(nets: dict, detail: bool) -> dict:
@@ -4708,13 +4719,10 @@ def build(mcp: MCPServer) -> list[str]:
         "idempotentHint": True,
         "openWorldHint": False,
     }
-    # Every function defined in `build` is a tool (issue 147): collected here, so a new tool is one new
+    # Every function defined in `build` is a tool (issue 147), except a leading-underscore helper (issue 447): collected here, so a new tool is one new
     # `def` and is not added to any list. `@_read_only` marks the read-only ones; the others are writing
     # tools and need a write-guard case (tests/tool_cases/) and a ratchet entry (tests/ratchets.d/).
-    tools = [
-        tool_fn for tool_fn in locals().values()
-        if inspect.isfunction(tool_fn) and tool_fn.__qualname__.startswith("build.<locals>.")
-    ]
+    tools = _tool_functions(locals())
     mutating_tools = [tool_fn for tool_fn in tools if not getattr(tool_fn, "_kicad_read_only", False)]
     read_only_tools = [tool_fn for tool_fn in tools if getattr(tool_fn, "_kicad_read_only", False)]
     for tool_fn in mutating_tools:

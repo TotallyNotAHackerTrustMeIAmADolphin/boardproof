@@ -44,7 +44,7 @@ def _functions_defined_in_build() -> list[str]:
     """The names of the functions defined directly in ``schematic.build`` (read from the source)."""
     tree = ast.parse(Path(schematic_toolset.__file__).read_text(encoding="utf-8"))
     build = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "build")
-    return [n.name for n in build.body if isinstance(n, ast.FunctionDef)]
+    return [n.name for n in build.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
 
 
 def test_build_registers_every_function_it_defines(sch_tools):
@@ -53,7 +53,9 @@ def test_build_registers_every_function_it_defines(sch_tools):
     # name every registered tool, which also catch a tool that is dropped.
     defined = _functions_defined_in_build()
     assert len(defined) == len(set(defined)), "a tool name is defined twice in build"
-    assert set(sch_tools) == set(defined)
+    assert set(sch_tools) == {name for name in defined if not name.startswith("_")}
+    # Issue 447: a leading-underscore helper in build is never a tool.
+    assert not [name for name in sch_tools if name.startswith("_")]
 
 
 def test_add_symbols_missing_file_is_incomplete(sch_tools):
