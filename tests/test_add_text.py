@@ -188,6 +188,9 @@ _BAD = [
     ("lone surrogate", {"x": 1, "y": 1, "text": "a\ud800b"}, "invalid_spec"),
     ("empty", {"x": 1, "y": 1, "text": ""}, "empty_text"),
     ("blank", {"x": 1, "y": 1, "text": "   "}, "empty_text"),
+    ("only a zero-width space", {"x": 1, "y": 1, "text": "\u200b"}, "empty_text"),
+    ("only format characters and spaces", {"x": 1, "y": 1, "text": " \ufeff\u200b\u2060 "}, "empty_text"),
+    ("longer than the cap", {"x": 1, "y": 1, "text": "a" * (add_text.MAX_TEXT_LEN + 1)}, "invalid_spec"),
     ("text not a string", {"x": 1, "y": 1, "text": 5}, "invalid_spec"),
     ("no text", {"x": 1, "y": 1}, "invalid_spec"),
     ("no x", {"y": 1, "text": "a"}, "invalid_spec"),
@@ -209,12 +212,32 @@ _BAD = [
 
 
 @pytest.mark.parametrize("bad", [b[1] for b in _BAD], ids=[b[0] for b in _BAD])
-def test_a_bad_item_refuses_the_whole_call_and_writes_nothing(sheet, tools, bad):
+def test_a_bad_item_is_refused_by_the_item_check(bad):
+    # the item check runs before any write; the two end-to-end tests below pin that its refusal leaves the bytes alone
     code = next(c for _n, item, c in _BAD if item is bad)
+    with pytest.raises(sheet_authoring.SheetAuthoringError) as exc:
+        add_text._check_items([{"x": 25.4, "y": 30.48, "text": "GOOD"}, bad])
+    assert exc.value.code == code
+
+
+@pytest.mark.parametrize("name", ["line break", "only a zero-width space"])
+def test_a_bad_item_refuses_the_whole_call_and_writes_nothing(sheet, tools, name):
+    bad, code = next((item, c) for n, item, c in _BAD if n == name)
     before = _bytes(sheet)
     result = tools["add_text"](str(sheet), [{"x": 25.4, "y": 30.48, "text": "GOOD"}, bad])
     assert result["ok"] is False and result["code"] == code, result
     assert _bytes(sheet) == before
+
+
+@pytest.mark.parametrize("glyph", ["\u3164", "\u115f", "\u1160", "\u2800", "\uffa0"], ids=ascii)
+def test_a_blank_glyph_alone_is_empty_text(glyph):
+    with pytest.raises(sheet_authoring.SheetAuthoringError) as exc:
+        add_text._check_items([{"x": 1, "y": 1, "text": glyph}])
+    assert exc.value.code == "empty_text"
+
+
+def test_a_text_at_the_cap_and_one_with_a_visible_char_beside_a_format_char_pass_the_item_check():
+    add_text._check_items([{"x": 1, "y": 1, "text": "a" * add_text.MAX_TEXT_LEN}, {"x": 1, "y": 2, "text": "\u200bA"}])
 
 
 @pytest.mark.parametrize("items", [[], None, "x", {"x": 1}], ids=["empty", "none", "string", "object"])

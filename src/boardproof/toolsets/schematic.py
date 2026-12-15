@@ -3246,8 +3246,9 @@ def build(mcp: MCPServer) -> list[str]:
         add_labels. The new text can be changed later with set_text through the uuid this call returns.
 
         items: a list of objects {x, y, text [, rotation, size, justify]}. x and y are in mm. `text` is one
-        line: a line break, a tab or a Unicode line separator is refused (invalid_spec), an empty or blank
-        text too (empty_text); leading or trailing whitespace is written and listed as a text_whitespace
+        line: a line break, a tab or a Unicode line separator is refused (invalid_spec), an empty, blank or
+        invisible text too (empty_text: only whitespace, format characters such as U+200B or blank glyphs),
+        and a text over 1000 characters (invalid_spec); leading or trailing whitespace is written and listed as a text_whitespace
         warning. `rotation` is 0 (default) or 90 (KiCad reads 180 and 270 as 0 and 90, so they are refused). `size` is the text height and width in mm
         (default 1.27, from 0.1 to 50). `justify` is words such as "left bottom" (left or right, top or
         bottom, mirror; none by default). Two identical items in one call are refused. One bad item refuses

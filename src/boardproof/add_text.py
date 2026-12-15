@@ -24,6 +24,7 @@ convenience properties.
 
 from __future__ import annotations
 
+import unicodedata
 from collections import Counter
 from typing import Any
 
@@ -36,6 +37,11 @@ _ITEM_KEYS = {"x", "y", "text", "rotation", "size", "justify"}
 _ROTATIONS = (0, 90)  # measured: kicad-cli reads 180 as 0 and 270 as 90, so only what KiCad keeps is written
 MIN_SIZE, MAX_SIZE = 0.1, 50.0
 DEFAULT_SIZE = 1.27
+# KiCad sets no length limit (parser and text dialog); 1000 characters on one line at the 0.1 mm minimum
+# size is still about 100 mm wide, so a longer single-line text is a mistake, not an annotation
+MAX_TEXT_LEN = 1000
+# letters and symbols that draw nothing (Hangul fillers, the blank Braille pattern); not Cf, so named here
+_BLANK_GLYPHS = frozenset("\u3164\u115f\u1160\u2800\uffa0")
 _EXCLUDE_FROM_SIM_SINCE = 20231120  # the schematic file version that writes (exclude_from_sim ..) in a text
 # a line break in any form: LF, CR, VT, FF, the C1 NEL and the Unicode line and paragraph separators, and a tab
 _BREAKS = frozenset("\t\r\n\x0b\x0c\x1c\x1d\x1e\x1f\x85\u2028\u2029")
@@ -60,8 +66,11 @@ def _check_items(items: Any) -> list[dict]:
         text = item["text"]
         if not isinstance(text, str):
             raise SheetAuthoringError("invalid_spec", f"{where}.text must be a string, got {text!r}")
-        if not text.strip():
-            raise SheetAuthoringError("empty_text", f"{where}.text is empty; a text object cannot be given no text; nothing was written")
+        if not "".join(ch for ch in text if unicodedata.category(ch) != "Cf" and ch not in _BLANK_GLYPHS).strip():
+            raise SheetAuthoringError("empty_text", f"{where}.text is empty or invisible (only whitespace, format characters such as "
+                                      "U+200B and blank glyphs such as U+3164); a text object cannot be given no text; nothing was written")
+        if len(text) > MAX_TEXT_LEN:
+            raise SheetAuthoringError("invalid_spec", f"{where}.text has {len(text)} characters, more than {MAX_TEXT_LEN}; nothing was written")
         if any(ch in _BREAKS for ch in text):
             raise SheetAuthoringError(
                 "invalid_spec", f"{where}.text holds a line break, tab or line separator; add_text writes one line without tabs "
