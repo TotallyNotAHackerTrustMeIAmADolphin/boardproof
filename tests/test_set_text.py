@@ -423,3 +423,33 @@ def test_an_unchanged_padded_label_still_warns(sheet, tools):
     assert tools["set_text"](str(sheet), [{"uuid": uid, "text": " NETB "}], allow_connectivity_change=True)["written"] is True
     again = tools["set_text"](str(sheet), [{"uuid": uid, "text": " NETB "}], allow_connectivity_change=True, dry_run=True)
     assert [w["code"] for w in again["warnings"]] == ["label_whitespace"], again
+
+
+@pytest.mark.parametrize(("text", "code"), [
+    ("\u200b", "empty_text"), ("\ufeff ", "empty_text"), ("\u3164", "empty_text"), ("\u2800\u115f\u1160\uffa0", "empty_text"),
+    ("a" * (sheet_editing.MAX_TEXT_LEN + 1), "invalid_spec"),
+])
+def test_the_check_refuses_invisible_or_overlong_text(text, code):
+    with pytest.raises(sheet_authoring.SheetAuthoringError) as err:
+        sheet_editing._check_text_items([{"kind": "text", "old_text": "NOTE", "text": text}])
+    assert err.value.code == code
+
+
+def test_the_check_keeps_text_at_the_cap_and_visible_text_beside_a_format_character():
+    sheet_editing._check_text_items([{"kind": "text", "old_text": "NOTE", "text": "a" * sheet_editing.MAX_TEXT_LEN},
+                                     {"kind": "text", "old_text": "X", "text": "\u200bA"}])
+
+
+def test_an_invisible_free_text_is_refused_and_writes_nothing(sheet, tools):
+    before = _bytes(sheet)
+    result = tools["set_text"](str(sheet), [{"kind": "text", "old_text": "NOTE", "text": "\u200b\u3164"}])
+    assert result["ok"] is False and result["code"] == "empty_text", result
+    assert _bytes(sheet) == before
+
+
+def test_an_overlong_label_is_refused_and_writes_nothing(sheet, tools):
+    before = _bytes(sheet)
+    result = tools["set_text"](str(sheet), [{"kind": "label", "old_text": "NETA", "text": "A" * (sheet_editing.MAX_TEXT_LEN + 1)}],
+                               allow_connectivity_change=True)
+    assert result["ok"] is False and result["code"] == "invalid_spec", result
+    assert _bytes(sheet) == before

@@ -3126,7 +3126,8 @@ def build(mcp: MCPServer) -> list[str]:
         text. More than one match is refused (ambiguous, candidates listed with uuid and position), none is
         refused (not_found), and so is an object picked twice, an unknown key or kind, a text that is not a
         string or holds a control character, and a line break, tab, Unicode line separator, DEL or invisible format character (zero-width space, BOM, direction marks) in a label, however the label is picked
-        (invalid_spec; empty_text for an empty or blank text). Free text may hold several lines; a label is one
+        (invalid_spec; empty_text for an empty, blank or invisible text: only whitespace, format characters
+        such as U+200B or blank glyphs; invalid_spec for a text over 1000 characters). Free text may hold several lines; a label is one
         line. Leading or trailing whitespace in a label is written and listed as a label_whitespace warning.
 
         Renaming a net label (local, global or hierarchical) changes connectivity: kicad-cli's netlist of

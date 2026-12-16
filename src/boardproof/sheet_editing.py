@@ -45,6 +45,7 @@ from __future__ import annotations
 import fnmatch
 import math
 import tempfile
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1472,6 +1473,22 @@ def _kind_of(node: SExp) -> str:
     return next(k for k, tag in TEXT_KINDS.items() if tag == node.name)
 
 
+# KiCad sets no length limit (parser and text dialog); the cap counts all characters of a text, line breaks
+# included: 1000 characters at the 0.1 mm minimum size is already about 100 mm, so more is a mistake
+MAX_TEXT_LEN = 1000
+# letters and symbols that draw nothing (Hangul fillers, the blank Braille pattern); not Cf, so named here
+_BLANK_GLYPHS = frozenset("\u3164\u115f\u1160\u2800\uffa0")
+
+
+def check_visible_text(text: str, where: str) -> None:
+    """Refuse a text that draws nothing (empty_text) or is longer than MAX_TEXT_LEN (invalid_spec); add_text and set_text."""
+    if not "".join(ch for ch in text if unicodedata.category(ch) != "Cf" and ch not in _BLANK_GLYPHS).strip():
+        raise SheetAuthoringError("empty_text", f"{where}.text is empty or invisible (only whitespace, format characters such as "
+                                  "U+200B and blank glyphs such as U+3164); a label or text object cannot be given no text; nothing was written")
+    if len(text) > MAX_TEXT_LEN:
+        raise SheetAuthoringError("invalid_spec", f"{where}.text has {len(text)} characters, more than {MAX_TEXT_LEN}; nothing was written")
+
+
 def _check_text_items(items: Any) -> list[dict]:
     if not isinstance(items, list) or not items:
         raise SheetAuthoringError("invalid_spec", "items must be a non-empty list of {uuid | kind + old_text [+ point], text}")
@@ -1483,8 +1500,7 @@ def _check_text_items(items: Any) -> list[dict]:
             raise SheetAuthoringError("invalid_spec", f"{where} needs 'text', the new text")
         if not isinstance(item["text"], str):
             raise SheetAuthoringError("invalid_spec", f"{where}.text must be a string, got {item['text']!r}")
-        if not item["text"].strip():
-            raise SheetAuthoringError("empty_text", f"{where}.text is empty; a label or text object cannot be given no text; nothing was written")
+        check_visible_text(item["text"], where)
         if "uuid" in item:
             if not (isinstance(item["uuid"], str) and item["uuid"]):
                 raise SheetAuthoringError("invalid_spec", f"{where}.uuid must be a non-empty string")
