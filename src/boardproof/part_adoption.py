@@ -65,7 +65,7 @@ from typing import Any
 from kicad_tools.schema import PCB
 from kicad_tools.sexp import SExp
 
-from boardproof import checkpoint, write_layer
+from boardproof import checkpoint, sheet_tree, write_layer
 from boardproof import footprint_courtyard as courtyard
 from boardproof import verify_board as gate
 from boardproof.toolsets import library as lib
@@ -132,9 +132,9 @@ def _properties(symbol: SExp) -> dict[str, str]:
     wins as in KiCad."""
     out: dict[str, str] = {}
     for prop in _children(symbol, "property"):
-        key, value = prop.get_string(0), prop.get_string(1)
-        if key is not None:
-            out[key] = value if value is not None else ""
+        key, value, _private = sheet_tree.property_parts(prop)
+        if prop.get_string(0) is not None:  # a property with no atoms has no key
+            out[key] = value
     return out
 
 

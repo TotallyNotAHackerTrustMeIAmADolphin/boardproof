@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, field_check, sheet_authoring, sheet_editing, write_layer
+from boardproof import checkpoint, field_check, sheet_authoring, sheet_editing, sheet_tree, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError
 
 
@@ -53,23 +53,23 @@ def _rename(root: Any, old: str, new: str) -> tuple[list[dict], list[dict]]:
     """Rename ``old`` to ``new`` in ``root`` in place; (renamed rows, conflicts). Nothing is renamed when there is a conflict."""
     done, conflicts, edits = [], [], []
     for label, node in _owners(root):
-        olds = [p for p in node.find_children("property") if p.get_string(0) == old]
+        olds = [p for p in node.find_children("property") if sheet_tree.property_parts(p)[0] == old]
         if not olds:
             continue
-        value = olds[0].get_string(1) or ""
-        news = [p for p in node.find_children("property") if p.get_string(0) == new]
+        value = sheet_tree.property_parts(olds[0])[1]
+        news = [p for p in node.find_children("property") if sheet_tree.property_parts(p)[0] == new]
         have = news[0] if news else None
         row = {"reference": label, "uuid": sheet_editing._uuid(node), "value": value, "library": label.startswith("lib_symbols:")}
-        values = {p.get_string(1) or "" for p in olds + news}
+        values = {sheet_tree.property_parts(p)[1] for p in olds + news}
         if len(values) > 1:  # any copy of either name with another value
-            conflicts.append({**row, old: sorted({p.get_string(1) or "" for p in olds}), new: sorted({p.get_string(1) or "" for p in news})})
+            conflicts.append({**row, old: sorted({sheet_tree.property_parts(p)[1] for p in olds}), new: sorted({sheet_tree.property_parts(p)[1] for p in news})})
             continue
         edits.append((node, olds, have))
         done.append(row)
     if not conflicts:
         for node, olds, have in edits:
             if have is None:
-                write_layer.set_string(olds[0], 0, new)
+                write_layer.set_string(olds[0], int(sheet_tree.property_parts(olds[0])[2]), new)  # a private field's name is atom 1
                 olds = olds[1:]
             sheet_editing._remove(node, olds)
     return done, conflicts
@@ -111,7 +111,7 @@ def propose_rename_property(sch_path: str, old_name: Any, new_name: Any, root_sc
 
 
 def _left(root: Any, old: str) -> list[str]:
-    return [label for label, node in _owners(root) if any(q.get_string(0) == old for q in node.find_children("property"))]
+    return [label for label, node in _owners(root) if any(sheet_tree.property_parts(q)[0] == old for q in node.find_children("property"))]
 
 
 def _write(tree: Any, plan: list[dict], old: str, new: str) -> list[str]:

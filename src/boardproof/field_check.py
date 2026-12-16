@@ -145,7 +145,7 @@ def _walk(tree: Any) -> Iterator[tuple[str, list[Placed]]]:
 
 def _props(symbol: Any) -> dict[str, str]:
     """The properties of a symbol node by name, the first node of a name winning."""
-    return {sheet_tree._atom(p, 0): sheet_tree._atom(p, 1) for p in reversed(symbol.find_children("property"))}
+    return {n: v for n, v, _ in map(sheet_tree.property_parts, reversed(symbol.find_children("property")))}
 
 
 ALIAS_GROUPS = (  # issue 407: names that mean one field; the first is the one the project uses

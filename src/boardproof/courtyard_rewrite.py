@@ -25,7 +25,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, footprint_courtyard, write_layer
+from boardproof import checkpoint, footprint_courtyard, sheet_tree, write_layer
 from boardproof.raw_geometry import RawGeometryError
 
 _clock = time.time  # replaced in tests
@@ -52,8 +52,9 @@ def _fp_name(node: Any) -> str:
 
 def _reference(node: Any) -> str:
     for prop in node.find_all("property"):
-        if prop.get_string(0) == "Reference":
-            return str(prop.get_string(1) or "")
+        name, value, _private = sheet_tree.property_parts(prop)
+        if name == "Reference":
+            return value
     return ""
 
 

@@ -31,7 +31,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import checkpoint, field_check, kicad_cli, sheet_authoring, sheet_editing, write_layer
+from boardproof import checkpoint, field_check, kicad_cli, sheet_authoring, sheet_editing, sheet_tree, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError
 
 
@@ -105,7 +105,7 @@ def _footprints(board: SExp) -> dict[str, SExp]:
     """reference -> footprint node, read from the raw (property "Reference" ...) token."""
     out = {}
     for fp in _kids(board, "footprint"):
-        ref = next((p.get_string(1) for p in _kids(fp, "property") if p.get_string(0) == "Reference"), None)
+        ref = next((v for n, v, _ in map(sheet_tree.property_parts, _kids(fp, "property")) if n == "Reference"), None)
         if ref:
             out[ref] = fp
     return out
@@ -139,7 +139,7 @@ def _apply_board(board: SExp, spec: list[dict], registry: list[dict]) -> list[di
             old = next((n for n in _kids(fp, "variant") if any(x.get_string(0) == v["name"] for x in _kids(n, "name"))), None)
             cur = _variant_rows(fp).get(v["name"], {"fields": {}})
             dnp = s.get("dnp", cur.get("dnp", _fp_dnp(fp)))
-            base = {q.get_string(0): q.get_string(1) or "" for q in _kids(fp, "property")}
+            base = {n: v for n, v, _ in map(sheet_tree.property_parts, _kids(fp, "property"))}
             fields = {k: val for k, val in {**cur["fields"], **s["fields"]}.items() if base.get(k, "") != val}
             node = SExp.list("variant", SExp.list("name", write_layer.string(v["name"])))
             if dnp != _fp_dnp(fp):
@@ -338,7 +338,7 @@ def _apply(scan: dict, spec: list[dict]) -> tuple[dict[int, set[str]], list[dict
             if not rows:
                 missing.append({"variant": v["name"], "reference": s["reference"]})
                 continue
-            unknown = sorted({f for f in s["fields"] for _a, _b, sym, _p in rows if not any(p.get_string(0) == f for p in _kids(sym, "property"))})
+            unknown = sorted({f for f in s["fields"] for _a, _b, sym, _p in rows if not any(sheet_tree.property_parts(p)[0] == f for p in _kids(sym, "property"))})
             if unknown:
                 bad_fields.append({"variant": v["name"], "reference": s["reference"], "fields": unknown})
     if missing:
@@ -354,7 +354,7 @@ def _apply(scan: dict, spec: list[dict]) -> tuple[dict[int, set[str]], list[dict
                 cur = _variant_rows(p).get(v["name"], {"fields": {}})
                 dnp = s.get("dnp", cur.get("dnp", _symbol_dnp(sym)))
                 fields = {**cur["fields"], **s["fields"]}
-                base = {q.get_string(0): q.get_string(1) or "" for q in _kids(sym, "property")}
+                base = {n: v for n, v, _ in map(sheet_tree.property_parts, _kids(sym, "property"))}
                 fields = {k: val for k, val in fields.items() if base.get(k) != val}  # KiCad keeps only differences
                 # Children the tool does not own (exclude_from_sim, in_bom, on_board, in_pos_files, symbol_override,
                 # pin map: sch_io_kicad_sexpr.cpp, variant writer) are kept in their order; name, dnp and field are rebuilt.
@@ -554,7 +554,7 @@ def _write_board(pcb: Path, spec: list[dict], registry: list[dict]) -> list[dict
                     bad.append({"variant": v["name"], "reference": s["reference"], "dnp": dnp, "in_position_file": s["reference"] in rows})
                 elif not dnp and "Value" in s["fields"]:  # the position file shows Value only; other fields are not read back
                     want = _variant_rows(fp).get(v["name"], {"fields": {}})["fields"].get(
-                        "Value", next((q.get_string(1) for q in _kids(fp, "property") if q.get_string(0) == "Value"), ""))
+                        "Value", next((v for n, v, _ in map(sheet_tree.property_parts, _kids(fp, "property")) if n == "Value"), ""))
                     if rows[s["reference"]].get("Val") != want:
                         bad.append({"variant": v["name"], "reference": s["reference"], "field": "Value", "expected": want,
                                     "read": rows[s["reference"]].get("Val")})

@@ -77,6 +77,18 @@ def _atom(node: Any, index: int = 0) -> str:
     return node.get_string(index) or ""
 
 
+def property_parts(prop: Any) -> tuple[str, str, bool]:
+    """``(name, value, private)`` of a raw ``(property ...)`` node. KiCad writes a private field as
+    ``(property private "Name" "Value" ...)``, so the name is the second atom there; a field named
+    "private" has only two atoms."""
+    kids = [c for c in prop.children if c.is_atom]
+    atoms = [str(c.value) for c in kids]
+    # only the bare token is the flag; a quoted "private" is a field name
+    private = len(atoms) >= 3 and atoms[0] == "private" and not getattr(kids[0], "_originally_quoted", False)
+    atoms = atoms[1:] if private else atoms
+    return (atoms[0] if atoms else ""), (atoms[1] if len(atoms) > 1 else ""), private
+
+
 def sheet_file_property(sheet: Any) -> tuple[str | None, str | None]:
     """``(file name, key)`` of a parsed ``(sheet ...)`` node; ``(None, None)`` without one."""
     for prop in sheet.find_children("property"):
