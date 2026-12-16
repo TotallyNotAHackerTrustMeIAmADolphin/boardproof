@@ -53,6 +53,7 @@ def stubbed_krt(monkeypatch):
 
     monkeypatch.setattr(rung_backends, "time", clock)
     monkeypatch.setattr(rung_backends, "_pour_problem", lambda board: None)
+    monkeypatch.setattr(rung_backends, "krt_run_via_flags", lambda board: {"--via-size": "0.6", "--via-drill": "0.3"})
     monkeypatch.setattr(krt_tools, "raw_pad_counts", lambda pcb: {"J1": [4]})
     monkeypatch.setattr(krt_tools, "parsed_pad_counts", parsed)
     monkeypatch.setattr(krt_tools, "board_floor_overrides", lambda board: {"floors": {}})

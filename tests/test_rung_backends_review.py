@@ -122,11 +122,11 @@ def test_levers_reach_the_router_call(stress_board, tmp_path, fake):  # noqa: F8
     call = router.calls[0]
     assert call["grid_step_mm"] == 0.05
     assert call["max_iterations"] == 800000
-    assert call["advanced_flags"] == {"--ordering": "inside_out"}
+    assert call["advanced_flags"] == {**rung_backends.krt_run_via_flags(stress_board), "--ordering": "inside_out"}
     assert call["escalation"] == "board"
     router2 = fake(sabotage=False)
     _run(stress_board, tmp_path, dict(KRT_BASELINE))
-    assert router2.calls[0]["advanced_flags"] is None
+    assert router2.calls[0]["advanced_flags"] == rung_backends.krt_run_via_flags(stress_board)
     assert router2.calls[0]["grid_step_mm"] is None
     assert router2.calls[0]["timeout"] == 60
 
@@ -287,7 +287,8 @@ def test_each_predeclared_krt_lever_runs_for_real_on_a_small_fixture(stress_boar
     assert logged["escalation"] == params["escalation"]
     assert logged["grid_step_mm"] == params["grid_step_mm"]
     assert logged["max_iterations"] == params["max_iterations"]
-    expected_flags = {"--ordering": params["ordering"]} if params["ordering"] else {}
+    expected_flags = {**rung_backends.krt_run_via_flags(stress_board),
+                      **({"--ordering": params["ordering"]} if params["ordering"] else {})}
     assert logged["advanced_flags"] == expected_flags
     after = rung_backends.board_invariants(stress_board)
     assert {k: v for k, v in after.items() if k != "copper"} == {k: v for k, v in before.items() if k != "copper"}

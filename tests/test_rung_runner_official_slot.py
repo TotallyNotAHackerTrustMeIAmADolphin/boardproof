@@ -154,12 +154,12 @@ def test_protocols_5_and_6_are_history_with_their_official_slot_filled(tmp_path,
         assert result["batches_with_pass"] == (1 if row["autonomous_pass"] else 0)
 
 
-def test_protocol_9_slots_are_empty_and_older_protocols_stand_beside_them(tmp_path):
-    """Protocol 9 (issue 56: stored fill graded and stored) starts a fresh count: no slot is filled,
+def test_protocol_10_slots_are_empty_and_older_protocols_stand_beside_them(tmp_path):
+    """Protocol 10 (issue 459: KRT run via from the largest class via) starts a fresh count: no slot is filled,
     and the official batches of protocol 8 (rung 1, both backends, 0 of 5) and older are listed as
-    other protocols, never pooled. Protocol 7 never had a batch."""
-    assert rung_runner.PROTOCOL_VERSION == "9"
-    assert not [r for r in history_rows() if r["protocol_version"] in ("7", "9")]
+    other protocols, never pooled. Protocols 7 and 9 never had a batch."""
+    assert rung_runner.PROTOCOL_VERSION == "10"
+    assert not [r for r in history_rows() if r["protocol_version"] in ("7", "9", "10")]
     for backend in ("krt", "freerouting"):
         one = rung_runner.rung_result(tmp_path / "runs", 1, backend)
         assert one["reported"] is None and one["batches_with_pass"] == 0

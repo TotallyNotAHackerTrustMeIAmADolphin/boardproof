@@ -395,6 +395,37 @@ def parse_gap_facts(board: Path, timeout: float = 120) -> dict:
     return {"krt_parse_gap": gaps, "krt_parse_gap_check_error": None}
 
 
+# The board-wide via minimums the gate raises a class via to (shared by the run via and the check).
+_VIA_FLOOR_KEYS = ("min_via_diameter", "min_through_hole_diameter")
+
+
+def krt_run_via_flags(board: Path) -> dict[str, str]:
+    """Protocol 10 (issue 459): KRT's run via is the largest class via diameter and the largest
+    class via drill of the board's own ``.kicad_pro`` (read only), so no net's via is searched
+    below its class. Raises ``ValueError`` when the project, its classes or a value is unknown:
+    the attempt is refused, never run at the board Default."""
+    from boardproof import board_rules
+
+    project = Path(board).with_suffix(".kicad_pro")
+    if not project.is_file():
+        raise ValueError(f"no project file {project.name} beside the board: the class vias are unknown")
+    data = board_rules._read_project(project)
+    classes = ((data if isinstance(data, dict) else {}).get("net_settings") or {}).get("classes")
+    if not isinstance(classes, list) or not classes or not all(isinstance(c, dict) for c in classes):
+        raise ValueError(f"{project.name} has no readable net_settings.classes")
+    flags = {}
+    # The gate's requirement (under_width_items): each class value as KiCad resolves it (Default
+    # inherited), raised to the board-wide minimum (KiCad's default where the key is absent).
+    for flag, key, floor_key in (("--via-size", "via_diameter", _VIA_FLOOR_KEYS[0]),
+                                 ("--via-drill", "via_drill", _VIA_FLOOR_KEYS[1])):
+        values = [board_rules._class_value(data, c.get("name"), key) for c in classes]
+        if not all(board_rules._valid_mm(v) for v in values):
+            raise ValueError(f"{project.name}: a net class has no valid {key}: {values}")
+        floor = board_rules._constraint_before(data, floor_key)[0]
+        flags[flag] = f"{max(values + ([floor] if floor is not None else [])):g}"
+    return flags
+
+
 def krt_backend() -> rung_runner.Backend:
     """Adapter for KiCadRoutingTools (the version `krt_cli_snapshot.json` pins) through the pinned wrapper."""
 
@@ -409,6 +440,10 @@ def krt_backend() -> rung_runner.Backend:
             return _refuse("router-failure", f"could not inspect the board: {exc}")
         if filled:
             return _refuse("input-refused", filled)
+        try:
+            via_flags = krt_run_via_flags(board)
+        except Exception as exc:  # noqa: BLE001 - unknown class vias refuse, never Default (P9)
+            return _refuse("input-refused", f"run via not derivable: {exc}")
 
         # Before the router: what KRT can read of this board. Issue 47: the parse is part of the
         # attempt, so it is bounded by the cap, its time comes off the router's timeout and it is
@@ -433,7 +468,7 @@ def krt_backend() -> rung_runner.Backend:
             clearance_mm = floors.get("clearance")
             if escalation == "board" and floors:
                 overrides = krt_tools.write_fab_overrides(floors, scratch / "board_floor_overrides.txt")
-            advanced = {"--ordering": params["ordering"]} if params.get("ordering") else None
+            advanced = {**via_flags, **({"--ordering": params["ordering"]} if params.get("ordering") else {})}
             run_record = krt_tools.run_kicad_routing_tools(
                 board, routed, escalation=escalation, clearance_mm=clearance_mm,
                 fab_overrides=overrides, grid_step_mm=params.get("grid_step_mm"),
@@ -727,7 +762,7 @@ def under_width_items(board: str | Path, before: Counter, project: dict) -> tupl
         if node.name == "via":
             micro = any(str(v) == "micro" for v in node.values if not hasattr(v, "children"))
             prefix, floors = ("microvia", ("min_microvia_diameter", "min_microvia_drill")) if micro else (
-                "via", ("min_via_diameter", "min_through_hole_diameter"))
+                "via", _VIA_FLOOR_KEYS)
             layers = node.find("layers")
             layer = "-".join(str(v) for v in layers.values) if layers is not None else None
             checks = [("diameter", "size", f"{prefix}_diameter", floors[0]),

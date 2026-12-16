@@ -114,7 +114,7 @@ def test_a_clean_router_report_still_passes(project, tmp_path):  # noqa: F811
 def test_the_policy_and_version_are_declared_in_the_protocol_file():
     protocol = rung_runner.load_protocol()
     assert protocol["policies"]["delivered_below_requested"] == "fail"
-    assert protocol["protocol_version"] == "9"
+    assert protocol["protocol_version"] == "10"
     assert protocol["version_history"]["2"]
     assert "pinned" in protocol["version_history"]["3"]
     assert "build ticket 51" in protocol["version_history"]["4"]
@@ -122,6 +122,7 @@ def test_the_policy_and_version_are_declared_in_the_protocol_file():
     assert "build ticket 109" in protocol["version_history"]["6"]
     assert "ticket 02a" in protocol["version_history"]["7"]
     assert "build ticket 114" in protocol["version_history"]["8"]
+    assert "issue 459" in protocol["version_history"]["10"]
 
 
 # --- (5) removed copper is tagged ---------------------------------------------------------------------
