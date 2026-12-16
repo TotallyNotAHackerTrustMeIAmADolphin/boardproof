@@ -4167,8 +4167,9 @@ def build(mcp: MCPServer) -> list[str]:
         whole sheet tree: local labels, hierarchical labels (with the sheet pins of the parent sheet symbols, so the two
         sides stay in step), global labels and the Value of power symbols.
 
-        renames: a list of {old, new}. old is the net as kicad-cli's netlist names it: `VCC` (a global label or a power symbol), `/SDA` (a local label on the root sheet),
-        `/Sub/SDA` (a local or hierarchical label on the sheet named Sub, the chain of sheet names being the path).
+        renames: a list of {old, new}. old is the net as kicad-cli's netlist names it: `VCC` (a global label or a power
+        symbol), `/SDA` (a local label on the root sheet), `/Sub/SDA` (a local or hierarchical label on the
+        sheet named Sub, the chain of sheet names being the path).
         new is the new name WITHOUT a sheet path: the net keeps its scope, so `/Sub/SDA` renamed to `DATA` becomes
         `/Sub/DATA`. A slash, a bus name, an empty or blank name, a control character and the same old twice are
         refused (invalid_spec, bus_name_unsupported). A name the netlist lacks is refused (not_found, nets named
@@ -4206,10 +4207,11 @@ def build(mcp: MCPServer) -> list[str]:
         any other difference refuses the call (write_not_verified, the sheet unchanged, differences listed). Every
         node of every sheet the call did not select is checked unchanged, no sheet pin and hierarchical label may
         disagree that did not before, and every written file is reloaded and compared before it replaces the
-        original; if a write fails the files already written are restored to the same content (not necessarily
-        the same bytes) and a file that could not be restored is named in restore_failed. dry_run true runs all
-        of this and writes nothing (would_rename). sch_path is any sheet of the project; root_sch names the root sheet when it cannot be
-        found. Returns renamed (per net: old, new, merge, targets with sheet, kind, uuid, from, to), count,
+        original; if a write fails the files already written are restored byte for byte
+        and a file that could not be restored is named in restore_failed. dry_run true runs all
+        of this and writes nothing (would_rename). sch_path is any sheet of the project; root_sch names the root
+        sheet when it cannot be found. Returns renamed (per net: old, new, merge, targets with sheet, kind,
+        uuid, from, to), count,
         connectivity, files_changed, warnings and written.
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
@@ -4240,7 +4242,8 @@ def build(mcp: MCPServer) -> list[str]:
         the same pins with the references mapped, the named nets keep their names, and every component must keep
         its value and fields; any other difference refuses the call (write_not_verified, the sheet unchanged).
         Every other node of every sheet is checked unchanged, and each written file is reloaded and compared
-        before it replaces the original; if a write fails the files already written are restored to the same content (not necessarily the same bytes) and a file that could not be restored is named in restore_failed. dry_run true runs
+        before it replaces the original; if a write fails the files already written are restored byte for byte
+        and a file that could not be restored is named in restore_failed. dry_run true runs
         all of this and writes nothing (would_rename). Connectivity never changes. The board keeps its old
         references until it is updated from the schematic. Returns renamed (per reference: old, new, units with
         sheet, uuid, unit, lib_id, sheet_use, reference_property), count, connectivity, files_changed and written.
