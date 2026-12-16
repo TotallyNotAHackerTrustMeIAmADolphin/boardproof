@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import shutil
+import types
 from pathlib import Path
 
 import pytest
@@ -70,6 +71,10 @@ def fake(monkeypatch):
     monkeypatch.setattr(
         rung_backends, "parse_gap_facts",
         lambda board, timeout=120: {"krt_parse_gap": [], "krt_parse_gap_check_error": None})
+    # Issue 496: the adapter times the parse and the router call on time.monotonic; on a fine-grained
+    # clock (Linux) the stubbed calls still cost microseconds that leaked into router_elapsed_s.
+    # A frozen clock leaves only the fake router's own elapsed_s, which is what these tests assert.
+    monkeypatch.setattr(rung_backends, "time", types.SimpleNamespace(monotonic=lambda: 0.0))
 
     def install(**kw):
         router = FakeRouter(**kw)
