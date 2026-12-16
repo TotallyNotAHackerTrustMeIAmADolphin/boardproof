@@ -179,7 +179,7 @@ def _kicad_cli_export(sch_path: Path, out_path: Path) -> None:
     cli = ensure_kicad_cli_on_path()
     cmd = [str(cli), "sch", "export", "netlist", "--format", "kicadsexpr", "--output", str(out_path), str(sch_path)]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=_EXPORT_TIMEOUT)
+        proc = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", check=False, timeout=_EXPORT_TIMEOUT)
     except subprocess.TimeoutExpired as exc:
         raise _Blocked(f"kicad-cli netlist export timed out after {_EXPORT_TIMEOUT:g}s") from exc
     if proc.returncode != 0 or not out_path.is_file():

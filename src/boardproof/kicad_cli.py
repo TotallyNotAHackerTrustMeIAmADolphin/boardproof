@@ -109,7 +109,9 @@ def _run(args: list[str], timeout: float | None = None) -> subprocess.CompletedP
         return subprocess.run(
             [str(cli), *args],
             capture_output=True,
-            text=True,
+            # kicad-cli 10.0.9 on Linux writes UTF-8 (measured); a cp1252 locale codec garbles it (issue 460 item 17).
+            encoding="utf-8",
+            errors="replace",
             check=False,
             timeout=limit,
         )
