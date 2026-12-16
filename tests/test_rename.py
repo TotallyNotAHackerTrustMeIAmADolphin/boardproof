@@ -757,3 +757,31 @@ def test_a_reference_rename_restores_the_first_file_when_the_second_fails(root, 
 def test_an_unannotated_old_reference_is_refused_with_its_own_reason(root, tools):
     result = tools["rename_ref"](str(root), [{"old": "R?", "new": "R7"}])
     assert result["ok"] is False and result["code"] == "invalid_spec" and "unannotated" in result["reason"], result
+
+
+def _duplicate_refs(monkeypatch, before: list[str], after: list[str]) -> None:
+    """Add two parts both named D9 to kicad-cli's components: values ``before`` on the netlist before the edit, ``after`` on the one after it."""
+    real = sheet_rename._nets_and_components
+
+    def fake(tree, replace):
+        nets, comps = real(tree, replace)
+        values = before if replace is None else after
+        return nets, comps + [{"ref": "D9", "value": v, "fields": {}} for v in values]
+
+    monkeypatch.setattr(sheet_rename, "_nets_and_components", fake)
+
+
+def test_duplicate_references_are_compared_as_a_multiset_not_collapsed(root, tools, monkeypatch):
+    """Issue 183, former 182 point 5. Mutant: key the table by reference -> a duplicate is refused or its change is missed."""
+    _duplicate_refs(monkeypatch, ["1k", "2k"], ["1k", "2k"])
+    assert tools["rename_ref"](str(root), [{"old": "R1", "new": "R7"}], dry_run=True)["ok"] is True
+    monkeypatch.undo()
+    _duplicate_refs(monkeypatch, ["2k", "1k"], ["1k", "1k"])
+    for name, spec in (("rename_ref", {"old": "R1", "new": "R7"}), ("rename_net", {"old": "/Sub/CLK", "new": "SCL"})):
+        result = tools[name](str(root), [spec], dry_run=True)
+        assert result["ok"] is False and result["code"] == "write_not_verified", (name, result)
+    for before, after in ((["1k"], ["1k", "1k"]), (["1k", "1k"], ["1k"])):  # a duplicate added or removed
+        monkeypatch.undo()
+        _duplicate_refs(monkeypatch, before, after)
+        result = tools["rename_ref"](str(root), [{"old": "R1", "new": "R7"}], dry_run=True)
+        assert result["ok"] is False and result["code"] == "write_not_verified", (before, after, result)

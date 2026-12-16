@@ -405,8 +405,9 @@ def _net_differences(expected: dict[str, frozenset], after: dict[str, frozenset]
     return out
 
 
-def _comp_table(components: list[dict]) -> dict[str, tuple]:
-    return {c["ref"]: (c["value"], tuple(sorted(c["fields"].items()))) for c in components}
+def _comp_table(components: list[dict], refmap: dict[str, str] | None = None) -> list[tuple]:
+    """The components as a sorted multiset: a project with duplicate references keeps every one of them (issue 183)."""
+    return sorted(((refmap or {}).get(c["ref"], c["ref"]), c["value"], tuple(sorted(c["fields"].items()))) for c in components)
 
 
 # --------------------------------------------------------------------------- the shared run
@@ -616,8 +617,7 @@ def rename_ref(sch_path: str, renames: list[dict], root_sch: str | None = None, 
             problems = []
             if sig(b_nets, mapping) != sig(after, {}):
                 problems.append("a net holds other pins than before the rename")
-            expected = {mapping.get(c["ref"], c["ref"]): (c["value"], tuple(sorted(c["fields"].items()))) for c in b_comp}
-            if len(expected) != len(b_comp) or expected != _comp_table(after_comp):
+            if _comp_table(b_comp, mapping) != _comp_table(after_comp):
                 problems.append("the components (reference, value, fields) of the netlist are not the components before with the references renamed")
             if problems:
                 raise SheetAuthoringError(
