@@ -117,6 +117,11 @@ def _sheet_pages(sch_path: Path) -> list[dict] | str:
     return pages[:1] + sorted(pages[1:], key=lambda e: int(e["page"]))
 
 
+def _stale_pngs(output_dir: Path, stem: str, written: list[str]) -> list[str]:
+    # Lists output PNGs only, never sheets; kept out of build so the sheet-reader scan stays exact.
+    return [str(p) for p in sorted(output_dir.glob(f"{stem}-page*.png")) if str(p) not in written]
+
+
 def build(mcp: MCPServer) -> list[str]:
     def render_board_diagnostic(pcb_path: str, output_dir: str, layers: str | None = None) -> dict:
         """Render a .kicad_pcb to SVG for human/vision-assisted sanity checking.
@@ -157,8 +162,7 @@ def build(mcp: MCPServer) -> list[str]:
                 result["png_sheets_unknown"] = pages
             else:
                 result["png_sheets"] = [{"png": png, **e} for png, e in zip(result["png_images"], pages, strict=True)]
-            stale = [str(p) for p in sorted(Path(output_dir).glob(f"{Path(sch_path).stem}-page*.png"))
-                     if str(p) not in result["png_images"]]
+            stale = _stale_pngs(Path(output_dir), Path(sch_path).stem, result["png_images"])
             if stale:
                 result["stale_files"] = result.get("stale_files", []) + stale
         except KicadCliError as exc:
