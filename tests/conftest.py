@@ -34,6 +34,9 @@ from tests._cli_replay import pytest_sessionfinish as pytest_sessionfinish
 from tests._cli_replay import pytest_terminal_summary as pytest_terminal_summary
 from tests._cli_replay import pytest_unconfigure as pytest_unconfigure
 
+# Issue 451 item 3: an in-process memo of repeated netlist exports (BOARDPROOF_NO_NETLIST_MEMO=1 turns it off)
+from tests import _netlist_memo
+
 
 # Issue 45: the suite never writes the real usage log. Set at import (before any server is built) so
 # every test and every subprocess a test spawns inherits "off"; tests of the log itself point it at
@@ -44,6 +47,7 @@ os.environ["BOARDPROOF_USAGE_LOG"] = "off"
 def pytest_configure(config):
     config.addinivalue_line("markers", _krt.MARKER_HELP)
     _cli_replay.pytest_configure(config)
+    config.addinivalue_line("markers", f"{_netlist_memo.MARKER}: the kicad-cli netlist export is never memoised in this test")
 
 
 def pytest_runtest_setup(item):
@@ -110,6 +114,24 @@ def _no_default_router_folder_of_this_machine(request, monkeypatch, tmp_path_fac
     from boardproof.routers import kicad_routing_tools as krt
 
     monkeypatch.setattr(krt, "REPO_ROOT", tmp_path_factory.mktemp("no-default-krt"))
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _netlist_memo_installed():
+    from boardproof import kicad_cli
+    from boardproof import schematic_import as si
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(kicad_cli, "export_netlist", _netlist_memo.export_netlist)
+        mp.setattr(si, "_kicad_cli_export", _netlist_memo.si_export)
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _netlist_memo_marker(request):
+    _netlist_memo.disabled_for_test = request.node.get_closest_marker(_netlist_memo.MARKER) is not None
+    yield
+    _netlist_memo.disabled_for_test = False
 
 
 @pytest.fixture(autouse=True)

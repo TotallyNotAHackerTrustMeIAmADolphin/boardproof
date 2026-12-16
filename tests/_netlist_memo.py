@@ -1,0 +1,180 @@
+"""Test-side, in-process memo of the kicad-cli netlist export (issue 451, item 3).
+
+Most netlist exports in the schematic tests repeat an input: the same pristine fixture is copied
+into a fresh tmp_path and exported as the write guard's before-netlist
+(docs/research-451-netlist-memo.md). This memo wraps the two export entry points,
+``kicad_cli.export_netlist`` and ``schematic_import._kicad_cli_export``, and on a repeat writes
+the cached output with the root's path rewritten to the new one: the header's ``(source ...)`` and the
+cwd-relative ``Sheetfile`` of the root's components. The ``(date ...)`` line keeps the first export's
+time; no reader in src/ or tests/ uses it (grep for "(date" and "date" in both, 2026-12-16: the only
+netlist date reads are the sheets' own title_block dates, which come from the hashed sheet bytes).
+Every KICAD* environment variable is part of the key (library tables, config home).
+
+Key: kicad-cli path and version, the argv with the output dropped and the root made relative,
+and the bytes of every file under the root's directory. Fail-safe: anything unusual falls through
+to the real call (a sheet reference that leaves the root's directory, a rebound global of
+kicad_cli, schematic_import or kicad_lock or a patched subprocess.run (see _seams_untouched for what
+is not detected), an explicit export timeout, a huge directory, an unexpected source line). Off with BOARDPROOF_NO_NETLIST_MEMO=1
+or the ``no_netlist_memo`` marker. Nothing is written to disk but the requested output.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import subprocess
+from pathlib import Path
+
+from boardproof import kicad_cli, kicad_lock
+from boardproof import schematic_import as si
+
+ENV_OFF = "BOARDPROOF_NO_NETLIST_MEMO"
+MARKER = "no_netlist_memo"
+_MAX_FILES = 2000  # shortcut: a bigger root directory is not memoised; raise it if a demo needs it
+_SHEETFILE = re.compile(rb'\(property\s+"Sheet ?[Ff]ile"\s+"([^"]*)"')
+_SOURCE = re.compile(r'\(source "((?:[^"\\]|\\.)*)"\)')
+
+_REAL_EXPORT = kicad_cli.export_netlist
+_REAL_SI_EXPORT = si._kicad_cli_export
+_REAL_SUBPROCESS_RUN = subprocess.run
+# Every global of the modules the export runs through, as the memo found them (the two wrapped entry
+# points excluded): a test that rebinds any of them (a spy, a fake, a shorter timeout) gets the real call.
+_WATCHED = (kicad_cli, si, kicad_lock)
+_SNAPSHOT = {
+    (m.__name__, k): v
+    for m in _WATCHED
+    for k, v in vars(m).items()
+    if (m, k) not in ((kicad_cli, "export_netlist"), (si, "_kicad_cli_export"))
+}
+
+_cache: dict[str, str] = {}  # key -> output text with the root's path forms as markers
+_versions: dict[str, str] = {}
+stats = {"hits": 0, "misses": 0, "bypassed": 0}
+disabled_for_test = False  # set by the conftest fixture for tests with the marker
+
+
+def _escape(path: Path) -> str:
+    return str(path).replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _version(cli: str) -> str:
+    if cli not in _versions:
+        proc = _REAL_SUBPROCESS_RUN([cli, "--version"], capture_output=True, text=True, timeout=120, check=False)
+        _versions[cli] = f"{proc.returncode}:{proc.stdout.strip()}"
+    return _versions[cli]
+
+
+def _seams_untouched() -> bool:
+    """Detected: a rebinding of any global of kicad_cli, schematic_import or kicad_lock that existed
+    at import (functions, constants such as the time limits), and of subprocess.run. Not detected: a
+    patch of another module's global (for example shutil.which or os.path, other than through
+    subprocess.run) or a change inside a mutable global; such a test should use the marker."""
+    if subprocess.run is not _REAL_SUBPROCESS_RUN:
+        return False
+    current = {m.__name__: vars(m) for m in _WATCHED}
+    return all(current[mod].get(name, _SNAPSHOT) is value for (mod, name), value in _SNAPSHOT.items())
+
+
+def key_for(sch_path: Path, out_path: Path, flavour: str) -> str | None:
+    """The memo key, or None when the input cannot be proven to lie under the root's directory."""
+    try:
+        return _key(sch_path, out_path, flavour)
+    except Exception:  # noqa: BLE001 - anything odd: the real call decides
+        return None
+
+
+def _key(sch_path: Path, out_path: Path, flavour: str) -> str | None:
+    if os.environ.get(ENV_OFF) == "1" or disabled_for_test or not _seams_untouched():
+        return None
+    sch = Path(os.path.abspath(sch_path))
+    root_dir = sch.parent
+    out = Path(os.path.abspath(out_path))
+    if not sch.is_file():
+        return None
+    files = sorted(p for p in root_dir.rglob("*") if p.is_file() and p != out)
+    if len(files) > _MAX_FILES:
+        return None
+    h = hashlib.sha256()
+    # the binary each entry point itself would run (the import path puts kicad-cli on PATH first)
+    find = kicad_cli.ensure_kicad_cli_on_path if flavour == "schematic_import" else kicad_cli.find_kicad_cli
+    cli = os.path.normcase(os.path.realpath(find()))  # glob and PATH spell one binary differently
+    kicad_env = sorted((k, v) for k, v in os.environ.items() if k.upper().startswith("KICAD"))
+    for part in (flavour, cli, _version(cli), sch.name, repr(kicad_env)):
+        h.update(part.encode() + b"\0")
+    for p in files:
+        data = p.read_bytes()
+        if p.suffix == ".kicad_sch":
+            for ref in _SHEETFILE.findall(data):
+                name = ref.decode("utf-8", "replace")
+                # KiCad may read the path from the sheet's folder or the project's: both must stay inside
+                for base in (p.parent, root_dir):
+                    if not (base / name).resolve().is_relative_to(root_dir.resolve()):
+                        return None
+        h.update(str(p.relative_to(root_dir)).encode() + b"\0" + hashlib.sha256(data).digest())
+    return h.hexdigest()
+
+
+def _path_forms(sch_path: Path) -> dict[str, str]:
+    """The two ways the root's path appears in a kicad-cli netlist: the escaped absolute path in the
+    header's (source ..), and the root components' Sheetfile value, relative to the cwd (measured:
+    schematic_import copies Sheetfile into the board's (sheetfile ..), so it must be right)."""
+    sch = Path(os.path.abspath(sch_path))
+    return {
+        "\0ABS\0": f'"{_escape(sch)}"',
+        "\0REL\0": f'"{os.path.relpath(sch, os.getcwd()).replace(os.sep, "/")}"',
+    }
+
+
+def _lookup(key: str | None, sch_path: Path, out_path: Path) -> bool:
+    if key is None:
+        stats["bypassed"] += 1
+        return False
+    if key not in _cache:
+        stats["misses"] += 1
+        return False
+    text = _cache[key]
+    for marker, form in _path_forms(sch_path).items():
+        text = text.replace(marker, form)
+    Path(out_path).write_text(text, encoding="utf-8")
+    stats["hits"] += 1
+    return True
+
+
+def _store(key: str | None, sch_path: Path, out_path: Path) -> None:
+    if key is None:
+        return
+    text = Path(out_path).read_text(encoding="utf-8")
+    try:
+        forms = _path_forms(sch_path)
+    except ValueError:  # relpath across drives
+        return
+    m = _SOURCE.search(text)
+    if not m or f'"{m.group(1)}"' != forms["\0ABS\0"]:
+        return
+    for marker, form in forms.items():
+        text = text.replace(form, marker)
+    # fail-safe: any other trace of the root's folder name is a form we cannot rewrite
+    name = re.escape(Path(os.path.abspath(sch_path)).parent.name)
+    if not re.search(rf"(?:/|\\\\){name}(?:/|\\\\)", text):
+        _cache[key] = text
+
+
+def export_netlist(sch_path, out_path, timeout=None):
+    # an explicit timeout may be a test's probe of the time limit: only the real call can answer it
+    key = None if timeout is not None else key_for(Path(sch_path), Path(out_path), "kicad_cli")
+    out = Path(out_path)
+    if _lookup(key, Path(sch_path), out):
+        return out
+    result = _REAL_EXPORT(sch_path, out_path, timeout)
+    _store(key, Path(sch_path), out)
+    return result
+
+
+def si_export(sch_path, out_path):
+    key = key_for(Path(sch_path), Path(out_path), "schematic_import")
+    if _lookup(key, Path(sch_path), Path(out_path)):
+        return None
+    _REAL_SI_EXPORT(sch_path, out_path)
+    _store(key, Path(sch_path), Path(out_path))
+    return None
