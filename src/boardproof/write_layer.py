@@ -1046,6 +1046,7 @@ def save_project(data: dict, path: str | Path, *, verify: Callable[[Path], None]
 
 _BYTE_EXACT_FILES = ("fp-lib-table", "sym-lib-table")
 _RULES_SUFFIX = ".kicad_dru"  # a custom-rules text file: no kicad-cli parse check exists (issue 131)
+_RESTORE_SUFFIX = ".kicad_sch"  # only to restore a sheet's own bytes, read by the same call (issue 183)
 
 
 def save_bytes(data: bytes, path: str | Path, *, verify: Callable[[Path], None]) -> Path:
@@ -1055,16 +1056,20 @@ def save_bytes(data: bytes, path: str | Path, *, verify: Callable[[Path], None])
     keeps as they were (build ticket 76): kicad-cli cannot parse-check a lib table, so
     ``verify`` is required and is the only check. The same holds for a ``.kicad_dru`` rules file (issue
     131): kicad-cli has no loader to run on it and silently drops a file with any defect, so the caller's
-    ``verify`` reads it back and ``dru.load_probe`` runs the real DRC on a copy. Any other file name raises
+    ``verify`` reads it back and ``dru.load_probe`` runs the real DRC on a copy. A ``.kicad_sch`` sheet is accepted
+    only to put back, after a failed write, the exact bytes the same tool call read from it under its
+    ``path_lock`` (issue 183: ``write_layer.save`` gives the same tree but not the same bytes); never new
+    or hand-made text (hard rule 1). Any other file name raises
     ``WriteLayerError("unsupported_file")`` and a missing ``verify`` ``TypeError``, both before
     any file exists; its callers are frozen in tests/test_ratchets.py (``SAVE_BYTES_CALLERS``).
     On any failure ``path`` is untouched and the temporary file is removed."""
     path = Path(path)
     check_writable(path)
-    if path.name not in _BYTE_EXACT_FILES and path.suffix != _RULES_SUFFIX:
+    if path.name not in _BYTE_EXACT_FILES and path.suffix not in (_RULES_SUFFIX, _RESTORE_SUFFIX):
         raise WriteLayerError(
             "unsupported_file",
-            f"save_bytes writes only {' and '.join(_BYTE_EXACT_FILES)} and a {_RULES_SUFFIX} rules file, not "
+            f"save_bytes writes only {' and '.join(_BYTE_EXACT_FILES)}, a {_RULES_SUFFIX} rules file and the restore of a "
+            f"{_RESTORE_SUFFIX} sheet's original bytes, not "
             f"{path.name}; a KiCad design file goes through save",
             file=str(path),
         )

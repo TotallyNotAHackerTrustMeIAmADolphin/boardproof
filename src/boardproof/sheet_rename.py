@@ -70,6 +70,7 @@ class Session:
     originals: dict[Path, SExp]
     news: dict[Path, SExp]
     changed: dict[Path, set[str]] = field(default_factory=dict)   # file -> uuids of nodes changed in place
+    original_bytes: dict[Path, bytes] = field(default_factory=dict)  # each sheet as read, for a byte-exact restore
 
     def touch(self, file: Path, node: SExp) -> None:
         self.changed.setdefault(file, set()).add(se._uuid(node))
@@ -103,11 +104,12 @@ def _specs(value: Any, what: str) -> list[tuple[str, str]]:
 
 def _session(tree: sheet_tree.SheetTree) -> Session:
     files = [f.resolve() for f in tree.files]
+    original_bytes = {f: f.read_bytes() for f in files}
     originals = {f: write_layer.load(f) for f in files}
     for f, node in originals.items():
         if node.name != "kicad_sch":
             raise SheetAuthoringError("invalid_spec", f"{f.name} is not a schematic sheet")
-    return Session(tree, originals, {f: write_layer.load(f) for f in files})
+    return Session(tree, originals, {f: write_layer.load(f) for f in files}, original_bytes=original_bytes)
 
 
 def _name_paths(session: Session) -> dict[str, str]:
@@ -451,18 +453,25 @@ def _run(sch_path: str, root_sch: str | None, dry_run: Any, plan) -> dict[str, A
             not_restored: list[str] = []
             for file in written:
                 try:
-                    write_layer.save(session.originals[file], file)
+                    # Hard rule 1 holds: these are the bytes this call read from the sheet under its path_lock, put back unchanged.
+                    data = session.original_bytes[file]
+                    write_layer.save_bytes(data, file, verify=lambda temp, data=data: _same_bytes(temp, data))
                 except Exception:  # noqa: BLE001 - reported below, never swallowed
                     not_restored.append(tree.rel(file))
             if not_restored:
                 raise SheetAuthoringError(
                     "write_not_verified",
                     f"the write failed ({failure}) and these files could NOT be restored and now hold the new names: {', '.join(not_restored)}; "
-                    "the other written files were restored to the same content (not necessarily the same bytes)",
+                    "the other written files were restored to their original bytes",
                     restore_failed=not_restored) from failure
             raise
         result["written"] = True
         return result
+
+
+def _same_bytes(temp: Path, data: bytes) -> None:
+    if temp.read_bytes() != data:
+        raise SheetAuthoringError("write_not_verified", f"check restore_bytes: {temp.name} does not hold the original bytes")
 
 
 def _guarded(sch_path: str, root_sch: str | None, dry_run: Any, plan) -> dict[str, Any]:

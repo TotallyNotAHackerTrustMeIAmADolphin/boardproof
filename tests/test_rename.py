@@ -390,8 +390,8 @@ def test_a_failure_on_the_second_file_restores_the_first(root, tools, monkeypatc
     result = tools["rename_net"](str(root), [{"old": "/Sub/CLK", "new": "SCL"}])
     assert result["ok"] is False, result
     monkeypatch.undo()
-    # the restore saves the original tree again: the same tree, not necessarily the same bytes (write_layer lays the file out itself)
-    assert trees() == before and calls[:2] == ["demo.kicad_sch", "sub.kicad_sch"] and len(calls) == 3, calls  # written, failed, restored
+    # the restore puts the original bytes back through write_layer.save_bytes, not save (issue 183)
+    assert trees() == before and calls == ["demo.kicad_sch", "sub.kicad_sch"], calls  # written, failed
 
 
 def test_the_staged_check_fires_when_the_rename_touches_an_unselected_node(root, tools, monkeypatch):
@@ -726,7 +726,11 @@ def test_a_restore_that_fails_is_reported_not_swallowed(root, tools, monkeypatch
                 raise write_layer.WriteLayerError("write_failed", "disk full")
         return real(node, path, **kw)
 
+    def no_restore(data, path, **kw):
+        raise write_layer.WriteLayerError("write_failed", "disk full")
+
     monkeypatch.setattr(write_layer, "save", flaky)
+    monkeypatch.setattr(write_layer, "save_bytes", no_restore)
     result = tools["rename_net"](str(root), [{"old": "/Sub/CLK", "new": "SCL"}])
     assert result["ok"] is False and result["code"] == "write_not_verified" and result["restore_failed"] == ["demo.kicad_sch"], result
     assert "NOT be restored" in result["reason"]
@@ -751,7 +755,7 @@ def test_a_reference_rename_restores_the_first_file_when_the_second_fails(root, 
     result = tools["rename_ref"](str(root), [{"old": "R1", "new": "R7"}, {"old": "R10", "new": "R20"}])
     assert result["ok"] is False, result
     monkeypatch.undo()
-    assert trees() == before and len(calls) == 3, calls
+    assert trees() == before and len(calls) == 2, calls
 
 
 def test_an_unannotated_old_reference_is_refused_with_its_own_reason(root, tools):
@@ -785,3 +789,38 @@ def test_duplicate_references_are_compared_as_a_multiset_not_collapsed(root, too
         _duplicate_refs(monkeypatch, before, after)
         result = tools["rename_ref"](str(root), [{"old": "R1", "new": "R7"}], dry_run=True)
         assert result["ok"] is False and result["code"] == "write_not_verified", (before, after, result)
+
+
+@pytest.mark.parametrize(("tool", "specs"), [("rename_ref", [{"old": "R1", "new": "R77"}]),
+                                             ("rename_net", [{"old": "/LED_ANODE", "new": "ANODE"}])])
+def test_a_failed_rename_restores_a_kicad_written_sheet_byte_for_byte(tool, specs, tools, tmp_path, monkeypatch):
+    """Issue 183 (former 182 point 6). A sheet as KiCad wrote it, in a layout write_layer.save does not reproduce; the
+    reload after the write is made to fail. Mutant: restore through write_layer.save -> the same tree, other bytes."""
+    import shutil
+
+    fixtures = Path(__file__).parent / "fixtures"
+    for suffix in ("kicad_sch", "kicad_pro"):
+        shutil.copy(fixtures / f"simple_led.{suffix}", tmp_path / f"simple_led.{suffix}")
+    sch = (tmp_path / "simple_led.kicad_sch").resolve()
+    before = sch.read_bytes()
+    assert write_layer.serialise(write_layer.load(sch)) + "\n" != before.decode()  # else the test proves nothing
+    real_save, real_load = write_layer.save, write_layer.load
+    saved: list[Path] = []
+
+    def save(node, path, **kw):
+        saved.append(Path(path).resolve())
+        return real_save(node, path, **kw)
+
+    def load(path):
+        node = real_load(path)
+        if Path(path).resolve() == sch and sch in saved:
+            node.children.pop()
+        return node
+
+    monkeypatch.setattr(write_layer, "save", save)
+    monkeypatch.setattr(write_layer, "load", load)
+    result = tools[tool](str(sch), specs)
+    monkeypatch.undo()
+    assert result["ok"] is False and result["code"] == "write_not_verified", result
+    assert sch in saved  # the sheet was written before the failure
+    assert sch.read_bytes() == before

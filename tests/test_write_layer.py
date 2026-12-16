@@ -212,7 +212,7 @@ def test_save_pcb_never_calls_pcb_save(tmp_path: Path, monkeypatch) -> None:
 # --------------------------------------------------------------------------- save_bytes
 
 
-@pytest.mark.parametrize("name", ["board.kicad_pcb", "x.kicad_sch", "fp-lib-table.bak", "my-sym-lib-table"])
+@pytest.mark.parametrize("name", ["board.kicad_pcb", "x.kicad_sym", "fp-lib-table.bak", "my-sym-lib-table"])
 def test_save_bytes_writes_only_a_lib_table(tmp_path: Path, name: str) -> None:
     # Review round 1 of build ticket 76: save_bytes wrote raw bytes to any path, a .kicad_pcb
     # included, past every parse check of the layer.
