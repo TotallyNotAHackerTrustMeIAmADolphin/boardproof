@@ -90,8 +90,17 @@ def _plan(sch_path: str, old: str, new: str, root_sch: str | None) -> tuple[Any,
 
 
 def _summary(plan: list[dict]) -> dict[str, Any]:
-    return {"sheets": [{"sheet": p["sheet"], "renamed": p["renamed"]} for p in plan],
-            "renamed_count": sum(len(p["renamed"]) for p in plan)}
+    out = {"sheets": [{"sheet": p["sheet"], "renamed": p["renamed"]} for p in plan],
+           "renamed_count": sum(len(p["renamed"]) for p in plan)}
+    libs = sorted({r["reference"].removeprefix("lib_symbols:") for p in plan for r in p["renamed"] if r["library"]})
+    if libs:  # issue 474: the embedded copies may now differ from the symbol libraries on disk
+        out["lib_symbol_mismatch"] = {
+            "lib_ids": libs,
+            "note": "the rename gives these embedded lib_symbols copies the new field name; where the symbol library on disk still "
+                    "uses the old name, ERC reports lib_symbol_mismatch for them until the library is updated or the symbols are "
+                    "updated from it (not compared with the libraries on disk here)",
+        }
+    return out
 
 
 def propose_rename_property(sch_path: str, old_name: Any, new_name: Any, root_sch: str | None = None) -> dict[str, Any]:

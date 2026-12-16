@@ -86,10 +86,22 @@ def test_rename_covers_every_sheet_and_the_lib_symbols_copies_and_keeps_the_valu
     assert "MFR" in _names_everywhere(project)  # the proposal writes nothing
     done = tools["confirm_rename_property"](str(project), proposal["revision_token"])
     assert done["ok"] is True and done["written"] is True, done
+    for result in (proposal, done):  # issue 474: the lib_symbols copies it renamed are named, with the ERC consequence
+        first_entry = write_layer.load(project.parent / "mcu.kicad_sch").find_children("lib_symbols")[0].find_children("symbol")[0]
+        assert result["lib_symbol_mismatch"]["lib_ids"] == [first_entry.get_string(0)], result
+        assert "lib_symbol_mismatch" in result["lib_symbol_mismatch"]["note"]
     assert "MFR" not in _names_everywhere(project)
     values = tools["get_properties"](str(project), references=["R10", "R20"], properties=["Manufacturer"])
     got = {s["reference"]: s["properties"]["Manufacturer"] for e in values["sheets"] for s in e["symbols"]}
     assert got == {"R10": "Vishay", "R20": "Yageo"}
+
+
+def test_no_lib_symbol_mismatch_when_only_placed_symbols_are_renamed(project, tools) -> None:
+    """Issue 474 review: the warning appears only when a lib_symbols copy was renamed."""
+    _set(tools, project, "mcu.kicad_sch", "R20", {"MFR": "Yageo"})
+    proposal = tools["propose_rename_property"](str(project), "MFR", "Manufacturer")
+    assert proposal["ok"] is True and "lib_symbol_mismatch" not in proposal, proposal
+    assert not any(r["library"] for e in proposal["sheets"] for r in e["renamed"])
 
 
 def test_kicad_cli_netlist_carries_the_new_name_with_the_kept_values(project, tools, tmp_path) -> None:
