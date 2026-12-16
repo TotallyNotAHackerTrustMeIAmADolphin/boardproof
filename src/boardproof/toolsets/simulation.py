@@ -125,7 +125,8 @@ def export_spice_netlist(sch_path: str | Path, output_path: str | Path) -> dict:
     proc = subprocess.run(
         [str(cli), "sch", "export", "netlist", "--format", "spice", "-o", str(output_path), str(sch_path)],
         capture_output=True,
-        text=True,
+        encoding="utf-8",  # kicad-cli writes UTF-8; replace never crashes (issue 460 item 17)
+        errors="replace",
         check=False,
     )
     if proc.returncode != 0 or not output_path.is_file():
@@ -257,7 +258,8 @@ def run_spice_simulation(netlist_path: str | Path, analysis: dict) -> dict:
             proc = subprocess.run(
                 [str(ngspice), "-b", str(run_path)],
                 capture_output=True,
-                text=True,
+                encoding="utf-8",  # ngspice's own encoding on Windows is unmeasured; replace never crashes
+                errors="replace",
                 check=False,
                 timeout=60,
             )

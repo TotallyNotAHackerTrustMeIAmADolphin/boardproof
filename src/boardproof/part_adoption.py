@@ -885,7 +885,7 @@ def kicad_cli_render(board: Path, png: Path, side: str) -> dict:
         "--width", str(RENDER_WIDTH), "--height", str(RENDER_HEIGHT), "-o", str(png), str(board),
     ]  # fmt: skip
     try:
-        done = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=RENDER_TIMEOUT_S)
+        done = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", check=False, timeout=RENDER_TIMEOUT_S)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return {"status": "incomplete", "reason": f"kicad-cli pcb render did not finish: {exc}"}
     if done.returncode != 0 or not png.is_file() or png.stat().st_size == 0:
@@ -1363,7 +1363,7 @@ def _verify(state: dict, render: Callable[[Path, Path, str], dict]) -> dict:
         if _tail_intervals_mm(fp_root) is not None:
             parts_out[-1]["note"] = (
                 "through-hole part: its pin tails may stand below the board, so the model's Z offset was judged "
-                "against the board slab only (a body shifted down by less than the board's thickness passes): "
+                "against the board slab only (a body shifted down by less than the board's thickness goes undetected by this check): "
                 "look at the side-view renders in evidence"
             )
     failed = [(p["lcsc_id"], c) for p in parts_out for c in p["checks"] if c["status"] == "fail"]

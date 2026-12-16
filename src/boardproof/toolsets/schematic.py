@@ -4407,7 +4407,7 @@ def build(mcp: MCPServer) -> list[str]:
         not populate), plus no_lib_id (a symbol node without a library id). placed_symbols = checked + all skipped. include: a list drawn from dnp and off_board;
         a dnp symbol is in the netlist, an off_board symbol is not in the netlist (kicad-cli leaves out parts marked off board);
         both are checked on request only, each entry then carries flags, and neither is skipped. To repair a gap use set_properties; no_gaps is not a verdict on the board.
-        alias_variants: one entry per known group of names for one field (LCSC, LCSC Part, LCSC#, JLCPCB Part #;
+        alias_variants: one entry per known group of names for one field (LCSC, LCSC Part, LCSC Part #, LCSC#, JLCPCB Part, JLCPCB Part #;
         MPN, Mfr. Part #, Manufacturer_Part_Number; Manufacturer, MFR) in which a checked symbol uses a name other
         than the first, with names ({name: references}) and the fix (propose_rename_property).
         """
@@ -4448,7 +4448,7 @@ def build(mcp: MCPServer) -> list[str]:
         number of units decide (unit 1's value loses in some orders even when every unit is filled, and also when unit 1 is
         empty or not placed). Totals: placed_symbols, returned, absent_count, and
         not_found (the references and uuids that matched no symbol) with all_found. Nothing is truncated.
-        alias_variants: one entry per known group of names for one field (LCSC, LCSC Part, LCSC#, JLCPCB Part #;
+        alias_variants: one entry per known group of names for one field (LCSC, LCSC Part, LCSC Part #, LCSC#, JLCPCB Part, JLCPCB Part #;
         MPN, Mfr. Part #, Manufacturer_Part_Number; Manufacturer, MFR) in which a returned symbol uses a name other
         than the first, with names ({name: references}) and the fix (propose_rename_property).
 
@@ -4797,7 +4797,12 @@ def build(mcp: MCPServer) -> list[str]:
         The result: sheets, one entry per sheet file with uses (how often a parent uses it), connectivity
         (unconnected_pins, no_connect_pins, connection_issues, missing_from_netlist, each with its count) and
         erc (violations, each with its sheet_path such as "/Connectors/" and the KiCad severity and type, count and
-        by_severity; a sheet file used twice lists the violations of every use, as KiCad reports them);
+        by_severity; a sheet file used twice lists the violations of every use, as KiCad reports them; kicad-cli files the findings of several
+        checks (library symbol, footprint link, footprint filter, off-grid and others) under the root sheet whatever sheet holds the
+        item, so each finding is listed under the sheet file that holds its item, read from the sheet files: sheet_status "remapped"
+        (sheet_path is then the corrected use and sheet_reported kicad-cli's), "ambiguous" (the file is used more than once, sheet_path stays
+        as reported, sheet_candidates lists the uses, none is picked) or "unresolved" (item not found, kept where kicad-cli filed it), each
+        with a sheet_note; erc_sheet_check counts them);
         totals (sheets, unconnected_pins, no_connect_pins, connection_issues, missing_from_netlist,
         erc_violations, erc_by_severity); root and unreferenced_sheets. Totals and every count are always the full numbers. Without detail (the default) a status ok answer cuts, per sheet, unconnected_pins, connection_issues, missing_from_netlist and the non-error ERC violations to the first 20 (name_truncated: true says so), counts no_connect_pins only (no_connect_count), and never cuts an error-severity violation; detail=true lists every item. A status incomplete answer is never cut.
 

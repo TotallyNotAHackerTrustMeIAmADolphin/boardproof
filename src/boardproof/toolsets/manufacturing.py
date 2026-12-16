@@ -229,9 +229,16 @@ def _unconfirmed_fill(pcb_path: Path) -> dict[str, Any] | None:
     return {"status": "refused", "reason": ". ".join(parts), "stale_zones": zones}
 
 
-_LCSC_FIELDS = ("lcsc", "lcsc_pn", "lcsc part", "lcsc part #", "jlc", "jlcpcb")
+_LCSC_FIELDS = ("lcsc", "lcsc_pn", "lcsc part", "lcsc part #", "lcsc#", "jlc", "jlcpcb", "jlcpcb part", "jlcpcb part #")
 _MPN_FIELDS = ("mpn", "mfr_pn", "manufacturer_pn", "pn")
 _MANUFACTURER_FIELDS = ("manufacturer", "mfr", "mfg")
+
+
+def _lcsc_of(fields: dict[str, str]) -> str:
+    """The LCSC part number among a symbol's fields; "Supplier Part" counts only when "Supplier" is LCSC (issue 473)."""
+    lower = {k.lower(): v for k, v in fields.items() if v}
+    found = next((lower[n] for n in _LCSC_FIELDS if n in lower), "")
+    return found or (lower.get("supplier part", "") if lower.get("supplier", "").strip().lower() == "lcsc" else "")
 
 
 def _bom_from_root(
@@ -284,7 +291,7 @@ def _bom_from_root(
             description=c["description"],
             manufacturer=field(c, _MANUFACTURER_FIELDS),
             mpn=field(c, _MPN_FIELDS),
-            lcsc=field(c, _LCSC_FIELDS),
+            lcsc=_lcsc_of(c["fields"]),
             dnp="dnp" in c["properties"],
             in_bom="exclude_from_bom" not in c["properties"],
             on_board="exclude_from_board" not in c["properties"],
@@ -414,7 +421,8 @@ def kikit_version(kikit_path: Path | None = None) -> str | None:
     try:
         exe = kikit_path or find_kikit()
         proc = subprocess.run(
-            [str(exe), "--version"], capture_output=True, text=True, check=False, timeout=120
+            [str(exe), "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace",
+            check=False, timeout=120,
         )
     except Exception:  # noqa: BLE001 -- purely informational
         return None
@@ -615,7 +623,8 @@ def panelize_board(
     command = [str(kikit), *args]
     try:
         proc = subprocess.run(
-            command, capture_output=True, text=True, check=False, timeout=timeout_s
+            command, capture_output=True, text=True, encoding="utf-8",
+            errors="replace", check=False, timeout=timeout_s,
         )
     except subprocess.TimeoutExpired:
         return {
