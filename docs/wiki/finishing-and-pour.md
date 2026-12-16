@@ -5,3 +5,51 @@ Toolset: `routing`. Skill: [kicad-route-finishing](../../.claude/skills/kicad-ro
 [kicad-manufacture skill](../../.claude/skills/kicad-manufacture/SKILL.md) names for the refill before export. The pour runs through the core
 `propose_pour_step` and `confirm_pour_step`; the term pour step is in
 [docs/CONTEXT.md](../CONTEXT.md). Then [Done means PASS](done-means-pass.md).
+
+## From a field script to a tool
+
+A field set of post-routing scripts (research issue 484) finished a real board in stages. Each row names
+a script by its role, the boardproof tool that does the same job today, and the difference that matters.
+"Planned, issue N" means no tool exists yet: do the part by hand as the
+[skill](../../.claude/skills/kicad-route-finishing/SKILL.md) says, never with a ported script. The
+verdicts compare code and docstrings; no tool has been measured on the source board.
+
+| Script | What it does | Tool today | Difference that matters |
+|---|---|---|---|
+| snap | joins segment ends of one net that miss each other by up to 0.012 mm onto a via, pad or segment end | report: `find_track_end_misses` (near_miss); write by hand: `propose_track_end_moves` / `confirm_track_edit`; batch snap planned, issue 486 | the script checks no hit count; the tool refuses any count but `expected` |
+| ends | moves segment ends within 10 µm of a pad or via centre onto that centre | as snap; planned, issue 486 | the script saves over its input; a tool writes a new revision |
+| knot | merges two collinear pieces of one net, layer and width into one | `propose_track_cleanup` / `confirm_track_cleanup`; width changes: `find_track_width_changes` | the merge is exact, no 0.001 mm tolerance (owner decision, 2026-12-04), so snap runs first |
+| branch | reports T-ends, short pieces at nodes of three or more ends, straight width changes | `find_track_width_changes`; partly `find_redundant_copper`; T-end report planned, issue 491 | report only |
+| mini-chamfer | reports pieces under 0.1 mm with their neighbours and angles | `find_track_jogs` (zero_length, off_angle), `find_track_end_misses` (short_off_angle), detail in `query_board_window` | none |
+| jog | removes a small sideways step if clearance holds, else rolls back | report: `find_track_jogs` (straight_piece free or blocked, in_bundle); write planned, issue 487 | the script's clearance floor is min(old, 0.3 mm); a tool checks the real rules with `check_changed_copper` |
+| bundle | reports parallel tracks of different nets 0.17 to 0.60 mm apart | `report_track_bundles`; to pull a bundle onto one pitch: `propose_bundle_pitch` | the script skips named net classes by hard-coded names |
+| grid | histogram of centre distances to parallel tracks of named nets | `report_track_bundles` (pitch median, min, max) | none |
+| detour | ranks two-pin nets by track length against the straight line | `find_track_detours` | the tool works per connection, through the spanning path |
+| mains clearance | smallest clearances of the mains nets per layer, including to the fill | `report_measured_clearances` (per class pair, by kicad-cli DRC), `report_clearance_coverage` | by net class, not per named net or against the fill alone |
+| stitch | places a ground via at each SMD ground pad with no layer change within 5 mm | report: `check_ground_copper_paths` (pad to pad, not pad to layer change); `propose_stitching_vias` covers cut-off pour areas only; pad stitching planned, issue 488 | the script's helper modules are missing, so its own checks are unknown |
+| island | finds empty gaps far from copper and puts a ground via in each | `find_cut_off_zone_areas` + `propose_stitching_vias` / `confirm_stitching_vias`, `find_zone_fill_pieces`; the gap report is open, issue 492 | the tools find pour dropped by enclosing tracks, not empty space |
+| widths | widens named nets in steps until clearance passes | `propose_track_widening` / `confirm_track_widening`; comparison open, issue 494 | the tool is stricter: real rule order, stored fill as copper, refuses on unread `.kicad_dru` rules |
+| sync | matches the board to the netlist: fields, DNP, footprint swap, net rename | `propose_schematic_import`, `propose_library_footprint_update`; net rename and field sync open, issue 493 | `verify_board` checks schematic parity |
+| image | SVG of a board window, copper and net labels | `render_board_region` (PNG); whole board `render_board_diagnostic` | an image is never a correctness check |
+| summary | counts DRC findings by severity and type | `pcb_run_drc`, `compare_drc_results` | a clean DRC is not done; only a `verify_board` PASS is |
+
+The scripts' route library (rip-up, add track, guided single-net route) maps to
+`propose_track_window_clear`, `add_traces` and `check_changed_copper`; the guided route itself is
+planned, issue 489, after issues 486 to 488.
+
+Never port a script as is: each saves through pcbnew over the write layer (hard rule 1), some save over
+their input, all read convenience geometry (hard rule 2) and carry board-specific net names and
+clearances in code.
+
+## The staged method as boardproof steps
+
+The method is the [skill's stage loop](../../.claude/skills/kicad-route-finishing/SKILL.md#the-stage-loop-inside-every-step);
+in short:
+
+1. One stage, one goal, one new revision, started from the last kept revision.
+2. Every change carries its `expected` hit count; a count mismatch stops the stage, never a changed count.
+3. Quick check with `check_changed_copper`, then a full DRC, compared with `compare_drc_results`.
+4. A rejected stage is discarded, not patched; a blocked item goes on the blocked list with its blocker.
+5. Store the fill with `propose_zone_refill` / `confirm_zone_refill`, then check the stored fill: a
+   DRC that refills can look clean while the stored fill fails.
+6. Only a `verify_board` PASS is routed or done ([Done means PASS](done-means-pass.md)).
