@@ -408,6 +408,18 @@ def check_bom(
                 "warning" if any(f["severity"] == "warning" for f in findings) else "info" if findings else "ok"
             out_lines.append(out)
 
+        # Issue 475: one LCSC number on two different footprints is a stale number after a part swap or a wrong package.
+        by_number: dict[str, set[str]] = {}
+        for ln in out_lines:
+            if ln["lcsc_status"] == "ok" and ln["placed_footprint"]:
+                by_number.setdefault(ln["lcsc"].upper(), set()).add(ln["placed_footprint"].split(":", 1)[-1])
+        for ln in out_lines:
+            footprints = by_number.get((ln["lcsc"] or "").upper(), set()) if ln["lcsc_status"] == "ok" else set()
+            if len(footprints) > 1:
+                ln["findings"].append({"severity": "error", "code": "lcsc_on_different_footprints",
+                                       "message": f"{ln['lcsc']} is placed on {len(footprints)} different footprints: {sorted(footprints)}"})
+                ln["severity"] = "error"
+
         for rows in skipped.values():
             rows.sort(key=lambda s: (s["sheet"], s["reference"], s["unit"], s["uuid"]))
         errors = [ln["reference"] for ln in out_lines if ln["severity"] == "error"]

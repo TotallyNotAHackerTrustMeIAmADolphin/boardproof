@@ -625,7 +625,10 @@ def build(mcp: MCPServer) -> list[str]:
         line, code package_footprint_mismatch; a multi-unit part whose units carry different LCSC or
         Footprint values is an ERROR line, code units_disagree, with no number, stage, stock or fit (every
         unit's values are listed with its unit and uuid, because the netlist may read any unit; its
-        placed_footprint_source is then "unresolved", otherwise "pcb" or "schematic"); a missing or malformed LCSC number, a missing footprint and
+        placed_footprint_source is then "unresolved", otherwise "pcb" or "schematic"); one LCSC number on two or more
+        different footprint names (library nickname ignored) is an ERROR on each of those lines, code
+        lcsc_on_different_footprints, compared only among the selected lines that have a placed footprint;
+        a missing or malformed LCSC number, a missing footprint and
         a known stock of 0 are warnings. The totals give error_count, error_references, the stage counts
         and the fit counts; nothing is truncated.
 
