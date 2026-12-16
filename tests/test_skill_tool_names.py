@@ -7,34 +7,85 @@ planned tools are written as "planned, issue N" without a backticked name.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
 import pytest
+from mcp.client.client import Client
 
-from tests.test_description_gate_wording import _descriptions
+from boardproof.server import build_server
 
 SKILLS = Path(__file__).resolve().parents[1] / ".claude" / "skills"
 _PREFIXES = ("propose", "confirm", "find", "report", "check", "render", "query", "verify", "get",
-             "compare", "align", "export")
-# Tool-shaped words that are parameters, never tools, each with where it belongs.
-_NOT_TOOLS = {"compare_values": "a parameter of compare_spice_netlist"}
+             "compare", "align", "export", "pcb", "add", "place", "pin", "list", "load")
+# Tool-shaped words that are neither tools nor schema parameters: result codes, result fields and
+# a script name. Hand-typed, so kept small; schema parameter names come from _registry instead.
+_NOT_TOOLS = {
+    "place_simple": "KiCadRoutingTools' placer script",
+    "pin_map": "key of a replace_symbols item (the item schema is untyped)",
+    "pin_ambiguous": "refusal code", "pin_connected": "refusal code", "pin_hidden": "refusal code",
+    "pin_unmapped": "refusal code", "pin_on_pin": "result code", "pin_on_wire": "result code",
+    "pin_name_mismatch": "warning code", "pin_not_in_netlist": "result code",
+    "pin_not_connected": "kicad-cli ERC code", "pin_not_driven": "kicad-cli ERC code",
+    "pin_numbering": "result field of the datasheet reader",
+    "pin_pad_acknowledgement_required": "result field of the sourcing propose",
+}
 _TOOL_SHAPED = re.compile(r"`((?:" + "|".join(_PREFIXES) + r")_[a-z0-9_]+)`")
 
 
-def _unknown(text: str, registered: set[str]) -> set[str]:
-    return {name for name in _TOOL_SHAPED.findall(text) if name not in registered and name not in _NOT_TOOLS}
+async def _registry() -> tuple[set[str], set[str]]:
+    """(tool names, parameter names) of every tool with all toolsets loaded. The parameter names
+    are the allow-list (pcb_path, place_simple, compare_values): read from the schemas, so it
+    cannot drift from the tools (build ticket 495)."""
+    async with Client(build_server(), mode="auto") as client:
+        listed = await client.call_tool("list_toolsets", {})
+        toolsets = listed.structured_content["result"] if listed.structured_content is not None \
+            else json.loads(listed.content[0].text)["result"]
+        for toolset in toolsets:
+            await client.call_tool("load_toolset", {"name": toolset["name"]})
+        tools = (await client.list_tools()).tools
+    names = {t.name for t in tools}
+    params: set[str] = set()
+    for tool in tools:
+        _property_names(tool.input_schema or {}, params)
+    return names, params - names
+
+
+def _property_names(schema: object, out: set[str]) -> None:
+    """Every property name at any depth (nested items such as pin_map count too)."""
+    if isinstance(schema, dict):
+        out.update(schema.get("properties", {}) if isinstance(schema.get("properties"), dict) else ())
+        for value in schema.values():
+            _property_names(value, out)
+    elif isinstance(schema, list):
+        for value in schema:
+            _property_names(value, out)
+
+
+def _unknown(text: str, registered: set[str], params: frozenset[str] | set[str] = frozenset()) -> set[str]:
+    return {name for name in _TOOL_SHAPED.findall(text) if name not in registered and name not in params and name not in _NOT_TOOLS}
 
 
 @pytest.mark.asyncio
 async def test_every_backticked_tool_name_in_a_skill_is_registered() -> None:
-    registered = set(await _descriptions())
+    registered, params = await _registry()
+    assert {"pcb_path", "compare_values"} <= params, "the schema allow-list came back empty"
     offenders = {
         str(path.relative_to(SKILLS)): sorted(unknown)
         for path in sorted(SKILLS.glob("*/SKILL.md"))
-        if (unknown := _unknown(path.read_text(encoding="utf-8"), registered))
+        if (unknown := _unknown(path.read_text(encoding="utf-8"), registered, params))
     }
     assert not offenders, offenders
+
+
+@pytest.mark.asyncio
+async def test_a_misspelled_pcb_tool_name_goes_red() -> None:
+    """Kills: the six re-added prefixes missing, or the allow-list swallowing tool-shaped typos."""
+    registered, params = await _registry()
+    assert "pcb_run_drc" in registered
+    text = "Call `pcb_run_drcc` with `pcb_path`; `pcb_run_drc` is fine."
+    assert _unknown(text, registered, params) == {"pcb_run_drcc"}
 
 
 def test_an_unregistered_tool_name_is_flagged() -> None:

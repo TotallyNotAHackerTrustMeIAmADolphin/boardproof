@@ -80,3 +80,15 @@ def test_the_toolsets_loaded_at_start_match_the_server():
 def test_the_toolset_patterns_catch_a_misspelled_toolset():
     assert named_toolsets("| `routingx` | step |\nToolsets: `placement`, `libraryx`.\n") == [
         "routingx", "placement", "libraryx"]
+
+
+def test_board_setup_does_not_invent_a_place_for_keepouts():
+    """Review of build ticket 479: no tool description places keepouts; only slots need the outline."""
+    text = " ".join((WIKI / "board-setup.md").read_text(encoding="utf-8").split())
+    assert "they come after the outline" not in text
+    assert "place of keepouts relative to board rules" not in text
+    assert "The tool descriptions do not place keepouts and slots" in text
+    assert "Keepouts alone have no outline dependency" not in text
+    assert "have no forced place" not in text
+    assert "the propose refuses only slots without a closed outline" in text
+    assert "the confirm refuses any keepout or slot revision unless Edge.Cuts is one closed outline" in text

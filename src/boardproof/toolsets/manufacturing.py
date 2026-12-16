@@ -414,7 +414,8 @@ def kikit_version(kikit_path: Path | None = None) -> str | None:
     try:
         exe = kikit_path or find_kikit()
         proc = subprocess.run(
-            [str(exe), "--version"], capture_output=True, text=True, check=False, timeout=120
+            [str(exe), "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace",
+            check=False, timeout=120,
         )
     except Exception:  # noqa: BLE001 -- purely informational
         return None
@@ -615,7 +616,8 @@ def panelize_board(
     command = [str(kikit), *args]
     try:
         proc = subprocess.run(
-            command, capture_output=True, text=True, check=False, timeout=timeout_s
+            command, capture_output=True, text=True, encoding="utf-8",
+            errors="replace", check=False, timeout=timeout_s,
         )
     except subprocess.TimeoutExpired:
         return {

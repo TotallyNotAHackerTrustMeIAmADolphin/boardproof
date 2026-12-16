@@ -37,7 +37,8 @@ LABEL_TEXT_TYPES = ("isolated_pin_label", "label_dangling")
 
 RULES = ("same_item", "same_label_text", "same_symbol_pins")
 
-_QUOTED = re.compile(r'^[^"]*"([^"]+)"[^"]*$')  # exactly one quoted text, else not read
+# exactly one quoted text, in "..." (kicad-cli 10.0.7) or '...' (10.0.9, issue 472); it may hold the other quote kind; any extra quote outside it: not read
+_QUOTED = re.compile(r"""^[^"']*(["'])((?:(?!\1).)+)\1[^"']*$""")
 _PIN_ITEM = re.compile(r"^\S+ (?P<ref>\S+) \S+ (?P<pin>\S+) \[[^\]]*,[^\]]*\]$")
 _SEVERITY_ORDER = {"error": 3, "warning": 2, "exclusion": 1, "ignore": 0}
 
@@ -136,7 +137,7 @@ def _same_item(findings: list[dict], free: set[int]) -> list[dict]:
 
 def _quoted(text: str) -> str:
     found = _QUOTED.match(text)
-    return found.group(1) if found else ""
+    return found.group(2) if found else ""
 
 
 def _same_label_text(findings: list[dict], free: set[int]) -> list[dict]:
