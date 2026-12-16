@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Setup script for a Claude cloud environment (Ubuntu), PCB work only: KiCad, Python, KRT, Java.
+# Setup script for a Claude cloud environment (Ubuntu), PCB work only: KiCad, Python, KRT, Java 25, Freerouting.
 # Paste into the environment's setup script field, or run from the repo root: bash scripts/cloud_setup.sh
-# Not covered (planning ticket): the Freerouting jar (human-provided, GPLv3, never downloaded here),
-# the private forbidden-patterns file, LTspice (Windows/macOS only; ngspice is installed instead), the KiCad nightly.
+# The environment's variables point the tools here: FREEROUTING_JAR_PATH=<repo>/.tools/freerouting-2.5.0/freerouting-2.5.0.jar,
+# JAVA_PATH=/usr/lib/jvm/java-25-openjdk-amd64/bin/java, KICAD_PYTHON_PATH=/usr/bin/python3.12 (Ubuntu's wxPython is
+# built for 3.12; pcbnew under the container's 3.13 fails), BOARDPROOF_REPO=<owner>/boardproof.
+# Not covered: the private forbidden-patterns file, LTspice (Windows/macOS only; ngspice is installed instead), the KiCad nightly.
 set -euo pipefail
 
 KICAD_PPA="${KICAD_PPA:-ppa:kicad/kicad-10.0-releases}"   # the rungs pin KiCad 10.0.7; this PPA carries only the newest 10.0.x
@@ -14,18 +16,35 @@ sudo apt-get update -qq
 sudo apt-get install -y -qq software-properties-common
 sudo add-apt-repository -y "$KICAD_PPA"
 sudo apt-get update -qq
-# kicad-cli plus the libraries the tools read; Java for Freerouting once a jar is provided.
-sudo apt-get install -y -qq --no-install-recommends kicad kicad-symbols kicad-footprints default-jre-headless python3-venv git ngspice
+# kicad-cli plus the libraries the tools read; Java 25 for Freerouting 2.5.0 (Java 21 is not enough).
+sudo apt-get install -y -qq --no-install-recommends kicad kicad-symbols kicad-footprints openjdk-25-jre-headless python3-venv git ngspice
 kicad-cli version
+# KiCad's global library tables: the GUI's first run copies them, a headless container never does (ERC then
+# reports every library missing).
+mkdir -p ~/.config/kicad/10.0
+for t in sym-lib-table fp-lib-table; do [ -f ~/.config/kicad/10.0/$t ] || cp /usr/share/kicad/template/$t ~/.config/kicad/10.0/; done
 
 git submodule update --init --recursive
 
 python3 -m venv .venv
 .venv/bin/python -m pip install -q --upgrade pip
-.venv/bin/python -m pip install -q -e ".[dev]"
+.venv/bin/python -m pip install -q -e ".[dev,krt]"   # krt: numpy, scipy, shapely, Pillow, which KRT needs to route
 
-# KRT: no SHA-256 is recorded for the Linux binary yet, so setup_krt refuses it; do not fail the whole setup.
-.venv/bin/python scripts/setup_krt.py || echo "WARNING: KRT router binary not installed (unverified on this platform)" >&2
+# KRT at the pinned tag; setup_krt checks the binary against its recorded SHA-256 (a checkout without the Linux
+# hash refuses the binary: warn, do not fail the whole setup).
+.venv/bin/python scripts/setup_krt.py || echo "WARNING: KRT router binary not installed" >&2
+
+# Freerouting 2.5.0 (GPLv3): downloaded into the git-ignored .tools/, never committed, checked against the SHA-256
+# the rung runs recorded (evals/ladder_results.json).
+FR_DIR=.tools/freerouting-2.5.0
+FR_SHA=f6f51bb02245e8e717f9359bd260cc9c5c0b1bc0acc8b7cb2cd5b8ffeb5de3c7
+if ! echo "$FR_SHA  $FR_DIR/freerouting-2.5.0.jar" | sha256sum -c --status 2>/dev/null; then
+  mkdir -p "$FR_DIR"
+  curl -sSfL -o "$FR_DIR/freerouting-2.5.0.jar.part" https://github.com/freerouting/freerouting/releases/download/v2.5.0/freerouting-2.5.0.jar
+  echo "$FR_SHA  $FR_DIR/freerouting-2.5.0.jar.part" | sha256sum -c --status
+  mv "$FR_DIR/freerouting-2.5.0.jar.part" "$FR_DIR/freerouting-2.5.0.jar"
+fi
+/usr/bin/python3.12 -c "import wx, pcbnew; print('pcbnew', pcbnew.Version(), 'wx', wx.version())"
 
 # KiCad source at the pinned tag, next to the repo (never inside it): GPLv3, read for reference only.
 if [ ! -d ../kicad-src ]; then

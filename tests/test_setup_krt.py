@@ -211,8 +211,14 @@ def test_the_windows_asset_hash_is_recorded_in_full():
     assert re.fullmatch(r"4bc6e1ec[0-9a-f]{50}fabfc4", asset.sha256)
 
 
+def test_the_linux_asset_hash_is_recorded_in_full():
+    asset = setup.ASSETS["linux-x86_64"]
+    assert asset.name == "grid_router-linux-x86_64.so"
+    assert re.fullmatch(r"4411ccf3[0-9a-f]{52}2c0f", asset.sha256)
+
+
 def test_platforms_without_a_measured_hash_record_none():
-    for key in ("darwin-arm64", "darwin-x86_64", "linux-x86_64"):
+    for key in ("darwin-arm64", "darwin-x86_64"):
         assert setup.ASSETS[key].sha256 is None, key
 
 

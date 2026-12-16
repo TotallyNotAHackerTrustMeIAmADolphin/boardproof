@@ -66,7 +66,12 @@ ASSETS: dict[str, Asset] = {
     ),
     "darwin-arm64": Asset("grid_router-macos-arm64.so", "grid_router.so", None),
     "darwin-x86_64": Asset("grid_router-macos-x86_64.so", "grid_router.so", None),
-    "linux-x86_64": Asset("grid_router-linux-x86_64.so", "grid_router.so", None),
+    # Linux: measured 2026-12-16 in a Claude cloud container (Ubuntu 24.04); the KRT tests then ran green.
+    "linux-x86_64": Asset(
+        "grid_router-linux-x86_64.so",
+        "grid_router.so",
+        "4411ccf3f074f519d8d69be29ac58b46ca7c4c2fe4f4be889d253d40996c2c0f",
+    ),
 }
 
 
