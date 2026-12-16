@@ -154,15 +154,20 @@ def test_protocols_5_and_6_are_history_with_their_official_slot_filled(tmp_path,
         assert result["batches_with_pass"] == (1 if row["autonomous_pass"] else 0)
 
 
-def test_protocol_10_slots_are_empty_and_older_protocols_stand_beside_them(tmp_path):
-    """Protocol 10 (issue 459: KRT run via from the largest class via) starts a fresh count: no slot is filled,
-    and the official batches of protocol 8 (rung 1, both backends, 0 of 5) and older are listed as
-    other protocols, never pooled. Protocols 7 and 9 never had a batch."""
+def test_protocol_10_slots_rung_1_filled_rung_2_empty_and_older_protocols_beside_them(tmp_path):
+    """Protocol 10 (issue 459: KRT run via from the largest class via) starts a fresh count. Rung 1's
+    slots are filled since 2026-12-16 (KRT 3 of 5, all PASS (necked); Freerouting 0 of 5); rung 2's
+    are empty. Protocol 8 and older are listed as other protocols, never pooled. Protocols 7 and 9
+    never had a batch."""
     assert rung_runner.PROTOCOL_VERSION == "10"
-    assert not [r for r in history_rows() if r["protocol_version"] in ("7", "9", "10")]
+    assert not [r for r in history_rows() if r["protocol_version"] in ("7", "9")]
+    # the measured outcome is pinned, so a hand-merge cannot flip it
+    expected = {"krt": (3, 3, 5, 1), "freerouting": (0, 0, 5, 0)}
     for backend in ("krt", "freerouting"):
         one = rung_runner.rung_result(tmp_path / "runs", 1, backend)
-        assert one["reported"] is None and one["batches_with_pass"] == 0
+        assert one["reported"] is not None and one["reported"]["protocol_version"] == "10"
+        rep = one["reported"]
+        assert (rep["passed"], rep.get("passed_necked", 0), rep["planned"], one["batches_with_pass"]) == expected[backend]
         assert {"5", "6", "8"} <= {b["protocol_version"] for b in one["other_protocol_batches"]}
         two = rung_runner.rung_result(tmp_path / "runs", 2, backend)
         assert two["status"] in ("NOT_RUN", "UNAVAILABLE", "REFUSED")
@@ -175,7 +180,7 @@ def test_a_live_local_batch_fills_the_current_slot_and_history_stays_beside_it(t
     current protocol is reported, the history of the older protocols is listed next to it."""
     runs = tmp_path / "runs"
     template = history_batch(1, "krt", "6")
-    # Rung 2: its protocol-8 slot has no committed batch (rung 1's is filled since 2026-12-08).
+    # Rung 2: its protocol-10 slot has no committed batch (rung 1's is filled since 2026-12-16).
     official = dict(
         template, rung=2, unofficial=False, date="2099-01-01T00:00:00+00:00", run_dir="synthetic/official",
         protocol_version=rung_runner.PROTOCOL_VERSION, protocol_sha256=rung_runner.protocol_sha256())
