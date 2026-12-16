@@ -1363,7 +1363,7 @@ def _verify(state: dict, render: Callable[[Path, Path, str], dict]) -> dict:
         if _tail_intervals_mm(fp_root) is not None:
             parts_out[-1]["note"] = (
                 "through-hole part: its pin tails may stand below the board, so the model's Z offset was judged "
-                "against the board slab only (a body shifted down by less than the board's thickness passes): "
+                "against the board slab only (a body shifted down by less than the board's thickness goes undetected by this check): "
                 "look at the side-view renders in evidence"
             )
     failed = [(p["lcsc_id"], c) for p in parts_out for c in p["checks"] if c["status"] == "fail"]
