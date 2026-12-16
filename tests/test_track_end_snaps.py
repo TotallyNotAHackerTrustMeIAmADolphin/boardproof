@@ -234,3 +234,36 @@ def test_confirm_refuses_when_check_changed_copper_finds_a_violation(tmp_path: P
     done = ts.confirm_track_end_snaps(pcb, proposal["revision_token"])
     assert done.get("ok") is False and "check_changed_copper" in str(done), done
     assert not (tmp_path / "out" / pcb.name).exists()
+
+
+def _raising_drc(pcb, refill_zones):
+    import subprocess
+    raise subprocess.TimeoutExpired("kicad-cli", 900)
+
+
+def test_a_drc_that_cannot_run_makes_the_proposal_incomplete_with_no_token(tmp_path: Path) -> None:
+    pcb = board(tmp_path, seg(140, 80, 145, 80), seg(145.005, 80, 147, 80))
+    before = {p: p.read_bytes() for p in pcb.parent.iterdir()}
+    proposal = ts.propose_track_end_snaps(pcb, output_dir=tmp_path / "out", drc=_raising_drc)
+    assert proposal["status"] == "incomplete" and proposal["revision_token"] is None, proposal
+    assert {p: p.read_bytes() for p in pcb.parent.iterdir()} == before and not (tmp_path / "out").exists()
+
+
+def test_a_drc_that_cannot_run_at_confirm_keeps_no_revision(tmp_path: Path) -> None:
+    pcb = board(tmp_path, seg(140, 80, 145, 80), seg(145.005, 80, 147, 80))
+    before = {p: p.read_bytes() for p in pcb.parent.iterdir()}
+    proposal = ts.propose_track_end_snaps(pcb, output_dir=tmp_path / "out", drc=_fake_drc({})[0])
+    assert proposal["status"] == "proposed", proposal
+    done = ts.confirm_track_end_snaps(pcb, proposal["revision_token"], drc=_raising_drc)
+    assert done["status"] != "snapped" and done.get("ok") is False and "could not run" in str(done), done
+    assert not (tmp_path / "out" / pcb.name).exists()
+    assert {p: p.read_bytes() for p in pcb.parent.iterdir()} == before
+
+
+def test_a_drc_report_without_a_violation_list_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ts.checkpoint.NotVerified):
+        ts._errors({"unconnected_items": []})
+    pcb = board(tmp_path, seg(140, 80, 145, 80), seg(145.005, 80, 147, 80))
+    proposal = ts.propose_track_end_snaps(pcb, output_dir=tmp_path / "out",
+                                          drc=lambda p, refill_zones: {"unconnected_items": []})
+    assert proposal["status"] == "incomplete" and proposal["revision_token"] is None, proposal
