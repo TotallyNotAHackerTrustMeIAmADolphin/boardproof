@@ -127,6 +127,8 @@ def test_run_names_utf8_even_where_the_platform_default_is_not(monkeypatch) -> N
     ("toolsets/simulation.py", "run_spice_simulation"),  # ngspice (review B1)
     ("board_rules.py", "_cli_version"),
     ("rung_backends.py", "tool_versions"),
+    ("toolsets/manufacturing.py", "kikit_version"),  # KiKit (issue 497)
+    ("toolsets/manufacturing.py", "panelize_board"),
 ])
 def test_kicad_cli_calls_outside_run_decode_utf8_too(module, function) -> None:
     """Review F2: these call kicad-cli without _run, so each names UTF-8 with errors=replace itself (issue 460 item 17)."""
