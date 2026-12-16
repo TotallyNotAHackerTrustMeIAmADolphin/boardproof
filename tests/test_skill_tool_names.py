@@ -1,7 +1,8 @@
-"""Every tool a project skill names in backticks is a registered tool (build ticket 485).
+"""Every tool-shaped name a project skill writes in backticks is a registered tool (build tickets 485, 501).
 
 A skill that names a tool which does not exist (a planned one, a renamed one) sends the agent to
-call nothing. Tool-shaped backticked words (a tool verb prefix, snake_case) must be registered;
+call nothing. A backticked snake_case word whose first part is the first part of some registered
+tool name (the prefixes come from the live registry, issue 501) must be registered;
 planned tools are written as "planned, issue N" without a backticked name.
 """
 
@@ -17,8 +18,6 @@ from mcp.client.client import Client
 from boardproof.server import build_server
 
 SKILLS = Path(__file__).resolve().parents[1] / ".claude" / "skills"
-_PREFIXES = ("propose", "confirm", "find", "report", "check", "render", "query", "verify", "get",
-             "compare", "align", "export", "pcb", "add", "place", "pin", "list", "load")
 # Tool-shaped words that are neither tools nor schema parameters: result codes, result fields and
 # a script name. Hand-typed, so kept small; schema parameter names come from _registry instead.
 _NOT_TOOLS = {
@@ -30,8 +29,9 @@ _NOT_TOOLS = {
     "pin_not_connected": "kicad-cli ERC code", "pin_not_driven": "kicad-cli ERC code",
     "pin_numbering": "result field of the datasheet reader",
     "pin_pad_acknowledgement_required": "result field of the sourcing propose",
+    "set_env": "result field of refresh_parts_index",
 }
-_TOOL_SHAPED = re.compile(r"`((?:" + "|".join(_PREFIXES) + r")_[a-z0-9_]+)`")
+_SNAKE = re.compile(r"`([a-z0-9]+)_([a-z0-9_]+)(?:\([^`]*\))?`")  # `name` or `name(...)`
 
 
 async def _registry() -> tuple[set[str], set[str]]:
@@ -63,8 +63,12 @@ def _property_names(schema: object, out: set[str]) -> None:
             _property_names(value, out)
 
 
-def _unknown(text: str, registered: set[str], params: frozenset[str] | set[str] = frozenset()) -> set[str]:
-    return {name for name in _TOOL_SHAPED.findall(text) if name not in registered and name not in params and name not in _NOT_TOOLS}
+def _unknown(text: str, registered: set[str], params: frozenset[str] | set[str] = frozenset(),
+             prefixes: set[str] | None = None) -> set[str]:
+    """Tool-shaped names in ``text`` that are not registered; the prefixes default to those of ``registered``."""
+    prefixes = {name.split("_", 1)[0] for name in registered} if prefixes is None else prefixes
+    names = {f"{head}_{tail}" for head, tail in _SNAKE.findall(text) if head in prefixes}
+    return {name for name in names if name not in registered and name not in params and name not in _NOT_TOOLS}
 
 
 @pytest.mark.asyncio
@@ -91,7 +95,17 @@ async def test_a_misspelled_pcb_tool_name_goes_red() -> None:
 def test_an_unregistered_tool_name_is_flagged() -> None:
     """Kills: a pattern that matches nothing (the guard above would pass vacuously)."""
     text = "Use `propose_track_end_snaps` then `confirm_track_edit`; `detail=true` and `jog` are not tools."
-    assert _unknown(text, {"confirm_track_edit"}) == {"propose_track_end_snaps"}
+    assert _unknown(text, {"confirm_track_edit", "propose_x"}) == {"propose_track_end_snaps"}
+
+
+@pytest.mark.asyncio
+async def test_a_misspelled_tool_of_a_prefix_outside_the_old_list_goes_red() -> None:
+    """Kills: a hand-kept prefix list again (issue 501: sch_, delete_, snap_ ... were not checked)."""
+    registered, params = await _registry()
+    assert {"sch_run_erc", "delete_wires", "snap_to_grid"} <= registered
+    assert len({name.split("_", 1)[0] for name in registered}) > 18
+    text = "Run `sch_run_ercc`, `delete_wiress()` and `snap_to_gridd(...)`; `sch_run_erc()` is fine."
+    assert _unknown(text, registered, params) == {"sch_run_ercc", "delete_wiress", "snap_to_gridd"}
 
 
 def test_step_8_names_every_case_in_which_target_pitch_is_null() -> None:
