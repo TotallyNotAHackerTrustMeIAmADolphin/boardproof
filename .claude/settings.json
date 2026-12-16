@@ -1,4 +1,17 @@
 {
+  "enabledPlugins": {
+    "mattpocock-skills@claude-plugins-official": true,
+    "ponytail@ponytail": true,
+    "playbook@agent-playbook": true
+  },
+  "extraKnownMarketplaces": {
+    "ponytail": {
+      "source": { "source": "github", "repo": "DietrichGebert/ponytail" }
+    },
+    "agent-playbook": {
+      "source": { "source": "github", "repo": "TotallyNotAHackerTrustMeIAmADolphin/agent-playbook" }
+    }
+  },
   "env": {
     "CLAUDE_CODE_SUBAGENT_MODEL": "sonnet",
     "PLAYBOOK_BUILDER_CHECK": "bash scripts/builder_check.sh"
