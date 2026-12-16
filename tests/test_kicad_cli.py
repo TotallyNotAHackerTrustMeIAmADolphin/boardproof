@@ -97,3 +97,47 @@ def test_export_svg_rejects_unsupported_extension(tmp_path) -> None:
     bogus.write_text("x")
     with pytest.raises(ValueError):
         kicad_cli.export_svg(bogus, tmp_path / "out")
+
+
+def test_run_decodes_kicad_cli_output_as_utf8(monkeypatch) -> None:
+    """kicad-cli writes UTF-8; on a German Windows the locale codec garbled it (issue 460 item 17)."""
+    import sys
+
+    monkeypatch.setattr(kicad_cli, "find_kicad_cli", lambda: Path(sys.executable))
+    script = "import sys; sys.stdout.buffer.write(b'2 Verst\\xc3\\xb6\\xc3\\x9fe gefunden \\xff')"
+    result = kicad_cli._run(["-c", script])
+    assert result.stdout == "2 Verstöße gefunden \ufffd"
+
+
+def test_run_names_utf8_even_where_the_platform_default_is_not(monkeypatch) -> None:
+    """Review F1: on Linux the default is already UTF-8, so force a cp1252 default (a German Windows) and read the decode back."""
+    import subprocess
+    import sys
+
+    monkeypatch.setattr(subprocess, "_text_encoding", lambda: "cp1252")
+    monkeypatch.setattr(kicad_cli, "find_kicad_cli", lambda: Path(sys.executable))
+    script = "import sys; sys.stdout.buffer.write(b'Verst\\xc3\\xb6\\xc3\\x9fe \\xff')"
+    assert kicad_cli._run(["-c", script]).stdout == "Verstöße �"
+
+
+@pytest.mark.parametrize(("module", "function"), [
+    ("schematic_import.py", "_kicad_cli_export"),
+    ("part_adoption.py", "kicad_cli_render"),
+    ("toolsets/simulation.py", "export_spice_netlist"),
+    ("toolsets/simulation.py", "run_spice_simulation"),  # ngspice (review B1)
+    ("board_rules.py", "_cli_version"),
+    ("rung_backends.py", "tool_versions"),
+])
+def test_kicad_cli_calls_outside_run_decode_utf8_too(module, function) -> None:
+    """Review F2: these call kicad-cli without _run, so each names UTF-8 with errors=replace itself (issue 460 item 17)."""
+    import ast
+
+    import boardproof
+
+    tree = ast.parse((Path(boardproof.__file__).parent / module).read_text(encoding="utf-8"))
+    func = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == function)
+    calls = [n for n in ast.walk(func) if isinstance(n, ast.Call) and ast.unparse(n.func) == "subprocess.run"]
+    assert calls, f"no subprocess.run in {function}"
+    for call in calls:
+        kw = {k.arg: ast.unparse(k.value) for k in call.keywords}
+        assert (kw.get("encoding"), kw.get("errors")) == ("'utf-8'", "'replace'"), (function, kw)

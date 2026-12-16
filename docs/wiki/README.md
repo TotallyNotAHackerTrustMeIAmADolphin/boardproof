@@ -31,3 +31,4 @@ Read first: [Done means PASS](done-means-pass.md).
 - [Routing](routing.md)
 - [Finishing and pour](finishing-and-pour.md)
 - [Manufacturing](manufacturing.md)
+- [Running on Linux and in the cloud](setup-linux-cloud.md)

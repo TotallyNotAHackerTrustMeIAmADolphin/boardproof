@@ -885,7 +885,7 @@ def kicad_cli_render(board: Path, png: Path, side: str) -> dict:
         "--width", str(RENDER_WIDTH), "--height", str(RENDER_HEIGHT), "-o", str(png), str(board),
     ]  # fmt: skip
     try:
-        done = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=RENDER_TIMEOUT_S)
+        done = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", check=False, timeout=RENDER_TIMEOUT_S)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return {"status": "incomplete", "reason": f"kicad-cli pcb render did not finish: {exc}"}
     if done.returncode != 0 or not png.is_file() or png.stat().st_size == 0:

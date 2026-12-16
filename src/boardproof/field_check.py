@@ -148,8 +148,12 @@ def _props(symbol: Any) -> dict[str, str]:
     return {n: v for n, v, _ in map(sheet_tree.property_parts, reversed(symbol.find_children("property")))}
 
 
+# The names of the LCSC part number field, the project's own first (issues 407 and 460 item 16). One list: the alias finder
+# below and the BOM check (bom_lcsc.LCSC_FIELDS) both read it.
+LCSC_ALIASES = ("LCSC", "LCSC Part", "LCSC Part #", "LCSC#", "JLCPCB Part", "JLCPCB Part #")
+
 ALIAS_GROUPS = (  # issue 407: names that mean one field; the first is the one the project uses
-    ("LCSC", "LCSC Part", "LCSC#", "JLCPCB Part #"),
+    LCSC_ALIASES,
     ("MPN", "Mfr. Part #", "Manufacturer_Part_Number"),
     ("Manufacturer", "MFR"),
 )

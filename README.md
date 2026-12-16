@@ -46,7 +46,7 @@ Requirements:
 
 - Python 3.11 or newer.
 - KiCad 10 with `kicad-cli` (required). Tested with 10.0.7.
-- Tested on Windows only (Windows 11, KiCad 10.0.7): every measurement and every gate run was made there. The code does not knowingly depend on Windows, but nothing has been run on Linux or macOS. Where docs/TESTING.md names Ubuntu paths, they are KiCad's package layout, not something this project has run.
+- Tested on Windows 11 with KiCad 10.0.7, where every official measurement and gate run was made, and partly tested (the routing and KRT tests) on a Linux cloud container (Ubuntu 24.04, KiCad 10.0.9 from the PPA): see [Running on Linux and in the cloud](docs/wiki/setup-linux-cloud.md) and the Linux entry in docs/ARCHITECTURE.md's known facts. macOS has not been run.
 
 Clone with submodules, so the JLCPCB library comes along (about 103 MB; it is optional, see below):
 

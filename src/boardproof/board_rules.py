@@ -617,7 +617,8 @@ def _cli_version() -> str | None:
         proc = subprocess.run(
             [str(kicad_cli.find_kicad_cli()), "version"],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=30,
             check=False,
         )

@@ -328,9 +328,10 @@ def test_real_run_groups_what_kicad_reports_and_keeps_the_list(real_tools, tmp_p
     assert sum(x["count"] for x in out["groups"]) + g["ungrouped_count"] == len(violations) > 0
     assert g["grouped_count"] + g["ungrouped_count"] == len(violations)
     by_rule = {x["rule"]: x for x in out["groups"]}
-    # the peer's case: one label text on two sheets (KiCad 10.0.7 reports both findings under sheet "/")
+    # the peer's case: one label text on two sheets (KiCad 10.0.7 reports both findings under sheet "/"; the tool puts the sub-sheet's on "/Sub/")
     only = by_rule["same_label_text"]
-    assert only["key"] == "isolated_pin_label:ONLY" and only["sheets"] == ["/"]
+    # issue 460: the sub-sheet's label is filed under "/" by kicad-cli but the groups use the sheet that holds it
+    assert only["key"] == "isolated_pin_label:ONLY" and only["sheets"] == ["/", "/Sub/"]
     assert [violations[i]["type_str"] for i in only["violation_indexes"]] == ["isolated_pin_label"] * 2
     # one wire with two labels: the shared uuid links the net-name finding and the label findings
     item = by_rule["same_item"]
@@ -348,7 +349,7 @@ def test_the_flat_fields_are_the_same_as_before(real_tools):
     from kicad_tools.schema import Schematic
 
     plain = verification._to_jsonable(Schematic.load(SCH_FIXTURE).run_erc())
-    assert {k: v for k, v in out.items() if k not in ("status", "groups", "grouping")} == plain
+    assert {k: v for k, v in out.items() if k not in ("status", "groups", "grouping", "sheet_check")} == plain
 
 
 # ---------------------------------------------------------------------------- guards on the text

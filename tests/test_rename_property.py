@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from boardproof import sheet_editing, write_layer
+from boardproof import field_check, sheet_editing, write_layer
 from tests import test_check_symbol_fields as _check
 from tests import test_sheet_pins as _base
 from tests._fixture_copy import copy_fixture
@@ -68,7 +68,7 @@ def test_readers_report_an_alias_group_once_with_who_uses_which_name(project, to
     for result in (tools["check_symbol_fields"](str(project)), tools["get_properties"](str(project))):
         assert result["ok"] is True, result
         groups = result["alias_variants"]
-        assert [g["group"] for g in groups] == [["LCSC", "LCSC Part", "LCSC#", "JLCPCB Part #"]]
+        assert [g["group"] for g in groups] == [list(field_check.LCSC_ALIASES)]
         assert groups[0]["names"]["LCSC Part"] == ["R20"]
         assert "R10" in groups[0]["names"]["LCSC"]
 

@@ -9,7 +9,11 @@ ROOT sheet (``kicad_cli.run_erc``; the JSON report lists every sheet use of the 
 Nothing is dropped silently: a sheet that cannot be loaded is listed (``sheet_problems``,
 ``covered`` false, ``status`` incomplete); a finding that cannot be attributed to a sheet file is
 listed apart (``connectivity_unattributed``, ``erc_unmapped``) and counted in the totals; a sheet use
-that ERC did not report is marked ``reported: false``. Read-only: writes nothing, takes no lock.
+that ERC did not report is marked ``reported: false``. kicad-cli files the findings of several checks (library
+symbol, footprint link, footprint filter, off-grid and others) under the root sheet whatever sheet holds the item
+(issue 460, ``erc_sheets``): each finding is put in the list of the sheet file that holds its item (read from the
+sheet files, never guessed), with ``sheet_status`` ``remapped`` (``sheet_path`` is then the corrected use and
+``sheet_reported`` kicad-cli's), ``ambiguous`` (the file is used more than once) or ``unresolved``. Read-only: writes nothing, takes no lock.
 """
 
 from __future__ import annotations
@@ -24,7 +28,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from boardproof import output_detail, sheet_authoring, sheet_extents, sheet_tree, write_layer
+from boardproof import erc_sheets, output_detail, sheet_authoring, sheet_extents, sheet_tree, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError
 
 CHECKS = ("connectivity", "erc")
@@ -318,6 +322,7 @@ def _check_tree(wanted: list[str], root_file: Path, scratch_root: Path, tree: An
             totals[kind] = pins["counts"][kind]
 
     erc_unreported: list[str] = []
+    erc_sheet_check: dict[str, Any] | None = None
     if "erc" in wanted:
         from boardproof import kicad_cli
 
@@ -329,8 +334,35 @@ def _check_tree(wanted: list[str], root_file: Path, scratch_root: Path, tree: An
         if report is not None:
             per_sheet: dict[str, list[dict[str, Any]]] = {rel: [] for rel in rels}
             reported_paths: set[str] = set()
-            for entry in report.get("sheets", []):
-                violations = [{**v, "sheet_path": entry.get("path", "")} for v in entry.get("violations", [])]
+            # issue 460: kicad-cli files findings whose check names no sheet under the root; the sheet file that
+            # holds the item is read from the tree, and a finding goes to that file's list (never guessed)
+            try:
+                corrected = erc_sheets.resolve(tree, report)
+            except Exception as exc:  # noqa: BLE001 - the per-sheet grouping then stays as kicad-cli filed it
+                corrected = {"status": "unavailable", "reason": str(exc), "entries": [], "counts": {}}
+            by_position = {(si, fi): r for si, fi, r in corrected["entries"]} if corrected["status"] == "ok" else {}
+            erc_sheet_check = erc_sheets.summary(corrected)
+            for si, entry in enumerate(report.get("sheets", [])):
+                violations = []
+                moved: dict[str, list[dict[str, Any]]] = {}
+                for fi, v in enumerate(entry.get("violations", [])):
+                    found = by_position.get((si, fi))
+                    item = {**v, "sheet_path": entry.get("path", "")}
+                    if found is not None:
+                        item["sheet_status"] = found["status"]
+                        item["sheet_note"] = found["note"]
+                        if found["status"] == "remapped":
+                            item["sheet_reported"] = found["reported"]
+                            item["sheet_path"] = found["sheet"]
+                        if found["status"] == "ambiguous":
+                            item["sheet_candidates"] = list(found["candidates"])
+                        target = tree.rel(found["file"]) if found["file"] is not None and found["status"] != "unresolved" else None
+                        if target in per_sheet and target != uses_by_path.get(entry.get("uuid_path", "")):
+                            moved.setdefault(target, []).append(item)
+                            continue
+                    violations.append(item)
+                for target, items in moved.items():
+                    per_sheet[target] += items
                 rel = uses_by_path.get(entry.get("uuid_path", ""))
                 if rel is None:
                     erc_unmapped.append({"path": entry.get("path", ""), "uuid_path": entry.get("uuid_path", ""), "violations": violations})
@@ -370,6 +402,7 @@ def _check_tree(wanted: list[str], root_file: Path, scratch_root: Path, tree: An
         **({"reason": "; ".join(reasons)} if reasons else {}),
         "totals": totals, "no_findings": complete and len(wanted) == len(CHECKS) and not has_findings and not unattributed_count,
         "sheets": list(sheets.values()),
+        **({"erc_sheet_check": erc_sheet_check} if erc_sheet_check is not None else {}),
         **({"detail_note": "no_connect_pins are counted only, error violations are never cut; " + output_detail.DETAIL_NOTE} if cut else {}),
         "connectivity_unattributed": unattributed, "erc_unmapped": erc_unmapped, "erc_unreported_paths": erc_unreported,
         **{k: v for k, v in tree.report().items() if k != "sheets"},
