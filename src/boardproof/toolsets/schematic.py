@@ -812,15 +812,20 @@ def _verify_schematic_write(path: Path, written: Path, added_refs: set[str], exp
                                "actual": ("no such field" if got is None else repr(got))
                                + ("" if cause == "elsewhere" else f" (likely cause: {sheet_editing._CAUSES[cause]})")})
     net_of = {node: i for i, net in enumerate(after["nets"]) for node in net}
+    split_refs: set[str] = set()
     for net in before["nets"]:
         landed = {net_of.get(node) for node in net}
         if None in landed or len(landed) > 1:
             pins = ", ".join(f"{r}.{p}" for r, p in sorted(net)[:6])
             mismatches.append({"file": path.name, "expected": f"one net holding {pins}", "actual": "split or pin lost"})
+            split_refs.update(r for r, _ in net)
     if mismatches:
+        dupes = _duplicate_references(path, split_refs) if split_refs else []
         raise SchematicWriteNotVerified(
             f"write_not_verified: kicad-cli's netlist of {path.name} after the write does not match before: "
-            + "; ".join(f"expected {m['expected']}, got {m['actual'] or 'nothing'}" for m in mismatches[:5]),
+            + "; ".join(f"expected {m['expected']}, got {m['actual'] or 'nothing'}" for m in mismatches[:5])
+            + (f"; likely cause: the sheet already holds the duplicate reference(s) {', '.join(dupes)}, which kicad-cli "
+               "assigns pins to unpredictably; run fix_annotation first" if dupes else ""),
             mismatches,
             write_check,
             netlist_check,
@@ -1212,6 +1217,24 @@ def _duplicate_reference_refusal(path: Path, specs: list[dict]) -> dict | None:
     return sheet_authoring.refusal(sheet_authoring.SheetAuthoringError(
         "duplicate_reference", f"{', '.join(clash)} already on the sheet or earlier in this call: a second symbol with the same reference and unit would be a "
         "duplicate reference; use another reference, or the next unit of the part; nothing was written"))
+
+
+def _duplicate_references(path: Path, among: set[str]) -> list[str]:
+    """Annotated references in ``among`` (the pins of the nets that split) placed twice with the same unit on ``path``
+    (the census of ``_duplicate_reference_refusal``); empty when the sheet or a symbol does not read: the caller only
+    adds a hint to a refusal (issue 457)."""
+    from collections import Counter
+
+    from boardproof import sheet_editing
+
+    try:
+        root = write_layer.load(path)
+        held = Counter((sheet_editing._ref(n), _unit_of(n)) for n in root.children
+                       if not n.is_atom and n.name == "symbol" and n.find_children("lib_id"))
+    except Exception:  # noqa: BLE001 - a hint only; the refusal stands without it
+        return []
+    return sorted({ref for (ref, _), k in held.items()
+                   if k > 1 and ref in among and ref and not ref.endswith("?") and not ref.startswith("#")})
 
 
 def _unit_of(node: Any) -> int:

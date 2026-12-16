@@ -386,6 +386,7 @@ def test_netlist_check_refuses_a_net_that_split(kicad_demo, monkeypatch) -> None
 
     assert [m["actual"] for m in result["mismatches"]["items"]] == ["split or pin lost"]
     assert result["mismatches"]["items"][0]["expected"] == "one net holding R1.1, R2.1"
+    assert "fix_annotation" not in result["reason"] and "duplicate" not in result["reason"]  # no duplicate, no hint (issue 457)
 
 
 def test_netlist_check_refuses_a_pin_that_left_every_net(kicad_demo, monkeypatch) -> None:
@@ -445,4 +446,50 @@ def test_add_symbols_on_a_sheet_with_a_planted_duplicate_reference_is_refused_as
     items = result["mismatches"]["items"]
     assert items and all(m["actual"] == "split or pin lost" for m in items), items
     assert all("C104." in m["expected"] for m in items), items
+    assert "duplicate reference(s) C104," in result["reason"] and "fix_annotation" in result["reason"], result["reason"]  # issue 457
     assert {p.name: p.read_bytes() for p in project.iterdir() if p.is_file()} == before
+
+
+def _plant_twice(sheet: Path, ref: str) -> None:
+    """Give the first two symbols of ``sheet`` the reference ``ref`` through the write layer (issue 457)."""
+    root = wl.load(sheet)
+    symbols = [c for c in root.children if not c.is_atom and c.name == "symbol" and c.find_children("lib_id")][:2]
+    assert len(symbols) == 2
+    for symbol in symbols:
+        for node in _reference_nodes(symbol, []):
+            wl.set_string(node, 1 if node.name == "property" else 0, ref)
+    wl.save(root, sheet)
+
+
+@pytest.mark.parametrize(("planted", "split", "hint"), [
+    ("R77", "R77", True),  # a real duplicate on the split pins is named
+    ("R77", "R1", False),  # a duplicate elsewhere is not the likely cause
+    ("R?", "R?", False),  # unannotated references are no duplicates
+    ("#PWR01", "#PWR01", False),  # power references are no components
+    ("", "", False),  # a symbol without a Reference names nothing
+])
+def test_net_split_hint_names_only_a_real_duplicate_on_the_split_pins(kicad_demo, monkeypatch, planted, split, hint) -> None:
+    sheet = kicad_demo("interf_u") / "interf_u.kicad_sch"
+    _plant_twice(sheet, planted)
+    before = _fake_census([split, "R2"], [{(split, "1"), ("R2", "1")}])
+    after = _fake_census([split, "R2"], [{(split, "1")}, {("R2", "1")}])
+
+    reason = _verify_with_netlists(sheet, monkeypatch, before, after, set())["reason"]
+
+    assert ("fix_annotation" in reason) is hint, reason
+    if hint:
+        assert f"duplicate reference(s) {planted}," in reason, reason
+
+
+def test_net_split_hint_census_that_raises_leaves_the_refusal(kicad_demo, monkeypatch) -> None:
+    from boardproof.toolsets import schematic
+
+    sheet = kicad_demo("interf_u") / "interf_u.kicad_sch"
+    _plant_twice(sheet, "R77")
+    monkeypatch.setattr(schematic, "_unit_of", lambda node: int("malformed"))
+    before = _fake_census(["R77", "R2"], [{("R77", "1"), ("R2", "1")}])
+    after = _fake_census(["R77", "R2"], [{("R77", "1")}, {("R2", "1")}])
+
+    result = _verify_with_netlists(sheet, monkeypatch, before, after, set())
+
+    assert result["error"] == "write_not_verified" and "fix_annotation" not in result["reason"]
