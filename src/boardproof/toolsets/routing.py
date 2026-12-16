@@ -343,7 +343,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, dangling_copper as _dangling_copper, net_propagation, raw_geometry, track_edit as _track_edit, track_merge as _track_merge, track_widening as _track_widening, via_fill_move as _via_fill_move, via_reduction as _via_reduction, write_layer
+from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, dangling_copper as _dangling_copper, net_propagation, raw_geometry, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_widening as _track_widening, via_fill_move as _via_fill_move, via_reduction as _via_reduction, write_layer
 from boardproof.routers import kicad_routing_tools as krt_backend
 from boardproof.toolsets import verification
 
@@ -3373,6 +3373,53 @@ def build(mcp: MCPServer) -> list[str]:
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
 
+    def propose_track_end_snaps(
+        pcb_path: str, nets: list[str] | None = None, max_miss_mm: float = _track_end_snaps.DEFAULT_MAX_MISS_MM,
+        min_piece_mm: float = _track_end_snaps.DEFAULT_MIN_PIECE_MM, output_dir: str | None = None,
+    ) -> dict:
+        """Dry run: every near-miss cluster of track ends and the point it would snap onto."""
+        return _track_end_snaps.propose_track_end_snaps(pcb_path, nets, max_miss_mm, min_piece_mm, output_dir)
+
+    def confirm_track_end_snaps(pcb_path: str, revision_token: str) -> dict:
+        """Apply a propose_track_end_snaps proposal onto a new board revision."""
+        result = _track_end_snaps.confirm_track_end_snaps(pcb_path, revision_token)
+        return _revision_checked(result, pcb_path)
+
+    mcp.add_tool(
+        propose_track_end_snaps,
+        description=(
+            "Dry run of snapping track ends that just miss their target; writes nothing and returns a revision_token "
+            "for confirm_track_end_snaps. It takes the near_miss rows of find_track_end_misses (max_miss_mm, default "
+            "0.012, at most 0.1; nets optional), joins them per net and layer into clusters and snaps each cluster onto "
+            "one point: a via centre of the net within max_miss_mm, else the centre of the pad whose copper covers a "
+            "cluster end, else the end of the longest piece. Ends closer than 0.001 mm (find_track_end_misses' rounding_misses) are left as they are. "
+            "Each moved point is addressed by its exact coordinates and the exact count of segment ends there. A cluster "
+            "is left out and listed in not_snapped with its reason when two vias or two pads compete, a point lies farther "
+            "than max_miss_mm from the target, an arc ends at a moved point, an item there is locked, a segment would get "
+            "zero length, or a segment on the 45 degree grid would leave it. short_pieces lists moved segments shorter "
+            "than min_piece_mm (default 0.06) afterwards; snapped lists each cluster with its target; incomplete_reasons "
+            "lists find_track_end_misses' coverage gaps. Before a token is issued the snap is written to "
+            "a scratch copy and refused unless check_changed_copper on the moved segments returns neither status error nor "
+            "status incomplete, no violation and no rule_dependent row, and a kicad-cli DRC on the stored zone fill (no refill) counts no more unconnected "
+            "pairs on any net and no more error-level findings of any type than the board before. "
+            + _track_edit.FRAME_SENTENCE
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        confirm_track_end_snaps,
+        description=(
+            "Apply a propose_track_end_snaps proposal: writes a NEW board revision; reloaded from disk it is refused (ok "
+            "false, nothing written) unless exactly the listed coordinates hold their targets and everything else is "
+            "unchanged, check_changed_copper on the moved segments returns neither status error nor status incomplete, no violation and no rule_dependent row, and a kicad-cli DRC of the "
+            "stored file (stored zone fill) counts no more unconnected pairs on any net and no more error-level findings "
+            "of any type than the board at the proposal. A board changed since the proposal is refused. The "
+            "revision_token is single use. This is not a routing or done claim: only a verify_board PASS on the new "
+            "revision may be reported as routed or done. " + net_propagation.SENTENCE + " " + write_layer.LOCK_SENTENCE
+        ),
+        annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    )
+
     def propose_track_cleanup(pcb_path: str, output_dir: str | None = None) -> dict:
         """Dry run: duplicate tracks that would go and collinear track chains that would become one track."""
         return _track_merge.propose_track_cleanup(pcb_path, output_dir)
@@ -3573,6 +3620,8 @@ def build(mcp: MCPServer) -> list[str]:
         "propose_track_end_moves",
         "propose_bundle_pitch",
         "confirm_track_edit",
+        "propose_track_end_snaps",
+        "confirm_track_end_snaps",
         "add_traces",
         "get_unrouted_nets",
         "propose_route_with_freerouting",
