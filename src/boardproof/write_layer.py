@@ -1049,6 +1049,12 @@ _RULES_SUFFIX = ".kicad_dru"  # a custom-rules text file: no kicad-cli parse che
 _RESTORE_SUFFIX = ".kicad_sch"  # only to restore a sheet's own bytes, read by the same call (issue 183)
 
 
+def same_bytes(temp: Path, data: bytes) -> None:
+    """The ``save_bytes`` verify of a restore (issue 183): ``temp`` must hold exactly ``data``."""
+    if temp.read_bytes() != data:
+        raise WriteLayerError("write_not_verified", f"check restore_bytes: {temp.name} does not hold the original bytes")
+
+
 def save_bytes(data: bytes, path: str | Path, *, verify: Callable[[Path], None]) -> Path:
     """Save ``data`` to ``path`` exactly as given (no newline or encoding translation): write a
     temporary sibling, call ``verify(temporary_path)`` (it raises to refuse), then

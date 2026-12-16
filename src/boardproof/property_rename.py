@@ -8,7 +8,7 @@ they differ (``conflicting_values``).
 Checkpoint pattern (``checkpoint.Pending``): the proposal writes nothing and returns a ``revision_token`` bound to
 the root sheet and every sheet file's hash; confirm refuses on drift, then stages every changed sheet in memory, checks
 each staged tree (``sheet_editing._staged_check``, and the old name is left nowhere: ``write_not_verified``), and saves each
-with ``write_layer.save`` and a reload compare, restoring the files already written when a later one fails
+with ``write_layer.save`` and a reload compare, restoring the files already written, byte for byte, when a later one fails
 (the pattern of ``sheet_rename``).
 """
 
@@ -115,8 +115,9 @@ def _left(root: Any, old: str) -> list[str]:
 
 
 def _write(tree: Any, plan: list[dict], old: str, new: str) -> list[str]:
-    """Stage every sheet, self-check the staged trees, then save each with a reload compare; a failure restores the files already written."""
+    """Stage every sheet, self-check the staged trees, then save each with a reload compare; a failure restores the files already written, byte for byte."""
     files = [Path(item["path"]) for item in plan]
+    original_bytes = {f: f.read_bytes() for f in files}  # under the caller's path_lock, for a byte-exact restore
     originals = {f: write_layer.load(f) for f in files}
     news = {f: write_layer.load(f) for f in files}
     for f in files:
@@ -137,7 +138,9 @@ def _write(tree: Any, plan: list[dict], old: str, new: str) -> list[str]:
         not_restored = []
         for f in written:
             try:
-                write_layer.save(originals[f], f)
+                # Hard rule 1 holds: these are the bytes this call read from the sheet under its path_lock, put back unchanged.
+                data = original_bytes[f]
+                write_layer.save_bytes(data, f, verify=lambda temp, data=data: write_layer.same_bytes(temp, data))
             except Exception:  # noqa: BLE001 - reported below, never swallowed
                 not_restored.append(tree.rel(f))
         if not_restored:

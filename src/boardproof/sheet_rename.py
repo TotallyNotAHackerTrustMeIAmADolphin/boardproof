@@ -455,7 +455,7 @@ def _run(sch_path: str, root_sch: str | None, dry_run: Any, plan) -> dict[str, A
                 try:
                     # Hard rule 1 holds: these are the bytes this call read from the sheet under its path_lock, put back unchanged.
                     data = session.original_bytes[file]
-                    write_layer.save_bytes(data, file, verify=lambda temp, data=data: _same_bytes(temp, data))
+                    write_layer.save_bytes(data, file, verify=lambda temp, data=data: write_layer.same_bytes(temp, data))
                 except Exception:  # noqa: BLE001 - reported below, never swallowed
                     not_restored.append(tree.rel(file))
             if not_restored:
@@ -467,11 +467,6 @@ def _run(sch_path: str, root_sch: str | None, dry_run: Any, plan) -> dict[str, A
             raise
         result["written"] = True
         return result
-
-
-def _same_bytes(temp: Path, data: bytes) -> None:
-    if temp.read_bytes() != data:
-        raise SheetAuthoringError("write_not_verified", f"check restore_bytes: {temp.name} does not hold the original bytes")
 
 
 def _guarded(sch_path: str, root_sch: str | None, dry_run: Any, plan) -> dict[str, Any]:

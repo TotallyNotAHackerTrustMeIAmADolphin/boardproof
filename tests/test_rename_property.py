@@ -198,3 +198,47 @@ def test_a_kicad_lock_file_on_a_written_sheet_refuses_and_no_sheet_changes(proje
     assert result["ok"] is False and result["code"] == "file_open_in_kicad" and result.get("lock_file"), result
     assert result.get("locks") and result.get("hint"), result  # the lock refusal's full field set reaches the result
     assert _sheet_bytes(project) == before
+
+
+def test_a_failed_rename_restores_a_kicad_written_sheet_byte_for_byte(tools, tmp_path, monkeypatch) -> None:
+    """Issue 183 (former 182 point 6), as tests/test_rename.py. The sub-sheet is simple_led as KiCad wrote it, in a layout
+    write_layer.save does not reproduce; it is written first, then the save of a second sub-sheet fails. Mutant: restore through
+    write_layer.save -> the same tree, other bytes."""
+    import shutil
+
+    from boardproof.toolsets import project as project_toolset
+    from boardproof.sheet_authoring import SheetAuthoringError
+
+    root = Path(project_toolset._project_create(str(tmp_path / "proj"), "demo")["schematic_path"])
+    led = (root.parent / "led.kicad_sch").resolve()
+    shutil.copy(Path(__file__).parent / "fixtures" / "simple_led.kicad_sch", led)
+    before = led.read_bytes()
+    assert write_layer.serialise(write_layer.load(led)) + "\n" != before.decode()  # else the test proves nothing
+    mcu = (root.parent / "mcu.kicad_sch").resolve()
+    assert tools["create_sheets"](str(root), [{"file": mcu.name}])["status"] == "ok"
+    assert tools["add_symbols"](str(mcu), [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R90", "value": "1k"}])["status"] == "ok"
+    pin = [{"name": "X", "direction": "input"}]
+    placed = tools["add_sheet_symbols"](str(root), [
+        {"file": led.name, "name": "LED", "x": 101.6, "y": 50.8, "width": 30.48, "height": 38.1, "pins": pin},
+        {"file": mcu.name, "name": "MCU", "x": 101.6, "y": 101.6, "width": 30.48, "height": 38.1, "pins": pin}])
+    assert placed["status"] == "ok", placed
+    emptied = tools["remove_sheet_pins"](str(root), [{"sheet": n, "pins": ["X"]} for n in ("LED", "MCU")], remove_child_labels=True)
+    assert emptied["ok"] is True, emptied
+    _set(tools, root, mcu.name, "R90", {"Sim.Pins": "1=+ 2=-"})
+    shutil.copy(Path(__file__).parent / "fixtures" / "simple_led.kicad_sch", led)  # KiCad's own bytes again (a file copy)
+    proposal = tools["propose_rename_property"](str(root), "Sim.Pins", "Spice.Pins")
+    assert proposal["ok"] is True, proposal
+    real_save, saved = write_layer.save, []
+
+    def save(node, path, **kw):
+        saved.append(Path(path).resolve())
+        if len(saved) == 2:
+            raise SheetAuthoringError("write_not_verified", "injected failure")
+        return real_save(node, path, **kw)
+
+    monkeypatch.setattr(write_layer, "save", save)
+    result = tools["confirm_rename_property"](str(root), proposal["revision_token"])
+    monkeypatch.undo()
+    assert result["ok"] is False, result
+    assert saved[0] == led, saved  # the KiCad-written sheet was written before the failure
+    assert led.read_bytes() == before

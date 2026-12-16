@@ -198,13 +198,16 @@ SAVE_BYTES_CALLERS = frozenset(
         # (no fire: the pair is incomplete; tests/test_measured_clearance.py::test_a_rules_file_kicad_did_not_load_is_incomplete)
         ("measured_clearance.py", "_measure"),
         # issue 183: rename_net / rename_ref put back a sheet's own bytes, read under the same path_lock, after a failed
-        # write; verify is sheet_rename._same_bytes (tests/test_rename.py::test_a_failed_rename_restores_a_kicad_written_sheet_byte_for_byte)
+        # write; verify is write_layer.same_bytes (tests/test_rename.py::test_a_failed_rename_restores_a_kicad_written_sheet_byte_for_byte)
         ("sheet_rename.py", "_run"),
+        # issue 183: rename_property the same way; verify is write_layer.same_bytes
+        # (tests/test_rename_property.py::test_a_failed_rename_restores_a_kicad_written_sheet_byte_for_byte)
+        ("property_rename.py", "_write"),
     }
 )
 FIX_SAVE_BYTES = (
     "write_layer.save_bytes is for fp-lib-table, sym-lib-table, a .kicad_dru rules file and the restore of a .kicad_sch "
-    "sheet's own bytes read by the same call (sheet_rename._run, issue 183) only and has no parse check of "
+    "sheet's own bytes read by the same call (sheet_rename._run and property_rename._write, issue 183) only and has no parse check of "
     "its own: a new caller needs its own reload-and-compare verify, a self-check proof test with a "
     "corrupted write, and a reviewed entry in SAVE_BYTES_CALLERS in tests/test_ratchets.py. A "
     "KiCad design file goes through write_layer.save (decision 1)."
