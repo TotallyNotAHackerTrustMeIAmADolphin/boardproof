@@ -11,7 +11,6 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
-import re
 import sys
 from pathlib import Path
 
@@ -208,13 +207,13 @@ def test_the_script_pins_the_same_commit_as_the_cli_snapshot():
 def test_the_windows_asset_hash_is_recorded_in_full():
     asset = setup.ASSETS["win32"]
     assert asset.name == "grid_router-windows-x86_64.pyd"
-    assert re.fullmatch(r"4bc6e1ec[0-9a-f]{50}fabfc4", asset.sha256)
+    assert asset.sha256 == "4bc6e1ec3f6145fb75cbfd091619b6ab29b7fa62cc53cb2d2dc7ba54bdfabfc4"
 
 
 def test_the_linux_asset_hash_is_recorded_in_full():
     asset = setup.ASSETS["linux-x86_64"]
     assert asset.name == "grid_router-linux-x86_64.so"
-    assert re.fullmatch(r"4411ccf3[0-9a-f]{52}2c0f", asset.sha256)
+    assert asset.sha256 == "4411ccf3f074f519d8d69be29ac58b46ca7c4c2fe4f4be889d253d40996c2c0f"
 
 
 def test_platforms_without_a_measured_hash_record_none():
