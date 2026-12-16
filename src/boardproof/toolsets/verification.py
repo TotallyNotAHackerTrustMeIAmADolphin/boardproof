@@ -59,7 +59,7 @@ import anyio.from_thread
 from mcp.server.mcpserver import Context, MCPServer
 
 from boardproof import board_rules, dru, write_layer
-from boardproof import copper_edge, erc_groups, kicad_cli, sense_pairs, silk_overlap
+from boardproof import copper_edge, erc_groups, erc_sheets, kicad_cli, sense_pairs, sheet_tree, silk_overlap
 from boardproof.kicad_cli import ensure_kicad_cli_on_path
 from boardproof.manufacturing_profiles import (
     UnknownManufacturerError,
@@ -245,9 +245,23 @@ def _read_raw_erc(path: Path) -> Any:
         return None
 
 
-def _erc_grouping(raw: Any, listed: list[dict]) -> dict:
+def _erc_sheet_check(path: Path, raw: Any, listed: list[dict]) -> tuple[dict, dict | None]:
+    """Issue 460: which sheet holds each finding's item (``erc_sheets``). Returns the tool-level summary and the
+    resolution, or None for the resolution when the check could not run: the list is then left as kicad-cli
+    reported it and the summary says why. Never raises, never hides the flat list."""
+    findings, reason = erc_groups.misalignment(raw, listed)
+    if findings is None:
+        return {"status": "unavailable", "reason": reason}, None
     try:
-        return erc_groups.grouping_for(raw, listed)
+        resolution = erc_sheets.resolve(sheet_tree.walk(path), raw)
+    except Exception as exc:  # noqa: BLE001 - a failed check leaves kicad-cli's sheets, stated as unavailable
+        return {"status": "unavailable", "reason": f"the sheet check failed: {exc}"}, None
+    return erc_sheets.summary(resolution), (resolution if resolution["status"] == "ok" else None)
+
+
+def _erc_grouping(raw: Any, listed: list[dict], sheets: list[str] | None = None) -> dict:
+    try:
+        return erc_groups.grouping_for(raw, listed, sheets)
     except Exception as exc:  # noqa: BLE001 - a grouping failure never hides the flat list
         return erc_groups.unavailable(f"grouping failed: {exc}", len(listed))
 
@@ -704,6 +718,15 @@ def build(mcp: MCPServer) -> list[str]:
         sheet, read from the item text "<word> <reference> <word> <pin> [type, style]"). A group says what
         the findings share, not that fixing one fixes the others. If the raw report does not line up with
         the list, grouping.status is "unavailable" with a reason, `groups` is empty and every finding is listed in ungrouped_indexes.
+
+        Sheet of a finding (issue 460): kicad-cli files the findings of several checks (library symbol, footprint link and
+        filter, off-grid and others, and the label findings of the connection graph) under the root sheet whatever sheet holds
+        the item. Each finding's `sheet` is therefore checked against the sheet files of the project: where the item is in a sheet
+        file used once, `sheet` is that sheet and `sheet_reported` keeps kicad-cli's; where the file is used more than once,
+        `sheet` stays as reported and `sheet_candidates` lists the uses (none is picked); where the item is not found, `sheet`
+        stays as reported. A corrected or doubtful finding carries `sheet_status` (remapped, ambiguous, unresolved) and
+        `sheet_note`; `sheet_check` gives status and the counts (unavailable with a reason when it could not run). The groups
+        use the corrected sheet.
         """
         path = Path(sch_path)
         if not path.is_file():
@@ -719,7 +742,14 @@ def build(mcp: MCPServer) -> list[str]:
         except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
             return _incomplete(f"ERC could not complete: {exc}")
         out = {"status": "complete", **_to_jsonable(report)}
-        grouping = _erc_grouping(raw, out["violations"])
+        check, resolution = _erc_sheet_check(path, raw, out["violations"])
+        corrected = None
+        if resolution is not None:
+            corrected = [r["sheet"] if r else v.get("sheet", "") for (_s, _f, r), v in zip(resolution["entries"], out["violations"], strict=True)]
+        grouping = _erc_grouping(raw, out["violations"], corrected)
+        if resolution is not None:
+            erc_sheets.annotate(out["violations"], resolution)
+        out["sheet_check"] = check
         out["groups"] = grouping.pop("groups")
         out["grouping"] = grouping
         return out

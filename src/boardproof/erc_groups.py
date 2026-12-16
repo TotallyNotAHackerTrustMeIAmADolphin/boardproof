@@ -198,20 +198,36 @@ def group_findings(findings: list[dict]) -> dict:
     }
 
 
-def grouping_for(raw: Any, listed: list[dict]) -> dict:
-    """Grouping of the raw document, refused (no groups) unless it lines up with the listed violations.
+def misalignment(raw: Any, listed: list[dict]) -> tuple[list[dict] | None, str]:
+    """The raw findings and "" when they line up with the listed violations, else (None, reason).
 
     `listed` is the flat list the tool returns (dicts with type_str, description, sheet). A mismatch in
-    count, type, description or sheet at any index means the indexes would point at the wrong finding.
+    count, type, description or sheet at any index means an index would point at the wrong finding.
     """
     findings = flatten(raw)
     if findings is None:
-        return unavailable("the raw ERC report could not be read", len(listed))
+        return None, "the raw ERC report could not be read"
     if len(findings) != len(listed):
-        return unavailable(f"the raw report holds {len(findings)} findings, the list {len(listed)}", len(listed))
+        return None, f"the raw report holds {len(findings)} findings, the list {len(listed)}"
     for i, (f, v) in enumerate(zip(findings, listed, strict=True)):
         if (f["type"], f["description"], f["sheet"]) != (v.get("type_str"), v.get("description"), v.get("sheet")):
-            return unavailable(f"finding {i} of the raw report is not finding {i} of the list", len(listed))
+            return None, f"finding {i} of the raw report is not finding {i} of the list"
+    return findings, ""
+
+
+def grouping_for(raw: Any, listed: list[dict], sheets: list[str] | None = None) -> dict:
+    """Grouping of the raw document, refused (no groups) unless it lines up with the listed violations.
+
+    `sheets`, when given, is the sheet of each finding after the correction of erc_sheets (issue 460): the
+    rules then see the sheet the item is on instead of the one kicad-cli reported. The alignment check
+    always compares against what kicad-cli reported.
+    """
+    findings, reason = misalignment(raw, listed)
+    if findings is None:
+        return unavailable(reason, len(listed))
+    if sheets is not None and len(sheets) == len(findings):
+        for f, sheet in zip(findings, sheets, strict=True):
+            f["sheet"] = sheet
     return group_findings(findings)
 
 

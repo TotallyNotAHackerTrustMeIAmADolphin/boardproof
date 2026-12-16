@@ -75,14 +75,24 @@ def test_result_is_grouped_per_sheet_and_equals_the_reference_engines(result, re
     assert [s["sheet"] for s in result["sheets"]] == ["demo.kicad_sch", "connectors.kicad_sch", "mcu.kicad_sch", "clean.kicad_sch"]
     by_path = {"demo.kicad_sch": "/", "connectors.kicad_sch": "/Connectors/", "mcu.kicad_sch": "/MCU/", "clean.kicad_sch": "/Clean/"}
     ref_erc = {e["path"]: e["violations"] for e in reference["erc"]["sheets"]}
+    # issue 460: kicad-cli files the findings of checks that name no sheet (here the library findings of the symbols of the
+    # sub-sheets) under "/"; check_project lists them under the sheet file that holds the item, `sheet_reported` keeping kicad-cli's
+    moved = [v for e in result["sheets"] for v in e["erc"]["violations"] if "sheet_reported" in v]
+    assert moved and all(v["sheet_status"] == "remapped" and v["sheet_reported"] == "/" for v in moved)
     for entry in result["sheets"]:
-        expected = ref_erc[by_path[entry["sheet"]]]
-        assert entry["erc"]["count"] == len(expected) and entry["erc"]["reported"] is True
-        assert Counter((v["type"], v["severity"]) for v in entry["erc"]["violations"]) == Counter((v["type"], v["severity"]) for v in expected)
-        assert {v["sheet_path"] for v in entry["erc"]["violations"]} <= {by_path[entry["sheet"]]}
-    assert _sheet(result, "clean.kicad_sch")["erc"]["count"] == 0
-    # the case is not trivial: two sheets have findings, two have none
-    assert {s["sheet"] for s in result["sheets"] if s["erc"]["count"]} == {"demo.kicad_sch", "mcu.kicad_sch"}
+        path = by_path[entry["sheet"]]
+        expected = ref_erc[path]
+        kept = [v for v in entry["erc"]["violations"] if "sheet_reported" not in v]
+        left = [v for v in moved if v["sheet_reported"] == path]
+        assert entry["erc"]["reported"] is True
+        assert Counter((v["type"], v["severity"]) for v in kept + left) == Counter((v["type"], v["severity"]) for v in expected)
+        assert {v["sheet_path"] for v in entry["erc"]["violations"]} <= {path}
+    # kicad-cli lists nothing under "/Clean/"; the one finding of that sheet is a remapped one (measured: a symbol library finding)
+    clean = _sheet(result, "clean.kicad_sch")["erc"]
+    assert clean["count"] > 0
+    assert [v["sheet_status"] for v in clean["violations"]] == ["remapped"] * clean["count"]
+    assert not ref_erc["/Clean/"]
+    assert {s["sheet"] for s in result["sheets"] if s["erc"]["count"]} >= {"demo.kicad_sch", "mcu.kicad_sch"}
     conn = reference["connectivity"]
     pins = {(p["reference"], p["pin_number"]): ("" if s["sheet"] == "demo.kicad_sch" else s["sheet"]) for s in result["sheets"] for p in s["connectivity"]["unconnected_pins"]}
     assert pins == {(p["reference"], p["pin_number"]): p["sheet"] for p in conn["unconnected_pins"]}
@@ -355,8 +365,13 @@ def test_a_sheet_file_used_twice_counts_the_violations_of_every_use(project, tmp
     res = _base._tools()["check_project"](str(root), checks=["erc"])
     entry = _sheet(res, "mcu.kicad_sch")
     assert entry["uses"] == 2
-    assert entry["erc"]["count"] == len(by_path["/MCU/"]) + len(by_path["/MCU2/"]) and entry["erc"]["reported"] is True
-    assert Counter(v["sheet_path"] for v in entry["erc"]["violations"]) == Counter({p: len(by_path[p]) for p in ("/MCU/", "/MCU2/") if by_path[p]})
+    # issue 460: findings kicad-cli filed under "/" whose item is in mcu.kicad_sch (used twice: not knowable which use) are
+    # listed under that file as ambiguous, sheet_path as reported
+    from_root = [v for v in entry["erc"]["violations"] if v.get("sheet_status") == "ambiguous"]
+    assert all(v["sheet_path"] == "/" and v["sheet_candidates"] == ["/MCU/", "/MCU2/"] for v in from_root)
+    assert entry["erc"]["count"] == len(by_path["/MCU/"]) + len(by_path["/MCU2/"]) + len(from_root) and entry["erc"]["reported"] is True
+    own = [v for v in entry["erc"]["violations"] if "sheet_status" not in v]
+    assert Counter(v["sheet_path"] for v in own) == Counter({p: len(by_path[p]) for p in ("/MCU/", "/MCU2/") if by_path[p]})
     assert res["totals"]["erc_violations"] == sum(len(e["violations"]) for e in direct["sheets"])
     assert res["totals"]["erc_by_severity"] == dict(sorted(Counter(v["severity"] for e in direct["sheets"] for v in e["violations"]).items()))
 

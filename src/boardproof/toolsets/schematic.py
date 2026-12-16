@@ -4797,7 +4797,12 @@ def build(mcp: MCPServer) -> list[str]:
         The result: sheets, one entry per sheet file with uses (how often a parent uses it), connectivity
         (unconnected_pins, no_connect_pins, connection_issues, missing_from_netlist, each with its count) and
         erc (violations, each with its sheet_path such as "/Connectors/" and the KiCad severity and type, count and
-        by_severity; a sheet file used twice lists the violations of every use, as KiCad reports them);
+        by_severity; a sheet file used twice lists the violations of every use, as KiCad reports them; kicad-cli files the findings of several
+        checks (library symbol, footprint link, footprint filter, off-grid and others) under the root sheet whatever sheet holds the
+        item, so each finding is listed under the sheet file that holds its item, read from the sheet files: sheet_status "remapped"
+        (sheet_path is then the corrected use and sheet_reported kicad-cli's), "ambiguous" (the file is used more than once, sheet_path stays
+        as reported, sheet_candidates lists the uses, none is picked) or "unresolved" (item not found, kept where kicad-cli filed it), each
+        with a sheet_note; erc_sheet_check counts them);
         totals (sheets, unconnected_pins, no_connect_pins, connection_issues, missing_from_netlist,
         erc_violations, erc_by_severity); root and unreferenced_sheets. Totals and every count are always the full numbers. Without detail (the default) a status ok answer cuts, per sheet, unconnected_pins, connection_issues, missing_from_netlist and the non-error ERC violations to the first 20 (name_truncated: true says so), counts no_connect_pins only (no_connect_count), and never cuts an error-severity violation; detail=true lists every item. A status incomplete answer is never cut.
 
