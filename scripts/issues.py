@@ -1,4 +1,8 @@
-"""Tickets as GitHub issues: a thin, checked wrapper around the `gh` CLI (docs/WORKFLOW.md).
+"""Tickets as GitHub issues: a thin, checked wrapper around the GitHub REST API (docs/WORKFLOW.md).
+
+Every call goes through `gh api` (REST, `repos/OWNER/NAME/...`), never through the `gh issue` or
+`gh label` porcelain: the porcelain uses GraphQL, which Claude cloud sessions refuse. Request bodies
+travel as JSON on stdin (`gh api --input -`), never as command-line values.
 
     python scripts/issues.py [--repo OWNER/NAME] [--no-identity-check] <command> ...
 
@@ -21,9 +25,9 @@ writing command (create, comment, close, create-batch) then refuses with exit 2,
 flag --no-identity-check or BOARDPROOF_ALLOW_UNCHECKED=1 is given; the run then prints a loud
 WARNING on stderr and on stdout, and the built-in patterns still apply.
 The repository must be named by --repo or BOARDPROOF_REPO; without one every command refuses with
-exit 2 (gh would otherwise take the repository of the current directory, which may be an archive).
+exit 2 (the repository is never guessed from the current directory, which may be an archive).
 
-Exit codes: 0 done; 1 gh failed; 2 refused (a hit, a bad input, an unreadable pattern file);
+Exit codes: 0 done; 1 the GitHub request failed; 2 refused (a hit, a bad input, an unreadable pattern file);
 3 `gh` or the repository is not reachable (said plainly; nothing was sent).
 
 `create-batch` first checks that every label it uses exists in the repository (run
@@ -45,9 +49,11 @@ import re
 import shutil
 import subprocess
 import sys
+import urllib.parse
 from pathlib import Path
 
 EXIT_OK, EXIT_GH_FAILED, EXIT_REFUSED, EXIT_UNREACHABLE = 0, 1, 2, 3
+LIST_LIMIT = 200
 
 LABELS: list[tuple[str, str, str]] = [
     ("map", "5319e7", "A map: one issue with a task list of its tickets"),
@@ -112,34 +118,83 @@ def check_text(label: str, text: str) -> None:
         raise Refused("refused, not publishable (nothing was sent):\n  " + "\n  ".join(found))
 
 
+_REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+
+
 class Gh:
+    """The REST client: every request is `gh api -X METHOD repos/OWNER/NAME/<path> [--input -]`."""
+
     def __init__(self, repo: str | None):
         self.repo = repo
         self.exe = shutil.which("gh")
 
-    def run(self, args: list[str], stdin: str | None = None, scoped: bool = True):
+    def api(self, method: str, path: str, payload: dict | None = None):
+        """Send one request; `path` is relative to the repository (`issues/3`, `labels?page=2`)."""
         if self.exe is None:
             raise Unreachable("the `gh` CLI was not found on PATH")
-        argv = [self.exe, *args]
-        if scoped and self.repo:
-            argv += ["--repo", self.repo]
+        self.require_repo()
+        argv = [self.exe, "api", "-X", method, "-H", "Accept: application/vnd.github+json",
+                f"repos/{self.repo}" + (f"/{path}" if path else "")]
+        stdin = None
+        if payload is not None:
+            argv += ["--input", "-"]
+            stdin = json.dumps(payload, ensure_ascii=False)
         return subprocess.run(argv, input=stdin, capture_output=True, text=True, encoding="utf-8")
 
     def require_repo(self) -> None:
         if not self.repo:
             raise Refused("refused: no repository named. Pass --repo OWNER/NAME or set "
-                          "BOARDPROOF_REPO (gh would otherwise use the repository of the current "
+                          "BOARDPROOF_REPO (the repository is never guessed from the current "
                           "directory, which may be the wrong one). Nothing was sent.")
+        if not _REPO.fullmatch(self.repo) or {".", ".."} & set(self.repo.split("/")):
+            raise Refused(f"refused: the repository must look like OWNER/NAME, not {self.repo!r}. "
+                          "Nothing was sent.")
 
     def preflight(self) -> None:
         self.require_repo()
         if self.exe is None:
             raise Unreachable("the `gh` CLI was not found on PATH")
-        args = ["repo", "view"] + ([self.repo] if self.repo else []) + ["--json", "name"]
-        done = self.run(args, scoped=False)
+        done = self.api("GET", "")
         if done.returncode != 0:
             reason = (done.stderr or "").strip().splitlines()[:1]
             raise Unreachable("the repository is not reachable" + (f" ({reason[0]})" if reason else ""))
+
+
+def _json(done):
+    """The parsed response body, or None when it is not JSON."""
+    try:
+        return json.loads(done.stdout or "")
+    except ValueError:
+        return None
+
+
+def _fail(done) -> int:
+    sys.stderr.write(done.stderr or "")
+    return EXIT_GH_FAILED
+
+
+def _pages(gh: Gh, path: str, limit: int | None = None, keep=None) -> list:
+    """GET every page of a list endpoint (`per_page=100&page=N`, never `--paginate`).
+
+    `keep` filters each page; `limit` stops once that many kept items are in hand."""
+    items: list = []
+    page = 1
+    while True:
+        sep = "&" if "?" in path else "?"
+        done = gh.api("GET", f"{path}{sep}per_page=100&page={page}")
+        data = _json(done) if done.returncode == 0 else None
+        if not isinstance(data, list):
+            raise GhFailed(done)
+        items.extend(data if keep is None else [i for i in data if keep(i)])
+        if len(data) < 100 or (limit is not None and len(items) >= limit):
+            return items
+        page += 1
+
+
+class GhFailed(Exception):
+    def __init__(self, done):
+        super().__init__("gh failed")
+        self.done = done
 
 
 def _read(path: str) -> str:
@@ -149,29 +204,25 @@ def _read(path: str) -> str:
         raise Refused(f"cannot read {path}: {type(exc).__name__}") from exc
 
 
-def _emit(done) -> int:
-    if done.stdout:
-        sys.stdout.write(done.stdout)
-    if done.returncode != 0:
-        sys.stderr.write(done.stderr or "")
-        return EXIT_GH_FAILED
-    return EXIT_OK
-
-
 def _body_with_blocked(body: str, blocked: list[str]) -> str:
     lines = [f"Blocked by #{str(n).lstrip('#')}" for n in blocked]
     return body.rstrip("\n") + ("\n\n" + "\n".join(lines) if lines else "") + "\n"
 
 
 def _create(gh: Gh, title: str, body: str, labels: list[str], blocked: list[str]) -> tuple[int, int | None]:
-    full = _body_with_blocked(body, blocked)
-    args = ["issue", "create", "--title", title, "--body-file", "-"]
-    for label in labels:
-        args += ["--label", label]
-    done = gh.run(args, stdin=full)
-    code = _emit(done)
-    match = re.search(r"/issues/(\d+)", done.stdout or "")
-    return code, int(match.group(1)) if match else None
+    payload = {"title": title, "body": _body_with_blocked(body, blocked)}
+    if labels:
+        payload["labels"] = labels
+    done = gh.api("POST", "issues", payload)
+    if done.returncode != 0:
+        return _fail(done), None
+    data = _json(done)
+    number = data.get("number") if isinstance(data, dict) else None
+    if not isinstance(number, int):
+        sys.stderr.write("GitHub answered without an issue number\n")
+        return EXIT_GH_FAILED, None
+    print(data.get("html_url") or f"issue #{number}")
+    return EXIT_OK, number
 
 
 def _start_write(gh: Gh) -> None:
@@ -198,7 +249,33 @@ def cmd_create(gh: Gh, a) -> int:
     for label in a.label:
         check_text("label", label)
     gh.preflight()
+    if a.label:
+        missing = sorted(set(a.label) - _existing_labels(gh))
+        if missing:
+            raise Refused("refused: labels missing in the repository: " + ", ".join(missing)
+                          + ". Run `label-sync` first. Nothing was sent.")
     return _create(gh, a.title, body, a.label, a.blocked_by)[0]
+
+
+def _post_comment(gh: Gh, number: int, body: str) -> int:
+    done = gh.api("POST", f"issues/{number}/comments", {"body": body})
+    if done.returncode != 0:
+        return _fail(done)
+    data = _json(done)
+    print((data.get("html_url") if isinstance(data, dict) else None) or f"comment on #{number}")
+    return EXIT_OK
+
+
+def _is_issue(gh: Gh, number: int) -> int:
+    """EXIT_OK when `number` is an issue; else say why and return the exit code (nothing written)."""
+    done = gh.api("GET", f"issues/{number}")
+    issue = _json(done) if done.returncode == 0 else None
+    if not isinstance(issue, dict):
+        return _fail(done)
+    if "pull_request" in issue:
+        print(f"#{number} is a pull request, not an issue.", file=sys.stderr)
+        return EXIT_GH_FAILED
+    return EXIT_OK
 
 
 def cmd_comment(gh: Gh, a) -> int:
@@ -206,49 +283,86 @@ def cmd_comment(gh: Gh, a) -> int:
     body = _read(a.body_file)
     check_text("comment", body)
     gh.preflight()
-    return _emit(gh.run(["issue", "comment", str(a.number), "--body-file", "-"], stdin=body))
+    code = _is_issue(gh, a.number)
+    if code != EXIT_OK:
+        return code
+    return _post_comment(gh, a.number, body)
 
 
 def cmd_close(gh: Gh, a) -> int:
     _start_write(gh)
-    args = ["issue", "close", str(a.number)]
+    text = None
     if a.comment_file:
         text = _read(a.comment_file)
         check_text("comment", text)
-        args += ["--comment", text]
     gh.preflight()
-    return _emit(gh.run(args))
+    code = _is_issue(gh, a.number)
+    if code != EXIT_OK:
+        return code
+    if text is not None:
+        code = _post_comment(gh, a.number, text)
+        if code != EXIT_OK:
+            return code
+    done = gh.api("PATCH", f"issues/{a.number}", {"state": "closed", "state_reason": "completed"})
+    if done.returncode != 0:
+        return _fail(done)
+    print(f"closed #{a.number}")
+    return EXIT_OK
 
 
 def cmd_list(gh: Gh, a) -> int:
     gh.preflight()
-    args = ["issue", "list", "--state", a.state, "--limit", "200",
-            "--json", "number,title,state,labels"]
+    query = f"issues?state={a.state}"
     if a.label:
-        args += ["--label", a.label]
-    done = gh.run(args)
-    if done.returncode != 0:
-        sys.stderr.write(done.stderr or "")
-        return EXIT_GH_FAILED
-    for item in json.loads(done.stdout or "[]"):
+        query += "&labels=" + urllib.parse.quote(a.label, safe="")
+    try:
+        # The issues endpoint also returns pull requests; they carry a "pull_request" key.
+        items = _pages(gh, query, limit=LIST_LIMIT, keep=lambda i: "pull_request" not in i)[:LIST_LIMIT]
+    except GhFailed as exc:
+        return _fail(exc.done)
+    for item in items:
         names = ",".join(label["name"] for label in item.get("labels", []))
-        print(f"#{item['number']}\t{item['state'].lower()}\t{names}\t{item['title']}")
+        print(f"#{item['number']}\t{str(item['state']).lower()}\t{names}\t{item['title']}")
     return EXIT_OK
 
 
 def cmd_show(gh: Gh, a) -> int:
     gh.preflight()
-    return _emit(gh.run(["issue", "view", str(a.number), "--comments"]))
+    done = gh.api("GET", f"issues/{a.number}")
+    issue = _json(done) if done.returncode == 0 else None
+    if not isinstance(issue, dict):
+        return _fail(done)
+    if "pull_request" in issue:
+        print(f"#{a.number} is a pull request, not an issue.", file=sys.stderr)
+        return EXIT_GH_FAILED
+    try:
+        comments = _pages(gh, f"issues/{a.number}/comments")
+    except GhFailed as exc:
+        return _fail(exc.done)
+    labels = ", ".join(label["name"] for label in issue.get("labels", []))
+    print(f"#{issue['number']} {issue['title']}")
+    print(f"state: {str(issue['state']).lower()}")
+    print(f"labels: {labels}")
+    print(f"url: {issue.get('html_url', '')}")
+    print()
+    print((issue.get("body") or "").rstrip("\n"))
+    for n, comment in enumerate(comments, start=1):
+        who = (comment.get("user") or {}).get("login", "?")
+        print()
+        print(f"--- comment {n} of {len(comments)} by {who} at {comment.get('created_at', '')} ---")
+        print((comment.get("body") or "").rstrip("\n"))
+    return EXIT_OK
 
 
 def cmd_label_sync(gh: Gh, a) -> int:
     gh.preflight()
     for name, color, description in LABELS:
-        done = gh.run(["label", "create", name, "--color", color,
-                       "--description", description, "--force"])
+        payload = {"color": color, "description": description}
+        done = gh.api("PATCH", "labels/" + urllib.parse.quote(name, safe=""), payload)
+        if done.returncode != 0 and "(HTTP 404)" in (done.stderr or ""):
+            done = gh.api("POST", "labels", {"name": name, **payload})
         if done.returncode != 0:
-            sys.stderr.write(done.stderr or "")
-            return EXIT_GH_FAILED
+            return _fail(done)
         print(f"label {name}")
     return EXIT_OK
 
@@ -314,11 +428,12 @@ def plan_batch(directory: Path) -> list[dict]:
 
 
 def _existing_labels(gh: Gh) -> set[str]:
-    done = gh.run(["label", "list", "--limit", "200", "--json", "name"])
-    if done.returncode != 0:
-        sys.stderr.write(done.stderr or "")
-        raise Refused("refused: the labels of the repository could not be listed. Nothing was sent.")
-    return {item["name"] for item in json.loads(done.stdout or "[]")}
+    try:
+        return {item["name"] for item in _pages(gh, "labels")}
+    except GhFailed as exc:
+        sys.stderr.write(exc.done.stderr or "")
+        raise Refused("refused: the labels of the repository could not be listed. "
+                      "Nothing was sent.") from exc
 
 
 def cmd_create_batch(gh: Gh, a) -> int:

@@ -1,7 +1,8 @@
-"""Publish-prep ticket 03a, part C: `scripts/issues.py`, the helper that wraps the `gh` CLI.
+"""Publish-prep ticket 03a, part C: `scripts/issues.py`, the helper that wraps the GitHub REST API.
 
 No test touches GitHub: a fake `gh` (a small Python script placed first on PATH in a tmp dir)
-records its argv and stdin and returns canned output. Planted values are assembled at run time from
+understands only `gh api -X METHOD <path> [--input -]`, records method, path and the JSON body,
+and returns canned REST responses. Any other gh subcommand (the GraphQL porcelain) fails the test. Planted values are assembled at run time from
 fragments, so this file holds no complete home path and no real name.
 """
 
@@ -30,26 +31,81 @@ import json, os, sys
 state = os.environ["FAKE_GH_DIR"]
 argv = sys.argv[1:]
 stdin = "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.read()
+if argv[:1] != ["api"]:
+    sys.stderr.write("fake gh: only `gh api` is allowed, got %r\n" % argv)
+    sys.exit(9)
+method = argv[argv.index("-X") + 1]
+path = argv[-1] if "--input" not in argv else argv[-3]
+payload = json.loads(stdin) if "--input" in argv else None
+assert "--input" not in argv or argv[argv.index("--input") + 1] == "-"
 with open(os.path.join(state, "calls.jsonl"), "a", encoding="utf-8") as fh:
-    fh.write(json.dumps({"argv": argv, "stdin": stdin}) + "\n")
-if argv[:2] == ["repo", "view"]:
+    fh.write(json.dumps({"argv": argv, "method": method, "path": path, "payload": payload}) + "\n")
+root = "repos/example/repo"
+assert path == root or path.startswith(root + "/") or path.startswith(root + "?"), path
+rest, _, query = path[len(root):].lstrip("/").partition("?")
+q = dict(p.split("=", 1) for p in query.split("&") if p)
+page, per = int(q.get("page", 1)), int(q.get("per_page", 30))
+fail = os.environ.get("FAKE_GH_FAIL")
+if fail and fail in (method + " " + rest):
+    sys.stderr.write(os.environ.get("FAKE_GH_FAIL_TEXT", "HTTP 500: boom") + "\n")
+    sys.exit(1)
+
+def paged(items):
+    print(json.dumps(items[(page - 1) * per: page * per]))
+
+if rest == "":
     if os.environ.get("FAKE_GH_REPO_DOWN"):
-        sys.stderr.write("GraphQL: Could not resolve to a Repository\n")
+        sys.stderr.write("gh: Not Found (HTTP 404)\n")
         sys.exit(1)
     print("{}")
-elif argv[:2] == ["issue", "create"]:
+elif method == "POST" and rest == "issues" and "FAKE_GH_POST_ISSUES" in os.environ:
+    print(os.environ["FAKE_GH_POST_ISSUES"])
+elif method == "POST" and rest == "issues":
     counter = os.path.join(state, "counter")
     n = int(open(counter).read()) + 1 if os.path.exists(counter) else 1
     open(counter, "w").write(str(n))
-    print("https://github.com/example/repo/issues/%d" % n)
-elif argv[:2] == ["label", "list"]:
-    print(os.environ.get("FAKE_GH_LABELS") or json.dumps(
-        [{"name": n} for n in "map build research decision task critical parked needs-owner".split()]))
-elif argv[:2] == ["issue", "view"]:
-    print("CANNED VIEW " + argv[2])
-elif argv[:2] == ["issue", "list"]:
-    print(json.dumps([{"number": 7, "title": "T7", "state": "OPEN",
-                       "labels": [{"name": "build"}]}]))
+    print(json.dumps({"number": n, "html_url": "https://github.com/example/repo/issues/%d" % n}))
+elif method == "POST" and rest.endswith("/comments"):
+    print(json.dumps({"html_url": "https://github.com/example/repo/issues/1#c1"}))
+elif method == "PATCH" and rest.startswith("issues/"):
+    print(json.dumps({"state": "closed"}))
+elif rest == "labels" and method == "GET":
+    names = os.environ.get("FAKE_GH_LABELS") or json.dumps(
+        [{"name": n} for n in "map build research decision task critical parked needs-owner".split()])
+    if "FAKE_GH_LABELS_RAW" in os.environ:
+        print(os.environ["FAKE_GH_LABELS_RAW"])
+    else:
+        paged(json.loads(names))
+elif rest.startswith("labels/") and method == "PATCH":
+    if os.environ.get("FAKE_GH_LABELS_NEW"):
+        sys.stderr.write("gh: Not Found (HTTP 404)\n")
+        sys.exit(1)
+    print("{}")
+elif rest == "labels" and method == "POST":
+    print("{}")
+elif rest == "issues" and method == "GET" and "FAKE_GH_LIST_RAW" in os.environ:
+    print(os.environ["FAKE_GH_LIST_RAW"])
+elif rest == "issues" and method == "GET":
+    total = int(os.environ.get("FAKE_GH_LIST_COUNT", "1"))
+    items = [{"number": i, "title": "T%d" % i, "state": "open", "labels": [{"name": "build"}]}
+             for i in range(1, total + 1)]
+    items.insert(1 if total > 1 else 0, {"number": 900, "title": "A PR", "state": "open",
+                 "labels": [], "pull_request": {"url": "x"}})
+    paged(items)
+elif rest.startswith("issues/") and rest.endswith("/comments") and method == "GET":
+    total = int(os.environ.get("FAKE_GH_COMMENTS", "2"))
+    paged([{"user": {"login": "u%d" % i}, "created_at": "2026-12-16T00:00:%02dZ" % (i % 60),
+            "body": "comment body %d" % i} for i in range(1, total + 1)])
+elif rest.startswith("issues/") and method == "GET":
+    number = int(rest.split("/")[1])
+    extra = {"pull_request": {"url": "x"}} if number == 900 else {}
+    print(json.dumps({**extra, "number": number, "title": "Canned title", "state": "open",
+                      "html_url": "https://github.com/example/repo/issues/12",
+                      "labels": [{"name": "build"}, {"name": "critical"}],
+                      "body": "Canned body \u00e4 line\nsecond line\n"}))
+else:
+    sys.stderr.write("fake gh: unhandled %s %s\n" % (method, path))
+    sys.exit(9)
 '''
 
 
@@ -70,7 +126,10 @@ def fake_gh(tmp_path, monkeypatch):
         gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
     monkeypatch.setenv("FAKE_GH_DIR", str(state))
-    monkeypatch.delenv("FAKE_GH_REPO_DOWN", raising=False)
+    for name in ("FAKE_GH_REPO_DOWN", "FAKE_GH_FAIL", "FAKE_GH_LABELS", "FAKE_GH_LABELS_NEW",
+                 "FAKE_GH_LIST_COUNT", "FAKE_GH_COMMENTS", "FAKE_GH_FAIL_TEXT", "FAKE_GH_POST_ISSUES",
+                 "FAKE_GH_LABELS_RAW", "FAKE_GH_LIST_RAW"):
+        monkeypatch.delenv(name, raising=False)
     forbidden = tmp_path / "default-forbidden.txt"
     forbidden.write_text("NoSuchNameAnywhere" + "Zz\n", encoding="utf-8")
     monkeypatch.setenv("BOARDPROOF_FORBIDDEN_FILE", str(forbidden))
@@ -98,7 +157,12 @@ def _forbidden(tmp_path, monkeypatch):
 
 
 def _writes(calls):
-    return [c for c in calls() if c["argv"][:2] not in (["repo", "view"],)]
+    """Every request that is not a read."""
+    return [c for c in calls() if c["method"] != "GET"]
+
+
+def _pick(calls, method, path):
+    return [c for c in calls() if c["method"] == method and c["path"] == f"repos/example/repo/{path}"]
 
 
 def test_create_sends_title_labels_body_and_blocked_by(fake_gh, tmp_path, capsys):
@@ -107,44 +171,152 @@ def test_create_sends_title_labels_body_and_blocked_by(fake_gh, tmp_path, capsys
                         "--label", "build", "--label", "critical",
                         "--blocked-by", "3", "--blocked-by", "5"])
     assert code == 0
-    create = [c for c in fake_gh() if c["argv"][:2] == ["issue", "create"]]
+    create = _pick(fake_gh, "POST", "issues")
     assert len(create) == 1
-    argv = create[0]["argv"]
-    assert argv[argv.index("--title") + 1] == "Do the thing"
-    labels = [argv[i + 1] for i, a in enumerate(argv) if a == "--label"]
-    assert labels == ["build", "critical"]
-    assert "Question and acceptance list." in create[0]["stdin"]
-    assert "Blocked by #3" in create[0]["stdin"]
-    assert "Blocked by #5" in create[0]["stdin"]
+    sent = create[0]["payload"]
+    assert sent["title"] == "Do the thing"
+    assert sent["labels"] == ["build", "critical"]
+    assert "Question and acceptance list." in sent["body"]
+    assert "Blocked by #3" in sent["body"] and "Blocked by #5" in sent["body"]
     assert "/issues/1" in capsys.readouterr().out
 
 
-def test_comment_close_list_show(fake_gh, tmp_path, capsys):
+def test_every_request_is_a_rest_call_through_gh_api(fake_gh, tmp_path):
+    body = _write(tmp_path, "b.md", "x\n")
+    assert issues.main(["create", "--title", "t", "--body-file", str(body), "--label", "build"]) == 0
+    assert issues.main(["comment", "3", "--body-file", str(body)]) == 0
+    assert issues.main(["close", "3"]) == 0
+    assert issues.main(["list"]) == 0
+    assert issues.main(["show", "3"]) == 0
+    assert issues.main(["label-sync"]) == 0
+    assert fake_gh()
+    for c in fake_gh():
+        assert c["argv"][0] == "api" and c["path"].startswith("repos/example/repo")
+        assert "graphql" not in " ".join(c["argv"]).lower()
+        # a body never rides on the command line
+        assert "--field" not in c["argv"] and "-f" not in c["argv"] and "-F" not in c["argv"]
+        if c["payload"] is not None:
+            assert c["argv"][-2:] == ["--input", "-"] or c["argv"][-3:-1] == ["--input", "-"]
+
+
+def test_special_characters_and_long_bodies_arrive_intact(fake_gh, tmp_path):
+    text = "q: \"quoted\" \\ back ' tick `code` \u00e4\u00f6 \U0001f600\n" + ("long line " * 5000) + "\n- [ ] x\n"
+    body = _write(tmp_path, "b.md", text)
+    assert issues.main(["create", "--title", "Tit\"le \u00e4", "--body-file", str(body)]) == 0
+    sent = _pick(fake_gh, "POST", "issues")[0]["payload"]
+    assert sent["body"] == text and sent["title"] == "Tit\"le \u00e4"
+
+
+def test_comment_posts_json_body(fake_gh, tmp_path):
     body = _write(tmp_path, "c.md", "Answer: done at sha abc1234.\n")
     assert issues.main(["comment", "12", "--body-file", str(body)]) == 0
+    sent = _pick(fake_gh, "POST", "issues/12/comments")
+    assert [c["payload"] for c in sent] == [{"body": "Answer: done at sha abc1234.\n"}]
+
+
+def test_close_with_comment_comments_first_then_closes(fake_gh, tmp_path):
+    body = _write(tmp_path, "c.md", "Closing note.\n")
     assert issues.main(["close", "12", "--comment-file", str(body)]) == 0
+    assert [(c["method"], c["path"]) for c in _writes(fake_gh)] == [
+        ("POST", "repos/example/repo/issues/12/comments"), ("PATCH", "repos/example/repo/issues/12")]
+    assert _writes(fake_gh)[1]["payload"] == {"state": "closed", "state_reason": "completed"}
+
+
+def test_close_without_comment_only_patches(fake_gh):
     assert issues.main(["close", "13"]) == 0
-    assert issues.main(["list", "--label", "build", "--state", "open"]) == 0
-    assert "#7" in capsys.readouterr().out
+    assert [(c["method"], c["path"]) for c in _writes(fake_gh)] == [
+        ("PATCH", "repos/example/repo/issues/13")]
+
+
+def test_failed_comment_stops_close_and_exits_1(fake_gh, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("FAKE_GH_FAIL", "POST issues/12/comments")
+    body = _write(tmp_path, "c.md", "Closing note.\n")
+    assert issues.main(["close", "12", "--comment-file", str(body)]) == 1
+    assert "boom" in capsys.readouterr().err
+    assert _pick(fake_gh, "PATCH", "issues/12") == []
+
+
+def test_gh_failure_is_exit_1(fake_gh, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_GH_FAIL", "POST issues")
+    body = _write(tmp_path, "c.md", "x\n")
+    assert issues.main(["create", "--title", "t", "--body-file", str(body)]) == 1
+    monkeypatch.setenv("FAKE_GH_FAIL", "GET issues/5")
+    assert issues.main(["show", "5"]) == 1
+
+
+def test_list_filters_and_drops_pull_requests(fake_gh, capsys):
+    assert issues.main(["list", "--label", "build", "--state", "closed"]) == 0
+    out = capsys.readouterr().out
+    assert "#900" not in out and "A PR" not in out
+    assert "#1\topen\tbuild\tT1" in out
+    listing = next(c for c in fake_gh() if c["path"].startswith("repos/example/repo/issues?"))
+    assert "state=closed" in listing["path"] and "labels=build" in listing["path"]
+
+
+def test_list_label_is_url_encoded(fake_gh):
+    assert issues.main(["list", "--label", "needs owner&x=1"]) == 0
+    listing = next(c for c in fake_gh() if c["path"].startswith("repos/example/repo/issues?"))
+    assert "labels=needs%20owner%26x%3D1" in listing["path"]
+
+
+def test_list_pages_through_and_caps_at_200_non_pr_items(fake_gh, monkeypatch, capsys):
+    monkeypatch.setenv("FAKE_GH_LIST_COUNT", "250")
+    assert issues.main(["list"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 200 and "#900" not in "".join(lines)
+    pages = [c["path"] for c in fake_gh() if "/issues?" in c["path"]]
+    assert any("page=2" in p for p in pages) and all("per_page=100" in p for p in pages)
+
+
+def test_show_prints_issue_and_every_comment_across_pages(fake_gh, monkeypatch, capsys):
+    monkeypatch.setenv("FAKE_GH_COMMENTS", "230")
     assert issues.main(["show", "12"]) == 0
-    assert "CANNED VIEW 12" in capsys.readouterr().out
-    argvs = [c["argv"] for c in fake_gh()]
-    assert ["issue", "comment", "12", "--body-file", "-", "--repo", "example/repo"] in argvs
-    closes = [a for a in argvs if a[:2] == ["issue", "close"]]
-    assert closes[0][:3] == ["issue", "close", "12"] and "--comment" in closes[0]
-    assert closes[1] == ["issue", "close", "13", "--repo", "example/repo"]
-    listing = next(a for a in argvs if a[:2] == ["issue", "list"])
-    assert "--label" in listing and "build" in listing and "open" in listing
-    assert ["issue", "view", "12", "--comments", "--repo", "example/repo"] in argvs
+    out = capsys.readouterr().out
+    assert "#12 Canned title" in out and "state: open" in out and "labels: build, critical" in out
+    assert "Canned body \u00e4 line\nsecond line" in out
+    for i in (1, 100, 101, 230):
+        assert f"comment body {i}\n" in out + "\n"
+    assert out.count("--- comment ") == 230
+    paths = [c["path"] for c in fake_gh() if c["path"].endswith(tuple(f"page={n}" for n in (1, 2, 3)))
+             and "/comments?" in c["path"]]
+    assert len(paths) == 3 and all("per_page=100" in p for p in paths)
+    assert "--paginate" not in " ".join(" ".join(c["argv"]) for c in fake_gh())
 
 
-def test_label_sync_creates_every_label(fake_gh):
+def test_show_with_exactly_100_comments_asks_for_the_next_page(fake_gh, monkeypatch, capsys):
+    monkeypatch.setenv("FAKE_GH_COMMENTS", "100")
+    assert issues.main(["show", "12"]) == 0
+    assert capsys.readouterr().out.count("--- comment ") == 100
+    assert any("/comments?" in c["path"] and "page=2" in c["path"] for c in fake_gh())
+
+
+def test_show_with_no_comments(fake_gh, monkeypatch, capsys):
+    monkeypatch.setenv("FAKE_GH_COMMENTS", "0")
+    assert issues.main(["show", "12"]) == 0
+    assert "--- comment" not in capsys.readouterr().out
+
+
+def test_label_sync_updates_every_label(fake_gh):
     assert issues.main(["label-sync"]) == 0
-    created = [c["argv"][2] for c in fake_gh() if c["argv"][:2] == ["label", "create"]]
-    assert created == [name for name, _, _ in issues.LABELS]
+    patched = [c for c in fake_gh() if c["method"] == "PATCH"]
+    assert [c["path"].rsplit("/", 1)[1] for c in patched] == [name for name, _, _ in issues.LABELS]
     assert {"map", "build", "research", "decision", "task", "critical", "parked",
-            "needs-owner"} <= set(created)
-    assert all("--force" in c["argv"] for c in fake_gh() if c["argv"][:2] == ["label", "create"])
+            "needs-owner"} <= {c["path"].rsplit("/", 1)[1] for c in patched}
+    assert all(set(c["payload"]) == {"color", "description"} for c in patched)
+    assert [c for c in fake_gh() if c["method"] == "POST"] == []
+
+
+def test_label_sync_creates_a_label_that_does_not_exist_yet(fake_gh, monkeypatch):
+    monkeypatch.setenv("FAKE_GH_LABELS_NEW", "1")
+    assert issues.main(["label-sync"]) == 0
+    created = [c["payload"]["name"] for c in fake_gh() if c["method"] == "POST"]
+    assert created == [name for name, _, _ in issues.LABELS]
+
+
+def test_label_sync_stops_on_a_real_failure(fake_gh, monkeypatch):
+    monkeypatch.setenv("FAKE_GH_FAIL", "PATCH labels/build")
+    assert issues.main(["label-sync"]) == 1
+    assert [c for c in fake_gh() if c["method"] == "POST"] == []
 
 
 @pytest.mark.parametrize("where", ["title", "body", "comment", "close-comment"])
@@ -198,7 +370,7 @@ def test_unreachable_repository_is_said_plainly(fake_gh, tmp_path, monkeypatch, 
                  ["list"], ["label-sync"]):
         assert issues.main(argv) == 3
         assert "repository is not reachable" in capsys.readouterr().err
-    assert [c for c in fake_gh() if c["argv"][0] == "issue"] == []
+    assert [c for c in fake_gh() if c["path"] != "repos/example/repo"] == []
 
 
 def test_missing_gh_is_said_plainly(tmp_path, monkeypatch, capsys):
@@ -212,9 +384,16 @@ def test_repo_option_is_passed_on(fake_gh, monkeypatch):
     monkeypatch.delenv("BOARDPROOF_REPO")
     assert issues.main(["--repo", "example/repo", "show", "2"]) == 0
     calls = fake_gh()
-    assert calls[0]["argv"] == ["repo", "view", "example/repo", "--json", "name"]
-    for c in calls[1:]:
-        assert c["argv"][-2:] == ["--repo", "example/repo"], c
+    assert calls[0]["path"] == "repos/example/repo" and calls[0]["method"] == "GET"
+    assert all(c["path"].startswith("repos/example/repo") for c in calls)
+
+
+@pytest.mark.parametrize("bad", ["example", "a/b/c", "a b/c", "../x/y", "a/b?x=1", "/a/b"])
+def test_malformed_repo_is_refused_before_any_request(fake_gh, monkeypatch, capsys, bad):
+    monkeypatch.delenv("BOARDPROOF_REPO")
+    assert issues.main(["--repo", bad, "show", "2"]) == 2
+    assert "OWNER/NAME" in capsys.readouterr().err
+    assert fake_gh() == []
 
 
 BATCH_A = """Id: build-111
@@ -257,14 +436,14 @@ def _batch_dir(tmp_path):
 def test_create_batch_orders_by_dependency_and_rewrites_ids(fake_gh, tmp_path, capsys):
     d = _batch_dir(tmp_path)
     assert issues.main(["create-batch", str(d)]) == 0
-    creates = [c for c in fake_gh() if c["argv"][:2] == ["issue", "create"]]
-    titles = [c["argv"][c["argv"].index("--title") + 1] for c in creates]
+    creates = _pick(fake_gh, "POST", "issues")
+    titles = [c["payload"]["title"] for c in creates]
     assert titles == ["Base thing", "Pin the first thing", "Map of rung 1"]
-    assert "Blocked by #1" in creates[1]["stdin"]
-    assert "build-112" not in creates[1]["stdin"]
-    assert "- [ ] #2" in creates[2]["stdin"] and "- [ ] #1" in creates[2]["stdin"]
-    assert "#ref:" not in creates[2]["stdin"]
-    assert "After #1. Then (#2)." in creates[2]["stdin"]
+    assert "Blocked by #1" in creates[1]["payload"]["body"]
+    assert "build-112" not in creates[1]["payload"]["body"]
+    assert "- [ ] #2" in creates[2]["payload"]["body"] and "- [ ] #1" in creates[2]["payload"]["body"]
+    assert "#ref:" not in creates[2]["payload"]["body"]
+    assert "After #1. Then (#2)." in creates[2]["payload"]["body"]
     assert "build-111 -> #2" in capsys.readouterr().out
 
 
@@ -338,7 +517,7 @@ def test_explicit_opt_out_warns_loudly_and_proceeds(fake_gh, tmp_path, monkeypat
     out = capsys.readouterr()
     assert "WARNING" in out.err and "identity check" in out.err
     assert "WARNING" in out.out
-    assert any(c["argv"][:2] == ["issue", "create"] for c in fake_gh())
+    assert _pick(fake_gh, "POST", "issues")
 
 
 def test_opt_out_still_applies_the_builtin_patterns(fake_gh, tmp_path, monkeypatch):
@@ -368,7 +547,7 @@ def test_comment_close_and_list_check_the_repository_first(fake_gh, tmp_path, mo
                  ["close", "4", "--comment-file", str(f)]):
         assert issues.main(argv) == 3, argv
         assert "repository is not reachable" in capsys.readouterr().err
-    assert [c for c in fake_gh() if c["argv"][0] == "issue"] == []
+    assert [c for c in fake_gh() if c["path"] != "repos/example/repo"] == []
 
 
 @pytest.mark.parametrize("bad", ["abc", "3x", "#", "3 --label x", "-1", "#a"])
@@ -400,7 +579,7 @@ def test_create_batch_checks_the_labels_before_the_first_write(fake_gh, tmp_path
     err = capsys.readouterr().err
     assert "critical" not in err or "label-sync" in err
     assert "label-sync" in err
-    assert [c for c in fake_gh() if c["argv"][:2] == ["issue", "create"]] == []
+    assert _pick(fake_gh, "POST", "issues") == []
 
 
 def test_prose_after_blocked_by_is_not_a_dependency_but_an_unknown_id_is(fake_gh, tmp_path):
@@ -414,3 +593,76 @@ def test_prose_after_blocked_by_is_not_a_dependency_but_an_unknown_id_is(fake_gh
     _write(d2, "a.md", BATCH_B.replace("Formerly build ticket 112.", "Blocked by build-999"))
     assert issues.main(["create-batch", str(d2), "--dry-run"]) == 2
     assert _writes(fake_gh) == []
+
+
+def test_create_with_an_unknown_label_is_refused_and_sends_nothing(fake_gh, tmp_path, capsys):
+    f = _write(tmp_path, "f.md", "clean")
+    assert issues.main(["create", "--title", "ok", "--body-file", str(f), "--label", "nosuch"]) == 2
+    err = capsys.readouterr().err
+    assert "nosuch" in err and "label-sync" in err
+    assert _writes(fake_gh) == []
+
+
+def test_show_refuses_a_pull_request_number(fake_gh, capsys):
+    assert issues.main(["show", "900"]) == 1
+    out = capsys.readouterr()
+    assert out.out == "" and "pull request" in out.err
+    assert not any("/comments" in c["path"] for c in fake_gh())
+
+
+@pytest.mark.parametrize("answer", ["{}", "not json", "[]", '{"number": "7"}'])
+def test_create_without_an_issue_number_in_the_answer_exits_1(fake_gh, tmp_path, monkeypatch, answer):
+    monkeypatch.setenv("FAKE_GH_POST_ISSUES", answer)
+    f = _write(tmp_path, "f.md", "clean")
+    assert issues.main(["create", "--title", "ok", "--body-file", str(f)]) == 1
+
+
+def test_create_batch_stops_at_the_first_item_without_a_number(fake_gh, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("FAKE_GH_POST_ISSUES", "{}")
+    d = _batch_dir(tmp_path)
+    assert issues.main(["create-batch", str(d)]) == 1
+    assert len(_pick(fake_gh, "POST", "issues")) == 1
+    assert "None" not in capsys.readouterr().out
+
+
+def test_list_with_an_object_instead_of_a_list_exits_1(fake_gh, monkeypatch, capsys):
+    monkeypatch.setenv("FAKE_GH_LIST_RAW", '{"message": "x"}')
+    assert issues.main(["list"]) == 1
+    assert capsys.readouterr().out == ""
+
+
+def test_create_batch_refuses_when_the_label_list_is_not_a_list(fake_gh, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_GH_LABELS_RAW", '{"message": "x"}')
+    d = _batch_dir(tmp_path)
+    assert issues.main(["create-batch", str(d)]) == 2
+    assert _writes(fake_gh) == []
+
+
+def test_comment_and_close_refuse_a_pull_request_number(fake_gh, tmp_path, capsys):
+    f = _write(tmp_path, "f.md", "clean")
+    for argv in (["comment", "900", "--body-file", str(f)], ["close", "900"],
+                 ["close", "900", "--comment-file", str(f)]):
+        assert issues.main(argv) == 1, argv
+        assert "pull request" in capsys.readouterr().err
+    assert _writes(fake_gh) == []
+
+
+def test_comment_on_a_missing_issue_exits_1_without_a_write(fake_gh, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_GH_FAIL", "GET issues/5")
+    f = _write(tmp_path, "f.md", "clean")
+    assert issues.main(["comment", "5", "--body-file", str(f)]) == 1
+    assert _writes(fake_gh) == []
+
+
+@pytest.mark.parametrize("bad", [".", "..", "./x", "x/.", "../..", "x/.."])
+def test_dot_segments_in_the_repo_are_refused(fake_gh, monkeypatch, capsys, bad):
+    monkeypatch.delenv("BOARDPROOF_REPO")
+    assert issues.main(["--repo", bad, "show", "2"]) == 2
+    assert fake_gh() == []
+
+
+def test_label_sync_creates_only_on_gh_404_not_on_any_text_with_404(fake_gh, monkeypatch):
+    monkeypatch.setenv("FAKE_GH_FAIL", "PATCH labels/map")
+    monkeypatch.setenv("FAKE_GH_FAIL_TEXT", "HTTP 500: upstream said 404 somewhere")
+    assert issues.main(["label-sync"]) == 1
+    assert [c for c in fake_gh() if c["method"] == "POST"] == []
