@@ -271,6 +271,15 @@ def upgrade_schematic(sch_path: str | Path, timeout: float | None = None) -> sub
 _DEFAULT_PCB_SVG_LAYERS = "F.Cu,B.Cu,F.Silkscreen,B.Silkscreen,Edge.Cuts"
 
 
+def upgrade_footprint_library(pretty_dir: str | Path, timeout: float | None = None) -> None:
+    """``kicad-cli fp upgrade --force`` of the ``.pretty`` folder ``pretty_dir``: KiCad rewrites
+    every footprint in it in the current format, in place, so call it on a copy only. A non-zero
+    exit or a timeout raises ``KicadCliError``."""
+    proc = _run(["fp", "upgrade", "--force", str(pretty_dir)], timeout)
+    if proc.returncode != 0:
+        raise KicadCliError(f"kicad-cli fp upgrade exited {proc.returncode}: {proc.stderr.strip() or proc.stdout.strip()}")
+
+
 def export_svg(input_path: str | Path, output_dir: str | Path, **extra_args: str) -> Path:
     """Export ``input_path`` (a ``.kicad_pcb`` or ``.kicad_sch``) to SVG under ``output_dir``.
 

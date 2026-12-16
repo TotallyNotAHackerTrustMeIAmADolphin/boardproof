@@ -585,6 +585,13 @@ code = '''shutil.copyfile(footprint_file, copy)'''
 note = "Issue 80: copies an old-format (module ...) footprint file into a TemporaryDirectory .pretty so kicad-cli fp upgrade can rewrite that COPY to the current format (old fp_arc makes kicad-cli pcb upgrade crash); the scratch copy is read back and discarded, the adopted footprint file is only read."
 
 [[commit]]
+file = "footprint_library_diff.py"
+function = "_load_current"
+kind = "shutil.copyfile"
+code = '''shutil.copyfile(path, pretty / path.name)'''
+note = "Issue 460 item 14: copies an old-format (module head, no or old version) library footprint into a TemporaryDirectory .pretty so kicad-cli fp upgrade rewrites that COPY to the current format before the compare; the copy is read back and discarded, the library file is only read."
+
+[[commit]]
 file = "part_adoption.py"
 function = "_write"
 kind = "shutil.copyfile"
@@ -1221,6 +1228,18 @@ reason = "Issue 129: copies the sheets of the tree, the project file and the lib
 reaches = [
     "project_check.py | _copy_libraries | shutil.copyfile",
     "sheet_authoring.py | _copy_project | shutil.copyfile",
+]
+
+[read_only_tool_writes.propose_library_footprint_update]
+reason = "Issue 460 item 14: an old-format library footprint is copied into a TemporaryDirectory .pretty and upgraded there by kicad-cli fp upgrade (footprint_library_diff._load_current); the library file and the board are only read."
+reaches = [
+    "footprint_library_diff.py | _load_current | shutil.copyfile",
+]
+
+[read_only_tool_writes.compare_footprints_to_library]
+reason = "Issue 460 item 14: an old-format library footprint is copied into a TemporaryDirectory .pretty and upgraded there by kicad-cli fp upgrade (footprint_library_diff._load_current); the library file and the board are only read."
+reaches = [
+    "footprint_library_diff.py | _load_current | shutil.copyfile",
 ]
 
 [read_only_tool_writes.diff_schematic]
@@ -2559,6 +2578,27 @@ function = "test_an_unreadable_library_file_is_unresolved"
 kind = "rewrite_bytes"
 code = '''faults.rewrite_bytes(libdir / 'Test.pretty' / 'FP.kicad_mod', lambda data: data[:30])'''
 note = "Issue 274: a library footprint cut off after 30 bytes: compare_footprints_to_library must list the row as unresolved and the status as incomplete, never no difference."
+
+[[test_kicad_fault_call]]
+file = "test_footprint_library_diff.py"
+function = "test_a_library_file_that_is_no_footprint_is_still_refused"
+kind = "rewrite_bytes"
+code = '''faults.rewrite_bytes(libdir / 'Test.pretty' / 'FP.kicad_mod', lambda data: data.replace(b'(footprint', b'(kicad_symbol_lib', 1))'''
+note = "Issue 460 item 14: a .kicad_mod whose head is neither footprint nor module; write_layer.save refuses to write it, so the fault helper builds it. compare_footprints_to_library must still refuse it as not a footprint file."
+
+[[test_kicad_fault_call]]
+file = "test_footprint_library_diff.py"
+function = "test_a_legacy_file_kicad_cannot_upgrade_is_unresolved"
+kind = "write_unchecked"
+code = '''faults.write_unchecked(legacy_module(pad('1')), libdir / 'Test.pretty' / 'FP.kicad_mod')'''
+note = "Issue 460 item 14: an easyeda2kicad-style legacy footprint (module head, no version, tedit, fp_text fields, bare width); write_layer.save writes only the current format, so the fault helper writes it."
+
+[[test_kicad_fault_call]]
+file = "test_footprint_library_diff.py"
+function = "test_a_legacy_module_library_file_is_upgraded_and_compared_without_spurious_differences"
+kind = "write_unchecked"
+code = '''faults.write_unchecked(legacy_module(pad('1')), libdir / 'Test.pretty' / 'FP.kicad_mod')'''
+note = "Issue 460 item 14: an easyeda2kicad-style legacy footprint (module head, no version, tedit, fp_text fields, bare width); write_layer.save writes only the current format, so the fault helper writes it."
 
 [[test_kicad_write]]
 file = "test_dru_diff.py"

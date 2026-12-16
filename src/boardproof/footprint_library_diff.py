@@ -30,10 +30,12 @@ from __future__ import annotations
 
 import fnmatch
 import math
+import shutil
+import tempfile
 from pathlib import Path
 from typing import Any
 
-from boardproof import write_layer
+from boardproof import kicad_cli, write_layer
 from boardproof.schematic_import import Resolver
 
 _NOISE = frozenset({"uuid", "tstamp", "net", "pinfunction", "pintype"})
@@ -303,6 +305,27 @@ def _summary(diffs: dict[str, Any]) -> dict[str, int]:
     }
 
 
+# KiCad 9's footprint version: a file older than KiCad 9 (or a `module` head) is upgraded to the installed kicad-cli's format.
+_CURRENT_FP_VERSION = 20241229
+
+
+def _load_current(path: Path) -> Any:
+    """The library footprint in the current format. An old file (easyeda2kicad's `module` head,
+    `tedit`, fp_text fields, bare `(width ..)`) is upgraded by KiCad's own `fp upgrade` on a copy
+    in a temporary folder, so the differ never compares legacy syntax; the library file is never written."""
+    node = write_layer.load(path)
+    version = node.find("version")
+    old = node.name == "module" or version is None or not version.values or int(str(version.values[0])) < _CURRENT_FP_VERSION
+    if node.name not in ("footprint", "module") or not old:
+        return node
+    with tempfile.TemporaryDirectory(prefix="boardproof_fp_upgrade_") as tmp:
+        pretty = Path(tmp) / "scratch.pretty"
+        pretty.mkdir()
+        shutil.copyfile(path, pretty / path.name)
+        kicad_cli.upgrade_footprint_library(pretty)
+        return write_layer.load(pretty / path.name)
+
+
 def compare_board(pcb_path: str | Path, references: str = "*", footprint_dirs: list[str | Path] | None = None) -> dict[str, Any]:
     """Compare every placed footprint whose reference matches ``references`` (comma-separated fnmatch
     patterns, case-sensitive) with its library file. Read-only."""
@@ -331,9 +354,11 @@ def compare_board(pcb_path: str | Path, references: str = "*", footprint_dirs: l
             node: Any = None
             if path is not None:
                 try:
-                    node = write_layer.load(path)
+                    node = _load_current(path)
                     if node.name != "footprint":
                         node, reason = None, f"{path.name} is not a footprint file"
+                except kicad_cli.KicadCliError as exc:
+                    node, reason = None, f"cannot upgrade {path.name} to the current format: {exc}"
                 except Exception as exc:  # noqa: BLE001
                     node, reason = None, f"cannot read {path.name}: {exc}"
             cache[lib_id] = (node, source, reason)

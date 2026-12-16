@@ -306,3 +306,62 @@ def test_unlocked_text_is_compared_and_component_classes_are_a_board_fact() -> N
     classes = SExp.list("component_classes", SExp.list("class", _s("analog")))
     # a board fact (KiCad writes it from the schematic's class assignment; no library footprint carries it)
     assert fld.compare_footprint(lib_fp(pad("1")), board_fp(pad("1"), classes)) == {}
+
+
+def legacy_module(*items) -> SExp:
+    """An easyeda2kicad-style file: `module` head, no version, `tedit`, fp_text fields, bare `(width ..)`."""
+    def text(kind, content, at, layer):
+        return SExp.list(
+            "fp_text", _sym(kind), _s(content), SExp.list("at", _n(at[0]), _n(at[1])), SExp.list("layer", _s(layer)),
+            SExp.list("effects", SExp.list("font", SExp.list("size", _n(1), _n(1)), SExp.list("thickness", _n(0.15)))),
+        )  # fmt: skip
+    old_line = SExp.list(
+        "fp_line", SExp.list("start", _n(-1), _n(-1)), SExp.list("end", _n(1), _n(-1)),
+        SExp.list("layer", _s("F.SilkS")), SExp.list("width", _n(0.12)),
+    )  # fmt: skip
+    return SExp.list(
+        "module", _s("FP"), SExp.list("layer", _s("F.Cu")), SExp.list("tedit", _sym("5DC5F6A4")), attr("smd"),
+        text("reference", "REF**", (0, -2), "F.SilkS"), text("value", "FP", (0, 2), "F.Fab"),
+        text("user", "%R", (0, 0), "F.Fab"), old_line, *items,
+    )  # fmt: skip
+
+
+def test_a_legacy_module_library_file_is_upgraded_and_compared_without_spurious_differences(tmp_path: Path) -> None:
+    # Issue 460 item 14: easyeda2kicad writes the pre-v6 form; KiCad's own `fp upgrade` normalises it.
+    placed = board_fp(attr("smd"), user_text("${REFERENCE}", (0, 0)), line((-1, -1), (1, -1)), pad("1"), value="FP")
+    board, libdir = setup(tmp_path, [pad("1")], [placed])
+    faults.write_unchecked(legacy_module(pad("1")), libdir / "Test.pretty" / "FP.kicad_mod")
+    before = (libdir / "Test.pretty" / "FP.kicad_mod").read_bytes()
+    result = fld.compare_board(board, "*", [libdir])
+    assert result["status"] == "none_found", result
+    assert (libdir / "Test.pretty" / "FP.kicad_mod").read_bytes() == before  # the library file is never written
+
+
+def test_a_legacy_file_kicad_cannot_upgrade_is_unresolved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    board, libdir = setup(tmp_path, [pad("1")], [board_fp(pad("1"))])
+    faults.write_unchecked(legacy_module(pad("1")), libdir / "Test.pretty" / "FP.kicad_mod")
+
+    def failing(pretty, timeout=None):
+        raise fld.kicad_cli.KicadCliError("kicad-cli fp upgrade exited 3")
+
+    monkeypatch.setattr(fld.kicad_cli, "upgrade_footprint_library", failing)
+    result = fld.compare_board(board, "*", [libdir])
+    row = only(result)
+    assert result["status"] == "incomplete" and row["status"] == "unresolved" and "upgrade" in row["reason"], row
+
+def test_a_library_file_that_is_no_footprint_is_still_refused(tmp_path: Path) -> None:
+    board, libdir = setup(tmp_path, [pad("1")], [board_fp(pad("1"))])
+    faults.rewrite_bytes(libdir / "Test.pretty" / "FP.kicad_mod", lambda data: data.replace(b"(footprint", b"(kicad_symbol_lib", 1))
+    row = only(fld.compare_board(board, "*", [libdir]))
+    assert row["status"] == "unresolved" and "not a footprint file" in row["reason"]
+
+
+def test_a_footprint_file_at_an_older_version_is_upgraded_before_the_compare(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    board, libdir = setup(tmp_path, [pad("1")], [board_fp(pad("1"))])
+    old = SExp.list("footprint", _s("FP"), SExp.list("version", _n(20221018)), SExp.list("layer", _s("F.Cu")), pad("1"))
+    write_layer.save(old, libdir / "Test.pretty" / "FP.kicad_mod")
+    calls = []
+    real = fld.kicad_cli.upgrade_footprint_library
+    monkeypatch.setattr(fld.kicad_cli, "upgrade_footprint_library", lambda pretty, timeout=None: (calls.append(pretty), real(pretty, timeout))[1])
+    assert fld.compare_board(board, "*", [libdir])["status"] == "none_found"
+    assert len(calls) == 1
