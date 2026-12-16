@@ -169,6 +169,9 @@ def test_one_lcsc_number_on_two_different_footprints_is_an_error_on_both_lines(p
     _set(tools, project, "R34", Footprint=RES)
     fixed = _lines(bom_lcsc.check_bom(str(project)))
     assert not any(f["code"] == "lcsc_on_different_footprints" for ref in ("R33", "R34") for f in fixed[ref]["findings"])
+    _set(tools, project, "R34", Footprint="OtherLib:" + RES.split(":", 1)[1])  # the same footprint name under another nickname
+    renamed = _lines(bom_lcsc.check_bom(str(project)))
+    assert not any(f["code"] == "lcsc_on_different_footprints" for ref in ("R33", "R34") for f in renamed[ref]["findings"])
 
 
 def test_lcsc_and_footprint_gaps_are_warning_lines_not_errors(project, tools) -> None:
@@ -393,6 +396,8 @@ def test_pcb_path_checks_the_footprint_placed_on_the_board(project, tools, tmp_p
     assert line["placed_footprint"] == "Resistor_SMD:R_0805_2012Metric"
     # issue 475: R10 and R34 carry the same C25804 on 0603, so the number sits on two footprints: an error on all three
     assert sorted(result["error_references"]) == ["R1", "R10", "R34"]
+    for ref in ("R10", "R34"):
+        assert {f["code"] for f in _lines(result)[ref]["findings"] if f["severity"] == "error"} == {"lcsc_on_different_footprints"}
     assert [f["code"] for ln in result["lines"] for f in ln["findings"] if f["code"] == "package_footprint_mismatch"] == ["package_footprint_mismatch"]
     assert "schematic_pcb_footprint_differs" in {f["code"] for f in line["findings"]}
     assert "R10" in _lines(result) and "not_on_board" in {f["code"] for f in _lines(result)["R10"]["findings"]}
