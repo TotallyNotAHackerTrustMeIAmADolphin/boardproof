@@ -201,6 +201,127 @@ def _annotation_left(tree: Any) -> list[dict]:
     return out
 
 
+def _per_use_plan(records: list[dict], held: set[str]) -> dict[tuple[str, str], str]:
+    """New references for the later uses of a reused sheet: {(symbol uuid, use path): reference}.
+
+    A part of a sheet file (its reference there, every unit) that carries the same reference at several uses
+    keeps it at the first use in tree order; each later use gets the prefix with the lowest number no placed
+    symbol holds, the same for every unit of the part at that use (KiCad's SCH_REFERENCE_LIST::
+    ReannotateDuplicates keeps the first and takes the first unused number the same way). Power symbols (#),
+    unannotated references (?) and a duplicate of two different symbols are not touched here."""
+    paths: dict[tuple[str, str], list[str]] = {}  # (sheet, reference) -> its use paths, in tree order
+    for rec in records:
+        ref = rec["ref"]
+        if not ref or ref.startswith("#") or ref.endswith("?"):
+            continue
+        uses = paths.setdefault((rec["sheet"], ref), [])
+        if rec["path"] not in uses:
+            uses.append(rec["path"])
+    taken = set(held)
+    new_ref: dict[tuple[str, str, str], str] = {}  # (sheet, reference, later path) -> new reference
+    bad = _merged_parts(records)
+    for (sheet, ref), uses in paths.items():
+        if ref in bad:  # two different parts share it: left to annotation_left, never renumbered into one
+            continue
+        prefix = re.sub(r"\d+$", "", ref)
+        for path in uses[1:]:
+            n = 1
+            while f"{prefix}{n}" in taken:
+                n += 1
+            taken.add(f"{prefix}{n}")
+            new_ref[(sheet, ref, path)] = f"{prefix}{n}"
+    return {(r["uuid"], r["path"]): new_ref[(r["sheet"], r["ref"], r["path"])]
+            for r in records if (r["sheet"], r["ref"], r["path"]) in new_ref}
+
+
+def _merged_parts(records: list[dict]) -> set[str]:
+    """References that at one use stand for more than one part: units with another lib_id or a unit number
+    twice. One part's units share lib_id (a lib_name may differ, as _plain_lib_id) and have distinct units."""
+    at: dict[tuple[str, str], list[dict]] = {}
+    for rec in records:
+        at.setdefault((rec["path"], rec["ref"]), []).append(rec)
+    return {ref for (_path, ref), group in at.items()
+            if len({r["lib_id"] for r in group}) > 1 or len({r["unit"] for r in group}) < len(group)}
+
+
+def _annotate_uses(root: Path, *, dry_run: bool = False) -> dict:
+    """Write ``_per_use_plan`` into the instance entries through sheet_rename's checked run (lock, scratch
+    netlist, reload compare, byte restore). The netlist after, with every new reference mapped back to its
+    old one, must equal the netlist before, and must hold each annotated reference once."""
+    from collections import Counter
+
+    from boardproof import sheet_editing, sheet_rename, sheet_tree
+    from boardproof.sheet_authoring import SheetAuthoringError
+
+    def plan(session: Any, before: dict, before_components: list[dict]) -> dict:
+        tree = session.tree
+        records = sheet_tree.placed_instances(tree, tree.root.stem)
+        planned = _per_use_plan(records, {r["ref"] for r in records})
+        by_rel = {tree.rel(f): f.resolve() for f in tree.files}
+        back: dict[str, str] = {}
+        units = []
+        for rec in records:
+            new = planned.get((rec["uuid"], rec["path"]))
+            if new is None:
+                continue
+            if rec["unproven_paths"] or rec["live_entries"] or rec["stale_only"] == "yes":
+                raise SheetAuthoringError(
+                    "instance_data_unproven",
+                    f"the instance data of {rec['ref']!r} on {rec['sheet']} at the use {rec['path']} cannot be proven to be "
+                    f"the entry KiCad reads ({rec['unproven_paths'] or rec['live_entries'] or 'no entry at this use'}); "
+                    "no per-use reference was written", sheet=rec["sheet"], uuid=rec["uuid"], path=rec["path"])
+            file = by_rel[rec["sheet"]]
+            symbol = next((s for s in sheet_rename._kids(session.news[file], "symbol") if sheet_editing._uuid(s) == rec["uuid"]), None)
+            entry = sheet_rename._instance_entry(symbol, rec["path"]) if symbol is not None else None
+            refs = entry.find_children("reference") if entry is not None else []
+            if len(refs) != 1:
+                raise SheetAuthoringError(
+                    "instance_data_unproven",
+                    f"{rec['ref']!r} on {rec['sheet']} has no single (reference ..) instance entry at the use {rec['path']}; "
+                    "no per-use reference was written", sheet=rec["sheet"], uuid=rec["uuid"], path=rec["path"])
+            write_layer.set_string(refs[0], 0, new)  # the Reference property stays: it is the first use's text
+            session.touch(file, symbol)
+            back[new] = rec["ref"]
+            units.append({"sheet": rec["sheet"], "uuid": rec["uuid"], "unit": rec["unit"], "sheet_use": rec["path"],
+                          "old": rec["ref"], "new": new})
+
+        def verify(sess: Any, changed: list[Path], b_nets: dict, b_comp: list[dict]) -> None:
+            if not changed:
+                return
+            after, after_comp = sheet_rename._nets_and_components(sess.tree, {f: sess.news[f] for f in changed})
+            mapped = {frozenset((back.get(r, r), p) for r, p in nodes) for nodes in after.values()}
+            problems = []
+            # per symbol and use, not kicad-cli's components: its netlist lists a reference once even when two
+            # parts carry it, so a merge is seen only here (review B1)
+            parsed = {f.resolve(): sess.news[f] for f in changed}
+            written = sheet_tree.placed_instances(sheet_tree.walk(sess.tree.root, parsed), sess.tree.root.stem)
+            touched = set(back) | set(back.values())
+            merged = sorted(_merged_parts([r for r in written if r["ref"] in touched]))
+            spread = sorted(ref for ref in back if len({r["path"] for r in written if r["ref"] == ref}) > 1)
+            if merged or spread:
+                problems.append(f"the written sheets give one reference to more than one part: {merged + spread}")
+            if any(planned.get((r["uuid"], r["path"]), r["ref"]) != r["ref"] for r in written):
+                problems.append("a symbol does not carry its planned reference at its use")
+            if mapped != set(b_nets.values()):
+                problems.append("a net holds other pins than before, with the new references mapped back")
+            # a set, not a multiset: kicad-cli 10.0.7 lists a multi-unit part duplicated across uses once (measured)
+            if set(sheet_rename._comp_table(after_comp, back)) != set(sheet_rename._comp_table(b_comp)):
+                problems.append("the components (value, fields) of the netlist are not the components before")
+            counts = Counter(c["ref"] for c in after_comp)
+            dup = sorted(r for r in back if counts[r] > 1)  # new references only, as spread
+            if dup:
+                problems.append(f"the netlist still holds the reference(s) {dup} more than once")
+            if problems:
+                raise SheetAuthoringError(
+                    "write_not_verified", "the per-use annotation is not shown by the result: " + "; ".join(problems)
+                    + "; no per-use reference was written (the power-symbol repairs of this call stay written; "
+                    "the sheets before the call are in backup_dir)", differences=problems)
+
+        return {"result": {"per_use": {"count": len(units), "units": units[:20]}}, "verify": verify}
+
+    return sheet_rename._guarded(str(root), None, dry_run, plan)
+
+
 def _fix_annotation_plan(run: Any, path: Path, tree: Any, taken: frozenset[str] = frozenset()) -> dict | None:
     """Dry-run the library under the pin and refuse when it plans a rename outside the stock rule.
 
@@ -2472,9 +2593,15 @@ def build(mcp: MCPServer) -> list[str]:
         """Repair the references of stock-library power symbols (`power:` ids: grounds, rails and
         PWR_FLAG) across the whole schematic in one call: duplicates across the sheets, missing or
         net-name styled ones (`#GNDD`, `#PWR?`), and their instance data.
-        The reference of any other symbol is never changed, and neither is that of a power symbol of a
+        A sheet file used more than once (several sheet symbols of one file) gets its own references per use:
+        a part that carries the same reference at several uses keeps it at the first use, and each later use
+        gets the lowest free number of the same prefix, written into the symbol's instance entry at that use's
+        path (every unit of the part alike; two different parts that share a reference at one use are not renumbered and stay under annotation_left); kicad-cli's netlist must then hold each of these references once
+        and the same nets, and each symbol must carry its planned reference at its use, or nothing of this step is written (write_not_verified; power repairs made before stay written); instance data that cannot be
+        shown to be the entry KiCad reads is refused (instance_data_unproven). The result lists them under per_use.
+        Apart from that, the reference of any other symbol is never changed, and neither is that of a power symbol of a
         project library (a library symbol flagged `(power)` under another id): a resistor with two
-        `R1` is not renumbered here, and an unannotated `R?` stays. Such references are listed under
+        `R1` on one sheet (or on two sheet files) is not renumbered here, and an unannotated `R?` stays. Such references are listed under
         `annotation_left` and the call answers status incomplete, code annotation_left (the power
         repairs it made stay written); kicad-cli 10.0.7's ERC reports no annotation finding at all, so
         an ERC without annotation findings proves nothing about annotation. Renumber them with rename_ref. Before it writes, it checks the library's plan and refuses
@@ -2519,6 +2646,14 @@ def build(mcp: MCPServer) -> list[str]:
                 return _incomplete(
                     f"run_fix_annotation exited with code {exit_code}", backup_dir=str(backup_dir), **tree.report()
                 )
+            records = sheet_tree.placed_instances(sheet_tree.walk(path))
+            per_use = {"ok": True, "per_use": {"count": 0, "units": []}}
+            if _per_use_plan(records, {r["ref"] for r in records}):  # no reused-sheet duplicate: no extra kicad-cli run
+                per_use = _annotate_uses(path)
+            if not per_use.get("ok"):
+                return {**_incomplete(per_use.get("reason", "the per-use annotation failed")),
+                        "error": per_use.get("code", "per_use_failed"), "code": per_use.get("code", "per_use_failed"), "backup_dir": str(backup_dir),
+                        **{k: v for k, v in per_use.items() if k not in ("status", "ok", "code", "reason")}}
             after_refs = sorted(ref for ref, _ in sheet_tree.placed_references(sheet_tree.walk(path)))
         except write_layer.WriteLayerError as exc:
             extra = {"backup_dir": str(backup_dir)} if backup_dir is not None else {}
@@ -2531,6 +2666,7 @@ def build(mcp: MCPServer) -> list[str]:
             "references_before": before_refs,
             "references_after": after_refs,
             "changed": before_refs != after_refs,
+            "per_use": per_use["per_use"],
             "backup_dir": str(backup_dir),
             **tree.report(),
         }

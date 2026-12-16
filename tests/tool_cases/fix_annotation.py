@@ -6,3 +6,8 @@ WRITES = True
 
 def scenario(h):
     return h._sch("fix_annotation", lambda p: ())
+
+
+WORDING_ALLOWED = {
+    "nothing of this step is written (write_not_verified;": "the name of an error code on a refusal, not a claim",
+}

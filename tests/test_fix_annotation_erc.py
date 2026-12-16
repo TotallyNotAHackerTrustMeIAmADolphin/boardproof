@@ -158,8 +158,12 @@ def _twice_used(tools, tmp_path, second_ref: str) -> Path:
     return root
 
 
-def test_a_sheet_file_used_twice_with_the_same_reference_is_left_and_reported(tools, tmp_path) -> None:
-    _refused_and_untouched(tools, _twice_used(tools, tmp_path, "R20"), [("R20", "duplicate")])
+def test_a_sheet_file_used_twice_with_the_same_reference_gets_one_reference_per_use(tools, tmp_path) -> None:
+    """Issue 183 (former issue 88 item 4): the later use is renumbered, so nothing is left."""
+    root = _twice_used(tools, tmp_path, "R20")
+    result = tools["fix_annotation"](str(root))
+    assert result["status"] == "ok" and "annotation_left" not in result, result
+    assert result["references_after"] == ["R1", "R20"] and result["per_use"]["count"] == 1, result
 
 
 def test_a_sheet_file_used_twice_with_another_reference_per_use_is_clean(tools, tmp_path) -> None:
@@ -216,9 +220,9 @@ def test_a_failing_post_check_is_incomplete_not_ok(tools, tmp_path, monkeypatch)
     assert len(calls) == 3 and result["status"] == "incomplete" and "boom" in result["reason"], result
 
 
-def test_a_reused_sheet_symbol_without_an_entry_for_one_use_is_reported_as_a_duplicate(tools, tmp_path) -> None:
+def test_a_reused_sheet_symbol_without_an_entry_for_one_use_is_refused(tools, tmp_path) -> None:
     """Use 2 has no (instances) entry, so its reference falls back to the symbol's own Reference text (R20),
-    the same as use 1's: reported, not called annotated."""
+    the same as use 1's: the per-use step cannot write that use and refuses (issue 183), never calls it annotated."""
     root = _twice_used(tools, tmp_path, "R21")
     child = root.parent / "child.kicad_sch"
     ctree = write_layer.load(child)
@@ -227,5 +231,4 @@ def test_a_reused_sheet_symbol_without_an_entry_for_one_use_is_reported_as_a_dup
     project_node.children.remove(project_node.find_children("path")[1])
     write_layer.save(ctree, child)
     result = tools["fix_annotation"](str(root))
-    assert result["status"] == "incomplete" and result["code"] == "annotation_left", result
-    assert _left(result) == [("R20", "duplicate")], result
+    assert result["status"] == "incomplete" and result["code"] == "instance_data_unproven", result
