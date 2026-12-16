@@ -2185,26 +2185,20 @@ def _unit(node: SExp) -> int:
     return int(found[0].get_float(0)) if found else 1
 
 
-def _lib_id(node: SExp) -> str:
-    """The library identity of a placed symbol: its lib_id and, for a local variant, its lib_name."""
-    found = node.find_children("lib_id")
-    name = node.find_children("lib_name")
-    return ((found[0].get_string(0) or "") if found else "") + (f"|{name[0].get_string(0) or ''}" if name else "")
-
-
 def _part_of(sheet: Sheet, nodes: list[SExp], by_uuid: bool, where: str) -> list[SExp]:
     """The symbols one item edits together: the units of one multi-unit part.
 
     KiCad reads the fields of a part from one unit's copy, so the copies must stay in step. Units are
-    symbols with the same Reference text and lib_id and different unit numbers. Several symbols that are
+    symbols with the same Reference text and lib_id and different unit numbers; lib_name is
+    ignored, as KiCad's netlist has one component for units that differ only in it (vme-wren IC20, issue 183). Several symbols that are
     not units of one part (equal unit numbers, other lib_ids) are ``ambiguous_reference``."""
     if by_uuid:
         node = nodes[0]
         group = [node] + [n for n in sheet.symbols if n is not node and _ref(n) == _ref(node)
-                          and _lib_id(n) == _lib_id(node) and _unit(n) != _unit(node)]
+                          and _plain_lib_id(n) == _plain_lib_id(node) and _unit(n) != _unit(node)]
     else:
         group = list(nodes)
-    if len({_lib_id(n) for n in group}) != 1 or len({_unit(n) for n in group}) != len(group):
+    if len({_plain_lib_id(n) for n in group}) != 1 or len({_unit(n) for n in group}) != len(group):
         ids = [f"{_uuid(n)} (unit {_unit(n)}, at {_round_pt(*_at(n)[:2])})" for n in group]
         raise SheetAuthoringError(
             "ambiguous_reference",
@@ -2321,9 +2315,11 @@ def _cause(name: str, asked: str, got: str | None, version: int | None = None) -
 
 
 def _empty_tilde(name: str, asked: str, got: str | None, version: int | None) -> bool:
-    """A standard field set to ``~`` in a sheet below ``_TILDE_LITERAL_FROM``: KiCad writes it as an empty field, an ordinary
-    edit (issue 183, former 161; coordinator decision, 2026-12-15 (issue 183)). An unknown version claims nothing."""
-    return (name in _STANDARD_FIELDS and asked == "~" and got in (None, "")
+    """A field set to ``~`` in a sheet below ``_TILDE_LITERAL_FROM``: KiCad reads it as an empty field, an ordinary edit
+    (issue 183, former 161). Any field, not only the standard ones: parseSchField in KiCad's
+    eeschema/sch_io/kicad_sexpr/sch_io_kicad_sexpr_parser.cpp maps every raw ``~`` to empty below that version, which
+    supersedes the standard-fields-only coordinator decision of 2026-12-15. An unknown version claims nothing."""
+    return (asked == "~" and got in (None, "")
             and version is not None and version < _TILDE_LITERAL_FROM)
 
 

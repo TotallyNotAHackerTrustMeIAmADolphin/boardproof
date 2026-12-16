@@ -516,17 +516,32 @@ def test_units_of_two_different_libraries_are_not_one_part(sheet, tools):
     assert result["ok"] is False and result["code"] == "ambiguous_reference" and _bytes(sheet) == before, result
 
 
-def test_a_unit_with_another_lib_name_is_not_treated_as_the_same_part(two_units, tools):
-    """lib_name marks a local variant of the library symbol; its behaviour in the netlist was not probed, so it is not merged."""
+def test_a_unit_with_another_lib_name_is_edited_with_its_part(two_units, tools):
+    """KiCad's netlist has one component for units that differ only in lib_name (vme-wren IC20, issue 183),
+    so both units are one part and both are edited."""
     root = _root(two_units)
     second = next(n for n in root.children if not n.is_atom and n.name == "symbol" and sheet_editing._ref(n) == "U1"
                   and n.find_children("unit")[0].get_float(0) == 2)
     lib = second.find_children("lib_id")[0]
-    second.children.insert(second.children.index(lib) + 1, write_layer_lib_name("LM324_1"))
+    second.children.insert(second.children.index(lib) + 1, write_layer_lib_name(lib.get_string(0)))
     write_layer.save(root, two_units)
-    before = _bytes(two_units)
     result = tools["set_properties"](str(two_units), [{"reference": "U1", "set": {"LCSC": "1"}}])
-    assert result["ok"] is False and result["code"] == "ambiguous_reference" and _bytes(two_units) == before, result
+    assert result["ok"] is True, result
+    text = two_units.read_text(encoding="utf-8")
+    assert text.count('(property "LCSC" "1"') == 2, result
+
+
+def test_a_unit_with_another_lib_name_selected_by_uuid_is_grouped_with_its_part(two_units):
+    """The uuid path of _part_of groups by lib_id without lib_name too (issue 183); lib_name as KiCad writes it.
+    Called directly: a lib_name with no library symbol of that name is not what this tests."""
+    root = _root(two_units)
+    units = {int(n.find_children("unit")[0].get_float(0)): n for n in root.children
+             if not n.is_atom and n.name == "symbol" and sheet_editing._ref(n) == "U1"}
+    lib = units[2].find_children("lib_id")[0]
+    units[2].children.insert(units[2].children.index(lib) + 1, write_layer_lib_name("LM324_1"))
+    sheet = type("StubSheet", (), {"symbols": list(units.values())})()
+    part = sheet_editing._part_of(sheet, [units[1]], True, "items[0]")
+    assert [sheet_editing._unit(n) for n in part] == [1, 2]
 
 
 def write_layer_lib_name(name: str):
@@ -1068,9 +1083,13 @@ def test_a_tilde_from_the_literal_version_on_or_of_unknown_version_must_stay_lit
             _follows({"Datasheet": "~"}, fields={"Datasheet": ""}, version=version)
 
 
-def test_a_tilde_in_a_custom_field_is_still_compared_literally():
+def test_a_tilde_in_a_custom_field_below_the_literal_version_is_an_ordinary_edit():
+    _follows({"LCSC": "~"}, fields={"LCSC": ""}, version=20231120)  # parseSchField: every raw ~ is empty below 20250318
+
+
+def test_a_tilde_in_a_custom_field_from_the_literal_version_on_must_stay_literal():
     with pytest.raises(sheet_authoring.SheetAuthoringError):
-        _follows({"LCSC": "~"}, fields={"LCSC": ""}, version=20231120)
+        _follows({"LCSC": "~"}, fields={"LCSC": ""}, version=20250318)
 
 
 @pytest.mark.parametrize("set_, remove", [({"footprint": "F:x"}, ()), ({}, ("datasheet",))])
@@ -1209,3 +1228,19 @@ def test_a_private_field_the_netlist_leaves_out_is_no_stray_change(sheet, tools,
     _patch_netlist(monkeypatch, lambda comps: [{**c, "fields": {k: v for k, v in c["fields"].items() if k != "Note"}} for c in comps])
     result = tools["set_properties"](str(sheet), [{"reference": "R2", "set": {"MPN": "x"}}])
     assert result["ok"] is True, result
+
+
+def _keeps(kept: str, got: str, version):
+    check = sheet_editing._netlist_follows([{"uuid": "u1", "set": {}, "remove": [], "keep": {"Tolerance": (kept, False)}}],
+                                           {"u1": [{"ref": "R1"}]}, version)
+    check([{"ref": "R1", "value": "", "fields": {"Tolerance": got}}])
+
+
+def test_a_kept_tilde_field_read_as_empty_below_the_literal_version_is_unchanged():
+    _keeps("~", "", 20250114)  # jetson-agx-thor-baseboard R320: KiCad reads a kept custom ~ as empty
+
+
+def test_a_kept_tilde_field_read_as_empty_from_the_literal_version_on_is_refused():
+    for version in (20250318, None):
+        with pytest.raises(sheet_authoring.SheetAuthoringError):
+            _keeps("~", "", version)

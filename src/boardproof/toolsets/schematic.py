@@ -3893,7 +3893,8 @@ def build(mcp: MCPServer) -> list[str]:
         in the folder of the sheet or up to 12 folders above it whose sheet tree holds it. Otherwise (no project
         found, several holding it, a project that does not read whole, a project root sheet without a .kicad_pro
         file, a project more than 12 levels up, a sheet no sheet symbol uses yet) the call is refused with
-        root_not_found and writes nothing. standalone true (not with root_sch) is the explicit way out: the sheet
+        root_not_found and writes nothing; a root_sch whose tree does not reach the sheet is refused
+        with parent_not_in_tree. standalone true (not with root_sch) is the explicit way out: the sheet
         is then edited without looking for units on other sheets, and the result says so (part_checked_standalone
         true and a note); it changes nothing when one project holds the sheet. What it costs: KiCad may keep
         reading the copy of the other unit, so the netlist may not follow the edit, and the call is then refused

@@ -45,16 +45,14 @@ def _symbols(sch: Path) -> list[tuple[str, str]]:
     return [(u, t) for _, u, t in sorted(found, key=lambda f: f[0])]
 
 
-def _part(text: str) -> tuple[frozenset[str], str, str]:
-    """(instance references, lib_id, lib_name): the units set_properties edits together. A unit
-    with another lib_name is not merged (test_a_unit_with_another_lib_name_is_not_treated_as_the_same_part),
-    although KiCad's netlist has one component for it (vme-wren IC20, issue 183). The instance
-    references (one per use of a reused sheet) are the netlist's; the Reference property is
-    the fallback for a symbol without instance data."""
+def _part(text: str) -> tuple[frozenset[str], str]:
+    """(instance references, lib_id): the units set_properties edits together. lib_name is not part of
+    the identity: KiCad's netlist has one component for units that differ only in it (vme-wren IC20,
+    issue 183). The instance references (one per use of a reused sheet) are the netlist's; the
+    Reference property is the fallback for a symbol without instance data."""
     refs = frozenset(re.findall(r'\(reference "([^"]*)"\)', text))
     refs = refs or frozenset([re.search(r'\(property "Reference" "([^"]*)"', text).group(1)])
-    name = re.search(r'\(lib_name "([^"]*)"\)', text)
-    return refs, re.search(r'\(lib_id "([^"]*)"\)', text).group(1), name.group(1) if name else ""
+    return refs, re.search(r'\(lib_id "([^"]*)"\)', text).group(1)
 
 
 def _has_multi_unit(sch: Path) -> bool:
