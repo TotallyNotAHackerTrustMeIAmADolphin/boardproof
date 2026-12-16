@@ -13,8 +13,7 @@ Read first: [Done means PASS](done-means-pass.md).
 1. Pick the toolsets: [Toolsets](toolsets.md).
 2. Source the parts and fill the BOM fields: [Sourcing and BOM fields](sourcing-and-bom-fields.md).
 3. Draw the schematic and run ERC: [Schematic](schematic.md).
-4. Import the schematic into the board and set up the board. The always-loaded propose and
-   confirm tools for this step are listed in [Toolsets](toolsets.md).
+4. Import the schematic into the board and set up the board: [Board setup](board-setup.md).
 5. Place the footprints: [Placement](placement.md).
 6. Route: [Routing](routing.md).
 7. Finish the routing and pour the zones: [Finishing and pour](finishing-and-pour.md).
@@ -27,6 +26,7 @@ Read first: [Done means PASS](done-means-pass.md).
 - [Done means PASS](done-means-pass.md)
 - [Sourcing and BOM fields](sourcing-and-bom-fields.md)
 - [Schematic](schematic.md)
+- [Board setup](board-setup.md)
 - [Placement](placement.md)
 - [Routing](routing.md)
 - [Finishing and pour](finishing-and-pour.md)
