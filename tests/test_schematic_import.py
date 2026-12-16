@@ -1217,3 +1217,30 @@ def test_the_default_exporter_builds_the_netlist_and_raw_readers_inside_the_time
     assert si._load_netlist(tmp_path / "x.kicad_sch", None) == ("N", [], set())
     assert set(threads) == {"parse", "from_sexp", "components", "nodes"}
     assert all(t is not main for t in threads.values()), threads
+
+
+@pytest.mark.parametrize(
+    ("arc", "box"),
+    [
+        # half circle centre (0,0) r 10 from (10,0) through (0,10) to (-10,0): bulges to y=10 only via mid
+        ("(start 10 0) (mid 0 10) (end -10 0)", (-10.0, 0.0, 10.0, 10.0)),
+        # quarter-plus arc through 45 degrees: 90 degrees (y=10) lies strictly between, no point on it
+        ("(start 10 0) (mid 7.0710678 7.0710678) (end -7.0710678 7.0710678)", (-7.0710678, 0.0, 10.0, 10.0)),
+        # the same arc drawn the other way round
+        ("(start -7.0710678 7.0710678) (mid 7.0710678 7.0710678) (end 10 0)", (-7.0710678, 0.0, 10.0, 10.0)),
+        # minor arc that spans no axis direction adds nothing
+        ("(start 10 0) (mid 9.2387953 3.8268343) (end 7.0710678 7.0710678)", (7.0710678, 0.0, 10.0, 7.0710678)),
+        # 270 degree sweep from 315 through 135 to 225: crosses 0, 90 and 180 but not 270
+        (
+            "(start 7.0710678 -7.0710678) (mid -7.0710678 7.0710678) (end -7.0710678 -7.0710678)",
+            (-10.0, -7.0710678, 10.0, 10.0),
+        ),
+        # collinear (degenerate) arc falls back to its points
+        ("(start 0 0) (mid 5 0) (end 10 0)", (0.0, 0.0, 10.0, 0.0)),
+    ],
+)
+def test_outline_bbox_includes_arc_axis_extremes(arc: str, box: tuple) -> None:
+    from kicad_tools.sexp import parse_sexp
+
+    root = parse_sexp(f'(kicad_pcb (gr_arc {arc} (layer "Edge.Cuts")))')
+    assert si._outline_bbox(root) == pytest.approx(box, abs=1e-6)

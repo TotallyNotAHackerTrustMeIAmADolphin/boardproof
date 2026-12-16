@@ -419,6 +419,8 @@ def _keepout_node(name: str, cx: float, cy: float, radius: float, layers: list[s
 
 def _item_points(node: Any) -> list[tuple[float, float]]:
     pts = [p for p in (_xy(node, t) for t in ("start", "mid", "end", "center")) if p is not None]
+    if node.name in ("gr_arc", "fp_arc") and len(pts) == 3 and node.find("center") is None:
+        pts += raw_geometry.arc_axis_extremes(*pts)
     poly = node.find("pts")
     if poly is not None:
         pts += [

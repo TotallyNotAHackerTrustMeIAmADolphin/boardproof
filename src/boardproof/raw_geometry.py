@@ -942,3 +942,25 @@ def contour_extent(contour: Contour | None) -> list[Point] | None:
         else:
             out.append(part)
     return out
+
+
+def arc_axis_extremes(s: tuple[float, float], m: tuple[float, float], e: tuple[float, float]) -> list[tuple[float, float]]:
+    """The points at 0, 90, 180 and 270 degrees that lie on the start-mid-end arc's sweep
+    (none for a collinear arc): the arc can bulge past its three points there."""
+    d = 2 * (s[0] * (m[1] - e[1]) + m[0] * (e[1] - s[1]) + e[0] * (s[1] - m[1]))
+    if abs(d) < 1e-12:
+        return []
+    q = [p[0] ** 2 + p[1] ** 2 for p in (s, m, e)]
+    ux = (q[0] * (m[1] - e[1]) + q[1] * (e[1] - s[1]) + q[2] * (s[1] - m[1])) / d
+    uy = (q[0] * (e[0] - m[0]) + q[1] * (s[0] - e[0]) + q[2] * (m[0] - s[0])) / d
+    r = math.hypot(s[0] - ux, s[1] - uy)
+    a0, am, a1 = (math.atan2(p[1] - uy, p[0] - ux) for p in (s, m, e))
+    tau = 2 * math.pi
+    sweep = (a1 - a0) % tau
+    ccw = (am - a0) % tau < sweep  # the sweep from start to end that passes through mid
+    out = []
+    for k in range(4):
+        t = k * math.pi / 2
+        if ((t - a0) % tau < sweep) if ccw else ((a0 - t) % tau < tau - sweep):
+            out.append((round(ux + r * math.cos(t), 6), round(uy + r * math.sin(t), 6)))  # KiCad stores 1 nm
+    return out

@@ -449,6 +449,8 @@ def _outline_bbox(root: Any) -> tuple[float, float, float, float] | None:
             pts_node = node.find("pts")  # gr_curve (pts (xy ..)): Bezier control points bound the curve
             if pts_node is not None:
                 coords += [(float(c.values[0]), float(c.values[1])) for c in pts_node.children if c.name == "xy"]
+            if node.name == "gr_arc" and len(coords) == 3:
+                coords += raw_geometry.arc_axis_extremes(*coords)
             if node.name == "gr_circle":
                 c, e = node.find("center"), node.find("end")
                 if c is not None and e is not None:

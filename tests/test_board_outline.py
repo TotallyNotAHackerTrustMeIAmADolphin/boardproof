@@ -1142,6 +1142,28 @@ def test_hole_overlapping_only_a_courtyard_is_found(board: Path, tmp_path: Path)
     assert hit and hit[0]["via"] == "courtyard"
 
 
+def test_hole_in_the_bulge_of_a_courtyard_arc_is_found(board: Path, tmp_path: Path) -> None:
+    from kicad_tools.schema import PCB
+    from kicad_tools.sexp import parse_string
+
+    pcb = PCB.load(board)
+    pcb._sexp.append(
+        parse_string(
+            '(footprint "Test:Arc" (layer "F.Cu") (uuid "77777777-7777-4777-8777-777777777777") (at 110 130) '
+            '(property "Reference" "TP8" (at 0 0) (layer "F.SilkS")) '
+            '(fp_arc (start 0 10) (mid 7.0710678 7.0710678) (end 7.0710678 -7.0710678) '
+            '(stroke (width 0.05) (type default)) (layer "F.CrtYd")) '
+            '(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu")))'
+        )
+    )
+    write_layer.save_pcb(pcb, board)
+    # The arc's points reach x 117.07 only; its bulge reaches x 120, where the hole sits.
+    holes = [{"reference": "H1", "x": 120.0, "y": 130.0, "footprint": HOLE, "keepout_radius_mm": 1.7}]
+    p = board_outline.propose_board_outline(board, RECT, mounting_holes=holes, output_dir=tmp_path / "out")
+    hit = [o for o in p.get("overlaps", []) if o["item"] == "TP8"]
+    assert hit and hit[0]["via"] == "courtyard", p
+
+
 def test_footprint_without_attr_gets_board_only(board: Path, tmp_path: Path) -> None:
     root = write_layer.load(board_outline._footprint_file(HOLE))
     attr = root.find("attr")
@@ -1457,3 +1479,23 @@ def test_on_a_kicad10_board_the_added_net_table_must_reload_as_saved(
     tolerated = ok["write_check"]["tolerated"]
     assert tolerated["count"] == 22 and len(tolerated["items"]) == 20, tolerated
     assert ok["write_check"]["missing"] == {"count": 0, "items": []}
+
+
+def test_the_outer_loop_is_chosen_by_the_true_arc_extent() -> None:
+    from kicad_tools.sexp import parse_string
+
+    # A circle of r 10 from two arcs whose points box only to y +-7.07 (area 283 < 324), and an
+    # 18 x 18 square inside it: only the arcs' axis extremes make the circle the outer loop.
+    e = '(layer "Edge.Cuts")'
+    circle = (
+        f"(gr_arc (start 10 0) (mid 7.0710678 7.0710678) (end -10 0) {e})"
+        f"(gr_arc (start -10 0) (mid -7.0710678 -7.0710678) (end 10 0) {e})"
+    )
+    square = "".join(
+        f"(gr_line (start {a}) (end {b}) {e})"
+        for a, b in (("-9 -9", "9 -9"), ("9 -9", "9 9"), ("9 9", "-9 9"), ("-9 9", "-9 -9"))
+    )
+    result = board_outline._edge_cuts_loops(parse_string(f"(kicad_pcb {circle}{square})"))
+    assert result["loops"] == 2
+    assert {c["kind"] for c in result["cutouts"]} == {"gr_line"}
+    assert result["ambiguous"] is False
