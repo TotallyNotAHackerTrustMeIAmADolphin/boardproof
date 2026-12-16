@@ -273,13 +273,36 @@ def test_only_the_symbols_still_on_the_own_uuid_path_are_listed_as_stale(stale_t
     assert result["stale_instance_symbols"] == ["R1"]
 
 
-def test_an_unreadable_sheet_tree_lists_nothing_as_stale(stale_tree):
+def test_an_unreadable_sheet_tree_is_unknown_not_an_empty_list(stale_tree):
     root, sub, _ = stale_tree
     old = {s.find("uuid").get_string(0) for s in _symbols(sub)}
     assert schematic_toolset._stale_instance_refs(sub, old) == ["R1", "R2"]
     (root.parent / "b.kicad_sch").unlink()  # the root names a sheet file that is gone: the tree has problems
     assert sheet_tree.walk(root).problems
-    assert schematic_toolset._stale_instance_refs(sub, old) == []
+    assert schematic_toolset._stale_instance_refs(sub, old) is None  # former issue 161 point 5: unknown, not "none stale"
+
+
+def test_a_failed_root_lookup_is_unknown_and_add_symbols_says_so(stale_tree, monkeypatch):
+    _root, sub, _ = stale_tree
+
+    def boom(*_a):
+        raise OSError("disk gone")
+    monkeypatch.setattr(sheet_authoring, "discover_projects", boom)
+    old = {s.find("uuid").get_string(0) for s in _symbols(sub)}
+    assert schematic_toolset._stale_instance_refs(sub, old) is None
+    monkeypatch.undo()  # add_symbols itself refuses walk_failed; the note is checked on the unknown answer alone
+    monkeypatch.setattr(schematic_toolset, "_stale_instance_refs", lambda *_a: None)
+    result = _tools()["add_symbols"](
+        str(sub), [{"lib_id": "Device:R", "x": 101.6, "y": 50.8, "ref": "R9", "value": "9k"}])
+    assert result["stale_instance_symbols"] == [] and "not checked" in result["stale_instance_note"]
+
+
+def test_a_lone_sheet_without_any_project_has_no_stale_symbols(stale_tree, tmp_path):
+    _root, sub, _ = stale_tree
+    lone = tmp_path / "alone" / "lone.kicad_sch"
+    lone.parent.mkdir()
+    write_layer.save(write_layer.load(sub), lone)  # no project file anywhere above: a lone sheet, nothing to be stale for
+    assert schematic_toolset._stale_instance_refs(lone, set()) == []
 
 
 def test_stale_instance_symbols_are_capped_with_a_count(stale_tree, monkeypatch):
@@ -303,3 +326,20 @@ def test_add_symbols_description_states_the_stale_cap():
     text = " ".join(tool.description.split())
     assert "stale_instance_symbols lists its first 20 references with stale_instance_symbols_count" in text
     assert "(references, first 20 unless detail=true, with stale_instance_symbols_count;" in text
+
+
+def test_a_project_file_beside_the_sheet_does_not_hide_the_parent_project(stale_tree):
+    import shutil
+    root, sub, _ = stale_tree
+    shutil.copy(root.with_suffix(".kicad_pro"), sub.with_suffix(".kicad_pro"))  # KiCad makes one when a sub-sheet is opened alone
+    old = {s.find("uuid").get_string(0) for s in _symbols(sub)}
+    assert schematic_toolset._stale_instance_refs(sub, old) == ["R1", "R2"]  # the parent above is seen, as in _reattach_to_tree
+
+
+def test_a_parent_that_names_no_use_path_is_unknown(stale_tree, monkeypatch):
+    import types
+    root, sub, _ = stale_tree
+    old = {s.find("uuid").get_string(0) for s in _symbols(sub)}
+    no_use = types.SimpleNamespace(uses=[])  # a parent tree holding the sheet without a use path (_reattach_to_tree refuses it)
+    monkeypatch.setattr(schematic_toolset, "_parent_projects", lambda _p: ([(root, no_use)], False, []))
+    assert schematic_toolset._stale_instance_refs(sub, old) is None

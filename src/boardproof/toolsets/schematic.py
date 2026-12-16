@@ -914,20 +914,20 @@ def _reference_prefix(sch: Any, lib_id: str) -> str:
     return "#FLG" if refs[0].startswith("#FLG") else "#PWR"
 
 
-def _stale_instance_refs(path: Path, old_uuids: Any) -> list[str]:
+def _stale_instance_refs(path: Path, old_uuids: Any) -> list[str] | None:
     """References of the symbols that were on ``path`` before a call (``old_uuids``) and still carry
     instance data keyed on the sheet's own uuid although a parent sheet uses the sheet (GitHub issue
-    107): add_symbols re-keys only what it adds and lists these. ``[]`` for the root sheet, a sheet
-    no sheet symbol uses, or a tree that does not read whole."""
-    from boardproof import sheet_authoring, sheet_tree
-
+    107): add_symbols re-keys only what it adds and lists these. The parent is found as _reattach_to_tree finds it
+    (``_parent_projects``): ``[]`` when no other project holds the sheet (its own root, not attached, a lone sheet);
+    ``None`` (unknown, former issue 161 point 5) where that lookup refuses or the parent names no use path."""
     try:
-        root_sch = sheet_authoring.find_root(path, None)
-        tree = sheet_tree.walk(root_sch)
-    except Exception:  # noqa: BLE001 - no project around it
+        parents, _own, _excluded = _parent_projects(path)
+    except InstanceDataUnproven:
+        return None
+    if not parents:
         return []
-    if tree.problems or path.resolve() == Path(root_sch).resolve() or not [u for f, u in tree.uses if f == path.resolve()]:
-        return []
+    if not [u for f, u in parents[0][1].uses if f == path.resolve()]:
+        return None
     sheet = write_layer.load(path)
     own = "/" + (sheet.find("uuid").get_string(0) if sheet.find("uuid") is not None else "")
     stale = []
@@ -970,23 +970,12 @@ def _sheet_symbol_uuids(path: Path) -> set[str]:
         return set()
 
 
-def _reattach_to_tree(content: str, path: Path) -> tuple[str, dict]:
-    """``(text, instance_data)``: ``content`` (the text about to replace ``path``) with the instance data of the
-    symbols keyed on the sheet's own uuid moved to every use path of the project's sheet tree (GitHub issue 79), by
-    ``sheet_authoring.rewrite_child_instances``, the rewrite ``add_sheet_symbols`` makes. ``instance_data`` is
-    ``{"reattached": bool, "reason": ..., "note": ...}`` and goes into the tool's result.
-
-    The parents are found with ``discover_projects`` (every project in the sheet's folder and above whose tree holds it,
-    other than a project whose root is the sheet itself). Not reattached, and said so, where the own-uuid path is
-    right: ``root_sheet`` (a project's own root and no other project uses it), ``not_attached`` (a readable project
-    exists, none holds the sheet), ``no_project`` (no readable project at all, also a ``.kicad_pro`` whose root sheet
-    is missing), ``no_new_symbols``. Where the tree cannot prove it, the call raises ``InstanceDataUnproven`` and
-    nothing is written: ``tree_problems`` (a project around the sheet does not read whole), ``root_not_found``
-    (several projects hold the sheet), ``walk_failed`` (the lookup raised)."""
-    from boardproof import sheet_authoring, write_layer
-
-    def keep(reason: str, note: str) -> tuple[str, dict]:
-        return content, {"reattached": False, "reason": reason, "note": note}
+def _parent_projects(path: Path) -> tuple[list, bool, Any]:
+    """``(parents, own_root, excluded)`` of ``path`` from ``discover_projects`` (GitHub issue 187): ``parents`` the
+    ``(root_sch, tree)`` of the other projects whose tree holds the sheet (at most one), ``own_root`` whether a project
+    has the sheet as its own root, ``excluded`` the readable projects that do not hold it. Raises
+    ``InstanceDataUnproven`` (``walk_failed``, ``tree_problems``, ``root_not_found``) where the tree cannot prove it."""
+    from boardproof import sheet_authoring
 
     here = path.resolve()
     try:
@@ -1006,8 +995,32 @@ def _reattach_to_tree(content: str, path: Path) -> tuple[str, dict]:
         raise InstanceDataUnproven(
             "root_not_found", f"several projects hold {path.name} ({', '.join(str(r) for r, _t in parents)}): "
                               "the instance paths depend on which one is meant")
+    own_root = bool(own_unreadable) or any(Path(r).resolve() == here for r, _t in found["contains"])
+    return parents, own_root, found["excluded"]
+
+
+def _reattach_to_tree(content: str, path: Path) -> tuple[str, dict]:
+    """``(text, instance_data)``: ``content`` (the text about to replace ``path``) with the instance data of the
+    symbols keyed on the sheet's own uuid moved to every use path of the project's sheet tree (GitHub issue 79), by
+    ``sheet_authoring.rewrite_child_instances``, the rewrite ``add_sheet_symbols`` makes. ``instance_data`` is
+    ``{"reattached": bool, "reason": ..., "note": ...}`` and goes into the tool's result.
+
+    The parents are found with ``discover_projects`` (every project in the sheet's folder and above whose tree holds it,
+    other than a project whose root is the sheet itself). Not reattached, and said so, where the own-uuid path is
+    right: ``root_sheet`` (a project's own root and no other project uses it), ``not_attached`` (a readable project
+    exists, none holds the sheet), ``no_project`` (no readable project at all, also a ``.kicad_pro`` whose root sheet
+    is missing), ``no_new_symbols``. Where the tree cannot prove it, the call raises ``InstanceDataUnproven`` and
+    nothing is written: ``tree_problems`` (a project around the sheet does not read whole), ``root_not_found``
+    (several projects hold the sheet), ``walk_failed`` (the lookup raised)."""
+    from boardproof import sheet_authoring, write_layer
+
+    def keep(reason: str, note: str) -> tuple[str, dict]:
+        return content, {"reattached": False, "reason": reason, "note": note}
+
+    here = path.resolve()
+    parents, own_root, excluded = _parent_projects(path)
     if not parents:
-        if own_unreadable or any(Path(r).resolve() == here for r, _t in found["contains"]):
+        if own_root:
             # issue 183: kicad_tools writes the project name "project"; a root sheet names its own project (the
             # .kicad_pro beside it), at the same own-uuid path. Only the symbols this call adds are touched.
             node = write_layer.parse_string(content)
@@ -1017,7 +1030,7 @@ def _reattach_to_tree(content: str, path: Path) -> tuple[str, dict]:
             return content, {"reattached": False, "reason": "root_sheet",
                              "note": "the sheet is a project's own root sheet and no other project uses it: it keeps the "
                                      f"sheet's own uuid path, under the project name {here.stem!r}"}
-        if found["excluded"]:
+        if excluded:
             return keep("not_attached", f"a readable project exists and no sheet symbol of its tree uses {path.name}: the "
                                         "symbols carry the sheet's own uuid path, which add_sheet_symbols re-keys when a "
                                         "parent sheet uses the sheet")
@@ -1762,7 +1775,8 @@ def build(mcp: MCPServer) -> list[str]:
         or a sheet no sheet symbol uses yet, it keeps the sheet's own uuid path. Symbols already on
         the sheet are never re-keyed; those that still carry the sheet's own uuid path are listed
         in `stale_instance_symbols` (references, first 20 unless detail=true, with stale_instance_symbols_count; empty
-        when none, and also when the sheet tree cannot be read).
+        when none; where the root cannot be told or the sheet tree cannot be read the call is refused, and
+        `stale_instance_note` "not checked" is only a fallback for a tree that changes during the call).
         The result's `instance_data` says which of these happened: {reattached, reason, note}; reattached
         false with reason root_sheet (a project's own root sheet), no_project (no readable project's tree holds the
         sheet), not_attached (a readable project exists and no sheet symbol uses the sheet) or no_new_symbols is
@@ -1875,6 +1889,7 @@ def build(mcp: MCPServer) -> list[str]:
             entry["asked"] = [specs[index]["x"], specs[index]["y"]] if by_spec else None
             entry["snapped"] = index in moved if by_spec else None
         shown = symbols if detail else [{k: v for k, v in e.items() if k != "pins"} for e in symbols[:output_detail.LIMIT]]
+        stale = _stale_instance_refs(path, before_uuids)
         result = {"status": "ok", **output_detail.listing("placed", placed, detail), "count": len(placed),
                   "symbols": shown, "symbols_count": len(symbols),
                   **({"symbols_truncated": True} if len(shown) < len(symbols) else {}),
@@ -1883,7 +1898,9 @@ def build(mcp: MCPServer) -> list[str]:
                                         "detail_note": "symbols lack their pins list. " + output_detail.DETAIL_NOTE}),
                   "grid": grid,
                   "snapped": snapped_refs,
-                  **output_detail.listing("stale_instance_symbols", _stale_instance_refs(path, before_uuids), detail),
+                  **output_detail.listing("stale_instance_symbols", stale or [], detail),
+                  **({} if stale is not None else {"stale_instance_note": "not checked: the project root could not be "
+                      "told or its sheet tree does not read whole, so stale instance data of the older symbols is unknown"}),
                   "instance_data": instance_data,
                   "grid_note": "Positions are NOT snapped to the grid unless a spec says \"snap\": true; "
                                "off_grid_pins lists the pin numbers whose point is off the grid. "
