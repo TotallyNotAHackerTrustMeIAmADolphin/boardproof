@@ -6,13 +6,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OLD = "has not yet produced a board that passes the acceptance gate"
-# issue 439: follows CLAUDE.md's current sentence (protocol 8 batch results); CLAUDE.md is the owner's text
+# issue 459: follows CLAUDE.md's current sentence (protocol 10 batch results); CLAUDE.md is the owner's text
 NEW = (
-    "**Rung 1 has boards with `PASS (necked)` from the gate (official batches under protocol 6: Freerouting 5 of 5; "
-    "a PASS with forced necks, counted and labelled, never a plain PASS). No rung has been passed with a plain PASS. "
-    "The rung-1 board changed afterwards (protocols 7 and 8). The official batches under the current protocol 8 "
-    "scored KRT 0 of 5 and Freerouting 0 of 5, with no `PASS (necked)`. Three KRT attempts got a `verify_board` PASS "
-    "but failed the rung on vias delivered below the requested Power class (docs/TESTING.md).**"
+    "**The official rung-1 batches under the current protocol 10 scored KRT 3 of 5 `PASS (necked)` (a PASS with "
+    "forced necks, counted and labelled, never a plain PASS; each pass has one forced neck at U1 pin 4, and the two "
+    "failed attempts left +3V3 open at U1 pad 4) and Freerouting 0 of 5. No rung has been passed with a plain PASS. "
+    "Earlier: protocol 6 Freerouting 5 of 5 `PASS (necked)`, protocol 8 0 of 5 for both (docs/TESTING.md).**"
 )
 
 
@@ -36,4 +35,13 @@ def test_other_docs_do_not_contradict_it():
         assert "plain PASS" in text and "PASS (necked)" in text, rel
     for rel in ("README.md", "docs/OVERVIEW.md"):
         text = _text(rel)
-        assert "protocols 7 and 8" in text and "no official batch" in text, rel
+        assert "protocol 10" in text and "3 of 5" in text, rel
+
+
+def test_no_stale_batch_or_open_neck_claims():
+    # issue 459 review: protocol 10 ran on the current board, and the neck decision (issue 28) is closed
+    for rel in ("README.md", "docs/OVERVIEW.md", "docs/ROADMAP.md"):
+        text = " ".join(_text(rel).split())
+        for stale in ("no official batch has run", "no official batch under the current protocol",
+                      "has no official batch under", "still open"):
+            assert stale not in text, (rel, stale)

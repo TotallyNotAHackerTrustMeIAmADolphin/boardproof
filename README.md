@@ -7,26 +7,27 @@ An MCP server that lets an AI agent do PCB design work in KiCad: component sourc
 
 Who it is for: people who want an MCP client (Claude Code, Claude Desktop or another) to carry out real KiCad 10 work and who care more about a result they can trust than about a result that looks finished. Everything is built around one rule: a board is "done" only when a machine-checked verdict says so. A short tour of the design is in [docs/OVERVIEW.md](docs/OVERVIEW.md).
 
-## Status (2026-10-29)
+## Status (2026-12-16)
 
-**No board has passed the acceptance gate as a plain PASS yet.** The tools exist and are tested, but no tool chain has delivered a routed board end to end that the gate accepts without a qualifier. Rung 1 has boards with `PASS (necked)` (protocol 6, Freerouting 5 of 5); the rung-1 board changed afterwards (protocols 7 and 8) and has no official batch under the current protocol. The product promise is therefore tiered by board class:
+**No board has passed the acceptance gate as a plain PASS yet.** The tools exist and are tested, but no tool chain has delivered a routed board end to end that the gate accepts without a qualifier. Rung 1 has boards with `PASS (necked)` (protocol 6, Freerouting 5 of 5); the rung-1 board changed afterwards, and under the current protocol 10 KiCadRoutingTools reached `PASS (necked)` in 3 of 5 attempts (one forced neck at U1 pin 4 each; the two failed attempts left +3V3 open at U1 pad 4) and Freerouting 0 of 5. The product promise is therefore tiered by board class:
 
 - **Copilot tier (default):** you own power routing and zone topology in KiCad. The agent handles schematic, placement, signal routing and verification.
 - **Autonomous tier:** offered only for board classes that have passed the gate on the acceptance ladder. **Currently none.**
 
 Words used below: a **rung** is one reference board on the acceptance ladder (an ordered set of boards a pipeline must pass, easiest first); **KRT** is KiCadRoutingTools, a third-party router this project runs as a subprocess; the **owner** is the person who decides the scope and rules of this project; a **build ticket N** is an internal work item id and may not be resolvable in a public copy (the fact is always stated in words next to it); a **protocol** is the frozen, numbered plan by which a rung is measured. [docs/CONTEXT.md](docs/CONTEXT.md) has the full glossary.
 
-What the measurements say (five attempts per backend and rung, official batches, 2026-10-28):
+What the measurements say (five attempts per backend and rung, official batches; router versions per row as docs/TESTING.md records them):
 
-| Rung | Board | Protocol | Freerouting 2.5.0 | KiCadRoutingTools 0.23.1 |
+| Rung | Board | Protocol | Freerouting | KiCadRoutingTools |
 |---|---|---|---|---|
-| 1 | USB-C ATtiny1616 breakout, 2 layers | 6 | 5 of 5 attempts `PASS (necked)` | 0 of 5 |
-| 2 | KiCad's `pic_programmer` demo, tracks removed | 5 (no protocol-6 batch has run) | 0 of 5; cannot pass | 0 of 5; cannot pass |
+| 1 | USB-C ATtiny1616 breakout, 2 layers | 6 (2026-10-28) | 2.5.0: 5 of 5 attempts `PASS (necked)` | 0.23.1: 0 of 5 |
+| 1 | USB-C ATtiny1616 breakout, 2 layers | 10 (current, 2026-12-16) | 2.5.0: 0 of 5 | commit c64c0db2 (v0.23.8): 3 of 5 attempts `PASS (necked)` |
+| 2 | KiCad's `pic_programmer` demo, tracks removed | 5 (no protocol-6 batch has run; versions not recorded) | 0 of 5; cannot pass | 0 of 5; cannot pass |
 
 - **A `verify_board` PASS means the board is connected and DRC-clean. It does not mean the layout is good**: a decoupling capacitor 6 mm from its supply pin, a badly ordered power path or a noisy return all pass the gate. `check_decoupling_placement` (verification toolset) is one narrow, read-only placement check, not a layout verdict.
-- **`PASS (necked)`** means the board passed the gate (zero unconnected items, zero error-level DRC violations, all zones filled), but it carries counted necks: tracks narrower than their net class right at a pad entry, which the protocol accepts as "forced" when the pad geometry limits the width (at the 0.2 mm gap between U1's pads, a 0.2 mm track is the widest that keeps the class clearance). The Freerouting boards carry 3 such necks on `+3V3` at U1 pad 4, 2.1476 mm in total. It is a weaker statement than a plain PASS, it is always labelled, and no rung is claimed from it.
-- **The 5 of 5 depends on one open decision.** The first segment of each neck is 0.15 mm wide where the pad would allow 0.2 mm. Under the protocol's current reading that still counts as forced; under a stricter reading all five attempts would FAIL. The owner's decision on a neck below the pad limit is still open (build ticket 111, item 3).
-- KiCadRoutingTools scored 0 of 5 on rung 1 under protocol 6 because version 0.23.1 read the board's 10 unquoted pad names of the USB-C footprint as zero pads. The board and the router checkout have since changed (the checkout is pinned to a newer commit) and no official batch has run on them yet (build ticket 112 holds the guard).
+- **`PASS (necked)`** means the board passed the gate (zero unconnected items, zero error-level DRC violations, all zones filled), but it carries counted necks: tracks narrower than their net class right at a pad entry, which the protocol accepts as "forced" when the pad geometry limits the width (at the 0.2 mm gap between U1's pads, a 0.2 mm track is the widest that keeps the class clearance). The protocol-6 Freerouting boards carry 3 such necks on `+3V3` at U1 pad 4, 2.1476 mm in total. It is a weaker statement than a plain PASS, it is always labelled, and no rung is claimed from it.
+- **The neck question is decided** (issue 28, closed 2026-12-16): there is no floor, and a neck below the pad limit stays a forced neck. The first segment of each protocol-6 Freerouting neck is 0.15 mm wide where the pad would allow 0.2 mm, so the 5 of 5 stands as `PASS (necked)` (docs/TESTING.md).
+- KiCadRoutingTools scored 0 of 5 on rung 1 under protocol 6 because version 0.23.1 read the board's 10 unquoted pad names of the USB-C footprint as zero pads. The board and the router checkout have since changed (the checkout is pinned to commit c64c0db2); on them the protocol-10 batch gave KiCadRoutingTools 3 of 5 `PASS (necked)` (build ticket 112 holds the guard against an old checkout).
 - Rung 2 cannot pass for any router: the demo's own silkscreen already carries 6 `silk_overlap` errors, which no router can fix (build ticket 106).
 - Rung 3, the 20 A class openMPPT board, is frozen until rungs 1 and 2 pass.
 
