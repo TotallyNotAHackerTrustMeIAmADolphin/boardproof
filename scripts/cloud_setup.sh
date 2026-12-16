@@ -2,10 +2,12 @@
 # Setup script for a Claude cloud environment (Ubuntu), PCB work only: KiCad, Python, KRT, Java.
 # Paste into the environment's setup script field, or run from the repo root: bash scripts/cloud_setup.sh
 # Not covered (planning ticket): the Freerouting jar (human-provided, GPLv3, never downloaded here),
-# the private forbidden-patterns file, LTspice (Windows/macOS only; ngspice is installed instead), the KiCad nightly and KiCad source.
+# the private forbidden-patterns file, LTspice (Windows/macOS only; ngspice is installed instead), the KiCad nightly.
 set -euo pipefail
 
-KICAD_PPA="${KICAD_PPA:-ppa:kicad/kicad-9.0-releases}"   # shortcut: assumed stable series, check against the version the rungs pin
+KICAD_PPA="${KICAD_PPA:-ppa:kicad/kicad-10.0-releases}"   # the rungs pin KiCad 10.0.7; this PPA carries only the newest 10.0.x
+# The environment runs this from the folder that holds the checkouts; enter the repo if it is there.
+if [ -d boardproof ]; then cd boardproof; fi
 cd "$(git rev-parse --show-toplevel)"
 
 sudo apt-get update -qq
@@ -24,6 +26,11 @@ python3 -m venv .venv
 
 # KRT: no SHA-256 is recorded for the Linux binary yet, so setup_krt refuses it; do not fail the whole setup.
 .venv/bin/python scripts/setup_krt.py || echo "WARNING: KRT router binary not installed (unverified on this platform)" >&2
+
+# KiCad source at the pinned tag, next to the repo (never inside it): GPLv3, read for reference only.
+if [ ! -d ../kicad-src ]; then
+  git clone -q --depth 1 --branch 10.0.7 https://gitlab.com/kicad/code/kicad.git ../kicad-src || echo "WARNING: KiCad source not cloned" >&2
+fi
 
 mkdir -p "$(git rev-parse --git-common-dir)/hooks"
 cp scripts/git-hooks/pre-push "$(git rev-parse --git-common-dir)/hooks/"
