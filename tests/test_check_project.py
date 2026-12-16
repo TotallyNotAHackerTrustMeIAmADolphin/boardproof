@@ -643,17 +643,22 @@ def _fake_lstat(mode: int, tag: int | None):
     return info
 
 
+# The IO_REPARSE_TAG_* names exist on Windows only (issue 471); the values are Windows' own.
+_MOUNT_POINT, _SYMLINK = 0xA0000003, 0xA000000C
+
+
 def test_the_junction_fallback_recognises_a_mount_point_reparse_tag_and_nothing_else(tmp_path, monkeypatch) -> None:
     monkeypatch.delattr(os.path, "isjunction", raising=False)
     target = tmp_path / "x"
     cases = {
-        "junction": (_fake_lstat(_stat.S_IFDIR, _stat.IO_REPARSE_TAG_MOUNT_POINT), True),
-        "symlink": (_fake_lstat(_stat.S_IFLNK, _stat.IO_REPARSE_TAG_SYMLINK), False),
-        "symlink tag on a directory mode": (_fake_lstat(_stat.S_IFDIR, _stat.IO_REPARSE_TAG_SYMLINK), False),
-        "mount point tag but a symlink mode": (_fake_lstat(_stat.S_IFLNK, _stat.IO_REPARSE_TAG_MOUNT_POINT), False),
+        "junction": (_fake_lstat(_stat.S_IFDIR, _MOUNT_POINT), True),
+        "symlink": (_fake_lstat(_stat.S_IFLNK, _SYMLINK), False),
+        "symlink tag on a directory mode": (_fake_lstat(_stat.S_IFDIR, _SYMLINK), False),
+        "mount point tag but a symlink mode": (_fake_lstat(_stat.S_IFLNK, _MOUNT_POINT), False),
         "plain directory": (_fake_lstat(_stat.S_IFDIR, None), False),
     }
     for name, (info, expected) in cases.items():
+        monkeypatch.setattr(_stat, "IO_REPARSE_TAG_MOUNT_POINT", _MOUNT_POINT, raising=False)
         monkeypatch.setattr(os, "lstat", lambda p, info=info: info)
         assert project_check._is_junction(target) is expected, name
         monkeypatch.undo()
@@ -668,7 +673,8 @@ def test_the_junction_fallback_makes_is_link_true_for_a_mount_point(tmp_path, mo
     monkeypatch.delattr(os.path, "isjunction", raising=False)
     junction = tmp_path / "j"
     real = os.lstat
-    monkeypatch.setattr(os, "lstat", lambda p, *a, **k: _fake_lstat(_stat.S_IFDIR, _stat.IO_REPARSE_TAG_MOUNT_POINT)
+    monkeypatch.setattr(_stat, "IO_REPARSE_TAG_MOUNT_POINT", _MOUNT_POINT, raising=False)
+    monkeypatch.setattr(os, "lstat", lambda p, *a, **k: _fake_lstat(_stat.S_IFDIR, _MOUNT_POINT)
                         if str(p) == str(junction) else real(p, *a, **k))
     monkeypatch.setattr(Path, "is_symlink", lambda self: False)
     assert project_check._is_link(junction) is True

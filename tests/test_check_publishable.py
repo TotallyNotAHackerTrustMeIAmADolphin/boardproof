@@ -816,6 +816,9 @@ def test_issue9_the_junction_fallback_recognises_a_mount_point_reparse_tag_and_n
     import types
 
     monkeypatch.delattr(os.path, "isjunction", raising=False)
+    # The IO_REPARSE_TAG_* names exist on Windows only (issue 471); the values are Windows' own.
+    mount_point, symlink = 0xA0000003, 0xA000000C
+    monkeypatch.setattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", mount_point, raising=False)
 
     def fake(mode, tag):
         info = types.SimpleNamespace(st_mode=mode, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT if tag else 0)
@@ -824,10 +827,10 @@ def test_issue9_the_junction_fallback_recognises_a_mount_point_reparse_tag_and_n
         return info
 
     cases = [
-        (fake(stat.S_IFDIR, stat.IO_REPARSE_TAG_MOUNT_POINT), True),
-        (fake(stat.S_IFLNK, stat.IO_REPARSE_TAG_MOUNT_POINT), False),
-        (fake(stat.S_IFLNK, stat.IO_REPARSE_TAG_SYMLINK), False),
-        (fake(stat.S_IFDIR, stat.IO_REPARSE_TAG_SYMLINK), False),
+        (fake(stat.S_IFDIR, mount_point), True),
+        (fake(stat.S_IFLNK, mount_point), False),
+        (fake(stat.S_IFLNK, symlink), False),
+        (fake(stat.S_IFDIR, symlink), False),
         (fake(stat.S_IFDIR, 0), False),
     ]
     for info, expected in cases:
