@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from boardproof import bom_lcsc, write_layer
+from boardproof import bom_lcsc, field_check, write_layer
 from boardproof.sourcing.models import PartResult
 from tests import _kicad_faults as _faults
 from tests import test_check_symbol_fields as _check
@@ -34,14 +34,16 @@ def _template(tmp_path_factory) -> Path:
 
 
 @pytest.fixture
-def project(_template, tmp_path) -> Path:
-    copy_fixture(_template.parent, tmp_path / "proj")
-    return tmp_path / "proj" / _template.name
+def tools() -> dict:
+    return _base._tools()
 
 
 @pytest.fixture
-def tools() -> dict:
-    return _base._tools()
+def project(_template, tmp_path, tools) -> Path:
+    copy_fixture(_template.parent, tmp_path / "proj")
+    path = tmp_path / "proj" / _template.name
+    _set(tools, path, "R32", Lcsc="")  # issue 460 item 16 reads "Lcsc" too: the shared fixture's C1 would add a stock lookup
+    return path
 
 
 def _set(tools: dict, project: Path, ref: str, **fields: str) -> None:
@@ -166,9 +168,10 @@ def test_lcsc_and_footprint_gaps_are_warning_lines_not_errors(project, tools) ->
 
     assert "lcsc_malformed" in codes("R10") and rows["R10"]["stage"] == "unknown" and rows["R10"]["lcsc"] == "c25804"
     assert {"lcsc_missing", "footprint_missing"} <= codes("R1") and rows["R1"]["severity"] == "warning"
-    assert "lcsc_blank" in codes("R33") and "lcsc_missing" in codes("R32")
-    variant = next(f for f in rows["R32"]["findings"] if f["code"] == "lcsc_missing")
-    assert "Lcsc" in variant["message"]  # the wrong-case property is named
+    assert "lcsc_blank" in codes("R33") and "lcsc_missing" in codes("R20")
+    assert "lcsc_blank" in codes("R32")  # issue 460 item 16: the blank "Lcsc" is the LCSC field in another case
+    _set(tools, project, "R32", Lcsc="C1")
+    assert (_lines(bom_lcsc.check_bom(str(project)))["R32"]["lcsc_fields"]) == ["Lcsc"]
     assert result["error_count"] == 0 and result["warning_count"] >= 5
 
 
@@ -603,3 +606,136 @@ def test_fit_does_not_tell_passive_kinds_apart_and_the_result_says_so(project, t
     assert bom_lcsc.footprint_fit("PCM_JLCPCB:R_0603", "LED_SMD:LED_0603_1608Metric")["fit"] == "match"
     _set(tools, project, "R10", LCSC="C25804")
     assert SAME_SIZE_NOTE in bom_lcsc.check_bom(str(project), references=["R10"])["data"]["package_rules"]
+
+
+# ---------------------------------------------------------------------------- LCSC field aliases (issue 460 item 16)
+
+
+@pytest.mark.parametrize("name", ["LCSC", "LCSC Part", "LCSC Part #", "JLCPCB Part", "Supplier Part", "lcsc part", "SUPPLIER PART"])
+def test_each_lcsc_field_alias_is_read_and_named(project, tools, name) -> None:
+    _set(tools, project, "R20", **{name: "C25804"})
+    row = _lines(bom_lcsc.check_bom(str(project)))["R20"]
+    assert (row["lcsc"], row["lcsc_status"], row["lcsc_fields"], row["stage"]) == ("C25804", "ok", [name], "Basic")
+
+
+def test_a_value_that_is_not_an_lcsc_number_is_ignored(project, tools) -> None:
+    _set(tools, project, "R20", **{"Supplier Part": "595-NE555DR", "LCSC Part": "C25804"})
+    row = _lines(bom_lcsc.check_bom(str(project)))["R20"]
+    assert (row["lcsc"], row["lcsc_fields"]) == ("C25804", ["LCSC Part"])
+    _set(tools, project, "R20", **{"LCSC Part": "n/a"})
+    row = _lines(bom_lcsc.check_bom(str(project)))["R20"]
+    missing = next(f for f in row["findings"] if f["code"] == "lcsc_missing")
+    assert row["lcsc"] is None and "Supplier Part" in missing["message"] and "LCSC Part" in missing["message"]
+
+
+def test_two_different_numbers_in_two_fields_are_a_conflict_never_picked(project, tools) -> None:
+    _set(tools, project, "R20", **{"LCSC": "C25804", "Supplier Part": "C4172"})
+    result = bom_lcsc.check_bom(str(project))
+    row = _lines(result)["R20"]
+    conflict = next(f for f in row["findings"] if f["code"] == "lcsc_conflict")
+    assert row["lcsc"] is None and row["lcsc_status"] == "conflict" and row["stage"] == "unknown" and row["severity"] == "error"
+    assert "LCSC=C25804" in conflict["message"] and "Supplier Part=C4172" in conflict["message"] and "R20" in result["error_references"]
+
+
+def test_the_same_number_in_two_fields_is_one_number_from_both(project, tools) -> None:
+    _set(tools, project, "R20", **{"LCSC": "C25804", "JLCPCB Part": "C25804"})
+    row = _lines(bom_lcsc.check_bom(str(project)))["R20"]
+    assert (row["lcsc"], row["lcsc_status"], row["lcsc_fields"]) == ("C25804", "ok", ["LCSC", "JLCPCB Part"])
+
+
+def test_the_bom_reads_every_name_of_the_lcsc_alias_group_and_the_group_is_one_list() -> None:
+    # Review FOLLOW-UP: the BOM check and the alias finder of issue 407 read one list, so a name one of them knows the other knows too.
+    assert bom_lcsc.LCSC_FIELDS[: len(field_check.LCSC_ALIASES)] == field_check.LCSC_ALIASES
+    assert field_check.ALIAS_GROUPS[0] is field_check.LCSC_ALIASES
+    assert set(bom_lcsc.LCSC_FIELDS) - set(field_check.LCSC_ALIASES) == {"Supplier Part"}
+
+
+@pytest.mark.parametrize("name", ["LCSC#", "JLCPCB Part #"])
+def test_the_alias_group_names_are_read_by_the_bom(project, tools, name) -> None:
+    _set(tools, project, "R20", **{name: "C25804"})
+    row = _lines(bom_lcsc.check_bom(str(project)))["R20"]
+    assert (row["lcsc"], row["lcsc_status"], row["lcsc_fields"]) == ("C25804", "ok", [name])
+
+
+@pytest.mark.parametrize("bad", ["C12x", "~", "12345"])
+def test_a_bad_value_in_an_lcsc_field_beside_a_good_number_is_a_warning(project, tools, bad) -> None:
+    # Review FOLLOW-UP: a malformed or placeholder LCSC field was dropped without a word when another field held a number.
+    _set(tools, project, "R20", **{"LCSC": bad, "LCSC Part": "C25804"})
+    row = _lines(bom_lcsc.check_bom(str(project)))["R20"]
+    assert (row["lcsc"], row["lcsc_status"]) == ("C25804", "ok")
+    ignored = [f for f in row["findings"] if f["code"] == "lcsc_ignored_value"]
+    assert len(ignored) == 1 and ignored[0]["severity"] == "warning" and f"LCSC={bad}" in ignored[0]["message"]
+    assert row["severity"] == "warning"
+
+
+def test_a_supplier_part_of_another_supplier_beside_a_good_number_is_not_a_warning(project, tools) -> None:
+    _set(tools, project, "R20", **{"Supplier Part": "595-NE555DR", "LCSC Part": "C25804"})
+    row = _lines(bom_lcsc.check_bom(str(project)))["R20"]
+    assert not [f for f in row["findings"] if f["code"] == "lcsc_ignored_value"]
+
+
+def _ignored(row: dict) -> list[dict]:
+    return [f for f in row["findings"] if f["code"] == "lcsc_ignored_value"]
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_a_blank_lcsc_field_beside_a_good_number_is_not_an_ignored_value(project, tools, blank) -> None:
+    _set(tools, project, "R20", **{"LCSC": blank, "LCSC Part": "C25804"})
+    row = _lines(bom_lcsc.check_bom(str(project)))["R20"]
+    assert (row["lcsc"], row["lcsc_status"]) == ("C25804", "ok") and not _ignored(row)
+
+
+def test_a_number_with_edge_whitespace_in_a_field_beside_a_good_number_is_no_warning(project, tools) -> None:
+    _set(tools, project, "R20", **{"LCSC": "C25804", "LCSC Part": " C25804 "})
+    row = _lines(bom_lcsc.check_bom(str(project)))["R20"]
+    assert (row["lcsc"], row["lcsc_status"], row["lcsc_fields"]) == ("C25804", "ok", ["LCSC", "LCSC Part"])
+    assert not _ignored(row) and row["severity"] != "warning"
+
+
+def test_the_ignored_value_warning_names_a_lower_case_field_as_written(project, tools) -> None:
+    _set(tools, project, "R20", **{"LCSC": "C25804", "lcsc part": "C12x"})
+    row = _lines(bom_lcsc.check_bom(str(project)))["R20"]
+    ignored = _ignored(row)
+    assert len(ignored) == 1 and "lcsc part=C12x" in ignored[0]["message"]
+
+
+def test_no_ignored_value_warning_without_a_number_in_use(project, tools) -> None:
+    _set(tools, project, "R20", **{"LCSC Part": "n/a"})  # missing: the lcsc_missing line already names it
+    row = _lines(bom_lcsc.check_bom(str(project)))["R20"]
+    assert row["lcsc_status"] == "missing" and not _ignored(row)
+    _set(tools, project, "R20", **{"LCSC": "C25804", "LCSC Part": "C4172", "LCSC#": "C12x"})  # conflict: none is used
+    row = _lines(bom_lcsc.check_bom(str(project)))["R20"]
+    assert row["lcsc_status"] == "conflict" and not _ignored(row)
+
+
+def _units_with(project, tools, monkeypatch, per_unit: list[dict[str, str]]) -> dict:
+    """Two units of U9 whose properties are read as ``per_unit`` (in sheet order), added to what the sheet holds."""
+    spec = {"lib_id": "Amplifier_Operational:LM324", "ref": "U9", "value": "LM324", "y": 40.0}
+    placed = tools["add_symbols"](str(project), [{**spec, "x": 150.0, "unit": 1}, {**spec, "x": 190.0, "unit": 2}])
+    assert placed["status"] == "ok", placed
+    real = bom_lcsc.field_check._props
+    calls: list[int] = []
+
+    def fake(node):
+        got = dict(real(node))
+        if got.get("Reference") == "U9":
+            got = {k: v for k, v in got.items() if k != "LCSC"}
+            got.update(per_unit[len(calls) % len(per_unit)])
+            calls.append(1)
+        return got
+    monkeypatch.setattr(bom_lcsc.field_check, "_props", fake)
+    return _lines(bom_lcsc.check_bom(str(project), references=["U9"]))["U9"]
+
+
+def test_a_bad_value_on_a_later_unit_of_a_multi_unit_part_is_a_warning(project, tools, monkeypatch) -> None:
+    line = _units_with(project, tools, monkeypatch, [{"LCSC": "C25804"}, {"LCSC": "C25804", "LCSC Part": "C12x"}])
+    assert (line["lcsc"], line["lcsc_status"]) == ("C25804", "ok") and "units_disagree" not in line
+    ignored = _ignored(line)
+    assert len(ignored) == 1 and "LCSC Part=C12x" in ignored[0]["message"]
+
+
+def test_the_same_bad_value_on_every_unit_is_one_warning_not_one_per_unit(project, tools, monkeypatch) -> None:
+    both = {"LCSC": "C25804", "LCSC Part": "C12x"}
+    line = _units_with(project, tools, monkeypatch, [both, both])
+    ignored = _ignored(line)
+    assert len(ignored) == 1 and ignored[0]["message"].count("LCSC Part=C12x") == 1

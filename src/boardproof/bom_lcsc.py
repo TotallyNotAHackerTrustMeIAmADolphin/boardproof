@@ -144,20 +144,42 @@ def footprint_fit(expected_footprint: str | None, placed_footprint: str | None) 
     return out
 
 
+# Issue 460 item 16, matched case-insensitively: the LCSC alias group of field_check, plus Supplier Part, a generic field
+# that may hold another supplier's number, so it is read but never renamed to LCSC and a value of another form is no warning.
+LCSC_FIELDS = (*field_check.LCSC_ALIASES, "Supplier Part")
+_GENERIC_FIELDS = ("supplier part",)
+
+
 def _lcsc_state(props: dict[str, str]) -> tuple[str | None, str, list[str] | None]:
-    """(number, status, case variants): status is ok, missing, blank, placeholder or malformed."""
-    raw = props.get("LCSC")
-    if raw is None:
-        variants = sorted(p for p in props if p != "LCSC" and p.lower() == "lcsc")
-        return None, "missing", variants or None
-    value = raw.strip()
+    """(number, status, fields): status is ok, conflict, missing, blank, placeholder or malformed.
+
+    Every LCSC_FIELDS name is read in any case; a value counts only when it is C<digits>. ok names the fields that
+    carry the number; two different numbers are a conflict (each field=value named, none picked). With no number,
+    the LCSC field itself (any case) decides blank, placeholder or malformed; missing names the fields read and ignored."""
+    wanted = [n.lower() for n in LCSC_FIELDS]
+    present = sorted((p for p in props if p.lower() in wanted), key=lambda p: (wanted.index(p.lower()), p))
+    numbers = {p: props[p].strip() for p in present if LCSC_RE.match(props[p].strip())}
+    if len(set(numbers.values())) > 1:
+        return None, "conflict", [f"{p}={v}" for p, v in numbers.items()]
+    if numbers:
+        return next(iter(numbers.values())), "ok", list(numbers)
+    own = next((p for p in present if p.lower() == "lcsc"), None)
+    if own is None:
+        return None, "missing", present or None
+    value = props[own].strip()
     if value == "":
-        return None, "blank", None
+        return None, "blank", [own]
     if value == field_check.PLACEHOLDER:
-        return None, "placeholder", None
-    if not LCSC_RE.match(value):
-        return value, "malformed", None
-    return value, "ok", None
+        return None, "placeholder", [own]
+    return value, "malformed", [own]
+
+
+def _ignored_lcsc_values(props: dict[str, str]) -> list[str]:
+    """field=value of every LCSC-specific field (not the generic Supplier Part) with a non-blank value not of the form C<digits>."""
+    wanted = [n.lower() for n in LCSC_FIELDS]
+    present = sorted((p for p in props if p.lower() in wanted), key=lambda p: (wanted.index(p.lower()), p))
+    return [f"{p}={props[p].strip()}" for p in present
+            if p.lower() not in _GENERIC_FIELDS and props[p].strip() and not LCSC_RE.match(props[p].strip())]
 
 
 def _pcb_footprints(pcb_path: str) -> dict[str, list[str]]:
@@ -271,14 +293,16 @@ def check_bom(
                         skipped[why].append(head)
                         continue
                     row = {**head, "value": props.get("Value", ""), "props": props}
-                    fields = {"unit": sym.unit, "uuid": sym.uuid, **{n: props.get(n) for n in ("LCSC", "Footprint")}}
+                    fields = {"unit": sym.unit, "uuid": sym.uuid, "LCSC": _lcsc_state(props)[0], "Footprint": props.get("Footprint")}
                     if ref in by_ref:  # another unit of a multi-unit part: one line, the units' fields compared
                         first = by_ref[ref]
                         first["units"].append(sym.unit)
                         first["unit_fields"].append(fields)
+                        first["unit_props"].append(props)
                     else:
                         row["units"] = [sym.unit]
                         row["unit_fields"] = [fields]
+                        row["unit_props"] = [props]
                         by_ref[ref] = row
 
         for line in by_ref.values():  # an empty field counts as different from a filled one
@@ -307,10 +331,11 @@ def check_bom(
         out_lines: list[dict[str, Any]] = []
         for line in lines:
             props = line.pop("props")
+            unit_props = line.pop("unit_props", [props])
             if "units_disagree" in line:  # fail closed: the netlist may read another unit, so no unit's value is used
                 out_lines.append(_unresolved_line(line))
                 continue
-            number, state, variants = _lcsc_state(props)
+            number, state, fields_read = _lcsc_state(props)
             findings: list[dict[str, str]] = []
             sch_fp = props.get("Footprint", "")
             copies = board.get(line["reference"]) if board is not None else None
@@ -324,12 +349,20 @@ def check_bom(
             out: dict[str, Any] = {k: line[k] for k in ("reference", "uuid", "sheet", "lib_id", "value", "units")}
             out["lcsc"] = number
             out["lcsc_status"] = state
-            if state != "ok":
-                msg = {"missing": "the symbol has no LCSC property", "blank": "the LCSC property is blank",
+            out["lcsc_fields"] = fields_read if state == "ok" else None
+            ignored = list(dict.fromkeys(v for p in unit_props for v in _ignored_lcsc_values(p))) if state == "ok" else []  # every unit's fields, once each
+            if ignored:
+                findings.append({"severity": "warning", "code": "lcsc_ignored_value",
+                                 "message": f"{number} is used; ignored, not of the form C<digits>: {ignored}"})
+            if state == "conflict":
+                findings.append({"severity": "error", "code": "lcsc_conflict",
+                                 "message": f"two different LCSC numbers: {fields_read}; none is used until the fields agree"})
+            elif state != "ok":
+                msg = {"missing": "the symbol has no LCSC number", "blank": "the LCSC property is blank",
                        "placeholder": "the LCSC property is the placeholder ~",
                        "malformed": f"the LCSC property {number!r} is not of the form C<digits>"}[state]
-                if variants:
-                    msg += f" (a property named {variants} exists; names are case sensitive)"
+                if state == "missing" and fields_read:
+                    msg += f" (read and ignored, not of the form C<digits>: {fields_read})"
                 findings.append({"severity": "warning", "code": f"lcsc_{state}", "message": msg})
             entry = entry_by_number.get(number.upper()) if number and state == "ok" else None
             tier = entry["jlcpcb_class"] if entry else None

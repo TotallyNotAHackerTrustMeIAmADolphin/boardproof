@@ -4407,7 +4407,7 @@ def build(mcp: MCPServer) -> list[str]:
         not populate), plus no_lib_id (a symbol node without a library id). placed_symbols = checked + all skipped. include: a list drawn from dnp and off_board;
         a dnp symbol is in the netlist, an off_board symbol is not in the netlist (kicad-cli leaves out parts marked off board);
         both are checked on request only, each entry then carries flags, and neither is skipped. To repair a gap use set_properties; no_gaps is not a verdict on the board.
-        alias_variants: one entry per known group of names for one field (LCSC, LCSC Part, LCSC#, JLCPCB Part #;
+        alias_variants: one entry per known group of names for one field (LCSC, LCSC Part, LCSC Part #, LCSC#, JLCPCB Part, JLCPCB Part #;
         MPN, Mfr. Part #, Manufacturer_Part_Number; Manufacturer, MFR) in which a checked symbol uses a name other
         than the first, with names ({name: references}) and the fix (propose_rename_property).
         """
@@ -4448,7 +4448,7 @@ def build(mcp: MCPServer) -> list[str]:
         number of units decide (unit 1's value loses in some orders even when every unit is filled, and also when unit 1 is
         empty or not placed). Totals: placed_symbols, returned, absent_count, and
         not_found (the references and uuids that matched no symbol) with all_found. Nothing is truncated.
-        alias_variants: one entry per known group of names for one field (LCSC, LCSC Part, LCSC#, JLCPCB Part #;
+        alias_variants: one entry per known group of names for one field (LCSC, LCSC Part, LCSC Part #, LCSC#, JLCPCB Part, JLCPCB Part #;
         MPN, Mfr. Part #, Manufacturer_Part_Number; Manufacturer, MFR) in which a returned symbol uses a name other
         than the first, with names ({name: references}) and the fix (propose_rename_property).
 

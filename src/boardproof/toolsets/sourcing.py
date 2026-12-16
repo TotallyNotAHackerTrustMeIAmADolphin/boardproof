@@ -615,7 +615,11 @@ def build(mcp: MCPServer) -> list[str]:
         checked). pcb_path: optional board; given, the footprint placed on the board is checked, else the
         Footprint property of the schematic symbol.
 
-        One line per reference (a multi-unit part is one line): lcsc (the LCSC property), stage (Basic,
+        One line per reference (a multi-unit part is one line): lcsc (the C<digits> value of the fields
+        LCSC, LCSC Part, LCSC Part #, LCSC#, JLCPCB Part, JLCPCB Part # or Supplier Part, names in any case, other values
+        ignored; lcsc_fields names the fields it came from; two different numbers are an ERROR line, code
+        lcsc_conflict, with no number used; another value in an LCSC field beside the number used is a warning,
+        code lcsc_ignored_value, a Supplier Part of another form is not), stage (Basic,
         Preferred Extended, Extended or unknown), stock, footprint_fit and findings, each with a severity.
         A package that disagrees with the placed footprint (a 0402 part on a 0603 footprint) is an ERROR
         line, code package_footprint_mismatch; a multi-unit part whose units carry different LCSC or
