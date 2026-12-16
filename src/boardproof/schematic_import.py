@@ -55,7 +55,7 @@ from boardproof import checkpoint, kicad_cli, output_detail, raw_geometry, write
 from boardproof.board_view import OUTLINE_SHAPES, read_board_view
 from boardproof import verify_board as gate
 from boardproof.raw_geometry import RawGeometryError, net_name, net_node_name, net_table
-from boardproof.sheet_tree import netlist_disagreement, parsed_sheet, path_key, placed_instances
+from boardproof.sheet_tree import netlist_disagreement, parsed_sheet, path_key, placed_instances, property_parts
 from boardproof.sheet_tree import walk as walk_sheet_tree
 
 if not hasattr(gate, "_annotation_problems"):  # the sheet-hierarchy walk is reused, not copied
@@ -412,8 +412,8 @@ class Resolver:
 
 def _reference_of(fp: Any) -> str:
     for child in fp.children:
-        if child.name == "property" and len(child.values) > 1 and str(child.values[0]) == "Reference":
-            return str(child.values[1])
+        if child.name == "property" and property_parts(child)[0] == "Reference":
+            return property_parts(child)[1]
     for child in fp.children:  # KiCad 7 fp_text form
         if child.name == "fp_text" and len(child.values) > 1 and str(child.values[0]) == "reference":
             return str(child.values[1])
@@ -2205,7 +2205,8 @@ def _props(fp: Any) -> list[Any]:
 
 def _prop_rest(prop: Any) -> str:
     """Everything of a ``(property name value ...)`` but its value: position, layer, hide, effects."""
-    return " ".join(write_layer.serialise(c, compact=True) for c in prop.children[2:])
+    private = property_parts(prop)[2]  # a private field: (property private name value ...); the flag counts as rest
+    return " ".join(["private"] * private + [write_layer.serialise(c, compact=True) for c in prop.children[2 + private:]])
 
 
 def _property_snapshot(root: Any) -> dict[str, list[tuple[str, str, str]]]:
@@ -2213,7 +2214,7 @@ def _property_snapshot(root: Any) -> dict[str, list[tuple[str, str, str]]]:
     for fp in root.children:
         if fp.name == "footprint":
             out[_reference_of(fp)] = [
-                (str(p.values[0]), str(p.values[1]) if len(p.values) > 1 else "", _prop_rest(p)) for p in _props(fp)
+                (*property_parts(p)[:2], _prop_rest(p)) for p in _props(fp)
             ]
     return out
 
@@ -2266,13 +2267,13 @@ def _sync_fields(root: Any, plan: dict, targets: set[str], remove_extra: bool) -
         if ref not in targets or ref not in plan["symbol_fields"]:
             continue
         want = _wanted_fields(plan, ref)
-        have = {str(p.values[0]): p for p in _props(fp)}
+        have = {property_parts(p)[0]: p for p in _props(fp)}
         for name, value in want.items():
             prop = have.get(name)
             if prop is not None:
-                current = str(prop.values[1]) if len(prop.values) > 1 else ""
+                _name, current, private = property_parts(prop)
                 if not _same_field(name, current, value):
-                    write_layer.set_string(prop, 1, value)
+                    write_layer.set_string(prop, 1 + private, value)  # the flag shifts the value one atom
             elif value or name not in ("Datasheet", "Description"):  # an empty mandatory one is KiCad's default
                 last = max((i for i, c in enumerate(fp.children) if c.name == "property"), default=None)
                 at = last + 1 if last is not None else len(fp.children)
@@ -2280,8 +2281,8 @@ def _sync_fields(root: Any, plan: dict, targets: set[str], remove_extra: bool) -
         if remove_extra:
             fp.children[:] = [
                 c for c in fp.children
-                if not (c.name == "property" and c.values and str(c.values[0]) not in want
-                        and str(c.values[0]) not in _MANDATORY)
+                if not (c.name == "property" and c.values and property_parts(c)[0] not in want
+                        and property_parts(c)[0] not in _MANDATORY)
             ]
         sym = plan["symbol_fields"][ref]
         flags = _attr_flags(fp)
@@ -2339,10 +2340,11 @@ def _fields_problem(fresh: Any, plan: dict, sync: dict) -> tuple[str, str, Any, 
             back = layer is not None and layer.values and str(layer.values[0]).startswith("B.")
             justify = prop.find("justify")
             mirrored = justify is not None and "mirror" in [str(v) for v in justify.values]
-            if str(prop.values[0]) not in earlier and back and not mirrored:
+            pname = property_parts(prop)[0]
+            if pname not in earlier and back and not mirrored:
                 return (
-                    f"{ref}: new back-side property {prop.values[0]!r} is not mirrored",
-                    f"footprint:{ref} property {prop.values[0]}", "justify mirror", None,
+                    f"{ref}: new back-side property {pname!r} is not mirrored",
+                    f"footprint:{ref} property {pname}", "justify mirror", None,
                 )
         if sync["remove_extra"]:
             extra = sorted(n for n in have if n not in want and n not in _MANDATORY)
@@ -2629,8 +2631,8 @@ def _swap_footprint(fp: Any, spec: dict, lib: Any) -> None:
     fp.children[:] = head + body
     write_layer.set_string(fp, 0, spec["schematic"])
     for prop in fp.children:
-        if not prop.is_atom and prop.name == "property" and len(prop.values) > 1 and str(prop.values[0]) == "Footprint":
-            write_layer.set_string(prop, 1, spec["schematic"])
+        if not prop.is_atom and prop.name == "property" and property_parts(prop)[0] == "Footprint":
+            write_layer.set_string(prop, 1 + property_parts(prop)[2], spec["schematic"])
 
 
 def _raw_tokens(fp: Any) -> dict[str, str | None]:
