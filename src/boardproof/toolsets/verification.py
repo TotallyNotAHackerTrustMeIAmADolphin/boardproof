@@ -1183,6 +1183,21 @@ def build(mcp: MCPServer) -> list[str]:
 
         return pin_pad_check.check(sch_path, pcb_path)
 
+    def find_floating_connections(sch_path: str) -> dict:
+        """Read-only batch check of the whole schematic (sch_path is the root sheet) from kicad-cli's netlist export.
+
+        Lists, one list per rule, with counts in summary: single_node_nets (a net whose pins belong to one part only,
+        stacked pads of one pin included: net, ref, pins, pintypes; all-no_connect nets are left out), floating_two_pin_parts
+        (a part with two pins, stacked pins sharing a function name counted once and a multi-pad pin counted per pad, or prefix R, C, L, D, F, FB with a pin on such a net) and unfed_power_inputs (a power_in pin whose net has no power_out, output,
+        bidirectional, passive or tri_state pin on another part; a passive pin, e.g. a decoupling cap, counts as a driver, so
+        the rule only fires on nets with no passive or driving pin; power symbols and PWR_FLAG are not netlist pins and do
+        not drive). rules states each rule. Status: findings, none_found or incomplete (export failed, no nets, a pin
+        without pintype, an unannotated reference; never none_found). Writes nothing. Not ERC, not verify_board.
+        """
+        from boardproof import floating_connections
+
+        return floating_connections.check(sch_path)
+
     def report_clearance_coverage(pcb_path: str, check_loading: bool = True, offset: int = 0, limit: int = 200) -> dict:
         """Read-only: which clearance rule holds EVERY pair of nets apart, and does KiCad load the custom rules file at all?
 
@@ -1837,6 +1852,7 @@ def build(mcp: MCPServer) -> list[str]:
         compare_custom_rules,
         compare_spice_netlist,
         check_symbol_pins_vs_pads,
+        find_floating_connections,
     ]
     for tool_fn in tools:
         mcp.add_tool(tool_fn, annotations=dict(_READ_ONLY_LOCAL))
