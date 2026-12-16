@@ -50,10 +50,12 @@ no special handling for planning records: there is nothing to link or copy.
 
 ## The helper
 
-`python scripts/issues.py [--repo OWNER/NAME] [--no-identity-check] <command>` wraps the `gh` CLI.
-The repository must be named by `--repo` or the environment variable `BOARDPROOF_REPO`; without
-one every command refuses (exit 2) instead of letting `gh` guess the repository of the current
-directory, which may be an archive.
+`python scripts/issues.py [--repo OWNER/NAME] [--no-identity-check] <command>` wraps the GitHub REST API
+through `gh api` (never the `gh issue` or `gh label` commands, which use GraphQL; Claude cloud
+sessions refuse GraphQL), so it works on a desktop and in the cloud alike.
+The repository must be named by `--repo` or the environment variable `BOARDPROOF_REPO` (it becomes
+the path `repos/OWNER/NAME`); without one every command refuses (exit 2) instead of guessing the
+repository of the current directory, which may be an archive.
 
 | Command | Does |
 |---|---|
