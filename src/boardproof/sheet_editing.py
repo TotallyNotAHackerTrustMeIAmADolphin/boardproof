@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import fnmatch
 import math
+import re
 import tempfile
 import unicodedata
 from collections import Counter
@@ -1910,8 +1911,10 @@ def replace_symbols(path: str, replacements: Any, root_sch: str | None, *, allow
             outcome.changed.add(uid)
             fields_taken: dict[str, str] = {}
             if spec.get("library_fields"):  # issue 162: adopt every field of the new library symbol (never Reference or Value)
+                before = _field_values(node)
                 fields_taken = take_library_fields(node, entry, keep_filled=True)
-                taken_expected.append({"uuid": uid, "set": {n: ("" if v == "~" else v) for n, v in fields_taken.items()}, "remove": []})
+                taken_expected.append({"uuid": uid, "set": {n: ("" if v == "~" else v) for n, v in fields_taken.items()}, "remove": [],
+                                       "keep": {n: v for n, v in before.items() if n not in fields_taken}})
 
             for o in unmapped:
                 found = _attached(sheet, (o["x"], o["y"]), node)
@@ -2347,6 +2350,28 @@ def unreadable_instance_problem(uuid: str, records: dict[str, list[dict]]) -> st
     return None
 
 
+def _field_values(node: SExp) -> dict[str, tuple[str, bool]]:
+    """Every property of a symbol by raw name: (value, private), Reference left out: what an edit must leave as it was.
+
+    A private field is written ``(property private "name" "value" ...)``; KiCad leaves it out of the netlist."""
+    out: dict[str, tuple[str, bool]] = {}
+    for p in _kids(node, "property"):
+        atoms = [c.value for c in p.children[:3] if c.is_atom]
+        private = len(atoms) == 3 and atoms[0] == "private"
+        name, value = (atoms[1], atoms[2]) if private else (p.get_string(0), p.get_string(1) or "")
+        if name != "Reference":
+            out[name] = (value, private)
+    return out
+
+
+def _kept_matches(name: str, kept: str, got: str, version: int | None) -> bool:
+    """A field the call did not name still reads as before: each ``${...}`` may stand for any text KiCad expands it to."""
+    if _empty_tilde(name, kept, got, version):
+        return True
+    pattern = ".*".join(re.escape(part) for part in re.split(r"\$\{[^}]*\}", kept))
+    return re.fullmatch(pattern, got, re.DOTALL) is not None
+
+
 def _netlist_follows(expected: list[dict], records: dict[str, list[dict]], version: int | None = None):
     """The staged-netlist check (issue 120): kicad-cli's netlist of the edited project must carry the fields the call asked for.
 
@@ -2355,7 +2380,9 @@ def _netlist_follows(expected: list[dict], records: dict[str, list[dict]], versi
     follow is refused with ``write_not_verified``. Compared, per edited symbol and per sheet use, with the one
     netlist component of the instance reference: ``Value`` with the value of the component, every other set field with
     its entry in the fields of the component (KiCad lists Footprint, Datasheet and Description there too), a removed
-    standard field as empty and a removed custom field as absent. Not compared: power symbols (``#`` references)
+    standard field as empty and a removed custom field as absent. Every field the call did not name (``keep``, Reference
+    left out) is compared the same way with its value before the edit, each ``${...}`` in it matching any text; a
+    kept field the netlist lacks is a change, unless it is private (KiCad leaves private fields out). Not compared: power symbols (``#`` references)
     and symbols marked off-board, which are not in the netlist."""
     def check(components: list[dict]) -> None:
         by_ref: dict[str, list[dict]] = {}
@@ -2383,6 +2410,14 @@ def _netlist_follows(expected: list[dict], records: dict[str, list[dict]], versi
                     got = comp["value"] if name == "Value" else comp["fields"].get(name)
                     if got != value and not _empty_tilde(name, value, got, version):
                         problems.append(f"{ref}: {name} asked {value!r}, netlist has " + (repr(got) if got is not None else "no such field"))
+                        causes.append(_cause(name, value, got, version))
+                for name, (value, private) in item.get("keep", {}).items():  # a field the call did not name must not change either
+                    if private:
+                        continue  # KiCad leaves private fields out of the netlist
+                    got = comp["value"] if name == "Value" else comp["fields"].get(name)
+                    if got is None or not _kept_matches(name, value, got, version):
+                        problems.append(f"{ref}: {name} not asked to change, was {value!r}, netlist has "
+                                        + (repr(got) if got is not None else "no such field"))
                         causes.append(_cause(name, value, got, version))
                 for name in item["remove"]:
                     got = comp["fields"].get(name)
@@ -2447,6 +2482,7 @@ def set_properties(path: str, items: list[dict], root_sch: str | None, *, allow_
         for item, part in zip(checked, parts, strict=True):
             for node in part:
                 rows = []
+                before = _field_values(node)
                 for name, (value, hidden) in item["set"].items():
                     prop = _property(node, name)
                     if value is None:  # the Reference: its visibility only, never its text (issue 202)
@@ -2488,7 +2524,8 @@ def set_properties(path: str, items: list[dict], root_sch: str | None, *, allow_
                         notes.append("Footprint was removed: the netlist then carries an empty footprint for that symbol, "
                                      "and a board made from it has no footprint to place; assign_footprints sets one again.")
                 outcome.changed.add(_uuid(node))
-                expected.append({"uuid": _uuid(node), "set": {n: v for n, (v, _h) in item["set"].items() if v is not None}, "remove": list(item["remove"])})
+                expected.append({"uuid": _uuid(node), "set": {n: v for n, (v, _h) in item["set"].items() if v is not None}, "remove": list(item["remove"]),
+                                 "keep": {n: v for n, v in before.items() if n not in item["set"] and n not in item["remove"]}})
                 listed.append({"reference": _ref(node), "uuid": _uuid(node), "unit": _unit(node), "properties": rows})
         outcome.report = {"updated": listed, "count": len(listed)}
         outcome.post_netlist = _netlist_follows(expected, records, _root_version(root))

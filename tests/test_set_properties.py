@@ -1152,3 +1152,60 @@ def test_the_shared_unannotated_check_reads_the_instance_reference(tmp_path, too
     assert refused["ok"] is False and refused["code"] == "shared_unannotated_reference", refused
     assert "'R?'" in refused["reason"], refused
     assert _bytes(sch) == before
+
+
+def test_a_stray_change_to_a_field_the_call_did_not_name_is_refused(sheet, tools, monkeypatch):
+    real = sheet_editing._new_property
+
+    def also_value(node, name, value, hidden, *a, **k):
+        prop = real(node, name, value, hidden, *a, **k)
+        val = sheet_editing._property(node, "Value")
+        write_layer.set_string(val, 1, (val.get_string(1) or "") + "X")
+        return prop
+
+    monkeypatch.setattr(sheet_editing, "_new_property", also_value)
+    before = _bytes(sheet)
+    result = tools["set_properties"](str(sheet), [{"reference": "R2", "set": {"LCSC": "C2"}}])
+    _refused_by_the_netlist(result, "Value")
+    assert any("Value" in p for p in result["problems"]), result
+    assert _bytes(sheet) == before
+
+
+def test_a_stray_deletion_of_a_field_the_call_did_not_name_is_refused(sheet, tools, monkeypatch):
+    assert tools["set_properties"](str(sheet), [{"reference": "R2", "set": {"LCSC": "C21190"}}])["ok"] is True
+    _patch_netlist(monkeypatch, lambda comps: [{**c, "fields": {k: v for k, v in c["fields"].items() if not (c["ref"] == "R2" and k == "LCSC")}} for c in comps])
+    before = _bytes(sheet)
+    result = tools["set_properties"](str(sheet), [{"reference": "R2", "set": {"MPN": "x"}}])
+    _refused_by_the_netlist(result, "LCSC")
+    assert _bytes(sheet) == before
+
+
+def _expand_x(comps, literal="10k"):
+    return [{**c, "fields": {**c["fields"], "Tol": f"{literal} 5%"}} if c["ref"] == "R2" else c for c in comps]
+
+
+def test_a_kept_field_with_a_text_variable_matches_its_expansion(sheet, tools, monkeypatch):
+    assert tools["set_properties"](str(sheet), [{"reference": "R2", "set": {"Tol": "10k ${X}"}}])["ok"] is True
+    _patch_netlist(monkeypatch, _expand_x)
+    result = tools["set_properties"](str(sheet), [{"reference": "R2", "set": {"MPN": "x"}}])
+    assert result["ok"] is True, result
+
+
+def test_a_stray_change_to_the_literal_part_of_a_kept_field_with_a_text_variable_is_refused(sheet, tools, monkeypatch):
+    assert tools["set_properties"](str(sheet), [{"reference": "R2", "set": {"Tol": "10k ${X}"}}])["ok"] is True
+    _patch_netlist(monkeypatch, lambda comps: _expand_x(comps, "11k"))
+    before = _bytes(sheet)
+    result = tools["set_properties"](str(sheet), [{"reference": "R2", "set": {"MPN": "x"}}])
+    _refused_by_the_netlist(result, "Tol")
+    assert _bytes(sheet) == before
+
+
+def test_a_private_field_the_netlist_leaves_out_is_no_stray_change(sheet, tools, monkeypatch):
+    root = write_layer.load(sheet)
+    node = next(s for s in root.find_children("symbol") if sheet_editing._ref(s) == "R2")
+    sheet_editing._new_property(node, "Note", "mine", True).children.insert(0, write_layer.symbol("private"))
+    write_layer.save(root, sheet)
+    assert sheet_editing._field_values(_symbol(sheet, "R2"))["Note"] == ("mine", True)
+    _patch_netlist(monkeypatch, lambda comps: [{**c, "fields": {k: v for k, v in c["fields"].items() if k != "Note"}} for c in comps])
+    result = tools["set_properties"](str(sheet), [{"reference": "R2", "set": {"MPN": "x"}}])
+    assert result["ok"] is True, result

@@ -461,3 +461,20 @@ def test_the_mirror_check_names_a_spec_whose_symbol_is_missing_from_the_text(she
     assert result["ok"] is False and result["error"] == "write_not_verified", result
     assert result["mismatches"]["items"][0]["subject"] == "spec 0" and result["mismatches"]["items"][0]["actual"] is None
     assert _bytes(sheet) == before
+
+
+def test_replace_symbols_library_fields_refuses_a_stray_change_to_a_field_it_did_not_take(sheet, monkeypatch):
+    _placed_r(sheet)
+    real = sheet_editing.take_library_fields
+
+    def stray(node, entry, skip=frozenset(), keep_filled=False):
+        done = real(node, entry, skip, keep_filled)
+        write_layer.set_string(sheet_editing._property(node, "Value"), 1, "keepX")  # Value is never taken
+        return done
+
+    monkeypatch.setattr(sheet_editing, "take_library_fields", stray)
+    before = _bytes(sheet)
+    result = _tools()["replace_symbols"](str(sheet), [{"reference": "D1", "lib_id": "parts:Full", "library_fields": True}])
+    assert result["ok"] is False and result["code"] == "write_not_verified" and result["check"] == "netlist_follows_edit", result
+    assert any("Value" in p for p in result["problems"]), result
+    assert _bytes(sheet) == before
