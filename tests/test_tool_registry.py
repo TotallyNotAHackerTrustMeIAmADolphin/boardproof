@@ -271,7 +271,7 @@ def test_the_write_guard_classes_a_case_file_tool(dummy_case_dir):
     guard, _, _ = dummy_case_dir
     assert "t147_w" in guard.WRITING_TOOLS and "t147_r" not in guard.WRITING_TOOLS
     assert guard.NOT_WRITING_TOOLS["t147_r"] == "read-only"
-    assert "add_symbols" in guard.WRITING_TOOLS  # the central entries stay
+    assert "add_traces" in guard.WRITING_TOOLS  # the central entries stay
 
 
 def test_the_lock_matrix_gets_a_scenario_for_a_case_file_tool(dummy_case_dir):

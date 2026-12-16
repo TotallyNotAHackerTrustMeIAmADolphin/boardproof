@@ -112,32 +112,6 @@ _CLAIM_WORD_ALLOWED = {
     ("check_ground_copper_paths", "coverage_complete"):
         "an output field name of the copper path check; the text says it is false whenever anything is unchecked",
     ("panelize_board", "it never passes an un-panelized board off as a panel"): "negation",
-    ("add_sheet_symbols", "is refused (write_not_verified, naming the instance data)"):
-        "the name of an error code on a refusal, not a claim",
-    ("add_sheet_symbols", "ok: false with code write_not_verified and nothing is changed"):
-        "the name of an error code on a refusal, not a claim",
-    ("delete_symbols", "(write_not_verified, the sheet unchanged)"):
-        "the name of an error code on a refusal, not a claim",
-    ("delete_wires", "(write_not_verified, the sheet unchanged)"):
-        "the name of an error code on a refusal, not a claim",
-    ("delete_labels", "(write_not_verified, the sheet unchanged)"):
-        "the name of an error code on a refusal, not a claim",
-    ("delete_junctions", "(write_not_verified, the sheet unchanged)"):
-        "the name of an error code on a refusal, not a claim",
-    ("move_symbols", "(write_not_verified, the sheet unchanged)"):
-        "the name of an error code on a refusal, not a claim",
-    ("align_items", "(write_not_verified, the sheet unchanged)"):
-        "the name of an error code on a refusal, not a claim",
-    ("delete_no_connects", "(write_not_verified, the sheet unchanged)"):
-        "the name of an error code on a refusal, not a claim",
-    ("add_no_connects", "refused as write_not_verified and the sheet is unchanged"):
-        "the name of an error code on a refusal, not a claim",
-    ("set_text", "(write_not_verified, the sheet unchanged)"):
-        "the name of an error code on a refusal, not a claim",
-    ("set_properties", "(write_not_verified, the sheet unchanged)"):
-        "the name of an error code on a refusal, not a claim",
-    ("replace_symbols", "(write_not_verified, the sheet unchanged)"):
-        "the name of an error code on a refusal, not a claim",
 }
 # A new tool adds its phrases in tests/tool_cases/<tool>.py (WORDING_ALLOWED), not here (issue 147).
 _CLAIM_WORD_ALLOWED = _tool_registry.merged(
