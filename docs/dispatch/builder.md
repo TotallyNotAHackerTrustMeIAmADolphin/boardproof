@@ -15,7 +15,8 @@ everything below and over the plugin's definition. The playbook is
 - Never kill a process you did not start; if a foreign process blocks you (lock, port), report it to the coordinator.
 - Read the ticket, a GitHub issue, with `python scripts/issues.py show <n>` (issue text and comments;
   `docs/WORKFLOW.md`). Its acceptance list is your contract.
-  Read `docs/CONTEXT.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md` and `docs/TESTING.md` as CLAUDE.md requires, and
+  Read `docs/CONTEXT.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md` and `docs/TESTING.md` as CLAUDE.md requires (`docs/ARCHITECTURE.md` up to "Known facts and gotchas",
+  then search that section by topic; `docs/TESTING.md`'s acceptance gate section and the sections you touch), and
   use the glossary's words. Other large files (the playbook, big modules) you may read by grep or
   offset.
 - Verify first: for each acceptance item, `git log main --grep` and `git grep <symbol> main`. Build

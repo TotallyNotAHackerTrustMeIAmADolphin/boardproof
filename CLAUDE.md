@@ -2,7 +2,7 @@
 
 Playbook: docs/playbook/AGENT-WORKFLOW-PLAYBOOK.md (read Core at session start). Project rules: here, or in the file a line names.
 
-Agent-facing rules for this repo. Read `docs/CONTEXT.md` (glossary), then `docs/ARCHITECTURE.md` (design, decisions, known gotchas), `docs/ROADMAP.md` (acceptance ladder, non-goals) and `docs/TESTING.md` (acceptance gate) before changing code. New to the repo: `README.md` and `docs/OVERVIEW.md` give the picture in ten minutes, and `CONTRIBUTING.md` is the human contributor's page.
+Agent-facing rules for this repo. Read `docs/CONTEXT.md` (glossary), then `docs/ARCHITECTURE.md` (design and decisions: read it up to "Known facts and gotchas", then search that section for the files and subsystems you touch; it is most of the file's size), `docs/ROADMAP.md` (acceptance ladder, non-goals) and `docs/TESTING.md` (read its acceptance gate section, and the other sections your change touches) before changing code. New to the repo: `README.md` and `docs/OVERVIEW.md` give the picture in ten minutes, and `CONTRIBUTING.md` is the human contributor's page.
 
 ## Project, as of the 2026-10-11 pivot
 
