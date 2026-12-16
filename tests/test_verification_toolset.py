@@ -66,6 +66,7 @@ def test_build_registers_expected_tools(mcp: MCPServer) -> None:
         "compare_drc_results",
         "compare_custom_rules",
         "compare_spice_netlist",
+        "check_symbol_pins_vs_pads",
         "propose_stitching_vias",
         "confirm_stitching_vias",
     ]

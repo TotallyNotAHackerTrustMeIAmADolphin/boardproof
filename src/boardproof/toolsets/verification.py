@@ -1167,6 +1167,22 @@ def build(mcp: MCPServer) -> list[str]:
 
         return spice_compare.compare_spice_netlist(sch_path, spice_netlist, root_sch, mapping, compare_values)
 
+    def check_symbol_pins_vs_pads(sch_path: str, pcb_path: str) -> dict:
+        """Read-only batch check over the whole project: every placed symbol with a footprint (sch_path is the root sheet, sub-sheets
+        included; power symbols and on_board no are skipped) against the board footprint of the same reference in pcb_path.
+
+        Lists per part ref, footprint, unmapped_pads (copper pads whose number no symbol pin has: KiCad gives them no net, e.g. a
+        5-pin MOSFET symbol on an 8-pad package with an exposed pad) and pins_without_pad (pin numbers with no pad). Pins come from
+        the schematic's lib_symbols, pads from the raw board pad tokens. np_thru_hole pads and pads with no copper layer are
+        skipped; a pad sharing its number with a pin counts as mapped. summary counts parts and pads.
+        Status: findings, none_found, incomplete (a lib symbol missing, a reference not on the board or on it twice, a reference
+        on two lib symbols in the schematic, no part checked, a sheet
+        problem; listed under incomplete, never none_found) or error (an unreadable file). Writes nothing. Not verify_board.
+        """
+        from boardproof import pin_pad_check
+
+        return pin_pad_check.check(sch_path, pcb_path)
+
     def report_clearance_coverage(pcb_path: str, check_loading: bool = True, offset: int = 0, limit: int = 200) -> dict:
         """Read-only: which clearance rule holds EVERY pair of nets apart, and does KiCad load the custom rules file at all?
 
@@ -1820,6 +1836,7 @@ def build(mcp: MCPServer) -> list[str]:
         compare_drc_results,
         compare_custom_rules,
         compare_spice_netlist,
+        check_symbol_pins_vs_pads,
     ]
     for tool_fn in tools:
         mcp.add_tool(tool_fn, annotations=dict(_READ_ONLY_LOCAL))
