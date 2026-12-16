@@ -2,8 +2,10 @@
   "mcpServers": {
     "boardproof": {
       "type": "stdio",
-      "command": "${CLAUDE_PROJECT_DIR:-.}/.venv/bin/python",
-      "args": ["-m", "boardproof.server"]
+      "command": "python",
+      "args": [
+        "${CLAUDE_PROJECT_DIR:-.}/scripts/mcp_server.py"
+      ]
     }
   }
 }

@@ -323,3 +323,30 @@ def test_panelize_reports_the_kikit_it_actually_used(tmp_path):
     _panel_ok(result)
     assert Path(result["kikit_path"]).is_file()
     assert result["kikit_version"] and "kikit" in result["kikit_version"].lower()
+
+
+@pytest.mark.parametrize(("fields", "want"), [
+    ({"LCSC#": "C1"}, "C1"),
+    ({"JLCPCB Part": "C2"}, "C2"),
+    ({"JLCPCB Part #": "C3"}, "C3"),
+    ({"Supplier": "LCSC", "Supplier Part": "C4"}, "C4"),
+    ({"Supplier": "Mouser", "Supplier Part": "M-5"}, ""),
+    ({"Supplier Part": "C6"}, ""),
+    ({"LCSC": "", "LCSC Part #": "C7"}, "C7"),
+])
+def test_lcsc_field_aliases(fields, want) -> None:
+    """Issue 473: more LCSC spellings, and Supplier Part only when Supplier is LCSC."""
+    from boardproof.toolsets.manufacturing import _lcsc_of
+
+    assert _lcsc_of(fields) == want
+
+
+def test_the_bom_takes_its_lcsc_column_from_lcsc_of(tmp_path, monkeypatch):
+    """Review of issue 473: the BOM path itself calls _lcsc_of, so its alias rules reach the exported file."""
+    from boardproof.toolsets import manufacturing
+
+    monkeypatch.setattr(manufacturing, "_lcsc_of", lambda fields: "C-SENTINEL")
+    tools = _build_and_get_fns(MCPServer("test"))
+    result = tools["export_manufacturing_package"](str(PCB_FIXTURE), str(tmp_path), schematic_path=str(SCH_FIXTURE))
+    with open(result["bom"], newline="", encoding="utf-8") as fh:
+        assert {row["LCSC Part #"] for row in csv.DictReader(fh)} == {"C-SENTINEL"}
