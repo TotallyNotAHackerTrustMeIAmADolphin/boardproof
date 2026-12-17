@@ -23,7 +23,7 @@ def test_claude_md_has_the_new_sentence_and_not_the_old():
     text = _text("CLAUDE.md")
     assert NEW in text
     assert OLD not in text
-    assert "One earlier run on openMPPT claimed \"routed\" and was wrong." in text
+    assert "One earlier run on a large board claimed \"routed\" and was wrong." in text
     assert "Autonomous tier** is earned one board class at a time" in text
     assert "The **Copilot tier** is the default" in text
 

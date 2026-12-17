@@ -445,7 +445,7 @@ def test_dru_unit_suffixes_are_normalised_to_mm() -> None:
 
 
 def test_hole_to_hole_and_hole_clearance_are_distinct_constraint_types() -> None:
-    """archived backlog P1-24, found on the user's real openMPPT v1.3 board:
+    """archived backlog P1-24, found on a real board:
     `hole_clearance` (copper-to-hole clearance, e.g. "track to PTH hole
     perimeter") and `hole_to_hole` (hole-to-hole perimeter spacing) are two
     distinct, real KiCad DRU constraint types. Conflating them previously
@@ -454,7 +454,7 @@ def test_hole_to_hole_and_hole_clearance_are_distinct_constraint_types() -> None
     dropped entirely. The fixture is the real board's own `.kicad_dru`,
     which happens to carry both types, including two differently-conditioned
     `hole_to_hole` rules (different nets vs. same net)."""
-    dru_path = FIXTURES / "openmppt_v1_3.kicad_dru"
+    dru_path = FIXTURES / "custom_rules.kicad_dru"
     parsed = read_custom_rules(dru_path)
     by_type: dict[str, list[dict]] = {}
     for rule in parsed:

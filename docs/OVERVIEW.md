@@ -64,7 +64,7 @@ The **acceptance ladder** is an ordered set of reference boards. A pipeline clim
 
 1. **Rung 1:** a USB-C ATtiny1616 breakout, built through the tools from a specification.
 2. **Rung 2:** KiCad's `pic_programmer` demo with its tracks removed and its placement kept (about 30 nets, 247 pads).
-3. **Rung 3:** the openMPPT board (68 multi-pad nets, 7 zones, a 20 A class), frozen until rungs 1 and 2 pass.
+3. **Rung 3:** a 20 A class power board (68 multi-pad nets, 7 zones, a 20 A class), frozen until rungs 1 and 2 pass.
 
 Each measurement follows a frozen protocol: a fixed plan of at most five attempts per backend, the same input for every attempt, results reported per backend and never pooled, and only a clean committed tree counts as official. Under protocol 6, Freerouting 2.5.0 reached `PASS (necked)` in 5 of 5 rung-1 attempts, and KiCadRoutingTools 0.23.1 passed 0 of 5 (that board's USB-C footprint had unquoted pad names, which that router version read as zero pads; the board and the router checkout have since changed; under protocol 10, KiCadRoutingTools reached `PASS (necked)` in 3 of 5 attempts on the current ones and Freerouting 0 of 5). A `PASS (necked)` is a gate PASS with counted, forced necks at pad entries; it is always labelled and is a weaker statement than a plain PASS. The neck question is decided (issue 28, closed 2026-12-16): there is no floor, and a neck below the pad limit stays a forced neck, so the protocol-6 5 of 5 stands as `PASS (necked)` (the first segment of each neck is 0.15 mm wide where the pad would allow 0.2 mm). Rung 2 was measured under protocol 5 (no protocol-6 batch has run there) and cannot pass for any router until its input's 6 silkscreen errors are dealt with. The exact numbers and the open build tickets are in [docs/ROADMAP.md](ROADMAP.md) and [docs/TESTING.md](TESTING.md).
 
@@ -78,7 +78,7 @@ There is no hosted CI. The test gate is local: `python scripts/batch_gate.py` ru
 
 - [docs/CONTEXT.md](CONTEXT.md): the glossary. Terms such as board class, checkpoint, drift and ratchet are defined there.
 - [docs/ARCHITECTURE.md](ARCHITECTURE.md): the decision record and, at the end, the known facts and gotchas with their evidence. It is long; start with "Decisions".
-- [docs/ROADMAP.md](ROADMAP.md): the Copilot tier, the frozen openMPPT state, the router-choice rule, carried-over defects, non-goals and deferred domains. The ladder itself (rungs, status, requirements) is in docs/TESTING.md.
+- [docs/ROADMAP.md](ROADMAP.md): the Copilot tier, the frozen rung-3 state, the router-choice rule, carried-over defects, non-goals and deferred domains. The ladder itself (rungs, status, requirements) is in docs/TESTING.md.
 - [docs/TESTING.md](TESTING.md): the gate's contract, the acceptance ladder (rungs, status, requirements) and the test suite.
 - [CONTRIBUTING.md](../CONTRIBUTING.md): how to propose a change.
 - [CLAUDE.md](../CLAUDE.md): the rules AI agents follow when they work in this repository.

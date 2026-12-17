@@ -224,7 +224,7 @@ def test_target_pitch_is_none_when_widths_differ_or_rules_are_unreadable(tmp_pat
     pcb.with_suffix(".kicad_pro").unlink()
     assert rep(pcb)["bundles"][0]["target_pitch_mm"] is None
     pcb = board(tmp_path / "d", *BUNDLE)
-    shutil.copy(Path(__file__).parent / "fixtures" / "openmppt_v1_3.kicad_dru", pcb.with_suffix(".kicad_dru"))  # custom rules are not read
+    shutil.copy(Path(__file__).parent / "fixtures" / "custom_rules.kicad_dru", pcb.with_suffix(".kicad_dru"))  # custom rules are not read
     assert rep(pcb)["bundles"][0]["target_pitch_mm"] is None
 
 

@@ -19,16 +19,16 @@ The human owns power routing and zone topology. The agent does schematic, placem
 
 Built: the gate (`verify_board`) and a pour step (`propose_pour_step`/`confirm_pour_step`, build tickets 04 and 15) that carries a gate-graded plane zone for autonomous boards with a GND pour; rung 1 uses it. A general zone-editing tool (the rest of P3-07) is not built; the human does the zones on copilot boards.
 
-A copilot-mode openMPPT ticket may follow now that `verify_board` exists. It is not scheduled.
+A copilot-mode ticket on the rung-3 board may follow now that `verify_board` exists. It is not scheduled.
 
-## openMPPT: frozen state (for whoever resumes it)
+## Rung 3: frozen state (for whoever resumes it)
 
-The board is in the separate MPPT hardware repository (not part of this one), branch `hardware/PCB_v1.3`, tip `8f8556a`.
+The board is in a separate hardware repository (not part of this one).
 - **Copper on the board:** 954 segments, 111 vias and 7 zones. 61 non-power nets went through KRT, with the 7 power and GND nets excluded and then poured. The board is **not routed**.
 - **Unconnected nets:** a complete DRC breakdown found 13 unconnected items on nets that should have been routed (`SCK`, `MISO`, `MOSI`, `SCL`, `SDA`, `TX`, `LED`, `USB_DP`, plus near-miss gaps). With the zone polygons confirmed correctly sized, `GND` still shows 113 unconnected pads (unexplained). Two stitching-via attempts each made it worse.
 - **Shorts:** routing the 8 missing nets alone works, but applied on top of the current board it creates 35 shorts. Reverted.
 - **Mounting holes:** these were never off the board; that claim came from a wrong `kicad_tools` position. Moving them to the user-confirmed corner targets collides with C18, C20, VOUT1 and VIN1. Reverted.
-- **Further reading:** `hardware/REVIEW_FINDINGS.md` in the MPPT repository; the earlier attempt's records are with the maintainers.
+- **Further reading:** the earlier attempt's records are with the maintainers.
 
 ## Carried-over defects (fix when a rung needs them, sooner if they lie silently)
 
@@ -41,7 +41,7 @@ The board is in the separate MPPT hardware repository (not part of this one), br
 | P2-07 | Schematic tools corrupt hierarchical projects | Rung 2 or 3 if the board is hierarchical |
 | P3-07 / P3-12 | No general zone tool (the pour step covers plane pours); no track/via removal tool | Zone edits beyond a plane pour; any re-route |
 | P4-08 | Run the first round of routing attempts in parallel (bounded by CPU count) | Wall-clock time per rung attempt |
-| P1-25 | Batch `get_jlcpcb_part_details` plus a voltage/current rating check | Sourcing correctness (openMPPT had 0603 resistors at 78 V on a 75 V rating) |
+| P1-25 | Batch `get_jlcpcb_part_details` plus a voltage/current rating check | Sourcing correctness (a rung-3 board had 0603 resistors at 78 V on a 75 V rating) |
 | P1-02 / P1-03 | Nexar / Digi-Key providers | Blocked on credentials only the user can obtain |
 
 ## Non-goals

@@ -28,7 +28,7 @@ The only way to call a board routed or done. Contract (decided 2026-10-11):
   - Effect: a mismatch, a sheet that does not load, or a guard that cannot run lowers a `PASS` to `INCOMPLETE` with the sheets and counts named. A `FAIL` stays `FAIL`, and the reason is still reported.
 
 Why the gate is this strict:
-- On 2026-09-14 openMPPT was declared "61/61 connected, unconnected = zone nets only", and both claims were false. Every check that day, including an independent re-check, read counts and samples, never the full list.
+- On 2026-09-14 a board was declared "61/61 connected, unconnected = zone nets only", and both claims were false. Every check that day, including an independent re-check, read counts and samples, never the full list.
 - KRT's `fab` policy makes DRC report a board as clean by rewriting the rules that DRC grades against.
 - On the golden board, `pcb_run_drc` reports 0 violations while the board is completely unrouted (11 unconnected).
 
@@ -40,7 +40,7 @@ Progress is measured only by climbing this ladder: a rung is passed when its boa
 |---|---|---|---|
 | 1 | USB-C ATtiny1616 breakout, 2-layer, v2 rules | **Not passed.** Official: protocol 5 KRT 0 of 5, Freerouting 0 of 5; protocol 6 KRT 0 of 5, Freerouting 5 of 5 `PASS (necked)`; protocol 8 KRT 0 of 5, Freerouting 0 of 5; protocol 9 (issue 56: stored fill graded and stored) has no batch; protocol 10 (current, issue 459: KRT's run via is the largest class via) KRT 3 of 5, every pass `PASS (necked)`, Freerouting 0 of 5. No rung is claimed from a necked pass. The neck question is decided (issue 28, closed 2026-12-16): no floor, and a neck below the pad limit stays a forced neck, so the 5 of 5 stands as `PASS (necked)` (the first segment of each neck is 0.15 mm wide where the pad would allow 0.2 mm). | The whole pipeline (sourcing to schematic to placement to routing to gate to manufacturing export) works on a trivial board without a human. |
 | 2 | Mid-size signal-only 2-layer board, about 30 nets | **Not passed, and cannot pass for any router** until the input's 6 `silk_overlap` errors are dealt with (build ticket 106). Official: protocol 5 KRT 0 of 5, Freerouting 0 of 5; no protocol-6 batch has run. | Autonomy holds in the band where PCBWorld shows open-source routers falling off (D3-B: KRT 0.20 Clean Pass, Freerouting 0.78). |
-| 3 | openMPPT v1.3 (68 multi-pad nets, 488 pads, 7 zones, 20 A class) | **Frozen** until rungs 1 and 2 pass. | Expected to stay Copilot tier. A pass here would be a surprise and needs extra scrutiny. |
+| 3 | 20 A class power board (68 multi-pad nets, 488 pads, 7 zones, 20 A class) | **Frozen** until rungs 1 and 2 pass. | Expected to stay Copilot tier. A pass here would be a surprise and needs extra scrutiny. |
 
 A rung result can be a "PASS (necked)" since protocol 6 (build ticket 109, the owner's decision of ticket 108): a weaker statement than a plain PASS, always labelled (below). The v1 rung-1 build (a fixture with a generic power header instead of USB-C and rules unroutable at the VQFN pitch) was replaced by the v2 board built through the tools (`evals/rung1/`, build tickets 9 and 10).
 
@@ -104,7 +104,7 @@ The v1 fixture (`tests/fixtures/golden_attiny1616_board/`) stays as a regression
 - **What it tests.** Its net count is inside the band; its 247 pads are above the band's pad range. Because it is a real open-source design with its placement kept, the rung tests routing only, and the tier claim says so.
 - **Why it cannot pass.** The stripped and prepared input already carries 6 `silk_overlap` errors (`input_fail_floor`, build ticket 07), with 125 unconnected items over 34 nets before routing (re-measured on the protocol-5 staging, build ticket 67: the same complete lists as protocol 4's). No router can remove them. Official protocol-5 batches: KRT 0 of 5 and Freerouting 0 of 5; both connect all 34 nets and fail on those 6 errors plus under-width delivery. The ladder decision on this floor is build ticket 106.
 
-**Rung 3: openMPPT.** Frozen (docs/ROADMAP.md).
+**Rung 3: 20 A class power board.** Frozen (docs/ROADMAP.md).
 
 **Recording results.** For each rung attempt, record: board commit, backend and flags, wall-clock time, and the full `verify_board` output. Record FAILs as well: the first failing rung *is* the measurement.
 

@@ -13,7 +13,7 @@ The single machine-checked verdict (PASS, FAIL or INCOMPLETE, plus the complete 
 _Avoid_: "routed" or "done" claimed from a sample, a category count, or a convenience property
 
 **Acceptance ladder**:
-The ordered set of reference boards a pipeline must pass the acceptance gate on, in sequence: the USB-C ATtiny1616 breakout, then a mid-size signal-only 2-layer board (about 30 nets), then openMPPT. The rung where the pipeline first fails measures the autonomous ceiling.
+The ordered set of reference boards a pipeline must pass the acceptance gate on, in sequence: the USB-C ATtiny1616 breakout, then a mid-size signal-only 2-layer board (about 30 nets), then a 20 A class power board. The rung where the pipeline first fails measures the autonomous ceiling.
 _Avoid_: golden path (it names only the first rung)
 
 **Router backend**:
@@ -107,7 +107,7 @@ The checkpointed pair `propose_pour_step` and `confirm_pour_step` that adds a pl
 _Avoid_: zone tool
 
 **Frozen**:
-Not to be touched until its stated condition holds. The openMPPT board is frozen until rungs 1 and 2 pass. A protocol, a rung input and a manifest are frozen before a measurement so that the board cannot be changed to fit a result.
+Not to be touched until its stated condition holds. The rung-3 board is frozen until rungs 1 and 2 pass. A protocol, a rung input and a manifest are frozen before a measurement so that the board cannot be changed to fit a result.
 _Avoid_: archived, deprecated
 
 **Batch gate**:

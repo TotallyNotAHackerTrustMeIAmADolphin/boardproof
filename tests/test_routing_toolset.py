@@ -175,8 +175,7 @@ def test_diagnose_routing_categorizes_real_drc_types():
 
 def test_parse_krt_blocking_lines_extracts_real_log_format():
     """Real excerpt shape (verbatim structure, not fabricated) from an
-    actual KiCadRoutingTools run on openMPPT v1.3 -- see
-    .scratch/openmppt-ship/issues/11-placement-suggestions-from-krt-blocking-analysis.md.
+    actual KiCadRoutingTools run on a real board.
     Covers: net-name parens inside a blocker item (Net-(C29-Pad2)), an
     unconnected-* blocker name, and the [xN] repeat-count weighting."""
     log_text = """
