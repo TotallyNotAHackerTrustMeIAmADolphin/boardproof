@@ -3623,12 +3623,18 @@ def build(mcp: MCPServer) -> list[str]:
         object with `offset` [dx, dy] (mm from the symbol's origin; works for any number of symbols, so one
         item can place the Reference of every R*) or `at` [x, y] (absolute, exactly one symbol), and
         optionally `angle` (0, 90, 180 or 270, as KiCad stores it for the text) and `justify` (words from
-        left, right, top, bottom, mirror, for example "left bottom"; "" removes it). "left" in a stored justify is the
+        left, right, top, bottom, mirror, for example "left bottom"; "" removes it; "center" for an axis leaves that axis without a word,
+        which is how KiCad stores a centred text, so "center top" stores "top", "left center" stores "left" and "center" alone removes it,
+        and "center" is not accepted for an axis that another word already names), `as_drawn` (true or false, needs `justify`; true reads the
+        left, right, top and bottom words as the sides you see on the sheet and stores the words KiCad needs to draw them there,
+        which is the opposite words where the note below says KiCad swaps them; it is measured only for a text drawn upright, which is stored
+        angle 0 on a symbol turned 0 or 180 degrees and 90 on one turned 90 or 270, so any other stored angle after the change is refused
+        with invalid_spec and nothing is written) and `size` (the height and width of the text in mm, 0.1 to 50). "left" in a stored justify is the
         text starting at the anchor and running right, but KiCad draws the stored words of a symbol swapped on some
         turns: the stored words are drawn swapped (left runs left, right runs right) on a symbol turned 90 or 180 degrees, with or without
         mirror_items axis x, and on a symbol turned 0 or 270 degrees with axis y; every other turn and mirror draws them as stored
         (measured with kicad-cli sch export svg; the test is tests/test_label_justify.py), so choose the stored word
-        for the side you see. A property the symbol
+        for the side you see, or give `as_drawn` true and name the side you see. A property the symbol
         does not have is refused (property_not_found).
 
         arrange (instead of items; giving both is refused): arranges the Reference and Value of many symbols by a
