@@ -2273,6 +2273,8 @@ def _check_part_on_one_sheet(index: dict | None, part: list[SExp], records: dict
     for node in part:
         refs = sorted({r["ref"] for r in records.get(_uuid(node), [])} or {_ref(node)})
         for ref in refs:
+            if ref.startswith("#"):
+                continue  # power symbols and flags: the netlist has no component for them (issue 514), and #FLG01 is often on several sheets
             found_units = (index or {}).get((ref, _plain_lib_id(node)))
             if found_units:
                 raise SheetAuthoringError(

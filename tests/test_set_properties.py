@@ -1244,3 +1244,17 @@ def test_a_kept_tilde_field_read_as_empty_from_the_literal_version_on_is_refused
     for version in (20250318, None):
         with pytest.raises(sheet_authoring.SheetAuthoringError):
             _keeps("~", "", version)
+
+
+# --------------------------------------------------------------------------- issue 514 (a #FLG reference on two sheets)
+
+def test_a_power_flag_reference_on_two_sheets_does_not_refuse_the_batch(tmp_path, tools):
+    """#FLG01 on two sheets is no part split over sheets: the netlist has no component for a # reference, so the rest of the batch is applied."""
+    root, child = _split_part(tmp_path, tools)
+    flag = {"lib_id": "power:PWR_FLAG", "ref": "#FLG01", "value": "PWR_FLAG", "y": 101.6}
+    for target in (root, child):
+        assert tools["add_symbols"](str(target), [{**flag, "x": 101.6}])["status"] == "ok"
+    assert tools["add_symbols"](str(child), [{"lib_id": "Device:R", "x": 152.4, "y": 101.6, "ref": "R9", "value": "1k"}])["status"] == "ok"
+    result = tools["set_properties"](str(child), [{"reference": "R9", "set": {"LCSC": "C1"}}, {"reference": "#FLG01", "set": {"Footprint": "x"}}],
+                                     root_sch=str(root))
+    assert result["ok"] is True and result["count"] == 2, result
