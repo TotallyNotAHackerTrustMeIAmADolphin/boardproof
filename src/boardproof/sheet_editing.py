@@ -1339,6 +1339,7 @@ def move_pipeline(kind: str, planner, path: str, root_sch: str | None, *, move_w
 
 # --------------------------------------------------------------------------- property texts
 
+_OPPOSITE_SIDE = ("left", "right", "top", "bottom")
 _JUSTIFY_WORDS = ("left", "right", "top", "bottom", "mirror")
 
 
@@ -1469,17 +1470,19 @@ def set_property_positions(
                         _set_at(prop, ox + float(change["offset"][0]), oy + float(change["offset"][1]))
                     if "angle" in change:
                         write_layer.set_number(prop.find_children("at")[0], 2, change["angle"])
-                    if change.get("as_drawn") and words is not None:
+                    stored = words  # per symbol: `words` is the asked list and must not change from one symbol to the next
+                    if change.get("as_drawn") and words and any(w in _OPPOSITE_SIDE for w in words):
                         from boardproof import sheet_property_arrange as spa
 
                         upright = 90 if round(_at(node)[2]) % 180 == 90 else 0
                         if round(_at(prop)[2]) % 360 != upright:
                             raise SheetAuthoringError(
                                 "invalid_spec", f"{where}: as_drawn is measured only for a text drawn upright; on {_ref(node)} that is angle {upright}, "
-                                f"not {_at(prop)[2]:g} (give 'angle': {upright} too); nothing was written")
-                        words = spa._flip(words, *spa._upright_flips(_at(node)[2], _mirror(node)))
-                    if words is not None:
-                        _set_justify(prop, words)
+                                f"but its text is at angle {_at(prop)[2]:g} after this change (give 'angle': {upright} for it, in an item of its own "
+                                "when the symbols of this item are turned differently, or leave 'angle' out so each text keeps its own); nothing was written")
+                        stored = spa._flip(words, *spa._upright_flips(_at(node)[2], _mirror(node)))
+                    if stored is not None:
+                        _set_justify(prop, stored)
                     if "size" in change:
                         _set_size(prop, change["size"])
                     outcome.changed.add(_uuid(node))

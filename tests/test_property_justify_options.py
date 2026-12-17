@@ -89,11 +89,15 @@ def test_a_bad_center_form_is_refused_and_writes_nothing(tmp_path, tools, bad):
     assert sch.read_bytes() == before
 
 
-def test_labels_still_refuse_center_alone_and_keep_their_word_list(tmp_path, tools):
+@pytest.mark.parametrize("words", ["center", "left center", "center bottom"])
+def test_add_labels_and_add_text_still_refuse_center(tmp_path, tools, words):
+    """"center" is a property-text form only: the shared word check of labels and free text must not learn it."""
     sch = _one(tmp_path, tools)
     before = sch.read_bytes()
-    r = tools["add_labels"](str(sch), [{"kind": "label", "x": 50.8, "y": 30.48, "text": "LA", "justify": "center"}])
+    r = tools["add_labels"](str(sch), [{"kind": "label", "x": 50.8, "y": 30.48, "text": "LA", "justify": words}])
     assert r["status"] != "ok" and sch.read_bytes() == before, r
+    r = tools["add_text"](str(sch), [{"x": 50.8, "y": 30.48, "text": "TT", "justify": words}])
+    assert not r.get("ok", r.get("status") == "ok") and sch.read_bytes() == before, r
 
 
 # --------------------------------------------------------------------------- as_drawn
@@ -207,3 +211,112 @@ def test_the_tool_text_names_the_new_keys_and_stays_true():
     text = " ".join(next(t.fn.__doc__ for t in mcp._tool_manager.list_tools() if t.name == "set_property_positions").split())  # type: ignore[attr-defined]
     for sentence in ('"center" for an axis leaves that axis without a word', "`as_drawn` true", "`size`"):
         assert sentence in text, sentence
+
+
+# --------------------------------------------------------------------------- review round: several symbols in one item, vertical rule, echo
+
+
+def _row(tmp_path, tools, n=3, lib="Device:R", extra=None):
+    sch = Path(project_toolset._project_create(str(tmp_path / "p"), "demo")["schematic_path"])
+    specs = [{"lib_id": lib, "x": 30.0 + 30.0 * i, "y": 60.0, "ref": f"R{i + 1}", "value": f"V{i + 1}", **(extra or {})} for i in range(n)]
+    assert tools["add_symbols"](str(sch), specs)["status"] == "ok"
+    return sch
+
+
+def test_as_drawn_over_several_symbols_in_one_item_stores_the_same_words_for_each(tmp_path, tools):
+    sch = _row(tmp_path, tools)
+    assert tools["rotate_items"](str(sch), [{"references": ["R1", "R2", "R3"], "by": 180}])["ok"]
+    change = {"offset": [0, -8], "angle": 0, "justify": "left bottom", "as_drawn": True}
+    dry = tools["set_property_positions"](str(sch), [{"references": ["R1", "R2", "R3"], "properties": {"Reference": change}}], dry_run=True)
+    assert [e["justify"] for e in dry["would_update"]] == ["right top"] * 3, dry
+    r = tools["set_property_positions"](str(sch), [{"references": ["R1", "R2", "R3"], "properties": {"Reference": change}}])
+    assert r["ok"], r
+    assert [_justify(sch, f"R{i}", "Reference") for i in (1, 2, 3)] == ["right top"] * 3
+    drawn = _rendered_texts(sch, tmp_path / "svg")
+    for i in (1, 2, 3):
+        rot, cx, cy, _w = drawn[f"R{i}"]
+        assert not rot and cx > 30.0 * i and cy < 52.0, (i, cx, cy)  # drawn running right of the anchor and above it
+
+
+def test_as_drawn_over_two_units_of_one_part_stores_the_same_words(tmp_path, tools):
+    sch = Path(project_toolset._project_create(str(tmp_path / "p"), "demo")["schematic_path"])
+    lm = "Amplifier_Operational:LM324"
+    assert tools["add_symbols"](str(sch), [
+        {"lib_id": lm, "x": 50.8, "y": 60.0, "ref": "U1", "value": "LM324", "unit": 1},
+        {"lib_id": lm, "x": 101.6, "y": 60.0, "ref": "U1", "value": "LM324", "unit": 2}])["status"] == "ok"
+    assert tools["rotate_items"](str(sch), [{"references": ["U1"], "by": 90}])["ok"]
+    r = tools["set_property_positions"](str(sch), [{"references": ["U1"], "properties": {
+        "Value": {"offset": [0, 8], "angle": 90, "justify": "left bottom", "as_drawn": True}}}])
+    assert r["ok"] and len(r["updated"]) == 2, r
+    assert [e["justify"] for e in r["updated"]] == ["right top"] * 2, r  # turned 90, no mirror: both words swapped
+
+
+def test_as_drawn_decides_per_symbol_when_each_keeps_its_own_angle_and_refuses_a_shared_angle_with_a_true_reason(tmp_path, tools):
+    sch = _row(tmp_path, tools, n=2)
+    assert tools["rotate_items"](str(sch), [{"references": ["R2"], "by": 90}])["ok"]
+    assert _set(tools, sch, {"angle": 90}, name="Reference", ref="R2")["ok"]
+    both = [{"references": ["R1", "R2"], "properties": {"Reference": {"justify": "left bottom", "as_drawn": True}}}]
+    r = tools["set_property_positions"](str(sch), both)  # no angle given: each text keeps its own, upright on both
+    assert r["ok"], r
+    assert (_justify(sch, "R1", "Reference"), _justify(sch, "R2", "Reference")) == ("left bottom", "right top")
+    before = sch.read_bytes()
+    r = tools["set_property_positions"](str(sch), [{"references": ["R1", "R2"], "properties": {
+        "Reference": {"angle": 0, "justify": "left", "as_drawn": True}}}])
+    assert r["ok"] is False and r["code"] == "invalid_spec" and "R2" in r["reason"] and "item of its own" in r["reason"], r
+    assert sch.read_bytes() == before
+
+
+def test_as_drawn_with_nothing_to_flip_does_not_ask_for_an_upright_angle(tmp_path, tools):
+    sch = _one(tmp_path, tools)
+    for words in ("", "center", "mirror"):
+        r = _set(tools, sch, {"angle": 90, "justify": words, "as_drawn": True})
+        assert r["ok"], (words, r)
+    assert _justify(sch) == "mirror"
+
+
+# measured with kicad-cli sch export svg: the (rotate_items by, mirror_items axis) whose stored top and bottom are drawn swapped
+VERTICAL_SWAPPED = {(0, "x"), (90, None), (90, "y"), (180, None), (180, "y"), (270, "x")}
+
+
+def test_the_stored_top_and_bottom_of_a_property_against_the_drawing(tmp_path, tools):
+    sch = Path(project_toolset._project_create(str(tmp_path / "p"), "demo")["schematic_path"])
+    specs = [{"lib_id": "Device:R", "x": 30.0 + 30.0 * i, "y": 60.0, "ref": f"X{i}", "value": f"VAL{i}"} for i in range(len(TURNS))]
+    assert tools["add_symbols"](str(sch), specs)["status"] == "ok"
+    for i, (by, axis) in enumerate(TURNS):
+        if by:
+            assert tools["rotate_items"](str(sch), [{"references": [f"X{i}"], "by": by}])["ok"]
+        if axis:
+            assert tools["mirror_items"](str(sch), [{"references": [f"X{i}"], "axis": axis}])["ok"]
+        angle = 90 if by in (90, 270) else 0
+        assert tools["set_property_positions"](str(sch), [{"references": [f"X{i}"], "properties": {
+            "Reference": {"offset": [0, -8], "angle": angle, "justify": "top"}, "Value": {"offset": [0, 8], "angle": angle, "justify": "bottom"}}}])["ok"]
+    drawn = _rendered_texts(sch, tmp_path / "svg")
+    swapped = set()
+    for i, key in enumerate(TURNS):
+        top_runs_below = drawn[f"X{i}"][2] > 52.0  # stored "top" is the text hanging below its anchor when drawn as stored
+        bottom_runs_above = drawn[f"VAL{i}"][2] < 68.0
+        assert top_runs_below == bottom_runs_above, key
+        if not top_runs_below:
+            swapped.add(key)
+    assert swapped == VERTICAL_SWAPPED
+
+
+def test_the_tool_text_states_the_vertical_rule_and_as_drawn_without_the_old_overclaim():
+    mcp = MCPServer("t")
+    schematic_toolset.build(mcp)
+    text = " ".join(next(t.fn.__doc__ for t in mcp._tool_manager.list_tools() if t.name == "set_property_positions").split())  # type: ignore[attr-defined]
+    for sentence in (
+        "The stored top and bottom words are drawn swapped on a symbol turned 90 or 180 degrees, with or without mirror_items axis y, "
+        "and on a symbol turned 0 or 270 degrees with axis x",
+        "every other turn and mirror draws that axis as stored",
+        "justify is the stored word, which under `as_drawn` can differ from the asked word",
+        "and `size` when asked",
+    ):
+        assert sentence in text, sentence
+    assert "every other turn and mirror draws them as stored" not in text
+
+
+def test_size_is_echoed_only_when_asked(tmp_path, tools):
+    sch = _one(tmp_path, tools)
+    r = _set(tools, sch, {"angle": 0})
+    assert r["ok"] and "size" not in r["updated"][0], r
