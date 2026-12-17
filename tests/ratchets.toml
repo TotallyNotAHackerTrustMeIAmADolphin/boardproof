@@ -2908,3 +2908,59 @@ proof = [
     "tests/test_track_end_snaps.py::test_confirm_refuses_when_check_changed_copper_finds_a_violation",
 ]
 note = "Issue 486: applies the plan with track_edit._write and reloads it with track_edit._verify (exactly the planned coordinate tokens hold their targets, everything else unchanged), then check_changed_copper on the moved segments and a kicad-cli DRC of the written copy on its stored fill (no new unconnected pair on any net, no new error-level finding by type) before the copy is moved into place."
+
+[[test_kicad_write]]
+file = "test_library_toolset.py"
+function = "test_register_with_a_real_mode_on_the_table_posix"
+kind = "write_bytes"
+count = 1
+use = "fixture"
+note = "issue 530: a library table written as exact bytes, then given a real 0400 or 0600 mode, to show the POSIX write keeps the mode or reports lib_table_read_only; the write layer has no kind for tables."
+
+[[test_kicad_write]]
+file = "test_readonly_project_copies.py"
+function = "test_confirm_fab_rules_still_applies_when_the_rules_file_is_read_only"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "issue 530: a read-only or private test-local project file (.kicad_dru or a library table) written as the case under test; the tool or write layer under test is run on it as uid 1000."
+
+[[test_kicad_write]]
+file = "test_readonly_project_copies.py"
+function = "test_copy_project_makes_the_copy_writable_and_leaves_the_source_alone"
+kind = "write_text"
+count = 2
+use = "fixture"
+note = "issue 530: a read-only or private test-local project file (.kicad_dru or a library table) written as the case under test; the tool or write layer under test is run on it as uid 1000."
+
+[[test_kicad_write]]
+file = "test_readonly_project_copies.py"
+function = "test_load_probe_still_loads_when_the_users_rules_file_is_read_only"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "issue 530: a read-only or private test-local project file (.kicad_dru or a library table) written as the case under test; the tool or write layer under test is run on it as uid 1000."
+
+[[test_kicad_write]]
+file = "test_readonly_project_copies.py"
+function = "test_measured_clearances_still_measure_when_the_rules_file_is_read_only"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "issue 530: a read-only or private test-local project file (.kicad_dru or a library table) written as the case under test; the tool or write layer under test is run on it as uid 1000."
+
+[[test_kicad_write]]
+file = "test_readonly_project_copies.py"
+function = "test_save_bytes_keeps_a_0600_mode_without_a_uid_drop"
+kind = "write_bytes"
+count = 1
+use = "fixture"
+note = "issue 530: a read-only or private test-local project file (.kicad_dru or a library table) written as the case under test; the tool or write layer under test is run on it as uid 1000."
+
+[[test_kicad_write]]
+file = "test_readonly_project_copies.py"
+function = "test_save_bytes_refuses_a_read_only_target_and_keeps_a_0600_mode"
+kind = "write_bytes"
+count = 2
+use = "fixture"
+note = "issue 530: a read-only or private test-local project file (.kicad_dru or a library table) written as the case under test; the tool or write layer under test is run on it as uid 1000."

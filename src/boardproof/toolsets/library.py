@@ -27,7 +27,9 @@ anything its grammar rejects, the wrong root), bytes that are not UTF-8 and
 an empty file. A table that is a symbolic or hard link is refused with
 `lib_table_is_a_link`, since replacing it would cut the link; a table the
 OS refuses to replace (usually because another program holds it open; a permission problem on
-the folder gives the same code) gives `lib_table_in_use`, a read-only one `lib_table_read_only`. A nickname or library path
+the folder gives the same code) gives `lib_table_in_use`; a table the process cannot write (a read-only
+mode, checked by `write_layer.save_bytes` before it writes, because POSIX `os.replace` looks only at the
+folder) gives `lib_table_read_only`. A nickname or library path
 holding '"' or '\\' is refused too.
 
 kicad_tools has zero KLC (KiCad Library Convention) support anywhere in
@@ -637,8 +639,9 @@ def _refusal(code: str, table_path: Path, exc: _TableUnreadable) -> str:
 def _not_replaced(table_path: Path, exc: OSError) -> dict:
     """The result when the verified table could not be moved into place (or its temporary
     file not written): ``write_layer`` left the table untouched. A ``PermissionError`` is
-    the OS refusing the replace (usually another program holding the table open, or a permission
-    problem on the folder), after build
+    either ``save_bytes``' own refusal of a table the process cannot write (before anything is
+    written) or the OS refusing the replace (usually another program holding the table open, or a
+    permission problem on the folder), after build
     ticket 78's retries (delta review 1 of build ticket 76: it escaped as a raw exception)."""
     notes = "".join(f"; {note}" for note in getattr(exc, "__notes__", []))
     if isinstance(exc, PermissionError) and table_path.exists() and not os.access(table_path, os.W_OK):

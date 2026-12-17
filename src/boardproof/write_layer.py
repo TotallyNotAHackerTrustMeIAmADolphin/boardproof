@@ -57,6 +57,7 @@ temporary-file write, copies and ``os.replace`` are reviewed entries in
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import math
@@ -1068,7 +1069,8 @@ def save_bytes(data: bytes, path: str | Path, *, verify: Callable[[Path], None])
     or hand-made text (hard rule 1). Any other file name raises
     ``WriteLayerError("unsupported_file")`` and a missing ``verify`` ``TypeError``, both before
     any file exists; its callers are frozen in tests/test_ratchets.py (``SAVE_BYTES_CALLERS``).
-    On any failure ``path`` is untouched and the temporary file is removed."""
+    A file that exists keeps its mode, and one the process cannot write raises ``PermissionError``
+    before any write (issue 530). On any failure ``path`` is untouched and the temporary file is removed."""
     path = Path(path)
     check_writable(path)
     if path.name not in _BYTE_EXACT_FILES and path.suffix not in (_RULES_SUFFIX, _RESTORE_SUFFIX):
@@ -1081,10 +1083,15 @@ def save_bytes(data: bytes, path: str | Path, *, verify: Callable[[Path], None])
         )
     if not callable(verify):
         raise TypeError(f"save_bytes needs a verify function (its only check), got {verify!r}")
+    if path.exists() and not os.access(path, os.W_OK):
+        # POSIX os.replace checks only the folder, so a read-only table would be silently replaced (issue 530)
+        raise PermissionError(errno.EACCES, "the file is read-only", str(path))
     temp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:12]}.tmp")
     try:
         with open(temp, "xb") as fh:
             fh.write(data)
+        if path.exists():
+            shutil.copymode(path, temp)  # the replace would otherwise reset a 0600 file to the umask default
     except BaseException:
         temp.unlink(missing_ok=True)
         raise
