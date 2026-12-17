@@ -2269,12 +2269,13 @@ def _instance_records(sheet: Sheet, path: str) -> dict[str, list[dict]]:
 
 
 def _check_part_on_one_sheet(index: dict | None, part: list[SExp], records: dict[str, list[dict]], where: str) -> None:
-    """Refuse (``part_spans_sheets``) a part whose instance reference is also on another sheet of the project."""
+    """Refuse (``part_spans_sheets``) a part whose instance reference is also on another sheet of the project.
+    References starting with # are not checked: the netlist has no component for them (issue 514)."""
     for node in part:
         refs = sorted({r["ref"] for r in records.get(_uuid(node), [])} or {_ref(node)})
         for ref in refs:
             if ref.startswith("#"):
-                continue  # power symbols and flags: the netlist has no component for them (issue 514), and #FLG01 is often on several sheets
+                continue  # power symbols and flags: the netlist has no component for them (issue 514), and #FLG01 can be on several sheets (for example sheets numbered separately)
             found_units = (index or {}).get((ref, _plain_lib_id(node)))
             if found_units:
                 raise SheetAuthoringError(

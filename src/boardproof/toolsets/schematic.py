@@ -4047,7 +4047,7 @@ def build(mcp: MCPServer) -> list[str]:
         that share a reference but are not units of one part are refused with ambiguous_reference, naming
         their uuids, so pick one by uuid. A part with units on more than one sheet of the project is refused
         (part_spans_sheets, naming the other sheets and units): an edit of one sheet cannot keep the units in
-        step. Units on other sheets are seen only through the project tree, so the sheet must be tied to one
+        step. References starting with # (power symbols and flags) are not checked: the netlist has no component for them. Units on other sheets are seen only through the project tree, so the sheet must be tied to one
         readable project that holds it: root_sch (the root sheet of the project) or, without it, the one project
         in the folder of the sheet or up to 12 folders above it whose sheet tree holds it. Otherwise (no project
         found, several holding it, a project that does not read whole, a project root sheet without a .kicad_pro
