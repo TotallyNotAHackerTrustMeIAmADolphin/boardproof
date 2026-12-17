@@ -3213,8 +3213,8 @@ def build(mcp: MCPServer) -> list[str]:
         allow_connectivity_change true when that is meant. dry_run true computes and returns everything and
         writes nothing.
 
-        Refuses a failed self-check (write_not_verified, the sheet unchanged), two moved items at one wire
-        end that move differently (ambiguous_drag) and a project with a missing, unparseable or cyclic
+        Refuses a failed self-check (write_not_verified, the sheet unchanged), with move_wires true two moved
+        items at one wire end that move differently (ambiguous_drag) and a project with a missing, unparseable or cyclic
         sheet (sheet_tree_incomplete). root_sch names the project's root sheet when sch_path is a sub-sheet and
         its folder holds several projects.
 
@@ -3714,8 +3714,8 @@ def build(mcp: MCPServer) -> list[str]:
         written; the changes are listed) unless allow_connectivity_change is true. dry_run true computes and
         returns everything (would_move) and writes nothing. Instance data is not touched.
 
-        Refuses a failed self-check (write_not_verified, the sheet unchanged), two moved items at one wire
-        end that move differently (ambiguous_drag) and a project whose sheet tree cannot be read
+        Refuses a failed self-check (write_not_verified, the sheet unchanged), with move_wires true two moved
+        items at one wire end that move differently (ambiguous_drag) and a project whose sheet tree cannot be read
         (sheet_tree_incomplete). root_sch names the project's root sheet when sch_path is a sub-sheet.
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
@@ -3846,7 +3846,7 @@ def build(mcp: MCPServer) -> list[str]:
         move_wires (default true): wire ends, junctions, labels and no-connect markers that sit exactly on
         a pin follow that pin to its new place (every pin has its own offset); wires that end up neither
         horizontal nor vertical are listed under slanted, every dragged item under followed, and anything
-        left hanging under dangling_created. With move_wires false nothing attached moves. Two pins at one
+        left hanging under dangling_created. With move_wires false nothing attached moves. With move_wires true, two pins at one
         point that move to different places are refused (ambiguous_drag). property_texts (default
         "follow"): the property texts (Reference, Value, ...) keep their offset from the origin turned with
         the symbol; their own angle and justification are not changed (set_property_positions adjusts them);

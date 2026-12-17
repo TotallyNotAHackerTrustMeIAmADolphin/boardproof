@@ -1233,7 +1233,7 @@ def move_pipeline(kind: str, planner, path: str, root_sch: str | None, *, move_w
             anchor_list = [(p["x"], p["y"]) for p in moved_pins_before] if kind == "symbol" else [(x, y)]
             for point in anchor_list:
                 key = _key(*point)
-                if key in anchors and not (abs(anchors[key][0] - dx) <= TOL and abs(anchors[key][1] - dy) <= TOL):
+                if move_wires and key in anchors and not (abs(anchors[key][0] - dx) <= TOL and abs(anchors[key][1] - dy) <= TOL):
                     raise SheetAuthoringError(
                         "ambiguous_drag", f"two moved items sit at {list(point)} and move differently, so the wire ends there cannot follow both; "
                         "move them in separate calls or with move_wires false")

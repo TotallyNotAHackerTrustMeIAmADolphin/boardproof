@@ -204,6 +204,76 @@ def test_two_pins_at_one_point_that_move_differently_are_refused_as_ambiguous(sh
     assert _bytes(sheet) == before
 
 
+def test_without_move_wires_two_pins_at_one_point_are_not_ambiguous_for_rotate(sheet):
+    """Issue 510: with move_wires false no wire end is dragged, so nothing can be ambiguous."""
+    result = _rotate(sheet, [{"references": ["R1"], "by": 90}, {"references": ["R4"], "by": 270}], move_wires=False,
+                     allow_connectivity_change=True)
+    assert result["ok"] is True and result["written"] is True, result
+
+
+def test_without_move_wires_two_symbols_sharing_a_pin_point_move_apart_in_one_call(sheet):
+    """Issue 510: move_symbols with move_wires false was refused as ambiguous_drag (R1 pin 2 meets R4 pin 1)."""
+    result = sheet_editing.move("symbol", str(sheet), [{"references": ["R1"], "offset": [5.08, 0]}, {"references": ["R4"], "offset": [-5.08, 0]}],
+                                None, move_wires=False, snap=True, grid=1.27, allow_connectivity_change=True, dry_run=False)
+    assert result["ok"] is True and result["written"] is True and result["count"] == 2, result
+    assert sheet_editing._at(_symbol(sheet, "R1"))[:2] == (55.88, 50.8) and sheet_editing._at(_symbol(sheet, "R4"))[:2] == (45.72, 58.42)
+
+
+def _move_pair(sheet, **kw):
+    args = dict(move_wires=False, snap=True, grid=1.27, allow_connectivity_change=False, dry_run=False)
+    args.update(kw)
+    return sheet_editing.move("symbol", str(sheet), [{"references": ["R1"], "offset": [5.08, 0]}, {"references": ["R4"], "offset": [-5.08, 0]}], None, **args)
+
+
+def test_without_move_wires_the_connectivity_guard_still_refuses_the_pair(sheet):
+    before = _bytes(sheet)
+    for dry in (False, True):
+        result = _move_pair(sheet, dry_run=dry)
+        assert result["ok"] is False and result["code"] == "connectivity_changed", result
+        assert _bytes(sheet) == before
+
+
+def test_rotate_pair_without_move_wires_refuses_then_with_allow_drags_nothing(sheet):
+    before = _bytes(sheet)
+    items = [{"references": ["R1"], "by": 90}, {"references": ["R4"], "by": 270}]
+    refused = _rotate(sheet, items, move_wires=False)
+    assert refused["ok"] is False and refused["code"] == "connectivity_changed", refused
+    assert _bytes(sheet) == before
+    done = _rotate(sheet, items, move_wires=False, allow_connectivity_change=True)
+    assert done["ok"] is True and done["connectivity"]["changed"] is True, done
+    assert not any(done["followed"].values()), done["followed"]
+
+
+def test_move_symbols_tool_with_move_wires_false_is_not_ambiguous(sheet, tools):
+    result = tools["move_symbols"](str(sheet), [{"references": ["R1"], "offset": [5.08, 0]}, {"references": ["R4"], "offset": [-5.08, 0]}],
+                                   move_wires=False, allow_connectivity_change=True)
+    assert result.get("code") != "ambiguous_drag" and result["ok"] is True, result
+
+
+def test_descriptions_name_ambiguous_drag_only_with_move_wires_true():
+    import re
+
+    mcp = MCPServer("t")
+    schematic_toolset.build(mcp)
+    seen = 0
+    for t in mcp._tool_manager.list_tools():  # type: ignore[attr-defined]
+        text = re.sub(r"\s+", " ", t.description or "")
+        for m in re.finditer(r"ambiguous_drag", text):
+            seen += 1
+            before = text[max(0, m.start() - 160):m.start()]
+            # the condition opens the very sentence that names the code: "or false" or any other wording in between fails
+            assert re.search(r"[Ww]ith move_wires true,? (two moved items|two pins)[^.()]*\($", before), (t.name, before)
+    assert seen >= 3
+
+
+def test_with_move_wires_two_symbols_sharing_a_pin_point_that_move_differently_stay_refused(sheet):
+    before = _bytes(sheet)
+    result = sheet_editing.move("symbol", str(sheet), [{"references": ["R1"], "offset": [5.08, 0]}, {"references": ["R4"], "offset": [-5.08, 0]}],
+                                None, move_wires=True, snap=True, grid=1.27, allow_connectivity_change=True, dry_run=False)
+    assert result["ok"] is False and result["code"] == "ambiguous_drag", result
+    assert _bytes(sheet) == before
+
+
 def test_a_half_turn_of_a_two_pin_part_wired_on_both_sides_is_refused_as_a_crossing(sheet):
     """The pins swap places over their wires: each wire would be dragged across the body onto the other pin's old place."""
     _wire_up_r3(sheet)

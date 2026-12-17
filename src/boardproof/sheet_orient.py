@@ -233,7 +233,7 @@ def _run(op_name: str, path: str, items: Any, root_sch: str | None, *, key: str,
                 if abs(a["x"] - b["x"]) <= se.TOL / 10 and abs(a["y"] - b["y"]) <= se.TOL / 10:
                     continue
                 k = se._key(a["x"], a["y"])
-                if k in anchors and not (abs(anchors[k][0] - b["x"]) <= se.TOL and abs(anchors[k][1] - b["y"]) <= se.TOL):
+                if move_wires and k in anchors and not (abs(anchors[k][0] - b["x"]) <= se.TOL and abs(anchors[k][1] - b["y"]) <= se.TOL):
                     raise SheetAuthoringError(
                         "ambiguous_drag", f"two pins sit at {[a['x'], a['y']]} and move to different places, so the wire ends there cannot follow both; "
                         "change them in separate calls or with move_wires false")
