@@ -310,7 +310,7 @@ def test_the_tool_text_states_the_vertical_rule_and_as_drawn_without_the_old_ove
         "and on a symbol turned 0 or 270 degrees with axis x",
         "every other turn and mirror draws that axis as stored",
         "justify is the stored word, which under `as_drawn` can differ from the asked word",
-        "and `size` when asked",
+        "justify, and size when asked}",
     ):
         assert sentence in text, sentence
     assert "every other turn and mirror draws them as stored" not in text
