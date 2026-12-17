@@ -3213,8 +3213,8 @@ def build(mcp: MCPServer) -> list[str]:
         allow_connectivity_change true when that is meant. dry_run true computes and returns everything and
         writes nothing.
 
-        Refuses a failed self-check (write_not_verified, the sheet unchanged), with move_wires true two moved
-        items at one wire end that move differently (ambiguous_drag) and a project with a missing, unparseable or cyclic
+        Refuses a failed self-check (write_not_verified, the sheet unchanged), with move_wires true and wire_mode
+        drag or elbow two moved items at one wire end that move differently (ambiguous_drag) and a project with a missing, unparseable or cyclic
         sheet (sheet_tree_incomplete). root_sch names the project's root sheet when sch_path is a sub-sheet and
         its folder holds several projects.
 

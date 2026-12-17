@@ -250,6 +250,20 @@ def test_move_symbols_tool_with_move_wires_false_is_not_ambiguous(sheet, tools):
     assert result.get("code") != "ambiguous_drag" and result["ok"] is True, result
 
 
+def test_stub_mode_two_symbols_sharing_a_pin_point_move_apart_in_one_call(sheet):
+    """Issue 531: wire_mode stub never drags wire ends, so R1 pin 2 and R4 pin 1 (one point) moving apart is not ambiguous.
+    Stub mode needs a one-axis move per pin (here x); the staged check and the netlist comparison still run."""
+    result = _move_pair(sheet, move_wires=True, wire_mode="stub", allow_connectivity_change=True)
+    assert result.get("code") != "ambiguous_drag" and result["ok"] is True and result["written"] is True, result
+    assert not any(result["followed"].values()), result["followed"]
+    assert result["wire_mode"] == "stub" and len(result["stubs"]) >= 2, result["stubs"]
+
+
+def test_elbow_mode_with_move_wires_keeps_the_ambiguity_refusal(sheet):
+    result = _move_pair(sheet, move_wires=True, wire_mode="elbow", allow_connectivity_change=True)
+    assert result["ok"] is False and result["code"] == "ambiguous_drag", result
+
+
 def test_descriptions_name_ambiguous_drag_only_with_move_wires_true():
     import re
 
@@ -262,7 +276,7 @@ def test_descriptions_name_ambiguous_drag_only_with_move_wires_true():
             seen += 1
             before = text[max(0, m.start() - 160):m.start()]
             # the condition opens the very sentence that names the code: "or false" or any other wording in between fails
-            assert re.search(r"[Ww]ith move_wires true,? (two moved items|two pins)[^.()]*\($", before), (t.name, before)
+            assert re.search(r"[Ww]ith move_wires true(?: and wire_mode drag or elbow)?,? (two moved items|two pins)[^.()]*\($", before), (t.name, before)
     assert seen >= 3
 
 

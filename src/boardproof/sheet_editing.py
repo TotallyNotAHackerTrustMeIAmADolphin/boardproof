@@ -1216,6 +1216,7 @@ def move_pipeline(kind: str, planner, path: str, root_sch: str | None, *, move_w
             raise SheetAuthoringError("invalid_spec", f"wire_mode must be one of {list(WIRE_MODES)}; elbow and stub are for symbols and need move_wires true, got {wire_mode!r}")
         planned, extra = planner(sheet)
         outcome = Outcome(dangling_before=dangling(sheet), no_change=not planned)
+        follow = move_wires and wire_mode != "stub"  # stub leaves every wire end where it is, so only drag and elbow can be ambiguous
         anchors: dict[tuple[float, float], tuple[float, float]] = {}
         listed = []
         label_justify: list[tuple[SExp, str]] = []
@@ -1233,7 +1234,7 @@ def move_pipeline(kind: str, planner, path: str, root_sch: str | None, *, move_w
             anchor_list = [(p["x"], p["y"]) for p in moved_pins_before] if kind == "symbol" else [(x, y)]
             for point in anchor_list:
                 key = _key(*point)
-                if move_wires and key in anchors and not (abs(anchors[key][0] - dx) <= TOL and abs(anchors[key][1] - dy) <= TOL):
+                if follow and key in anchors and not (abs(anchors[key][0] - dx) <= TOL and abs(anchors[key][1] - dy) <= TOL):
                     raise SheetAuthoringError(
                         "ambiguous_drag", f"two moved items sit at {list(point)} and move differently, so the wire ends there cannot follow both; "
                         "move them in separate calls or with move_wires false")
@@ -1275,7 +1276,7 @@ def move_pipeline(kind: str, planner, path: str, root_sch: str | None, *, move_w
                     root.children.append(wire)
                     outcome.added.add(_uuid(wire))
                     stubs.append({"reference": _ref(node), "pin": old["number"], "from": _round_pt(*a_pt), "to": _round_pt(*b_pt), "uuid": _uuid(wire)})
-        if move_wires and anchors and wire_mode != "stub":
+        if follow and anchors:
             def delta_at(px: float, py: float):
                 return anchors.get(_key(px, py))
 
