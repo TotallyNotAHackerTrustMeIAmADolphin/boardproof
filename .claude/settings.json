@@ -1,15 +1,21 @@
 {
   "enabledPlugins": {
     "mattpocock-skills@claude-plugins-official": true,
-    "ponytail@ponytail": true,
+    "ponytail@ponytail": false,
     "playbook@agent-playbook": true
   },
   "extraKnownMarketplaces": {
     "ponytail": {
-      "source": { "source": "github", "repo": "DietrichGebert/ponytail" }
+      "source": {
+        "source": "github",
+        "repo": "DietrichGebert/ponytail"
+      }
     },
     "agent-playbook": {
-      "source": { "source": "github", "repo": "TotallyNotAHackerTrustMeIAmADolphin/agent-playbook" }
+      "source": {
+        "source": "github",
+        "repo": "TotallyNotAHackerTrustMeIAmADolphin/agent-playbook"
+      }
     }
   },
   "env": {
