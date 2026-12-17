@@ -268,3 +268,30 @@ def test_safe_directory_is_ignored_only_from_the_repository_config(repo):
 ])
 def test_the_ratchet_wants_a_bare_name_else_branch_and_the_exact_helper_name(src):
     assert bare_git_calls(src) == [1]
+
+
+def test_run_git_keeps_the_identity_apply_hermetic_env_set(monkeypatch, tmp_path):
+    # issue 532: run_git rebuilt the environment without it; the %ae check also catches a guessed email
+    hg.apply_hermetic_env(monkeypatch, identity=True)
+    hg.run_git("init", "-q", cwd=tmp_path)
+    (tmp_path / "a.txt").write_text("a\n", encoding="utf-8")
+    hg.run_git("add", "a.txt", cwd=tmp_path)
+    hg.run_git("commit", "-q", "-m", "x", cwd=tmp_path)
+    assert hg.run_git("log", "-1", "--format=%ae", cwd=tmp_path, text=True).stdout.strip() == "t@example.invalid"
+
+
+def test_run_git_does_not_keep_an_identity_that_is_not_the_fixed_one(monkeypatch):
+    hg.apply_hermetic_env(monkeypatch, identity=True)
+    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "other@example.invalid")
+    spy = _Spy()
+    monkeypatch.setattr(hg.subprocess, "run", spy)
+    hg.run_git("status")
+    assert not [k for k in spy.env if k.startswith(("GIT_AUTHOR_", "GIT_COMMITTER_"))]
+
+
+def test_run_git_with_an_explicit_env_does_not_keep_the_process_identity(monkeypatch):
+    hg.apply_hermetic_env(monkeypatch, identity=True)
+    spy = _Spy()
+    monkeypatch.setattr(hg.subprocess, "run", spy)
+    hg.run_git("status", env={"PATH": os.environ["PATH"]})
+    assert not [k for k in spy.env if k.startswith(("GIT_AUTHOR_", "GIT_COMMITTER_"))]

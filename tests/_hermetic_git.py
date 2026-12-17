@@ -7,8 +7,10 @@ global and system configuration and puts a fixed global file of its own in its p
 - ``core.excludesFile`` is the null device, ``core.autocrlf`` is false, ``init.defaultBranch`` is main;
 - ``safe.directory = *`` (git ignores that key in the repository's own config; ``-c``, the environment
   config and a global file are honoured), so read-only calls on this checkout work whoever owns it;
-- no commit identity: a test that commits passes ``identity=True`` (fixed name and address through the
-  environment) or sets its own ``-c user.*`` or ``git config``, which wins over nothing it should not.
+- no commit identity by default: a test that commits calls ``apply_hermetic_env(monkeypatch, identity=True)``
+  (fixed name and address through the environment) and ``run_git``, whose ``identity=None`` keeps that fixed
+  identity when ``os.environ`` carries exactly it; or it passes ``identity=True`` to ``run_git``, or sets its
+  own ``-c user.*`` or ``git config``, which wins over nothing it should not.
 
 Every test that runs git goes through ``run_git`` or passes ``hermetic_env()`` as ``env=``;
 ``tests/test_hermetic_git.py`` holds the ratchet against a bare subprocess git call.
@@ -69,14 +71,17 @@ def run_git(
     *args: str,
     cwd: str | os.PathLike[str] | None = None,
     check: bool = True,
-    identity: bool = False,
+    identity: bool | None = None,
     env: Mapping[str, str] | None = None,
     extra_env: Mapping[str, str] | None = None,
     **kwargs,
 ) -> subprocess.CompletedProcess:
     """``git *args`` under ``hermetic_env`` (``env``, if given, is the base it isolates; ``extra_env``
     is added after the isolation, for a test that sets an identity variable on purpose). Captures
-    output and has a 60 s timeout unless ``kwargs`` say otherwise."""
+    output and has a 60 s timeout unless ``kwargs`` say otherwise. ``identity=None`` (default) keeps the
+    identity ``apply_hermetic_env(identity=True)`` put in ``os.environ`` (only when ``env`` is not given)."""
+    if identity is None:
+        identity = env is None and all(os.environ.get(k) == v for k, v in _IDENTITY.items())
     kwargs.setdefault("capture_output", True)
     kwargs.setdefault("timeout", 60)
     return subprocess.run(
