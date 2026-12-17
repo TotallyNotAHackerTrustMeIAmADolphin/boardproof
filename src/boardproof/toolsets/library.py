@@ -980,6 +980,12 @@ def build(mcp: MCPServer) -> list[str]:
         courtyard box, the pads' box and the box a new adoption would set. Writes nothing."""
         return footprint_courtyard.list_adopted(pcb_path, library_name, library_dir)
 
+    def list_board_courtyard_errors(pcb_path: str, library_name: str = "project_parts", library_dir: str = "lib") -> dict:
+        """Read-only: list every footprint placed on the board whose courtyard does not enclose every pad, from any library,
+        each with its reference, the uncovered pad numbers, the courtyard box, the pads' box and proposed_box
+        (the box that encloses this placed copy's pads plus 0.25 mm, joined with its own courtyard, footprint-local), and whether propose_courtyard_rewrite takes it (rewritable, with the reason when not), measured from the raw tokens in the footprint's own frame. Writes nothing."""
+        return footprint_courtyard.list_board(pcb_path, library_name, library_dir)
+
     def propose_courtyard_rewrite(
         pcb_path: str,
         footprints: list[str],
@@ -1095,6 +1101,28 @@ def build(mcp: MCPServer) -> list[str]:
             "Such a footprint packs and aligns too tightly and gives shorting items or solder-mask bridges in DRC "
             "with no courtyard overlap. Refuses a library_dir that is absolute or holds '..'. An unreadable footprint makes the "
             "status incomplete (listed under unreadable). Writes nothing; propose_courtyard_rewrite fixes the ones it lists."
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        list_board_courtyard_errors,
+        name="list_board_courtyard_errors",
+        description=(
+            "Read-only list of the footprints placed on the board (any library, not only the adopted one) whose courtyard "
+            "does not enclose every pad: each entry names the reference, the footprint, the side, the uncovered pad numbers, "
+            "the courtyard box (null when the footprint has no courtyard), the pads' box and proposed_box. proposed_box is the "
+            "box that encloses this placed copy's pads plus 0.25 mm (the KLC margin), joined with the copy's own courtyard, "
+            "footprint-local, not a body outline. propose_courtyard_rewrite sets a copy's courtyard from the library "
+            "footprint instead, which differs from proposed_box when the copy is out of date with its library file. "
+            "KiCad's own courtyard check misses a pad that sticks out; this one reads the raw pad and "
+            "courtyard tokens in the footprint's own frame (the footprint's turn is taken off the pad angles, front or back). "
+            "rewritable and rewrite_blocker are taken from the plan propose_courtyard_rewrite itself makes, reading the library "
+            "at library_dir beside the board: rewritable is true when that tool would take the footprint, otherwise "
+            "rewrite_blocker is its reason (not in the library, library footprint already encloses its pads, a copy on the "
+            "back side or in a group, a copy under another library prefix); a footprint of another library must be adopted "
+            "first with propose_adopt_parts. A footprint that cannot be "
+            "measured (a pad without size, for example) is listed under unmeasured and makes the status incomplete. "
+            "duplicate_references lists a reference used twice. Writes nothing."
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
@@ -1295,4 +1323,4 @@ def build(mcp: MCPServer) -> list[str]:
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
-    return ["register_library_asset", "check_project_portability", "validate_klc", "check_footprint_silk", "compare_footprints_to_library", "check_symbol_flag_parity", "list_adopted_courtyard_errors", "propose_courtyard_rewrite", "confirm_courtyard_rewrite", "propose_silk_trim", "confirm_silk_trim", "propose_library_footprint_update", "confirm_library_footprint_update", "propose_adopt_parts", "confirm_adopt_parts"]
+    return ["register_library_asset", "check_project_portability", "validate_klc", "check_footprint_silk", "compare_footprints_to_library", "check_symbol_flag_parity", "list_adopted_courtyard_errors", "list_board_courtyard_errors", "propose_courtyard_rewrite", "confirm_courtyard_rewrite", "propose_silk_trim", "confirm_silk_trim", "propose_library_footprint_update", "confirm_library_footprint_update", "propose_adopt_parts", "confirm_adopt_parts"]

@@ -36,9 +36,10 @@ def _round(box: tuple[float, float, float, float]) -> Box:
     return [round(v, 6) + 0.0 for v in box]
 
 
-def _pads(root: Any) -> list[tuple[str, tuple[float, float, float, float]]]:
+def _pads(root: Any, rotation: float = 0.0) -> list[tuple[str, tuple[float, float, float, float]]]:
     """(pad number, box) of every pad, from the raw ``(at x y [angle])`` and ``(size w h)``; a pad
-    turned by ``angle`` covers ``|w cos| + |h sin|`` by ``|w sin| + |h cos|``. A custom pad also
+    turned by ``angle`` (less ``rotation``, the placed footprint's own turn: a pad angle on a board is
+    board-absolute, in a library file it is local) covers ``|w cos| + |h sin|`` by ``|w sin| + |h cos|``. A custom pad also
     covers its primitives. Raises ``RawGeometryError`` for a pad that cannot be measured."""
     out = []
     for pad in root.find_all("pad"):
@@ -46,7 +47,7 @@ def _pads(root: Any) -> list[tuple[str, tuple[float, float, float, float]]]:
         if at is None or size is None or len(at.values) < 2 or len(size.values) < 2:
             raise RawGeometryError(f"a pad of {root.get_string(0)!r} has no readable (at) and (size)")
         x, y = float(at.values[0]), float(at.values[1])
-        angle_deg = float(at.values[2]) if len(at.values) > 2 else 0.0
+        angle_deg = (float(at.values[2]) if len(at.values) > 2 else 0.0) - rotation
         angle = math.radians(angle_deg)
         w, h = abs(float(size.values[0])), abs(float(size.values[1]))
         hw = (w * abs(math.cos(angle)) + h * abs(math.sin(angle))) / 2
@@ -90,11 +91,11 @@ def _snapped(box: tuple[float, float, float, float], margin: float) -> tuple[flo
             round(up(box[2] + margin), 6), round(up(box[3] + margin), 6))  # fmt: skip
 
 
-def check(root: Any, margin: float = MARGIN_MM) -> dict:
+def check(root: Any, margin: float = MARGIN_MM, rotation: float = 0.0) -> dict:
     """Does the courtyard enclose every pad? ``encloses`` is False without a courtyard when the
     footprint has pads. ``uncovered_pads`` lists the pad numbers; ``will_be_set_to`` is what ``fix``
     would write. Raises ``RawGeometryError`` on a token that is not a number."""
-    pads = _pads(root)
+    pads = _pads(root, rotation)
     court = _courtyard(root)
     uncovered = [
         n for n, b in pads
@@ -202,4 +203,78 @@ def list_adopted(
         "violations": violations,
         "unreadable": unreadable,
         "note": "read-only: nothing was changed. propose_courtyard_rewrite/confirm_courtyard_rewrite fix the ones listed here (adoption never overwrites); new adoptions set the courtyard to the pads plus margin.",
+    }
+
+
+def _board_reference(fp: Any) -> str:
+    for p in fp.find_all("property"):
+        if p.get_string(0) == "Reference" and p.get_string(1):
+            return str(p.get_string(1))
+    for t in fp.find_all("fp_text"):  # the older format
+        if t.get_string(0) == "reference" and t.get_string(1):
+            return str(t.get_string(1))
+    return ""
+
+
+def list_board(
+    pcb_path: str | Path, library_name: str = "project_parts", library_dir: str = "lib", margin: float = MARGIN_MM
+) -> dict:
+    """Read-only (issue 483): every footprint placed on the board whose courtyard does not enclose every pad,
+    whatever library it came from. A placed footprint's pad angles are board-absolute, so each pad is measured
+    against the footprint's own turn (also on the back side: checked against KiCad's own parse). A footprint with no
+    courtyard is listed with ``courtyard_box`` null; one that cannot be measured is listed under ``unmeasured``.
+    ``proposed_box`` is ``will_be_set_to`` computed on this placed copy: the box that encloses its pads plus the margin,
+    joined with its own courtyard, footprint-local. The rewrite sets a copy's courtyard from the library footprint,
+    which differs from it when the copy is out of date with its library file.
+    ``rewritable`` and ``rewrite_blocker`` come from ``courtyard_rewrite._plan`` itself, the one decision
+    ``propose_courtyard_rewrite`` makes, read from the library at ``library_dir`` beside the board: true when that
+    tool would take the row, else the reason it would refuse (a footprint of another library: adopt it first).
+    ``duplicate_references`` lists a reference used by more than one footprint (rows are then ambiguous)."""
+    from boardproof import courtyard_rewrite
+
+    if (problem := _library_problem(library_name, library_dir)) is not None:
+        return {"status": "error", "reason": problem}
+    root = write_layer.load(pcb_path)
+    fps = [n for n in root.children if not n.is_atom and n.name in ("footprint", "module")]
+    violations, unmeasured = [], []
+    refs: dict[str, int] = {}
+    prefix = f"{library_name}:"
+    for fp in fps:
+        lib_id = str(fp.get_string(0) or "")
+        ref = _board_reference(fp)
+        refs[ref] = refs.get(ref, 0) + 1
+        at = fp.find("at")
+        turn = float(at.values[2]) if at is not None and len(at.values) > 2 else 0.0
+        back = (fp.find("layer").get_string(0) if fp.find("layer") else None) == "B.Cu"
+        try:
+            result = check(fp, margin, turn)
+        except Exception as exc:  # noqa: BLE001 - unmeasurable is listed, never counted clean
+            unmeasured.append({"reference": ref, "footprint": lib_id, "reason": str(exc)})
+            continue
+        if not result["encloses"]:
+            violations.append({
+                "reference": ref, "footprint": lib_id, "severity": "error", "side": "back" if back else "front",
+                "adopted": lib_id.startswith(prefix), "proposed_box": result["will_be_set_to"], **result,
+            })  # fmt: skip
+    names = sorted({v["footprint"][len(prefix):] for v in violations if v["adopted"]})
+    blockers: dict[str, str | None] = {}
+    plain = [n for n in names if courtyard_rewrite._names_problem([n]) is None]
+    for n in names:
+        if n not in plain:
+            blockers[n] = "the footprint name is not a plain name: propose_courtyard_rewrite refuses it"
+    if plain:
+        try:
+            plan = courtyard_rewrite._plan(Path(pcb_path), plain, library_name, library_dir, margin)
+        except Exception as exc:  # noqa: BLE001 - an unreadable library is said, never counted rewritable
+            plan = {"rewrite": [], "refused": []}
+            blockers.update({n: f"the rewrite could not be planned: {exc}" for n in plain})
+        blockers.update({e["footprint"]: None for e in plan["rewrite"]})
+        blockers.update({e["footprint"]: e["reason"] for e in plan["refused"]})
+    for v in violations:
+        blocker = blockers.get(v["footprint"][len(prefix):], "not planned") if v["adopted"] else (
+            "not in the adopted library: adopt it first (propose_adopt_parts)")
+        v["rewritable"], v["rewrite_blocker"] = blocker is None, blocker
+    return {
+        "status": "ok" if not unmeasured else "incomplete", "checked": len(fps), "violations": violations,
+        "unmeasured": unmeasured, "duplicate_references": sorted(r for r, n in refs.items() if n > 1 and r),
     }
