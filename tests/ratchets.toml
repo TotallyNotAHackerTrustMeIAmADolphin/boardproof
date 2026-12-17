@@ -2890,3 +2890,21 @@ kind = "write_bytes"
 count = 1
 use = "fixture"
 note = "A library table (fp-lib-table / sym-lib-table) written as exact bytes, because the test is about byte-for-byte keeping, line endings or an unparseable table; the write layer has no kind for tables. Moves to a table helper in build ticket 94."
+
+[read_only_tool_writes.propose_track_end_snaps]
+reason = "Issue 486: copies the project twice into a TemporaryDirectory (checkpoint.copy_project; track_edit._write writes the planned snap into the second copy through write_layer.save) to run check_changed_copper and two kicad-cli DRC runs there; the directory is removed when the call ends and the board's own files are never written (tests/test_track_end_snaps.py::test_a_new_error_level_drc_finding_refuses_the_proposal compares every file of the source folder)."
+reaches = [
+    "checkpoint.py | copy_project | shutil.copytree",
+    "write_layer.py | _write_temp | open",
+    "write_layer.py | parse_check | shutil.copyfile",
+    "write_layer.py | _check_sub_sheets | shutil.copyfile",
+    "write_layer.py | _commit | os.replace",
+]
+
+[writing_tool.confirm_track_end_snaps]
+self_check = "reload-verify"
+proof = [
+    "tests/test_track_end_snaps.py::test_confirm_self_check_fires_on_a_corrupted_write",
+    "tests/test_track_end_snaps.py::test_confirm_refuses_when_check_changed_copper_finds_a_violation",
+]
+note = "Issue 486: applies the plan with track_edit._write and reloads it with track_edit._verify (exactly the planned coordinate tokens hold their targets, everything else unchanged), then check_changed_copper on the moved segments and a kicad-cli DRC of the written copy on its stored fill (no new unconnected pair on any net, no new error-level finding by type) before the copy is moved into place."
