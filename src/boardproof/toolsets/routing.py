@@ -227,7 +227,7 @@ P4-06 (2026-09-12): pre-existing filled copper zones are invisible to
 both backends -- confirmed the hard way, on a real board
 ----------------------------------------------------------------------
 
-Routing openMPPT v1.3 (7 real filled zones from P3-07's pour work,
+Routing a real board (7 real filled zones from P3-07's pour work,
 already on the board) through `kicad_routing_tools` produced a proposal
 with 12 real shorts, including one power rail shorted directly to
 another -- correctly declined at the checkpoint, never applied. Root-
@@ -263,7 +263,7 @@ reproducing it directly (not assumed):
    LED_ANODE track AND via landing with **0.0mm actual clearance**
    against the GND zone, confirmed by real `kicad-cli pcb drc` against
    the board's own 0.3mm zone-clearance rule. Same failure shape as
-   openMPPT's 12 shorts, on a fixture two orders of magnitude smaller.
+   a real board's 12 shorts, on a fixture two orders of magnitude smaller.
 15. **The guard**: `propose_route_with_retry` now refuses up front
    (`status: incomplete`, naming every filled zone) whenever the board
    has any pre-existing filled copper-pour zone, for EITHER backend --
@@ -284,7 +284,7 @@ per-netclass clearance -- confirmed, and now fixed (the hang/thrashing
 half of P4-09 stays open, see archived backlog)
 ----------------------------------------------------------------------
 
-Chasing a real full-board routing hang on openMPPT v1.3, `_trial_copy`
+Chasing a real full-board routing hang on a real board, `_trial_copy`
 (used for both the KRT input and every post-route DRC-scoring copy) was
 found to copy only `.kicad_pcb`/`.kicad_pro`/`.kicad_prl`, not
 `.kicad_dru`/`fp-lib-table`/`sym-lib-table`. KRT's own CLI prints a real
@@ -1412,7 +1412,7 @@ def _pre_existing_filled_zone_report(board: Any, root: Any) -> dict | None:
       produced a track AND a via landing with **0.0mm actual clearance**
       against the GND zone -- confirmed by real `kicad-cli pcb drc`
       against the board's own 0.3mm zone-clearance rule. Same failure
-      shape as openMPPT v1.3's 12 real shorts, including a power rail
+      shape as a real board's 12 real shorts, including a power rail
       shorted directly to another.
 
     ``root`` is the raw board (``write_layer.load``): a zone's net is read from its own
@@ -2805,7 +2805,7 @@ def build(mcp: MCPServer) -> list[str]:
         measured), then reproducing it directly: a
         LED_ANODE trace routed straight onto a pre-existing GND pour with
         0.0mm actual clearance, a real DRC-confirmed short. This is exactly
-        what produced 12 real shorts routing a real board (openMPPT v1.3)
+        what produced 12 real shorts routing a real board (a real board)
         through this backend. Default False: if the board carries any
         pre-existing filled copper zone, this call refuses up front (status
         `incomplete`, naming every such zone) rather than risk silently
@@ -2842,7 +2842,7 @@ def build(mcp: MCPServer) -> list[str]:
                 f"zone copper as a routing obstacle for a different net (confirmed by reading "
                 f"both backends' code and reproducing a real 0.0mm-clearance short); routing "
                 f"this board as-is risks the same failure that produced 12 real shorts on "
-                f"openMPPT v1.3, including a power rail shorted directly to another. Pass "
+                f"a real board, including a power rail shorted directly to another. Pass "
                 f"acknowledge_unmodeled_zone_risk=True only once you've verified out of band "
                 f"that this is safe, and run verify_board on the confirmed result: only its "
                 f"PASS is a verdict (a pcb_run_drc run is not the gate).",
@@ -3113,7 +3113,7 @@ def build(mcp: MCPServer) -> list[str]:
         """Turn a real KiCadRoutingTools route log into specific,
         evidence-backed footprint-move suggestions, instead of leaving a
         human to grep/read the log by hand (as tickets 05/12 both did on
-        this project's own openMPPT board -- the manual process this tool
+        this project's own rung-3 board -- the manual process this tool
         automates).
 
         `krt_log_path` is the real streamed log file `run_kicad_routing_tools`

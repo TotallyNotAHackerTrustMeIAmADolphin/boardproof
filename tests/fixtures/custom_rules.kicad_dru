@@ -6,7 +6,7 @@
 # and 1.6mm thickness. They apply board-wide regardless of net.
 #
 # Per-net current-carrying width/clearance (20A power path, aux supply rails) is owned by the
-# net classes in openMPPT_v1.3.kicad_pro (Board Setup -> Net Classes: Power_20A / AuxSupply /
+# net classes in the board's .kicad_pro (Board Setup -> Net Classes: Power_20A / AuxSupply /
 # Default) — not duplicated here, to avoid two sources of truth drifting apart (this file
 # previously had its own copy of the power-net rule, referencing a nonexistent "PHASE" net and
 # still including GND, both now stale — see STANDARDS.md "PCB Net Classes" section).

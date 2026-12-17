@@ -4,8 +4,8 @@ Root cause, with evidence, lives in `toolsets/routing.py`'s module
 docstring (findings #13-#15) and `routers/kicad_routing_tools.py`'s module
 docstring (finding #4): neither the `kicad_routing_tools` backend nor the
 `freerouting` (DSN/SES) backend treats a pre-existing FILLED COPPER ZONE as
-a routing obstacle for a net other than the zone's own. Routing openMPPT
-v1.3 (which has real pre-existing filled zones) through `kicad_routing_tools`
+a routing obstacle for a net other than the zone's own. Routing a real board
+(which has real pre-existing filled zones) through `kicad_routing_tools`
 produced 12 real shorts; this project's own tools must refuse rather than
 risk that again.
 

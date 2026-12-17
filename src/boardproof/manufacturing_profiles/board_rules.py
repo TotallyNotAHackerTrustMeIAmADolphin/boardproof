@@ -103,7 +103,7 @@ _NETCLASS_KEYS: dict[str, str] = {
 # `annular_width` and `hole_size` apply to vias and PTH pads alike in KiCad; the rows below are
 # only their default, and `_dru_canonical` picks the rows from the rule's condition (issue 319).
 #
-# archived backlog P1-24 (found on a real board, openMPPT v1.3): `hole_to_hole` and
+# archived backlog P1-24 (found on a real board): `hole_to_hole` and
 # `hole_clearance` are two distinct, real KiCad DRU constraint types —
 # `hole_to_hole` is hole-to-hole (pad/via perimeter) spacing, `hole_clearance`
 # is copper-to-hole clearance (e.g. "track to PTH hole perimeter"). This

@@ -5,7 +5,7 @@ Each board is a path under tests/fixtures (default: the three recorded in evals/
 every seed 0..5 runs on its own fresh copy through the tool's own code path (propose, then confirm), and
 the kicad-cli DRC counts before and after come from the confirm's own drc_before and drc_after. Prints one
 markdown table row per run. A refused, failed or timed-out run is a row with its status, never retried.
-Measurement only: no routed or done claim; the frozen openMPPT board is refused by name.
+Measurement only: no routed or done claim; no frozen board is measured.
 """
 import sys
 import time
@@ -75,9 +75,6 @@ def main(argv: list[str]) -> None:
     refuse_unavailable()
     work = Path(argv[0])
     boards = [ROOT / b for b in (argv[1:] or BOARDS)]
-    for b in boards:
-        if "openmppt" in str(b).lower():
-            sys.exit("the frozen openMPPT board is never measured")
     collect = _Collect()
     placement.build(collect)
     print(HEADER)

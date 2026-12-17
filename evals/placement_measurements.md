@@ -2,7 +2,7 @@
 
 Measurements of `propose_placement_optimization` then `confirm_placement_optimization` (KiCadRoutingTools `place_simple`, pinned version, via the tools' own code path) on fresh copies of three fixture boards, seeds 0 to 5, one run per (board, seed), 2026-11-26. Reproduce with `python evals/measure_placement.py <work_dir> [board ...]` (KICAD_ROUTING_TOOLS_PATH set; the script exits with the reason when place_simple is unavailable). DRC counts are `kicad-cli pcb drc` violations / errors / unconnected items, taken by the confirm before and after writing the poses. Times are wall seconds for the placer run and for the whole propose call. Per-run kill timeout 180 s; none was reached.
 
-Boards: `tests/fixtures/golden_attiny1616_board`, `tests/fixtures/simple_led.kicad_pcb`, `tests/fixtures/krt_stress_congestion.kicad_pcb`. The frozen openMPPT board was not touched.
+Boards: `tests/fixtures/golden_attiny1616_board`, `tests/fixtures/simple_led.kicad_pcb`, `tests/fixtures/krt_stress_congestion.kicad_pcb`.
 
 | board | seed | status | footprints moved | DRC before (violations/errors/unconnected) | DRC after | placer s | propose s |
 |---|---|---|---|---|---|---|---|

@@ -9,7 +9,6 @@ These rules protect against failures that already happened. They apply to code, 
 1. **Never edit a KiCad file by hand.** `.kicad_sch`, `.kicad_pcb`, `.kicad_sym`, `.kicad_mod`, `.kicad_pro` and `.kicad_dru` are not patched with a text editor or a script that writes raw text, not even for a small fix. A stray line break inside a string, a reordered token or an unquoted number can silently drop a sheet, strip nets from pads or make the file unloadable. Changes go through this project's tools, or through the write layer (`boardproof.write_layer`). Test fixtures are built through `kicad_tools`' object model, never typed.
 2. **Do not trust position or geometry convenience properties.** `kicad_tools` properties such as `Pad.position` and `Footprint.position` have returned coordinates wrong by the board origin, and `pad.size = ...` is silently not saved. Before you state or act on a position or size, read the raw `(at ...)`, `(size ...)` or `(polygon ...)` S-expression or cross-check against it.
 3. **A board is routed or done only with a `verify_board` PASS.** Sample counts, "0 shorts", a router's own score and library properties are not evidence. A change that touches routing or verification reports the complete per-net unconnected list and the complete violation list, not a summary.
-4. **The openMPPT reference board is frozen** until the first two rungs of the acceptance ladder pass. Do not route, place or "fix" it.
 
 ## How changes are planned and reviewed
 

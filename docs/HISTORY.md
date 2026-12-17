@@ -83,7 +83,7 @@ prints no summary line). It overrode A2 and every generic rule that has the revi
 > guard); an unofficial run (dirty tree, injected seam, unpinned rung, edited plan) can never fill
 > the official slot. Instruction only: no hand-edits of `.kicad_*`, the kicad_tools geometry
 > cross-check rule (moving into code: ratchets, build ticket 29; raw-token geometry readers, build
-> ticket 43), openMPPT frozen. Tooling decided 2026-10-19, not built yet: every writing tool's
+> ticket 43). Tooling decided 2026-10-19, not built yet: every writing tool's
 > self-check (build tickets 22, 30-32), the drift guard (40), the KiCad lock-file guard (41).
 > **`main` integrity: instruction only + hook** (section 8 item 0): no paid GitHub (owner,
 > 2026-10-19), so there is no hosted CI and no server-side branch protection. Two local hooks
@@ -128,7 +128,7 @@ The lists of decisions "settled 2026-10-19" and "waiting for the owner" below ar
 
 > **Project rule P1: Human-only steps and owner approvals.** Logins and credentials; opening a
 > pull request on another project or commenting on another person's thread (issues may be filed
-> without a per-issue review: owner, 2026-10-19; build ticket 48); any change to the frozen openMPPT
+> without a per-issue review: owner, 2026-10-19; build ticket 48)
 > board; providing a Freerouting jar (GPLv3, never downloaded automatically); spending (the owner
 > will not pay for GitHub, 2026-10-19). Licence attribution of the `pic_programmer` copies is
 > recorded in `THIRD_PARTY.md` (CC BY-SA 4.0); demos read

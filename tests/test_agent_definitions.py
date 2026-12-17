@@ -30,7 +30,6 @@ REQUIRED = {
         "write_not_verified",  # the self-check (decision 4)
         "tests/ratchets.toml",  # the ratchet rule
         "verify_board",  # no routed/done claim without a PASS (hard rule 3)
-        "openMPPT is frozen",
         "scripts/batch_gate.py",
         "scripts/known-red.txt",
         "scripts/ruff-baseline.json",

@@ -907,7 +907,7 @@ def _project_rule_changed(board: Path) -> None:
 
 
 def _rules_file_added(board: Path) -> None:
-    shutil.copy(FIXTURES / "openmppt_v1_3.kicad_dru", board.with_suffix(".kicad_dru"))
+    shutil.copy(FIXTURES / "custom_rules.kicad_dru", board.with_suffix(".kicad_dru"))
 
 
 def _view_state_changed(board: Path) -> None:

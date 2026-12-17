@@ -96,7 +96,7 @@ new core dependency in `pyproject.toml`).
    enumerates the identical 7 obstacle types and likewise omits pours).
    Reproduced directly: a LED_ANODE trace routed straight onto a
    pre-existing GND pour landed at 0.0mm actual clearance per real
-   `kicad-cli` DRC -- the same failure shape as openMPPT v1.3's 12 real
+   `kicad-cli` DRC -- the same failure shape as a real board's 12
    shorts. `toolsets/routing.py`'s `propose_route_with_retry` now refuses
    up front (both backends -- `kicad_tools.export.dsn`'s Freerouting path
    has the same exposure, see routing.py finding #13) whenever the board
@@ -458,7 +458,7 @@ def board_floor_overrides(pcb_path: str | Path) -> dict:
                 # (e.g. a Power_20A/HV class at 0.5mm alongside Default's
                 # 0.2mm) at the loosest class's value, defeating this exact
                 # workaround for exactly the boards it exists to protect --
-                # confirmed on a real board (openMPPT v1.3): KRT then placed
+                # confirmed on a real board (a real board): KRT then placed
                 # copper as close as 0.04mm to a Power_20A-class pad, a real
                 # kicad-cli DRC violation, while this function reported "0
                 # violations" on the single-class golden-path board the
@@ -1150,7 +1150,7 @@ _KRT_NET_PROGRESS_RE = re.compile(
 )
 # Edge-level progress WITHIN the current net: "[N/M] (K failed) Routing MST
 # edge: pad A -> pad B (length=...mm) target=(...)" -- confirmed real,
-# 2026-09-13/14, on actual openMPPT and krt_stress_congestion runs. A large
+# 2026-09-13/14, on an actual large board and krt_stress_congestion runs. A large
 # multi-pad net (e.g. a 248-edge power/GND net) can spend most of a run's
 # wall-clock time here -- exactly the case krt-capability-suite's ticket 06
 # found defeats a quick `request_graceful_stop()` (KRT only checks its stop
@@ -1615,7 +1615,7 @@ def run_router_script(
 
     # Stream stdout/stderr to real files on disk instead of buffering them in
     # memory via `capture_output=True` -- a run against a hard board can take
-    # 17-90+ minutes (real, measured on openMPPT v1.3), during which the old
+    # 17-90+ minutes (real, measured on a real board), during which the old
     # buffered approach gave zero visibility: nothing was readable until the
     # process exited, so a caller/session could only watch OS-level CPU time
     # and had no way to tell real progress from a silent stall. `route.py`

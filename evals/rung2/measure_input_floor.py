@@ -15,7 +15,7 @@ protocol pins (``source(protocol_version)``): KiCad master ``6a26ce9`` up to pro
 where the committed ``input_floor_result.json`` / ``input_fail_floor.json`` were measured
 (build ticket 07), and the KiCad 10.0.x release demo from protocol 4 on (build ticket 51;
 the install's ``share/kicad/demos/pic_programmer``). It is only read. Nothing is written
-into it or into openMPPT. The committed records are not rewritten: their ``source`` block
+into it. The committed records are not rewritten: their ``source`` block
 is the protocol-3 one, with ``attribution_confirmed: false`` as it was then.
 No rule, severity or exclusion is ever changed here: the same pinned baseline
 grades every step.

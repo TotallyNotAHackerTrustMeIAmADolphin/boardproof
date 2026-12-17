@@ -29,7 +29,7 @@ What the measurements say (five attempts per backend and rung, official batches;
 - **The neck question is decided** (issue 28, closed 2026-12-16): there is no floor, and a neck below the pad limit stays a forced neck. The first segment of each protocol-6 Freerouting neck is 0.15 mm wide where the pad would allow 0.2 mm, so the 5 of 5 stands as `PASS (necked)` (docs/TESTING.md).
 - KiCadRoutingTools scored 0 of 5 on rung 1 under protocol 6 because version 0.23.1 read the board's 10 unquoted pad names of the USB-C footprint as zero pads. The board and the router checkout have since changed (the checkout is pinned to commit c64c0db2); on them the protocol-10 batch gave KiCadRoutingTools 3 of 5 `PASS (necked)` (build ticket 112 holds the guard against an old checkout).
 - Rung 2 cannot pass for any router: the demo's own silkscreen already carries 6 `silk_overlap` errors, which no router can fix (build ticket 106).
-- Rung 3, the 20 A class openMPPT board, is frozen until rungs 1 and 2 pass.
+- Rung 3, a 20 A class power board, is frozen until rungs 1 and 2 pass.
 
 Details and the exact meaning of each number: [docs/ROADMAP.md](docs/ROADMAP.md) and [docs/TESTING.md](docs/TESTING.md).
 
