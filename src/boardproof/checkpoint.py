@@ -33,6 +33,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -237,7 +238,19 @@ def copy_project(
         return skipped
 
     shutil.copytree(source, dest, ignore=_ignore)
+    make_tree_writable(dest)
     return Path(dest) / src_pcb.name
+
+
+def make_tree_writable(root: Path) -> None:
+    """Add the owner-write bit to every file and folder under ``root`` and to ``root``: a copy this
+    tool owns must take its own writes although the user's source was read-only (a read-only
+    checkout, an extracted archive); ``copytree`` keeps the modes. Only for a COPY, never the
+    user's own tree (issue 530; ``write_layer.save_bytes`` refuses a read-only target)."""
+    for dirpath, dirs, files in os.walk(root):
+        for name in (dirpath, *(os.path.join(dirpath, n) for n in (*dirs, *files))):
+            if not os.path.islink(name):
+                os.chmod(name, os.stat(name).st_mode | stat.S_IWUSR)
 
 
 def build_revision(
