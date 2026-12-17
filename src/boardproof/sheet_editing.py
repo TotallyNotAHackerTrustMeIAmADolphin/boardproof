@@ -1193,8 +1193,9 @@ def _plan_moves(kind: str, moves: Any, sheet: Sheet, snap: bool, grid: float) ->
 
 def _run_points(sheet: Sheet) -> list[tuple[tuple[float, float], str]]:
     """Every place something other than a wire body connects, with its owner: ``""`` for a pin, no-connect marker, junction
-    or sheet pin, the wire's uuid for a wire end. Labels are left out: KiCad connects a label on the middle of a wire, so a
-    label met by a wire is a connectivity change the netlist comparison reports (``connectivity_changed``), not a hidden one."""
+    or sheet pin, the wire's uuid for a wire end. Labels are left out: KiCad connects a label on the middle of a wire, and the
+    netlist comparison reports that only when the label changes a net's pins or name (``connectivity_changed``); a label that only
+    joins a wire of the same net is not reported."""
     pts: list[tuple[tuple[float, float], str]] = []
     for sym in sheet.symbols:
         pts += [((p["x"], p["y"]), "") for p in pin_positions(sheet.root, sym)]

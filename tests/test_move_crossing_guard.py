@@ -164,3 +164,10 @@ def test_a_static_label_met_by_a_dragged_wire_is_not_a_crossing(sheet, tools):
     result = _move(sheet, "C1", [0, 5.08])
     assert result.get("code") != "drag_crosses_connection", result
     assert result.get("code") in (None, "connectivity_changed"), result
+
+
+def test_a_crossing_that_was_already_there_is_not_blamed_on_the_move(sheet, tools):
+    """A wire (63.5, 46.99)..(88.9, 46.99) already runs over the static pin R2.1 at (76.2, 46.99). Moving another symbol to a free spot is fine."""
+    assert tools["add_wires"](str(sheet), [base._wire((63.5, 46.99), (88.9, 46.99))])["status"] == "ok"
+    result = _move(sheet, "C1", [10.16, 0])
+    assert result["ok"] is True, result

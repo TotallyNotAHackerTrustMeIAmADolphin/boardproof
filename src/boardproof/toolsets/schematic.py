@@ -3216,7 +3216,8 @@ def build(mcp: MCPServer) -> list[str]:
         Refuses a failed self-check (write_not_verified, the sheet unchanged), with move_wires true two moved
         items at one wire end that move differently (ambiguous_drag), a move that leaves a pin on the body of a wire or
         runs a wire over a pin, no-connect marker, junction, sheet pin or wire end that is not its own (a label met by a
-        wire is not counted: KiCad connects it and the connectivity comparison reports it) (drag_crosses_connection, in every
+        wire is not counted: KiCad connects it, and the connectivity comparison reports that only when the label changes a net's
+        pins or name) (drag_crosses_connection, in every
         wire_mode and with move_wires false; kicad-cli does not connect a pin or a wire end to the middle of a wire, so the netlist
         comparison cannot see it; crossings lists the wire and the point; nothing is written, allow_connectivity_change
         does not lift it) and a project with a missing, unparseable or cyclic
