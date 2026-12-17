@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import stat
+import sys
 from pathlib import Path
 
 import pytest
@@ -866,15 +867,26 @@ def test_register_refuses_a_row_inside_a_row_without_calling_it_unclosed(tmp_pat
     assert table.read_bytes() == before
 
 
-def test_register_reports_a_read_only_table_apart_from_one_held_open(tmp_path):
+def test_register_reports_a_read_only_table_apart_from_one_held_open(tmp_path, monkeypatch):
     # Delta review 2, F3: a table the user made read-only is not "held open by another program".
+    # On POSIX the replace ignores the file's mode (only the folder's permissions count), so a
+    # chmod cannot make the table unwritable there; the test simulates it through os.access.
     table = tmp_path / "fp-lib-table"
     table.write_bytes(_fp_table())
-    os.chmod(table, stat.S_IREAD)
-    try:
-        result = _register_new_pretty(tmp_path)
-    finally:
-        os.chmod(table, stat.S_IWRITE | stat.S_IREAD)
+
+    def refused(data, path, *, verify):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    real_access = os.access
+
+    def access(p, mode, *a, **k):
+        if mode & os.W_OK and Path(p).resolve() == table.resolve():
+            return False
+        return real_access(p, mode, *a, **k)
+
+    monkeypatch.setattr(write_layer, "save_bytes", refused)
+    monkeypatch.setattr(os, "access", access)
+    result = _register_new_pretty(tmp_path)
 
     entry = result["footprint"]
     assert entry["code"] == "lib_table_read_only", result
@@ -895,3 +907,16 @@ def test_register_description_does_not_claim_in_use_is_always_another_program():
     assert "lib_table_in_use means the OS refused to replace the table, usually because another program" in text
     assert "a permission problem on the folder gives the same code" in text
     assert "another program held the table open and nothing was written" not in text
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="POSIX os.replace ignores the target file's mode")
+def test_register_reports_a_really_read_only_table(tmp_path):
+    table = tmp_path / "fp-lib-table"
+    table.write_bytes(_fp_table())
+    os.chmod(table, stat.S_IREAD)
+    try:
+        result = _register_new_pretty(tmp_path)
+    finally:
+        os.chmod(table, stat.S_IWRITE | stat.S_IREAD)
+    assert result["footprint"]["code"] == "lib_table_read_only", result
+    assert table.read_bytes() == _fp_table()
