@@ -320,3 +320,10 @@ def test_size_is_echoed_only_when_asked(tmp_path, tools):
     sch = _one(tmp_path, tools)
     r = _set(tools, sch, {"angle": 0})
     assert r["ok"] and "size" not in r["updated"][0], r
+
+
+def test_as_drawn_flips_a_single_vertical_word(tmp_path, tools):
+    sch = _one(tmp_path, tools)
+    assert tools["rotate_items"](str(sch), [{"references": ["R1"], "by": 90}])["ok"]
+    assert _set(tools, sch, {"angle": 90, "justify": "top", "as_drawn": True})["ok"]
+    assert _justify(sch) == "bottom"  # turned 90, no mirror: both axes swapped
