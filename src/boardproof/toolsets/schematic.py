@@ -3215,8 +3215,9 @@ def build(mcp: MCPServer) -> list[str]:
 
         Refuses a failed self-check (write_not_verified, the sheet unchanged), with move_wires true two moved
         items at one wire end that move differently (ambiguous_drag), a move that leaves a pin on the body of a wire or
-        runs a wire over a pin, label, marker, junction or wire end that is not its own (drag_crosses_connection, in every
-        wire_mode and with move_wires false; kicad-cli does not connect a pin to the middle of a wire, so the netlist
+        runs a wire over a pin, no-connect marker, junction, sheet pin or wire end that is not its own (a label met by a
+        wire is not counted: KiCad connects it and the connectivity comparison reports it) (drag_crosses_connection, in every
+        wire_mode and with move_wires false; kicad-cli does not connect a pin or a wire end to the middle of a wire, so the netlist
         comparison cannot see it; crossings lists the wire and the point; nothing is written, allow_connectivity_change
         does not lift it) and a project with a missing, unparseable or cyclic
         sheet (sheet_tree_incomplete). root_sch names the project's root sheet when sch_path is a sub-sheet and
@@ -3264,7 +3265,7 @@ def build(mcp: MCPServer) -> list[str]:
         Returns moved (text, uuid, from, to, asked, snapped), followed, slanted, connectivity and written.
 
         A label may sit on the middle of a wire (KiCad connects it there). With move_wires true, a drag that runs a wire
-        over a pin, label, marker, junction or wire end that is not its own is refused (drag_crosses_connection,
+        over a pin, no-connect marker, junction, sheet pin or wire end that is not its own is refused (drag_crosses_connection,
         nothing written).
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
@@ -3724,7 +3725,7 @@ def build(mcp: MCPServer) -> list[str]:
 
         Refuses a failed self-check (write_not_verified, the sheet unchanged), with move_wires true two moved
         items at one wire end that move differently (ambiguous_drag), a move that leaves a pin on the body of a wire or
-        runs a wire over a pin, label, marker, junction or wire end that is not its own (drag_crosses_connection, also with
+        runs a wire over a pin, no-connect marker, junction, sheet pin or wire end that is not its own (drag_crosses_connection, also with
         move_wires false; nothing is written) and a project whose sheet tree cannot be read
         (sheet_tree_incomplete). root_sch names the project's root sheet when sch_path is a sub-sheet.
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file

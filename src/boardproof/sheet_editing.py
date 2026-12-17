@@ -1191,15 +1191,15 @@ def _plan_moves(kind: str, moves: Any, sheet: Sheet, snap: bool, grid: float) ->
     return planned
 
 
-def _run_points(sheet: Sheet, skip: set[str]) -> list[tuple[tuple[float, float], str]]:
-    """Every place something other than a wire body connects, with its owner: ``""`` for a pin, label, marker, junction or
-    sheet pin, the wire's uuid for a wire end. Items whose uuid is in ``skip`` are left out (labels being moved: KiCad connects a label on a wire body)."""
+def _run_points(sheet: Sheet) -> list[tuple[tuple[float, float], str]]:
+    """Every place something other than a wire body connects, with its owner: ``""`` for a pin, no-connect marker, junction
+    or sheet pin, the wire's uuid for a wire end. Labels are left out: KiCad connects a label on the middle of a wire, so a
+    label met by a wire is a connectivity change the netlist comparison reports (``connectivity_changed``), not a hidden one."""
     pts: list[tuple[tuple[float, float], str]] = []
     for sym in sheet.symbols:
         pts += [((p["x"], p["y"]), "") for p in pin_positions(sheet.root, sym)]
-    for node in (*sheet.labels, *sheet.no_connects, *sheet.junctions):
-        if _uuid(node) not in skip:
-            pts.append((_at(node)[:2], ""))
+    for node in (*sheet.no_connects, *sheet.junctions):
+        pts.append((_at(node)[:2], ""))
     for node in sheet.sheets:
         pts += [(_at(pin)[:2], "") for pin in _kids(node, "pin")]
     for wire in sheet.wires:
@@ -1208,15 +1208,16 @@ def _run_points(sheet: Sheet, skip: set[str]) -> list[tuple[tuple[float, float],
     return pts
 
 
-def _run_crossings(sheet: Sheet, skip: set[str]) -> dict[tuple[str, tuple[float, float]], str]:
+def _run_crossings(sheet: Sheet) -> dict[tuple[str, tuple[float, float]], str]:
     """``(wire uuid, point) -> owner`` for every point that lies on a wire's run without being one of its ends. kicad-cli
-    does not connect a pin to the middle of a wire or a wire end to another wire's middle, so such a point is a drawing
-    that looks connected and is not (issue 529; the same test as ``sheet_orient._crossings``, over every wire)."""
+    does not connect a pin or a wire end to the middle of a wire, so such a point is a drawing that looks connected and is
+    not, and the netlist comparison cannot see it (issue 529; the same test as ``sheet_orient._crossings``, over every wire)."""
     found: dict[tuple[str, tuple[float, float]], str] = {}
+    points = _run_points(sheet)
     for wire in sheet.wires:
         ends = _wire_ends(wire)
         a, b = ends[0], ends[-1]
-        for point, owner in _run_points(sheet, skip):
+        for point, owner in points:
             if owner == _uuid(wire) or _same(point, a) or _same(point, b):
                 continue
             if _segment_contains(a, b, point):
@@ -1268,8 +1269,7 @@ def move_pipeline(kind: str, planner, path: str, root_sch: str | None, *, move_w
             raise SheetAuthoringError("invalid_spec", f"wire_mode must be one of {list(WIRE_MODES)}; elbow and stub are for symbols and need move_wires true, got {wire_mode!r}")
         planned, extra = planner(sheet)
         outcome = Outcome(dangling_before=dangling(sheet), no_change=not planned)
-        moved_labels = {_uuid(n) for n, *_ in planned} if kind == "label" else set()
-        crossings_before = _run_crossings(sheet, moved_labels)
+        crossings_before = _run_crossings(sheet)
         anchors: dict[tuple[float, float], tuple[float, float]] = {}
         listed = []
         label_justify: list[tuple[SExp, str]] = []
@@ -1375,14 +1375,14 @@ def move_pipeline(kind: str, planner, path: str, root_sch: str | None, *, move_w
                         outcome.changed.add(_uuid(node))
                         followed[group].append({"uuid": _uuid(node), "was": _round_pt(x, y), "now": _round_pt(x + d[0], y + d[1])})
         after_sheet = Sheet(root)
-        fresh = _fresh_crossings(crossings_before, _run_crossings(after_sheet, moved_labels), after_sheet, {s["uuid"] for s in stubs})
+        fresh = _fresh_crossings(crossings_before, _run_crossings(after_sheet), after_sheet, {s["uuid"] for s in stubs})
         if fresh:
             raise SheetAuthoringError(
-                "drag_crosses_connection", f"the move would leave {len(fresh)} wire(s) over a pin, label, marker, junction or wire end that is not theirs, "
-                f"or a pin on the body of a wire (first: wire {fresh[0][0]} over {list(fresh[0][1])}); kicad-cli does not connect a pin to the middle "
+                "drag_crosses_connection", f"the move would leave {len(fresh)} wire(s) over a pin, no-connect marker, junction, sheet pin or wire end that is not theirs, "
+                f"or a pin on the body of a wire (first: wire {fresh[0][0]} over {_round_pt(*fresh[0][1])}); kicad-cli does not connect a pin or a wire end to the middle "
                 "of a wire, so the drawing would look connected and not be; nothing was written. Move to a free spot, move the other item first, "
                 "or use another wire_mode.",
-                crossings=[{"wire": u, "point": list(p)} for u, p in fresh[:MAX_LISTED]])
+                crossings=[{"wire": u, "point": _round_pt(*p)} for u, p in fresh[:MAX_LISTED]])
         outcome.report = {
             "moved": listed, "count": len(listed),
             "grid": float(grid) if snap else None,
