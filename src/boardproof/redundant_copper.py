@@ -1,9 +1,9 @@
-"""Redundant copper: track pieces that KiCad's dangling checks pass but that add nothing (GitHub issue 301).
+"""Redundant copper: track pieces that KiCad's dangling checks pass but that add nothing, and T-ends and short pieces at nodes (GitHub issues 301 and 491).
 
 Read-only. Every figure comes from the raw ``(segment)``, ``(arc)``, ``(via)`` and pad tokens (``raw_geometry`` for pads
 and nets), never from a ``kicad_tools`` convenience property. Coordinates are the stored page frame in mm.
 
-Per net and copper layer three kinds are listed, each a candidate to look at, not a proven removal:
+Per net and copper layer five kinds are listed, each a candidate to look at, not a proven removal:
 
 - ``dead_end_in_pad``: a segment with a free end (no other track end of the net there, no via disc of the net holding
   it, not on another track's interior) off the pad centre, both ends inside the same pad of its own net
@@ -16,7 +16,19 @@ Per net and copper layer three kinds are listed, each a candidate to look at, no
   overlaps (centreline spacing below half the summed widths) along more than ``min_overlap_mm``; a pair where one piece is
   already ``fully_covered`` is not listed again.
 
-P9: a net with an arc (not read here), an unreadable item or a pad whose outline at a free end is not proven makes the
+- ``t_end`` (issue 491, port of abzweig.py): a free end of a segment (no other segment end of the net and layer within
+  0.002 mm, no via disc of the net holding it) that lies on the body of another segment of the net and layer: the
+  perpendicular distance is under half that segment's width and the foot lies strictly inside it. No other segment end of the net and layer is
+  there; KiCad still joins it through the copper (kicad-cli 10.0.9 measured, on simple_led with a 0.25 mm VCC body (141, 86.23) -> (144, 86.23) and a 0.25 mm stub at
+  x 143 whose end lay `off` mm from the body's centreline: joined at off 0.10 and 0.24 (no unconnected item, no
+  track_dangling on the stub), not joined at off 0.26 and 0.30; the test here is inside half the hit piece's width), so this is a tidiness finding, not a missing connection.
+  The finding carries the piece's length, the cross distance, the distance to the nearer end of the hit piece and the
+  own-net pad ("REF.n") that covers the end, or "" (the pad's label only, not the offset from its centre). The via rule
+  is any own-net via disc, whatever its layer span. A zero-length piece is listed once.
+- ``short_at_node``: a segment shorter than ``SHORT_AT_NODE_MM`` (0.6 mm) with an end at a node of three or more
+  segment ends of the net and layer (ends within 0.002 mm), one finding per such end.
+
+P9: a net with an arc (not read here), an unreadable item or a pad whose outline at a free end or T-end is not proven makes the
 result incomplete, never none_found.
 """
 
@@ -34,6 +46,7 @@ from boardproof.track_width_changes import TOUCH_MM, _dist_to_segment
 DEFAULT_MAX_EXPOSED_MM2 = 0.003  # the peer report's figure for "fully covered" (issue 301)
 DEFAULT_MIN_OVERLAP_MM = 1.0
 DEFAULT_PARALLEL_TOL_DEG = 1.0
+SHORT_AT_NODE_MM = 0.6  # abzweig.py's figure (issue 491, ported with the owner's go-ahead of 2026-12-16)
 DEFAULTS = ("max_exposed_mm2 0.003, min_overlap_mm 1.0, parallel_tol_deg 1.0: coordinator proposal, 2026-12-03, "
             "pending owner confirmation")
 
@@ -43,6 +56,9 @@ NOT_CHECKED = [
     "A listed piece is a candidate, not a proven removal. A fully_covered piece with ends_joined above 0 is a link: KiCad "
     "joins tracks by their end points, so it must not be removed without a pcb_run_drc and a verify_board PASS after the "
     "removal; only that PASS counts.",
+    "t_end: KiCad still joins such an end through the copper; it is not a missing connection, and removing the piece or "
+    "its neighbour on this report alone can open the net. The pad is named by REF.n only, without its offset from the pad "
+    "centre; a via holds an end by any own-net via disc, without a check of its layer span.",
     "Half stitches (a T between two pads) and hooks at pad entries are not detected; see find_track_jogs and find_track_detours.",
     "Not a verdict on the board and not verify_board.",
 ]
@@ -188,6 +204,38 @@ def find_redundant_copper(
                     if here and math.dist(q, pad.at_mm) > TOUCH_MM and raw_geometry.pad_covers(pad, layer, p):
                         add("dead_end_in_pad", layer, a, b, f"free end {_fmt(q)} in pad {label}",
                             {"pad": label, "free_end": [round(q[0], 4), round(q[1], 4)]})
+        for i, (layer, a, b, _w) in enumerate(items):
+            length = math.dist(a, b)
+            for q in dict.fromkeys((a, b)):
+                ends = [j for j, (o_layer, c, d, _ow) in enumerate(items)
+                        if j != i and o_layer == layer and (math.dist(q, c) < TOUCH_MM or math.dist(q, d) < TOUCH_MM)]
+                if len(ends) >= 2 and length < SHORT_AT_NODE_MM:
+                    add("short_at_node", layer, a, b, f"node {_fmt(q)} with {len(ends) + 1} ends\tlength {length:.4f} mm",
+                        {"node": [round(q[0], 4), round(q[1], 4)], "node_ends": len(ends) + 1, "length_mm": round(length, 4)})
+                if ends or any(math.dist(q, at) <= r for at, r in vias.get(net, [])):
+                    continue
+                hits = []  # (cross distance, hit piece start, end, width, distance to its nearer end)
+                for j, (o_layer, c, d, ow) in enumerate(items):
+                    run = math.dist(c, d)
+                    if j == i or o_layer != layer or run == 0:
+                        continue
+                    t = ((q[0] - c[0]) * (d[0] - c[0]) + (q[1] - c[1]) * (d[1] - c[1])) / run**2
+                    cross = abs((q[0] - c[0]) * (d[1] - c[1]) - (q[1] - c[1]) * (d[0] - c[0])) / run
+                    if cross < ow / 2 and 0 < t < 1:
+                        hits.append((cross, c, d, ow, min(t, 1 - t) * run))
+                if hits:
+                    cross, c, d, _ow, rim = min(hits)
+                    pad = ""
+                    for label, p in my_pads:
+                        here = raw_geometry.pad_covers(p, layer, q)
+                        if here is None:
+                            gap = gap or f"{net}: pad {label} at a T-end on {layer} has a copper outline that is not proven"
+                        elif here and not pad:
+                            pad = label
+                    add("t_end", layer, a, b, f"end {_fmt(q)} on {_fmt(c)} -> {_fmt(d)}\tcross {cross:.4f} mm\t"
+                        f"{rim:.4f} mm from its end\tpiece {length:.4f} mm\tpad {pad or '-'}",
+                        {"t_end": [round(q[0], 4), round(q[1], 4)], "cross_mm": round(cross, 4), "to_hit_end_mm": round(rim, 4),
+                         "piece_mm": round(length, 4), "pad": pad})
         covered: set[int] = set()
         for layer in sorted({it[0] for it in items}):
             idx = [k for k, it in enumerate(items) if it[0] == layer]
@@ -229,7 +277,7 @@ def find_redundant_copper(
         status = "incomplete"
     else:
         status = "none_found" if checked else "nothing_checked"
-    by_kind = {k: sum(f["kind"] == k for f in findings) for k in ("dead_end_in_pad", "fully_covered", "parallel_overlap")}
+    by_kind = {k: sum(f["kind"] == k for f in findings) for k in ("dead_end_in_pad", "fully_covered", "parallel_overlap", "t_end", "short_at_node")}
     result: dict[str, Any] = {
         "status": status,
         **output_detail.capped("findings", findings, detail, "kind"),
@@ -237,7 +285,7 @@ def find_redundant_copper(
         "incomplete_reasons": reasons,
         "unknown_nets": unknown,
         "parameters": {"max_exposed_mm2": max_exposed_mm2, "min_overlap_mm": min_overlap_mm,
-                       "parallel_tol_deg": parallel_tol_deg, "defaults": DEFAULTS},
+                       "parallel_tol_deg": parallel_tol_deg, "short_at_node_mm": SHORT_AT_NODE_MM, "defaults": DEFAULTS},
         "summary": {"pieces_checked": checked, **by_kind, "nets_not_checked": len(gaps),
                     "coverage_complete": not reasons and bool(checked)},
         "not_checked": NOT_CHECKED,

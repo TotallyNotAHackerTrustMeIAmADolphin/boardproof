@@ -1682,14 +1682,20 @@ def build(mcp: MCPServer) -> list[str]:
         parallel_tol_deg: float = 1.0,
         detail: bool = False,
     ) -> dict:
-        """Read-only batch report: track pieces that KiCad's dangling checks pass but that add nothing, as a sorted text list.
+        """Read-only batch report: track pieces that KiCad's dangling checks pass but that add nothing, as a sorted text list, plus T-ends and short pieces at nodes, which are tidiness findings.
 
         From the raw (segment), (arc), (via) and pad tokens, per net and copper layer. Kinds: dead_end_in_pad (a segment
         with a free end, no other track end, via disc or track interior of the net there, off the pad centre, both ends
         inside the same pad of its own net); fully_covered (the segment's copper less the other segments of the net on
         that layer leaves at most max_exposed_mm2, default 0.003; ends_joined 2 marks a link such as a short chamfer
         piece); parallel_overlap (two segments of the net parallel within parallel_tol_deg, default 1.0, whose copper
-        overlaps along more than min_overlap_mm, default 1.0; not repeated for a fully covered piece). The defaults are a
+        overlaps along more than min_overlap_mm, default 1.0; not repeated for a fully covered piece); t_end (a free segment
+        end, no other segment end of the net within 0.002 mm and no via of the net, that lies on the body of another
+        segment of the net and layer, with no other segment end of the net and layer there; KiCad still joins it through the
+        copper, so it is not a missing connection and the piece must not be removed on this report alone: cross_mm,
+        to_hit_end_mm, piece_mm and the own-net pad label REF.n or "", without its offset from the pad centre; a via
+        holds an end by any own-net via disc, its layer span is not checked); short_at_node (a segment under 0.6 mm, parameters.short_at_node_mm, with an end at a node of
+        three or more segment ends: node, node_ends, length_mm). The defaults are a
         coordinator proposal pending owner confirmation and are stated in parameters. Each finding has kind, net, layer,
         start, end and its figures. nets omitted: every net.
         Size: counts come first (counts_by_kind, findings_count, over every finding); findings holds the first 50, findings_truncated says when some were cut, and detail=true lists every one. Each finding is listed once, with line: one tab-separated text line, sorted, with no uuid and no file order in it, so two stages diff. A listed piece is a candidate, not a proven removal. A fully_covered piece with ends_joined above 0 is
@@ -1698,7 +1704,7 @@ def build(mcp: MCPServer) -> list[str]:
         by the routing toolset's merge (issue 304).
 
         Honest limits: zone fill, pads and vias do not count as covering copper; a net with an arc, an unreadable item or
-        a pad whose outline at a free end is not proven is named in incomplete_reasons. Status: findings (read
+        a pad whose outline at a free end or T-end is not proven is named in incomplete_reasons. Status: findings (read
         summary.coverage_complete), none_found, incomplete (never none_found), nothing_checked (no segment). Not a
         verdict on the board and not verify_board. Refusals: status error with a reason.
         """
