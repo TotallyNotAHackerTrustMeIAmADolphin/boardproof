@@ -1,13 +1,13 @@
 ---
 name: kicad-route-finishing
-description: Use when an autorouted KiCad board has to be finished by hand -- e.g. "clean up the routing", "make the board tidy", "after autorouting", "the autorouter left a mess", "tidy the tracks", "make it look professional", "bundle the tracks", "remove stubs and jogs", "finish the routing". Gives the two goals (same-direction tracks close together, an aesthetic board) in checkable terms, the ordered finishing steps with a done condition each, the stage loop for every step, the findings that stay and the costliest mistakes. Built from the experience of one 2-layer board (44 hand steps, then about 80 routing stages), so it is experience, not a general rule. Uses `verification` tools (find_track_jogs, find_track_width_changes, find_alignment_offsets, report_track_bundles, find_track_detours, find_track_end_misses, find_redundant_copper, report_sense_pairs, find_zone_fill_pieces, report_critical_nets, find_cut_off_zone_areas, check_ground_copper_paths, check_changed_copper, find_copper_shorts, report_measured_clearances, pcb_check_manufacturability, pcb_run_drc, compare_drc_results, verify_board), `diagnostics` (render_board_region) and the `routing` toolset's staged edits (query_board_window, propose_track_end_moves, propose_bundle_pitch, propose_track_widening, propose_via_fill_moves, propose_zone_refill), propose_stitching_vias (verification) and `placement`.
+description: Use when an autorouted KiCad board passes DRC but has to be made tidy by hand: cleaning up routing, bundling same-direction tracks, removing stubs, jogs and hooks, finishing a board after autorouting. Gives the two goals in checkable terms, the ordered finishing steps with a done condition each, the stage loop for every step, the findings that stay and the costliest mistakes. Experience from one 2-layer board, so a prior and not a general rule. The tools it uses are named in the body.
 ---
 
 # Finishing an autorouted board by hand
 
 An autorouter and a clean DRC leave a board that is **rule-conform, not tidy**. DRC proves the rules are kept; it is silent about duplicates, collinear joints, hooks, jogs, stubs, micro skew, cut-off copper and a sense line that runs beside a switching node. Finish the board against two goals, then use the steps to get there.
 
-Every claim below is experience from one 2-layer board: 44 hand steps, then about 80 routing stages in the downstream project that made the board (its routing draft, commit d4d81ab, is merged here). Treat the order as a good default and the numbers as examples. Rules marked *(owner)* are one owner's preferences on that board: confirm them once with the owner of your board before you apply them.
+Every claim below is experience from one 2-layer board: 44 hand steps, then about 80 routing stages in the downstream project that made the board. Treat the order as a good default and the numbers as examples. Rules marked *(owner)* are one owner's preferences on that board: confirm them once with the owner of your board before you apply them.
 
 ## The two goals
 
