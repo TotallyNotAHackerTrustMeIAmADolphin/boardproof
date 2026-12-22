@@ -3052,3 +3052,10 @@ kind = "write_bytes"
 count = 2
 use = "fixture"
 note = "issue 530: a read-only or private test-local project file (.kicad_dru or a library table) written as the case under test; the tool or write layer under test is run on it as uid 1000."
+
+[read_only_tool_writes.report_copper_width]
+reason = "Issue 537: refills a scratch copy of the project (verify_board.stored_fill_comparison, kicad-cli --save-board on the copy) to confirm the stored zone fill before measuring it; the board's own files are never written (tests/test_copper_width.py::test_the_stored_fill_is_measured_when_a_refill_confirms_it compares the source bytes)."
+reaches = [
+    "kicad_cli.py | refill_and_save | --save-board",
+    "verify_board.py | _copy_project | shutil.copytree",
+]

@@ -1645,6 +1645,43 @@ def build(mcp: MCPServer) -> list[str]:
 
         return zone_fill_pieces.find_zone_fill_pieces(pcb_path, nets, detail)
 
+    def report_copper_width(
+        pcb_path: str,
+        nets: list[str],
+        pads: list[str] | None = None,
+        resolution_mm: float = 0.005,
+        detail: bool = False,
+    ) -> dict:
+        """Read-only batch report: the narrowest copper width between pads of a net, over tracks, vias, pads and the stored zone fill, with where it is.
+
+        For every pair of pads of each net in nets (or of the pads named in pads as "REF.number"; a net holding none of
+        them is listed in nets_without_named_pads; at most 100 pairs per call): width_mm is the narrowest point of the widest single path, the largest disc that can travel from pad to
+        pad through the copper with every drill cut out; bottleneck gives the layer, the two items of the path it lies between, x_mm, y_mm and what copper is there (on);
+        x_mm and y_mm are one spot on one way between those items where the copper is within 4 resolution_mm of that
+        width (with several such spots, one of them), null when none is found;
+        per_layer is the narrowest part of the reported path on each layer it uses; single_layer is the figure staying on
+        one layer (only for layers both pads are on; null: no drawn copper joins them there, or "below_resolution");
+        a path uses no via twice, and drills that overlap count as one. Pads of one footprint with the same number are
+        one pad (reaching any counts). Board-edge cutouts and slots are not cut out of the copper.
+        via_transitions lists the vias and plated pads the reported path changes layer through, with barrel circumference.
+        It is NOT proof that a power path is good: parallel copper is not added up, via barrels are not widths, and it
+        says nothing about resistance, current density, heating or length (a wide path can still crowd the current).
+        The figure never exceeds the drawn copper and is at most resolution_mm (default 0.005) and 0.2 percent under it.
+        A net with a zone needs kicad-cli: one refill of a scratch copy confirms the stored fill; nothing is saved.
+        Size: counts come first (counts_by_kind by path status); paths holds the 50 narrowest, detail=true all.
+
+        Status: measured (paths are measured or no_path: no drawn copper joins the two pads; footprint copper graphics
+        and copper graphics without a net are not drawn), incomplete (arc tracks, custom, trapezoid, chamfered or
+        padstack pads, via padstacks, footprint zones or netted copper graphics, an unreadable drill, a stale, unfilled or
+        unconfirmed zone fill, copper narrower than resolution_mm, an unsettled via search or an unknown net: the
+        affected paths have width_mm null),
+        nothing_checked (no pad pair). Not DRC, not a verdict on the board and not verify_board. Refusals: status error
+        with a reason (file not found, bad parameter, unknown pad, more than 100 pairs, unreadable board).
+        """
+        from boardproof import copper_width
+
+        return copper_width.report_copper_width(pcb_path, nets, pads, resolution_mm, detail)
+
     def find_track_detours(
         pcb_path: str,
         nets: list[str] | None = None,
@@ -1890,6 +1927,7 @@ def build(mcp: MCPServer) -> list[str]:
         find_alignment_offsets,
         report_track_bundles,
         find_zone_fill_pieces,
+        report_copper_width,
         find_track_detours,
         find_redundant_copper,
         find_track_end_misses,
