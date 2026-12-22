@@ -152,9 +152,12 @@ def _props(symbol: Any) -> dict[str, str]:
 # below and the BOM check (bom_lcsc.LCSC_FIELDS) both read it.
 LCSC_ALIASES = ("LCSC", "LCSC Part", "LCSC Part #", "LCSC#", "JLCPCB Part", "JLCPCB Part #")
 
+# The names of the manufacturer part number field; bom_lcsc.MPN_FIELDS reads them too (issue 548).
+MPN_ALIASES = ("MPN", "Mfr. Part #", "Manufacturer_Part_Number")
+
 ALIAS_GROUPS = (  # issue 407: names that mean one field; the first is the one the project uses
     LCSC_ALIASES,
-    ("MPN", "Mfr. Part #", "Manufacturer_Part_Number"),
+    MPN_ALIASES,
     ("Manufacturer", "MFR"),
 )
 

@@ -22,13 +22,19 @@ Where the data comes from (measured, see the issue's Answer):
 Fit rule: both sides must reduce to a known package token (an imperial passive size such as 0402 for R, C, L,
 D, LED and FB footprints, or a family with its pin count such as SOIC-8, SOT-23-5, SMA); equal tokens are
 ``match``, different tokens are ``mismatch`` and an ERROR line, anything else is ``unknown`` with the reason.
+Name and link fields (issue 548): a symbol copied from another part keeps that part's number and Datasheet.
+``NAME_RULES_NOTE`` states what is compared; the manufacturer part number of the LCSC number comes from the
+local index, else (``include_stock`` only) from a provider result for that number.
+
 The check reports. It does not say that a BOM can be built.
 """
 
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any
+from urllib.parse import urlsplit
 
 from boardproof import field_check, sheet_authoring
 from boardproof.sheet_authoring import SheetAuthoringError
@@ -66,6 +72,221 @@ PACKAGE_RULES_NOTE = (
     "the same pin count in two of the three families is unknown. Any other package is also unknown, never a match. "
     "Fit compares package size and family only: it does not tell R, C, L, D and LED apart (a resistor part on an LED_0603 footprint is a match)."
 )
+
+
+# Issue 548. The alias group of field_check plus the names a copied symbol of another origin uses; "Part" is a generic
+# name (a library may put "R" in it), so a clearly generic value is not judged.
+MPN_FIELDS = (*field_check.MPN_ALIASES, "Manufacturer Part Number", "Part")
+_GENERIC_MPN_FIELDS = ("part",)
+_NO_VALUE = ("", "~", "-", "n/a", "na", "tbd")
+# A number with a unit or prefix (10uF, 2.54mm, 1%), a value with the prefix inside it (4k7, 4k75) or a dielectric.
+_UNIT_VALUE = re.compile(
+    r"\d+(?:\.\d+)?(?:(?:meg|[pnuµμmkg])(?:ohm|hz|[fhwrvaωΩ])?|ohm|ppm|hz|mm|[fhrvawωΩ]|%)"
+    r"|\d[pnuµμmr]\d|\d[kr]\d\d?|\d{2,3}[pnuµμkr]\d|x[5678][rst]|c0g|np0|y5v", re.IGNORECASE)
+_BARE_NUMBER = re.compile(r"\d{1,4}(?:\.\d+)?")
+_GENERIC_SYMBOL = re.compile(r"(?:Conn|R|C|L|D|Q|SW|LED|TestPoint|MountingHole|Screw_Terminal|Jumper|Crystal|Fuse)(?:_[A-Za-z0-9+.]+)+")
+_PACKAGE_PREFIX = re.compile(
+    r"(?:R|C|L|CAP|RES|IND|LED|CONN|SOT|SOD|SOIC|SOP|QFN|DFN|QFP|LQFP|TSSOP|SSOP|MSOP|TO|DIP|HC|SMD|SMA|SMB|SMC|USB|HDR|XTAL)-?\d", re.IGNORECASE)
+_LINK_NUMBER = re.compile(r"(?:^|[/_])(C[1-9][0-9]*)(?:\.(?:pdf|html?))?/?$", re.IGNORECASE)
+_LINK_QUERY_NUMBER = re.compile(r"(?:^|&)productCode=(C[1-9][0-9]*)(?:&|$)", re.IGNORECASE)
+
+NAME_RULES_NOTE = (
+    "Part number fields (MPN, Mfr. Part #, Manufacturer_Part_Number, Manufacturer Part Number, Part; names in any case) are "
+    "compared with the manufacturer part number of the line's LCSC number: from the local index, else, only with include_stock=true, "
+    "from a provider result for that number. Case, spaces, dash variants and remarks in parentheses are ignored. "
+    "An ERROR (part_name_mismatch) needs proof that the field names another part: it is the part number of another index entry, "
+    "or it has the strict form of a part number (one token of 8 or more characters, at least two letters and three digits in four "
+    "or more groups, not a value, package or description) and is not a shortened or extended form of the catalogue's. "
+    "Everything else that differs, and a catalogue name that is a description, is unknown (info part_name_unknown), never ok, as is "
+    "a name when no catalogue part number is available. Only a Part value of a clearly generic kind (no digit, a plain component "
+    "value, a package name, a generic symbol name such as Conn_01x02) or a name field holding the line's own LCSC number is "
+    "not_judged. A lcsc.com Datasheet link whose C-number is not the line's is a warning (datasheet_lcsc_mismatch). With "
+    "pcb_path, two LCSC fields or two part number fields of one board footprint that differ are a warning (board_alias_fields_disagree); "
+    "there a Part value counts only when it is an index part number or has the strict form."
+)
+
+
+def _norm_name(value: str) -> str:
+    """A part number without its formatting: case, spaces, dash variants and remarks in parentheses."""
+    text = unicodedata.normalize("NFKC", value).casefold()
+    text = re.sub(r"[\u2010-\u2015\u2212]", "-", text)
+    bare = re.sub(r"\([^()]*\)", "", text)
+    return "".join((bare if bare.strip() else text).split())
+
+
+def _plain_part_number(value: str) -> bool:
+    """False for a catalogue name that is a description ("Connector, USB-TYPE-C-16P"): a difference from it proves nothing."""
+    bare = re.sub(r"\([^()]*\)", "", unicodedata.normalize("NFKC", value))
+    return bare.isascii() and not re.search(r",\s", bare)
+
+
+def _is_unit_value(token: str) -> bool:
+    return _UNIT_VALUE.fullmatch(token) is not None
+
+
+def _is_generic(value: str) -> bool:
+    """A value of the generic field Part that names a kind, a component value or a package, never a part."""
+    text = value.strip()
+    if not any(c.isdigit() for c in text) or package_token(text) is not None or _GENERIC_SYMBOL.fullmatch(text):
+        return True
+    tokens = [t for t in re.split(r"[\s/,;@()±+\-]+", text) if t]
+    if not all(_is_unit_value(t) or _BARE_NUMBER.fullmatch(t) for t in tokens):
+        return False
+    return len(tokens) == 1 or any(_is_unit_value(t) for t in tokens)  # 22-23-2021 is no value
+
+
+def _is_strict_part_number(value: str) -> bool:
+    """The form that can only be a part number: what may prove a different part without the index knowing it."""
+    text = re.sub(r"\([^()]*\)", "", unicodedata.normalize("NFKC", value)).strip()
+    if len(text) < 8 or not re.fullmatch(r"[A-Za-z0-9\-/#+,]+", text):
+        return False
+    if sum(c.isalpha() for c in text) < 2 or sum(c.isdigit() for c in text) < 3 or len(re.findall(r"[A-Za-z]+|\d+", text)) < 4:
+        return False
+    if re.search(r"[A-Z][a-z]{2}|[a-z]{4}|(?<![A-Za-z0-9])\d+[xX]\d", text) or _PACKAGE_PREFIX.match(text) or package_token(text) is not None:
+        return False
+    return not any(_is_unit_value(t) for t in re.split(r"[-/,+#]", text))
+
+
+def _index_names(index: Any) -> set[str]:
+    """Every plain part number of the index, normalised."""
+    return {_norm_name(m) for p in (index.parts if index is not None else []) if (m := (p.get("mpn") or "").strip()) and _plain_part_number(m)}
+
+
+def _field_values(units: list[dict[str, str]], names: tuple[str, ...]) -> list[tuple[str, str]]:
+    """(field, value) of every unit for the fields named in ``names`` in any case, each pair once, without placeholders."""
+    wanted = [n.lower() for n in names]
+    pairs = [(wanted.index(p.lower()), p, v.strip()) for props in units for p, v in props.items()
+             if p.lower() in wanted and v.strip().lower() not in _NO_VALUE]
+    return list(dict.fromkeys((p, v) for _, p, v in sorted(pairs)))
+
+
+def _lookup_gap(stock: dict[str, Any]) -> str:
+    """Why the live lookup of one number named no part, from its stock entry."""
+    reason = stock.get("reason", "")
+    if stock.get("status") == "not_queried" or reason.startswith(("every provider failed", "no sourcing provider")):
+        return reason
+    return "the providers answered no part number" + (" (some providers failed)" if stock.get("provider_errors") else "")
+
+
+def _catalogue_name(number: str, entry: dict | None, live: list[tuple[str, str]], include_stock: bool,
+                    stock: dict[str, Any]) -> tuple[str | None, str | None, str]:
+    """(part number, source, why there is none) for an LCSC number."""
+    if entry and (entry.get("mpn") or "").strip():
+        return entry["mpn"].strip(), "local_index", ""
+    found = [(m.strip(), source) for m, source in live
+             if m.strip().lower() not in _NO_VALUE and m.strip().upper() != number.upper()]
+    if len({_norm_name(m) for m, _ in found}) == 1:
+        return found[0][0], found[0][1], ""
+    if found:
+        return None, None, f"{number} is not in the local index and the providers name different parts: {sorted({m for m, _ in found})}"
+    if not include_stock:
+        return None, None, f"{number} is not in the local index; call with include_stock=true for a live lookup"
+    return None, None, f"{number} is not in the local index and the live lookup gave no part number: {_lookup_gap(stock)}"
+
+
+def _name_check(units: list[dict[str, str]], number: str | None, catalogue: tuple[str | None, str | None, str],
+                known: set[str]) -> tuple[dict[str, Any], list[dict[str, str]]]:
+    """Compare the part number fields of a symbol with the catalogue's part number of its LCSC number."""
+    mpn, source, why = catalogue
+    want = _norm_name(mpn) if mpn else None
+    pairs = _field_values(units, MPN_FIELDS)
+    same: list[tuple[str, str]] = []
+    generic: list[tuple[str, str]] = []
+    judged: list[tuple[str, str]] = []
+    for field, value in pairs:
+        if _norm_name(value) == want:
+            same.append((field, value))
+        elif (number and value.upper() == number.upper()) or (  # the LCSC number written into a name field claims no other part
+                field.lower() in _GENERIC_MPN_FIELDS and _norm_name(value) not in known and _is_generic(value)):
+            generic.append((field, value))
+        else:
+            judged.append((field, value))
+
+    def named(rows: list[tuple[str, str]]) -> str:
+        return ", ".join(f"{f}={v}" for f, v in rows)
+
+    fields: dict[str, str] = {}
+    for field, value in pairs:
+        fields[field] = f"{fields[field]} | {value}" if field in fields else value
+    check: dict[str, Any] = {"status": "no_name_field", "fields": fields, "catalogue_mpn": mpn, "catalogue_source": source}
+    findings: list[dict[str, str]] = []
+
+    def unknown(reason: str) -> None:
+        check.setdefault("reason", reason)
+        findings.append({"severity": "info", "code": "part_name_unknown", "message": reason})
+
+    wrong: list[tuple[str, str]] = []
+    unproven: list[tuple[str, str]] = []
+    if not number:
+        if judged or same:
+            check["reason"] = "no usable LCSC number on this line, so the part number fields cannot be checked"
+            judged = judged or same
+            check["status"] = "unknown"
+    elif mpn is None:
+        if judged:
+            unknown(f"{named(judged)} not checked: {why}")
+            check["status"] = "unknown"
+    else:
+        for row in judged:
+            value = _norm_name(row[1])
+            proven = _plain_part_number(mpn) and (value in known or (
+                _is_strict_part_number(row[1]) and want not in value and not want.startswith(value)))
+            (wrong if proven else unproven).append(row)
+        if wrong:
+            findings.append({"severity": "error", "code": "part_name_mismatch",
+                             "message": f"{named(wrong)} differs from {mpn!r}, the part behind {number} ({source}); a buy by name may get the wrong part"})
+        if unproven:
+            unknown(f"{named(unproven)} is not proven to be the same part as {mpn!r}, the part behind {number} ({source}), "
+                    "nor a different one")
+        if wrong or unproven:
+            check["status"] = "mismatch" if wrong else "unknown"
+        elif same:
+            check["status"] = "match"
+    if check["status"] == "no_name_field" and generic:
+        check.update(status="not_judged", reason=f"{named(generic)} names no part")
+    return check, findings
+
+
+def _link_number(url: str) -> str | None:
+    """The C-number a lcsc.com link names, or None (another site, or a link without one)."""
+    text = url.strip()
+    if "://" not in text:
+        text = "//" + text
+    try:
+        parts = urlsplit(text)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return None
+    if host != "lcsc.com" and not host.endswith(".lcsc.com"):
+        return None
+    found = _LINK_NUMBER.search(parts.path) or _LINK_QUERY_NUMBER.search(parts.query)
+    return found.group(1).upper() if found else None
+
+
+def _datasheet_findings(units: list[dict[str, str]], number: str) -> list[dict[str, str]]:
+    out = []
+    for field, url in _field_values(units, ("Datasheet",)):
+        other = _link_number(url)
+        if other and other != number.upper():
+            out.append({"severity": "warning", "code": "datasheet_lcsc_mismatch",
+                        "message": f"the {field} link names {other}, the line's LCSC number is {number}: {url}"})
+    return out
+
+
+def _board_alias_findings(footprints: list[dict[str, str]], known: set[str], number: str | None) -> list[dict[str, str]]:
+    """Two LCSC fields, or two part number fields, of one board footprint with different values."""
+    out = []
+    for props in footprints:
+        lcsc = [(f, v) for f, v in _field_values([props], LCSC_FIELDS) if f.lower() not in _GENERIC_FIELDS or LCSC_RE.match(v)]
+        own = {v.upper() for _, v in lcsc} | ({number.upper()} if number else set())
+        names = [(f, v) for f, v in _field_values([props], MPN_FIELDS)
+                 if v.upper() not in own
+                 and (f.lower() not in _GENERIC_MPN_FIELDS or _norm_name(v) in known or _is_strict_part_number(v))]
+        for rows, norm in ((lcsc, str.upper), (names, _norm_name)):
+            if len({norm(v) for _, v in rows}) > 1:
+                out.append({"severity": "warning", "code": "board_alias_fields_disagree",
+                            "message": f"the board footprint carries different values: {[f'{f}={v}' for f, v in rows]}"})
+    return out
 
 
 def _body_width(rest: str | None) -> float | None:
@@ -182,18 +403,23 @@ def _ignored_lcsc_values(props: dict[str, str]) -> list[str]:
             if p.lower() not in _GENERIC_FIELDS and props[p].strip() and not LCSC_RE.match(props[p].strip())]
 
 
-def _pcb_footprints(pcb_path: str) -> dict[str, list[str]]:
-    """Every footprint library id of the board by reference, in file order (a reference used twice keeps both)."""
-    from boardproof import raw_geometry
+def _pcb_footprints(pcb_path: str) -> tuple[dict[str, list[str]], dict[str, list[dict[str, str]]]]:
+    """Footprint library ids and properties of the board by reference, in file order (a reference used twice keeps both)."""
+    from boardproof import raw_geometry, write_layer
 
-    out: dict[str, list[str]] = {}
-    for fp in raw_geometry.read_footprints(pcb_path):
+    root = write_layer.load(pcb_path)
+    ids: dict[str, list[str]] = {}
+    for fp in raw_geometry.read_footprints(root):
         if fp.reference:
-            out.setdefault(fp.reference, []).append(fp.lib_id)
-    return out
+            ids.setdefault(fp.reference, []).append(fp.lib_id)
+    props: dict[str, list[dict[str, str]]] = {}
+    for node in root.find_children("footprint"):
+        props.setdefault(raw_geometry.reference_of(node), []).append(field_check._props(node))
+    return ids, props
 
 
-def _stock_for(numbers: list[str], max_lookups: int, registry: Any) -> dict[str, dict[str, Any]]:
+def _stock_for(numbers: list[str], max_lookups: int, registry: Any,
+               names: dict[str, list[tuple[str, str]]] | None = None) -> dict[str, dict[str, Any]]:
     """One provider search per distinct LCSC number (the cap and a stop after repeated total failures are reported per number)."""
     out: dict[str, dict[str, Any]] = {}
     providers = registry.providers()
@@ -215,6 +441,8 @@ def _stock_for(numbers: list[str], max_lookups: int, registry: Any) -> dict[str,
         except Exception as exc:  # noqa: BLE001 -- report the gap, never raise out of a read-only check
             results, errors = [], [{"provider": "?", "error": str(exc)}]
         hits = [r for r in results if (r.lcsc_id or "").strip().upper() == number.upper()]
+        if names is not None:  # the same answer names the part (issue 548)
+            names[number] = [(r.mpn, r.provider) for r in hits]
         stocked = [r for r in hits if r.stock_qty is not None]
         if stocked:
             best = stocked[0]
@@ -261,9 +489,10 @@ def check_bom(
         if isinstance(max_stock_lookups, bool) or not isinstance(max_stock_lookups, int) or not 0 <= max_stock_lookups <= HARD_MAX_STOCK_LOOKUPS:
             raise SheetAuthoringError("invalid_spec", f"max_stock_lookups must be an integer from 0 to {HARD_MAX_STOCK_LOOKUPS}")
         board: dict[str, list[str]] | None = None
+        board_props: dict[str, list[dict[str, str]]] = {}
         if pcb_path is not None:
             try:
-                board = _pcb_footprints(pcb_path)
+                board, board_props = _pcb_footprints(pcb_path)
             except Exception as exc:  # noqa: BLE001 -- an unreadable board is a refusal, not a silent fall back to the schematic
                 raise SheetAuthoringError("pcb_unreadable", f"could not read the footprints of {pcb_path}: {exc}") from exc
         root_file, tree = field_check._resolve(sch_path, root_sch)
@@ -318,10 +547,13 @@ def check_bom(
             if r.get("matched"):
                 entry_by_number[r["identifier"].upper()] = r
         stock: dict[str, dict[str, Any]] = {}
+        live_names: dict[str, list[tuple[str, str]]] = {}
+        loaded = index if index is not None else jlc.load_index()
+        known = _index_names(loaded)
         if include_stock and numbers:
             from boardproof.sourcing import PROVIDER_REGISTRY
 
-            stock = _stock_for(numbers, max_stock_lookups, registry if registry is not None else PROVIDER_REGISTRY)
+            stock = _stock_for(numbers, max_stock_lookups, registry if registry is not None else PROVIDER_REGISTRY, live_names)
         needed: dict[str, int] = {}
         for line in lines:
             n = _lcsc_state(line["props"])[0] if "units_disagree" not in line else ""
@@ -333,7 +565,11 @@ def check_bom(
             props = line.pop("props")
             unit_props = line.pop("unit_props", [props])
             if "units_disagree" in line:  # fail closed: the netlist may read another unit, so no unit's value is used
-                out_lines.append(_unresolved_line(line))
+                unresolved = _unresolved_line(line)
+                unresolved["name_check"] = {"status": "unknown", "reason": "units disagree: no LCSC number is used"}
+                if board is not None:
+                    unresolved["findings"] += _board_alias_findings(board_props.get(line["reference"], []), known, None)
+                out_lines.append(unresolved)
                 continue
             number, state, fields_read = _lcsc_state(props)
             findings: list[dict[str, str]] = []
@@ -392,6 +628,15 @@ def check_bom(
             if board is not None and pcb_fp is not None and sch_fp.strip() and pcb_fp.split(":", 1)[-1] != sch_fp.strip().split(":", 1)[-1]:
                 findings.append({"severity": "warning", "code": "schematic_pcb_footprint_differs",
                                  "message": f"the schematic Footprint is {sch_fp.strip()!r} but the board has {pcb_fp!r}; the board's is checked"})
+            usable = number if state == "ok" else None
+            catalogue = (_catalogue_name(usable, entry, live_names.get(usable, []), include_stock, stock.get(usable, {}))
+                         if usable else (None, None, ""))
+            out["name_check"], name_findings = _name_check(unit_props, usable, catalogue, known)
+            findings += name_findings
+            if usable:
+                findings += _datasheet_findings(unit_props, usable)
+            if board is not None:
+                findings += _board_alias_findings(board_props.get(line["reference"], []), known, usable)
             if not placed_fp and not ambiguous:
                 findings.append({"severity": "warning", "code": "footprint_missing", "message": "no footprint is assigned"})
             fit = footprint_fit(entry.get("footprint") if entry else None, placed_fp)
@@ -425,7 +670,6 @@ def check_bom(
         errors = [ln["reference"] for ln in out_lines if ln["severity"] == "error"]
         def count(sev: str) -> int:
             return sum(1 for ln in out_lines for f in ln["findings"] if f["severity"] == sev)
-        loaded = index if index is not None else jlc.load_index()
         info = jlc.index_info(loaded) if loaded is not None else None
         return {
             "status": "ok", "ok": True, "written": False, "root": tree.rel(root_file),
@@ -445,6 +689,7 @@ def check_bom(
                 "without_network": "stage and package fit still work; stock is unknown; nothing is cached on disk, so a failed provider is not answered from an older result",
                 "placed_footprint": "the board's footprint of the reference" if board is not None else "the Footprint property of the schematic symbol (pass pcb_path to check the board's footprint)",
                 "package_rules": PACKAGE_RULES_NOTE,
+                "name_rules": NAME_RULES_NOTE,
             },
             "note": "This reports. A line with no error is not a statement that the part is right or that the BOM can be built; unknown means no data, not a pass.",
             **{k: v for k, v in tree.report().items() if k != "sheets"},

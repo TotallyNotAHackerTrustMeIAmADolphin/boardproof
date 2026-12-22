@@ -629,7 +629,25 @@ def build(mcp: MCPServer) -> list[str]:
         different footprint names (library nickname ignored) is an ERROR on each of those lines, code
         lcsc_on_different_footprints, compared only among the selected lines that have a placed footprint;
         a missing or malformed LCSC number, a missing footprint and
-        a known stock of 0 are warnings. The totals give error_count, error_references, the stage counts
+        a known stock of 0 are warnings.
+
+        Part number and link fields (name_check per line): the fields MPN, Mfr. Part #, Manufacturer_Part_Number,
+        Manufacturer Part Number and Part (names in any case) are compared with the manufacturer part number of
+        the LCSC number, from the local index, else only with include_stock=true from a provider result for that
+        number (the reason then says why none came). Case, spaces, dash variants and remarks in parentheses are
+        ignored. An ERROR, code part_name_mismatch, needs proof of another part: the field is the part number of
+        another index entry, or has the strict form of a part number (one token of 8 or more characters, at least
+        two letters and three digits in four or more groups, not a value, package or description) and is not a
+        shortened or extended form of the catalogue's. Every other difference, a catalogue name that is a
+        description, and a missing catalogue part number give unknown (info line part_name_unknown), never ok.
+        Only a Part value of a clearly generic kind (no digit, a plain component value, a package name, a generic
+        symbol name such as Conn_01x02) or a name field holding the line's own LCSC number is not_judged. A
+        lcsc.com Datasheet link naming another C-number is a warning, datasheet_lcsc_mismatch (no network
+        needed). With pcb_path, two LCSC fields or two part number fields of one board footprint that differ are a
+        warning, board_alias_fields_disagree (a Part value counts there only as an index part number or in the
+        strict form).
+
+        The totals give error_count, error_references, the stage counts
         and the fit counts; nothing is truncated.
 
         Offline behaviour, also stated in the result under data. Local data, no network: the stage and the
@@ -1012,7 +1030,11 @@ def build(mcp: MCPServer) -> list[str]:
             "disagrees with the placed footprint (a 0402 part on a 0603 footprint) is an ERROR line. "
             "Offline: stage and package fit use only the shipped index; a part that is not in it has "
             "stage unknown (not Extended) and fit unknown. Fit compares package family, pin count and imperial passive size only; "
-            "wide, exposed-pad and connector packages come back unknown. It does not tell R, C, L, D and LED apart (a resistor part on an LED_0603 footprint is a match). It reports, and a result without an error "
+            "wide, exposed-pad and connector packages come back unknown. It does not tell R, C, L, D and LED apart (a resistor part on an LED_0603 footprint is a match). "
+            "A part number field (MPN, Part and aliases) proven to name another part than the LCSC number is an ERROR line; "
+            "a difference that is not proven, or no catalogue part number, is unknown, and a generic Part value is not judged. A lcsc.com "
+            "Datasheet link with another C-number, and (with pcb_path) disagreeing alias fields on a board footprint, are "
+            "warnings. It reports, and a result without an error "
             "line does not say the BOM can be built; unknown means no data."
         ),
         annotations={
