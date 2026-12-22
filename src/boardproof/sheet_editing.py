@@ -1403,6 +1403,7 @@ def move_pipeline(kind: str, planner, path: str, root_sch: str | None, *, move_w
 
 # --------------------------------------------------------------------------- property texts
 
+_OPPOSITE_SIDE = ("left", "right", "top", "bottom")
 _JUSTIFY_WORDS = ("left", "right", "top", "bottom", "mirror")
 
 
@@ -1417,6 +1418,29 @@ def _justify_words(value: Any, where: str, *, clears: bool = True) -> list[str]:
         raise SheetAuthoringError("invalid_spec", f"{where}.justify holds two opposite words: {value!r}")
     order = {"left": 0, "right": 0, "top": 1, "bottom": 1, "mirror": 2}
     return sorted(words, key=lambda w: order[w])
+
+
+def _property_justify_words(value: Any, where: str) -> list[str]:
+    """Property texts only: "center" names an axis that has no word (KiCad stores centre as no word), at most once per axis not otherwise named."""
+    if isinstance(value, str):
+        tokens = value.split()
+        centres = tokens.count("center")
+        named = (any(w in ("left", "right") for w in tokens), any(w in ("top", "bottom") for w in tokens))
+        if centres > named.count(False):
+            raise SheetAuthoringError("invalid_spec", f"{where}.justify: 'center' stands for an axis with no other word, once per axis; got {value!r}")
+        value = " ".join(w for w in tokens if w != "center")
+    return _justify_words(value, where)
+
+
+def _set_size(prop: SExp, size: float) -> None:
+    """Set both numbers of the ``(font (size h w))`` of a property's effects."""
+    effects = prop.find_children("effects")[0]
+    font = _kids(effects, "font")
+    node = _kids(font[0], "size")[0] if font and _kids(font[0], "size") else None
+    if node is None:
+        raise SheetAuthoringError("write_not_verified", "a property text has no (font (size ..)) to set; nothing was written")
+    write_layer.set_number(node, 0, size)
+    write_layer.set_number(node, 1, size)
 
 
 def _set_justify(prop: SExp, words: list[str]) -> None:
@@ -1477,8 +1501,8 @@ def set_property_positions(
             nodes = select(sheet, "symbol", [spec])
             for name, change in item["properties"].items():
                 where = f"items[{i}].properties[{name!r}]"
-                if not isinstance(change, dict) or not change or set(change) - {"at", "offset", "angle", "justify"}:
-                    raise SheetAuthoringError("invalid_spec", f"{where} must be an object with keys from ['at', 'offset', 'angle', 'justify']")
+                if not isinstance(change, dict) or not change or set(change) - {"at", "offset", "angle", "justify", "as_drawn", "size"}:
+                    raise SheetAuthoringError("invalid_spec", f"{where} must be an object with keys from ['at', 'offset', 'angle', 'justify', 'as_drawn', 'size']")
                 if "at" in change and "offset" in change:
                     raise SheetAuthoringError("invalid_spec", f"{where} takes 'at' (absolute) or 'offset' (from the symbol's origin), not both")
                 for key in ("at", "offset"):
@@ -1489,7 +1513,11 @@ def set_property_positions(
                     raise SheetAuthoringError("invalid_spec", f"{where}: 'at' needs a selector that picks one symbol node; use 'offset'")
                 if "angle" in change and (isinstance(change["angle"], bool) or change["angle"] not in (0, 90, 180, 270)):
                     raise SheetAuthoringError("invalid_spec", f"{where}.angle must be 0, 90, 180 or 270")
-                words = _justify_words(change["justify"], where) if "justify" in change else None
+                words = _property_justify_words(change["justify"], where) if "justify" in change else None
+                if "as_drawn" in change and (not isinstance(change["as_drawn"], bool) or "justify" not in change):
+                    raise SheetAuthoringError("invalid_spec", f"{where}.as_drawn must be true or false and goes with 'justify'")
+                if "size" in change and not (is_mm(change["size"]) and 0.1 <= change["size"] <= 50.0):
+                    raise SheetAuthoringError("invalid_spec", f"{where}.size must be a number of mm from 0.1 to 50, got {change['size']!r}")
                 for node in nodes:
                     if (id(node), name) in seen:
                         raise SheetAuthoringError("invalid_spec", f"{where} is set twice for {_ref(node)}")
@@ -1506,15 +1534,28 @@ def set_property_positions(
                         _set_at(prop, ox + float(change["offset"][0]), oy + float(change["offset"][1]))
                     if "angle" in change:
                         write_layer.set_number(prop.find_children("at")[0], 2, change["angle"])
-                    if words is not None:
-                        _set_justify(prop, words)
+                    stored = words  # per symbol: `words` is the asked list and must not change from one symbol to the next
+                    if change.get("as_drawn") and words and any(w in _OPPOSITE_SIDE for w in words):
+                        from boardproof import sheet_property_arrange as spa
+
+                        upright = 90 if round(_at(node)[2]) % 180 == 90 else 0
+                        if round(_at(prop)[2]) % 360 != upright:
+                            raise SheetAuthoringError(
+                                "invalid_spec", f"{where}: as_drawn is measured only for a text drawn upright; on {_ref(node)} that is angle {upright}, "
+                                f"but its text is at angle {_at(prop)[2]:g} after this change (give 'angle': {upright} for it, in an item of its own "
+                                "when the symbols of this item are turned differently, or leave 'angle' out so each text keeps its own); nothing was written")
+                        stored = spa._flip(words, *spa._upright_flips(_at(node)[2], _mirror(node)))
+                    if stored is not None:
+                        _set_justify(prop, stored)
+                    if "size" in change:
+                        _set_size(prop, change["size"])
                     outcome.changed.add(_uuid(node))
                     for auto in _kids(node, "fields_autoplaced"):
                         _remove(node, [auto])  # the texts are no longer where KiCad's auto-placement put them
                     px, py, pa = _at(prop)
                     justify = [w for j in _kids(prop.find_children("effects")[0], "justify") for w in (a.value for a in j.children)]
                     listed.append({"reference": _ref(node), "uuid": _uuid(node), "property": name, "at": _round_pt(px, py), "angle": pa,
-                                   "justify": " ".join(justify), "symbol_at": _round_pt(ox, oy), "pins": pin_positions(root, node)})
+                                   "justify": " ".join(justify), **({"size": change["size"]} if "size" in change else {}), "symbol_at": _round_pt(ox, oy), "pins": pin_positions(root, node)})
         return _property_outcome(outcome, listed, detail, {})
 
     result = run(path, root_sch, mutate, allow_connectivity_change=False, dry_run=dry_run)
