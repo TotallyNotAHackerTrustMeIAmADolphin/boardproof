@@ -2985,5 +2985,5 @@ note = "Issue 539: a test-local .kicad_dru under tmp_path (the tolerated excepti
 file = "test_default_class_nets.py"
 function = "test_an_unreadable_or_classless_project_is_incomplete"
 kind = "rewrite_bytes"
-code = '''faults.rewrite_bytes(pcb.with_suffix(".kicad_pro"), lambda _: content.encode())'''
+code = '''faults.rewrite_bytes(pcb.with_suffix('.kicad_pro'), lambda _: content.encode())'''
 note = "Issue 539: a broken or classless project file under tmp_path, which no writer would produce: the check must be incomplete."

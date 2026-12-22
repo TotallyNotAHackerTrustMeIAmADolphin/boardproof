@@ -1854,7 +1854,7 @@ def build(mcp: MCPServer) -> list[str]:
         patterns: dict[str, list[str]] | None = None,
         detail: bool = False,
     ) -> dict:
-        """Read-only batch check of every net: power-like nets left in the Default net class, where they are routed at the Default width and DRC reports nothing about it.
+        """Read-only batch check of every net: power-like nets left in the Default net class, where their tracks get the Default width and DRC reports nothing about it.
 
         Reads the board (raw tokens), its own .kicad_pro (net classes, patterns, assignments) and .kicad_dru. A net is power-like by
         name (kinds sense, gate_drive, switch, ground, supply; an auto name Net-(U3-SW) is judged by the pin), by a power_in or
