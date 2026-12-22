@@ -1228,11 +1228,12 @@ def _run_crossings(sheet: Sheet) -> dict[tuple[str, tuple[float, float]], str]:
 
 def _fresh_crossings(before: dict, after: dict, sheet: Sheet, stubs: set[str]) -> list[tuple[str, tuple[float, float]]]:
     """The crossings the move created. One kind is excused: a stub drawn from an old pin position to the moved pin lies on
-    its own old wire when the move runs along that wire (a straight stub of the same net: both wires share the old pin end)."""
+    its own old wire when the move runs along that wire (a straight stub of the same net: both wires share the old pin end).
+    Two stubs never excuse each other: two moved items that shared a point would leave one's pin on the other's stub (issue 531)."""
     by_uuid = {_uuid(w): _wire_ends(w) for w in sheet.wires}
 
     def joined(u: str, v: str) -> bool:
-        return u != v and (u in stubs or v in stubs) and any(_same(p, q) for p in (by_uuid[u][0], by_uuid[u][-1]) for q in (by_uuid[v][0], by_uuid[v][-1]))
+        return u != v and (u in stubs) != (v in stubs) and any(_same(p, q) for p in (by_uuid[u][0], by_uuid[u][-1]) for q in (by_uuid[v][0], by_uuid[v][-1]))
 
     fresh = []
     for (wire, point), owner in after.items():
@@ -1271,6 +1272,7 @@ def move_pipeline(kind: str, planner, path: str, root_sch: str | None, *, move_w
         planned, extra = planner(sheet)
         outcome = Outcome(dangling_before=dangling(sheet), no_change=not planned)
         crossings_before = _run_crossings(sheet)
+        follow = move_wires and wire_mode != "stub"  # stub leaves every wire end where it is (issue 531)
         anchors: dict[tuple[float, float], tuple[float, float]] = {}
         listed = []
         label_justify: list[tuple[SExp, str]] = []
@@ -1288,7 +1290,7 @@ def move_pipeline(kind: str, planner, path: str, root_sch: str | None, *, move_w
             anchor_list = [(p["x"], p["y"]) for p in moved_pins_before] if kind == "symbol" else [(x, y)]
             for point in anchor_list:
                 key = _key(*point)
-                if move_wires and key in anchors and not (abs(anchors[key][0] - dx) <= TOL and abs(anchors[key][1] - dy) <= TOL):
+                if follow and key in anchors and not (abs(anchors[key][0] - dx) <= TOL and abs(anchors[key][1] - dy) <= TOL):
                     raise SheetAuthoringError(
                         "ambiguous_drag", f"two moved items sit at {list(point)} and move differently, so the wire ends there cannot follow both; "
                         "move them in separate calls or with move_wires false")
@@ -1330,7 +1332,7 @@ def move_pipeline(kind: str, planner, path: str, root_sch: str | None, *, move_w
                     root.children.append(wire)
                     outcome.added.add(_uuid(wire))
                     stubs.append({"reference": _ref(node), "pin": old["number"], "from": _round_pt(*a_pt), "to": _round_pt(*b_pt), "uuid": _uuid(wire)})
-        if move_wires and anchors and wire_mode != "stub":
+        if follow and anchors:
             def delta_at(px: float, py: float):
                 return anchors.get(_key(px, py))
 
