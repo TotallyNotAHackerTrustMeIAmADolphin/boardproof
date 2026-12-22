@@ -2,12 +2,14 @@
 
 Read `docs/dispatch/reviewer.md` first: it holds the project's rules for the reviewer.
 
-The coordinator pastes this page into the dispatch and fills the placeholders. CLAUDE.md and `docs/dispatch/reviewer.md` are the source of truth for every rule they state;
+Whoever dispatches the reviewer (in a ticket session, that session) pastes this page into the dispatch and fills the placeholders. CLAUDE.md and `docs/dispatch/reviewer.md` are the source of truth for every rule they state;
 this page repeats the ones named below word for word and adds the checklist. The checklist lives in
 `docs/dispatch/fail-open-checklist.md`.
 
 **Fill in:** ticket `<TICKET>`; branch `ticket-<TICKET>`; builder worktree `<WORKTREE>` (read-only
 for you); head sha to review `<SHA>`; acceptance text: `python scripts/issues.py show <TICKET>`;
+lock command for test runs (CLAUDE.md P6): `<LOCK COMMAND>` (`none` when no other
+agent runs tests on this machine or container);
 merge instruction: `<MERGE INSTRUCTION>` (default: you merge nothing and change nothing in the
 builder's worktree or the main checkout).
 
@@ -18,10 +20,9 @@ builder's worktree or the main checkout).
   If `git worktree add` fails, report it to the coordinator, or use a `git init` copy with `git add -A` and a committed baseline, labelled as such in your report; never silently an export without `.git`.
   `git worktree add` and `git worktree remove` write only metadata under `.git`.
 - Mutations happen in that private worktree only: restore with `git checkout -- .` after each. Never mutate a worktree while a batch gate runs on it.
-  Never mutate while ANY run on that worktree is in progress; restore only after its completion notification.
+  Never mutate while ANY run on that worktree is in progress; restore only after it has ended.
 - Judge the sha you were given. If `main` moved since, that is not a finding unless it conflicts.
 - A delta review: the builder merged `main` before hand-back, so limit the delta to the ticket's own paths (`git diff <reviewed> <head> -- <ticket paths>`, or the commits since the reviewed sha authored for the ticket). Report a merge conflict; never resolve it.
-- While a batch gate runs, start no more than 2 other runs (the gate's timing basis, CLAUDE.md P11, assumes few).
 - Use private log and scratch file names that contain your ticket number and `rev` (for example
   `rev-<TICKET>-a.log`), and keep log paths and undo patches OUTSIDE every worktree (the scratchpad directory the session names, or a `*.log` file in the directory that holds the ticket worktrees), never in the tree: a dirty tree voids the gate's clean-tree check.
   Two reviewers once collided on one log name.
@@ -52,9 +53,9 @@ family means refuse everything not proven. The design is then the finding.
 
 ## Test runs
 
-- Run tests as SMALL SEPARATE runs (each aimed at under about 20 minutes), in the background (`run_in_background`) with their own log, waiting for the completion notification (no sleep loops), each printing its own summary line.
+- Run the targeted tests (CLAUDE.md P6).
+- Run tests in the foreground as small separate runs with `-n 4`, each aimed at under 4 minutes and ending with its own summary line; one test run at a time per machine or container, a running batch gate included: agents take turns with the lock command the dispatch names, and on a busy lock do other work and try again; never end a turn or idle on a background test run, except an ordered batch gate.
 - Use `PYTHONPATH=<review worktree>/src` and the shared interpreter by absolute path. A result counts only if `boardproof.__file__` lies inside the worktree and pytest's `rootdir:` line names it; report both.
-- Run the ticket's targeted tests, `tests/test_ratchets.py` and `scripts/lint_gate.py`.
 
 ## Hand-back
 
@@ -65,13 +66,13 @@ family means refuse everything not proven. The design is then the finding.
   mutation you ran and its result, each run with its summary line.
 - Remove your review worktree (`git worktree remove --force <path>`), then report: the hand-back ends your run.
 
-## Every reviewer dispatch adds (coordinator)
+## Every reviewer dispatch adds (whoever dispatches)
 
 Mutation testing in the reviewer's own review worktree (a detached git worktree of the reviewed
 sha, never the builder's worktree and never a `git archive` export; `PYTHONPATH=<review
 worktree>/src`, verify `boardproof.__file__` points into the review worktree before trusting a
-result; restore with `git checkout -- .` after each mutation, only after the run's completion
-notification), real `kicad-cli` where the claim is about KiCad behaviour, and the findings the
+result; restore with `git checkout -- .` after each mutation, only after the run has
+ended), real `kicad-cli` where the claim is about KiCad behaviour, and the findings the
 reference module needed. The verdict, the reviewed commit and the review text go into the ticket.
 Each BLOCKS finding becomes a failing test before its fix; a FOLLOW-UP's test is written in the
 same fix round.

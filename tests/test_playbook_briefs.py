@@ -43,6 +43,10 @@ CHECKLIST = [
     "A second fail-open of the same family means refuse everything not proven.",
 ]
 
+# How every agent runs tests (owner, 2026-12-22; issue 542): one sentence, word for word in CLAUDE.md P6,
+# both rule files and both templates (test_agent_definitions.py checks the first three).
+RUNS = "Run tests in the foreground as small separate runs with `-n 4`, each aimed at under 4 minutes and ending with its own summary line; one test run at a time per machine or container, a running batch gate included: agents take turns with the lock command the dispatch names, and on a busy lock do other work and try again; never end a turn or idle on a background test run, except an ordered batch gate."  # noqa: E501
+
 # Sentences both templates carry (whole sentences, so removing one goes red).
 COMMON = [
     "Report ONCE, then stop.",
@@ -50,15 +54,16 @@ COMMON = [
     "Use private log and scratch file names that contain your ticket number",
     "keep log paths and undo patches OUTSIDE every worktree (the scratchpad directory the session names, or a `*.log` file in the directory that holds the ticket worktrees), never in the tree: a dirty tree voids the gate's clean-tree check.",  # noqa: E501
     "Never kill a process you did not start; if a foreign process blocks you (lock, port), report it to the coordinator.",  # noqa: E501
-    "Run tests as SMALL SEPARATE runs (each aimed at under about 20 minutes), in the background (`run_in_background`) with their own log, waiting for the completion notification (no sleep loops), each printing its own summary line.",  # noqa: E501
-    "While a batch gate runs, start no more than 2 other runs",
+    RUNS,
+    "Run the targeted tests (CLAUDE.md P6)",
+    "lock command for test runs (CLAUDE.md P6): `<LOCK COMMAND>` (`none` when no other agent runs tests on this machine or container);",
     "A result counts only if `boardproof.__file__` lies inside the worktree and pytest's `rootdir:` line names it; report both.",  # noqa: E501
 ]
 
 BUILDER_ONLY = [
     "(1) finish the fixes, (2) merge local `main` into your ticket branch (`git merge main`, no rebase, no force; this is allowed and counts as the prompt's merge instruction, merging into `main` stays forbidden), (3) rerun the targeted tests on the merged tree, (4) the batch gate only when your prompt orders one (owner rule of 2026-12-07), on a clean tree, (5) hand back the head sha (the gated sha when a gate ran).",  # noqa: E501
     "If `main` moves after the hand-back the coordinator decides whether a re-merge is needed.",
-    "coordinator proposal of 2026-11-05, confirmed by the owner on 2026-11-05 in issue 148",
+    "A run killed by a timeout prints no summary line and is no result: split it.",
     "Never touch another ticket's worktree.",  # issue 186 (former 151), item 5
     "Anything unproven never reports success: an input that is unknown, unreadable, unresolved or unmeasured, and a subprocess that failed, yields incomplete or refused, never ok, pass or clean.",  # noqa: E501
     "Break each guard once: break every key line you added or changed, see a test go red, restore it, and report each mutation with its result in the hand-back.",  # noqa: E501
@@ -73,7 +78,7 @@ REVIEWER_ONLY = [
     "`git worktree add --detach <worktrees dir>/rev-<ticket>-<sha7> <sha>`; remove it at the end.",
     "restore with `git checkout -- .` after each. Never mutate a worktree while a batch gate runs on it.",
     "Judge the sha you were given. If `main` moved since, that is not a finding unless it conflicts.",
-    "Never mutate while ANY run on that worktree is in progress; restore only after its completion notification.",
+    "Never mutate while ANY run on that worktree is in progress; restore only after it has ended.",
     "If `git worktree add` fails, report it to the coordinator, or use a `git init` copy with `git add -A` and a committed baseline, labelled as such in your report; never silently an export without `.git`.",  # noqa: E501
     "limit the delta to the ticket's own paths (`git diff <reviewed> <head> -- <ticket paths>`, or the commits since the reviewed sha authored for the ticket). Report a merge conflict; never resolve it.",  # noqa: E501
     "`git worktree add` and `git worktree remove` write only metadata under `.git`.",

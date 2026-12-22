@@ -9,6 +9,7 @@ needs a deliberate edit of this test.
 
 from __future__ import annotations
 
+import json
 import re
 import textwrap
 from pathlib import Path
@@ -16,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from tests._hermetic_git import run_git
+from tests.test_playbook_briefs import RUNS
 
 OLD_PLANNING_DIR = "." + "scratch"  # built, so this file names no quoted path
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,11 +42,11 @@ REQUIRED = {
         # review round 1: the reads CLAUDE.md requires, never skipped
         "`docs/CONTEXT.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md` and `docs/TESTING.md`",
         "scripts/known-skips.toml",
-        # build ticket 148 (coordinator proposal of 2026-11-05, confirmed by the owner in
-        # issue 148): targeted runs are small separate background runs; the foreground limit is 10
-        # minutes and a run killed by it prints no summary line
-        "coordinator proposal of 2026-11-05, confirmed by the owner on 2026-11-05 in issue 148",
-        ") go in SMALL SEPARATE runs (each aimed at under about 20 minutes), in the background (`run_in_background`) with their own log outside the worktree, waiting for the completion notification (no sleep loops), each printing its own summary line",  # noqa: E501
+        # issue 542 (owner, 2026-12-22; replaces the background runs of issue 148): short foreground
+        # runs, one at a time; a run killed by a timeout prints no summary line
+        RUNS,
+        "A run killed by a timeout prints no summary line and is no result: split it.",
+        "the targeted tests (CLAUDE.md P6)",
         "(1) finish the fixes, (2) merge local `main` into your ticket branch (`git merge main`, no rebase, no force;",  # noqa: E501
         "merging into `main` stays forbidden), (3) rerun the targeted tests on the merged tree",
         "Only when your prompt orders a gate: `python <worktree>/scripts/batch_gate.py --workers 4`, on a clean committed tree",
@@ -57,7 +59,7 @@ REQUIRED = {
         "this file and CLAUDE.md override the generic playbook's and the plugin builder's rules on background commands",  # noqa: E501
         "(A1, the resources table's background-jobs row, the sub-agent template,",
         # fix round 2, N10: the other half of the precedence sentence
-        "every other command runs in the foreground",
+        "the batch gate is the only command that runs in the background; every other command runs in the foreground",
         # finding 2: all work is committed first, so the handed-back sha is the gated sha (the
         # Answer is an issue comment since publish-prep ticket 03a, not a committed file)
         "Commit all your work before you start the gate",
@@ -88,7 +90,9 @@ REQUIRED = {
         "verify_board",
         "lint_gate.py",
         # review round 1: the lint gate runs ruff from the interpreter that starts it
-        '.venv/Scripts/python.exe" <review worktree>/scripts/lint_gate.py',
+        '"<main checkout>/.venv/bin/python" <review worktree>/scripts/lint_gate.py',
+        RUNS,  # issue 542
+        "Run the targeted tests (CLAUDE.md P6)",
         "restore with `git checkout -- .` after each",
         "Judge the sha you were given",
         "CLEAN",
@@ -214,12 +218,11 @@ def test_gate_bullet_runs_in_the_background_and_never_in_the_foreground():
     assert "foreground" not in bullet.lower()
 
 
-def test_targeted_runs_are_small_separate_background_runs():
+def test_targeted_runs_are_small_separate_foreground_runs():
     _, body = _parse(AGENTS / "builder.md")
-    targeted = [b for b in _top_level_bullets(body) if b.startswith("- Targeted test runs")]
+    targeted = [b for b in _top_level_bullets(body) if RUNS in b]
     assert len(targeted) == 1
-    assert "`run_in_background`" in targeted[0]
-    assert "never as a background command" not in targeted[0]
+    assert "run_in_background" not in targeted[0]
 
 
 def test_reviewer_does_not_use_an_export():
@@ -240,7 +243,7 @@ def test_anchors_survive_a_harmless_reflow():
     assert not BACK_TO_FOREGROUND.search(flat)
 
 
-# Review round 1, finding 1: CLAUDE.md, the rule files and the briefs agree on background runs.
+# Review round 1, finding 1: CLAUDE.md, the rule files and the briefs agree on how tests run.
 CLAUDE = ROOT / "CLAUDE.md"
 HISTORY = ROOT / "docs" / "HISTORY.md"
 RULES = AGENTS / "review-rules.md"
@@ -263,17 +266,163 @@ def _section(path: Path, heading: str) -> str:
     ("path", "anchor"),
     [
         # P6 (CLAUDE.md since issue 155)
-        (CLAUDE, "Targeted runs: small separate background runs (each aimed at under about 20 minutes, own log outside the worktree, own summary line, wait for the notification;"),  # noqa: E501
+        (CLAUDE, RUNS),
         # P11 (docs/HISTORY.md keeps the pinned text)
         (HISTORY, "run by the builder at the end of its ticket and by the coordinator before a merge"),
         (HISTORY, "so it runs in the background (`docs/dispatch/builder.md`, Tests)"),
         (CLAUDE, "run only at a milestone or when the coordinator schedules one on `main`, in the background"),  # noqa: E501
         # the builder dispatch template
-        (BRIEFS / "builder.md", "targeted tests in small separate background runs, no batch gate unless the prompt orders one"),
+        (BRIEFS / "builder.md", "targeted tests in short foreground runs, no batch gate unless the prompt orders one"),
     ],
 )
 def test_the_rules_agree_on_background_gate(path, anchor):
     assert _norm(anchor) in _read(path)
+
+
+def _claude_answer(name: str) -> str:
+    """One `- P<n>:` bullet of CLAUDE.md, whitespace-normalised."""
+    hits = [b for b in _top_level_bullets(CLAUDE.read_text(encoding="utf-8")) if b.startswith(f"- {name}: ")]
+    assert len(hits) == 1, f"CLAUDE.md: expected one {name} bullet, found {len(hits)}"
+    return hits[0]
+
+
+def test_p6_is_the_one_list_of_targeted_tests():
+    # Owner, 2026-12-22 (issue 542): the ticket's own tests plus the quick guard checks, nothing else.
+    assert _norm(
+        "**Targeted tests**, the tests before a merge, are the ticket's own tests (the test files it "
+        "adds or changes, plus those that cover its acceptance items) plus the quick guard checks: `tests/test_ratchets.py`, `tests/test_tool_registry.py`, "
+        "`tests/test_description_gate_wording.py` and `scripts/lint_gate.py` (owner, 2026-12-22)."
+    ) in _claude_answer("P6")
+    assert "targeted tests (P6)" in _section(CLAUDE, "## Working convention")
+    assert "targeted tests (CLAUDE.md P6)" in _read(ROOT / "docs/TESTING.md")
+    for path in LIVE_RULES:
+        if path != CLAUDE:
+            assert "tests/test_description_gate_wording.py" not in _read(path), path
+
+
+def test_p6_names_the_interpreter_of_both_systems():
+    p6 = _claude_answer("P6")
+    assert "`<main checkout>/.venv/bin/python -m pytest -n 4 <paths>`" in p6
+    assert "`<main checkout>/.venv/Scripts/python.exe`" in p6
+
+
+def test_p5_gives_each_build_ticket_a_session_and_names_the_models():
+    # Owner, 2026-12-22 (issue 542): one cloud session per build ticket, 4 builders per container; builders and reviewers on opus, the rest on sonnet.
+    p5 = _claude_answer("P5")
+    for sentence in (
+        "Every build ticket runs in its own cloud session, with no cap on their number",
+        '"ok do it, one session per ticket. We have tokens to burn."',
+        '"Spawn them so you can interact with them"',
+        '"We can start as many builders as we want now cause the hardware is not the limit"',
+        "Its starting prompt says that the coordinator session created it for the owner and that it reports "
+        "and answers through `send_message` to its parent or, when that call is refused, as text that starts with "
+        "`REPORT <n>:` in its own transcript, which the coordinator reads.",
+        "The session builds the ticket itself and starts no sub-agent except its independent reviewer (with "
+        "`docs/dispatch/briefs/reviewer.md`), after the build and for each delta review, and hands back the CLEAN sha; only the coordinator merges into `main`, tickets that share files one after the other.",
+        "Builders that share one container: at most 4 at once, on disjoint `Files:` lists.",
+        "The coordinator session only coordinates (plans, answers, merges, closes); fixes, reviews and research "
+        "go to other sessions (owner, 2026-12-22: \"You're now just the coordinator alright\").",
+    ):
+        assert _norm(sentence) in p5, sentence
+    assert "Dispatch each unblocked, unclaimed ticket as its own session (P5)." in _section(CLAUDE, "## Working convention")
+    assert _norm("in your own cloud session you also start the reviewer and hand back the CLEAN sha (CLAUDE.md P5)") in _read(
+        AGENTS / "builder.md")
+    assert _norm('(owner, 2026-12-22: "I want opus 5.6 builders", "Also opus reviewers")') in p5
+    assert _norm("`opus` is passed for every builder and reviewer, so the reviewer is at least as strong as "
+                 "the builder; every other sub-agent runs on the project default `sonnet`") in p5
+    # The default in the settings file is the one P5 names.
+    settings = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    assert settings["env"]["CLAUDE_CODE_SUBAGENT_MODEL"] == "sonnet"
+
+
+def test_the_hand_back_check_runs_exactly_the_quick_guard_checks_of_p6():
+    # Review of 7841b2c, B1: the script ran six files outside P6's list, without `-n`.
+    p6 = _claude_answer("P6")
+    listed = p6.split("quick guard checks:", 1)[1].split("(owner", 1)[0]
+    script = "\n".join(line for line in (ROOT / "scripts" / "builder_check.sh").read_text(encoding="utf-8").splitlines()
+                       if not line.lstrip().startswith("#"))
+    paths = r"(?:tests|scripts)/[\w/]+\.py"
+    assert sorted(re.findall(paths, script)) == sorted(re.findall(paths, listed))
+    assert len(re.findall(paths, script)) == 4
+    assert script.count("-m pytest") == 1
+    assert set(re.findall(r"-n (\d+)", script)) == set(re.findall(r"-n (\d+)", p6)) == {"4"}
+    assert "runs `scripts/builder_check.sh`: the quick guard checks, up to about 3 minutes; no other test run goes beside it." in p6
+
+
+@pytest.mark.parametrize(
+    ("path", "anchor"),
+    [
+        # Review of 7841b2c, F5: six phrases without a pin. Each anchor runs to the end of its sentence, so
+        # nothing can be added to the list behind it.
+        (CLAUDE, "without `-q` for counted runs."),
+        (CLAUDE, "- P10: Dispatch freely under 95% of the 5-hour window;"),
+        (CLAUDE, "Then run the targeted tests (P6), no full suite and no batch gate per ticket (owner rule of 2026-12-07). "
+                 "The coordinator squash-merges"),
+        (AGENTS / "builder.md", "- While working: the ticket's own tests plus `tests/test_ratchets.py`. - At the end: the "
+                                "targeted tests (CLAUDE.md P6), no batch gate (owner rule of 2026-12-07)."),
+        (AGENTS / "builder.md", "runs the quick guard checks at your hand-back, up to about 3 minutes; no other test run goes beside it."),
+        (AGENTS / "reviewer.md", "The coordinator merges only that sha after the targeted tests. The session that owns the "
+                                 "ticket posts your verdict and review text as a comment on the ticket's issue"),
+        # Delta review of 226a08b: B2, F6, F7, F9, F10 (issue 542).
+        (CLAUDE, "never the `pytest` executable (`pytest.exe`): `python -m pytest` names the interpreter it runs)"),
+        (ROOT / "docs/TESTING.md", "**Use `python -m pytest`, never the `pytest` executable (`pytest.exe`)** (CLAUDE.md P6): it names "
+                                   "the interpreter it runs."),
+        (ROOT / "docs" / "WORKFLOW.md", "after each adversarial review, the session that owns the ticket posts its reviewer's verdict on "
+                                        "the issue: the reviewed (full) sha,"),
+        (ROOT / "docs" / "WORKFLOW.md", "The coordinator checks that comment before the merge and merges only the sha named in a CLEAN verdict."),
+        (CLAUDE, "`.claude/skills/**`, tool descriptions) needs a CLEAN adversarial review before it is merged into `main`, even from a "
+                 "planning ticket."),
+        (CLAUDE, "Critical-class text needs a CLEAN adversarial review before it is merged into `main`, even from a planning ticket."),
+        (CLAUDE, "whoever dispatches an agent (the coordinator, or a ticket session for its reviewer) pastes "
+                 "`docs/dispatch/briefs/builder.md` or `reviewer.md` into the dispatch"),
+        (AGENTS / "briefs" / "reviewer.md", "Whoever dispatches the reviewer (in a ticket session, that session) pastes this page"),
+        (AGENTS / "reviewer.md", "(Windows: `<main checkout>/.venv/Scripts/python.exe`;"),
+        # Delta review of 5790f27: F11, F12 (issue 542).
+        (AGENTS / "builder.md", "In your own cloud session you also post each verdict of your reviewer, with the full reviewed sha, as "
+                                "a comment on the issue (`docs/WORKFLOW.md`)."),
+        (AGENTS / "fail-open-checklist.md", "whoever dispatches the agent pastes and fills them in."),
+        (ROOT / "docs/TESTING.md", "The executable collects too since build ticket 33 ("),
+        (ROOT / "docs/TESTING.md", "Only one test run at a time (P6):"),
+        (ROOT / "docs/TESTING.md", "Every ticket gets a review plus the targeted tests (CLAUDE.md P6). The full suite and the "
+                                   "batch gate run only at a milestone"),
+    ],
+)
+def test_the_run_rules_keep_their_wording(path, anchor):
+    assert _norm(anchor) in _read(path)
+
+
+# Every live text that states how tests run or how agents are dispatched.
+LIVE_RULES = [CLAUDE, *sorted(AGENTS.glob("**/*.md")), ROOT / "docs/TESTING.md", ROOT / "docs" / "WORKFLOW.md",
+              ROOT / "CONTRIBUTING.md"]
+
+
+@pytest.mark.parametrize(
+    "stale",
+    [
+        "under about 20 minutes",
+        "small separate background runs",
+        "completion notification",
+        "no more than 2 other runs",
+        "about 5 builders",
+        "tickets that share files run in sequence",
+        "within P5's limit",
+        "collection fails",
+        "before it is committed",
+        "counts as the one test run",
+        "the coordinator posts",
+        "names a changed path",
+        "replaces a changed function",
+        "replaces that function",
+        "replaces a function",
+        "setattr\\(",
+        "coordinator proposal of 2026-11-05",
+        "the maintainers run the whole gate",
+    ],
+)
+def test_no_live_rule_keeps_the_wording_replaced_on_2026_12_22(stale):
+    # Issue 542: superseded wording lives in docs/HISTORY.md only.
+    for path in LIVE_RULES:
+        assert stale.lower() not in _read(path).lower(), path
 
 
 @pytest.mark.parametrize(
@@ -347,8 +496,7 @@ def test_claude_md_points_to_the_finding_rule():
 
 def test_claude_md_overrides_name_targeted_runs_and_the_reviewer_worktree():
     header = _section(CLAUDE, "## Overrides of the playbook")
-    assert _norm("and for targeted test runs, which go in small separate background runs") in header
-    assert _norm("coordinator proposal of 2026-11-05, confirmed by the owner on 2026-11-05 in issue 148") in header
+    assert _norm("Targeted tests stay in the foreground (P6)") in header
     assert _norm("This file also overrides A2 and every generic rule that has the reviewer work in a `git archive` export") in header  # noqa: E501
     assert _norm("a reviewer works in its own detached git worktree of the reviewed sha") in header
 
@@ -381,8 +529,8 @@ def test_reviewer_removes_its_worktree_before_the_report():
     [
         ("builder.md", "Never kill a process you did not start; if a foreign process blocks you (lock, port), report it to the coordinator."),  # noqa: E501
         ("reviewer.md", "Never kill a process you did not start; if a foreign process blocks you (lock, port), report it to"),  # noqa: E501
-        ("reviewer.md", "While a batch gate runs, start no more than 2 other runs"),
-        ("builder.md", "While a batch gate runs, start no more than 2 other runs"),
+        ("reviewer.md", "one test run at a time per machine or container, a running batch gate included"),
+        ("builder.md", "one test run at a time per machine or container, a running batch gate included"),
     ],
 )
 def test_definitions_carry_the_process_rules(name, sentence):
@@ -393,16 +541,16 @@ def test_definitions_carry_the_process_rules(name, sentence):
 def test_reviewer_dispatch_rule_names_the_review_worktree():
     text = _read(BRIEFS / "reviewer.md")
     assert "scratch-copy-only" not in text
-    bullet = text.split("## Every reviewer dispatch adds (coordinator)", 1)[1]
+    bullet = text.split("## Every reviewer dispatch adds (whoever dispatches)", 1)[1]
     assert _norm("Mutation testing in the reviewer's own review worktree") in bullet
     assert "`git checkout -- .`" in bullet
-    # P6's example uses the background form, not the foreground pipe
+    # `-q` hides the rootdir: line, so no text shows a counted run with it
     for path in (CLAUDE, HISTORY, *AGENTS.glob("**/*.md")):
         assert "pytest -q <paths> 2>&1 | tail -15" not in _read(path), path
 
 
 def test_no_unrecorded_owner_decision_claim():
-    # The targeted-run rule is a coordinator proposal the owner confirmed (issue 148); no "owner decision" wording.
+    # The agent rules cite a date ("owner, 2026-12-22"); no "owner decision" wording without its record.
     # CLAUDE.md legitimately quotes recorded owner decisions (2026-10-19 and others), as before issue 155.
     for path in AGENTS.glob("**/*.md"):
         assert "owner decision" not in _norm(path.read_text(encoding="utf-8")).lower(), path
@@ -413,7 +561,7 @@ def test_claude_md_names_the_background_gate_exception():
     # nudge) without this exception.
     header = _section(CLAUDE, "## Overrides of the playbook")
     assert _norm(
-        "Except: P6 and P11 override A1, the resources table's background-jobs row, the sub-agent "
+        "Except: P11 overrides A1, the resources table's background-jobs row, the sub-agent "
         "template, the plugin builder's \"foreground under `timeout`, never a background command\" and the "
         "generic playbook's bullet \"Tests in the foreground under `timeout`\" with its nudge to rerun "
         "in the foreground "
@@ -479,7 +627,6 @@ def test_claude_md_overrides_name_no_prs_and_the_dispatch_files():
     assert _norm("`gh pr create` and the \"report: PR number\" of the plugin's builder text are replaced by P12") in section
     assert "push your own `ticket-<n>`" in section and "head sha" in section
     assert _norm("`git merge origin/main`") in section and "quiet" in section
-    assert "opus" not in text.split("- P5:", 1)[1].split("- P6:", 1)[0]
     assert "verifies the model of the first plugin dispatch" in text
 
 

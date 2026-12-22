@@ -18,13 +18,13 @@ Work is split into small tickets, each with a written acceptance list. Every cha
 
 ```
 python -m venv .venv
-.venv/Scripts/pip install -e ".[dev,krt,copilot]"
+.venv/bin/pip install -e ".[dev,krt,copilot]"   # Windows: .venv/Scripts/pip
 python -m pytest -m "not network"
 ```
 
 `git submodule update --init` fetches `docs/playbook` (the playbook text; the tests and `scripts/builder_check.sh` do not need it).
 
-Tests that need an external tool (KiCad's demos, KiCadRoutingTools, ngspice, Freerouting) skip with a stated reason when it is absent. Before a change is merged, the maintainers run the whole gate on a clean committed tree: `python scripts/batch_gate.py`. It runs the full suite and the linter and ends with one `GREEN` or `RED` line (about 107 minutes; see [docs/TESTING.md](docs/TESTING.md)). Known failing tests are exactly those in `scripts/known-red.txt`; any other failure blocks a merge. The linter's findings are frozen in `scripts/ruff-baseline.json`: fix new findings, never add to the baseline.
+Tests that need an external tool (KiCad's demos, KiCadRoutingTools, ngspice, Freerouting) skip with a stated reason when it is absent. Before a change is merged, the maintainers run its own tests and the quick guard checks ([CLAUDE.md](CLAUDE.md), P6). At a milestone they run the whole gate on a clean committed tree: `python scripts/batch_gate.py`. It runs the full suite and the linter and ends with one `GREEN` or `RED` line (about 107 minutes; see [docs/TESTING.md](docs/TESTING.md)). Known failing tests are exactly those in `scripts/known-red.txt`; any other failure blocks a merge. The linter's findings are frozen in `scripts/ruff-baseline.json`: fix new findings, never add to the baseline.
 
 ## Git hooks (maintainers)
 

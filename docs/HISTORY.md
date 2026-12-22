@@ -24,6 +24,14 @@ prints no summary line). It overrode A2 and every generic rule that has the revi
 `git archive` export, because an export has no `.git` and fails `test_docs_layout` and
 `test_skills_tracked` falsely.
 
+## Test runs and dispatch before 2026-12-22 (superseded by CLAUDE.md P5 and P6, issue 542)
+
+Targeted runs went in separate background runs of under about 20 minutes (issue 148), with up to 2 beside
+a batch gate and about 5 builders. Before a merge ran the link test, every test file naming a changed path
+and every one replacing a changed function. Builders ran on `sonnet`.
+Why it changed: a sub-agent's prompt cache lasts 5 minutes, and in one measured session 20 longer pauses,
+mostly waiting on background test runs, caused about 71 % of all builder cache writes.
+
 ## Fork rules P10 and P11 (batch gate figures, kept verbatim; tests pin them)
 
 > **Project rule P10: Resource thresholds.** Dispatch freely under 95% of the window; stop at 95%

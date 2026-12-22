@@ -110,7 +110,7 @@ The v1 fixture (`tests/fixtures/golden_attiny1616_board/`) stays as a regression
 
 ## Test suite
 
-**When the full suite is required (owner decision 2026-12-07, replacing that of 2026-10-29).** Every ticket gets a review plus targeted tests: the link test, the ratchets, the lint gate, every test file that names a changed path, every test file that replaces a changed function (found by name with `grep -rnE "setattr\(.*[\"'.]<name>[\"']" tests/`), and the tool-registry and description-wording tests when tool text changes. The full suite and the batch gate run only at a milestone (for example an export) or when the coordinator schedules one on `main`, never per ticket. Never run the full suite twice for one logical change.
+**When the full suite is required (owner decision 2026-12-07, replacing that of 2026-10-29).** Every ticket gets a review plus the targeted tests (CLAUDE.md P6). The full suite and the batch gate run only at a milestone (for example an export) or when the coordinator schedules one on `main`, never per ticket. Never run the full suite twice for one logical change.
 
 Several thousand tests; no document states a count, because a typed figure goes stale (one did, by more than half), and `tests/test_issue9_followups.py` fails on one. `python -m pytest --collect-only -q -m "not network"` prints the current count. These layers test code, not boards:
 
@@ -137,12 +137,12 @@ KICAD_DEMOS_REQUIRED=1 KICAD_ROUTING_TOOLS_REQUIRED=1 python -m pytest -m "not n
 python -m pytest -m network                                                              # live network, run deliberately
 ```
 
-### Targeted runs in parallel
+### Targeted runs on 4 workers
 
-Targeted runs may use pytest-xdist (a `dev` extra, build ticket 152, stage 1 of issue 70): `python -m pytest -n 4 --dist load <paths>`.
+How agents run them is CLAUDE.md P6. They use pytest-xdist (a `dev` extra, build ticket 152, stage 1 of issue 70): `python -m pytest -n 4 --dist load <paths>`.
 
 - **Measured** (trial of 2026-11-05, other runs sharing the machine): the schematic toolset and guard group (460 selected), 606 s serial and 295 s with `-n 4 --dist load`; six slow files, 1264 s serial and 470 s with `-n 4 --dist loadfile`. The same group with the ticket's fix: 461 passed in 129 s.
-- **Never `-n 8`:** no gain on this machine (the cores are shared). Run **one** parallel pytest at a time: a `-n 4` run needs about 4 to 7 GB of RAM, and each `kicad-cli` may take up to 1 GB. A `-n 4` run counts as one run for the agents' load limit while a batch gate runs; its workers are not counted separately.
+- **Never `-n 8`:** no gain on this machine (the cores are shared). Only one test run at a time (P6): a `-n 4` run needs about 4 to 7 GB of RAM, and each `kicad-cli` may take up to 1 GB.
 - **`--dist loadfile` for files with a module or session fixture that is expensive to build.** `--dist load` sends tests of one file to different workers and each worker rebuilds the fixture. Checked with `-n 4 --dist load`: `tests/test_rung1_layout.py` (its `flow_result`) and `tests/test_raw_geometry.py` (its `demo_board`) both pass (90 passed), but the fixture may be built again on a second worker (the trial saw about 95 s each time), so `--dist loadfile` avoids that at the cost of using fewer workers (measured for these two files together: 154 s with `--dist load`, 177 s with `--dist loadfile`, so the choice is a trade-off, not a rule). Any other file with a `scope="module"` or `scope="session"` fixture that runs `kicad-cli` or a router is a loadfile candidate too.
 - **The flags go on the command line, never into `addopts`:** `EXPECTED_PYTEST_CONFIG` in `scripts/batch_gate.py` forbids `addopts`. The batch gate passes `-n 4 --dist load` on its command line by default (`--workers 4`, issue 159).
 - **A test must not put text that UTF-8 cannot encode (a lone surrogate) into a warning or output:** a worker cannot send it, and the whole session aborts with an `INTERNALERROR`. The one such test, `test_a_write_that_cannot_be_encoded_leaves_the_schematic_byte_identical`, drops the `kicad_tools` warning with a `filterwarnings` mark.
@@ -182,13 +182,13 @@ Targeted runs may use pytest-xdist (a `dev` extra, build ticket 152, stage 1 of 
   awk '{split($1,a,/[T:]/); t=a[2]*3600+a[3]*60+a[4]; id=$0; sub(/^[^ ]+ [^ ]+ /,"",id); if($2=="START")s[id]=t; else print t-s[id], id}' <run>.times*.out | sort -rn | head -20
   ```
 - **Start failures.** Every start failure prints exactly one `BATCH GATE <sha7|unknown>: RED (...)` line and exits 1: a git failure (`could not read the tree at the start: ...`), a script below the top of its git tree, no shared interpreter, a log directory or log file that cannot be created, and a `pyproject.toml`, known-red or known-skips file that exists but cannot be read (build ticket 88).
-- **Use `python -m pytest`.** Since build ticket 33 the `pytest` console script collects too (`pythonpath = ["."]` in `pyproject.toml` puts the repo root on `sys.path` for the `from tests. ...` imports), but the documented commands stay on `python -m pytest`, which names the interpreter it runs.
-- **In a worktree, test the worktree's own code.** The shared `.venv`'s editable install imports the main checkout's `src`. Run from the worktree root with the shared interpreter by absolute path, `<main checkout>/.venv/Scripts/python.exe`, and `PYTHONPATH=<worktree>/src`. The result counts only if `boardproof.__file__` lies inside the worktree **and** pytest's `rootdir:` line names the worktree:
+- **Use `python -m pytest`, never the `pytest` executable (`pytest.exe`)** (CLAUDE.md P6): it names the interpreter it runs. The executable collects too since build ticket 33 (`pythonpath = ["."]` in `pyproject.toml` puts the repo root on `sys.path` for the `from tests. ...` imports), so the rule is about the interpreter, not about collection.
+- **In a worktree, test the worktree's own code.** The shared `.venv`'s editable install imports the main checkout's `src`. Run from the worktree root with the shared interpreter by absolute path, `<python>` below: `<main checkout>/.venv/bin/python` (Windows: `<main checkout>/.venv/Scripts/python.exe`), and `PYTHONPATH=<worktree>/src`. The result counts only if `boardproof.__file__` lies inside the worktree **and** pytest's `rootdir:` line names the worktree:
 
   ```
   cd <worktree>
-  PYTHONPATH=<worktree>/src <main checkout>/.venv/Scripts/python.exe -c "import boardproof; print(boardproof.__file__)"
-  KICAD_DEMOS_REQUIRED=1 KICAD_ROUTING_TOOLS_REQUIRED=1 PYTHONPATH=<worktree>/src <main checkout>/.venv/Scripts/python.exe -m pytest -m "not network"
+  PYTHONPATH=<worktree>/src <python> -c "import boardproof; print(boardproof.__file__)"
+  KICAD_DEMOS_REQUIRED=1 KICAD_ROUTING_TOOLS_REQUIRED=1 PYTHONPATH=<worktree>/src <python> -m pytest -m "not network"
   ```
 - **Known reds** are only the entries of `scripts/known-red.txt`, matched by test id. Adding one needs its own ticket and an adversarial review. Any other failure blocks the merge or commit.
 

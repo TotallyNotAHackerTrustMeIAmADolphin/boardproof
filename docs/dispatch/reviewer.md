@@ -14,21 +14,21 @@ plugin's `playbook:reviewer` where they differ (the review tree, the runs).
   If `git worktree add` fails, report it to the coordinator, or use a `git init` copy with `git add -A`
   and a committed baseline, labelled as such in your report; never silently an export without `.git`.
   Use your own directory name; the other worktrees belong to other agents.
-- Run tests with the shared interpreter and `PYTHONPATH=<review worktree>/src`, from the review
-  worktree root, without `-q`, as small separate runs (each aimed at under about 20 minutes) in the
-  background (`run_in_background`) with their own log outside the worktree, waiting for the
-  completion notification (no sleep loops), each printing its own summary line. Trust a result only
-  if `boardproof.__file__` lies inside the review worktree and pytest's `rootdir:` line names it. No
-  new virtual environment.
-- Run the ticket's targeted tests, `tests/test_ratchets.py`, and the linter on the whole tree with
-  the shared interpreter, which has the pinned ruff:
-  `"<main checkout>/.venv/Scripts/python.exe" <review worktree>/scripts/lint_gate.py`
-  (the gate runs `<that interpreter> -m ruff`, or `$RUFF` when set).
+- Run the targeted tests (CLAUDE.md P6) from the review worktree root with the shared interpreter and
+  `PYTHONPATH=<review worktree>/src`, without `-q`. Run tests in the foreground as small
+  separate runs with `-n 4`, each aimed at under 4 minutes and ending with its own summary line;
+  one test run at a time per machine or container, a running batch gate included: agents take turns
+  with the lock command the dispatch names, and on a busy lock do other work and try again; never end
+  a turn or idle on a background test run, except an ordered batch gate.
+  Trust a result only if `boardproof.__file__` lies inside the review worktree and pytest's
+  `rootdir:` line names it. No new virtual environment.
+- The linter covers the whole tree and needs the shared interpreter, which has the pinned ruff:
+  `"<main checkout>/.venv/bin/python" <review worktree>/scripts/lint_gate.py` (Windows:
+  `<main checkout>/.venv/Scripts/python.exe`; the gate runs `<that interpreter> -m ruff`, or `$RUFF` when set).
 - Judge the sha you were given. If `main` moved since, that is not a finding unless it conflicts.
 - A delta review: the builder merged `main` before hand-back, so limit the delta to the ticket's own
   paths (`git diff <reviewed> <head> -- <ticket paths>`, or the commits since the reviewed sha authored
   for the ticket). Report a merge conflict; never resolve it.
-- While a batch gate runs, start no more than 2 other runs (CLAUDE.md P11's timing basis assumes few).
 - Never kill a process you did not start; if a foreign process blocks you (lock, port), report it to
   the coordinator. Log paths and patches live outside every worktree.
 
@@ -44,8 +44,7 @@ plugin's `playbook:reviewer` where they differ (the review tree, the runs).
 **Adversarial work**
 - Mutation tests, in your review worktree only: break the key line, a test must go red; restore with
   `git checkout -- .` after each. Never mutate a worktree while a batch gate runs on it.
-  Never mutate while ANY run on that worktree is in progress; restore only after its completion
-  notification.
+  Never mutate while ANY run on that worktree is in progress; restore only after it has ended.
   A guard test that stays green with the guard removed is a finding.
 - Fail-open checklist (incident 3 in `docs/HISTORY.md`; the sheet-tool list is `docs/dispatch/fail-open-checklist.md`): unknown, absent, unparsed or unreachable must mean
   incomplete or refused, never pass. Read every mock and fake for what it hides.
@@ -63,6 +62,5 @@ Remove your review worktree (`git worktree remove --force <path>`), then report 
 FOLLOW-UP by `docs/dispatch/review-rules.md`, "What a finding blocks", plus severity, file:line and a reproduction
 (ideally phrased as the failing test that should exist); then CLEAN or NOT CLEAN, and the full
 head sha you reviewed. CLEAN means no BLOCKS finding. A delta review judges the delta and the
-findings it answers. The coordinator merges only that sha, after running every test file that replaces a function
-whose signature the ticket changed (`docs/dispatch/builder.md`, Tests), and records your verdict and review
-text as a comment on the ticket's issue (reviewed sha, verdict, the BLOCKS and FOLLOW-UP lists).
+findings it answers. The coordinator merges only that sha after the targeted tests. The session that owns the ticket posts
+your verdict and review text as a comment on the ticket's issue (reviewed sha, verdict, the BLOCKS and FOLLOW-UP lists).

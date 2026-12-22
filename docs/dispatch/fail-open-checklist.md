@@ -64,12 +64,8 @@ the builder guessed.
 per input is replaced by refusing everything not proven (this section extends the rule in
 `docs/dispatch/review-rules.md`, "What a finding blocks"; build ticket 67, round 3).
 
-
-Load: targeted runs raise the machine load, and the batch gate's timing basis (CLAUDE.md P11)
-assumes few other runs. While a gate runs, start no more than 2 other runs.
-
 The dispatch templates are `docs/dispatch/briefs/builder.md` and `docs/dispatch/briefs/reviewer.md`;
-the coordinator pastes and fills them in. The rule for the reviewer's worktree is in
+whoever dispatches the agent pastes and fills them in. The rule for the reviewer's worktree is in
 `docs/dispatch/reviewer.md` and repeated word for word in the reviewer template.
 `tests/test_playbook_briefs.py` checks that the templates exist and carry these items and the
 hand-back rules.

@@ -30,11 +30,13 @@ The helper `scripts/issues.py` refuses a text that `scripts/check_publishable.py
 
 - **Answer**: when the work is done, the builder posts one comment: the reproduction, the changes
   per acceptance item, the test counts with the evidence line (`boardproof.__file__` inside the
-  worktree and pytest's `rootdir:`), the decisions with the default taken, the batch-gate verdict.
+  worktree and pytest's `rootdir:`), the decisions with the default taken, the batch-gate verdict when a gate ran.
   A gate that went RED and was fixed gets a new comment, not an edit of the old one.
-- **Review verdict**: after each adversarial review, the coordinator posts the reviewed (full) sha,
+- **Review verdict**: after each adversarial review, the session that owns the ticket posts its
+  reviewer's verdict on the issue: the reviewed (full) sha,
   the verdict (CLEAN or NOT CLEAN), the BLOCKS findings and the FOLLOW-UP findings, and the number
-  of the delta round. The coordinator merges only the sha named in a CLEAN verdict.
+  of the delta round. The coordinator checks that comment before the merge and merges only
+  the sha named in a CLEAN verdict.
 - **Follow-ups** that are pure fixes are fixed in the same ticket before the merge; a new issue is opened only for new knowledge (a bug in code the ticket did not touch, a measured fact, a design or scope question, a feature request).
 
 ## What does not change

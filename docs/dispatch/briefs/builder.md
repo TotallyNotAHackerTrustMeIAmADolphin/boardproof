@@ -7,7 +7,9 @@ page repeats the ones named below word for word and adds the checklist and the t
 `docs/dispatch/fail-open-checklist.md`.
 
 **Fill in:** ticket `<TICKET>`; branch `ticket-<TICKET>`; worktree `<WORKTREE>`; acceptance text:
-`python scripts/issues.py show <TICKET>`; merge instruction: `<MERGE INSTRUCTION>` (default: merge
+`python scripts/issues.py show <TICKET>`; lock command for test runs (CLAUDE.md P6): `<LOCK COMMAND>`
+(`none` when no other agent runs tests on this machine or container);
+merge instruction: `<MERGE INSTRUCTION>` (default: merge
 local `main` into the ticket branch as below, never into `main`; push only `ticket-<TICKET>` (CLAUDE.md P12)).
 
 ## Work
@@ -53,14 +55,12 @@ a special case.
 
 ## Test runs
 
-- Targeted runs follow the coordinator proposal of 2026-11-05, confirmed by the owner on 2026-11-05 in issue 148 (the foreground limit is 10 minutes and a run killed by it prints no summary line).
-- Run tests as SMALL SEPARATE runs (each aimed at under about 20 minutes), in the background (`run_in_background`) with their own log, waiting for the completion notification (no sleep loops), each printing its own summary line. A run killed by a timeout prints none.
+- Run the targeted tests (CLAUDE.md P6).
+- Run tests in the foreground as small separate runs with `-n 4`, each aimed at under 4 minutes and ending with its own summary line; one test run at a time per machine or container, a running batch gate included: agents take turns with the lock command the dispatch names, and on a busy lock do other work and try again; never end a turn or idle on a background test run, except an ordered batch gate. A run killed by a timeout prints no summary line and is no result: split it.
 - Use `PYTHONPATH=<WORKTREE>/src`, the shared interpreter by absolute path, `KICAD_ROUTING_TOOLS_PATH`
   as the dispatch says. A result counts only if `boardproof.__file__` lies inside the worktree and pytest's `rootdir:` line names it; report both.
 - Test in the worktree itself: a `git archive` export has no `.git` and fails
   `test_docs_layout` and `test_skills_tracked`.
-- While a batch gate runs, start no more than 2 other runs (the gate's timing basis, CLAUDE.md P11, assumes few).
-- Run `scripts/lint_gate.py` on the whole tree with the shared interpreter.
 - The full suite and the batch gate keep their own rules (builder definition, Tests); neither runs per ticket (owner rule of 2026-12-07).
 
 ## Hand-back
@@ -80,6 +80,5 @@ implementation `input_prep.py`, later the shared helper of build ticket 22); the
 before replace, `write_not_verified`) and the drift guard (`drift_detected`, `file_open_in_kicad`)
 once built (docs/ARCHITECTURE.md decisions 4 and 12); every mutation through the write layer
 (decision 1; until build ticket 42 lands, its interim rule); the `ToolsetBuilder` and
-`SourcingProvider` contracts where relevant; targeted tests in small separate background runs, no batch gate unless the prompt orders one
-(owner rule of 2026-12-07; `docs/dispatch/builder.md`, Tests, which with CLAUDE.md
-overrides the generic A1 and sub-agent template); one genuine line of encouragement.
+`SourcingProvider` contracts where relevant; targeted tests in short foreground runs, no batch gate unless the prompt orders one
+(`docs/dispatch/builder.md`, Tests); one genuine line of encouragement.
