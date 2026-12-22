@@ -2964,3 +2964,26 @@ kind = "write_bytes"
 count = 2
 use = "fixture"
 note = "issue 530: a read-only or private test-local project file (.kicad_dru or a library table) written as the case under test; the tool or write layer under test is run on it as uid 1000."
+
+[[test_kicad_write]]
+file = "test_default_class_nets.py"
+function = "test_a_track_width_rule_of_the_rules_file_is_reported_on_the_finding"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "Issue 539: a test-local .kicad_dru under tmp_path (the tolerated exception of P2) beside a hand-made board. The write layer has no .kicad_dru kind."
+
+[[test_kicad_write]]
+file = "test_default_class_nets.py"
+function = "test_an_unreadable_rules_file_is_incomplete"
+kind = "write_bytes"
+count = 1
+use = "fixture"
+note = "Issue 539: a test-local .kicad_dru under tmp_path (the tolerated exception of P2) beside a hand-made board. The write layer has no .kicad_dru kind."
+
+[[test_kicad_fault_call]]
+file = "test_default_class_nets.py"
+function = "test_an_unreadable_or_classless_project_is_incomplete"
+kind = "rewrite_bytes"
+code = '''faults.rewrite_bytes(pcb.with_suffix(".kicad_pro"), lambda _: content.encode())'''
+note = "Issue 539: a broken or classless project file under tmp_path, which no writer would produce: the check must be incomplete."
