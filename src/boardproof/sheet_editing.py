@@ -1229,7 +1229,7 @@ def _run_crossings(sheet: Sheet) -> dict[tuple[str, tuple[float, float]], str]:
 def _fresh_crossings(before: dict, after: dict, sheet: Sheet, stubs: set[str]) -> list[tuple[str, tuple[float, float]]]:
     """The crossings the move created. One kind is excused: a stub drawn from an old pin position to the moved pin lies on
     its own old wire when the move runs along that wire (a straight stub of the same net: both wires share the old pin end).
-    Two stubs never excuse each other: two moved items that shared a point would leave one's pin on the other's stub (issue 531)."""
+    Two stubs never excuse each other: two moved items that shared a point could leave one's pin on the other's stub (issue 531)."""
     by_uuid = {_uuid(w): _wire_ends(w) for w in sheet.wires}
 
     def joined(u: str, v: str) -> bool:
@@ -1383,7 +1383,7 @@ def move_pipeline(kind: str, planner, path: str, root_sch: str | None, *, move_w
             raise SheetAuthoringError(
                 "drag_crosses_connection", f"the move would leave {len(fresh)} wire(s) over a pin, no-connect marker, junction, sheet pin or wire end that is not theirs, "
                 f"or a pin on the body of a wire (first: wire {fresh[0][0]} over {_round_pt(*fresh[0][1])}); kicad-cli does not connect a pin or a wire end to the middle "
-                "of a wire, so the drawing would look connected and not be; nothing was written. Move to a free spot, move the other item first, "
+                "of a wire, so the drawing could look connected where it is not, or draw wires over each other; nothing was written. Move to a free spot, move the other item first, "
                 "or use another wire_mode.",
                 crossings=[{"wire": u, "point": _round_pt(*p)} for u, p in fresh[:MAX_LISTED]])
         outcome.report = {

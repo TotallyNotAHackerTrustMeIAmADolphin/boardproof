@@ -328,6 +328,24 @@ def test_stub_mode_two_symbols_sharing_a_pin_point_moved_apart_along_y_are_refus
     assert _bytes(sheet) == before
 
 
+def test_stub_mode_two_symbols_sharing_a_pin_point_moved_outward_along_y_is_ok(sheet):
+    _wire_at_shared_point(sheet)
+    before = _nets(sheet)
+    result = _stub_pair(sheet, [0, -2.54], [0, 2.54])
+    assert result["ok"] is True and result["written"] is True and result["connectivity"]["changed"] is False, result
+    assert _nets(sheet) == before
+
+
+def test_stub_mode_two_symbols_moved_the_same_way_along_the_shared_wire_are_refused(sheet):
+    """Their stubs would lie on each other: the reason says so and nothing is written."""
+    _wire_at_shared_point(sheet)
+    before = _bytes(sheet)
+    result = _stub_pair(sheet, [-2.54, 0], [-5.08, 0])
+    assert result["ok"] is False and result["code"] == "drag_crosses_connection", result
+    assert "draw wires over each other" in result["error"], result
+    assert _bytes(sheet) == before
+
+
 def test_a_half_turn_of_a_two_pin_part_wired_on_both_sides_is_refused_as_a_crossing(sheet):
     """The pins swap places over their wires: each wire would be dragged across the body onto the other pin's old place."""
     _wire_up_r3(sheet)
