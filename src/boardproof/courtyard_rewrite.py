@@ -10,14 +10,16 @@ board-absolute, so a copy's box comes from the library footprint, never from the
 A footprint is refused (listed, nothing written for it) when it is not in the library, its courtyard already
 encloses every pad, it cannot be measured, or a placed copy sits on the back side (a flipped copy stores mirrored
 graphics; that case is not proven, so it is refused whole), or a library pad has a form the measurement is not
-proven to read (``_unread_pad_form``, a list of the accepted forms). The new revision is built through
+proven to read (``_unread_pad_form``, a list of the accepted forms), or KiCad reads the library file differently
+from its text. The new revision is built through
 ``checkpoint.build_revision``; the self-check reloads the saved files and demands that the library footprints and
 the copies changed only in their courtyard items, that every other node and file is unchanged, and that each
 rewritten footprint now encloses its pads (``list_adopted``'s own check) and each copy's courtyard encloses the
 library box. A mismatch is ``write_not_verified`` and the source project is untouched.
 
 A copy can be out of date with its library file, so the library box need not enclose the copy's own pads
-(issue 533). After the write every copy is measured against its own pads; if one is still short, or cannot be
+(issue 533). After the write every copy is measured against its own pads, on KiCad's own re-save of a scratch
+copy of the board (never on the file's text: KiCad takes the last of a repeated token and reads alias forms); if one is still short, or cannot be
 measured, the revision is kept (only courtyards changed, verified) but the result is
 ``rewritten_copies_still_short`` with ``ok: false``, never ``rewritten``.
 
@@ -27,11 +29,14 @@ Test seam ``_clock`` only; the tool layer exposes no seam.
 from __future__ import annotations
 
 import hashlib
+import secrets
+import shutil
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, footprint_courtyard, sheet_tree, write_layer
+from boardproof import checkpoint, footprint_courtyard, kicad_cli, sheet_tree, write_layer
 from boardproof.raw_geometry import RawGeometryError
 
 _clock = time.time  # replaced in tests
@@ -48,10 +53,12 @@ REWRITE_SENTENCE = (
     "project_parts:<name> are rewritten. A footprint that is not in the library, already encloses its pads, cannot be measured, "
     "has a copy on the back side or in a group, or has a copy under another library prefix is refused and listed "
     "with the reason, as is one with a pad form the measurement does not prove (for example a drill offset, a trapezoid "
-    "delta, a padstack, an arc in a custom polygon or a round pad with unequal sizes). "
+    "delta, a padstack, an arc in a custom polygon or a round pad with unequal sizes), and one KiCad reads differently "
+    "from its file text (a repeated or alias token). "
     "The confirm reloads the written files, checks that nothing but the courtyards changed and that every rewritten "
-    "library footprint now encloses its pads. It then measures each placed copy against that copy's own pads: a copy "
-    "that is out of date with the library can still be short."
+    "library footprint now encloses its pads. It then measures each placed copy against that copy's own pads, as KiCad "
+    "reads them (its re-save of a scratch copy of the board): a copy that is out of date with the library can still be "
+    "short."
 )
 
 
@@ -74,40 +81,24 @@ def _stripped(node: Any) -> str:
     return write_layer.serialise(copy, compact=True)
 
 
-# What ``_unread_pad_form`` accepts. A list of the proven forms, never of the bad ones: a new or odd token is unmeasured.
+# What KiCad writes and ``footprint_courtyard`` measures. A list of the proven forms, never of the bad ones. It is
+# applied to KiCad's own re-save (``_library_as_kicad_reads``, ``_board_as_kicad_reads``), never to the file's text.
 _PAD_TOKENS = frozenset((
     "at size drill property layers remove_unused_layers keep_end_layers zone_layer_connections roundrect_rratio chamfer_ratio "
     "chamfer rect_delta net pinfunction pintype die_length die_delay solder_mask_margin solder_paste_margin "
     "solder_paste_margin_ratio clearance zone_connect thermal_width thermal_bridge_width thermal_bridge_angle thermal_gap "
     "options primitives teardrops tenting covering plugging filling capping front_post_machining back_post_machining "
-    "backdrill tertiary_drill uuid tstamp locked"
+    "backdrill tertiary_drill uuid locked"
 ).split())
 _PAD_SHAPES = frozenset(("rect", "oval", "roundrect", "trapezoid", "circle", "custom"))
 _PRIMITIVES = frozenset(("gr_line", "gr_rect", "gr_circle", "gr_arc", "gr_poly", "gr_curve", "gr_bezier"))
-_PRIMITIVE_TOKENS = frozenset(("start", "end", "center", "mid", "pts", "width", "stroke", "fill"))
-# Inside these pad tokens only these names, each once: KiCad takes the last of a repeat, the measurement reads the first.
-_INNER_TOKENS = {"drill": frozenset(("offset",)), "options": frozenset(("clearance", "anchor")), "stroke": frozenset(("width", "type", "color"))}
-
-
-def _inner_problem(node: Any) -> str | None:
-    """The first ``drill``, ``options`` or ``stroke`` at or under ``node`` with a repeated or unknown name, or None."""
-    if (allowed := _INNER_TOKENS.get(node.name)) is not None:
-        inner = [c.name for c in node.children if not c.is_atom]
-        if set(inner) - allowed or len(set(inner)) != len(inner):
-            return f"a {node.name} with a repeated or unknown token"
-    return next((what for c in node.children if not c.is_atom if (what := _inner_problem(c))), None)
+_PRIMITIVE_TOKENS = frozenset(("start", "end", "center", "mid", "pts", "width", "fill"))
 
 
 def _unread_form(pad: Any) -> str | None:
     """The first form of this pad whose copper ``footprint_courtyard`` is not proven to measure, or None."""
-    tokens = [c for c in pad.children if not c.is_atom]
-    names = [c.name for c in tokens]
-    if unknown := sorted(set(names) - _PAD_TOKENS):
+    if unknown := sorted({c.name for c in pad.children if not c.is_atom} - _PAD_TOKENS):
         return f"a {unknown[0]}"
-    if any(names.count(n) > 1 for n in ("at", "size", "drill", "rect_delta", "options", "primitives")):
-        return "a repeated token"
-    if what := _inner_problem(pad):
-        return what
     atoms = [str(c.value) for c in pad.children if c.is_atom]
     shape = atoms[2] if len(atoms) > 2 else ""
     if shape not in _PAD_SHAPES:
@@ -125,8 +116,7 @@ def _unread_form(pad: Any) -> str | None:
         return "a round shape with unequal sizes"  # KiCad draws the diameter size x
     primitives = pad.find("primitives")
     for prim in [] if primitives is None or shape != "custom" else [c for c in primitives.children if not c.is_atom]:
-        inner = [c.name for c in prim.children if not c.is_atom]
-        if prim.name not in _PRIMITIVES or set(inner) - _PRIMITIVE_TOKENS or len(set(inner)) != len(inner):
+        if prim.name not in _PRIMITIVES or {c.name for c in prim.children if not c.is_atom} - _PRIMITIVE_TOKENS:
             return f"a custom primitive {prim.name} with an unproven form"
         pts = prim.find("pts")
         if pts is not None and any(c.is_atom or c.name != "xy" for c in pts.children):
@@ -140,6 +130,49 @@ def _unread_pad_form(node: Any) -> str | None:
         if what := _unread_form(pad):
             return f"pad {pad.get_string(0) or '(unnumbered)'} has {what}: its copper is not measured"
     return None
+
+
+def _library_as_kicad_reads(file: Path) -> Any:
+    """The footprint as KiCad re-saves it, from a scratch copy (not ``write_layer``'s parse check, which skips a
+    file it has already seen and then rewrites nothing). KiCad takes the last of a repeated token and
+    reads alias forms (``stroke`` for ``width``), so only its own output says what it reads."""
+    with tempfile.TemporaryDirectory(prefix="boardproof_courtyard_") as tmp:
+        scratch = Path(tmp) / "read.pretty"
+        scratch.mkdir()
+        shutil.copyfile(file, scratch / file.name)
+        kicad_cli.upgrade_footprint_library(scratch)
+        return write_layer.load(scratch / file.name)
+
+
+def _board_as_kicad_reads(board: Any, indexes: list[int]) -> dict[int, Any]:
+    """``{index in board.children: that footprint as KiCad re-saves it}``, from a scratch copy of ``board`` (which
+    this call tags in memory: KiCad reorders footprints and may renumber uuids). A lost tag is simply absent."""
+    tag = f"boardproof_tag_{secrets.token_hex(4)}"
+    for index in indexes:
+        board.children[index].append(write_layer.SExp.list(
+            "property", write_layer.string(tag), write_layer.string(str(index)),
+            write_layer.SExp.list("at", write_layer.number(0), write_layer.number(0), write_layer.number(0)),
+            write_layer.SExp.list("layer", write_layer.string("F.Fab")), write_layer.SExp.list("hide", write_layer.symbol("yes")),
+        ))  # fmt: skip
+    with tempfile.TemporaryDirectory(prefix="boardproof_courtyard_") as tmp:
+        scratch = Path(tmp) / "read.kicad_pcb"
+        write_layer.save(board, scratch)
+        kicad_cli.upgrade_board(scratch)
+        out: dict[int, Any] = {}
+        for node in write_layer.load(scratch).children:
+            if not node.is_atom and node.name in _BOARD_FP:
+                for prop in node.find_all("property"):
+                    if prop.get_string(0) == tag:
+                        out[int(prop.get_string(1))] = node
+        return out
+
+
+def _read_the_same(a: dict, b: dict) -> bool:
+    """Two ``footprint_courtyard.check`` results with the same boxes and uncovered pads (KiCad rounds to 1 nm)."""
+    def same(x: Any, y: Any) -> bool:
+        return (x is None) == (y is None) and (x is None or all(abs(i - j) < 1e-5 for i, j in zip(x, y, strict=True)))
+
+    return a["uncovered_pads"] == b["uncovered_pads"] and all(same(a[k], b[k]) for k in ("courtyard_box", "pads_box"))
 
 
 def _names_problem(names: Any) -> str | None:
@@ -178,9 +211,12 @@ def _plan(pcb: Path, names: list[str], library_name: str, library_dir: str, marg
             refused.append({"footprint": name, "reason": f"{file.name} is not in {base.name}"})
             continue
         try:
-            lib_root = write_layer.load(file)
-            unread = _unread_pad_form(lib_root)
-            fit = footprint_courtyard.check(lib_root, margin)
+            text_fit = footprint_courtyard.check(write_layer.load(file), margin)
+            read = _library_as_kicad_reads(file)
+            unread = _unread_pad_form(read)
+            fit = footprint_courtyard.check(read, margin)
+            if not unread and not _read_the_same(text_fit, fit):
+                unread = "KiCad reads its pads or courtyard differently from its text (a repeated or alias token)"
         except Exception as exc:  # noqa: BLE001 - unmeasurable is refused, never counted clean
             refused.append({"footprint": name, "reason": f"the footprint cannot be measured: {exc}"})
             continue
@@ -289,15 +325,19 @@ def _write(src: Path, entry: dict, tmp: Path) -> dict:
     return {"pcb": pcb, "base": base, "done": done, "before_board": before_board, "before_stripped": before_stripped, "library": entry["lib"]}
 
 
-def _measure_copy(node: Any, short: list[dict], unmeasured: list[dict]) -> None:
-    """Does this written copy's courtyard enclose its own pads? Lists it when not, or when that cannot be told."""
+def _measure_copy(node: Any, read: Any, why_unread: str, short: list[dict], unmeasured: list[dict]) -> None:
+    """Does this written copy's courtyard enclose its own pads, as KiCad reads it (``read``, its re-save)? Lists
+    it when not, or when that cannot be told. ``node`` is the written copy, for its name and uuid."""
     uuid = node.find("uuid")
     row = {"reference": _reference(node), "uuid": str(uuid.values[0]) if uuid is not None else None, "footprint": _fp_name(node)}
     try:
-        at = node.find("at")
-        turn = float(at.values[2]) if len(at.values) > 2 else 0.0  # a placed pad angle is board-absolute
-        reason = _unread_pad_form(node)
-        fit = None if reason else footprint_courtyard.check(node, rotation=turn)
+        if read is None:
+            reason, fit = why_unread, None
+        else:
+            at = read.find("at")
+            turn = float(at.values[2]) if len(at.values) > 2 else 0.0  # a placed pad angle is board-absolute
+            reason = _unread_pad_form(read)
+            fit = None if reason else footprint_courtyard.check(read, rotation=turn)
     except Exception as exc:  # noqa: BLE001 - unmeasurable is listed, never counted enclosed
         reason, fit = str(exc), None
     if fit is None:
@@ -316,8 +356,7 @@ def _verify(tmp: Path, state: dict) -> dict:
         ) from exc
     after_board = [write_layer.serialise(n, compact=True) for n in fresh.children]
     bad: list[dict] = []
-    short: list[dict] = []
-    unmeasured: list[dict] = []
+    copies: list[int] = []
     if len(after_board) != len(state["before_board"]):
         bad.append(checkpoint.mismatch(pcb.name, "top-level nodes", len(state["before_board"]), len(after_board)))
     rewritten = {f"{state['library']}:{d['footprint']}": d["box"] for d in state["done"]}
@@ -330,7 +369,7 @@ def _verify(tmp: Path, state: dict) -> dict:
             want = rewritten[_fp_name(node)]
             if court is None or any(a > b + 1e-6 for a, b in zip(court[:2], want[:2], strict=True)) or any(a < b - 1e-6 for a, b in zip(court[2:], want[2:], strict=True)):
                 bad.append(checkpoint.mismatch(pcb.name, f"{_fp_name(node)} {_reference(node)} courtyard", f">= {want}", court))
-            _measure_copy(node, short, unmeasured)
+            copies.append(index)
         elif old != new:
             bad.append(checkpoint.mismatch(pcb.name, f"top-level node {index}", "unchanged", "changed"))
     for d in state["done"]:
@@ -349,6 +388,16 @@ def _verify(tmp: Path, state: dict) -> dict:
         raise checkpoint.NotVerified(
             f"CRITICAL: {len(bad)} difference(s) between the intended rewrite and the saved files (first: {bad[0]['item']}); nothing is written", bad
         )
+    short: list[dict] = []
+    unmeasured: list[dict] = []
+    reads, why = {}, "KiCad's re-save lost this footprint"
+    if copies:
+        try:
+            reads = _board_as_kicad_reads(write_layer.load(pcb), copies)
+        except Exception as exc:  # noqa: BLE001 - what KiCad reads is unknown: unmeasured, never enclosed
+            why = f"KiCad could not re-save the board to measure it: {exc}"
+    for index in copies:
+        _measure_copy(fresh.children[index], reads.get(index), why, short, unmeasured)
     return {"footprints_rewritten": [d["footprint"] for d in state["done"]], "short_copies": short, "unmeasured_copies": unmeasured}
 
 

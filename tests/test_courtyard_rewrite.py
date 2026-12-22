@@ -9,7 +9,7 @@ from kicad_tools.schema import PCB
 
 from boardproof import courtyard_rewrite as cr
 from boardproof import footprint_courtyard as fc
-from boardproof import usage_log, write_layer
+from boardproof import kicad_cli, usage_log, write_layer
 
 from tests.test_courtyard_hull import c1206
 
@@ -370,16 +370,33 @@ def test_a_zero_offset_and_a_zero_rect_delta_are_measured(tmp_path: Path) -> Non
     assert _propose(board, tmp_path)["rewrite"][0]["footprint"] == "C_1206"
 
 
-def test_a_copy_that_cannot_be_measured_is_listed_not_passed(tmp_path: Path) -> None:
+def _boom(*args, **kwargs):
+    raise kicad_cli.KicadCliError("boom")
+
+
+@pytest.mark.parametrize("how, reason", [(_boom, "could not re-save"), (lambda path: None, "")])
+def test_copies_kicad_could_not_read_back_are_unmeasured(tmp_path: Path, monkeypatch, how, reason: str) -> None:
     board = make_project(tmp_path)
-    root = write_layer.load(board)
-    c1 = next(n for n in root.children if not n.is_atom and n.name == "footprint" and _ref(n) == "C1")
-    pad = c1.find_all("pad")[0]
-    pad.children.remove(pad.find("size"))
-    write_layer.save(root, board)
-    result = cr.confirm_courtyard_rewrite(board, _propose(board, tmp_path)["revision_token"])
+    token = _propose(board, tmp_path)["revision_token"]
+    if not reason:  # the re-save loses the tags: drop the property names KiCad was given
+        def how(path):
+            root = write_layer.load(path)
+            for node in root.children:
+                if not node.is_atom and node.name == "footprint":
+                    node.children[:] = [c for c in node.children if c.is_atom or c.name != "property" or not c.get_string(0).startswith("boardproof_tag")]
+            write_layer.save(root, path)
+        reason = "lost"
+    monkeypatch.setattr(kicad_cli, "upgrade_board", how)
+    result = cr.confirm_courtyard_rewrite(board, token)
     assert result["status"] == "rewritten_copies_still_short", result
-    assert [c["reference"] for c in result["unmeasured_copies"]] == ["C1"] and result["short_copies"] == []
+    assert [(c["reference"], reason in c["reason"]) for c in result["unmeasured_copies"]] == [("C1", True), ("C2", True)]
+
+
+def test_a_library_footprint_kicad_could_not_read_back_is_refused(tmp_path: Path, monkeypatch) -> None:
+    board = make_project(tmp_path)
+    monkeypatch.setattr(kicad_cli, "upgrade_footprint_library", _boom)
+    found = cr.propose_courtyard_rewrite(board, ["C_1206"], output_dir=tmp_path / "out")
+    assert found["status"] == "nothing_to_do" and "cannot be measured" in found["refused"][0]["reason"], found
 
 
 def test_a_turned_copy_is_measured_in_its_own_frame(tmp_path: Path) -> None:
@@ -448,8 +465,7 @@ def _unproven_form(kind: str, node) -> None:
         _custom_pad(node, sexp("gr_line", _pt("start", 0, 0), _pt("end", 0, 0.5), stroke))
 
 
-UNPROVEN = ["arc in a polygon", "unequal circle", "unequal circle anchor", "unknown primitive token", "repeated size",
-            "repeated drill offset", "repeated anchor", "repeated stroke width"]
+UNPROVEN = ["arc in a polygon", "unequal circle", "unequal circle anchor", "repeated drill offset", "repeated anchor"]
 
 
 @pytest.mark.parametrize("kind", UNPROVEN)
@@ -465,7 +481,7 @@ def test_an_unproven_copy_pad_is_unmeasured_and_said_to_be_not_proven(tmp_path: 
     assert "not every placed copy is proven" in result["reason"] and "out of date" not in result["reason"]
 
 
-@pytest.mark.parametrize("kind", UNPROVEN)
+@pytest.mark.parametrize("kind", [*UNPROVEN, "repeated size", "repeated stroke width"])
 def test_an_unproven_library_pad_refuses_the_footprint(tmp_path: Path, kind: str) -> None:
     board = make_project(tmp_path)
     file = board.parent / "lib" / "project_parts.pretty" / "C_1206.kicad_mod"
@@ -493,9 +509,73 @@ def test_short_copies_are_still_said_to_be_short(tmp_path: Path) -> None:
     assert result["status"] in usage_log.RESULT_WORDS  # not recorded as "other"
 
 
-@pytest.mark.parametrize("kind", ["unknown pad token", "unknown pad shape"])
+@pytest.mark.parametrize("kind", ["unknown pad token", "unknown pad shape", "unknown primitive token"])
 def test_a_form_this_kicad_does_not_write_is_not_proven_either(tmp_path: Path, kind: str) -> None:
     root = write_layer.load(c1206(tmp_path / "C_1206.kicad_mod"))
     assert cr._unread_pad_form(root) is None
     _unproven_form(kind, root)  # not saved: KiCad's parse check refuses it
     assert "not measured" in cr._unread_pad_form(root)
+
+
+# ---- issue 533 delta review 2: a copy is measured as KiCad reads it, not as its text first says
+
+
+def _width_and_stroke(node, *, stroke_last: bool) -> None:
+    """A primitive with both forms; KiCad takes whichever comes last (12 mm when the stroke does)."""
+    sexp, n = write_layer.SExp.list, write_layer.number
+    width = sexp("width", n(0.1))
+    stroke = sexp("stroke", sexp("width", n(12)), sexp("type", write_layer.symbol("solid")))
+    _custom_pad(node, sexp("gr_line", _pt("start", 0, 0), _pt("end", 0, 0.5), *((width, stroke) if stroke_last else (stroke, width))))
+
+
+def _second_at_before_the_pads(node) -> None:
+    """A repeated footprint ``(at)``: KiCad takes the last, so the pads that follow are 90 degrees off the footprint."""
+    at, n = node.find("at"), write_layer.number
+    size = node.find_all("pad")[1].find("size")
+    size.children[0], size.children[1] = n(1.0), n(2.2)  # inside the courtyard as the text first says, outside as read
+    second = write_layer.SExp.list("at", n(float(at.values[0])), n(float(at.values[1])), n(90))
+    node.children.insert(node.children.index(at) + 1, second)
+
+
+@pytest.mark.parametrize("change, short", [
+    (lambda c: _width_and_stroke(c, stroke_last=True), True),
+    (lambda c: _width_and_stroke(c, stroke_last=False), False),
+    (lambda c: _unproven_form("repeated size", c), True),
+    (_second_at_before_the_pads, True),
+], ids=["stroke last", "width last", "repeated size", "repeated footprint at"])
+def test_a_copy_is_measured_as_kicad_reads_it(tmp_path: Path, change, short: bool) -> None:
+    board = make_project(tmp_path)
+    root = write_layer.load(board)
+    change(next(n for n in root.children if not n.is_atom and n.name == "footprint" and _ref(n) == "C1"))
+    write_layer.save(root, board)
+    result = cr.confirm_courtyard_rewrite(board, _propose(board, tmp_path)["revision_token"])
+    assert result["status"] == ("rewritten_copies_still_short" if short else "rewritten"), result
+    assert [c["reference"] for c in result["short_copies"]] == (["C1"] if short else [])
+    assert result["unmeasured_copies"] == []
+
+
+@pytest.mark.parametrize("stroke_last", [True, False])
+def test_a_library_primitive_with_width_and_stroke_refuses_the_footprint(tmp_path: Path, stroke_last: bool) -> None:
+    board = make_project(tmp_path)
+    file = board.parent / "lib" / "project_parts.pretty" / "C_1206.kicad_mod"
+    root = write_layer.load(file)
+    _width_and_stroke(root, stroke_last=stroke_last)
+    write_layer.save(root, file)
+    found = cr.propose_courtyard_rewrite(board, ["C_1206"], output_dir=tmp_path / "out")
+    assert found["status"] == "nothing_to_do" and "differently from its text" in found["refused"][0]["reason"], found
+
+
+def test_a_measurement_that_raises_on_a_copy_is_unmeasured_never_enclosed(tmp_path: Path, monkeypatch) -> None:
+    board = make_project(tmp_path)
+    token = _propose(board, tmp_path)["revision_token"]
+    real = fc.check
+
+    def raising(root, *args, **kwargs):
+        if "rotation" in kwargs:  # only the measurement of a placed copy passes it
+            raise ValueError("cannot read a number")
+        return real(root, *args, **kwargs)
+
+    monkeypatch.setattr(fc, "check", raising)
+    result = cr.confirm_courtyard_rewrite(board, token)
+    assert result["status"] == "rewritten_copies_still_short", result
+    assert [c["reference"] for c in result["unmeasured_copies"]] == ["C1", "C2"]
