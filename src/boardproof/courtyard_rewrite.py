@@ -294,7 +294,7 @@ def propose_courtyard_rewrite(
     if not plan["rewrite"]:
         return {"status": "nothing_to_do", "revision_token": None, "reason": "no listed footprint can be rewritten", **plan}
     try:
-        token = _PENDING.issue(src, {"out_dir": str(out_dir), "names": list(footprints), "lib": library_name, "dir": library_dir, "digest": _digest(plan), "planned": [e["footprint"] for e in plan["rewrite"]]})
+        token = _PENDING.issue(src, {"out_dir": str(out_dir), "lib": library_name, "dir": library_dir, "digest": _digest(plan), "planned": [e["footprint"] for e in plan["rewrite"]]})
     except checkpoint.Refused as exc:
         return {"status": "incomplete", "reason": str(exc)}
     return {
@@ -308,9 +308,10 @@ def propose_courtyard_rewrite(
 
 def _write(src: Path, entry: dict, tmp: Path) -> dict:
     pcb = checkpoint.copy_project(src, tmp, outputs=(Path(entry["out_dir"]).name,), skip_suffixes=(".kicad_net",), max_bytes=_MAX_COPY_BYTES)
-    plan = _plan(pcb, entry["names"], entry["lib"], entry["dir"])  # against the copy: one consistent snapshot
+    # Only the footprints the proposal planned (one refused then, for any reason, stays out), against the copy.
+    plan = _plan(pcb, entry["planned"], entry["lib"], entry["dir"])
     # The project is the one proposed on (claim compared its hash), so a measurement that fails now is the tool's failure.
-    failed = [r for r in plan["refused"] if r.get("measurement_failed") and r["footprint"] in entry["planned"]]
+    failed = [r for r in plan["refused"] if r.get("measurement_failed")]
     if failed:
         raise checkpoint.Failed("incomplete", f"{failed[0]['footprint']}: {failed[0]['reason']} (nothing was changed; try again)")
     if _digest(plan) != entry["digest"]:

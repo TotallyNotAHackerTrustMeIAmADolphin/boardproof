@@ -687,3 +687,32 @@ def test_a_footprint_that_already_failed_to_measure_at_propose_does_not_block_th
     found = _propose(board, tmp_path, ("C_1206", "C_OK"))
     assert [r["footprint"] for r in found["refused"]] == ["C_OK"]
     assert cr.confirm_courtyard_rewrite(board, found["revision_token"])["status"] == "rewritten"
+
+
+def test_a_failure_at_propose_only_leaves_that_footprint_out_of_the_confirm(tmp_path: Path, monkeypatch) -> None:
+    board = make_project(tmp_path)
+    pretty = board.parent / "lib" / "project_parts.pretty"
+    bad = c1206(pretty / "C_BAD.kicad_mod", "C_BAD")  # as short as C_1206: rewritable once it can be measured
+    pcb = PCB.load(board)
+    pcb.add_footprint_from_file(bad, "C3", 20.0, 30.0)
+    write_layer.save_pcb(pcb, board)
+    root = write_layer.load(board)
+    c3 = next(n for n in root.children if not n.is_atom and n.name == "footprint" and _ref(n) == "C3")
+    c3.children[0] = write_layer.string("project_parts:C_BAD")
+    write_layer.save(root, board)
+    real = kicad_cli.upgrade_footprint_library
+
+    def failing_for_one(folder, timeout=None):
+        if (Path(folder) / "C_BAD.kicad_mod").is_file():
+            _boom()
+        return real(folder, timeout)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(kicad_cli, "upgrade_footprint_library", failing_for_one)
+        found = _propose(board, tmp_path, ("C_1206", "C_BAD"))
+    assert [e["footprint"] for e in found["rewrite"]] == ["C_1206"] and [r["footprint"] for r in found["refused"]] == ["C_BAD"]
+    result = cr.confirm_courtyard_rewrite(board, found["revision_token"])  # kicad-cli works again
+    assert result["status"] == "rewritten" and result["footprints_rewritten"] == ["C_1206"], result
+    new = Path(result["output_pcb"])
+    assert (new.parent / "lib" / "project_parts.pretty" / "C_BAD.kicad_mod").read_bytes() == bad.read_bytes()
+    assert write_layer.serialise(_copies(new)["C3"], compact=True) == write_layer.serialise(_copies(board)["C3"], compact=True)
