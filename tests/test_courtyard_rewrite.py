@@ -438,9 +438,18 @@ def _unproven_form(kind: str, node) -> None:
         _custom_pad(node, _poly(xy(0, 0), xy(0.1, 0), xy(0, 0.1), extra=(sexp("radius", n(1)),)))
     elif kind == "repeated size":
         pad.append(sexp("size", n(9), n(9)))
+    elif kind == "repeated drill offset":  # KiCad takes the last one
+        pad.append(sexp("drill", n(0.5), _pt("offset", 0, 0), _pt("offset", -6, 0)))
+    elif kind == "repeated anchor":
+        _custom_pad(node, _poly(xy(0, 0), xy(0.1, 0), xy(0, 0.1)), size=(2.0, 0.5))
+        pad.find("options").append(sexp("anchor", sym("circle")))
+    elif kind == "repeated stroke width":
+        stroke = sexp("stroke", sexp("width", n(0.1)), sexp("width", n(12)), sexp("type", sym("solid")))
+        _custom_pad(node, sexp("gr_line", _pt("start", 0, 0), _pt("end", 0, 0.5), stroke))
 
 
-UNPROVEN = ["arc in a polygon", "unequal circle", "unequal circle anchor", "unknown primitive token", "repeated size"]
+UNPROVEN = ["arc in a polygon", "unequal circle", "unequal circle anchor", "unknown primitive token", "repeated size",
+            "repeated drill offset", "repeated anchor", "repeated stroke width"]
 
 
 @pytest.mark.parametrize("kind", UNPROVEN)

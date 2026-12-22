@@ -85,6 +85,17 @@ _PAD_TOKENS = frozenset((
 _PAD_SHAPES = frozenset(("rect", "oval", "roundrect", "trapezoid", "circle", "custom"))
 _PRIMITIVES = frozenset(("gr_line", "gr_rect", "gr_circle", "gr_arc", "gr_poly", "gr_curve", "gr_bezier"))
 _PRIMITIVE_TOKENS = frozenset(("start", "end", "center", "mid", "pts", "width", "stroke", "fill"))
+# Inside these pad tokens only these names, each once: KiCad takes the last of a repeat, the measurement reads the first.
+_INNER_TOKENS = {"drill": frozenset(("offset",)), "options": frozenset(("clearance", "anchor")), "stroke": frozenset(("width", "type", "color"))}
+
+
+def _inner_problem(node: Any) -> str | None:
+    """The first ``drill``, ``options`` or ``stroke`` at or under ``node`` with a repeated or unknown name, or None."""
+    if (allowed := _INNER_TOKENS.get(node.name)) is not None:
+        inner = [c.name for c in node.children if not c.is_atom]
+        if set(inner) - allowed or len(set(inner)) != len(inner):
+            return f"a {node.name} with a repeated or unknown token"
+    return next((what for c in node.children if not c.is_atom if (what := _inner_problem(c))), None)
 
 
 def _unread_form(pad: Any) -> str | None:
@@ -95,6 +106,8 @@ def _unread_form(pad: Any) -> str | None:
         return f"a {unknown[0]}"
     if any(names.count(n) > 1 for n in ("at", "size", "drill", "rect_delta", "options", "primitives")):
         return "a repeated token"
+    if what := _inner_problem(pad):
+        return what
     atoms = [str(c.value) for c in pad.children if c.is_atom]
     shape = atoms[2] if len(atoms) > 2 else ""
     if shape not in _PAD_SHAPES:
