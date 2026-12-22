@@ -10,7 +10,8 @@ machine name or an environment value. The tool name is written only when it is a
 (a caller can send any text as a name); the outcome is ``ok``, ``error`` (the call raised or the
 protocol answered an error), ``not_ok`` (the result says ``ok: false``), ``error`` also for a result with an ``error`` field, or the result's own
 ``verdict``/``status`` word when it is in the fixed ``RESULT_WORDS`` set (``PASS``, ``FAIL``,
-``INCOMPLETE``, ``loaded``, ...), else ``other``; ``cancelled`` for a cancelled call. The session id is random per process and is not stored anywhere else.
+``INCOMPLETE``, ``loaded``, ...), else ``other`` (also for a text result that starts like a JSON object
+and cannot be parsed); ``cancelled`` for a cancelled call. The session id is random per process and is not stored anywhere else.
 
 The file stays on this machine: this module imports no networking module (a test checks). Default
 location: the user's data directory (``BOARDPROOF_USAGE_LOG`` names another file, or ``off`` turns the
@@ -25,7 +26,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import sys
 import threading
 import time
@@ -134,30 +134,31 @@ def outcome_of(result: Any = None, error: BaseException | None = None) -> str:
     content = getattr(result, "structured_content", None)
     if isinstance(content, dict):
         inner = content.get("result") if set(content) == {"result"} else content
-        if isinstance(inner, dict):
-            for key in ("verdict", "status"):
-                word = inner.get(key)
-                if isinstance(word, str):
-                    return word if word in RESULT_WORDS else OTHER
-            if inner.get("ok") is False:
-                return "not_ok"
-            if isinstance(inner.get("error"), str):
-                return "error"
-        return "ok"
-    # A dict result arrives as one JSON text block, indented by two spaces: its top-level keys are
-    # the lines with exactly two spaces. A scan, not a parse (no cost on a large result, no copy).
+        return _outcome_of_object(inner) if isinstance(inner, dict) else "ok"
+    # Without structured content a dict result arrives as one JSON text block: indented (mcp 2.1) or
+    # compact (mcp 2.4). Parsed, so only top-level keys count in either form.
     parts = getattr(result, "content", None)
     if isinstance(parts, list) and len(parts) == 1:
         text = getattr(parts[0], "text", None)
-        if isinstance(text, str) and text.startswith("{\n"):
-            for key in ("verdict", "status"):
-                found = re.search(rf'^  "{key}": "(.*)",?$', text, re.M)
-                if found:
-                    return found.group(1) if found.group(1) in RESULT_WORDS else OTHER
-            if re.search(r'^  "ok": false,?$', text, re.M):
-                return "not_ok"
-            if re.search(r'^  "error": "', text, re.M):
-                return "error"
+        if isinstance(text, str) and text.lstrip().startswith("{"):
+            try:
+                parsed = json.loads(text)
+            except (ValueError, RecursionError, MemoryError):
+                return OTHER  # looks like an object and could not be read: not a claim of "ok"
+            return _outcome_of_object(parsed)
+    return "ok"
+
+
+def _outcome_of_object(inner: dict) -> str:
+    """The outcome a result object states in its own top-level keys."""
+    for key in ("verdict", "status"):
+        word = inner.get(key)
+        if isinstance(word, str):
+            return word if word in RESULT_WORDS else OTHER
+    if inner.get("ok") is False:
+        return "not_ok"
+    if isinstance(inner.get("error"), str):
+        return "error"
     return "ok"
 
 
