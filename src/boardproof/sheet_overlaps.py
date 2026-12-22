@@ -16,7 +16,7 @@ numbers behind it:
     on a pin by design. Boxes that only touch (two pins meeting at one wire end) are not an overlap.
 ``text_text``
     Two visible texts (symbol properties other than Footprint, Datasheet, Description and the ``ki_``
-    library fields, labels, free text) whose boxes overlap by more than ``TEXT_MM`` in both axes.
+    library fields, power symbols' Value included; labels, free text) whose boxes overlap by more than ``TEXT_MM`` in both axes.
 ``text_symbol``
     A visible text over the box of a symbol it does not belong to. A label is not reported against a
     symbol that has a pin on the label's anchor (a label on a pin sits next to its part).
@@ -68,6 +68,11 @@ numbers behind it:
     ``frame_unknown`` entry is listed in ``skipped``. A paper token that cannot be read gives a
     ``paper_unreadable`` entry, never a clean sheet. A sheet symbol is a box on its PARENT sheet.
 
+``text_over_own_graphics``
+    A property text of a symbol, power symbols included, with more than ``TEXT_WIRE_MM`` of that symbol's OWN drawn
+    lines inside its box shrunk by ``TEXT_INSET_MM`` (``_own_strokes``; issue 511). A text inside the body that no line
+    crosses is not reported.
+
 ``text_over_pin_text``
     A label, free text or visible property text whose box overlaps by more than ``TEXT_MM`` in both axes a
     visible pin number or pin name of a placed symbol (issue 225; boxes from ``_pin_text_boxes``: hidden
@@ -88,6 +93,7 @@ from __future__ import annotations
 
 import json
 import math
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -97,7 +103,8 @@ from boardproof.sheet_authoring import SheetAuthoringError
 from boardproof.sheet_property_arrange import drawn_box
 
 KINDS = ("symbol_symbol", "text_text", "text_symbol", "text_wire", "wire_through_pin", "outside_page",
-         "label_over_own_symbol", "text_hidden_behind_symbol", "text_over_pin_text", "pin_on_wire", "short_stub_to_power", "pin_on_pin")
+         "label_over_own_symbol", "text_hidden_behind_symbol", "text_over_pin_text", "pin_on_wire", "short_stub_to_power", "pin_on_pin",
+         "text_over_own_graphics")
 # One schematic grid pitch: the shortest wire the peer who asked for issue 265 accepts between a pin and its power symbol
 # (KiCad's default schematic grid is 50 mil = 1.27 mm).
 MIN_STUB_MM = 1.27
@@ -195,6 +202,87 @@ def _pin_text_boxes(root: Any, node: Any) -> list[tuple[str, str, str, Box]]:
     return out
 
 
+# --------------------------------------------------------------------------- the drawn lines of one symbol (issue 511)
+
+_CURVE_STEPS = 32
+
+
+def _xy(node: Any, name: str) -> tuple[float, float] | None:
+    found = node.find_children(name)
+    return (found[0].get_float(0), found[0].get_float(1)) if found else None
+
+
+def _arc(start: tuple[float, float], mid: tuple[float, float], end: tuple[float, float]) -> list[tuple[float, float]]:
+    """Points along the arc from ``start`` through ``mid`` to ``end``; the two chords when the three lie on a line."""
+    (ax, ay), (bx, by), (cx, cy) = start, mid, end
+    d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+    if abs(d) < 1e-9:
+        return [start, mid, end]
+    a2, b2, c2 = ax * ax + ay * ay, bx * bx + by * by, cx * cx + cy * cy
+    ox = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d
+    oy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d
+    first, via, last = (math.atan2(y - oy, x - ox) for x, y in (start, mid, end))
+    turn = (last - first) % (2 * math.pi)
+    if (via - first) % (2 * math.pi) > turn:  # mid is on the other way round
+        turn -= 2 * math.pi
+    radius = math.hypot(ax - ox, ay - oy)
+    return [(ox + radius * math.cos(first + turn * i / _CURVE_STEPS), oy + radius * math.sin(first + turn * i / _CURVE_STEPS))
+            for i in range(_CURVE_STEPS + 1)]
+
+
+def _shape_lines(sub: Any) -> list[list[tuple[float, float]]]:
+    """The drawn lines of one library sub-symbol, each a point list in library coordinates: polylines, beziers (their control
+    polygon), rectangles, circles, arcs and the lines of the visible pins."""
+    out: list[list[tuple[float, float]]] = []
+    for node in se._kids(sub, "polyline") + se._kids(sub, "bezier"):
+        for pts in node.find_children("pts"):
+            out.append([(p.get_float(0), p.get_float(1)) for p in pts.find_children("xy")])
+    for node in se._kids(sub, "rectangle"):
+        a, b = _xy(node, "start"), _xy(node, "end")
+        if a and b:
+            out.append([a, (b[0], a[1]), b, (a[0], b[1]), a])
+    for node in se._kids(sub, "circle"):
+        centre, radius = _xy(node, "center"), node.find_children("radius")
+        if centre and radius:
+            r = radius[0].get_float(0)
+            out.append([(centre[0] + r * math.cos(2 * math.pi * i / _CURVE_STEPS), centre[1] + r * math.sin(2 * math.pi * i / _CURVE_STEPS))
+                        for i in range(_CURVE_STEPS + 1)])
+    for node in se._kids(sub, "arc"):
+        a, m, b = _xy(node, "start"), _xy(node, "mid"), _xy(node, "end")
+        if a and m and b:
+            out.append(_arc(a, m, b))
+    for pin in se._kids(sub, "pin"):
+        at, length = pin.find_children("at"), pin.find_children("length")
+        if at and length and not se._pin_hidden(pin):
+            x, y, ln = at[0].get_float(0), at[0].get_float(1), length[0].get_float(0)
+            angle = math.radians(at[0].get_float(2) if len(at[0].children) > 2 else 0.0)
+            out.append([(x, y), (x + ln * math.cos(angle), y + ln * math.sin(angle))])
+    return out
+
+
+def _own_strokes(root: Any, node: Any) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+    """The segments, on the sheet, of the lines KiCad draws for one placed symbol (its unit and body style, turned and mirrored)."""
+    lib = se._lib_symbol(root, node)
+    if lib is None:
+        return []
+    sx, sy, rot = se._at(node)
+    mirror = se._mirror(node)
+    unit = (node.find_children("unit")[0].get_int(0) if node.find_children("unit") else 1) or 1
+    style = (node.find_children("body_style")[0].get_int(0) if node.find_children("body_style") else 1) or 1
+    segments = []
+    for sub in [lib, *se._kids(lib, "symbol")]:
+        if sub is not lib:
+            parts = (sub.get_string(0) or "").rsplit("_", 2)
+            if len(parts) < 3 or not (parts[1].isdigit() and parts[2].isdigit()):
+                continue
+            if int(parts[1]) not in (0, unit) or int(parts[2]) not in (0, style):
+                continue
+        for line in _shape_lines(sub):
+            placed = [(sx + p[0], sy + p[1]) for p in (se.place(x, y, rot, mirror) for x, y in line)]
+            segments += list(pairwise(placed))
+    return segments
+
+
 # --------------------------------------------------------------------------- reading one sheet
 
 
@@ -267,8 +355,7 @@ def _read(root: Any) -> tuple[list[_Body], list[_Text], list[tuple[Any, tuple, t
         else:
             pins = [(p["x"], p["y"]) for p in se.pin_positions(root, node, with_hidden=True) if not p["hidden"]]
             bodies.append(_Body("symbol", node, ref, box, pins, power))
-        if not power:
-            texts += _property_texts(node, readability._QUIET_PROPERTIES)
+        texts += _property_texts(node, readability._QUIET_PROPERTIES)  # power symbols too: their Value is drawn (issue 511)
     for node in se._kids(root, "sheet"):
         if not (node.find_children("at") and node.find_children("size")):
             continue
@@ -474,6 +561,19 @@ def _findings(sheet: str, root: Any, margin: float | None, page_check: bool) -> 
             if inside > TEXT_WIRE_MM:
                 add("text_wire", text.at, [text.item(), {"kind": "wire", "uuid": se._uuid(node), "points": [se._round_pt(*a), se._round_pt(*b)]}],
                     "move the text off the wire", True, length_inside=se._r(inside))
+    strokes: dict[int, list] = {}  # issue 511: a symbol's own text drawn through its own lines, per placed symbol node
+    for text in texts:
+        inner = _shrink(text.box, TEXT_INSET_MM)
+        if inner is None or text.kind != "property":  # a sheet symbol has no library symbol, so no lines below
+            continue
+        if id(text.owner) not in strokes:
+            strokes[id(text.owner)] = _own_strokes(root, text.owner)
+        inside = sum(_length_inside(a, b, inner) for a, b in strokes[id(text.owner)])
+        if inside > TEXT_WIRE_MM:
+            body = next(b for b in bodies if b.node is text.owner)  # lines exist only where symbol_box gave a box
+            add("text_over_own_graphics", text.at, [text.item(), body.item()],
+                "move the text clear of the symbol's own lines (set_property_positions; its arrange skips power symbols)", True,
+                length_inside=se._r(inside))
     for body in solid:
         if body.kind != "symbol":
             continue
@@ -578,7 +678,7 @@ def find_overlaps(sch_path: str, kinds: Any = None, root_sch: str | None = None,
             "findings": everything[:max_findings], "truncated": len(everything) > max_findings,
             "skipped": skipped,
             "note": "a layout aid, not a verdict: symbol boxes are the raw library geometry of the sheet file (graphics plus visible pins), "
-                    "text boxes are estimates from the font size (a finding with estimated true), power symbols are not compared as bodies of symbol_symbol and text_hidden_behind_symbol (a text over one is a text_symbol)",
+                    "text boxes are estimates from the font size (a finding with estimated true), power symbols are not compared as bodies of symbol_symbol and text_hidden_behind_symbol (their texts are read; a text over one is a text_symbol)",
             **{k: v for k, v in tree.report().items() if k != "sheets"},
         }
     except SheetAuthoringError as exc:

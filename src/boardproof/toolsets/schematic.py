@@ -4640,7 +4640,7 @@ def build(mcp: MCPServer) -> list[str]:
 
         kinds: which findings to look for, a non-empty list drawn from symbol_symbol, text_text,
         text_symbol, text_wire, wire_through_pin, outside_page, label_over_own_symbol,
-        text_hidden_behind_symbol, text_over_pin_text, pin_on_wire, short_stub_to_power and pin_on_pin; omitted, all of them. sch_path: any sheet of the
+        text_hidden_behind_symbol, text_over_pin_text, pin_on_wire, short_stub_to_power, pin_on_pin and text_over_own_graphics; omitted, all of them. sch_path: any sheet of the
         project; every sheet file of the tree is read once, starting at the root sheet (root_sch, optional
         when sch_path is the root or the only .kicad_pro of its folder names it). max_findings (1 to 5000,
         default 500) limits the listed findings, not the counts.
@@ -4652,8 +4652,8 @@ def build(mcp: MCPServer) -> list[str]:
         sheet symbol's box is its raw (at) and (size). Power symbols are not compared. Boxes that only
         touch are not an overlap.
         text_text, text_symbol, text_wire: a visible text (Reference, Value and other visible properties of
-        symbols, labels, free text) over another text, over the box of a symbol it does not belong to, or
-        crossed by a wire. The Description, Footprint and Datasheet properties and the ki_* library fields are
+        symbols, power symbols included, labels, free text) over another text, over the box of a symbol it does
+        not belong to, or crossed by a wire (a text over its own symbol is text_over_own_graphics below). The Description, Footprint and Datasheet properties and the ki_* library fields are
         not read as texts, so an overlap they cause is NOT found (a gap in this check, not a clear sheet). The box of a text is an ESTIMATE (the font's extent is not in the file; the width
         is the sum of a per-character advance measured with kicad-cli svg (issue 225: a digit 0.95 of the font size, a capital 0.76 to 1.14 (I only 0.48), a
         small letter 0.48 to 1.33 (i j l narrow, m wide), . , : ; ' 0.48) after KiCad's markup is resolved: the escapes it stores such as {slash} are drawn as the
@@ -4723,13 +4723,22 @@ def build(mcp: MCPServer) -> list[str]:
         text_hidden_behind_symbol: the visible Reference, Value or other property text of another symbol, or
         a free text (not a label), partly or wholly inside the box of a symbol, also a DNP one: dnp true
         when the raw (dnp yes) is set, covered_fraction the share of the text box inside the part's box.
-        The part's own texts are not read (a Value drawn on its own body is a design choice); power
-        symbols are not compared. Each such pair is also reported as text_symbol, so found, counts and
+        The part's own texts are not read by this kind (a text inside its own body is a design choice; one a line
+        crosses is text_over_own_graphics); the bodies of power symbols are not compared (their texts are read). Each such pair is also reported as text_symbol, so found, counts and
         max_findings count such a pair under both kinds; this kind is the one to read for the share and the
         DNP flag. The box of a Reference or Value is the drawn one also on a symbol turned 90, 180 or 270
         degrees or mirrored (see text_text), so covered_fraction has the right shape there; its width stays
         the estimate (see text_text). Not measured: which
         unit copy of a multi-unit symbol KiCad draws (each unit node is read as stored).
+        text_over_own_graphics (issue 511): the visible Reference, Value or other property text of a symbol, power
+        symbols included, crossed by the lines of that same symbol: more than 0.5 mm of them (summed) inside its estimated
+        box shrunk by 0.25 mm on every side. The lines are the polylines, rectangle edges, circles, arcs, bezier control
+        polygons and visible pin lines of the placed unit and body style in the sheet file, turned and mirrored with the
+        symbol. Lines, not the body box: a text inside the body that no line crosses is not reported (also one wholly
+        inside a solid filled shape, which it may not be readable on). A graze is not reported either (for example a
+        power symbol's Value centred on the symbol's anchor, where the stem enters only one half of the text). Items: the text and its symbol; length_inside in
+        mm. Sheet symbols are not read. Measured with kicad-cli svg 10.0.9 (the glyph strokes against the drawn lines)
+        on a FET (also mirrored), a resistor, +3V3 and GND.
         text_over_pin_text (issue 225): a label, free text or visible property text (also a part's own Reference
         or Value) whose estimated box overlaps by more than 0.5 mm in both axes the pin number or pin name KiCad
         draws at a visible pin of a placed symbol. Items: the text, and a pin_text item (what: number or name, pin,
