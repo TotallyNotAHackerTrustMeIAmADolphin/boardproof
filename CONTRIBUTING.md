@@ -2,7 +2,7 @@
 
 Thank you for looking at boardproof. This page says how to propose a change so that it can be reviewed quickly. Start with [README.md](README.md) and [docs/OVERVIEW.md](docs/OVERVIEW.md) if you have not yet.
 
-## Four rules that are not negotiable
+## Three rules that are not negotiable
 
 These rules protect against failures that already happened. They apply to code, tests and docs alike.
 

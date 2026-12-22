@@ -64,6 +64,8 @@ def test_build_registers_expected_tools():
         "confirm_zone_refill",
         "propose_track_widening",
         "confirm_track_widening",
+        "propose_track_end_snaps",
+        "confirm_track_end_snaps",
     }
 
 

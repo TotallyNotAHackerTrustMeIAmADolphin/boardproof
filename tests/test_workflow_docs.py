@@ -1,7 +1,7 @@
 """Publish-prep ticket 03a, part C: the issue workflow is written down and CLAUDE.md keeps its rules.
 
 CLAUDE.md is critical-class text. The hard-rules block is pinned by hash (taken from the text as
-merged before this ticket), so a reword of rules 1 to 4 turns this test red; every other rule bullet
+merged before this ticket), so a reword of rules 1 to 3 turns this test red; every other rule bullet
 of the working convention is pinned by its opening words.
 """
 
@@ -12,8 +12,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OLD_PLANNING_DIR = "." + "scratch"  # built, so this file names no quoted path
-# Changed once on purpose (tidy, 2026-10-29): rule 3 names the testing doc by its path under docs/; nothing else.
-HARD_RULES_SHA256 = "fb8db188fca2949d8b1de733849984e205a6a69190995f63f8ad84de66cd2244"
+# Changed on purpose (tidy, 2026-10-29): rule 3 names the testing doc by its path under docs/; nothing else.
+# Changed on purpose (557e37c, pinned by issue 547): rule 4, the freeze of one external board, was removed
+# whole; rules 1 to 3 are byte identical.
+HARD_RULES_SHA256 = "7c8ae46d9ae226a6523ccab0d3858f30fc01b11fd6d6656cb9511a651354114c"
 
 
 def _text(rel: str) -> str:

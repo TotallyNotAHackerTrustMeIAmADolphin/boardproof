@@ -764,6 +764,8 @@ def test_no_new_tools_only_a_backend_parameter():
         "confirm_zone_refill",
         "propose_track_widening",
         "confirm_track_widening",
+        "propose_track_end_snaps",
+        "confirm_track_end_snaps",
     }
 
 

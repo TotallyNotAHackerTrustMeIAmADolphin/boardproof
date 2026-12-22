@@ -87,6 +87,8 @@ RESULT_WORDS = frozenset(
      "updated",
      # issue 299: report_critical_nets, the named nets were read (neighbours are from tracks only)
      "listed",
+     # issue 544: confirm_track_end_snaps' success word; a fixed literal
+     "snapped",
      "stale", "timeout", "unavailable", "undetermined", "unhandled_only", "unknown", "unloaded",
      "unreadable", "unsupported", "unsupported_package_type",
     }
