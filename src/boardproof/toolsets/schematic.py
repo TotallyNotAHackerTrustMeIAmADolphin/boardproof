@@ -4662,7 +4662,7 @@ def build(mcp: MCPServer) -> list[str]:
         a free text (not a label), partly or wholly inside the box of a symbol, also a DNP one: dnp true
         when the raw (dnp yes) is set, covered_fraction the share of the text box inside the part's box.
         The part's own texts are not read by this kind (a text inside its own body is a design choice; one a line
-        crosses is text_over_own_graphics); power symbols are not compared. Each such pair is also reported as text_symbol, so found, counts and
+        crosses is text_over_own_graphics); the bodies of power symbols are not compared (their texts are read). Each such pair is also reported as text_symbol, so found, counts and
         max_findings count such a pair under both kinds; this kind is the one to read for the share and the
         DNP flag. The box of a Reference or Value is the drawn one also on a symbol turned 90, 180 or 270
         degrees or mirrored (see text_text), so covered_fraction has the right shape there; its width stays

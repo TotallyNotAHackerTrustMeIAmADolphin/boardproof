@@ -564,7 +564,7 @@ def _findings(sheet: str, root: Any, margin: float | None, page_check: bool) -> 
     strokes: dict[int, list] = {}  # issue 511: a symbol's own text drawn through its own lines, per placed symbol node
     for text in texts:
         inner = _shrink(text.box, TEXT_INSET_MM)
-        if inner is None or text.kind != "property" or text.owner.name != "symbol":
+        if inner is None or text.kind != "property":  # a sheet symbol has no library symbol, so no lines below
             continue
         if id(text.owner) not in strokes:
             strokes[id(text.owner)] = _own_strokes(root, text.owner)

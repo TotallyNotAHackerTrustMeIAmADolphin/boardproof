@@ -266,6 +266,86 @@ def test_the_stated_limit_a_graze_is_not_reported(tmp_path):
     assert _own(tools, sch) == set()
 
 
+# --------------------------------------------------------------------------- which lines are the symbol's own (review of issue 511)
+
+
+def test_the_value_of_a_power_symbol_behind_a_part_is_text_hidden_behind_symbol(tmp_path):
+    """Only the BODY of a power symbol is left out of this kind; its text is read like any other."""
+    tools, sch = _sheet(tmp_path, [{"lib_id": "Device:R", "x": 120, "y": 60, "ref": "R1", "value": "10k"},
+                                   {"lib_id": "power:+3V3", "x": 150, "y": 60, "ref": "#PWR1"}])
+    _place(tools, sch, "#PWR1", "Value", [-30, 0])
+    assert [(f["items"][0]["text"], f["items"][1]["reference"]) for f in _found(tools, sch, "text_hidden_behind_symbol")] == [("+3V3", "R1")]
+
+
+def test_the_lines_of_another_unit_are_not_the_symbols_own(tmp_path):
+    """LM358 unit 3 has vertical pin lines at x -2.54 above and below; units 1 and 2 are the amplifiers and draw nothing there."""
+    tools, sch = _sheet(tmp_path, [{"lib_id": "Amplifier_Operational:LM358", "x": 120, "y": 80, "ref": "U1", "value": "AB"}])
+    _place(tools, sch, "U1", "Value", [-2.54, -5.5])
+    _place(tools, sch, "U1", "Reference", [20, 0])
+    assert not _inked(sch, tmp_path / "svg", "AB", (117.46, 74.5))
+    assert _own(tools, sch) == set()
+
+
+def _parsed(text: str):
+    from kicad_tools.sexp import parse_sexp
+
+    return parse_sexp(text)
+
+
+def _placed(root) -> list:
+    return [c for c in root.children if not c.is_atom and c.name == "symbol"]
+
+
+def _covered(segments, x: float, y: float) -> bool:
+    return any(sheet_overlaps.se._segment_contains(a, b, (100 + x, 50 - y)) for a, b in segments)
+
+
+def _bar(y: int) -> str:
+    return f" (polyline (pts (xy 0 {y}) (xy 1 {y})))"
+
+
+def test_only_the_placed_unit_and_body_style_count():
+    root = _parsed(
+        '(kicad_sch (lib_symbols (symbol "x:S"' + _bar(20) + ' (symbol "junk"' + _bar(22) + ")"
+        + "".join(f' (symbol "S_{name}"{_bar(y)})' for name, y in (("0_0", 0), ("0_1", 2), ("1_1", 4), ("2_1", 6), ("1_2", 8), ("0_2", 10)))
+        + '))  (symbol (lib_id "x:S") (at 100 50 0) (unit 1)) (symbol (lib_id "x:S") (at 100 50 0) (unit 2) (body_style 2)))')
+    first, second = (sheet_overlaps._own_strokes(root, node) for node in _placed(root))
+    assert {y for y in (0, 2, 4, 6, 8, 10, 20, 22) if _covered(first, 0.5, y)} == {0, 2, 4, 20}
+    assert {y for y in (0, 2, 4, 6, 8, 10, 20, 22) if _covered(second, 0.5, y)} == {0, 10, 20}
+
+
+def test_a_symbol_whose_library_symbol_is_not_in_the_sheet_has_no_lines():
+    root = _parsed('(kicad_sch (lib_symbols) (symbol (lib_id "x:S") (at 100 50 0) (unit 1) (property "Value" "v" (at 100 50 0))))')
+    assert sheet_overlaps._own_strokes(root, _placed(root)[0]) == []
+    found, skipped = sheet_overlaps._findings("a.kicad_sch", root, None, False)
+    assert found == [] and [s["reason"] for s in skipped] == ["no_geometry"]
+
+
+def test_incomplete_shapes_are_passed_over_and_a_straight_arc_is_its_chords():
+    root = _parsed(
+        '(kicad_sch (lib_symbols (symbol "x:S" (symbol "S_1_1"'
+        " (rectangle (start 0 0)) (rectangle (end 1 1)) (circle (center 0 0)) (circle (radius 1))"
+        " (arc (start 0 0) (end 1 0)) (arc (mid 0 0) (end 1 0)) (arc (start 0 0) (mid 1 0))"
+        ' (pin passive line (length 1) (name "~") (number "1")) (pin passive line (at 0 0 0) (name "~") (number "2"))'
+        ' (pin passive line (at 0 4) (length 1) (name "~") (number "3"))'
+        " (arc (start 0 2) (mid 1 2) (end 2 2)))))"
+        ' (symbol (lib_id "x:S") (at 100 50 0) (unit 1)))')
+    segments = sheet_overlaps._own_strokes(root, _placed(root)[0])
+    assert len(segments) == 3  # the two chords of the straight arc and the pin without an angle
+    assert _covered(segments, 0.5, 2) and _covered(segments, 1.5, 2) and _covered(segments, 0.5, 4)
+
+
+def test_labels_free_texts_and_a_text_too_small_to_shrink_are_left_out():
+    """Only property texts are compared with their own symbol; a box no higher than twice the inset cannot be shrunk."""
+    root = _parsed(
+        '(kicad_sch (lib_symbols (symbol "x:S" (symbol "S_1_1" (polyline (pts (xy -3 0) (xy 3 0))))))'
+        ' (symbol (lib_id "x:S") (at 100 50 0) (unit 1) (property "Reference" "R1" (at 100 50 0) (effects (font (size 0.3 0.3))))'
+        ' (property "Value" "V1" (at 100 50 0)))'
+        ' (label "L" (at 100 50 0)) (text "T" (at 100 50 0)))')
+    found, _skipped = sheet_overlaps._findings("a.kicad_sch", root, None, False)
+    assert [f["items"][0]["text"] for f in found if f["kind"] == KIND] == ["V1"]
+
+
 # --------------------------------------------------------------------------- wording
 
 
@@ -275,8 +355,17 @@ def test_the_kind_and_the_power_texts_are_named_in_the_tool_text():
     text = " ".join(next(t.description for t in mcp._tool_manager.list_tools() if t.name == "find_overlaps").split())  # type: ignore[attr-defined]
     assert KIND in text and KIND in sheet_overlaps.KINDS
     for phrase in ("power symbols included", "a text inside the body that no line crosses is not reported",
-                   "The part's own texts are not read by this kind", "A graze is not reported either"):
+                   "The part's own texts are not read by this kind", "A graze is not reported either",
+                   "the bodies of power symbols are not compared (their texts are read)"):
         assert phrase in text, phrase
+
+
+def test_the_schematic_skill_names_the_kind_and_the_power_texts():
+    skill = Path(__file__).resolve().parents[1] / ".claude" / "skills" / "kicad-schematic" / "SKILL.md"
+    line = next(ln for ln in skill.read_text(encoding="utf-8").splitlines() if ln.startswith("11. "))
+    for phrase in (KIND, "drawn lines of its own symbol", "inside the body that no line crosses", "a graze is not reported",
+                   "power symbols' Values included"):
+        assert phrase in line, phrase
 
 
 def test_it_writes_nothing(tmp_path):
