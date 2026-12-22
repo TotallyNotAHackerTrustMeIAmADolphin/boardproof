@@ -1832,6 +1832,48 @@ def build(mcp: MCPServer) -> list[str]:
 
         return track_end_misses.find_track_end_misses(pcb_path, nets, max_miss_mm, short_piece_mm, angle_tol_deg, detail)
 
+    def report_board_tidiness(
+        pcb_path: str,
+        checks: list[str] | None = None,
+        mini_diagonal_max_mm: float = 0.2,
+        row_line_tol_mm: float = 0.5,
+        row_gap_max_mm: float = 10.0,
+        row_pitch_tol_mm: float = 0.05,
+        grid_mm: float | None = None,
+        detail: bool = False,
+    ) -> dict:
+        """Read-only esthetic summary of a board in one call: counts and first lines of everything that looks untidy, and by name what could not be measured.
+
+        Runs these checks (checks picks some, omitted: all): bundle_spacing (report_track_bundles' uneven_pitch), stubs
+        (find_redundant_copper, every kind), free_ends (track_dangling and via_dangling of a kicad-cli DRC run), jogs
+        (find_track_jogs, every kind), detours (find_track_detours), width_changes (find_track_width_changes), via_lines
+        (find_alignment_offsets), each at its tool's defaults, and two checks only this tool has. mini_diagonals: straight
+        segments not along x or y (beyond 0.5 degrees) and at most mini_diagonal_max_mm (default 0.2) long; one with both ends on
+        one pad of its own net is only counted (inside_pad_not_listed). part_rows: three or more parts of one footprint on one side, neighbours at most
+        row_gap_max_mm (default 10) apart, each at most row_line_tol_mm (default 0.5) off the line most of them share, along x or
+        y; a part's position is the middle of the box round all its pads' size rectangles and custom outlines (holes and paste pads included), not of its body. Its kinds: row_off_line, row_no_common_line, row_uneven_pitch (a
+        spacing more than row_pitch_tol_mm, default 0.05, off a multiple of the median spacing), row_rotated, row_rotated_180 (often invisible on a
+        two-pad part; a part in a row and a column is listed once, as row_rotated if either turn is no half turn), row_mixed_rotation and, only with grid_mm, row_off_grid (the footprint's (at) off that grid, from the board's grid
+        origin; grid_checked says whether that ran). parameters states the limits of these two checks; the row of each other check states its tool's in limits (free_ends has none: KiCad decides).
+
+        Returns status, findings_count, coverage_complete, checks (per check: status, count, counts_by_kind, first: up to 5
+        text lines, full_list: the tool that lists all), not_measured (per check: reason_count and up to 5 reasons) and checks_left_out.
+        The answer is kept under 16000 bytes by listing fewer lines and reasons; the counts cover every one. detail=true lists every finding
+        and reason of mini_diagonals and part_rows, without that cap; for the other checks call the tool in full_list. detours and bundle_spacing
+        list the worst first, the others by text. Run time: 5 s (370 segments) to 80 s (7900 segments); free_ends and jogs take most of it.
+
+        Status: findings (read not_measured too), none_found (every check ran, read everything and found nothing), incomplete
+        (nothing found, but a check failed, read only a part or was left out: never none_found), nothing_checked. A finding is a matter of taste, not an error.
+        Pairs of parts and rows of mixed footprints are not read. Not a verdict on the board and not verify_board. Refusals:
+        status error with a reason (file not found, bad parameter, unreadable board, board changed during the run).
+        """
+        from boardproof import board_tidiness
+
+        return board_tidiness.report_board_tidiness(
+            pcb_path, checks=checks, mini_diagonal_max_mm=mini_diagonal_max_mm, row_line_tol_mm=row_line_tol_mm,
+            row_gap_max_mm=row_gap_max_mm, row_pitch_tol_mm=row_pitch_tol_mm, grid_mm=grid_mm, detail=detail
+        )
+
     def find_copper_shorts(pcb_path: str, nets: list[str] | None = None, detail: bool = False) -> dict:
         """Read-only fast short check in seconds, for use after each routing or editing step before the full DRC: every track, arc or via that touches, or comes closer than the pair's clearance to, a pad, track or via of another net. Zones are excluded.
 
@@ -2021,6 +2063,7 @@ def build(mcp: MCPServer) -> list[str]:
         find_track_detours,
         find_redundant_copper,
         find_track_end_misses,
+        report_board_tidiness,
         find_copper_shorts,
         report_sense_pairs,
         compare_drc_results,
