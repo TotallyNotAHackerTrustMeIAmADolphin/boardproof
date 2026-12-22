@@ -388,9 +388,14 @@ def test_a_schematic_tool_refuses_before_it_writes_its_temporary_file(two_sheets
     deny(monkeypatch, two_sheets)
     before = touched(two_sheets.parent)
     names = sorted(p.name for p in two_sheets.parent.iterdir())
+    from boardproof.toolsets import schematic
+
+    staged: list = []  # the refusal comes before the temporary file is written and checked
+    monkeypatch.setattr(schematic, "_verify_schematic_write", lambda *a, **k: staged.append(a) or {})
     result = tools["add_labels"](str(two_sheets), [{"kind": "label", "text": "SPARE", "x": 50.8, "y": 50.8}])
     assert "file_read_only" in json.dumps(result), result
     assert touched(two_sheets.parent) == before and sorted(p.name for p in two_sheets.parent.iterdir()) == names
+    assert staged == []
 
 
 # --- copies the tool saves into stay writable although the source is read-only ------------------
