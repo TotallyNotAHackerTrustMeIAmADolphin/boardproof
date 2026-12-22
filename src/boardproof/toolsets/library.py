@@ -1149,10 +1149,11 @@ def build(mcp: MCPServer) -> list[str]:
             "reload it, verify it and only then move it into place. " + REWRITE_SENTENCE + " A failed write check returns ok false, "
             "writes nothing and leaves the source as it was. Status rewritten means every "
             "placed copy of the rewritten footprints encloses its own pads. Status rewritten_copies_still_short (ok false) "
-            "means the new revision WAS written but is not fixed: short_copies lists the copies with pads still outside "
+            "means the new revision WAS written but its copies are not proven fixed: short_copies lists the copies with pads still outside "
             "their courtyard and unmeasured_copies those that could not be measured; do not report these as fixed. After it, "
             "list_adopted_courtyard_errors on the new revision's board lists none of the rewritten footprints (it checks the "
-            "library only; list_board_courtyard_errors checks the placed copies). The revision_token is single use and is refused if the "
+            "library only; list_board_courtyard_errors checks the placed copies but does not read drill offset, rect_delta or the "
+            "other unproven forms, so an unmeasured copy may be missing from it). The revision_token is single use and is refused if the "
             "project changed since the proposal. " + write_layer.LOCK_SENTENCE
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},

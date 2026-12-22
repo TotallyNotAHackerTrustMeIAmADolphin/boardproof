@@ -9,7 +9,7 @@ from kicad_tools.schema import PCB
 
 from boardproof import courtyard_rewrite as cr
 from boardproof import footprint_courtyard as fc
-from boardproof import write_layer
+from boardproof import usage_log, write_layer
 
 from tests.test_courtyard_hull import c1206
 
@@ -392,3 +392,101 @@ def test_a_turned_copy_is_measured_in_its_own_frame(tmp_path: Path) -> None:
     result = cr.confirm_courtyard_rewrite(board, _propose(board, tmp_path)["revision_token"])
     assert result["status"] == "rewritten_copies_still_short", result
     assert [(c["reference"], c["uncovered_pads"]) for c in result["short_copies"]] == [("C2", ["2"])]
+
+
+# ---- issue 533 review: only proven pad forms are measured
+
+
+def _custom_pad(node, *primitives, anchor: str = "rect", size: tuple[float, float] = (1.5, 1.73)) -> None:
+    sexp, sym = write_layer.SExp.list, write_layer.symbol
+    pad = node.find_all("pad")[0]
+    pad.children[2] = sym("custom")
+    dims = pad.find("size")
+    dims.children[0], dims.children[1] = write_layer.number(size[0]), write_layer.number(size[1])
+    pad.append(sexp("options", sexp("clearance", sym("outline")), sexp("anchor", sym(anchor))))
+    pad.append(sexp("primitives", *primitives))
+
+
+def _poly(*pts, extra=()):
+    sexp = write_layer.SExp.list
+    return sexp("gr_poly", sexp("pts", *pts), sexp("width", write_layer.number(0.1)), *extra)
+
+
+def _pt(name: str, x: float, y: float):
+    return write_layer.SExp.list(name, write_layer.number(x), write_layer.number(y))
+
+
+def _unproven_form(kind: str, node) -> None:
+    sexp, n, sym = write_layer.SExp.list, write_layer.number, write_layer.symbol
+
+    def xy(x, y):
+        return _pt("xy", x, y)
+
+    pad = node.find_all("pad")[0]
+    if kind == "arc in a polygon":
+        arc = sexp("arc", _pt("start", 0, 0), _pt("mid", -5, 3), _pt("end", 0, 6))
+        _custom_pad(node, _poly(xy(0, 0), arc, xy(0.5, 0.5)))
+    elif kind == "unequal circle":
+        pad.children[2] = sym("circle")
+    elif kind == "unequal circle anchor":
+        _custom_pad(node, _poly(xy(0, 0), xy(0.1, 0), xy(0, 0.1)), anchor="circle")
+    elif kind == "unknown pad token":
+        pad.append(sexp("future_growth", n(1)))
+    elif kind == "unknown pad shape":
+        pad.children[2] = sym("star")
+    elif kind == "unknown primitive token":
+        _custom_pad(node, _poly(xy(0, 0), xy(0.1, 0), xy(0, 0.1), extra=(sexp("radius", n(1)),)))
+    elif kind == "repeated size":
+        pad.append(sexp("size", n(9), n(9)))
+
+
+UNPROVEN = ["arc in a polygon", "unequal circle", "unequal circle anchor", "unknown primitive token", "repeated size"]
+
+
+@pytest.mark.parametrize("kind", UNPROVEN)
+def test_an_unproven_copy_pad_is_unmeasured_and_said_to_be_not_proven(tmp_path: Path, kind: str) -> None:
+    board = make_project(tmp_path)
+    root = write_layer.load(board)
+    _unproven_form(kind, next(n for n in root.children if not n.is_atom and n.name == "footprint" and _ref(n) == "C1"))
+    write_layer.save(root, board)
+    result = cr.confirm_courtyard_rewrite(board, _propose(board, tmp_path)["revision_token"])
+    assert result["status"] == "rewritten_copies_still_short" and result["ok"] is False, result
+    assert [c["reference"] for c in result["unmeasured_copies"]] == ["C1"] and result["short_copies"] == []
+    assert "not proven" in result["verified"] and "do not" not in result["verified"]
+    assert "not every placed copy is proven" in result["reason"] and "out of date" not in result["reason"]
+
+
+@pytest.mark.parametrize("kind", UNPROVEN)
+def test_an_unproven_library_pad_refuses_the_footprint(tmp_path: Path, kind: str) -> None:
+    board = make_project(tmp_path)
+    file = board.parent / "lib" / "project_parts.pretty" / "C_1206.kicad_mod"
+    root = write_layer.load(file)
+    _unproven_form(kind, root)
+    write_layer.save(root, file)
+    found = cr.propose_courtyard_rewrite(board, ["C_1206"], output_dir=tmp_path / "out")
+    assert found["status"] == "nothing_to_do" and "cannot be measured" in found["refused"][0]["reason"], found
+
+
+def test_a_proven_custom_pad_is_measured(tmp_path: Path) -> None:
+    board = make_project(tmp_path)
+    file = board.parent / "lib" / "project_parts.pretty" / "C_1206.kicad_mod"
+    root = write_layer.load(file)
+    _custom_pad(root, _poly(_pt("xy", 0, 0), _pt("xy", 0.5, 0), _pt("xy", 0, 0.5)), anchor="circle", size=(1.5, 1.5))
+    write_layer.save(root, file)
+    assert _propose(board, tmp_path)["rewrite"][0]["footprint"] == "C_1206"
+
+
+def test_short_copies_are_still_said_to_be_short(tmp_path: Path) -> None:
+    board = make_project(tmp_path)
+    _narrow_library(board)
+    result = cr.confirm_courtyard_rewrite(board, _propose(board, tmp_path)["revision_token"])
+    assert result["verified"].endswith("the placed copies do not all") and "out of date" in result["reason"]
+    assert result["status"] in usage_log.RESULT_WORDS  # not recorded as "other"
+
+
+@pytest.mark.parametrize("kind", ["unknown pad token", "unknown pad shape"])
+def test_a_form_this_kicad_does_not_write_is_not_proven_either(tmp_path: Path, kind: str) -> None:
+    root = write_layer.load(c1206(tmp_path / "C_1206.kicad_mod"))
+    assert cr._unread_pad_form(root) is None
+    _unproven_form(kind, root)  # not saved: KiCad's parse check refuses it
+    assert "not measured" in cr._unread_pad_form(root)

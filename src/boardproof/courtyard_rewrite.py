@@ -9,8 +9,8 @@ board-absolute, so a copy's box comes from the library footprint, never from the
 
 A footprint is refused (listed, nothing written for it) when it is not in the library, its courtyard already
 encloses every pad, it cannot be measured, or a placed copy sits on the back side (a flipped copy stores mirrored
-graphics; that case is not proven, so it is refused whole), or a library pad reaches beyond its ``(size)`` in a
-way the measurement does not read (``_unread_pad_form``). The new revision is built through
+graphics; that case is not proven, so it is refused whole), or a library pad has a form the measurement is not
+proven to read (``_unread_pad_form``, a list of the accepted forms). The new revision is built through
 ``checkpoint.build_revision``; the self-check reloads the saved files and demands that the library footprints and
 the copies changed only in their courtyard items, that every other node and file is unchanged, and that each
 rewritten footprint now encloses its pads (``list_adopted``'s own check) and each copy's courtyard encloses the
@@ -47,7 +47,8 @@ REWRITE_SENTENCE = (
     "without moving: position, rotation, pads and every other node stay as they are. Only copies linked as "
     "project_parts:<name> are rewritten. A footprint that is not in the library, already encloses its pads, cannot be measured, "
     "has a copy on the back side or in a group, or has a copy under another library prefix is refused and listed "
-    "with the reason, as is one with a pad drill offset, rect_delta or padstack (its copper is not measured). "
+    "with the reason, as is one with a pad form the measurement does not prove (for example a drill offset, a trapezoid "
+    "delta, a padstack, an arc in a custom polygon or a round pad with unequal sizes). "
     "The confirm reloads the written files, checks that nothing but the courtyards changed and that every rewritten "
     "library footprint now encloses its pads. It then measures each placed copy against that copy's own pads: a copy "
     "that is out of date with the library can still be short."
@@ -73,20 +74,58 @@ def _stripped(node: Any) -> str:
     return write_layer.serialise(copy, compact=True)
 
 
+# What ``_unread_pad_form`` accepts. A list of the proven forms, never of the bad ones: a new or odd token is unmeasured.
+_PAD_TOKENS = frozenset((
+    "at size drill property layers remove_unused_layers keep_end_layers zone_layer_connections roundrect_rratio chamfer_ratio "
+    "chamfer rect_delta net pinfunction pintype die_length die_delay solder_mask_margin solder_paste_margin "
+    "solder_paste_margin_ratio clearance zone_connect thermal_width thermal_bridge_width thermal_bridge_angle thermal_gap "
+    "options primitives teardrops tenting covering plugging filling capping front_post_machining back_post_machining "
+    "backdrill tertiary_drill uuid tstamp locked"
+).split())
+_PAD_SHAPES = frozenset(("rect", "oval", "roundrect", "trapezoid", "circle", "custom"))
+_PRIMITIVES = frozenset(("gr_line", "gr_rect", "gr_circle", "gr_arc", "gr_poly", "gr_curve", "gr_bezier"))
+_PRIMITIVE_TOKENS = frozenset(("start", "end", "center", "mid", "pts", "width", "stroke", "fill"))
+
+
+def _unread_form(pad: Any) -> str | None:
+    """The first form of this pad whose copper ``footprint_courtyard`` is not proven to measure, or None."""
+    tokens = [c for c in pad.children if not c.is_atom]
+    names = [c.name for c in tokens]
+    if unknown := sorted(set(names) - _PAD_TOKENS):
+        return f"a {unknown[0]}"
+    if any(names.count(n) > 1 for n in ("at", "size", "drill", "rect_delta", "options", "primitives")):
+        return "a repeated token"
+    atoms = [str(c.value) for c in pad.children if c.is_atom]
+    shape = atoms[2] if len(atoms) > 2 else ""
+    if shape not in _PAD_SHAPES:
+        return f"shape {shape!r}"
+    drill, delta, options = pad.find("drill"), pad.find("rect_delta"), pad.find("options")
+    offset = None if drill is None else drill.find("offset")
+    if offset is not None and any(float(v) != 0 for v in offset.values):
+        return "a drill offset"
+    if delta is not None and any(float(v) != 0 for v in delta.values):
+        return "a rect_delta"
+    anchor = None if options is None else options.find("anchor")
+    round_part = shape == "circle" or (shape == "custom" and (anchor is None or anchor.get_string(0) != "rect"))
+    size = pad.find("size")
+    if round_part and size is not None and len(size.values) > 1 and float(size.values[0]) != float(size.values[1]):
+        return "a round shape with unequal sizes"  # KiCad draws the diameter size x
+    primitives = pad.find("primitives")
+    for prim in [] if primitives is None or shape != "custom" else [c for c in primitives.children if not c.is_atom]:
+        inner = [c.name for c in prim.children if not c.is_atom]
+        if prim.name not in _PRIMITIVES or set(inner) - _PRIMITIVE_TOKENS or len(set(inner)) != len(inner):
+            return f"a custom primitive {prim.name} with an unproven form"
+        pts = prim.find("pts")
+        if pts is not None and any(c.is_atom or c.name != "xy" for c in pts.children):
+            return "a custom polygon with a part that is not a point (an arc)"
+    return None
+
+
 def _unread_pad_form(node: Any) -> str | None:
-    """Why a pad's copper may reach beyond what ``footprint_courtyard`` measures from ``(at)``/``(size)``, or None."""
+    """Why a footprint's pads cannot be proven measured from ``(at)``/``(size)``/primitives, or None."""
     for pad in node.find_all("pad"):
-        drill, delta = pad.find("drill"), pad.find("rect_delta")
-        offset = None if drill is None else drill.find("offset")
-        what = None
-        if offset is not None and any(float(v) != 0 for v in offset.values):
-            what = "drill offset"
-        elif delta is not None and any(float(v) != 0 for v in delta.values):
-            what = "rect_delta"
-        elif pad.find("padstack") is not None:
-            what = "padstack"
-        if what:
-            return f"pad {pad.get_string(0) or '(unnumbered)'} has a {what}: its copper is not measured"
+        if what := _unread_form(pad):
+            return f"pad {pad.get_string(0) or '(unnumbered)'} has {what}: its copper is not measured"
     return None
 
 
@@ -326,10 +365,13 @@ def confirm_courtyard_rewrite(pcb_path: str | Path, revision_token: str) -> dict
         built["note"] = "This is not a routing or done claim: only verify_board produces one."
         if built["short_copies"] or built["unmeasured_copies"]:
             built["status"], built["ok"] = "rewritten_copies_still_short", False
-            built["verified"] = "reloaded from disk: only the courtyards changed and every rewritten library footprint encloses its pads; the placed copies do not all"
+            short = bool(built["short_copies"])
+            built["verified"] = "reloaded from disk: only the courtyards changed and every rewritten library footprint encloses its pads; " + (
+                "the placed copies do not all" if short else "it is not proven that every placed copy does"
+            )
             built["reason"] = (
                 f"the revision in output_pcb was written, but not every placed copy is proven fixed: {len(built['short_copies'])} placed copies still have pads "
-                f"outside their courtyard and {len(built['unmeasured_copies'])} could not be measured. A short copy is out of date with "
-                "its library footprint (compare_footprints_to_library shows how)."
+                f"outside their courtyard and {len(built['unmeasured_copies'])} could not be measured."
+                + (" A short copy is out of date with its library footprint (compare_footprints_to_library shows how)." if short else "")
             )
     return built

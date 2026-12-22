@@ -919,7 +919,7 @@ proof = [
     "tests/test_courtyard_rewrite.py::test_a_copy_that_moves_is_caught",
     "tests/test_courtyard_rewrite.py::test_a_changed_node_outside_the_courtyards_is_caught",
 ]
-note = "Issue 250; reload checks that the library footprints and the placed copies changed only in their courtyard items, every other board node is unchanged and each rewritten footprint now encloses its pads."
+note = "Issue 250; reload checks that the library footprints and the placed copies changed only in their courtyard items, every other board node is unchanged and each rewritten footprint now encloses its pads. Each placed copy is then measured against its own pads; a short or unmeasured one gives rewritten_copies_still_short, not rewritten (issue 533)."
 
 [writing_tool.confirm_library_footprint_update]
 self_check = "reload-verify"
