@@ -138,6 +138,7 @@ def _write(tree: Any, plan: list[dict], old: str, new: str) -> list[str]:
             raise SheetAuthoringError("write_not_verified", f"check no_old_name_left: {old!r} is still on {tree.rel(f)} "
                                       + ", ".join(left[:10]) + "; nothing was written", check="no_old_name_left")
     write_layer.check_writable(*files)
+    write_layer.check_not_read_only(*files)  # all sheets before the first write
     written: list[Path] = []
     try:
         for f in files:

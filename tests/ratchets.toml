@@ -227,11 +227,20 @@ note = "ngspice run script in a TemporaryDirectory."
 
 [[raw_write]]
 file = "write_layer.py"
+function = "reserve_temp"
+kind = "os.open"
+code = '''os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 384 if exists else 438)'''
+kicad_file = true
+note = "Issue 534: creates the EMPTY temporary sibling of a write layer (or schematic toolset) write with no wider a mode than its target, before any content goes into it; O_TRUNC is applied to the temporary name, not the target's: the write layer's names are random; the schematic toolset's name is fixed, and a symlink left there is followed, as by the write after it. The writer that follows removes it on any failure."
+read_only_reach = "Only ever creates the temporary file of a write that is itself reviewed at its own site (_write_temp, save_bytes): a scratch copy for the read-only tools listed here."
+
+[[raw_write]]
+file = "write_layer.py"
 function = "save_bytes"
 kind = "open"
-code = '''open(temp, 'xb')'''
+code = '''open(temp, 'wb')'''
 kicad_file = true
-note = "Build ticket 76: the write layer's byte-exact save for a KiCad file kicad-cli cannot parse-check, fp-lib-table / sym-lib-table (register_library_asset) and, since issue 131, a .kicad_dru rules file (board_rules._write, dru.load_probe). The caller's bytes go unchanged into a new, uniquely named temporary sibling (.<name>.<hex>.tmp, mode xb: never an existing file), removed if the write fails; the caller's required verify runs on it before os.replace (_commit), which removes it on any failure. library._verify_insertion checks that the bytes are the source's plus the one new row and that the reparse is the source's children plus that row, in order."
+note = "Build ticket 76: the write layer's byte-exact save for a KiCad file kicad-cli cannot parse-check, fp-lib-table / sym-lib-table (register_library_asset) and, since issue 131, a .kicad_dru rules file (board_rules._write, dru.load_probe). The caller's bytes go unchanged into a new, uniquely named temporary sibling (.<name>.<hex>.tmp, created empty by reserve_temp, then opened wb), removed if the write fails; the caller's required verify runs on it before os.replace (_commit), which removes it on any failure. library._verify_insertion checks that the bytes are the source's plus the one new row and that the reparse is the source's children plus that row, in order."
 read_only_reach = "Issue 131: dru.load_probe (reached by report_clearance_coverage) saves the rules text plus two probe rules into a scratch copy of the project inside a TemporaryDirectory that is removed in a finally block; the path is never one the caller gave. The same function also writes the .kicad_dru of a new revision for board_rules._write (a writing tool with its own self-check)."
 
 [[raw_write]]
@@ -657,23 +666,23 @@ note = "Keeps KiCad's exported DSN (Specctra text, not a KiCad file) from the at
 [[commit]]
 file = "toolsets/routing.py"
 function = "_trial_copy"
-kind = "shutil.copy"
-code = '''shutil.copy(pcb_path, trial)'''
-note = "Copies the board and its sibling project, rules and library tables INTO a scratch trial directory; the source path is never a target."
+kind = "shutil.copyfile"
+code = '''shutil.copyfile(pcb_path, trial)'''
+note = "Copies the board and its sibling project, rules and library tables INTO a scratch trial directory; the source path is never a target. copyfile, not copy: a trial board is saved into, so it must not take a read-only source's mode (issue 534)."
 
 [[commit]]
 file = "toolsets/routing.py"
 function = "_trial_copy"
-kind = "shutil.copy"
-code = '''shutil.copy(sibling, dest_dir / table_name)'''
-note = "Copies the board and its sibling project, rules and library tables INTO a scratch trial directory; the source path is never a target."
+kind = "shutil.copyfile"
+code = '''shutil.copyfile(sibling, dest_dir / table_name)'''
+note = "Copies the board and its sibling project, rules and library tables INTO a scratch trial directory; the source path is never a target. copyfile, not copy: a trial board is saved into, so it must not take a read-only source's mode (issue 534)."
 
 [[commit]]
 file = "toolsets/routing.py"
 function = "_trial_copy"
-kind = "shutil.copy"
-code = '''shutil.copy(sibling, trial.with_suffix(suffix))'''
-note = "Copies the board and its sibling project, rules and library tables INTO a scratch trial directory; the source path is never a target."
+kind = "shutil.copyfile"
+code = '''shutil.copyfile(sibling, trial.with_suffix(suffix))'''
+note = "Copies the board and its sibling project, rules and library tables INTO a scratch trial directory; the source path is never a target. copyfile, not copy: a trial board is saved into, so it must not take a read-only source's mode (issue 534)."
 
 [[commit]]
 file = "verify_board.py"
@@ -1270,6 +1279,7 @@ reaches = [
     "checkpoint.py | copy_project | shutil.copytree",
     "write_layer.py | _commit | os.replace",
     "write_layer.py | save_bytes | open",
+    "write_layer.py | reserve_temp | os.open",
 ]
 
 [read_only_tool_writes.report_clearance_coverage]
@@ -1278,6 +1288,7 @@ reaches = [
     "checkpoint.py | copy_project | shutil.copytree",
     "write_layer.py | _commit | os.replace",
     "write_layer.py | save_bytes | open",
+    "write_layer.py | reserve_temp | os.open",
 ]
 
 [read_only_tool_writes.propose_dangling_copper_removal]
@@ -1288,6 +1299,7 @@ reaches = [
     "write_layer.py | _write_temp | open",
     "write_layer.py | parse_check | shutil.copyfile",
     "write_layer.py | _check_sub_sheets | shutil.copyfile",
+    "write_layer.py | reserve_temp | os.open",
 ]
 
 [not_a_file_writer.pin_rule_baseline]
@@ -1306,7 +1318,7 @@ reaches = ["courtyard_rewrite.py | _library_as_kicad_reads | shutil.copyfile"]
 reason = "A copy of the board and the placer's groups.json, intent and output board, all inside a TemporaryDirectory; only the poses of the output board are read, the caller's board is never written."
 reaches = [
     "routers/kicad_placer_tools.py | run_place_simple | write_text",
-    "toolsets/routing.py | _trial_copy | shutil.copy",
+    "toolsets/routing.py | _trial_copy | shutil.copyfile",
 ]
 
 [read_only_tool_writes.propose_decoupling_placement]
@@ -1318,13 +1330,14 @@ reaches = [
     "write_layer.py | parse_check | shutil.copyfile",
     "write_layer.py | _check_sub_sheets | shutil.copyfile",
     "write_layer.py | _commit | os.replace",
+    "write_layer.py | reserve_temp | os.open",
 ]
 
 [read_only_tool_writes.propose_route_with_freerouting]
 reason = "Scratch copies of the board and its project files inside a TemporaryDirectory (_trial_copy), which KiCad's bundled Python exports to DSN and imports the SES into (build ticket 46); the caller's board is only read."
 reaches = [
     "toolsets/routing.py | _patch_dsn_with_pair_rules | write_bytes",
-    "toolsets/routing.py | _trial_copy | shutil.copy",
+    "toolsets/routing.py | _trial_copy | shutil.copyfile",
 ]
 
 [read_only_tool_writes.propose_route_with_retry]
@@ -1334,11 +1347,12 @@ reaches = [
     "routers/kicad_routing_tools.py | run_router_script | open",
     "routers/kicad_routing_tools.py | write_fab_overrides | write_text",
     "toolsets/routing.py | _patch_dsn_with_pair_rules | write_bytes",
-    "toolsets/routing.py | _trial_copy | shutil.copy",
+    "toolsets/routing.py | _trial_copy | shutil.copyfile",
     "write_layer.py | _check_sub_sheets | shutil.copyfile",
     "write_layer.py | _write_temp | open",
     "write_layer.py | parse_check | shutil.copyfile",
     "write_layer.py | _commit | os.replace",
+    "write_layer.py | reserve_temp | os.open",
 ]
 
 [read_only_tool_writes.render_schematic_diagnostic]
@@ -2792,6 +2806,7 @@ reaches = [
     "write_layer.py | _write_temp | open",
     "write_layer.py | parse_check | shutil.copyfile",
     "write_layer.py | _check_sub_sheets | shutil.copyfile",
+    "write_layer.py | reserve_temp | os.open",
 ]
 
 [[test_kicad_write]]
@@ -2810,6 +2825,7 @@ reaches = [
     "write_layer.py | parse_check | shutil.copyfile",
     "write_layer.py | _check_sub_sheets | shutil.copyfile",
     "write_layer.py | _commit | os.replace",
+    "write_layer.py | reserve_temp | os.open",
 ]
 
 [[test_kicad_write]]
@@ -2969,6 +2985,7 @@ reaches = [
     "write_layer.py | parse_check | shutil.copyfile",
     "write_layer.py | _check_sub_sheets | shutil.copyfile",
     "write_layer.py | _commit | os.replace",
+    "write_layer.py | reserve_temp | os.open",
 ]
 
 [[test_kicad_fault_call]]
@@ -3002,6 +3019,7 @@ reaches = [
     "write_layer.py | parse_check | shutil.copyfile",
     "write_layer.py | _check_sub_sheets | shutil.copyfile",
     "write_layer.py | _commit | os.replace",
+    "write_layer.py | reserve_temp | os.open",
 ]
 
 [writing_tool.confirm_track_end_snaps]

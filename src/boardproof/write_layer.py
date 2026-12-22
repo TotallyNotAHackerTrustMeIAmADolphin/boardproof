@@ -63,6 +63,7 @@ import json
 import math
 import os
 import shutil
+import stat
 import subprocess
 import tempfile
 import threading
@@ -152,6 +153,28 @@ class WriteLayerError(RuntimeError):
         self.details = details
 
 
+READ_ONLY_CODE = "file_read_only"
+
+
+class ReadOnlyFileError(WriteLayerError, PermissionError):
+    """The target exists and this process cannot write it (issue 534). Also a ``PermissionError``
+    (``errno`` EACCES, ``filename`` the target), as the OS itself would report it."""
+
+    def __init__(self, path: str | Path) -> None:
+        hint = "Make it writable (clear its read-only attribute or fix its permissions), then retry."
+        super().__init__(
+            READ_ONLY_CODE,
+            f"{Path(path).name} is read-only for this process, so it was not replaced. {hint}",
+            file=str(path),
+            hint=hint,
+        )
+        self.errno = errno.EACCES
+        self.filename = str(path)
+
+    def __str__(self) -> str:
+        return str(self.args[0])
+
+
 class UnsupportedFileVersionError(WriteLayerError):
     """A ``.kicad_pcb`` or ``.kicad_sch`` whose ``(version N)`` is newer than
     ``NEWEST_MEASURED_VERSION``, or has none. ``details`` carries ``file``, ``kind``,
@@ -229,6 +252,36 @@ def check_writable(*paths: str | Path) -> None:
     )
 
 
+def check_not_read_only(*paths: str | Path) -> None:
+    """Raise ``ReadOnlyFileError`` for the first of ``paths`` that is an existing file this process
+    cannot write. POSIX ``os.replace`` looks only at the folder, so without this a read-only file
+    is silently replaced (issues 530, 534). A path that does not exist passes. The layer's writers
+    call it themselves; a tool that writes several files calls it on all of them before the first
+    write. Kept apart from ``check_writable``, which is also asked about files that are only read."""
+    for path in paths:
+        if os.path.isfile(path) and not os.access(path, os.W_OK):
+            raise ReadOnlyFileError(path)
+
+
+def reserve_temp(temp: str | Path, path: str | Path) -> None:
+    """Create the empty temporary file ``temp`` that will replace ``path``, before any content goes
+    into it. If ``path`` exists, ``temp`` is created owner read and write only and then takes the
+    mode of ``path`` plus owner read and write: a private file's content is never open to more users
+    than the file is, and the checks can read it. A new file takes the umask default."""
+    exists = os.path.exists(path)
+    os.close(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600 if exists else 0o666))
+    if exists:
+        os.chmod(temp, stat.S_IMODE(os.stat(path).st_mode) | stat.S_IRUSR | stat.S_IWUSR)
+
+
+def _ready_to_replace(temp: str | Path, path: str | Path) -> None:
+    """Right before the move: refuse a read-only ``path`` and give ``temp`` its mode, which the
+    replace would otherwise reset to the umask default."""
+    check_not_read_only(path)
+    if os.path.exists(path):
+        shutil.copymode(path, temp)
+
+
 def check_project_writable(pcb: str | Path) -> None:
     """Raise ``WriteLayerError("file_open_in_kicad")`` if KiCad holds the lock of THIS project's
     board (``~<name>.kicad_pcb.lck``) or of its project file (``~<name>.kicad_pro.lck``), by exact
@@ -242,11 +295,12 @@ def check_project_writable(pcb: str | Path) -> None:
 
 
 def as_lock_refusal(exc: BaseException) -> dict[str, Any] | None:
-    """``lock_refusal_result(exc)`` when ``exc`` is the ``file_open_in_kicad`` refusal, else ``None``.
+    """``lock_refusal_result(exc)`` when ``exc`` is the ``file_open_in_kicad`` or the
+    ``file_read_only`` refusal, else ``None`` (``file_busy`` has its own result).
     A tool that wraps a write in ``except Exception`` calls this first, so every tool answers a lock
     with the same fields (``status``, ``ok``, ``code``, ``reason``, ``file``, ``lock_file``,
     ``locks``, ``hint``) instead of the text inside ``reason``."""
-    if isinstance(exc, WriteLayerError) and exc.code == kicad_lock.CODE:
+    if isinstance(exc, WriteLayerError) and exc.code in (kicad_lock.CODE, READ_ONLY_CODE):
         return lock_refusal_result(exc)
     if isinstance(exc, WriteLayerError) and exc.code == "file_busy":
         return busy_refusal_result(exc)
@@ -254,7 +308,8 @@ def as_lock_refusal(exc: BaseException) -> dict[str, Any] | None:
 
 
 def lock_refusal_result(exc: WriteLayerError) -> dict[str, Any]:
-    """The ``ok: false`` tool result for a ``file_open_in_kicad`` refusal."""
+    """The ``ok: false`` tool result for a ``file_open_in_kicad`` refusal (also used for
+    ``file_read_only``, which has no lock file)."""
     return {
         "status": "incomplete",
         "ok": False,
@@ -323,7 +378,9 @@ def is_sharing_denial(exc: BaseException) -> bool:
 
 def replace_file(temp: str | Path, path: str | Path) -> None:
     """``os.replace(temp, path)`` with the layer's retry of a transient sharing denial. One that
-    outlasts the budget raises ``WriteLayerError("file_busy")``: ``path`` is untouched."""
+    outlasts the budget raises ``WriteLayerError("file_busy")``: ``path`` is untouched. A read-only
+    ``path`` raises ``ReadOnlyFileError``; otherwise ``temp`` takes its mode first."""
+    _ready_to_replace(temp, path)
     try:
         _retry_sharing_denial(lambda: os.replace(temp, path))
     except PermissionError as exc:
@@ -875,10 +932,11 @@ _KICAD_NEWLINE = os.linesep
 
 def _write_temp(text: str, path: Path) -> Path:
     """Write ``text`` to a new temporary sibling of ``path`` as UTF-8, with the line ending
-    KiCad writes on this platform (``_KICAD_NEWLINE``). If the write fails (a full disk, an
-    unencodable character) the file is removed."""
+    KiCad writes on this platform (``_KICAD_NEWLINE``). The file is no more open than ``path``
+    (``reserve_temp``). If the write fails (a full disk, an unencodable character) it is removed."""
     temp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:12]}.tmp")
     try:
+        reserve_temp(temp, path)
         with open(temp, "w", encoding="utf-8", newline=_KICAD_NEWLINE) as fh:
             fh.write(text)
     except BaseException:
@@ -893,10 +951,12 @@ def save(
     """Save the tree ``root`` to ``path``: serialise, write a temporary sibling (UTF-8), parse-
     check it with ``kicad-cli`` (each sub-sheet of a schematic on its own), call
     ``verify(temporary_path)`` if given (it raises to refuse), then ``os.replace`` it onto
-    ``path``. On any failure ``path`` is untouched, the temporary file is removed and the
-    error propagates (``WriteLayerError`` for the layer's own checks)."""
+    ``path``. A file that exists keeps its mode, and one the process cannot write raises
+    ``ReadOnlyFileError`` before any write. On any failure ``path`` is untouched, the temporary
+    file is removed and the error propagates (``WriteLayerError`` for the layer's own checks)."""
     path = Path(path)
     check_writable(path)
+    check_not_read_only(path)
     kind = file_kind(root)
     if kind == "sch" and (pins := _sheet_pins_with_line_breaks(root)):
         raise WriteLayerError(
@@ -1000,6 +1060,7 @@ def _commit(temp: Path, path: Path, check: Callable[[], Any], verify: Callable[[
         if verify is not None:
             verify(temp)
         check_writable(path)  # KiCad may have opened the file while the checks ran
+        _ready_to_replace(temp, path)
         _retry_sharing_denial(lambda: os.replace(temp, path))
     except BaseException as exc:
         try:
@@ -1021,9 +1082,11 @@ def save_project(data: dict, path: str | Path, *, verify: Callable[[Path], None]
     file exists). The temporary file is then read back and must parse to the same JSON; this
     guards the write itself (a short or mis-encoded write), not the data. There is no KiCad
     parse check for a project file (kicad-cli has none), so a well-formed JSON document KiCad
-    does not understand is not caught here."""
+    does not understand is not caught here. The mode and a read-only file are handled as by
+    ``save``."""
     path = Path(path)
     check_writable(path)
+    check_not_read_only(path)
     try:
         text = json.dumps(data, indent=2, allow_nan=False)
     except ValueError as exc:
@@ -1069,8 +1132,8 @@ def save_bytes(data: bytes, path: str | Path, *, verify: Callable[[Path], None])
     or hand-made text (hard rule 1). Any other file name raises
     ``WriteLayerError("unsupported_file")`` and a missing ``verify`` ``TypeError``, both before
     any file exists; its callers are frozen in tests/test_ratchets.py (``SAVE_BYTES_CALLERS``).
-    A file that exists keeps its mode, and one the process cannot write raises ``PermissionError``
-    before any write (issue 530). On any failure ``path`` is untouched and the temporary file is removed."""
+    A file that exists keeps its mode, and one the process cannot write raises ``ReadOnlyFileError``
+    (a ``PermissionError``) before any write (issue 530). On any failure ``path`` is untouched and the temporary file is removed."""
     path = Path(path)
     check_writable(path)
     if path.name not in _BYTE_EXACT_FILES and path.suffix not in (_RULES_SUFFIX, _RESTORE_SUFFIX):
@@ -1083,15 +1146,12 @@ def save_bytes(data: bytes, path: str | Path, *, verify: Callable[[Path], None])
         )
     if not callable(verify):
         raise TypeError(f"save_bytes needs a verify function (its only check), got {verify!r}")
-    if path.exists() and not os.access(path, os.W_OK):
-        # POSIX os.replace checks only the folder, so a read-only table would be silently replaced (issue 530)
-        raise PermissionError(errno.EACCES, "the file is read-only", str(path))
+    check_not_read_only(path)
     temp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:12]}.tmp")
     try:
-        with open(temp, "xb") as fh:
+        reserve_temp(temp, path)
+        with open(temp, "wb") as fh:
             fh.write(data)
-        if path.exists():
-            shutil.copymode(path, temp)  # the replace would otherwise reset a 0600 file to the umask default
     except BaseException:
         temp.unlink(missing_ok=True)
         raise

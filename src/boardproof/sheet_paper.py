@@ -273,6 +273,7 @@ def _locked(tree: sheet_tree.SheetTree, standalone: str, checked: list[dict], dr
     result["erc"] = title_block.erc_report(erc_before, erc_after, standalone)
     if dry_run:
         return result
+    write_layer.check_not_read_only(*edited)  # all sheets before the first write
     written: list[Path] = []
     try:
         for file in edited:

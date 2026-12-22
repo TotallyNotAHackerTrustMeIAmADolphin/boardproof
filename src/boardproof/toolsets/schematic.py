@@ -359,6 +359,36 @@ def _fix_annotation_plan(run: Any, path: Path, tree: Any, taken: frozenset[str] 
 
 
 
+@contextlib.contextmanager
+def _check_repair_writes(module: Any, tree: Any):
+    """fix_annotation writes in two phases, so every sheet of BOTH is checked for read-only before
+    the first write (issue 534): the sheets the per-use step will renumber, and the sheets the
+    library's repair is about to write, read from the file map it builds before writing. A library
+    without that step has every sheet checked. Use inside ``_stock_power_rule`` (it holds the pin lock)."""
+    from boardproof import sheet_tree
+
+    records = sheet_tree.placed_instances(tree, tree.root.stem)
+    planned = _per_use_plan(records, {r["ref"] for r in records})
+    per_use_rels = {r["sheet"] for r in records if (r["uuid"], r["path"]) in planned}
+    per_use = [f for f in tree.files if tree.rel(f) in per_use_rels]
+    original = getattr(module, "_apply_plan_to_texts", None)
+    if original is None:
+        write_layer.check_not_read_only(*tree.files)
+        yield
+        return
+
+    def checked(*args: Any, **kwargs: Any) -> Any:
+        modified = original(*args, **kwargs)
+        write_layer.check_not_read_only(*modified, *per_use)
+        return modified
+
+    module._apply_plan_to_texts = checked
+    try:
+        yield
+    finally:
+        module._apply_plan_to_texts = original
+
+
 def _incomplete(reason: str, **extra: Any) -> dict:
     return {"status": "incomplete", "reason": reason, **extra}
 
@@ -1500,6 +1530,7 @@ def _write_schematic_utf8(
     """
     if not dry_run:
         write_layer.check_writable(path)  # nothing is touched while KiCad holds the sheet (GitHub issue 68)
+        write_layer.check_not_read_only(path)
     if getattr(sch, "_synthesized_pwr_defs", None):
         # write() would also emit kicad_tools_pwr sidecars, with the platform
         # encoding. This toolset never synthesizes power symbols (add_power
@@ -1538,6 +1569,7 @@ def _write_schematic_utf8(
     scratch = tempfile.TemporaryDirectory(prefix="boardproof-sch-dry-") if dry_run else None
     tmp = (Path(scratch.name) if scratch is not None else path.parent) / (path.name + ".utf8.tmp")
     try:
+        write_layer.reserve_temp(tmp, path)
         tmp.write_text(content, encoding="utf-8")
         if tmp.read_text(encoding="utf-8") != content:
             raise OSError(f"read-back of the written schematic differs from its content; {path.name} left unchanged")
@@ -2516,6 +2548,8 @@ def build(mcp: MCPServer) -> list[str]:
             reasons = stage.reasons
             # kicad-cli's netlist of the root before and after: one component per placed
             # instance on every sheet of the tree (the root file alone misses sub-sheet symbols).
+            # every sheet this writes, before the first write (issue 534)
+            write_layer.check_not_read_only(*(sheet for sheet, _, _ in stage.changed))
             before = {c["ref"]: c["footprint"] for c in sheet_tree.netlist_components(path)}
             backup_dir = _backup_outside_project(tree)
             for current, root, setting in stage.changed:
@@ -2610,6 +2644,7 @@ def build(mcp: MCPServer) -> list[str]:
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
+        Refuses with file_read_only, changing no sheet, when a sheet it would write is read-only.
         """
         path = Path(sch_path)
         if not path.is_file():
@@ -2640,7 +2675,8 @@ def build(mcp: MCPServer) -> list[str]:
             with _stock_power_rule(fix_annotation_module, taken) as pinned:
                 if not pinned:  # unreachable after the plan check; kept so a pin is never skipped
                     return _incomplete("the predicate pin was lost between the plan and the write", backup_dir=str(backup_dir))
-                with contextlib.redirect_stdout(io.StringIO()):  # the library prints its report; stdout is the server's
+                with _check_repair_writes(fix_annotation_module, tree), \
+                        contextlib.redirect_stdout(io.StringIO()):  # the library prints its report; stdout is the server's
                     exit_code = run_fix_annotation(path, dry_run=False, backup=False)
             if exit_code != 0:
                 return _incomplete(

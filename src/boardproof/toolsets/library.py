@@ -755,6 +755,8 @@ def _register_one(project_dir: Path, asset_path: Path, kind: _TableKind, nicknam
         return {"status": "error", "reason": f"{exc}; nothing was written"}
     try:
         problems = _write_table(table, row)
+    except write_layer.ReadOnlyFileError as exc:
+        return _not_replaced(table_path, exc)
     except write_layer.WriteLayerError as exc:
         if exc.code != write_layer.kicad_lock.CODE:
             raise

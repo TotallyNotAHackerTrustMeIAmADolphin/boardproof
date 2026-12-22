@@ -35,7 +35,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from boardproof import kicad_lock, write_layer
+from boardproof import checkpoint, kicad_lock, write_layer
 
 PROTOCOL_FILE = Path(__file__).with_name("autonomy_protocol.json")
 # The committed, sanitised history of the batches already measured (protocols 2 onward), written
@@ -894,6 +894,7 @@ def run_rung(
         attempt_dir.mkdir(parents=True)
         working = attempt_dir / "project"
         shutil.copytree(frozen_dir, working)
+        checkpoint.make_tree_writable(working)  # the tool's own copy of a read-only input (issue 534)
         working_board = working / board.name
         start_sha = _sha256_file(working_board)
         pre = []
@@ -1450,6 +1451,7 @@ def rerun_attempt(
     attempt_dir.mkdir(parents=True)
     working = attempt_dir / "project"
     shutil.copytree(run_dir / "frozen", working)
+    checkpoint.make_tree_writable(working)
     core = _attempt_core(
         backend=backend, gate=gate, board=working / manifest["input"]["board"],
         params=entry.get("parameters", {}), timeout_s=attempt_timeout_s,
