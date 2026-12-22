@@ -59,6 +59,7 @@ import anyio.from_thread
 from mcp.server.mcpserver import Context, MCPServer
 
 from boardproof import board_rules, dru, write_layer
+from boardproof import passive_distance
 from boardproof import copper_edge, erc_groups, erc_sheets, kicad_cli, sense_pairs, sheet_tree, silk_overlap
 from boardproof.kicad_cli import ensure_kicad_cli_on_path
 from boardproof.manufacturing_profiles import (
@@ -1364,6 +1365,58 @@ def build(mcp: MCPServer) -> list[str]:
             detail=detail,
         )
 
+    def check_passive_distance(
+        pcb_path: str,
+        passives: list[str] | None = None,
+        parts: list[str] | None = None,
+        max_distance_mm: float = passive_distance.DEFAULT_MAX_DISTANCE_MM,
+        power_nets: list[str] | None = None,
+        use_name_patterns: bool = True,
+        detail: bool = False,
+    ) -> dict:
+        """Read-only batch check: how far does each passive sit from the pin it serves? One call covers the whole board.
+
+        Use it to find resistors, capacitors and inductors placed far from their part (filter or divider resistors across
+        the board). For decoupling capacitors use check_decoupling_placement, which measures pad edges to IC supply pins.
+
+        A passive is a footprint R, RN, RV, RT, C, L or FB<digits>; passives (references or patterns such as "R*") replaces
+        that rule. A part is any other footprint except test points, fiducials, holes, logos and net ties; parts (patterns
+        such as "U*") replaces that, to stop a connector or diode next to a resistor from counting. The figure is
+        distance_mm, a straight line from pad centre to pin centre (raw tokens) to the nearest part pin on the same net.
+        Pads on nets named like ground (GND, AGND, VSS, 0V ...) are never measured; a ground with another name is read as a
+        signal. A row's distance_mm is its nearest signal end; only a passive with no signal end (basis supply) takes it
+        from a supply end, where the nearest rail pin may belong to any part. Every other connected end is compared too,
+        supply ends included, for the lists ends_disagree and partly_measured below. Supply nets are found
+        by name or given in power_nets (use_name_patterns false: only those). A rail with another name is read as a signal
+        and can make a far passive look near: check classification.signal_nets_with_many_part_pins. References such as R?,
+        RS1 or CP1 are not passives by the rule and count as parts (parts_with_passive_like_references): name them in passives.
+        max_distance_mm (default 10) is a screening figure, not a design rule.
+
+        Result: summary first (counts per kind), then passives worst first, the first 50 unless detail=true, which also
+        lists every compared pad's pairing. not_measured lists the referenced passives with no distance_mm, by reason (no_net,
+        only_ground_nets, no_part_pin_on_signal_net or _supply_net, duplicate_reference): nothing is known about their
+        place. A footprint without a reference with two or more pad numbers and a net is in unreferenced_footprints. The
+        tool cannot know which end matters, so a row whose distance_mm is within the bound while another compared end is
+        over it carries farther and is listed in ends_disagree (a series resistor between two distant parts does this too),
+        and a row with a compared end on a net without a part pin is listed in partly_measured (an unconnected pad is not
+        such an end). Status findings (at least one over max_distance_mm), none_found (every passive measured on every
+        compared end, all within), incomplete (none over, but something was not or only partly measured, ends disagree,
+        nothing was checked, unreferenced_footprints is not empty, or a pattern or power_nets name matched nothing: status
+        incomplete is never a clean result), error with a reason. With findings, read summary.coverage_complete too.
+
+        The pairing is by net: it names the nearest pin, which need not be the pin the part was meant for. Not a verdict on
+        layout quality, not a route check and not verify_board.
+        """
+        return passive_distance.check_passive_distance(
+            pcb_path,
+            passives=passives,
+            parts=parts,
+            max_distance_mm=max_distance_mm,
+            power_nets=power_nets,
+            use_name_patterns=use_name_patterns,
+            detail=detail,
+        )
+
     def check_ground_copper_paths(
         pcb_path: str,
         grid_mm: float = 0.1,
@@ -1919,6 +1972,7 @@ def build(mcp: MCPServer) -> list[str]:
         report_measured_clearances,
         check_changed_copper,
         check_decoupling_placement,
+        check_passive_distance,
         check_ground_copper_paths,
         find_cut_off_zone_areas,
         find_track_jogs,
