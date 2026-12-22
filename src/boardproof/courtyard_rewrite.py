@@ -9,11 +9,17 @@ board-absolute, so a copy's box comes from the library footprint, never from the
 
 A footprint is refused (listed, nothing written for it) when it is not in the library, its courtyard already
 encloses every pad, it cannot be measured, or a placed copy sits on the back side (a flipped copy stores mirrored
-graphics; that case is not proven, so it is refused whole). The new revision is built through
+graphics; that case is not proven, so it is refused whole), or a library pad reaches beyond its ``(size)`` in a
+way the measurement does not read (``_unread_pad_form``). The new revision is built through
 ``checkpoint.build_revision``; the self-check reloads the saved files and demands that the library footprints and
 the copies changed only in their courtyard items, that every other node and file is unchanged, and that each
 rewritten footprint now encloses its pads (``list_adopted``'s own check) and each copy's courtyard encloses the
 library box. A mismatch is ``write_not_verified`` and the source project is untouched.
+
+A copy can be out of date with its library file, so the library box need not enclose the copy's own pads
+(issue 533). After the write every copy is measured against its own pads; if one is still short, or cannot be
+measured, the revision is kept (only courtyards changed, verified) but the result is
+``rewritten_copies_still_short`` with ``ok: false``, never ``rewritten``.
 
 Test seam ``_clock`` only; the tool layer exposes no seam.
 """
@@ -41,8 +47,10 @@ REWRITE_SENTENCE = (
     "without moving: position, rotation, pads and every other node stay as they are. Only copies linked as "
     "project_parts:<name> are rewritten. A footprint that is not in the library, already encloses its pads, cannot be measured, "
     "has a copy on the back side or in a group, or has a copy under another library prefix is refused and listed "
-    "with the reason. The confirm reloads the written files, checks that nothing but the courtyards changed and "
-    "that every rewritten footprint now encloses its pads."
+    "with the reason, as is one with a pad drill offset, rect_delta or padstack (its copper is not measured). "
+    "The confirm reloads the written files, checks that nothing but the courtyards changed and that every rewritten "
+    "library footprint now encloses its pads. It then measures each placed copy against that copy's own pads: a copy "
+    "that is out of date with the library can still be short."
 )
 
 
@@ -63,6 +71,23 @@ def _stripped(node: Any) -> str:
     drop = {id(n) for n in footprint_courtyard._crtyd_items(node)}
     copy = write_layer.SExp.list(node.name, *[c for c in node.children if id(c) not in drop])
     return write_layer.serialise(copy, compact=True)
+
+
+def _unread_pad_form(node: Any) -> str | None:
+    """Why a pad's copper may reach beyond what ``footprint_courtyard`` measures from ``(at)``/``(size)``, or None."""
+    for pad in node.find_all("pad"):
+        drill, delta = pad.find("drill"), pad.find("rect_delta")
+        offset = None if drill is None else drill.find("offset")
+        what = None
+        if offset is not None and any(float(v) != 0 for v in offset.values):
+            what = "drill offset"
+        elif delta is not None and any(float(v) != 0 for v in delta.values):
+            what = "rect_delta"
+        elif pad.find("padstack") is not None:
+            what = "padstack"
+        if what:
+            return f"pad {pad.get_string(0) or '(unnumbered)'} has a {what}: its copper is not measured"
+    return None
 
 
 def _names_problem(names: Any) -> str | None:
@@ -101,9 +126,14 @@ def _plan(pcb: Path, names: list[str], library_name: str, library_dir: str, marg
             refused.append({"footprint": name, "reason": f"{file.name} is not in {base.name}"})
             continue
         try:
-            fit = footprint_courtyard.check(write_layer.load(file), margin)
+            lib_root = write_layer.load(file)
+            unread = _unread_pad_form(lib_root)
+            fit = footprint_courtyard.check(lib_root, margin)
         except Exception as exc:  # noqa: BLE001 - unmeasurable is refused, never counted clean
             refused.append({"footprint": name, "reason": f"the footprint cannot be measured: {exc}"})
+            continue
+        if unread:
+            refused.append({"footprint": name, "reason": f"the footprint cannot be measured: {unread}"})
             continue
         if fit["encloses"]:
             refused.append({"footprint": name, "reason": "its courtyard already encloses every pad: nothing to rewrite"})
@@ -207,6 +237,23 @@ def _write(src: Path, entry: dict, tmp: Path) -> dict:
     return {"pcb": pcb, "base": base, "done": done, "before_board": before_board, "before_stripped": before_stripped, "library": entry["lib"]}
 
 
+def _measure_copy(node: Any, short: list[dict], unmeasured: list[dict]) -> None:
+    """Does this written copy's courtyard enclose its own pads? Lists it when not, or when that cannot be told."""
+    uuid = node.find("uuid")
+    row = {"reference": _reference(node), "uuid": str(uuid.values[0]) if uuid is not None else None, "footprint": _fp_name(node)}
+    try:
+        at = node.find("at")
+        turn = float(at.values[2]) if len(at.values) > 2 else 0.0  # a placed pad angle is board-absolute
+        reason = _unread_pad_form(node)
+        fit = None if reason else footprint_courtyard.check(node, rotation=turn)
+    except Exception as exc:  # noqa: BLE001 - unmeasurable is listed, never counted enclosed
+        reason, fit = str(exc), None
+    if fit is None:
+        unmeasured.append({**row, "reason": reason})
+    elif not fit["encloses"]:
+        short.append({**row, **{k: fit[k] for k in ("uncovered_pads", "courtyard_box", "pads_box")}})
+
+
 def _verify(tmp: Path, state: dict) -> dict:
     pcb: Path = state["pcb"]
     try:
@@ -217,6 +264,8 @@ def _verify(tmp: Path, state: dict) -> dict:
         ) from exc
     after_board = [write_layer.serialise(n, compact=True) for n in fresh.children]
     bad: list[dict] = []
+    short: list[dict] = []
+    unmeasured: list[dict] = []
     if len(after_board) != len(state["before_board"]):
         bad.append(checkpoint.mismatch(pcb.name, "top-level nodes", len(state["before_board"]), len(after_board)))
     rewritten = {f"{state['library']}:{d['footprint']}": d["box"] for d in state["done"]}
@@ -229,6 +278,7 @@ def _verify(tmp: Path, state: dict) -> dict:
             want = rewritten[_fp_name(node)]
             if court is None or any(a > b + 1e-6 for a, b in zip(court[:2], want[:2], strict=True)) or any(a < b - 1e-6 for a, b in zip(court[2:], want[2:], strict=True)):
                 bad.append(checkpoint.mismatch(pcb.name, f"{_fp_name(node)} {_reference(node)} courtyard", f">= {want}", court))
+            _measure_copy(node, short, unmeasured)
         elif old != new:
             bad.append(checkpoint.mismatch(pcb.name, f"top-level node {index}", "unchanged", "changed"))
     for d in state["done"]:
@@ -247,7 +297,7 @@ def _verify(tmp: Path, state: dict) -> dict:
         raise checkpoint.NotVerified(
             f"CRITICAL: {len(bad)} difference(s) between the intended rewrite and the saved files (first: {bad[0]['item']}); nothing is written", bad
         )
-    return {"footprints_rewritten": [d["footprint"] for d in state["done"]]}
+    return {"footprints_rewritten": [d["footprint"] for d in state["done"]], "short_copies": short, "unmeasured_copies": unmeasured}
 
 
 def confirm_courtyard_rewrite(pcb_path: str | Path, revision_token: str) -> dict:
@@ -272,6 +322,14 @@ def confirm_courtyard_rewrite(pcb_path: str | Path, revision_token: str) -> dict
         _PENDING.spend(revision_token)
     if built["status"] == "rewritten":
         built["output_pcb"] = str(out_dir / src.name)
-        built["verified"] = "reloaded from disk: only the courtyards changed and every rewritten footprint encloses its pads"
+        built["verified"] = "reloaded from disk: only the courtyards changed and every rewritten library footprint and placed copy encloses its pads"
         built["note"] = "This is not a routing or done claim: only verify_board produces one."
+        if built["short_copies"] or built["unmeasured_copies"]:
+            built["status"], built["ok"] = "rewritten_copies_still_short", False
+            built["verified"] = "reloaded from disk: only the courtyards changed and every rewritten library footprint encloses its pads; the placed copies do not all"
+            built["reason"] = (
+                f"the revision in output_pcb was written, but not every placed copy is proven fixed: {len(built['short_copies'])} placed copies still have pads "
+                f"outside their courtyard and {len(built['unmeasured_copies'])} could not be measured. A short copy is out of date with "
+                "its library footprint (compare_footprints_to_library shows how)."
+            )
     return built

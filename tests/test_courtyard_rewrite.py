@@ -278,3 +278,117 @@ def test_a_copy_under_another_library_prefix_refuses_the_footprint(tmp_path: Pat
     found = cr.propose_courtyard_rewrite(board, ["C_1206"], output_dir=tmp_path / "out")
     assert found["status"] == "nothing_to_do", found
     assert "C2" in found["refused"][0]["reason"] and "another library prefix" in found["refused"][0]["reason"]
+
+
+# ---- issue 533: every written copy is measured against its own pads
+
+
+def _narrow_library(board: Path, factor: float = 0.8) -> None:
+    """Scale the library footprint's pad x: the placed copies are then out of date with it."""
+    file = board.parent / "lib" / "project_parts.pretty" / "C_1206.kicad_mod"
+    root = write_layer.load(file)
+    for pad in root.find_all("pad"):
+        pad.find("at").children[0] = write_layer.number(round(float(pad.find("at").values[0]) * factor, 6))
+    write_layer.save(root, file)
+
+
+def test_a_copy_still_short_of_its_own_pads_is_not_reported_as_rewritten(tmp_path: Path) -> None:
+    board = make_project(tmp_path)
+    _narrow_library(board)
+    src_bytes = _bytes(board.parent)
+    result = cr.confirm_courtyard_rewrite(board, _propose(board, tmp_path)["revision_token"])
+    assert result["status"] == "rewritten_copies_still_short" and result["ok"] is False, result
+    short = {c["reference"]: c for c in result["short_copies"]}
+    assert set(short) == {"C1", "C2"} and result["unmeasured_copies"] == []
+    assert short["C1"]["uncovered_pads"] == ["1", "2"] and short["C2"]["uncovered_pads"] == ["1", "2"]
+    assert short["C1"]["footprint"] == "project_parts:C_1206" and short["C1"]["uuid"] != short["C2"]["uuid"]
+    assert "every rewritten footprint encloses" not in result["verified"]
+    assert _bytes(board.parent) == src_bytes
+    listed = fc.list_board(Path(result["output_pcb"]))  # the written revision is what the result says it is
+    assert sorted(v["reference"] for v in listed["violations"]) == ["C1", "C2"]
+
+
+def test_only_the_short_copy_is_listed_and_the_token_is_spent(tmp_path: Path) -> None:
+    board = make_project(tmp_path)
+    root = write_layer.load(board)
+    c2 = next(n for n in root.children if not n.is_atom and n.name == "footprint" and _ref(n) == "C2")
+    pad = c2.find_all("pad")[1]
+    pad.find("at").children[0] = write_layer.number(4.0)  # this copy alone has a pad far outside
+    write_layer.save(root, board)
+    token = _propose(board, tmp_path)["revision_token"]
+    result = cr.confirm_courtyard_rewrite(board, token)
+    assert result["status"] == "rewritten_copies_still_short", result
+    assert [(c["reference"], c["uncovered_pads"]) for c in result["short_copies"]] == [("C2", ["2"])]
+    assert cr.confirm_courtyard_rewrite(board, token)["status"] != "rewritten_copies_still_short"
+
+
+def _add_to_pad(node, extra) -> None:
+    node.find_all("pad")[0].append(extra)
+
+
+def _unprovable(kind: str):
+    sexp, n = write_layer.SExp.list, write_layer.number
+    return {
+        "drill offset": sexp("drill", n(0.5), sexp("offset", n(-1.0), n(0))),
+        "rect_delta": sexp("rect_delta", n(0), n(1.0)),
+        "padstack": sexp("padstack", sexp("mode", write_layer.symbol("front_inner_back"))),
+    }[kind]
+
+
+@pytest.mark.parametrize("kind", ["drill offset", "rect_delta", "padstack"])
+def test_a_copy_pad_that_reaches_beyond_its_size_is_unmeasured_never_rewritten(tmp_path: Path, kind: str) -> None:
+    board = make_project(tmp_path)
+    root = write_layer.load(board)
+    c1 = next(n for n in root.children if not n.is_atom and n.name == "footprint" and _ref(n) == "C1")
+    _add_to_pad(c1, _unprovable(kind))
+    write_layer.save(root, board)
+    result = cr.confirm_courtyard_rewrite(board, _propose(board, tmp_path)["revision_token"])
+    assert result["status"] == "rewritten_copies_still_short" and result["ok"] is False, result
+    assert [(c["reference"], kind in c["reason"]) for c in result["unmeasured_copies"]] == [("C1", True)]
+    assert result["short_copies"] == []
+
+
+@pytest.mark.parametrize("kind", ["drill offset", "rect_delta", "padstack"])
+def test_a_library_pad_that_reaches_beyond_its_size_refuses_the_footprint(tmp_path: Path, kind: str) -> None:
+    board = make_project(tmp_path)
+    file = board.parent / "lib" / "project_parts.pretty" / "C_1206.kicad_mod"
+    root = write_layer.load(file)
+    _add_to_pad(root, _unprovable(kind))
+    write_layer.save(root, file)
+    found = cr.propose_courtyard_rewrite(board, ["C_1206"], output_dir=tmp_path / "out")
+    assert found["status"] == "nothing_to_do" and kind in found["refused"][0]["reason"], found
+
+
+def test_a_zero_offset_and_a_zero_rect_delta_are_measured(tmp_path: Path) -> None:
+    board = make_project(tmp_path)
+    file = board.parent / "lib" / "project_parts.pretty" / "C_1206.kicad_mod"
+    root = write_layer.load(file)
+    sexp, n = write_layer.SExp.list, write_layer.number
+    _add_to_pad(root, sexp("drill", sexp("offset", n(0), n(0))))
+    _add_to_pad(root, sexp("rect_delta", n(0), n(0)))
+    write_layer.save(root, file)
+    assert _propose(board, tmp_path)["rewrite"][0]["footprint"] == "C_1206"
+
+
+def test_a_copy_that_cannot_be_measured_is_listed_not_passed(tmp_path: Path) -> None:
+    board = make_project(tmp_path)
+    root = write_layer.load(board)
+    c1 = next(n for n in root.children if not n.is_atom and n.name == "footprint" and _ref(n) == "C1")
+    pad = c1.find_all("pad")[0]
+    pad.children.remove(pad.find("size"))
+    write_layer.save(root, board)
+    result = cr.confirm_courtyard_rewrite(board, _propose(board, tmp_path)["revision_token"])
+    assert result["status"] == "rewritten_copies_still_short", result
+    assert [c["reference"] for c in result["unmeasured_copies"]] == ["C1"] and result["short_copies"] == []
+
+
+def test_a_turned_copy_is_measured_in_its_own_frame(tmp_path: Path) -> None:
+    board = make_project(tmp_path)  # C2 is turned by 90, so its pad angles are board-absolute 90
+    root = write_layer.load(board)
+    c2 = next(n for n in root.children if not n.is_atom and n.name == "footprint" and _ref(n) == "C2")
+    size = c2.find_all("pad")[1].find("size")
+    size.children[0], size.children[1] = write_layer.number(2.2), write_layer.number(1.0)  # long along the footprint's own x
+    write_layer.save(root, board)
+    result = cr.confirm_courtyard_rewrite(board, _propose(board, tmp_path)["revision_token"])
+    assert result["status"] == "rewritten_copies_still_short", result
+    assert [(c["reference"], c["uncovered_pads"]) for c in result["short_copies"]] == [("C2", ["2"])]
