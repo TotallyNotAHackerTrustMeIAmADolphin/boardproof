@@ -116,7 +116,7 @@ def ipcd356(board: Path, out: Path) -> list[IpcPad]:
 
 
 def kicad_python() -> Path:
-    """KiCad's bundled Python next to kicad-cli (Windows), else a ``python3`` that can import
+    """``KICAD_PYTHON_PATH`` when set, KiCad's bundled Python next to kicad-cli (Windows), else a ``python3`` that can import
     ``pcbnew`` (Linux packages). Missing: skip, or fail when ``KICAD_DEMOS_REQUIRED`` is set."""
     from boardproof import kicad_cli
 
@@ -124,7 +124,8 @@ def kicad_python() -> Path:
         cli = Path(kicad_cli.ensure_kicad_cli_on_path())
     except kicad_cli.KicadCliError as exc:
         _kicad_demos.missing(f"kicad-cli was not found ({exc})", what="KiCad's Python")
-    candidates = [cli.parent / "python.exe", cli.parent / "python3", Path("/usr/bin/python3")]
+    named = os.environ.get("KICAD_PYTHON_PATH")
+    candidates = [*([Path(named)] if named else []), cli.parent / "python.exe", cli.parent / "python3", Path("/usr/bin/python3")]
     with tempfile.TemporaryDirectory(prefix="kicad-config-") as config_home:
         for candidate in candidates:
             if candidate.is_file():

@@ -2270,6 +2270,13 @@ code = '''faults.rewrite_bytes(pcb, lambda data: data[:len(data) // 2])'''
 note = "Issue 284: a board file cut in half, which cannot be parsed: the fab floor comparison must be partial with meets_fab_floor null, never ok, because the placed tracks and vias are unknown."
 
 [[test_kicad_fault_call]]
+file = "test_part_rotation_score.py"
+function = "test_an_unreadable_board_and_one_too_far_out_are_errors"
+kind = "rewrite_bytes"
+code = '''faults.rewrite_bytes(broken, lambda data: data[:len(data) // 2])'''
+note = "Issue 545: a board file cut in half, which cannot be parsed: the rotation score must be an error, never a score."
+
+[[test_kicad_fault_call]]
 file = "test_courtyard_hull_review.py"
 function = "test_b4_an_unreadable_footprint_makes_the_list_incomplete"
 kind = "rewrite_bytes"
@@ -2835,6 +2842,22 @@ kind = "write_text"
 count = 1
 use = "fixture"
 note = "Issue 409 review: a test-local .kicad_dru under tmp_path (the tolerated exception of P2) with one custom clearance rule, so the short check must report incomplete whatever the distance. The write layer has no .kicad_dru kind."
+
+[[convenience_read]]
+file = "part_rotation_score.py"
+function = "_regions.ring"
+kind = "start"
+count = 1
+path = "cross-checked"
+note = "Issue 545: raw_geometry.Arc.start of a board zone's outline arc, the raw (start ...) token; not a kicad_tools property."
+
+[[convenience_read]]
+file = "part_rotation_score.py"
+function = "_regions.ring"
+kind = "end"
+count = 1
+path = "cross-checked"
+note = "Issue 545: raw_geometry.Arc.end of a board zone's outline arc, the raw (end ...) token; not a kicad_tools property."
 
 [[convenience_read]]
 file = "silk_overlap.py"

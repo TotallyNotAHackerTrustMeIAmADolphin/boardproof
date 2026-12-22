@@ -50,6 +50,7 @@ def test_build_registers_expected_tools():
     assert set(names) == {
         "place_footprints",
         "place_footprints_at_edge",
+        "score_part_rotations",
         "lock_footprints",
         "list_footprint_groups",
         "propose_group_lock",

@@ -25,6 +25,7 @@ from boardproof import output_detail, placement_anchor, raw_geometry, reference_
 from boardproof.group_edit import CREATE_GROUP_SENTENCE, MOVE_GROUP_SENTENCE
 from boardproof.group_lock import GROUP_LOCK_SENTENCE
 from boardproof.krt_decoupling_placement import SENTENCE as DECOUPLING_PLACEMENT_SENTENCE
+from boardproof.part_rotation_score import SENTENCE as ROTATION_SCORE_SENTENCE
 
 
 _footprint_dir_checked = False
@@ -1502,6 +1503,23 @@ def build(mcp: MCPServer) -> list[str]:
 
         return _named_revision(group_edit.confirm_create_group(pcb_path, revision_token), pcb_path)
 
+    def score_part_rotations(pcb_path: str, parts: list[str] | None = None, rotations: list[float] | None = None,
+                             placements: list[dict] | None = None, plane_nets: list[str] | None = None,
+                             detail: bool = False) -> dict:
+        from boardproof import part_rotation_score
+
+        frame: dict = {"origin_mm": [0.0, 0.0]}
+        if Path(pcb_path).is_file():  # a missing file is reported by the score itself
+            try:
+                frame, problem = _outline_frame(pcb_path)
+            except Exception as exc:  # noqa: BLE001 - the message names the file or token
+                return {"status": "error", "reason": f"could not read the board: {exc}"}
+            if problem is not None and placements is not None:
+                return {"status": "error", "reason": f"{problem}: the positions in placements have no known origin", **frame}
+        result = part_rotation_score.score_part_rotations(
+            pcb_path, parts, rotations, placements, plane_nets, detail, origin_mm=tuple(frame["origin_mm"]))
+        return {**result, **frame}
+
     @_with_frame
     def place_footprints_at_edge(pcb_path: str, specs: list[dict], detail: bool = False) -> dict:
         """Place a batch of existing footprints at an edge of the board outline, a given distance
@@ -2222,6 +2240,12 @@ def build(mcp: MCPServer) -> list[str]:
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
     mcp.add_tool(
+        score_part_rotations,
+        name="score_part_rotations",
+        description=ROTATION_SCORE_SENTENCE,
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    mcp.add_tool(
         lock_footprints,
         name="lock_footprints",
         description=("Lock or unlock a batch of footprints (the raw (locked yes) token KiCad shows as a lock). The placement tools never move a locked footprint: place_footprints, place_footprints_at_edge, align, distribute, snap, pack, propose_autoplacement and propose_placement_optimization skip or refuse it, and confirm_autoplacement and confirm_placement_optimization refuse a proposal for one locked since. Nothing else on the board changes. The answer carries changed_count and unchanged_count; the optional detail=true adds the lists changed and unchanged." + " " + write_layer.LOCK_SENTENCE),
@@ -2415,6 +2439,7 @@ def build(mcp: MCPServer) -> list[str]:
     return [
         "place_footprints",
         "place_footprints_at_edge",
+        "score_part_rotations",
         "lock_footprints",
         "list_footprint_groups",
         "propose_group_lock",
