@@ -2672,6 +2672,94 @@ count = 1
 use = "stub"
 note = "Issue 363: test-local .kicad_dru texts under tmp_path (the tolerated exception of P2), the rules file a pinned baseline file records; kicad_tools has no .kicad_dru writer."
 
+[[test_kicad_write]]
+file = "test_rule_loosening.py"
+function = "_pinned"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "Issue 481: test-local .kicad_dru text (the tolerated exception of P2) and a json edit or deliberate corruption of the .kicad_pro copy under tmp_path, the pinned and changed rule states under test; no writer exists for either."
+
+[[test_kicad_write]]
+file = "test_rule_loosening.py"
+function = "_loosen_both"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "Issue 481: test-local .kicad_dru text (the tolerated exception of P2) and a json edit or deliberate corruption of the .kicad_pro copy under tmp_path, the pinned and changed rule states under test; no writer exists for either."
+
+[[test_kicad_write]]
+file = "test_rule_loosening.py"
+function = "_pro"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "Issue 481: test-local .kicad_dru text (the tolerated exception of P2) and a json edit or deliberate corruption of the .kicad_pro copy under tmp_path, the pinned and changed rule states under test; no writer exists for either."
+
+[[test_kicad_write]]
+file = "test_rule_loosening.py"
+function = "test_an_inline_baseline_without_the_rules_text_is_unproven_never_none_found"
+kind = "write_text"
+count = 2
+use = "stub"
+note = "Issue 481: test-local .kicad_dru text (the tolerated exception of P2) and a json edit or deliberate corruption of the .kicad_pro copy under tmp_path, the pinned and changed rule states under test; no writer exists for either."
+
+[[test_kicad_write]]
+file = "test_rule_loosening.py"
+function = "test_an_unreadable_or_removed_rules_file_is_listed"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "Issue 481: test-local .kicad_dru text (the tolerated exception of P2) and a json edit or deliberate corruption of the .kicad_pro copy under tmp_path, the pinned and changed rule states under test; no writer exists for either."
+
+[[test_kicad_write]]
+file = "test_rule_loosening.py"
+function = "test_compare_custom_rules_with_an_unusable_baseline_or_project_is_not_compared"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "Issue 481: test-local .kicad_dru text (the tolerated exception of P2) and a json edit or deliberate corruption of the .kicad_pro copy under tmp_path, the pinned and changed rule states under test; no writer exists for either."
+
+[[test_kicad_write]]
+file = "test_rule_loosening.py"
+function = "test_a_missing_or_unreadable_board_is_not_compared"
+kind = "write_bytes"
+count = 1
+use = "fault"
+note = "Issue 481 review 1: test-local .kicad_dru text (the tolerated exception of P2) and deliberate corruption of the .kicad_pro or board copy under tmp_path, to show the loosening check reads it as unproven or not compared."
+
+[[test_kicad_write]]
+file = "test_rule_loosening.py"
+function = "test_unreadable_current_files_in_verify_board_are_not_compared"
+kind = "write_text"
+count = 1
+use = "fault"
+note = "Issue 481 review 1: test-local .kicad_dru text (the tolerated exception of P2) and deliberate corruption of the .kicad_pro or board copy under tmp_path, to show the loosening check reads it as unproven or not compared."
+
+[[test_kicad_write]]
+file = "test_rule_loosening.py"
+function = "test_verify_board_notes_a_rules_loosening_the_digest_cannot_see"
+kind = "write_text"
+count = 2
+use = "stub"
+note = "Issue 481 review 1: test-local .kicad_dru text (the tolerated exception of P2) and deliberate corruption of the .kicad_pro or board copy under tmp_path, to show the loosening check reads it as unproven or not compared."
+
+[[test_kicad_write]]
+file = "test_rule_loosening.py"
+function = "test_a_lone_cr_in_the_real_file_is_seen"
+kind = "write_bytes"
+count = 2
+use = "fault"
+note = "Issue 481 review 2: a test-local .kicad_dru (the tolerated exception of P2) under tmp_path with exact line-end bytes, a lone CR KiCad reads as a blank."
+
+[[test_kicad_write]]
+file = "test_rule_loosening.py"
+function = "_cr_pin"
+kind = "write_bytes"
+count = 2
+use = "fault"
+note = "Issue 481 review 3: a test-local .kicad_dru (the tolerated exception of P2) under tmp_path with exact line-end bytes, pinned with and graded against a lone CR."
+
 [writing_tool.confirm_track_widening]
 self_check = "reload-verify"
 proof = [

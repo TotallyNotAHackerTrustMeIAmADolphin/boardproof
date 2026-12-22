@@ -52,6 +52,8 @@ RESULT_WORDS = frozenset(
      "cleaned",
      # issue 284: pcb_check_manufacturability's new per-rule verdict; a fixed literal
      "board_rule_ambiguous",
+     # issue 481: rule_loosening's statuses (compare_custom_rules with a baseline); fixed literals
+     "loosened", "unproven",
      # issue 298: confirm_track_edit's success word; a fixed literal
      "edited",
      # issue 295: confirm_track_widening's success word; a fixed literal

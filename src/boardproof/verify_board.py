@@ -24,7 +24,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any, Literal, get_args
 
-from boardproof import drc_labels, kicad_cli, kicad_lock, net_propagation, raw_geometry, write_layer
+from boardproof import drc_labels, kicad_cli, kicad_lock, net_propagation, raw_geometry, rule_loosening, write_layer
 
 Parity = Literal["required", "not_applicable"]
 PARITY_MODES: tuple[str, ...] = get_args(Parity)
@@ -195,7 +195,12 @@ def _truncated_codes(report: dict) -> list[str]:
 def _strip_colors(value: Any) -> Any:
     """Drop cosmetic colour keys so a recolour is not read as a rules change."""
     if isinstance(value, dict):
-        return {k: _strip_colors(v) for k, v in value.items() if not k.endswith("_color")}
+        # netclass_assignments is keyed by net name, and a net may be called /led_color (issue 481)
+        return {
+            k: v if k == "netclass_assignments" else _strip_colors(v)
+            for k, v in value.items()
+            if not k.endswith("_color")
+        }
     if isinstance(value, list):
         return [_strip_colors(v) for v in value]
     return value
@@ -244,7 +249,10 @@ def snapshot_rules(pcb_path: str | Path, *, drc: _Drc | None = None) -> dict:
         # No refill: ignored_checks is a rule setting a zone fill cannot change (issue 323).
         report = run_drc(board, refill_zones=False, schematic_parity=False)
     # dru_text is kept beside the pinned keys, never compared: it only lets a mismatch list the rule changes (issue 357).
-    return {**_current_rules(pcb_path, _ignored_keys(report)), "dru_text": _dru_text(pcb_path)}
+    # dru_raw: the same file without newline translation, for the loosening comparison (issue 481).
+    snapshot = {**_current_rules(pcb_path, _ignored_keys(report)), "dru_text": _dru_text(pcb_path),
+                "dru_raw": _dru_raw(pcb_path), "text_variables": _text_variables(pcb_path)}
+    return {**snapshot, "raw_digest": rule_loosening.raw_digest(snapshot)}
 
 
 BASELINE_DIR = ".boardproof"  # next to the board, owned by boardproof, never read by KiCad (issue 363)
@@ -252,7 +260,8 @@ BASELINE_DIR = ".boardproof"  # next to the board, owned by boardproof, never re
 
 def rules_digest(rules: dict) -> str:
     """sha256 of the pinned keys (``dru_text`` and the digest itself left out), canonical JSON."""
-    pinned = {k: v for k, v in rules.items() if k not in ("dru_text", "rules_digest", "baseline_path")}
+    beside = ("dru_text", "rules_digest", "baseline_path", "raw_digest", *rule_loosening.STORED_RAW)
+    pinned = {k: v for k, v in rules.items() if k not in beside}
     return hashlib.sha256(json.dumps(pinned, sort_keys=True).encode("utf-8")).hexdigest()
 
 
@@ -265,7 +274,8 @@ def pin_baseline_file(pcb_path: str | Path, *, drc: _Drc | None = None) -> dict:
     path = pcb_path.parent / BASELINE_DIR / f"{pcb_path.stem}.rule_baseline.json"
     path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps(snapshot, indent=1), encoding="utf-8")
-    return {k: v for k, v in snapshot.items() if k != "dru_text"} | {"baseline_path": str(path)}
+    hidden = ("dru_text", *rule_loosening.STORED_RAW)
+    return {k: v for k, v in snapshot.items() if k not in hidden} | {"baseline_path": str(path)}
 
 
 def load_baseline_file(path: str | Path) -> tuple[dict | None, str | None]:
@@ -282,9 +292,23 @@ def load_baseline_file(path: str | Path) -> tuple[dict | None, str | None]:
         if not isinstance(text, str):
             return None, "baseline file malformed: dru_text is not text; pin again"
         dru_sha = hashlib.sha256(re.sub(r"\s+", " ", text).strip().encode("utf-8")).hexdigest()
-    if rules_digest(data) != data["rules_digest"] or dru_sha != data.get("dru_sha256"):
+    # a file made before raw_digest has none: it grades as before, and its raw keys read as not pinned
+    raw_edited = "raw_digest" in data and data["raw_digest"] != rule_loosening.raw_digest(data)
+    if rules_digest(data) != data["rules_digest"] or dru_sha != data.get("dru_sha256") or raw_edited:
         return None, "baseline file edited: its contents no longer match the digests it records; pin again"
     return data, None
+
+
+def _dru_raw(pcb_path: Path) -> str | None:
+    dru = pcb_path.with_suffix(".kicad_dru")
+    return dru.read_bytes().decode("utf-8") if dru.is_file() else None
+
+
+def _text_variables(pcb_path: Path) -> dict:
+    project = pcb_path.with_suffix(".kicad_pro")
+    if not project.is_file():
+        return {}
+    return json.loads(project.read_text(encoding="utf-8")).get("text_variables") or {}
 
 
 def _dru_text(pcb_path: Path) -> str | None:
@@ -349,6 +373,27 @@ def _rule_changes(baseline: dict, pcb_path: Path, notes: list[str]) -> dict | No
     if changes["incomplete_reasons"]:
         notes.append("rules file change list incomplete: " + "; ".join(changes["incomplete_reasons"]))
     return changes
+
+
+def _require_board(pcb_path: Path) -> None:
+    """A comparison of a board that is not there or not a board would read as nothing changed."""
+    with pcb_path.open("rb") as handle:
+        if not handle.read(64).lstrip().startswith(b"(kicad_pcb"):
+            raise ValueError(f"not a KiCad board: {pcb_path.name}")
+
+
+def _rule_loosening(baseline: dict, current: dict | None, pcb_path: Path) -> dict:
+    """Issue 481: the loosened or possibly loosened settings behind a mismatch. A finding, never a
+    verdict input. ``current`` None (no DRC report): read from the files, ignored checks not compared."""
+    try:
+        _require_board(pcb_path)
+        now = current if current is not None else _current_rules(pcb_path, [])
+        return rule_loosening.diff(
+            baseline, now, _dru_raw(pcb_path), current_variables=_text_variables(pcb_path),
+            compare_ignored=current is not None,
+        )
+    except Exception as exc:  # noqa: BLE001 - fail closed: unreadable is not compared, never none_found
+        return rule_loosening.not_compared(f"the current rules could not be read ({type(exc).__name__}: {exc})")
 
 
 # --- schematic parity preconditions -------------------------------------------
@@ -1408,6 +1453,12 @@ def verify_board(
     if baseline_path is not None:
         baseline, baseline_problem = load_baseline_file(baseline_path)
     result = _verify_board(pcb_path, parity, parity_reason, baseline, drc, refill, record, baseline_problem)
+    if result.get("rule_loosening") is None:
+        if baseline is None:
+            result["rule_loosening"] = rule_loosening.not_compared(baseline_problem or "no rule baseline was passed")
+        else:  # the runs failed: the files can still be compared
+            result["rule_loosening"] = _rule_loosening(baseline, None, Path(pcb_path))
+            result["notes"].extend(rule_loosening.note_lines(result["rule_loosening"], rules_file=True))
     findings, reasons = _stored_fill_verdict(result.get("stored_fill"))
     if result.get("stored_fill") is not None:
         result["stored_fill"]["findings"] = findings
@@ -1635,6 +1686,7 @@ def _verify_board(
     for code in truncated:
         incomplete_reasons.append(f"report truncated at the KiCad cap for '{code}'")
     rule_changes = None
+    loosening = None
     if baseline_problem is not None:
         incomplete_reasons.append(baseline_problem)
     elif baseline is None:
@@ -1649,6 +1701,8 @@ def _verify_board(
             incomplete_reasons.append(f"rules changed since pinning: {', '.join(changed)}")
         if "dru_sha256" in changed:
             rule_changes = _rule_changes(baseline, pcb_path, notes)
+        loosening = _rule_loosening(baseline, current, pcb_path)
+        notes.extend(rule_loosening.note_lines(loosening, rules_file=rule_changes is None))
 
     # Labels annotate the findings after the verdict's inputs are fixed: they never filter or count (issue 327).
     # One parse of the raw board for both lists (none when there are no findings).
@@ -1686,6 +1740,7 @@ def _verify_board(
         # Digests only (issues 363, 391): the pinned file holds the keys and the text.
         "baseline_snapshot": {"dru_sha256": current["dru_sha256"], "rules_digest": rules_digest(current)},
         "rule_changes": rule_changes,
+        "rule_loosening": loosening,
         "zone_layer_rules": _zone_layer_rules(pcb_path, str(reports[0].get("kicad_version") or "unknown"), notes),
         "stored_fill": stored_fill,
         "progress": progress.record,

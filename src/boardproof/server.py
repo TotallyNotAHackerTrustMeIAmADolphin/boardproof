@@ -94,6 +94,11 @@ def build_server() -> MCPServer:
         because rule weakening (.kicad_dru severity ignore, rule_severities) would go unseen. A missing,
         unreadable, malformed or edited baseline file is INCOMPLETE. baseline_snapshot holds only the
         current rules' digests (dru_sha256, rules_digest); the pinned keys and text stay in the file.
+        rule_loosening (with a baseline): every clearance or creepage setting that loosened (loosened) or may have
+        (unproven) since pinning, with before and after; status none_found holds only for what it compares, and
+        its not_compared list says what it does not (e.g. clearance overrides stored in the board file). Not a verdict input,
+        so read it beside a PASS too. "(loosened)" in rule_changes and its notes means the change can loosen;
+        rule_loosening says whether that is proven (loosened) or only possible (unproven).
         FAIL takes precedence over INCOMPLETE. incomplete_reasons say why a verdict is
         INCOMPLETE. notes are informational hints (e.g. the units of one part disagree on DNP):
         they are never reasons and never change the verdict, so a note neither doubts a PASS

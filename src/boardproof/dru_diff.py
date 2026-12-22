@@ -167,16 +167,45 @@ def _git_text(path: Path, revision: str) -> tuple[str | None, str, str | None]:
     return shown.stdout.decode("utf-8"), source, None
 
 
+def _against_baseline(path: Path, baseline_path: str, detail: bool) -> dict:
+    """Issue 481: the board's project files now against what pin_rule_baseline pinned. The .kicad_dru
+    may be absent (removed since pinning is a change to report); the board file proves the path."""
+    from boardproof import rule_loosening, verify_board
+
+    board = path.with_suffix(".kicad_pcb")
+    if path.suffix != ".kicad_dru":
+        return _error(f"not a .kicad_dru path: {path}")
+    sources = {"old_source": baseline_path, "new_source": str(path)}
+    baseline, problem = verify_board.load_baseline_file(baseline_path)
+    if baseline is None:
+        return {**rule_loosening.not_compared(problem), **sources}
+    try:
+        verify_board._require_board(board)
+        current = verify_board._current_rules(board, [])
+        result = rule_loosening.diff(
+            baseline, current, verify_board._dru_raw(board), current_variables=verify_board._text_variables(board),
+            compare_ignored=False, detail=detail
+        )
+    except (OSError, ValueError, AttributeError, TypeError) as exc:
+        why = f"the current rules could not be read ({type(exc).__name__}: {exc})"
+        return {**rule_loosening.not_compared(why), **sources}
+    return {**result, **sources}
+
+
 def compare_custom_rules(
     dru_path: str,
     other_dru_path: str | None = None,
     git_revision: str | None = None,
     detail: bool = False,
+    baseline_path: str | None = None,
 ) -> dict:
-    """The current ``dru_path`` (new) against ``other_dru_path`` or ``dru_path`` at ``git_revision`` (old)."""
-    if (other_dru_path is None) == (git_revision is None):
-        return _error("pass exactly one of other_dru_path and git_revision")
+    """The current ``dru_path`` (new) against ``other_dru_path``, ``dru_path`` at ``git_revision`` or a
+    pinned baseline (old)."""
+    if sum(v is not None for v in (other_dru_path, git_revision, baseline_path)) != 1:
+        return _error("pass exactly one of other_dru_path, git_revision and baseline_path")
     path = Path(dru_path)
+    if baseline_path is not None:
+        return _against_baseline(path, baseline_path, detail)
     if path.suffix != ".kicad_dru" or not path.is_file():
         return _error(f"not a .kicad_dru file: {dru_path}")
     new_text = path.read_text(encoding="utf-8")

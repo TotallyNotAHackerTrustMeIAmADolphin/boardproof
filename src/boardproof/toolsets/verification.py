@@ -1828,6 +1828,7 @@ def build(mcp: MCPServer) -> list[str]:
         other_dru_path: str | None = None,
         git_revision: str | None = None,
         detail: bool = False,
+        baseline_path: str | None = None,
     ) -> dict:
         """Read-only: list every change between two states of a .kicad_dru custom rules file, rule by rule, and flag each change that can loosen a rule.
 
@@ -1839,12 +1840,22 @@ def build(mcp: MCPServer) -> list[str]:
         max, an opt change. The (version N) line is not compared. summary counts first; loosened_rules names every rule with a loosened change; changes lists
         loosened first, at most 50 unless detail=true. Status: findings, none_found (both states read in full, no change),
         incomplete (a state was not fully read or git failed: never none_found), error with a reason (bad path, both or
-        neither old state given, a revision that is not a plain name, a file outside the repository). Not a DRC run and not
-        verify_board.
+        none or several old states given, a revision that is not a plain name, a file outside the repository). Not a DRC run
+        and not verify_board.
+
+        baseline_path (instead of the two above): the file pin_rule_baseline wrote. Lists what has loosened since pinning,
+        in the .kicad_dru (which may have been removed; without the .kicad_pcb beside the path: not_compared) and in the .kicad_pro:
+        board clearance minimums, netclass clearances, netclass assignments and patterns, rule severities and DRC
+        exclusions, each with before, after and assessment: loosened, or unproven (possibly loosened). All nets: mains or
+        isolation nets are not identified. loosened here means proven from the values; a removal, or a rules file not read with
+        certainty, is unproven, where the other two modes' loosened flag (and verify_board's "(loosened)" notes) means only
+        that the change can loosen. Status then: loosened, unproven, none_found or not_compared (baseline or
+        current files unusable; never none_found). not_compared lists what is outside the comparison (e.g. pad, footprint
+        and zone clearance overrides in the board file, net renames).
         """
         from boardproof import dru_diff
 
-        return dru_diff.compare_custom_rules(dru_path, other_dru_path, git_revision, detail)
+        return dru_diff.compare_custom_rules(dru_path, other_dru_path, git_revision, detail, baseline_path)
 
     _READ_ONLY_LOCAL = {
         "readOnlyHint": True,
