@@ -1860,7 +1860,8 @@ def build(mcp: MCPServer) -> list[str]:
         name (kinds sense, gate_drive, switch, ground, supply; an auto name Net-(U3-SW) is judged by the pin), by a power_in or
         power_out pad (kind power_pin), by a pad of a regulator or driver footprint (driver_part; U/IC/VR/PS/REG by value,
         description or footprint name, listed in driver_parts), or when all its tracks are at or below the Default width while a
-        power-like net with the same name except for digits or a phase letter is wider (sibling_width). power_nets adds nets,
+        sibling is wider (sibling_width): a net power-like by name, pin or part, with the same whole name except for digits or a
+        phase letter. CSN counts as a sense name only beside its CSP net, else it reads as a chip select. power_nets adds nets,
         ignore_nets drops nets, driver_refs adds parts, patterns {kind: [regex]} replaces the built-in name patterns of those
         kinds (case-insensitive, searched in the last name segment).
 
@@ -1869,8 +1870,8 @@ def build(mcp: MCPServer) -> list[str]:
         track_width_rules of the .kicad_dru that apply or may apply, assigned_undefined_classes, suggested_class (an existing
         class, or null: define one with propose_board_rules; it is a hint, not applied) and a diffable line.
         Status: findings, none_found, incomplete (no .kicad_pro of the board's own, an unreadable project, board or rules file, no
-        nets, a netted pad without pintype, a track without width, a net whose class cannot be resolved, a power_nets name not on
-        the board: see incomplete_reasons and unmeasured; never none_found) or error (file not found, bad parameter). The name and
+        nets, a netted pad without pintype, a track without width, a net whose class cannot be resolved, a power_nets name or a
+        driver_refs reference not on the board: see incomplete_reasons and unmeasured; never none_found) or error (file not found, bad parameter). The name and
         part rules are heuristics: a power net with a signal name and no power pin is missed, a listed net may be a signal.
         A net in any named class is not checked further. Writes nothing. Not verify_board.
         """

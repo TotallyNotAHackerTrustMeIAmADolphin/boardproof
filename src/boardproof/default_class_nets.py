@@ -8,8 +8,12 @@ a clean DRC, so DRC never says anything about them. A net is **power-like** when
 * a pad on it has the pin type ``power_in`` or ``power_out`` (the raw ``(pintype)`` token KiCad writes from the netlist);
 * a pad on it belongs to a regulator or driver footprint (``DRIVER_PART_PATTERN`` on Value, Description or footprint name of a
   U/IC/VR/PS/REG reference, or a reference in ``driver_refs``);
-* every track on it is at or below the Default width while a sibling net (same last name segment except for digits or a phase
-  letter) is power-like and wider (by its tracks or its class).
+* every track on it is at or below the Default width while a sibling net is wider (by its tracks or its class). A sibling is
+  power-like by one of the three rules above (a class alone does not make it so, and an ignored net is none) and has the same
+  whole name except for digits or a phase letter (A, B, C, U, V, W).
+
+``CSN`` is also a chip select, so it is a sense name only when the matching ``CSP`` net is on the board. ``{slash}``, KiCad's
+escape for "/" inside a net name, separates words.
 
 Class membership is resolved as ``board_rules`` resolves it (the project's patterns and assignments). A net is "in the Default
 class" when no class the project defines applies to it. Track widths are the raw ``(width)`` tokens of the top-level
@@ -27,7 +31,7 @@ from boardproof import board_rules, decoupling_check, dru, output_detail, raw_ge
 
 # Order matters: the first role that matches names the net's kind ("VBAT_SNS" is sense, not supply).
 DEFAULT_PATTERNS: dict[str, tuple[str, ...]] = {
-    "sense": (r"SENSE", r"^[IV]SEN", r"(^|_)[IV]?(SNS|CS[PN]|SHUNT|KELVIN)([_\d+-]|[PN]?$)"),
+    "sense": (r"SENSE", r"^[IV]SEN", r"(^|_)[IV]?(SNS|SHUNT|KELVIN)([_\d+-]|[PN]?$)", r"(^|_)[IV]?CS_?P\d*$"),
     "gate_drive": (
         r"GATE(?!WAY)",
         r"(^|_)(GH|GL|HG|LG|HO|LO|HDRV|LDRV|DRVH|DRVL|BST|VBST|BOOTSTRAP)\d*[ABCUVW]?(_|$)",
@@ -52,11 +56,13 @@ DRIVER_PART_PATTERN = (
     r"|(gate|motor|mosfet|half.?bridge|full.?bridge|h.?bridge|led)[-_ ]*driver"
 )
 _DRIVER_REF = re.compile(r"^(U|IC|VR|PS|REG)\d")
+# the negative side of a current-sense pair; alone it is a chip select
+_SENSE_NEGATIVE = re.compile(r"^(?P<head>(.*[/_])?[IV]?CS_?)N(?P<tail>\d*)$", re.IGNORECASE)
 _AUTO_NAME = re.compile(r"^Net-\((?P<ref>[A-Za-z_#]+\d+)-(?P<pin>.*?)(-Pad\w+)?\)$")
 # a kind suggests an existing class whose name matches one of these, in this order of preference
 _CLASS_NAMES = {
     "gate_drive": (r"gate|^gd", r"driv"),
-    "switch": (r"switch|^sw|phase", r"power|pwr"),
+    "switch": (r"switch|swnode|phase|^sw(?![a-z])", r"power|pwr"),
     "sense": (r"sense|sns|kelvin", r"analog"),
     "ground": (r"gnd|ground", r"power|pwr"),
     "supply": (r"supply|vcc|rail", r"power|pwr"),
@@ -99,29 +105,36 @@ def _compile(patterns: Any) -> dict[str, list[re.Pattern]] | str:
         return f"a pattern is not a valid regular expression: {exc}"
 
 
+def _words(text: str) -> str:
+    """A net name or pin name without KiCad's ``{slash}`` escape and overbar markup."""
+    return text.replace("{slash}", "_").replace("~{", "").replace("}", "")
+
+
 def _name_role(net: str, patterns: dict[str, list[re.Pattern]]) -> tuple[str, str] | None:
     """``(role, the text that was matched)``. An auto-named net ``Net-(U3-SW)`` is judged by its pin name."""
     auto = _AUTO_NAME.match(net)
+    raw = auto["pin"] if auto else net.rsplit("/", 1)[-1]
+    text = _words(raw)
     if auto:
-        text = auto["pin"].replace("~{", "").replace("}", "")
         if auto["ref"].startswith("Q") and re.fullmatch(r"G(_\d+)?", text):
             return "gate_drive", text
         if text.startswith("Pad"):
             return None
-    else:
-        text = net.rsplit("/", 1)[-1].replace("~{", "").replace("}", "")
+    # the name as a whole, then each side of a slash on its own ("SW/OUT" is a switch pin)
+    sides = [text, *(_words(side) for side in raw.split("{slash}") if "{slash}" in raw)]
     for role, compiled in patterns.items():
-        if any(p.search(text) for p in compiled):
+        if any(p.search(side) for p in compiled for side in sides):
             return role, text
     return None
 
 
 def _stem(net: str) -> str | None:
+    """What two sibling nets share: the whole name with digits and a trailing phase letter blanked, per path segment."""
     if _AUTO_NAME.match(net) or net.startswith("unconnected-("):
         return None
-    stem = re.sub(r"\d+", "#", net.rsplit("/", 1)[-1].upper())
-    stem = re.sub(r"(?<=[_#])[ABCUVWHLPN]$", "*", stem)
-    return stem if len(re.findall(r"[A-Z]", stem)) >= 2 else None
+    parts = [re.sub(r"\d+", "#", part) for part in net.upper().replace("{SLASH}", "_").split("/")]
+    parts = [re.sub(r"(?<=[_#])[ABCUVW]$", "*", part) for part in parts]
+    return "/".join(parts) if len(re.findall(r"[A-Z]", parts[-1])) >= 2 else None
 
 
 def _property(footprint: Any, name: str) -> str:
@@ -140,6 +153,7 @@ def _read_board(src: Path, driver_refs: set[str], unmeasured: list[str]) -> dict
         n: {"pads": 0, "power_pins": [], "driver_pads": [], "widths": set(), "tracks": 0, "zones": 0} for n in names
     }
     parts: dict[str, str] = {}
+    refs: set[str] = set()
     for node in root.children:
         if node.is_atom:
             continue
@@ -163,6 +177,7 @@ def _read_board(src: Path, driver_refs: set[str], unmeasured: list[str]) -> dict
                 nets[net]["zones"] += 1
         elif node.name == "footprint":
             ref = raw_geometry.reference_of(node)
+            refs.add(ref)
             basis = ""
             if ref in driver_refs:
                 basis = "driver_refs"
@@ -185,9 +200,9 @@ def _read_board(src: Path, driver_refs: set[str], unmeasured: list[str]) -> dict
                 kind = pad.find("pintype")
                 if kind is None or not kind.values:
                     unmeasured.append(f"pad {label} on {net}: no pintype, so a power pin on it would not be seen")
-                elif str(kind.values[0]) in ("power_in", "power_out"):
+                elif str(kind.values[0]).split("+")[0] in ("power_in", "power_out"):
                     entry["power_pins"].append(f"{label} {kind.values[0]}")
-    return {"nets": nets, "parts": parts}
+    return {"nets": nets, "parts": parts, "refs": refs}
 
 
 def _project_data(project: Path) -> dict:
@@ -269,6 +284,8 @@ def find_default_class_power_nets(
     nets = board["nets"]
     if not nets:
         return stopped("the board has no nets, so no net was checked")
+    if unknown := sorted(set(driver_refs or []) - board["refs"]):
+        reasons.append(f"driver_refs not on the board, so no pads were counted for them: {unknown}")
 
     rules: list[dru.Rule] = []
     try:
@@ -310,12 +327,17 @@ def find_default_class_power_nets(
     if missing:
         reasons.append(f"power_nets not on the board, so not checked: {missing}")
 
+    upper_names = {n.upper() for n in nets}
     marked: dict[str, tuple[str, list[str]]] = {}  # net -> (kind, basis)
     for net, entry in nets.items():
         if net in skipped or net in ignored:
             continue
         kind, basis = None, []
         by_name = _name_role(net, compiled)
+        negative = _SENSE_NEGATIVE.match(net)
+        if not by_name and negative and "sense" not in (patterns or {}):
+            if f"{negative['head']}P{negative['tail']}".upper() in upper_names:
+                by_name = ("sense", net.rsplit("/", 1)[-1])
         if by_name:
             kind = by_name[0]
             basis.append(f"name {by_name[1]!r} is a {kind} name")
@@ -335,22 +357,16 @@ def find_default_class_power_nets(
     for net in sorted(nets):
         if stem := _stem(net):
             stems.setdefault(stem, []).append(net)
-    # a sibling is evidence when it is power-like itself or its class is wider than Default
-    strong = set(marked)
-    if default_width is not None:
-        strong |= {n for n in nets if class_of(n) != "Default" and widest(n) > default_width + _TOL}
-
-    def wider_sibling(net: str, same_kind: str | None) -> dict | None:
+    def wider_sibling(net: str) -> dict | None:
         entry = nets[net]
         if default_width is None or not entry["widths"] or max(entry["widths"]) > default_width + _TOL:
             return None
-        pool = set(stems.get(_stem(net) or "", []))
-        if same_kind not in (None, "sense", "power_pin", "driver_part"):
-            pool |= {n for n, (k, _) in marked.items() if k == same_kind}
-        found = [(widest(n), n) for n in pool & strong if n != net and widest(n) > default_width + _TOL]
+        # only a power-like net (marked, so never an ignored one) is evidence
+        found = [(widest(n), n) for n in stems.get(_stem(net) or "", []) if n != net and n in marked]
+        found = [(width, name) for width, name in found if width > default_width + _TOL]
         if not found:
             return None
-        width, name = min(found, key=lambda f: (_stem(f[1]) != _stem(net), -f[0], f[1]))
+        width, name = min(found, key=lambda f: (-f[0], f[1]))
         return {"net": name, "width_mm": round(width, 6), "class": class_of(name)}
 
     findings: list[dict] = []
@@ -362,7 +378,7 @@ def find_default_class_power_nets(
             in_class += net in marked
             continue
         kind, basis = marked.get(net, (None, []))
-        sibling = wider_sibling(net, kind)
+        sibling = wider_sibling(net)
         if kind is None:
             if sibling is None:
                 continue

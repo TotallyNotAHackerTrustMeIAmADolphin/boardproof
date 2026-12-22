@@ -168,13 +168,58 @@ def test_every_pad_of_a_driver_or_regulator_part_counts_and_the_part_is_named(tm
 
 
 def test_a_thin_net_with_a_wider_power_like_sibling_is_found_and_told_the_siblings_class(tmp_path: Path) -> None:
-    # OUT2 has no power-like name, pin or part: only its stem sibling OUT1 (classed wide) marks it
-    pcb = board(tmp_path, passive("R1", "/OUT1", "/OUT2"), seg("/OUT1", 1.0), seg("/OUT2"),
-                classes=[{"name": "HiCur", "track_width": 1.0}], patterns=[("/OUT1", "HiCur")])
+    # OUT2 has no power-like name, pin or part: only its stem sibling OUT1 (a power pin, classed wide) marks it
+    pcb = board(tmp_path, fp("U1", [("1", "/OUT1", "power_out")]), passive("R1", "/OUT1", "/OUT2"),
+                seg("/OUT1", 1.0), seg("/OUT2"), classes=[{"name": "HiCur", "track_width": 1.0}], patterns=[("/OUT1", "HiCur")])
     found = by_net(find(pcb))
     assert list(found) == ["/OUT2"], found
     assert found["/OUT2"]["kind"] == "sibling_width" and found["/OUT2"]["suggested_class"] == "HiCur"
     assert found["/OUT2"]["wider_sibling"] == {"net": "/OUT1", "width_mm": 1.0, "class": "HiCur"}
+
+
+def test_a_classed_wider_sibling_that_is_not_power_like_marks_nothing(tmp_path: Path) -> None:
+    pcb = board(tmp_path, passive("R1", "/USB_D1", "/USB_D2"), seg("/USB_D1", 1.0), seg("/USB_D2"),
+                classes=[{"name": "USB", "track_width": 1.0}], patterns=[("/USB_D1", "USB")])
+    assert find(pcb)["status"] == "none_found"
+
+
+@pytest.mark.parametrize("thin,wide", [("+3V3", "+24V"), ("AGND", "PGND"), ("Net-(Q1-G)", "Net-(Q2-G)"), ("/HO", "/LO")])
+def test_a_wider_net_of_the_same_kind_but_another_name_is_no_sibling(tmp_path: Path, thin: str, wide: str) -> None:
+    pcb = board(tmp_path, passive("R1", thin, wide), seg(thin), seg(wide, 1.0),
+                classes=[{"name": "HV48", "track_width": 1.0}], patterns=[(wide.replace("(", "*").replace(")", "*"), "HV48")])
+    found = by_net(find(pcb))[thin]
+    assert found["wider_sibling"] is None and found["suggested_class"] != "HV48", found
+
+
+def test_nets_on_different_sheets_are_siblings_only_when_the_whole_name_differs_in_digits(tmp_path: Path) -> None:
+    pcb = board(tmp_path, passive("R1", "/CH1/HO", "/CH2/HO"), passive("R2", "/a/LO", "/b/LO"),
+                seg("/CH1/HO", 1.0), seg("/CH2/HO"), seg("/a/LO", 1.0), seg("/b/LO"))
+    found = by_net(find(pcb))
+    assert found["/CH2/HO"]["wider_sibling"]["net"] == "/CH1/HO" and found["/b/LO"]["wider_sibling"] is None
+
+
+@pytest.mark.parametrize("a,b,sibling", [("/HO_U", "/HO_V", True), ("/HO_H", "/HO_L", False)])
+def test_only_a_phase_letter_or_digits_may_differ(tmp_path: Path, a: str, b: str, sibling: bool) -> None:
+    found = by_net(find(board(tmp_path, passive("R1", a, b), seg(a, 1.0), seg(b))))
+    assert (found[b]["wider_sibling"] is not None) is sibling, found
+
+
+def test_a_sibling_classed_wide_but_unrouted_marks_the_thin_net(tmp_path: Path) -> None:
+    pcb = board(tmp_path, fp("U1", [("1", "/OUT1", "power_out")]), passive("R1", "/OUT1", "/OUT2"), seg("/OUT2"),
+                classes=[{"name": "HiCur", "track_width": 1.0}], patterns=[("/OUT1", "HiCur")])
+    assert by_net(find(pcb))["/OUT2"]["wider_sibling"]["width_mm"] == 1.0
+
+
+def test_an_ignored_sibling_marks_nothing(tmp_path: Path) -> None:
+    pcb = board(tmp_path, fp("U1", [("1", "/OUT1", "power_out")]), passive("R1", "/OUT1", "/OUT2"), seg("/OUT1", 1.0),
+                seg("/OUT2"), classes=[{"name": "HiCur", "track_width": 1.0}], patterns=[("/OUT1", "HiCur")])
+    assert find(pcb, ignore_nets=["/OUT1"])["status"] == "none_found"
+
+
+def test_one_wide_track_means_the_net_is_not_all_at_the_default_width(tmp_path: Path) -> None:
+    pcb = board(tmp_path, fp("U1", [("1", "/OUT1", "power_out")]), passive("R1", "/OUT1", "/OUT2"),
+                seg("/OUT1", 1.0), seg("/OUT2"), seg("/OUT2", 0.8))
+    assert "/OUT2" not in by_net(find(pcb))
 
 
 def test_a_sibling_that_is_not_power_like_does_not_count(tmp_path: Path) -> None:
@@ -316,3 +361,72 @@ def test_the_list_is_capped_with_full_counts_and_nothing_is_written(tmp_path: Pa
     assert short["counts_by_kind"] == {"gate_drive": 40, "supply": 40}
     find(pcb)
     assert {p.name: p.read_bytes() for p in pcb.parent.iterdir()} == before
+
+
+@pytest.mark.parametrize("pintype", ["power_in", "power_out", "power_in+no_connect"])
+def test_each_power_pin_type_counts(tmp_path: Path, pintype: str) -> None:
+    pcb = board(tmp_path, fp("U1", [("1", "/RAIL", pintype)]), passive("R1", "/RAIL", "/LED_A"))
+    assert by_net(find(pcb))["/RAIL"]["kind"] == "power_pin"
+
+
+@pytest.mark.parametrize("extra", [(), ("track",)])
+def test_an_unconnected_net_with_two_pads_or_a_track_is_not_skipped(tmp_path: Path, extra: tuple) -> None:
+    name = "unconnected-(U1-VCC-Pad1)"
+    pads = [("1", name, "power_in")] + ([] if extra else [("2", name, "passive")])
+    pcb = board(tmp_path, fp("U1", pads), *([seg(name)] if extra else []))
+    out = find(pcb)
+    assert name in by_net(out) and out["summary"]["unconnected_pins_skipped"] == 0, out
+
+
+def test_a_zero_track_width_is_incomplete(tmp_path: Path) -> None:
+    out = find(board(tmp_path, passive("R1", "+5V", "/A"), seg("+5V", 0)))
+    _incomplete(out, "width")
+    assert by_net(out)["+5V"]["track_widths_mm"] == []
+
+
+def test_a_net_whose_class_cannot_be_resolved_is_incomplete_even_with_nothing_else_found(tmp_path: Path) -> None:
+    out = find(board(tmp_path, passive("R1", "/D[0..1]", "/A"), patterns=[("/X", "Power")]))
+    _incomplete(out, "could not be measured")
+    assert out["findings"] == [] and "/D[0..1]" in out["unmeasured"][0]
+
+
+def test_an_unknown_driver_reference_is_incomplete_and_named(tmp_path: Path) -> None:
+    out = find(board(tmp_path, passive("R1", "/A", "/B")), driver_refs=["R1", "U99"])
+    _incomplete(out, "U99")
+    assert "R1" not in " ".join(out["incomplete_reasons"])
+
+
+def test_a_rule_limited_to_a_layer_is_shown_as_maybe(tmp_path: Path) -> None:
+    pcb = board(tmp_path, passive("R1", "+5V", "/A"))
+    pcb.with_suffix(".kicad_dru").write_text(
+        '(version 1)\n(rule "w" (layer "F.Cu") (constraint track_width (min 0.8mm)) (condition "A.NetName == \'+5V\'"))\n'
+    )
+    assert by_net(find(pcb))["+5V"]["track_width_rules"] == [{"rule": "w", "applies": "maybe", "min_mm": 0.8}]
+
+
+@pytest.mark.parametrize("net", ["/CSN", "/SPI_CSN", "/CSP_EN", "/nCS"])
+def test_a_chip_select_is_not_a_sense_net(tmp_path: Path, net: str) -> None:
+    assert find(board(tmp_path, passive("R1", net, "/LED_A")))["status"] == "none_found"
+
+
+@pytest.mark.parametrize("p,n", [("/CSP", "/CSN"), ("/CS_P1", "/CS_N1"), ("/ch/ICSP2", "/ch/ICSN2")])
+def test_a_current_sense_pair_is_a_sense_pair(tmp_path: Path, p: str, n: str) -> None:
+    found = by_net(find(board(tmp_path, passive("R1", p, n))))
+    assert sorted(found) == sorted([p, n]) and {f["kind"] for f in found.values()} == {"sense"}
+
+
+@pytest.mark.parametrize("net,kind", [("/VPP{slash}MCLR", "supply"), ("/EN{slash}VCC", "supply"),
+                                      ("Net-(U3-SW{slash}OUT)", "switch"), ("/HO{slash}PWM", "gate_drive")])
+def test_the_slash_escape_of_a_net_name_separates_words(tmp_path: Path, net: str, kind: str) -> None:
+    assert by_net(find(board(tmp_path, passive("R1", net, "/LED_A"))))[net]["kind"] == kind
+
+
+def test_the_switch_class_hint_does_not_pick_a_debug_class(tmp_path: Path) -> None:
+    pcb = board(tmp_path, passive("R1", "/SW_NODE", "/LED_A"),
+                classes=[{"name": "SWD", "track_width": 0.25}, {"name": "Power", "track_width": 1.0}])
+    assert by_net(find(pcb))["/SW_NODE"]["suggested_class"] == "Power"
+
+
+def test_replaced_sense_patterns_also_replace_the_pair_rule(tmp_path: Path) -> None:
+    pcb = board(tmp_path, passive("R1", "/CSP", "/CSN"))
+    assert find(pcb, patterns={"sense": []})["status"] == "none_found"

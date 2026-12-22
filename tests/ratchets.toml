@@ -2987,3 +2987,11 @@ function = "test_an_unreadable_or_classless_project_is_incomplete"
 kind = "rewrite_bytes"
 code = '''faults.rewrite_bytes(pcb.with_suffix('.kicad_pro'), lambda _: content.encode())'''
 note = "Issue 539: a broken or classless project file under tmp_path, which no writer would produce: the check must be incomplete."
+
+[[test_kicad_write]]
+file = "test_default_class_nets.py"
+function = "test_a_rule_limited_to_a_layer_is_shown_as_maybe"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "Issue 539: a test-local .kicad_dru under tmp_path (the tolerated exception of P2) with a layer-limited track_width rule. The write layer has no .kicad_dru kind."
