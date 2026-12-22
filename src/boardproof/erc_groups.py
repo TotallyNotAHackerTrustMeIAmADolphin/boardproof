@@ -18,8 +18,8 @@ this order and a finding taken by an earlier rule is not offered to a later one:
    and the same quoted text (kicad-cli files both under the root sheet path). Local labels of different sheets never join, so they are separate
    findings with one shared name; the note says so and claims no cause beyond the name.
 3. ``same_symbol_pins``: ``pin_not_connected`` findings on the same sheet whose item reads
-   ``<word> <reference> <word> <pin> [<electrical type>, <graphic style>]`` and carries the same
-   reference. Measured: a resistor with both pins open gives two findings with different pin uuids,
+   ``<word> <reference> <word> <pin> [<electrical type>, <graphic style>]`` (a hidden pin has two words
+   before the number) and carries the same reference. Measured: a resistor with both pins open gives two findings with different pin uuids,
    so the uuid cannot link them; the reference does. Only this shape is read (the words are
    localised by the KiCad language, the bracket suffix and the token positions are not).
 
@@ -39,7 +39,8 @@ RULES = ("same_item", "same_label_text", "same_symbol_pins")
 
 # exactly one quoted text, in "..." (kicad-cli 10.0.7) or '...' (10.0.9, issue 472); it may hold the other quote kind; any extra quote outside it: not read
 _QUOTED = re.compile(r"""^[^"']*(["'])((?:(?!\1).)+)\1[^"']*$""")
-_PIN_ITEM = re.compile(r"^\S+ (?P<ref>\S+) \S+ (?P<pin>\S+) \[[^\]]*,[^\]]*\]$")
+# one word before the pin number, two for a hidden pin ("Hidden pin", issue 553)
+_PIN_ITEM = re.compile(r"^\S+ (?P<ref>\S+) (?:\S+ )?\S+ (?P<pin>\S+) \[[^\]]*,[^\]]*\]$")
 _SEVERITY_ORDER = {"error": 3, "warning": 2, "exclusion": 1, "ignore": 0}
 
 

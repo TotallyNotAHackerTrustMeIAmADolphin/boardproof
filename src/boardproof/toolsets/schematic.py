@@ -4719,8 +4719,11 @@ def build(mcp: MCPServer) -> list[str]:
         Reads every sheet's raw nodes. unconnected_pins lists pins that reach no other pin, label or sheet pin, either
         on the pin or over wires (wire ends meet, or a junction joins a wire passing over); a dangling wire stub, a wire that only runs over a pin, or a pin stacked on it (same symbol, point and name) joins nothing, so that pin is listed (one per stack).
         An invisible power_in pin of an ordinary symbol (KiCad joins it to the net of its pin name without a wire)
-        is not listed when that name has another member on the same sheet: another such pin (wired or not), a power
-        symbol of that value (also a local one) whose pin reaches another pin, label or sheet pin, or a label of that text on that sheet; a no-connect-marked pin counts too. A lone one is listed, as ERC does.
+        is not listed only when its net on the same sheet, followed over wires and names, holds proof: a visible part pin
+        not of type no_connect, another such hidden pin, a label (or a plain or global label with a name of the net), a
+        sheet pin, or a no-connect marker on a power symbol of the net. A power symbol or PWR_FLAG alone, touching or
+        wired, proves nothing. A hidden pin of another type and a pin with an alternate function selected are no proof,
+        so the hidden pin is listed although ERC may accept it.
         A pin with a no-connect marker on it (or an electrical type no_connect) is not a finding and is listed
         apart in no_connect_pins (via says which; attached: true says the marked pin also reaches another pin,
         label or sheet pin). A do-not-place symbol (dnp) whose library symbol is embedded is read like any other and its entries say

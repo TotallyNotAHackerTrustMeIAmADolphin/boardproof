@@ -14,9 +14,9 @@ ERC reports no ``pin_not_connected`` for the hidden pins and the netlist joins U
 GND; ``check_connectivity`` listed all four hidden pins as unconnected.
 
 Measured with kicad-cli (the cases of ``test_the_reader_agrees_with_erc``): a hidden pin counts as
-connected when its name-net has another member besides itself: another hidden pin of that name, a
-power symbol of that value whose pin is attached, or a label of that text. A power symbol with
-nothing on its pin, or a lone hidden pin, joins nothing and ERC flags the pin.
+connected only when its name-net holds something that proves it: a visible part pin that is not
+``no_connect``, another hidden power pin, a label, a sheet pin, or a no-connect marker. Another power
+symbol or a ``PWR_FLAG`` is not proof, and a lone hidden pin joins nothing and ERC flags the pin.
 """
 
 from __future__ import annotations
@@ -53,8 +53,8 @@ def _sheet(extra: str = "", *, hide: str = "(hide yes)", second: bool = False, n
     if power_value is not None:
         parts.append(f'(symbol (lib_id "power:P") (at 50 50 0) (property "Reference" "#PWR1") (property "Value" "{power_value}"))')
         if wired_power:
-            # the wire must reach something (a dangling stub joins nothing): a power symbol of another value
-            parts.append('(wire (pts (xy 50 50) (xy 50 60))) (symbol (lib_id "power:P") (at 50 60 0) (property "Reference" "#PWR2") (property "Value" "X"))')
+            # the wire must reach something (a dangling stub or another power symbol is not enough): a label
+            parts.append('(wire (pts (xy 50 50) (xy 50 60))) (label "X" (at 50 60 0))')
     parts.append(extra)
     return parse_string("(kicad_sch (version 20250114) " + " ".join(parts) + ")")
 
@@ -89,6 +89,31 @@ def test_an_attached_power_symbol_of_that_value_joins_the_pin():
 
 def test_a_power_symbol_with_nothing_on_its_pin_joins_nothing():
     assert _open(_sheet(power_value="VCC", wired_power=False)) == {("U1", "1")}
+
+
+@pytest.mark.parametrize("other", ["VCC", "X"])
+def test_another_power_symbol_is_no_partner_of_a_power_symbol(other):
+    """Measured with kicad-cli 10.0.9 (cases power_pair, power_flag, power_other_value, power_stacked, issue 553)."""
+    second = f'(symbol (lib_id "power:P") (at 50 60 0) (property "Reference" "#PWR2") (property "Value" "{other}"))'
+    wired = _sheet("(wire (pts (xy 50 50) (xy 50 60))) " + second, power_value="VCC", wired_power=False)
+    assert _open(wired) == {("U1", "1")}
+    stacked = _sheet(second.replace("(at 50 60 0)", "(at 50 50 0)"), power_value="VCC", wired_power=False)
+    assert _open(stacked) == {("U1", "1")}
+
+
+def test_a_power_symbol_with_a_no_connect_marker_is_a_member():
+    """Measured with kicad-cli 10.0.9 (case marked_power, issue 553)."""
+    assert _open(_sheet("(no_connect (at 50 50))", power_value="VCC", wired_power=False)) == set()
+
+
+def test_a_power_symbol_reaching_a_part_pin_behind_another_power_symbol_is_a_member():
+    chain = ('(wire (pts (xy 50 50) (xy 50 60))) (symbol (lib_id "power:P") (at 50 60 0) (property "Reference" "#PWR2") '
+             '(property "Value" "X")) (wire (pts (xy 50 60) (xy 50 70))) '
+             '(symbol (lib_id "L:R") (at 50 70 0) (property "Reference" "R1") (property "Value" "x"))')
+    root = _sheet(chain, power_value="VCC", wired_power=False)
+    root.find_children("lib_symbols")[0].children.append(
+        parse_string('(symbol "L:R" (pin passive line (at 0 0 0) (length 2.54) (name "~") (number "1")))'))
+    assert _open(root) == set()
 
 
 def test_a_power_symbol_of_another_value_joins_nothing():
@@ -168,14 +193,57 @@ def test_a_dangling_stub_is_no_attachment_but_a_wire_to_a_pin_or_label_is():
     assert _open(sheet(stub, hop, leg, "(junction (at 20 10))")) == set()
 
 
-def test_global_names_counts_the_members_of_one_sheet():
-    one = connectivity_check.Points(_sheet(power_value="VCC")).global_names("")
-    assert one["VCC"] == 2  # the hidden pin and the attached power symbol
-    two = connectivity_check.Points(_sheet(second=True, extra='(global_label "VCC" (at 90 90 0))')).global_names("child.kicad_sch")
-    assert two["VCC"] == 3  # two hidden pins and a global label
-    # a plain label counts on a child sheet as on the root (ERC, measured)
-    local = connectivity_check.Points(_sheet('(label "VCC" (at 1 1 0))')).global_names("child.kicad_sch")
-    assert local["VCC"] == 2
+def test_a_power_symbol_as_the_only_direct_partner_proves_nothing():
+    """Measured with kicad-cli 10.0.9 (cases gnd_wired, gnd_touching, flag_only, issue 553)."""
+    wired = _sheet("(wire (pts (xy 50 50) (xy 10 10)))", power_value="VCC", wired_power=False)
+    assert _open(wired) == {("U1", "1")}
+    touching = _sheet('(symbol (lib_id "power:P") (at 10 10 0) (property "Reference" "#PWR9") (property "Value" "VCC"))')
+    assert _open(touching) == {("U1", "1")}
+
+
+def test_stacked_hidden_pins_prove_nothing_for_each_other():
+    """Measured with kicad-cli 10.0.9 (case hidden_stack, issue 553)."""
+    pin = '(pin power_in line (at 0 0 0) (length 2.54) (hide yes) (name "VCC") (number "{}"))'
+    root = parse_string(f'(kicad_sch (lib_symbols (symbol "L:U" {pin.format(1)} {pin.format(2)}))'
+                        ' (symbol (lib_id "L:U") (at 10 10 0) (property "Reference" "U1") (property "Value" "x")))')
+    assert _open(root) == {("U1", "1")}
+
+
+def test_a_pwr_flag_names_no_net():
+    """A power symbol whose pin is not power_in gives no name: two PWR_FLAGs do not join the pins they are wired to
+    (measured with kicad-cli 10.0.9, case a_flag_on_each, issue 553)."""
+    hidden = '(pin power_in line (at 0 0 0) (length 2.54) (hide yes) (name "{}") (number "1"))'
+    flag = '(symbol (lib_id "power:F") (at {} 20 0) (property "Reference" "#FLG{}") (property "Value" "PWR_FLAG"))'
+    root = parse_string(
+        f'(kicad_sch (lib_symbols (symbol "L:A" {hidden.format("A")}) (symbol "L:B" {hidden.format("B")})'
+        ' (symbol "power:F" (power) (pin power_out line (at 0 0 0) (length 0) (name "F") (number "1"))))'
+        ' (symbol (lib_id "L:A") (at 10 10 0) (property "Reference" "U1") (property "Value" "x"))'
+        ' (symbol (lib_id "L:B") (at 30 10 0) (property "Reference" "U2") (property "Value" "x"))'
+        f' {flag.format(10, 1)} {flag.format(30, 2)}'
+        ' (wire (pts (xy 10 10) (xy 10 20))) (wire (pts (xy 30 10) (xy 30 20))))')
+    assert _open(root) == {("U1", "1"), ("U2", "1")}
+
+
+def _with_part(extra: str, pin: str, *, instance: str = "") -> SExp:
+    """A lone hidden VCC pin and a VCC power symbol wired to the pin of a part L:R."""
+    root = _sheet(f'(wire (pts (xy 50 50) (xy 50 70))) (symbol (lib_id "L:R") (at 50 70 0) (property "Reference" "R1") '
+                  f'(property "Value" "x") {instance}) ' + extra, power_value="VCC", wired_power=False)
+    root.find_children("lib_symbols")[0].children.append(parse_string(f'(symbol "L:R" {pin})'))
+    return root
+
+
+@pytest.mark.parametrize("pin, instance", [
+    ('(pin no_connect line (at 0 0 0) (length 2.54) (name "~") (number "1"))', ""),
+    ('(pin passive line (at 0 0 0) (length 2.54) (hide yes) (name "~") (number "1"))', ""),
+    ('(pin passive line (at 0 0 0) (length 2.54) (name "~") (number "1"))', '(pin "1" (alternate "X"))'),
+])
+def test_a_part_pin_that_is_no_proof(pin, instance):
+    """no_connect type: ERC flags the hidden pin. Hidden or with an alternate function selected: not proven, listed."""
+    assert ("U1", "1") in _open(_with_part("", pin, instance=instance))
+
+
+def test_a_visible_part_pin_behind_a_power_symbol_is_proof():
+    assert _open(_with_part("", '(pin passive line (at 0 0 0) (length 2.54) (name "~") (number "1"))')) == set()
 
 
 # --------------------------------------------------------------------------- against kicad-cli
@@ -235,22 +303,44 @@ def _pin(tools, sch: Path, ref: str, number: str) -> list[float]:
     raise AssertionError(f"{ref}.{number}")
 
 
+def _kicad_version() -> tuple[int, ...]:
+    out = subprocess.run([str(kicad_cli.find_kicad_cli()), "version"], check=True, capture_output=True, text=True).stdout
+    return tuple(int(n) for n in re.findall(r"\d+", out)[:3])
+
+
+def _pins_by_uuid(sch: Path) -> tuple[dict[str, tuple[str, str]], set[str]]:
+    """``{pin uuid: (reference, number)}`` of every placed symbol and the uuids of every sheet pin, read from the raw
+    nodes of all sheets in the project folder."""
+    pins: dict[str, tuple[str, str]] = {}
+    sheet_pins: set[str] = set()
+    for path in sch.parent.glob("*.kicad_sch"):
+        root = write_layer.load(path)
+        for symbol in root.find_children("symbol"):
+            ref = next(p.get_string(1) for p in symbol.find_children("property") if p.get_string(0) == "Reference")
+            for pin in symbol.find_children("pin"):
+                pins[pin.find_children("uuid")[0].get_string(0)] = (ref, pin.get_string(0))
+        for sheet in root.find_children("sheet"):
+            sheet_pins |= {p.find_children("uuid")[0].get_string(0) for p in sheet.find_children("pin")}
+    return pins, sheet_pins
+
+
 def _erc_open(sch: Path, tmp_path: Path) -> set[tuple[str, str]]:
+    """The pins ERC flags, by item uuid: the item text is localised and differs for a hidden pin (issue 553)."""
     out = tmp_path / "erc.json"
     subprocess.run([str(kicad_cli.find_kicad_cli()), "sch", "erc", "--format", "json", "-o", str(out), str(sch)],
                    check=True, capture_output=True)
+    pins, sheet_pins = _pins_by_uuid(sch)
     flagged: set[tuple[str, str]] = set()
     for sh in json.loads(out.read_text(encoding="utf-8"))["sheets"]:
         for violation in sh["violations"]:
             if violation["type"] == "pin_not_connected":
                 for item in violation["items"]:
-                    if not item["description"].startswith("Symbol "):
+                    if item["uuid"] in sheet_pins:
                         continue  # the unused sheet pin of the child sheet symbol
-                    found = re.search(r"Symbol (\S+) (?:\S+ )?Pin (\S+)", item["description"])
-                    assert found, item
-                    flagged.add((found.group(1), found.group(2)))
+                    assert item["uuid"] in pins, item
+                    flagged.add(pins[item["uuid"]])
     # the power symbols' own pins are flagged by ERC and skipped by check_connectivity (issue 109)
-    return {pin for pin in flagged if not pin[0].startswith("#PWR")}
+    return {pin for pin in flagged if not pin[0].startswith("#")}
 
 
 def _tool_open(tools: dict, sch: Path, tmp_path: Path) -> set[tuple[str, str]]:
@@ -354,6 +444,20 @@ def _power_pair(tools: dict, sch: Path) -> None:
     assert tools["add_wires"](str(sch), [_wire(_pin(tools, sch, "#PWR01", "1"), _pin(tools, sch, "#PWR02", "1"))])["status"] == "ok"
 
 
+def _power_flag(tools: dict, sch: Path) -> None:
+    assert tools["add_wires"](str(sch), [_wire(_pin(tools, sch, "#PWR01", "1"), _pin(tools, sch, "#FLG01", "1"))])["status"] == "ok"
+
+
+def _nc_on_power(tools: dict, sch: Path) -> None:
+    x, y = _pin(tools, sch, "#PWR01", "1")
+    assert tools["add_labels"](str(sch), [{"kind": "no_connect", "x": x, "y": y, "snap": False}])["status"] == "ok"
+
+
+def _power_label(tools: dict, sch: Path) -> None:
+    x, y = _pin(tools, sch, "#PWR01", "1")
+    assert tools["add_labels"](str(sch), [{"kind": "label", "x": x, "y": y, "text": "OTHER", "snap": False}])["status"] == "ok"
+
+
 def _stack_r_pins(tools: dict, sch: Path) -> None:
     """Move pin 2 of the embedded Device:R onto pin 1 (low-level API), so R1's two pins are stacked."""
     root = write_layer.load(sch)
@@ -372,6 +476,7 @@ def _to_resistor(tools: dict, sch: Path) -> None:
 
 
 _GND1 = {"lib_id": "power:GND", "x": 140, "y": 130, "ref": "#PWR01", "value": "GND"}
+_GND2 = {**_GND1, "ref": "#PWR02", "x": 180}
 _RESISTOR = {"lib_id": "Device:R", "x": 140, "y": 100, "ref": "R1", "value": "1k"}
 # name: (root symbols, child symbols or None, extra on the root, extra on the child, what ERC flags, measured with kicad-cli 10.0.7)
 _ACROSS = {
@@ -391,14 +496,110 @@ _ACROSS = {
                            None, "local_gnd", None, {("R1", "1"), ("U1", "14")}),
     # review of bec740e: a power symbol joins its net only when its pin reaches something; stacked pins
     "power_stub": ([_gate(5, "U1", 60), _GND1], None, "power_stub", None, {("U1", "7"), ("U1", "14")}),
-    "power_pair": ([_gate(5, "U1", 60), _GND1, {**_GND1, "ref": "#PWR02", "x": 180}], None, "power_pair", None, {("U1", "14")}),
+    # issue 553: another power symbol is no partner (measured with kicad-cli 10.0.9); see _OLDER_ERC
+    "power_pair": ([_gate(5, "U1", 60), _GND1, _GND2], None, "power_pair", None, {("U1", "7"), ("U1", "14")}),
+    "power_flag": ([_gate(5, "U1", 60), _GND1, {"lib_id": "power:PWR_FLAG", "x": 180, "y": 130, "ref": "#FLG01", "value": "PWR_FLAG"}],
+                   None, "power_flag", None, {("U1", "7"), ("U1", "14")}),
+    "power_other_value": ([_gate(5, "U1", 60), _GND1, {"lib_id": "power:+5V", "x": 180, "y": 130, "ref": "#PWR02", "value": "+5V"}],
+                          None, "power_pair", None, {("U1", "7"), ("U1", "14")}),
+    "power_stacked": ([_gate(5, "U1", 60), _GND1, {**_GND1, "ref": "#PWR02"}], None, None, None, {("U1", "7"), ("U1", "14")}),
+    "marked_power": ([_gate(5, "U1", 60), _GND1], None, "nc_power", None, {("U1", "14")}),
+    "power_label": ([_gate(5, "U1", 60), _GND1], None, "power_label", None, {("U1", "14")}),
     "stacked": ([_RESISTOR], None, "stacked", None, {("R1", "1")}),
     "child_label_lone_root_pin": ([_gate(5, "U1", 60)], [], None, "GND", {("U1", "7"), ("U1", "14")}),
 }
 
 
+_FLAG = {"lib_id": "power:PWR_FLAG", "x": 180, "y": 130, "ref": "#FLG01", "value": "PWR_FLAG"}
+_P5 = {"lib_id": "power:+5V", "x": 180, "y": 130, "ref": "#PWR02", "value": "+5V"}
+_VCC = {"lib_id": "power:VCC", "x": 180, "y": 130, "ref": "#PWR02", "value": "VCC"}
+_BOTH = {("U1", "7"), ("U1", "14")}
+# a hidden pin and what it is wired to directly (review of 4add321): name: (symbols, wires, embedded library edit, flagged by ERC)
+_DIRECT = {
+    "gnd_wired": ([_GND1], [("#PWR01.1", "U1.7")], None, _BOTH),
+    "gnd_touching": ([], [], "touch", _BOTH),
+    "flag_only": ([_FLAG], [("#FLG01.1", "U1.7")], None, _BOTH),
+    "other_value_only": ([_P5], [("#PWR02.1", "U1.7")], None, _BOTH),
+    "gnd_and_flag": ([_GND1, _FLAG], [("#PWR01.1", "U1.7"), ("#FLG01.1", "U1.7")], None, _BOTH),
+    "a_flag_on_each": ([_FLAG, {**_FLAG, "ref": "#FLG02", "x": 220}], [("#FLG01.1", "U1.7"), ("#FLG02.1", "U1.14")], None, _BOTH),
+    "no_connect_type_partner": ([_GND1, _RESISTOR], [("#PWR01.1", "R1.1")], "nc_type", _BOTH),
+    "gnd_to_the_other_hidden_pin": ([_GND1], [("#PWR01.1", "U1.14")], None, set()),
+    "gnd_wired_second_pin": ([_gate(5, "U2", 100), _GND1], [("#PWR01.1", "U1.7")], None, set()),
+    "two_hidden_names_wired": ([], [("U1.7", "U1.14")], None, set()),
+    "power_merge": ([_GND1, _VCC], [("#PWR01.1", "#PWR02.1")], None, set()),
+    "hidden_stack": ([], [], "stack_hidden", {("U1", "7")}),
+    "dnp_partner": ([_RESISTOR], [("R1.1", "U1.7")], "dnp", {("U1", "14"), ("R1", "2")}),
+}
+# ERC accepts these; the reader cannot prove them and lists more (stricter)
+_STRICTER = {
+    "hidden_passive_partner": ([_GND1, _RESISTOR], [("#PWR01.1", "R1.1")], "hide_r", {("U1", "14"), ("R1", "2")}, _BOTH | {("R1", "2")}),
+}
+
+
+def _lib_pins(root: SExp, lib_id: str):
+    for table in root.find_children("lib_symbols"):
+        for lib in table.find_children("symbol"):
+            if lib.get_string(0) == lib_id:
+                for unit in lib.find_children("symbol"):
+                    yield from unit.find_children("pin")
+
+
+def _edit(tools: dict, sch: Path, how: str) -> None:
+    if how == "touch":
+        x, y = _pin(tools, sch, "U1", "7")
+        assert tools["add_symbols"](str(sch), [{**_GND1, "x": x, "y": y}])["status"] == "ok"
+        return
+    root = write_layer.load(sch)
+    if how == "nc_type":
+        for pin in _lib_pins(root, "Device:R"):
+            pin.children[0] = write_layer.symbol("no_connect")
+    elif how == "hide_r":
+        for pin in _lib_pins(root, "Device:R"):
+            pin.children.append(SExp.list("hide", write_layer.symbol("yes")))
+    elif how == "stack_hidden":
+        pins = {p.find_children("number")[0].get_string(0): p for p in _lib_pins(root, "74xx:74LS00")
+                if p.children[0].value == "power_in"}
+        pins["14"].find_children("at")[0].children[:] = list(pins["7"].find_children("at")[0].children)
+        pins["14"].find_children("name")[0].set_value(0, "GND")
+    elif how == "dnp":
+        for symbol in root.find_children("symbol"):
+            if symbol.find_children("lib_id")[0].get_string(0) == "Device:R":
+                symbol.find_children("dnp")[0].children[0] = write_layer.symbol("yes")
+    write_layer.save(root, sch)
+
+
+def _run_direct(tools: dict, tmp_path: Path, symbols, wires, how):
+    def after(sch: Path) -> None:
+        if how:
+            _edit(tools, sch, how)
+        for a, b in wires:
+            assert tools["add_wires"](str(sch), [_wire(_pin(tools, sch, *a.split(".")), _pin(tools, sch, *b.split(".")))])["status"] == "ok"
+
+    sch = _build(tmp_path, tools, [_gate(5, "U1", 60), *symbols], after)
+    return _erc_open(sch, tmp_path), _tool_open(tools, sch, tmp_path)
+
+
+@pytest.mark.parametrize("case", list(_DIRECT))
+def test_the_reader_agrees_with_erc_on_wired_hidden_pins(case, tools, tmp_path, _need_kicad_cli):
+    symbols, wires, how, expected = _DIRECT[case]
+    erc, mine = _run_direct(tools, tmp_path, symbols, wires, how)
+    assert erc == expected, erc
+    assert mine == erc, (mine, erc)
+
+
+@pytest.mark.parametrize("case", list(_STRICTER))
+def test_the_reader_is_stricter_than_erc_where_it_has_no_proof(case, tools, tmp_path, _need_kicad_cli):
+    symbols, wires, how, accepted, listed = _STRICTER[case]
+    erc, mine = _run_direct(tools, tmp_path, symbols, wires, how)
+    assert erc == accepted, erc
+    assert mine == listed, mine
+
+
 _ERC_VARIES = {"power_stub": {("U1", "14")}, "stacked": {("R1", "2")}}
-_EXTRAS = {"power_stub": _power_stub, "power_pair": _power_pair, "stacked": _stack_r_pins, "r_stub": _r_stub, "nc_u1_7": _nc_on_u1_7, "local_gnd": _local_gnd}
+# KiCad before 10.0.9: what was measured with 10.0.7, where a second power symbol was enough; the reader stays stricter
+_OLDER_ERC = {"power_pair": {("U1", "14")}, "power_flag": {("U1", "14")}, "power_other_value": {("U1", "14")},
+              "power_stacked": {("U1", "14")}}
+_EXTRAS = {"power_flag": _power_flag, "nc_power": _nc_on_power, "power_label": _power_label, "power_stub": _power_stub, "power_pair": _power_pair, "stacked": _stack_r_pins, "r_stub": _r_stub, "nc_u1_7": _nc_on_u1_7, "local_gnd": _local_gnd}
 
 
 @pytest.mark.parametrize("case", list(_ACROSS))
@@ -438,6 +639,10 @@ def test_the_reader_agrees_with_erc_across_sheets(case, tools, tmp_path, _need_k
         # joined to nothing it sometimes accepts the pin (the reader flags it, fails closed); for a stack
         # it flags one pin of the stack, R1.1 or R1.2 (the reader lists the lowest number)
         assert erc in (expected, _ERC_VARIES[case]), erc
+        assert mine == expected, (mine, erc)
+        return
+    if case in _OLDER_ERC and _kicad_version() < (10, 0, 9):
+        assert erc in (expected, _OLDER_ERC[case]), erc
         assert mine == expected, (mine, erc)
         return
     assert erc == expected, erc

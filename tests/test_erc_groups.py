@@ -150,6 +150,16 @@ def test_same_symbol_pins_needs_exactly_one_item():
     assert _group(raw)["groups"] == []
 
 
+@pytest.mark.parametrize("words", ["Hidden pin", "Versteckter Pin"])
+def test_same_symbol_pins_reads_a_hidden_pin_item(words):
+    """The item text of a hidden pin has one word more (measured with kicad-cli 10.0.9, issue 553)."""
+    raw = _raw(
+        _finding("pin_not_connected", "/", (f"Symbol U1 {words} 14 [VCC, Power input, Line]", "p1"), severity="error"),
+        _finding("pin_not_connected", "/", (f"Symbol U1 {words} 7 [GND, Power input, Line]", "p2"), severity="error"),
+    )
+    assert [(g["rule"], g["key"], g["count"]) for g in _group(raw)["groups"]] == [("same_symbol_pins", "/:U1", 2)]
+
+
 def test_same_symbol_pins_reads_only_the_pin_shape():
     raw = _raw(
         _finding("pin_not_connected", "/", ('Hierarchischer Schaltplanpin "A"', "s1"), severity="error"),
