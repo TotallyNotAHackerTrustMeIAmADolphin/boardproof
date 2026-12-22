@@ -761,6 +761,8 @@ def test_no_new_tools_only_a_backend_parameter():
         "confirm_track_edit",
         "query_board_window",
         "propose_zone_refill",
+        "propose_zone_outline_edits",
+        "confirm_zone_outline_edits",
         "confirm_zone_refill",
         "propose_track_widening",
         "confirm_track_widening",

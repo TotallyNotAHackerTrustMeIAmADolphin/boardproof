@@ -2898,6 +2898,22 @@ count = 1
 path = "cross-checked"
 note = "Issue 420: raw_geometry.Arc.end of a zone filled_polygon arc, the raw (end ...) token; not a kicad_tools property."
 
+[[convenience_read]]
+file = "zone_outline_edit.py"
+function = "_ring"
+kind = "start"
+count = 2
+path = "cross-checked"
+note = "Issue 560: raw_geometry.Arc.start of a zone outline arc, the raw (start ...) token; not a kicad_tools property."
+
+[[convenience_read]]
+file = "zone_outline_edit.py"
+function = "_ring"
+kind = "end"
+count = 2
+path = "cross-checked"
+note = "Issue 560: raw_geometry.Arc.end of a zone outline arc, the raw (end ...) token; not a kicad_tools property."
+
 [[test_kicad_write]]
 file = "test_fab_rules.py"
 function = "test_hand_written_rules_stay_byte_for_byte"

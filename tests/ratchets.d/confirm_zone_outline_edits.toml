@@ -1,0 +1,8 @@
+[writing_tool.confirm_zone_outline_edits]
+self_check = "reload-verify"
+proof = [
+    "tests/test_zone_outline_edit.py::test_an_outline_that_does_not_read_back_as_planned_is_refused",
+    "tests/test_zone_outline_edit.py::test_a_write_that_changes_more_than_the_outline_is_refused",
+    "tests/test_zone_outline_edit.py::test_a_stored_fill_that_does_not_match_a_fresh_refill_is_refused",
+]
+note = "Issue 560; the reload must give each edited outline exactly from its raw (xy ...) tokens, equal the source once all zone fill and the edited outlines are taken out, store a fill that matches a second kicad-cli refill, and show no error-level DRC finding the freshly refilled source lacks."

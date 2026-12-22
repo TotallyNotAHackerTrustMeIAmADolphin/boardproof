@@ -343,7 +343,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, dangling_copper as _dangling_copper, net_propagation, raw_geometry, rule_files, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_widening as _track_widening, via_fill_move as _via_fill_move, via_reduction as _via_reduction, write_layer
+from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, dangling_copper as _dangling_copper, net_propagation, raw_geometry, rule_files, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_widening as _track_widening, via_fill_move as _via_fill_move, via_reduction as _via_reduction, write_layer, zone_outline_edit as _zone_outline_edit
 from boardproof.routers import kicad_routing_tools as krt_backend
 from boardproof.toolsets import verification
 
@@ -3622,7 +3622,43 @@ def build(mcp: MCPServer) -> list[str]:
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
+    def propose_zone_outline_edits(pcb_path: str, edits: list[dict], output_dir: str | None = None) -> dict:
+        """Dry run: check outline edits of existing copper zones and list the planned outlines."""
+        return _zone_outline_edit.propose_zone_outline_edits(pcb_path, edits, output_dir)
+
+    def confirm_zone_outline_edits(pcb_path: str, revision_token: str) -> dict:
+        """Apply a propose_zone_outline_edits proposal onto a new board revision."""
+        return _revision_checked(_zone_outline_edit.confirm_zone_outline_edits(pcb_path, revision_token), pcb_path)
+
+    mcp.add_tool(
+        propose_zone_outline_edits,
+        description=(
+            "Dry run of editing the outline of existing copper zones, for example a small tab so that a pad lands in its "
+            "net's copper (new pours: propose_pour_step); writes nothing and returns a revision_token. "
+            + _zone_outline_edit.EDIT_SENTENCE + " " + _zone_outline_edit.REFUSAL_SENTENCE + " " + rule_files.SENTENCE
+            + " One refused edit refuses the call. The reason names every edit that fails on its own; the board outline and "
+            "other zones are checked only when none does. zones lists each edited zone with outline_before, "
+            "outline_after and outline_area_mm2; the fill is computed by the confirm."
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        confirm_zone_outline_edits,
+        description=(
+            "Apply a propose_zone_outline_edits proposal: writes a NEW board revision with the planned outlines and a fresh "
+            "kicad-cli fill of every zone. " + _zone_outline_edit.CHECK_SENTENCE + " Reported with before (the source, "
+            "freshly refilled) and after: fill_area_mm2 per edited zone and layer, other_zones_changed, islands (fill pieces "
+            "of the edited nets with no via and no through-hole pad; count null when they could not be counted) and "
+            "unconnected_changed (nets whose number of unconnected items changed). More unconnected items do not refuse the "
+            "edit, they add a warning. A board changed since the proposal is refused. The revision_token is single use. "
+            "This is not a routing or done claim: only a verify_board PASS on the new revision may be reported as routed "
+            "or done. " + net_propagation.SENTENCE + " " + write_layer.LOCK_SENTENCE
+        ),
+        annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    )
     return [
+        "propose_zone_outline_edits",
+        "confirm_zone_outline_edits",
         "propose_zone_refill",
         "confirm_zone_refill",
         "query_board_window",
