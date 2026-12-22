@@ -9,7 +9,9 @@
 * Rung 2 is re-pinned to the KiCad 10.0.x release demo, staged through
   ``evals/rung2/stage_input.py``; every 10.0.0..10.0.7 tag carries the same
   ``demos/pic_programmer`` content (git blob ids, recorded in the ticket). Since protocol 5
-  the staging writes through the write layer (build ticket 67).
+  the staging writes through the write layer (build ticket 67). KiCad 10.0.8 changed the
+  demo's ``.kicad_pro``: an install of 10.0.8 or 10.0.9 stages to the pinned board but to
+  another project sha, and a run on it is unofficial (issue 562).
 
 Test inputs that differ only in line endings, or by one byte, are written as raw bytes into
 ``tmp_path`` copies. They are only hashed here, never loaded by KiCad.
@@ -21,6 +23,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import warnings
 from pathlib import Path
 
 import pytest
@@ -32,6 +35,14 @@ from test_autonomy_run_review import _measure
 from test_input_prep import GOLDEN_DIR, GOLDEN_NAME
 from tests._hermetic_git import run_git
 from tests._fixture_copy import copy_fixture
+from tests._rung2_pins import (
+    DEMO_10_0_8_PRO_SHA,
+    DEMO_10_0_8_PROJECT_SHA,
+    RUNG2_BOARD_PIN,
+    RUNG2_PROJECT_MISMATCH,
+    RUNG2_PROJECT_PIN,
+    assert_rung2_staging,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNG1_DIR = ROOT / "evals" / "rung1" / "layout_run" / "07_poured"
@@ -39,10 +50,6 @@ RUNG1_NAME = "rung1_usbc_attiny1616.kicad_pcb"
 
 RUNG1_BOARD_PIN = "82be86c09e3f5c34de60a5ad532241bc38331afe58ee55142b171702f6cf1b86"
 RUNG1_PROJECT_PIN = "2e8e4be314d62201319a3c2697ee64159aacfcfc4066c6a6f01a9aa5df7cbaab"
-# Protocol 5 (build ticket 67): the release demo staged through the write layer. Measured the
-# same with kicad_tools 0.23.0 and 0.24.0 (the ticket's Answer).
-RUNG2_BOARD_PIN = "30fa9aecaece938cc535c72ffbe23158bae145fa49484e4fe0bf8d43438ee3aa"
-RUNG2_PROJECT_PIN = "4a0326e79d763ee8be59bf5c012d4e3838599609101788c50ddd3f31db9a12d6"
 OLD_PINS = {  # protocol 3, recorded in version_history["4"]
     "2622aadf25cc43a13c7b05dc38441cd80ba01a5566592f1d9b5c3bfbb718fe65",
     "0bfb1b546ea8ee647b1f1e5b003b28a053b674e41b723e18a70a23f2e007360e",
@@ -415,10 +422,7 @@ def _stage(source: Path, work: Path) -> dict:
 def test_the_staged_install_demo_reproduces_the_rung2_pins(tmp_path):
     source = _pic_programmer()
     staged = _stage(source, tmp_path / "staged")
-    pcb = Path(staged["board"])
-    assert (staged["board_sha256"], staged["project_sha256"]) == _pins(pcb)
-    assert (staged["board_sha256"], staged["project_sha256"]) == (RUNG2_BOARD_PIN, RUNG2_PROJECT_PIN)
-    assert autonomy_run._rung_reasons(2, *_pins(pcb), rung_runner.load_protocol()) == []
+    assert_rung2_staging(source, staged)
 
 
 @pytest.mark.parametrize("eol", [b"\n", b"\r\n"], ids=["lf-like-linux", "crlf-like-windows"])
@@ -426,7 +430,66 @@ def test_the_demo_with_either_line_ending_stages_to_the_same_pins(tmp_path, eol)
     """A Linux package ships the demo with LF, the Windows installer with CRLF."""
     source = _eol_copy(_pic_programmer(), tmp_path / "src", eol)
     staged = _stage(source, tmp_path / "staged")
-    assert (staged["board_sha256"], staged["project_sha256"]) == (RUNG2_BOARD_PIN, RUNG2_PROJECT_PIN)
+    assert_rung2_staging(source, staged)
+
+
+@pytest.mark.parametrize("name", ["pic_programmer.kicad_pro", "pic_programmer.kicad_sym"])
+def test_a_demo_with_an_unknown_difference_still_fails_the_rung2_check(tmp_path, name):
+    """Only the recorded 10.0.8 content is excepted: one more changed byte, in that file or in
+    another, fails whatever release the installed demo comes from."""
+    source = _eol_copy(_pic_programmer(), tmp_path / "src", b"\n")
+    _flip_one_byte(source / name)
+    staged = _stage(source, tmp_path / "staged")
+    with pytest.raises(AssertionError, match="the pins are for the demo of KiCad 10.0.0 to 10.0.7"):
+        assert_rung2_staging(source, staged)
+
+
+def test_the_10_0_8_demo_is_not_the_pinned_rung2_fixture():
+    """Needs no install: the project sha of the 10.0.8 demo is refused, also beside the pinned board."""
+    protocol = rung_runner.load_protocol()
+    assert protocol["rungs"]["2"]["project_sha256"] != DEMO_10_0_8_PROJECT_SHA
+    assert autonomy_run._rung_reasons(2, RUNG2_BOARD_PIN, DEMO_10_0_8_PROJECT_SHA, protocol) == [
+        RUNG2_PROJECT_MISMATCH]
+
+
+PINNED = (RUNG2_BOARD_PIN, RUNG2_PROJECT_PIN)
+CHANGED_DEMO = (RUNG2_BOARD_PIN, DEMO_10_0_8_PROJECT_SHA)
+
+
+@pytest.mark.parametrize("pro_sha, pins, reasons, ok", [
+    ("0" * 64, PINNED, [], True),
+    ("0" * 64, CHANGED_DEMO, [RUNG2_PROJECT_MISMATCH], False),  # the 10.0.8 sha from another file
+    (DEMO_10_0_8_PRO_SHA, CHANGED_DEMO, [RUNG2_PROJECT_MISMATCH], True),
+    (DEMO_10_0_8_PRO_SHA, (RUNG2_BOARD_PIN, "2" * 64), [RUNG2_PROJECT_MISMATCH], False),  # not its recorded sha
+    (DEMO_10_0_8_PRO_SHA, PINNED, [], False),
+    (DEMO_10_0_8_PRO_SHA, CHANGED_DEMO, [], False),  # rung 2 must never accept the changed demo
+    (DEMO_10_0_8_PRO_SHA, ("0" * 64, DEMO_10_0_8_PROJECT_SHA), [RUNG2_PROJECT_MISMATCH], False),
+])
+def test_the_rung2_check_excepts_only_the_recorded_pair(tmp_path, monkeypatch, pro_sha, pins, reasons, ok):
+    """Needs no install: both branches of ``assert_rung2_staging``, accepting and failing, and the
+    notice, which must name both releases and both project shas, or be absent when the pins hold."""
+    monkeypatch.setattr(rung_runner, "content_sha256", {tmp_path / "pic_programmer.kicad_pro": pro_sha}.__getitem__)
+    monkeypatch.setattr(autonomy_run, "board_sha", lambda board: pins[0])
+    monkeypatch.setattr(autonomy_run, "project_sha", lambda board: pins[1])
+    monkeypatch.setattr(autonomy_run, "_rung_reasons", lambda *args: reasons)
+    monkeypatch.setattr(rung_runner, "load_protocol", dict)
+    staged = {"board": str(tmp_path), "board_sha256": pins[0], "project_sha256": pins[1]}
+    if ok:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            assert_rung2_staging(tmp_path, staged)
+        notices = [str(w.message) for w in caught]
+        if pins == PINNED:
+            assert notices == []
+        else:
+            assert len(notices) == 1
+            for part in ("10.0.8 and 10.0.9", "10.0.0 to 10.0.7", DEMO_10_0_8_PROJECT_SHA, RUNG2_PROJECT_PIN):
+                assert part in notices[0]
+    else:
+        with pytest.raises(AssertionError):
+            assert_rung2_staging(tmp_path, staged)
+    with pytest.raises(AssertionError):  # stage() must report what the staged board gives
+        assert_rung2_staging(tmp_path, {**staged, "project_sha256": "1" * 64})
 
 
 def test_the_golden_fixture_is_not_any_rung(tmp_path):

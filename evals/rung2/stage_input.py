@@ -10,7 +10,9 @@ from that tree and nothing else changes, and ``write_layer.save`` writes it (tem
 two pins the protocol holds for rung 2: ``board_sha256`` (``autonomy_run.board_sha``) and
 ``project_sha256`` (``autonomy_run.project_sha``). Pins are content shas with CRLF read as LF,
 so the Windows installer (CRLF) and a Linux package (LF) of the same release stage to the same
-pins; every tag 10.0.0 to 10.0.7 carries identical ``demos/pic_programmer`` content. These are
+pins; every tag 10.0.0 to 10.0.7 carries identical ``demos/pic_programmer`` content. The demo of
+10.0.8 and 10.0.9 has another ``.kicad_pro``: it stages to the pinned board but not to the pinned
+project, so a run on it is unofficial (issue 562). The two printed pins are
 the SAME values the runner computes for ``--board <staged board>``. ``board_file_sha256`` is
 the raw byte sha of the staged board on this machine, for reference only.
 
@@ -41,7 +43,8 @@ import shutil
 import sys
 from pathlib import Path
 
-SOURCE = "KiCad 10.0.x release demos/pic_programmer (identical in tags 10.0.0 to 10.0.7)"
+SOURCE = ("KiCad 10.0.x release demos/pic_programmer (the pins hold for tags 10.0.0 to 10.0.7, which are "
+          "identical; 10.0.8 and 10.0.9 differ in pic_programmer.kicad_pro and miss the project pin)")
 STRIPPED = ("segment", "arc", "via", "zone")  # top-level nodes removed; nothing else changes
 
 

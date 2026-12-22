@@ -10,6 +10,7 @@ import pytest
 
 from boardproof import autonomy_run, rung_runner
 from tests._fixture_copy import copy_fixture
+from tests._rung2_pins import RUNG2_BOARD_PIN, RUNG2_PROJECT_PIN, assert_rung2_staging
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -44,17 +45,12 @@ def _staged_from_the_install(kicad_demo, tmp_path: Path) -> tuple[dict, Path]:
 
 
 def test_staged_input_carries_the_shas_the_runner_checks(kicad_demo, tmp_path):
-    staged, pcb = _staged_from_the_install(kicad_demo, tmp_path)
-    protocol = rung_runner.load_protocol()
+    source = kicad_demo("pic_programmer")
+    staged = _stage_module().stage(source, tmp_path / "elsewhere")
+    rung2 = rung_runner.load_protocol()["rungs"]["2"]
 
-    assert staged["board_sha256"] == autonomy_run.board_sha(pcb)
-    assert staged["project_sha256"] == autonomy_run.project_sha(pcb)
-    assert staged["board_sha256"] == protocol["rungs"]["2"]["board_sha256"]
-    assert re.fullmatch(r"[0-9a-f]{64}", staged["project_sha256"]), staged["project_sha256"]
-    reasons = autonomy_run._rung_reasons(
-        2, autonomy_run.board_sha(pcb), autonomy_run.project_sha(pcb), protocol
-    )
-    assert reasons == []
+    assert (rung2["board_sha256"], rung2["project_sha256"]) == (RUNG2_BOARD_PIN, RUNG2_PROJECT_PIN)
+    assert_rung2_staging(source, staged)  # the runner's shas; the demo of 10.0.8 on: issue 562
 
 
 STRIPPED = ("segment", "arc", "via", "zone")  # the tracks, vias and the zone: nothing else
@@ -1209,10 +1205,5 @@ def test_the_input_floor_script_strips_to_the_pinned_board(kicad_demo, tmp_path,
 
 
 def test_staged_install_demo_reproduces_the_rung2_project_pin(kicad_demo, tmp_path):
-    staged, pcb = _staged_from_the_install(kicad_demo, tmp_path)
-    protocol = rung_runner.load_protocol()
-
-    assert staged["project_sha256"] == protocol["rungs"]["2"]["project_sha256"]
-    assert autonomy_run._rung_reasons(
-        2, autonomy_run.board_sha(pcb), autonomy_run.project_sha(pcb), protocol
-    ) == []
+    source = kicad_demo("pic_programmer")
+    assert_rung2_staging(source, _stage_module().stage(source, tmp_path / "elsewhere"))
