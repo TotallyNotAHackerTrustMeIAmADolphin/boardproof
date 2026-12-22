@@ -63,7 +63,8 @@ def _project_create(
             is protected by default.
 
     Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
-    it would write; close the file in KiCad, then retry.
+    it would write; close the file in KiCad, then retry. Refuses with file_read_only, writing
+    nothing, if one of the three files exists and is read-only.
     """
     from kicad_tools.core.project_file import create_minimal_project
     from kicad_tools.schema import PCB
@@ -86,6 +87,11 @@ def _project_create(
                 f"({', '.join(p.name for p in existing)}); pass overwrite=True to replace it"
             ),
         }
+
+    try:  # all three before the first write: a read-only one must not leave the project half replaced
+        write_layer.check_not_read_only(project_path, schematic_path, pcb_path)
+    except write_layer.ReadOnlyFileError as exc:
+        return write_layer.lock_refusal_result(exc)
 
     # build and check the schematic tree first: a refusal here must leave no file behind
     schematic = Schematic(title=name, project_name=name)
