@@ -430,3 +430,26 @@ def test_the_switch_class_hint_does_not_pick_a_debug_class(tmp_path: Path) -> No
 def test_replaced_sense_patterns_also_replace_the_pair_rule(tmp_path: Path) -> None:
     pcb = board(tmp_path, passive("R1", "/CSP", "/CSN"))
     assert find(pcb, patterns={"sense": []})["status"] == "none_found"
+
+
+@pytest.mark.parametrize("suffix", ["", "1", "_U", "_F", "_R", "+", "-", "_IN", "_FILT", "_ENC"])
+def test_a_current_sense_pair_with_a_suffix_is_listed_on_both_sides(tmp_path: Path, suffix: str) -> None:
+    p, n = f"/CSP{suffix}", f"/CSN{suffix}"
+    found = by_net(find(board(tmp_path, passive("R1", p, n))))
+    assert sorted(found) == sorted([p, n]) and {f["kind"] for f in found.values()} == {"sense"}
+
+
+@pytest.mark.parametrize("p,n", [("Net-(U1-CSP)", "Net-(U1-CSN)"), ("Net-(U1-CSP_U)", "Net-(U1-CSN_U)"),
+                                 ("/m/ISNS_CSP{slash}A", "/m/ISNS_CSN{slash}A")])
+def test_a_current_sense_pair_is_paired_by_the_name_that_is_judged(tmp_path: Path, p: str, n: str) -> None:
+    assert sorted(by_net(find(board(tmp_path, passive("R1", p, n))))) == sorted([p, n])
+
+
+@pytest.mark.parametrize("nets", [("/CSP_EN", "/CSN_EN"), ("/CSPI", "/CSNI")])
+def test_a_chip_select_enable_is_not_a_sense_pair(tmp_path: Path, nets: tuple) -> None:
+    assert find(board(tmp_path, passive("R1", *nets)))["status"] == "none_found"
+
+
+@pytest.mark.parametrize("p,n", [("/CSP_U", "/CSN_F"), ("/a/CSP", "/b/CSN"), ("Net-(U1-CSP)", "Net-(U2-CSN)")])
+def test_csn_needs_the_csp_of_the_same_suffix_and_the_same_place(tmp_path: Path, p: str, n: str) -> None:
+    assert list(by_net(find(board(tmp_path, passive("R1", p, n))))) == [p]

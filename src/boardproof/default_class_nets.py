@@ -12,7 +12,8 @@ a clean DRC, so DRC never says anything about them. A net is **power-like** when
   power-like by one of the three rules above (a class alone does not make it so, and an ignored net is none) and has the same
   whole name except for digits or a phase letter (A, B, C, U, V, W).
 
-``CSN`` is also a chip select, so it is a sense name only when the matching ``CSP`` net is on the board. ``{slash}``, KiCad's
+``CSN`` is also a chip select, so it is a sense name only when the ``CSP`` net with the same head and suffix is on the
+board (same sheet path, or the same part for auto-named nets). ``CSP_EN`` and ``CSN_EN`` are neither. ``{slash}``, KiCad's
 escape for "/" inside a net name, separates words.
 
 Class membership is resolved as ``board_rules`` resolves it (the project's patterns and assignments). A net is "in the Default
@@ -31,7 +32,7 @@ from boardproof import board_rules, decoupling_check, dru, output_detail, raw_ge
 
 # Order matters: the first role that matches names the net's kind ("VBAT_SNS" is sense, not supply).
 DEFAULT_PATTERNS: dict[str, tuple[str, ...]] = {
-    "sense": (r"SENSE", r"^[IV]SEN", r"(^|_)[IV]?(SNS|SHUNT|KELVIN)([_\d+-]|[PN]?$)", r"(^|_)[IV]?CS_?P\d*$"),
+    "sense": (r"SENSE", r"^[IV]SEN", r"(^|_)[IV]?(SNS|SHUNT|KELVIN)([_\d+-]|[PN]?$)", r"(^|_)[IV]?CS_?P(?!_EN(_|$))(?=[_\d+-]|$)"),
     "gate_drive": (
         r"GATE(?!WAY)",
         r"(^|_)(GH|GL|HG|LG|HO|LO|HDRV|LDRV|DRVH|DRVL|BST|VBST|BOOTSTRAP)\d*[ABCUVW]?(_|$)",
@@ -56,8 +57,8 @@ DRIVER_PART_PATTERN = (
     r"|(gate|motor|mosfet|half.?bridge|full.?bridge|h.?bridge|led)[-_ ]*driver"
 )
 _DRIVER_REF = re.compile(r"^(U|IC|VR|PS|REG)\d")
-# the negative side of a current-sense pair; alone it is a chip select
-_SENSE_NEGATIVE = re.compile(r"^(?P<head>(.*[/_])?[IV]?CS_?)N(?P<tail>\d*)$", re.IGNORECASE)
+# the negative side of a current-sense pair (any suffix but the enable "_EN"); alone it is a chip select
+_SENSE_NEGATIVE = re.compile(r"^(?P<head>(.*_)?[IV]?CS_?)N(?P<tail>(?!_EN(_|$))([_\d+-].*)?)$")
 _AUTO_NAME = re.compile(r"^Net-\((?P<ref>[A-Za-z_#]+\d+)-(?P<pin>.*?)(-Pad\w+)?\)$")
 # a kind suggests an existing class whose name matches one of these, in this order of preference
 _CLASS_NAMES = {
@@ -126,6 +127,13 @@ def _name_role(net: str, patterns: dict[str, list[re.Pattern]]) -> tuple[str, st
         if any(p.search(side) for p in compiled for side in sides):
             return role, text
     return None
+
+
+def _place(net: str) -> tuple[str, str]:
+    """``(where, judged name)``: the part and pin name of an auto-named net, else the sheet path and last segment."""
+    auto = _AUTO_NAME.match(net)
+    where, name = (auto["ref"], auto["pin"]) if auto else net.rpartition("/")[::2]
+    return where.upper(), _words(name).upper()
 
 
 def _stem(net: str) -> str | None:
@@ -327,17 +335,18 @@ def find_default_class_power_nets(
     if missing:
         reasons.append(f"power_nets not on the board, so not checked: {missing}")
 
-    upper_names = {n.upper() for n in nets}
+    places = {_place(n) for n in nets}
     marked: dict[str, tuple[str, list[str]]] = {}  # net -> (kind, basis)
     for net, entry in nets.items():
         if net in skipped or net in ignored:
             continue
         kind, basis = None, []
         by_name = _name_role(net, compiled)
-        negative = _SENSE_NEGATIVE.match(net)
+        where, name = _place(net)
+        negative = _SENSE_NEGATIVE.match(name)
         if not by_name and negative and "sense" not in (patterns or {}):
-            if f"{negative['head']}P{negative['tail']}".upper() in upper_names:
-                by_name = ("sense", net.rsplit("/", 1)[-1])
+            if (where, f"{negative['head']}P{negative['tail']}") in places:
+                by_name = ("sense", name)
         if by_name:
             kind = by_name[0]
             basis.append(f"name {by_name[1]!r} is a {kind} name")
