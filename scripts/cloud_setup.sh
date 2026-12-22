@@ -28,7 +28,7 @@ git submodule update --init --recursive
 
 python3 -m venv .venv
 .venv/bin/python -m pip install -q --upgrade pip
-.venv/bin/python -m pip install -q -e ".[dev,krt]"   # krt: numpy, scipy, shapely, Pillow, which KRT needs to route
+.venv/bin/python -m pip install -q -e ".[dev,krt,copilot]"   # krt: what KRT needs to route; copilot: kicad-python (IPC)
 
 # KRT at the pinned tag; setup_krt checks the binary against its recorded SHA-256 (a checkout without the Linux
 # hash refuses the binary: warn, do not fail the whole setup).

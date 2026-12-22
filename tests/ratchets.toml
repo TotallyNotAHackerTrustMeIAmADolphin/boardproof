@@ -203,19 +203,19 @@ note = "JLCPCB parts index JSON."
 
 [[raw_write]]
 file = "toolsets/manufacturing.py"
-function = "_fill_lcsc_column"
-kind = "open"
-code = '''bom_path.open('w', newline='', encoding='utf-8')'''
+function = "_bom_from_root"
+kind = "write_text"
+code = '''path.write_text(text, encoding='utf-8', newline='\n')'''
 kicad_file = false
-note = "BOM CSV rewrite with the LCSC column."
+note = "BOM CSV built from kicad-cli's netlist of the root sheet into the export directory (build ticket 26, grouped by part number since build ticket 517), not a KiCad file."
 
 [[raw_write]]
 file = "toolsets/manufacturing.py"
-function = "_bom_from_root"
+function = "_cpl_from_board"
 kind = "write_text"
-code = '''path.write_text(export_bom(items, fab_family, BOMExportConfig()), encoding='utf-8', newline='\n')'''
+code = '''path.write_text(text, encoding='utf-8', newline='\n')'''
 kicad_file = false
-note = "BOM CSV built from kicad-cli's netlist of the root sheet into the export directory (build ticket 26), not a KiCad file."
+note = "CPL CSV built from the board's raw tokens into the export directory (build ticket 517), not a KiCad file."
 
 [[raw_write]]
 file = "toolsets/simulation.py"
@@ -1198,7 +1198,7 @@ reaches = ["sourcing/datasheet.py | _write_png_without_replacing | open"]
 
 [not_a_file_writer.export_manufacturing_package]
 reason = "Writes gerbers, drill, BOM and CPL exports, not KiCad source files (ticket 07)."
-reaches = ["toolsets/manufacturing.py | _fill_lcsc_column | open", "toolsets/manufacturing.py | _bom_from_root | write_text", "verify_board.py | _copy_project | shutil.copytree"]
+reaches = ["toolsets/manufacturing.py | _bom_from_root | write_text", "toolsets/manufacturing.py | _cpl_from_board | write_text", "verify_board.py | _copy_project | shutil.copytree"]
 # Issue 320: the stale-fill refusal refills a scratch copy (verify_board.stored_fill_comparison); the board is never written.
 
 [not_a_file_writer.copilot_connect]

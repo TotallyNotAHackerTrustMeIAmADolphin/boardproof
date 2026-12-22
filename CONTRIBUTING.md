@@ -2,7 +2,7 @@
 
 Thank you for looking at boardproof. This page says how to propose a change so that it can be reviewed quickly. Start with [README.md](README.md) and [docs/OVERVIEW.md](docs/OVERVIEW.md) if you have not yet.
 
-## Four rules that are not negotiable
+## Three rules that are not negotiable
 
 These rules protect against failures that already happened. They apply to code, tests and docs alike.
 
@@ -18,7 +18,7 @@ Work is split into small tickets, each with a written acceptance list. Every cha
 
 ```
 python -m venv .venv
-.venv/Scripts/pip install -e ".[dev,krt]"
+.venv/Scripts/pip install -e ".[dev,krt,copilot]"
 python -m pytest -m "not network"
 ```
 

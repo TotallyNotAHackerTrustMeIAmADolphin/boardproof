@@ -3,7 +3,7 @@
 Read `docs/dispatch/builder.md` first: it holds the project's rules for the builder.
 
 The coordinator pastes this page into the dispatch and fills the placeholders. CLAUDE.md and `docs/dispatch/builder.md` are the source of truth for every rule they state; this
-page repeats the ones named below word for word and adds the checklist. The checklist lives in
+page repeats the ones named below word for word and adds the checklist and the two patterns reviews keep finding. The checklist lives in
 `docs/dispatch/fail-open-checklist.md`.
 
 **Fill in:** ticket `<TICKET>`; branch `ticket-<TICKET>`; worktree `<WORKTREE>`; acceptance text:
@@ -45,6 +45,11 @@ reasons are in that file.
 
 A second fail-open of the same family means refuse everything not proven. Do not add a denylist or
 a special case.
+
+## Two patterns reviews keep finding (every build ticket, probe both before hand-back)
+
+- Anything unproven never reports success: an input that is unknown, unreadable, unresolved or unmeasured, and a subprocess that failed, yields incomplete or refused, never ok, pass or clean. Name what you accept, not what you reject. A result that only notes what it could not read is incomplete, not clean.
+- Break each guard once: break every key line you added or changed, see a test go red, restore it, and report each mutation with its result in the hand-back. Never mutate while any run on your worktree is in progress.
 
 ## Test runs
 

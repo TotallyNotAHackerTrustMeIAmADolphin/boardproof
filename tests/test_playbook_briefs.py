@@ -60,6 +60,12 @@ BUILDER_ONLY = [
     "If `main` moves after the hand-back the coordinator decides whether a re-merge is needed.",
     "coordinator proposal of 2026-11-05, confirmed by the owner on 2026-11-05 in issue 148",
     "Never touch another ticket's worktree.",  # issue 186 (former 151), item 5
+    "Anything unproven never reports success: an input that is unknown, unreadable, unresolved or unmeasured, and a subprocess that failed, yields incomplete or refused, never ok, pass or clean.",  # noqa: E501
+    "Break each guard once: break every key line you added or changed, see a test go red, restore it, and report each mutation with its result in the hand-back.",  # noqa: E501
+    "Name what you accept, not what you reject.",
+    "A result that only notes what it could not read is incomplete, not clean.",
+    "Never mutate while any run on your worktree is in progress.",
+    "(every build ticket, probe both before hand-back)",
 ]
 
 REVIEWER_ONLY = [

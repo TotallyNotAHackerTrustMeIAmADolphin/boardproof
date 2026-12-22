@@ -430,6 +430,67 @@ def test_a_word_outside_the_list_is_other_and_every_listed_word_passes_through()
         assert usage_log.outcome_of(dict_result) == word
 
 
+# -- the text form of a dict result, compact and indented (issue 555) -------------------------------
+
+# Written out here, not taken from the installed mcp: 2.4.0 sends compact JSON, 2.1.x indented.
+TEXT_FORMS = {"compact": {"separators": (",", ":")}, "indented": {"indent": 2}}
+
+
+def _raw_text_result(*texts):
+    parts = [type("P", (), {"text": t})() for t in texts]
+    return type("T", (), {"structured_content": None, "is_error": False, "content": parts})()
+
+
+@pytest.mark.parametrize("form", sorted(TEXT_FORMS))
+@pytest.mark.parametrize(
+    ("payload", "outcome"),
+    [
+        ({"ok": True, "status": "loaded"}, "loaded"),
+        ({"a": [1], "verdict": "FAIL"}, "FAIL"),
+        ({"status": "loaded", "verdict": "PASS"}, "PASS"),
+        ({"ok": False, "reason": "x"}, "not_ok"),
+        ({"error": "unknown toolset"}, "error"),
+        ({"ok": True}, "ok"),
+        ({}, "ok"),
+        ({"a": {"verdict": "PASS", "status": "FAIL", "ok": False, "error": "x"}}, "ok"),
+        ({"a": [{"status": "FAIL"}], "status": "loaded"}, "loaded"),
+        ({"result": {"verdict": "PASS"}}, "ok"),
+        ({"status": "SENTINEL_NET"}, "other"),
+        ({"verdict": "x" * 40}, "other"),
+        ({"note": '"status":"PASS"'}, "ok"),
+    ],
+)
+def test_top_level_words_are_read_from_either_text_form(form, payload, outcome):
+    text = json.dumps(payload, **TEXT_FORMS[form])
+    assert usage_log.outcome_of(_raw_text_result(text)) == outcome
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"status":"PASS"',  # cut off
+        '{\n  "status": "PASS",\n  oops',
+        '{"status":"PASS"}{"status":"FAIL"}',
+        '{"a":' + "[" * 100_000 + "]" * 100_000 + ',"status":"PASS"}',  # too deep to read
+        ' \n {"status":"PASS"',
+    ],
+    ids=["cut-compact", "broken-indented", "two-objects", "too-deep", "leading-space"],
+)
+def test_an_object_that_cannot_be_read_is_other_not_ok_and_never_raises(text):
+    assert usage_log.outcome_of(_raw_text_result(text)) == "other"
+
+
+def test_a_large_compact_result_is_still_read():
+    text = json.dumps({"rows": [{"net": "N", "status": "FAIL"}] * 100_000, "verdict": "PASS"}, separators=(",", ":"))
+    assert len(text) > 2_000_000
+    assert usage_log.outcome_of(_raw_text_result(text)) == "PASS"
+
+
+def test_text_that_is_no_json_object_is_ok():
+    for texts in (("loaded",), ('[{"status":"FAIL"}]',), ("",), ('{"status":"FAIL"}', '{"status":"FAIL"}')):
+        assert usage_log.outcome_of(_raw_text_result(*texts)) == "ok"
+
+
 def _string_arms(value):
     """The string literals a value can be: a constant, or either arm of a (nested) conditional."""
     if isinstance(value, ast.Constant) and isinstance(value.value, str):
@@ -477,6 +538,10 @@ NESTED_ONLY = {
     "different": "footprint_library_diff.py: per-footprint row status",
     "differs": "symbol_flag_parity.py: per-symbol row status",
     "no_footprint": "symbol_flag_parity.py: per-symbol row status",
+    # issue 544
+    "ambiguous": "erc_sheets.py: per-finding sheet_status",
+    "remapped": "erc_sheets.py: per-finding sheet_status",
+    "not_needed": "erc_sheets.py: status of the sheet_check / erc_sheet_check sub-record",
 }
 
 
@@ -547,3 +612,34 @@ def test_a_new_word_in_a_conditional_or_a_success_keyword_turns_the_drift_test_r
 def test_adopted_is_a_listed_word_and_the_nested_only_words_are_not():
     assert "adopted" in usage_log.RESULT_WORDS
     assert not set(NESTED_ONLY) & usage_log.RESULT_WORDS
+
+
+def _structured(content):
+    return type("R", (), {"structured_content": content, "is_error": False, "content": []})()
+
+
+def _text_only(payload):
+    part = type("P", (), {"text": json.dumps(payload, separators=(",", ":"))})()
+    return type("T", (), {"structured_content": None, "is_error": False, "content": [part]})()
+
+
+@pytest.mark.parametrize("content", [{"result": [{"name": "x"}]}, {"result": "x"}, {"result": None}])
+def test_a_wrapped_result_that_is_no_object_is_ok_and_never_raises(content):
+    assert usage_log.outcome_of(_structured(content)) == "ok"
+
+
+@pytest.mark.parametrize("word", [{"a": 1}, ["refused"], 3, None])
+@pytest.mark.parametrize("make", [_structured, _text_only])
+def test_a_status_that_is_no_string_is_passed_over_and_never_raises(make, word):
+    assert usage_log.outcome_of(make({"status": word})) == "ok"
+    assert usage_log.outcome_of(make({"status": word, "ok": False})) == "not_ok"
+
+
+def test_running_out_of_memory_while_reading_is_other(monkeypatch):
+    result = _text_only({"status": "ok"})
+
+    def boom(_text):
+        raise MemoryError
+
+    monkeypatch.setattr(usage_log.json, "loads", boom)
+    assert usage_log.outcome_of(result) == "other"

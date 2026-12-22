@@ -9,7 +9,7 @@ entry of the known facts in [docs/ARCHITECTURE.md](../ARCHITECTURE.md). The setu
 
 Run `bash scripts/cloud_setup.sh` from the repo root, or paste it into a Claude cloud
 environment's setup script field. It installs KiCad from the KiCad 10.0 PPA, the KiCad
-libraries, OpenJDK 25 and ngspice, creates `.venv` with the `dev` and `krt` extras, installs the
+libraries, OpenJDK 25 and ngspice, creates `.venv` with the `dev`, `krt` and `copilot` extras, installs the
 KRT router, downloads Freerouting and installs the pre-push hook. It also clones the KiCad 10.0.7 source to `../kicad-src`, outside
 the repo, and, when the `claude` CLI is present, adds two third-party plugin marketplaces and
 installs three plugins. The variables it expects
