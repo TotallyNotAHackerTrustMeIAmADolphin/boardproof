@@ -3213,8 +3213,8 @@ def build(mcp: MCPServer) -> list[str]:
         allow_connectivity_change true when that is meant. dry_run true computes and returns everything and
         writes nothing.
 
-        Refuses a failed self-check (write_not_verified, the sheet unchanged), with move_wires true two moved
-        items at one wire end that move differently (ambiguous_drag), a move that leaves a pin on the body of a wire or
+        Refuses a failed self-check (write_not_verified, the sheet unchanged), with move_wires true and wire_mode
+        drag or elbow two moved items at one wire end that move differently (ambiguous_drag), a move that leaves a pin on the body of a wire or
         runs a wire over a pin, no-connect marker, junction, sheet pin or wire end that is not its own (a label met by a
         wire is not counted: KiCad connects it, and the connectivity comparison reports that only when the label changes a net's
         pins or name) (drag_crosses_connection, in every

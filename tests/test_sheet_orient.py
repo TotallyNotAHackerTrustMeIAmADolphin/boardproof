@@ -255,15 +255,17 @@ def test_descriptions_name_ambiguous_drag_only_with_move_wires_true():
 
     mcp = MCPServer("t")
     schematic_toolset.build(mcp)
-    seen = 0
+    seen = set()
     for t in mcp._tool_manager.list_tools():  # type: ignore[attr-defined]
         text = re.sub(r"\s+", " ", t.description or "")
         for m in re.finditer(r"ambiguous_drag", text):
-            seen += 1
+            seen.add(t.name)
             before = text[max(0, m.start() - 160):m.start()]
-            # the condition opens the very sentence that names the code: "or false" or any other wording in between fails
-            assert re.search(r"[Ww]ith move_wires true,? (two moved items|two pins)[^.()]*\($", before), (t.name, before)
-    assert seen >= 3
+            # the condition opens the very sentence that names the code: "or false" or any other wording in between fails.
+            # move_symbols alone has wire_mode, and its stub mode is never ambiguous (issue 531): the mode is mandatory there
+            condition = "with move_wires true and wire_mode drag or elbow" if t.name == "move_symbols" else "with move_wires true,?"
+            assert re.search(rf"(?i:{condition}) (two moved items|two pins)[^.()]*\($", before), (t.name, before)
+    assert len(seen) >= 3 and "move_symbols" in seen, seen
 
 
 def test_with_move_wires_two_symbols_sharing_a_pin_point_that_move_differently_stay_refused(sheet):
@@ -271,6 +273,76 @@ def test_with_move_wires_two_symbols_sharing_a_pin_point_that_move_differently_s
     result = sheet_editing.move("symbol", str(sheet), [{"references": ["R1"], "offset": [5.08, 0]}, {"references": ["R4"], "offset": [-5.08, 0]}],
                                 None, move_wires=True, snap=True, grid=1.27, allow_connectivity_change=True, dry_run=False)
     assert result["ok"] is False and result["code"] == "ambiguous_drag", result
+    assert _bytes(sheet) == before
+
+
+# --------------------------------------------------------------------------- issue 531: stub mode is never ambiguous
+
+
+def _wire_at_shared_point(sheet: Path) -> None:
+    """A wire with the label MID on the point where R1's pin 2 and R4's pin 1 touch, so both pins get a stub."""
+    tools = _tools()
+    assert tools["add_wires"](str(sheet), [{"p1": [50.8, 54.61], "p2": [43.18, 54.61], "route": "direct"}])["status"] == "ok"
+    assert tools["add_labels"](str(sheet), [{"kind": "label", "x": 43.18, "y": 54.61, "text": "MID", "snap": False}])["status"] == "ok"
+
+
+def _stub_pair(sheet: Path, r1: list, r4: list, *, allow: bool = False, mode: str = "stub"):
+    return sheet_editing.move("symbol", str(sheet), [{"references": ["R1"], "offset": r1}, {"references": ["R4"], "offset": r4}], None,
+                              move_wires=True, snap=True, grid=1.27, allow_connectivity_change=allow, dry_run=False, wire_mode=mode)
+
+
+def test_stub_mode_two_symbols_sharing_a_pin_point_move_apart_along_x_and_keep_the_nets(sheet):
+    """No allow_connectivity_change: the two stubs from the shared point keep both pins on its net."""
+    _wire_at_shared_point(sheet)
+    before = _nets(sheet)
+    result = _stub_pair(sheet, [5.08, 0], [-5.08, 0])
+    assert result["ok"] is True and result["written"] is True and result["connectivity"]["changed"] is False, result
+    assert _nets(sheet) == before
+    assert not any(result["followed"].values()), result["followed"]
+    from_shared = sorted((s["reference"], s["to"]) for s in result["stubs"] if s["from"] == [50.8, 54.61])
+    assert from_shared == [("R1", [55.88, 54.61]), ("R4", [45.72, 54.61])], result["stubs"]
+
+
+@pytest.mark.parametrize("mode", ["drag", "elbow"])
+def test_drag_and_elbow_keep_the_ambiguity_refusal_for_that_pair(sheet, mode):
+    _wire_at_shared_point(sheet)
+    before = _bytes(sheet)
+    result = _stub_pair(sheet, [5.08, 0], [-5.08, 0], allow=True, mode=mode)
+    assert result["ok"] is False and result["code"] == "ambiguous_drag", result
+    assert _bytes(sheet) == before
+
+
+@pytest.mark.parametrize("allow", [False, True])
+@pytest.mark.parametrize(("r1", "r4", "point"), [
+    ([0, 2.54], [0, 5.08], [50.8, 57.15]),     # same way: R1's pin 2 would sit on the body of R4's stub from the shared point
+    ([0, 5.08], [0, 2.54], [50.8, 57.15]),     # the same with the roles swapped
+    ([0, 5.08], [0, -5.08], [50.8, 49.53]),    # through each other: pins and stubs over the other part's stubs
+    ([0, 10.16], [0, -10.16], [50.8, 46.99]),  # places swapped: the stubs of different nets lie on each other
+])
+def test_stub_mode_two_symbols_sharing_a_pin_point_moved_apart_along_y_are_refused(sheet, r1, r4, point, allow):
+    _wire_at_shared_point(sheet)
+    before = _bytes(sheet)
+    result = _stub_pair(sheet, r1, r4, allow=allow)
+    assert result["ok"] is False and result["code"] == "drag_crosses_connection", result
+    assert point in [c["point"] for c in result["crossings"]], result
+    assert _bytes(sheet) == before
+
+
+def test_stub_mode_two_symbols_sharing_a_pin_point_moved_outward_along_y_is_ok(sheet):
+    _wire_at_shared_point(sheet)
+    before = _nets(sheet)
+    result = _stub_pair(sheet, [0, -2.54], [0, 2.54])
+    assert result["ok"] is True and result["written"] is True and result["connectivity"]["changed"] is False, result
+    assert _nets(sheet) == before
+
+
+def test_stub_mode_two_symbols_moved_the_same_way_along_the_shared_wire_are_refused(sheet):
+    """Their stubs would lie on each other: the reason says so and nothing is written."""
+    _wire_at_shared_point(sheet)
+    before = _bytes(sheet)
+    result = _stub_pair(sheet, [-2.54, 0], [-5.08, 0])
+    assert result["ok"] is False and result["code"] == "drag_crosses_connection", result
+    assert "draw wires over each other" in result["reason"], result
     assert _bytes(sheet) == before
 
 
