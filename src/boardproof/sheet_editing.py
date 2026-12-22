@@ -1011,7 +1011,7 @@ def _run(path: Path, root_sch: str | None, mutate, allow: bool, dry_run: bool) -
                 "connectivity_changed",
                 f"the change would alter connectivity ({len(changes)} change(s), first: {changes[0]}); nothing was written. "
                 "Check the list, then repeat with allow_connectivity_change true if it is meant.",
-                connectivity=result["connectivity"], **{k: v for k, v in outcome.report.items() if k in ("would_delete", "would_move")})
+                connectivity=result["connectivity"], **{k: v for k, v in outcome.report.items() if k in ("would_delete", "would_move", "warnings")})
     if dry_run:
         return result
     if outcome.no_change:
@@ -1877,6 +1877,91 @@ def _pair_pins(old: list[dict], new: list[dict], pin_map: dict[str, str], who: s
     return pairs, unmapped
 
 
+def _footprint_pad_numbers(resolver: Any, footprint: str) -> tuple[set[str] | None, str]:
+    """The numbers of the copper pads of the library footprint, from its raw ``(pad ...)`` tokens; ``(None, why)`` when the
+    footprint cannot be resolved or read. Unnumbered and ``np_thru_hole`` pads can carry no net and are left out."""
+    from boardproof import footprint_proof, part_adoption, pin_pad_check
+
+    try:
+        file = resolver.resolve(footprint)
+        root = write_layer.load(file)
+        if root.name not in ("footprint", "module"):
+            return None, f"{file.name} is not a footprint file"
+        numbers = {part_adoption._pad_number_and_type(p)[0] for p in root.find_children("pad") if pin_pad_check._is_copper(p)}
+    except footprint_proof.Unproven as exc:
+        return None, str(exc)
+    except Exception as exc:  # noqa: BLE001 - an unreadable footprint is reported as unknown, never as fine
+        return None, f"footprint {footprint!r} cannot be read: {type(exc).__name__}: {exc}"
+    return numbers - {""}, ""
+
+
+def _pad_checks(sheet: Sheet, path: str, root_sch: str | None, uids: list[str], components: list[dict],
+                before: dict[str, frozenset], after: dict[str, frozenset]) -> dict[str, list[dict]]:
+    """Per replaced symbol (by uuid) and sheet use: the footprint pads that get no net from the new symbol (issue 516).
+
+    Pins are those of kicad-cli's netlist of the staged project, the footprint is the one that netlist carries, the pads
+    are those of the library footprint. ``status`` is ``ok``, ``pads_without_net``, ``unknown`` (with ``reason``) or
+    ``not_applicable`` (the netlist leaves the symbol out on purpose)."""
+    from boardproof import footprint_proof, pin_pad_check
+
+    records = _instance_records(sheet, path)
+    every = sheet_tree.placed_instances(sheet.tree)
+    resolver: Any = None
+    out: dict[str, list[dict]] = {}
+    for uid in uids:
+        unproven = unreadable_instance_problem(uid, records)
+        if unproven:
+            out[uid] = [{"uuid": uid, "reference": None, "status": "unknown", "footprint": None, "reason": unproven}]
+            continue
+        out[uid] = []
+        for record in records[uid]:
+            ref = record["ref"]
+            check: dict[str, Any] = {"uuid": uid, "reference": ref, "status": "unknown", "footprint": None}
+            out[uid].append(check)
+            if ref.startswith("#") or record.get("on_board") == "no":
+                check.update(status="not_applicable", reason="a power symbol or a symbol excluded from the board is not in KiCad's netlist")
+                continue
+            if sum(r["ref"] == ref for r in every) != 1:
+                check["reason"] = (f"the reference {ref!r} is on more than one placed symbol of the project (other units or a duplicate), "
+                                   "so the netlist does not tell which pins and footprint are this symbol's")
+                continue
+            if ref.endswith("?"):  # the netlist lists the component, but its pins are dropped on reading (nets_from)
+                check["reason"] = f"the reference {ref!r} is not annotated, so its pins cannot be told from the netlist (run fix_annotation first)"
+                continue
+            comps = [c for c in components if c["ref"] == ref]
+            if len(comps) != 1:
+                check["reason"] = f"kicad-cli's netlist has {len(comps)} components {ref!r}, expected one"
+                continue
+            footprint = comps[0]["fields"].get("Footprint", "")
+            check["footprint"] = footprint
+            if not footprint:
+                check["reason"] = "no footprint is assigned to the symbol, so there are no pads to compare"
+                continue
+            if sheet.standalone:
+                check["reason"] = "no project holds this sheet, so its project library table cannot be told"
+                continue
+            try:
+                given = [str(p) for p in (path, root_sch) if p]
+                resolver = resolver or footprint_proof.ProvenResolver(sheet.tree.project_dir, given)
+            except Exception as exc:  # noqa: BLE001 - without the version or configuration folder nothing is proven
+                check["reason"] = f"the library tables cannot be located: {type(exc).__name__}: {exc}"
+                continue
+            pads, reason = _footprint_pad_numbers(resolver, footprint)
+            if pads is None:
+                check["reason"] = reason
+                continue
+            now = {pin for nodes in after.values() for r, pin in nodes if r == ref}
+            had = {pin: name for name, nodes in before.items() if not name.startswith("unconnected-(") for r, pin in nodes if r == ref}
+            missing = sorted(pads - now, key=pin_pad_check._order)
+            if not missing:
+                check["status"] = "ok"
+                continue
+            lost = [{"pad": n, "net": had[n]} for n in missing if n in had]
+            check.update(status="pads_without_net", pads_without_pin=missing[:MAX_LISTED], pads_without_pin_count=len(missing),
+                         pads_losing_net=lost[:MAX_LISTED], pads_losing_net_count=len(lost))
+    return out
+
+
 def _renumber(nets: dict[str, frozenset], renames: dict[tuple, tuple]) -> dict[str, frozenset]:
     """The old netlist with each replaced symbol's paired pins under their new numbers (issue 337), so a pure
     renumbering compares equal; only the ``(reference, old pin)`` nodes named in ``renames`` change."""
@@ -2073,14 +2158,30 @@ def replace_symbols(path: str, replacements: Any, root_sch: str | None, *, allow
                 _remove(table, [entry])
                 outcome.lib_removed.add(name)
                 dropped.append(name)
+        warnings: list[dict] = []
         outcome.report = {
             "replaced": report, "count": len(report), "dropped_library_symbols": dropped, "kept_library_symbols": kept,
-            "unmapped_wired_pins": unmapped_wired,
+            "unmapped_wired_pins": unmapped_wired, "warnings": warnings,
             "note": "uuid, reference, position, rotation, mirror, unit, properties and instance data are unchanged; wires are not moved, "
                     "so a wired pin whose counterpart lies elsewhere is reported as connectivity_changed"}
         outcome.compare = lambda before, after, removed: [*extras, *compare_nets(_renumber(before, renames), after, removed)]
+        follows = None
         if taken_expected:  # the netlist must carry the adopted fields (issue 162, the check of set_properties)
-            outcome.post_netlist = _netlist_follows(taken_expected, _instance_records(sheet, path), _root_version(root))
+            follows = _netlist_follows(taken_expected, _instance_records(sheet, path), _root_version(root))
+        components: list[dict] = []
+
+        def read_components(found: list[dict]) -> None:
+            if follows:
+                follows(found)
+            components.extend(found)
+
+        def pads(before: dict[str, frozenset], after: dict[str, frozenset]) -> None:  # issue 516
+            checks = _pad_checks(sheet, path, root_sch, [e["uuid"] for e in report], components, before, after)
+            for entry in report:
+                entry["pad_check"] = checks[entry["uuid"]]
+                warnings.extend(c for c in entry["pad_check"] if c["status"] in ("pads_without_net", "unknown"))
+
+        outcome.post_netlist, outcome.post_check = read_components, pads
         return outcome
 
     result = run(path, root_sch, mutate, allow_connectivity_change=allow_connectivity_change, dry_run=dry_run)

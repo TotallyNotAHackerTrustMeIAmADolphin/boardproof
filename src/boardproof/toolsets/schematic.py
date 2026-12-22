@@ -3962,6 +3962,24 @@ def build(mcp: MCPServer) -> list[str]:
         The embedded library symbol is rewritten: the new one is added, and the old one is dropped only
         when no other symbol on the sheet still uses it (kept_library_symbols says which stayed).
 
+        Pads left without a net (issue 516): each entry of replaced has pad_check, one record per sheet use
+        (a single one when an instance path of the symbol is stale or unproven), each with uuid, reference, status and footprint (reference and footprint are null where they cannot be
+        told). It compares the pins KiCad's netlist has for the reference after the change with the numbered
+        copper pads of the library footprint the netlist names. status ok: every pad has a pin.
+        pads_without_net: pads_without_pin lists the pads that get no net from the schematic (the new symbol has
+        no pin of that number, or the pin is on a unit that is not placed) and pads_losing_net those of them that
+        were on a net before the change, with the net. unknown, with reason: the pads were not checked; that means
+        not checked, not that the pads are fine. The footprint is read only when it is proven to be the one KiCad reads: the project
+        fp-lib-table and, for a nickname it does not declare, KiCad's global table are wholly understood and
+        declare the nickname once, with an absolute library folder; there is no fallback to the installed
+        libraries, and a path variable that is also a project text variable is not trusted. Also unknown: a
+        library path that reads differently through a symbolic link than as KiCad collapses its "..", or
+        that depends on whether the project is opened through a link or by its real path (judged by the
+        paths given to this call). Also unknown: no footprint assigned, an unannotated or repeated reference, a sheet that no
+        project holds. not_applicable: a power symbol or a symbol excluded from the board. warnings repeats
+        every pads_without_net and unknown record, also on a connectivity_changed refusal. The board file is
+        not read, and a warning never refuses the call.
+
         Wires are never moved. A wired pin of the old symbol with no counterpart on the new one refuses
         the call as pin_unmapped (nothing written, the pins listed) unless allow_connectivity_change is
         true. A wired pin whose counterpart lies at another point, and a new pin that lands on a wire
@@ -3976,7 +3994,7 @@ def build(mcp: MCPServer) -> list[str]:
         reused), at, rotation, mirror, unit, pin_map (old and new pin, was and now positions, wired,
         moved), unmapped_old_pins and pins (the new pins: number, name, type, x, y, read from the raw
         symbol and library geometry, so a wire can be drawn to them), plus dropped_library_symbols,
-        kept_library_symbols, connectivity and written. With dry_run the list is called would_replace.
+        kept_library_symbols, warnings, connectivity and written. With dry_run the list is called would_replace.
 
         Refuses a failed self-check (write_not_verified, the sheet unchanged) and a project with a
         missing, unparseable or cyclic sheet (sheet_tree_incomplete). root_sch names the project's root

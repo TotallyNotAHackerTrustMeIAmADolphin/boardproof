@@ -3111,3 +3111,31 @@ function = "_to_crlf"
 kind = "rewrite_bytes"
 code = '''faults.rewrite_bytes(path, lambda data: data.replace(b'\n', b'\r\n'))'''
 note = "Issue 500 B4: converts line endings, the change the official-or-dirty check must see in a -text file."
+
+[[test_kicad_fault_call]]
+file = "test_replace_symbols_pads.py"
+function = "test_an_unreadable_footprint_file_is_unknown_not_fine"
+kind = "rewrite_bytes"
+code = '''rewrite_bytes(file, lambda _old: content.encode('utf-8'))'''
+note = "Issue 516: a truncated, a garbage and a kicad_pcb-rooted .kicad_mod must give pad_check status unknown; write_layer.save writes none (the last: kicad-cli exits -11 on it)."
+
+[[test_kicad_fault_call]]
+file = "test_replace_symbols_pads.py"
+function = "test_an_unreadable_project_footprint_table_is_unknown"
+kind = "rewrite_bytes"
+code = '''rewrite_bytes(sheet.parent / 'fp-lib-table', lambda old: old[:len(old) // 2])'''
+note = "Issue 516: a truncated project fp-lib-table must give pad_check status unknown; no tool writes one."
+
+[[test_kicad_fault_call]]
+file = "test_replace_symbols_pads.py"
+function = "_raw"
+kind = "rewrite_bytes"
+code = '''rewrite_bytes(path, lambda _old: text.encode('utf-8'))'''
+note = "Issue 516: library tables of shapes no tool writes (not a table, an entry without uri, an unset or relative uri, nested and rebinding tables) on tmp_path, over a copy of KiCad's template table."
+
+[[test_kicad_fault_call]]
+file = "test_footprint_proof.py"
+function = "test_a_project_file_that_cannot_be_read_is_unknown"
+kind = "rewrite_bytes"
+code = '''rewrite_bytes(project / 'demo.kicad_pro', lambda _old: content.encode('utf-8'))'''
+note = "Issue 516: a .kicad_pro that is no JSON object, or whose text_variables is no object, may redefine a path variable, so the footprint is unknown; write_layer.save_project writes only the valid file the test starts from."
