@@ -8,12 +8,14 @@ on demand via the `load_toolset` meta-tool, per docs/ARCHITECTURE.md's
 
 from __future__ import annotations
 
+import sys
 from typing import Literal
 
 from mcp.server.mcpserver import Context, MCPServer
 
 from boardproof import argument_hints, usage_log, write_layer
 from boardproof.gate_state import GateState, attach_gate_field
+from boardproof.supervisor import Supervisor
 from boardproof.toolsets.registry import ToolsetRegistry
 
 # Toolsets always available at startup — kept deliberately small.
@@ -911,8 +913,11 @@ def _register_all_toolsets(registry: ToolsetRegistry) -> None:
 
 
 def main() -> None:
-    server = build_server()
-    server.run()
+    """Run the supervisor, which starts this module again with ``--worker`` as the server itself."""
+    if "--worker" in sys.argv[1:]:
+        build_server().run()
+    else:
+        sys.exit(Supervisor().run())
 
 
 if __name__ == "__main__":

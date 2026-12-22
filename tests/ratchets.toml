@@ -3218,3 +3218,24 @@ function = "test_a_project_file_that_cannot_be_read_is_unknown"
 kind = "rewrite_bytes"
 code = '''rewrite_bytes(project / 'demo.kicad_pro', lambda _old: content.encode('utf-8'))'''
 note = "Issue 516: a .kicad_pro that is no JSON object, or whose text_variables is no object, may redefine a path variable, so the footprint is unknown; write_layer.save_project writes only the valid file the test starts from."
+
+[[high_level_save]]
+file = "supervisor.py"
+function = "_Worker._read_errors"
+kind = "write"
+code = '''sys.stderr.buffer.write(line)'''
+note = "Issue 564: passes a line of the worker's stderr on; a pipe, not a file."
+
+[[high_level_save]]
+file = "supervisor.py"
+function = "_Worker.send"
+kind = "write"
+code = '''self.proc.stdin.write(line)'''
+note = "Issue 564: passes a protocol line to the worker's stdin; a pipe, not a file."
+
+[[high_level_save]]
+file = "supervisor.py"
+function = "Supervisor._to_client"
+kind = "write"
+code = '''sys.stdout.buffer.write(line)'''
+note = "Issue 564: passes a protocol line to the client's stdout; a pipe, not a file."
