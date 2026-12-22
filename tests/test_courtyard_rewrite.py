@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -31,6 +32,8 @@ def make_project(tmp_path: Path, *, flipped: bool = False, ok_too: bool = False)
     for node in root.children:
         if not node.is_atom and node.name == "footprint":
             node.children[0] = write_layer.string("project_parts:" + str(node.get_string(0)))
+            own = f"00000000-0000-0000-0000-{_ref(node):0>12}".lower()  # KiCad gives every footprint its own uuid
+            node.children.insert(1, write_layer.SExp.list("uuid", write_layer.string(own)))
             if flipped and _ref(node) == "C2":
                 node.find("layer").children[0] = write_layer.string("B.Cu")
     write_layer.save(root, path)
@@ -579,3 +582,108 @@ def test_a_measurement_that_raises_on_a_copy_is_unmeasured_never_enclosed(tmp_pa
     result = cr.confirm_courtyard_rewrite(board, token)
     assert result["status"] == "rewritten_copies_still_short", result
     assert [c["reference"] for c in result["unmeasured_copies"]] == ["C1", "C2"]
+
+
+# ---- issue 533 delta review 3
+
+
+def test_a_kicad_cli_failure_at_confirm_keeps_the_token_and_a_retry_succeeds(tmp_path: Path, monkeypatch) -> None:
+    board = make_project(tmp_path)
+    src_bytes = _bytes(board.parent)
+    token = _propose(board, tmp_path)["revision_token"]
+    with monkeypatch.context() as patch:
+        patch.setattr(kicad_cli, "upgrade_footprint_library", _boom)
+        failed = cr.confirm_courtyard_rewrite(board, token)
+    assert failed["status"] == "incomplete" and not failed.get("stale"), failed
+    assert "cannot be measured" in failed["reason"] and "boom" in failed["reason"] and "still valid" in failed["note"]
+    assert _bytes(board.parent) == src_bytes and not (tmp_path / "out").exists()
+    assert cr.confirm_courtyard_rewrite(board, token)["status"] == "rewritten"
+
+
+def test_a_courtyard_kicad_reads_differently_refuses_the_footprint(tmp_path: Path) -> None:
+    board = make_project(tmp_path)
+    file = board.parent / "lib" / "project_parts.pretty" / "C_1206.kicad_mod"
+    root = write_layer.load(file)
+    rect = next(c for c in root.children if not c.is_atom and c.name == "fp_rect")
+    # a second (layer): KiCad takes it, so for KiCad there is no courtyard; pads box and uncovered pads stay as they are
+    rect.append(write_layer.SExp.list("layer", write_layer.string("F.Fab")))
+    write_layer.save(root, file)
+    found = cr.propose_courtyard_rewrite(board, ["C_1206"], output_dir=tmp_path / "out")
+    assert found["status"] == "nothing_to_do" and "differently from its text" in found["refused"][0]["reason"], found
+
+
+def test_a_failed_board_resave_raises_and_the_copies_are_unmeasured(tmp_path: Path, monkeypatch) -> None:
+    board = make_project(tmp_path)
+    token = _propose(board, tmp_path)["revision_token"]
+    real = kicad_cli._run
+
+    def failing(args, timeout=None):
+        if args[:2] == ["pcb", "upgrade"]:  # non-zero exit, the scratch file left as it was
+            return subprocess.CompletedProcess(args, 3, "", "cannot load")
+        return real(args, timeout)
+
+    monkeypatch.setattr(kicad_cli, "_run", failing)
+    with pytest.raises(kicad_cli.KicadCliError, match="exited 3"):
+        kicad_cli.upgrade_board(tmp_path / "x.kicad_pcb")
+    result = cr.confirm_courtyard_rewrite(board, token)
+    assert result["status"] == "rewritten_copies_still_short", result
+    assert [c["reference"] for c in result["unmeasured_copies"]] == ["C1", "C2"]
+
+
+def _as_modules(board: Path) -> None:
+    """The older board format: (module ...) nodes, (fp_text reference ...) and (tstamp ...)."""
+    root = write_layer.load(board)
+    sexp, s = write_layer.SExp.list, write_layer.string
+    for index, node in enumerate(root.children):
+        if node.is_atom or node.name != "footprint":
+            continue
+        children = []
+        for child in node.children:
+            if not child.is_atom and child.name == "property" and child.get_string(0) == "Reference":
+                child = sexp("fp_text", write_layer.symbol("reference"), s(child.get_string(1)), sexp("at", write_layer.number(0), write_layer.number(-2)), sexp("layer", s("F.SilkS")))
+            elif not child.is_atom and child.name == "uuid":
+                child = sexp("tstamp", *child.children)
+            children.append(child)
+        root.children[index] = sexp("module", *children)
+    write_layer.save(root, board)
+
+
+def test_a_short_copy_on_a_module_format_board_is_named(tmp_path: Path) -> None:
+    board = make_project(tmp_path)
+    _as_modules(board)
+    _narrow_library(board)
+    result = cr.confirm_courtyard_rewrite(board, _propose(board, tmp_path)["revision_token"])
+    assert result["status"] == "rewritten_copies_still_short", result
+    rows = result["short_copies"] + result["unmeasured_copies"]
+    assert sorted(r["reference"] for r in rows) == ["C1", "C2"]
+    assert all(r["uuid"] for r in rows) and len({r["uuid"] for r in rows}) == 2, rows
+
+
+def test_a_grouped_copy_on_a_module_format_board_is_refused(tmp_path: Path) -> None:
+    board = make_project(tmp_path)
+    _as_modules(board)
+    root = write_layer.load(board)
+    member = next(n for n in root.children if not n.is_atom and n.name == "module")
+    uid = str(next(c for c in member.children if not c.is_atom and c.name == "tstamp").values[0])
+    root.append(write_layer.SExp.list(
+        "group", write_layer.string("g"), write_layer.SExp.list("uuid", write_layer.string("00000000-0000-0000-0000-0000000000aa")),
+        write_layer.SExp.list("members", write_layer.string(uid)),
+    ))  # fmt: skip
+    write_layer.save(root, board)
+    found = cr.propose_courtyard_rewrite(board, ["C_1206"], output_dir=tmp_path / "out")
+    assert found["status"] == "nothing_to_do" and "group" in found["refused"][0]["reason"], found
+
+
+def test_a_footprint_that_already_failed_to_measure_at_propose_does_not_block_the_confirm(tmp_path: Path, monkeypatch) -> None:
+    board = make_project(tmp_path, ok_too=True)
+    real = kicad_cli.upgrade_footprint_library
+
+    def failing_for_one(pretty, timeout=None):
+        if (Path(pretty) / "C_OK.kicad_mod").is_file():
+            _boom()
+        return real(pretty, timeout)
+
+    monkeypatch.setattr(kicad_cli, "upgrade_footprint_library", failing_for_one)
+    found = _propose(board, tmp_path, ("C_1206", "C_OK"))
+    assert [r["footprint"] for r in found["refused"]] == ["C_OK"]
+    assert cr.confirm_courtyard_rewrite(board, found["revision_token"])["status"] == "rewritten"

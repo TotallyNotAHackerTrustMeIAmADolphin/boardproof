@@ -10,8 +10,9 @@ board-absolute, so a copy's box comes from the library footprint, never from the
 A footprint is refused (listed, nothing written for it) when it is not in the library, its courtyard already
 encloses every pad, it cannot be measured, or a placed copy sits on the back side (a flipped copy stores mirrored
 graphics; that case is not proven, so it is refused whole), or a library pad has a form the measurement is not
-proven to read (``_unread_pad_form``, a list of the accepted forms), or KiCad reads the library file differently
-from its text. The new revision is built through
+proven to read (``_unread_pad_form``, a list of the accepted forms), or the pad box, courtyard box or uncovered
+pads differ between the library file's text and KiCad's re-save of it (a repeated token that changes none of
+these is not refused). The new revision is built through
 ``checkpoint.build_revision``; the self-check reloads the saved files and demands that the library footprints and
 the copies changed only in their courtyard items, that every other node and file is unchanged, and that each
 rewritten footprint now encloses its pads (``list_adopted``'s own check) and each copy's courtyard encloses the
@@ -53,8 +54,8 @@ REWRITE_SENTENCE = (
     "project_parts:<name> are rewritten. A footprint that is not in the library, already encloses its pads, cannot be measured, "
     "has a copy on the back side or in a group, or has a copy under another library prefix is refused and listed "
     "with the reason, as is one with a pad form the measurement does not prove (for example a drill offset, a trapezoid "
-    "delta, a padstack, an arc in a custom polygon or a round pad with unequal sizes), and one KiCad reads differently "
-    "from its file text (a repeated or alias token). "
+    "delta, a padstack, an arc in a custom polygon or a round pad with unequal sizes), and one whose pad box, courtyard "
+    "box or uncovered pads differ between the file text and KiCad's re-save of it. "
     "The confirm reloads the written files, checks that nothing but the courtyards changed and that every rewritten "
     "library footprint now encloses its pads. It then measures each placed copy against that copy's own pads, as KiCad "
     "reads them (its re-save of a scratch copy of the board): a copy that is out of date with the library can still be "
@@ -71,7 +72,18 @@ def _reference(node: Any) -> str:
         name, value, _private = sheet_tree.property_parts(prop)
         if name == "Reference":
             return value
+    for text in node.find_all("fp_text"):  # the older board format
+        if text.get_string(0) == "reference":
+            return str(text.get_string(1) or "")
     return ""
+
+
+def _uuid(node: Any) -> str | None:
+    """The footprint's own ``(uuid ...)``, ``(tstamp ...)`` in the older format; never one of a pad inside it."""
+    for child in node.children:
+        if not child.is_atom and child.name in ("uuid", "tstamp") and child.values:
+            return str(child.values[0])
+    return None
 
 
 def _stripped(node: Any) -> str:
@@ -216,9 +228,9 @@ def _plan(pcb: Path, names: list[str], library_name: str, library_dir: str, marg
             unread = _unread_pad_form(read)
             fit = footprint_courtyard.check(read, margin)
             if not unread and not _read_the_same(text_fit, fit):
-                unread = "KiCad reads its pads or courtyard differently from its text (a repeated or alias token)"
+                unread = "KiCad reads it differently from its text: the pad box, courtyard box or uncovered pads of the two differ"
         except Exception as exc:  # noqa: BLE001 - unmeasurable is refused, never counted clean
-            refused.append({"footprint": name, "reason": f"the footprint cannot be measured: {exc}"})
+            refused.append({"footprint": name, "reason": f"the footprint cannot be measured: {exc}", "measurement_failed": True})
             continue
         if unread:
             refused.append({"footprint": name, "reason": f"the footprint cannot be measured: {unread}"})
@@ -236,7 +248,7 @@ def _plan(pcb: Path, names: list[str], library_name: str, library_dir: str, marg
         if flipped:
             refused.append({"footprint": name, "reason": f"placed copy {', '.join(flipped)} is not on the front side (F.Cu): a flipped copy is not rewritten"})
             continue
-        in_group = [_reference(c) or "(no reference)" for c in copies if c.find("uuid") is not None and str(c.find("uuid").values[0]) in grouped]
+        in_group = [_reference(c) or "(no reference)" for c in copies if _uuid(c) in grouped or (c.find("uuid") is not None and str(c.find("uuid").values[0]) in grouped)]
         if in_group:
             refused.append({"footprint": name, "reason": f"placed copy {', '.join(in_group)} is a member of a group: it is not rewritten"})
             continue
@@ -282,7 +294,7 @@ def propose_courtyard_rewrite(
     if not plan["rewrite"]:
         return {"status": "nothing_to_do", "revision_token": None, "reason": "no listed footprint can be rewritten", **plan}
     try:
-        token = _PENDING.issue(src, {"out_dir": str(out_dir), "names": list(footprints), "lib": library_name, "dir": library_dir, "digest": _digest(plan)})
+        token = _PENDING.issue(src, {"out_dir": str(out_dir), "names": list(footprints), "lib": library_name, "dir": library_dir, "digest": _digest(plan), "planned": [e["footprint"] for e in plan["rewrite"]]})
     except checkpoint.Refused as exc:
         return {"status": "incomplete", "reason": str(exc)}
     return {
@@ -297,6 +309,10 @@ def propose_courtyard_rewrite(
 def _write(src: Path, entry: dict, tmp: Path) -> dict:
     pcb = checkpoint.copy_project(src, tmp, outputs=(Path(entry["out_dir"]).name,), skip_suffixes=(".kicad_net",), max_bytes=_MAX_COPY_BYTES)
     plan = _plan(pcb, entry["names"], entry["lib"], entry["dir"])  # against the copy: one consistent snapshot
+    # The project is the one proposed on (claim compared its hash), so a measurement that fails now is the tool's failure.
+    failed = [r for r in plan["refused"] if r.get("measurement_failed") and r["footprint"] in entry["planned"]]
+    if failed:
+        raise checkpoint.Failed("incomplete", f"{failed[0]['footprint']}: {failed[0]['reason']} (nothing was changed; try again)")
     if _digest(plan) != entry["digest"]:
         raise checkpoint.Failed(
             "error", _DRIFT, note="nothing was written; the proposal is stale and its revision_token is spent", stale=True
@@ -328,8 +344,7 @@ def _write(src: Path, entry: dict, tmp: Path) -> dict:
 def _measure_copy(node: Any, read: Any, why_unread: str, short: list[dict], unmeasured: list[dict]) -> None:
     """Does this written copy's courtyard enclose its own pads, as KiCad reads it (``read``, its re-save)? Lists
     it when not, or when that cannot be told. ``node`` is the written copy, for its name and uuid."""
-    uuid = node.find("uuid")
-    row = {"reference": _reference(node), "uuid": str(uuid.values[0]) if uuid is not None else None, "footprint": _fp_name(node)}
+    row = {"reference": _reference(node), "uuid": _uuid(node), "footprint": _fp_name(node)}
     try:
         if read is None:
             reason, fit = why_unread, None
