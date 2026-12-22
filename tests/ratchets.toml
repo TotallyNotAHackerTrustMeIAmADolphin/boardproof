@@ -704,6 +704,13 @@ code = '''os.replace(temp, path)'''
 note = "GitHub issue 87 (moved here from toolsets/schematic.py _write_schematic_utf8, build ticket 12: the read-back-checked UTF-8 temporary sibling over the caller's .kicad_sch after _verify_schematic_write passed, build ticket 38; reached only from the four mutating schematic tools). The move retries a transient Windows sharing denial through _retry_sharing_denial and a denial that outlasts the budget becomes the file_busy refusal with the file untouched. Folds into _commit with ticket 44."
 
 [[commit]]
+file = "courtyard_rewrite.py"
+function = "_library_as_kicad_reads"
+kind = "shutil.copyfile"
+code = '''shutil.copyfile(file, scratch / file.name)'''
+note = "Copies a library footprint INTO a TemporaryDirectory scratch read.pretty for kicad-cli fp upgrade (which rewrites in place), to measure what KiCad reads; the caller's file is only read (issue 533)."
+
+[[commit]]
 file = "write_layer.py"
 function = "parse_check"
 kind = "shutil.copyfile"
@@ -919,7 +926,7 @@ proof = [
     "tests/test_courtyard_rewrite.py::test_a_copy_that_moves_is_caught",
     "tests/test_courtyard_rewrite.py::test_a_changed_node_outside_the_courtyards_is_caught",
 ]
-note = "Issue 250; reload checks that the library footprints and the placed copies changed only in their courtyard items, every other board node is unchanged and each rewritten footprint now encloses its pads."
+note = "Issue 250; reload checks that the library footprints and the placed copies changed only in their courtyard items, every other board node is unchanged and each rewritten footprint now encloses its pads. Each placed copy is then measured against its own pads; a short or unmeasured one gives rewritten_copies_still_short, not rewritten (issue 533)."
 
 [writing_tool.confirm_library_footprint_update]
 self_check = "reload-verify"
@@ -1286,6 +1293,14 @@ reaches = [
 [not_a_file_writer.pin_rule_baseline]
 reason = "One DRC run on a scratch copy of the project (snapshot_rules), then the baseline JSON in .boardproof beside the board, never a KiCad file (issue 363)."
 reaches = ["verify_board.py | _copy_project | shutil.copytree", "verify_board.py | pin_baseline_file | write_text"]
+
+[read_only_tool_writes.list_board_courtyard_errors]
+reason = "A library footprint is copied into a TemporaryDirectory and re-saved there by kicad-cli, to measure what KiCad reads; the caller's files are only read (issue 533)."
+reaches = ["courtyard_rewrite.py | _library_as_kicad_reads | shutil.copyfile"]
+
+[read_only_tool_writes.propose_courtyard_rewrite]
+reason = "A library footprint is copied into a TemporaryDirectory and re-saved there by kicad-cli, to measure what KiCad reads; the caller's files are only read (issue 533)."
+reaches = ["courtyard_rewrite.py | _library_as_kicad_reads | shutil.copyfile"]
 
 [read_only_tool_writes.propose_placement_optimization]
 reason = "A copy of the board and the placer's groups.json, intent and output board, all inside a TemporaryDirectory; only the poses of the output board are read, the caller's board is never written."

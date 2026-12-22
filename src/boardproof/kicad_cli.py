@@ -273,6 +273,14 @@ def upgrade_schematic(sch_path: str | Path, timeout: float | None = None) -> sub
 _DEFAULT_PCB_SVG_LAYERS = "F.Cu,B.Cu,F.Silkscreen,B.Silkscreen,Edge.Cuts"
 
 
+def upgrade_board(pcb_path: str | Path, timeout: float | None = None) -> None:
+    """``kicad-cli pcb upgrade --force`` of ``pcb_path``: KiCad loads the board and writes it back
+    in place as it read it. Only ever on a scratch copy. Raises ``KicadCliError`` on failure."""
+    proc = _run(["pcb", "upgrade", "--force", str(pcb_path)], timeout)
+    if proc.returncode != 0:
+        raise KicadCliError(f"kicad-cli pcb upgrade exited {proc.returncode}: {proc.stderr.strip() or proc.stdout.strip()}")
+
+
 def upgrade_footprint_library(pretty_dir: str | Path, timeout: float | None = None) -> None:
     """``kicad-cli fp upgrade --force`` of the ``.pretty`` folder ``pretty_dir``: KiCad rewrites
     every footprint in it in the current format, in place, so call it on a copy only. A non-zero
