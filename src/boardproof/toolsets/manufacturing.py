@@ -30,14 +30,16 @@ Two real gaps found and worked around while building this (2026-09-02):
    skips KiCad 6's `Sheet file` key. The
    BOM is built from kicad-cli's netlist of the root sheet instead (one entry
    per placed, on-board instance), after `sheet_tree.walk` reached every
-   sheet and agrees with that netlist, and written with `kicad_tools`'
-   `export_bom` formatter (same columns as before).
+   sheet and agrees with that netlist, grouped by `fab_assembly` (issue 517)
+   in `kicad_tools`' per-fab column shapes.
 
-Confirmed real output shape for `manufacturer="jlcpcb"` (verified against
-the `simple_led` fixture): BOM columns are exactly
-`Comment,Designator,Footprint,LCSC Part #`; CPL columns are exactly
-`Designator,Val,Package,Mid X,Mid Y,Rotation,Layer` -- both already
-JLCPCB's standard upload format, no reformatting needed.
+4. (issue 517) `kicad_tools`' CPL exporter is not used: it adds its own unsourced
+   per-footprint rotation table. `fab_assembly` builds the CPL from raw tokens.
+
+Output shape for `manufacturer="jlcpcb"`: BOM columns
+`Comment,Designator,Footprint,LCSC Part #`, followed by `MPN,Manufacturer`
+when a listed part has an MPN (issue 517; reported as `bom_columns_added`);
+CPL columns `Designator,Val,Package,Mid X,Mid Y,Rotation,Layer`.
 
 Panelization (P5-02, added 2026-09-04) is delegated to **KiKit**
 (https://github.com/yaqwsx/KiKit). License re-confirmed **MIT** three
@@ -86,18 +88,19 @@ All KiKit option names/enums used below were read out of KiKit's own
 
 from __future__ import annotations
 
-import csv
 import glob as _glob
 import os
 import shutil
 import subprocess
 import sys
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from mcp.server.mcpserver import MCPServer
+from pydantic import Field
 
-from boardproof import write_layer
+from boardproof import fab_assembly, write_layer
 from boardproof.kicad_cli import ensure_kicad_cli_on_path
 
 
@@ -108,20 +111,19 @@ def export_manufacturing_package(
     schematic_path: str | Path | None = None,
     manufacturer: str = "jlcpcb",
     lcsc_overrides: dict[str, str] | None = None,
+    rotation_corrections: dict[str, Annotated[float, Field(strict=True)]] | None = None,
 ) -> dict[str, Any]:
     """Export the manufacturing files (gerbers, drill, BOM, CPL) for a
     PCB, in one call -- never call this once per file format. Refuses a
     board whose stored zone fill a fresh refill does not confirm (issue
     320); checks nothing else: only verify_board gives a verdict.
 
-    `lcsc_overrides` (optional) maps reference designator -> LCSC part
-    number (e.g. from this project's own sourcing pipeline) and is used
-    to fill the BOM's "LCSC Part #" column directly, rather than relying
-    on kicad_tools' live-API auto-suggestion (which needs an optional
-    dependency this project doesn't install by default -- see module
-    docstring). Evidence-gated: reports exactly what was produced and
-    what wasn't, never implies a complete package when gerbers/BOM/CPL
-    generation partially failed.
+    `lcsc_overrides` maps reference designator -> LCSC part number (from this
+    project's own sourcing pipeline); it applies before the BOM is grouped.
+    `rotation_corrections` maps LCSC number, MPN or footprint-name pattern ->
+    degrees added to the CPL rotation; the project ships no table (issue 517,
+    see `fab_assembly`). Parts without a part number, parts left out and
+    uncorrected rotations are listed in the result.
     """
     from kicad_tools.export import AssemblyConfig, AssemblyPackage
 
@@ -129,6 +131,9 @@ def export_manufacturing_package(
     output_dir = Path(output_dir)
     if not pcb_path.exists():
         return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
+    problem = fab_assembly.table_problem(rotation_corrections) or _override_problem(lcsc_overrides)
+    if problem:
+        return {"status": "refused", "reason": problem}
 
     try:
         ensure_kicad_cli_on_path()
@@ -152,12 +157,14 @@ def export_manufacturing_package(
     # this function deliberately bypasses, per the auto_lcsc issue in the
     # module docstring) -- callers wanting a zip can archive output_dir
     # themselves; not worth reimplementing zip creation here for now.
+    # The CPL is built here from the board's raw tokens (issue 517): kicad_tools' exporter applied
+    # its own unsourced rotation table and read positions through the model's properties.
     # The BOM is built here from kicad-cli's netlist of the root sheet (build ticket 26), not by
     # kicad_tools: its build_hierarchy resolved a sub-sheet in the working directory first (a
     # stray copy there became the BOM), gave both uses of a sheet used twice the first use's
     # references (complex_hierarchy: the 29 parts of the second use missing), and it does not
     # follow KiCad 6's "Sheet file" key.
-    config = AssemblyConfig(output_dir=output_dir, auto_lcsc=False, include_bom=False)
+    config = AssemblyConfig(output_dir=output_dir, auto_lcsc=False, include_bom=False, include_pnp=False)
     root = Path(schematic_path) if schematic_path else pcb_path.with_suffix(".kicad_sch")
 
     try:
@@ -175,26 +182,43 @@ def export_manufacturing_package(
     if kicad_cli_reason:
         errors.append(f"kicad-cli resolution: {kicad_cli_reason}")
 
-    bom_path, tree_report, bom_error = _bom_from_root(root, pcb_path, output_dir, pkg.fab_family, config.bom_filename)
-    if bom_error:
-        errors.append(bom_error)
-    lcsc_fill_count = 0
-    if bom_path and lcsc_overrides:
-        lcsc_fill_count = _fill_lcsc_column(Path(bom_path), lcsc_overrides)
+    bom = _bom_from_root(root, pcb_path, output_dir, pkg.fab_family, config.bom_filename, lcsc_overrides or {})
+    if bom.error:
+        errors.append(bom.error)
+    cpl = _cpl_from_board(pcb_path, output_dir / config.pnp_filename.format(manufacturer=pkg.fab_family),
+                          pkg.fab_family, bom, rotation_corrections)
+    errors += cpl.errors
+    formulas = fab_assembly.formula_values([
+        (i.reference, name, getattr(i, name))
+        for i in bom.items if not (i.is_virtual or i.dnp)
+        for name in ("reference", "value", "footprint", "lcsc", "mpn", "manufacturer")
+    ] + [(p.reference, name, getattr(p, name)) for p in cpl.rows for name in ("reference", "value", "footprint")])
 
     response: dict[str, Any] = {
         "status": "ok" if not errors else "partial",
         "manufacturer": manufacturer,
         "gerbers": str(getattr(result, "gerber_path", None) or "") or None,
-        "bom": str(bom_path) if bom_path else None,
-        "placement": str(getattr(result, "pnp_path", None) or "") or None,
-        "lcsc_part_numbers_filled": lcsc_fill_count,
+        "bom": str(bom.path) if bom.path else None,
+        "placement": str(cpl.path) if cpl.path else None,
         "schematic": str(root) if root.is_file() else None,
-        **tree_report,
+        **bom.tree_report,
+        **bom.report,
+        **cpl.report,
     }
+    if formulas:
+        response["spreadsheet_formula_values"] = formulas
+        response["spreadsheet_formula_note"] = fab_assembly.FORMULA_NOTE
     if errors:
         response["errors"] = errors
     return response
+
+
+def _override_problem(overrides: dict[str, str] | None) -> str | None:
+    """Why ``lcsc_overrides`` cannot be used (a value that names no part number), else None."""
+    bad = sorted(str(k) for k, v in (overrides or {}).items() if not isinstance(v, str) or not v.strip())
+    if bad:
+        return f"lcsc_overrides has an empty or non-text LCSC number for: {', '.join(bad)}. Leave the reference out instead."
+    return None
 
 
 def _refill_board(path: Path) -> None:
@@ -241,16 +265,24 @@ def _lcsc_of(fields: dict[str, str]) -> str:
     return found or (lower.get("supplier part", "") if lower.get("supplier", "").strip().lower() == "lcsc" else "")
 
 
+@dataclass
+class _Bom:
+    path: Path | None = None
+    error: str | None = None
+    tree_report: dict[str, Any] = field(default_factory=dict)
+    report: dict[str, Any] = field(default_factory=dict)
+    items: list[Any] = field(default_factory=list)  # every netlist part, excluded ones too
+
+
 def _bom_from_root(
-    root: Path, pcb_path: Path, output_dir: Path, fab_family: str, filename: str
-) -> tuple[Path | None, dict[str, Any], str | None]:
-    """``(bom path, sheet-tree report, error)``. The BOM lists kicad-cli's netlist of the root
+    root: Path, pcb_path: Path, output_dir: Path, fab_family: str, filename: str, overrides: dict[str, str]
+) -> _Bom:
+    """The BOM of kicad-cli's netlist of the root
     sheet, one entry per placed instance, after the sheet tree walked from the root reached
     every sheet, the gate's annotation check finds nothing, and the netlist agrees with the
     placed instances (no reference naming two symbols); otherwise there is no BOM, no BOM file
     from an earlier run is left in ``output_dir``, and the error says why. Field names map as
     kicad_tools' own schematic BOM maps them."""
-    from kicad_tools.export.bom_formats import BOMExportConfig, export_bom
     from kicad_tools.schema.bom import BOMItem, backfill_footprints_from_pcb
 
     from boardproof import sheet_tree
@@ -259,26 +291,30 @@ def _bom_from_root(
     path = output_dir / filename.format(manufacturer=fab_family)
     path.unlink(missing_ok=True)  # a refused BOM must not leave the previous run's file behind
     if not root.is_file():
-        return None, {}, (
+        return _Bom(error=(
             f"BOM not produced: root schematic not found: {root}. The root is <board>.kicad_sch "
             "unless schematic_path names the root .kicad_sch."
-        )
+        ))
     tree = sheet_tree.walk(root)  # tree.parsed: this call's parsed sheets, shared below
     report = tree.report()
+
+    def refused(error: str) -> _Bom:
+        return _Bom(error=error, tree_report=report)
+
     if tree.problems:
-        return None, report, f"BOM not produced: the sheet tree of {root.name} is incomplete: " + "; ".join(tree.problems)
+        return refused(f"BOM not produced: the sheet tree of {root.name} is incomplete: " + "; ".join(tree.problems))
     annotation = gate._annotation_problems_in(root, tree.parsed)  # read only: the gate's own check
     if annotation:
-        return None, report, "BOM not produced: " + "; ".join(annotation)
+        return refused("BOM not produced: " + "; ".join(annotation))
     try:
         comps = sheet_tree.netlist_components(root)
     except Exception as exc:  # noqa: BLE001 -- evidence-gated
-        return None, report, f"BOM not produced: kicad-cli netlist export failed: {exc}"
+        return refused(f"BOM not produced: kicad-cli netlist export failed: {exc}")
     disagreement = sheet_tree.netlist_disagreement(tree, [c["ref"] for c in comps])
     if disagreement:
-        return None, report, "BOM not produced: " + "; ".join(disagreement)
+        return refused("BOM not produced: " + "; ".join(disagreement))
 
-    def field(comp: dict, names: tuple[str, ...]) -> str:
+    def field_of(comp: dict, names: tuple[str, ...]) -> str:
         return next((v for k, v in comp["fields"].items() if k.lower() in names and v), "")
 
     items = [
@@ -289,8 +325,8 @@ def _bom_from_root(
             lib_id=c["lib_id"],
             datasheet=c["datasheet"],
             description=c["description"],
-            manufacturer=field(c, _MANUFACTURER_FIELDS),
-            mpn=field(c, _MPN_FIELDS),
+            manufacturer=field_of(c, _MANUFACTURER_FIELDS),
+            mpn=field_of(c, _MPN_FIELDS),
             lcsc=_lcsc_of(c["fields"]),
             dnp="dnp" in c["properties"],
             in_bom="exclude_from_bom" not in c["properties"],
@@ -303,45 +339,83 @@ def _bom_from_root(
         backfill_footprints_from_pcb(items, pcb_path)
     except Exception:  # noqa: BLE001,S110 -- as kicad_tools does: a blank footprint stays blank
         pass
-    path.write_text(export_bom(items, fab_family, BOMExportConfig()), encoding="utf-8", newline="\n")
-    return path, report, None
 
-
-def _fill_lcsc_column(bom_path: Path, overrides: dict[str, str]) -> int:
-    """Fill the BOM CSV's "LCSC Part #" column for any row whose
-    Designator has a known LCSC override. Returns how many rows were
-    filled. A BOM groups references by value/footprint (confirmed real
-    output shape -- see module docstring), so a row's Designator field
-    may contain multiple comma/space-separated refs; fill if any of them
-    has an override.
-    """
-    with bom_path.open("r", newline="", encoding="utf-8") as fh:
-        rows = list(csv.reader(fh))
-    if not rows:
-        return 0
-
-    header = rows[0]
+    replaced: list[dict[str, str]] = []
+    for item in items:
+        number = overrides.get(item.reference)
+        if number:
+            if item.lcsc and item.lcsc != number:
+                replaced.append({"reference": item.reference, "schematic": item.lcsc, "override": number})
+            item.lcsc = number
+    listed = [i for i in items if not (i.is_virtual or i.dnp)]
+    groups = fab_assembly.part_groups(listed)
     try:
-        designator_col = header.index("Designator")
-        lcsc_col = header.index("LCSC Part #")
-    except ValueError:
-        return 0  # not the shape we expect -- don't guess, leave the file untouched
+        text, added = fab_assembly.bom_csv(groups, fab_family)
+    except Exception as exc:  # noqa: BLE001 -- e.g. a fab without a BOM format
+        return refused(f"BOM not produced: {exc}")
+    path.write_text(text, encoding="utf-8", newline="\n")
 
-    filled = 0
-    for row in rows[1:]:
-        if len(row) <= max(designator_col, lcsc_col):
-            continue
-        refs = [r.strip() for r in row[designator_col].replace(",", " ").split()]
-        for ref in refs:
-            if ref in overrides:
-                row[lcsc_col] = overrides[ref]
-                filled += 1
-                break
+    summary: dict[str, Any] = {
+        "lcsc_part_numbers_filled": sum(1 for i in listed if overrides.get(i.reference)),
+        "parts_without_part_number": sorted(i.reference for i in listed if not (i.lcsc or i.mpn)),
+        "parts_without_lcsc": sorted(i.reference for i in listed if i.mpn and not i.lcsc),
+        "not_in_bom": sorted(
+            ({"reference": i.reference, "reason": "dnp" if i.dnp else "exclude_from_bom"}
+             for i in items if i.is_virtual or i.dnp),
+            key=lambda entry: entry["reference"],
+        ),
+    }
+    unmatched = sorted(set(overrides) - {i.reference for i in listed})
+    for key, value in (
+        ("lcsc_overrides_unmatched", unmatched),
+        ("lcsc_overrides_replaced", replaced),
+        ("bom_columns_added", added),
+        ("part_number_conflicts", fab_assembly.part_number_conflicts(groups)),
+    ):
+        if value:
+            summary[key] = value
+    return _Bom(path=path, tree_report=report, report=summary, items=items)
 
-    if filled:
-        with bom_path.open("w", newline="", encoding="utf-8") as fh:
-            csv.writer(fh).writerows(rows)
-    return filled
+
+@dataclass
+class _Cpl:
+    path: Path | None = None
+    errors: list[str] = field(default_factory=list)
+    report: dict[str, Any] = field(default_factory=dict)
+    rows: list[Any] = field(default_factory=list)
+
+
+def _cpl_from_board(
+    pcb_path: Path, path: Path, fab_family: str, bom: _Bom, table: dict[str, float] | None
+) -> _Cpl:
+    """Write the CPL to ``path``. No file (and none left from an earlier run) when the board's
+    tokens cannot be read, the rotation table is ambiguous, or it cannot be matched by part
+    number because there is no BOM."""
+    path.unlink(missing_ok=True)
+    if table and bom.path is None:
+        return _Cpl(errors=["CPL not produced: rotation_corrections needs the BOM's part numbers, and there is no BOM"])
+    try:
+        rows, left_out = fab_assembly.placements(write_layer.load(pcb_path), {i.reference for i in bom.items if i.dnp})
+        rows, rotation, errors = fab_assembly.correct_rotations(
+            rows, table, {i.reference: (i.lcsc, i.mpn) for i in bom.items})
+        if errors:
+            return _Cpl(errors=["CPL not produced: " + e for e in errors])
+        text = fab_assembly.cpl_csv(rows, fab_family)
+    except Exception as exc:  # noqa: BLE001 -- evidence-gated
+        return _Cpl(errors=[f"CPL not produced: {exc}"])
+    path.write_text(text, encoding="utf-8", newline="\n")
+    report: dict[str, Any] = {"rotation": rotation, "not_in_cpl": left_out}
+    if bom.path is None:
+        report["schematic_dnp"] = (
+            "unknown: there is no BOM, so only footprints the board itself marks dnp were left out; "
+            "a part that is dnp in the schematic alone is in this CPL"
+        )
+    else:
+        in_bom = {i.reference for i in bom.items if not (i.is_virtual or i.dnp)}
+        in_cpl = {p.reference for p in rows}
+        report["bom_not_in_cpl"] = sorted(in_bom - in_cpl)
+        report["cpl_not_in_bom"] = sorted(in_cpl - in_bom)
+    return _Cpl(path=path, errors=fab_assembly.reference_problems(rows), report=report, rows=rows)
 
 
 # --------------------------------------------------------------------------
@@ -761,9 +835,14 @@ def build(mcp: MCPServer) -> list[str]:
         description=(
             "Export the manufacturing files (gerbers, drill, BOM, CPL) for a PCB in one call, "
             "targeting a manufacturer's expected format (default 'jlcpcb', which produces "
-            "JLCPCB's standard BOM/CPL CSV column shapes). Pass 'lcsc_overrides' (ref -> LCSC "
+            "JLCPCB's BOM/CPL CSV columns, with MPN and Manufacturer columns added when a part has an MPN). Pass 'lcsc_overrides' (ref -> LCSC "
             "part number, from this project's own sourcing pipeline) to populate the BOM's LCSC "
-            "column -- never call this once per output format. It refuses a board whose stored zone "
+            "column. The BOM has one row per LCSC number (else MPN), value and footprint, split where the parts "
+            "name different MPNs (without an LCSC number: different manufacturers); a part with neither number gets "
+            "its own row and is listed. "
+            "'rotation_corrections' (LCSC number, MPN or footprint-name pattern -> degrees) corrects CPL "
+            "rotations: none are built in, and uncorrected ones are listed and unverified against the fab. "
+            "Never call this once per output format. It refuses a board whose stored zone "
             "fill a fresh refill does not confirm; it checks nothing else: the "
             "files are written for any board that loads, unrouted or failing DRC included, and "
             "status 'ok' means only that the export reported no errors. Run verify_board first: "
