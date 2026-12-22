@@ -75,7 +75,8 @@ def build_server() -> MCPServer:
         baseline_path: str | None = None,
     ) -> dict:
         """The acceptance gate. Grades a board with real kicad-cli (a first kicad-cli run that refills a copy and saves it to compare the stored zone fill, then three
-        refilled DRC runs, union of errors) and returns PASS, FAIL or INCOMPLETE plus the COMPLETE per-net unconnected list
+        refilled DRC runs, union of errors; a board with a stored fill also gets one DRC run WITHOUT refill, and an
+        error or open item only that run shows carries stored_fill_only and makes the verdict FAIL) and returns PASS, FAIL or INCOMPLETE plus the COMPLETE per-net unconnected list
         and the complete violation list. Only a PASS may be reported as routed or done.
 
         parity: "required" (a missing or unannotated schematic, or one with stale instance
@@ -118,8 +119,10 @@ def build_server() -> MCPServer:
         file holds no fill on an intended layer, or whose stored fill is stale, is a finding in
         stored_fill.findings (each starting "stored fill:") and makes the verdict FAIL. A stored
         fill that could not be compared is an incomplete reason starting "stored fill:": the
-        verdict is then never PASS.
-        Duration: up to four full kicad-cli runs (plus short netlist and schematic-upgrade calls
+        verdict is then never PASS. A board is never PASS (incomplete reason
+        project_file_missing) unless a .kicad_pro of its own name beside it is readable and states
+        the clearance of its Default net class: KiCad may have graded it against its defaults.
+        Duration: up to five full kicad-cli runs (plus short netlist and schematic-upgrade calls
         for the parity check, not counted): seconds on a small board, 1.5 to 2.6 minutes per run on
         the 88.7 MB jetson demo (about 9 minutes in all on one machine; a user reported 15 to 30 minutes on their board), plus one read of the
         board for the findings' labels after the last run (25 s on jetson, no notification). Before the first run it sends a progress notification with the plan (number of
@@ -276,6 +279,9 @@ def build_server() -> MCPServer:
         confirm_input_preparation first (copper-layer text is refused by confirm), then
         pin_rule_baseline, then this step once, before routing signals. output_dir: a new
         directory (default sibling `<project>_poured`); not inside the source project.
+        Refuses with project_file_missing, writing nothing, unless a .kicad_pro of the board's own
+        name beside it is readable and states the clearance of its Default net class (KiCad may
+        otherwise use its default net classes and rules).
         This tool gives no verdict: only verify_board does."""
         from boardproof import pour_step
 

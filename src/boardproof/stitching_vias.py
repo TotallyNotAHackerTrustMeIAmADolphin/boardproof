@@ -29,7 +29,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import checkpoint, kicad_cli, raw_geometry, write_layer, zone_islands
+from boardproof import checkpoint, kicad_cli, raw_geometry, rule_files, write_layer, zone_islands
 from boardproof.copper_path_check import node_layer, node_num, node_xy
 from boardproof.dangling_copper import net_of_uuids
 from boardproof.track_merge import pairs_per_net
@@ -63,6 +63,8 @@ def propose_stitching_vias(
 ) -> dict:
     """Dry run: every via find_cut_off_zone_areas proposes for ``nets`` (None: every zone net). Writes nothing."""
     src = Path(pcb_path)
+    if refused := rule_files.refusal(src, "stitching vias (they refill and save the zones)"):
+        return {**refused, "revision_token": None}
     if not src.is_file():
         return {"status": "error", "reason": f"file not found: {pcb_path}"}
     resolved = src.resolve()
@@ -212,6 +214,8 @@ def _verify(tmp: Path, state: dict) -> dict:
 def confirm_stitching_vias(pcb_path: str | Path, revision_token: str, *, fill: Any = None, drc: Any = None) -> dict:
     """Apply a proposal onto a new revision, refill, reload and verify before it is moved into place."""
     src = Path(pcb_path)
+    if refused := rule_files.refusal(src, "stitching vias (they refill and save the zones)"):
+        return refused
     entry, refused = _PENDING.claim(revision_token, src, drift_reason=_DRIFT)
     if refused:
         return refused

@@ -29,6 +29,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from boardproof import rule_files
+
 # Version-tolerant candidate globs, checked newest-first. kicad_tools'
 # own bundled list hardcodes 7.0/8.0 only (see module docstring above).
 _CANDIDATE_GLOBS: dict[str, list[str]] = {
@@ -220,13 +222,20 @@ def run_drc(
 
 
 def refill_and_save(
-    pcb_path: str | Path, timeout: float | None = None, *, schematic_parity: bool = False
+    pcb_path: str | Path, timeout: float | None = None, *, schematic_parity: bool = False, compare_only: bool = False
 ) -> dict:
     """``kicad-cli pcb drc --refill-zones --save-board`` on ``pcb_path``: refills every zone and
     SAVES the board in place. Call it on a scratch copy only, never on the user's board (the
     gate compares the copy's fresh fill with the stored fill of the original). ``timeout``: as
     ``run_drc``'s (issue 362: the refill follows the DRC runs' limit). Returns the DRC report,
-    with ``--all-track-errors`` as ``run_drc``'s default, so the gate counts it as a run (issue 403)."""
+    with ``--all-track-errors`` as ``run_drc``'s default, so the gate counts it as a run (issue 403).
+
+    The one place KiCad is asked to save a board, so the project check lives here (issue 480): a board
+    ``rule_files.problem`` names raises ``KicadCliError`` (``project_file_missing``) before KiCad starts.
+    ``compare_only`` is for a scratch copy whose saved board is compared and thrown away, never stored;
+    its callers are frozen in tests/test_rule_files.py."""
+    if not compare_only and (why := rule_files.problem(pcb_path)):
+        raise KicadCliError(f"{rule_files.CODE}: a zone fill is not saved: {why}")
     return _run_report(
         ["pcb", "drc"],
         pcb_path,

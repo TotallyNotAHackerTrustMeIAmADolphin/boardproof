@@ -86,8 +86,8 @@ def test_the_refill_comparison_counts_as_a_run(monkeypatch: pytest.MonkeyPatch) 
     gate.verify_board(GOLDEN_PCB, parity="required", drc=_Drc(),
                       refill=refilled.append, progress=messages.append)
     assert refilled
-    assert "4 kicad-cli run(s)" in messages[0]
-    assert messages[1].startswith("run 1 of 4 finished") and "stored fill" in messages[1]
+    assert "5 kicad-cli run(s)" in messages[0]  # issue 480: one more, DRC on the stored fill
+    assert messages[1].startswith("run 1 of 5 finished") and "stored fill" in messages[1]
 
 
 def test_snapshot_rules_does_not_refill() -> None:

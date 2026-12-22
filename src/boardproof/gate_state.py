@@ -375,7 +375,7 @@ def attach_gate_field(fn, annotations: Any, state: GateState):
     import functools
     import inspect
 
-    from boardproof import write_layer
+    from boardproof import rule_files, write_layer
 
     read_only = bool(
         (annotations.get("readOnlyHint") if isinstance(annotations, dict)
@@ -415,6 +415,10 @@ def attach_gate_field(fn, annotations: Any, state: GateState):
             out["gate"] = short(state.gate_field(boards[0]))
         else:
             out["gates"] = {p: short(f) for p, f in state.gate_fields(boards).items()}
+        # Issue 480: every board a result is about is checked for its own project file.
+        warned = [(p, w) for p in boards if (w := rule_files.warning(p))]
+        if warned and out.get("code") != rule_files.CODE:
+            out["rules_warning"] = warned[0][1] if len(boards) == 1 else "; ".join(f"{p}: {w}" for p, w in warned)
         return out
 
     def _write_serialised(arguments: dict):

@@ -30,7 +30,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, dru, kicad_cli, write_layer
+from boardproof import checkpoint, dru, kicad_cli, rule_files, write_layer
 from boardproof import verify_board as gate
 from boardproof.manufacturing_profiles import find_rule_files, get_profile, read_project_rules
 from boardproof.manufacturing_profiles.models import UnknownManufacturerError, UnsupportedConfigurationError
@@ -215,6 +215,9 @@ def propose_fab_rules(
     src = Path(pcb_path)
     if not src.is_file():
         return {"status": "error", "reason": f"no board at {src}"}
+    # Issue 480: without the project file the floor the board already demands is unknown, so a rule could lower it.
+    if refused := rule_files.refusal(src, "writing fab rules"):
+        return refused
     plan = _plan(src, manufacturer, layer_count, copper_weight_oz, config_id)
     if "status" in plan:
         return plan
@@ -280,6 +283,8 @@ def confirm_fab_rules(pcb_path: str | Path, revision_token: str, *, drc: Any = N
     """Apply a proposal onto a NEW project revision, verified (reload + KiCad load probe) before
     it is moved into place. ``drc`` replaces the kicad-cli boundary (tests only)."""
     src = Path(pcb_path)
+    if refused := rule_files.refusal(src, "writing fab rules"):
+        return refused
     entry, refused = _PENDING.claim(revision_token, src, drift_reason=_DRIFT)
     if refused:
         return refused

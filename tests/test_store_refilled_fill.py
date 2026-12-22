@@ -119,7 +119,7 @@ def test_refill_and_save_passes_refill_and_save_board_and_run_drc_never_saves(mo
     """Issue 332: --save-board saves nothing without --refill-zones, so both are pinned together."""
     seen: list[tuple] = []
     monkeypatch.setattr(kicad_cli, "_run_report", lambda *_a, extra_args=(), **_k: seen.append(tuple(extra_args)) or {})
-    kicad_cli.refill_and_save("x.kicad_pcb")
+    kicad_cli.refill_and_save("x.kicad_pcb", compare_only=True)  # no such board: the flags only (issue 480)
     kicad_cli.run_drc("x.kicad_pcb", refill_zones=True)
     assert "--refill-zones" in seen[0] and "--save-board" in seen[0]
     assert "--save-board" not in seen[1]

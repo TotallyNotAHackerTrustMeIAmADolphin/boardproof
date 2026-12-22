@@ -100,7 +100,7 @@ from typing import Annotated, Any
 from mcp.server.mcpserver import MCPServer
 from pydantic import Field
 
-from boardproof import fab_assembly, write_layer
+from boardproof import fab_assembly, rule_files, write_layer
 from boardproof.kicad_cli import ensure_kicad_cli_on_path
 
 
@@ -225,7 +225,7 @@ def _refill_board(path: Path) -> None:
     """Refill the SCRATCH copy ``path`` with kicad-cli under its timeout (a seam tests stub)."""
     from boardproof import verify_board as gate
 
-    gate.kicad_refill_in_place(path)
+    gate.kicad_refill_in_place(path, compare_only=True)
 
 
 def _unconfirmed_fill(pcb_path: Path) -> dict[str, Any] | None:
@@ -590,6 +590,10 @@ def panelize_board(
                 "reason": f"{name} must be one of {list(allowed)}, got {value!r}",
             }
 
+    # Issue 480: KiKit saves the panel with pcbnew, which writes default rules when the source has none.
+    if refused := rule_files.refusal(pcb_path, "panelizing"):
+        return refused
+
     try:  # first, before KiKit is looked up: it also writes the project sidecars beside the panel
         write_layer.check_writable(output_path, output_path.with_suffix(".kicad_pro"))
     except write_layer.WriteLayerError as exc:
@@ -874,7 +878,7 @@ def build(mcp: MCPServer) -> list[str]:
             "never passes an un-panelized board off as a panel. Those DRC counts are single "
             "runs for spotting violations the panel added, not the acceptance gate: run "
             "verify_board on the source board, and only its PASS may be reported as routed or "
-            "done." + " " + write_layer.LOCK_SENTENCE)
+            "done." + " " + rule_files.SENTENCE + " " + write_layer.LOCK_SENTENCE)
         ),
         annotations={
             "readOnlyHint": False,
@@ -933,7 +937,7 @@ def _fab_rule_tools(mcp: MCPServer) -> None:
             "rules in ONE managed block of the board's .kicad_dru, right after its (version N) line, each rule with "
             "a comment naming the profile field, source page and fetch date. Hand-written rules are kept byte for "
             "byte and, coming later, win for the items they match. " + _FAB_LIMITS + " Writes nothing; returns a "
-            "revision_token for confirm_fab_rules."
+            "revision_token for confirm_fab_rules. " + rule_files.SENTENCE
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )

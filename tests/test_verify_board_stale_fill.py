@@ -446,7 +446,7 @@ def test_f7_the_refill_has_the_drc_runs_default_bound(monkeypatch) -> None:
 
     monkeypatch.setattr(kicad_cli, "_run", fake_run)
     with pytest.raises(kicad_cli.KicadCliError):
-        kicad_cli.refill_and_save(Path("x.kicad_pcb"))
+        kicad_cli.refill_and_save(Path("x.kicad_pcb"), compare_only=True)  # no such board: the bound only (issue 480)
     assert seen["timeout"] == kicad_cli._TIMEOUT_SECONDS  # issue 362: no shorter fixed bound
 
 

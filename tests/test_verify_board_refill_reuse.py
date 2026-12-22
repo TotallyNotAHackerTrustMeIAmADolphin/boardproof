@@ -40,7 +40,8 @@ def test_verify_board_runs_two_more_drcs_after_the_refill(tmp_path: Path, monkey
 
     monkeypatch.setattr(kicad_cli, "_run_report", counting)
     result = gate.verify_board(_board(tmp_path, "b"), parity="not_applicable", parity_reason="fixture")
-    assert sorted(calls) == ["drc_report.json", "drc_report.json", "refill_report.json"]
+    # issue 480: the third drc_report.json is the run on the stored fill
+    assert sorted(calls) == ["drc_report.json"] * 3 + ["refill_report.json"]
     assert result["stored_fill"]["comparison"]["status"] == "matches"
 
 
@@ -63,6 +64,6 @@ def test_a_refill_report_without_unconnected_items_is_not_reused(tmp_path: Path,
 
     monkeypatch.setattr(kicad_cli, "_run_report", stub)
     result = gate.verify_board(pcb, parity="not_applicable", parity_reason="fixture", baseline=baseline)
-    assert calls.count("drc_report.json") == gate.GATE_RUNS
+    assert calls.count("drc_report.json") == gate.GATE_RUNS + 1  # issue 480: and the stored fill
     assert result["verdict"] != "PASS"
-    assert result["progress"]["planned_runs"] == len(result["progress"]["runs"]) == gate.GATE_RUNS + 1
+    assert result["progress"]["planned_runs"] == len(result["progress"]["runs"]) == gate.GATE_RUNS + 2

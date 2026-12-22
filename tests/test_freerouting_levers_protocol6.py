@@ -107,6 +107,7 @@ def test_the_backend_passes_the_levers_only_when_they_are_set(tmp_path, monkeypa
     import shutil
     board = tmp_path / "b.kicad_pcb"
     shutil.copy(Path(__file__).parent / "fixtures" / "simple_led.kicad_pcb", board)
+    shutil.copy(Path(__file__).parent / "fixtures" / "simple_led.kicad_pro", board.with_suffix(".kicad_pro"))  # issue 480
     (tmp_path / "a").mkdir()
     params = {"max_passes": 10, "optimization_strategy": None, "selection_strategy": None,
               "fanout_enabled": False, "neck_width_um": 200}

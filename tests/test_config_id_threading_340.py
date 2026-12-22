@@ -40,6 +40,7 @@ class _Routed(Exception):
 def krt(tmp_path, monkeypatch):
     pcb = tmp_path / "b.kicad_pcb"
     shutil.copy(FIXTURE, pcb)
+    shutil.copy(FIXTURE.with_suffix(".kicad_pro"), pcb.with_suffix(".kicad_pro"))  # issue 480: no routing without it
     calls = []
 
     def run(*a, **kw):

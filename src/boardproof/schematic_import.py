@@ -990,7 +990,7 @@ def _islands(full: Any, items: list[tuple[Any, str]], pads: list[Any]) -> list[s
 
 def _refill_board(path: Path) -> None:
     """Refill the SCRATCH copy ``path`` with kicad-cli under its timeout (a seam tests stub)."""
-    gate.kicad_refill_in_place(path)
+    gate.kicad_refill_in_place(path, compare_only=True)
 
 
 def _stale_fills(pcb_path: Path, uuids: set[str]) -> None:

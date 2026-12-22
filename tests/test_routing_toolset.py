@@ -352,6 +352,7 @@ class TestRealFreerouting:
     def test_propose_route_with_freerouting_real_pipeline(self, tmp_path):
         pcb = tmp_path / "board.kicad_pcb"
         shutil.copy(FIXTURE, pcb)
+        shutil.copy(FIXTURE.with_suffix(".kicad_pro"), pcb.with_suffix(".kicad_pro"))  # issue 480: no routing without it
         mcp = MCPServer("test")
         tools = _build_and_get_fns(mcp)
 
@@ -397,6 +398,7 @@ class TestRealFreerouting:
     def test_confirm_route_rejects_stale_token(self, tmp_path):
         pcb = tmp_path / "board.kicad_pcb"
         shutil.copy(FIXTURE, pcb)
+        shutil.copy(FIXTURE.with_suffix(".kicad_pro"), pcb.with_suffix(".kicad_pro"))  # issue 480: no routing without it
         mcp = MCPServer("test")
         tools = _build_and_get_fns(mcp)
 
@@ -412,6 +414,7 @@ class TestRealFreerouting:
     def test_confirm_route_rejects_path_mismatch(self, tmp_path):
         pcb = tmp_path / "board.kicad_pcb"
         shutil.copy(FIXTURE, pcb)
+        shutil.copy(FIXTURE.with_suffix(".kicad_pro"), pcb.with_suffix(".kicad_pro"))  # issue 480: no routing without it
         mcp = MCPServer("test")
         tools = _build_and_get_fns(mcp)
 

@@ -619,14 +619,7 @@ file = "kicad_cli.py"
 function = "refill_and_save"
 kind = "--save-board"
 code = ''''--save-board''''
-note = "Issue 101: verify_board refills a SCRATCH copy (graded-copy temp directory) with kicad-cli pcb drc --refill-zones --save-board to compare its fresh fill with the original's stored fill; the original is only read and never written (tests/test_verify_board_stale_fill.py::test_the_original_is_never_written)."
-
-[[commit]]
-file = "pour_step.py"
-function = "_refilled_copy"
-kind = "--save-board"
-code = ''''--save-board''''
-note = "kicad-cli pcb drc --refill-zones --save-board on a scratch copy; the board itself is never touched."
+note = "Issue 480: the only place KiCad is asked to save a board; it refuses a board without its own project file unless compare_only (pour_step refills its scratch copy here too). Issue 101: verify_board refills a SCRATCH copy (graded-copy temp directory) with kicad-cli pcb drc --refill-zones --save-board to compare its fresh fill with the original's stored fill; the original is only read and never written (tests/test_verify_board_stale_fill.py::test_the_original_is_never_written)."
 
 [[commit]]
 file = "rung_runner.py"
@@ -2254,6 +2247,20 @@ count = 1
 use = "stub"
 note = "An existing target holding the bytes b'old' so save_bytes' verify-before-replace is observed; the content is never parsed as KiCad (build ticket 71 test, owner ticket 90)."
 
+
+[[test_kicad_fault_call]]
+file = "test_rule_files.py"
+function = "test_a_project_file_with_a_number_kicad_cannot_read_is_a_problem"
+kind = "rewrite_bytes"
+code = '''_kicad_faults.rewrite_bytes(project, lambda good: good.replace(b'{', f'{{"x": {value},'.encode(), 1))'''
+note = "Issue 480: a project file holding NaN, Infinity or an out-of-range number; save_project refuses to write them."
+
+[[test_kicad_fault_call]]
+file = "test_rule_files.py"
+function = "test_a_deeply_nested_project_file_is_a_problem_and_never_a_crash"
+kind = "rewrite_bytes"
+code = '''_kicad_faults.rewrite_bytes(board.with_suffix('.kicad_pro'), lambda _: b'{"x": ' + b'[' * depth + b']' * depth + b'}')'''
+note = "Issue 480: a project file nested too deep to parse, which save_project cannot write."
 
 [[test_kicad_fault_call]]
 file = "test_set_symbol_flags.py"

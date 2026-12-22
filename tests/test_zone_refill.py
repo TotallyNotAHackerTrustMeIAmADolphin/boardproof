@@ -7,6 +7,7 @@ The refill is real kicad-cli unless a test injects ``fill``.
 from __future__ import annotations
 
 import copy
+import shutil
 from pathlib import Path
 
 from boardproof import verify_board as gate
@@ -240,6 +241,8 @@ def test_a_zone_left_empty_by_an_unsaved_refill_is_named(tmp_path: Path) -> None
 def test_the_rung1_board_refills_without_a_self_check_refusal(tmp_path: Path) -> None:
     """Issue 395: confirm refused this board with "something other than the zone fill changed"."""
     pcb = _copy(FIXTURES / "uw" / "r1fr" / "out", tmp_path)
+    # issue 480: the delivered folder holds no project file, and a refill without one is refused
+    shutil.copy(FIXTURES / "uw" / "r1fr" / "in" / f"{pcb.stem}.kicad_pro", pcb.with_suffix(".kicad_pro"))
     result = _run(pcb, tmp_path)
     assert result["status"] == "refilled", result
     assert _stripped(Path(result["output_pcb"])) == _stripped(pcb)

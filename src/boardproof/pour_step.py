@@ -70,7 +70,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from boardproof import _self_check, input_prep, kicad_cli, kicad_lock, raw_geometry, write_layer
+from boardproof import _self_check, input_prep, kicad_cli, kicad_lock, raw_geometry, rule_files, write_layer
 from boardproof import verify_board as gate
 from boardproof.routers import kicad_routing_tools as krt
 
@@ -303,6 +303,8 @@ def propose_pour_step(
     src = Path(pcb_path)
     if not src.is_file():
         return _no_token("error", f"file not found: {pcb_path}")
+    if refused := rule_files.refusal(src, "the pour step (it fills zones)"):
+        return {**refused, "revision_token": None}
     try:
         root = input_prep._parse(src)
         copper = krt.board_pour_info(src)["copper_layers"]
@@ -739,14 +741,7 @@ def _refilled_copy(pcb_path: Path, scratch: Path) -> Path:
     """A copy of the board refilled by ``kicad-cli pcb drc --refill-zones
     --save-board``. The copy is saved; the board itself is never touched."""
     copy = _scratch_copy(pcb_path, scratch / "refilled")
-    kicad_cli._run_report(
-        ["pcb", "drc"],
-        copy,
-        severity_all=True,
-        report_name="refill_report.json",
-        extra_args=("--refill-zones", "--save-board"),
-        ok_exit_codes=(0,),
-    )
+    kicad_cli.refill_and_save(copy)
     return copy
 
 
@@ -1277,6 +1272,8 @@ def confirm_pour_step(
     the zone outline the fill must cover. The token is consumed only by a
     poured revision or by detected source drift; every other outcome leaves it usable.
     """
+    if refused := rule_files.refusal(pcb_path, "the pour step (it fills zones)"):
+        return refused
     _evict_stale()
     entry = _PENDING.get(revision_token)
     if entry is None:
@@ -1741,6 +1738,8 @@ def store_refilled_fill(pcb_path: str | Path, *, fill: Callable[[Path], Any] | N
     try:
         if not zone_refill._zone_uuids(write_layer.load(src)):
             return {"ok": True, "status": "no_zones", "zones": {}}
+        if refused := rule_files.refusal(src, "storing the zone fill"):
+            return refused
         with tempfile.TemporaryDirectory(prefix="boardproof-store-fill-") as tmp:
             revision = zone_refill._write(src, Path(tmp) / "revision", fill)
             checked = zone_refill._verify(src, revision, fill)

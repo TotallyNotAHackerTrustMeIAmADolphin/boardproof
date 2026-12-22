@@ -22,7 +22,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, write_layer
+from boardproof import checkpoint, rule_files, write_layer
 from boardproof import verify_board as gate
 
 _clock = time.time  # replaced in tests
@@ -82,6 +82,8 @@ def propose_zone_refill(pcb_path: str | Path, output_dir: str | Path | None = No
     src = Path(pcb_path)
     if not src.is_file():
         return {"status": "incomplete", "revision_token": None, "reason": f"file not found: {pcb_path}"}
+    if refused := rule_files.refusal(src, "the zone refill"):
+        return {**refused, "revision_token": None}
     resolved = src.resolve()
     out_dir = Path(output_dir) if output_dir else resolved.parent.parent / f"{resolved.parent.name}{_OUTPUT_SUFFIX}"
     problem = checkpoint.output_dir_problem(src, out_dir, what="the refill")
@@ -188,6 +190,8 @@ def confirm_zone_refill(pcb_path: str | Path, revision_token: str, *, fill: Any 
     """Refill a scratch copy, store its fill in a new revision, reload and verify before the move."""
     fill = fill or gate.kicad_refill_in_place
     src = Path(pcb_path)
+    if refused := rule_files.refusal(src, "the zone refill"):
+        return refused
     entry, refused = _PENDING.claim(revision_token, src, drift_reason=_DRIFT)
     if refused:
         return refused

@@ -617,6 +617,8 @@ def test_storing_the_fill_of_a_read_only_board_answers_file_read_only(tmp_path, 
 
     board = tmp_path / "b.kicad_pcb"
     write_layer.save(write_layer.parse_string(_EMPTY_BOARD), board)
+    # issue 480: a fill is not stored for a board without its own project file
+    write_layer.save_project({"net_settings": {"classes": [{"name": "Default", "clearance": 0.2}]}}, board.with_suffix(".kicad_pro"))
     before = board.read_bytes()
     # no zone and no kicad-cli needed: the steps before the save are not under test
     monkeypatch.setattr(zone_refill, "_zone_uuids", lambda tree: ["z"])

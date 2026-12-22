@@ -187,6 +187,7 @@ def test_krt_config_id_reaches_manufacturability_from_the_tool(tmp_path, monkeyp
     """KRT stubbed; the fab check records what arrives and stops the loop."""
     pcb = tmp_path / "b.kicad_pcb"
     shutil.copy(FIXTURE, pcb)
+    shutil.copy(FIXTURE.with_suffix(".kicad_pro"), pcb.with_suffix(".kicad_pro"))  # issue 480: no routing without it
     k = routing.krt_backend
     monkeypatch.setattr(k, "check_availability", lambda: {"status": "complete"})
     monkeypatch.setattr(

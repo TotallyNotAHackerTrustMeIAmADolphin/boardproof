@@ -343,7 +343,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, dangling_copper as _dangling_copper, net_propagation, raw_geometry, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_widening as _track_widening, via_fill_move as _via_fill_move, via_reduction as _via_reduction, write_layer
+from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, dangling_copper as _dangling_copper, net_propagation, raw_geometry, rule_files, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_widening as _track_widening, via_fill_move as _via_fill_move, via_reduction as _via_reduction, write_layer
 from boardproof.routers import kicad_routing_tools as krt_backend
 from boardproof.toolsets import verification
 
@@ -919,6 +919,8 @@ def export_dsn_with_kicad(pcb_path: str | Path, work_dir: str | Path) -> dict:
     board itself is only read). Copper already on the board goes out as ``fix`` wiring.
     Raises ``KicadSpecctraError`` (``KicadPythonUnavailable`` without a usable KiCad
     Python); there is no other DSN path."""
+    if refused := rule_files.refusal(pcb_path, "the DSN export"):
+        raise KicadSpecctraError(refused["reason"])
     work_dir = Path(work_dir)
     snapshot = snapshot_board(pcb_path, work_dir / "snapshot")
     scratch = _trial_copy(Path(snapshot["snapshot_pcb"]), work_dir / "export")
@@ -2645,6 +2647,9 @@ def build(mcp: MCPServer) -> list[str]:
         the result read back by KiCad's own Specctra exporter and importer in
         KiCad's bundled Python (KICAD_PYTHON_PATH, else the one next to
         kicad-cli); without it this returns `status: incomplete`.
+        Refuses with project_file_missing, writing nothing, unless a .kicad_pro of the board's own name beside
+        it is readable and states the clearance of its Default net class (KiCad may otherwise use its default
+        net classes and rules).
 
         `java_path` (optional): an existing java executable to run Freerouting with. Without it java
         is looked up in JAVA_PATH, JAVA_HOME, PATH, `<project>/.tools` and the install folders;
@@ -2673,6 +2678,8 @@ def build(mcp: MCPServer) -> list[str]:
         except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
             return _incomplete(f"could not load board: {exc}")
 
+        if refused := rule_files.refusal(path, "autorouting"):
+            return refused
         with tempfile.TemporaryDirectory() as tmp_dir:
             work = Path(tmp_dir)
             try:
@@ -2765,7 +2772,8 @@ def build(mcp: MCPServer) -> list[str]:
         DRC number is against the board's ORIGINAL rules.
 
         Same checkpoint contract as propose_route_with_freerouting -- this
-        NEVER writes to `pcb_path`. Every attempt routes and DRCs a throwaway
+        NEVER writes to `pcb_path`. Refuses with project_file_missing, with either backend, unless a .kicad_pro of
+        the board's own name beside it is readable and states the clearance of its Default net class. Every attempt routes and DRCs a throwaway
         copy in a temp directory; only the best-scoring attempt's traces/vias
         become the pending proposal, applied only by a subsequent
         confirm_route call with the returned revision_token.
@@ -2819,6 +2827,8 @@ def build(mcp: MCPServer) -> list[str]:
         path = Path(pcb_path)
         if not path.is_file():
             return _incomplete(f"file not found: {pcb_path}")
+        if refused := rule_files.refusal(path, "autorouting"):
+            return refused
         if backend not in ROUTING_BACKENDS:
             return _incomplete(f"unknown backend {backend!r}; choose one of {list(ROUTING_BACKENDS)}")
         if escalation not in krt_backend.VALID_ESCALATIONS:
@@ -3175,7 +3185,7 @@ def build(mcp: MCPServer) -> list[str]:
             "always review before trusting. A board saved while Freerouting runs is refused "
             "(code board_changed_during_routing, no proposal). Neither the proposal nor confirm_route's "
             "DRC counts are evidence: only a verify_board PASS on the confirmed board may be reported as "
-            "routed or done."
+            "routed or done. " + rule_files.SENTENCE
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True},
     )
@@ -3199,6 +3209,7 @@ def build(mcp: MCPServer) -> list[str]:
     mcp.add_tool(
         propose_route_with_retry,
         description=(
+            rule_files.SENTENCE + " "
             "Diagnose-and-retry autorouting: run the chosen backend (freerouting, default, or "
             "kicad_routing_tools -- ~50x faster, routes .kicad_pcb directly), score against real "
             "kicad-cli DRC against the board's ORIGINAL rules (never the router's own score), "
@@ -3539,7 +3550,7 @@ def build(mcp: MCPServer) -> list[str]:
             "Dry run of storing a fresh zone fill: lists every copper zone (uuid, name, net, intended_layers, "
             "stored_layers) whose fill the confirm would recompute with kicad-cli and store in a new board revision; "
             "writes nothing and returns a revision_token. A board without copper zones returns nothing_to_do, copper zones "
-            "sharing a uuid return blocked. Use it "
+            "sharing a uuid return blocked. " + rule_files.SENTENCE + " Use it "
             "before reading the stored fill (zone fill pieces, cut-off zone areas, ground copper paths) or exporting "
             "for fabrication when verify_board's stored_fill.comparison is not matches."
         ),
@@ -3571,6 +3582,7 @@ def build(mcp: MCPServer) -> list[str]:
         description=(
             "Dry run of reducing the vias of a list of nets (exact names, at most "
             f"{_via_reduction.MAX_NETS}) with KiCadRoutingTools; writes nothing and returns a revision_token. "
+            + rule_files.SENTENCE + " "
             + _via_reduction.VIA_REDUCTION_SENTENCE
             + f" via_cost is KRT's --via-cost in 0.1 mm of track per via (default {_via_reduction.DEFAULT_VIA_COST}, "
             "KRT's own default is 75); timeout_s bounds each router run. parity, parity_reason and baseline are passed "

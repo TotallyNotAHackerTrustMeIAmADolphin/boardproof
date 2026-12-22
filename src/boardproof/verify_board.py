@@ -24,7 +24,9 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any, Literal, get_args
 
-from boardproof import drc_labels, kicad_cli, kicad_lock, net_propagation, raw_geometry, rule_loosening, write_layer
+from boardproof import (
+    drc_labels, kicad_cli, kicad_lock, net_propagation, raw_geometry, rule_files, rule_loosening, write_layer,
+)
 
 Parity = Literal["required", "not_applicable"]
 PARITY_MODES: tuple[str, ...] = get_args(Parity)
@@ -274,8 +276,10 @@ def pin_baseline_file(pcb_path: str | Path, *, drc: _Drc | None = None) -> dict:
     path = pcb_path.parent / BASELINE_DIR / f"{pcb_path.stem}.rule_baseline.json"
     path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps(snapshot, indent=1), encoding="utf-8")
+    warned = rule_files.warning(pcb_path)  # issue 480: the pinned rules may be KiCad's defaults
     hidden = ("dru_text", *rule_loosening.STORED_RAW)
-    return {k: v for k, v in snapshot.items() if k not in hidden} | {"baseline_path": str(path)}
+    out = {k: v for k, v in snapshot.items() if k not in hidden} | {"baseline_path": str(path)}
+    return out | ({"rules_warning": warned} if warned else {})
 
 
 def load_baseline_file(path: str | Path) -> tuple[dict | None, str | None]:
@@ -835,7 +839,9 @@ STORED_FILL_SCOPE = (
     "the freshly calculated one (matches or stale per zone, within a stated tolerance). Since "
     "issue 56 both decide the verdict too: a zone with a missing or stale stored fill is a "
     "finding in stored_fill.findings and makes the verdict FAIL; a stored fill that could not be "
-    "compared is an incomplete reason, never a PASS. A zone's comparison can also be none (no "
+    "compared is an incomplete reason, never a PASS. Since issue 480 a board with a stored fill "
+    "also gets one DRC run WITHOUT refill: an error or open item only that run shows is listed "
+    "with stored_fill_only and makes the verdict FAIL. A zone's comparison can also be none (no "
     "fill stored), partial (fill stored on some intended layers only) or not_compared (refill "
     "failed, zone lost or fill unreadable): matches or stale holds only where the comparison ran."
 )
@@ -999,8 +1005,8 @@ FILL_COMPARISON_VERDICT_EFFECT = (
     "fill that could not be compared makes a PASS INCOMPLETE (issue 56)"
 )
 FILL_COMPARISON_NOT_CHECKED = (
-    "the stored fill's own electrical correctness (islands, clearances to other nets, thermal "
-    "spokes)",
+    "the stored fill's electrical correctness beyond what KiCad's DRC without refill reports "
+    "(see stored_fill_only findings)",
     "differences below the tolerance, and any difference that leaves polygon count, area, bounding "
     "box and centroid unchanged (the comparison is on those four summaries, not on every point)",
     "zone settings (fill mode, clearance, thermal gap) other than through their effect on the fill",
@@ -1010,10 +1016,12 @@ FILL_COMPARISON_NOT_CHECKED = (
 _Refill = Callable[[Path], Any]
 
 
-def kicad_refill_in_place(pcb_path: Path, timeout: float | None = None, schematic_parity: bool = False) -> dict:
+def kicad_refill_in_place(
+    pcb_path: Path, timeout: float | None = None, schematic_parity: bool = False, *, compare_only: bool = False
+) -> dict:
     """Refill every zone of the SCRATCH copy ``pcb_path`` and save it there (kicad-cli); returns
     the DRC report of that run, which verify_board counts as gate run 1 (issue 403)."""
-    return kicad_cli.refill_and_save(pcb_path, timeout, schematic_parity=schematic_parity)
+    return kicad_cli.refill_and_save(pcb_path, timeout, schematic_parity=schematic_parity, compare_only=compare_only)
 
 
 def _fill_geometry(zone: Any) -> dict[str, dict[str, Any]]:
@@ -1442,7 +1450,7 @@ def verify_board(
     record = _Progress(progress)
     record.record["time_limit_s"] = limit
     if refill is kicad_refill_in_place or (refill is None and drc is None):
-        refill = functools.partial(kicad_refill_in_place, timeout=limit)
+        refill = functools.partial(kicad_refill_in_place, timeout=limit, compare_only=True)
     if drc is None:
         drc = functools.partial(kicad_cli.run_drc, timeout=limit)
     baseline_problem = None
@@ -1508,7 +1516,7 @@ class _Progress:
         self.record["planned_runs"] = runs
         self.record["plan"] = (
             f"plan: {runs} kicad-cli run(s) on a {size:.1f} MB board; expected duration: each run is a full "
-            "DRC with zone refill, seconds on a small board and several minutes on a large one; "
+            "DRC with zone refill (the run on a stored fill: without), seconds on a small board and several minutes on a large one; "
             "an estimate for the rest follows run 1; the schematic parity check adds short kicad-cli "
             "calls (a netlist export, a schematic upgrade per sheet) that are not counted"
         )
@@ -1566,7 +1574,12 @@ def _verify_board(
     run_drc = progress.timed("DRC with zone refill", drc)
     check_parity, incomplete_reasons = _check_parity(pcb_path, parity, parity_reason)
     notes: list[str] = []  # informational: never a reason, never changes the verdict
+    # Issue 480: without a usable project file KiCad may grade against its defaults, so no PASS.
+    if pcb_path.is_file() and (why := rule_files.problem(pcb_path)):
+        incomplete_reasons.append(f"{rule_files.CODE}: {why}")
     stored_fill = stored_fill_report(pcb_path)
+    # Issue 480: KiCad's own readers (and the plotter) see the STORED fill, so it gets a DRC run too.
+    grade_stored = any(z.get("filled_layers") for z in stored_fill.get("zones", []))
     # Issue 403: the default refill runs the gate's DRC flags, so its report is gate run 1
     # (measured equal to a plain refill DRC on verify_pass_base); only with the real DRC too,
     # never mixed with an injected one, and a stub's None is never a run.
@@ -1578,7 +1591,7 @@ def _verify_board(
     )
     if reuse:
         refill = functools.partial(refill, schematic_parity=check_parity)
-    progress.plan(GATE_RUNS + (_refill_runs(stored_fill, refill) and not reuse), pcb_path)
+    progress.plan(GATE_RUNS + (_refill_runs(stored_fill, refill) and not reuse) + grade_stored, pcb_path)
     if refill is not None:
         timed_refill = progress.timed("refill to compare the stored fill", refill)
 
@@ -1591,9 +1604,10 @@ def _verify_board(
             return report
     stored_fill["comparison"] = stored_fill_comparison(pcb_path, stored_fill, refill)
     if reuse and _refill_runs(stored_fill, refill) and not reused:
-        progress.plan(GATE_RUNS + 1, pcb_path)  # the refill ran but is not a gate run: re-plan
+        progress.plan(GATE_RUNS + 1 + grade_stored, pcb_path)  # the refill ran but is not a gate run: re-plan
 
     reports: list[dict] = []
+    stored_report: dict | None = None
     try:
         with ExitStack() as copies:
             # Issue 402: the runs run at once, each on its own copy (no shared file or lock).
@@ -1603,7 +1617,7 @@ def _verify_board(
             # Issue 332: with the real DRC, gate run 1 also saves its scratch copy (same flags,
             # issue 403), so KiCad's propagated nets come at no extra run.
             save_run = progress.timed("DRC with zone refill", functools.partial(
-                kicad_cli.refill_and_save, timeout=drc.keywords.get("timeout") if real_drc else None))
+                kicad_cli.refill_and_save, timeout=drc.keywords.get("timeout") if real_drc else None, compare_only=True))
 
             def gate_run(copy: Path) -> dict:
                 if real_drc and not saved and copy is board:
@@ -1615,8 +1629,22 @@ def _verify_board(
                     raise ValueError("the DRC report has no 'unconnected_items' (not read as clean)")
                 return report
 
+            def stored_run(copy: Path) -> dict:
+                run = progress.timed("DRC on the stored fill, no refill", drc)
+                report = run(copy, refill_zones=False, schematic_parity=False)
+                if "unconnected_items" not in report:
+                    raise ValueError("the DRC report has no 'unconnected_items' (not read as clean)")
+                return report
+
+            stored_copy = copies.enter_context(_graded_copy(pcb_path)) if grade_stored else None
             with ThreadPoolExecutor(max_workers=GATE_RUNS) as pool:
                 futures = [pool.submit(gate_run, copy) for copy in boards]
+                stored_future = pool.submit(stored_run, stored_copy) if stored_copy is not None else None
+            if stored_future is not None:
+                try:
+                    stored_report = stored_future.result()
+                except (kicad_cli.KicadCliError, OSError, ValueError) as exc:
+                    incomplete_reasons.append(f"stored fill: the DRC on the stored fill could not complete: {exc}")
             reports.extend(reused)
             for future in futures:
                 try:
@@ -1636,7 +1664,7 @@ def _verify_board(
             return {**_incomplete_result(parity, parity_reason, incomplete_reasons, notes, stored_fill),
                     "progress": progress.record}
         current = _current_rules(pcb_path, _ignored_keys(reports[0]))
-    except (kicad_cli.KicadCliError, OSError, ValueError) as exc:
+    except (kicad_cli.KicadCliError, OSError, ValueError, RecursionError) as exc:  # a project nested too deep to parse
         return _incomplete_result(
             parity,
             parity_reason,
@@ -1673,6 +1701,18 @@ def _verify_board(
     # Warnings never decide the verdict nor `unstable` (which refuses a PASS downstream): reported apart.
     warnings_unstable = any(set(w) != set(warnings_by_run[0]) for w in warnings_by_run)
 
+    # Issue 480: what only the stored fill shows is as real as a finding of the refilled runs.
+    truncation_reports = list(reports)
+    if stored_report is not None:
+        stored_errors, _, stored_unknown = _classify(stored_report)
+        errors |= {k: {**v, "stored_fill_only": True} for k, v in stored_errors.items() if k not in errors}
+        unconnected_entries |= {
+            k: {**v, "stored_fill_only": True}
+            for k, v in _unconnected(stored_report).items() if k not in unconnected_entries
+        }
+        classified.append(({}, {}, stored_unknown))
+        truncation_reports.append(stored_report)
+
     unknown = sorted({s for _, _, unknown_set in classified for s in unknown_set})
     if unknown:
         incomplete_reasons.append(f"unrecognised severity string(s) counted as errors: {unknown}")
@@ -1682,7 +1722,7 @@ def _verify_board(
             f"net could not be determined for {unparsed} unconnected item(s): "
             "resolve by position against the raw board"
         )
-    truncated = sorted({code for report in reports for code in _truncated_codes(report)})
+    truncated = sorted({code for report in truncation_reports for code in _truncated_codes(report)})
     for code in truncated:
         incomplete_reasons.append(f"report truncated at the KiCad cap for '{code}'")
     rule_changes = None
@@ -1719,7 +1759,8 @@ def _verify_board(
     return {
         "verdict": verdict,
         "unconnected": [
-            {"net": net, "items": entry.get("items", [])}
+            {"net": net, "items": entry.get("items", []),
+             **({"stored_fill_only": True} if entry.get("stored_fill_only") else {})}
             for (net, _, _), entry in unconnected_entries.items()
         ],
         "violations": labelled_errors,

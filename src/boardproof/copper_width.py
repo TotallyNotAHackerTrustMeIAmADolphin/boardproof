@@ -61,7 +61,7 @@ def _refill_board(path: Path) -> None:
     """Refill the SCRATCH copy ``path`` with kicad-cli (a seam tests stub)."""
     from boardproof import verify_board as gate
 
-    gate.kicad_refill_in_place(path)
+    gate.kicad_refill_in_place(path, compare_only=True)
 
 
 def _polygons(geom: Any) -> list[Any]:

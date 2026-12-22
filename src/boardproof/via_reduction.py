@@ -36,7 +36,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import checkpoint, copper_shorts, write_layer
+from boardproof import checkpoint, copper_shorts, rule_files, write_layer
 from boardproof import verify_board as gate
 from boardproof.placement_anchor import is_locked
 from boardproof.raw_geometry import RawGeometryError, net_name, net_table
@@ -268,6 +268,8 @@ def propose_via_reduction(
     src = Path(pcb_path)
     if not src.is_file():
         return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
+    if refused := rule_files.refusal(src, "the via reduction (the router takes the net classes from the project file)"):
+        return refused
     problem = _check_nets(nets)
     if problem is None and (isinstance(via_cost, bool) or not isinstance(via_cost, int) or not 1 <= via_cost <= 100000):
         problem = f"via_cost must be an integer in [1, 100000], got {via_cost!r}"
@@ -350,6 +352,8 @@ def _verify(tmp: Path, state: dict) -> dict:
 def confirm_via_reduction(pcb_path: str | Path, revision_token: str) -> dict:
     """Apply a proposal onto a new revision, reload it and verify before it is moved into place."""
     src = Path(pcb_path)
+    if refused := rule_files.refusal(src, "the via reduction"):
+        return refused
     entry, refused = _PENDING.claim(revision_token, src, drift_reason=_DRIFT)
     if refused:
         return refused

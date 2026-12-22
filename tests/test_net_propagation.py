@@ -157,7 +157,7 @@ def _stub_kicad(monkeypatch, saved_change):
     def fake_drc(path, **kwargs):
         return _clean_report()
 
-    def fake_save(path, timeout=None, *, schematic_parity=False):
+    def fake_save(path, timeout=None, *, schematic_parity=False, compare_only=False):
         root = write_layer.load(path)
         saved_change(root)
         write_layer.save(root, path)
@@ -204,7 +204,7 @@ def test_no_saved_copy_with_the_real_drc_is_never_a_pass(tmp_path, monkeypatch):
     _stub_kicad(monkeypatch, lambda root: None)
     from boardproof import kicad_cli
 
-    def broken_save(path, timeout=None, *, schematic_parity=False):
+    def broken_save(path, timeout=None, *, schematic_parity=False, compare_only=False):
         raise kicad_cli.KicadCliError("save failed")
 
     monkeypatch.setattr(kicad_cli, "refill_and_save", broken_save)

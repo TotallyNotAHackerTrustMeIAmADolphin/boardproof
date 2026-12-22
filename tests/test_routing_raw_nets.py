@@ -190,6 +190,7 @@ def test_propose_route_refuses_when_a_zone_net_is_unreadable(tmp_path, monkeypat
 
     pcb = tmp_path / "board.kicad_pcb"
     shutil.copy(KICAD10, pcb)
+    shutil.copy(KICAD10.with_suffix(".kicad_pro"), pcb.with_suffix(".kicad_pro"))  # issue 480: no routing without it
 
     def boom(*_a):
         raise raw_geometry.RawGeometryError("net node of an unknown form")

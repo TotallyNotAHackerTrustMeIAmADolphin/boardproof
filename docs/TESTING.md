@@ -20,6 +20,8 @@ The only way to call a board routed or done. Contract (decided 2026-10-11):
   - every run refills zones itself (`--refill-zones` on a fresh copy);
   - schematic parity is required unless declared not applicable with a reason, and a missing or unannotated schematic is `INCOMPLETE`;
   - run-to-run non-determinism is handled by three runs with union semantics: an error in any run is `FAIL`, and differing runs are reported as unstable;
+  - a board with a stored zone fill also gets one DRC run without refill (the copper a plotter and KiCad's editor see): an error or open item only that run shows is listed with `stored_fill_only` and is `FAIL` (issue 480);
+  - a board is never `PASS` unless a `.kicad_pro` of its own name is readable and states the clearance of its Default net class (`project_file_missing`); a missing `.kicad_dru` alone is normal;
   - error level means severity `error` under the project's own severities, pinned by a rules baseline; any deviation from the baseline is `INCOMPLETE`;
   - there are no waivers.
 - **The netlist count guard** (build ticket 50) sits beside the annotation check, on the graded copy:

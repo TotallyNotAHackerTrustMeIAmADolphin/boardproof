@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, edge_loops, kicad_cli, raw_geometry, write_layer, zone_islands
+from boardproof import checkpoint, edge_loops, kicad_cli, raw_geometry, rule_files, write_layer, zone_islands
 from boardproof.copper_path_check import node_num, node_xy
 from boardproof.placement_anchor import is_locked
 from boardproof.stitching_vias import _measure
@@ -141,6 +141,8 @@ def _plan(pcb: Path) -> dict:
 def propose_via_fill_moves(pcb_path: str | Path, output_dir: str | Path | None = None) -> dict:
     """Dry run: each via outside its net's stored fill with the point it would move to. Writes nothing."""
     src = Path(pcb_path)
+    if refused := rule_files.refusal(src, "moving vias into the fill (it refills and saves the zones)"):
+        return {**refused, "revision_token": None}
     if not src.is_file():
         return {"status": "error", "reason": f"file not found: {pcb_path}"}
     resolved = src.resolve()
@@ -241,6 +243,8 @@ def confirm_via_fill_moves(pcb_path: str | Path, revision_token: str, move_locke
                            fill: Any = None, drc: Any = None) -> dict:
     """Apply a proposal onto a new revision (locked vias only when named in ``move_locked``), refill, reload, verify."""
     src = Path(pcb_path)
+    if refused := rule_files.refusal(src, "moving vias into the fill (it refills and saves the zones)"):
+        return refused
     entry, refused = _PENDING.claim(revision_token, src, drift_reason=_DRIFT)
     if refused:
         return refused

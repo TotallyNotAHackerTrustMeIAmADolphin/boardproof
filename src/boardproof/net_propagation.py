@@ -101,7 +101,10 @@ def check_written(
         return {"ok": True, "net_differences": []}
     try:
         with _graded_copy(pcb_path) as scratch:
-            (save or kicad_cli.refill_and_save)(scratch)
+            if save is None:
+                kicad_cli.refill_and_save(scratch, compare_only=True)
+            else:
+                save(scratch)
             found = saved_differences(pcb_path, scratch, ids)
     except Exception as exc:  # noqa: BLE001 - fail closed: unchecked is never clean
         return {"ok": False, "reason": f"KiCad's net propagation could not be checked ({type(exc).__name__}: {exc})",
@@ -155,7 +158,7 @@ def source_differences(before: Any, written: str | Path, ids: set[str]) -> list[
     # The source is graded with the written project's rules files (.kicad_pro, .kicad_dru).
     with _graded_copy(Path(written)) as scratch:
         write_layer.save(before, scratch)
-        kicad_cli.refill_and_save(scratch)
+        kicad_cli.refill_and_save(scratch, compare_only=True)
         return differences(before, write_layer.load(scratch), ids)
 
 

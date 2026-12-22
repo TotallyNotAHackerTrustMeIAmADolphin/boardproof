@@ -44,7 +44,7 @@ def test_every_gate_drc_run_passes_the_flag(tmp_path: Path, monkeypatch) -> None
     gate.verify_board(_board(tmp_path), parity="not_applicable", parity_reason="fixture")
     # issue 403: the refill-and-save DRC counts as gate run 1, so it is one of the gate's runs
     assert sum("--save-board" in args for args in seen) == 1, seen
-    assert len(seen) == gate.GATE_RUNS
+    assert len(seen) == gate.GATE_RUNS + 1  # issue 480: and one run on the stored fill, when the board has one
     assert all("--all-track-errors" in args for args in seen), seen
 
 
