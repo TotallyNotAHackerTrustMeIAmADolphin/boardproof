@@ -497,6 +497,7 @@ def _write(root_file: Path, tree: Any, pro: Path, scan: dict, changed: dict[int,
     pcb_original = write_layer.load(pcb) if pcb else None
     findings: list[dict] = []
     write_layer.check_writable(*files, pro, *([pcb] if pcb else []))
+    write_layer.check_not_read_only(*files, pro, *([pcb] if pcb else []))  # the board too: its restore could not write it
     written: list[Path] = []
     try:
         for f in files:

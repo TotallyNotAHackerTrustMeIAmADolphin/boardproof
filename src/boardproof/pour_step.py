@@ -649,12 +649,22 @@ def _detach_pads(root: Any, targets: list[dict]) -> int:
     return changed
 
 
+def _scratch_copy(pcb_path: Path, dest: Path) -> Path:
+    """``gate._copy_project`` with the copy owner-writable: this module saves into it, and a
+    read-only source would otherwise make that save refuse (issue 534)."""
+    from boardproof import checkpoint
+
+    copy = gate._copy_project(pcb_path, dest)
+    checkpoint.make_tree_writable(dest)
+    return copy
+
+
 def _probe_unconnected(
     cand_pcb: Path, scratch: Path, targets: list[dict], grade_args: dict
 ) -> list[dict]:
     """Unconnected entries of the candidate with every waiting pad detached from its net."""
 
-    probe_pcb = gate._copy_project(cand_pcb, scratch / "probe")
+    probe_pcb = _scratch_copy(cand_pcb, scratch / "probe")
     board = write_layer.load_pcb(probe_pcb)
     if _detach_pads(board._sexp, targets) != len(targets):
         raise ValueError("a waiting pad could not be found in the probe copy")
@@ -728,7 +738,7 @@ def _zone_reach(zone_node: Any) -> float:
 def _refilled_copy(pcb_path: Path, scratch: Path) -> Path:
     """A copy of the board refilled by ``kicad-cli pcb drc --refill-zones
     --save-board``. The copy is saved; the board itself is never touched."""
-    copy = gate._copy_project(pcb_path, scratch / "refilled")
+    copy = _scratch_copy(pcb_path, scratch / "refilled")
     kicad_cli._run_report(
         ["pcb", "drc"],
         copy,
@@ -1003,7 +1013,7 @@ def _variant(
     cluster of its own and a pad outside it is listed by kicad-cli. Never a board of
     record."""
     plane_nets = set(plane_layers)
-    copy = gate._copy_project(refilled_pcb, scratch / name)
+    copy = _scratch_copy(refilled_pcb, scratch / name)
     board = write_layer.load_pcb(copy)
     root = board._sexp
     table = _net_table(root)
@@ -1335,8 +1345,8 @@ def _run(
     with tempfile.TemporaryDirectory() as scratch_str:
         scratch = Path(scratch_str)
         try:
-            work_pcb = gate._copy_project(src, scratch / "work")
-            cand_pcb = gate._copy_project(src, scratch / "candidate")
+            work_pcb = _scratch_copy(src, scratch / "work")
+            cand_pcb = _scratch_copy(src, scratch / "candidate")
             floors = krt.board_floor_overrides(src)["floors"]
             overrides = (
                 krt.write_fab_overrides(floors, scratch / "board_floor_overrides.txt") if floors else None

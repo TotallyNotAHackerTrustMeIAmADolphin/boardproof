@@ -1500,6 +1500,7 @@ def _write_schematic_utf8(
     """
     if not dry_run:
         write_layer.check_writable(path)  # nothing is touched while KiCad holds the sheet (GitHub issue 68)
+        write_layer.check_not_read_only(path)
     if getattr(sch, "_synthesized_pwr_defs", None):
         # write() would also emit kicad_tools_pwr sidecars, with the platform
         # encoding. This toolset never synthesizes power symbols (add_power
@@ -2516,6 +2517,8 @@ def build(mcp: MCPServer) -> list[str]:
             reasons = stage.reasons
             # kicad-cli's netlist of the root before and after: one component per placed
             # instance on every sheet of the tree (the root file alone misses sub-sheet symbols).
+            # every sheet this writes, before the first write (issue 534)
+            write_layer.check_not_read_only(*(sheet for sheet, _, _ in stage.changed))
             before = {c["ref"]: c["footprint"] for c in sheet_tree.netlist_components(path)}
             backup_dir = _backup_outside_project(tree)
             for current, root, setting in stage.changed:

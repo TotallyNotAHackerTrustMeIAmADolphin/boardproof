@@ -1746,15 +1746,15 @@ def _trial_copy(pcb_path: Path, dest_dir: Path) -> Path:
     """
     dest_dir.mkdir(parents=True, exist_ok=True)
     trial = dest_dir / pcb_path.name
-    shutil.copy(pcb_path, trial)
+    shutil.copyfile(pcb_path, trial)  # not copy: a trial board is saved into, whatever the source's mode (issue 534)
     for suffix in (".kicad_pro", ".kicad_prl", ".kicad_dru"):
         sibling = pcb_path.with_suffix(suffix)
         if sibling.is_file():
-            shutil.copy(sibling, trial.with_suffix(suffix))
+            shutil.copyfile(sibling, trial.with_suffix(suffix))
     for table_name in ("fp-lib-table", "sym-lib-table"):
         sibling = pcb_path.parent / table_name
         if sibling.is_file():
-            shutil.copy(sibling, dest_dir / table_name)
+            shutil.copyfile(sibling, dest_dir / table_name)
     return trial
 
 
