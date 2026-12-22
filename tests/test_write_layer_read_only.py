@@ -217,9 +217,12 @@ def state(folder: Path) -> dict:
     return {str(p.relative_to(folder)): p.read_bytes() for p in sorted(folder.rglob("*")) if p.is_file()}
 
 
+_EMPTY_BOARD = '(kicad_pcb (version 20241229) (generator "pcbnew"))'
+
+
 def test_the_refusal_result_carries_the_code_and_the_file(tmp_path, monkeypatch):
     target = tmp_path / "x.kicad_pro"
-    target.write_text("old")
+    write_layer.save_project({"old": 1}, target)
     deny(monkeypatch, target)
     with pytest.raises(write_layer.WriteLayerError) as caught:
         write_layer.save_project({}, target)
@@ -232,7 +235,7 @@ def test_the_refusal_result_carries_the_code_and_the_file(tmp_path, monkeypatch)
 def test_check_writable_alone_still_accepts_a_read_only_file(tmp_path, monkeypatch):
     # check_writable is also asked about sources that are only read (a checkpoint revision copies them)
     target = tmp_path / "x.kicad_pcb"
-    target.write_text("old")
+    write_layer.save(write_layer.parse_string(_EMPTY_BOARD), target)
     deny(monkeypatch, target)
     write_layer.check_project_writable(target)
     write_layer.check_writable(target)
@@ -398,8 +401,9 @@ def read_only_board(tmp_path):
     src = tmp_path / "src"
     src.mkdir()
     board = src / "b.kicad_pcb"
-    for file in (board, src / "b.kicad_pro", src / "fp-lib-table"):
-        file.write_text("x")
+    write_layer.save(write_layer.parse_string(_EMPTY_BOARD), board)
+    write_layer.save_project({}, board.with_suffix(".kicad_pro"))
+    for file in src.iterdir():
         os.chmod(file, 0o444)
     yield board
     for file in src.iterdir():
