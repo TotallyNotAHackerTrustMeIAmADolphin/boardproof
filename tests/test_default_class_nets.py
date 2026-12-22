@@ -445,7 +445,7 @@ def test_a_current_sense_pair_is_paired_by_the_name_that_is_judged(tmp_path: Pat
     assert sorted(by_net(find(board(tmp_path, passive("R1", p, n))))) == sorted([p, n])
 
 
-@pytest.mark.parametrize("nets", [("/CSP_EN", "/CSN_EN"), ("/CSPI", "/CSNI"), ("/ICSP_DAT", "/ICSP_CLK")])
+@pytest.mark.parametrize("nets", [("/CSP_EN", "/CSN_EN"), ("/CSPI", "/CSNI"), ("/ICSP_DAT", "/ICSP_CLK"), ("/J1_ICSP_DATA", "/J1_ICSP_CLK"), ("/ICSP_DATA", "/ICSP_CLK")])
 def test_a_chip_select_enable_is_not_a_sense_pair(tmp_path: Path, nets: tuple) -> None:
     assert find(board(tmp_path, passive("R1", *nets)))["status"] == "none_found"
 
