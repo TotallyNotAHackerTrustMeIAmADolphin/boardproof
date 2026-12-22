@@ -1947,6 +1947,42 @@ def build(mcp: MCPServer) -> list[str]:
 
         return dru_diff.compare_custom_rules(dru_path, other_dru_path, git_revision, detail, baseline_path)
 
+    def find_default_class_power_nets(
+        pcb_path: str,
+        power_nets: list[str] | None = None,
+        ignore_nets: list[str] | None = None,
+        driver_refs: list[str] | None = None,
+        patterns: dict[str, list[str]] | None = None,
+        detail: bool = False,
+    ) -> dict:
+        """Read-only batch check of every net: power-like nets left in the Default net class, where their tracks get the Default width and DRC reports nothing about it.
+
+        Reads the board (raw tokens), its own .kicad_pro (net classes, patterns, assignments) and .kicad_dru. A net is power-like by
+        name (kinds sense, gate_drive, switch, ground, supply; an auto name Net-(U3-SW) is judged by the pin), by a power_in or
+        power_out pad (kind power_pin), by a pad of a regulator or driver footprint (driver_part; U/IC/VR/PS/REG by value,
+        description or footprint name, listed in driver_parts), or when all its tracks are at or below the Default width while a
+        sibling is wider (sibling_width): a net power-like by name, pin or part, with the same whole name except for digits or a
+        phase letter; auto-named nets (Net-(Q1-G)) are never siblings. CSN, bare or with a suffix starting with _, a digit, + or - (never _EN), counts as a sense name only beside
+        the CSP net of the same suffix, else it reads as a chip select. power_nets adds nets,
+        ignore_nets drops nets, driver_refs adds parts, patterns {kind: [regex]} replaces the built-in name patterns of those
+        kinds (case-insensitive, searched in the last name segment).
+
+        Result: summary, counts_by_kind, findings (at most 50, every one with detail=true; findings_count and findings_truncated
+        always): net, kind, basis, tracks, track_widths_mm, default_width_mm, zones, wider_sibling {net, width_mm, class},
+        track_width_rules of the .kicad_dru that apply or may apply, assigned_undefined_classes, suggested_class (an existing
+        class, or null: define one with propose_board_rules; it is a hint, not applied) and a diffable line.
+        Status: findings, none_found, incomplete (no .kicad_pro of the board's own, an unreadable project, board or rules file, no
+        nets, a netted pad without pintype, a track without width, a net whose class cannot be resolved, a power_nets name or a
+        driver_refs reference not on the board: see incomplete_reasons and unmeasured; never none_found) or error (file not found, bad parameter). The name and
+        part rules are heuristics: a power net with a signal name and no power pin is missed, a listed net may be a signal.
+        A net in any named class is not checked further. Writes nothing. Not verify_board.
+        """
+        from boardproof import default_class_nets
+
+        return default_class_nets.find_default_class_power_nets(
+            pcb_path, power_nets=power_nets, ignore_nets=ignore_nets, driver_refs=driver_refs, patterns=patterns, detail=detail
+        )
+
     _READ_ONLY_LOCAL = {
         "readOnlyHint": True,
         "destructiveHint": False,
@@ -1992,6 +2028,7 @@ def build(mcp: MCPServer) -> list[str]:
         compare_spice_netlist,
         check_symbol_pins_vs_pads,
         find_floating_connections,
+        find_default_class_power_nets,
     ]
     for tool_fn in tools:
         mcp.add_tool(tool_fn, annotations=dict(_READ_ONLY_LOCAL))
