@@ -243,8 +243,8 @@ def test_the_tool_texts_say_which_turns_swap_the_stored_justify():
     for sentence in (
         '"left" in a stored justify is the text starting at the anchor and running right',
         "the stored words are drawn swapped (left runs left, right runs right) on a symbol turned 90 or 180 degrees, with or without "
-        "mirror_items axis x, and on a symbol turned 0 or 270 degrees with axis y; every other turn and mirror draws them as stored",
-        "(measured with kicad-cli sch export svg; the test is tests/test_label_justify.py)",
+        "mirror_items axis x, and on a symbol turned 0 or 270 degrees with axis y; every other turn and mirror draws left and right as stored",
+        "(measured with kicad-cli sch export svg; the tests are tests/test_label_justify.py and tests/test_property_justify_options.py)",
     ):
         assert sentence in text, sentence
     skill = (Path(__file__).resolve().parents[1] / ".claude" / "skills" / "kicad-schematic" / "SKILL.md").read_text(encoding="utf-8")
