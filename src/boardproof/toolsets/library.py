@@ -1146,8 +1146,8 @@ def build(mcp: MCPServer) -> list[str]:
         name="confirm_courtyard_rewrite",
         description=(
             "Apply a propose_courtyard_rewrite proposal onto a new project revision (output_pcb; the source stays untouched), "
-            "reload it, verify it and only then move it into place. " + REWRITE_SENTENCE + " A failed check returns ok false "
-            "with code write_not_verified, writes nothing and leaves the source as it was. Status rewritten means every "
+            "reload it, verify it and only then move it into place. " + REWRITE_SENTENCE + " A failed write check returns ok false, "
+            "writes nothing and leaves the source as it was. Status rewritten means every "
             "placed copy of the rewritten footprints encloses its own pads. Status rewritten_copies_still_short (ok false) "
             "means the new revision WAS written but is not fixed: short_copies lists the copies with pads still outside "
             "their courtyard and unmeasured_copies those that could not be measured; do not report these as fixed. After it, "
