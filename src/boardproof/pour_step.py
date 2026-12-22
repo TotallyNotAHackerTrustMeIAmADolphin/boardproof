@@ -1754,6 +1754,8 @@ def store_refilled_fill(pcb_path: str | Path, *, fill: Callable[[Path], Any] | N
     except checkpoint.NotVerified as exc:
         return {"ok": False, "code": checkpoint.WRITE_NOT_VERIFIED, "reason": exc.reason,
                 "mismatches": exc.mismatches}
+    except write_layer.ReadOnlyFileError as exc:
+        return {"ok": False, "code": exc.code, "reason": str(exc)}
     except Exception as exc:  # noqa: BLE001 - a failed refill or write is reported, the board untouched
         return {"ok": False, "code": "fill_not_stored", "reason": f"{type(exc).__name__}: {exc}"[:1000]}
     return {"ok": True, "status": "stored", "zones": checked["zones"]}

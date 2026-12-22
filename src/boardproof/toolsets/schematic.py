@@ -359,6 +359,36 @@ def _fix_annotation_plan(run: Any, path: Path, tree: Any, taken: frozenset[str] 
 
 
 
+@contextlib.contextmanager
+def _check_repair_writes(module: Any, tree: Any):
+    """fix_annotation writes in two phases, so every sheet of BOTH is checked for read-only before
+    the first write (issue 534): the sheets the per-use step will renumber, and the sheets the
+    library's repair is about to write, read from the file map it builds before writing. A library
+    without that step has every sheet checked. Use inside ``_stock_power_rule`` (it holds the pin lock)."""
+    from boardproof import sheet_tree
+
+    records = sheet_tree.placed_instances(tree, tree.root.stem)
+    planned = _per_use_plan(records, {r["ref"] for r in records})
+    per_use_rels = {r["sheet"] for r in records if (r["uuid"], r["path"]) in planned}
+    per_use = [f for f in tree.files if tree.rel(f) in per_use_rels]
+    original = getattr(module, "_apply_plan_to_texts", None)
+    if original is None:
+        write_layer.check_not_read_only(*tree.files)
+        yield
+        return
+
+    def checked(*args: Any, **kwargs: Any) -> Any:
+        modified = original(*args, **kwargs)
+        write_layer.check_not_read_only(*modified, *per_use)
+        return modified
+
+    module._apply_plan_to_texts = checked
+    try:
+        yield
+    finally:
+        module._apply_plan_to_texts = original
+
+
 def _incomplete(reason: str, **extra: Any) -> dict:
     return {"status": "incomplete", "reason": reason, **extra}
 
@@ -1539,6 +1569,7 @@ def _write_schematic_utf8(
     scratch = tempfile.TemporaryDirectory(prefix="boardproof-sch-dry-") if dry_run else None
     tmp = (Path(scratch.name) if scratch is not None else path.parent) / (path.name + ".utf8.tmp")
     try:
+        write_layer.reserve_temp(tmp, path)
         tmp.write_text(content, encoding="utf-8")
         if tmp.read_text(encoding="utf-8") != content:
             raise OSError(f"read-back of the written schematic differs from its content; {path.name} left unchanged")
@@ -2643,7 +2674,8 @@ def build(mcp: MCPServer) -> list[str]:
             with _stock_power_rule(fix_annotation_module, taken) as pinned:
                 if not pinned:  # unreachable after the plan check; kept so a pin is never skipped
                     return _incomplete("the predicate pin was lost between the plan and the write", backup_dir=str(backup_dir))
-                with contextlib.redirect_stdout(io.StringIO()):  # the library prints its report; stdout is the server's
+                with _check_repair_writes(fix_annotation_module, tree), \
+                        contextlib.redirect_stdout(io.StringIO()):  # the library prints its report; stdout is the server's
                     exit_code = run_fix_annotation(path, dry_run=False, backup=False)
             if exit_code != 0:
                 return _incomplete(

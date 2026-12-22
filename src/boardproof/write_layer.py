@@ -263,10 +263,14 @@ def check_not_read_only(*paths: str | Path) -> None:
             raise ReadOnlyFileError(path)
 
 
-def _guard_temp(temp: Path, path: Path) -> None:
-    """Give the still empty ``temp`` the mode of ``path`` plus owner read and write, so a private
-    file's content is never readable by more users than the file is, and the checks can read it."""
-    if path.exists():
+def reserve_temp(temp: str | Path, path: str | Path) -> None:
+    """Create the empty temporary file ``temp`` that will replace ``path``, before any content goes
+    into it. If ``path`` exists, ``temp`` is created owner read and write only and then takes the
+    mode of ``path`` plus owner read and write: a private file's content is never open to more users
+    than the file is, and the checks can read it. A new file takes the umask default."""
+    exists = os.path.exists(path)
+    os.close(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600 if exists else 0o666))
+    if exists:
         os.chmod(temp, stat.S_IMODE(os.stat(path).st_mode) | stat.S_IRUSR | stat.S_IWUSR)
 
 
@@ -929,11 +933,11 @@ _KICAD_NEWLINE = os.linesep
 def _write_temp(text: str, path: Path) -> Path:
     """Write ``text`` to a new temporary sibling of ``path`` as UTF-8, with the line ending
     KiCad writes on this platform (``_KICAD_NEWLINE``). The file is no more open than ``path``
-    (``_guard_temp``). If the write fails (a full disk, an unencodable character) it is removed."""
+    (``reserve_temp``). If the write fails (a full disk, an unencodable character) it is removed."""
     temp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:12]}.tmp")
     try:
+        reserve_temp(temp, path)
         with open(temp, "w", encoding="utf-8", newline=_KICAD_NEWLINE) as fh:
-            _guard_temp(temp, path)
             fh.write(text)
     except BaseException:
         temp.unlink(missing_ok=True)
@@ -1145,8 +1149,8 @@ def save_bytes(data: bytes, path: str | Path, *, verify: Callable[[Path], None])
     check_not_read_only(path)
     temp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:12]}.tmp")
     try:
-        with open(temp, "xb") as fh:
-            _guard_temp(temp, path)
+        reserve_temp(temp, path)
+        with open(temp, "wb") as fh:
             fh.write(data)
     except BaseException:
         temp.unlink(missing_ok=True)

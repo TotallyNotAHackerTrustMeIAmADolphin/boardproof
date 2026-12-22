@@ -464,3 +464,176 @@ def test_a_sheet_editing_tool_and_a_board_tool_answer_with_the_code(two_sheets, 
     moved = board_tools["move_reference_designators_to_layer"](str(board), [], "F.Fab")
     _refused(moved, board.name)
     assert touched(two_sheets.parent) == before
+
+
+# --- fix_annotation writes in two phases: every sheet of both is checked before the first write ---
+
+
+@pytest.fixture
+def two_phases(tmp_path):
+    """A reused sheet (per-use phase writes sub) with a duplicated power symbol on the root (repair phase
+    writes root)."""
+    from tests import test_fix_annotation_erc as erc
+    from tests import test_fix_annotation_per_use as per_use
+
+    root, sub = per_use.reused.__wrapped__(tmp_path)
+    erc._place(erc.tools.__wrapped__(), root,
+               ("power:GND", "#PWR01", 50.8, 50.8, {}), ("power:GND", "#PWR01", 76.2, 50.8, {}))
+    return root, sub
+
+
+@pytest.mark.parametrize("read_only", ["sub", "root"], ids=["reused_sheet", "repaired_sheet"])
+def test_fix_annotation_writes_no_sheet_when_a_reused_sheet_is_read_only(two_phases, tools, monkeypatch, read_only):
+    root, sub = two_phases
+    target = sub if read_only == "sub" else root
+    deny(monkeypatch, target)
+    before = touched(root.parent)
+    result = tools["fix_annotation"](str(root))
+    _refused(result, target.name)
+    assert touched(root.parent) == before
+
+
+def test_fix_annotation_writes_both_phases_when_the_read_only_sheet_is_not_written(two_phases, tools, monkeypatch):
+    from boardproof import sheet_authoring
+    from tests import test_fix_annotation_per_use as per_use
+
+    root, sub = two_phases
+    assert sheet_authoring.create_sheets(str(root), [{"file": "other.kicad_sch"}])["status"] == "ok"
+    assert sheet_authoring.add_sheet_symbols(
+        str(root), [{"file": "other.kicad_sch", "name": "Other", "x": 152.4, "y": 50.8, "pins": per_use.PIN}])["status"] == "ok"
+    other = root.parent / "other.kicad_sch"
+    deny(monkeypatch, other)
+    before = touched(root.parent)
+    result = tools["fix_annotation"](str(root))
+    assert result["status"] == "ok" and result["per_use"]["count"] == 4, result
+    after = touched(root.parent)
+    assert {name for name in before if after[name] != before[name]} == {root.name, sub.name}
+
+
+def test_assembly_variants_refuses_a_read_only_board_before_the_sheets(two_sheets, tools, monkeypatch):
+    from boardproof import assembly_variants
+    from tests import test_assembly_variants
+
+    assert tools["set_properties"](str(two_sheets), [{"reference": "R1", "set": {"LCSC": "C1000"}}])["status"] == "ok"
+    found = assembly_variants.propose_assembly_variants(str(two_sheets), test_assembly_variants.SPEC)
+    assert found["ok"] is True, found
+    board = two_sheets.with_suffix(".kicad_pcb")
+    deny(monkeypatch, board)  # written last, and its restore would have to write it too
+    before = touched(two_sheets.parent)
+    _refused(assembly_variants.confirm_assembly_variants(str(two_sheets), found["revision_token"]), board.name)
+    assert touched(two_sheets.parent) == before
+
+
+def test_the_rerun_working_copy_of_a_read_only_input_takes_writes(tmp_path):
+    from boardproof import rung_runner
+    from tests import test_rung_runner as base
+
+    project = base.project.__wrapped__(tmp_path)
+    for file in project.iterdir():
+        os.chmod(file, 0o444)  # the frozen copy keeps these modes, and the re-run copies the frozen one
+    report, clock = base.make_run(project, tmp_path)
+    modes = []
+
+    def backend(board, params, timeout_s, log):
+        modes.extend(_mode(p) for p in board.parent.iterdir() if p.is_file())
+        return {"status": "ok"}
+
+    rung_runner.rerun_attempt(report["run_dir"], 2, backend=backend, gate=lambda b: dict(base.PASS), clock=clock)
+    assert modes and all(mode & stat.S_IWUSR for mode in modes), [oct(m) for m in modes]
+
+
+def test_the_routing_trial_copy_takes_writes_to_read_only_library_tables(read_only_board, tmp_path):
+    from boardproof.toolsets import routing
+
+    tables = [read_only_board.parent / name for name in ("fp-lib-table", "sym-lib-table")]
+    for table in tables:
+        write_layer.save_bytes(b"(table)", table, verify=lambda p: None)
+        os.chmod(table, 0o444)
+    routing._trial_copy(read_only_board, tmp_path / "trial")
+    for table in tables:
+        assert _mode(tmp_path / "trial" / table.name) & stat.S_IWUSR, table.name
+
+
+# --- a staged temporary file is never more open than its target, not even before the chmod --------
+
+
+_STAGED = """
+import json, os, stat, sys
+from pathlib import Path
+from boardproof import write_layer
+d = Path(sys.argv[1])
+os.umask(0o022)
+created = {}
+real_chmod = os.chmod
+
+
+def spy(path, mode, *args, **kwargs):
+    if str(path).endswith(".tmp"):
+        created.setdefault(str(path), stat.S_IMODE(os.stat(path).st_mode))  # before its first chmod
+    return real_chmod(path, mode, *args, **kwargs)
+
+
+(d / "a.kicad_pro").write_text("old")
+(d / "fp-lib-table").write_text("old")
+real_chmod(d / "a.kicad_pro", 0o600)
+real_chmod(d / "fp-lib-table", 0o600)
+os.chmod = spy
+write_layer.save_project({"new": 1}, d / "a.kicad_pro")
+write_layer.save_bytes(b"new", d / "fp-lib-table", verify=lambda p: None)
+print(json.dumps({"created": list(created.values())}))
+"""
+
+
+@_posix
+def test_a_temporary_file_is_created_no_wider_than_owner_read_write(folder):
+    assert _as_unprivileged(_STAGED, folder) == {"created": [0o600, 0o600]}
+
+
+@_posix
+def test_the_schematic_tools_temporary_file_is_no_wider_than_the_sheet(two_sheets, tools, monkeypatch):
+    from boardproof.toolsets import schematic
+
+    os.chmod(two_sheets, 0o600)
+    seen = []
+    real = schematic._verify_schematic_write
+
+    def spy(path, tmp, *args, **kwargs):
+        seen.append(_mode(tmp))
+        return real(path, tmp, *args, **kwargs)
+
+    monkeypatch.setattr(schematic, "_verify_schematic_write", spy)
+    old = os.umask(0o022)
+    try:
+        result = tools["add_labels"](str(two_sheets), [{"kind": "label", "text": "SPARE", "x": 50.8, "y": 50.8}])
+    finally:
+        os.umask(old)
+    assert result["status"] == "ok", result
+    assert seen == [0o600] and _mode(two_sheets) == 0o600
+
+
+def test_storing_the_fill_of_a_read_only_board_answers_file_read_only(tmp_path, monkeypatch):
+    from boardproof import pour_step
+    from boardproof import zone_refill
+
+    board = tmp_path / "b.kicad_pcb"
+    write_layer.save(write_layer.parse_string(_EMPTY_BOARD), board)
+    before = board.read_bytes()
+    # no zone and no kicad-cli needed: the steps before the save are not under test
+    monkeypatch.setattr(zone_refill, "_zone_uuids", lambda tree: ["z"])
+    monkeypatch.setattr(zone_refill, "_write", lambda src, dest, fill: board)
+    monkeypatch.setattr(zone_refill, "_verify", lambda *a: {"zones": {}})
+    deny(monkeypatch, board)
+    result = pour_step.store_refilled_fill(board, fill=lambda p: None)
+    assert (result["ok"], result["code"]) == (False, "file_read_only"), result
+    assert board.read_bytes() == before
+
+
+def test_fix_annotation_checks_every_sheet_when_the_library_has_no_plan_step(two_phases, tools, monkeypatch):
+    from kicad_tools.cli import sch_fix_annotation as module
+
+    root, sub = two_phases
+    monkeypatch.delattr(module, "_apply_plan_to_texts")
+    deny(monkeypatch, sub)
+    before = touched(root.parent)
+    _refused(tools["fix_annotation"](str(root)), sub.name)
+    assert touched(root.parent) == before
