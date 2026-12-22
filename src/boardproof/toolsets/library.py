@@ -885,8 +885,9 @@ def build(mcp: MCPServer) -> list[str]:
         attribute (smd/through_hole) is declared, and a courtyard outline
         (F.CrtYd/B.CrtYd) and fab-layer outline (F.Fab/B.Fab) both exist, and the courtyard
         encloses every pad (courtyard_encloses_pads, an error: measured from the raw pad
-        (at)/(size) and the courtyard items, a custom pad also by its primitives; a pad that
-        cannot be measured fails the check, never passes it; "courtyard" in the result holds the
+        (at)/(size), drill offset and trapezoid delta and the courtyard items, a custom pad also
+        by its primitives; a pad that cannot be measured (a padstack, an unknown token) fails the
+        check, never passes it; "courtyard" in the result holds the
         boxes and the uncovered pad numbers, or "unmeasurable" with the reason).
         NOT checked: pad sizing/spacing against IPC-7351 tables, silkscreen
         clearance (see check_footprint_silk), 3D model association, naming-convention rules, and
@@ -1104,8 +1105,9 @@ def build(mcp: MCPServer) -> list[str]:
             "board) whose courtyard does not enclose every pad: each entry names the footprint, the uncovered pad "
             "numbers, the courtyard box, the pads' box and the box a new adoption would set (pads plus 0.25 mm). "
             "Such a footprint packs and aligns too tightly and gives shorting items or solder-mask bridges in DRC "
-            "with no courtyard overlap. Refuses a library_dir that is absolute or holds '..'. An unreadable footprint makes the "
-            "status incomplete (listed under unreadable). Writes nothing; propose_courtyard_rewrite fixes the ones it lists."
+            "with no courtyard overlap. Refuses a library_dir that is absolute or holds '..'. An unreadable footprint, or one with a pad "
+            "whose copper cannot be measured (a padstack, an unknown token), makes the status incomplete (listed under "
+            "unreadable, never as enclosed). Writes nothing; propose_courtyard_rewrite fixes the ones it lists."
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
@@ -1124,9 +1126,9 @@ def build(mcp: MCPServer) -> list[str]:
             "rewritable and rewrite_blocker are taken from the plan propose_courtyard_rewrite itself makes, reading the library "
             "at library_dir beside the board: rewritable is true when that tool would take the footprint, otherwise "
             "rewrite_blocker is its reason (not in the library, library footprint already encloses its pads, a copy on the "
-            "back side or in a group, a copy under another library prefix); a footprint of another library must be adopted "
+            "back side, in a group or with a courtyard that cannot be measured, a copy under another library prefix); a footprint of another library must be adopted "
             "first with propose_adopt_parts. A footprint that cannot be "
-            "measured (a pad without size, for example) is listed under unmeasured and makes the status incomplete. "
+            "measured (a pad without size, a padstack or an unknown token, for example) is listed under unmeasured and makes the status incomplete. "
             "duplicate_references lists a reference used twice. Writes nothing."
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
@@ -1154,8 +1156,7 @@ def build(mcp: MCPServer) -> list[str]:
             "means the new revision WAS written but its copies are not proven fixed: short_copies lists the copies with pads still outside "
             "their courtyard and unmeasured_copies those that could not be measured; do not report these as fixed. After it, "
             "list_adopted_courtyard_errors on the new revision's board lists none of the rewritten footprints (it checks the "
-            "library only; list_board_courtyard_errors checks the placed copies, but from the file text and without drill offset, "
-            "rect_delta or the other unproven forms, so a copy listed here may be missing from it). The revision_token is single use and is refused if the "
+            "library only; list_board_courtyard_errors checks the placed copies, but from the file text, not as KiCad re-saves it). The revision_token is single use and is refused if the "
             "project changed since the proposal. " + write_layer.LOCK_SENTENCE
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},

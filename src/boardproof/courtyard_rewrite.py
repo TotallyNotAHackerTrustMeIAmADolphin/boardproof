@@ -10,9 +10,9 @@ board-absolute, so a copy's box comes from the library footprint, never from the
 A footprint is refused (listed, nothing written for it) when it is not in the library, its courtyard already
 encloses every pad, it cannot be measured, or a placed copy sits on the back side (a flipped copy stores mirrored
 graphics; that case is not proven, so it is refused whole), or a library pad has a form the measurement is not
-proven to read (``_unread_pad_form``, a list of the accepted forms), or the pad box, courtyard box or uncovered
-pads differ between the library file's text and KiCad's re-save of it (a repeated token that changes none of
-these is not refused). The new revision is built through
+proven to read (``footprint_courtyard.UnmeasuredPads``: that module holds the list of the accepted forms), or the pad box, courtyard box or uncovered
+pads differ between the library file's text and KiCad's re-save of it (a repeated token elsewhere that changes none of
+these is not refused; a repeated size, drill or other shape token of a pad is an unproven form). The new revision is built through
 ``checkpoint.build_revision``; the self-check reloads the saved files and demands that the library footprints and
 the copies changed only in their courtyard items, that every other node and file is unchanged, and that each
 rewritten footprint now encloses its pads (``list_adopted``'s own check) and each copy's courtyard encloses the
@@ -52,9 +52,9 @@ REWRITE_SENTENCE = (
     "(never smaller than the old one) and every placed copy on the board gets the same box in its own courtyard, "
     "without moving: position, rotation, pads and every other node stay as they are. Only copies linked as "
     "project_parts:<name> are rewritten. A footprint that is not in the library, already encloses its pads, cannot be measured, "
-    "has a copy on the back side or in a group, or has a copy under another library prefix is refused and listed "
-    "with the reason, as is one with a pad form the measurement does not prove (for example a drill offset, a trapezoid "
-    "delta, a padstack, an arc in a custom polygon or a round pad with unequal sizes), and one whose pad box, courtyard "
+    "has a copy on the back side, in a group or with a courtyard that cannot be measured, or has a copy under another library prefix is refused and listed "
+    "with the reason, as is one with a pad form the measurement does not prove (a padstack, an unknown or repeated token, an arc KiCad draws otherwise than written), "
+    "and one whose pad box, courtyard "
     "box or uncovered pads differ between the file text and KiCad's re-save of it. "
     "The confirm reloads the written files, checks that nothing but the courtyards changed and that every rewritten "
     "library footprint now encloses its pads. It then measures each placed copy against that copy's own pads, as KiCad "
@@ -91,57 +91,6 @@ def _stripped(node: Any) -> str:
     drop = {id(n) for n in footprint_courtyard._crtyd_items(node)}
     copy = write_layer.SExp.list(node.name, *[c for c in node.children if id(c) not in drop])
     return write_layer.serialise(copy, compact=True)
-
-
-# What KiCad writes and ``footprint_courtyard`` measures. A list of the proven forms, never of the bad ones. It is
-# applied to KiCad's own re-save (``_library_as_kicad_reads``, ``_board_as_kicad_reads``), never to the file's text.
-_PAD_TOKENS = frozenset((
-    "at size drill property layers remove_unused_layers keep_end_layers zone_layer_connections roundrect_rratio chamfer_ratio "
-    "chamfer rect_delta net pinfunction pintype die_length die_delay solder_mask_margin solder_paste_margin "
-    "solder_paste_margin_ratio clearance zone_connect thermal_width thermal_bridge_width thermal_bridge_angle thermal_gap "
-    "options primitives teardrops tenting covering plugging filling capping front_post_machining back_post_machining "
-    "backdrill tertiary_drill uuid locked"
-).split())
-_PAD_SHAPES = frozenset(("rect", "oval", "roundrect", "trapezoid", "circle", "custom"))
-_PRIMITIVES = frozenset(("gr_line", "gr_rect", "gr_circle", "gr_arc", "gr_poly", "gr_curve", "gr_bezier"))
-_PRIMITIVE_TOKENS = frozenset(("start", "end", "center", "mid", "pts", "width", "fill"))
-
-
-def _unread_form(pad: Any) -> str | None:
-    """The first form of this pad whose copper ``footprint_courtyard`` is not proven to measure, or None."""
-    if unknown := sorted({c.name for c in pad.children if not c.is_atom} - _PAD_TOKENS):
-        return f"a {unknown[0]}"
-    atoms = [str(c.value) for c in pad.children if c.is_atom]
-    shape = atoms[2] if len(atoms) > 2 else ""
-    if shape not in _PAD_SHAPES:
-        return f"shape {shape!r}"
-    drill, delta, options = pad.find("drill"), pad.find("rect_delta"), pad.find("options")
-    offset = None if drill is None else drill.find("offset")
-    if offset is not None and any(float(v) != 0 for v in offset.values):
-        return "a drill offset"
-    if delta is not None and any(float(v) != 0 for v in delta.values):
-        return "a rect_delta"
-    anchor = None if options is None else options.find("anchor")
-    round_part = shape == "circle" or (shape == "custom" and (anchor is None or anchor.get_string(0) != "rect"))
-    size = pad.find("size")
-    if round_part and size is not None and len(size.values) > 1 and float(size.values[0]) != float(size.values[1]):
-        return "a round shape with unequal sizes"  # KiCad draws the diameter size x
-    primitives = pad.find("primitives")
-    for prim in [] if primitives is None or shape != "custom" else [c for c in primitives.children if not c.is_atom]:
-        if prim.name not in _PRIMITIVES or {c.name for c in prim.children if not c.is_atom} - _PRIMITIVE_TOKENS:
-            return f"a custom primitive {prim.name} with an unproven form"
-        pts = prim.find("pts")
-        if pts is not None and any(c.is_atom or c.name != "xy" for c in pts.children):
-            return "a custom polygon with a part that is not a point (an arc)"
-    return None
-
-
-def _unread_pad_form(node: Any) -> str | None:
-    """Why a footprint's pads cannot be proven measured from ``(at)``/``(size)``/primitives, or None."""
-    for pad in node.find_all("pad"):
-        if what := _unread_form(pad):
-            return f"pad {pad.get_string(0) or '(unnumbered)'} has {what}: its copper is not measured"
-    return None
 
 
 def _library_as_kicad_reads(file: Path) -> Any:
@@ -225,15 +174,16 @@ def _plan(pcb: Path, names: list[str], library_name: str, library_dir: str, marg
         try:
             text_fit = footprint_courtyard.check(write_layer.load(file), margin)
             read = _library_as_kicad_reads(file)
-            unread = _unread_pad_form(read)
             fit = footprint_courtyard.check(read, margin)
-            if not unread and not _read_the_same(text_fit, fit):
-                unread = "KiCad reads it differently from its text: the pad box, courtyard box or uncovered pads of the two differ"
+        except footprint_courtyard.UnmeasuredPads as exc:  # the footprint's own form, not a failed tool: no measurement_failed
+            refused.append({"footprint": name, "reason": f"the footprint cannot be measured: {exc}"})
+            continue
         except Exception as exc:  # noqa: BLE001 - unmeasurable is refused, never counted clean
             refused.append({"footprint": name, "reason": f"the footprint cannot be measured: {exc}", "measurement_failed": True})
             continue
-        if unread:
-            refused.append({"footprint": name, "reason": f"the footprint cannot be measured: {unread}"})
+        if not _read_the_same(text_fit, fit):
+            refused.append({"footprint": name, "reason": "the footprint cannot be measured: KiCad reads it differently from its text: "
+                                                         "the pad box, courtyard box or uncovered pads of the two differ"})
             continue
         if fit["encloses"]:
             refused.append({"footprint": name, "reason": "its courtyard already encloses every pad: nothing to rewrite"})
@@ -247,6 +197,15 @@ def _plan(pcb: Path, names: list[str], library_name: str, library_dir: str, marg
         flipped = [_reference(c) or "(no reference)" for c in copies if (c.find("layer").get_string(0) if c.find("layer") else None) != "F.Cu"]
         if flipped:
             refused.append({"footprint": name, "reason": f"placed copy {', '.join(flipped)} is not on the front side (F.Cu): a flipped copy is not rewritten"})
+            continue
+        unread = []
+        for c in copies:  # the rewrite joins the new box with each copy's own courtyard
+            try:
+                footprint_courtyard._courtyard(c)
+            except Exception as exc:  # noqa: BLE001 - unmeasurable is refused
+                unread.append(f"{_reference(c) or '(no reference)'} ({exc})")
+        if unread:
+            refused.append({"footprint": name, "reason": f"the courtyard of placed copy {', '.join(unread)} cannot be measured: it is not rewritten"})
             continue
         in_group = [_reference(c) or "(no reference)" for c in copies if _uuid(c) in grouped or (c.find("uuid") is not None and str(c.find("uuid").values[0]) in grouped)]
         if in_group:
@@ -350,10 +309,7 @@ def _measure_copy(node: Any, read: Any, why_unread: str, short: list[dict], unme
         if read is None:
             reason, fit = why_unread, None
         else:
-            at = read.find("at")
-            turn = float(at.values[2]) if len(at.values) > 2 else 0.0  # a placed pad angle is board-absolute
-            reason = _unread_pad_form(read)
-            fit = None if reason else footprint_courtyard.check(read, rotation=turn)
+            reason, fit = None, footprint_courtyard.check(read, placed=True)
     except Exception as exc:  # noqa: BLE001 - unmeasurable is listed, never counted enclosed
         reason, fit = str(exc), None
     if fit is None:
