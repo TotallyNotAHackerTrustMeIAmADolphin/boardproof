@@ -18,7 +18,7 @@ Work is split into small tickets, each with a written acceptance list. Every cha
 
 ```
 python -m venv .venv
-.venv/Scripts/pip install -e ".[dev,krt]"
+.venv/Scripts/pip install -e ".[dev,krt,copilot]"
 python -m pytest -m "not network"
 ```
 

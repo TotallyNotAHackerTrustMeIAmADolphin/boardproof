@@ -59,7 +59,7 @@ Already cloned without them? `git submodule update --init --depth 1` fetches the
 
 ```
 python -m venv .venv
-.venv/Scripts/pip install -e ".[dev,krt]"
+.venv/Scripts/pip install -e ".[dev,krt,copilot]"
 ```
 
 easyeda2kicad (AGPL-3.0) is a core dependency, installed with the package and used as a subprocess only, never imported. Extras: `dev` (pytest, ruff), `krt` (the runtime dependencies of KiCadRoutingTools: numpy, scipy, shapely, Pillow), `copilot` (kicad-python, for the live-IPC adapter).
