@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import importlib.util
 import re
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -83,8 +84,12 @@ def fetch_part_assets(lcsc_id: str, output_dir: str | Path, *, overwrite: bool =
     if overwrite:
         cmd.append("--overwrite")
 
+    # A piped Python child writes the locale codec (cp1252 on a German Windows): make it write UTF-8 (issue 500).
+    env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=60)
+        proc = subprocess.run(
+            cmd, capture_output=True, encoding="utf-8", errors="replace", env=env, check=False, timeout=60
+        )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return {"status": "error", "lcsc_id": lcsc_id, "reason": f"failed to run easyeda2kicad: {exc}"}
 

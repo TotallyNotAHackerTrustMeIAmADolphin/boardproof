@@ -73,7 +73,7 @@ def test_render_runs_in_the_child_not_in_the_server_process(tmp_path, monkeypatc
     monkeypatch.setattr(png_render.subprocess, "run", spy)
     result = _run(tmp_path)
     assert result["pin_numbering"]["page_images"]
-    assert len(cmds) == 1 and cmds[0][1] == "-I" and cmds[0][2] == str(png_render._CROP_WORKER)
+    assert len(cmds) == 1 and cmds[0][1:5] == ["-I", "-X", "utf8", str(png_render._CROP_WORKER)]
 
 
 def test_worker_that_dies_with_a_fault_code_is_a_structured_incomplete_result(tmp_path, monkeypatch):

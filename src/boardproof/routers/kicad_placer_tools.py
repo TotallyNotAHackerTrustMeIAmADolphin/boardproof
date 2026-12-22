@@ -62,9 +62,10 @@ def _kill_tree(proc: subprocess.Popen) -> None:
 
 def _run_process(args: list[str], *, cwd: str, env: dict[str, str], timeout: float) -> subprocess.CompletedProcess:
     """The one place a child process starts (tests replace it). On a timeout the whole process tree is killed."""
-    group = {"start_new_session": True} if os.name != "nt" else {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    # An own process group either way, spelled out: ** would hide keywords from the decoding guard (issue 500).
     with subprocess.Popen(args, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                          encoding="utf-8", errors="replace", **group) as proc:
+                          encoding="utf-8", errors="replace", start_new_session=os.name != "nt",
+                          creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0) as proc:
         try:
             out, err = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:

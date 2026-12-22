@@ -505,7 +505,7 @@ def test_no_entry_point_changes_anything_on_disk(tmp_path, me, no_destruction, c
     assert [entry["lock_file"] for entry in locks] == [str(lock)]
 
 
-ALLOWED_IMPORTS = {"__future__", "csv", "getpass", "io", "json", "os", "re", "socket", "subprocess", "pathlib", "typing"}
+ALLOWED_IMPORTS = {"__future__", "csv", "getpass", "json", "os", "re", "socket", "subprocess", "pathlib", "typing"}
 ALLOWED_FROM = {"__future__": {"annotations"}, "pathlib": {"Path"}, "typing": {"Any", "Callable", "Iterable"}}
 FORBIDDEN_NAMES = {
     # removing, renaming, writing, creating, changing files
@@ -538,7 +538,7 @@ MODULE_ATTRIBUTES = {
     "socket": {"gethostname"},
     "subprocess": {"run", "SubprocessError"},
 }
-SUBPROCESS_RUN_KEYWORDS = {"capture_output", "text", "errors", "timeout", "creationflags"}
+SUBPROCESS_RUN_KEYWORDS = {"capture_output", "timeout", "creationflags"}  # bytes only (issue 500)
 SHELL_METACHARACTERS = set("&|;<>^`$%\n\r")
 ALLOWED_PROGRAMS = {"tasklist", "ps"}
 
@@ -665,8 +665,7 @@ def test_the_ban_catches_each_known_way_round_it(snippet):
 
 def test_the_ban_accepts_the_process_list_call_the_module_needs():
     ok = (
-        "subprocess.run(['tasklist', '/FO', 'CSV', '/NH'], capture_output=True, text=True, "
-        "errors='backslashreplace', timeout=15, creationflags=1)"
+        "subprocess.run(['tasklist', '/FO', 'CSV', '/NH'], capture_output=True, timeout=15, creationflags=1)"
     )
     assert module_violations(ok) == []
 
@@ -883,7 +882,7 @@ def test_a_process_list_that_cannot_run_is_unknown(monkeypatch, windows, failure
 @pytest.mark.parametrize("windows", [True, False], ids=["tasklist", "ps"])
 def test_a_process_list_that_exits_non_zero_is_unknown(monkeypatch, windows):
     def run(argv, **kwargs):
-        return subprocess.CompletedProcess(argv, 1, stdout='"pcbnew.exe","1"\n', stderr="boom")
+        return subprocess.CompletedProcess(argv, 1, stdout=b'"pcbnew.exe","1"\n', stderr=b"boom")
 
     monkeypatch.setattr(kicad_lock.subprocess, "run", run)
     assert kicad_lock.kicad_processes_running(windows=windows) is None
@@ -903,7 +902,7 @@ def test_a_process_list_that_runs_is_parsed(monkeypatch, windows, stdout, expect
 
     def run(argv, **kwargs):
         seen["argv"], seen["kwargs"] = argv, kwargs
-        return subprocess.CompletedProcess(argv, 0, stdout=stdout, stderr="")
+        return subprocess.CompletedProcess(argv, 0, stdout=stdout.encode("ascii"), stderr=b"")
 
     monkeypatch.setattr(kicad_lock.subprocess, "run", run)
     assert kicad_lock.kicad_processes_running(windows=windows) == expected

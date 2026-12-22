@@ -259,11 +259,12 @@ def find_kicad_gui_processes() -> list[dict]:
             proc = subprocess.run(
                 ["tasklist", "/FO", "CSV", "/NH"],
                 capture_output=True,
-                text=True,
                 check=False,
                 timeout=15,
             )
-            for line in proc.stdout.splitlines():
+            # Bytes: tasklist prints in the OEM codepage; image names and PIDs that matter are ASCII.
+            for raw in proc.stdout.splitlines():
+                line = raw.decode("ascii", "replace")
                 parts = [p.strip('"') for p in line.split('","')]
                 if not parts:
                     continue
@@ -272,9 +273,12 @@ def find_kicad_gui_processes() -> list[dict]:
                     found.append({"name": image, "pid": parts[1] if len(parts) > 1 else None})
         else:  # pragma: no cover - not exercised on the dev machine
             proc = subprocess.run(
-                ["pgrep", "-a", "kicad"], capture_output=True, text=True, check=False, timeout=15
+                ["pgrep", "-a", "kicad"], capture_output=True, encoding="utf-8", errors="replace",
+                check=False, timeout=15,
             )
-            for line in proc.stdout.splitlines():
+            for line in proc.stdout.split("\n"):  # not splitlines: a path may hold U+2028
+                if not line:
+                    continue
                 pid, _, cmd = line.partition(" ")
                 found.append({"name": cmd or "kicad", "pid": pid})
     except (OSError, subprocess.SubprocessError):  # pragma: no cover - defensive

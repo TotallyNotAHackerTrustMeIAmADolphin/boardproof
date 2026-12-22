@@ -150,7 +150,8 @@ def _error(reason: str) -> dict:
 def _git_text(path: Path, revision: str) -> tuple[str | None, str, str | None]:
     """``(text, source, problem)`` of ``path`` at ``revision``; problem is a refusal when it starts with 'refused:'."""
     top = subprocess.run(
-        ["git", "-C", str(path.parent), "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=60
+        ["git", "-C", str(path.parent), "rev-parse", "--show-toplevel"], capture_output=True,
+        encoding="utf-8", errors="surrogateescape", timeout=60,  # git writes UTF-8; a path is kept byte for byte
     )
     if top.returncode != 0:
         return None, "", "refused: the file is not inside a git repository"

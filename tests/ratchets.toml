@@ -3090,3 +3090,24 @@ kind = "write_text"
 count = 1
 use = "fixture"
 note = "Issue 539: a test-local .kicad_dru under tmp_path (the tolerated exception of P2) with a layer-limited track_width rule. The write layer has no .kicad_dru kind."
+
+[[test_kicad_fault_call]]
+file = "test_repo_state.py"
+function = "_commit_no_text_footprint"
+kind = "write_unchecked"
+code = '''faults.write_unchecked(SExp(name='footprint'), footprint)'''
+note = "Issue 500 B4: a one-node .kicad_mod under tmp_path to commit; only its bytes matter, KiCad never reads it."
+
+[[test_kicad_fault_call]]
+file = "test_repo_state.py"
+function = "_commit_no_text_footprint"
+kind = "rewrite_bytes"
+code = '''faults.rewrite_bytes(footprint, lambda data: data.replace(b'\r\n', b'\n'))'''
+note = "Issue 500 B4: the committed blob has LF endings on Windows too, so the later CRLF rewrite changes its bytes."
+
+[[test_kicad_fault_call]]
+file = "test_repo_state.py"
+function = "_to_crlf"
+kind = "rewrite_bytes"
+code = '''faults.rewrite_bytes(path, lambda data: data.replace(b'\n', b'\r\n'))'''
+note = "Issue 500 B4: converts line endings, the change the official-or-dirty check must see in a -text file."

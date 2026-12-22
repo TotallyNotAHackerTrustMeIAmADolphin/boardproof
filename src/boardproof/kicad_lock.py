@@ -58,13 +58,12 @@ liveness. A process list that cannot be read is "unknown", never "none".
 This module only reads. It never creates, changes or deletes a lock file.
 ``tests/test_kicad_lock.py`` holds it to that with an AST allowlist (every
 module attribute it may touch is listed; ``subprocess.run`` only with a
-literal tasklist/ps argv and five known keywords) and a disk check.
+literal tasklist/ps argv and three known keywords) and a disk check.
 """
 from __future__ import annotations
 
 import csv
 import getpass
-import io
 import json
 import os
 import re
@@ -284,8 +283,6 @@ def kicad_processes_running(*, windows: bool | None = None) -> list[str] | None:
             done = subprocess.run(
                 ["tasklist", "/FO", "CSV", "/NH"],
                 capture_output=True,
-                text=True,
-                errors="backslashreplace",
                 timeout=PROCESS_LIST_TIMEOUT_S,
                 creationflags=_CREATE_NO_WINDOW,
             )
@@ -293,18 +290,20 @@ def kicad_processes_running(*, windows: bool | None = None) -> list[str] | None:
             done = subprocess.run(
                 ["ps", "-A", "-o", "comm="],
                 capture_output=True,
-                text=True,
-                errors="backslashreplace",
                 timeout=PROCESS_LIST_TIMEOUT_S,
             )
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
     if done.returncode != 0:
         return None
+    # Read as bytes: tasklist prints in the OEM codepage, and only the ASCII KiCad names matter.
+    # Split the bytes, at newlines only, before decoding; a byte above ASCII then becomes a lone
+    # surrogate, which is neither a blank nor a line break, so it cannot turn a name into another (issue 500).
+    lines = [line.strip().decode("ascii", "surrogateescape") for line in done.stdout.splitlines()]
     if windows:
-        names = [row[0] for row in csv.reader(io.StringIO(done.stdout)) if row]
+        names = [row[0] for row in csv.reader(lines) if row]
     else:
-        names = [line.strip() for line in done.stdout.splitlines() if line.strip()]
+        names = [line for line in lines if line]
     return kicad_programs_in(names)
 
 

@@ -21,6 +21,8 @@ from pathlib import Path
 PNG_TIMEOUT_SECONDS = 120
 _WORKER = Path(__file__).with_name("_png_worker.py")
 _CROP_WORKER = Path(__file__).with_name("_png_crop_worker.py")
+# Isolated, and UTF-8 mode so that the child writes what ``_run_child`` decodes: ``-I`` ignores PYTHONUTF8 (issue 500).
+_CHILD_FLAGS = ("-I", "-X", "utf8")
 _PNG_IEND = bytes.fromhex("0000000049454e44ae426082")  # last chunk of every whole PNG
 # One lock for every PDFium user in the process (also sourcing/datasheet.py's to_image).
 PDFIUM_LOCK = threading.Lock()
@@ -33,7 +35,9 @@ class PngRenderError(RuntimeError):
 def _run_child(cmd: list[str]) -> tuple[str, str | None]:
     """Run one worker under the timeout; return ``(stdout, None)`` or ``("", fault reason)``."""
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=PNG_TIMEOUT_SECONDS)
+        proc = subprocess.run(
+            cmd, capture_output=True, encoding="utf-8", errors="replace", check=False, timeout=PNG_TIMEOUT_SECONDS
+        )
     except subprocess.TimeoutExpired:
         return "", f"PNG renderer timed out after {PNG_TIMEOUT_SECONDS}s"
     except OSError as exc:
@@ -48,7 +52,7 @@ def render_pdf_pages(pdf: str | Path, output_dir: str | Path, stem: str, dpi: in
     """Render every page of ``pdf`` to ``<output_dir>/<stem>-page<N>.png``; return the paths."""
     output_dir = Path(output_dir)
     with PDFIUM_LOCK, tempfile.TemporaryDirectory(prefix="png_render_") as tmp:
-        cmd = [sys.executable, "-I", str(_WORKER), str(pdf), tmp, stem, str(int(dpi))]
+        cmd = [sys.executable, *_CHILD_FLAGS, str(_WORKER), str(pdf), tmp, stem, str(int(dpi))]
         stdout, fault = _run_child(cmd)
         if fault is not None:
             raise PngRenderError(fault)
@@ -98,7 +102,7 @@ def render_pdf_regions(
         return out
     with PDFIUM_LOCK, tempfile.TemporaryDirectory(prefix="png_render_") as tmp:
         payload = json.dumps([[p, list(b) if b is not None else None] for p, b in regions])
-        cmd = [sys.executable, "-I", str(_CROP_WORKER), str(pdf), tmp, str(int(dpi)), payload]
+        cmd = [sys.executable, *_CHILD_FLAGS, str(_CROP_WORKER), str(pdf), tmp, str(int(dpi)), payload]
         child_errors: dict[str, str] = {}
         fault: str | None = None
         stdout, fault = _run_child(cmd)

@@ -28,6 +28,7 @@ import os
 import shutil
 import stat
 import subprocess
+import tempfile
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -227,31 +228,112 @@ def _read_lines(path: Path) -> list[dict]:
     return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x]
 
 
+def _git_bytes(cwd: Path, env: dict[str, str], *args: str) -> bytes:
+    """git's output. A failure, or anything on stderr (git exits 0 for a directory it could not
+    open), leaves the answer unproven. Off Windows a repository's ``core.ignoreCase`` is
+    overridden, so it cannot widen what the committed ``.gitignore`` ignores."""
+    exact_case = () if os.name == "nt" else ("-c", "core.ignoreCase=false")
+    done = subprocess.run(
+        ["git", "--no-replace-objects", *exact_case, *args],
+        cwd=cwd, env=env, capture_output=True, timeout=60, check=True,
+    )
+    if done.stderr.strip():
+        raise ValueError(f"git {args[0]} warned")
+    return done.stdout
+
+
+def _is_blob(path: Path, mode: str, sha: str, submodule: bool) -> bool:
+    """Whether the file on disk is the blob ``sha``. A text file may differ in one way only: CRLF
+    line endings where the blob has LF (a Windows checkout). A ``*.kicad_*`` file has no such
+    allowance: ``.gitattributes`` marks it ``-text``, so every checkout keeps its committed
+    bytes. Those attributes do not reach into a submodule, where a Windows checkout may still
+    convert it. Files marked ``eol=lf`` (``*.sh``, the git hooks) keep the allowance."""
+    def blob_id(data: bytes) -> str:
+        algorithm = "sha1" if len(sha) == 40 else "sha256"
+        return hashlib.new(algorithm, b"blob %d\0" % len(data) + data).hexdigest()
+
+    if mode == "120000":  # a symlink, or the plain file a checkout without symlinks writes
+        return blob_id(os.fsencode(os.readlink(path)) if path.is_symlink() else path.read_bytes()) == sha
+    if mode not in ("100644", "100755") or path.is_symlink() or not path.is_file():
+        return False
+    if os.name != "nt" and bool(path.stat().st_mode & 0o100) != (mode == "100755"):
+        return False
+    data = path.read_bytes()
+    if blob_id(data) == sha:
+        return True
+    if ".kicad_" in path.name.lower() and not (submodule and os.name == "nt"):
+        return False
+    return b"\0" not in data and blob_id(data.replace(b"\r\n", b"\n")) == sha
+
+
+def _differs_from_head(
+    top: Path, commit: str, env: dict[str, str], index: Path, runs: str | None, submodule: bool = False
+) -> bool:
+    """Whether the files under ``top`` differ from the tree of ``commit``, submodules included.
+
+    Every file of the tree is hashed from disk, so the index, its flags and the stat cache play no
+    part. Untracked files are listed against ``index``, which does not exist (an empty index), and
+    only the committed top-level ``.gitignore`` ignores any: user excludes and uncommitted ignore
+    files cannot hide one. ``runs`` leaves out untracked files only."""
+    entries: dict[str, tuple[str, str]] = {}
+    for record in _git_bytes(top, env, "ls-tree", "-r", "-z", "--full-tree", commit).split(b"\0"):
+        if record:
+            meta, name = record.split(b"\t", 1)
+            mode, _kind, sha = meta.decode("ascii").split()
+            entries[os.fsdecode(name)] = (mode, sha)
+    for name, (mode, sha) in entries.items():
+        path = top / name
+        if mode != "160000":
+            if not _is_blob(path, mode, sha, submodule):
+                return True
+            continue
+        if path.is_symlink() or not path.is_dir():
+            return True
+        if not any(path.iterdir()):
+            continue  # a submodule that was never checked out holds nothing that could differ
+        inner = Path(os.fsdecode(_git_bytes(path, env, "rev-parse", "--show-toplevel").rstrip(b"\r\n")))
+        head = _git_bytes(path, env, "rev-parse", "--verify", "HEAD").strip().decode("ascii")
+        if inner.resolve() != path.resolve() or head != sha or _differs_from_head(path, sha, env, index, None, True):
+            return True
+    args = ["ls-files", "--others", "-z"]
+    if ".gitignore" in entries:  # its content was proven above
+        args.append(f"--exclude-from={top / '.gitignore'}")
+    for raw in _git_bytes(top, {**env, "GIT_INDEX_FILE": str(index)}, *args).split(b"\0"):
+        name = os.fsdecode(raw).rstrip("/")
+        if name and name not in entries and not (runs and name.startswith(runs + "/")):
+            return True
+    return False
+
+
 def _git_repo_state(repo_dir: Path | None = None, exclude: Path | None = None) -> dict:
     """Commit and dirty flag for the WHOLE repository (its top level, not just the package
-    directory ``repo_dir`` lives in). ``exclude`` (the runs root) is left out of the dirty
-    check, so the runner's own manifests, frozen copies and prepared inputs never make it
-    dirty. A repository that cannot be queried reads as dirty."""
+    directory ``repo_dir`` lives in). Untracked files under ``exclude`` (the runs root) are left
+    out, so the runner's own manifests, frozen copies and prepared inputs never make it dirty.
+
+    The tree reads as clean only when that is proven: its files are the files of ``HEAD``
+    (:func:`_differs_from_head`), not merely unreported by ``git status``. git runs without any
+    ``GIT_*`` variable, which could point it at another repository or index. Anything that
+    fails or cannot be read gives no commit and reads as dirty. git's output is read as bytes,
+    so no codec can fail and a path keeps its bytes (issue 500)."""
     cwd = Path(repo_dir) if repo_dir else Path(__file__).resolve().parent
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
     try:
-        top = Path(subprocess.run(
-            ["git", "rev-parse", "--show-toplevel"], cwd=cwd, capture_output=True, text=True,
-            timeout=30, check=True,
-        ).stdout.strip())
-        commit = subprocess.run(
-            ["git", "rev-parse", "HEAD"], cwd=top, capture_output=True, text=True, timeout=30
-        ).stdout.strip()
-        args = ["git", "status", "--porcelain", "--", ":/"]
+        top = Path(os.fsdecode(_git_bytes(cwd, env, "rev-parse", "--show-toplevel").rstrip(b"\r\n")))
+        cwd.resolve().relative_to(top.resolve())  # the tree that is checked holds the code
+        commit = _git_bytes(cwd, env, "rev-parse", "--verify", "HEAD").strip().decode("ascii")
+        if len(commit) not in (40, 64):
+            raise ValueError("git printed no commit")
+        runs = None
         if exclude is not None:
             try:
-                rel = Path(os.path.abspath(exclude)).relative_to(top.resolve()).as_posix()
-                args.append(f":(top,exclude){rel}")
+                runs = Path(os.path.abspath(exclude)).relative_to(top.resolve()).as_posix()
             except ValueError:
                 pass  # runs root outside the repository: nothing to exclude
-        status = subprocess.run(args, cwd=top, capture_output=True, text=True, timeout=30).stdout
-    except (OSError, subprocess.SubprocessError):
+        with tempfile.TemporaryDirectory() as scratch:
+            dirty = _differs_from_head(top, commit, env, Path(scratch) / "index", runs)
+    except (OSError, ValueError, subprocess.SubprocessError):
         return {"commit": None, "dirty": True}
-    return {"commit": commit or None, "dirty": bool(status.strip()) or not commit}
+    return {"commit": commit, "dirty": dirty}
 
 
 def _new_run_dir(runs_root: Path, rung: Any, backend_name: str, now: datetime) -> Path:
