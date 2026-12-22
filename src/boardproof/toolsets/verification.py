@@ -1861,7 +1861,7 @@ def build(mcp: MCPServer) -> list[str]:
         power_out pad (kind power_pin), by a pad of a regulator or driver footprint (driver_part; U/IC/VR/PS/REG by value,
         description or footprint name, listed in driver_parts), or when all its tracks are at or below the Default width while a
         sibling is wider (sibling_width): a net power-like by name, pin or part, with the same whole name except for digits or a
-        phase letter; auto-named nets (Net-(Q1-G)) are never siblings. CSN, with any suffix, counts as a sense name only beside
+        phase letter; auto-named nets (Net-(Q1-G)) are never siblings. CSN, with a suffix starting with _, a digit, + or - (never _EN), counts as a sense name only beside
         the CSP net of the same suffix, else it reads as a chip select. power_nets adds nets,
         ignore_nets drops nets, driver_refs adds parts, patterns {kind: [regex]} replaces the built-in name patterns of those
         kinds (case-insensitive, searched in the last name segment).

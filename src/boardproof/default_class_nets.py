@@ -32,7 +32,7 @@ from boardproof import board_rules, decoupling_check, dru, output_detail, raw_ge
 
 # Order matters: the first role that matches names the net's kind ("VBAT_SNS" is sense, not supply).
 DEFAULT_PATTERNS: dict[str, tuple[str, ...]] = {
-    "sense": (r"SENSE", r"^[IV]SEN", r"(^|_)[IV]?(SNS|SHUNT|KELVIN)([_\d+-]|[PN]?$)", r"(^|_)[IV]?CS_?P(?!_EN(_|$))(?=[_\d+-]|$)"),
+    "sense": (r"SENSE", r"^[IV]SEN", r"(^|_)[IV]?(SNS|SHUNT|KELVIN)([_\d+-]|[PN]?$)", r"(^|_)[IV]?CS_?P(?!_EN(_|$))(?!(?<=^ICSP)_(DAT|DATA|CLK)(_|$))(?=[_\d+-]|$)"),
     "gate_drive": (
         r"GATE(?!WAY)",
         r"(^|_)(GH|GL|HG|LG|HO|LO|HDRV|LDRV|DRVH|DRVL|BST|VBST|BOOTSTRAP)\d*[ABCUVW]?(_|$)",
