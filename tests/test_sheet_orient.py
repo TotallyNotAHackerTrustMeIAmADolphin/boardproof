@@ -55,9 +55,9 @@ def template(tmp_path_factory) -> Path:
     ])["status"] == "ok"
     assert tools["add_junctions"](str(sch), [[50.8, 46.99]])["status"] == "ok"
     assert tools["add_labels"](str(sch), [
-        {"kind": "label", "x": 50.8, "y": 38.1, "text": "TOP", "snap": False},
-        {"kind": "label", "x": 50.8, "y": 71.12, "text": "BOT", "snap": False},
-        {"kind": "label", "x": 101.6, "y": 54.61, "text": "R2B", "snap": False},
+        {"kind": "label", "x": 50.8, "y": 38.1, "text": "TOP", "snap": False, "stub": False},
+        {"kind": "label", "x": 50.8, "y": 71.12, "text": "BOT", "snap": False, "stub": False},
+        {"kind": "label", "x": 101.6, "y": 54.61, "text": "R2B", "snap": False, "stub": False},
     ])["status"] == "ok"
     assert tools["add_no_connects"](str(sch), [{"references": ["R2"], "pins": ["1"]}])["status"] == "ok"
     return sch.parent
@@ -185,8 +185,8 @@ def _wire_up_r3(sheet: Path) -> None:
     tools = _tools()
     assert tools["add_wires"](str(sheet), [{"p1": [152.4, 46.99], "p2": [152.4, 38.1], "route": "direct"},
                                            {"p1": [152.4, 54.61], "p2": [152.4, 63.5], "route": "direct"}])["status"] == "ok"
-    assert tools["add_labels"](str(sheet), [{"kind": "label", "x": 152.4, "y": 38.1, "text": "UP", "snap": False},
-                                            {"kind": "label", "x": 152.4, "y": 63.5, "text": "DN", "snap": False}])["status"] == "ok"
+    assert tools["add_labels"](str(sheet), [{"kind": "label", "x": 152.4, "y": 38.1, "text": "UP", "snap": False, "stub": False},
+                                            {"kind": "label", "x": 152.4, "y": 63.5, "text": "DN", "snap": False, "stub": False}])["status"] == "ok"
 
 
 def test_a_pin_touching_an_unmoved_pin_is_refused_by_the_netlist_comparison(sheet):
@@ -283,7 +283,7 @@ def _wire_at_shared_point(sheet: Path) -> None:
     """A wire with the label MID on the point where R1's pin 2 and R4's pin 1 touch, so both pins get a stub."""
     tools = _tools()
     assert tools["add_wires"](str(sheet), [{"p1": [50.8, 54.61], "p2": [43.18, 54.61], "route": "direct"}])["status"] == "ok"
-    assert tools["add_labels"](str(sheet), [{"kind": "label", "x": 43.18, "y": 54.61, "text": "MID", "snap": False}])["status"] == "ok"
+    assert tools["add_labels"](str(sheet), [{"kind": "label", "x": 43.18, "y": 54.61, "text": "MID", "snap": False, "stub": False}])["status"] == "ok"
 
 
 def _stub_pair(sheet: Path, r1: list, r4: list, *, allow: bool = False, mode: str = "stub"):
@@ -568,8 +568,8 @@ def test_a_mirrored_part_turned_ends_up_where_kicad_reads_its_pins(sheet):
     assert _mirror_items(sheet, [{"references": ["R3"], "axis": "x"}])["ok"] is True
     assert _rotate(sheet, [{"references": ["R3"], "by": 90}])["ok"] is True
     assert (_angle(sheet, "R3"), _mirror(sheet, "R3")) == (270.0, "x")  # a mirrored part's angle runs the other way
-    assert tools["add_labels"](str(sheet), [{"kind": "label", "x": 156.21, "y": 50.8, "text": "P1", "snap": False},
-                                            {"kind": "label", "x": 148.59, "y": 50.8, "text": "P2", "snap": False}])["status"] == "ok"
+    assert tools["add_labels"](str(sheet), [{"kind": "label", "x": 156.21, "y": 50.8, "text": "P1", "snap": False, "stub": False},
+                                            {"kind": "label", "x": 148.59, "y": 50.8, "text": "P2", "snap": False, "stub": False}])["status"] == "ok"
     nets = _nets(sheet)
     assert nets["/P1"] == frozenset({("R3", "1")}) and nets["/P2"] == frozenset({("R3", "2")})
 
@@ -682,7 +682,7 @@ def _r3_wires(sheet: Path, *, toward: bool, extra: str = "") -> None:
     tools = _tools()
     p1, p2 = ([152.4, 30.48], [152.4, 46.99]) if toward else ([152.4, 46.99], [152.4, 30.48])
     assert tools["add_wires"](str(sheet), [{"p1": p1, "p2": p2, "route": "direct"}])["status"] == "ok"
-    assert tools["add_labels"](str(sheet), [{"kind": "label", "x": 152.4, "y": 30.48, "text": "UP", "snap": False}])["status"] == "ok"
+    assert tools["add_labels"](str(sheet), [{"kind": "label", "x": 152.4, "y": 30.48, "text": "UP", "snap": False, "stub": False}])["status"] == "ok"
 
 
 def test_a_wire_drawn_toward_the_pin_follows_it_with_its_last_end(sheet):
@@ -747,7 +747,7 @@ def _crossing_case(sheet: Path, probe: str) -> dict:
     if probe == "pin":  # pin 1 of a new part sits on the point (its pin 2 is off the run)
         assert tools["add_symbols"](str(sheet), [{"lib_id": "Device:R", "x": x, "y": y + 3.81, "ref": "R5", "value": "1k", "snap": False}])["status"] == "ok"
     elif probe == "label":
-        assert tools["add_labels"](str(sheet), [{"kind": "label", "x": x, "y": y, "text": "PROBE", "snap": False}])["status"] == "ok"
+        assert tools["add_labels"](str(sheet), [{"kind": "label", "x": x, "y": y, "text": "PROBE", "snap": False, "stub": False}])["status"] == "ok"
     elif probe == "junction":
         _add_nodes(sheet, [write_layer.SExp.list("junction", write_layer.SExp.list("at", write_layer.number(x), write_layer.number(y)),
                                                  write_layer.SExp.list("diameter", write_layer.number(0)),
@@ -817,12 +817,12 @@ def _land(sheet: Path, kind: str) -> None:
     x, y = 148.59, 50.8
     if kind == "wire_end":
         _add_nodes(sheet, [_wire_node(x, y, x, y - 10.16, "11111111-2222-3333-4444-000000000001")])
-        assert tools["add_labels"](str(sheet), [{"kind": "label", "x": x, "y": y - 10.16, "text": "PW", "snap": False}])["status"] == "ok"
+        assert tools["add_labels"](str(sheet), [{"kind": "label", "x": x, "y": y - 10.16, "text": "PW", "snap": False, "stub": False}])["status"] == "ok"
     elif kind == "mid_wire":
         _add_nodes(sheet, [_wire_node(x, y - 10.16, x, y + 10.16, "11111111-2222-3333-4444-000000000002")])
-        assert tools["add_labels"](str(sheet), [{"kind": "label", "x": x, "y": y - 10.16, "text": "PW", "snap": False}])["status"] == "ok"
+        assert tools["add_labels"](str(sheet), [{"kind": "label", "x": x, "y": y - 10.16, "text": "PW", "snap": False, "stub": False}])["status"] == "ok"
     else:
-        assert tools["add_labels"](str(sheet), [{"kind": "label", "x": x, "y": y, "text": "PL", "snap": False}])["status"] == "ok"
+        assert tools["add_labels"](str(sheet), [{"kind": "label", "x": x, "y": y, "text": "PL", "snap": False, "stub": False}])["status"] == "ok"
 
 
 def _wire_node(x1, y1, x2, y2, uuid):

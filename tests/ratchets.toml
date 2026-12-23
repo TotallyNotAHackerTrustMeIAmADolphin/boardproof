@@ -580,6 +580,13 @@ code = '''shutil.copyfile(board, copy)'''
 note = "Issue 381: copies the board into a new TemporaryDirectory so kicad-cli's PDF export never runs in the project folder; the board is only read, never a target."
 
 [[commit]]
+file = "label_stubs.py"
+function = "_copy_with_sub_sheets"
+kind = "shutil.copyfile"
+code = '''shutil.copyfile(source, copy)'''
+note = "Issue 523: copies the sheet and the sheet files below it into a TemporaryDirectory for the control sheet of add_labels' stub proof; the project is only read (sheet_authoring._copy_project leaves out a sheet above the sheet's own folder)."
+
+[[commit]]
 file = "sheet_authoring.py"
 function = "_copy_project"
 kind = "shutil.copyfile"
@@ -2273,6 +2280,14 @@ count = 1
 use = "stub"
 note = "An existing target holding the bytes b'old' so save_bytes' verify-before-replace is observed; the content is never parsed as KiCad (build ticket 71 test, owner ticket 90)."
 
+
+[[test_kicad_fault_call]]
+file = "test_add_labels_stub.py"
+function = "_broken.corrupted"
+kind = "write_unchecked"
+code = '''_kicad_faults.write_unchecked(root, written)'''
+count = 1
+note = "Issue 523: corrupts the staged temporary sibling (.utf8.tmp) of add_labels between its write and its check; write_layer.save cannot take that name, because KiCad loads a sheet by its extension."
 
 [[test_kicad_fault_call]]
 file = "test_rename_project.py"

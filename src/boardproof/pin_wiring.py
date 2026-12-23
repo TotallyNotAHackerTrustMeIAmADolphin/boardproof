@@ -38,7 +38,7 @@ from boardproof.sheet_authoring import SheetAuthoringError
 GRID = se.GRID
 TOL = se.TOL
 _ENDPOINT_KEYS = {"ref", "reference", "uuid", "pin", "unit"}
-_CONNECTION_KEYS = {"from", "to", "via", "net_label"}
+_CONNECTION_KEYS = {"from", "to", "via", "net_label", "stub"}
 _MAX_BLOCKERS = 5
 PIN_LANDING_TOL = 0.01  # mm: a point this close to a pin was meant for it; it lands exactly on the pin
 
@@ -569,6 +569,8 @@ def connect_pins(path: str, connections: list[dict], root_sch: str | None, *, sn
                  allow_connectivity_change: bool, dry_run: bool) -> dict[str, Any]:
     """Draw the wires of ``connections`` (see the tool text) and check connectivity."""
 
+    from boardproof import label_stubs  # lazy: label_stubs imports this module
+
     def mutate(sheet: se.Sheet, root: SExp) -> se.Outcome:
         _check_args(connections, snap, grid)
         grid_mm = float(grid)
@@ -576,7 +578,7 @@ def connect_pins(path: str, connections: list[dict], root_sch: str | None, *, sn
         for i, item in enumerate(connections):
             where = f"connections[{i}]"
             if not isinstance(item, dict) or set(item) - _CONNECTION_KEYS or "from" not in item or "to" not in item:
-                raise SheetAuthoringError("invalid_spec", f"{where} must be an object with 'from' and 'to' and optionally 'via', 'net_label' (keys {sorted(_CONNECTION_KEYS)})")
+                raise SheetAuthoringError("invalid_spec", f"{where} must be an object with 'from' and 'to' and optionally 'via', 'net_label', 'stub' (keys {sorted(_CONNECTION_KEYS)})")
             start = resolve(sheet, parse_endpoint(item["from"], f"{where}.from"), f"{where}.from")
             end = resolve(sheet, parse_endpoint(item["to"], f"{where}.to"), f"{where}.to")
             text = item.get("net_label")
@@ -584,6 +586,8 @@ def connect_pins(path: str, connections: list[dict], root_sch: str | None, *, sn
                 raise SheetAuthoringError("invalid_spec", f"{where}.net_label must be a non-empty string")
             if text is not None and sheet_authoring.has_label_break(text):
                 raise SheetAuthoringError("invalid_spec", f"{where}.net_label holds a control character, line break, tab, line separator, DEL or Unicode format character")
+            if not isinstance(item.get("stub", True), bool) or ("stub" in item and text is None):
+                raise SheetAuthoringError("invalid_spec", f"{where}.stub must be true or false and goes with net_label")
             if start["id"] == end["id"] and start["unit"] == end["unit"]:
                 raise SheetAuthoringError("invalid_spec", f"{where}: from and to are the same pin {start['id']}")
             if "via" in item:
@@ -591,6 +595,7 @@ def connect_pins(path: str, connections: list[dict], root_sch: str | None, *, sn
             parsed.append((i, item, start, end, text))
         world = World(sheet)
         pins_on_sheet = pin_points(root)
+        part_pins = [p.point for p in label_stubs.read_parts(root)[0]]
         net_of = {node: name for name, nodes in sheet.nets_before().items() for node in nodes}
         outcome = se.Outcome()
         parent: dict[str, str] = {}
@@ -640,6 +645,16 @@ def connect_pins(path: str, connections: list[dict], root_sch: str | None, *, sn
                 if not (on_grid(ep["point"][0], grid_mm) and on_grid(ep["point"][1], grid_mm))]
             if text is not None:
                 spot, angle = _label_spot(drawn, snap, grid_mm)
+                if item.get("stub", True):  # issue 523: at least one grid pitch of wire between the label and any pin
+                    clear = label_stubs.label_spot(
+                        drawn, (spot, angle), part_pins, [(a, b) for _u, a, b in world.wires] + list(zip(drawn, drawn[1:], strict=False)),
+                        [se._at(j)[:2] for j in (*sheet.junctions, *added_junctions)], grid_mm,
+                        label_stubs.crossed_lines(root, drawn, [(a, b) for _u, a, b in world.wires]))
+                    if clear is None:
+                        raise SheetAuthoringError(
+                            "stub_blocked", f"{where}: no free point of the new wire has {label_stubs.MIN_STUB_MM} mm of wire to every pin for the label {text.strip()!r}; "
+                            "nothing was written (a point where the wire crosses another one is not free). Leave net_label out, or pass stub false in this connection to place the label anyway.")
+                    spot, angle = clear
                 node = label_node(text.strip(), spot[0], spot[1], angle)
                 root.children.append(node)
                 outcome.added.add(se._uuid(node))

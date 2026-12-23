@@ -66,7 +66,7 @@ def _stub(sch: Path, tools, ref: str, pin: str, net: str, dx: float, dy: float =
 
 
 def _label(sch: Path, tools, x: float, y: float, text: str, kind: str = "label") -> None:
-    _ok(tools["add_labels"](str(sch), [{"kind": kind, "x": x, "y": y, "text": text, "snap": False}]))
+    _ok(tools["add_labels"](str(sch), [{"kind": kind, "x": x, "y": y, "text": text, "snap": False, **({"stub": False} if kind in ("label", "global", "hier") else {})}]))
 
 
 def _wire(sch: Path, tools, a, b) -> None:

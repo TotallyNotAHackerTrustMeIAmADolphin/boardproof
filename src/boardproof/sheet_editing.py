@@ -659,7 +659,7 @@ def read_nets(tree: sheet_tree.SheetTree, sheet: Path, replacement: SExp | None,
     """kicad-cli's netlist of the project, from a scratch copy of the tree in which ``sheet``
     holds ``replacement`` (when given): net name -> the ``(reference, pin)`` nodes on it,
     unannotated (``?``) references left out. ``capture``, when given, receives the components of
-    the same export under ``"components"`` (``_components_of``)."""
+    the same export under ``"components"`` (``_components_of``) and the class of each net under ``"net_classes"``."""
     with tempfile.TemporaryDirectory(prefix="boardproof-sheet-edit-") as tmp:
         scratch = Path(tmp) / "p"
         root = sheet_authoring._copy_project(tree, [], scratch)
@@ -691,6 +691,22 @@ def _components_of(parsed: SExp) -> list[dict[str, Any]]:
     return out
 
 
+def net_classes_of(parsed: SExp) -> dict[str, str]:
+    """Net name -> its class text (``HV,Default``) in a parsed kicad-cli netlist, "" when a net states none."""
+    out: dict[str, str] = {}
+    for block in parsed.find_children("nets"):
+        for net in block.find_children("net"):
+            stated = net.find_children("class")
+            out[str(net.find("name").children[0].value)] = str(stated[0].children[0].value) if stated and stated[0].children else ""
+    return out
+
+
+def class_changes(before: dict[str, str], after: dict[str, str]) -> list[dict[str, Any]]:
+    """The nets of both netlists whose class differs (a net that is in one only is a difference of the nets themselves)."""
+    return [{"type": "net_class_differs", "net": name, "before": f"class {before[name]}", "after": f"class {after[name]}"}
+            for name in sorted(before.keys() & after.keys()) if before[name] != after[name]]
+
+
 def nets_from(root: Path, capture: dict | None = None) -> dict[str, frozenset]:
     """kicad-cli's netlist of the project whose root sheet is ``root`` (a scratch copy: the CLI
     writes beside it): net name -> the ``(reference, pin)`` nodes on it, unannotated references left out."""
@@ -701,6 +717,7 @@ def nets_from(root: Path, capture: dict | None = None) -> dict[str, frozenset]:
         parsed = write_layer.load(kicad_cli.export_netlist(root, Path(tmp) / "check.net"))
     if capture is not None:
         capture["components"] = _components_of(parsed)
+        capture["net_classes"] = net_classes_of(parsed)
     nets: dict[str, frozenset] = {}
     for block in parsed.find_children("nets"):
         for net in block.find_children("net"):
@@ -824,6 +841,7 @@ class Outcome:
     no_change: bool = False                                # nothing to write: return after the checks
     preview_nets: bool = False                             # add the net change (``net_change``) to the result as ``nets`` (issue 124)
     post_netlist: Any = None                               # (components of the staged netlist) -> None, raises to refuse (issue 120)
+    keep_classes: bool = False                             # a net whose class changes counts as a change of connectivity (issue 523)
     lib_added: set[str] = field(default_factory=set)       # names of lib_symbols entries the call added on purpose (issue 112)
     lib_removed: set[str] = field(default_factory=set)     # names of lib_symbols entries the call dropped on purpose
     lib_changed: set[str] = field(default_factory=set)     # names of lib_symbols entries the call rewrote in place on purpose (issue 115)
@@ -960,10 +978,11 @@ def _run(path: Path, root_sch: str | None, mutate, allow: bool, dry_run: bool) -
     if original.name != "kicad_sch":
         raise SheetAuthoringError("invalid_spec", f"{path.name} is not a schematic sheet")
     memo: dict[str, dict[str, frozenset]] = {}
+    captured: dict[str, Any] = {}  # what the export of nets_before says beside the nets
 
     def nets_before() -> dict[str, frozenset]:
         if "nets" not in memo:
-            memo["nets"] = read_nets(tree, path, None)
+            memo["nets"] = read_nets(tree, path, None, captured)
         return memo["nets"]
 
     erc_memo: dict[str, Any] = {}
@@ -996,13 +1015,15 @@ def _run(path: Path, root_sch: str | None, mutate, allow: bool, dry_run: bool) -
         result["standalone_sheet"] = True
     if outcome.check_nets:
         before = nets_before()
-        capture: dict | None = {} if outcome.post_netlist is not None else None
+        capture: dict | None = {} if outcome.post_netlist is not None or outcome.keep_classes else None
         after = read_nets(tree, path, new, capture)
         if outcome.post_netlist is not None:
             outcome.post_netlist(capture["components"])
         if outcome.post_check is not None:
             outcome.post_check(before, after)
         changes = (outcome.compare or compare_nets)(before, after, outcome.removed_refs)
+        if outcome.keep_classes:
+            changes = [*changes, *class_changes(captured["net_classes"], capture["net_classes"])]
         result["connectivity"] = {"nets_before": len(before), "nets_after": len(after), "changed": bool(changes),
                                   "changes": _bounded(changes)}
         if outcome.preview_nets:

@@ -161,8 +161,8 @@ def _two_named_nets(tmp_path, tools):
         {"p1": [50.8, 54.61], "p2": [50.8, 59.69], "route": "direct", "snap": False},
         {"p1": [76.2, 54.61], "p2": [76.2, 59.69], "route": "direct", "snap": False}])["status"] == "ok"
     assert tools["add_labels"](str(sch), [
-        {"kind": "label", "x": 50.8, "y": 59.69, "text": "NETA", "snap": False},
-        {"kind": "label", "x": 76.2, "y": 59.69, "text": "NETB", "snap": False}])["status"] == "ok"
+        {"kind": "label", "x": 50.8, "y": 59.69, "text": "NETA", "snap": False, "stub": False},
+        {"kind": "label", "x": 76.2, "y": 59.69, "text": "NETB", "snap": False, "stub": False}])["status"] == "ok"
     assert {"/NETA", "/NETB"} <= set(_nets(sch))
     return sch
 
@@ -215,7 +215,7 @@ def test_mutation_without_the_route_check_the_wire_is_drawn_over_the_pin(tmp_pat
     label without ending there joins nothing, so the netlist cannot catch it; the sheet would show a wire over a pin
     that a later junction would join to the net."""
     sch = _project(tmp_path, tools, [_r("R1", 50.8, 50.8), _r("R2", 50.8, 87.63), _r("R3", 50.8, 69.85)])
-    assert tools["add_labels"](str(sch), [{"kind": "label", "x": 50.8, "y": 66.04, "text": "MID", "snap": False}])["status"] == "ok"
+    assert tools["add_labels"](str(sch), [{"kind": "label", "x": 50.8, "y": 66.04, "text": "MID", "snap": False, "stub": False}])["status"] == "ok"
     monkeypatch.setattr(pin_wiring.World, "blockers", lambda self, *a, **k: [])
     result = tools["connect_pins"](str(sch), [{"from": "R1.2", "to": "R2.1"}])
     assert result["ok"] is True and result["written"] is True, result
@@ -430,7 +430,7 @@ def test_add_wires_snap_false_is_unchanged(tmp_path, tools):
 
 def test_add_labels_with_the_default_snap_lands_on_an_off_grid_pin(tmp_path, tools):
     sch = _project(tmp_path, tools, [_r("R9", 60.0, 120.0)])
-    result = tools["add_labels"](str(sch), [{"kind": "label", "x": 60.0, "y": 116.19, "text": "PINNET"},
+    result = tools["add_labels"](str(sch), [{"kind": "label", "x": 60.0, "y": 116.19, "text": "PINNET", "stub": False},
                                            {"kind": "label", "x": 20.0, "y": 20.0, "text": "FREE"}])
     assert result["status"] == "ok", result
     assert result["snapped"] == [{"spec": 1, "asked": [20.0, 20.0], "now": [20.32, 20.32]}], result

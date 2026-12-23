@@ -2,6 +2,9 @@
 
 TOOL = "add_labels"
 WRITES = True
+WORDING_ALLOWED = {
+    "that of the same sheet with these labels on their pins, else write_not_verified": "the name of an error code on a refusal, not a claim",
+}
 
 
 def scenario(h):

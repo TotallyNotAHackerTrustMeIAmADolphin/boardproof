@@ -1,0 +1,7 @@
+[writing_tool.confirm_label_stubs]
+self_check = "reload-verify"
+note = "Issue 523: label_stubs moves the labels that sit on a pin to the end of a wire stub on an in-memory copy of the sheet (sheet_editing.run), reads the staged tree again (check stub_reaches_label: each label at its place, 1.27 mm of wire from every pin, joined to its own), requires the proposed plan (same_plan), checks that every other node is unchanged (_staged_check), requires kicad-cli's netlist of the project to be equal net by net before and after on scratch copies (connectivity_changed, no override), and saves through write_layer.save with a reload compare before os.replace. The token is bound to the project hash and every sheet file (checkpoint.Pending)."
+proof = [
+    "tests/test_label_stubs_fix.py::test_a_corrupted_write_is_refused_and_leaves_the_sheet_alone",
+    "tests/test_label_stubs_fix.py::test_the_geometry_check_fires_on_a_wrong_staged_sheet",
+]

@@ -96,7 +96,7 @@ def test_a_label_on_a_pin_whose_text_runs_along_the_pin_covers_its_number_and_is
     """The shape of the user's pin 25: the label sits on the pin end and its text runs over the pin number (drawn: they overlap)."""
     tools, sch = _fixture(tmp_path)
     # LM358 unit 1 pin 2 ('-', number 2): connection point (92.38, 102.54), the line runs right to 94.92, its number is centred on 93.65
-    assert tools["add_labels"](str(sch), [{"kind": "label", "x": 92.38, "y": 102.54, "text": "S_ADC", "rotation": 0, "snap": False}])["status"] == "ok"
+    assert tools["add_labels"](str(sch), [{"kind": "label", "x": 92.38, "y": 102.54, "text": "S_ADC", "rotation": 0, "snap": False, "stub": False}])["status"] == "ok"
     drawn = {t: b for t, b, _l in _svg_texts(_export(sch, tmp_path / "svg"))}
     px, py = _overlap(drawn["S_ADC"], drawn["2"])
     assert px > 0.5 and py > 0.5                           # a real collision in the render
@@ -113,7 +113,7 @@ def test_a_label_on_a_pin_whose_text_runs_along_the_pin_covers_its_number_and_is
 def test_a_label_on_a_pin_whose_text_runs_away_from_the_part_is_not_reported(tmp_path):
     tools, sch = _fixture(tmp_path)
     # pin 1 (output) at (107.62, 100): its line runs left into the body, a label with the stored justify left runs right, away from it
-    assert tools["add_labels"](str(sch), [{"kind": "label", "x": 107.62, "y": 100.0, "text": "OUT", "rotation": 0, "snap": False}])["status"] == "ok"
+    assert tools["add_labels"](str(sch), [{"kind": "label", "x": 107.62, "y": 100.0, "text": "OUT", "rotation": 0, "snap": False, "stub": False}])["status"] == "ok"
     assert _kinds(tools, sch, ["text_over_pin_text"])["found"] == 0
 
 
@@ -135,7 +135,7 @@ def test_a_property_text_over_a_pin_number_is_reported_too(tmp_path):
 def test_hidden_pin_numbers_hidden_pin_names_and_hidden_pins_are_not_obstacles(tmp_path):
     # Device:R hides its numbers in the library: a label running along its pin covers nothing
     tools, sch = _fixture(tmp_path, "Device:R")
-    assert tools["add_labels"](str(sch), [{"kind": "label", "x": 100.0, "y": 103.81, "text": "LONGNAME", "rotation": 90, "snap": False}])["status"] == "ok"
+    assert tools["add_labels"](str(sch), [{"kind": "label", "x": 100.0, "y": 103.81, "text": "LONGNAME", "rotation": 90, "snap": False, "stub": False}])["status"] == "ok"
     assert _kinds(tools, sch, ["text_over_pin_text"])["found"] == 0
     # the connector hides its names: a text over the place where a name would be is not a finding
     tools, sch = _fixture(tmp_path / "c", "Connector_Generic:Conn_01x04")
@@ -143,7 +143,7 @@ def test_hidden_pin_numbers_hidden_pin_names_and_hidden_pins_are_not_obstacles(t
     assert [f for f in _kinds(tools, sch, ["text_over_pin_text"])["findings"] if f["items"][1]["what"] == "name"] == []
     # a library pin that carries (hide yes) draws no text (set on the parsed tree, in memory only)
     tools, sch = _fixture(tmp_path / "d")
-    assert tools["add_labels"](str(sch), [{"kind": "label", "x": 92.38, "y": 102.54, "text": "S_ADC", "rotation": 0, "snap": False}])["status"] == "ok"
+    assert tools["add_labels"](str(sch), [{"kind": "label", "x": 92.38, "y": 102.54, "text": "S_ADC", "rotation": 0, "snap": False, "stub": False}])["status"] == "ok"
     root = write_layer.load(sch)
     found, _ = sheet_overlaps._findings("demo.kicad_sch", root, 10.0, False)
     assert [f for f in found if f["kind"] == "text_over_pin_text"]
@@ -171,7 +171,7 @@ def test_markup_in_a_text_is_resolved_before_its_box_is_measured(tmp_path):
     """A label `VPP{slash}MCLR` is drawn as `VPP/MCLR` (10.18 mm at size 1.27) and `~{RST}` as `RST`: the box is that wide, not the
     17 mm of the stored characters (the first round of issue 225 counted the markup literally)."""
     tools, sch = _fixture(tmp_path, "Device:R")
-    assert tools["add_labels"](str(sch), [{"kind": "label", "x": 150.0, "y": 150.0, "text": "VPP{slash}MCLR", "rotation": 0, "snap": False}])["status"] == "ok"
+    assert tools["add_labels"](str(sch), [{"kind": "label", "x": 150.0, "y": 150.0, "text": "VPP{slash}MCLR", "rotation": 0, "snap": False, "stub": False}])["status"] == "ok"
     box = next(t.box for t in sheet_overlaps._read(write_layer.load(sch))[1] if t.kind == "label")
     assert box[2] - box[0] == pytest.approx(10.18, abs=0.3)
 
@@ -202,7 +202,7 @@ def test_a_power_symbol_has_no_pin_texts(tmp_path):
 
 def test_the_kind_counts_like_the_others_and_one_label_can_appear_under_two_kinds(tmp_path):
     tools, sch = _fixture(tmp_path)
-    assert tools["add_labels"](str(sch), [{"kind": "label", "x": 92.38, "y": 102.54, "text": "S_ADC", "rotation": 0, "snap": False}])["status"] == "ok"
+    assert tools["add_labels"](str(sch), [{"kind": "label", "x": 92.38, "y": 102.54, "text": "S_ADC", "rotation": 0, "snap": False, "stub": False}])["status"] == "ok"
     both = tools["find_overlaps"](str(sch), ["label_over_own_symbol", "text_over_pin_text"])
     # the label is one item of three findings: the part, the pin number and the pin name
     assert both["counts"] == {"label_over_own_symbol": 1, "text_over_pin_text": 2} and both["found"] == 3
@@ -223,7 +223,7 @@ def test_hierarchical_labels_whose_drawn_text_covers_a_reference_are_reported(tm
     assert tools["add_symbols"](str(sch), [{"lib_id": "Device:R", "x": 100.0, "y": 100.0, "ref": "R507", "value": "10k"}])["status"] == "ok"
     props = {"Reference": {"at": [100.0, 90.0], "angle": 0, "justify": "left"}}
     assert tools["set_property_positions"](str(sch), [{"references": ["R507"], "properties": props}])["status"] == "ok"
-    assert tools["add_labels"](str(sch), [{"kind": "hier", "x": 110.0, "y": 90.0, "text": "ENA_K2", "rotation": 180, "shape": "input", "snap": False}])["status"] == "ok"
+    assert tools["add_labels"](str(sch), [{"kind": "hier", "x": 110.0, "y": 90.0, "text": "ENA_K2", "rotation": 180, "shape": "input", "snap": False, "stub": False}])["status"] == "ok"
     drawn = {t: b for t, b, _l in _svg_texts(_export(sch, tmp_path / "svg"))}
     px, py = _overlap(drawn["R507"], drawn["ENA_K2"])
     assert px > 0.5 and py > 0.5                           # a real collision in the render

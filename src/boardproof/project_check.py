@@ -309,10 +309,10 @@ def _check_tree(wanted: list[str], root_file: Path, scratch_root: Path, tree: An
         totals["outside_page_unchecked_sheets"] = page_unchecked
 
     # issues 262 and 265: counts of pins on the middle of a wire and of pins with a power symbol under 1.27 mm of wire away
-    # (the findings are find_overlaps' kinds pin_on_wire and short_stub_to_power)
+    # (the findings are find_overlaps' kinds pin_on_wire and short_stub_to_power); issue 523: labels on a pin
     from boardproof import sheet_overlaps
 
-    for kind in ("pin_on_wire", "short_stub_to_power", "pin_on_pin"):
+    for kind in ("pin_on_wire", "short_stub_to_power", "pin_on_pin", "label_on_pin"):
         pins = sheet_overlaps.find_overlaps(str(root_file), [kind], max_findings=sheet_overlaps.MAX_MAX)
         if pins.get("status") != "ok":
             not_run[kind] = str(pins.get("reason", "find_overlaps did not complete"))
@@ -381,7 +381,8 @@ def _check_tree(wanted: list[str], root_file: Path, scratch_root: Path, tree: An
     unattributed_count = sum(len(v) for v in unattributed.values())
     has_findings = bool(
         totals.get("unconnected_pins") or totals.get("connection_issues") or totals.get("missing_from_netlist") or totals.get("erc_violations")
-        or page_total or page_unchecked or totals.get("pin_on_wire") or totals.get("short_stub_to_power") or totals.get("pin_on_pin"))
+        or page_total or page_unchecked or totals.get("pin_on_wire") or totals.get("short_stub_to_power") or totals.get("pin_on_pin")
+        or totals.get("label_on_pin"))
     reasons = []
     if tree.problems:
         reasons.append("sheets that cannot be loaded: " + "; ".join(tree.problems))

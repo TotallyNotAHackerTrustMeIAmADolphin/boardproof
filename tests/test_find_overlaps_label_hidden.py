@@ -46,7 +46,7 @@ def _part(tools, sch, ref="R1", x=100.0, y=100.0, rotation=0, **kw):
 
 
 def _label(tools, sch, x, y, rotation, text=NAME):
-    assert tools["add_labels"](str(sch), [{"kind": "label", "x": x, "y": y, "text": text, "rotation": rotation, "snap": False}])["status"] == "ok"
+    assert tools["add_labels"](str(sch), [{"kind": "label", "x": x, "y": y, "text": text, "rotation": rotation, "snap": False, "stub": False}])["status"] == "ok"
 
 
 def _find(tools, sch, kinds):
@@ -278,7 +278,7 @@ def justify_sheet(tmp_path_factory):
         for pin, (px, py) in (("T", (x, 46.19)), ("B", (x, 53.81))):
             labels.append((f"V{i}{pin}", px, py, angle + 90, justify, _expected_runs_in(angle + 90, justify, pin)))
     assert tools["add_symbols"](str(sch), parts)["status"] == "ok"
-    assert tools["add_labels"](str(sch), [{"kind": "label", "x": x, "y": y, "text": n, "rotation": a, "snap": False} for n, x, y, a, _j, _e in labels])["status"] == "ok"
+    assert tools["add_labels"](str(sch), [{"kind": "label", "x": x, "y": y, "text": n, "rotation": a, "snap": False, "stub": False} for n, x, y, a, _j, _e in labels])["status"] == "ok"
     root = write_layer.load(sch)
     nodes = {c.get_string(0): c for c in root.children if not c.is_atom and c.name == "label"}
     for n, _x, _y, _a, justify, _e in labels:
@@ -309,7 +309,7 @@ def test_the_label_box_matches_the_svg_kicad_draws(tmp_path):
     tools = _tools()
     sch = _project(tmp_path)
     spots = {0: (50.0, 50.0), 90: (100.0, 50.0), 180: (150.0, 50.0), 270: (200.0, 50.0)}
-    assert tools["add_labels"](str(sch), [{"kind": "label", "x": x, "y": y, "text": "LONGNAME", "rotation": a, "snap": False} for a, (x, y) in spots.items()])["status"] == "ok"
+    assert tools["add_labels"](str(sch), [{"kind": "label", "x": x, "y": y, "text": "LONGNAME", "rotation": a, "snap": False, "stub": False} for a, (x, y) in spots.items()])["status"] == "ok"
     r = subprocess.run([str(kicad_cli.find_kicad_cli()), "sch", "export", "svg", str(sch), "-o", str(tmp_path / "svg")], capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stderr
     svg = next((tmp_path / "svg").glob("*.svg")).read_text(encoding="utf-8")
@@ -345,8 +345,8 @@ def test_global_and_hierarchical_labels_on_a_pin_are_attached_like_local_ones(tm
     sch = _project(tmp_path)
     assert tools["add_symbols"](str(sch), [{"lib_id": "Device:R", "x": 100.0, "y": 100.0, "ref": "R1", "value": "1k", "rotation": 90},
                                            {"lib_id": "Device:R", "x": 150.0, "y": 100.0, "ref": "R2", "value": "1k", "rotation": 90}])["status"] == "ok"
-    assert tools["add_labels"](str(sch), [{"kind": "global", "x": 96.19, "y": 100.0, "text": "GLOBAL_NAME_X", "rotation": 0, "snap": False},
-                                          {"kind": "hier", "x": 146.19, "y": 100.0, "text": "HIER_NAME_X", "rotation": 0, "snap": False}])["status"] == "ok"
+    assert tools["add_labels"](str(sch), [{"kind": "global", "x": 96.19, "y": 100.0, "text": "GLOBAL_NAME_X", "rotation": 0, "snap": False, "stub": False},
+                                          {"kind": "hier", "x": 146.19, "y": 100.0, "text": "HIER_NAME_X", "rotation": 0, "snap": False, "stub": False}])["status"] == "ok"
     out = _find(tools, sch, LABEL)
     assert sorted(f["items"][0]["text"] for f in out["findings"]) == ["GLOBAL_NAME_X", "HIER_NAME_X"]
     assert out["counts"] == {"label_over_own_symbol": 2}

@@ -52,8 +52,8 @@ def sheet(tmp_path, tools) -> Path:
     ])["status"] == "ok"
     labels = []
     for n, (x, y) in enumerate([(50.8, 50.8), (71.12, 60.96), (101.6, 55.88)], start=1):
-        labels += [{"kind": "label", "x": x, "y": y - 3.81, "text": f"A{n}", "snap": False},
-                   {"kind": "label", "x": x, "y": y + 3.81, "text": f"B{n}", "snap": False}]
+        labels += [{"kind": "label", "x": x, "y": y - 3.81, "text": f"A{n}", "snap": False, "stub": False},
+                   {"kind": "label", "x": x, "y": y + 3.81, "text": f"B{n}", "snap": False, "stub": False}]
     assert tools["add_labels"](str(sch), labels)["status"] == "ok"
     return sch
 
@@ -613,8 +613,8 @@ def test_an_entry_that_picks_several_units_is_refused_and_uuids_work(tmp_path, t
 
 
 def test_a_label_text_that_picks_several_labels_is_refused(sheet, tools):
-    assert tools["add_labels"](str(sheet), [{"kind": "label", "x": 10.16, "y": 10.16, "text": "DUP", "snap": False},
-                                            {"kind": "label", "x": 20.32, "y": 20.32, "text": "DUP", "snap": False}])["status"] == "ok"
+    assert tools["add_labels"](str(sheet), [{"kind": "label", "x": 10.16, "y": 10.16, "text": "DUP", "snap": False, "stub": False},
+                                            {"kind": "label", "x": 20.32, "y": 20.32, "text": "DUP", "snap": False, "stub": False}])["status"] == "ok"
     before = _bytes(sheet)
     result = _align(sheet, [{"kind": "label", "texts": ["DUP", "A1"], "edge": "left"}], allow_connectivity_change=True)
     assert result["ok"] is False and result["code"] == "invalid_spec" and "'DUP' picks 2 label nodes" in result["reason"], result
@@ -631,7 +631,7 @@ def wired_labels(sheet, tools) -> Path:
     """The pins R1.1 (50.8, 46.99), R2.1 (71.12, 57.15), R3.1 (101.6, 52.07) each go up over a wire to a label on its top end."""
     for n, (x, y, top) in enumerate([(50.8, 46.99, 35.56), (71.12, 57.15, 38.1), (101.6, 52.07, 40.64)], start=1):
         assert tools["add_wires"](str(sheet), [{"p1": [x, y], "p2": [x, top], "route": "direct", "snap": False}])["status"] == "ok"
-        assert tools["add_labels"](str(sheet), [{"kind": "label", "x": x, "y": top, "text": f"N{n}", "snap": False}])["status"] == "ok"
+        assert tools["add_labels"](str(sheet), [{"kind": "label", "x": x, "y": top, "text": f"N{n}", "snap": False, "stub": False}])["status"] == "ok"
     return sheet
 
 

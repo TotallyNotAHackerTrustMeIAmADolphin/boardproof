@@ -38,10 +38,10 @@ def build(folder: Path) -> Path:
         {"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R10", "value": "1k"},
         {"lib_id": "Device:R", "x": 76.2, "y": 50.8, "ref": "R3", "value": "2k"}])["status"] == "ok"
     assert t["add_labels"](str(sub), [
-        {"kind": "hier", "x": 50.8, "y": 46.99, "text": "SDA", "shape": "bidirectional", "snap": False},
-        {"kind": "label", "x": 50.8, "y": 54.61, "text": "LOC", "snap": False},
-        {"kind": "global", "x": 76.2, "y": 46.99, "text": "GL", "snap": False},
-        {"kind": "hier", "x": 76.2, "y": 54.61, "text": "CLK", "shape": "output", "snap": False}])["status"] == "ok"
+        {"kind": "hier", "x": 50.8, "y": 46.99, "text": "SDA", "shape": "bidirectional", "snap": False, "stub": False},
+        {"kind": "label", "x": 50.8, "y": 54.61, "text": "LOC", "snap": False, "stub": False},
+        {"kind": "global", "x": 76.2, "y": 46.99, "text": "GL", "snap": False, "stub": False},
+        {"kind": "hier", "x": 76.2, "y": 54.61, "text": "CLK", "shape": "output", "snap": False, "stub": False}])["status"] == "ok"
     assert t["add_symbols"](str(root), [
         {"lib_id": "Device:R", "x": 63.5, "y": 60.96, "ref": "R1", "value": "10k"},
         {"lib_id": "power:VCC", "x": 63.5, "y": 57.15, "ref": "#PWR01", "value": "VCC"},
@@ -54,9 +54,9 @@ def build(folder: Path) -> Path:
     pin = next(p for p in sheet.find_children("pin") if p.get_string(0) == "SDA")
     px, py, _a = sheet_editing._at(pin)
     assert t["add_labels"](str(root), [
-        {"kind": "label", "x": 63.5, "y": 64.77, "text": "SDA", "snap": False},
-        {"kind": "label", "x": px, "y": py, "text": "SDA", "snap": False},
-        {"kind": "global", "x": 63.5, "y": 97.79, "text": "GL", "snap": False}])["status"] == "ok"
+        {"kind": "label", "x": 63.5, "y": 64.77, "text": "SDA", "snap": False, "stub": False},
+        {"kind": "label", "x": px, "y": py, "text": "SDA", "snap": False, "stub": False},
+        {"kind": "global", "x": 63.5, "y": 97.79, "text": "GL", "snap": False, "stub": False}])["status"] == "ok"
     return root
 
 

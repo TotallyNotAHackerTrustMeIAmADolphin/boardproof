@@ -60,9 +60,9 @@ def _fill(tools: dict, sch: Path) -> None:
         {"p1": [45.72, 58.42], "p2": [45.72, 63.5], "route": "direct", "snap": False},
         {"p1": [55.88, 58.42], "p2": [55.88, 63.5], "route": "direct", "snap": False}])["status"] == "ok"
     assert tools["add_labels"](str(sch), [
-        {"kind": "label", "x": 45.72, "y": 29.21, "text": "IN1", "snap": False},
-        {"kind": "global", "x": 55.88, "y": 29.21, "text": "VBUS", "shape": "input", "snap": False},
-        {"kind": "label", "x": 45.72, "y": 63.5, "text": "COIL1", "snap": False}])["status"] == "ok"
+        {"kind": "label", "x": 45.72, "y": 29.21, "text": "IN1", "snap": False, "stub": False},
+        {"kind": "global", "x": 55.88, "y": 29.21, "text": "VBUS", "shape": "input", "snap": False, "stub": False},
+        {"kind": "label", "x": 45.72, "y": 63.5, "text": "COIL1", "snap": False, "stub": False}])["status"] == "ok"
 
 
 @pytest.fixture(scope="module")
@@ -220,7 +220,7 @@ def test_references_continue_from_the_highest_used_anywhere_on_the_sheet(sheet, 
 
 
 def test_label_numbering_keeps_the_leading_zeros(sheet, tools):
-    assert tools["add_labels"](str(sheet), [{"kind": "label", "x": 48.26, "y": 63.5, "text": "S08", "snap": False}])["status"] == "ok"
+    assert tools["add_labels"](str(sheet), [{"kind": "label", "x": 48.26, "y": 63.5, "text": "S08", "snap": False, "stub": False}])["status"] == "ok"
     assert tools["add_wires"](str(sheet), [{"p1": [45.72, 63.5], "p2": [48.26, 63.5], "route": "direct", "snap": False}])["status"] == "ok"
     result = _run(tools, sheet, copies=2, numbered_labels=["S08"])
     assert result["ok"] is True, result
@@ -245,7 +245,7 @@ def test_a_numbering_list_can_number_a_global_label(sheet, tools):
 
 
 def test_the_auto_rule_numbers_local_labels_only(sheet, tools):
-    tools["add_labels"](str(sheet), [{"kind": "global", "x": 48.26, "y": 63.5, "text": "G7", "shape": "input", "snap": False}])
+    tools["add_labels"](str(sheet), [{"kind": "global", "x": 48.26, "y": 63.5, "text": "G7", "shape": "input", "snap": False, "stub": False}])
     tools["add_wires"](str(sheet), [{"p1": [45.72, 63.5], "p2": [48.26, 63.5], "route": "direct", "snap": False}])
     result = _run(tools, sheet, copies=1)
     assert result["ok"] is True and "G7" not in result["created"]["copies"][0]["labels"], result
@@ -261,7 +261,7 @@ def test_a_bad_numbering_list_refuses_with_nothing_written(sheet, tools, numbere
 
 
 def test_a_counted_label_that_exists_already_refuses(sheet, tools):
-    assert tools["add_labels"](str(sheet), [{"kind": "label", "x": 120.0, "y": 100.0, "text": "IN3", "snap": False}])["status"] == "ok"
+    assert tools["add_labels"](str(sheet), [{"kind": "label", "x": 120.0, "y": 100.0, "text": "IN3", "snap": False, "stub": False}])["status"] == "ok"
     before = _bytes(sheet)
     result = _run(tools, sheet, copies=2)
     assert result["ok"] is False and result["code"] == "label_exists" and result["would_be"] == "IN3", result
@@ -270,8 +270,8 @@ def test_a_counted_label_that_exists_already_refuses(sheet, tools):
 
 def test_a_counted_global_label_that_exists_on_another_sheet_refuses(hier, tools):
     sub = hier.parent / "sub.kicad_sch"
-    assert tools["add_labels"](str(hier), [{"kind": "global", "x": 20.32, "y": 20.32, "text": "G2", "shape": "input", "snap": False}])["status"] == "ok"
-    assert tools["add_labels"](str(sub), [{"kind": "global", "x": 48.26, "y": 63.5, "text": "G1", "shape": "input", "snap": False}])["status"] == "ok"
+    assert tools["add_labels"](str(hier), [{"kind": "global", "x": 20.32, "y": 20.32, "text": "G2", "shape": "input", "snap": False, "stub": False}])["status"] == "ok"
+    assert tools["add_labels"](str(sub), [{"kind": "global", "x": 48.26, "y": 63.5, "text": "G1", "shape": "input", "snap": False, "stub": False}])["status"] == "ok"
     assert tools["add_wires"](str(sub), [{"p1": [45.72, 63.5], "p2": [48.26, 63.5], "route": "direct", "snap": False}])["status"] == "ok"
     before = _bytes(sub)
     result = _run(tools, sub, copies=1, numbered_labels=["G1"], root_sch=str(hier))
@@ -330,7 +330,7 @@ def test_a_symbol_with_pins_on_both_sides_of_the_boundary_refuses(sheet, tools):
 
 
 def test_a_hierarchical_label_in_the_region_refuses(sheet, tools):
-    assert tools["add_labels"](str(sheet), [{"kind": "hier", "x": 48.26, "y": 63.5, "text": "H1", "shape": "input", "snap": False}])["status"] == "ok"
+    assert tools["add_labels"](str(sheet), [{"kind": "hier", "x": 48.26, "y": 63.5, "text": "H1", "shape": "input", "snap": False, "stub": False}])["status"] == "ok"
     before = _bytes(sheet)
     result = _run(tools, sheet)
     assert result["ok"] is False and result["code"] == "unsupported_in_region", result

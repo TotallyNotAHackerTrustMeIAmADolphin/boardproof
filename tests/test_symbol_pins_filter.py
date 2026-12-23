@@ -63,8 +63,8 @@ def sch(tmp_path, tools) -> Path:
         _wire(pins["#PWR01", 1, "1"], (152.4, 66.04)),
     ])["status"] == "ok"
     assert tools["add_labels"](str(path), [
-        {"kind": "label", "x": pins["R1", 1, "2"][0], "y": pins["R1", 1, "2"][1], "text": "NETX", "snap": False},
-        {"kind": "global", "x": pins["U1", 2, "7"][0], "y": pins["U1", 2, "7"][1], "text": "OUT", "snap": False},
+        {"kind": "label", "x": pins["R1", 1, "2"][0], "y": pins["R1", 1, "2"][1], "text": "NETX", "snap": False, "stub": False},
+        {"kind": "global", "x": pins["U1", 2, "7"][0], "y": pins["U1", 2, "7"][1], "text": "OUT", "snap": False, "stub": False},
     ])["status"] == "ok"
     assert tools["add_junctions"](str(path), [list(pins["R2", 1, "1"])])["status"] == "ok"
     return path

@@ -260,7 +260,8 @@ def test_what_sits_on_a_pin_follows_it_and_symbol_pins_of_every_kind_stay(root, 
     unit2 = next(s for s in children(root, "symbol") if se._ref(s) == "U1" and se._unit_of(s) == 2)
     out = next(p for p in se.pin_positions(write_layer.load(root), unit2) if p["number"] == "7")
     F.ok(tools["add_wires"](str(root), [F.wire(F.A_OUT, (152.4, 55.88)), F.wire(F.B_LOOSE, (out["x"], out["y"]))]))
-    F.ok(tools["add_labels"](str(root), [F.label("TAP", F.A_OUT)]))
+    F.ok(tools["add_labels"](str(root), [F.label("TAP", F.A_OUT, stub=False)]))
+    assert _labels(root)["TAP"] == F.A_OUT  # on the pin itself: a stub would put it where the move ends
     _save(root, lambda node: node.children.insert(-1, write_layer.SExp.list(
         "no_connect", sheet_authoring._n("at", sheet_authoring._num(F.B_IN[0]), sheet_authoring._num(F.B_IN[1])), sheet_authoring._uuid())))
     before_nets = nets(root)

@@ -33,7 +33,7 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import connectivity_check, output_detail, pin_wiring, symbol_libs, write_layer
+from boardproof import connectivity_check, label_stubs, output_detail, pin_wiring, symbol_libs, write_layer
 from boardproof.kicad_cli import ensure_kicad_cli_on_path, find_kicad_cli
 from boardproof import kicad_cli
 
@@ -842,18 +842,22 @@ def _netlist_census(sheet: Path, replacement: Path | None = None) -> dict[str, A
     ]
     nets = []
     named: dict[str, frozenset] = {}
+    exact: dict[str, dict] = {}  # issue 523: net -> count of every node, unannotated references included
     for block in parsed.find_children("nets"):
         for net in block.find_children("net"):
             nodes = set()
+            counted = exact.setdefault(str(net.find("name").children[0].value), {})
             for node in net.find_children("node"):
                 ref, pin = str(node.find("ref").children[0].value), str(node.find("pin").children[0].value)
+                counted[(ref, pin)] = counted.get((ref, pin), 0) + 1
                 if not ref.endswith("?"):
                     nodes.add((ref, pin))
             nets.append(frozenset(nodes))
             named[str(net.find("name").children[0].value)] = frozenset(nodes)
     from boardproof import sheet_editing
 
-    return {"components": len(refs), "refs": refs, "nets": nets, "named_nets": named,
+    return {"components": len(refs), "refs": refs, "nets": nets, "named_nets": named, "exact_nets": exact,
+            "net_classes": sheet_editing.net_classes_of(parsed),
             "component_records": sheet_editing._components_of(parsed)}
 
 
@@ -891,7 +895,8 @@ def _describe_lost_node(label: str, source_root: Any, written_root: Any) -> tupl
     )
 
 
-def _verify_schematic_write(path: Path, written: Path, added_refs: set[str], expected_fields: dict[str, dict[str, str]] | None = None) -> dict:
+def _verify_schematic_write(path: Path, written: Path, added_refs: set[str], expected_fields: dict[str, dict[str, str]] | None = None,
+                            stub_check: Any = None) -> dict:
     """The builder tools' self-check (decision 4, build ticket 38), on the temporary file
     ``written`` before it replaces ``path``; raises ``SchematicWriteNotVerified``.
 
@@ -903,6 +908,8 @@ def _verify_schematic_write(path: Path, written: Path, added_refs: set[str], exp
        wire may join two nets; nothing may split one or lose a pin).
     3. Fields (issue 162, ``expected_fields``: reference -> field name -> value): the netlist component of each
        new reference carries those fields (``~`` and an empty text count as equal).
+    4. Stubs (issue 523, ``stub_check``: (written, its census) -> problems): the nets with add_labels' default stubs
+       are those with the labels on the pins.
 
     Returns the net change of ``written`` against ``path`` (``sheet_editing.net_change`` of the two named netlists,
     GitHub issue 124): the checks above already read both, so the preview of a dry run and the ``nets`` of a real
@@ -983,6 +990,11 @@ def _verify_schematic_write(path: Path, written: Path, added_refs: set[str], exp
         )
     from boardproof import sheet_editing
 
+    if stub_check is not None and (unproven := stub_check(written, after)):
+        raise SchematicWriteNotVerified(
+            f"write_not_verified: check stubs_keep_the_nets on {path.name}: " + "; ".join(unproven[:5]),
+            [{"file": path.name, "check": "stubs_keep_the_nets", "expected": "the nets of the labels on their pins", "actual": u} for u in unproven],
+            write_check, netlist_check)
     return sheet_editing.net_change(before["named_nets"], after["named_nets"])
 
 
@@ -1499,7 +1511,7 @@ def _write_schematic_utf8(
     mirrors: list[str] | None = None, old_uuids: set[str] = frozenset(),
     field_overrides: list[dict] | None = None, hide_power_references: bool = False, dry_run: bool = False,
     report: dict | None = None, label_justify: list[tuple[str, str, list[str], int]] | None = None,
-    old_label_uuids: set[str] = frozenset(),
+    old_label_uuids: set[str] = frozenset(), stubs: label_stubs.SpecStubs | None = None,
 ) -> dict | None:
     """Write a kicad_tools high-level ``Schematic`` to ``path`` as UTF-8.
 
@@ -1546,6 +1558,10 @@ def _write_schematic_utf8(
         _apply_mirrors(node, mirrors, set(old_uuids))
         content = write_layer.serialise(node) + chr(10)
         _check_mirrors(content, mirrors, set(old_uuids))
+    if stubs:  # issue 523: the wires, and the exact place of the labels (kicad_tools rounds to 0.01 mm, a pin may need 0.005)
+        node = write_layer.parse_string(content)
+        stubs.draw(node)
+        content = write_layer.serialise(node) + chr(10)
     if label_justify:  # GitHub issue 267: kicad_tools' add_label has no justify parameter
         node = write_layer.parse_string(content)
         _apply_label_justify(node, label_justify, set(old_label_uuids))
@@ -1573,7 +1589,7 @@ def _write_schematic_utf8(
         tmp.write_text(content, encoding="utf-8")
         if tmp.read_text(encoding="utf-8") != content:
             raise OSError(f"read-back of the written schematic differs from its content; {path.name} left unchanged")
-        nets = _verify_schematic_write(path, tmp, set(added_refs), expected_fields)
+        nets = _verify_schematic_write(path, tmp, set(added_refs), expected_fields, **({"stub_check": stubs.problems} if stubs else {}))
         if deferred is not None:
             raise deferred
         if report is not None:
@@ -2354,7 +2370,19 @@ def build(mcp: MCPServer) -> list[str]:
         never both left and right or both top and bottom, never empty; written, its words in KiCad order (left or right, then top or bottom, then mirror: "bottom right" is stored as "right bottom"), into the raw (justify ..) of
         the label and read back from the text before the write, a mismatch refuses the call and writes nothing; without justify the
         label keeps kicad_tools' default: "left bottom" for a local label, "left" for a global or hier label), snap (optional bool, default
-        True -- see SNAP).
+        True -- see SNAP), stub (label, global and hier only: optional bool, default true -- see STUB).
+
+        STUB (issue 523): a net label never sits directly on a pin. A label that lands on a visible pin of a part or of a sheet
+        symbol goes 2.54 mm outward along the pin's axis (1.27 mm when that is not free) and a wire joins it to the pin; a pin that
+        already has a straight wire of 1.27 mm or more gets no second one, its label goes onto that wire. `stubs` lists each: spec, pin,
+        from (the pin), to (where the label is), length, wire_drawn. The rotation and justify you give are kept. Labels of
+        one call on one pin share its stub. A new stub wire touches no other pin, label, junction, marker, net class directive, wire, bus or body of
+        another part (power symbols of this call included) and enters no rule area. When none fits, or the name may be a bus (D[0..7], USB{DP DM}, a
+        text variable: that needs a bus line, draw it in KiCad), the whole call is refused as stub_blocked (nothing written; blocked lists spec, pin and
+        what is in the way). kicad-cli's netlist with the stubs must equal, net name by net name, pin by pin and net class by net class, that of the
+        same sheet with these labels on their pins, else write_not_verified; that is also the answer for a part the netlist does not list
+        (excluded from the board). "stub": false in a spec puts that label exactly on the pin (find_overlaps then lists it as label_on_pin). Kinds power
+        and no_connect get no stub, and a label given a point beside a pin stays there, on a wire under 1.27 mm from the pin too.
 
         SNAP (issue 86; behind it the bug of 2026-09-02: kicad_tools' own snap moved a label or
         power flag that sat exactly on an off-grid pin off the pin, onto a phantom net). `snap`
@@ -2442,6 +2470,17 @@ def build(mcp: MCPServer) -> list[str]:
             placed = []
             snapped: list[dict] = []
             landed: list[dict] = []
+            # issue 523: a label that lands on a pin goes to the end of a stub, unless its spec says stub false
+            spots = [pin_wiring.land((float(s["x"]), float(s["y"])), pins, grid, bool(s.get("snap", True)))[0] for s in specs]
+            plan_root = write_layer.load(path)
+            if power_ids:  # the power symbols of this call are in the way of its stubs like those of the sheet
+                preview = write_layer.load_model(Schematic, path)
+                symbol_libs.seed_symbol_defs(preview, libs, power_ids)
+                for n, (spec, spot) in enumerate(zip(specs, spots, strict=True)):
+                    if spec["kind"] == "power":
+                        preview.add_symbol(lib_id=spec["text"], x=spot[0], y=spot[1], ref=f"specs[{n}] ({spec['text']})", rotation=spec.get("rotation", 0), snap=False)
+                label_stubs.add_symbols_of(plan_root, write_layer.parse_string(preview.to_sexp()))
+            stubs = label_stubs.plan_specs(plan_root, specs, spots)
             for i, spec in enumerate(specs):
                 kind = spec["kind"]
                 x, y = spec["x"], spec["y"]
@@ -2451,6 +2490,8 @@ def build(mcp: MCPServer) -> list[str]:
                 if how != "unchanged":
                     (landed if how == "pin" else snapped).append({"spec": i, "asked": [x, y], "now": [got[0], got[1]]})
                     x, y = got
+                if i in stubs:
+                    x, y = stubs[i].to
                 snap = False
                 if kind == "label":
                     sch.add_label(spec["text"], x, y, rotation=rotation, snap=snap)
@@ -2476,7 +2517,9 @@ def build(mcp: MCPServer) -> list[str]:
             notice = {} if dry_run else _layout_notice(path)
             instance_data = _write_schematic_utf8(sch, path, reattach=bool(power_ids), old_uuids=before_uuids,
                                                   hide_power_references=bool(power_ids), dry_run=dry_run, report=stage,
-                                                  label_justify=label_justify, old_label_uuids=before_labels)
+                                                  label_justify=label_justify, old_label_uuids=before_labels,
+                                                  stubs=label_stubs.SpecStubs(
+                                                      path, specs, stubs, lambda control: _netlist_census(path, control)) if stubs else None)
         except SchematicWriteNotVerified as exc:
             return _not_verified_result(exc)
         except kicad_cli.KicadCliError as exc:  # the netlist check runs before the file is replaced (issue 183)
@@ -2486,6 +2529,8 @@ def build(mcp: MCPServer) -> list[str]:
             return _instance_refusal(exc)
         except _ReferencePrefixUnknown as exc:
             return _incomplete(f"{exc}; nothing was written", code="reference_prefix_unknown")
+        except sheet_authoring.SheetAuthoringError as exc:  # stub_blocked or a bad stub value (issue 523)
+            return sheet_authoring.refusal(exc)
         except _ReferenceScanUnreadable as exc:
             from boardproof import sheet_authoring  # same refusal family as the instance data: the tree is not proven
             return sheet_authoring.refusal(sheet_authoring.SheetAuthoringError(
@@ -2496,7 +2541,7 @@ def build(mcp: MCPServer) -> list[str]:
                 return locked
             return _incomplete(f"could not add labels: {exc}")
         result = {"status": "ok", "placed": placed, "count": len(placed), "grid": grid, "snapped": snapped, "landed_on_pin": landed,
-                  "instance_data": instance_data, "nets": stage["nets"], "written": not dry_run, **notice}
+                  "stubs": [{"spec": i, **stubs[i].report()} for i in sorted(stubs)], "instance_data": instance_data, "nets": stage["nets"], "written": not dry_run, **notice}
         return _as_dry_run(result, {"placed": "would_place"}) if dry_run else result
 
     def assign_footprints(sch_path: str, mapping: dict[str, str]) -> dict:
@@ -4524,7 +4569,7 @@ def build(mcp: MCPServer) -> list[str]:
     ) -> dict:
         """Wire pins to pins in one call: say which pins, not where they are.
 
-        connections: a list of objects {from, to, via?, net_label?}. `from` and `to` each name one placed pin:
+        connections: a list of objects {from, to, via?, net_label?, stub?}. `from` and `to` each name one placed pin:
         "R1.2" (reference.pin) or {ref | uuid, pin, unit?}. pin is the pin number, or its name when that is unique
         on the symbol; unit picks the placed unit of a multi-unit part (needed when the pin exists in several
         placed units, else pin_ambiguous); uuid picks one symbol when several share a reference. The tool finds
@@ -4533,7 +4578,9 @@ def build(mcp: MCPServer) -> list[str]:
         or a U (both pins face the same way), the first one that leaves each pin along its own direction (away
         from the symbol body) and touches nothing. `via`: a list of [x, y] waypoints to choose the path yourself
         (every leg horizontal or vertical); then the pin directions are not checked, only what the path touches.
-        `net_label`: a net label text placed on the longest segment of the new wire.
+        `net_label`: a net label text placed on the longest segment of the new wire, or on the nearest point of it that has at
+        least 1.27 mm of wire to every pin (issue 523). A wire with no such point (as between two pins under 2.54 mm apart; a crossing with another wire or a bus is not free) is refused as
+        stub_blocked, nothing written: leave net_label out, or pass `stub` false in that connection to place the label anyway.
 
         The grid: snap (default true) and grid (default 1.27 mm). A pin point is never moved: it sits where the
         library puts it, on the grid or not, and the wire ends exactly on it. Only the points the tool chooses
@@ -4710,6 +4757,50 @@ def build(mcp: MCPServer) -> list[str]:
         return property_rename.confirm_rename_property(sch_path, revision_token)
 
     @_read_only
+    def propose_label_stubs(
+        sch_path: str, selectors: list[dict] | None = None, stub_mm: float = 2.54, root_sch: str | None = None,
+    ) -> dict:
+        """Propose moving every net label that sits on a pin (find_overlaps kind label_on_pin) out onto a wire stub, for one
+        sheet in one call. It writes nothing; it returns would_move and a revision_token for confirm_label_stubs. Run
+        find_overlaps with kinds ["label_on_pin"] first: it names the sheets that have such labels; call this once per sheet.
+
+        sch_path: the sheet to change. selectors: omitted, every label of the sheet; else a non-empty list of label selectors
+        as delete_labels takes them (texts, uuids, pattern, region [x1, y1, x2, y2], kind label, global or hier; keys of one object
+        must all match). stub_mm: the wanted wire length from the pin to the label, 1.27 to 25.4 (default 2.54). root_sch names the
+        project's root sheet when sch_path is a sub-sheet and its folder holds several projects.
+
+        Read are labels (local, global, hierarchical) on a visible pin of a part or sheet symbol, or under 1.27 mm of wire from one; pins of
+        power symbols and hidden pins are not. Each moves outward along the pin's axis and a wire joins it to the pin; where the pin
+        already has a straight wire of 1.27 mm or more the label moves onto that wire and none is drawn (wire_drawn false). Text
+        angle and justification stay (turn them with move_labels). A new stub wire touches no other pin, label, junction, marker, net class
+        directive, wire, bus or body of another part and enters no rule area; when stub_mm is not free, shorter ones are tried, 1.27 mm
+        steps down to 1.27 mm. A label or sheet pin whose name may be a bus (D[0..7], USB{DP DM}, a text variable) is blocked: it needs a bus line, drawn in KiCad.
+
+        Returns would_move (text, uuid, pin, from, to, length, wire_drawn), count, wires_added, blocked (text, uuid, pin, at, reasons), blocked_count,
+        not_on_a_pin (labels read that need nothing), unread_symbols, connectivity, all_moved. all_moved true: every label read is
+        off the pins once confirmed. When a label is blocked, or a symbol's pins are unknown, status is "partial", ok and
+        all_moved are false and reason says why; the token still applies the labels in would_move. A label on a pin
+        that kicad-cli's netlist does not list (unannotated: run fix_annotation first; or excluded from the board) is blocked. No token when nothing would move.
+        kicad-cli's netlist of the project, read before and after on scratch copies, must be equal net name by net name, pin
+        by pin and net class by net class, else connectivity_changed. A sheet pin is no node of that netlist: its stub is checked in the drawing and by the unchanged nets.
+        Refusals: invalid_spec, not_found, selector_matched_nothing, file_not_found, sheet_tree_incomplete, write_not_verified.
+        """
+        return label_stubs.propose(sch_path, selectors, stub_mm, root_sch)
+
+    def confirm_label_stubs(sch_path: str, revision_token: str, root_sch: str | None = None) -> dict:
+        """Apply a proposal of propose_label_stubs: the same sch_path (and root_sch, if one was given) and its revision_token.
+        Refused as drift_detected when a file of the project changed since the proposal (propose again). The plan is made again and must be the
+        proposed one, every check of the proposal runs again (the netlist comparison too), then the sheet is saved with a reload compare; a failed check
+        writes nothing. Returns moved (as would_move, plus wire, the uuid of the new wire) and the other fields of the proposal, with written. When labels were blocked it writes the others and says
+        so: status "partial", ok false, written true, blocked lists what stays on its pin. Afterwards find_overlaps with kinds
+        ["label_on_pin"] lists what is left.
+
+        Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
+        it would write; close the file in KiCad, then retry.
+        """
+        return label_stubs.confirm(sch_path, revision_token, root_sch)
+
+    @_read_only
     def propose_rename_project(path: str, new_name: str) -> dict:
         """Propose renaming a whole KiCad project in place, for example board_v1.3 to board. It writes nothing in the
         project; it returns a revision_token for confirm_rename_project.
@@ -4835,7 +4926,7 @@ def build(mcp: MCPServer) -> list[str]:
 
         kinds: which findings to look for, a non-empty list drawn from symbol_symbol, text_text,
         text_symbol, text_wire, wire_through_pin, outside_page, label_over_own_symbol,
-        text_hidden_behind_symbol, text_over_pin_text, pin_on_wire, short_stub_to_power, pin_on_pin and text_over_own_graphics; omitted, all of them. sch_path: any sheet of the
+        text_hidden_behind_symbol, text_over_pin_text, pin_on_wire, short_stub_to_power, pin_on_pin, label_on_pin and text_over_own_graphics; omitted, all of them. sch_path: any sheet of the
         project; every sheet file of the tree is read once, starting at the root sheet (root_sch, optional
         when sch_path is the root or the only .kicad_pro of its folder names it). max_findings (1 to 5000,
         default 500) limits the listed findings, not the counts.
@@ -4886,6 +4977,10 @@ def build(mcp: MCPServer) -> list[str]:
         power symbol by less than 1.27 mm of wire, or by no wire (the power symbol sits on the pin, length 0); a power flag (PWR_FLAG) is not a power symbol here. Items: the part
         and the power symbol; pin (x, y), length (mm of wire along the connection, wires that meet end to end are summed). A
         pin with no wire path to a power symbol is not read. check_project carries only its count (totals short_stub_to_power).
+        label_on_pin (issue 523): a net label (local, global or hierarchical) on a visible pin of a symbol or sheet symbol (not a
+        power symbol), or joined to one by less than 1.27 mm of wire. Items: the label and the part; pin (x, y), length (mm of
+        wire to the nearest pin, 0 on the pin). One finding per label; a label on a hidden pin is not read. propose_label_stubs
+        moves them, a sheet per call, and lists the ones it cannot move with the reason. check_project carries only its count (totals label_on_pin).
         A text over a power symbol (a label on the power symbol's own pin excepted) is a text_symbol finding with the
         power symbol as second item.
         wire_through_pin: a wire whose middle (not an end) runs over a pin with no junction on that point.
@@ -5112,6 +5207,7 @@ def build(mcp: MCPServer) -> list[str]:
         a count above 0 makes no_findings false. The pins are listed by find_overlaps with kinds ["pin_on_wire"].
         Short-stub count (issue 265, same shape): short_stub_to_power {severity warning, count} per sheet and in totals, the
         pins with a power symbol under 1.27 mm of wire away; listed by find_overlaps with kinds ["short_stub_to_power"].
+        Label count (issue 523, same shape): label_on_pin, the labels on a pin or under 1.27 mm of wire from one; propose_label_stubs moves them.
         Pin-on-pin count (issue 265): pin_on_pin {severity warning, count} per sheet and in totals, listed by find_overlaps with
         kinds ["pin_on_pin"]; a count above 0 makes no_findings false.
 

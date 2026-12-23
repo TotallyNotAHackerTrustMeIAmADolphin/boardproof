@@ -58,6 +58,10 @@ numbers behind it:
     no wire touching the point (issue 265). One finding per point: ``items`` lists every part there and ``parts`` counts them (issue 270).
     Two pins of one part on one point are not read. A junction on the point is a
     ``pin_on_wire`` (the wires there), and a power symbol on a pin is ``short_stub_to_power`` with length 0.
+``label_on_pin``
+    A label (local, global or hierarchical) on a visible pin of a symbol or sheet symbol (not a power symbol), or joined to one by
+    less than ``MIN_STUB_MM`` of wire (issue 523, ``label_stubs.nearest_pin``): ``length`` is that wire length, 0 on the pin, ``pin``
+    the nearest pin. One finding per label. Hidden pins and the pins of power symbols are not read. The fix is ``propose_label_stubs``.
 ``outside_page``
     A symbol, sheet symbol, label, free text or visible property text whose box reaches beyond the drawing
     frame (``FRAME_MARGIN_MM`` inside the page edge) of the sheet's own page, with how many mm over the
@@ -97,14 +101,14 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
-from boardproof import connectivity_check, field_check, sheet_align, sheet_authoring, sheet_editing as se, sheet_extents, sheet_tree
+from boardproof import connectivity_check, field_check, label_stubs, sheet_align, sheet_authoring, sheet_editing as se, sheet_extents, sheet_tree
 from boardproof import schematic_readability as readability
 from boardproof.sheet_authoring import SheetAuthoringError
 from boardproof.sheet_property_arrange import drawn_box
 
 KINDS = ("symbol_symbol", "text_text", "text_symbol", "text_wire", "wire_through_pin", "outside_page",
          "label_over_own_symbol", "text_hidden_behind_symbol", "text_over_pin_text", "pin_on_wire", "short_stub_to_power", "pin_on_pin",
-         "text_over_own_graphics")
+         "text_over_own_graphics", "label_on_pin")
 # One schematic grid pitch: the shortest wire the peer who asked for issue 265 accepts between a pin and its power symbol
 # (KiCad's default schematic grid is 50 mil = 1.27 mm).
 MIN_STUB_MM = 1.27
@@ -624,6 +628,15 @@ def _findings(sheet: str, root: Any, margin: float | None, page_check: bool) -> 
                 add("short_stub_to_power", pin, [body.item(), power.item()],
                     "draw the power symbol at least 1.27 mm from the pin (move_items on the power symbol, then connect_pins), so the pin has a visible stub",
                     False, pin=se._round_pt(*pin), length=se._r(hit[0]))
+    part_pins = [(body, pin) for body in solid for pin in body.pins]
+    pin_points, segments = [pin for _b, pin in part_pins], [(a, b) for _n, a, b in wires]
+    for text in (t for t in texts if t.kind == "label"):  # issue 523: at least one grid pitch of wire between a pin and a label
+        near = label_stubs.nearest_pin(text.at, pin_points, segments, junctions)
+        if near is not None:
+            body, pin = part_pins[near[1]]
+            add("label_on_pin", text.at, [text.item(), body.item()],
+                "move the label out along the pin axis on a wire of at least 1.27 mm (propose_label_stubs does it for a whole sheet and says which labels it cannot move)",
+                False, pin=se._round_pt(*pin), length=se._r(near[0]))
     spots: list[tuple[tuple[float, float], list[Any]]] = []  # issue 270: one finding per point, whatever the number of parts there
     for body in solid:
         for pin in body.pins:
