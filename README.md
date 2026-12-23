@@ -125,7 +125,20 @@ The installed script does the same: `"command": "path/to/.venv/Scripts/boardproo
 
 Renamed from kicad-mcp (package `kicad_mcp`, environment prefix `KICAD_MCP_`) in build ticket 74: the package, the start command and the MCP server name are `boardproof`, and the environment variables `KICAD_MCP_*` are now `BOARDPROOF_*` with no fallback. After pulling the rename run `pip install -e .` again in the virtual environment and change the MCP client configuration (`-m kicad_mcp.server` becomes `-m boardproof.server`). Schematic backups made before the rename stay in the old backup directory (`%LOCALAPPDATA%\kicad-mcp\schematic-backups`) and are not read by the new name.
 
-The server starts with 23 tools: the three toolset tools (`list_toolsets`, `load_toolset`, `unload_toolset`), `project_create`, `project_open`, the gate (`verify_board`, `pin_rule_baseline`) and the checkpointed pairs for input preparation, pour step, schematic import, board rules, board outline, keepouts and slots, silkscreen minimums and orphaned footprint removal. Ten more toolsets load on demand with `load_toolset`: `verification` (37 tools), `sourcing` (17), `diagnostics` (4), `library` (16), `schematic` (53), `placement` (26), `manufacturing` (5), `routing` (27), `copilot` (11) and `simulation` (2). That is 198 more tools, 221 in total (counted again on 2026-12-22 after issues 519, 536, 539, 545 and 560; tests/test_docs_tool_counts.py keeps these numbers equal to the live registry).
+The server starts with a small set of tools: the toolset tools (`list_toolsets`, `load_toolset`, `unload_toolset`), `project_create`, `project_open`, the gate (`verify_board`, `pin_rule_baseline`) and the checkpointed pairs for input preparation, pour step, schematic import, board rules, board outline, keepouts and slots, silkscreen minimums and orphaned footprint removal. More toolsets load on demand with `load_toolset`:
+
+- `verification`: DRC and ERC runs, checks, reports and the stitching-via pair; none of them is the gate.
+- `sourcing`: part search, datasheets and part assets.
+- `diagnostics`: rendered images of a board or sheet, for looking only.
+- `library`: symbols and footprints in a project's own library.
+- `schematic`: symbols, wiring, labels, footprint assignment and connectivity.
+- `placement`: footprint placement.
+- `manufacturing`: manufacturing files, panels and fab rules.
+- `routing`: tracks, vias, zones and autorouting.
+- `copilot`: a running KiCad over its live IPC API.
+- `simulation`: SPICE netlist export and simulation.
+
+These docs state no tool counts: `list_toolsets` lists the current toolsets, and `load_toolset` returns the current tools of the one it loads.
 
 ## Usage log (local, anonymous, off with one variable)
 

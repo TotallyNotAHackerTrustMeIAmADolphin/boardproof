@@ -26,7 +26,20 @@ As of 2026-12-16 no board has passed the acceptance gate as a plain PASS. The fi
 | `sourcing/`, `manufacturing_profiles/`, `ipc/` | Part search and assets, fab capability profiles, the live-IPC adapter. `sourcing/data/jlcpcb_basic_index.json` is the JLCPCB part-tier index; the library it was built from is the optional submodule `third_party/JLCPCB-Kicad-Library` (see the README) |
 | `schematic_readability.py` | A read-only schematic readability checker, run as `python -m boardproof.schematic_readability` |
 
-The server starts with 23 tools and the remaining 198 sit in ten toolsets that load on demand (221 in total).
+The server starts with a small set of tools; the rest sit in toolsets that load on demand:
+
+- `verification`: DRC and ERC runs, checks, reports and the stitching-via pair; none of them is the gate.
+- `sourcing`: part search, datasheets and part assets.
+- `diagnostics`: rendered images of a board or sheet, for looking only.
+- `library`: symbols and footprints in a project's own library.
+- `schematic`: symbols, wiring, labels, footprint assignment and connectivity.
+- `placement`: footprint placement.
+- `manufacturing`: manufacturing files, panels and fab rules.
+- `routing`: tracks, vias, zones and autorouting.
+- `copilot`: a running KiCad over its live IPC API.
+- `simulation`: SPICE netlist export and simulation.
+
+These docs state no tool counts: `list_toolsets` lists the current toolsets, and `load_toolset` returns the current tools of the one it loads.
 
 ## Life of a tool call
 
