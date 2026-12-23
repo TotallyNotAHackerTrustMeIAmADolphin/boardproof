@@ -1,0 +1,9 @@
+[writing_tool.confirm_move_region]
+self_check = "reload-verify"
+note = "Issue 509: sheet_block_move shifts the coordinates of the block's nodes in a copy of the tree in memory (write_layer.set_number), adds clones of edge wires for their jogs, checks that every block item is its old self plus the offset (block_moved_rigidly), that every other node is unchanged (sheet_editing._staged_check), that the contacts read from the raw coordinates are the same, and that kicad-cli's netlist is equal and no ERC count grew on scratch copies; only then it saves through write_layer.save, whose verify reloads the temporary sibling and compares it with the serialised tree before os.replace. The token is bound to the project hash and every sheet file (checkpoint.Pending), so drift is refused."
+proof = [
+    "tests/test_move_region.py::test_the_rigid_check_fires_on_an_item_that_moved_differently",
+    "tests/test_move_region.py::test_the_staged_check_fires_when_an_outside_item_changes",
+    "tests/test_move_region.py::test_a_corrupted_write_leaves_the_sheet_as_it_was",
+    "tests/test_move_region.py::test_the_netlist_check_fires_without_the_contact_check",
+]

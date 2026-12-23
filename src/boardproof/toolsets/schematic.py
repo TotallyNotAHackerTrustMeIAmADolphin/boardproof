@@ -3829,6 +3829,71 @@ def build(mcp: MCPServer) -> list[str]:
         return sheet_replicate.replicate_group(
             sch_path, region, copies, pitch, numbered_labels, root_sch, grid=grid, dry_run=dry_run)
 
+    @_read_only
+    def propose_move_region(
+        sch_path: str, offset: dict, region: dict | None = None, references: list[str] | None = None, uuids: list[str] | None = None,
+        edge_wires: str = "elbow", grid: float = 1.27, root_sch: str | None = None,
+    ) -> dict:
+        """Propose moving a block of a sheet as one rigid unit: symbols with their wires, buses, junctions, labels, no-connect
+        markers, texts, images and drawn shapes all get the same offset. It is the dry run: every check runs, nothing is
+        written, and the revision_token it returns is what confirm_move_region applies. To move single parts use move_symbols.
+
+        offset {dx, dy} in mm (x right, y down) must be a multiple of grid (default 1.27), else off_grid. Choose the block by
+        exactly one of:
+        - region {x1, y1, x2, y2} (mm): everything wholly inside the rectangle; a symbol counts with its body and pins, a
+          label, text or image with its anchor. A symbol, sheet symbol or bus entry partly inside and a bus with one end inside
+          are refused (crosses_region). A bus that crosses it with both ends outside stays and is listed in left_in_place, and
+          so is a drawn shape or text box partly inside, such as a frame around several blocks.
+        - references and/or uuids: these items. A group of wires, junctions, labels and markers joined to them and to nothing
+          else comes along whole (a pin, sheet pin, bus or a bus entry that is not named stops it), and so do single junctions, labels
+          and markers joined to a named item (came_along). Name power symbols too, by their reference (#PWR05).
+
+        edge_wires says what happens to a wire with one end in the block and one outside; the outside end always stays.
+        "elbow" (default) keeps a horizontal or vertical wire right-angled with a jog between its ends, where it touches nothing;
+        "drag" stretches it straight, slanted if need be; "refuse" refuses the call (crosses_region). A wire with both ends
+        outside stays; if the block is joined to its middle the call is refused, so take such a rail whole or not at all.
+
+        Refused, with no override: a connection between the block and what stays would part (would_disconnect) or a new contact
+        would arise, also with the same net (would_connect); no free path for an edge wire (no_clear_path); a new overlap with a
+        symbol, sheet symbol, text box, label or text that stays (lands_on_items; text sizes are estimated); an item further
+        off the page or its frame (outside_page); a block item or edge wire that
+        meets the bounding box of a rule area before or after the move (rule_area); a sheet symbol (move it with
+        move_sheet_symbols), table or unknown item in the block (unsupported_item);
+        an item that cannot be read or has no uuid (unreadable_item, page_unreadable). kicad-cli's netlist of the project must then be equal
+        before and after (connectivity_changed) and no ERC count may grow (erc_grew). A project with shared or unannotated
+        references is refused (connectivity_unverifiable), because its netlist hides net changes.
+        Not checked: wires that cross without joining, landing on images, tables, drawn shapes and the texts of directive labels, and
+        what an image or a directive label draws beside its anchor: an image and a directive label count by their anchor alone, also at the page
+        edge. A drawn shape counts by its box. Small overlaps may be missed: a line counts when more than 0.5 mm of it lies deeper
+        than 0.25 mm inside an item, a box when it overlaps by more than 0.5 mm in both directions (0.1 mm between a
+        shape, text box or symbol and a symbol, sheet symbol or text box).
+
+        Returns moved (count per kind), symbols (reference, at, to), edge_wires (was, now: the path from the moved to the
+        fixed end, added), came_along, left_in_place, warnings (edge_wire_over_text), each at most 50 with came_along_count, left_in_place_count and
+        warnings_count, connectivity and revision_token. standalone_sheet
+        true means that no project root was found and the sheet was checked alone: pass root_sch.
+        """
+        from boardproof import sheet_block_move
+
+        return sheet_block_move.propose_move_region(sch_path, offset, region, references, uuids, edge_wires, grid, root_sch)
+
+    def confirm_move_region(sch_path: str, revision_token: str) -> dict:
+        """Apply a move from propose_move_region: the same sch_path and its revision_token. Refused when a file of the project
+        changed since the proposal (drift_detected; propose again) or the token is unknown, used or older than an hour (invalid_token).
+        Every check of the proposal runs again; then the sheet is saved and compared with the intended edit before it replaces
+        the original. An item outside the block that changed, or a block item that is not its old self plus the offset, refuses the call
+        (write_not_verified) and the sheet stays as it was. Returns the fields of the proposal and written.
+
+        Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
+        it would write; close the file in KiCad, then retry.
+        A sheet that was in another layout than KiCad's is laid out in KiCad's layout as a whole by its first write; the
+        result of that write then carries layout_normalised: true and normalised_lines: N (the lines that changed, a
+        count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
+        """
+        from boardproof import sheet_block_move
+
+        return sheet_block_move.confirm_move_region(sch_path, revision_token)
+
     def set_property_positions(
         sch_path: str, items: list[dict] | None = None, dry_run: bool = False, root_sch: str | None = None, detail: bool = False,
         arrange: dict | None = None,
