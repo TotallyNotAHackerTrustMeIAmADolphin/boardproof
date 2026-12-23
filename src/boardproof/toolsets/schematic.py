@@ -3356,8 +3356,8 @@ def build(mcp: MCPServer) -> list[str]:
         connectivity (the net changes) and written. Whether the new pin can do the job is not checked. A net already on its
         pin is listed in already_there; when all are, nothing is written. dry_run true checks everything and writes nothing.
 
-        Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for the sheet; close
-        the file in KiCad, then retry.
+        Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
+        it would write; close the file in KiCad, then retry.
 
         A sheet that was in another layout than KiCad's is laid out in KiCad's layout as a whole by its first write; the
         result of that write then carries layout_normalised: true and normalised_lines: N (the lines that changed, a
