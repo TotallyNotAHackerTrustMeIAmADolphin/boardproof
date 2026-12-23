@@ -16,8 +16,8 @@ verdicts compare code and docstrings; no tool has been measured on the source bo
 
 | Script | What it does | Tool today | Difference that matters |
 |---|---|---|---|
-| snap | joins segment ends of one net that miss each other by up to 0.012 mm onto a via, pad or segment end | report: `find_track_end_misses` (near_miss); write by hand: `propose_track_end_moves` / `confirm_track_edit`; batch snap planned, issue 486 | the script checks no hit count; the tool refuses any count but `expected` |
-| ends | moves segment ends within 10 µm of a pad or via centre onto that centre | as snap; planned, issue 486 | the script saves over its input; a tool writes a new revision |
+| snap | joins segment ends of one net that miss each other by up to 0.012 mm onto a via, pad or segment end | report: `find_track_end_misses` (near_miss); write: `propose_track_end_snaps` / `confirm_track_end_snaps`, one end by hand: `propose_track_end_moves` / `confirm_track_edit` | the script checks no hit count; the tool addresses each end by its exact point and count, and lists every cluster it leaves alone with the reason |
+| ends | moves segment ends within 10 µm of a pad or via centre onto that centre | as snap | the script saves over its input; a tool writes a new revision |
 | knot | merges two collinear pieces of one net, layer and width into one | `propose_track_cleanup` / `confirm_track_cleanup`; width changes: `find_track_width_changes` | the merge is exact, no 0.001 mm tolerance (owner decision, 2026-12-04), so snap runs first |
 | branch | reports T-ends, short pieces at nodes of three or more ends, straight width changes | `find_track_width_changes`; `find_redundant_copper` (T-ends and short pieces at nodes, issue 491) | report only |
 | mini-chamfer | reports pieces under 0.1 mm with their neighbours and angles | `find_track_jogs` (zero_length, off_angle), `find_track_end_misses` (short_off_angle), `report_board_tidiness` (mini_diagonals, also on the 45 degree grid), detail in `query_board_window` | none |

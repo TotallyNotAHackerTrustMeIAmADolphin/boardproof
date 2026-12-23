@@ -46,7 +46,7 @@ def _as_unprivileged(script: str, folder: Path) -> dict:
         for dirpath, _dirs, files in os.walk(folder):
             for name in [dirpath, *(os.path.join(dirpath, f) for f in files)]:
                 os.chown(name, _UID, _UID)
-    env = {**os.environ, "PYTHONPATH": str(Path(boardproof.__file__).resolve().parent.parent), "HOME": str(folder)}
+    env = dict(os.environ, PYTHONPATH=str(Path(boardproof.__file__).resolve().parent.parent), HOME=str(folder))
     done = subprocess.run(
         [sys.executable, "-c", script, str(folder)],
         capture_output=True, text=True, env=env, timeout=300, cwd=str(folder),

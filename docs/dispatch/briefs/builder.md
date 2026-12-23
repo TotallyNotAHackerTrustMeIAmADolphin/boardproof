@@ -2,7 +2,7 @@
 
 Read `docs/dispatch/builder.md` first: it holds the project's rules for the builder.
 
-The coordinator pastes this page into the dispatch and fills the placeholders. CLAUDE.md and `docs/dispatch/builder.md` are the source of truth for every rule they state; this
+This page is for a builder in a shared container; a ticket session reads `docs/dispatch/builder.md` instead. Whoever dispatches the builder pastes it into the dispatch and fills the placeholders. CLAUDE.md and `docs/dispatch/builder.md` are the source of truth for every rule they state; this
 page repeats the ones named below word for word and adds the checklist and the two patterns reviews keep finding. The checklist lives in
 `docs/dispatch/fail-open-checklist.md`.
 
@@ -10,18 +10,18 @@ page repeats the ones named below word for word and adds the checklist and the t
 `python scripts/issues.py show <TICKET>`; lock command for test runs (CLAUDE.md P6): `<LOCK COMMAND>`
 (`none` when no other agent runs tests on this machine or container);
 merge instruction: `<MERGE INSTRUCTION>` (default: merge
-local `main` into the ticket branch as below, never into `main`; push only `ticket-<TICKET>` (CLAUDE.md P12)).
+`origin/main` into the ticket branch as below, never into `main`; push only `ticket-<TICKET>` (CLAUDE.md P12)).
 
 ## Work
 
 - Work only in `<WORKTREE>` on branch `ticket-<TICKET>`. Read the acceptance text first; verify what
   is already on `main` before you build.
-- Order before hand-back: (1) finish the fixes, (2) merge local `main` into your ticket branch (`git merge main`, no rebase, no force; this is allowed and counts as the prompt's merge instruction, merging into `main` stays forbidden), (3) rerun the targeted tests on the merged tree, (4) the batch gate only when your prompt orders one (owner rule of 2026-12-07), on a clean tree, (5) hand back the head sha (the gated sha when a gate ran).
-  If `main` moves after the hand-back the coordinator decides whether a re-merge is needed.
+- Order before hand-back: (1) finish the fixes, (2) merge `origin/main` into your ticket branch (`git fetch origin main`, `git merge origin/main`, no rebase, no force; this is allowed and counts as the prompt's merge instruction, merging into `main` stays forbidden), (3) rerun the targeted tests on the merged tree, (4) the batch gate only when your prompt orders one (owner rule of 2026-12-07), on a clean tree, (5) hand back the head sha (the gated sha when a gate ran).
+  If `main` moves after the hand-back whoever dispatched you decides whether a re-merge is needed.
 - Use private log and scratch file names that contain your ticket number (for example
   `t<TICKET>-pytest-a.log`), and keep log paths and undo patches OUTSIDE every worktree (the scratchpad directory the session names, or a `*.log` file in the directory that holds the ticket worktrees), never in the tree: a dirty tree voids the gate's clean-tree check.
   Two agents once collided on one log name.
-- Never kill a process you did not start; if a foreign process blocks you (lock, port), report it to the coordinator.
+- Never kill a process you did not start; if a foreign process blocks you (lock, port), report it to whoever dispatched you.
   Never touch another ticket's worktree.
 
 ## Fail-open checklist (probe each item with kicad-cli before hand-back)
@@ -70,15 +70,15 @@ a special case.
   what was already on `main`, decisions taken, anything not done and which ticket should own it.
 - Commit with the trailer lines from the dispatch. Do not amend or rebase after a review started.
 
-## Every builder dispatch adds (coordinator)
+## Every builder dispatch adds (whoever dispatches)
 
 The ticket text and its acceptance items; the `Files:` it owns; "never hand-edit `.kicad_*`;
 cross-check any position or geometry against the raw S-expression"; "no routed or done claim
 without a `verify_board` PASS"; the checkpoint pattern (propose dry run, revision token, confirm,
 new revision, temp dir plus rename, source untouched, no seam on the MCP surface; reference
-implementation `input_prep.py`, later the shared helper of build ticket 22); the self-check (verify
-before replace, `write_not_verified`) and the drift guard (`drift_detected`, `file_open_in_kicad`)
-once built (docs/ARCHITECTURE.md decisions 4 and 12); every mutation through the write layer
-(decision 1; until build ticket 42 lands, its interim rule); the `ToolsetBuilder` and
+implementation `input_prep.py`, on the shared helper `checkpoint.py`); the self-check (verify
+before replace, `write_not_verified`) and the guards (`docs/dispatch/builder.md`, Project
+contracts; docs/ARCHITECTURE.md decisions 4 and 12); every mutation through the write layer
+(decision 1); the `ToolsetBuilder` and
 `SourcingProvider` contracts where relevant; targeted tests in short foreground runs, no batch gate unless the prompt orders one
 (`docs/dispatch/builder.md`, Tests); one genuine line of encouragement.

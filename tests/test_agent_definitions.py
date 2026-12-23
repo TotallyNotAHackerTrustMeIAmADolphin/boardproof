@@ -47,7 +47,7 @@ REQUIRED = {
         RUNS,
         "A run killed by a timeout prints no summary line and is no result: split it.",
         "the targeted tests (CLAUDE.md P6)",
-        "(1) finish the fixes, (2) merge local `main` into your ticket branch (`git merge main`, no rebase, no force;",  # noqa: E501
+        "(1) finish the fixes, (2) merge `origin/main` into your ticket branch (`git fetch origin main`, `git merge origin/main`, no rebase, no force;",  # noqa: E501
         "merging into `main` stays forbidden), (3) rerun the targeted tests on the merged tree",
         "Only when your prompt orders a gate: `python <worktree>/scripts/batch_gate.py --workers 4`, on a clean committed tree",
         "the harness notifies you when it exits",
@@ -270,7 +270,7 @@ def _section(path: Path, heading: str) -> str:
         # P11 (docs/HISTORY.md keeps the pinned text)
         (HISTORY, "run by the builder at the end of its ticket and by the coordinator before a merge"),
         (HISTORY, "so it runs in the background (`docs/dispatch/builder.md`, Tests)"),
-        (CLAUDE, "run only at a milestone or when the coordinator schedules one on `main`, in the background"),  # noqa: E501
+        (CLAUDE, "run only at a milestone or when the manager schedules one on `main`, in the background"),  # noqa: E501
         # the builder dispatch template
         (BRIEFS / "builder.md", "targeted tests in short foreground runs, no batch gate unless the prompt orders one"),
     ],
@@ -291,13 +291,25 @@ def test_p6_is_the_one_list_of_targeted_tests():
     assert _norm(
         "**Targeted tests**, the tests before a merge, are the ticket's own tests (the test files it "
         "adds or changes, plus those that cover its acceptance items) plus the quick guard checks: `tests/test_ratchets.py`, `tests/test_tool_registry.py`, "
-        "`tests/test_description_gate_wording.py` and `scripts/lint_gate.py` (owner, 2026-12-22)."
+        "`tests/test_description_gate_wording.py`, `tests/test_output_gate_wording.py` and `scripts/lint_gate.py` (owner, 2026-12-22;"
     ) in _claude_answer("P6")
     assert "targeted tests (P6)" in _section(CLAUDE, "## Working convention")
     assert "targeted tests (CLAUDE.md P6)" in _read(ROOT / "docs/TESTING.md")
     for path in LIVE_RULES:
         if path != CLAUDE:
             assert "tests/test_description_gate_wording.py" not in _read(path), path
+
+
+def test_p6_lists_the_files_that_go_over_every_registered_tool():
+    # Issue 582: a tool ticket that skipped them left a test red on `main` twice on 2026-12-23.
+    p6 = _claude_answer("P6")
+    listed = p6.split("the files that go over every registered tool:", 1)[1].split("A landing adds", 1)[0]
+    files = re.findall(r"`(tests/\w+\.py)`", listed)
+    assert files == ["tests/test_write_guard.py", "tests/test_write_guard_tools.py", "tests/test_gate_field.py",
+                     "tests/test_argument_hints.py", "tests/test_usage_log.py", "tests/test_skill_tool_names.py",
+                     "tests/test_wiki.py"]
+    assert [f for f in files if not (ROOT / f).is_file()] == []
+    assert "A ticket that adds or changes a tool or its description also runs the whole of" in p6
 
 
 def test_p6_names_the_interpreter_of_both_systems():
@@ -307,29 +319,26 @@ def test_p6_names_the_interpreter_of_both_systems():
 
 
 def test_p5_gives_each_build_ticket_a_session_and_names_the_models():
-    # Owner, 2026-12-22 (issue 542): one cloud session per build ticket, 4 builders per container; builders and reviewers on opus, the rest on sonnet.
+    # Owner, 2026-12-23 (issues 580, 582): one cloud session per ticket up to the landing, 6 at work, a manager that
+    # does no work, 4 builders per container, every worker on the newest Opus with effort medium.
     p5 = _claude_answer("P5")
     for sentence in (
-        "Every build ticket runs in its own cloud session, with no cap on their number",
-        '"ok do it, one session per ticket. We have tokens to burn."',
-        '"Spawn them so you can interact with them"',
-        '"We can start as many builders as we want now cause the hardware is not the limit"',
-        "Its starting prompt says that the coordinator session created it for the owner and that it reports "
-        "and answers through `send_message` to its parent or, when that call is refused, as text that starts with "
-        "`REPORT <n>:` in its own transcript, which the coordinator reads.",
+        "Every build ticket runs in its own cloud session, from the first edit to the landing, and at most 6 cloud "
+        "sessions work at a time (owner, 2026-12-23).",
+        "are in `docs/WORKFLOW.md`, \"Sessions\" and \"Landing\".",
+        "it writes no code, runs no tests, reviews nothing, merges nothing and pushes nothing (owner, 2026-12-22: "
+        "\"You're now just the coordinator alright\";",
         "The session builds the ticket itself and starts no sub-agent except its independent reviewer (with "
-        "`docs/dispatch/briefs/reviewer.md`), after the build and for each delta review, and hands back the CLEAN sha; only the coordinator merges into `main`, tickets that share files one after the other.",
+        "`docs/dispatch/briefs/reviewer.md`), after the build and for each delta review.",
         "Builders that share one container: at most 4 at once, on disjoint `Files:` lists.",
-        "The coordinator session only coordinates (plans, answers, merges, closes); fixes, reviews and research "
-        "go to other sessions (owner, 2026-12-22: \"You're now just the coordinator alright\").",
+        "every worker (session, builder, reviewer, researcher) runs on the newest Opus with effort medium (owner, "
+        "2026-12-23: \"I want the newest opus on medium\"), so the reviewer is at least as strong as the builder.",
+        "Pass `opus` in every dispatch: a sub-agent started without a model gets `sonnet`",
     ):
         assert _norm(sentence) in p5, sentence
     assert "Dispatch each unblocked, unclaimed ticket as its own session (P5)." in _section(CLAUDE, "## Working convention")
-    assert _norm("in your own cloud session you also start the reviewer and hand back the CLEAN sha (CLAUDE.md P5)") in _read(
+    assert _norm("you also start the reviewer, post every report as a comment on the ticket and land the ticket after `LAND`") in _read(
         AGENTS / "builder.md")
-    assert _norm('(owner, 2026-12-22: "I want opus 5.6 builders", "Also opus reviewers")') in p5
-    assert _norm("`opus` is passed for every builder and reviewer, so the reviewer is at least as strong as "
-                 "the builder; every other sub-agent runs on the project default `sonnet`") in p5
     # The default in the settings file is the one P5 names.
     settings = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
     assert settings["env"]["CLAUDE_CODE_SUBAGENT_MODEL"] == "sonnet"
@@ -343,7 +352,7 @@ def test_the_hand_back_check_runs_exactly_the_quick_guard_checks_of_p6():
                        if not line.lstrip().startswith("#"))
     paths = r"(?:tests|scripts)/[\w/]+\.py"
     assert sorted(re.findall(paths, script)) == sorted(re.findall(paths, listed))
-    assert len(re.findall(paths, script)) == 4
+    assert len(re.findall(paths, script)) == 5
     assert script.count("-m pytest") == 1
     assert set(re.findall(r"-n (\d+)", script)) == set(re.findall(r"-n (\d+)", p6)) == {"4"}
     assert "runs `scripts/builder_check.sh`: the quick guard checks, up to about 3 minutes; no other test run goes beside it." in p6
@@ -355,25 +364,33 @@ def test_the_hand_back_check_runs_exactly_the_quick_guard_checks_of_p6():
         # Review of 7841b2c, F5: six phrases without a pin. Each anchor runs to the end of its sentence, so
         # nothing can be added to the list behind it.
         (CLAUDE, "without `-q` for counted runs."),
-        (CLAUDE, "- P10: Dispatch freely under 95% of the 5-hour window;"),
+        (CLAUDE, "- P10: Dispatch freely under 90% of the 5-hour window and of the week; from 90% of either on nothing new starts and running work finishes"),
         (CLAUDE, "Then run the targeted tests (P6), no full suite and no batch gate per ticket (owner rule of 2026-12-07). "
-                 "The coordinator squash-merges"),
+                 "The ticket session lands its own ticket, only after the manager sent `LAND`"),
         (AGENTS / "builder.md", "- While working: the ticket's own tests plus `tests/test_ratchets.py`. - At the end: the "
                                 "targeted tests (CLAUDE.md P6), no batch gate (owner rule of 2026-12-07)."),
         (AGENTS / "builder.md", "runs the quick guard checks at your hand-back, up to about 3 minutes; no other test run goes beside it."),
-        (AGENTS / "reviewer.md", "The coordinator merges only that sha after the targeted tests. The session that owns the "
+        (AGENTS / "reviewer.md", "Only that sha is landed, apart from the conflict case in `docs/WORKFLOW.md`, \"Landing\". The session that owns the "
                                  "ticket posts your verdict and review text as a comment on the ticket's issue"),
+        # Review 1 of issue 582, F1: who may change `main`, who moves an item, who reads a small fix.
+        (CLAUDE, "and never `main`, except the ticket session that holds `LAND`: it squash-merges its own ticket into `main`"),
+        (CLAUDE, "A landing adds two files (P12)."),
+        (AGENTS / "builder.md", "- Do not merge into `main` or touch `main` before `LAND` (`docs/WORKFLOW.md`, \"Landing\"). Until then push "
+                                "only your own branch,"),
+        (RULES, "Only the manager moves an item to another ticket, and records the move and its reason in the ticket"),
+        (RULES, "the same reviewer reads the diff and names the new head in the verdict"),
+        (AGENTS / "builder.md", "every writing tool refuses with `file_open_in_kicad` while KiCad holds a lock file for a file it would write."),
         # Delta review of 226a08b: B2, F6, F7, F9, F10 (issue 542).
         (CLAUDE, "never the `pytest` executable (`pytest.exe`): `python -m pytest` names the interpreter it runs)"),
         (ROOT / "docs/TESTING.md", "**Use `python -m pytest`, never the `pytest` executable (`pytest.exe`)** (CLAUDE.md P6): it names "
                                    "the interpreter it runs."),
         (ROOT / "docs" / "WORKFLOW.md", "after each adversarial review, the session that owns the ticket posts its reviewer's verdict on "
                                         "the issue: the reviewed (full) sha,"),
-        (ROOT / "docs" / "WORKFLOW.md", "The coordinator checks that comment before the merge and merges only the sha named in a CLEAN verdict."),
+        (ROOT / "docs" / "WORKFLOW.md", "The manager checks that comment before it sends `LAND`, and only the sha named in a CLEAN verdict is landed (one exception: the merge commit of a small conflict resolution, \"Landing\", step 1)."),
         (CLAUDE, "`.claude/skills/**`, tool descriptions) needs a CLEAN adversarial review before it is merged into `main`, even from a "
                  "planning ticket."),
         (CLAUDE, "Critical-class text needs a CLEAN adversarial review before it is merged into `main`, even from a planning ticket."),
-        (CLAUDE, "whoever dispatches an agent (the coordinator, or a ticket session for its reviewer) pastes "
+        (CLAUDE, "a ticket session reads `builder.md` itself, whoever dispatches an agent (a ticket session for its reviewer) pastes "
                  "`docs/dispatch/briefs/builder.md` or `reviewer.md` into the dispatch"),
         (AGENTS / "briefs" / "reviewer.md", "Whoever dispatches the reviewer (in a ticket session, that session) pastes this page"),
         (AGENTS / "reviewer.md", "(Windows: `<main checkout>/.venv/Scripts/python.exe`;"),
@@ -417,12 +434,60 @@ LIVE_RULES = [CLAUDE, *sorted(AGENTS.glob("**/*.md")), ROOT / "docs/TESTING.md",
         "setattr\\(",
         "coordinator proposal of 2026-11-05",
         "the maintainers run the whole gate",
+        # Issue 582 (2026-12-23): the ticket session lands, the manager does no work, reports are comments
+        "no cap on their number",
+        "report <n>:",
+        "send_message",
+        "local `main`",
+        "the coordinator closes",
+        "the coordinator merges",
+        "the coordinator pushes",
+        "the coordinator squash-merges",
+        "effort low",
+        "under 95%",
+        "until build ticket 42 lands",
     ],
 )
 def test_no_live_rule_keeps_the_wording_replaced_on_2026_12_22(stale):
-    # Issue 542: superseded wording lives in docs/HISTORY.md only.
+    # Issues 542 and 582: superseded wording lives in docs/HISTORY.md only.
     for path in LIVE_RULES:
         assert stale.lower() not in _read(path).lower(), path
+
+
+def test_the_landing_steps_stand_in_the_workflow_doc_only():
+    # Issue 582: one file holds the steps, the others point to its section "Landing".
+    landing = _section(ROOT / "docs" / "WORKFLOW.md", "## Landing")
+    for step in (
+        "only after the manager sent it `LAND`",
+        "names the full sha of the branch head",
+        "Only one ticket has `LAND` at a time",
+        "If `origin/main` conflicts with the branch, merge `origin/main` into the branch",
+        "more than 30 changed lines or holds new logic, the same reviewer reviews it first",
+        "`git merge --squash` of the exact reviewed head",
+        "the targeted tests (`CLAUDE.md` P6), `tests/test_docs_tool_counts.py` and `tests/test_silk_minimums.py`",
+        "A run that hits a time limit counts as not run.",
+        "do not push, post it as a comment",
+        "Push `main`, never with force.",
+        "merge sha, reviewed sha, test counts",
+    ):
+        assert _norm(step) in landing, step
+    for path in (CLAUDE, AGENTS / "builder.md", AGENTS / "reviewer.md", ROOT / "docs" / "agents" / "issue-tracker.md"):
+        assert '`docs/WORKFLOW.md`, "Landing"' in _read(path), path
+        assert "git merge --squash" not in _read(path), path
+
+
+def test_the_workflow_doc_names_the_comments_of_a_session():
+    sessions = _section(ROOT / "docs" / "WORKFLOW.md", "## Sessions")
+    for sentence in (
+        "It does not write code, run tests, review, resolve conflicts, merge or push;",
+        "**`SESSION <id>` and `ENDED <id>`**: the manager comments the first on the ticket when it starts the session,",
+        "A ticket whose session is not marked `ENDED` gets no second one.",
+        "**Reports are comments on the ticket**, because a cloud session cannot send the manager a message:",
+        "`QUESTION` as the first word when the session is blocked; it then stops.",
+        "`HANDOVER` when the session has to stop early:",
+        "at the first usage-limit warning every session pushes, posts a `HANDOVER` comment and stops.",
+    ):
+        assert _norm(sentence) in sessions, sentence
 
 
 @pytest.mark.parametrize(
@@ -436,7 +501,7 @@ def test_no_live_rule_keeps_the_wording_replaced_on_2026_12_22(stale):
         "a fail-open path in code the ticket added or changed",
         "unless the delta causes it",
         "A finding that fits both lists BLOCKS",
-        "one the reviewer and the coordinator class differently",
+        "one the reviewer and the manager class differently",
         "Forms ordinary code uses",
         "Each BLOCKS finding becomes a failing test before its fix",
         "never permits a merge without a CLEAN verdict",
@@ -536,7 +601,7 @@ def test_reviewer_removes_its_worktree_before_the_report():
 @pytest.mark.parametrize(
     ("name", "sentence"),
     [
-        ("builder.md", "Never kill a process you did not start; if a foreign process blocks you (lock, port), report it to the coordinator."),  # noqa: E501
+        ("builder.md", "Never kill a process you did not start; if a foreign process blocks you (lock, port), report it to whoever dispatched you."),  # noqa: E501
         ("reviewer.md", "Never kill a process you did not start; if a foreign process blocks you (lock, port), report it to"),  # noqa: E501
         ("reviewer.md", "one test run at a time per machine or container, a running batch gate included"),
         ("builder.md", "one test run at a time per machine or container, a running batch gate included"),

@@ -11,7 +11,7 @@ plugin's `playbook:reviewer` where they differ (the review tree, the runs).
   builder's worktree and never in a `git archive` export (an export has no `.git` and fails
   `test_docs_layout` and `test_skills_tracked` falsely):
   `git worktree add --detach <worktrees dir>/rev-<ticket>-<sha7> <sha>`; remove it at the end. `<worktrees dir>` is the directory that holds the ticket worktrees.
-  If `git worktree add` fails, report it to the coordinator, or use a `git init` copy with `git add -A`
+  If `git worktree add` fails, report it to whoever dispatched you, or use a `git init` copy with `git add -A`
   and a committed baseline, labelled as such in your report; never silently an export without `.git`.
   Use your own directory name; the other worktrees belong to other agents.
 - Run the targeted tests (CLAUDE.md P6) from the review worktree root with the shared interpreter and
@@ -30,11 +30,11 @@ plugin's `playbook:reviewer` where they differ (the review tree, the runs).
   paths (`git diff <reviewed> <head> -- <ticket paths>`, or the commits since the reviewed sha authored
   for the ticket). Report a merge conflict; never resolve it.
 - Never kill a process you did not start; if a foreign process blocks you (lock, port), report it to
-  the coordinator. Log paths and patches live outside every worktree.
+  whoever dispatched you. Log paths and patches live outside every worktree.
 
 **Two axes** (skill mattpocock-skills:code-review; in sequence if you cannot start sub-agents)
 - SPEC: walk every acceptance item of the ticket, and what it explicitly leaves to other tickets.
-- STANDARDS: CLAUDE.md's hard rules; docs/ARCHITECTURE.md decisions 1 (write layer, interim rule), 4
+- STANDARDS: CLAUDE.md's hard rules; docs/ARCHITECTURE.md decisions 1 (write layer), 4
   (checkpoint, self-check with `write_not_verified`) and 12 (drift guard); the ratchets in
   `tests/ratchets.toml` (a new entry needs a note and a reason, a removed site must leave its
   list); no test seam reachable from the MCP surface; no hard-coded machine paths or config; no
@@ -62,5 +62,5 @@ Remove your review worktree (`git worktree remove --force <path>`), then report 
 FOLLOW-UP by `docs/dispatch/review-rules.md`, "What a finding blocks", plus severity, file:line and a reproduction
 (ideally phrased as the failing test that should exist); then CLEAN or NOT CLEAN, and the full
 head sha you reviewed. CLEAN means no BLOCKS finding. A delta review judges the delta and the
-findings it answers. The coordinator merges only that sha after the targeted tests. The session that owns the ticket posts
+findings it answers. Only that sha is landed, apart from the conflict case in `docs/WORKFLOW.md`, "Landing". The session that owns the ticket posts
 your verdict and review text as a comment on the ticket's issue (reviewed sha, verdict, the BLOCKS and FOLLOW-UP lists).

@@ -8,8 +8,7 @@ it). Issue 155 moved the generic file to the `docs/playbook` submodule, the answ
 the long reasons and figures here, and the agent rules into `docs/dispatch/`.
 Two decisions of the old text changed with it: worktrees were made by hand from local `main` and
 `isolation: "worktree"` was banned because it bases on `origin/main` (checked 2026-10-19); now the
-plugin's builder makes its worktree from a fresh `origin/main`, the coordinator pushes `main`
-first, and a builder pushes its own ticket branch because the plugin's hand-back gate demands an
+plugin's builder makes its worktree from a fresh `origin/main` and a builder pushes its own ticket branch because the plugin's hand-back gate demands an
 upstream (CLAUDE.md P5, P12). Where a test pins
 the wording of a figure, the text below is the pinned copy: the gate's printed line still says
 "fork playbook P11", and that means the P11 section of this file.
@@ -31,6 +30,17 @@ a batch gate and about 5 builders. Before a merge ran the link test, every test 
 and every one replacing a changed function. Builders ran on `sonnet`.
 Why it changed: a sub-agent's prompt cache lasts 5 minutes, and in one measured session 20 longer pauses,
 mostly waiting on background test runs, caused about 71 % of all builder cache writes.
+
+## Dispatch and merge before 2026-12-23 (superseded by CLAUDE.md P5, P10 and P12 and `docs/WORKFLOW.md`, issue 582)
+
+Until 2026-12-23 a coordinator session made every squash merge into its local `main`, pushed `main` and checked before each
+dispatch that `main` and `origin/main` were one sha. Since 2026-12-22 each build ticket had its own cloud session, with no
+cap on their number ("ok do it, one session per ticket. We have tokens to burn.", "Spawn them so you can interact with
+them", "We can start as many builders as we want now cause the hardware is not the limit"); it reported through
+`send_message` or as `REPORT <n>:` in its transcript and handed back the CLEAN sha. Builders and reviewers ran on Opus
+("I want opus 5.6 builders", "Also opus reviewers"), every other sub-agent on `sonnet`. New work stopped at 95 % of the
+usage window. Why it changed: the managing session does no work of its own any more, a cloud session cannot send it a
+message, and at most 6 sessions work at a time (issue 580).
 
 ## Limit on delta reviews (superseded on 2026-12-23 by `docs/dispatch/review-rules.md`, "The delta loop has no limit")
 

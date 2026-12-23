@@ -53,7 +53,7 @@ COMMON = [
     "If the hand-back tool fails, retry the same tool once, then state the report as the final message; do not invent another channel.",  # noqa: E501
     "Use private log and scratch file names that contain your ticket number",
     "keep log paths and undo patches OUTSIDE every worktree (the scratchpad directory the session names, or a `*.log` file in the directory that holds the ticket worktrees), never in the tree: a dirty tree voids the gate's clean-tree check.",  # noqa: E501
-    "Never kill a process you did not start; if a foreign process blocks you (lock, port), report it to the coordinator.",  # noqa: E501
+    "Never kill a process you did not start; if a foreign process blocks you (lock, port), report it to whoever dispatched you.",  # noqa: E501
     RUNS,
     "Run the targeted tests (CLAUDE.md P6)",
     "lock command for test runs (CLAUDE.md P6): `<LOCK COMMAND>` (`none` when no other agent runs tests on this machine or container);",
@@ -61,8 +61,8 @@ COMMON = [
 ]
 
 BUILDER_ONLY = [
-    "(1) finish the fixes, (2) merge local `main` into your ticket branch (`git merge main`, no rebase, no force; this is allowed and counts as the prompt's merge instruction, merging into `main` stays forbidden), (3) rerun the targeted tests on the merged tree, (4) the batch gate only when your prompt orders one (owner rule of 2026-12-07), on a clean tree, (5) hand back the head sha (the gated sha when a gate ran).",  # noqa: E501
-    "If `main` moves after the hand-back the coordinator decides whether a re-merge is needed.",
+    "(1) finish the fixes, (2) merge `origin/main` into your ticket branch (`git fetch origin main`, `git merge origin/main`, no rebase, no force; this is allowed and counts as the prompt's merge instruction, merging into `main` stays forbidden), (3) rerun the targeted tests on the merged tree, (4) the batch gate only when your prompt orders one (owner rule of 2026-12-07), on a clean tree, (5) hand back the head sha (the gated sha when a gate ran).",  # noqa: E501
+    "If `main` moves after the hand-back whoever dispatched you decides whether a re-merge is needed.",
     "A run killed by a timeout prints no summary line and is no result: split it.",
     "Never touch another ticket's worktree.",  # issue 186 (former 151), item 5
     "Anything unproven never reports success: an input that is unknown, unreadable, unresolved or unmeasured, and a subprocess that failed, yields incomplete or refused, never ok, pass or clean.",  # noqa: E501
@@ -79,7 +79,7 @@ REVIEWER_ONLY = [
     "restore with `git checkout -- .` after each. Never mutate a worktree while a batch gate runs on it.",
     "Judge the sha you were given. If `main` moved since, that is not a finding unless it conflicts.",
     "Never mutate while ANY run on that worktree is in progress; restore only after it has ended.",
-    "If `git worktree add` fails, report it to the coordinator, or use a `git init` copy with `git add -A` and a committed baseline, labelled as such in your report; never silently an export without `.git`.",  # noqa: E501
+    "If `git worktree add` fails, report it to whoever dispatched you, or use a `git init` copy with `git add -A` and a committed baseline, labelled as such in your report; never silently an export without `.git`.",  # noqa: E501
     "limit the delta to the ticket's own paths (`git diff <reviewed> <head> -- <ticket paths>`, or the commits since the reviewed sha authored for the ticket). Report a merge conflict; never resolve it.",  # noqa: E501
     "`git worktree add` and `git worktree remove` write only metadata under `.git`.",
 ]

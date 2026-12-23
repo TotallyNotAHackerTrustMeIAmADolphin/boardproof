@@ -17,7 +17,7 @@ builder's worktree or the main checkout).
 
 - Review the full sha your prompt names in your OWN detached git worktree of that sha, never in the builder's worktree and never in a `git archive` export (an export has no `.git` and fails `test_docs_layout` and `test_skills_tracked` falsely):
   `git worktree add --detach <worktrees dir>/rev-<ticket>-<sha7> <sha>`; remove it at the end. `<worktrees dir>` is the directory that holds the ticket worktrees.
-  If `git worktree add` fails, report it to the coordinator, or use a `git init` copy with `git add -A` and a committed baseline, labelled as such in your report; never silently an export without `.git`.
+  If `git worktree add` fails, report it to whoever dispatched you, or use a `git init` copy with `git add -A` and a committed baseline, labelled as such in your report; never silently an export without `.git`.
   `git worktree add` and `git worktree remove` write only metadata under `.git`.
 - Mutations happen in that private worktree only: restore with `git checkout -- .` after each. Never mutate a worktree while a batch gate runs on it.
   Never mutate while ANY run on that worktree is in progress; restore only after it has ended.
@@ -26,7 +26,7 @@ builder's worktree or the main checkout).
 - Use private log and scratch file names that contain your ticket number and `rev` (for example
   `rev-<TICKET>-a.log`), and keep log paths and undo patches OUTSIDE every worktree (the scratchpad directory the session names, or a `*.log` file in the directory that holds the ticket worktrees), never in the tree: a dirty tree voids the gate's clean-tree check.
   Two reviewers once collided on one log name.
-- Never kill a process you did not start; if a foreign process blocks you (lock, port), report it to the coordinator.
+- Never kill a process you did not start; if a foreign process blocks you (lock, port), report it to whoever dispatched you.
 
 ## Fail-open checklist (probe each item with kicad-cli; a missing probe is a finding)
 

@@ -28,16 +28,58 @@ The helper `scripts/issues.py` refuses a text that `scripts/check_publishable.py
 
 ## Comments are the record
 
-- **Answer**: when the work is done, the builder posts one comment: the reproduction, the changes
+- **Answer**: when the work is done, the ticket session posts one comment: the reproduction, the changes
   per acceptance item, the test counts with the evidence line (`boardproof.__file__` inside the
   worktree and pytest's `rootdir:`), the decisions with the default taken, the batch-gate verdict when a gate ran.
   A gate that went RED and was fixed gets a new comment, not an edit of the old one.
 - **Review verdict**: after each adversarial review, the session that owns the ticket posts its
   reviewer's verdict on the issue: the reviewed (full) sha,
   the verdict (CLEAN or NOT CLEAN), the BLOCKS findings and the FOLLOW-UP findings, and the number
-  of the delta round. The coordinator checks that comment before the merge and merges only
-  the sha named in a CLEAN verdict.
+  of the delta round. The manager checks that comment before it sends `LAND`, and only
+  the sha named in a CLEAN verdict is landed (one exception: the merge commit of a small conflict
+  resolution, "Landing", step 1).
 - **Follow-ups** that are pure fixes are fixed in the same ticket before the merge; a new issue is opened only for new knowledge (a bug in code the ticket did not touch, a measured fact, a design or scope question, a feature request).
+
+## Sessions
+
+One session manages, the cloud sessions work. The **manager** ("coordinator" in older text) decides
+what comes next, starts the cloud sessions, instructs them, answers their questions, checks their
+verdicts and gives the go for a landing. It does not write code, run tests, review, resolve
+conflicts, merge or push; whatever has to be done, a cloud session does. Issue 580 holds its job
+description and its list. Limits and models: `CLAUDE.md` P5 and P10.
+
+- **One ticket, one cloud session**, from the start to the landing. All instructions for the ticket
+  go to that session, and an ended session never gets a new ticket. The tickets closest to the
+  merge get a slot first.
+- **`SESSION <id>` and `ENDED <id>`**: the manager comments the first on the ticket when it starts
+  the session, the second when the issue is closed or the session is replaced. A ticket whose
+  session is not marked `ENDED` gets no second one.
+- **Reports are comments on the ticket**, because a cloud session cannot send the manager a message:
+  the Answer, each review verdict, and
+  - `QUESTION` as the first word when the session is blocked; it then stops. The manager answers
+    with an instruction and records the decision on the ticket.
+  - `HANDOVER` when the session has to stop early: the pushed head sha, what is done and the next step.
+- **Push** the ticket branch at least every 10 minutes.
+- **Usage limit**: at the first usage-limit warning every session pushes, posts a `HANDOVER` comment
+  and stops. After a pause of more than an hour a fresh session goes on from the branch and that
+  comment; it follows the next step and does not repeat what is reported as done.
+
+## Landing
+
+The ticket session lands its own ticket, and only after the manager sent it `LAND`. The manager sends
+it when the newest verdict is CLEAN and names the full sha of the branch head. Only one ticket has
+`LAND` at a time, so nobody else changes `main` meanwhile.
+
+1. Fetch. If `origin/main` conflicts with the branch, merge `origin/main` into the branch, keep both
+   texts and push. If the resolution is more than 30 changed lines or holds new logic, the same
+   reviewer reviews it first and the verdict is posted; otherwise post the size of the diff and go on.
+2. In a clean checkout of `main` equal to `origin/main`: `git merge --squash` of the exact reviewed
+   head (after a conflict: of the merge commit from step 1).
+3. On that tree run the targeted tests (`CLAUDE.md` P6), `tests/test_docs_tool_counts.py` and
+   `tests/test_silk_minimums.py`. A run that hits a time limit counts as not run. On a failure
+   outside `scripts/known-red.txt`: do not push, post it as a comment.
+4. One commit with the ticket number and the test counts. Push `main`, never with force. Close the
+   issue with a comment: merge sha, reviewed sha, test counts. No pull request.
 
 ## What does not change
 

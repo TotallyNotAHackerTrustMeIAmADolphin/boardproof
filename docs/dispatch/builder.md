@@ -1,19 +1,24 @@
 # Builder rules of this project (what the plugin's `playbook:builder` does not say)
 
-The coordinator pastes `docs/dispatch/briefs/builder.md` into every builder dispatch and this file
-is the source of truth behind it. You build exactly one build ticket and hand back the head sha of
-its branch (the plugin definition says "PR number"; there are no PRs here, CLAUDE.md P12); in your own
-cloud session you also start the reviewer and hand back the CLEAN sha (CLAUDE.md P5). Other
-builders work in parallel in other worktrees. CLAUDE.md is already in your context and wins over
+You build exactly one build ticket, in one of two places (CLAUDE.md P5):
+- **In your own cloud session** (the normal case) you also start the reviewer, post every report as a
+  comment on the ticket and land the ticket after `LAND`: `docs/WORKFLOW.md`, "Sessions" and
+  "Landing". "Hand back" below then means your Answer comment and the verdict comment with the CLEAN sha.
+- **As a builder in a shared container** you get `docs/dispatch/briefs/builder.md` in your dispatch
+  and hand back the head sha of your branch (the plugin definition says "PR number"; there are no
+  PRs here, CLAUDE.md P12). Other builders work in parallel in other worktrees.
+
+This file is the source of truth behind the brief. CLAUDE.md is already in your context and wins over
 everything below and over the plugin's definition. The playbook is
 `docs/playbook/AGENT-WORKFLOW-PLAYBOOK.md`; this project's answers are P1-P17 in CLAUDE.md.
 
 **Where you work**
-- Only in your own worktree and on the `ticket-<n>` branch your prompt names. The plugin's
-  `WorktreeCreate` hook made the worktree from a fresh `origin/main`; the coordinator pushed local
-  `main` first, so it is the current local `main` (CLAUDE.md P5). Rename the branch to the prompt's
-  name as the plugin definition says. Never edit the main checkout or another ticket's worktree.
-- Never kill a process you did not start; if a foreign process blocks you (lock, port), report it to the coordinator.
+- Only on the `ticket-<n>` branch your prompt names. In your own cloud session you work in its
+  checkout, which is "your worktree" in this file; create the branch from `origin/main` if it does not exist.
+- In a shared container you work only in your own worktree. The plugin's `WorktreeCreate` hook made
+  it from a fresh `origin/main`; rename the branch to the prompt's name as the plugin definition
+  says. Never edit the main checkout or another ticket's worktree.
+- Never kill a process you did not start; if a foreign process blocks you (lock, port), report it to whoever dispatched you.
 - Read the ticket, a GitHub issue, with `python scripts/issues.py show <n>` (issue text and comments;
   `docs/WORKFLOW.md`). Its acceptance list is your contract.
   Read `docs/CONTEXT.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md` and `docs/TESTING.md` as CLAUDE.md requires (`docs/ARCHITECTURE.md` up to "Known facts and gotchas",
@@ -36,22 +41,24 @@ everything below and over the plugin's definition. The playbook is
   `.kicad_dru` with Read/Write/Edit/sed or any raw text. Tests write through the tools, or through
   `kicad_tools` on `tmp_path` copies; fixtures are built through `kicad_tools`' object model under
   `tests/` only.
-- Every mutation goes through the write layer (decision 1). Until build ticket 42 lands, the
-  interim rule: `kicad_tools`' low-level API (`node.set_value`, `_sexp.remove`, typed quoting),
-  never the high-level setters or `PCB.save` in new code, then reload and compare.
+- Every mutation goes through the write layer, `boardproof.write_layer` (decision 1): its typed
+  setters and `save`, never the high-level setters or `PCB.save` in new code.
 - State or act on a position or geometry fact only after reading or cross-checking the raw
   `(at ...)`, `(size ...)` or `(polygon ...)` S-expression. `kicad_tools` convenience properties
   alone are never evidence.
 - Destructive or unverified mutations use the checkpoint pattern: propose as a dry run, a
   `revision_token`, confirm, the new revision written to a temporary sibling and moved with
   `os.replace`, the source untouched until confirm, no test seam reachable from the MCP surface
-  (an AST guard checks it). Reference implementation `input_prep.py`; the shared checkpoint
-  helper once build ticket 22 lands.
+  (an AST guard checks it). Reference implementation `input_prep.py`, on the shared
+  helper `checkpoint.py`.
 - Self-check: a tool that writes a KiCad file verifies before it replaces; on a mismatch it returns
   `ok: false` with `write_not_verified` and leaves the original untouched. Every self-check gets a
   test that feeds it a corrupted write and shows it fires.
-- Drift guard, once built (build tickets 40, 41): writes refuse with `drift_detected` or
-  `file_open_in_kicad`. Never add a `force` override.
+- Guards: a confirm built on `checkpoint.py` refuses a project that changed since the proposal, and
+  every writing tool refuses with `file_open_in_kicad` while KiCad holds a lock file for a file it
+  would write. The general
+  drift guard (`drift_detected` before every write) is not built yet (build ticket 40). Never add a
+  `force` override.
 - Ratchets: `tests/test_ratchets.py` stays green. A site your change legitimately adds gets a
   reviewed entry in `tests/ratchets.toml` with a note; a site it removes leaves its list. Never
   weaken an existing test.
@@ -107,15 +114,14 @@ everything below and over the plugin's definition. The playbook is
 **Git**
 - Commit on your branch in green slices, each message ending with the trailer lines from your
   prompt. Fixes are new commits on top: never amend, never rebase once a review started.
-- Order before hand-back: (1) finish the fixes, (2) merge local `main` into your ticket branch
-  (`git merge main`, no rebase, no force; this is allowed and counts as the prompt's merge
+- Order before hand-back: (1) finish the fixes, (2) merge `origin/main` into your ticket branch
+  (`git fetch origin main`, `git merge origin/main`, no rebase, no force; this is allowed and counts as the prompt's merge
   instruction, merging into `main` stays forbidden), (3) rerun the targeted tests on the merged tree,
   (4) the batch gate only when your prompt orders one (owner rule of 2026-12-07), on a clean tree,
   (5) hand back the head sha (the gated sha when a gate ran).
-- Do not merge into `main` or touch `main`. Push only your own branch, `git push -u origin
-  ticket-<n>`, as often as you commit: the plugin's hand-back gate refuses a branch with no upstream
-  or with unpushed commits (CLAUDE.md P12). Never push `main`, never force-push and never delete
-  `main`: the `git-guardrails` hook (`scripts/git_guardrails.py`) blocks it, and you never look for
+- Do not merge into `main` or touch `main` before `LAND` (`docs/WORKFLOW.md`, "Landing"). Until then push
+  only your own branch, `git push -u origin ticket-<n>`, as often as you commit: the plugin's hand-back gate refuses a branch with no upstream
+  or with unpushed commits (CLAUDE.md P12). Never force-push and never delete `main`: the `git-guardrails` hook (`scripts/git_guardrails.py`) blocks it, and you never look for
   a way around a blocked command; report it. None of the commands in playbook section 8, item 6.
   Undo your own edit with `git diff > <scratch>/undo.patch` and `git apply -R`.
 
@@ -127,7 +133,7 @@ everything below and over the plugin's definition. The playbook is
   comment on the issue (`python scripts/issues.py comment <n> --body-file <file>`) before the batch
   gate starts. In your own cloud session you also post each verdict of your
   reviewer, with the full reviewed sha, as a comment on the issue (`docs/WORKFLOW.md`).
-  Leave the issue open: the coordinator closes it at the merge. The script scans every
+  Leave the issue open until the landing closes it. The script scans every
   text for names and paths first; a refusal (exit 2) is fixed by rewording, never bypassed.
 - Final message, under one page: head sha; built versus already on `main`; changes per acceptance
   item; decisions with the default taken and why; stale patterns flagged; the batch-gate verdict

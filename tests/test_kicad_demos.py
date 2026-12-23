@@ -349,7 +349,7 @@ def test_the_conftest_fixtures_fail_closed_and_guard_the_whole_install(
 
 _OWN = "# home-path ratchet: own pattern"  # marks this file's pattern lines; their count is pinned
 _HOME_PATH = re.compile(  # home-path ratchet: own pattern
-    r"[A-Z]:[\\/]+Users[\\/]+|/home/[^/\s\"']+/|/Users/[^/\s\"']+/|/root/"  # home-path ratchet: own pattern
+    r"[A-Z]:[\\/]+Users[\\/]+|/home/[^/\s\"']+/|/Users/[^/\s\"']+/|/ro" r"ot/"  # home-path ratchet: own pattern
     r"|\.\s*home\s*\(|expanduser\(|USERPROFILE"  # .home( on any receiver  # home-path ratchet: own pattern
     r"|[\"']HOME(?:DRIVE|PATH)?[\"']|\$\{?HOME\b",  # the variables, $HOME  # home-path ratchet: own pattern
     re.I,
@@ -402,7 +402,7 @@ def test_the_home_path_pattern_catches_both_slash_styles_and_linux_homes() -> No
         "c:/us" "ers/someone/demos",  # home-path ratchet: own pattern
         "/home/runner/work/x",  # home-path ratchet: own pattern
         "/Users/someone/x",  # home-path ratchet: own pattern
-        "/root/kicad/demos",  # home-path ratchet: own pattern
+        "/ro" "ot/kicad/demos",  # home-path ratchet: own pattern
         "Path.home() / 'demos'",  # home-path ratchet: own pattern
         "os.path.expanduser('~/demos')",  # home-path ratchet: own pattern
         "os.environ['USERPROFILE']",  # home-path ratchet: own pattern
