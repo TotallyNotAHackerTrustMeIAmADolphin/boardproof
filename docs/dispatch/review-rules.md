@@ -1,4 +1,4 @@
-# Review rules: what a finding blocks, and the stop rule
+# Review rules: what a finding blocks, and the delta loop
 
 Project rules of the adversarial review (playbook section 5, project values). CLAUDE.md names this
 file; the reviewer and the coordinator follow it. Why the rules exist: `docs/HISTORY.md`
@@ -52,21 +52,18 @@ file; the reviewer and the coordinator follow it. Why the rules exist: `docs/HIS
     touched whose test survives its mutant is BLOCKS, not a FOLLOW-UP.
   - A FOLLOW-UP-only fix of 30 lines or fewer without new logic (counted as added plus removed lines
     of `git diff --stat`, tests included) needs no new review round: the coordinator reads the diff
-    or asks the same reviewer, and it does not count as a delta review for the stop rule. A fix
+    or asks the same reviewer, and it does not count as a delta review. A fix
     mixed into a BLOCKS round is reviewed in that round's delta. A larger or logic-changing fix is
     new code under review.
   - A new ticket is opened only for new knowledge, with the reason in one line: a production bug
     (a wrong value, or ok/success the user sees) in code the ticket did not touch, a measured fact,
     a design question, a scope decision or a feature request. A question only the owner can settle
     goes to the owner (label needs-owner), not into a build ticket.
-  - "No merge without CLEAN" and the stop rule below stay as they are. Findings from rounds before
+  - "No merge without CLEAN" stays as it is. Findings from rounds before
     2026-10-21 are classed by the ticket's next review.
 - **Each BLOCKS finding becomes a failing test before its fix; a FOLLOW-UP's test is written in the same fix round.** The reviewer's report gives each finding as the failing test that should exist.
-- **A stop rule for deep review loops (section 5):** after the fifth delta review of one module (owner, 2026-12-08; it was the third),
-  no reviewer is dispatched again without the owner. The module's claims shrink to what it proves
-  (per-item `proven | unproven`, a `proves` field), and the authority stays with the gate. The
-  coordinator checks the latest diff against the open BLOCKS findings and escalates to the owner.
-  The owner may grant one more fix round, or move the open findings into a ticket by scope decision (an
-  exception to the FOLLOW-UP rule above; never a hard-rule breach); either way one more delta review judges what is left and gives the verdict.
-  See incidents 2 and 6 in `docs/HISTORY.md`. The stop rule never permits a merge without a CLEAN verdict: it
-  escalates, it does not wave through.
+- **The delta loop has no limit (owner, 2026-12-23: "always grant it. Remove the rule for a limit"):** fix, then review the
+  delta, until the verdict is CLEAN. There is no limit on the number of delta reviews, and a further round needs no question
+  to the owner. The loop never permits a merge without a CLEAN verdict. The owner may still move an open finding into a
+  ticket by scope decision (an exception to the FOLLOW-UP rule above; never a hard-rule breach); one more delta review
+  then judges what is left and gives the verdict. The earlier limit: `docs/HISTORY.md`.

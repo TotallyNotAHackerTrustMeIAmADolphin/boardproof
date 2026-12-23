@@ -4944,6 +4944,71 @@ def build(mcp: MCPServer) -> list[str]:
         return project_check.check_project(sch_path, root_sch, checks, check_connectivity, detail)
 
     @_read_only
+    def check_schematic_style(
+        sch_path: str, root_sch: str | None = None, rules: list[str] | None = None, thresholds: dict[str, Any] | None = None, detail: bool = False,
+    ) -> dict:
+        """Read-only house-style check of every sheet of the project in one call, from the root sheet: page, text size, notes,
+        overlaps, frame, reference numbers, mandatory fields, ground symbols, labels and sense nets. It writes nothing in the project
+        (sense_net_join runs one kicad-cli netlist export on a scratch copy). A style aid:
+        it says nothing about ERC (check_project), the netlist or the board (only verify_board gives a verdict on a board).
+
+        sch_path: any sheet of the project; root_sch: the root sheet, optional when sch_path is the root or the only .kicad_pro of
+        its folder names it; a sheet with a .kicad_pro of its own name is read as a project of its own, also when a parent uses it, so
+        pass the parent's root for the whole project. rules: a non-empty list drawn from the names below; omitted, all. thresholds: an object that replaces
+        any of the values in brackets, for example {"paper": "A3", "max_note_lines": 5}. detail: true lists every finding; by
+        default the first 50 are listed and the counts are always the full numbers.
+
+        paper_size: the page is not paper ("A4"), in either orientation.
+        text_size: a drawn text is smaller than min_text_mm (1.27) in height or width: labels, free texts, text boxes, tables, visible
+        properties, sheet pins, and the pin numbers, pin names and texts of a library symbol (one finding per symbol).
+        sheet_note: a note has more than max_note_lines (3) lines, a line longer than max_note_line_chars (60), a match of
+        ticket_patterns (#12, ticket 12, issue 12, jira 12, bug 12) or a chained calculation (V = 0.8*(1+R1/R2) = 3.3); problems names which.
+        A note is a text box (its lines as wrapped, estimated) or a free text with the texts stacked under it at most one text height
+        apart, so a column of texts beside pins can count as one note; texts turned by 90 degrees are judged one by one, tables not at all.
+        overlap: the kinds symbol_symbol, text_text, text_symbol, text_wire, label_over_own_symbol, text_over_pin_text,
+        text_over_own_graphics and pin_on_pin of find_overlaps, which describes them. not_checked names the item kinds it does not compare.
+        outside_page: an item beyond the drawing frame or the paper edge: what find_overlaps reads, and wires, buses, junctions,
+        no-connect markers, shapes, text boxes, tables, visible Footprint, Datasheet and Description fields and the texts of labels and
+        directive labels. frame_margin_mm (null: 10 mm, the default drawing sheet's; a project with its
+        own drawing sheet needs the number, else the rule is not measured).
+        reference_block: the parts of one sheet use do not share one block of block_size (100) numbers (outside_block), two sheet uses
+        share a block (block_shared), or a reference does not end in a number (no_number). The block of a sheet is the one most of its parts are in;
+        1 to 99 is a block too. A multi-unit part counts on the first sheet it is on.
+        mandatory_fields: a part lacks one of mandatory_fields (Footprint, Datasheet, Source, License, LCSC), or it is empty, blank or
+        ~; Source must also name a version (a digit). DNP parts are read; power symbols and parts marked off board are not, nor LCSC on a
+        part marked not in the BOM.
+        ground_alignment: the ground symbols of one group lie on different Y (more than ground_y_tolerance_mm, 0). A group is the
+        parts joined by wires; names, power symbols and sheet symbols join no group. A ground symbol is a power symbol whose Value
+        matches ground_patterns (GND, AGND, VSS, Earth, Chassis and the like).
+        local_label_in_block: one local label name on two wired pieces of one group (basis same_group), or on two pieces at most
+        label_near_mm (25.4) apart of which one hangs on a single part (lone_part_nearby). Labels on bus members are exempt.
+        sense_net_join: a net that carries a sense name (sense_patterns: SENSE, SNS, KELVIN, CSP and the like) and a supply or ground name
+        (a power symbol, or a label matching power_patterns) with no net tie between them (no_net_tie), or two net ties between the
+        same two nets (several_net_ties). A net tie is a symbol whose library name or Footprint matches net_tie_pattern. Nets are
+        followed across sheets and compared with the pins and net names of kicad-cli's netlist; a difference makes the rule incomplete.
+        Only named nets can be judged: measured.sense_nets lists the sense names found on wires. When no label, sheet pin,
+        supply symbol or bus member can be a sense name, this rule has nothing to judge and kicad-cli is not run.
+        Patterns are regular expressions, letter case ignored except in ticket_patterns. A net or supply name is judged whole, a slash
+        read as an underscore, and each side of a slash is also judged alone; in a sense name a dot also counts as an underscore.
+        With the default sense_patterns CSN counts only beside its CSP (the same whole name with P for N); alone it is a chip select.
+
+        Returns counts (per rule), sheets (per sheet file: uses, findings, by_rule, measured), findings (rule, sheet, uuid, at in mm
+        from the raw file, message, fix, and the numbers behind it), findings_count, findings_truncated, thresholds as used,
+        not_measured and not_checked. status is incomplete, and no_findings false, as soon as anything could not be measured: a sheet that
+        is missing or does not parse, a further top-level sheet that the project file names, a child sheet without a .kicad_pro of its own name given as root_sch, a project file that cannot be read, an
+        item with an unreadable coordinate or of an unknown kind, a symbol whose library symbol is not in the sheet or that has the legacy
+        convert token, a reference KiCad may read differently, an image (overlap, outside_page), a bus entry or bus name off a bus, or a label where a wire meets a bus
+        (ground_alignment, local_label_in_block, sense_net_join), a label with a text variable (the last two), a bus that crosses
+        sheets or has two names, a sense or supply net without a pin in the netlist, and a netlist that differs or cannot be exported
+        (sense_net_join, unless it has nothing to judge). not_measured lists each with sheet, rule (* is every rule), reason and uuids; the findings of what was read are
+        still listed. no_findings is true only when nothing was found and nothing is in not_measured.
+        Refusals: invalid_spec, file_not_found, root_not_found, parent_not_in_tree, sheet_tree_incomplete (the root does not load).
+        """
+        from boardproof import sheet_style
+
+        return sheet_style.check_schematic_style(sch_path, root_sch, rules, thresholds, detail)
+
+    @_read_only
     def diff_schematic(
         before: str, after: str | None = None, before_revision: str | None = None, after_revision: str | None = None,
         root_sch: str | None = None, after_root_sch: str | None = None, limit: int = 200,

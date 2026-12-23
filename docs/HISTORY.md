@@ -32,6 +32,14 @@ and every one replacing a changed function. Builders ran on `sonnet`.
 Why it changed: a sub-agent's prompt cache lasts 5 minutes, and in one measured session 20 longer pauses,
 mostly waiting on background test runs, caused about 71 % of all builder cache writes.
 
+## Limit on delta reviews (superseded on 2026-12-23 by `docs/dispatch/review-rules.md`, "The delta loop has no limit")
+
+Until 2026-12-23 a stop rule ended a review loop after the fifth delta review of one module (since 2026-12-08; before that
+after the third): no reviewer was dispatched again without the owner, who could grant one more fix round or move the open
+findings into a ticket. The owner removed it when ticket 505 reached it: "Grant one more fix round and one more delta
+review. Don't ask me that again, always grant it. Remove the rule for a limit". Incidents 2 and 6 below name the old rule.
+What stays: no merge without a CLEAN verdict.
+
 ## Fork rules P10 and P11 (batch gate figures, kept verbatim; tests pin them)
 
 > **Project rule P10: Resource thresholds.** Dispatch freely under 95% of the window; stop at 95%
@@ -219,7 +227,7 @@ The lists of decisions "settled 2026-10-19" and "waiting for the owner" below ar
 2. **The pour step ran about 100 minutes and four review rounds** (expected: well under an hour):
    each round found a real false accept (list-based isolation, description-based subtraction, a
    through anchor bridging layers). Cause: `kicad-cli` lists nothing for a lone pad plus a zone.
-   Escalated by the stop rule (`docs/dispatch/review-rules.md`).
+   Escalated by the stop rule of that time (removed on 2026-12-23, see above).
 3. **Reviews found fail-open holes in every module** (11 of 11 critical modules were not clean at
    first review; typical: missing information treated as "fine"). The checklist that works:
    unknown, absent, unparsed or unreachable means incomplete, never pass; read every fake.

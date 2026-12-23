@@ -445,7 +445,8 @@ def test_no_live_rule_keeps_the_wording_replaced_on_2026_12_22(stale):
         "a false claim in the lines the ticket wrote or changed",
         "a regression the ticket's commits cause",
         "a guard or acceptance test that stays green when the key line it guards is broken",
-        "no reviewer is dispatched again without the owner",
+        "There is no limit on the number of delta reviews",
+        "a further round needs no question to the owner",
         "Builders fix BLOCKS findings",
         "says it does not defend against evasion",
         "An evasion form of a static scan or ratchet (FOLLOW-UP list) is not a fail-open path",
@@ -476,6 +477,7 @@ def test_the_review_rules_carry_the_finding_rule(anchor):
         # superseded by "What a finding blocks"; a FOLLOW-UP's test is written in the same fix round
         "Each finding becomes a failing test before its fix",
         "a finding from an earlier round that is not closed",
+        "no reviewer is dispatched again without the owner",
     ],
 )
 def test_the_review_rules_drop_the_unclassed_finding_rule(stale):
@@ -488,10 +490,17 @@ def test_claude_md_points_to_the_finding_rule():
     assert _norm("A BLOCKS finding becomes a failing test before its fix") in text
     assert _norm("FOLLOW-UPs go into build tickets at the merge") not in text
     assert _norm("A FOLLOW-UP that is a pure fix is fixed in the same ticket before the merge") in text
-    assert _norm("stop after the fifth delta review and escalate") in text
-    assert _norm("The stop rule never permits a merge without CLEAN") in text
+    assert _norm("Re-review the delta until the verdict is CLEAN, with no limit on the number of rounds") in text
+    assert _norm("Nothing is merged without CLEAN") in text
     assert _norm("Each finding becomes a failing test before its fix") not in text
     assert "`docs/dispatch/review-rules.md`" in text
+
+
+@pytest.mark.parametrize("stale", ["stop rule", "fifth delta review", "third delta review"])
+def test_no_live_rule_limits_the_review_rounds(stale):
+    # Owner, 2026-12-23: the limit is gone; the old wording lives in docs/HISTORY.md only.
+    for path in LIVE_RULES:
+        assert stale not in _norm(path.read_text(encoding="utf-8")).lower(), path
 
 
 def test_claude_md_overrides_name_targeted_runs_and_the_reviewer_worktree():

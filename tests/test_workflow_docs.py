@@ -40,8 +40,8 @@ def test_every_other_working_rule_is_still_there():
         "- **Ask the user only when truly blocked**",
         "- **Don't over-wait.**",
         "- Use the `mcp-builder` skill when defining tool schemas.",
-        "The stop rule never permits a merge without CLEAN.",
-        "stop after the fifth delta review and escalate",
+        "Nothing is merged without CLEAN.",
+        "with no limit on the number of rounds",
         "Never force-push, never delete `main`.",
     ):
         assert opening in text, opening
@@ -66,7 +66,8 @@ def test_workflow_doc_states_the_convention():
         "reviewed (full) sha",
         "BLOCKS",
         "FOLLOW-UP",
-        "stop rule",
+        "with no limit on the number of rounds",
+        "nothing is merged without CLEAN",
         "BOARDPROOF_FORBIDDEN_FILE",
         "BOARDPROOF_ALLOW_UNCHECKED",
         "--no-identity-check",
