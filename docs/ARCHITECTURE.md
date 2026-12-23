@@ -109,7 +109,7 @@ The server (`server.py`) starts with a small set of tools and keeps the rest in 
 - `simulation`: the `kicad-cli` netlist export and a headless run of the real, pinned ngspice 47 (optional in the batch gate while the simulation map is parked, issue 40: without it the live ngspice tests skip, as `scripts/known-skips.toml` allows).
 - `copilot`: live IPC.
 
-**Core modules:** `write_layer.py` (every KiCad file written; decision 1), `_self_check.py` (reload-and-compare, decision 4), `checkpoint.py` (token, drift check and verify-before-replace, once), `gate_state.py` (the `gate` field every board-state tool returns), `kicad_lock.py` (the lock-file guard, written but not yet wired into the tools), `raw_geometry.py` and `sheet_tree.py` (readers on raw tokens), `kicad_cli.py`.
+**Core modules:** `write_layer.py` (every KiCad file written; decision 1), `_self_check.py` (reload-and-compare, decision 4), `checkpoint.py` (token, drift check and verify-before-replace, once), `gate_state.py` (the `gate` field every board-state tool returns), `kicad_lock.py` (the lock-file guard; every writing tool calls it through `write_layer.check_writable` or `check_project_writable`), `raw_geometry.py` and `sheet_tree.py` (readers on raw tokens), `kicad_cli.py`.
 
 **Support packages:** `ipc/` (the `resolve_backend` adapter), `manufacturing_profiles/` (verified JLCPCB floors and the board's own rules), `routers/` (KRT router and placer wrappers; `pcbnew_specctra.py` runs KiCad's own Specctra export and import for Freerouting) and `sourcing/`.
 
@@ -117,7 +117,7 @@ The server (`server.py`) starts with a small set of tools and keeps the rest in 
 
 **Schematic readability checker:** `schematic_readability.py` is a read-only module, not an MCP tool; run it as `python -m boardproof.schematic_readability <root.kicad_sch | directory>`.
 
-**Not built:** a general zone tool (rest of P3-07), track or via removal as a tool (P3-12), the general drift guard (build ticket 40) and the wiring of the lock-file guard (build ticket 41).
+**Not built:** a general zone tool (rest of P3-07), a general track or via removal tool (rest of P3-12; segments in a window, duplicate tracks and dangling copper have their own pairs) and the general drift guard (build ticket 40; the confirms built on `checkpoint.py` already refuse a changed project).
 
 ## Decisions
 
