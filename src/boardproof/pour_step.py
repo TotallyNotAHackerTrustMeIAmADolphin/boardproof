@@ -1758,10 +1758,11 @@ def store_refilled_fill(pcb_path: str | Path, *, fill: Callable[[Path], Any] | N
     delivered board carries the fill verify_board compares with a fresh refill).
 
     Reuses the zone refill step (issue 384): a scratch copy is refilled and saved by kicad-cli, and
-    only the ``filled_polygon`` nodes (and the fill flag) of each copper zone are spliced into a copy
+    only the ``filled_polygon`` nodes and the fill flag of each copper zone (in a file older than version
+    20250210 also ``(filled_areas_thickness no)``, issue 572) are spliced into a copy
     of the board through the write layer. Self-check before the board is replaced: the copy without
-    fill equals the board without fill, and its stored fill ``matches`` a second fresh refill for
-    every zone (``filled_in_file`` true). Any failure returns ``ok: false`` (``write_not_verified``
+    fill equals the board without fill, its stored fill ``matches`` a second fresh refill for
+    every zone (``filled_in_file`` true), and KiCad reads that fill as stored. Any failure returns ``ok: false`` (``write_not_verified``
     when the self-check fired) and leaves the board untouched. A board without copper zones is left
     as it is. ``fill`` is a test seam of this Python function only."""
     from boardproof import checkpoint, zone_refill  # lazy, as the other late imports here

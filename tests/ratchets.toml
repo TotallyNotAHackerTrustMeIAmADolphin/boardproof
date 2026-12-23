@@ -955,8 +955,9 @@ self_check = "reload-verify"
 proof = [
     "tests/test_zone_refill.py::test_a_write_that_changes_more_than_fill_is_caught",
     "tests/test_zone_refill.py::test_a_stored_fill_that_does_not_match_a_fresh_refill_is_caught",
+    "tests/test_zone_refill_fill_form.py::test_a_fill_kicad_reads_differently_is_refused",
 ]
-note = "Checkpoint module; the fill comes from kicad-cli on a scratch copy, only filled_polygon nodes are carried over; reload checks the fill-stripped board equals the original and the stored fill matches a second refill (issue 384)."
+note = "Checkpoint module; the fill comes from kicad-cli on a scratch copy, only filled_polygon nodes are carried over; reload checks the fill-stripped board equals the original, the stored fill matches a second refill (issue 384) and KiCad reads it as stored (issue 572)."
 
 [writing_tool.confirm_courtyard_rewrite]
 self_check = "reload-verify"

@@ -11,8 +11,8 @@ apply in list order. Propose is a dry run on raw tokens. Confirm builds a new re
 Self-check (any failure: ``ok: false``, ``write_not_verified``, nothing moved into place, the source untouched):
 - every edited outline reads back from the raw ``(xy ...)`` tokens as planned, one contour, no arc;
 - with the fill of all zones and the outlines of the edited ones taken out, the revision equals the source (the fill
-  includes the ``filled_areas_thickness`` token of an older file, see ``_mark_fill_form``);
-- the stored fill matches a second fresh refill (``zone_refill._verify``);
+  includes the ``filled_areas_thickness`` token of an older file, see ``zone_refill._mark_fill_form``);
+- the stored fill matches a second fresh refill and is read by KiCad as stored (``zone_refill._verify``);
 - kicad-cli DRC reports no error-level finding that the baseline lacks (by type and the items' uuids).
 
 Unconnected items and islands are measured and reported, not refused: cutting a zone may separate copper on purpose.
@@ -53,7 +53,6 @@ _NUMBERS = f"finite numbers of at most {_COORD_LIMIT:.0f} mm"
 _DIGITS = 6  # KiCad stores whole nanometres
 _EDGE_TOL_MM = 1e-6
 _CURVE_MM = 2 * edge_loops.SAMPLING_TOL_MM  # a chord lies up to the tolerance off its curve, and is widened by as much
-_KICAD10_FILE = 20260206  # the first file version measured to need no filled_areas_thickness token
 _AREA_TOL_MM2 = 1e-6  # float noise of an area sum only
 _LISTED = 50
 _SHAPES = ("outline", "add_rect", "cut_rect")
@@ -77,7 +76,7 @@ REFUSAL_SENTENCE = (
 CHECK_SENTENCE = (
     "The confirm refuses (ok false, nothing written) unless: every edited outline reads back from the raw tokens as "
     "planned; nothing else but zone fill (with its filled_areas_thickness token in files older than KiCad 10) differs "
-    "from the source; the stored fill matches a second kicad-cli refill; "
+    "from the source; the stored fill matches a second kicad-cli refill and KiCad reads it with the stored outline; "
     "and kicad-cli DRC has no error-level finding that the freshly refilled source lacks (matched by type and item "
     "uuids)."
 )
@@ -361,23 +360,10 @@ def _filled(src: Path, dest: Path, fill: Any) -> Path:
     return zone_refill._write(src, dest, fill)
 
 
-def _mark_fill_form(root: Any) -> None:
-    """``(filled_areas_thickness no)`` on every copper zone of a file older than KiCad 10's form. Without it KiCad draws
-    a stored fill with a stroke of ``min_thickness`` round it: half of that closer to all other copper (measured with
-    kicad-cli 10.0.9). The fill stored here is always KiCad 10's, which has no such stroke."""
-    if int(_child(root, "version").values[0]) >= _KICAD10_FILE:
-        return
-    for zone in gate._zone_nodes(root).values():
-        zone.children[:] = [c for c in zone.children if c.is_atom or c.name != "filled_areas_thickness"]
-        at = next(i for i, c in enumerate(zone.children) if not c.is_atom and c.name == "polygon")
-        zone.children.insert(at, SExp.list("filled_areas_thickness", write_layer.symbol("no")))
-
-
 def _prepared(src: Path, dest: Path, plan: list[dict]) -> Path:
     """A copy of the project of ``src`` at ``dest`` with the planned outlines set, ready for ``_filled``."""
     pcb = checkpoint.copy_project(src, dest, max_bytes=_MAX_COPY_BYTES)
     root = write_layer.load(pcb)
-    _mark_fill_form(root)
     nodes = gate._zone_nodes(root)
     for z in plan:
         _set_outline(nodes[z["uuid"]], z["outline_after"])
@@ -486,8 +472,8 @@ def _without_edited(pcb: Path, uuids: set[str]) -> str:
     """The board's text without any zone fill and without the outlines of the edited zones."""
     root = zone_refill.without_fill(write_layer.load(pcb))
     for uid, node in gate._zone_nodes(root).items():
-        out = {"filled_areas_thickness"} | ({"polygon"} if uid in uuids else set())
-        node.children[:] = [c for c in node.children if c.is_atom or c.name not in out]
+        if uid in uuids:
+            node.children[:] = [c for c in node.children if c.is_atom or c.name != "polygon"]
     return write_layer.serialise(root, compact=True)
 
 

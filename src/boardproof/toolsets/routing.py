@@ -3610,8 +3610,11 @@ def build(mcp: MCPServer) -> list[str]:
         description=(
             "Apply a propose_zone_refill proposal: kicad-cli refills every zone of a scratch copy, and only each "
             "copper zone's filled_polygon nodes and its fill node (with KiCad's filled flag) are carried by zone uuid "
-            "into a NEW board revision. The revision is reloaded from disk and checked: with the filled_polygon nodes "
-            "and the zones' filled flag removed it equals the original, and its stored fill matches a second refill by "
+            "into a NEW board revision; in a file older than version 20250210 each copper zone also gets "
+            "(filled_areas_thickness no), without which KiCad reads the fill min_thickness / 2 too large. The revision "
+            "is reloaded from disk and checked: with the filled_polygon nodes, filled_areas_thickness "
+            "and the zones' filled flag removed it equals the original, KiCad reads every stored fill with the stored "
+            "outline (loaded and saved in a scratch copy), and its stored fill matches a second refill by "
             "the same kicad-cli on every intended layer of every copper zone (verify_board's tolerance). That second "
             "check catches copy errors (a wrong uuid, a wrong layer, a missing zone); it is not an independent check "
             "of KiCad's fill. A failed or timed-out refill, a zone left without fill (named by uuid, net and layers), "
