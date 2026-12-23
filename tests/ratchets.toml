@@ -3179,6 +3179,13 @@ reaches = [
     "verify_board.py | _copy_project | shutil.copytree",
 ]
 
+[read_only_tool_writes.report_copper_resistance]
+reason = "Issue 561: refills a scratch copy of the project (verify_board.stored_fill_comparison, kicad-cli --save-board on the copy) to confirm the stored zone fill before solving it; the board's own files are never written (tests/test_copper_resistance.py::test_a_real_kicad_fill_is_solved compares the source bytes)."
+reaches = [
+    "kicad_cli.py | refill_and_save | --save-board",
+    "verify_board.py | _copy_project | shutil.copytree",
+]
+
 [[test_kicad_write]]
 file = "test_default_class_nets.py"
 function = "test_a_track_width_rule_of_the_rules_file_is_reported_on_the_finding"

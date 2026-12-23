@@ -1725,7 +1725,7 @@ def build(mcp: MCPServer) -> list[str]:
 
         Status: measured (paths are measured or no_path: no drawn copper joins the two pads; footprint copper graphics
         and copper graphics without a net are not drawn), incomplete (arc tracks, custom, trapezoid, chamfered or
-        padstack pads, via padstacks, footprint zones or netted copper graphics, an unreadable drill, a stale, unfilled or
+        padstack pads, via padstacks, vias with rings on the end layers only, backdrilled or post-machined holes on the net or over its copper, footprint zones or netted copper graphics, an unreadable drill, a stale, unfilled or
         unconfirmed zone fill, copper narrower than resolution_mm, an unsettled via search or an unknown net: the
         affected paths have width_mm null),
         nothing_checked (no pad pair). Not DRC, not a verdict on the board and not verify_board. Refusals: status error
@@ -1734,6 +1734,42 @@ def build(mcp: MCPServer) -> list[str]:
         from boardproof import copper_width
 
         return copper_width.report_copper_width(pcb_path, nets, pads, resolution_mm, detail)
+
+    def report_copper_resistance(
+        pcb_path: str,
+        paths: list[dict],
+        copper_temp_c: float = 20.0,
+        via_plating_um: float = 20.0,
+        copper_um: float | dict[str, float] | None = None,
+        tolerance_percent: float = 2.0,
+    ) -> dict:
+        """Read-only batch report: DC resistance, voltage drop, loss and where the current crowds, between pads of a net, over tracks, vias, pads and the stored zone fill.
+
+        paths: 1 to 20 objects {"net": "VBUS", "source": ["J1.1", "J1.2"], "sink": ["U3.5"], "current_a": 5}; the pads
+        ("REF.number"; all pads of a part with that number) of one side are one terminal. One net per path: ask a path through a shunt or fuse net by net.
+        Each measured path has resistance_mohm and resistance_range_mohm (a calculated lower and upper bound of the drawn model, at most
+        tolerance_percent apart, 0.1 to 20), voltage_drop_mv, loss_w, loss_by_layer_w, loss_in_barrels_w, busiest_barrels (the 5 vias or
+        plated pads with the most current) and tightest_spots: up to 3 places at least 2 mm apart (per layer) with the highest
+        sheet current, averaged over the copper within a 0.5 mm disc. equivalent_width_mm is the width of a straight strip that would carry the whole
+        current as densely; it can be far below report_copper_width's width_mm where the current crowds, and above it
+        where parallel copper shares the current. on and near name the copper there.
+        copper_um: copper thickness, one number or {layer: number}; omitted: the board's stackup, and without one the
+        path is incomplete, never assumed. Barrel lengths come from the stackup too (two layers without one: the board thickness). via_plating_um is the plating thickness, outside the drill size. copper_temp_c is one
+        temperature for all copper. A net with a zone needs kicad-cli: one refill of a scratch copy confirms the stored
+        fill; nothing is saved.
+
+        Not included (see not_checked): self-heating and temperature rise, solder, leads and contacts, filled vias, other loads on the
+        net, etching and plating spread. Terminals are ideal (one potential over the pad), so a made board can read higher.
+        Status: measured (paths are measured or no_path: no drawn copper joins the two sides), incomplete (what
+        report_copper_width cannot draw: arc tracks, custom, trapezoid, chamfered or padstack pads, via padstacks, vias with rings on the end layers only, backdrilled or post-machined holes on the net or over its copper,
+        footprint zones, netted copper graphics, an unreadable drill, a stale, unfilled or unconfirmed zone fill; also an unknown copper thickness or
+        barrel length, touching terminals, a range that did not close, no scipy: the affected paths have no figure; read
+        incomplete_reasons). A calculation, not a rating, not DRC, not a verdict on the board and not verify_board.
+        Refusals: status error with a reason (file not found, bad parameter, unknown pad, unreadable board or stackup).
+        """
+        from boardproof import copper_resistance
+
+        return copper_resistance.report_copper_resistance(pcb_path, paths, copper_temp_c, via_plating_um, copper_um, tolerance_percent)
 
     def find_track_detours(
         pcb_path: str,
@@ -2060,6 +2096,7 @@ def build(mcp: MCPServer) -> list[str]:
         report_track_bundles,
         find_zone_fill_pieces,
         report_copper_width,
+        report_copper_resistance,
         find_track_detours,
         find_redundant_copper,
         find_track_end_misses,

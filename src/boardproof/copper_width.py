@@ -13,7 +13,7 @@ once on one way (else a way could go down and up one barrel around its own drill
 zone fill as stored AND refilled), so the reported width errs only downwards.
 
 P9: unsupported copper on the net (arc tracks, custom/trapezoid/chamfered/padstack pads, via padstacks, footprint zones, copper
-graphics), an unreadable drill, or a zone whose stored fill a kicad-cli refill of a scratch copy does not confirm makes
+graphics), a backdrilled or post-machined hole, an unreadable drill, or a zone whose stored fill a kicad-cli refill of a scratch copy does not confirm makes
 the net's paths ``incomplete`` with no width.
 """
 
@@ -154,6 +154,38 @@ def _pad_hole(pad_node: Any, pad: raw_geometry.PadGeometry) -> Any | None:
     ends = [(half, 0.0), (-half, 0.0)] if dx >= dy else [(0.0, half), (0.0, -half)]
     a, b = (raw_geometry.place(pad.at_mm, pad.angle_deg, p) for p in ends)
     return _capsule(a, b, min(dx, dy) / math.cos(math.pi / (4 * _DISC_QUAD)))
+
+
+# What a pad or via may hold for its copper and hole to be read here. Anything else can take copper or barrel away: a second
+# drilling (_WIDER), start_end_only (a via without inner rings), a token of a later KiCad. The item's own net is then incomplete.
+_WIDER = frozenset(("backdrill", "tertiary_drill", "front_post_machining", "back_post_machining"))
+_KNOWN_VIA = frozenset(
+    "at size drill layers net uuid tstamp locked free status teardrops tenting covering plugging capping filling padstack "
+    "remove_unused_layers keep_end_layers zone_layer_connections".split())
+_KNOWN_PAD = frozenset(
+    "at size drill layers net uuid tstamp locked property padstack options primitives rect_delta roundrect_rratio chamfer chamfer_ratio "
+    "remove_unused_layers keep_end_layers zone_layer_connections pinfunction pintype die_length die_delay solder_mask_margin "
+    "solder_paste_margin solder_paste_margin_ratio clearance zone_connect thermal_width thermal_bridge_width thermal_bridge_angle "
+    "thermal_gap teardrops tenting".split())
+
+
+def _unknown_tokens(node: Any, known: frozenset) -> str | None:
+    found = sorted({str(c.name) for c in node.children if not c.is_atom} - known)
+    return f"({', '.join(found)}) is not supported, so its copper or barrel is not known" if found else None
+
+
+def _wide_hole(node: Any, known: frozenset, at: tuple[float, float]) -> Any | None:
+    """The largest disc that second drillings take from the copper of any net round this pad or via; None without one.
+    Raises when there is a token whose effect, or a drilling whose size, is not known."""
+    extra = [c for c in node.children if not c.is_atom and str(c.name) not in known and str(c.name) != "start_end_only"]
+    if not extra:
+        return None
+    if why := _unknown_tokens(node, known | _WIDER | {"start_end_only"}):
+        raise raw_geometry.RawGeometryError(why)
+    sizes = [node_num(c, "size") if c.find("size") is not None else 0.0 for c in extra]
+    if min(sizes) <= 0:
+        raise raw_geometry.RawGeometryError(f"({extra[0].name}) without a readable size")
+    return _disc(at, max(sizes) / math.cos(math.pi / (4 * _DISC_QUAD)))
 
 
 class _Unsettled(Exception):
@@ -469,6 +501,7 @@ def _read_nets(root: Any, table: dict[int, str], layers: list[str], names: list[
     nets = {name: _Net(layers) for name in names}
     holes: list[Any] = []
     shared: list[str] = []
+    wide: list[tuple[str, Any]] = []  # item, disc: holes of any net drilled wider after plating
     footprints = raw_geometry.read_footprints(root)
     nodes = [c for c in root.children if c.name == "footprint"]
     refs: dict[str, int] = {}
@@ -483,14 +516,19 @@ def _read_nets(root: Any, table: dict[int, str], layers: list[str], names: list[
             try:
                 hole = _pad_hole(raw, pad)
                 on = pad._on_copper(label)
+                wider = _wide_hole(raw, _KNOWN_PAD, pad.at_mm)
             except (raw_geometry.RawGeometryError, ValueError) as exc:
                 shared.append(f"{label}: {exc}")
                 continue
             if hole is not None:
                 holes.append(hole)
+            if wider is not None:
+                wide.append((label, wider))
             net = nets.get(dc.pad_net(raw, table))
             if net is None or pad.kind == "np_thru_hole" or not on:
                 continue
+            if why := _unknown_tokens(raw, _KNOWN_PAD):
+                net.reasons.append(f"{label}: {why}")
             shapes = {}
             stacked = pad.stack_mode != "normal"
             if stacked:  # shape, size and offset can differ per layer
@@ -501,7 +539,8 @@ def _read_nets(root: Any, table: dict[int, str], layers: list[str], names: list[
                 try:
                     shapes[layer] = _pad_shape(pad, layer)
                 except raw_geometry.RawGeometryError as exc:
-                    if not pad.remove_unused_layers:  # an unflashed layer is less copper, never more
+                    kept = layer in pad.zone_layer_connections or (pad.keep_end_layers and layer in ("F.Cu", "B.Cu"))
+                    if kept or not pad.remove_unused_layers:  # an unflashed layer is less copper, never more
                         net.reasons.append(f"{label}: {exc}")
                     continue
                 net.parts[layer].append((label, shapes[layer]))
@@ -520,26 +559,32 @@ def _read_nets(root: Any, table: dict[int, str], layers: list[str], names: list[
                 ends = [str(v) for v in span.values] if span is not None else []
                 lo, hi = sorted((layers.index(ends[0]), layers.index(ends[1])))
                 name = raw_geometry.net_name(node, table)
+                wider = _wide_hole(node, _KNOWN_VIA, at)
+                unused, keep_ends = (raw_geometry._yes_no(node, flag, "a via") for flag in ("remove_unused_layers", "keep_end_layers"))
             except (raw_geometry.RawGeometryError, ValueError, IndexError) as exc:
                 shared.append(f"a via could not be read: {exc}")
                 continue
             hole = _disc(at, drill / math.cos(math.pi / (4 * _DISC_QUAD)))
             holes.append(hole)
+            label = f"via at ({at[0]:g}, {at[1]:g})"
+            if wider is not None:
+                wide.append((label, wider))
             net = nets.get(name)
             if net is None:
                 continue
-            label = f"via at ({at[0]:g}, {at[1]:g})"
+            if why := _unknown_tokens(node, _KNOWN_VIA):
+                net.reasons.append(f"{label}: {why}")
+                continue
             if node.find("padstack") is not None:
                 net.reasons.append(f"{label}: a via padstack is not supported")
                 continue
             span_layers = layers[lo: hi + 1]
             net.junctions.append({"hole": hole, "layers": set(span_layers), "label": label, "at": at, "drill": drill})
-            unused = node.find("remove_unused_layers")
             kept: set[str] = set(span_layers)
-            if unused is not None and [str(v) for v in unused.values] != ["no"]:  # draw only the rings the file proves
+            if unused:  # draw only the rings the file proves
                 connected = node.find("zone_layer_connections")
                 kept = {str(v) for v in connected.values} if connected is not None else set()
-                if node.find("keep_end_layers") is not None:
+                if keep_ends:
                     kept |= {ends[0], ends[1]}
             for layer in span_layers:
                 if layer in kept:
@@ -565,6 +610,10 @@ def _read_nets(root: Any, table: dict[int, str], layers: list[str], names: list[
     for name, net in nets.items():
         for layer in layers:
             net.parts[layer].extend(fills.get((name, layer), []))
+        drawn = [g for layer in layers for _l, g in net.parts[layer]]  # with the zone fill: KiCad clears only some of these holes
+        for label, disc in wide:
+            if any(g.intersects(disc) for g in drawn):  # on any layer: more than needed, never less
+                net.reasons.append(f"{label} is drilled wider after plating, over copper of this net: not supported")
         net.reasons.extend(shared)
         net.close(holes)
     return nets
