@@ -291,8 +291,7 @@ def test_real_placer_propose_then_confirm_writes_exactly_the_proposed_poses(tmp_
     from tests import _krt
     from tests._fixture_copy import copy_fixture
 
-    if placer.placer_problem() is not None:
-        _krt.missing(placer.placer_problem())
+    _krt.require_placer()
     work = tmp_path / "board"
     copy_fixture(Path(__file__).parent / "fixtures" / "golden_attiny1616_board", work)
     pcb = work / "golden_attiny1616_board.kicad_pcb"

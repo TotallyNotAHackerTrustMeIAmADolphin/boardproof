@@ -179,6 +179,70 @@ def test_the_marker_is_registered_so_a_typo_cannot_silently_drop_it(pytester: py
     result.stdout.fnmatch_lines(["*needs_krt*KICAD_ROUTING_TOOLS_REQUIRED*"])
 
 
+# --- a skip over KRT outside the rule is a failure (issue 597) ---------------------------
+
+
+_UNMARKED_SKIPS = {
+    "own-skip": "import pytest\n\ndef test_one():\n    pytest.skip('unavailable: KiCadRoutingTools not found')\n",
+    "through-the-helper": "from tests import _krt\n\ndef test_one():\n    _krt.require_placer({})\n",
+    "skipif": "import pytest\n\n@pytest.mark.skipif(True, reason='no KRT here')\ndef test_one():\n    pass\n",
+}
+
+
+@pytest.mark.parametrize("body", _UNMARKED_SKIPS.values(), ids=_UNMARKED_SKIPS.keys())
+def test_a_skip_over_krt_without_the_marker_fails(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, body: str
+) -> None:
+    """The default folder is hidden from an unmarked test, so its skip says "not found" on a machine
+    that has KRT and the test never runs anywhere."""
+    from boardproof.routers import kicad_routing_tools as krt
+
+    monkeypatch.delenv(krt.ENV_PATH, raising=False)
+    monkeypatch.delenv(_krt.REQUIRED_FLAG, raising=False)
+    monkeypatch.setattr(krt, "_PLUGIN_GLOBS", {})
+    pytester.makepyfile(test_one=body)
+    result = pytester.runpytest("-p", "tests.conftest", "-p", "no:asyncio")
+    outcomes = result.parseoutcomes()
+    assert outcomes.get("skipped", 0) == 0 and outcomes.get("failed", 0) + outcomes.get("errors", 0) == 1, outcomes
+    result.stdout.fnmatch_lines(["*skips over KiCadRoutingTools*needs_krt*"])
+
+
+def test_a_marked_test_that_skips_over_krt_itself_fails(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its own ``pytest.skip`` would stay a skip under ``KICAD_ROUTING_TOOLS_REQUIRED``."""
+    monkeypatch.setattr(_krt, "require", lambda: None)  # KRT is usable
+    pytester.makepyfile(
+        test_one="import pytest\n\n@pytest.mark.needs_krt\ndef test_one():\n    pytest.skip('KRT has no placer')\n"
+    )
+    result = pytester.runpytest("-p", "tests.conftest", "-p", "no:asyncio")
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(["*skips over KiCadRoutingTools*_krt.missing*"])
+
+
+def test_a_skip_for_another_reason_stays_a_skip(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(test_one="import pytest\n\ndef test_one():\n    pytest.skip('kicad-cli not installed')\n")
+    pytester.runpytest("-p", "tests.conftest", "-p", "no:asyncio").assert_outcomes(skipped=1)
+
+
+def test_an_xfail_that_names_krt_stays_an_xfail(pytester: pytest.Pytester) -> None:
+    """Its report counts as skipped too, but holds no skip reason to read."""
+    pytester.makepyfile(
+        test_one="import pytest\n\n@pytest.mark.xfail(reason='KRT bug')\ndef test_one():\n    assert False\n"
+    )
+    pytester.runpytest("-p", "tests.conftest", "-p", "no:asyncio").assert_outcomes(xfailed=1)
+
+
+def test_require_placer_skips_or_fails_with_the_placers_reason() -> None:
+    def lacks() -> str:
+        return "unavailable: the interpreter lacks scipy"
+
+    with pytest.raises(pytest.skip.Exception, match="lacks scipy"):
+        _krt.require_placer({}, problem=lacks)
+    _assert_fails("lacks scipy", _krt.require_placer, {_krt.REQUIRED_FLAG: "1"}, problem=lacks)
+    assert _krt.require_placer({_krt.REQUIRED_FLAG: "1"}, problem=lambda: None) is None
+
+
 # --- the rung-1 layout tests (the ticket's reproduction) -------------------------------
 
 
@@ -203,7 +267,10 @@ def test_the_module_aliases_are_the_needs_krt_marker(module: str, alias: str) ->
 
 # --- ratchet: every KRT availability decision goes through tests/_krt.py ---------------
 
-_PROBES = {"check_availability", "krt_availability", "find_kicad_routing_tools", "availability"}
+_PROBES = {
+    "check_availability", "krt_availability", "find_kicad_routing_tools", "availability",
+    "placer_problem", "_placer_problem",
+}  # fmt: skip
 _SKIPS = {"skip", "skipif", "xfail", "importorskip", "SkipTest"}
 _EXEMPT = {"_krt.py", "test_krt_required.py"}
 # Replacing a locator controls only the probes built on top of it (review round 3):
@@ -214,6 +281,8 @@ _COVERS = {
     "check_availability": frozenset({"check_availability", "krt_availability", "availability"}),
     "krt_availability": frozenset({"krt_availability", "availability"}),
     "availability": frozenset({"availability"}),
+    "placer_problem": frozenset({"placer_problem", "_placer_problem"}),
+    "_placer_problem": frozenset({"_placer_problem"}),
 }
 _ENV_PATH = {"ENV_PATH", "KICAD_ROUTING_TOOLS_PATH"}
 _PATCH_CALLS = {"setattr", "patch", "object"}  # monkeypatch.setattr, mock.patch, mock.patch.object
@@ -333,8 +402,8 @@ def krt_skip_decisions(source: str, shared: str = "") -> list[str]:
 
     - a skip call (``pytest.skip``/``skipif``/``xfail``/``importorskip``,
       ``pytest.skip.Exception``, ``unittest.SkipTest``) whose text names KiCadRoutingTools or KRT;
-    - a probe (``check_availability``, ``krt_availability``, ``find_kicad_routing_tools``) called
-      at import time (module or class body), which is how a ``skipif`` condition is computed;
+    - a probe (``check_availability``, ``krt_availability``, ``find_kicad_routing_tools``,
+      ``placer_problem``) called at import time (module or class body), which is how a ``skipif`` condition is computed;
     - a probe called in a function that does not put it under its own control
       (``_controlled``): the real install then decides what the function does, whether it
       skips, returns early or branches.
@@ -452,6 +521,13 @@ def test_no_test_module_decides_a_krt_skip_on_its_own() -> None:
         "def test_x(monkeypatch):\n"
         "    monkeypatch.setitem(settings, krt.ENV_PATH, 'x')\n"
         "    krt.check_availability()\n",
+        # issue 597: the placer's probe, whose reason need not name KRT
+        "def test_x(board):\n"
+        "    if (problem := kicad_placer_tools.placer_problem()) is not None:\n"
+        "        pytest.skip(problem)\n",
+        "def test_x(monkeypatch):\n"
+        "    monkeypatch.setattr(krt, 'check_availability', lambda: {})\n"
+        "    placer.placer_problem()\n",
     ],
     ids=[
         "import-probe", "skipif-class", "reason-text", "probe-and-skip", "class-body",
@@ -459,7 +535,7 @@ def test_no_test_module_decides_a_krt_skip_on_its_own() -> None:
         "globs-only", "globs-only-via-fixture", "rung-backends-availability", "python-locator-only",
         "cross-probe", "cross-probe-availability-over-check", "cross-probe-availability-over-krt",
         "cross-probe-check-over-find", "setenv-value-not-name", "setitem-value-not-name",
-        "setitem-not-environ",
+        "setitem-not-environ", "placer-probe", "cross-probe-check-over-placer",
     ],
 )
 def test_the_ratchet_fires_on_each_shape_it_bans(source: str) -> None:

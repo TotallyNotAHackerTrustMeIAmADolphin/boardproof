@@ -146,8 +146,7 @@ def test_exit_zero_without_an_output_board_is_an_error(checkout, tmp_path, monke
 @pytest.mark.needs_krt
 def test_the_real_placer_places_a_fixture_copy_and_only_poses_are_read_back(tmp_path):
     """One real run (a few seconds): needs the pinned KiCadRoutingTools and numpy, scipy, shapely."""
-    if placer.placer_problem() is not None:
-        _krt.missing(placer.placer_problem())  # skips, or fails under KICAD_ROUTING_TOOLS_REQUIRED
+    _krt.require_placer()  # skips, or fails under KICAD_ROUTING_TOOLS_REQUIRED
     work = tmp_path / "in"
     copy_fixture(FIXTURE, work)
     board = work / "golden_attiny1616_board.kicad_pcb"

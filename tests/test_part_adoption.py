@@ -1172,17 +1172,42 @@ def test_a_clipped_render_with_a_wide_row_fails_and_a_narrow_one_is_incomplete(p
     assert "cut off" in narrow["problems"][0]["detail"]
 
 
-# real parts of the stock KiCad libraries (skipped where they are not installed)
+# real parts of the stock KiCad libraries (skipped where a part of them is not installed)
+
+NO_FOOTPRINTS = "the stock KiCad footprint libraries are not installed"
+NO_3D_MODELS = "the stock KiCad 3D models are not installed"  # an own package; scripts/known-skips.toml allows it
 
 
-def _stock_dir() -> Path | None:
-    try:
-        from boardproof.kicad_cli import find_kicad_cli
+def _kicad_share() -> Path:
+    from boardproof.kicad_cli import find_kicad_cli
 
-        root = Path(find_kicad_cli()).resolve().parent.parent / "share" / "kicad"
-    except Exception:  # noqa: BLE001
-        return None
-    return root if (root / "footprints").is_dir() and (root / "3dmodels").is_dir() else None
+    return Path(find_kicad_cli()).resolve().parent.parent / "share" / "kicad"
+
+
+def _stock_missing(share: Path) -> str | None:
+    """The part of the stock libraries that is absent, or None. Both absent names the footprints,
+    a skip the gate does not allow."""
+    if not (share / "footprints").is_dir():
+        return f"{NO_FOOTPRINTS} ({share / 'footprints'})"
+    if not (share / "3dmodels").is_dir():
+        return f"{NO_3D_MODELS} ({share / '3dmodels'}; on Ubuntu the package kicad-packages3d)"
+    return None
+
+
+def test_the_stock_skip_names_the_part_that_is_missing(tmp_path: Path) -> None:
+    assert _stock_missing(tmp_path).startswith(NO_FOOTPRINTS)
+    (tmp_path / "footprints").mkdir()
+    assert _stock_missing(tmp_path).startswith(NO_3D_MODELS)
+    (tmp_path / "3dmodels").mkdir()
+    assert _stock_missing(tmp_path) is None
+
+
+def test_the_known_skip_of_the_stock_parts_allows_missing_3d_models_only() -> None:
+    import tomllib
+
+    data = tomllib.loads((Path(__file__).parents[1] / "scripts" / "known-skips.toml").read_text(encoding="utf-8"))
+    entries = [(e["reason"], e["max"]) for e in data["skip"] if e["file"] == "tests/test_part_adoption.py"]
+    assert entries == [(NO_3D_MODELS, len(STOCK_PARTS) + len(STOCK_SHIFT_MM))]
 
 
 STOCK_PARTS = [
@@ -1204,9 +1229,9 @@ def _stock_render_check(tmp_path: Path, name: str, shift_mm: float) -> dict:
     import re
     import shutil
 
-    stock = _stock_dir()
-    if stock is None:
-        pytest.skip("the stock KiCad libraries are not installed")
+    stock = _kicad_share()
+    if (missing := _stock_missing(stock)) is not None:
+        pytest.skip(missing)
     original = stock / "footprints" / f"{name}.kicad_mod"
     found = re.search(r'\(model\s+"?([^"\s)]+)"?', original.read_text(encoding="utf8"))
     models = str(stock / "3dmodels")

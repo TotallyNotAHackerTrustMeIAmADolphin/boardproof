@@ -794,6 +794,17 @@ _WRITES = os.environ.get("BOARDPROOF_LIVE_WRITE_TESTS") == "1"
 _NO_WRITES = "live write tests edit the open board; set BOARDPROOF_LIVE_WRITE_TESTS=1 only for a KiCad started on a scratch copy"
 
 
+def test_the_known_skips_of_the_live_tests_match_their_reasons_and_count() -> None:
+    """Issue 597: without a live KiCad the read test skips for the missing KiCad and the three write
+    tests for the write switch (their inner mark is decided first)."""
+    import tomllib
+    from pathlib import Path
+
+    data = tomllib.loads((Path(__file__).parents[1] / "scripts" / "known-skips.toml").read_text(encoding="utf-8"))
+    entries = {e["reason"]: e["max"] for e in data["skip"] if e["file"] == "tests/test_ipc_kicad11.py"}
+    assert entries == {_NO_LIVE.split(" {kind}")[0]: 1, _NO_WRITES.split(";")[0]: 3}
+
+
 @pytest.fixture(autouse=True)
 def _reset_shared_connection():
     connection.reset_connection()

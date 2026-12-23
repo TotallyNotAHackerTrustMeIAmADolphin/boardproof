@@ -4,8 +4,8 @@
 # Adding an entry or raising a max needs its own ticket and a review, like a known-red entry.
 # Measured 2026-10-20 on this machine (12 skips): no KiCad GUI running, no KiKit, no ngspice,
 # no symlink privilege, network tests off. ngspice is optional again (issue 40, owner decision of
-# 2026-10-30, the simulation map is parked): the two entries at the end allow its live tests to skip
-# when it is absent. tests/test_ngspice_required.py pins their files, reason, ticket and max.
+# 2026-10-30, the simulation map is parked): two entries below allow its live tests to skip
+# when it is absent (a later entry: when it is another version than the pinned one, issue 597). tests/test_ngspice_required.py pins their files, reason, ticket and max.
 
 [[skip]]
 file = "tests/test_copilot_toolset.py"
@@ -66,3 +66,27 @@ file = "tests/test_ngspice_required.py"
 reason = "ngspice not installed/found"
 max = 1
 why = "the version pin needs the pinned ngspice-47; optional while the simulation map is parked (issue #40)"
+
+[[skip]]
+file = "tests/test_ngspice_required.py"
+reason = "ngspice of another version than the pinned one"
+max = 1
+why = "issue #597: without NGSPICE_PATH the tests find the system's ngspice (Ubuntu 24.04 packages version 42), which is no drift of the pinned install; where NGSPICE_PATH or NGSPICE_REQUIRED is set another version fails"
+
+[[skip]]
+file = "tests/test_part_adoption.py"
+reason = "the stock KiCad 3D models are not installed"
+max = 21
+why = "issue #597: the models are a package of their own (kicad-packages3d, 3.3 GB installed) that scripts/cloud_setup.sh leaves out; the tests run where it is installed, and missing footprint libraries are not allowed"
+
+[[skip]]
+file = "tests/test_ipc_kicad11.py"
+reason = "no IPC-capable KiCad with an open"
+max = 1
+why = "issue #597: the live read needs a running KiCad 11 nightly with the API enabled (docs/TESTING.md, tool gating)"
+
+[[skip]]
+file = "tests/test_ipc_kicad11.py"
+reason = "live write tests edit the open board"
+max = 3
+why = "issue #597: the live writes edit the open board, so they run only when BOARDPROOF_LIVE_WRITE_TESTS=1 is set for a KiCad on a scratch copy"

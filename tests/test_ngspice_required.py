@@ -14,6 +14,8 @@ from _pytest.outcomes import Failed, Skipped
 
 from tests import _ngspice
 
+pytest_plugins = ["pytester"]  # one nested run
+
 
 def _gone() -> None:
     return None
@@ -45,9 +47,57 @@ def test_a_found_ngspice_is_returned(tmp_path):
 
 def test_the_installed_ngspice_is_the_pinned_version(ngspice_exe: Path):
     """The recorded fixtures in tests/fixtures/spice/ come from this version; a different one must
-    be a decision (re-record, then change PINNED_VERSION), not a drift."""
+    be a decision (re-record, then change PINNED_VERSION), not a drift. Issue 597: an ngspice that
+    NGSPICE_PATH does not name is a system package and no drift, so another version there skips."""
     out = subprocess.run([str(ngspice_exe), "--version"], capture_output=True, text=True, timeout=30, check=False)
-    assert f"ngspice-{_ngspice.PINNED_VERSION}" in out.stdout, out.stdout[:300]
+    _ngspice.require_pinned(out.stdout)
+
+
+def _pin_outcome(output: str, env: dict) -> BaseException | None:
+    """What ``require_pinned`` raised. Not ``pytest.raises(Failed)``: a ``Skipped`` escaping it would
+    turn the test of the strict case into a skip."""
+    try:
+        _ngspice.require_pinned(output, env)
+    except BaseException as exc:  # noqa: BLE001 -- Skipped and Failed are BaseExceptions
+        return exc
+    return None
+
+
+_NAMED = {_ngspice.PATH_VAR: "/opt/ngspice/bin/ngspice"}
+_STRICT = {_ngspice.REQUIRED_FLAG: "1"}
+
+
+@pytest.mark.parametrize("env", [{}, _NAMED, _STRICT], ids=["path", "named", "required"])
+def test_the_pinned_version_passes_everywhere(env):
+    assert _ngspice.require_pinned("** ngspice-47 : Circuit level simulation program", env) is None
+
+
+@pytest.mark.parametrize("env", [_NAMED, _STRICT], ids=["named", "required"])
+def test_another_version_fails_where_the_pinned_one_is_expected(env):
+    outcome = _pin_outcome("** ngspice-42 : Circuit level simulation program", env)
+    assert isinstance(outcome, Failed), repr(outcome)
+    assert "ngspice 42 is installed, not the pinned version 47" in str(outcome)
+
+
+@pytest.mark.parametrize("found", ["42", "470", "4", "47.1"])
+def test_another_version_found_without_ngspice_path_skips_and_names_both(found):
+    with pytest.raises(Skipped, match=f"found ngspice {re.escape(found)} .* not the pinned version 47"):
+        _ngspice.require_pinned(f"** ngspice-{found} : Circuit level simulation program", {})
+
+
+def test_the_skip_of_another_version_is_reported_at_the_test_file(pytester: pytest.Pytester):
+    """The gate allows a skip by the file in pytest's SKIPPED line, so that must not be the helper's."""
+    pytester.makepyfile(
+        test_one="from tests import _ngspice\n\ndef test_one():\n    _ngspice.require_pinned('ngspice-42', {})\n"
+    )
+    result = pytester.runpytest("-p", "no:asyncio", "-rs")
+    result.stdout.fnmatch_lines(["SKIPPED * test_one.py:*: ngspice of another version*"])
+
+
+@pytest.mark.parametrize("output", ["", "segmentation fault", "ngspice"])
+def test_an_unreadable_version_fails_never_skips(output):
+    outcome = _pin_outcome(output, {})
+    assert isinstance(outcome, Failed) and "no ngspice version" in str(outcome), repr(outcome)
 
 
 def _stray_ngspice_skips(directory: Path, *, allowed: set[str]) -> list[str]:
@@ -109,6 +159,11 @@ def _ngspice_entries() -> list[dict]:
     return [e for e in data["skip"] if "ngspice" in e["reason"].lower()]
 
 
+def _absent_and_other_version() -> tuple[list[dict], list[dict]]:
+    absent = [e for e in _ngspice_entries() if _ngspice_skip_message().startswith(e["reason"])]
+    return absent, [e for e in _ngspice_entries() if e not in absent]
+
+
 def test_the_gate_run_does_not_require_ngspice():
     """The batch gate neither sets NGSPICE_REQUIRED nor is RED for a missing NGSPICE_PATH."""
     source = (_ROOT / "scripts" / "batch_gate.py").read_text(encoding="utf-8")
@@ -117,13 +172,19 @@ def test_the_gate_run_does_not_require_ngspice():
 
 
 def test_each_ngspice_skip_file_has_a_ticket_referenced_counted_allowance():
-    entries = _ngspice_entries()
-    assert {e["file"] for e in entries} == _SKIP_FILES
-    message = _ngspice_skip_message()
+    entries, _ = _absent_and_other_version()
+    assert sorted(e["file"] for e in entries) == sorted(_SKIP_FILES)
     for entry in entries:
-        assert message.startswith(entry["reason"]), (entry["reason"], message[:80])
         assert "#40" in entry["why"], entry["why"]
         assert entry["max"] == _fixture_users(entry["file"]), entry
+
+
+def test_the_only_other_ngspice_allowance_is_the_one_skip_of_another_version():
+    _, others = _absent_and_other_version()
+    with pytest.raises(Skipped) as caught:
+        _ngspice.require_pinned("** ngspice-42 :", {})
+    assert [(e["file"], e["max"]) for e in others] == [("tests/test_ngspice_required.py", 1)]
+    assert str(caught.value).startswith(others[0]["reason"]) and "#597" in others[0]["why"]
 
 
 def test_the_skip_message_names_the_optional_status_and_the_ticket():

@@ -58,6 +58,21 @@ def pytest_runtest_setup(item):
         _krt.require()
 
 
+def _krt_gated(item) -> bool:
+    return item.get_closest_marker(_krt.MARKER) is not None or "krt_checkout" in item.fixturenames
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    """Issue 597: a skip over KRT outside the rule of ``tests/_krt.py`` is a failure."""
+    report = yield
+    if report.skipped and not hasattr(report, "wasxfail"):
+        reason = report.longrepr[2].removeprefix("Skipped: ")
+        if (problem := _krt.stray_skip(reason, _krt_gated(item))) is not None:
+            report.outcome, report.longrepr = "failed", problem
+    return report
+
+
 @pytest.fixture(scope="session")
 def krt_checkout() -> Path:
     """The KiCadRoutingTools checkout (``KICAD_ROUTING_TOOLS_PATH``, else ``.tools/KiCadRoutingTools``, else the KiCad plugin
@@ -109,7 +124,7 @@ def _no_default_router_folder_of_this_machine(request, monkeypatch, tmp_path_fac
     repository (or of the main checkout of a linked worktree). A machine that has restored it must not
     change the tests of "KRT missing" or of the platform glob, so the default-folder discovery looks at
     an empty directory. Opt-out: the tests that need the real router (``needs_krt``, ``krt_checkout``)."""
-    if request.node.get_closest_marker("needs_krt") or "krt_checkout" in request.fixturenames:
+    if _krt_gated(request.node):
         return
     from boardproof.routers import kicad_routing_tools as krt
 

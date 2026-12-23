@@ -525,7 +525,7 @@ def test_ngspice_path_that_is_no_file_is_not_red(root, monkeypatch, tmp_path):
 def _real_ngspice_skip_run(root, *, skips_text):
     """The suite run of a machine without ngspice: the live tests' skips, as the committed counts."""
     ks = gate.read_known_skips((ROOT / "scripts" / "known-skips.toml").read_text(encoding="utf-8"))
-    ng = [k for k in ks.entries if k.file in ("tests/test_simulation_toolset.py", "tests/test_ngspice_required.py")]
+    ng = [k for k in ks.entries if k.reason == "ngspice not installed/found"]  # not the entry for another version
     reason = "ngspice not installed/found: NGSPICE_PATH is unset and none is on PATH. Set NGSPICE_PATH"
     skipped = [(k.file.replace("/", "\\"), reason, k.max) for k in ng]
     res, _ = run(root, FakeRunner(root, suite_out=pytest_output(root, skipped=skipped)), skips=skips_text)

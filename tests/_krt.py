@@ -10,6 +10,10 @@ Every KRT availability decision in ``tests/`` goes through here: the ``needs_krt
 router, and the ``krt_checkout`` fixture (``checkout_or_missing``) for tests that only read the
 checkout. ``tests/test_krt_required.py`` holds the ratchet that keeps it that way.
 
+A skip that names KRT outside this rule fails the test (``stray_skip``, applied to every test report
+by ``tests/conftest.py``; issue 597): conftest hides the default checkout from a test without the
+marker, so such a test would skip with "not found" on a machine that has KRT and run nowhere.
+
 The probe is ``check_availability()`` (checkout, interpreter packages, the prebuilt
 ``grid_router``). It runs a subprocess, so its result is cached per (``KICAD_ROUTING_TOOLS_PATH``,
 ``KICAD_ROUTING_TOOLS_PYTHON``): a test that points the variables elsewhere gets a fresh probe.
@@ -26,6 +30,7 @@ import pytest
 
 REQUIRED_FLAG = "KICAD_ROUTING_TOOLS_REQUIRED"
 MARKER = "needs_krt"
+SKIP_PREFIX = "KiCadRoutingTools not usable: "
 MARKER_HELP = (
     f"{MARKER}: needs a usable KiCadRoutingTools install; skips with the probe's reason when "
     f"it is absent, fails instead when {REQUIRED_FLAG} is set (the gate run; build ticket 53)"
@@ -45,7 +50,7 @@ def missing(reason: str, env: Mapping[str, str] = os.environ) -> NoReturn:
             pytrace=False,
         )
     pytest.skip(
-        f"KiCadRoutingTools not usable: {reason.rstrip('. ')}. Set KICAD_ROUTING_TOOLS_PATH to the checkout, or restore the default one with `python scripts/setup_krt.py`; "
+        f"{SKIP_PREFIX}{reason.rstrip('. ')}. Set KICAD_ROUTING_TOOLS_PATH to the checkout, or restore the default one with `python scripts/setup_krt.py`; "
         f"the gate run sets {REQUIRED_FLAG}=1, which makes this a failure"
     )
 
@@ -81,6 +86,31 @@ def require(
     usable, reason = probe()
     if not usable:
         missing(reason, env)
+
+
+def require_placer(env: Mapping[str, str] = os.environ, problem: Callable[[], str | None] | None = None) -> None:
+    """For a ``needs_krt`` test that runs KRT's placer, which needs more than the router (the pinned
+    version, scipy, shapely): return when it can run, else skip / fail with its reason."""
+    if problem is None:
+        from boardproof.routers import kicad_placer_tools
+
+        problem = kicad_placer_tools.placer_problem
+    if (found := problem()) is not None:
+        missing(found, env)
+
+
+def stray_skip(reason: str, gated: bool) -> str | None:
+    """Why a skip with this ``reason`` breaks the rule, or None. ``gated``: the test has the
+    ``needs_krt`` marker or takes ``krt_checkout``. It reads the reason only: a skip over KRT whose
+    text does not name it is left to the ratchet in ``tests/test_krt_required.py``."""
+    if "KiCadRoutingTools" not in reason and "KRT" not in reason:
+        return None
+    if gated and reason.startswith(SKIP_PREFIX):
+        return None
+    return (
+        f"this test skips over KiCadRoutingTools outside the rule of tests/_krt.py: it needs the {MARKER} marker "
+        f"(or the krt_checkout fixture) and skips only through _krt.missing. Its reason was: {reason}"
+    )
 
 
 def checkout_or_missing(env: Mapping[str, str] = os.environ, find: Callable[[], Path] | None = None) -> Path:

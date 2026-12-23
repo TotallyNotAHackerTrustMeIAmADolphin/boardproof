@@ -16,6 +16,7 @@ from boardproof import checkpoint, kicad_lock, placement_anchor
 from boardproof import krt_decoupling_placement as kdp
 from boardproof.routers import kicad_placer_tools
 from tests import _kicad_faults as faults
+from tests import _krt
 from tests._fixture_copy import copy_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -219,9 +220,9 @@ def test_the_pair_is_registered_without_a_seam():
         assert not code.co_flags & 0x08  # no **kwargs
 
 
+@pytest.mark.needs_krt
 def test_the_real_placer_places_c3_and_holds_everything_else(board):
-    if (problem := kicad_placer_tools.placer_problem()) is not None:
-        pytest.skip(problem)
+    _krt.require_placer()  # skips, or fails under KICAD_ROUTING_TOOLS_REQUIRED
     found = _propose(board, seed=0)
     assert found["status"] == "proposed", found
     assert set(found["moved"]) == {"C3"} and found["grading_after"]["C3"][0]["status"] == "ok"
