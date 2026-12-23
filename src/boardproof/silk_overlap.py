@@ -54,7 +54,7 @@ _SNAP = 0.01
 
 
 def _layer(node: Any) -> str | None:
-    layer = node.find("layer")
+    layer = node.find_child("layer")  # its own: find() takes the stackup's "F.SilkS" layer for the (setup)'s
     return str(layer.values[0]) if layer is not None and layer.values else None
 
 

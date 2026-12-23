@@ -1578,7 +1578,7 @@ def build(mcp: MCPServer) -> list[str]:
 
         return _named_revision(group_edit.confirm_move_group(pcb_path, revision_token, detail), pcb_path)
 
-    def propose_reference_text_placement(pcb_path: str, refs: list[str], output_dir: str | None = None, clearance_mm: float = reference_text_placement.DEFAULT_CLEARANCE_MM) -> dict:
+    def propose_reference_text_placement(pcb_path: str, refs: list[str] | None = None, output_dir: str | None = None, clearance_mm: float = reference_text_placement.DEFAULT_CLEARANCE_MM) -> dict:
         from boardproof import reference_text_placement
 
         return reference_text_placement.propose_reference_text_placement(pcb_path, refs, output_dir, clearance_mm)
@@ -2436,12 +2436,18 @@ def build(mcp: MCPServer) -> list[str]:
         propose_reference_text_placement,
         name="propose_reference_text_placement",
         description=(
-            "Dry run: for a list of footprint references, pick for each silk Reference text a position around its footprint "
-            "(above, below, left or right of its pads and silk) where the text clears every pad, every other silk item and the "
-            "board edge by clearance_mm (default 0.15); the text angle and layer stay. Lists moved (old and new footprint-local "
-            "(at x y)), already_clear, and not_placed with the reason (no free position, locked footprint, hidden text, "
-            "text not on a silk layer, silk or a non-pad mask opening on that side this tool cannot measure, unknown reference); a not_placed text is never moved. Writes nothing; "
-            "returns a revision_token for confirm_reference_text_placement when something moves."
+            "Dry run: move footprint silkscreen text (reference designators, values, other fields, free text) to free positions so "
+            "that KiCad's silk_overlap, silk_over_copper and silk_edge_clearance findings on it go away. Leave refs out for every "
+            "visible footprint text such a finding names; give refs to look at only those footprints' Reference texts and move the "
+            "ones closer than clearance_mm (default 0.15) to a mask opening, other silk or the board edge. Fields go to the nearest "
+            "free slot around their footprint; free text (a pin label, a polarity mark) is nudged by at most 0.5 mm. Only the position "
+            "changes: never the size, angle, layer or visibility, never a footprint, board-level text or copper. Runs KiCad's DRC "
+            "on a scratch copy before and after (about 5 to 20 s a run) and gives up any position it objects to. Returns moved (old "
+            "and new footprint-local (at x y); over_courtyard_of names a part the text now lies over), already_clear, not_placed with the reason (such a text stays where it is), "
+            "references (the hidden, those on another layer, the missing or unannotated), not_measured, and drc: before, after, removed and new "
+            "findings; without_footprint_text counts those that moving text cannot clear, cut_off_at_kicads_cap the types KiCad stops "
+            "listing at 199 or 499 (removed stays exact), ignored_by_the_project the silk checks that are switched off, so their 0 says nothing. "
+            "Writes nothing; returns a revision_token for confirm_reference_text_placement when something moves."
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
@@ -2450,8 +2456,9 @@ def build(mcp: MCPServer) -> list[str]:
         name="confirm_reference_text_placement",
         description=(
             "Apply a propose_reference_text_placement proposal onto a new board revision (output_pcb; the source stays "
-            "untouched): only each moved text's (at x y) changes. The revision is reloaded and checked (every reference text at "
-            "its planned position, each moved text clear) before it is moved into place; a failed check returns ok false. The "
+            "untouched): only each moved text's (at x y) changes. Before the revision is moved into place it is reloaded and compared "
+            "with the source token by token, and KiCad's DRC runs before and after: a silk finding on a moved text or a new "
+            "finding returns ok false and leaves nothing behind. Returns moved and drc (before, after, removed, new). The "
             "revision_token is single use and is refused if the board changed since the proposal. Only a verify_board PASS is a "
             "verdict on a board. " + write_layer.LOCK_SENTENCE
         ),
