@@ -1066,7 +1066,7 @@ def hook_states(root: Path | None = None) -> tuple[str, str]:
     def state(name: str, source: Path) -> str:
         hook = hooks / name
         if not hook.exists():
-            return f"NOT INSTALLED (cp scripts/git-hooks/{name} \"$(git rev-parse --git-common-dir)/hooks/\")"
+            return f"NOT INSTALLED (cp scripts/git-hooks/{name} \"$(git rev-parse --git-common-dir)/hooks/{name}\")"
         try:
             same = norm(hook.read_bytes()) == norm(((root or ROOT) / source).read_bytes())
         except OSError:

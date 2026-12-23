@@ -105,7 +105,8 @@ if [ ! -d ../kicad-src ]; then
 fi
 
 mkdir -p "$(git rev-parse --git-common-dir)/hooks"
-cp scripts/git-hooks/pre-push "$(git rev-parse --git-common-dir)/hooks/"
+cp scripts/git-hooks/pre-push "$(git rev-parse --git-common-dir)/hooks/pre-push"
+cp scripts/git-hooks/commit-msg "$(git rev-parse --git-common-dir)/hooks/commit-msg"
 
 # Smoke check: the package imports and the suite collects.
 .venv/bin/python -c "import boardproof, sys; print('boardproof at', boardproof.__file__)"
