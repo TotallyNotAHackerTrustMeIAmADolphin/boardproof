@@ -3219,6 +3219,48 @@ kind = "rewrite_bytes"
 code = '''rewrite_bytes(project / 'demo.kicad_pro', lambda _old: content.encode('utf-8'))'''
 note = "Issue 516: a .kicad_pro that is no JSON object, or whose text_variables is no object, may redefine a path variable, so the footprint is unknown; write_layer.save_project writes only the valid file the test starts from."
 
+[[commit]]
+file = "symbol_derive.py"
+function = "_normalised"
+kind = "shutil.copyfile"
+code = '''shutil.copyfile(source, copied)'''
+note = "Copies the source symbol library into a TemporaryDirectory, where kicad-cli sym upgrade rewrites the copy (issue 515); the source is only read, never onto a project file."
+
+[[commit]]
+file = "symbol_derive.py"
+function = "_scratch_sheet.embed"
+kind = "shutil.copyfile"
+code = '''shutil.copyfile(source, file)'''
+note = "Copies the normalised source library into the scratch project of the proof in the same TemporaryDirectory, so ERC can compare the flattened symbol with it (issue 515); never onto a project file."
+
+[[test_kicad_fault_call]]
+file = "test_derive_symbols.py"
+function = "test_an_unreadable_library_table_is_refused_before_anything_is_written"
+kind = "rewrite_bytes"
+code = '''rewrite_bytes(project / 'sym-lib-table', lambda data: data + b'x')'''
+note = "Issue 515: a sym-lib-table KiCad skips (text after the table) must refuse the call before the library is written; no tool writes one."
+
+[[test_kicad_fault_call]]
+file = "test_derive_symbols.py"
+function = "test_a_library_kicad_cannot_load_is_never_ok"
+kind = "write_unchecked"
+code = '''write_unchecked(root, _library(project))'''
+note = "Issue 515: a target library with a symbol that extends a missing one, which write_layer.save refuses, must never give ok, also when nothing is saved."
+
+[[test_kicad_fault_call]]
+file = "test_derive_symbols.py"
+function = "test_a_name_that_the_library_holds_twice_is_refused"
+kind = "write_unchecked"
+code = '''write_unchecked(root, _library(project))'''
+note = "Issue 515: a target library that holds one name twice, which no tool writes."
+
+[[test_kicad_fault_call]]
+file = "test_derive_symbols.py"
+function = "test_a_target_that_is_no_symbol_library_is_refused"
+kind = "rewrite_bytes"
+code = '''rewrite_bytes(_touched(_library(project)), lambda _old: content.encode())'''
+note = "Issue 515: a .kicad_sym that holds a schematic root or is cut off must be refused; write_layer.save writes neither."
+
 [[high_level_save]]
 file = "supervisor.py"
 function = "_Worker._read_errors"

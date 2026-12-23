@@ -1076,6 +1076,44 @@ def build(mcp: MCPServer) -> list[str]:
             return {**result, "pcb_path": output, "source_pcb": pcb_path}
         return result
 
+    def derive_symbols(
+        project_dir: str,
+        symbols: list[dict],
+        library_name: str = "derived_symbols",
+        library_dir: str = "lib",
+        dry_run: bool = False,
+    ) -> dict:
+        from boardproof import symbol_derive
+
+        return symbol_derive.derive_symbols(project_dir, symbols, library_name, library_dir, dry_run)
+
+    mcp.add_tool(
+        derive_symbols,
+        name="derive_symbols",
+        description=(
+            "Derive library symbols that have extra hidden stacked pins, for a symbol with fewer pins than its footprint has pads "
+            "(for example a MOSFET drawn with drain pin 5 on a footprint with drain pads 5 to 8). project_dir: the folder of the "
+            ".kicad_pro. symbols: a list of {lib_id, name, stacked_pins, footprint?}: lib_id is the source Library:Symbol, name the "
+            "new symbol's name, stacked_pins maps a visible pin number to the pin numbers to stack on it ({\"5\": [\"6\", \"7\", \"8\"]}), "
+            "footprint (Library:Footprint) replaces the Footprint field; every other field, Value included, stays the source's. "
+            "Take which pads belong together from the datasheet, never from the pad numbers alone. The symbols go into "
+            "library_dir/library_name.kicad_sym inside the project (made and registered in the project's sym-lib-table when new) as "
+            "library_name:name; KiCad's installed libraries are only read. An added pin has the position and name of the pin it is "
+            "stacked on and is hidden, so KiCad joins the two. It is passive, or of its target's type where a passive pin would hide an ERC "
+            "error (input, unspecified, open_collector, open_emitter); such a pin repeats the pin_to_pin findings its target has with other parts. A symbol that extends "
+            "another becomes a stand-alone symbol; in a multi-unit symbol the pin goes into the unit of its target pin. All symbols "
+            "of a call are derived or none. Before anything is written kicad-cli compares each symbol with its source on scratch files (drawing, "
+            "netlist, ERC); a difference beyond the added pins gives ok false with code write_not_verified. Refused: a power symbol, an alternate body style, a symbol with [1-3] pin notation or two pins of one number, a target pin that "
+            "is hidden, missing or of type no_connect or free, a pin number the symbol already has, a name that the "
+            "library holds for a different symbol (an identical one is reported already_present), and a library_name that "
+            "another library KiCad knows has, unless the project already has this library registered under it (code library_name_unproven: a library table could not be read in full to tell). Code library_not_registered means the "
+            "library file holds the symbols (written says whether this call wrote it) but the project's table does not resolve to it: solve the reason and repeat the call. Each symbol's pad_check compares its "
+            "pin numbers with the copper pads of its footprint: status ok, mismatch (pads_without_pin, pins_without_pad) or unknown "
+            "with a reason; anything but ok is repeated in warnings, tell the user. dry_run true checks everything and writes nothing. "
+            "To use the result on a sheet call replace_symbols or add_symbols with the new lib_id. " + write_layer.LOCK_SENTENCE
+        ),
+        annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
     mcp.add_tool(
         register_library_asset,
         name="register_library_asset",
@@ -1334,4 +1372,4 @@ def build(mcp: MCPServer) -> list[str]:
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
-    return ["register_library_asset", "check_project_portability", "validate_klc", "check_footprint_silk", "compare_footprints_to_library", "check_symbol_flag_parity", "list_adopted_courtyard_errors", "list_board_courtyard_errors", "propose_courtyard_rewrite", "confirm_courtyard_rewrite", "propose_silk_trim", "confirm_silk_trim", "propose_library_footprint_update", "confirm_library_footprint_update", "propose_adopt_parts", "confirm_adopt_parts"]
+    return ["derive_symbols", "register_library_asset", "check_project_portability", "validate_klc", "check_footprint_silk", "compare_footprints_to_library", "check_symbol_flag_parity", "list_adopted_courtyard_errors", "list_board_courtyard_errors", "propose_courtyard_rewrite", "confirm_courtyard_rewrite", "propose_silk_trim", "confirm_silk_trim", "propose_library_footprint_update", "confirm_library_footprint_update", "propose_adopt_parts", "confirm_adopt_parts"]

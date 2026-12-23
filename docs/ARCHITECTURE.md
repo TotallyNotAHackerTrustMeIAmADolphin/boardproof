@@ -72,7 +72,8 @@ The server (`server.py`) starts with a small set of tools and keeps the rest in 
   - `find_default_class_power_nets` (power-like nets, by name, pin type, regulator or driver part or a wider sibling, that no net class holds; issue 539);
   - ERC.
 - `sourcing`: part search, datasheets and part assets.
-- `library`: symbols and footprints in a project's own library.
+- `library`, symbols and footprints in a project's own library, including:
+  - `derive_symbols` (a library symbol copied into a project library with extra hidden pins stacked on its visible ones, so that every pad of the footprint gets a net; issue 515).
 - `schematic`: symbols, wiring, labels, footprint assignment and connectivity.
 - `placement`, footprint placement, including:
   - `place_footprints_at_edge` and `lock_footprints` (issue 133),
@@ -615,6 +616,12 @@ Source: v2.8.2 (`cbb59a6`, 2026-10-01), read in a read-only clone (`paradigm-rev
 
 - `kicad_tools`' assembly export applies its own per-fab rotation table (`manufacturers/data/*_rotations.yaml`, sources named only as "KiBot", "documentation" and "community") to the CPL without saying which rows it changed. Measured on the golden ATtiny1616 board: D1 and U1, both at KiCad 0 degrees, were written as 180 and 270. `export_manufacturing_package` therefore does not use that exporter: `fab_assembly` writes the CPL from the raw `(at ...)` tokens with the caller's `rotation_corrections` only, and lists every uncorrected part. Positions equal `kicad-cli pcb export pos --use-drill-file-origin` (bottom-side x not negated), except that a through-hole part (`attr through_hole`, or unattributed with a numbered through-hole pad that shares no surface pad's number; never `attr smd`) is placed at the centre of its numbered pads.
 - `kicad_tools`' per-fab BOM formatters other than JLCPCB read `item.mfr_part`, which `BOMItem` does not have (its field is `mpn`), so their MPN column is always empty. `fab_assembly.bom_csv` writes the rows itself and takes only the column names from them.
+
+### Derived symbols (issue 515)
+
+- `derive_symbols` (`symbol_derive.py`, library toolset) copies a library symbol into a project library and stacks extra hidden pins on its visible ones, so a footprint with more pads than the symbol has pins gets a net on every pad. The pattern is KiCad's own (`Transistor_FET:Q_NMOS_SSSGD`: pins 2 and 3 hidden, `passive`, same name and point as pin 1). KiCad's ERC skips such a pair (`SCH_PIN::IsStacked`: same symbol, point and name, and equal types or one of them `passive` or `free`). But ERC counts a `passive` pin as a driver (`DrivingPinTypes`, `erc.cpp`), so one stacked on an `input` hides `pin_not_driven` (measured with kicad-cli 10.0.9: two joined gates give one error, with a passive pin on each gate none). The added pin is therefore `passive` only on `passive`, `output`, `power_out`, `tri_state`, `bidirectional` and `power_in` targets and has its target's type on `input`, `unspecified`, `open_collector` and `open_emitter` ones; measured on all ten with an `input` pin on the net, no finding disappears. A pin that keeps its target's type repeats the `pin_to_pin` findings the target has with pins of other parts: an `unspecified` one with an `input`, an `open_collector` or `open_emitter` one with an `output` or `power_out` (one more error per added pin).
+- `kicad-cli sym export svg` does not flatten a symbol that `extends` another: it draws the root's body with the symbol's own fields only, so an inherited field is missing in the SVG (read in `eeschema_jobs_handler.cpp`, seen on a two-level chain). The check that does use KiCad's `LIB_SYMBOL::Flatten` is ERC's `lib_symbol_mismatch`: it flattens the library symbol and compares the texts of the fields both have, pins, shapes and unit count with the copy the sheet embeds. It does not compare field positions, the flags (`in_bom`, `on_board`, `exclude_from_sim`, `in_pos_files`) or pin name and number visibility, it misses a field that only one side has, and it is left out for a symbol with two pins of one number.
+- `LIB_SYMBOL::Flatten` takes the flags `exclude_from_sim`, `in_bom`, `on_board` and `in_pos_files` from the symbol directly above, and a symbol that extends another cannot store them in the file. Over two or more levels a changed flag of the root is therefore lost in KiCad; `derive_symbols` refuses that case.
 
 ### Zone outline edits (issue 560)
 

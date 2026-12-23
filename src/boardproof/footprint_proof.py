@@ -62,6 +62,8 @@ def _spellings(project_dir: Path, sheets: list) -> list[Path]:
 
 
 class ProvenResolver:
+    kind = "fp"  # the library tables read: fp-lib-table or sym-lib-table
+
     def __init__(self, project_dir: Path, sheets: list | tuple = ()) -> None:
         self.project_dirs = _spellings(project_dir, list(sheets))
         self.project_dir = self.project_dirs[0]
@@ -108,6 +110,14 @@ class ProvenResolver:
             raise Unproven(f"library {nick!r} ({directory}) has no {name}.kicad_mod")
         return file
 
+    def declared_names(self) -> tuple[list[str], list[str]]:
+        """Every nickname of the project's table and of the global one, nested tables included; an absent table has none."""
+        self.text_variables = self._text_variables()
+        project, everyone = (
+            [name for name, _entry in self._read(table, ())] if os.path.lexists(table) else []
+            for table in (folder / f"{self.kind}-lib-table" for folder in (self.project_dir, self.config)))
+        return project, everyone
+
     def _declared(self, table: Path, nick: str, *, required: bool) -> tuple[str, str, bool] | None:
         """``(type, uri, disabled)`` of the one entry for ``nick`` in ``table`` and the tables it nests, or None."""
         if not os.path.lexists(table):
@@ -130,7 +140,7 @@ class ProvenResolver:
         if not table.is_file():
             raise fail("cannot be read: it is not a file")
         try:
-            read = library._read_table(table, "fp").read
+            read = library._read_table(table, self.kind).read
         except Exception as exc:  # noqa: BLE001 - a table KiCad skips or we cannot read may declare any nickname
             raise fail(f"cannot be read as KiCad reads it: {exc}") from exc
         out: list[tuple[str, tuple[str, str, bool]]] = []

@@ -1,0 +1,9 @@
+[writing_tool.derive_symbols]
+self_check = "reload-verify"
+note = "Issue 515: symbol_derive builds each derived symbol as a node tree (flattened as KiCad's LIB_SYMBOL::Flatten, plus copies of a pin with their own number, passive and hidden) and proves it on scratch files before any write: kicad-cli's SVG equals that of the source (drawing_unchanged), its netlist keeps every source pin and puts every added pin on its target's net (every_pin_on_its_net), its ERC census is the same (erc_unchanged). It then saves the project library through write_layer.save, whose verify reloads the temporary sibling, compares it node for node with the old library plus the new symbols and checks that the library did not change on disk, before os.replace. The library table row is written by library._register_one, which verifies its own insertion."
+proof = [
+    "tests/test_derive_symbols.py::test_a_corrupted_write_is_refused_and_leaves_the_library_alone",
+    "tests/test_derive_symbols.py::test_a_wrong_pin_is_caught_by_kicad_and_nothing_is_written",
+    "tests/test_derive_symbols.py::test_a_wrong_flattening_is_caught_by_kicads_own",
+    "tests/test_derive_symbols.py::test_a_library_changed_during_the_call_is_not_overwritten",
+]
