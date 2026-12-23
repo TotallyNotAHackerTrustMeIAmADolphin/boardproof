@@ -378,6 +378,18 @@ def test_a_rename_that_hides_a_short_is_no_pass(base: Path, tmp_path: Path) -> N
     assert any("shorting_items" in r and "same copper" in r for r in result["incomplete_reasons"])
 
 
+def test_a_renamed_net_and_a_custom_rule_each_get_their_own_run(base: Path, tmp_path: Path) -> None:
+    """The run for shorts (issue 591) and the run under the schematic's names share the scratch copy's function only."""
+    result = _grade(_changed(base, tmp_path, custom_rule("(rule \"plain\" (constraint clearance (min 0.2mm)))")))
+
+    assert (result["verdict"], result["incomplete_reasons"]) == ("PASS", [])
+    assert [r["board_net"] for r in result["parity"]["renamed_nets"]] == ["LED_ANODE"]
+    kinds = Counter(run["kind"] for run in result["progress"]["runs"])
+    assert kinds["DRC under the schematic's net names, no refill"] == 1
+    assert kinds["DRC for shorts at any clearance and for a .kicad_dru that KiCad ignores"] == 1
+    assert sum(kinds.values()) == result["progress"]["planned_runs"]
+
+
 def test_an_error_of_the_stored_fill_is_not_blamed_on_the_name(base: Path, tmp_path: Path) -> None:
     """A track through the stored fill of the zone: an error under either name, gone only after a refill."""
 

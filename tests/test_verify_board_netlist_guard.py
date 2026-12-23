@@ -68,6 +68,14 @@ class _FakeDrc:
         return self._report
 
 
+def _assert_nothing_but_lowered_checks(result: dict, demo: str) -> None:
+    """The guard has nothing to say. vme-wren lowers nine copper checks, so it is never PASS (issue 591): there every
+    reason is one of those nine; every other demo gives a plain PASS."""
+    muted = [r for r in result["incomplete_reasons"] if r.startswith("the copper check ")]
+    assert result["incomplete_reasons"] == muted and len(muted) == (9 if demo == "vme-wren" else 0), result["incomplete_reasons"]
+    assert result["verdict"] == ("INCOMPLETE" if muted else "PASS")
+
+
 def _clean_gate(pcb: Path, report: dict | None = None) -> dict:
     """The gate with clean (or the given) DRC reports and a pinned baseline: without the
     guard this is a PASS whenever ``report`` carries no error."""
@@ -166,7 +174,7 @@ def test_a_healthy_demo_still_passes(kicad_demo, demo: str, board: str) -> None:
 
     result = _clean_gate(pcb)
 
-    assert result["verdict"] == "PASS", result["incomplete_reasons"]
+    _assert_nothing_but_lowered_checks(result, demo)
 
 
 def test_the_rung1_input_still_passes(tmp_path: Path) -> None:
@@ -454,7 +462,7 @@ def test_a_multi_unit_part_spread_over_sheets_with_one_dnp_unit_still_passes(
 
     result = _clean_gate(project / board)
 
-    assert result["verdict"] == "PASS", result["incomplete_reasons"]
+    _assert_nothing_but_lowered_checks(result, demo)
     assert any(
         f"units of {ref} disagree on DNP" in n and f"DNP: unit {unit};" in n for n in result["notes"]
     ), result["notes"]

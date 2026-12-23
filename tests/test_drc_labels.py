@@ -79,7 +79,7 @@ def _report(violations: list) -> dict:
 @pytest.mark.parametrize("labeller", ["identity", "raising"])
 def test_verify_board_verdict_and_counts_do_not_depend_on_labels(monkeypatch, labeller) -> None:
     violations = [_finding("u1"), _finding("u2", description="other"),
-                  dict(_finding("u3"), severity="warning")]
+                  dict(_finding("u3"), type="silk_overlap", severity="warning")]
 
     def drc(board, *, refill_zones, schematic_parity):
         return _report(copy.deepcopy(violations))

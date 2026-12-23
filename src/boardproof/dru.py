@@ -665,7 +665,32 @@ PROBE_RULES = (
     '(rule "boardproof_probe_track" (constraint track_width (min 1000mm)))',
     '(rule "boardproof_probe_hole" (constraint hole_size (min 1000mm)))',
 )
-_BOARD_HAS_TARGET = re.compile(r"\((?:segment|arc|via)\b|\(drill\b")
+_BOARD_HAS_TARGET = re.compile(r"\((?:segment|arc|via)\b|\(drill\s+(?!\(offset\b)")  # an offset alone is no hole
+
+
+def save_probed(scratch: Path, dru_text: str, rules: tuple[str, ...] = PROBE_RULES) -> None:
+    """Write ``dru_text`` with ``rules`` at its end as the rules file of the SCRATCH board copy ``scratch``. They start on a new line for KiCad too, for which a comment ends at an LF
+    and runs on over a lone CR."""
+    newline = newline_of(dru_text)
+    gap = "" if dru_text.endswith("\n") or not dru_text else newline
+    probed = dru_text + gap + newline.join(rules) + newline
+    write_layer.save_bytes(probed.encode("utf-8"), scratch.with_suffix(DRU_SUFFIX), verify=lambda _p: None)
+
+
+def probe_result(report: dict, pcb_path: Path) -> dict:
+    """What a DRC report under the probe rules of ``save_probed`` shows, as ``load_probe`` returns it."""
+    if any("boardproof_probe" in json.dumps(v) for v in report.get("violations", [])):
+        return {"loaded": True, "reason": "the probe rules at the end of the file fired"}
+    board = Path(pcb_path).read_text(encoding="utf-8", errors="replace")
+    if _BOARD_HAS_TARGET.search(board):
+        return {
+            "loaded": False,
+            "reason": (
+                "KiCad ignored the rules file: the probe rules at its end did not fire on a board that has tracks, "
+                "vias or holes (a defect in any rule drops every rule of the file, silently)"
+            ),
+        }
+    return {"loaded": None, "reason": "the board has no track, via or hole the probe rules could fire on"}
 
 
 def load_probe(pcb_path: Path, dru_text: str, drc: Any, *, max_bytes: int | None = None) -> dict:
@@ -680,22 +705,7 @@ def load_probe(pcb_path: Path, dru_text: str, drc: Any, *, max_bytes: int | None
     scratch = Path(tempfile.mkdtemp(prefix="boardproof_dru_probe_"))
     try:
         copy = checkpoint.copy_project(Path(pcb_path), scratch / "p", max_bytes=max_bytes)
-        newline = newline_of(dru_text)
-        probed = dru_text + ("" if dru_text.endswith(("\n", "\r")) or not dru_text else newline) + newline.join(PROBE_RULES) + newline
-        write_layer.save_bytes(probed.encode("utf-8"), copy.with_suffix(DRU_SUFFIX), verify=lambda _p: None)
-        report = drc(copy, refill_zones=False, schematic_parity=False)
-        fired = any("boardproof_probe" in json.dumps(v) for v in report.get("violations", []))
-        if fired:
-            return {"loaded": True, "reason": "the probe rules at the end of the file fired"}
-        board = Path(pcb_path).read_text(encoding="utf-8", errors="replace")
-        if _BOARD_HAS_TARGET.search(board):
-            return {
-                "loaded": False,
-                "reason": (
-                    "KiCad ignored the rules file: the probe rules at its end did not fire on a board that has tracks, "
-                    "vias or holes (a defect in any rule drops every rule of the file, silently)"
-                ),
-            }
-        return {"loaded": None, "reason": "the board has no track, via or hole the probe rules could fire on"}
+        save_probed(copy, dru_text)
+        return probe_result(drc(copy, refill_zones=False, schematic_parity=False), pcb_path)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)

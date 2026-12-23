@@ -26,8 +26,8 @@ from pathlib import Path
 from typing import Any, Literal, get_args
 
 from boardproof import (
-    drc_labels, kicad_cli, kicad_lock, net_propagation, raw_geometry, rule_files, rule_loosening, schematic_parity,
-    write_layer,
+    drc_labels, kicad_cli, kicad_lock, muted_checks, net_propagation, raw_geometry, rule_files, rule_loosening,
+    schematic_parity, write_layer,
 )
 
 Parity = Literal["required", "not_applicable"]
@@ -128,12 +128,10 @@ def _severity_class(violation: dict) -> str:
     A marker KiCad reports as excluded keeps its underlying severity when it has
     one; if only the string ``exclusion`` is present the underlying severity is
     unknown and counts as an error (the gate has no waivers). Anything else
-    unrecognised also counts as an error and is surfaced separately.
+    unrecognised also counts as an error and is surfaced separately. A finding of a
+    copper check counts as an error whatever its severity (issue 591).
     """
-    severity = violation.get("severity")
-    if severity in ("error", "warning"):
-        return severity
-    return "error"
+    return "warning" if violation.get("severity") == "warning" and not muted_checks.is_copper_finding(violation) else "error"
 
 
 def _classify(report: dict) -> tuple[dict[tuple, dict], dict[tuple, dict], set[str]]:
@@ -349,6 +347,53 @@ def load_baseline_file(path: str | Path) -> tuple[dict | None, str | None]:
 def _dru_raw(pcb_path: Path) -> str | None:
     dru = pcb_path.with_suffix(".kicad_dru")
     return dru.read_bytes().decode("utf-8") if dru.is_file() else None
+
+
+def _dru_raw_or_none(pcb_path: Path) -> str | None:
+    """None also for a file that cannot be read: ``_current_rules`` reports that one."""
+    try:
+        return _dru_raw(pcb_path)
+    except (OSError, ValueError):
+        return None
+
+
+def _short_run_needed(pcb_path: Path, raw: str | None) -> bool:
+    """Issue 591: False only when none of the settings known to hide a short is there."""
+    try:
+        return not muted_checks.clearances_are_plain(_current_rules(pcb_path, []), raw, _board_text(pcb_path)())
+    except Exception:  # noqa: BLE001 - fail closed
+        return True
+
+
+def _scratch_run(pcb_path: Path, edit: Callable[[Path], None], drc: _Drc, **flags: bool) -> dict:
+    """The DRC report of a scratch copy of the project after ``edit(copied board)``: the gate's extra runs (issues 591 and
+    592). Raises when the run fails or its report cannot be read, so that a caller never takes that as clean."""
+    with _graded_copy(pcb_path) as copy:
+        edit(copy)
+        report = drc(copy, **{"refill_zones": False, "schematic_parity": False, **flags})
+    if not isinstance(report, dict) or not all(isinstance(report.get(key), list) for key in ("violations", "unconnected_items")):
+        raise ValueError("the DRC report has no list of violations or of unconnected items (not read as clean)")
+    return report
+
+
+def _short_run(pcb_path: Path, raw: str | None, progress: _Progress, drc: _Drc) -> dict:
+    """One more DRC on a scratch copy whose rules end in ``muted_checks.SHORT_RULE``: whether KiCad reads the .kicad_dru,
+    and the shorts that net classes, rules and local clearances can hide (``report``). A failure means that nothing was shown: the run only ever
+    makes a verdict stricter."""
+    from boardproof import dru
+
+    text = raw if raw is not None and raw.strip() else "(version 1)\n"
+
+    def prepare(copy: Path) -> None:
+        muted_checks.drop_local_clearances(copy)
+        dru.save_probed(copy, text, (muted_checks.SHORT_RULE,))
+
+    try:
+        run = progress.timed("DRC for shorts at any clearance and for a .kicad_dru that KiCad ignores", drc)
+        report = _scratch_run(pcb_path, prepare, run)
+        return {**dru.probe_result(report, pcb_path), "report": report}
+    except Exception as exc:  # noqa: BLE001 - fail closed
+        return {"loaded": None, "reason": f"the run failed: {type(exc).__name__}: {exc}"}
 
 
 def _board_text(pcb_path: Path) -> Callable[[], str]:
@@ -762,12 +807,14 @@ def _under_schematic_names(names: dict[str, str], own: list[dict], pcb_path: Pat
     """What KiCad finds on the same copper once the renamed nets carry the schematic's names, and not under the
     board's names. The fill is not renewed: it is the copper of the file, and other rules would refill it."""
     listed = ", ".join(f"{name!r} ({other!r} in the schematic)" for name, other in sorted(names.items()))
+
+    def rename(copy: Path) -> None:
+        root = write_layer.load(copy)
+        schematic_parity.rename_nets(root, names)
+        write_layer.save(root, copy)
+
     try:
-        with _graded_copy(pcb_path) as copy:
-            root = write_layer.load(copy)
-            schematic_parity.rename_nets(root, names)
-            write_layer.save(root, copy)
-            report = drc(copy, refill_zones=False, schematic_parity=False)
+        report = _scratch_run(pcb_path, rename, drc)
         found = _places(report)
         if cut := _truncated_codes(report):
             raise ValueError(f"KiCad cut its list of {', '.join(cut)}")
@@ -1483,6 +1530,7 @@ def _incomplete_result(
         "notes": notes or [],
         "parity": {"status": parity, "reason": parity_reason},
         "baseline_snapshot": None,
+        "lowered_checks": None,  # not read: never "none lowered"
         "stored_fill": stored_fill,
     }
 
@@ -1495,7 +1543,7 @@ def shape_for_display(result: dict[str, Any], *, detail: bool) -> dict[str, Any]
     """The answer a client reads (issue 276): verdict, reasons and notes first; warnings grouped
     by type and description unless ``detail``. Only the display of warnings is cut: the verdict was
     decided on the complete lists, and errors and unconnected are never shortened here."""
-    head = {k: result[k] for k in ("verdict", "incomplete_reasons", "notes") if k in result}
+    head = {k: result[k] for k in ("verdict", "incomplete_reasons", "notes", "lowered_checks") if k in result}
     rest = {k: v for k, v in result.items() if k not in head and k != "warnings"}
     warnings = result.get("warnings", [])
     if detail:
@@ -1629,7 +1677,7 @@ class _Progress:
         self.record["planned_runs"] = runs
         self.record["plan"] = (
             f"plan: {runs} kicad-cli run(s) on a {size:.1f} MB board; expected duration: each run is a full "
-            "DRC with zone refill (the run on a stored fill: without), seconds on a small board and several minutes on a large one; "
+            "DRC with zone refill (the runs on a stored fill, for shorts and under the schematic's net names: without), seconds on a small board and several minutes on a large one; "
             "an estimate for the rest follows run 1; the schematic parity check adds short kicad-cli "
             "calls (a netlist export, a schematic upgrade per sheet) that are not counted"
         )
@@ -1706,7 +1754,10 @@ def _verify_board(
     )
     if reuse:
         refill = functools.partial(refill, schematic_parity=check_parity)
-    progress.plan(GATE_RUNS + (_refill_runs(stored_fill, refill) and not reuse) + grade_stored, pcb_path)
+    dru_raw = _dru_raw_or_none(pcb_path)
+    short_run = real_drc and _short_run_needed(pcb_path, dru_raw)
+    extra_runs = grade_stored + short_run
+    progress.plan(GATE_RUNS + (_refill_runs(stored_fill, refill) and not reuse) + extra_runs, pcb_path)
     if refill is not None:
         timed_refill = progress.timed("refill to compare the stored fill", refill)
 
@@ -1719,10 +1770,11 @@ def _verify_board(
             return report
     stored_fill["comparison"] = stored_fill_comparison(pcb_path, stored_fill, refill)
     if reuse and _refill_runs(stored_fill, refill) and not reused:
-        progress.plan(GATE_RUNS + 1 + grade_stored, pcb_path)  # the refill ran but is not a gate run: re-plan
+        progress.plan(GATE_RUNS + 1 + extra_runs, pcb_path)  # the refill ran but is not a gate run: re-plan
 
     reports: list[dict] = []
     stored_report: dict | None = None
+    loading: dict | None = None
     parity_grade = schematic_parity.Grade()
     try:
         with ExitStack() as copies:
@@ -1754,15 +1806,14 @@ def _verify_board(
 
             def named_run(copy: Path, **flags: bool) -> dict:
                 progress.plan(progress.record["planned_runs"] + 1, pcb_path)  # only with a renamed net: re-plan
-                report = progress.timed("DRC under the schematic's net names, no refill", drc)(copy, **flags)
-                if "unconnected_items" not in report:
-                    raise ValueError("the DRC report has no 'unconnected_items' (not read as clean)")
-                return report
+                return progress.timed("DRC under the schematic's net names, no refill", drc)(copy, **flags)
 
             stored_copy = copies.enter_context(_graded_copy(pcb_path)) if grade_stored else None
             with ThreadPoolExecutor(max_workers=GATE_RUNS) as pool:
                 futures = [pool.submit(gate_run, copy) for copy in boards]
                 stored_future = pool.submit(stored_run, stored_copy) if stored_copy is not None else None
+                short_future = pool.submit(_short_run, pcb_path, dru_raw, progress, drc) if short_run else None
+            loading = short_future.result() if short_future is not None else None
             if stored_future is not None:
                 try:
                     stored_report = stored_future.result()
@@ -1853,6 +1904,10 @@ def _verify_board(
         classified.append(({}, {}, stored_unknown))
         truncation_reports.append(stored_report)
 
+    if loading is not None:  # issue 591: a short that only the run with a clearance above zero shows
+        hidden = {"violations": [v for v in (loading.get("report") or {}).get("violations", []) if muted_checks.is_short(v)]}
+        errors |= {k: {**v, "short_run_only": True} for k, v in _classify(hidden)[0].items() if k not in errors}
+
     unknown = sorted({s for _, _, unknown_set in classified for s in unknown_set})
     if unknown:
         incomplete_reasons.append(f"unrecognised severity string(s) counted as errors: {unknown}")
@@ -1865,6 +1920,11 @@ def _verify_board(
     truncated = sorted({code for report in truncation_reports for code in _truncated_codes(report)})
     for code in truncated:
         incomplete_reasons.append(f"report truncated at the KiCad cap for '{code}'")
+    # Issue 591: a muted check leaves no finding, so this is judged with and without a baseline.
+    lowered, muted_reasons, muted_notes = muted_checks.judge(
+        current, truncation_reports, dru_raw, _text_variables(pcb_path), loading)
+    incomplete_reasons.extend(muted_reasons)
+    notes.extend(muted_notes)
     rule_changes = None
     loosening = None
     if baseline_problem is not None:
@@ -1933,6 +1993,7 @@ def _verify_board(
                    **({"renamed_nets": parity_grade.renamed} if parity == "required" else {})},
         # Digests only (issues 363, 391): the pinned file holds the keys and the text.
         "baseline_snapshot": {"dru_sha256": current["dru_sha256"], "rules_digest": rules_digest(current)},
+        "lowered_checks": lowered,
         "rule_changes": rule_changes,
         "rule_loosening": loosening,
         "zone_layer_rules": _zone_layer_rules(pcb_path, str(reports[0].get("kicad_version") or "unknown"), notes),

@@ -109,6 +109,13 @@ def build_server() -> MCPServer:
         project does not provably set (title block, date, expression), or a .kicad_dru pin too old to hold its raw text (pin again).
         INCOMPLETE as well: component class assignments, tuning profiles or the design settings version of the .kicad_pro changed
         since pinning, or a baseline too old to hold them where they can matter (the reason names the setting; pin again).
+        A copper check (open nets, shorts, clearances, holes, widths, mask bridges and the like) below severity error in the
+        project or in a .kicad_dru rule is INCOMPLETE and named, also when it was so at the pin; its findings count as errors
+        whatever their severity. With custom rules, or a clearance near zero, one more run looks for shorts
+        and copper of two nets closer than 0.009 mm: what only that run shows carries short_run_only and makes the verdict FAIL. INCOMPLETE when KiCad
+        ignores the whole .kicad_dru (one rule has a defect) or that run could not show that KiCad read it.
+        lowered_checks: every check below KiCad's default severity and every rule with a severity below error, also under a
+        PASS; name them when you report one. null means they could not be read.
         rule_loosening (with a baseline): every clearance or creepage setting that loosened (loosened) or may have
         (unproven) since pinning, with before and after; status none_found holds only for what it compares, and
         its not_compared list says what it does not (e.g. clearance overrides stored in the board file). Not a verdict input,
@@ -136,7 +143,9 @@ def build_server() -> MCPServer:
         verdict is then never PASS. A board is never PASS (incomplete reason
         project_file_missing) unless a .kicad_pro of its own name beside it is readable and states
         the clearance of its Default net class: KiCad may have graded it against its defaults.
-        Duration: up to five full kicad-cli runs, one more with a renamed net (plus short netlist and schematic-upgrade calls
+        Duration: up to five full kicad-cli runs, one more with custom rules or a clearance near zero and one more with a renamed
+        net (the first of these two, without refill, took 3 to 4 s of 15 to 33 s in all on two boards of up to 5.8 MB; plus
+        short netlist and schematic-upgrade calls
         for the parity check, not counted): seconds on a small board, 1.5 to 2.6 minutes per run on
         the 88.7 MB jetson demo (about 9 minutes in all on one machine; a user reported 15 to 30 minutes on their board), plus one read of the
         board for the findings' labels after the last run (25 s on jetson, no notification). Before the first run it sends a progress notification with the plan (number of

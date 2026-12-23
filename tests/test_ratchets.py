@@ -185,7 +185,7 @@ FIX_COMMIT = (
 # Issue 131 added the .kicad_dru rules file: board_rules._write saves the pair-clearance block into the new
 # revision (its self-check is board_rules._dru_check: a reload of the file, then kicad-cli itself; proof tests
 # test_wrong_value_on_disk_fails_the_reload_comparison, test_changed_hand_written_text_fails_the_reload_comparison,
-# test_probe_that_does_not_fire_fails_the_self_check in tests/test_pair_clearance_rules.py) and dru.load_probe
+# test_probe_that_does_not_fire_fails_the_self_check in tests/test_pair_clearance_rules.py) and dru.save_probed
 # saves a SCRATCH copy of the rules text plus two probe rules (test_the_report_never_writes: the board's files are not touched).
 SAVE_BYTES_CALLERS = frozenset(
     {
@@ -193,7 +193,7 @@ SAVE_BYTES_CALLERS = frozenset(
         ("board_rules.py", "_write"),
         # issue 73: the managed fab rules block; verify is fab_rules._verify (reload, compare, outside text, load_probe)
         ("fab_rules.py", "confirm_fab_rules.write"),
-        ("dru.py", "load_probe"),
+        ("dru.py", "save_probed"),
         # issue 360: the probe rules file of a scratch copy; its verify is the sentinel rules firing in the DRC report
         # (no fire: the pair is incomplete; tests/test_measured_clearance.py::test_a_rules_file_kicad_did_not_load_is_incomplete)
         ("measured_clearance.py", "_measure"),

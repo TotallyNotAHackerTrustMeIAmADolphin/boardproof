@@ -2325,6 +2325,13 @@ note = "An existing target holding the bytes b'old' so save_bytes' verify-before
 
 
 [[test_kicad_fault_call]]
+file = "test_verify_board_muted_checks.py"
+function = "test_a_comment_line_in_the_board_file_is_not_certified"
+kind = "rewrite_bytes"
+code = '''rewrite_bytes(board, lambda data: data.replace(b'(clearance 0.0001)', b'(clearance\n# c\n0.0001)'))'''
+note = "Issue 591: a comment line inside a local clearance of the board file, which KiCad skips and never writes; no tree edit can build a comment."
+
+[[test_kicad_fault_call]]
 file = "test_add_labels_stub.py"
 function = "_broken.corrupted"
 kind = "write_unchecked"
@@ -2833,6 +2840,38 @@ kind = "write_text"
 count = 1
 use = "stub"
 note = "Issue 363: test-local .kicad_dru texts under tmp_path (the tolerated exception of P2), the rules file a pinned baseline file records; kicad_tools has no .kicad_dru writer."
+
+[[test_kicad_write]]
+file = "test_verify_board_muted_checks.py"
+function = "_edit_project"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "Issue 591: a json edit of rule_severities and clearances in the .kicad_pro copy under tmp_path, the muted checks under test; no writer exists for them."
+
+[[test_kicad_write]]
+file = "test_verify_board_muted_checks.py"
+function = "_board"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "Issue 591: the .kicad_dru text under tmp_path (the tolerated exception of P2) whose rule mutes a check; kicad_tools has no .kicad_dru writer."
+
+[[test_kicad_write]]
+file = "test_verify_board_muted_checks.py"
+function = "test_a_rule_severity_blocks_by_its_constraint"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "Issue 591: the .kicad_dru text under tmp_path (the tolerated exception of P2) with one severity per constraint; kicad_tools has no .kicad_dru writer."
+
+[[test_kicad_write]]
+file = "test_verify_board_muted_checks.py"
+function = "_crossing"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "Issue 591: a json edit of net classes and their members in the .kicad_pro copy under tmp_path, the clearances near zero under test; no writer exists for it."
 
 [[test_kicad_write]]
 file = "test_verify_board_component_classes.py"

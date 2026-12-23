@@ -95,7 +95,7 @@ KiCadRoutingTools, a third-party router and placer (MIT) that this project runs 
 _Avoid_: the router (there are two backends)
 
 **INCOMPLETE**:
-The acceptance gate's verdict when the evidence is missing: a `kicad-cli` failure, a missing or unannotated schematic, a rules deviation from the pinned baseline, a netlist guard mismatch. It never counts as a pass. `FAIL` takes precedence over it.
+The acceptance gate's verdict when the evidence is missing: a `kicad-cli` failure, a missing or unannotated schematic, a rules deviation from the pinned baseline, a copper check switched off or lowered, a netlist guard mismatch. It never counts as a pass. `FAIL` takes precedence over it.
 _Avoid_: partial pass, warning
 
 **`PASS (necked)`**:

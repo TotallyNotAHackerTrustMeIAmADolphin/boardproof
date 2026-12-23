@@ -184,7 +184,7 @@ def test_issue56_a_board_that_cannot_be_compared_is_never_pass(tmp_path: Path, m
     def broken(_path):
         raise OSError("refill unavailable")
 
-    rules = {"dru_sha256": None, "net_settings": {}, "constraints": {}, **rule_loosening.project_sections({})}
+    rules = {"dru_sha256": None, "rule_severities": {}, "net_settings": {}, "constraints": {}, **rule_loosening.project_sections({})}
     monkeypatch.setattr(gate, "_current_rules", lambda *_a: rules)
     result = gate.verify_board(
         pcb, parity="not_applicable", parity_reason="fixture", drc=_drc, refill=broken,
