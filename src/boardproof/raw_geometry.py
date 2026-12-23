@@ -48,12 +48,25 @@ class PadCopper:
     Not exposed (a note for ticket 44's callers): a roundrect's ``roundrect_rratio``, a
     chamfered rect's ``chamfer_ratio`` and ``(chamfer ...)`` corners (KiCad writes a chamfered
     rect as ``roundrect`` plus those tokens), a trapezoid's ``rect_delta``, a custom pad's
-    primitives and the pad offset. ``shape`` and ``size_mm`` are the pad's bounding rectangle
-    in its own frame, not its exact outline."""
+    primitives. ``shape`` and ``size_mm`` are the pad's bounding rectangle
+    in its own frame, not its exact outline, and for a circle or trapezoid not always its bounding rectangle
+    (``extent_mm``)."""
 
     layer: str
     shape: str  # circle, rect, oval, trapezoid, roundrect, custom (a chamfered rect is roundrect)
     size_mm: Point  # in the pad's own frame (before its rotation)
+    # Width and height that hold the copper of shape and size, where size_mm need not: KiCad draws a circle with the
+    # diameter size x and pushes a trapezoid's corners out by (rect_delta). A custom pad's primitives are not in it.
+    extent_mm: Point | None = None  # None: not measured, ``unmeasured`` says why
+    offset_mm: Point = (0.0, 0.0)  # this layer's own offset from the pad's (at), turned with the pad
+    unmeasured: str = "a shape that was not read"
+
+    def box(self, what: str) -> tuple[float, float, float, float]:
+        """The box of ``extent_mm`` round the copper centre. Raises, naming ``what``, for copper not proven measured."""
+        if self.extent_mm is None:
+            raise RawGeometryError(f"{what} has {self.unmeasured}: its copper is not measured")
+        w, h = self.extent_mm
+        return (-w / 2, -h / 2, w / 2, h / 2)
 
 
 _STACK_MODES = ("normal", "front_inner_back", "custom")
@@ -79,7 +92,9 @@ class PadGeometry:
     # entry, also on a back-side footprint: with a padstack the copper on any other layer can
     # differ, so ask copper_on(layer).
     size_mm: Point
-    custom_box: tuple[float, float, float, float] | None = None  # custom pad: its primitives' box, pad-local (before the pad's angle)
+    # A custom pad: the box of its primitives, pad-local (before the pad's angle and drill offset). The anchor is not in
+    # it (only a round one taller than the size says): use it beside size_mm, never in its place (copper_boxes).
+    custom_box: tuple[float, float, float, float] | None = None
     stack_mode: str = "normal"  # normal, front_inner_back, custom: KiCad 10's (padstack (mode))
     copper: tuple[PadCopper, ...] = ()  # the F.Cu entry first, then the padstack's, as stored
     layers: tuple[str, ...] = ()  # the pad's (layers ...) as stored: "*.Cu", "F&B.Cu", names
@@ -207,6 +222,8 @@ def at_of(node: Any, what: str) -> tuple[float, float, float]:
     at = own[0] if own else None
     if at is None or len(at.values) < 2:
         raise RawGeometryError(f"{what} has no (at x y)")
+    if len(own) > 1:  # KiCad takes the last one
+        raise RawGeometryError(f"{what} has a repeated at: its position is not read")
     values = at.values
     angle = num(values[2], f"{what} (at) angle") if len(values) > 2 else 0.0
     return num(values[0], f"{what} (at) x"), num(values[1], f"{what} (at) y"), angle
@@ -288,52 +305,217 @@ def _yes_no(pad: Any, name: str, what: str) -> bool:
     return str(values[0]) == "yes"
 
 
-def primitive_box(node: Any) -> tuple[float, float, float, float]:
-    """The pad-local box of one custom-pad primitive, with half its line width."""
+_PRIMITIVES = frozenset(("gr_line", "gr_rect", "gr_circle", "gr_arc", "gr_poly", "gr_curve"))
+_PRIMITIVE_TOKENS = frozenset(("start", "end", "center", "mid", "pts", "width", "stroke", "fill"))
+_MAX_ARC_RADIUS_MM = 100.0  # above it an arc is not measured
+_MIDDLE_SHARE, _MIDDLE_ERROR_MM = 0.05, 0.002  # how far the mid of an arc may lie from its middle (``_arc_points``)
+_DEFAULT_STROKE_MM = 0.1  # what KiCad draws for a primitive without a width, or with none above zero
 
-    def xy(name: str) -> tuple[float, float]:
-        child = node.find(name)
-        if child is None or len(child.values) < 2:
-            raise RawGeometryError(f"a ({node.name} ...) primitive has no ({name} x y)")
-        return float(child.values[0]), float(child.values[1])
 
-    kind = node.name
-    if kind in ("gr_line", "gr_rect"):
-        points = [xy("start"), xy("end")]
-    elif kind == "gr_circle":
-        (cx, cy), (ex, ey) = xy("center"), xy("end")
-        r = math.hypot(ex - cx, ey - cy)
+def _only(node: Any, allowed: frozenset[str] | set[str], what: str) -> None:
+    """Refuse a node with a child token that is not in ``allowed``."""
+    if unknown := sorted({str(c.name) for c in node.children if not c.is_atom} - allowed):
+        raise RawGeometryError(f"a {unknown[0]} in its {what}" if what else f"a {unknown[0]}")
+
+
+def _one(node: Any, name: str) -> Any:
+    """The direct child ``name`` or None. A repeated one is refused: which of them KiCad uses is not read here."""
+    found = _children(node, name)
+    if len(found) > 1:
+        raise RawGeometryError(f"a repeated {name}")
+    return found[0] if found else None
+
+
+def _pair(node: Any, name: str) -> tuple[float, float]:
+    values = [] if node is None else node.values
+    if len(values) < 2:
+        raise RawGeometryError(f"no readable ({name})")
+    return num(values[0], f"({name})"), num(values[1], f"({name})")
+
+
+def _nanometres(value: float) -> int:
+    """A coordinate as KiCad keeps it: whole nanometres, a half away from zero (Python's ``round`` takes the even one)."""
+    return int(math.copysign(math.floor(abs(value * 1e6) + 0.5), value))
+
+
+def _arc_points(node: Any, what: str) -> list[tuple[float, float]]:
+    """Points whose box holds the three-point arc of ``node``, at the whole nanometres KiCad keeps. Refuses an arc
+    KiCad 10.0.9 was measured to draw in another way than its three points say."""
+    whole = [tuple(_nanometres(v) for v in _pair(_one(node, k), k)) for k in ("start", "mid", "end")]
+    (ax, ay), (bx, by), (cx, cy) = whole
+    start, mid, end = ((x / 1e6, y / 1e6) for x, y in whole)
+    first, second = math.dist(start, mid), math.dist(mid, end)
+    if start == mid == end:  # a dot
+        return [start, mid, end]
+    if start == end:  # KiCad: a full circle in a polygon, nothing as a gr_arc
+        raise RawGeometryError(f"an arc in its {what} that starts and ends at the same point")
+    chord = math.dist(start, end)
+    cross = abs((bx - ax) * (cy - ay) - (by - ay) * (cx - ax)) / 1e12  # exact in whole nanometres
+    radius = first * second * chord / (2 * cross) if cross else math.inf
+    if node.name == "fp_arc" and cross and first**2 + second**2 > chord**2 and radius * 1e-6 / chord > _MIDDLE_ERROR_MM:
+        # more than half a circle: KiCad rounds the points again after turning a placed copy, and 1 nm moves the circle
+        raise RawGeometryError(f"an arc in its {what} that is almost closed")
+    if node.name != "arc":  # gr_arc, fp_arc
+        # KiCad writes the true middle. Off it by ``off`` along the chord it draws an arc about off**2 / 2r away, and
+        # further off the rest of the circle or an arc of another radius.
+        off = abs(first**2 - second**2) / (2 * chord)
+        if off > _MIDDLE_SHARE * min(radius, chord) or off**2 / (2 * radius) > _MIDDLE_ERROR_MM:
+            raise RawGeometryError(f"a {node.name} whose mid is not the middle of the arc")
+    if cross == 0:  # on one line: KiCad draws the line
+        return [start, mid, end]
+    if radius > _MAX_ARC_RADIUS_MM:  # KiCad's numbers end at 2147 mm
+        raise RawGeometryError(f"an arc in its {what} with a radius above {_MAX_ARC_RADIUS_MM:g} mm")
+    return arc_extent(start, mid, end) or [start, mid, end]
+
+
+def primitive_box(prim: Any) -> tuple[float, float, float, float]:
+    """The pad-local box of one custom-pad primitive with its line width as KiCad draws it, never smaller than the
+    copper (issues 543 and 570; checked against the outlines of ``pcbnew``). The box of a ``gr_curve`` is the one of
+    its control points. Raises ``RawGeometryError`` for every form that is not proven."""
+    if prim.name not in _PRIMITIVES:
+        raise RawGeometryError(f"a custom primitive {prim.name}")
+    # a radius rounds the corners of a rectangle, inside its box
+    _only(prim, _PRIMITIVE_TOKENS | {"radius"} if prim.name == "gr_rect" else _PRIMITIVE_TOKENS, prim.name)
+    parts = {name: _one(prim, name) for name in _PRIMITIVE_TOKENS}
+    at = {name: _pair(parts[name], name) for name in ("start", "end", "center", "mid") if parts[name] is not None}
+    if parts["width"] is not None and parts["stroke"] is not None:
+        raise RawGeometryError(f"both a width and a stroke in its {prim.name}")
+    holder = parts["width"] if parts["stroke"] is None else _one(parts["stroke"], "width")
+    width = num(holder.values[0], "(width)") if holder is not None and holder.values else 0.0
+    needs = {"gr_line": ("start", "end"), "gr_rect": ("start", "end"), "gr_circle": ("center", "end")}.get(prim.name, ())
+    if missing := [name for name in needs if name not in at]:
+        raise RawGeometryError(f"a {prim.name} without ({missing[0]})")
+    points: list[Point]
+    if prim.name == "gr_circle":
+        (cx, cy), r = at["center"], math.dist(at["center"], at["end"])
         points = [(cx - r, cy - r), (cx + r, cy + r)]
-    elif kind == "gr_arc":
-        points = arc_extent(xy("start"), xy("mid"), xy("end")) or [xy("start"), xy("mid"), xy("end")]
-    elif kind in ("gr_poly", "gr_curve", "gr_bezier"):
-        pts = node.find("pts")
-        points = [
-            (float(c.values[0]), float(c.values[1]))
-            for c in (pts.children if pts is not None else [])
-            if not c.is_atom and c.name == "xy" and len(c.values) >= 2
-        ]
-        if not points:
-            raise RawGeometryError(f"a ({kind} ...) primitive has no points")
+    elif needs:
+        points = [at["start"], at["end"]]
     else:
-        raise RawGeometryError(f"a custom pad primitive ({kind} ...) is not measured")
-    width = node.find("width")
-    half = abs(float(width.values[0])) / 2 if width is not None and width.values else 0.0
-    return (
-        min(p[0] for p in points) - half, min(p[1] for p in points) - half,
-        max(p[0] for p in points) + half, max(p[1] for p in points) + half,
-    )  # fmt: skip
+        points = _arc_points(prim, prim.name) if prim.name == "gr_arc" else []
+        for part in parts["pts"].children if parts["pts"] is not None else []:
+            if part.name == "arc":
+                _only(part, {"start", "mid", "end"}, "polygon arc")
+                points += _arc_points(part, prim.name)
+            elif part.name == "xy":
+                points.append(_pair(part, "xy"))
+            else:
+                raise RawGeometryError(f"a point token {part.name} in its {prim.name}")
+        if not points:
+            raise RawGeometryError(f"a {prim.name} without points")
+    closed = prim.name in ("gr_rect", "gr_circle", "gr_poly")
+    filled = closed and (parts["fill"] is None or parts["fill"].get_string(0) in ("yes", "solid"))
+    half = abs(width) / 2 + (_DEFAULT_STROKE_MM / 2 if width < 1e-6 and not filled else 0.0)
+    return (min(p[0] for p in points) - half, min(p[1] for p in points) - half,
+            max(p[0] for p in points) + half, max(p[1] for p in points) + half)  # fmt: skip
 
 
-def _custom_box(pad: Any, shape: str) -> tuple[float, float, float, float] | None:
-    """Pad-local hull of a custom pad's primitives; None for any other shape. Raises for a primitive not measured."""
+def custom_anchor(pad: Any) -> str:
+    """The anchor of a custom pad, "circle" (KiCad's default) or "rect". A round anchor has the diameter size x."""
+    options, anchor = _one(pad, "options"), "circle"
+    if options is not None:
+        _only(options, {"clearance", "anchor"}, "options")
+        if (node := _one(options, "anchor")) is not None:
+            anchor = str(node.get_string(0))
+    if anchor not in ("circle", "rect"):
+        raise RawGeometryError(f"anchor {anchor!r}")
+    return anchor
+
+
+def _hull(boxes: list[tuple[float, float, float, float]]) -> tuple[float, float, float, float]:
+    return min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)
+
+
+def _custom_boxes(pad: Any) -> list[tuple[float, float, float, float]]:
+    """The box of a custom pad's anchor, then one for each primitive, before the pad's turn and drill offset."""
+    w, h = (abs(v) for v in _pair(_one(pad, "size"), "size"))
+    if custom_anchor(pad) == "circle":
+        h = w
+    primitives = _one(pad, "primitives")
+    return [(-w / 2, -h / 2, w / 2, h / 2)] + [
+        primitive_box(c) for c in (primitives.children if primitives is not None else []) if not c.is_atom]
+
+
+def custom_pad_box(pad: Any) -> tuple[float, float, float, float]:
+    """The box round a custom pad's copper, its anchor and its primitives together, before the pad's turn and drill
+    offset. Raises ``RawGeometryError`` with the form that is not proven measured."""
+    return _hull(_custom_boxes(pad))
+
+
+def _custom_box(pad: Any, shape: str, size: Point, what: str) -> tuple[float, float, float, float] | None:
+    """The box of a custom pad's primitives, with the anchor in it where a round one is taller than ``size`` says;
+    None for any other shape and without such copper. Raises, naming the pad, for a form that is not measured: a box
+    too small would hide an overlap. So does a padstack layer with primitives of its own: this box is the front's."""
+    for layer in (n for stack in _children(pad, "padstack") for n in _children(stack, "layer")):
+        if any(not c.is_atom for own in _children(layer, "primitives") for c in own.children):
+            raise RawGeometryError(f"{what} has primitives on its padstack layer {str(layer.values[0])!r}: their copper is not measured")
     if shape != "custom":
         return None
-    prims = pad.find("primitives")
-    boxes = [primitive_box(c) for c in (prims.children if prims is not None else []) if not c.is_atom]
-    if not boxes:
-        return None
-    return (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
+    try:
+        anchor, *boxes = _custom_boxes(pad)
+    except RawGeometryError as exc:
+        raise RawGeometryError(f"{what} has {exc}: its copper is not measured") from exc
+    if anchor[3] > abs(size[1]) / 2:
+        boxes.append(anchor)
+    return _hull(boxes) if boxes else None
+
+
+def copper_boxes(pad: PadGeometry) -> list[tuple[float, float, float, float]]:
+    """The boxes that together hold the pad's front (F.Cu) copper, before its turn and drill offset: the one of its
+    shape and size and, for a custom pad, ``custom_box``. Two boxes, because one round both is larger than their hull
+    on a turned pad. A padstack's other layers are not in them. Raises for a shape that is not proven measured."""
+    return [pad.copper[0].box(f"pad {pad.number or '?'}")] + ([pad.custom_box] if pad.custom_box else [])
+
+
+def refuse_repeats(node: Any) -> None:
+    """Refuse a pad or padstack layer that states a geometry token twice: KiCad 10.0.9 takes the last one, the
+    readers here the first."""
+    for name in ("at", "shape", "size", "offset", "drill", "rect_delta", "layers"):
+        _one(node, name)
+    if (drill := _one(node, "drill")) is not None:
+        _one(drill, "offset")
+
+
+def _extent(node: Any, shape: str, size: Point) -> Point:
+    """The width and height that hold the copper of a pad or padstack layer without its primitives (checked against
+    ``pcbnew``). Raises ``RawGeometryError`` for a form that is not proven."""
+    w, h = abs(size[0]), abs(size[1])
+    if shape in ("rect", "oval", "roundrect"):
+        return w, h
+    if shape == "circle":
+        return w, w
+    if shape == "custom":  # a round anchor has the diameter size x; never smaller than the size
+        return w, max(w, h) if custom_anchor(node) == "circle" else h
+    if shape == "trapezoid":
+        delta = _one(node, "rect_delta")
+        dx, dy = (abs(v) for v in _pair(delta, "rect_delta")) if delta is not None else (0.0, 0.0)
+        return w + dy, h + dx
+    raise RawGeometryError(f"shape {shape!r}")
+
+
+def _copper(node: Any, layer: str, shape: str, size: Point, offset: Point) -> PadCopper:
+    try:
+        return PadCopper(layer, shape, size, _extent(node, shape, size), offset)
+    except RawGeometryError as exc:
+        return PadCopper(layer, shape, size, None, offset, str(exc))
+
+
+# What a padstack layer may hold for its copper to be measured: a list of what is proven, never of what is bad.
+_STACK_LAYER_TOKENS = frozenset((
+    "shape size offset rect_delta roundrect_rratio chamfer_ratio chamfer options primitives clearance zone_connect "
+    "thermal_bridge_width thermal_gap thermal_bridge_angle"
+).split())
+
+
+def _padstack_copper(node: Any, layer: str, shape: str, size: Point) -> PadCopper:
+    """One padstack layer. It has its own ``(offset x y)``; the pad's drill offset moves the front copper only."""
+    try:
+        _only(node, _STACK_LAYER_TOKENS, f"padstack layer {layer!r}")
+        refuse_repeats(node)
+        offset = _one(node, "offset")
+        return _copper(node, layer, shape, size, (0.0, 0.0) if offset is None else _pair(offset, "offset"))
+    except RawGeometryError as exc:
+        return PadCopper(layer, shape, size, None, (0.0, 0.0), str(exc))
 
 
 def _pad(pad: Any, fp_at: Point, fp_angle: float, owner: str,
@@ -343,7 +525,12 @@ def _pad(pad: Any, fp_at: Point, fp_angle: float, owner: str,
     what = f"{owner} pad {number or '?'}"
     lx, ly, angle = at_of(pad, what)
     shape = str(atoms[2]) if len(atoms) > 2 else ""
-    front = PadCopper("F.Cu", shape, _size(pad, what))
+    try:
+        refuse_repeats(pad)
+    except RawGeometryError as exc:
+        raise RawGeometryError(f"{what} has {exc}: its copper is not measured") from exc
+    size, offset = _size(pad, what), _drill_offset(pad, what)
+    front = _copper(pad, "F.Cu", shape, size, offset)
     mode, stack = _padstack(pad, what)
     return PadGeometry(
         number=number,
@@ -355,7 +542,7 @@ def _pad(pad: Any, fp_at: Point, fp_angle: float, owner: str,
         angle_deg=angle,
         local_angle_deg=(angle - fp_angle) % 360.0 + 0.0,
         size_mm=front.size_mm,
-        custom_box=_custom_box(pad, shape),
+        custom_box=_custom_box(pad, shape, front.size_mm, what),
         stack_mode=mode,
         copper=(front, *stack),
         layers=_strings(pad, "layers"),
@@ -365,7 +552,7 @@ def _pad(pad: Any, fp_at: Point, fp_angle: float, owner: str,
         zone_layer_connections=_strings(pad, "zone_layer_connections"),
         rratio=_rratio(pad, what),
         chamfered=any(not c.is_atom and c.name in ("chamfer", "chamfer_ratio") for c in pad.children),
-        offset_mm=_drill_offset(pad, what),
+        offset_mm=offset,
         carries_copper=atoms[1:2] != ["np_thru_hole"] or npth_ring(
             shape, front.size_mm[0] / 2, front.size_mm[1] / 2, drill := pad.find("drill"),
             drill.find("offset") if drill is not None else None),
@@ -498,7 +685,7 @@ def _padstack(pad: Any, what: str) -> tuple[str, tuple[PadCopper, ...]]:
         shape = layer.find("shape")
         if shape is None or not shape.values:
             raise RawGeometryError(f"{what}: padstack layer {name!r} has no (shape ...)")
-        entries.append(PadCopper(name, str(shape.values[0]), _size(layer, f"{what} padstack layer {name!r}")))
+        entries.append(_padstack_copper(layer, name, str(shape.values[0]), _size(layer, f"{what} padstack layer {name!r}")))
     return mode, tuple(entries)
 
 

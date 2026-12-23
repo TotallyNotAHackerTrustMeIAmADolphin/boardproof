@@ -15,7 +15,7 @@ outline KiCad's ``pcbnew`` gives the pad): rect, oval, roundrect and chamfered p
 rectangle, a round pad or round custom anchor by its width (KiCad ignores the height), a trapezoid by its corners,
 a custom pad by its anchor and its primitives (arcs in a polygon and the 0.1 mm KiCad draws for a missing width
 included), all shifted by the drill offset. Arcs that KiCad draws in another way than written are not measured
-(``_arc_points``). The box is never smaller than the copper and can be larger for a turned
+(``raw_geometry._arc_points``). The box is never smaller than the copper and can be larger for a turned
 pad. Any other form, an unknown or repeated token and a ``(padstack)`` included, is not measured: ``check`` raises
 ``UnmeasuredPads``, which names each such pad with the reason (callers report it as unmeasurable, never as a pass).
 """
@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from boardproof import footprint_silk, placement_anchor, raw_geometry, write_layer
-from boardproof.raw_geometry import RawGeometryError
+from boardproof.raw_geometry import RawGeometryError, _arc_points, _one, _only, _pair
 
 MARGIN_MM = 0.25  # KLC: 0.25 mm between the pads and the courtyard
 GRID_MM = 0.01
@@ -59,104 +59,6 @@ _PAD_TOKENS = frozenset((
     "options primitives teardrops tenting covering plugging filling capping front_post_machining back_post_machining "
     "backdrill tertiary_drill uuid tstamp locked"
 ).split())
-_PRIMITIVES = frozenset(("gr_line", "gr_rect", "gr_circle", "gr_arc", "gr_poly", "gr_curve"))
-_PRIMITIVE_TOKENS = frozenset(("start", "end", "center", "mid", "pts", "width", "stroke", "fill"))
-_MAX_ARC_RADIUS_MM = 100.0  # above it an arc is not measured
-_MIDDLE_SHARE, _MIDDLE_ERROR_MM = 0.05, 0.002  # how far the mid of an arc may lie from its middle (``_arc_points``)
-_DEFAULT_STROKE_MM = 0.1  # what KiCad draws for a primitive without a width, or with none above zero
-
-
-def _only(node: Any, allowed: frozenset[str] | set[str], what: str) -> None:
-    """Refuse a node with a child token that is not in ``allowed``."""
-    if unknown := sorted({str(c.name) for c in node.children if not c.is_atom} - allowed):
-        raise RawGeometryError(f"a {unknown[0]} in its {what}" if what else f"a {unknown[0]}")
-
-
-def _one(node: Any, name: str) -> Any:
-    """The direct child ``name`` or None. A repeated one is refused: which of them KiCad uses is not read here."""
-    found = raw_geometry._children(node, name)
-    if len(found) > 1:
-        raise RawGeometryError(f"a repeated {name}")
-    return found[0] if found else None
-
-
-def _pair(node: Any, name: str) -> tuple[float, float]:
-    values = [] if node is None else node.values
-    if len(values) < 2:
-        raise RawGeometryError(f"no readable ({name})")
-    return raw_geometry.num(values[0], f"({name})"), raw_geometry.num(values[1], f"({name})")
-
-
-def _nanometres(value: float) -> int:
-    """A coordinate as KiCad keeps it: whole nanometres, a half away from zero (Python's ``round`` takes the even one)."""
-    return int(math.copysign(math.floor(abs(value * 1e6) + 0.5), value))
-
-
-def _arc_points(node: Any, what: str) -> list[tuple[float, float]]:
-    """Points whose box holds the three-point arc of ``node``, at the whole nanometres KiCad keeps. Refuses an arc
-    KiCad 10.0.9 was measured to draw in another way than its three points say."""
-    whole = [tuple(_nanometres(v) for v in _pair(_one(node, k), k)) for k in ("start", "mid", "end")]
-    (ax, ay), (bx, by), (cx, cy) = whole
-    start, mid, end = ((x / 1e6, y / 1e6) for x, y in whole)
-    first, second = math.dist(start, mid), math.dist(mid, end)
-    if start == mid == end:  # a dot
-        return [start, mid, end]
-    if start == end:  # KiCad: a full circle in a polygon, nothing as a gr_arc
-        raise RawGeometryError(f"an arc in its {what} that starts and ends at the same point")
-    chord = math.dist(start, end)
-    cross = abs((bx - ax) * (cy - ay) - (by - ay) * (cx - ax)) / 1e12  # exact in whole nanometres
-    radius = first * second * chord / (2 * cross) if cross else math.inf
-    if node.name == "fp_arc" and cross and first**2 + second**2 > chord**2 and radius * 1e-6 / chord > _MIDDLE_ERROR_MM:
-        # more than half a circle: KiCad rounds the points again after turning a placed copy, and 1 nm moves the circle
-        raise RawGeometryError(f"an arc in its {what} that is almost closed")
-    if node.name != "arc":  # gr_arc, fp_arc
-        # KiCad writes the true middle. Off it by ``off`` along the chord it draws an arc about off**2 / 2r away, and
-        # further off the rest of the circle or an arc of another radius.
-        off = abs(first**2 - second**2) / (2 * chord)
-        if off > _MIDDLE_SHARE * min(radius, chord) or off**2 / (2 * radius) > _MIDDLE_ERROR_MM:
-            raise RawGeometryError(f"a {node.name} whose mid is not the middle of the arc")
-    if cross == 0:  # on one line: KiCad draws the line
-        return [start, mid, end]
-    if radius > _MAX_ARC_RADIUS_MM:  # KiCad's numbers end at 2147 mm
-        raise RawGeometryError(f"an arc in its {what} with a radius above {_MAX_ARC_RADIUS_MM:g} mm")
-    return raw_geometry.arc_extent(start, mid, end) or [start, mid, end]
-
-
-def _primitive_box(prim: Any) -> tuple[float, float, float, float]:
-    """The pad-local box of one custom-pad primitive with its line width as KiCad draws it."""
-    if prim.name not in _PRIMITIVES:
-        raise RawGeometryError(f"a custom primitive {prim.name}")
-    _only(prim, _PRIMITIVE_TOKENS, prim.name)
-    parts = {name: _one(prim, name) for name in _PRIMITIVE_TOKENS}
-    for name in ("start", "end", "center", "mid"):
-        if parts[name] is not None:
-            _pair(parts[name], name)
-    if parts["width"] is not None and parts["stroke"] is not None:
-        raise RawGeometryError(f"both a width and a stroke in its {prim.name}")
-    holder = parts["width"] if parts["stroke"] is None else _one(parts["stroke"], "width")
-    width = raw_geometry.num(holder.values[0], "(width)") if holder is not None and holder.values else 0.0
-    if prim.name in ("gr_poly", "gr_curve", "gr_arc"):  # raw_geometry.primitive_box skips an arc between the points
-        points: list[tuple[float, float]] = []
-        if prim.name == "gr_arc":
-            points = _arc_points(prim, prim.name)
-        for part in parts["pts"].children if parts["pts"] is not None else []:
-            if part.name == "arc":
-                _only(part, {"start", "mid", "end"}, "polygon arc")
-                points += _arc_points(part, prim.name)
-            elif part.name == "xy":
-                points.append(_pair(part, "xy"))
-            else:
-                raise RawGeometryError(f"a point token {part.name} in its {prim.name}")
-        if not points:
-            raise RawGeometryError(f"a {prim.name} without points")
-        half = abs(width) / 2
-        box = _hull([(x - half, y - half, x + half, y + half) for x, y in points])
-    else:
-        box = raw_geometry.primitive_box(prim)
-    closed = prim.name in ("gr_rect", "gr_circle", "gr_poly")
-    filled = closed and (parts["fill"] is None or parts["fill"].get_string(0) in ("yes", "solid"))
-    grow = _DEFAULT_STROKE_MM / 2 if width < 1e-6 and not filled else 0.0
-    return box[0] - grow, box[1] - grow, box[2] + grow, box[3] + grow
 
 
 def _copper_box(pad: Any, rotation: float) -> tuple[float, float, float, float]:
@@ -178,14 +80,8 @@ def _copper_box(pad: Any, rotation: float) -> tuple[float, float, float, float]:
         _only(drill, {"offset"}, "drill")
         if (offset := _one(drill, "offset")) is not None:  # the copper is shifted from (at), turned with the pad
             centre = raw_geometry.place(centre, angle, _pair(offset, "offset"))
-    options, primitives = _one(pad, "options"), _one(pad, "primitives")
-    anchor = "circle"  # KiCad's default
-    if options is not None:
-        _only(options, {"clearance", "anchor"}, "options")
-        if (node := _one(options, "anchor")) is not None:
-            anchor = str(node.get_string(0))
-    if shape == "custom" and anchor not in ("circle", "rect"):
-        raise RawGeometryError(f"anchor {anchor!r}")
+    primitives = _one(pad, "primitives")
+    anchor = raw_geometry.custom_anchor(pad)
     corners = [(-w / 2, -h / 2), (w / 2, -h / 2), (w / 2, h / 2), (-w / 2, h / 2)]
     boxes = []
     if shape == "circle" or (shape == "custom" and anchor == "circle"):  # KiCad draws the diameter size x
@@ -199,7 +95,7 @@ def _copper_box(pad: Any, rotation: float) -> tuple[float, float, float, float]:
     if shape == "custom" and primitives is not None:
         for prim in primitives.children:
             if not prim.is_atom:
-                x0, y0, x1, y1 = _primitive_box(prim)
+                x0, y0, x1, y1 = raw_geometry.primitive_box(prim)
                 corners += [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
     boxes += [(p[0], p[1], p[0], p[1]) for p in (raw_geometry.place(centre, angle, c) for c in corners)]
     return _hull(boxes)

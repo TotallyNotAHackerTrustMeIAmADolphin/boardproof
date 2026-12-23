@@ -184,9 +184,7 @@ def _pad_corners(pad: raw_geometry.PadGeometry) -> list[Point]:
     """Pad-local corners of the pad's anchor box and, for a custom pad, its primitives' box (issue 233), both
     where the copper is: ``(drill (offset x y))`` shifts it from the pad's (at), also on an undrilled pad."""
     ox, oy = pad.offset_mm
-    w, h = pad.size_mm
-    boxes = [(-w / 2, -h / 2, w / 2, h / 2)] + ([pad.custom_box] if pad.custom_box else [])
-    return [(x + ox, y + oy) for x0, y0, x1, y1 in boxes for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+    return [(x + ox, y + oy) for x0, y0, x1, y1 in raw_geometry.copper_boxes(pad) for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
 
 
 def _pad_points(pads: tuple[raw_geometry.PadGeometry, ...]) -> list[Point]:

@@ -183,9 +183,8 @@ def _centroid_offset(footprint: Any, origin: tuple[float, float], angle: float, 
     corners = []
     for node, _ in numbered:
         pad = raw_geometry.read_pad(node, origin, angle, owner, None)
-        w, h = pad.size_mm
-        x1, y1, x2, y2 = pad.custom_box or (-w / 2, -h / 2, w / 2, h / 2)
-        corners += [raw_geometry.place(pad.at_mm, pad.angle_deg, (x, y)) for x in (x1, x2) for y in (y1, y2)]
+        corners += [raw_geometry.place(pad.at_mm, pad.angle_deg, (x, y))
+                    for x1, y1, x2, y2 in raw_geometry.copper_boxes(pad) for x in (x1, x2) for y in (y1, y2)]
     xs, ys = [c[0] for c in corners], [c[1] for c in corners]
     return ((min(xs) + max(xs)) / 2 - origin[0], (min(ys) + max(ys)) / 2 - origin[1])
 

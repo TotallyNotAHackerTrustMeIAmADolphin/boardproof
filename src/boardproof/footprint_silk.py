@@ -18,7 +18,7 @@ Measured per footprint, against the limits of a manufacturer profile (or explici
   minimum line width (a pin-1 dot the fab cannot print).
 
 What is approximate is said on the finding (``approximate`` with ``approximate_reason``): a custom pad is
-measured by the bounding box of its primitives (a box is never smaller than the pad, so a gap is only
+measured by the bounding box of its anchor and primitives (a box is never smaller than the pad, so a gap is only
 ever too small), a chamfered pad as if its corners were not cut (likewise only too small), a bezier
 curve by 32 points. A trapezoid pad is measured exactly, from its corners built as KiCad builds them. Arcs and circles are flattened to a chord error
 below 0.0005 mm. A non-plated hole counts as a pad only where it is larger than its drill (issue 422). A filled silk polygon or rectangle is measured by its outline. Not measured: silk
@@ -36,7 +36,7 @@ from typing import Any
 from boardproof import silk_minimums, write_layer
 from boardproof.manufacturing_profiles.models import UnknownManufacturerError, UnsupportedConfigurationError
 from boardproof.manufacturing_profiles.registry import get_design_rules, list_manufacturer_ids
-from boardproof.raw_geometry import RawGeometryError, npth_ring, primitive_box
+from boardproof.raw_geometry import RawGeometryError, custom_pad_box, npth_ring, refuse_repeats
 
 _EPS = 1e-6
 _CHORD_TOL = 0.0005
@@ -91,6 +91,10 @@ class _Pad:
         self.number = str(atoms[0]) if atoms else ""
         self.kind = str(atoms[1]) if len(atoms) > 1 else ""
         self.shape = str(atoms[2]) if len(atoms) > 2 else ""
+        try:
+            refuse_repeats(pad)
+        except RawGeometryError as exc:
+            raise SilkError(f"pad {self.number!r} has {exc}: its copper is not measured") from exc
         at, size = pad.find("at"), pad.find("size")
         if at is None or size is None or len(at.values) < 2 or len(size.values) < 2:
             raise SilkError(f"pad {self.number!r} has no readable (at) and (size)")
@@ -126,15 +130,12 @@ class _Pad:
             self.shape = "rect"
             if "custom" in atoms:
                 try:
-                    boxes = [primitive_box(c) for c in (pad.find("primitives").children if pad.find("primitives") is not None else []) if not c.is_atom]
+                    x0, y0, x1, y1 = custom_pad_box(pad)
                 except RawGeometryError as exc:
-                    raise SilkError(str(exc)) from exc
-                if boxes:
-                    x0, y0 = min(-self.a, *(b[0] for b in boxes)), min(-self.b, *(b[1] for b in boxes))
-                    x1, y1 = max(self.a, *(b[2] for b in boxes)), max(self.b, *(b[3] for b in boxes))
-                    # box centred on the pad origin: the larger reach on each axis, never smaller than the pad
-                    self.a, self.b = max(-x0, x1), max(-y0, y1)
-                    self.approximate = "custom pad measured by the bounding box of its primitives"
+                    raise SilkError(f"pad {self.number!r} has {exc}: its copper is not measured") from exc
+                # box centred on the pad origin: the larger reach on each axis, never smaller than the pad
+                self.a, self.b = max(-x0, x1), max(-y0, y1)
+                self.approximate = "custom pad measured by the bounding box of its anchor and primitives"
 
         if any(not c.is_atom and c.name in ("chamfer", "chamfer_ratio") for c in pad.children) and self.approximate is None:
             self.approximate = "chamfered corners measured as square or rounded: the gap may be smaller than the real one"

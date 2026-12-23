@@ -74,14 +74,13 @@ def _copper(root: Any) -> list[dict]:
             stack = replace(pad, remove_unused_layers=False)
             for layer in sorted(stack._on_copper(f"pad {pad.number} of {fp.reference}")):
                 cu = stack.copper_on(layer)  # raises on copper it cannot resolve: the result is then incomplete
-                w, h = cu.size_mm
-                own = pad.custom_box if cu is pad.copper[0] and pad.custom_box else (-w / 2, -h / 2, w / 2, h / 2)
-                x0, y0, x1, y1 = own
-                ox, oy = pad.offset_mm
-                corners = [raw_geometry.place(pad.at_mm, pad.angle_deg, (x + ox, y + oy))
-                           for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+                own = [cu.box(f"pad {pad.number} of {fp.reference} on {layer}")]
+                own += [pad.custom_box] if cu is pad.copper[0] and pad.custom_box else []
+                ox, oy = cu.offset_mm
+                geom = unary_union([Polygon([raw_geometry.place(pad.at_mm, pad.angle_deg, (x + ox, y + oy))
+                                             for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]) for x0, y0, x1, y1 in own])
                 items.append({"kind": "pad", "item": pad.uuid or f"{fp.reference}:{pad.number}", "layer": layer,
-                              "footprint": fp.reference, "geom": Polygon(corners)})
+                              "footprint": fp.reference, "geom": geom})
     zones = raw_geometry._children(root, "zone")
     for fp in raw_geometry._children(root, "footprint"):
         zones += raw_geometry._children(fp, "zone")

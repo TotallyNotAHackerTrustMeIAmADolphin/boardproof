@@ -183,8 +183,15 @@ def test_a_bad_request_is_an_error(tmp_path: Path, change: dict) -> None:
 
 
 def test_a_pad_kicad_reads_differently_from_its_text_is_refused(tmp_path: Path) -> None:
-    pcb = project(tmp_path, ep("4 5", extra="(size 3 3)"))  # KiCad takes the last of a repeated token
+    # KiCad takes the last of a repeated token
+    pcb = project(tmp_path, ep("4 5", shape="roundrect", extra="(roundrect_rratio 0.1) (roundrect_rratio 0.25)"))
     assert "differently" in propose(pcb, tmp_path)["refused"][0]["reason"]
+
+
+def test_a_pad_with_two_sizes_is_refused(tmp_path: Path) -> None:
+    """Already where the pad is read (issue 570), before its text is compared with KiCad's reading."""
+    refused = propose(project(tmp_path, ep("4 5", extra="(size 3 3)")), tmp_path)["refused"]
+    assert [r["pad"] for r in refused] == ["9"] and "repeated size" in refused[0]["reason"]
 
 
 def test_the_proposal_and_every_refusal_write_nothing(tmp_path: Path) -> None:
