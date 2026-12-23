@@ -20,7 +20,8 @@ unless every other node is unchanged and every changed footprint holds exactly t
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -28,8 +29,11 @@ from boardproof import _self_check, edge_loops, output_detail, raw_geometry, wri
 from boardproof.raw_geometry import Point, RawGeometryError
 
 Box = tuple[float, float, float, float]  # (min x, min y, max x, max y), page mm, y down
+SIDES = {"F.Cu": "front", "B.Cu": "back"}  # the footprint layers KiCad writes; any other says no side
+_COURTYARD = {"front": "F.CrtYd", "back": "B.CrtYd"}
 
 EDGES = ("left", "right", "top", "bottom")
+_EDGE_KEYS = frozenset({"reference", "edge", "offset_mm", "along_mm"})
 _EPS = 1e-6
 
 
@@ -69,9 +73,29 @@ class Part:
     box: Box  # hull of the courtyard and the pads (the pads alone without a courtyard), page frame
     box_source: str  # "courtyard" (it has one, the pads are added) or "pads"
     pads: tuple[raw_geometry.PadGeometry, ...] = ()  # raw pads, page frame (the box source where no courtyard exists)
+    side_known: bool = True  # False: the footprint's (layer ...) is neither F.Cu nor B.Cu, so ``side`` is a guess
+    # (``box`` when it was measured, {side: the boxes the part takes there}); see ``_side_boxes`` (issue 559)
+    extents: tuple[Box, dict[str, tuple[Box, ...]]] | None = None
 
     def sides(self) -> set[str]:
+        if not self.side_known:
+            return {"front", "back"}
+        if self.extents is not None:
+            return {side for side, boxes in self.extents[1].items() if boxes}
         return {"front", "back"} if self.through_hole else {self.side}
+
+    def boxes_on(self, side: str, box: Box) -> tuple[Box, ...]:
+        """What the part takes on ``side`` when its box is ``box``: the measured boxes moved along. Without
+        them, with an unknown side or with a ``box`` that is no translation of the measured one (a turned
+        part: use ``posed``), the whole ``box`` on every side the part has."""
+        if side not in self.sides():
+            return ()
+        if self.extents is not None and self.side_known:
+            measured, by_side = self.extents
+            dx, dy = box[0] - measured[0], box[1] - measured[1]
+            if abs(box[2] - measured[2] - dx) < 1e-5 and abs(box[3] - measured[3] - dy) < 1e-5:
+                return tuple(shift(b, dx, dy) for b in by_side[side])
+        return (box,)
 
 
 # --------------------------------------------------------------------------- reading
@@ -108,15 +132,12 @@ def _local_points(node: Any) -> list[Point]:
     """The footprint-local points of one ``fp_*`` courtyard item (its extent is taken after
     the move to the page, so an arc keeps its exact box)."""
     name = node.name
-    if name in ("fp_line", "fp_rect"):
+    if name == "fp_line":
         pts = [node.find("start"), node.find("end")]
     elif name == "fp_circle":
         pts = [node.find("center"), node.find("end")]
     elif name == "fp_arc":
         pts = [node.find("start"), node.find("mid"), node.find("end")]
-    elif name == "fp_poly":
-        poly = node.find("pts")
-        pts = [xy for xy in (poly.children if poly is not None else []) if not xy.is_atom and xy.name == "xy"]
     else:
         return []
     out = []
@@ -127,13 +148,21 @@ def _local_points(node: Any) -> list[Point]:
     return out
 
 
-def _courtyard_points(fp: Any, at: Point, angle: float) -> list[Point]:
+def _courtyard_points(fp: Any, at: Point, angle: float, layers: tuple[str, ...] = ("F.CrtYd", "B.CrtYd")) -> list[Point]:
+    """Points whose box is the courtyard's on ``layers`` with the footprint at ``at`` and ``angle``. Raises
+    ``RawGeometryError`` for a polygon or curve that cannot be read: its extent is unknown, not zero."""
     out: list[Point] = []
     for node in fp.children:
         if node.is_atom or not (node.name or "").startswith("fp_"):
             continue
         layer = node.find("layer")
-        if layer is None or not layer.values or layer.values[0] not in ("F.CrtYd", "B.CrtYd"):
+        if layer is None or not layer.values or layer.values[0] not in layers:
+            continue
+        if node.name in ("fp_rect", "fp_poly", "fp_curve"):  # a rectangle can be turned, a polygon hold arcs, a curve bulge
+            found = raw_geometry.extent(raw_geometry._outline_item(node, "fp_", fp, at, angle))
+            if found is None:
+                raise RawGeometryError(f"a collinear arc in {node.name} on {layer.values[0]}")
+            out += found
             continue
         local = _local_points(node)
         if not local:
@@ -152,10 +181,12 @@ def _courtyard_points(fp: Any, at: Point, angle: float) -> list[Point]:
 
 
 def _pad_corners(pad: raw_geometry.PadGeometry) -> list[Point]:
-    """Pad-local corners of the pad's anchor box and, for a custom pad, its primitives' box (issue 233)."""
+    """Pad-local corners of the pad's anchor box and, for a custom pad, its primitives' box (issue 233), both
+    where the copper is: ``(drill (offset x y))`` shifts it from the pad's (at), also on an undrilled pad."""
+    ox, oy = pad.offset_mm
     w, h = pad.size_mm
     boxes = [(-w / 2, -h / 2, w / 2, h / 2)] + ([pad.custom_box] if pad.custom_box else [])
-    return [c for x0, y0, x1, y1 in boxes for c in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+    return [(x + ox, y + oy) for x0, y0, x1, y1 in boxes for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
 
 
 def _pad_points(pads: tuple[raw_geometry.PadGeometry, ...]) -> list[Point]:
@@ -167,6 +198,63 @@ def _pad_points(pads: tuple[raw_geometry.PadGeometry, ...]) -> list[Point]:
 
 def _box(points: list[Point]) -> Box:
     return (min(p[0] for p in points), min(p[1] for p in points), max(p[0] for p in points), max(p[1] for p in points))
+
+
+def _drilled(pad: raw_geometry.PadGeometry) -> bool:
+    return pad.kind in ("thru_hole", "np_thru_hole")
+
+
+def _pad_sides(pad: raw_geometry.PadGeometry, mounted: str) -> set[str]:
+    """The board sides a pad is on: both when it is drilled, else by its ``(layers ...)`` (the mounted side
+    when they name none)."""
+    if _drilled(pad) or any(t.startswith(("*.", "F&B.")) for t in pad.layers):
+        return {"front", "back"}
+    named = {side for prefix, side in (("F.", "front"), ("B.", "back")) if any(t.startswith(prefix) for t in pad.layers)}
+    return named or {mounted}
+
+
+def _drilled_box(node: Any, pad: raw_geometry.PadGeometry) -> Box:
+    """The box of a drilled pad: its copper and its hole, which can be the wider one.
+    KiCad's own rule (pth_inside_courtyard) looks at the hole only; the copper ring is counted too, as the
+    hull of courtyard and pads counts it."""
+    points = _pad_points((pad,))
+    drill = node.find("drill")
+    # the hole's size atoms; (offset x y) is a child list, and "oval" a word
+    sizes = [_num(c.value) for c in drill.children if c.is_atom and c.value != "oval"][:2] if drill is not None else []
+    if sizes:
+        w, h = sizes[0] / 2, sizes[-1] / 2
+        points += [raw_geometry.place(pad.at_mm, pad.angle_deg, c) for c in ((-w, -h), (w, -h), (w, h), (-w, h))]
+    return _box(points)
+
+
+def _drilled_boxes(node: Any, pads: tuple[raw_geometry.PadGeometry, ...]) -> tuple[Box, ...]:
+    nodes = [c for c in node.children if not c.is_atom and c.name == "pad"]
+    return tuple(_drilled_box(n, p) for n, p in zip(nodes, pads, strict=True) if _drilled(p))
+
+
+def _pad_hull(node: Any, pads: tuple[raw_geometry.PadGeometry, ...]) -> list[Point]:
+    """Points whose box holds all ``pads`` of footprint ``node``, their holes and offset copper included."""
+    return _pad_points(pads) + [c for b in _drilled_boxes(node, pads) for c in (b[:2], b[2:])]
+
+
+def _side_boxes(node: Any, at: Point, angle: float, mounted: str, pads: tuple[raw_geometry.PadGeometry, ...]) -> dict[str, tuple[Box, ...]]:
+    """What a footprint takes on each board side, after KiCad's courtyard rules (measured, issue 559):
+    a side with a courtyard of its own layer takes the hull of it and the pads on that side; the mounted
+    side without one takes the hull of its pads, and so does a side with undrilled pads when the footprint has no
+    courtyard at all; any other side takes only its drilled pads, each by its own box, so
+    a part fits between the pin rows of one on the other side."""
+    yards = {side: _courtyard_points(node, at, angle, (layer,)) for side, layer in _COURTYARD.items()}
+    holes = _drilled_boxes(node, pads)
+    out: dict[str, tuple[Box, ...]] = {}
+    for side, yard in yards.items():
+        own = tuple(p for p in pads if side in _pad_sides(p, mounted))
+        bare = not any(yards.values()) and any(not _drilled(p) for p in own)
+        if yard or side == mounted or bare:
+            points = yard + _pad_points(own) + [c for b in holes for c in (b[:2], b[2:])]
+            out[side] = (_box(points),) if points else ()
+        else:
+            out[side] = holes
+    return out
 
 
 def read_parts(root: Any, only: set[str] | None = None, unmeasured: list[str] | None = None) -> list[Part]:
@@ -184,16 +272,20 @@ def read_parts(root: Any, only: set[str] | None = None, unmeasured: list[str] | 
         # the hull of the courtyard and the pads: an adopted footprint can have pads outside its courtyard (issue 228)
         points = _courtyard_points(node, geo.at_mm, geo.angle_deg)
         source = "courtyard" if points else "pads"
-        points = points + _pad_points(geo.pads)
+        points = points + _pad_hull(node, geo.pads)
         if not points:
             name = geo.reference or f"lib_id {geo.lib_id or '?'}"  # never a bare id that could equal a reference
             if unmeasured is None:
                 raise RawGeometryError(f"footprint {name} has no courtyard and no pad to measure")
             unmeasured.append(name)
             continue
+        layer = node.find("layer")
+        box = _box(points)
         parts.append(Part(
             geo.reference, node, geo.at_mm, geo.angle_deg, is_locked(node), geo.side,
-            any(p.kind == "thru_hole" for p in geo.pads), _box(points), source, geo.pads,
+            any(p.kind == "thru_hole" for p in geo.pads), box, source, geo.pads,
+            layer is not None and layer.values[:1] in (["F.Cu"], ["B.Cu"]),
+            (box, _side_boxes(node, geo.at_mm, geo.angle_deg, geo.side, geo.pads)),
         ))
     return parts
 
@@ -202,14 +294,25 @@ def box_at(part: Part, at: Point, angle: float) -> Box:
     """The part's box if its footprint stood at page ``at`` with ``angle``, from the same raw
     courtyard items and pads as ``read_parts`` (their hull). Pad angles are stored
     board-absolute, so a pad turns with the footprint by the difference of the angles."""
-    out: list[Point] = _courtyard_points(part.node, at, angle) if part.box_source == "courtyard" else []
+    yard = _courtyard_points(part.node, at, angle) if part.box_source == "courtyard" else []
+    return _box(yard + _pad_hull(part.node, _posed_pads(part, at, angle)))
+
+
+def _posed_pads(part: Part, at: Point, angle: float) -> tuple[raw_geometry.PadGeometry, ...]:
+    out = []
     cos_sin = raw_geometry.angle_cos_sin(part.angle)  # inverse of place(): page offset -> footprint-local
     for pad in part.pads:
         dx, dy = pad.at_mm[0] - part.at[0], pad.at_mm[1] - part.at[1]
         local = (dx * cos_sin[0] - dy * cos_sin[1], dx * cos_sin[1] + dy * cos_sin[0])
-        centre = raw_geometry.place(at, angle, local)
-        out += [raw_geometry.place(centre, pad.angle_deg + (angle - part.angle), c) for c in _pad_corners(pad)]
-    return _box(out)
+        out.append(replace(pad, at_mm=raw_geometry.place(at, angle, local), angle_deg=pad.angle_deg + (angle - part.angle)))
+    return tuple(out)
+
+
+def posed(part: Part, at: Point, angle: float) -> Part:
+    """``part`` as it would be measured with its footprint at page ``at`` and ``angle`` (its node stays as read)."""
+    pads, box = _posed_pads(part, at, angle), box_at(part, at, angle)
+    return replace(part, at=at, angle=angle, pads=pads, box=box,
+                   extents=(box, _side_boxes(part.node, at, angle, part.side, pads)))
 
 
 def outline_rect(root: Any) -> tuple[Outline | None, str | None]:
@@ -493,40 +596,83 @@ def shift(box: Box, dx: float, dy: float) -> Box:
     return (box[0] + dx, box[1] + dy, box[2] + dx, box[3] + dy)
 
 
+def _overlapping(movers: list[int], taken: list[dict[str, tuple[Box, ...]]]) -> list[tuple[int, int]]:
+    """Index pairs ``(mover, other)`` of the parts whose boxes on one board side (``taken``) overlap, each once."""
+    out: dict[frozenset[int], tuple[int, int]] = {}
+    for i in movers:
+        for j, theirs in enumerate(taken):
+            if i != j and any(overlap(a, b) for side in _COURTYARD for a in taken[i][side] for b in theirs[side]):
+                out.setdefault(frozenset((i, j)), (i, j))
+    return list(out.values())
+
+
+def _taken(part: Part, box: Box) -> dict[str, tuple[Box, ...]]:
+    return {side: part.boxes_on(side, box) for side in _COURTYARD}
+
+
 def collisions(moved: dict[str, Box], parts: list[Part]) -> list[dict]:
-    """Courtyard overlaps involving a part in ``moved`` (reference -> its new box), the other
-    parts at their current boxes; a front part and a back part meet only through a through-hole
-    one. Each pair is listed once."""
-    by_ref = {p.reference: p for p in parts}
-    out, seen = [], set()
-    for ref, box in moved.items():
-        mine = by_ref[ref].sides()
-        for other in parts:
-            if other.reference == ref or not (mine & other.sides()):
-                continue
-            other_box = moved.get(other.reference, other.box)
-            key = tuple(sorted((ref, other.reference)))
-            if key in seen or not overlap(box, other_box):
-                continue
-            seen.add(key)
-            out.append({"between": list(key)})
-    return out
+    """Courtyard overlaps involving a part in ``moved`` (reference -> its planned box), the other
+    parts at their current boxes, side by side (``_side_boxes``): a front part and a back part meet only
+    at a drilled pad or where one also has a courtyard on the other's side (or, with no courtyard at all,
+    pads there). Each pair is listed once. Raises ``RawGeometryError`` for a reference in ``moved`` that
+    several parts share (the plan does not say which one it means) and ``KeyError`` for one no part has."""
+    index: dict[str, list[int]] = {}
+    for i, p in enumerate(parts):
+        index.setdefault(p.reference, []).append(i)
+    if shared := sorted(ref for ref in moved if len(index[ref]) > 1):
+        raise RawGeometryError(f"several footprints carry the reference {', '.join(shared)}")
+    taken = [_taken(p, moved.get(p.reference, p.box)) for p in parts]
+    pairs = (sorted((parts[i].reference, parts[j].reference)) for i, j in _overlapping([index[ref][0] for ref in moved], taken))
+    return [{"between": list(pair)} for pair in dict.fromkeys(map(tuple, pairs))]
 
 
 COLLISION_NOTE = (
     "collisions lists the courtyard overlaps (hull of courtyard and pads) in which a footprint this call moved takes part, "
     "existed_before marking one that was there before the call; it is a measurement of those footprints only, and a count of 0 says "
-    "only that none was measured. A footprint with neither courtyard nor pad is named under collisions_not_measured and is "
+    "only that none was measured. Sides count as in KiCad's courtyard rules: front courtyards count against front ones, back against "
+    "back ones, and two footprints on opposite sides only at a drilled pad of one of them or where one also has a courtyard on the "
+    "other's side (or, with no courtyard at all, pads there). A footprint with neither "
+    "courtyard nor pad, or whose side cannot be read, is named under collisions_not_measured and is "
     "absent from the check; collision_check not_measured means the check could not run and no count is given."
 )
 
 
-def moved_collisions(before: list[Part], after: list[Part], moved: set[str]) -> list[dict]:
+def _numbered(parts: list[Part]) -> dict[tuple[str, int], Part]:
+    """The parts by reference and place among those that share it, in file order (a move keeps the order)."""
+    count: dict[str, int] = {}
+    out = {}
+    for p in parts:
+        count[p.reference] = count.get(p.reference, -1) + 1
+        out[p.reference, count[p.reference]] = p
+    return out
+
+
+def moved_collisions(before: list[Part], after: list[Part], moved: set[str], blind: set[str] | None = None) -> list[dict]:
     """Courtyard overlaps in which a footprint of ``moved`` takes part, in ``after``; each with
-    ``existed_before``: the pair also overlapped in ``before`` (a footprint new in ``after`` has no before)."""
-    now = collisions({p.reference: p.box for p in after if p.reference in moved}, after)
-    was = {tuple(c["between"]) for c in collisions({p.reference: p.box for p in before if p.reference in moved}, before)}
-    return [{"between": c["between"], "existed_before": tuple(c["between"]) in was} for c in now]
+    ``existed_before``: the pair also overlapped in ``before`` (a footprint new in ``after`` has no before).
+    Of footprints that share a reference only those whose pose changed count as moved. When none changed all
+    of them count, except for a reference in ``blind``: a footprint of that name could not be measured, is
+    not in ``after`` and may be the one that moved. A pair of references is listed once, ``existed_before`` only
+    when each of its overlaps did."""
+    old, new = _numbered(before), _numbered(after)
+
+    def changed(key: tuple[str, int]) -> bool:
+        was = old.get(key)
+        return was is None or (was.at, was.angle, was.box) != (new[key].at, new[key].angle, new[key].box)
+
+    changed_refs = {key[0] for key in new if changed(key)}
+    movers = {k for k in new if k[0] in moved and (changed(k) or k[0] not in changed_refs | (blind or set()))}
+
+    def pairs(parts: dict[tuple[str, int], Part]) -> list[tuple]:
+        keys = list(parts)
+        found = _overlapping([i for i, k in enumerate(keys) if k in movers], [_taken(p, p.box) for p in parts.values()])
+        return [tuple(sorted((keys[i], keys[j]))) for i, j in found]
+
+    was = set(pairs(old))
+    out: dict[tuple[str, str], bool] = {}
+    for a, b in pairs(new):
+        out[a[0], b[0]] = out.get((a[0], b[0]), True) and (a, b) in was
+    return [{"between": list(names), "existed_before": existed} for names, existed in out.items()]
 
 
 def collision_report(before_root: Any, after_parts: Callable[[list[str]], list[Part]] | Any, moved: set[str]) -> dict:
@@ -537,7 +683,13 @@ def collision_report(before_root: Any, after_parts: Callable[[list[str]], list[P
     try:
         before = read_parts(before_root, unmeasured=[])
         after = after_parts(blind) if callable(after_parts) else read_parts(after_parts, unmeasured=blind)
-        found = moved_collisions(before, after, moved)
+        blind += [p.reference or "a footprint without a reference" for p in after if not p.side_known]
+        known = [p for p in before if p.side_known]
+        fresh = [p for p in after if p.side_known]
+        board = before_root if callable(after_parts) else after_parts  # a planned move leaves every reference as it is
+        every = Counter(raw_geometry.reference_of(n) for n in board.children if not n.is_atom and n.name == "footprint")
+        unread = set(every - Counter(p.reference for p in fresh))  # raw references, "" too: ``blind`` holds shown names
+        found = moved_collisions(known, fresh, moved, unread)
     except Exception as exc:  # noqa: BLE001 - unknown never reads as no collision
         return {"collision_check": "not_measured", "collision_reason": f"the collision check could not run: {exc}"}
     return {"collision_check": "measured", "collisions": found, **({"collisions_not_measured": sorted(blind)} if blind else {})}
@@ -881,6 +1033,9 @@ def plan_edge_placement(
         ref = spec.get("reference") if isinstance(spec, dict) else None
         if not isinstance(ref, str) or not ref:
             bad(ref, "invalid_spec", "each spec needs a 'reference' string")
+            continue
+        if unknown := sorted(str(k) for k in set(spec) - _EDGE_KEYS):
+            bad(ref, "invalid_spec", f"unknown key(s) {', '.join(map(repr, unknown))}; the keys are {sorted(_EDGE_KEYS)}")
             continue
         if ref in seen:
             bad(ref, "duplicate_reference", "a reference appears in two specs")

@@ -15,7 +15,6 @@ import math
 import os
 import time
 import uuid
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -853,6 +852,86 @@ def _slot_conflicts(path: Path, specs: list[dict], locked: set[str]) -> list[dic
     return problems
 
 
+_PLACE_KEYS = ("reference", "library_id", "x", "y", "rotation", "layer", "value")
+
+
+def _footprint_file_name(library_id: str) -> str:
+    """The library id an add from ``library_id`` writes: a ``.kicad_mod`` file's own name, else the id as given."""
+    path = Path(library_id)
+    if not path.is_file():
+        return library_id
+    return str(write_layer.load_file(path).children[0].value)
+
+
+def _place_spec_problems(specs: Any, root: Any) -> list[dict]:
+    """Every place_footprints spec that asks for something the tool would not do (issue 559): judged against
+    the raw board ``root`` before anything changes, so a request is refused by name and never dropped. A spec
+    without a reference, or a new one without a library_id, is reported per spec by the tool itself."""
+    if not isinstance(specs, list):
+        return [{"spec": specs, "code": "invalid_spec", "reason": "specs must be a list of objects"}]
+    on_board: dict[str, Any] = {}
+    for node in root.children:
+        if not node.is_atom and node.name == "footprint":
+            on_board.setdefault(raw_geometry.reference_of(node), node)  # the first one, as the move picks it
+    problems: list[dict] = []
+    seen: set[str] = set()
+    for i, spec in enumerate(specs):
+        def bad(code: str, reason: str, spec: Any = spec, i: int = i) -> None:
+            problems.append({"spec": spec, "code": code, "reason": f"specs[{i}] {reason}"})
+
+        if not isinstance(spec, dict):
+            bad("invalid_spec", f"must be an object, got {spec!r}")
+            continue
+        if unknown := sorted(str(k) for k in set(spec) - set(_PLACE_KEYS)):
+            bad("invalid_spec", f"has unknown key(s) {', '.join(map(repr, unknown))}; the keys are {sorted(_PLACE_KEYS)}")
+            continue
+        ref, layer, library_id, value = (spec.get(k) for k in ("reference", "layer", "library_id", "value"))
+        if layer is not None and (not isinstance(layer, str) or layer not in placement_anchor.SIDES):
+            bad("invalid_spec", f"has layer {layer!r}; a footprint is on 'F.Cu' or 'B.Cu'")
+            continue
+        if no_text := [k for k in ("library_id", "value") if spec.get(k) is not None and not isinstance(spec[k], str)]:
+            bad("invalid_spec", "; ".join(f"has {k} {spec[k]!r}, which is no text (write it in quotes)" for k in no_text))
+            continue
+        if ref is not None and not isinstance(ref, str):
+            bad("invalid_spec", f"has reference {ref!r}, which is no text (write it in quotes)")
+            continue
+        if not ref:
+            continue
+        if ref in seen:
+            bad("duplicate_reference", f"names {ref} a second time")
+            continue
+        seen.add(ref)
+        node = on_board.get(ref)
+        if node is None:
+            if layer == "B.Cu":
+                bad("back_side_add_unsupported", f"adds {ref} on B.Cu: this tool adds a footprint on the front only (its pads, "
+                    "silkscreen and courtyard would stay on the front layers)")
+            continue
+        own = node.find("layer")
+        own_layer = own.values[0] if own is not None and own.values else None
+        if layer is not None and layer != own_layer:
+            bad("footprint_on_other_side", f"asks for layer {layer!r}, but {ref} is on {own_layer!r}: this tool does not move a "
+                "footprint to the other side")
+        own_id = str(node.children[0].value) if node.children and node.children[0].is_atom else ""
+        if library_id:
+            try:
+                wanted = _footprint_file_name(library_id)
+            except Exception as exc:  # noqa: BLE001 - a file that cannot be read proves nothing about the footprint
+                bad("library_id_differs", f"gives library_id {library_id!r} for the existing {ref}, and it cannot be read ({exc})")
+                continue
+            same_name = wanted.split(":")[-1] == own_id.split(":")[-1] and ":" not in (wanted if ":" in own_id else own_id)
+            if wanted != own_id and not same_name:
+                bad("library_id_differs", f"gives library_id {library_id!r}, but {ref} on the board is {own_id!r}: this tool does not "
+                    "swap an existing footprint (propose_schematic_import with replace_footprints does)")
+        if value is not None:
+            own_value = next((str(c.children[1].value) for c in node.children if not c.is_atom and len(c.children) > 1
+                              and (c.name, c.children[0].value) in (("property", "Value"), ("fp_text", "value"))), None)
+            if value != own_value:
+                bad("value_differs", f"gives value {value!r}, but {ref} on the board has {own_value!r}: this tool does not change the "
+                    "value of an existing footprint")
+    return problems
+
+
 def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
@@ -880,9 +959,17 @@ def build(mcp: MCPServer) -> list[str]:
         has none) would overlap a slot or a rounded corner of the outline is refused as in_cutout
         for the whole call and nothing is written; a footprint that already overlaps a cut-out is refused for any move whose new courtyard still overlaps one; a footprint added by library_id is not checked. An outline whose arcs are not all quarter-circle corners of a rectangle is refused as outline_arcs_unreadable (that is: an outer loop of lines and arcs, or a gr_poly, that is neither a plain rectangle nor a rectangle with quarter-circle corner arcs is refused for the whole call, nothing written (outline_arcs_unreadable when it has any arc, such as a bite, a notch or a corner built from several arcs; outline_not_rectangular when it is lines only or a gr_poly, such as an L shape); circles, stadiums and well-formed slots are not refused; any other Edge.Cuts problem (a stray or open item, a slot that touches the outline or another slot, a duplicate outer loop, an item the tool cannot read) is refused as slots_unreadable; a board with no Edge.Cuts at all is not checked), a named footprint with no courtyard and no pad as footprint_unmeasurable, and unreadable cut-outs as slots_unreadable.
 
-        Each spec: {"reference": str, "library_id": str (only for a NEW
-        footprint), "x": float, "y": float, "rotation": float (default 0),
-        "layer": str (default "F.Cu"), "value": str (optional)}. A
+        Each spec: {"reference": str, "library_id": str (needed for a NEW
+        footprint), "x": float, "y": float, "rotation": float (default 0 for a new
+        footprint, an existing one keeps its own), "layer": "F.Cu" | "B.Cu" (optional), "value": str (optional)}.
+        All specs are checked before the first change, and one of these refuses the whole call with
+        nothing written: an unknown key, a layer that is neither of the two, or a reference, library_id or value that is no text
+        such as the number 10 (invalid_spec), a
+        reference named twice (duplicate_reference), and for an existing footprint a layer other than the one it is
+        on (footprint_on_other_side: this tool does not move a footprint to the other side), another library_id
+        (library_id_differs) or another value (value_differs); its own layer, library_id and value are accepted, and
+        an empty library_id counts as none given. A new
+        footprint goes on F.Cu only (back_side_add_unsupported). A
         reference that already exists on the board is moved (via
         update_footprint_position); one that doesn't and has a "library_id"
         is added (via add_footprint). Never call this once per footprint --
@@ -915,6 +1002,13 @@ def build(mcp: MCPServer) -> list[str]:
         locked = _locked_references(path)
         before_root = _raw_or_none(path)
         try:
+            refused = _place_spec_problems(specs, write_layer.load(path))
+        except Exception as exc:  # noqa: BLE001 - specs that cannot be judged against the board are not carried out
+            return {"status": "incomplete", "reason": f"the specs cannot be checked against the board: {exc}: nothing was written"}
+        if refused:
+            return {"status": "error", "code": refused[0]["code"], **output_detail.listing("errors", refused, True),
+                    "reason": f"{len(refused)} problem(s), nothing was written: " + "; ".join(p["reason"] for p in refused[:5])}
+        try:
             in_slot = _slot_conflicts(path, specs, locked)
         except _SlotsUnreadable as exc:
             return {"status": "error", "code": exc.code, "reason": f"{exc}: nothing was moved"}
@@ -929,7 +1023,7 @@ def build(mcp: MCPServer) -> list[str]:
                 continue
             x, y = spec.get("x"), spec.get("y")
             rotation = spec.get("rotation")  # None: keep an existing footprint's rotation
-            layer = spec.get("layer", "F.Cu")
+            layer = spec.get("layer") or "F.Cu"
             existing = board.get_footprint(ref)
             if existing is not None and ref in locked:
                 errors.append({"spec": spec, "code": "locked_footprint",
@@ -954,9 +1048,9 @@ def build(mcp: MCPServer) -> list[str]:
                     # own installed footprint libraries.
                     new_rotation = 0.0 if rotation is None else rotation
                     if Path(library_id).exists():
-                        board.add_footprint_from_file(library_id, ref, x, y, rotation=new_rotation, layer=layer, value=spec.get("value", ""))
+                        board.add_footprint_from_file(library_id, ref, x, y, rotation=new_rotation, layer=layer, value=spec.get("value") or "")
                     else:
-                        board.add_footprint(library_id, ref, x, y, rotation=new_rotation, layer=layer, value=spec.get("value", ""))
+                        board.add_footprint(library_id, ref, x, y, rotation=new_rotation, layer=layer, value=spec.get("value") or "")
                     _round_at_to_nm(board, ref)  # the add writes local + origin as a raw float sum too
                     placed.append(ref)
             except Exception as exc:  # noqa: BLE001
@@ -1530,7 +1624,7 @@ def build(mcp: MCPServer) -> list[str]:
         (default 0: the gap between the outline edge and the footprint's courtyard on that side),
         "along_mm": float (optional: where the courtyard centre sits along the edge, measured
         from the outline's top-left corner, so from the top on left and right, from the left
-        on top and bottom; default the middle of the edge)}. The footprint keeps its rotation
+        on top and bottom; default the middle of the edge)}. An unknown key is refused by name. The footprint keeps its rotation
         and layer; rotate it first with place_footprints. The box measured is the hull of the
         courtyard and the pads, read from the raw footprint tokens (the pads' box alone when it
         has no courtyard; reported as box_source).
@@ -1799,6 +1893,9 @@ def build(mcp: MCPServer) -> list[str]:
                 if part is None:
                     problems.append(f"{ref} is no longer on the board")
                     continue
+                if sum(p.reference == ref for p in parts) > 1:
+                    problems.append(f"several footprints carry the reference {ref} now")
+                    continue
                 if part.locked:
                     locked_now = True
                     problems.append(f"{ref} is locked now")
@@ -1906,12 +2003,13 @@ def build(mcp: MCPServer) -> list[str]:
             return {"status": "complete", "changed": False, "proposed_positions": {}, **base,
                     "reason": "the placer left every unlocked footprint where it is"
                               + (" (locked footprints were left out)" if locked_skipped else "")}
-        new_boxes = {r: placement_anchor.box_at(by_ref[r], (x, y), a) for r, (x, y, a) in delta.items()}
+        turned = {r: placement_anchor.posed(by_ref[r], (x, y), a) for r, (x, y, a) in delta.items()}
+        new_boxes = {r: p.box for r, p in turned.items()}
         problems = [f"{r} would lie outside the outline" for r, b in new_boxes.items()
                     if outline is not None and not placement_anchor.inside(b, outline.box)]
         problems += [f"{r} would overlap a slot of the outline" for r, b in new_boxes.items()
                      if outline is not None and any(placement_anchor.overlap(b, cut) for cut in outline.cutouts)]
-        problems += [f"courtyards of {c['between']} would overlap" for c in placement_anchor.collisions(new_boxes, parts)]
+        problems += [f"courtyards of {c['between']} would overlap" for c in placement_anchor.collisions(new_boxes, [turned.get(p.reference, p) for p in parts])]
         if problems:
             return {"status": "error", "code": "placer_result_illegal", "problems": problems, **base,
                     "reason": "the placer's poses fail this tool's own measurement (its own legality claim is not trusted): "
@@ -1923,7 +2021,7 @@ def build(mcp: MCPServer) -> list[str]:
         reported_illegal = report.get("illegal") if isinstance(report.get("illegal"), list) else []
         moved_refs = set(proposed)
         collision = placement_anchor.collision_fields(placement_anchor.collision_report(
-            root, lambda blind: [replace(p, box=new_boxes[p.reference]) if p.reference in moved_refs else p
+            root, lambda blind: [turned.get(p.reference, p)
                                  for p in placement_anchor.read_parts(root, unmeasured=blind)], moved_refs), detail)
         return {
             "status": "pending_confirmation",
@@ -1979,22 +2077,26 @@ def build(mcp: MCPServer) -> list[str]:
             problems: list[str] = []
             targets: dict[str, tuple[float, float, float]] = {}
             boxes: dict[str, placement_anchor.Box] = {}
+            turned: dict[str, placement_anchor.Part] = {}
             locked_refs = False
             for ref, (x, y, rotation) in proposed.items():
                 part = by_ref.get(ref)
                 if part is None:
                     problems.append(f"{ref} is no longer on the board")
+                elif sum(p.reference == ref for p in parts) > 1:
+                    problems.append(f"several footprints carry the reference {ref} now")
                 elif part.locked:
                     locked_refs = True
                     problems.append(f"{ref} is locked now")
                 else:
                     targets[ref] = (_nm(x + origin[0]), _nm(y + origin[1]), rotation)
-                    boxes[ref] = placement_anchor.box_at(part, targets[ref][:2], rotation)
+                    turned[ref] = placement_anchor.posed(part, targets[ref][:2], rotation)
+                    boxes[ref] = turned[ref].box
                     if outline is not None and not placement_anchor.inside(boxes[ref], outline.box):
                         problems.append(f"{ref} would lie outside the outline")
                     if outline is not None and any(placement_anchor.overlap(boxes[ref], cut) for cut in outline.cutouts):
                         problems.append(f"{ref} would overlap a slot of the outline")
-            if not problems and (overlaps := placement_anchor.collisions(boxes, parts)):
+            if not problems and (overlaps := placement_anchor.collisions(boxes, [turned.get(p.reference, p) for p in parts])):
                 problems.append("courtyards would overlap: " + str(overlaps[:5]))
             if problems:
                 return {"status": "error", "code": "locked_footprint" if locked_refs else "proposal_stale",
@@ -2230,13 +2332,13 @@ def build(mcp: MCPServer) -> list[str]:
     mcp.add_tool(
         place_footprints,
         name="place_footprints",
-        description=("Place or move a batch of footprints on a board in one call (add new ones with a library_id, move existing ones by reference; a locked footprint is refused per spec; a move of an existing footprint whose courtyard would overlap a slot or a rounded corner of the outline refuses the whole call as in_cutout, nothing written; a footprint that already overlaps a cut-out is refused for any move whose new courtyard still overlaps one; also refused: outline_arcs_unreadable, slots_unreadable, footprint_unmeasurable; an outer loop of lines and arcs, or a gr_poly, that is neither a plain rectangle nor a rectangle with quarter-circle corner arcs is refused for the whole call, nothing written (outline_arcs_unreadable when it has any arc, such as a bite, a notch or a corner built from several arcs; outline_not_rectangular when it is lines only or a gr_poly, such as an L shape); circles, stadiums and well-formed slots are not refused; any other Edge.Cuts problem (a stray or open item, a slot that touches the outline or another slot, a duplicate outer loop, an item the tool cannot read) is refused as slots_unreadable; a board with no Edge.Cuts at all is not checked). The answer carries counts (placed_count, moved_count, rotation_kept_count) and every error; the optional detail=true adds the lists placed, moved and rotation_kept, which a partial or error answer always carries. " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count (collisions_truncated when more); detail=true lists every one, and a partial answer always does." + " " + _FRAME_RULE + " " + write_layer.LOCK_SENTENCE),
+        description=("Place or move a batch of footprints on a board in one call (add new ones with a library_id, move existing ones by reference; spec keys: reference, library_id, x, y, rotation, layer, value; all specs are checked first, and an unknown key, a reference, library_id or value that is no text, a reference named twice, or a layer, library_id or value that differs from the existing footprint's own refuses the whole call by name, nothing written: this tool does not move a footprint to the other side, swap it or change its value, and it adds a new one on F.Cu only; a locked footprint is refused per spec; a move of an existing footprint whose courtyard would overlap a slot or a rounded corner of the outline refuses the whole call as in_cutout, nothing written; a footprint that already overlaps a cut-out is refused for any move whose new courtyard still overlaps one; also refused: outline_arcs_unreadable, slots_unreadable, footprint_unmeasurable; an outer loop of lines and arcs, or a gr_poly, that is neither a plain rectangle nor a rectangle with quarter-circle corner arcs is refused for the whole call, nothing written (outline_arcs_unreadable when it has any arc, such as a bite, a notch or a corner built from several arcs; outline_not_rectangular when it is lines only or a gr_poly, such as an L shape); circles, stadiums and well-formed slots are not refused; any other Edge.Cuts problem (a stray or open item, a slot that touches the outline or another slot, a duplicate outer loop, an item the tool cannot read) is refused as slots_unreadable; a board with no Edge.Cuts at all is not checked). The answer carries counts (placed_count, moved_count, rotation_kept_count) and every error; the optional detail=true adds the lists placed, moved and rotation_kept, which a partial or error answer always carries. " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count (collisions_truncated when more); detail=true lists every one, and a partial answer always does." + " " + _FRAME_RULE + " " + write_layer.LOCK_SENTENCE),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
     mcp.add_tool(
         place_footprints_at_edge,
         name="place_footprints_at_edge",
-        description=("Place a batch of existing footprints at an edge of the board outline, offset_mm in from it (connectors, banana sockets), optionally along_mm along the edge; the box measured is the hull of the courtyard and the pads (a custom pad counts by its anchor size), from the raw footprint tokens, and the file is read back after the write. Needs an outline that is one axis-aligned rectangle, its corners optionally rounded by quarter arcs. All or nothing: an unknown or locked footprint, a courtyard that would leave the outline, overlap a slot or a rounded corner (in_cutout) or overlap another one refuses the whole call and writes nothing. Rotation and layer are kept." + " " + _NOT_MEASURED_RULE + " " + _FRAME_RULE + " " + _MOVED_RULE + " " + write_layer.LOCK_SENTENCE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count, every one with detail=true."),
+        description=("Place a batch of existing footprints at an edge of the board outline, offset_mm in from it (connectors, banana sockets), optionally along_mm along the edge; the box measured is the hull of the courtyard and the pads (a custom pad counts by its anchor and its primitives), from the raw footprint tokens, and the file is read back after the write. Needs an outline that is one axis-aligned rectangle, its corners optionally rounded by quarter arcs. All or nothing: an unknown key in a spec, an unknown or locked footprint, a courtyard that would leave the outline, overlap a slot or a rounded corner (in_cutout) or overlap another one refuses the whole call and writes nothing. Rotation and layer are kept." + " " + _NOT_MEASURED_RULE + " " + _FRAME_RULE + " " + _MOVED_RULE + " " + write_layer.LOCK_SENTENCE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count, every one with detail=true."),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
     mcp.add_tool(
@@ -2353,13 +2455,13 @@ def build(mcp: MCPServer) -> list[str]:
     mcp.add_tool(
         align_footprints,
         name="align_footprints",
-        description=("Align a batch of footprints' edges or centers (of the hull of courtyard and pads; a custom pad counts by its anchor size) along a shared X/Y coordinate; locked footprints stay (locked_skipped)." + " " + _RELATIVE_RULE + " " + _MOVED_RULE + " " + write_layer.LOCK_SENTENCE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count, every one with detail=true."),
+        description=("Align a batch of footprints' edges or centers (of the hull of courtyard and pads; a custom pad counts by its anchor and its primitives) along a shared X/Y coordinate; locked footprints stay (locked_skipped)." + " " + _RELATIVE_RULE + " " + _MOVED_RULE + " " + write_layer.LOCK_SENTENCE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count, every one with detail=true."),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
     mcp.add_tool(
         distribute_footprints,
         name="distribute_footprints",
-        description=("Evenly space a batch of footprints along an axis between the first and last given ref, by the centres of the hull of courtyard and pads (not the footprint origins; a custom pad counts by its anchor size); locked footprints stay (locked_skipped)." + " " + _RELATIVE_RULE + " " + _MOVED_RULE + " " + write_layer.LOCK_SENTENCE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count, every one with detail=true."),
+        description=("Evenly space a batch of footprints along an axis between the first and last given ref, by the centres of the hull of courtyard and pads (not the footprint origins; a custom pad counts by its anchor and its primitives); locked footprints stay (locked_skipped)." + " " + _RELATIVE_RULE + " " + _MOVED_RULE + " " + write_layer.LOCK_SENTENCE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count, every one with detail=true."),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
     mcp.add_tool(
@@ -2371,13 +2473,13 @@ def build(mcp: MCPServer) -> list[str]:
     mcp.add_tool(
         pack_footprints_densely,
         name="pack_footprints_densely",
-        description=("Tighten spacing between an aligned row/column of footprints toward the board's clearance between the hulls of courtyard and pads of each neighbouring pair: the largest net-class clearance of their pad nets, the board minimum and unconditioned custom clearance rules, with min_clearance_mm (default 0.2) as a floor only. pairs lists each pair's clearance_mm and source (netclass:<name>, board_minimum, caller_floor) and clearance_by_class_pair the limit per class pair; a pair a conditioned or layer .kicad_dru rule, or a two-item rule of another type than clearance (courtyard_clearance, physical_clearance, hole_clearance, creepage and the like), may change is checked=false with may_be_overridden_by and counted in not_checked_count, and unreadable board rules pack every pair at the floor, not checked; either makes the answer partial (refuses locked footprints; a custom pad counts by its anchor size here), then re-checked with the placement collision checker, which is not a verdict: only verify_board gives one. " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count (collisions_truncated when more); detail=true lists every one, and a partial answer always does." + " " + write_layer.LOCK_SENTENCE),
+        description=("Tighten spacing between an aligned row/column of footprints toward the board's clearance between the hulls of courtyard and pads of each neighbouring pair: the largest net-class clearance of their pad nets, the board minimum and unconditioned custom clearance rules, with min_clearance_mm (default 0.2) as a floor only. pairs lists each pair's clearance_mm and source (netclass:<name>, board_minimum, caller_floor) and clearance_by_class_pair the limit per class pair; a pair a conditioned or layer .kicad_dru rule, or a two-item rule of another type than clearance (courtyard_clearance, physical_clearance, hole_clearance, creepage and the like), may change is checked=false with may_be_overridden_by and counted in not_checked_count, and unreadable board rules pack every pair at the floor, not checked; either makes the answer partial (refuses locked footprints; a custom pad counts by its anchor and its primitives here), then re-checked with the placement collision checker, which is not a verdict: only verify_board gives one. " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count (collisions_truncated when more); detail=true lists every one, and a partial answer always does." + " " + write_layer.LOCK_SENTENCE),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
     )
     mcp.add_tool(
         propose_autoplacement,
         name="propose_autoplacement",
-        description="Propose an automated placement for a set of footprints. Returns a proposal + revision_token; does not modify the board. Call confirm_autoplacement to apply." + " " + _FRAME_RULE + " With an outline (one axis-aligned rectangle, its corners optionally rounded by quarter arcs, else outline_not_rectangular; slots and rounded corners are obstacles) every proposed footprint box (the hull of its courtyard and pads; a custom pad counts by its anchor size) lies inside it, edge_clearance_mm (default 0.5) from its edge and spacing_mm (default 2) from other boxes; footprints not in refs and locked ones stay and are obstacles (locked_skipped); parts that fit nowhere refuse the proposal as does_not_fit. Without an outline rows start at local (0,0), 50 mm wide. Rotations are kept." + " " + _NOT_MEASURED_RULE + " Naming such a footprint in refs is refused as footprint_unmeasurable.",
+        description="Propose an automated placement for a set of footprints. Returns a proposal + revision_token; does not modify the board. Call confirm_autoplacement to apply." + " " + _FRAME_RULE + " With an outline (one axis-aligned rectangle, its corners optionally rounded by quarter arcs, else outline_not_rectangular; slots and rounded corners are obstacles) every proposed footprint box (the hull of its courtyard and pads; a custom pad counts by its anchor and its primitives) lies inside it, edge_clearance_mm (default 0.5) from its edge and spacing_mm (default 2) from other boxes; footprints not in refs and locked ones stay and are obstacles (locked_skipped); parts that fit nowhere refuse the proposal as does_not_fit. Without an outline rows start at local (0,0), 50 mm wide. Rotations are kept." + " " + _NOT_MEASURED_RULE + " Naming such a footprint in refs is refused as footprint_unmeasurable.",
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
     )
     mcp.add_tool(

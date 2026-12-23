@@ -190,7 +190,7 @@ def test_f5_fix_keeps_the_back_layer_and_writes_the_old_format_as_lines(tmp_path
     assert fc.check(legacy)["encloses"] is True
 
 
-def test_the_hull_tools_say_that_a_custom_pad_counts_by_its_anchor_size() -> None:
+def test_the_hull_tools_say_that_a_custom_pad_counts_by_its_anchor_and_its_primitives() -> None:
     from mcp.server.mcpserver import MCPServer
 
     from boardproof.toolsets import placement as placement_toolset
@@ -199,4 +199,4 @@ def test_the_hull_tools_say_that_a_custom_pad_counts_by_its_anchor_size() -> Non
     placement_toolset.build(mcp)
     texts = {t.name: t.description for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
     for name in ("align_footprints", "distribute_footprints", "place_footprints_at_edge", "propose_autoplacement", "pack_footprints_densely"):
-        assert "a custom pad counts by its anchor size" in " ".join(texts[name].split()), name
+        assert "a custom pad counts by its anchor and its primitives" in " ".join(texts[name].split()), name

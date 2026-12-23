@@ -102,6 +102,21 @@ def test_propose_leaves_the_board_untouched_and_proposes_position_and_angle_per_
     assert Path(calls[0]["trial"]) != pcb  # the placer works on a copy, never on the board
 
 
+def test_optimizer_confirm_refuses_a_reference_that_became_shared(tmp_path, chips, tools, monkeypatch):
+    pcb = _board(tmp_path, chips, [("R1", "1206", 10, 10), ("R2", "1206", 30, 10)])
+    _fake_optimizer(monkeypatch, {"R2": (60.0, 20.0, 90.0)})
+    proposal = tools["propose_placement_optimization"](str(pcb))
+    root = write_layer.load(pcb)
+    twin = parse_string(next(p for p in pa.read_parts(root) if p.reference == "R2").node.to_string())
+    pa._set_at(twin, ORIGIN[0] + 30, ORIGIN[1] + 30)
+    root.children.append(twin)
+    write_layer.save(root, pcb)
+    before = pcb.read_bytes()
+    result = tools["confirm_placement_optimization"](proposal["revision_token"])
+    assert result["status"] == "error" and "several footprints carry the reference R2" in result["reason"], result
+    assert pcb.read_bytes() == before
+
+
 def test_confirm_applies_position_and_angle_and_reports_drc_counts_before_and_after(tmp_path, chips, tools, monkeypatch):
     from boardproof import kicad_cli
 
