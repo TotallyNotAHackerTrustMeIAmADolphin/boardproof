@@ -45,7 +45,7 @@ CHECKLIST = [
 
 # How every agent runs tests (owner, 2026-12-22; issue 542): one sentence, word for word in CLAUDE.md P6,
 # both rule files and both templates (test_agent_definitions.py checks the first three).
-RUNS = "Run tests in the foreground as small separate runs with `-n 4`, each aimed at under 4 minutes and ending with its own summary line; one test run at a time per machine or container, a running batch gate included: agents take turns with the lock command the dispatch names, and on a busy lock do other work and try again; never end a turn or idle on a background test run, except an ordered batch gate."  # noqa: E501
+RUNS = "Run tests in the foreground as small separate runs with `-n 4`, each aimed at under 4 minutes and ending with its own summary line; one test run at a time per machine or container, a running batch gate included: `python scripts/run_tests.py <paths>` takes the lock (exit 75: busy, do other work and try again); never end a turn or idle on a background test run, except an ordered batch gate."  # noqa: E501
 
 # Sentences both templates carry (whole sentences, so removing one goes red).
 COMMON = [
@@ -56,7 +56,6 @@ COMMON = [
     "Never kill a process you did not start; if a foreign process blocks you (lock, port), report it to whoever dispatched you.",  # noqa: E501
     RUNS,
     "Run the targeted tests (CLAUDE.md P6)",
-    "lock command for test runs (CLAUDE.md P6): `<LOCK COMMAND>` (`none` when no other agent runs tests on this machine or container);",
     "A result counts only if `boardproof.__file__` lies inside the worktree and pytest's `rootdir:` line names it; report both.",  # noqa: E501
 ]
 
@@ -100,6 +99,14 @@ def _all_sentences() -> list[tuple[str, str]]:
     cases = [("builder.md", s) for s in CHECKLIST + COMMON + BUILDER_ONLY + PLACEHOLDERS]
     cases += [("reviewer.md", s) for s in CHECKLIST + COMMON + REVIEWER_ONLY + PLACEHOLDERS]
     return cases
+
+
+@pytest.mark.parametrize(("name", "tree"), [("builder.md", "<WORKTREE>"), ("reviewer.md", "<review worktree>")])
+def test_template_names_the_test_command_instead_of_a_placeholder(name: str, tree: str) -> None:
+    # issue 569: the lock is code, so no dispatch fills in a lock command
+    text = _read(BRIEFS / name)
+    assert f"test runs (CLAUDE.md P6): `python {tree}/scripts/run_tests.py <paths>`;" in text
+    assert "LOCK COMMAND" not in text
 
 
 @pytest.mark.parametrize(("name", "sentence"), _all_sentences())

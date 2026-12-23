@@ -79,12 +79,15 @@ Every start failure prints exactly one verdict line, ``BATCH GATE <unknown>: RED
 instead of ``<unknown>`` once HEAD is known), and exits 1: a git failure (``could not read the tree
 at the start: ...``, build ticket 79), a script that is not at the top of its git tree, no shared
 interpreter, a log directory or log file that cannot be created, and ``pyproject.toml`` or the
-known-red or known-skips file existing but unreadable (build ticket 88).
+known-red or known-skips file existing but unreadable (build ticket 88), or the test lock that this gate
+shares with ``scripts/run_tests.py`` being held by another run or unusable (issue 569; the gate does not wait).
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
+import functools
 import math
 import os
 import re
@@ -96,7 +99,7 @@ import tomllib
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 ROOT = Path(__file__).resolve().parents[1]
 KNOWN_RED = Path("scripts/known-red.txt")  # relative to the tree's root
@@ -822,13 +825,17 @@ def _read(path: Path) -> str:
         return ""
 
 
-def default_runner(cmd: list[str], env: dict, cwd: Path, timeout: float, out_path: Path) -> int | None:
+def default_runner(cmd: list[str], env: dict, cwd: Path, timeout: float, out_path: Path,
+                   keep_fds: tuple[int, ...] = ()) -> int | None:
+    """``keep_fds`` (POSIX only): descriptors the child inherits, so that it goes on holding the test
+    lock if this process is killed. An exception here (Ctrl+C, SystemExit) stops the child's tree."""
     with open(out_path, "wb") as out:
         kwargs: dict = {}
         if os.name == "nt":
             kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
         else:
             kwargs["start_new_session"] = True
+            kwargs["pass_fds"] = keep_fds
         try:
             proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=out, stderr=subprocess.STDOUT,
                                     stdin=subprocess.DEVNULL, **kwargs)
@@ -839,18 +846,22 @@ def default_runner(cmd: list[str], env: dict, cwd: Path, timeout: float, out_pat
         # proc.wait(timeout=...) is not enough: on Windows it does not count time spent in standby
         # or hibernation, and a run that slept for 3770 s outlived a 4200 s timeout (build ticket 88).
         deadline = time.time() + timeout
-        while True:
-            done = proc.poll()
-            if done is not None:
-                return done
-            left = deadline - time.time()
-            if left <= 0:
-                _kill_tree(proc)
-                return None
-            try:
-                return proc.wait(timeout=min(WAIT_SLICE_S, left))
-            except subprocess.TimeoutExpired:
-                continue
+        try:
+            while True:
+                done = proc.poll()
+                if done is not None:
+                    return done
+                left = deadline - time.time()
+                if left <= 0:
+                    _kill_tree(proc)
+                    return None
+                try:
+                    return proc.wait(timeout=min(WAIT_SLICE_S, left))
+                except subprocess.TimeoutExpired:
+                    continue
+        except BaseException:
+            _kill_tree(proc)
+            raise
 
 
 def _kill_tree(proc: subprocess.Popen) -> None:
@@ -898,6 +909,88 @@ def _git(*args: str, root: Path | None = None, strip: bool = True) -> str:
     except OSError as exc:
         raise GitError(" ".join(f"{what} could not start: {exc}".split())) from exc
     return out.strip() if strip else out
+
+
+@functools.lru_cache(maxsize=None)
+def common_dir(root: Path) -> Path:
+    """The git directory that all worktrees of ``root``'s repository share. One git call per root."""
+    return Path(_git("rev-parse", "--path-format=absolute", "--git-common-dir", root=root))
+
+
+# --------------------------------------------------------------------------- one test run at a time (issue 569)
+
+LOCK_NAME = "boardproof-test-run.lock"  # in the common git dir; never deleted, its text names the holder
+LOCK_BYTE = 1 << 30  # Windows locks are mandatory: lock a byte far behind the text, which stays readable
+LOCK_POLL_S = 0.5
+
+
+class LockBusy(Exception):
+    """Another test run holds the lock; the text names it."""
+
+
+def _try_lock(fd: int) -> bool:
+    """Take the operating system's lock on ``fd`` without waiting; False when another process has it. The
+    system drops it when its last holder ends, however it ends. Any other error is raised."""
+    if os.name == "nt":
+        import msvcrt
+
+        os.lseek(fd, LOCK_BYTE, os.SEEK_SET)
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except PermissionError:
+            return False
+    else:
+        import fcntl
+
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+    return True
+
+
+def _unlock(fd: int) -> None:
+    """Windows may free a lock only some time after the close, so drop it first. Not on POSIX: there a
+    child that inherited the descriptor keeps the lock."""
+    if os.name == "nt":
+        import msvcrt
+
+        os.lseek(fd, LOCK_BYTE, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+
+
+@contextlib.contextmanager
+def run_lock(root: Path, what: str, wait: float = 0) -> Iterator[int]:
+    """Hold the one test-run lock of ``root``'s repository; yields its descriptor (for ``keep_fds``).
+    Raises ``LockBusy`` when it is still held after ``wait`` seconds, ``StartError`` when it cannot be used."""
+    fd = None
+    try:
+        path = common_dir(root) / LOCK_NAME
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o666)
+        deadline = time.monotonic() + wait
+        while not _try_lock(fd):
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise LockBusy(f"{_read(path).strip() or 'a run that has not written its name yet'}"
+                               " (if that pid is gone, the tests it started still run)")
+            time.sleep(min(LOCK_POLL_S, left))
+        os.ftruncate(fd, 0)
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.write(fd, f"{what}, pid {os.getpid()}, worktree {root}, since {time.strftime('%Y-%m-%d %H:%M:%S')}\n".encode())
+    except BaseException as exc:
+        if fd is not None:
+            os.close(fd)
+        if isinstance(exc, (OSError, subprocess.SubprocessError)):
+            raise StartError(f"could not take the test lock: {exc}") from exc
+        raise
+    try:
+        yield fd
+    finally:
+        try:
+            os.ftruncate(fd, 0)  # the next holder is not taken for this one before it writes its text
+            _unlock(fd)
+        finally:
+            os.close(fd)
 
 
 def tree_state(root: Path) -> tuple[str, list[str]]:
@@ -1033,10 +1126,10 @@ def default_krt_dir(root: Path) -> Path | None:
     if own.is_dir():
         return own
     try:
-        common = Path(_git("rev-parse", "--path-format=absolute", "--git-common-dir", root=root))
+        main = common_dir(root).parent
     except (GitError, OSError):
         return None
-    main = common.parent / KRT_DEFAULT_DIR
+    main /= KRT_DEFAULT_DIR
     return main if main.is_dir() else None
 
 
@@ -1044,8 +1137,7 @@ def default_python(root: Path | None = None) -> str:
     env = os.environ.get("BOARDPROOF_PYTHON")
     if env:
         return env
-    common = Path(_git("rev-parse", "--path-format=absolute", "--git-common-dir", root=root))
-    main_checkout = common.parent
+    main_checkout = common_dir(root or ROOT).parent
     for rel in (".venv/Scripts/python.exe", ".venv/bin/python"):
         if (main_checkout / rel).exists():
             return str(main_checkout / rel)
@@ -1056,7 +1148,7 @@ def hook_states(root: Path | None = None) -> tuple[str, str]:
     """(pre-push guard, identity guard) as installed in the common git dir, from one git call: each
     is ``installed``, ``NOT INSTALLED (...)``, ``DIFFERS from ...`` or ``unknown``."""
     try:
-        hooks = Path(_git("rev-parse", "--path-format=absolute", "--git-common-dir", root=root)) / "hooks"
+        hooks = common_dir(root or ROOT) / "hooks"
     except (subprocess.SubprocessError, OSError):
         return "unknown", "unknown"
 
@@ -1153,6 +1245,22 @@ def main(argv: list[str] | None = None, *, root: Path = ROOT, runner: Runner = d
     except StartError as exc:
         print(f"BATCH GATE {s7}: RED ({exc})", flush=True)
         return 1
+    try:
+        with run_lock(root, "batch gate") as fd:
+            if runner is default_runner:
+                runner = functools.partial(default_runner, keep_fds=(fd,))
+            return _main_locked(args, root, runner, sha, dirty, s7, python)
+    except LockBusy as exc:
+        print(f"BATCH GATE {s7}: RED (another test run holds the lock: {exc})", flush=True)
+        return 1
+    except StartError as exc:
+        print(f"BATCH GATE {s7}: RED ({exc})", flush=True)
+        return 1
+
+
+def _main_locked(args: argparse.Namespace, root: Path, runner: Runner, sha: str, dirty: list[str], s7: str,
+                 python: str) -> int:
+    """The rest of ``main``, while this process holds the test lock."""
     if inside(args.log_dir, root):
         # its new files would change the status (or hide in an ignored path): never a verdict
         print(f"BATCH GATE {s7}: RED (--log-dir {args.log_dir} lies inside the tree; use a directory outside it)")

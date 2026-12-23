@@ -8,8 +8,7 @@ this page repeats the ones named below word for word and adds the checklist. The
 
 **Fill in:** ticket `<TICKET>`; branch `ticket-<TICKET>`; builder worktree `<WORKTREE>` (read-only
 for you); head sha to review `<SHA>`; acceptance text: `python scripts/issues.py show <TICKET>`;
-lock command for test runs (CLAUDE.md P6): `<LOCK COMMAND>` (`none` when no other
-agent runs tests on this machine or container);
+test runs (CLAUDE.md P6): `python <review worktree>/scripts/run_tests.py <paths>`;
 merge instruction: `<MERGE INSTRUCTION>` (default: you merge nothing and change nothing in the
 builder's worktree or the main checkout).
 
@@ -54,7 +53,7 @@ family means refuse everything not proven. The design is then the finding.
 ## Test runs
 
 - Run the targeted tests (CLAUDE.md P6).
-- Run tests in the foreground as small separate runs with `-n 4`, each aimed at under 4 minutes and ending with its own summary line; one test run at a time per machine or container, a running batch gate included: agents take turns with the lock command the dispatch names, and on a busy lock do other work and try again; never end a turn or idle on a background test run, except an ordered batch gate.
+- Run tests in the foreground as small separate runs with `-n 4`, each aimed at under 4 minutes and ending with its own summary line; one test run at a time per machine or container, a running batch gate included: `python scripts/run_tests.py <paths>` takes the lock (exit 75: busy, do other work and try again); never end a turn or idle on a background test run, except an ordered batch gate.
 - Use `PYTHONPATH=<review worktree>/src` and the shared interpreter by absolute path. A result counts only if `boardproof.__file__` lies inside the worktree and pytest's `rootdir:` line names it; report both.
 
 ## Hand-back

@@ -347,16 +347,19 @@ def test_p5_gives_each_build_ticket_a_session_and_names_the_models():
 
 
 def test_the_hand_back_check_runs_exactly_the_quick_guard_checks_of_p6():
-    # Review of 7841b2c, B1: the script ran six files outside P6's list, without `-n`.
+    # Review of 7841b2c, B1: the script ran six files outside P6's list, without `-n`. Since issue 569 it runs
+    # them through scripts/run_tests.py, which adds P6's `-n 4`.
     p6 = _claude_answer("P6")
     listed = p6.split("quick guard checks:", 1)[1].split("(owner", 1)[0]
     script = "\n".join(line for line in (ROOT / "scripts" / "builder_check.sh").read_text(encoding="utf-8").splitlines()
                        if not line.lstrip().startswith("#"))
     paths = r"(?:tests|scripts)/[\w/]+\.py"
-    assert sorted(re.findall(paths, script)) == sorted(re.findall(paths, listed))
-    assert len(re.findall(paths, script)) == 5
-    assert script.count("-m pytest") == 1
-    assert set(re.findall(r"-n (\d+)", script)) == set(re.findall(r"-n (\d+)", p6)) == {"4"}
+    assert sorted(re.findall(paths, script)) == sorted([*re.findall(paths, listed), "scripts/run_tests.py"])
+    assert len(re.findall(paths, script)) == 6
+    assert "-m pytest" not in script and " -n" not in script
+    wrapper = (ROOT / "scripts" / "run_tests.py").read_text(encoding="utf-8")
+    assert '"-m", "pytest", "-n", "4", *args]' in wrapper
+    assert set(re.findall(r"-n (\d+)", p6)) == {"4"}
     assert "runs `scripts/builder_check.sh`: the quick guard checks, up to about 3 minutes; no other test run goes beside it." in p6
 
 
@@ -366,6 +369,7 @@ def test_the_hand_back_check_runs_exactly_the_quick_guard_checks_of_p6():
         # Review of 7841b2c, F5: six phrases without a pin. Each anchor runs to the end of its sentence, so
         # nothing can be added to the list behind it.
         (CLAUDE, "without `-q` for counted runs."),
+        (CLAUDE, "Command: `python <worktree>/scripts/run_tests.py <paths>`; from the worktree root"),  # issue 569
         (CLAUDE, "- P10: Dispatch freely under 90% of the 5-hour window and of the week; from 90% of either on nothing new starts and running work finishes"),
         (CLAUDE, "Then run the targeted tests (P6), no full suite and no batch gate per ticket (owner rule of 2026-12-07). "
                  "The ticket session lands its own ticket, only after the manager sent `LAND`"),

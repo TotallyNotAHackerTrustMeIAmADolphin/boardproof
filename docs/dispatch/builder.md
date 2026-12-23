@@ -72,8 +72,8 @@ everything below and over the plugin's definition. The playbook is
 **Tests (CLAUDE.md P6, P11)**
 - Run tests in the foreground as small separate runs with `-n 4`, each aimed at under 4 minutes and
   ending with its own summary line; one test run at a time per machine or container, a running batch
-  gate included: agents take turns with the lock command the dispatch names, and on a busy lock do
-  other work and try again; never end a turn or idle on a background test run, except an ordered batch
+  gate included: `python scripts/run_tests.py <paths>` takes the lock (exit 75: busy, do other work
+  and try again); never end a turn or idle on a background test run, except an ordered batch
   gate. A run killed by a timeout prints no summary line and is no result: split it. Command: CLAUDE.md
   P6. A result counts only if `boardproof.__file__` lies inside your worktree and pytest's `rootdir:`
   line names it; report both. Set `KICAD_ROUTING_TOOLS_PATH` as your prompt says.

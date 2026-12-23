@@ -7,8 +7,7 @@ page repeats the ones named below word for word and adds the checklist and the t
 `docs/dispatch/fail-open-checklist.md`.
 
 **Fill in:** ticket `<TICKET>`; branch `ticket-<TICKET>`; worktree `<WORKTREE>`; acceptance text:
-`python scripts/issues.py show <TICKET>`; lock command for test runs (CLAUDE.md P6): `<LOCK COMMAND>`
-(`none` when no other agent runs tests on this machine or container);
+`python scripts/issues.py show <TICKET>`; test runs (CLAUDE.md P6): `python <WORKTREE>/scripts/run_tests.py <paths>`;
 merge instruction: `<MERGE INSTRUCTION>` (default: merge
 `origin/main` into the ticket branch as below, never into `main`; push only `ticket-<TICKET>` (CLAUDE.md P12)).
 
@@ -56,7 +55,7 @@ a special case.
 ## Test runs
 
 - Run the targeted tests (CLAUDE.md P6).
-- Run tests in the foreground as small separate runs with `-n 4`, each aimed at under 4 minutes and ending with its own summary line; one test run at a time per machine or container, a running batch gate included: agents take turns with the lock command the dispatch names, and on a busy lock do other work and try again; never end a turn or idle on a background test run, except an ordered batch gate. A run killed by a timeout prints no summary line and is no result: split it.
+- Run tests in the foreground as small separate runs with `-n 4`, each aimed at under 4 minutes and ending with its own summary line; one test run at a time per machine or container, a running batch gate included: `python scripts/run_tests.py <paths>` takes the lock (exit 75: busy, do other work and try again); never end a turn or idle on a background test run, except an ordered batch gate. A run killed by a timeout prints no summary line and is no result: split it.
 - Use `PYTHONPATH=<WORKTREE>/src`, the shared interpreter by absolute path, `KICAD_ROUTING_TOOLS_PATH`
   as the dispatch says. A result counts only if `boardproof.__file__` lies inside the worktree and pytest's `rootdir:` line names it; report both.
 - Test in the worktree itself: a `git archive` export has no `.git` and fails
