@@ -1943,7 +1943,7 @@ def build(mcp: MCPServer) -> list[str]:
         findings that are gone; a moved or reworded finding reads as new plus resolved. lines is one tab-separated line per
         finding, sorted, for diffing. The runs are comparable only with the same design_rules.rules_digest (a sha256 of the
         .kicad_pro rule severities, exclusions, constraints and net settings with netclasses and their assignments, the
-        .kicad_dru text and the checks the DRC ignored; file paths are not in it), the same severity_all and the same all_track_errors (the DRC mode; a result without it,
+        .kicad_dru bytes, comments included, and the checks the DRC ignored; file paths are not in it), the same severity_all and the same all_track_errors (the DRC mode; a result without it,
         from before that field existed, counts as unknown). Status:
         findings (at least one new; read summary.coverage_complete and incomplete_reasons), none_found (nothing new and every
         finding was read), incomplete (a violations or unconnected_items list missing, or nothing new but: a run has another

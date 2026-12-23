@@ -96,7 +96,11 @@ def build_server() -> MCPServer:
         rules dict. Pass exactly one; both at once are refused. Without either the verdict is INCOMPLETE,
         because rule weakening (.kicad_dru severity ignore, rule_severities) would go unseen. A missing,
         unreadable, malformed or edited baseline file is INCOMPLETE. baseline_snapshot holds only the
-        current rules' digests (dru_sha256, rules_digest); the pinned keys and text stay in the file.
+        current rules' digests (dru_sha256 of the .kicad_dru bytes, rules_digest); the pinned keys and text stay in the file.
+        A changed .kicad_dru is INCOMPLETE unless only comment lines, blanks or line ends provably changed: then the
+        normal verdict comes with the note "rules file text changed, no rule changed" (needs baseline_path). INCOMPLETE too:
+        a text variable the .kicad_dru or a pinned project setting uses changed since pinning, the .kicad_dru uses one the
+        project does not provably set (title block, date, expression), or a .kicad_dru pin too old to hold its raw text (pin again).
         rule_loosening (with a baseline): every clearance or creepage setting that loosened (loosened) or may have
         (unproven) since pinning, with before and after; status none_found holds only for what it compares, and
         its not_compared list says what it does not (e.g. clearance overrides stored in the board file). Not a verdict input,
@@ -175,7 +179,7 @@ def build_server() -> MCPServer:
         """Snapshot the rule settings verify_board grades against (rule severities, netclass
         limits, .kicad_dru severity clauses, ignored checks) and the .kicad_dru text into the file
         .boardproof/<board>.rule_baseline.json beside the board (it touches no KiCad file), so verify_board can
-        list the rule changes behind a mismatch. Returns baseline_path, dru_sha256, rules_digest and the
+        list the rule changes behind a mismatch. Returns baseline_path, dru_sha256 (of the file's bytes), rules_digest and the
         pinned keys, never the .kicad_dru text; pass baseline_path to verify_board. Pin again overwrites
         the file. Pin before the work, not after it.
         Duration: one kicad-cli DRC run without zone refill. Measured: about 2 s on boards up to

@@ -82,6 +82,19 @@ _MAX_LENGTH_MM = 1000.0  # KiCad holds lengths as 32-bit nanometres
 _TOKEN = re.compile(r'''[ \t]*(?:([()])|("[^"]*"|[^ \t()"]+)(?=[ \t()]|$))''')
 
 
+def same(before: Any, after: Any) -> bool:
+    """Whether two json values are equal and of one type; an integer and a float also when their magnitude is
+    below 2**31 (KiCad's integers have 32 bits). Python's ``==`` holds more: kicad-cli 10.0.9 drops a clearance of ``true`` where ``1`` and
+    ``1.0`` are the same limit, and orders classes differently for priority 4294967301 and 4294967301.0 (issue 550)."""
+    if isinstance(before, dict) and isinstance(after, dict):
+        return before.keys() == after.keys() and all(same(value, after[key]) for key, value in before.items())
+    if isinstance(before, list) and isinstance(after, list):
+        return len(before) == len(after) and all(map(same, before, after))
+    if type(before) is not type(after) and not ({type(before), type(after)} == {int, float} and abs(before) < 2**31):
+        return False
+    return before == after
+
+
 def _entry(area: str, subject: str, setting: str | None, before: Any, after: Any, loosened: bool) -> dict:
     return {
         "area": area,
@@ -101,7 +114,7 @@ def _number(value: Any) -> float | None:
 
 def _numeric(area: str, subject: str, setting: str, before: Any, after: Any) -> list[dict]:
     """[] only when the change is proven not looser: both values are read and it went the strict way."""
-    if before == after:
+    if same(before, after):
         return []
     old, new = _number(before), _number(after)
     if old is None or new is None:
@@ -113,7 +126,7 @@ def _constraints(before: dict, after: dict) -> list[dict]:
     out: list[dict] = []
     for key in sorted(set(before) | set(after)):
         old, new = before.get(key), after.get(key)
-        if old == new or key in _NOT_CLEARANCE:
+        if same(old, new) or key in _NOT_CLEARANCE:
             continue
         if key in _LOWER_LOOSENS:
             out += _numeric("board_minimum", "board", key, old, new)
@@ -144,7 +157,7 @@ def _classes(before: Any, after: Any) -> list[dict]:
     old, old_ok = _by_name(before)
     new, new_ok = _by_name(after)
     out: list[dict] = []
-    if before != after and not (old_ok and new_ok):
+    if not same(before, after) and not (old_ok and new_ok):
         out.append(_entry("netclass", "net_settings.classes", None, before, after, False))
     for name in sorted(set(old) | set(new)):
         a, b = old.get(name), new.get(name)
@@ -155,7 +168,7 @@ def _classes(before: Any, after: Any) -> list[dict]:
             out.append(_entry("netclass", name, "class_removed", _class_values(a), None, False))
             continue
         for key in sorted(set(a) | set(b)):
-            if _present(a.get(key)) == _present(b.get(key)) or key in _CLASS_NOT_CLEARANCE:
+            if same(_present(a.get(key)), _present(b.get(key))) or key in _CLASS_NOT_CLEARANCE:
                 continue
             if key in _CLASS_CLEARANCES:
                 out += _numeric("netclass", name, key, a.get(key), b.get(key))
@@ -178,7 +191,7 @@ def _membership(names: Any, classes: dict[str, dict]) -> Any:
 def _assignments(before: Any, after: Any, old_classes: dict, new_classes: dict) -> list[dict]:
     """A net that changes class is unproven: its effective class also depends on patterns and priority."""
     before, after = before or {}, after or {}
-    if before == after:
+    if same(before, after):
         return []
     if not isinstance(before, dict) or not isinstance(after, dict):
         return [_entry("class_assignment", "netclass_assignments", None, before, after, False)]
@@ -188,13 +201,13 @@ def _assignments(before: Any, after: Any, old_classes: dict, new_classes: dict) 
             _membership(before.get(net), old_classes), _membership(after.get(net), new_classes), False,
         )
         for net in sorted(set(before) | set(after))
-        if before.get(net) != after.get(net)
+        if not same(before.get(net), after.get(net))
     ]
 
 
 def _patterns(before: Any, after: Any, old_classes: dict, new_classes: dict) -> list[dict]:
     before, after = before or [], after or []
-    if before == after:
+    if same(before, after):
         return []
     sound = all(
         isinstance(side, list) and all(isinstance(p, dict) and isinstance(p.get("pattern"), str) for p in side)
@@ -206,7 +219,7 @@ def _patterns(before: Any, after: Any, old_classes: dict, new_classes: dict) -> 
     for pattern in sorted({p["pattern"] for p in [*before, *after]}):
         a = [p.get("netclass") for p in before if p["pattern"] == pattern]
         b = [p.get("netclass") for p in after if p["pattern"] == pattern]
-        if a != b:
+        if not same(a, b):
             out.append(_entry(
                 "class_pattern", pattern, "netclass_patterns",
                 _membership(a or None, old_classes), _membership(b or None, new_classes), False,
@@ -225,7 +238,7 @@ def _net_settings(before: dict, after: dict) -> list[dict]:
     out += [
         _entry("net_settings", key, None, before.get(key), after.get(key), False)
         for key in sorted((set(before) | set(after)) - modelled)
-        if _present(before.get(key)) != _present(after.get(key))
+        if not same(_present(before.get(key)), _present(after.get(key)))
     ]
     return out
 
@@ -240,7 +253,7 @@ def _severities(before: dict, after: dict) -> list[dict]:
     for key in sorted(set(before) | set(after)):
         old, new = before.get(key), after.get(key)
         # "error" is the strictest, and an "ignore" that was removed cannot have become looser.
-        if old == new or new == "error" or (new is None and old == "ignore"):
+        if same(old, new) or new == "error" or (new is None and old == "ignore"):
             continue
         a, b = _SEVERITY_RANK.get(str(old)), _SEVERITY_RANK.get(str(new))
         if a is not None and b is not None and b > a:
@@ -291,23 +304,88 @@ def _uses_variable(text: str | None) -> bool:
     return text is not None and ("${" in text or "@{" in text)
 
 
-def _variables(baseline: dict, current: dict, current_variables: Any) -> list[dict]:
-    """A project value that names a variable says nothing fixed unless the variables are pinned and equal."""
+_VARIABLE = re.compile(r"\$\{([^${}]*)\}")
+_PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# Names KiCad fills itself, even when the project sets one of the same name (measured with kicad-cli 10.0.9 over
+# the 17553 upper, lower and title case words of its binaries, issue 550). Held as prefixes in any case: wider
+# than measured, so a relative of a measured name is refused too.
+_KICAD_FILLS = re.compile(
+    r"(comment|company|current_|drc_|erc_|file|issue_date|projectname|revision|title|variant|vcs)", re.IGNORECASE
+)
+
+
+def _project_values(baseline: dict, current: dict) -> str:
     keys = ("constraints", "net_settings", "rule_severities", "drc_exclusions")
-    if not _uses_variable(json.dumps([[side.get(key) for key in keys] for side in (baseline, current)])):
+    return json.dumps([[side.get(key) for key in keys] for side in (baseline, current)], ensure_ascii=False)
+
+
+def _all_text(variables: Any) -> bool:
+    """Whether every variable is text under a printable name. Else no variable counts as fixed: one value that is
+    not text can make kicad-cli 10.0.9 drop the others too, and a name cut at a NUL sets another variable
+    (measured, issue 550)."""
+    return isinstance(variables, dict) and all(
+        name.isprintable() and isinstance(value, str) for name, value in variables.items()
+    )
+
+
+def _changed_variables(text: str, before: Any, after: Any) -> list[str]:
+    """The variables ``text`` uses whose value differs; every differing one when a use cannot be named."""
+    if not _uses_variable(text):
+        return []
+    if not _all_text(before) or not _all_text(after):
+        return [] if same(before, after) else ["(not readable)"]
+    differing = sorted(name for name in {*before, *after} if before.get(name) != after.get(name))
+    if _uses_variable(_VARIABLE.sub("", text)):
+        return differing
+    used = set(_VARIABLE.findall(text))
+    return [name for name in differing if name in used]
+
+
+def _unfixed_variable(text: str, variables: Any) -> str | None:
+    """The first variable use in a rules file that the project's text_variables do not provably fix, or None.
+    Any other name can come from the board file (title block, board properties), the date or an expression."""
+    rest = _VARIABLE.sub("", text)
+    if _uses_variable(rest):
+        return "an expression or an unclosed variable"
+    names = _VARIABLE.findall(text)
+    if names and not _all_text(variables):
+        return "text_variables holds a value that is not text or a name with an unprintable character"
+    for name in names:
+        value = variables.get(name)
+        if not _PLAIN_NAME.fullmatch(name) or _KICAD_FILLS.match(name) or not isinstance(value, str) or _uses_variable(value):
+            return f"${{{name}}}"
+    return None
+
+
+def _variables(baseline: dict, current: dict, current_variables: Any) -> list[dict]:
+    """A project value that names a variable says nothing fixed unless that variable is pinned and equal."""
+    text = _project_values(baseline, current)
+    if not _uses_variable(text):
         return []
     pinned = baseline.get("text_variables")
-    if pinned is not None and pinned == current_variables:
+    if pinned is not None and not _changed_variables(text, pinned, current_variables):
         return []
     return [_entry("text_variables", "a project setting uses a text variable", "text_variables",
                    pinned, current_variables, False)]
 
 
-def _dru_sha(text: str | None) -> str | None:
-    """The digest ``verify_board._current_rules`` records for a .kicad_dru text."""
-    if text is None:
-        return None
-    return hashlib.sha256(re.sub(r"\s+", " ", text).strip().encode("utf-8")).hexdigest()
+def _dru_sha(raw: str | None) -> str | None:
+    """The digest ``verify_board._current_rules`` records for a .kicad_dru: sha256 of its bytes (issue 550)."""
+    return None if raw is None else hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _collapsed_sha(text: str | None) -> str | None:
+    """The digest pins held before issue 550. It is blind to a rule commented out by joined lines, so it only
+    tells an old pin from an edited one and never carries a match."""
+    return None if text is None else _dru_sha(re.sub(r"\s+", " ", text).strip())
+
+
+def pinned_sha_fits(data: dict) -> bool:
+    """Whether a baseline file's ``dru_sha256`` belongs to the rules text the same file holds."""
+    raw, text, pinned = data.get("dru_raw"), data.get("dru_text"), data.get("dru_sha256")
+    if isinstance(raw, str) and pinned == _dru_sha(raw) and text == _translated(raw):
+        return True
+    return pinned == _collapsed_sha(text)
 
 
 def _lex(raw: str) -> list[str] | None:
@@ -335,6 +413,57 @@ def _lex(raw: str) -> list[str] | None:
             position = match.end()
         tokens.append("\n")
     return tokens
+
+
+def _neutral(old: str | None, new: str | None) -> bool:
+    """True only when KiCad provably reads the same rules from both texts: the same tokens on the same lines,
+    where whole comment lines, blanks between tokens and LF for CRLF may differ (measured with kicad-cli
+    10.0.9, issue 550). A text with a variable is never proven: an unclosed ``${`` in a comment swallows the
+    rules after it. Stricter than ``_silent``, which also accepts tightened lengths."""
+    if old is None or new is None or _uses_variable(old) or _uses_variable(new):
+        return False
+    tokens = _lex(old)
+    return tokens is not None and tokens == _lex(new)
+
+
+_PIN_AGAIN = "pin again with pin_rule_baseline"
+
+
+def grade_rules_text(
+    baseline: dict, current: dict, current_raw: str | None, current_variables: Any
+) -> tuple[list[str], bool]:
+    """``(reasons, neutral)`` for verify_board's verdict: why the pinned .kicad_dru text cannot be relied on, and
+    whether a changed text is proven to hold the same rules. A changed text that is not neutral shows as a
+    changed ``dru_sha256``. Accepted as pinned: the raw text verified by both digests, or, for a pin result
+    passed inline (digests only), the digest of exactly the current bytes and text variables."""
+    pinned = baseline.get("dru_sha256")
+    values = _project_values(baseline, current)
+    if any(key in baseline for key in STORED_RAW):
+        known = _trusted(baseline)
+        verified = all(key in known for key in STORED_RAW)
+        raw, variables = known.get("dru_raw"), known.get("text_variables")
+    else:
+        now = {"dru_raw": current_raw, "text_variables": current_variables}
+        verified = baseline.get("raw_digest") == raw_digest(now)
+        raw, variables = current_raw, current_variables
+    if not verified:
+        if pinned is None and current_raw is None and not _uses_variable(values):
+            return [], False  # no rules file then or now, and no value a text variable could change
+        return ["the .kicad_dru cannot be compared with the baseline: it holds no verified raw rules text and "
+                f"text variables for this state of the project; pass baseline_path instead of an inline result, or {_PIN_AGAIN}"], False
+    if _dru_sha(raw) != pinned:
+        return ["the baseline's dru_sha256 is not the digest of its raw rules text (pins made before issue 550 "
+                f"hold one that cannot see a rule commented out by joined lines); {_PIN_AGAIN}"], False
+    reasons = []
+    changed = _changed_variables("\n".join([values, raw or "", current_raw or ""]), variables, current_variables)
+    if changed:
+        reasons.append("text variable(s) the rules file or a pinned project setting uses changed since pinning: "
+                       + ", ".join(changed))
+    unfixed = _unfixed_variable(current_raw, current_variables) if current_raw is not None else None
+    if unfixed is not None:
+        reasons.append(f"the .kicad_dru uses a text variable the project does not provably set ({unfixed}): KiCad can "
+                       "fill it from the board's title block, the date or an expression; write the value itself")
+    return reasons, raw != current_raw and _neutral(raw, current_raw)
 
 
 def _length_mm(token: str) -> float | None:
@@ -419,8 +548,8 @@ def _translated(raw: str | None) -> str | None:
 
 
 def _custom_rules(baseline: dict, current_raw: str | None) -> list[dict]:
-    """Compares the raw TEXTS: the pinned digest collapses line breaks, and a universal-newline read turns a
-    lone CR, which KiCad reads as a blank, into one."""
+    """Compares the raw TEXTS: a universal-newline read turns a lone CR, which KiCad reads as a blank, into a
+    line break. A pin with the collapsed digest of before issue 550 is still listed, never passed."""
     pinned = baseline.get("dru_sha256")
 
     def unproven(why: str) -> list[dict]:
@@ -435,7 +564,7 @@ def _custom_rules(baseline: dict, current_raw: str | None) -> list[dict]:
             "the baseline holds no verified raw .kicad_dru text: pass baseline_path (the pin_rule_baseline "
             "file) instead of an inline result; a file made before this text was stored needs a new pin"
         )
-    if _dru_sha(raw) != pinned or baseline.get("dru_text", _translated(raw)) != _translated(raw):
+    if pinned not in (_dru_sha(raw), _collapsed_sha(raw)) or baseline.get("dru_text", _translated(raw)) != _translated(raw):
         return out + unproven("the baseline's .kicad_dru text does not match its digest")
     if raw == current_raw or (raw is not None and current_raw is not None and _silent(raw, current_raw)):
         return out

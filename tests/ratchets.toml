@@ -2716,6 +2716,46 @@ use = "stub"
 note = "Issue 363: test-local .kicad_dru texts under tmp_path (the tolerated exception of P2), the rules file a pinned baseline file records; kicad_tools has no .kicad_dru writer."
 
 [[test_kicad_write]]
+file = "test_verify_board_rules_text.py"
+function = "_write"
+kind = "write_bytes"
+count = 1
+use = "stub"
+note = "Issues 550 and 556: test-local .kicad_dru bytes (the tolerated exception of P2) and a json edit of the .kicad_pro copy under tmp_path, the pinned and changed rules text and text variables under test; no writer exists for either."
+
+[[test_kicad_write]]
+file = "test_verify_board_rules_text.py"
+function = "_project"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "Issues 550 and 556: test-local .kicad_dru bytes (the tolerated exception of P2) and a json edit of the .kicad_pro copy under tmp_path, the pinned and changed rules text and text variables under test; no writer exists for either."
+
+[[test_kicad_write]]
+file = "test_verify_board_rules_text.py"
+function = "test_a_project_file_of_another_shape_is_incomplete_not_an_exception"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "Issue 550: a .kicad_pro copy under tmp_path that is no project object, the unreadable input under test; no writer produces one."
+
+[[test_kicad_write]]
+file = "test_verify_board_rules_text.py"
+function = "test_a_project_file_that_is_no_object_is_not_pinned"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "Issue 550: a .kicad_pro copy under tmp_path that is no project object, the unreadable input under test; no writer produces one."
+
+[[test_kicad_write]]
+file = "test_verify_board_rules_text.py"
+function = "_break_project"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "Issue 550: a value KiCad's JSON reader refuses (NaN, a lone surrogate) in the .kicad_pro copy under tmp_path, the unreadable project file under test; no writer produces one."
+
+[[test_kicad_write]]
 file = "test_rule_loosening.py"
 function = "_pinned"
 kind = "write_text"
@@ -2781,7 +2821,7 @@ note = "Issue 481 review 1: test-local .kicad_dru text (the tolerated exception 
 
 [[test_kicad_write]]
 file = "test_rule_loosening.py"
-function = "test_verify_board_notes_a_rules_loosening_the_digest_cannot_see"
+function = "test_verify_board_lists_a_rule_commented_out_by_joining_lines"
 kind = "write_text"
 count = 2
 use = "stub"

@@ -208,6 +208,48 @@ def _strip_colors(value: Any) -> Any:
     return value
 
 
+def _project_json(project: Path) -> dict:
+    """The .kicad_pro, or ValueError where Python's json would hide what KiCad reads: what only Python accepts
+    (``NaN``, ``Infinity``, a lone surrogate: kicad-cli 10.0.9 then loads no project settings and says nothing; a
+    number beyond a double: it aborts), a NUL (KiCad reads the name ``CLR``, NUL, ``x`` as ``CLR``), a repeated key
+    (Python drops the earlier value unseen) and a file that is not one object (issue 550)."""
+
+    def refuse(what: str) -> Any:
+        raise ValueError(f"{project.name}: KiCad may read this .kicad_pro differently or not at all ({what})")
+
+    def number(text: str, kind: Callable[[str], Any]) -> Any:
+        return kind(text) if math.isfinite(float(text)) else refuse("a number beyond a double")
+
+    def unique(pairs: list[tuple[str, Any]]) -> dict:
+        found = dict(pairs)
+        return found if len(found) == len(pairs) else refuse("a key is repeated in one object")
+
+    data = json.loads(project.read_text(encoding="utf-8"), object_pairs_hook=unique,
+                      parse_float=lambda text: number(text, float), parse_int=lambda text: number(text, int),
+                      parse_constant=lambda token: refuse(f"{token} is not JSON"))
+    if not isinstance(data, dict):
+        refuse("it is not an object")
+    text = "".join(_strings(data))
+    if any("\ud800" <= c <= "\udfff" for c in text):
+        refuse("a lone surrogate")
+    if "\0" in text:
+        refuse("a NUL character")
+    return data
+
+
+def _strings(value: Any) -> Iterator[str]:
+    """Every string and key of a parsed json value."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield key
+            yield from _strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
+
+
 def _current_rules(pcb_path: Path, ignored_checks: list[str]) -> dict[str, Any]:
     """The rule settings the gate pins and compares: everything that can change
     what DRC reports without leaving a trace in the report itself."""
@@ -222,18 +264,17 @@ def _current_rules(pcb_path: Path, ignored_checks: list[str]) -> dict[str, Any]:
     }
     project = pcb_path.with_suffix(".kicad_pro")
     if project.is_file():
-        data = json.loads(project.read_text(encoding="utf-8"))
+        data = _project_json(project)
         design = data.get("board", {}).get("design_settings", {})
         rules["rule_severities"] = dict(sorted(design.get("rule_severities", {}).items()))
         rules["drc_exclusions"] = sorted(map(str, design.get("drc_exclusions", [])))
         rules["constraints"] = design.get("rules", {})
         rules["net_settings"] = _strip_colors(data.get("net_settings", {}))
-    dru = pcb_path.with_suffix(".kicad_dru")
-    if dru.is_file():
-        text = re.sub(r"\s+", " ", dru.read_text(encoding="utf-8")).strip()
-        rules["dru_sha256"] = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    raw = _dru_raw(pcb_path)
+    if raw is not None:
+        rules["dru_sha256"] = rule_loosening._dru_sha(raw)  # the bytes: a line break can decide what is a comment (issue 550)
         rules["dru_severity_clauses"] = sorted(
-            re.sub(r"\s+", " ", match.group(0)) for match in _DRU_SEVERITY.finditer(text)
+            re.sub(r"\s+", " ", match.group(0)) for match in _DRU_SEVERITY.finditer(raw)
         )
     return rules
 
@@ -291,14 +332,12 @@ def load_baseline_file(path: str | Path) -> tuple[dict | None, str | None]:
     if not isinstance(data, dict) or not isinstance(data.get("rules_digest"), str):
         return None, "baseline file malformed: no rules_digest; pin again with pin_rule_baseline"
     text = data.get("dru_text")
-    dru_sha = None
-    if text is not None:
-        if not isinstance(text, str):
-            return None, "baseline file malformed: dru_text is not text; pin again"
-        dru_sha = hashlib.sha256(re.sub(r"\s+", " ", text).strip().encode("utf-8")).hexdigest()
-    # a file made before raw_digest has none: it grades as before, and its raw keys read as not pinned
+    if text is not None and not isinstance(text, str):
+        return None, "baseline file malformed: dru_text is not text; pin again"
+    # An older file (no raw_digest, or the collapsed dru_sha256) still loads, so its rule changes can be listed;
+    # rule_loosening.grade_rules_text refuses it as a match (issue 550).
     raw_edited = "raw_digest" in data and data["raw_digest"] != rule_loosening.raw_digest(data)
-    if rules_digest(data) != data["rules_digest"] or dru_sha != data.get("dru_sha256") or raw_edited:
+    if rules_digest(data) != data["rules_digest"] or not rule_loosening.pinned_sha_fits(data) or raw_edited:
         return None, "baseline file edited: its contents no longer match the digests it records; pin again"
     return data, None
 
@@ -312,7 +351,7 @@ def _text_variables(pcb_path: Path) -> dict:
     project = pcb_path.with_suffix(".kicad_pro")
     if not project.is_file():
         return {}
-    return json.loads(project.read_text(encoding="utf-8")).get("text_variables") or {}
+    return _project_json(project).get("text_variables") or {}
 
 
 def _dru_text(pcb_path: Path) -> str | None:
@@ -384,6 +423,14 @@ def _require_board(pcb_path: Path) -> None:
     with pcb_path.open("rb") as handle:
         if not handle.read(64).lstrip().startswith(b"(kicad_pcb"):
             raise ValueError(f"not a KiCad board: {pcb_path.name}")
+
+
+def _rules_text(baseline: dict, current: dict, pcb_path: Path) -> tuple[list[str], bool]:
+    """``rule_loosening.grade_rules_text`` on the files as they are now; unreadable is a reason."""
+    try:
+        return rule_loosening.grade_rules_text(baseline, current, _dru_raw(pcb_path), _text_variables(pcb_path))
+    except Exception as exc:  # noqa: BLE001 - fail closed
+        return [f"the rules file could not be compared with the baseline ({type(exc).__name__}: {exc})"], False
 
 
 def _rule_loosening(baseline: dict, current: dict | None, pcb_path: Path) -> dict:
@@ -1663,8 +1710,17 @@ def _verify_board(
         if not reports:
             return {**_incomplete_result(parity, parity_reason, incomplete_reasons, notes, stored_fill),
                     "progress": progress.record}
-        current = _current_rules(pcb_path, _ignored_keys(reports[0]))
-    except (kicad_cli.KicadCliError, OSError, ValueError, RecursionError) as exc:  # a project nested too deep to parse
+        try:
+            current = _current_rules(pcb_path, _ignored_keys(reports[0]))
+        except Exception as exc:  # noqa: BLE001 - fail closed: rules that cannot be read are never as pinned
+            return _incomplete_result(
+                parity,
+                parity_reason,
+                [*incomplete_reasons, f"the project or rules file could not be read ({type(exc).__name__}: {exc})"],
+                notes,
+                stored_fill,
+            ) | {"progress": progress.record}
+    except (kicad_cli.KicadCliError, OSError, ValueError, RecursionError) as exc:
         return _incomplete_result(
             parity,
             parity_reason,
@@ -1736,7 +1792,17 @@ def _verify_board(
             "(or its baseline_path)"
         )
     else:
-        changed = sorted(key for key in current if current[key] != baseline.get(key))
+        try:
+            changed = sorted(key for key in current if not rule_loosening.same(baseline.get(key), current[key]))
+        except RecursionError:  # fail closed: a project nested too deep to compare
+            changed = []
+            incomplete_reasons.append("the pinned rules could not be compared: the project settings are nested too deep")
+        text_reasons, neutral = _rules_text(baseline, current, pcb_path)
+        incomplete_reasons.extend(text_reasons)
+        if neutral:  # issue 556: comments and blanks only, proven on the raw texts
+            changed = [key for key in changed if key not in ("dru_sha256", "dru_severity_clauses")]
+            notes.append("rules file text changed, no rule changed: only comment lines, blanks or line ends differ "
+                         "from the pinned .kicad_dru")
         if changed:
             incomplete_reasons.append(f"rules changed since pinning: {', '.join(changed)}")
         if "dru_sha256" in changed:

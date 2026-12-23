@@ -22,7 +22,7 @@ The only way to call a board routed or done. Contract (decided 2026-10-11):
   - run-to-run non-determinism is handled by three runs with union semantics: an error in any run is `FAIL`, and differing runs are reported as unstable;
   - a board with a stored zone fill also gets one DRC run without refill (the copper a plotter and KiCad's editor see): an error or open item only that run shows is listed with `stored_fill_only` and is `FAIL` (issue 480);
   - a board is never `PASS` unless a `.kicad_pro` of its own name is readable and states the clearance of its Default net class (`project_file_missing`); a missing `.kicad_dru` alone is normal;
-  - error level means severity `error` under the project's own severities, pinned by a rules baseline; any deviation from the baseline is `INCOMPLETE`;
+  - error level means severity `error` under the project's own severities, pinned by a rules baseline; any deviation from the baseline is `INCOMPLETE`, except a `.kicad_dru` edit proven to touch only comment lines, blanks or line ends, which gets the normal verdict and a note; a changed text variable the rules use is `INCOMPLETE` too (issues 550, 556);
   - there are no waivers.
 - **The netlist count guard** (build ticket 50) sits beside the annotation check, on the graded copy:
   - Why: KiCad leaves a sub-sheet it cannot read out of the design and `kicad-cli` still exits 0, so parity would compare the board with a truncated netlist (`complex_hierarchy`: 10 of 68 parts, and the gate passed).

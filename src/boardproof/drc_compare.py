@@ -23,7 +23,7 @@ SECTIONS = ("violations", "unconnected_items")
 
 def rules_digest(pcb_path: Path, report: dict) -> str | None:
     """sha256 over the rule settings verify_board pins (the .kicad_pro severities, exclusions, constraints and net
-    settings with netclasses and assignments, the normalised .kicad_dru text and the DRC's ignored checks), or None
+    settings with netclasses and assignments, the .kicad_dru bytes and the DRC's ignored checks), or None
     when they cannot be read. File paths are not in it, so a copy in another folder gives the same digest."""
     from boardproof import verify_board
 

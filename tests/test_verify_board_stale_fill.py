@@ -184,16 +184,16 @@ def test_issue56_a_board_that_cannot_be_compared_is_never_pass(tmp_path: Path, m
     def broken(_path):
         raise OSError("refill unavailable")
 
-    monkeypatch.setattr(gate, "_current_rules", lambda *_a: {"dru_sha256": "x"})
+    monkeypatch.setattr(gate, "_current_rules", lambda *_a: {"dru_sha256": None})
     result = gate.verify_board(
         pcb, parity="not_applicable", parity_reason="fixture", drc=_drc, refill=broken,
-        baseline={"dru_sha256": "x"},
+        baseline={"dru_sha256": None},
     )
     assert result["verdict"] == "INCOMPLETE"
     assert any("could not be compared" in r for r in result["incomplete_reasons"])
     good = gate.verify_board(
         pcb, parity="not_applicable", parity_reason="fixture", drc=_drc,
-        refill=gate.kicad_refill_in_place, baseline={"dru_sha256": "x"},
+        refill=gate.kicad_refill_in_place, baseline={"dru_sha256": None},
     )
     assert good["verdict"] == "PASS"
 

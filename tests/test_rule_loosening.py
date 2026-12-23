@@ -350,7 +350,7 @@ def _dru(old: str | None, new: str | None, **both) -> dict:
 
 def test_a_rule_commented_out_by_joining_lines_is_never_none_found():
     old, new = f"(version 1)\n#mains\n{HV}\n", f"(version 1)\n#mains {HV}\n"
-    assert rule_loosening._dru_sha(old) == rule_loosening._dru_sha(new)
+    assert rule_loosening._dru_sha(old) != rule_loosening._dru_sha(new)  # equal before issue 550
     result = _dru(old, new, net_settings={"classes": [{"name": "Default", "clearance": 0.2}]})
     assert result["status"] == "unproven"
     assert [c["subject"] for c in result["changes"]] == ["hv"]
@@ -480,7 +480,7 @@ def test_unreadable_current_files_in_verify_board_are_not_compared(tmp_path: Pat
     assert result["rule_loosening"]["status"] == "not_compared"
 
 
-def test_verify_board_notes_a_rules_loosening_the_digest_cannot_see(tmp_path: Path) -> None:
+def test_verify_board_lists_a_rule_commented_out_by_joining_lines(tmp_path: Path) -> None:
     board = _write_board_dir(tmp_path)
     (tmp_path / DRU).write_text(f"(version 1)\n#mains\n{HV}\n", encoding="utf-8")
     pinned = pin_baseline_file(board, drc=_FakeDrc(_report()))
@@ -488,9 +488,10 @@ def test_verify_board_notes_a_rules_loosening_the_digest_cannot_see(tmp_path: Pa
 
     result = verify_board(board, parity="required", baseline_path=pinned["baseline_path"], drc=_FakeDrc(_report()))
 
-    assert result["rule_changes"] is None  # the digest gap, its own ticket
+    assert result["verdict"] == "INCOMPLETE"  # the digest saw nothing before issue 550
+    assert result["rule_changes"]["loosened_rules"] == ["hv"]
     assert result["rule_loosening"]["status"] == "unproven"
-    assert any("rule setting possibly loosened since pinning: custom_rule hv" in n for n in result["notes"])
+    assert any("rules file change since pinning: rule hv: rule_removed" in n for n in result["notes"])
 
 
 def test_the_truncation_note_does_not_promise_the_ignored_checks():
@@ -759,7 +760,7 @@ def test_an_edit_of_the_stored_raw_keys_makes_the_baseline_file_edited(tmp_path:
     assert result["rule_loosening"]["status"] == "not_compared"
 
 
-def test_a_pin_without_a_raw_digest_still_grades_but_is_not_trusted(tmp_path: Path) -> None:
+def test_a_pin_without_a_raw_digest_is_not_trusted_and_never_passes(tmp_path: Path) -> None:
     board, pinned = _cr_pin(tmp_path, BROKEN, BROKEN)
     path = Path(pinned["baseline_path"])
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -768,7 +769,8 @@ def test_a_pin_without_a_raw_digest_still_grades_but_is_not_trusted(tmp_path: Pa
 
     result = verify_board(board, parity="required", baseline_path=str(path), drc=_FakeDrc(_report()))
 
-    assert result["verdict"] == "PASS"
+    assert result["verdict"] == "INCOMPLETE"
+    assert any("pin again" in r for r in result["incomplete_reasons"])
     assert result["rule_loosening"]["status"] == "unproven"
 
 
@@ -792,3 +794,49 @@ def test_the_pin_stores_the_text_variables(tmp_path: Path, now: dict | None, sta
     result = dru_diff.compare_custom_rules(str(board.with_suffix(".kicad_dru")), baseline_path=pinned["baseline_path"])
 
     assert result["status"] == status
+
+
+@pytest.mark.parametrize(
+    "area, before, after",
+    [
+        ("constraints", {"min_clearance": 1}, {"min_clearance": True}),
+        ("constraints", {"unknown_key": 0}, {"unknown_key": False}),
+        ("rule_severities", {"clearance": 1}, {"clearance": True}),
+        ("net_settings", {"classes": [{"name": "HV", "clearance": 1}]}, {"classes": [{"name": "HV", "clearance": True}]}),
+        ("net_settings", {"classes": [{"name": "HV", "priority": 1}]}, {"classes": [{"name": "HV", "priority": True}]}),
+        ("net_settings", {"classes": [{"name": 1}]}, {"classes": [{"name": True}]}),
+        ("net_settings", {"netclass_assignments": {"N": 1}}, {"netclass_assignments": {"N": True}}),
+        ("net_settings", {"netclass_patterns": [{"pattern": "N", "netclass": 1}]},
+         {"netclass_patterns": [{"pattern": "N", "netclass": True}]}),
+        ("net_settings", {"other": 1}, {"other": True}),
+        ("net_settings", {"classes": [{"name": "HV", "priority": 2**32 + 5}]},
+         {"classes": [{"name": "HV", "priority": 2.0**32 + 5}]}),
+    ],
+)
+def test_an_equal_number_kicad_reads_differently_is_never_none_found(area: str, before: dict, after: dict) -> None:
+    empty = {"constraints": {}, "net_settings": {}, "rule_severities": {}, "drc_exclusions": [], "ignored_checks": [],
+             "dru_sha256": None}
+    old = {**empty, area: before}
+
+    assert rule_loosening.diff(old, {**empty, area: before}, None, current_variables={})["status"] == "none_found"
+    assert rule_loosening.diff(old, {**empty, area: after}, None, current_variables={})["status"] == "unproven"
+
+
+def test_a_pattern_whose_class_became_a_boolean_is_named():
+    empty = {"constraints": {}, "rule_severities": {}, "drc_exclusions": [], "ignored_checks": [], "dru_sha256": None}
+    before, after = ({**empty, "net_settings": {"netclass_patterns": [{"pattern": "N", "netclass": v}]}} for v in (1, True))
+
+    result = rule_loosening.diff(before, after, None, current_variables={})
+
+    assert [c["subject"] for c in result["changes"]] == ["N"]
+
+
+@pytest.mark.parametrize(
+    "a, b, equal",
+    [(1, 1.0, True), (0, -0.0, True), (2**31 - 1, 2.0**31 - 1, True), (-(2**31) + 1, -(2.0**31) + 1, True),
+     (2**31, 2.0**31, False), (-(2**31), -(2.0**31), False), (2**40, 2**40, True), (1, True, False), (0, False, False),
+     (1, "1", False), (None, 0, False), ([1], [1, 2], False), ({"a": 1}, {"a": 1, "b": 1}, False), ([], {}, False)],
+)
+def test_same_holds_only_for_one_type_or_a_number_in_kicads_integer_range(a: object, b: object, equal: bool) -> None:
+    assert rule_loosening.same(a, b) is equal
+    assert rule_loosening.same(b, a) is equal
