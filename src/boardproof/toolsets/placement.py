@@ -20,7 +20,8 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import output_detail, placement_anchor, raw_geometry, reference_text_placement, write_layer
+from boardproof import output_detail, placement_anchor, raw_geometry, reference_text_placement, rule_files, write_layer
+from boardproof.testpoint_placement import CHECK_SENTENCE as TESTPOINT_CHECK_SENTENCE
 from boardproof.group_edit import CREATE_GROUP_SENTENCE, MOVE_GROUP_SENTENCE
 from boardproof.group_lock import GROUP_LOCK_SENTENCE
 from boardproof.krt_decoupling_placement import SENTENCE as DECOUPLING_PLACEMENT_SENTENCE
@@ -1587,6 +1588,16 @@ def build(mcp: MCPServer) -> list[str]:
 
         return _named_revision(reference_text_placement.confirm_reference_text_placement(pcb_path, revision_token), pcb_path)
 
+    def propose_testpoint_placement(pcb_path: str, testpoints: list[str] | None = None, nets: list[str] | None = None, output_dir: str | None = None) -> dict:
+        from boardproof import testpoint_placement
+
+        return testpoint_placement.propose_testpoint_placement(pcb_path, testpoints, nets, output_dir)
+
+    def confirm_testpoint_placement(pcb_path: str, revision_token: str) -> dict:
+        from boardproof import testpoint_placement
+
+        return _named_revision(testpoint_placement.confirm_testpoint_placement(pcb_path, revision_token), pcb_path)
+
     def propose_create_group(pcb_path: str, name: str, members: list[str], output_dir: str | None = None) -> dict:
         from boardproof import group_edit
 
@@ -2447,6 +2458,33 @@ def build(mcp: MCPServer) -> list[str]:
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
     )
     mcp.add_tool(
+        propose_testpoint_placement,
+        name="propose_testpoint_placement",
+        description=(
+            "Dry run: move test points onto copper their nets already have: a spot on the net's tracks or stored zone fill, on the "
+            "side the test point is on (it is never flipped). Give testpoints (references), or nets (every test point on them), or neither (every "
+            "test point: reference TP<digit> or a library id naming TestPoint). A spot keeps the board's own clearances "
+            "(net class, custom rules, board minimums, holes, board edge) from other copper and from vias and pads of its own net, stays out of rule areas and out "
+            "of other courtyards; pour of other nets does not block, the refill moves it back. Its present position does not matter. With no "
+            "spot on its side but fill of its net on another layer, it gets a through via beside the pad and a short track. Lists moves (from, to, "
+            "via, track), already_on_net_copper (left alone), without_room with the reason, refused (locked, grouped, no net, not exactly one plain pad, own rule area) and "
+            "not_measured. Use it after routing and a zone refill: it reads the stored fill. Writes nothing; returns a "
+            "revision_token for confirm_testpoint_placement when something moves. " + rule_files.SENTENCE
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        confirm_testpoint_placement,
+        name="confirm_testpoint_placement",
+        description=(
+            "Apply a propose_testpoint_placement proposal: writes a NEW board revision (output_pcb) with the test points moved and their vias and "
+            "tracks added; the original is untouched. " + TESTPOINT_CHECK_SENTENCE + " The answer lists placed, without_room, the change of each zone's "
+            "fill area and the unconnected items left per net. The revision_token is single use and is refused if the board changed since the "
+            "proposal. Only a verify_board PASS is a verdict on a board. " + rule_files.SENTENCE + " " + write_layer.LOCK_SENTENCE
+        ),
+        annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+    )
+    mcp.add_tool(
         move_reference_designators_to_layer,
         name="move_reference_designators_to_layer",
         description=("Move a batch of footprints' reference-designator silkscreen TEXT to a different layer (e.g. F.Fab) in one call -- does not change which side the footprint itself is mounted on." + " " + write_layer.LOCK_SENTENCE),
@@ -2552,6 +2590,8 @@ def build(mcp: MCPServer) -> list[str]:
         "confirm_create_group",
         "propose_reference_text_placement",
         "confirm_reference_text_placement",
+        "propose_testpoint_placement",
+        "confirm_testpoint_placement",
         "move_reference_designators_to_layer",
         "align_footprints",
         "distribute_footprints",

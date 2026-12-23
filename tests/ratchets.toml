@@ -497,6 +497,22 @@ count = 1
 path = "cross-checked"
 note = "raw_geometry.Arc.end, fed to arc_extent; not a kicad_tools property."
 
+[[convenience_read]]
+file = "testpoint_placement.py"
+function = "_ring"
+kind = "start"
+count = 1
+path = "cross-checked"
+note = "Issue 522: raw_geometry.Arc.start, the raw (start ...) token of a contour arc (rule area or courtyard polygon), fed to arc_points; not a kicad_tools property."
+
+[[convenience_read]]
+file = "testpoint_placement.py"
+function = "_ring"
+kind = "end"
+count = 1
+path = "cross-checked"
+note = "Issue 522: raw_geometry.Arc.end, the raw (end ...) token of a contour arc (rule area or courtyard polygon), fed to arc_points; not a kicad_tools property."
+
 # --------------------------------------------------------------------------------------------
 # High-level saves: <x>.save(...), <x>.write(...) on anything but a file or buffer handle,
 # save_project, and kicad_tools' CLI writers run_set_footprint / run_fix_annotation. Decision 1:

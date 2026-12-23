@@ -288,3 +288,11 @@ def test_the_flagged_via_is_also_a_kicad_drc_clearance_finding(kicad_demo) -> No
             theirs |= found - {ua}
     assert ub in ours and ub in theirs, (cc.check_changed_copper(pcb, uuids=[ua])["violations"], sorted({v.get("type") for v in report["violations"]}), [v for v in report["violations"] if ub in str(v)])
     assert theirs <= ours  # every foreign item KiCad flags against the via is flagged here too
+
+
+def test_a_drill_with_only_an_offset_is_no_hole() -> None:
+    from kicad_tools.sexp import parse_string
+
+    assert cc._drill(parse_string('(pad "1" smd rect (at 0 0) (size 1 1) (drill (offset 0.2 0)))'), (0.0, 0.0), 0.0) is None
+    core, radius = cc._drill(parse_string('(pad "1" thru_hole oval (at 0 0) (size 2 1) (drill oval 1.2 0.6 (offset 0.2 0)))'), (0.0, 0.0), 0.0)
+    assert radius == 0.3 and core.length == pytest.approx(0.6)

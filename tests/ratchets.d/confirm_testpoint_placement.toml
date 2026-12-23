@@ -1,0 +1,6 @@
+[writing_tool.confirm_testpoint_placement]
+self_check = "reload-verify"
+proof = [
+    "tests/test_testpoint_placement.py::test_a_write_that_is_not_the_plan_is_refused",
+]
+note = "Issue 522; the copy is refilled by kicad-cli as the baseline, the test points are moved and their vias and tracks added through the write layer and refilled; the reload must give each position, via and track exactly from its raw tokens and every other node but zone fill unchanged, each moved test point must still fit, with no new error-level DRC finding, each formerly isolated test point lowering its net's unconnected count by one, and no unconnected item naming a moved test point."

@@ -127,7 +127,7 @@ def _drill(node: Any, at: tuple[float, float], angle: float) -> tuple[Any, float
     drill = node.find("drill")
     if drill is None:
         return None
-    vals = [v for v in drill.values if not (isinstance(v, str) and v == "oval")]
+    vals = [c.value for c in drill.children if c.is_atom and c.value != "oval"]  # not the (offset ..): an SMD pad can carry that alone
     sizes = [raw_geometry.num(v, "(drill)") for v in vals[:2]]
     if not sizes or sizes[0] <= 0:
         return None
@@ -299,10 +299,84 @@ def _confirm_uuids(result: Any) -> list[str]:
     return found
 
 
+class PairClearances:
+    """The clearance KiCad requires between two items, from the board's own project and custom rules (the order is
+    in the module docstring). Raises when the project cannot be read; what stays unresolved is appended to
+    ``incomplete``. Shared with ``testpoint_placement`` (issue 522)."""
+
+    def __init__(self, src: Path, incomplete: list[str]) -> None:
+        from boardproof import board_rules
+
+        self.data = board_rules._read_project(src.with_suffix(".kicad_pro"))
+        self.board_min = board_rules._constraint_before(self.data, "min_clearance")[0] or 0.0
+        self.hole_min = board_rules._constraint_before(self.data, "min_hole_clearance")[0] or 0.0
+        self.incomplete = incomplete
+        rules: list[dru.Rule] = []
+        dru_path = src.with_suffix(dru.DRU_SUFFIX)
+        if dru_path.is_file():
+            try:
+                rules, _version, problems = dru.parse(dru_path.read_text(encoding="utf-8"))
+            except Exception as exc:  # noqa: BLE001
+                rules, problems = [], [str(exc)]
+            if problems:
+                incomplete.append(f"the custom rules file is not readable as KiCad loads it: {problems}")
+        self.rules = rules
+        self.copper_rules = [(r, r.clearance()) for r in rules if r.clearance() is not None and r.clearance().min_mm is not None]
+        self.hole_rules = [(r, c) for r in rules for c in r.constraints if c.kind == "hole_clearance" and c.min_mm is not None]
+        self._ctx: dict[str, Any] = {}
+
+    def ctx(self, net: str) -> Any:
+        from boardproof import board_rules
+
+        if net not in self._ctx:
+            try:
+                chain = tuple(board_rules._netclass_chain(self.data, net))
+                value = board_rules._net_value(self.data, net, "clearance")[0]
+                self._ctx[net] = (dru.NetCtx(net, chain), value)
+            except Exception as exc:  # noqa: BLE001 - an unresolved class is no clearance at all
+                self._ctx[net] = (None, None)
+                self.incomplete.append(f"net {net!r}: net class not resolved: {exc}")
+        return self._ctx[net]
+
+    def candidates(self, a: _Item, b: _Item, hole: bool) -> tuple[list[tuple[float, str]], bool] | None:
+        """(clearance, source) candidates, and whether a custom rule may apply; None: unresolved."""
+        (ca, va), (cb, vb) = self.ctx(a.net), self.ctx(b.net)
+        if ca is None or cb is None:
+            return None
+        floor = self.hole_min if hole else self.board_min
+        # drc_engine.cpp: a pad's or footprint's own clearance (the larger of the two items') is returned before
+        # any custom rule or net class is read; it can lower the class value, never below the board minimum
+        override = max((v for v in (a.local_clearance, b.local_clearance) if v), default=0.0)
+        if override > 0:
+            return [(max(override, floor), "local clearance override" if override >= floor else
+                     ("board min_hole_clearance" if hole else "board min_clearance"))], False
+        if hole:
+            base = [(self.hole_min, "board min_hole_clearance")]
+            pool = self.hole_rules
+        else:
+            cls = max(v for v in (va, vb, 0.0) if v is not None)
+            base = [(max(cls, self.board_min), "net class clearance" if cls >= self.board_min else "board min_clearance")]
+            pool = self.copper_rules
+        ruled = False
+        for rule, constraint in pool:  # file order: a later rule that holds overrides the ones before (drc_engine.cpp)
+            hit = None if rule.layer else dru.matches(rule.condition, ca, cb)
+            if hit is False:
+                continue
+            value = (max(constraint.min_mm, floor), f"custom rule {rule.name!r}")
+            base = [value] if hit is True else [*base, value]
+            ruled = True
+        return base, ruled
+
+    def reach(self, items: Any) -> float:
+        """The largest clearance any pair of ``items`` can need."""
+        items = list(items)
+        return max([self.board_min, self.hole_min] + [c.min_mm for _r, c in self.copper_rules + self.hole_rules]
+                   + [v for v in (self.ctx(it.net)[1] for it in items) if v is not None]
+                   + [it.local_clearance for it in items if it.local_clearance is not None])
+
+
 def check_changed_copper(pcb_path: str | Path, uuids: list[str] | None = None, confirm_result: dict | None = None) -> dict:
     from shapely import STRtree
-
-    from boardproof import board_rules
 
     src = Path(pcb_path)
     if not src.is_file():
@@ -343,69 +417,10 @@ def check_changed_copper(pcb_path: str | Path, uuids: list[str] | None = None, c
     changed = list(dict.fromkeys(changed))
 
     try:
-        data = board_rules._read_project(src.with_suffix(".kicad_pro"))
-        board_min = board_rules._constraint_before(data, "min_clearance")[0] or 0.0
-        hole_min = board_rules._constraint_before(data, "min_hole_clearance")[0] or 0.0
+        clearances = PairClearances(src, incomplete)
     except Exception as exc:  # noqa: BLE001
         return _error(f"could not read the project's rules: {exc}")
-
-    rules: list[dru.Rule] = []
-    dru_path = src.with_suffix(dru.DRU_SUFFIX)
-    if dru_path.is_file():
-        try:
-            rules, _version, problems = dru.parse(dru_path.read_text(encoding="utf-8"))
-        except Exception as exc:  # noqa: BLE001
-            rules, problems = [], [str(exc)]
-        if problems:
-            incomplete.append(f"the custom rules file is not readable as KiCad loads it: {problems}")
-    copper_rules = [(r, r.clearance()) for r in rules if r.clearance() is not None and r.clearance().min_mm is not None]
-    hole_rules = [(r, c) for r in rules for c in r.constraints if c.kind == "hole_clearance" and c.min_mm is not None]
-
-    ctx_cache: dict[str, Any] = {}
-
-    def ctx(net: str) -> Any:
-        if net not in ctx_cache:
-            try:
-                chain = tuple(board_rules._netclass_chain(data, net))
-                value = board_rules._net_value(data, net, "clearance")[0]
-                ctx_cache[net] = (dru.NetCtx(net, chain), value)
-            except Exception as exc:  # noqa: BLE001 - an unresolved class is no clearance at all
-                ctx_cache[net] = (None, None)
-                incomplete.append(f"net {net!r}: net class not resolved: {exc}")
-        return ctx_cache[net]
-
-    def candidates(a: _Item, b: _Item, hole: bool) -> tuple[list[tuple[float, str]], bool] | None:
-        """(clearance, source) candidates, and whether a custom rule may apply; None: unresolved."""
-        (ca, va), (cb, vb) = ctx(a.net), ctx(b.net)
-        if ca is None or cb is None:
-            return None
-        floor = hole_min if hole else board_min
-        # drc_engine.cpp: a pad's or footprint's own clearance (the larger of the two items') is returned before
-        # any custom rule or net class is read; it can lower the class value, never below the board minimum
-        override = max((v for v in (a.local_clearance, b.local_clearance) if v), default=0.0)
-        if override > 0:
-            return [(max(override, floor), "local clearance override" if override >= floor else
-                     ("board min_hole_clearance" if hole else "board min_clearance"))], False
-        if hole:
-            base = [(hole_min, "board min_hole_clearance")]
-            pool = hole_rules
-        else:
-            cls = max(v for v in (va, vb, 0.0) if v is not None)
-            base = [(max(cls, board_min), "net class clearance" if cls >= board_min else "board min_clearance")]
-            pool = copper_rules
-        ruled = False
-        for rule, constraint in pool:  # file order: a later rule that holds overrides the ones before (drc_engine.cpp)
-            hit = None if rule.layer else dru.matches(rule.condition, ca, cb)
-            if hit is False:
-                continue
-            value = (max(constraint.min_mm, floor), f"custom rule {rule.name!r}")
-            base = [value] if hit is True else [*base, value]
-            ruled = True
-        return base, ruled
-
-    reach = max([board_min, hole_min] + [c.min_mm for _r, c in copper_rules + hole_rules]
-                + [v for v in (ctx(it.net)[1] for it in items.values()) if v is not None]
-                + [it.local_clearance for it in items.values() if it.local_clearance is not None])
+    candidates, reach = clearances.candidates, clearances.reach(items.values())
     max_r = max([r for it in items.values() for _l, _c, r in it.shapes] + [r for it in items.values() for _l, _c, r in it.holes] + [0.0])
 
     per_layer: dict[str, list[tuple[Any, _Item, float]]] = {}
