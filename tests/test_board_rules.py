@@ -23,6 +23,7 @@ from boardproof import write_layer
 from boardproof import board_rules
 from boardproof.kicad_cli import run_drc
 from tests._fixture_copy import copy_fixture
+from tests._self_check_helpers import corrupt_writes, sexp_edit
 
 FIXTURES = Path(__file__).parent / "fixtures"
 GOLDEN_DIR = FIXTURES / "golden_attiny1616_board"
@@ -406,6 +407,54 @@ def test_readback_mismatch_is_a_critical_failure_and_leaves_nothing(board: Path,
     assert "CRITICAL" in failed["reason"]
     assert not out.exists()
     assert _stray(tmp_path) == []
+
+
+def test_a_rule_the_update_loses_before_the_write_is_caught_by_the_readback(
+    board: Path, tmp_path: Path, monkeypatch
+) -> None:
+    """The file equals what was meant to be written, but that already lacks the request: only the comparison
+    with the requested rules sees it (issue 596)."""
+    out = tmp_path / "rev"
+    proposal = board_rules.propose_board_rules(board, min_clearance=0.3, output_dir=out)
+    real = board_rules._apply_request
+
+    def losing(data, wanted, classes):
+        updated = real(data, wanted, classes)
+        updated["board"]["design_settings"]["rules"]["min_clearance"] = 0.0
+        return updated
+
+    with monkeypatch.context() as patch:
+        patch.setattr(board_rules, "_apply_request", losing)
+        failed = board_rules.confirm_board_rules(
+            board, proposal["revision_token"], parity="required", drc=_fake_drc()
+        )
+    assert failed["status"] == "error", failed
+    assert "does not carry the requested rules" in failed["reason"]
+    assert not out.exists() and _stray(tmp_path) == []
+    again = board_rules.confirm_board_rules(board, proposal["revision_token"], parity="required", drc=_fake_drc())
+    assert again["readback"]["constraints"] == {"min_clearance": 0.3}, again
+
+
+def test_a_board_that_changed_in_the_copy_is_caught(board: Path, tmp_path: Path, monkeypatch) -> None:
+    """The tool writes only the project; a copied board that is not the source's is refused (issue 596)."""
+    out = tmp_path / "rev"
+    proposal = board_rules.propose_board_rules(board, min_clearance=0.3, output_dir=out)
+
+    def drop_a_track(root):
+        root.remove(next(c for c in root.children if c.name == "segment"))
+
+    copies = corrupt_writes(
+        monkeypatch, board_rules.checkpoint, "copy_project", lambda tmp: sexp_edit(drop_a_track)(tmp / GOLDEN_NAME),
+        path_of=lambda args, _kwargs: Path(args[1]),
+    )
+    failed = board_rules.confirm_board_rules(board, proposal["revision_token"], parity="required", drc=_fake_drc())
+    assert len(copies.hits) == 1
+    assert failed["status"] == "error", failed
+    assert "the board file changed during the copy" in failed["reason"]
+    assert not out.exists() and _stray(tmp_path) == []
+    copies.disarm()
+    again = board_rules.confirm_board_rules(board, proposal["revision_token"], parity="required", drc=_fake_drc())
+    assert (out / GOLDEN_NAME).read_bytes() == board.read_bytes(), again
 
 
 def test_kicad_cli_missing_after_write_reports_incomplete_with_the_revision(board: Path, tmp_path: Path) -> None:

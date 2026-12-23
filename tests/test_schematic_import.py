@@ -26,6 +26,7 @@ from boardproof import write_layer
 from boardproof.raw_geometry import net_name
 from tests import _kicad_faults as faults
 from tests._fixture_copy import copy_fixture
+from tests._self_check_helpers import corrupt_pcb_saves, in_revision_tmp
 
 REPO = Path(__file__).resolve().parents[1]
 RUNG1 = REPO / "evals" / "rung1"
@@ -799,6 +800,45 @@ def test_reimport_contract_with_a_real_changed_schematic(pcb: Path, tmp_path: Pa
     for ref, was in before.items():  # existing lib id and position never change; orphans stay
         assert after[ref]["name"] == was["name"] and after[ref]["at"] == was["at"]
     assert "R3" in after and after["C1"]["name"] == before["C1"]["name"]
+
+
+def _declare_a_foreign_net(root) -> None:
+    root.append(SExp.list("net", 990, write_layer.string("GHOST")))
+
+
+def _drop_the_empty_net(root) -> None:
+    root.remove(next(c for c in root.children if c.name == "net" and c.values[0] == 0))
+
+
+def _add_an_outline_line(root) -> None:
+    root.append(next(c for c in root.children if c.name == "gr_line"))
+
+
+def _drop_an_outline_line(root) -> None:
+    root.remove(next(c for c in root.children if c.name == "gr_line"))
+
+
+def test_board_content_the_import_did_not_plan_is_caught_after_reload(pcb: Path, tmp_path: Path, monkeypatch) -> None:
+    """Every pad is right in each of these files; only the net names and the top-level counts are not (issue 596).
+    A second import, because only there the net table can become shorter than it was. A refusal keeps the
+    token, so one proposal serves all four and the positive control."""
+    first = _first_revision(pcb, tmp_path)
+    _edit_sch(first, _swap_labels("UPDI", "LED_CTL"))
+    pcb = first / pcb.name
+    proposal = si.propose_schematic_import(pcb, output_dir=tmp_path / "again")
+    for corrupt, named in (
+        (_declare_a_foreign_net, "net names on the board differ from the kicad-cli netlist"),
+        (_drop_the_empty_net, "net table shrank during import"),
+        (_add_an_outline_line, "top-level 'gr_line' count is"),
+        (_drop_an_outline_line, "top-level 'gr_line' count is"),
+    ):
+        with monkeypatch.context() as patch:
+            saves = corrupt_pcb_saves(patch, corrupt, when=in_revision_tmp(tmp_path / "again"))
+            failed = si.confirm_schematic_import(pcb, proposal["revision_token"])
+        assert len(saves.hits) == 1
+        assert failed["status"] == "error" and named in failed["reason"], failed
+        assert not (tmp_path / "again").exists()
+    assert si.confirm_schematic_import(pcb, proposal["revision_token"])["status"] == "imported"
 
 
 def test_renet_on_a_board_with_copper_on_the_nets_is_blocked(pcb: Path, tmp_path: Path) -> None:

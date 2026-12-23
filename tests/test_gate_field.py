@@ -642,6 +642,23 @@ def test_project_over_the_size_cap_is_never_shown_fresh(
     assert "project too large to fingerprint: verdict cannot be shown fresh" in field["fingerprint_note"]
 
 
+def test_a_project_too_large_from_the_start_never_shows_its_pass_as_fresh(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without a fingerprint at the verdict and none now, the two are equal (None): that is no proof (issue 596)."""
+    from boardproof import gate_state
+
+    monkeypatch.setattr(gate_state, "_MAX_COPY_BYTES", 10)
+    state = gate_state.GateState()
+    state.record_verdict(project, "PASS", state.begin_grading(project))
+    faults.drift(project.with_suffix(".kicad_dru"))
+    field = state.gate_field(project)
+
+    assert field["verdict"] == "PASS" and field["project_sha"] is None
+    assert field["board_sha"] == field["verdict_board_sha"] is not None  # the board itself did not change
+    assert field["stale"] is True
+
+
 def test_project_over_the_file_count_cap_is_never_shown_fresh(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

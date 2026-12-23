@@ -201,6 +201,7 @@ def test_a_board_that_contradicts_its_schematic_fails(base: Path, tmp_path: Path
     unlisted = [r for r in result["incomplete_reasons"] if "KiCad does not list them: R1.1 is on no net" in r]
     assert result["incomplete_reasons"] == unlisted and len(unlisted) == ("duplicate_footprints" in kinds)
     assert {v["severity"] for v in result["violations"]} == {"warning"}  # KiCad's own grade stays visible
+    assert result["unstable"] is False  # each of the three runs asks for parity, the saving refill too (issue 596)
 
 
 def test_an_empty_board_fails(tmp_path: Path) -> None:
@@ -212,6 +213,7 @@ def test_an_empty_board_fails(tmp_path: Path) -> None:
 
     assert result["verdict"] == "FAIL"
     assert _kinds(result, "violations") == {"missing_footprint": 13}
+    assert result["unstable"] is False  # no stored fill here: the run that saves is another one than above (issue 596)
 
 
 # --- what KiCad does not report is not a PASS ----------------------------------------------

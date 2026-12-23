@@ -474,6 +474,30 @@ def test_sub_sheets_are_copied_so_parity_sees_the_whole_design(tmp_path: Path) -
     assert "power.kicad_sch" in seen[0]
 
 
+def test_a_project_over_the_copy_limit_is_incomplete_and_nothing_is_graded(monkeypatch) -> None:
+    """The gate grades copies of the whole project directory; one byte over the limit it makes none (issue 596)."""
+    from boardproof import verify_board as gate
+
+    baseline = snapshot_rules(GOLDEN_PCB, drc=_FakeDrc(_report()))
+    size = gate._directory_size(GOLDEN_PCB.parent)
+    graded: list[Path] = []
+
+    def drc(copy, **_flags) -> dict:
+        graded.append(copy)
+        return _report()
+
+    monkeypatch.setattr(gate, "_MAX_COPY_BYTES", size)
+    assert verify_board(GOLDEN_PCB, parity="required", baseline=baseline, drc=drc)["verdict"] == "PASS"
+    assert graded
+    graded.clear()
+    monkeypatch.setattr(gate, "_MAX_COPY_BYTES", size - 1)
+    result = verify_board(GOLDEN_PCB, parity="required", baseline=baseline, drc=drc)
+
+    assert result["verdict"] == "INCOMPLETE"
+    assert any("too large to copy for grading" in reason for reason in result["incomplete_reasons"])
+    assert graded == []
+
+
 def test_errors_seen_before_a_later_run_crashes_are_still_reported_as_fail() -> None:
     class _CrashOnSecondRun:
         def __init__(self) -> None:
