@@ -48,6 +48,17 @@ def test_a_hit_equals_a_real_export_but_for_the_date(tmp_path, fresh_memo):
     assert str(second).replace("\\", "\\\\") in hit
 
 
+def test_a_hit_is_not_seen_by_a_spy_on_the_codes_own_text_writes(tmp_path, fresh_memo, monkeypatch):
+    """With the real call kicad-cli writes the netlist, so a test that records ``Path.write_text`` must not
+    see a hit either, or it fails or passes by what ran before it in the same worker (issue 583)."""
+    kicad_cli.export_netlist(_copy(tmp_path / "a"), tmp_path / "a.net")
+    second, seen, real = _copy(tmp_path / "b"), [], Path.write_text
+    monkeypatch.setattr(Path, "write_text", lambda self, *a, **k: (seen.append(self), real(self, *a, **k))[1])
+    kicad_cli.export_netlist(second, tmp_path / "b.net")
+    assert fresh_memo["hits"] == 1 and (tmp_path / "b.net").is_file()
+    assert seen == []
+
+
 def test_schematic_import_export_hits_too(tmp_path, fresh_memo):
     si._kicad_cli_export(_copy(tmp_path / "a"), tmp_path / "a.net")
     si._kicad_cli_export(_copy(tmp_path / "b"), tmp_path / "b.net")

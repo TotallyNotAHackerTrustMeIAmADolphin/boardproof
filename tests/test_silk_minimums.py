@@ -52,6 +52,10 @@ _BOARD_TEXTS = [
 ]
 
 
+def _text_uuid(index: int) -> str:
+    return f"00000000-0000-4000-8000-0000000000{index:02d}"
+
+
 def _build(dest: Path, with_dru: bool = False) -> Path:
     from kicad_tools.schema import PCB
     from kicad_tools.sexp import SExp
@@ -63,7 +67,7 @@ def _build(dest: Path, with_dru: bool = False) -> Path:
         node = SExp.list("gr_text", text)
         node.append(SExp.list("at", x, 20, 0))
         node.append(SExp.list("layer", layer))
-        node.append(SExp.list("uuid", f"00000000-0000-4000-8000-0000000000{i:02d}"))
+        node.append(SExp.list("uuid", _text_uuid(i)))
         eff = SExp.list("effects", SExp.list("font", SExp.list("size", h, w), SExp.list("thickness", t)))
         if mirror:
             eff.append(SExp.list("justify", "left", "mirror"))
@@ -345,16 +349,16 @@ def test_real_kicad_cli_no_text_violation_after_and_violations_before(tmp_path: 
 
     pcb = _build(tmp_path / "proj", with_dru=True)
 
+    names = {_text_uuid(i): t[0] for i, t in enumerate(_BOARD_TEXTS)}
+
     def text_violations(path: Path) -> set[tuple[str, str]]:
-        report = run_drc(path)
-        found = set()
-        for v in report["violations"]:
-            if v["type"] in ("text_height", "text_thickness"):
-                for item in v["items"]:
-                    for name in (t[0] for t in _BOARD_TEXTS):
-                        if f'"{name}"' in item["description"]:
-                            found.add((v["type"], name))
-        return found
+        # By uuid, not by description: KiCad 10.0.9 puts the text in single quotes, not double ones
+        # (issue 583). An item that is no board text counts under its description.
+        return {
+            (v["type"], names.get(item["uuid"], item["description"]))
+            for v in run_drc(path)["violations"] if v["type"] in ("text_height", "text_thickness")
+            for item in v["items"]
+        }
 
     before = text_violations(pcb)
     assert ("text_height", "SMALL-TOP") in before

@@ -400,6 +400,8 @@ def test_every_wanted_finding_shows_up_in_one_call(tmp_path: Path, monkeypatch) 
     assert by["bundle_spacing"] == {"uneven_pitch": 1} and by["stubs"]["t_end"] == 1 and by["jogs"]["jog"] == 1
     assert by["mini_diagonals"] == {"mini_diagonal": 1} and by["width_changes"] == {"width_change": 1} and by["part_rows"] == {"row_off_line": 1}
     assert out["findings_count"] == sum(v["count"] for v in out["checks"].values())
+    # pcb_run_drc is one check: a reader sent there is told what counts (issue 583)
+    assert out["checks"]["free_ends"]["full_list"] == "pcb_run_drc (one check; only a verify_board PASS counts)"
 
 
 def test_an_even_bundle_is_no_finding(tmp_path: Path) -> None:

@@ -271,11 +271,11 @@ def free_ends(pcb: Path, root: Any) -> dict:
 
 # --- the summary ---
 
-# check -> (tool with the full list, the tool's list name, kind when its items carry none, worst-first figure)
+# check -> (tool with the full list, as text for full_list, the tool's list name, kind when its items carry none, worst-first figure)
 _FULL: dict[str, tuple[str, str, str, str]] = {
     "bundle_spacing": ("report_track_bundles", "bundles", "uneven_pitch", "pitch_spread_mm"),
     "stubs": ("find_redundant_copper", "findings", "", ""),
-    "free_ends": ("pcb_run_drc", "findings", "", ""),
+    "free_ends": ("pcb_run_drc (one check; only a verify_board PASS counts)", "findings", "", ""),
     "jogs": ("find_track_jogs", "findings", "", ""),
     "mini_diagonals": ("report_board_tidiness", "findings", "", ""),
     "detours": ("find_track_detours", "detours", "detour", "excess_mm"),

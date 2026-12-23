@@ -136,7 +136,10 @@ def _lookup(key: str | None, sch_path: Path, out_path: Path) -> bool:
     text = _cache[key]
     for marker, form in _path_forms(sch_path).items():
         text = text.replace(marker, form)
-    Path(out_path).write_text(text, encoding="utf-8")
+    # not Path.write_text: a test's spy on it must see the code's own writes only, as with the real
+    # call, where kicad-cli writes the file (issue 583)
+    with open(out_path, "w", encoding="utf-8") as out:
+        out.write(text)
     stats["hits"] += 1
     return True
 

@@ -19,6 +19,7 @@ of the file is serialised by kicad_tools. Never by hand (CLAUDE.md hard rule 1).
 from __future__ import annotations
 
 import importlib.util
+import shutil
 from pathlib import Path
 
 import pytest
@@ -37,6 +38,7 @@ def _no_stored_fill_check(monkeypatch):
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNG1_INPUT = ROOT / "evals" / "rung1" / "layout_run" / "07_poured"
+FIXTURES = ROOT / "tests" / "fixtures"
 LF = chr(10)
 
 
@@ -99,20 +101,44 @@ def _guard_reasons(result: dict) -> list[str]:
 # --- reproduction, end to end on the real kicad-cli ----------------------------------------
 
 
-def test_a_dropped_sub_sheet_no_longer_passes_the_real_gate(kicad_demo) -> None:
-    """Reproduction (ticket 50 step 1). Before the guard, this board with real DRC, real
-    parity and a pinned baseline was a PASS: kicad-cli's netlist held 10 of 68 components and
-    parity reported only 58 ``extra_footprint`` warnings."""
-    project = kicad_demo("complex_hierarchy")
-    pcb = project / "complex_hierarchy.kicad_pcb"
-    _break_first_value(project / "ampli_ht.kicad_sch")
-    baseline = snapshot_rules(pcb)
+def _hierarchical_pass_board(tmp_path: Path) -> Path:
+    """The board of ``tests/fixtures/verify_pass_base`` (three parts, a real PASS) with a root
+    sheet whose one sub-sheet, ``led.kicad_sch``, places those parts. Built from the repository's
+    own fixtures through the project's tools, so no KiCad release can change it (issue 583)."""
+    from boardproof import sheet_authoring
+    from boardproof.toolsets.project import _project_create
 
+    project = tmp_path / "hierarchy"
+    copy_fixture(FIXTURES / "verify_pass_base", project)
+    created = _project_create(str(tmp_path / "new"), "verify_pass_base")
+    root = Path(shutil.copy(created["schematic_path"], project))
+    shutil.copy(FIXTURES / "simple_led.kicad_sch", project / "led.kicad_sch")
+    pins = [{"name": "LED_ANODE", "direction": "output"}]
+    added = sheet_authoring.add_sheet_symbols(
+        str(root), [{"file": "led.kicad_sch", "name": "LED", "x": 101.6, "y": 50.8, "pins": pins}]
+    )
+    assert added["status"] == "ok", added
+    return project / "verify_pass_base.kicad_pcb"
+
+
+def test_a_dropped_sub_sheet_no_longer_passes_the_real_gate(tmp_path: Path) -> None:
+    """Reproduction (ticket 50 step 1), with real DRC, real parity and a pinned baseline. The
+    healthy board is a PASS; with its sub-sheet dropped, kicad-cli's netlist is empty and parity
+    reports only ``extra_footprint`` warnings, so before the guard that was a PASS too. The
+    board is the repository's own: the ``complex_hierarchy`` demo this test used until issue 583
+    has an error-level ``silk_overlap`` since KiCad 10.0.8 and is a FAIL with or without the fault."""
+    pcb = _hierarchical_pass_board(tmp_path)
+    baseline = snapshot_rules(pcb)
+    healthy = verify_board(pcb, parity="required", baseline=baseline)
+    assert healthy["verdict"] == "PASS", (healthy["violations"], healthy["incomplete_reasons"])
+
+    _break_first_value(pcb.parent / "led.kicad_sch")
     result = verify_board(pcb, parity="required", baseline=baseline)
 
-    assert result["verdict"] == "INCOMPLETE"
-    count = [r for r in result["incomplete_reasons"] if "netlist" in r and "68" in r and "10" in r]
-    assert count and "ampli_ht.kicad_sch" in count[0], result["incomplete_reasons"]
+    assert result["verdict"] == "INCOMPLETE", result["violations"]
+    assert result["violations"] == []  # the DRC runs alone would still pass it: only the guard objects
+    count = [r for r in result["incomplete_reasons"] if "netlist has 0 component(s)" in r and "places 3" in r]
+    assert count and "led.kicad_sch" in count[0] and "3 of 3 missing (D1, J1, R1)" in count[0], result["incomplete_reasons"]
 
 
 # --- no false alarm: the demos of ticket 09, the rung-1 and the rung-2 input -------------------

@@ -90,19 +90,18 @@ def test_kicad_tools_still_regenerates_a_sheet_older_than_its_format(kicad_demo)
 
 # --------------------------------------------------------------------------- regression
 
-# KiCad 10.0's demos, counted with kicad-cli 10.0 and from raw tokens, 2026-10-21 (ticket 38's
-# reproduction table). Each demo carries the classes the 0.20.0 builder used to delete.
+# Each demo carries the classes the 0.20.0 builder used to delete (ticket 38's reproduction table).
+# No count is pinned: KiCad changes its demos between patch releases (10.0.8 gave complex_hierarchy
+# a newer format and one more net, issue 583). The test counts the demo it gets, before and after.
 DEMOS = {
     "complex_hierarchy": {
         "root": "complex_hierarchy.kicad_sch",
-        "netlist": (68, 52),
-        "census": {"sheet": 2, "Description": 96, "version": ("20250114", "20250114")},
+        "carries": ("sheet", "Description"),
         "footprint": {"C104": "Capacitor_SMD:C_0805_2012Metric"},
     },
     "interf_u": {
         "root": "interf_u.kicad_sch",
-        "netlist": (24, 173),
-        "census": {"bus": 38, "bus_entry": 36, "image": 1, "Description": 70, "version": ("20250114",)},
+        "carries": ("bus", "bus_entry", "image", "Description"),
         "footprint": {"C1": "Capacitor_SMD:C_0805_2012Metric"},
     },
 }
@@ -110,7 +109,8 @@ CONTENT = ("sheet", "bus", "bus_entry", "image", "polyline", "text_box", "rectan
 # What each harmless call adds: a resistor with two unconnected pins is one component and two
 # nets; a wire, junction or label away from every pin joins no net.
 ADDED = {
-    # Description: 2 = the embedded library symbol's and, since issue 162, the instance's own copy of the library field
+    # Description: 2 = the embedded library symbol's (not added when the sheet embeds Device:R already) and, since
+    # issue 162, the instance's own copy of the library field
     "add_symbols": {"symbol": 1, "Description": 2, "components": 1, "nets": 2},
     "add_wires": {"wire": 1},
     "add_junctions": {"junction": 1},
@@ -148,6 +148,44 @@ def _census(project: Path, root: str) -> dict:
             stack.extend(node.children)
     counts["components"], counts["nets"] = _netlist(project / root)
     return {**counts, "version": tuple(versions)}
+
+
+def _on_board_tokens(sheet, kind: str) -> list:
+    """The ``(on_board ...)`` nodes at any depth of the sheet's top-level ``kind`` nodes (``symbol`` or ``sheet``)."""
+    found, stack = [], [c for c in sheet.children if not c.is_atom and c.name == kind]
+    while stack:
+        node = stack.pop()
+        if node.name == "on_board":
+            found.append(node)
+        stack.extend(c for c in node.children if not c.is_atom)
+    return found
+
+
+def _set_on_board(project: Path, value: str, kinds: tuple[str, ...] = ("symbol", "sheet")) -> int:
+    """Set every ``on_board`` token of the placed symbols and sheet blocks; returns how many changed.
+    kicad-cli's netlist can leave out a part when it, one of its units or its sheet block is off the
+    board, so a test that counts parts puts its copy of a demo on the board first."""
+    changed = 0
+    for path in sorted(project.glob("*.kicad_sch")):
+        root = wl.load(path)
+        tokens = [t for kind in kinds for t in _on_board_tokens(root, kind) if str(t.children[0].value) != value]
+        for token in tokens:
+            wl.set_symbol(token, 0, value)
+        if tokens:
+            wl.save(root, path)
+        changed += len(tokens)
+    return changed
+
+
+def _placed_references(project: Path) -> set[str]:
+    """The reference of every symbol use in the sheets' raw ``(instances ...)``, power symbols not
+    counted. kicad-cli's netlist lists as many components once ``_set_on_board(project, "yes")`` ran."""
+    found = set()
+    for sheet in project.glob("*.kicad_sch"):
+        for symbol in (c for c in wl.load(sheet).children if not c.is_atom and c.name == "symbol"):
+            for block in symbol.find_children("instances"):
+                found.update(str(node.children[0].value) for node in _reference_nodes(block, []))
+    return {ref for ref in found if not ref.startswith("#")}
 
 
 def _top_level_nodes(project: Path) -> Counter:
@@ -206,19 +244,42 @@ def _call(tool: str, tools: dict, sheet: Path, demo: str) -> dict:
     return tools[tool](str(sheet), HARMLESS[tool])
 
 
+@pytest.mark.parametrize(("demo", "kind"), [("complex_hierarchy", "symbol"), ("complex_hierarchy", "sheet"), ("interf_u", "symbol")])
+def test_parts_off_the_board_are_put_back_before_they_are_counted(demo: str, kind: str, kicad_demo) -> None:
+    """A later demo may hold an off-board part or sheet; the count below must not read it as a loss
+    (issue 583, review rounds 1 and 2)."""
+    project = kicad_demo(demo)
+    root = project / DEMOS[demo]["root"]
+    placed = len(_placed_references(project))
+    assert _set_on_board(project, "no", (kind,)) > 0
+    assert _netlist(root)[0] < placed
+
+    _set_on_board(project, "yes")
+
+    assert _netlist(root)[0] == len(_placed_references(project)) == placed
+
+
+def _embeds(sheet: Path, lib_id: str) -> bool:
+    return any(str(s.children[0].value) == lib_id for s in wl.load(sheet).find("lib_symbols").children if not s.is_atom)
+
+
 @pytest.mark.filterwarnings("ignore:Label 'T38'")
 @pytest.mark.parametrize("demo", sorted(DEMOS))
 @pytest.mark.parametrize("tool", sorted(ADDED))
 def test_writing_tool_keeps_every_count_but_its_own_addition(tool: str, demo: str, sch_tools: dict, kicad_demo) -> None:
     project = kicad_demo(demo)
     root = DEMOS[demo]["root"]
+    _set_on_board(project, "yes")  # changes nothing in today's demos; keeps the count below exact for a later one
     before = _census(project, root)
-    assert (before["components"], before["nets"]) == DEMOS[demo]["netlist"]
-    for name, n in DEMOS[demo]["census"].items():
-        assert before.get(name, 0) == n, name
+    assert before["components"] == len(_placed_references(project)) > 0 and before["nets"] > 0
+    for name in DEMOS[demo]["carries"]:
+        assert before.get(name, 0) > 0, f"the demo no longer carries {name}: this test would prove nothing about it"
     if tool == "fix_annotation":  # the demos are annotated: give it one reference to repair
         _duplicate_power_reference(sch_tools, project / root)
         before = _census(project, root)
+    added = dict(ADDED[tool])
+    if tool == "add_symbols" and _embeds(project / root, HARMLESS[tool][0]["lib_id"]):
+        added["Description"] -= 1
     before_nodes = _top_level_nodes(project)
 
     result = _call(tool, sch_tools, project / root, demo)
@@ -226,7 +287,7 @@ def test_writing_tool_keeps_every_count_but_its_own_addition(tool: str, demo: st
     assert result["status"] == "ok", result  # also interf_u: its project-library GND holds #PWR01, the run keeps clear of it (issue 184)
     after = _census(project, root)
     for name in ("components", "nets", "Description", *CONTENT, "wire", "junction", "label", "symbol"):
-        assert after.get(name, 0) == before.get(name, 0) + ADDED[tool].get(name, 0), name
+        assert after.get(name, 0) == before.get(name, 0) + added.get(name, 0), name
     assert after["version"] == before["version"]
     lost = before_nodes - _top_level_nodes(project)
     if tool == "assign_footprints":  # the one symbol whose Footprint it set
@@ -309,6 +370,7 @@ def test_add_symbols_netlist_check_fires_when_the_new_part_is_not_a_component(
     (no source node changes, so only the netlist shows it) is refused."""
     project = kicad_demo("complex_hierarchy")
     sheet = project / "complex_hierarchy.kicad_sch"
+    components = _netlist(sheet)[0]
     _corrupt_written_text(monkeypatch, '"R9038"', '"#R9038"')
     before = {p.name: p.read_bytes() for p in project.iterdir() if p.is_file()}
 
@@ -316,8 +378,8 @@ def test_add_symbols_netlist_check_fires_when_the_new_part_is_not_a_component(
 
     _assert_not_verified(result, project, before)
     check = result["netlist_check"]
-    assert (check["before"]["components"], check["after"]["components"]) == (68, 68)
-    assert check["expected_components"] == 69
+    assert (check["before"]["components"], check["after"]["components"]) == (components, components)
+    assert check["expected_components"] == components + 1
     assert "R9038" in result["reason"]
 
 
