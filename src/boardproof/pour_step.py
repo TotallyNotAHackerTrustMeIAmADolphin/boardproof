@@ -72,6 +72,7 @@ from typing import Any
 
 from boardproof import _self_check, input_prep, kicad_cli, kicad_lock, raw_geometry, rule_files, write_layer
 from boardproof import verify_board as gate
+from boardproof.report_nets import BoardNets
 from boardproof.routers import kicad_routing_tools as krt
 
 PLANE_SCRIPT = "route_planes.py"
@@ -526,6 +527,20 @@ def _by_key(pads: list[dict]) -> dict[tuple[str, str], list[dict]]:
     return index
 
 
+def _assigned(entries: list[dict], nets: BoardNets) -> list[tuple[str, dict]]:
+    """``(net of the board file, entry)`` of every unconnected entry of a report or a grade. An entry that is not
+    on exactly one net of the board raises: it may be a link of the plane net, so leaving it out would turn "not
+    found" into proof (issue 593)."""
+    found = [(nets.of_entry(e), e) for e in entries]
+    unknown = [" / ".join(_descriptions(e)) or "an entry without items" for net, e in found if net is None]
+    if unknown:
+        raise ValueError(
+            f"{len(unknown)} unconnected item(s) of kicad-cli cannot be assigned to one net of the board: "
+            + "; ".join(unknown[:5])
+        )
+    return [(net, e) for net, e in found if net is not None]
+
+
 def _position_problems(pads: list[dict], grade: dict) -> list[str]:
     """Pads whose computed world position disagrees with what kicad-cli reported."""
     index = _by_key(pads)
@@ -566,43 +581,46 @@ def _assess(
     plane_layers: dict[str, str],
     pads: list[dict],
     probe_unconnected: list[dict] | None,
+    nets: BoardNets,
 ) -> dict:
     """The unconnected and violation part of the acceptance rule (geometry is checked
-    after the revision is refilled).
+    after the revision is refilled). ``nets`` gives each entry its name in the board file;
+    an entry it cannot assign raises (``_assigned``).
 
     KiCad reports an unconnected item as a LINK between two clusters, so a pad that
     sits in a link next to a waiting pad may be perfectly connected. When pads wait for
     a via, the caller grades a probe copy in which every waiting pad of a plane net is
     detached; what is still unconnected there is something the pour failed to reach."""
     reasons: list[str] = []
-    plane_entries = [u for u in candidate["unconnected"] if u["net"] in plane_layers]
+    entries = _assigned(candidate["unconnected"], nets)
+    plane_entries = [(net, u) for net, u in entries if net in plane_layers]
     waiting = _waiting_pads(pads, plane_layers)
     if plane_entries and waiting:
         if probe_unconnected is None:
             raise ValueError("a probe grade is required when pads are waiting for a via")
-        failing = [u for u in probe_unconnected if u["net"] in plane_layers]
+        failing = [(net, u) for net, u in _assigned(probe_unconnected, nets) if net in plane_layers]
     else:
         failing = plane_entries
     isolated: list[dict] = []
-    for entry in failing:
-        isolated.extend(_pad_items(entry))
+    for net, entry in failing:
+        isolated.extend({**p, "net": net} for p in _pad_items(entry))
         reasons.append(
-            f"the pour leaves a missing connection on plane net {entry['net']}: "
+            f"the pour leaves a missing connection on plane net {net}: "
             + "; ".join(_descriptions(entry))
         )
-    listed = {(p["ref"], p["pad"]) for e in plane_entries for p in _pad_items(e)}
+    listed = {(p["ref"], p["pad"]) for _net, e in plane_entries for p in _pad_items(e)}
     pending = [
         {"ref": p["ref"], "pad": p["pad"], "net": p["net"], "pos": list(p["at"])}
         for p in waiting
         if (p["ref"], p["pad"]) in listed
     ]
     known_open = {(u["net"], _descriptions(u)) for u in before["unconnected"]}
-    for entry in candidate["unconnected"]:
-        if entry["net"] in plane_layers:
+    for net, entry in entries:
+        if net in plane_layers:
             continue
-        if (entry["net"], _descriptions(entry)) not in known_open:
+        if (entry["net"], _descriptions(entry)) not in known_open:  # report against report: both as printed
             reasons.append(
-                f"the pour introduced an unconnected item on net {entry['net']}: "
+                f"the pour introduced an unconnected item on net {net}: "
                 + "; ".join(_descriptions(entry))
             )
     known = Counter(_violation_key(v) for v in before["violations"])
@@ -1085,9 +1103,11 @@ def _connectivity(
     pads), under the ``MAX_CONNECTIVITY_RUNS`` cap. Nothing is subtracted by
     description: a link is a link (a track's description says only layer and length, so
     the same words can end a different cluster). A report that finds nothing is run once
-    more and the two are united, as the gate does; a report without ``unconnected_items``
-    is an error, never a clean result. A separate variant without any plane-net copper
-    makes every pad its own cluster, to cross-check ALL pad positions against kicad-cli.
+    more and the two are united, as the gate does. A report without ``unconnected_items``, one
+    that KiCad cut off at its fixed count, and one with a link that cannot be assigned to one
+    net of the board (``_assigned``) are errors, never a clean result. A separate variant without any plane-net copper
+    makes every pad its own cluster, to cross-check ALL pad positions against kicad-cli; its list
+    may be cut off, because a pad missing from it is unverified, not proven.
     """
     plane_nets = set(plane_layers)
     out: dict[str, Any] = {"checked": True, "isolated": [], "incomplete": None, "runs": 0,
@@ -1102,6 +1122,7 @@ def _connectivity(
             out["incomplete"] = f"no room for an anchor pad inside the {net} fill, clear of its pads"
             return out
         anchors[net] = point
+    nets = BoardNets.of_board(input_prep._parse(refilled_pcb))  # a variant adds only plane-net anchors
     runs = 0
 
     def run(variant: Path) -> dict:
@@ -1113,10 +1134,15 @@ def _connectivity(
         return report
 
     def plane_links(report: dict) -> set[tuple]:
+        if "unconnected_items" in gate._truncated_codes(report):
+            raise ValueError(
+                f"kicad-cli stops listing unconnected items at {len(report['unconnected_items'])}: a missing "
+                "connection of the plane net may be left out"
+            )
         return {
-            (_net_of_entry(e), _descriptions(e))
-            for e in report["unconnected_items"]
-            if _net_of_entry(e) in plane_nets
+            (net, _descriptions(e))
+            for net, e in _assigned(report["unconnected_items"], nets)
+            if net in plane_nets
         }
 
     def links_in(variant: Path) -> set[tuple]:
@@ -1195,10 +1221,6 @@ def _connectivity(
         )
     out["runs"] = runs
     return out
-
-
-def _net_of_entry(entry: dict) -> str | None:
-    return gate._net_of(entry)
 
 
 def _pad_report(pad: dict, why: str) -> dict:
@@ -1442,9 +1464,20 @@ def _run(
             )
         probe = None
         waiting = _waiting_pads(pads, plane_layers)
-        if waiting and any(u["net"] in plane_layers for u in graded["unconnected"]):
+        try:
+            nets = BoardNets.of_board(original_root)
+            plane_open = any(net in plane_layers for net, _u in _assigned(graded["unconnected"], nets))
+        except ValueError as exc:
+            return _result(
+                "incomplete",
+                f"the candidate's open connections could not be read: {exc}",
+                router=router_info,
+                candidate_grade=_gate_summary(graded),
+            )
+        if waiting and plane_open:
             try:
                 probe = _probe_unconnected(cand_pcb, scratch, waiting, grade_args)
+                _assigned(probe, nets)
             except Exception as exc:  # noqa: BLE001
                 return _result(
                     "incomplete",
@@ -1452,7 +1485,7 @@ def _run(
                     router=router_info,
                     candidate_grade=_gate_summary(graded),
                 )
-        assessment = _assess(before, graded, plane_layers, pads, probe)
+        assessment = _assess(before, graded, plane_layers, pads, probe, nets)
         if not assessment["accepted"]:
             return _result(
                 "rejected",

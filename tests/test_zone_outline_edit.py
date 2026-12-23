@@ -558,6 +558,13 @@ def test_an_escaped_net_name_is_matched_to_the_text_kicad_prints(tmp_path: Path)
     root.append(parse_string('(net 9 "/A{slash}B")'))
     report = {"unconnected_items": [{"items": [{"uuid": "x", "description": "Pad 1 [/A/B] of J1"}]}]}
     assert zo._unconnected(report, root, {}, "b") == {"/A{slash}B": 1}
+    root.append(parse_string('(net 12 "A_{slash}B")'))  # behind _ KiCad resolves nothing (issue 593)
+    report = {"unconnected_items": [{"items": [{"uuid": "x", "description": "Pad 1 [A_{slash}B] of J1"}]}]}
+    assert zo._unconnected(report, root, {}, "b") == {"A_{slash}B": 1}
+    root.append(parse_string('(net 13 "D[0]")'))
+    root.append(parse_string('(net 14 "0")'))
+    report = {"unconnected_items": [{"items": [{"uuid": "x", "description": "Pad 1 [D[0]] of J1"}]}]}
+    assert zo._unconnected(report, root, {}, "b") == {"D[0]": 1}
     root.append(parse_string('(net 10 "/A/B{slash}C")'))
     root.append(parse_string('(net 11 "/A{slash}B/C")'))  # both are printed as /A/B/C: which one is unknown
     report = {"unconnected_items": [{"items": [{"uuid": "x", "description": "Pad 1 [/A/B/C] of J1"}]}]}

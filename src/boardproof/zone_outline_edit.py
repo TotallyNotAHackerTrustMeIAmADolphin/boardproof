@@ -22,7 +22,6 @@ Test seams ``fill`` and ``drc`` are keywords of the Python functions only; the t
 
 from __future__ import annotations
 
-import re
 import secrets
 import tempfile
 import time
@@ -38,7 +37,7 @@ from boardproof import verify_board as gate
 from boardproof.copper_path_check import node_layer
 from boardproof.dangling_copper import net_of_uuids
 from boardproof.placement_anchor import is_locked
-from boardproof.schematic_readability import _ESCAPES
+from boardproof.report_nets import BoardNets
 
 _clock = time.time  # replaced in tests
 _PENDING = checkpoint.Pending(clock=lambda: _clock())
@@ -59,8 +58,6 @@ _AREA_TOL_MM2 = 1e-6  # float noise of an area sum only
 _LISTED = 50
 _SHAPES = ("outline", "add_rect", "cut_rect")
 _RECT_KEYS = ("x", "y", "width", "height")
-
-_ESCAPE = re.compile("|".join(map(re.escape, _ESCAPES)))
 
 Point = tuple[float, float]
 
@@ -425,25 +422,15 @@ def _errors(report: dict, known: dict[str, str], name: str) -> Counter:
 
 def _unconnected(report: dict, root: Any, known: dict[str, str], name: str) -> dict[str, int]:
     """Unconnected items per net. An item's net comes from its uuid, or, for a pad without a uuid in the file (KiCad
-    makes one up per run), from KiCad's ``[net]`` text when the board has that net. No single known net refuses."""
-    table = raw_geometry.net_table(root)
-    names = {raw_geometry.net_node_name(n, table) for n in root.find_all("net")} - {""}
-    printed: dict[str, set[str]] = {}  # KiCad prints A{slash}B as A/B
-    for raw in names:
-        printed.setdefault(_ESCAPE.sub(lambda m: _ESCAPES[m.group()], raw), set()).add(raw)
-
-    def net_of(item: dict) -> str | None:
-        text = gate._net_of({"items": [item]})
-        meant = printed.get(text or "", set())
-        return known.get(item.get("uuid")) or (next(iter(meant)) if len(meant) == 1 else None)
-
+    makes one up per run), from KiCad's ``[net]`` text (``report_nets``). No single known net refuses."""
+    nets = BoardNets.of_board(root, known)
     counts: Counter = Counter()
     try:
         for entry in report["unconnected_items"]:
-            nets = {net_of(i) for i in entry["items"]}
-            if len(nets) != 1 or not nets <= names:
+            net = nets.of_entry(entry)
+            if net is None:
                 raise ValueError(f"an unconnected item has no single known net: {entry['items']!r}")
-            counts[nets.pop()] += 1
+            counts[net] += 1
     except (KeyError, TypeError, AttributeError, ValueError) as exc:
         raise checkpoint.NotVerified("CRITICAL: the unconnected items of the DRC report are unreadable; refused",
                                      [checkpoint.mismatch(name, "unconnected_items", "entries of one known net each", repr(exc))]) from exc

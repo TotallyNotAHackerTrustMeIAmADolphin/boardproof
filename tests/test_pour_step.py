@@ -26,6 +26,7 @@ from boardproof import write_layer
 from boardproof import pour_step
 from boardproof import verify_board as gate
 from boardproof.kicad_cli import run_drc
+from boardproof.report_nets import BoardNets
 from boardproof.routers import kicad_routing_tools as krt
 from tests._fixture_copy import copy_fixture
 
@@ -1021,25 +1022,186 @@ def test_real_refill_an_elongated_pad_does_not_borrow_reach_from_its_long_axis(b
     assert ("C1", "2") in named(result)
 
 
-def test_real_refill_an_island_fenced_off_by_another_nets_track_is_not_connected(board, tmp_path):
+def rename_net(pcb: Path, old: str, new: str) -> None:
+    """Fixture edit through kicad_tools nodes: every net node that names ``old`` names ``new``."""
     from kicad_tools.schema import PCB
-    from kicad_tools.sexp import parse_string
 
-    fenced = PCB.load(board)
+    b = PCB.load(pcb)
+    for node in b._sexp.find_all("net"):
+        if node.values and node.values[-1] == old:
+            node.set_value(len(node.values) - 1, new)
+    write_layer.save_pcb(b, pcb)
+
+
+def fence_c1(board: Path) -> None:
+    """A closed VCC track around C1 pad 2: the GND fill inside it is an island."""
     corners = [(149.9, 90.0), (152.6, 90.0), (152.6, 94.0), (149.9, 94.0)]
-    for i, (a, b) in enumerate(zip(corners, corners[1:] + corners[:1])):
-        fenced._sexp.append(
-            parse_string(
-                f'(segment (start {a[0]} {a[1]}) (end {b[0]} {b[1]}) (width 0.3) (layer "F.Cu") (net 1) '
-                f'(uuid "00000000-0000-4000-8000-00000000a0{i}"))'
-            )
-        )
-    write_layer.save_pcb(fenced, board)
+    add_nodes(board, [
+        f'(segment (start {a[0]} {a[1]}) (end {b[0]} {b[1]}) (width 0.3) (layer "F.Cu") (net 1) '
+        f'(uuid "00000000-0000-4000-8000-00000000a0{i}"))'
+        for i, (a, b) in enumerate(zip(corners, corners[1:] + corners[:1]))
+    ])
     detach_pads(board, {("J1", "2")})  # D1 pad 1 stays: it keeps the outer fill alive
-    zone = {"net_id": 3, "net": "GND", "layer": "F.Cu", "polygon": FULL}
-    result = real_refill_confirm(board, tmp_path, zone)
+
+
+# issue 593: kicad-cli prints A{slash}GND as A/GND, and the file name must still be found
+@pytest.mark.parametrize("net", ["GND", "A{slash}GND"])
+def test_real_refill_an_island_fenced_off_by_another_nets_track_is_not_connected(board, tmp_path, net):
+    fence_c1(board)
+    rename_net(board, "GND", net)
+    zone = {"net_id": 3, "net": net, "layer": "F.Cu", "polygon": FULL}
+    result = real_refill_confirm(board, tmp_path, zone, {net: "F.Cu"})
     assert result["status"] == "rejected", result
     assert ("C1", "2") in named(result)
+
+
+def test_real_refill_a_connected_pour_on_a_net_with_a_slash_is_accepted(board, tmp_path):
+    rename_net(board, "GND", "A{slash}GND")
+    zone = {"net_id": 3, "net": "A{slash}GND", "layer": "F.Cu", "polygon": FULL}
+    result = real_refill_confirm(board, tmp_path, zone, {"A{slash}GND": "F.Cu"})
+    assert result["status"] == "poured", result
+    assert {p["connectivity"] for p in result["pads"]} == {"proven"}
+
+
+def test_real_refill_two_nets_that_print_alike_are_incomplete_never_proven(board, tmp_path):
+    """The board also has a net A/GND: a link printed [A/GND] belongs to one of the two, unknown which."""
+    fence_c1(board)
+    rename_net(board, "GND", "A{slash}GND")
+    rename_net(board, "LED_ANODE", "A/GND")
+    zone = {"net_id": 3, "net": "A{slash}GND", "layer": "F.Cu", "polygon": FULL}
+    result = real_refill_confirm(board, tmp_path, zone, {"A{slash}GND": "F.Cu"})
+    assert result["status"] == "incomplete", result
+    assert "cannot be assigned to one net" in result["reason"]
+    assert not (tmp_path / "o").exists()
+
+
+def _with_extra_links(monkeypatch, extra: list[dict]) -> None:
+    real = pour_step.kicad_cli.run_drc
+
+    def run(*args, **kwargs):
+        found = real(*args, **kwargs)
+        return found | {"unconnected_items": [*found["unconnected_items"], *extra]}
+
+    monkeypatch.setattr(pour_step.kicad_cli, "run_drc", run)
+
+
+def test_a_link_the_connectivity_check_cannot_assign_is_no_proof(board, tmp_path, monkeypatch):
+    zone = {"net_id": 3, "net": "GND", "layer": "F.Cu", "polygon": FULL}
+    _with_extra_links(monkeypatch, [{"items": [{"description": "Pad 9 [NOSUCH] of U9 on F.Cu", "pos": {"x": 1, "y": 1}}]}])
+    result = real_refill_confirm(board, tmp_path, zone)
+    assert result["status"] == "incomplete", result
+    assert "[NOSUCH]" in result["reason"] and not (tmp_path / "o").exists()
+
+
+@pytest.mark.parametrize(("cut", "status"), [
+    (1, "poured"),  # the position cross-check: every plane pad is listed, so the rest does not matter
+    (2, "incomplete"),  # the control
+    (4, "incomplete"),  # the group of all pads, after the control was asked twice
+])
+def test_a_report_kicad_cut_off_is_no_proof_of_connectivity(board, tmp_path, monkeypatch, cut, status):
+    """kicad-cli 10.0.9 lists 499 open links of 700 and says nothing: the plane's own link may be left out."""
+    zone = {"net_id": 3, "net": "GND", "layer": "F.Cu", "polygon": FULL}
+    link = {"items": [{"description": "Pad 1 [VCC] of C1 on F.Cu", "pos": {"x": 1, "y": 1}}]}
+    real, calls = pour_step.kicad_cli.run_drc, []
+
+    def run(*args, **kwargs):
+        found = real(*args, **kwargs)
+        calls.append(1)
+        items = found["unconnected_items"]
+        return found | {"unconnected_items": (items + [link] * 499)[:499]} if len(calls) == cut else found
+
+    monkeypatch.setattr(pour_step.kicad_cli, "run_drc", run)
+    result = real_refill_confirm(board, tmp_path, zone)
+    assert result["status"] == status, result
+    assert len(calls) >= cut
+    if status == "incomplete":
+        assert "499" in result["reason"]
+
+
+# --- the grade's own list, with a net name kicad-cli prints differently (issue 593) ---
+
+
+def _open(net_text: str, ref: str = "C1", pad: str = "2") -> dict:
+    return {"net": net_text, "items": [{"description": f"Pad {pad} [{net_text}] of {ref} on F.Cu", "pos": {}},
+                                       {"description": f"Zone [{net_text}] on F.Cu, priority 0", "pos": {}}]}
+
+
+def _assessed(entries: list[dict], names: set[str], before: list[dict] | None = None, *, layer: str = "F.Cu",
+              probe: list[dict] | None = None) -> dict:
+    pads = [{"ref": "C1", "pad": "2", "net": "A{slash}GND", "layers": ["F.Cu"], "at": (0.0, 0.0)},
+            {"ref": "D1", "pad": "1", "net": "A{slash}GND", "layers": ["F.Cu", "B.Cu"], "at": (5.0, 0.0)}]
+    return pour_step._assess(
+        {"unconnected": before or [], "violations": []}, {"unconnected": entries, "violations": []},
+        {"A{slash}GND": layer}, pads, probe, BoardNets(names),
+    )
+
+
+def test_the_grades_open_item_on_a_slash_net_is_the_planes_own():
+    """Open before the pour as well: only as a plane item does it refuse the candidate."""
+    entry = _open("A/GND")
+    found = _assessed([entry], {"A{slash}GND", "VCC"}, [entry])
+    assert found["accepted"] is False
+    assert "missing connection on plane net A{slash}GND" in found["reasons"][0]
+    assert [(p["ref"], p["pad"], p["net"]) for p in found["isolated_pads"]] == [("C1", "2", "A{slash}GND")]
+    assert _assessed([_open("VCC")], {"A{slash}GND", "VCC"}, [_open("VCC")])["accepted"] is True
+
+
+@pytest.mark.parametrize(("text", "names"), [
+    ("A/GND", {"A{slash}GND", "A/GND"}),
+    ("NOSUCH", {"A{slash}GND"}),
+])
+def test_an_open_item_of_the_grade_on_no_single_net_raises_and_is_not_ignored(text, names):
+    entry = _open(text)
+    with pytest.raises(ValueError, match="cannot be assigned to one net"):
+        _assessed([entry], names, [entry])
+
+
+def test_an_item_of_another_slash_net_that_was_open_before_is_not_new():
+    names = {"A{slash}GND", "B{slash}SIG"}
+    assert _assessed([_open("B/SIG")], names, [_open("B/SIG")])["accepted"] is True
+    new = _assessed([_open("B/SIG")], names)
+    assert "introduced an unconnected item on net B{slash}SIG" in new["reasons"][0]
+
+
+def test_a_pad_still_open_in_the_probe_of_a_slash_net_refuses_the_candidate():
+    """C1 waits for a via; with C1 detached the probe still lists D1, which has copper on the pour layer."""
+    found = _assessed([_open("A/GND")], {"A{slash}GND"}, layer="B.Cu", probe=[_open("A/GND", "D1", "1")])
+    assert found["accepted"] is False
+    assert [(p["ref"], p["pad"]) for p in found["isolated_pads"]] == [("D1", "1")]
+    waits = _assessed([_open("A/GND")], {"A{slash}GND"}, layer="B.Cu", probe=[])
+    assert waits["accepted"] is True and [p["ref"] for p in waits["pending_pads"]] == ["C1"]
+
+
+@pytest.mark.parametrize(("probe", "status", "text"), [
+    ([_open("A/GND", "D1", "1")], "rejected", "Pad 1 [A/GND] of D1"),
+    ([_open("NOSUCH")], "incomplete", "cannot be assigned to one net"),
+    ([], "poured", ""),
+])
+def test_the_probe_is_graded_when_a_pad_of_a_slash_net_waits_for_a_via(board, tmp_path, probe, status, text):
+    rename_net(board, "GND", "A{slash}GND")
+
+    def drc(pcb, **kwargs):
+        root = pour_step.input_prep._parse(pcb)
+        if not [n for n in root.children if n.name == "zone"]:
+            return report()
+        c1 = next(p for p in pour_step._pad_records(root, ["F.Cu", "B.Cu"]) if (p["ref"], p["pad"]) == ("C1", "2"))
+        return report() | {"unconnected_items": [_open("A/GND")] if c1["net"] else probe}  # detached: the probe copy
+
+    zone = {"net_id": 3, "net": "A{slash}GND", "layer": "B.Cu", "polygon": FULL}
+    result = confirm_fake(board, tmp_path, router=make_fake_router(zones=[zone]), drc=drc, pours={"A{slash}GND": "B.Cu"})
+    assert result["status"] == status, result
+    assert text in result.get("reason", "")
+
+
+def test_a_candidate_whose_grade_lists_an_unassignable_item_is_incomplete(board, tmp_path):
+    entry = _open("NOSUCH")
+
+    def drc(pcb, **kwargs):
+        return report() | {"unconnected_items": [entry]}
+
+    result = confirm_fake(board, tmp_path, router=make_fake_router(FULL), drc=drc)
+    assert result["status"] == "incomplete", result
+    assert "cannot be assigned to one net" in result["reason"]
 
 
 def test_real_refill_a_same_layer_pour_that_does_connect_is_accepted(board, tmp_path):
