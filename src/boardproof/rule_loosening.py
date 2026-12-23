@@ -17,6 +17,7 @@ import hashlib
 import json
 import math
 import re
+from collections.abc import Callable
 from typing import Any
 
 from boardproof import dru, dru_diff
@@ -34,9 +35,8 @@ NOT_COMPARED = (
     "measured over (board outline, slots)",
     "net names on the board or schematic: a renamed net can stop matching a netclass assignment, pattern "
     "or rule condition",
-    "netclass membership given by schematic directive labels, and group, component class or footprint "
-    "properties a rule condition reads",
-    "tuning profile contents (they can set a smaller differential pair gap)",
+    "netclass membership given by schematic directive labels, and the groups, footprint properties and component "
+    "classes stored in the board file that a rule condition or a component class assignment reads",
     "netclass track widths, via sizes and other values that are not clearances, and board minimums other "
     "than clearances",
     "not reported as changes of the .kicad_dru: whole comment lines, spaces and tabs between tokens, and LF "
@@ -240,6 +240,139 @@ def _net_settings(before: dict, after: dict) -> list[dict]:
         for key in sorted((set(before) | set(after)) - modelled)
         if not same(_present(before.get(key)), _present(after.get(key)))
     ]
+    return out
+
+
+COMPONENT_CLASSES = "component_class_settings"
+TUNING_PROFILES = "tuning_profiles"
+SETTINGS_VERSION = "design_settings_version"
+# Pinned since issue 588, each with its area in the loosening list.
+PROJECT_SECTIONS = {COMPONENT_CLASSES: "component_class", TUNING_PROFILES: "tuning_profile", SETTINGS_VERSION: "design_settings"}
+_NO_SETTINGS = {
+    COMPONENT_CLASSES: {"assignments": [], "sheet_component_classes": {"enabled": False}},
+    TUNING_PROFILES: {"tuning_profiles_impedance_geometric": []},
+}
+# Mask and paste values KiCad keeps in the board file: board.design_settings.rules key -> token of the board's (setup ..).
+_MOVED_TO_BOARD = {
+    "solder_mask_clearance": "pad_to_mask_clearance", "solder_mask_min_width": "solder_mask_min_width",
+    "solder_paste_clearance": "pad_to_paste_clearance", "solder_paste_margin_ratio": "pad_to_paste_clearance_ratio",
+}
+
+
+def _whole(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _section(name: str, section: Any) -> Any:
+    """``{}`` for a section that sets nothing (absent, empty or KiCad's defaults, of any version number), else the
+    section with its missing parts filled in."""
+    if not isinstance(section, dict):
+        return section
+    full = {**_NO_SETTINGS[name], **section}
+    meta = full.pop("meta", {})
+    plain = isinstance(meta, dict) and (not meta or (meta.keys() == {"version"} and _whole(meta["version"])))
+    return {} if plain and same(full, _NO_SETTINGS[name]) else {**full, "meta": meta}
+
+
+def _settings_version(design: dict) -> Any:
+    """What is pinned of board.design_settings.meta.version: None where KiCad reads the pinned ``rules`` as current.
+    Below 2 it applies the _MOVED_TO_BOARD values of ``rules`` in place of the board's own, from 2 on it ignores
+    them (kicad-cli 10.0.9; ``true``, ``1.9`` and 2**32 + 1 count as 1, an absent version as current)."""
+    rules, meta = design.get("rules", {}), design.get("meta", {})
+    if isinstance(rules, dict) and not rules.keys() & _MOVED_TO_BOARD.keys():
+        return None
+    if not isinstance(meta, dict):
+        return meta
+    version = meta.get("version", 2)
+    return None if _whole(version) and 2 <= version < 2**31 else version
+
+
+def project_sections(data: dict) -> dict[str, Any]:
+    """The PROJECT_SECTIONS of a parsed .kicad_pro as pinned; what sets nothing reads like an absent section."""
+    pinned = {name: _section(name, data.get(name, {})) for name in _NO_SETTINGS}
+    return {**pinned, SETTINGS_VERSION: _settings_version(data.get("board", {}).get("design_settings", {}))}
+
+
+def _may_read_component_classes(raw: str) -> bool:
+    """False only when no rule of this .kicad_dru can read a component class: every form that can
+    (``hasComponentClass``, ``ComponentClass``, ``Component_Class``, ``${Class:..}``) says "class" beyond "netclass",
+    unless a backslash escape or a variable hides it (kicad-cli 10.0.9, issue 588)."""
+    return "\\" in raw or _uses_variable(raw) or "class" in re.sub(r"net[ _-]?class", "", raw.casefold())
+
+
+def _names_a_profile(net_settings: Any) -> bool:
+    """Whether a netclass names a tuning profile; also True for netclasses that cannot be read."""
+    if not isinstance(net_settings, dict):
+        return True
+    classes = net_settings.get("classes")
+    if classes is None:
+        return False
+    return not isinstance(classes, list) or any(
+        not isinstance(item, dict) or item.get("tuning_profile") not in (None, "") for item in classes
+    )
+
+
+def _mask_or_paste_differs(rules: Any, board_text: str) -> bool:
+    """Whether a _MOVED_TO_BOARD value left in ``rules`` is not the board's own (0 where the board says none): only
+    then does the settings version decide anything. True for a value that cannot be read."""
+    if not isinstance(rules, dict):
+        return True
+    for key in rules.keys() & _MOVED_TO_BOARD.keys():
+        mine = _number(rules[key])
+        try:
+            own = [float(v) for v in re.findall(rf"\(\s*{_MOVED_TO_BOARD[key]}\s+([^\s()]+)\s*\)", board_text)] or [0.0]
+        except ValueError:
+            return True
+        if any(value != mine for value in own):  # an unreadable value (None) differs from all
+            return True
+    return False
+
+
+def unpinned_sections(baseline: dict, current: dict, current_raw: str | None, board_text: Callable[[], str] | None) -> dict[str, str]:
+    """``{name: reason}`` for each PROJECT_SECTIONS key a baseline pinned before issue 588 does not hold and that can
+    matter here: the project holds something other than the defaults, or shows a use of one that may have been changed or removed since the
+    pin, which such a baseline cannot tell. ``board_text`` reads the .kicad_pcb (only when needed)."""
+    found = {}
+    if COMPONENT_CLASSES not in baseline:
+        if not same(current[COMPONENT_CLASSES], {}):
+            found[COMPONENT_CLASSES] = "the project holds something other than KiCad's defaults there"
+        elif current_raw is not None and _may_read_component_classes(current_raw):
+            found[COMPONENT_CLASSES] = "the .kicad_dru may read a component class, whose assignment could have been removed since"
+    if TUNING_PROFILES not in baseline:
+        if not same(current[TUNING_PROFILES], {}):
+            found[TUNING_PROFILES] = "the project holds something other than KiCad's defaults there"
+        elif _names_a_profile(current["net_settings"]):
+            found[TUNING_PROFILES] = "a netclass names a tuning profile, whose contents could have been removed since"
+    if SETTINGS_VERSION not in baseline:
+        rules = current["constraints"]
+        if (not isinstance(rules, dict) or rules.keys() & _MOVED_TO_BOARD.keys()) and (
+            board_text is None or _mask_or_paste_differs(rules, board_text())
+        ):
+            found[SETTINGS_VERSION] = "it decides whether solder mask or paste values in the project's rules replace the board's own"
+    named = {SETTINGS_VERSION: "board.design_settings.meta.version"}
+    return {
+        name: f"the baseline says nothing about {named.get(name, name)} of the .kicad_pro (pinned before issue 588) and {why}; {_PIN_AGAIN}"
+        for name, why in found.items()
+    }
+
+
+def _project_sections(baseline: dict, current: dict, current_raw: str | None, board_text: Callable[[], str] | None) -> list[dict]:
+    """Always unproven: more or less of one of these settings can loosen."""
+    gaps = unpinned_sections(baseline, current, current_raw, board_text)
+    out = []
+    for name, area in PROJECT_SECTIONS.items():
+        if name in gaps:
+            out.append(_entry(area, gaps[name], None, None, current[name], False))
+        if name not in baseline or same(baseline[name], current[name]):
+            continue
+        before, after = baseline[name], current[name]
+        if not isinstance(before, dict) or not isinstance(after, dict):
+            out.append(_entry(area, name, None, before, after, False))
+            continue
+        old, new = {**_NO_SETTINGS[name], **before}, {**_NO_SETTINGS[name], **after}
+        parts = [key for key in sorted({*old, *new}) if not same(old.get(key), new.get(key))]
+        shown = [key for key in parts if key != "meta"] or parts
+        out += [_entry(area, name, key, old.get(key), new.get(key), False) for key in shown]
     return out
 
 
@@ -612,12 +745,14 @@ def diff(
     current: dict,
     current_dru_raw: str | None,
     *,
+    board_text: Callable[[], str] | None = None,
     current_variables: Any = None,
     compare_ignored: bool = True,
     detail: bool = False,
 ) -> dict:
     """``baseline`` (a pin_rule_baseline snapshot) against ``current`` (``verify_board._current_rules``).
 
+    ``board_text``: reads the .kicad_pcb, called only for a baseline from before issue 588 (None: such a baseline is unproven).
     ``current_variables``: the project's text_variables now (None: not read).
     ``compare_ignored`` false: ``current`` holds no ignored_checks (they come from a DRC report).
     """
@@ -626,6 +761,7 @@ def diff(
         *_area("text_variables", lambda: _variables(baseline, current, current_variables)),
         *_area("board_minimum", lambda: _constraints(_mapping(baseline, "constraints"), _mapping(current, "constraints"))),
         *_area("netclass", lambda: _net_settings(_mapping(baseline, "net_settings"), _mapping(current, "net_settings"))),
+        *_area("project_section", lambda: _project_sections(baseline, current, current_dru_raw, board_text)),
         *_area("severity", lambda: _severities(_mapping(baseline, "rule_severities"), _mapping(current, "rule_severities"))),
         *_area("drc_exclusion", lambda: _added(
             "drc_exclusion", "drc_exclusions", _sequence(baseline, "drc_exclusions"), _sequence(current, "drc_exclusions"))),

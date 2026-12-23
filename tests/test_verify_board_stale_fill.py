@@ -21,7 +21,7 @@ import pytest
 
 
 from boardproof import verify_board as gate
-from boardproof import write_layer
+from boardproof import rule_loosening, write_layer
 from tests._fixture_copy import copy_fixture
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -184,16 +184,17 @@ def test_issue56_a_board_that_cannot_be_compared_is_never_pass(tmp_path: Path, m
     def broken(_path):
         raise OSError("refill unavailable")
 
-    monkeypatch.setattr(gate, "_current_rules", lambda *_a: {"dru_sha256": None})
+    rules = {"dru_sha256": None, "net_settings": {}, "constraints": {}, **rule_loosening.project_sections({})}
+    monkeypatch.setattr(gate, "_current_rules", lambda *_a: rules)
     result = gate.verify_board(
         pcb, parity="not_applicable", parity_reason="fixture", drc=_drc, refill=broken,
-        baseline={"dru_sha256": None},
+        baseline=rules,
     )
     assert result["verdict"] == "INCOMPLETE"
     assert any("could not be compared" in r for r in result["incomplete_reasons"])
     good = gate.verify_board(
         pcb, parity="not_applicable", parity_reason="fixture", drc=_drc,
-        refill=gate.kicad_refill_in_place, baseline={"dru_sha256": None},
+        refill=gate.kicad_refill_in_place, baseline=rules,
     )
     assert good["verdict"] == "PASS"
 

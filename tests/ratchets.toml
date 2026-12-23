@@ -2763,6 +2763,22 @@ use = "stub"
 note = "Issue 363: test-local .kicad_dru texts under tmp_path (the tolerated exception of P2), the rules file a pinned baseline file records; kicad_tools has no .kicad_dru writer."
 
 [[test_kicad_write]]
+file = "test_verify_board_component_classes.py"
+function = "_set_section"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "Issue 588: a json edit of component_class_settings in the .kicad_pro copy under tmp_path, the pinned and changed section under test; no writer exists for it."
+
+[[test_kicad_write]]
+file = "test_verify_board_project_sections.py"
+function = "_edit"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "Issue 588: a json edit of tuning_profiles, the design settings version and the values they act on in the .kicad_pro copy under tmp_path, the pinned and changed settings under test; no writer exists for them."
+
+[[test_kicad_write]]
 file = "test_verify_board_rules_text.py"
 function = "_write"
 kind = "write_bytes"

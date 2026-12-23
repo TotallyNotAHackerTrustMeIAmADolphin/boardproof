@@ -101,6 +101,8 @@ def build_server() -> MCPServer:
         normal verdict comes with the note "rules file text changed, no rule changed" (needs baseline_path). INCOMPLETE too:
         a text variable the .kicad_dru or a pinned project setting uses changed since pinning, the .kicad_dru uses one the
         project does not provably set (title block, date, expression), or a .kicad_dru pin too old to hold its raw text (pin again).
+        INCOMPLETE as well: component class assignments, tuning profiles or the design settings version of the .kicad_pro changed
+        since pinning, or a baseline too old to hold them where they can matter (the reason names the setting; pin again).
         rule_loosening (with a baseline): every clearance or creepage setting that loosened (loosened) or may have
         (unproven) since pinning, with before and after; status none_found holds only for what it compares, and
         its not_compared list says what it does not (e.g. clearance overrides stored in the board file). Not a verdict input,
@@ -177,7 +179,7 @@ def build_server() -> MCPServer:
     )
     def pin_rule_baseline(pcb_path: str) -> dict:
         """Snapshot the rule settings verify_board grades against (rule severities, netclass
-        limits, .kicad_dru severity clauses, ignored checks) and the .kicad_dru text into the file
+        limits, component class assignments, tuning profiles, design settings version, .kicad_dru severity clauses, ignored checks) and the .kicad_dru text into the file
         .boardproof/<board>.rule_baseline.json beside the board (it touches no KiCad file), so verify_board can
         list the rule changes behind a mismatch. Returns baseline_path, dru_sha256 (of the file's bytes), rules_digest and the
         pinned keys, never the .kicad_dru text; pass baseline_path to verify_board. Pin again overwrites

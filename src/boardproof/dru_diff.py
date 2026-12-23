@@ -184,7 +184,8 @@ def _against_baseline(path: Path, baseline_path: str, detail: bool) -> dict:
         verify_board._require_board(board)
         current = verify_board._current_rules(board, [])
         result = rule_loosening.diff(
-            baseline, current, verify_board._dru_raw(board), current_variables=verify_board._text_variables(board),
+            baseline, current, verify_board._dru_raw(board), board_text=verify_board._board_text(board),
+            current_variables=verify_board._text_variables(board),
             compare_ignored=False, detail=detail
         )
     except (OSError, ValueError, AttributeError, TypeError) as exc:

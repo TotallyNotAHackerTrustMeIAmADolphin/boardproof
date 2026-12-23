@@ -33,6 +33,7 @@ BASE = {
         "netclass_assignments": {"/L": ["MAINS"]},
         "netclass_patterns": [{"pattern": "AC_*", "netclass": "MAINS"}],
     },
+    **rule_loosening.project_sections({}),
     "dru_sha256": None,
     "ignored_checks": [],
 }
@@ -814,8 +815,8 @@ def test_the_pin_stores_the_text_variables(tmp_path: Path, now: dict | None, sta
     ],
 )
 def test_an_equal_number_kicad_reads_differently_is_never_none_found(area: str, before: dict, after: dict) -> None:
-    empty = {"constraints": {}, "net_settings": {}, "rule_severities": {}, "drc_exclusions": [], "ignored_checks": [],
-             "dru_sha256": None}
+    empty = {"constraints": {}, **rule_loosening.project_sections({}), "net_settings": {}, "rule_severities": {}, "drc_exclusions": [],
+             "ignored_checks": [], "dru_sha256": None}
     old = {**empty, area: before}
 
     assert rule_loosening.diff(old, {**empty, area: before}, None, current_variables={})["status"] == "none_found"
@@ -823,7 +824,8 @@ def test_an_equal_number_kicad_reads_differently_is_never_none_found(area: str, 
 
 
 def test_a_pattern_whose_class_became_a_boolean_is_named():
-    empty = {"constraints": {}, "rule_severities": {}, "drc_exclusions": [], "ignored_checks": [], "dru_sha256": None}
+    empty = {"constraints": {}, **rule_loosening.project_sections({}), "rule_severities": {}, "drc_exclusions": [],
+             "ignored_checks": [], "dru_sha256": None}
     before, after = ({**empty, "net_settings": {"netclass_patterns": [{"pattern": "N", "netclass": v}]}} for v in (1, True))
 
     result = rule_loosening.diff(before, after, None, current_variables={})

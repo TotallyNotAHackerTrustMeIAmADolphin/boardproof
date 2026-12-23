@@ -2013,8 +2013,8 @@ def build(mcp: MCPServer) -> list[str]:
 
         baseline_path (instead of the two above): the file pin_rule_baseline wrote. Lists what has loosened since pinning,
         in the .kicad_dru (which may have been removed; without the .kicad_pcb beside the path: not_compared) and in the .kicad_pro:
-        board clearance minimums, netclass clearances, netclass assignments and patterns, rule severities and DRC
-        exclusions, each with before, after and assessment: loosened, or unproven (possibly loosened). All nets: mains or
+        board clearance minimums, netclass clearances, netclass assignments and patterns, component class
+        settings, tuning profiles, the design settings version, rule severities and DRC exclusions, each with before, after and assessment: loosened, or unproven (possibly loosened). All nets: mains or
         isolation nets are not identified. loosened here means proven from the values; a removal, or a rules file not read with
         certainty, is unproven, where the other two modes' loosened flag (and verify_board's "(loosened)" notes) means only
         that the change can loosen. Status then: loosened, unproven, none_found or not_compared (baseline or

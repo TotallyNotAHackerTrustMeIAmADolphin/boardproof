@@ -258,6 +258,7 @@ def _current_rules(pcb_path: Path, ignored_checks: list[str]) -> dict[str, Any]:
         "drc_exclusions": [],
         "constraints": {},
         "net_settings": {},
+        **rule_loosening.project_sections({}),
         "dru_severity_clauses": [],
         "dru_sha256": None,
         "ignored_checks": sorted(ignored_checks),
@@ -270,6 +271,7 @@ def _current_rules(pcb_path: Path, ignored_checks: list[str]) -> dict[str, Any]:
         rules["drc_exclusions"] = sorted(map(str, design.get("drc_exclusions", [])))
         rules["constraints"] = design.get("rules", {})
         rules["net_settings"] = _strip_colors(data.get("net_settings", {}))
+        rules |= rule_loosening.project_sections(data)  # each can switch a rule off alone (issue 588)
     raw = _dru_raw(pcb_path)
     if raw is not None:
         rules["dru_sha256"] = rule_loosening._dru_sha(raw)  # the bytes: a line break can decide what is a comment (issue 550)
@@ -345,6 +347,10 @@ def load_baseline_file(path: str | Path) -> tuple[dict | None, str | None]:
 def _dru_raw(pcb_path: Path) -> str | None:
     dru = pcb_path.with_suffix(".kicad_dru")
     return dru.read_bytes().decode("utf-8") if dru.is_file() else None
+
+
+def _board_text(pcb_path: Path) -> Callable[[], str]:
+    return functools.partial(pcb_path.read_text, encoding="utf-8")
 
 
 def _text_variables(pcb_path: Path) -> dict:
@@ -426,9 +432,13 @@ def _require_board(pcb_path: Path) -> None:
 
 
 def _rules_text(baseline: dict, current: dict, pcb_path: Path) -> tuple[list[str], bool]:
-    """``rule_loosening.grade_rules_text`` on the files as they are now; unreadable is a reason."""
+    """``rule_loosening.grade_rules_text`` on the files as they are now, and what a baseline from before issue 588
+    leaves open about the project sections pinned since; unreadable is a reason."""
     try:
-        return rule_loosening.grade_rules_text(baseline, current, _dru_raw(pcb_path), _text_variables(pcb_path))
+        raw = _dru_raw(pcb_path)
+        reasons, neutral = rule_loosening.grade_rules_text(baseline, current, raw, _text_variables(pcb_path))
+        gaps = rule_loosening.unpinned_sections(baseline, current, raw, _board_text(pcb_path))
+        return [*reasons, *gaps.values()], neutral
     except Exception as exc:  # noqa: BLE001 - fail closed
         return [f"the rules file could not be compared with the baseline ({type(exc).__name__}: {exc})"], False
 
@@ -440,7 +450,7 @@ def _rule_loosening(baseline: dict, current: dict | None, pcb_path: Path) -> dic
         _require_board(pcb_path)
         now = current if current is not None else _current_rules(pcb_path, [])
         return rule_loosening.diff(
-            baseline, now, _dru_raw(pcb_path), current_variables=_text_variables(pcb_path),
+            baseline, now, _dru_raw(pcb_path), board_text=_board_text(pcb_path), current_variables=_text_variables(pcb_path),
             compare_ignored=current is not None,
         )
     except Exception as exc:  # noqa: BLE001 - fail closed: unreadable is not compared, never none_found
@@ -1793,7 +1803,9 @@ def _verify_board(
         )
     else:
         try:
-            changed = sorted(key for key in current if not rule_loosening.same(baseline.get(key), current[key]))
+            # A baseline without one of the PROJECT_SECTIONS is older than that key: _rules_text judges it.
+            changed = sorted(key for key in current if not rule_loosening.same(baseline.get(key), current[key])
+                             and (key in baseline or key not in rule_loosening.PROJECT_SECTIONS))
         except RecursionError:  # fail closed: a project nested too deep to compare
             changed = []
             incomplete_reasons.append("the pinned rules could not be compared: the project settings are nested too deep")
