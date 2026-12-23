@@ -348,6 +348,23 @@ def test_the_note_reaches_a_tool_without_a_structured_result(src, connect):
     assert "old code" in result["content"][-1]["text"]
 
 
+def test_a_crash_answers_with_its_type_and_message(src, connect):
+    # Issue 586. server.py runs as ``__main__`` here, and its frames count as boardproof all the same.
+    edit(src, "    @mcp.tool()\n    def list_toolsets(", """    @mcp.tool()
+    def crash() -> dict:
+        \"\"\"Call a name that only newer code has.\"\"\"
+        return write_layer.a_name_only_newer_code_has()
+
+    @mcp.tool()
+    def list_toolsets(""")
+    result = connect().call("crash")
+    text = "".join(part["text"] for part in result["content"])
+    assert result["isError"] is True
+    assert text.startswith("Error executing tool crash: AttributeError: module 'boardproof.write_layer' has no attribute")
+    assert "The state of the files was not checked after the failure" in text
+    assert "a mix of old and new code" in text
+
+
 def test_a_line_is_split_as_the_server_splits_it(src, connect):
     client = connect()
     client.loaded()
