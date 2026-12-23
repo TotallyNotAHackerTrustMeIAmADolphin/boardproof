@@ -1,0 +1,5 @@
+[read_only_tool_writes.check_vias_in_pads]
+reason = "Issue 467: copies the board and its .kicad_pro into a TemporaryDirectory (gerber_openings.read_openings) and lets kicad-cli plot the mask and paste layers there, because the plot leaves a .kicad_prl beside the board; the project folder is only read."
+reaches = [
+    "gerber_openings.py | read_openings | shutil.copyfile",
+]

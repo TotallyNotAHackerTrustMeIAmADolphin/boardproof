@@ -71,6 +71,7 @@ from boardproof import footprint_courtyard, footprint_library_diff, footprint_si
 from boardproof.courtyard_rewrite import REWRITE_SENTENCE
 from boardproof.footprint_library_update import UPDATE_SENTENCE
 from boardproof.silk_trim import TRIM_SENTENCE
+from boardproof.thermal_via_pad import PAD_SENTENCE
 
 _TableKind = Literal["sym", "fp"]
 
@@ -1065,6 +1066,20 @@ def build(mcp: MCPServer) -> list[str]:
             pcb_path, parts, library_name, library_dir, license, source, source_version, output_dir
         )
 
+    def propose_thermal_via_pads(
+        pcb_path: str, pads: list[dict], library_name: str = "project_parts", library_dir: str = "lib", output_dir: str | None = None
+    ) -> dict:
+        from boardproof import thermal_via_pad
+
+        return thermal_via_pad.propose_thermal_via_pads(pcb_path, pads, library_name, library_dir, output_dir)
+
+    def confirm_thermal_via_pads(pcb_path: str, revision_token: str) -> dict:
+        from boardproof import thermal_via_pad
+
+        result = thermal_via_pad.confirm_thermal_via_pads(pcb_path, revision_token)
+        output = result.get("output_pcb")
+        return {**result, "pcb_path": output, "source_pcb": pcb_path} if isinstance(output, str) else result
+
     def confirm_adopt_parts(
         pcb_path: str, revision_token: str, acknowledge_pin_pad: list[str] | None = None
     ) -> dict:
@@ -1246,6 +1261,38 @@ def build(mcp: MCPServer) -> list[str]:
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
     mcp.add_tool(
+        propose_thermal_via_pads,
+        name="propose_thermal_via_pads",
+        description=(
+            "Dry run: put a grid of thermal vias into the exposed pad of footprints in the project's own library "
+            "(library_dir/library_name.pretty beside the board; adopt a stock footprint first with propose_adopt_parts). pads: one entry "
+            "per footprint: {footprint, pad, drill_mm, diameter_mm, and exactly one of pitch_mm or count (a number, or [x, y])}; optional "
+            "edge_clearance_mm (via copper to pad edge, default 0.1), layout, strip_mm (default drill + 0.3), paste_coverage_pct (paste as "
+            "percent of the solder area; default: the windows in full), back_mask (covered, or open for a heatsink on the bare vias), "
+            "replace_existing_vias (default false: a pad that has holes is refused). layout covered (default, for a fab order without via "
+            "filling): the mask is split into windows and the vias sit in covered strips, no hole is open under solder. The solder area is the pad's mask opening as kicad-cli "
+            "plots it now, margins included (solder_area_mm, can be smaller than the copper), clipped to the copper and to the rectangle inside rounded corners, and is never enlarged. layout open: the "
+            "solder area stays one opening and only the paste avoids the holes; solder can still run in, so use it only when the user wants it or the vias "
+            "are filled. Returns per pad the via count, pitch, mask and paste share of the solder area, what is replaced and the placed copies; tell "
+            "the user the paste share. refused lists a pad that is not a plain rect or roundrect, has a mask opening that is not one rectangle (a pad this tool already divided: start from the original footprint), has no room, or holds mask graphics. Writes "
+            "nothing; returns a revision_token for confirm_thermal_via_pads. " + PAD_SENTENCE
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        confirm_thermal_via_pads,
+        name="confirm_thermal_via_pads",
+        description=(
+            "Apply a propose_thermal_via_pads proposal onto a new project revision (output_pcb; the source stays untouched). " + PAD_SENTENCE
+            + " Before the revision is moved into place each footprint is reloaded and plotted by kicad-cli with this board's setup: the "
+            "number of holes, their mask state per side, no paste over a hole and no mask opened outside the old opening must be as planned (measured_in_kicads_plot), else the "
+            "result is ok false and nothing is written. The vias pass through every layer and can hit tracks on "
+            "the other side once the placed copies are updated: only a verify_board PASS says anything about the board. The revision_token is "
+            "single use and is refused if the project or a footprint changed since the proposal. " + write_layer.LOCK_SENTENCE
+        ),
+        annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    )
+    mcp.add_tool(
         check_project_portability,
         name="check_project_portability",
         description="Audit a project's library tables for absolute (non-portable) paths that would break if the project were moved to another machine.",
@@ -1372,4 +1419,4 @@ def build(mcp: MCPServer) -> list[str]:
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
-    return ["derive_symbols", "register_library_asset", "check_project_portability", "validate_klc", "check_footprint_silk", "compare_footprints_to_library", "check_symbol_flag_parity", "list_adopted_courtyard_errors", "list_board_courtyard_errors", "propose_courtyard_rewrite", "confirm_courtyard_rewrite", "propose_silk_trim", "confirm_silk_trim", "propose_library_footprint_update", "confirm_library_footprint_update", "propose_adopt_parts", "confirm_adopt_parts"]
+    return ["derive_symbols", "register_library_asset", "check_project_portability", "validate_klc", "check_footprint_silk", "compare_footprints_to_library", "check_symbol_flag_parity", "list_adopted_courtyard_errors", "list_board_courtyard_errors", "propose_courtyard_rewrite", "confirm_courtyard_rewrite", "propose_silk_trim", "confirm_silk_trim", "propose_library_footprint_update", "confirm_library_footprint_update", "propose_thermal_via_pads", "confirm_thermal_via_pads", "propose_adopt_parts", "confirm_adopt_parts"]

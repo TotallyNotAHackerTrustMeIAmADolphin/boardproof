@@ -335,6 +335,41 @@ def export_svg(input_path: str | Path, output_dir: str | Path, **extra_args: str
     return output_dir
 
 
+GERBER_FUNCTIONS = {  # the FileFunction of KiCad's Gerber job file per layer
+    "F.Mask": "SolderMask,Top",
+    "B.Mask": "SolderMask,Bot",
+    "F.Paste": "SolderPaste,Top",
+    "B.Paste": "SolderPaste,Bot",
+}
+
+
+def export_gerber_layers(pcb_path: str | Path, output_dir: str | Path, layers: tuple[str, ...]) -> dict[str, Path]:
+    """Plot ``layers`` (canonical names) of the board to ``output_dir`` with KiCad's defaults, in the plainest form:
+    no attributes and no aperture macros. Returns {layer: file}; a non-zero exit or a layer without a file raises
+    ``KicadCliError``. The board and its folder are only read."""
+    output_dir = Path(output_dir)
+    proc = _run([
+        "pcb", "export", "gerbers", "--no-protel-ext", "--no-x2", "--no-netlist", "--disable-aperture-macros",
+        "--layers", ",".join(layers), "-o", str(output_dir), str(pcb_path),
+    ])  # fmt: skip
+    if proc.returncode != 0:
+        raise KicadCliError(
+            f"kicad-cli pcb export gerbers failed (exit {proc.returncode}): {proc.stderr.strip() or proc.stdout.strip()}"
+        )
+    # The file names carry the board's own layer names, so the job file says which file is which layer.
+    [job] = list(output_dir.glob("*.gbrjob")) or [None]
+    try:
+        entries = json.loads(job.read_text(encoding="utf-8"))["FilesAttributes"] if job else []
+        by_function = {entry["FileFunction"]: output_dir / entry["Path"] for entry in entries}
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise KicadCliError(f"the Gerber job file cannot be read: {type(exc).__name__}: {exc}") from exc
+    files = {layer: by_function[GERBER_FUNCTIONS[layer]] for layer in layers if GERBER_FUNCTIONS[layer] in by_function}
+    missing = [layer for layer in layers if layer not in files or not files[layer].is_file()]
+    if missing:
+        raise KicadCliError(f"kicad-cli pcb export gerbers wrote no file for {', '.join(missing)}")
+    return files
+
+
 def export_sch_pdf(sch_path: str | Path, out_path: str | Path) -> Path:
     """Export a ``.kicad_sch`` (all sheets) to one PDF at ``out_path``.
 

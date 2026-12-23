@@ -566,6 +566,13 @@ code = '''shutil.copyfile(member, dest)'''
 note = "Issue 129: copies the files the project's sym-lib-table and fp-lib-table name under ${KIPRJMOD} into the scratch directory check_project runs kicad-cli ERC in (bounded in files and bytes; a row outside the project folder is refused); the project is only read, never a target."
 
 [[commit]]
+file = "gerber_openings.py"
+function = "read_openings"
+kind = "shutil.copyfile"
+code = '''shutil.copyfile(file, board.with_suffix(file.suffix))'''
+note = "Issue 467: copies the board and its .kicad_pro into a TemporaryDirectory before kicad-cli plots them, because the plot leaves a .kicad_prl beside the board; the source folder is only read (tests/test_pad_vias.py::test_the_check_never_writes)."
+
+[[commit]]
 file = "board_region.py"
 function = "render_board_region"
 kind = "shutil.copyfile"

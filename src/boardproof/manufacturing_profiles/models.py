@@ -239,6 +239,10 @@ class ManufacturerProfile:
     config_selectors: tuple[tuple[int, int, float, str], ...] = ()
     # config_id -> why the fab does not make it; refused by name, never silently absent.
     refused_configs: dict[str, str] = field(default_factory=dict)
+    # How the fab closes via holes (issue 467): "filled_and_capped" and "plugged", each with the hole range it takes, the
+    # smallest hole-to-mask-opening gap (or None) and the quote. A process that is absent was not read on the fab's pages:
+    # unknown, never "not offered" and never "offered".
+    via_processes: dict[str, dict] = field(default_factory=dict)
 
     def get_rules(
         self,

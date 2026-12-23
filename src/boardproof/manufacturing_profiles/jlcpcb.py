@@ -383,6 +383,30 @@ JLCPCB_PROFILE = ManufacturerProfile(
         r.config_id: r
         for r in (_1L_1OZ, _2L_1OZ, _2L_2OZ, _4L_1OZ, _4L_2OZ, _6L_1OZ, _6L_2OZ)
     },
+    # Read 2026-12-22 on the capabilities page and on https://jlcpcb.com/help/article/pcb-via-covering. The two pages give
+    # 0.55 and 0.5 mm as the largest hole of the filled process; the smaller figure is used.
+    via_processes={
+        "filled_and_capped": {
+            "min_hole_mm": 0.15,
+            "max_hole_mm": 0.5,
+            "min_gap_to_opening_mm": None,
+            "quote": (
+                'capabilities: "Vias are filled with epoxy resin or copper paste and then plated over", "Compatible with via '
+                'diameters from 0.15 to 0.55 mm"; via covering: "The via holes of the remaining four should be less than or '
+                'equal to 0.5mm"'
+            ),
+        },
+        "plugged": {
+            "min_hole_mm": None,
+            "max_hole_mm": 0.5,
+            "min_gap_to_opening_mm": 0.35,
+            "quote": (
+                'capabilities, plugged vias (filled with soldermask): "Filled vias must not have soldermask openings on either '
+                'side", "Filled vias should have >= 0.35 mm clearance from other soldermask openings (e.g. pads)", "Filled vias '
+                'must be no wider than 0.5 mm diameter"'
+            ),
+        },
+    },
     # (min_layers, max_layers, copper_oz, config_id) - first match wins.
     config_selectors=(
         (1, 1, 1.0, "1layer_1oz"),

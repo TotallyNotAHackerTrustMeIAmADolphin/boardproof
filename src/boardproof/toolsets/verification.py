@@ -1417,6 +1417,58 @@ def build(mcp: MCPServer) -> list[str]:
             detail=detail,
         )
 
+    def check_vias_in_pads(
+        pcb_path: str,
+        references: list[str] | None = None,
+        manufacturer: str | None = None,
+        layer_count: int | None = None,
+        copper_weight_oz: float | None = None,
+        config_id: str | None = None,
+        min_pad_area_mm2: float = 4.0,
+        stencil_mm: float = 0.12,
+        metal_fraction: float = 0.5,
+        plating_mm: float = 0.02,
+        detail: bool = False,
+    ) -> dict:
+        """Read-only batch check: open holes in soldered SMD pads (via-in-pad, thermal vias under an exposed pad) that drain solder.
+
+        verify_board and DRC do not look at this: a board with 0.3 mm holes open under the paste gets no violation. One call
+        covers every SMD pad (references: patterns such as "U*" narrow it). Holes are free board vias and the plated or
+        non-plated holes of footprints, from raw tokens. Openings come from the mask and paste plots kicad-cli makes of this
+        board, so tenting, margins and mask or paste graphics count as KiCad plots them.
+
+        pads: one row per piece of pad copper with holes in it: holes, free_vias, under_paste, mask_state per side (open,
+        partly_open, covered, not_reached), smallest pitch, hole-to-pad-edge distance, gap from a covered hole to the next
+        opening, barrel_copper_mm2, hole_volume_mm3 against solder_volume_mm3 (paste opening x stencil_mm x metal_fraction,
+        an estimate; the assumptions are in the result). detail=true lists every hole and every finding.
+        findings, by kind: open_hole_under_paste; open_hole_in_solder_opening (open, beside the paste);
+        open_hole_in_bare_opening (pad without paste); covered_on_far_side_only (open on the solder side, closed on the other:
+        a known cause of voids); hole_volume_exceeds_solder; hole_crosses_pad_edge; hole_beside_pad_in_opening;
+        thin_mask_beside_hole (covered, but under 0.05 mm of mask to an opening); free_via_in_pad (the footprint does not know the
+        via); plugged_hole_open; fab_limit:<figure> (needs manufacturer), one per figure below the fab's.
+        large_pads_without_holes lists soldered pads of at least min_pad_area_mm2 with no hole, for information.
+
+        A hole marked filled or capped in the board file is not judged as open. The mark is not in the plots, so the fab order
+        must state it; without a manufacturer, or with a fab whose profile does not hold that process, the status is
+        incomplete. Tell the user which process the order needs.
+
+        A finding the user accepts stays listed with accepted_reason. Decisions are read from the JSON file named in
+        accepted_file: {"accepted": [{"pad": "U1.21", "side": "front", "kinds": ["hole_volume_exceeds_solder"], "holes": 63,
+        "max_drill_mm": 0.2, "reason": "..."}]}. Add an entry only for a decision the user made, in their words. More holes on that
+        pad number and side than accepted, a larger drill or a reference used twice reopens it (accepted_but_changed).
+
+        Status: findings; incomplete (none open, but something was not read or not proven: summary.coverage_gaps, unmeasured);
+        findings_accepted (only accepted ones); none_found; error. With findings, read coverage_gaps too. Incomplete is
+        never a good result. Writes nothing. Not verify_board.
+        """
+        from boardproof import pad_vias
+
+        return pad_vias.check_vias_in_pads(
+            pcb_path, references=references, manufacturer=manufacturer, layer_count=layer_count, copper_weight_oz=copper_weight_oz,
+            config_id=config_id, min_pad_area_mm2=min_pad_area_mm2, stencil_mm=stencil_mm, metal_fraction=metal_fraction,
+            plating_mm=plating_mm, detail=detail,
+        )
+
     def check_ground_copper_paths(
         pcb_path: str,
         grid_mm: float = 0.1,
@@ -2087,6 +2139,7 @@ def build(mcp: MCPServer) -> list[str]:
         check_changed_copper,
         check_decoupling_placement,
         check_passive_distance,
+        check_vias_in_pads,
         check_ground_copper_paths,
         find_cut_off_zone_areas,
         find_track_jogs,
