@@ -2881,6 +2881,84 @@ def build(mcp: MCPServer) -> list[str]:
 
         return sheet_pins.move_sheet_pins(parent_sch, specs, root_sch, allow_connectivity_change=allow_connectivity_change, dry_run=dry_run)
 
+    def move_sheet_symbols(
+        parent_sch: str, moves: list[dict], root_sch: str | None = None, wire_mode: str = "drag",
+        allow_connectivity_change: bool = False, dry_run: bool = False,
+    ) -> dict:
+        """Move and resize hierarchical sheet symbols that are already on a parent sheet, and place their name and file
+        texts, in one call. find_overlaps (outside_page) lists the ones that hang off the page.
+
+        moves: a list of objects, each with sheet (the sheet name; a uuid also matches) or uuid, and at least one of: to
+        ([x, y] in mm, the new top-left corner) or offset ([dx, dy]); width, height (mm); name_at, file_at ([x, y]: the
+        final position of the Sheetname and the Sheetfile text, not snapped). Example:
+        [{"sheet": "MCU", "to": [50.8, 63.5], "width": 40.64}, {"sheet": "Power", "offset": [-25.4, 0]}]
+        Snapping to the 1.27 mm grid, for x and y each: a coordinate you do not change stays as it is; when that coordinate of a pin
+        is on the grid the symbol moves by whole grid steps, so it stays there; otherwise the corner is snapped to the grid. An
+        edge given a new size is snapped too (snapped_from holds what was asked when it differs). Colours, line style and the file a symbol points to are not changed.
+
+        Pins keep their edge and their distance from its start; a pin on the right or bottom edge follows that edge to
+        the new size. An edge too short for one of its pins is refused (pin_off_edge). The texts move with the symbol, a
+        text below or right of it with that edge. The child sheets are not touched.
+
+        wire_mode says what the wiring of the pins does. drag (default): wiring that ends only on pins this call moves by
+        the same step (a stub with its label, wires between two symbols moved together) moves whole (wiring.moved_whole);
+        of other wiring the wire ends, labels and junctions that sit on a moved pin follow it (wiring.ends_dragged), which
+        can leave a slanted wire (wiring.slanted). elbow: the same, with a right-angle jog where one end of a wire
+        moved and it would slant (wiring.elbows; a wire whose two ends moved differently stays slanted); use it when a label sits on the middle of a wire that would slant away from it. leave: no wiring moves.
+
+        Checked on a scratch copy before the write: kicad-cli's netlist before and after, what is joined on the
+        parent sheet by geometry (it also covers wiring with no symbol pin on it) and kicad-cli's ERC. A change of what is
+        joined is refused with connectivity_changed and listed, unless allow_connectivity_change is true. Always refused:
+        a pin, marker, bus entry or wire end that would come to lie on the body of a wire where nothing joins it
+        (drag_crosses_connection) and a wire that would shrink to a point (wire_collapses). More ERC violations of a type than the
+        project had are refused (write_not_verified); only with a connectivity change you allowed are the types for loose ends
+        (pin_not_connected, unconnected_wire_endpoint, isolated_pin_label, label_dangling, hier_label_mismatch) written and
+        listed in erc_new_violations. A refusal writes nothing. dry_run true returns the same report (would_move) and writes nothing. root_sch: the project's root
+        sheet, needed only when it cannot be found from parent_sch (root_not_found).
+
+        Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
+        it would write; close the file in KiCad, then retry.
+        """
+        from boardproof import sheet_symbols
+
+        return sheet_symbols.move_sheet_symbols(parent_sch, moves, root_sch, wire_mode=wire_mode,
+                                                allow_connectivity_change=allow_connectivity_change, dry_run=dry_run)
+
+    def rename_sheet(
+        parent_sch: str, renames: list[dict], root_sch: str | None = None, allow_orphaned_net_rules: bool = False,
+        dry_run: bool = False,
+    ) -> dict:
+        """Rename hierarchical sheet symbols (their Sheetname) on a parent sheet in one call, and report every net whose
+        name changes with it: a local net of a sheet is named by the sheet path, so /Old/SDA becomes /New/SDA.
+
+        renames: a list of {sheet, new} or {uuid, new}: sheet is the current name (a uuid also matches), new the new one.
+        Two names can be swapped in one call. The sheet file keeps its name and only the parent sheet is written.
+        Refused: a name another sheet symbol on this sheet has, compared without regard to case as KiCad does
+        (sheet_name_taken), and a name with a slash, a text variable, a line break or outer spaces (invalid_spec). A name that
+        KiCad shows differently than typed (an escape word such as {colon}, an expression) is refused too (write_not_verified).
+
+        The result lists paths (each sheet path that changes as kicad-cli lists it, those of nested sheets and of every use of the
+        parent included) and nets_renamed: net, now, pins and cause, both names read from kicad-cli's netlist. cause path: the sheet path
+        in the name changed. cause other_driver: KiCad now takes the net's name from another of its labels or sheets, which can
+        also happen to a net named after a sheet you did not rename. At most 50 nets are listed (nets_renamed_count, nets_renamed_truncated).
+
+        The project file, the custom rules and the board are not changed. A net-class pattern that matches a net only
+        under its old name, or a class assigned only to its old name, is refused (net_rule_orphaned) unless
+        allow_orphaned_net_rules is true; then it is a warning. Other warnings: net_rule_gained, net_rule_uncertain, rules_file_mentions_sheet. The board keeps its
+        old net names until it is updated from the schematic.
+
+        Checked on a scratch copy before the write: kicad-cli must group the pins as before (else connectivity_changed),
+        list the sheet under its new path, and report no more ERC violations of any type (else write_not_verified). A refusal writes
+        nothing. dry_run true returns the same report (would_rename) and writes nothing. root_sch: the project's
+        root sheet, needed only when it cannot be found from parent_sch (root_not_found).
+
+        Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
+        it would write; close the file in KiCad, then retry.
+        """
+        from boardproof import sheet_symbols
+
+        return sheet_symbols.rename_sheet(parent_sch, renames, root_sch, allow_orphaned_net_rules=allow_orphaned_net_rules, dry_run=dry_run)
+
     @_read_only
     def compare_sheet_pins(parent_sch: str, sheets: list[str] | None = None, root_sch: str | None = None) -> dict:
         """Read-only, in one call: compare the sheet pins of the sheet symbols on a parent sheet with the
@@ -3857,7 +3935,7 @@ def build(mcp: MCPServer) -> list[str]:
         A symbol moves as a whole, with its property texts, by the shift that puts its pins on the grid. A
         symbol whose pins cannot all reach the grid with one shift (the library's pin spacing is not a
         multiple of the grid) is not moved and is listed under unsnappable, as is a hierarchical sheet
-        symbol with an off-grid origin or pin (move it with move_sheet_pins). A wire end, junction, label or
+        symbol with an off-grid origin or pin (move it with move_sheet_symbols). A wire end, junction, label or
         marker that sat exactly on a moved pin follows by the same shift, so the join stays; every other
         off-grid point is rounded to the nearest grid point on its own. Free text and property texts are
         not connection points and are not snapped. A wire the snap would shrink to a point refuses the call

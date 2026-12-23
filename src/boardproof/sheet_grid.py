@@ -135,7 +135,7 @@ def _sheet_symbols_off(sheet: se.Sheet, grid: float) -> list[dict[str, Any]]:
             name = next((p.get_string(1) for p in se._kids(node, "property") if p.get_string(0) in ("Sheetname", "Sheet name")), "")
             out.append({"kind": "sheet", "uuid": se._uuid(node), "name": name, "at": se._round_pt(*se._at(node)[:2]),
                         "reason": "a hierarchical sheet symbol is not snapped by this tool (its pins sit on its border): "
-                                  "move it with move_sheet_pins or recreate it on the grid"})
+                                  "move it with move_sheet_symbols, and a pin along its edge with move_sheet_pins"})
     return out
 
 

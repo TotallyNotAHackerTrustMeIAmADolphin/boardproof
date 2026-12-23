@@ -1,0 +1,9 @@
+[writing_tool.move_sheet_symbols]
+self_check = "reload-verify"
+note = "Build ticket 524: sheet_symbols moves the selected sheet symbols and their wiring in a copy of the parent sheet's tree, checks that the changed nodes differ only in positions and that every other node is unchanged, compares what is joined on the sheet by geometry and kicad-cli's netlist of the project before and after (connectivity_changed unless allowed) and its ERC census (write_not_verified), and only then saves through write_layer.save, whose verify reloads the temporary sibling and compares it with the serialised tree before os.replace."
+proof = [
+    "tests/test_sheet_symbols.py::test_a_corrupted_write_is_refused_and_leaves_the_sheet_alone",
+    "tests/test_sheet_symbols.py::test_the_position_check_fires_when_a_move_changes_more_than_positions",
+    "tests/test_sheet_symbols.py::test_the_staged_check_fires_when_a_move_touches_a_node_it_did_not_select",
+    "tests/test_sheet_symbols.py::test_a_new_erc_violation_is_refused",
+]

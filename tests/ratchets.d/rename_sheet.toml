@@ -1,0 +1,10 @@
+[writing_tool.rename_sheet]
+self_check = "reload-verify"
+note = "Build ticket 524: sheet_symbols changes the Sheetname in a copy of the parent sheet's tree, checks that nothing else of the sheet symbol and no other node changed, and on a scratch copy that kicad-cli's netlist groups the pins as before, lists the sheet under its new path and that the ERC census shows nothing new; only then it saves through write_layer.save, whose verify reloads the temporary sibling and compares it with the serialised tree before os.replace."
+proof = [
+    "tests/test_sheet_symbols.py::test_a_corrupted_write_is_refused_and_leaves_the_sheet_alone",
+    "tests/test_sheet_symbols.py::test_the_name_check_fires_when_a_rename_changes_more_than_the_name",
+    "tests/test_sheet_symbols.py::test_a_netlist_that_groups_the_pins_differently_refuses_the_rename",
+    "tests/test_sheet_symbols.py::test_each_half_of_the_sheet_list_check_fires",
+    "tests/test_sheet_symbols.py::test_a_new_erc_violation_is_refused",
+]
