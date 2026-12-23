@@ -1,0 +1,9 @@
+[writing_tool.move_nets_to_pins]
+self_check = "reload-verify"
+note = "Issue 546: net_moves.move_nets_to_pins moves label stubs and no-connect markers on a copy of the sheet's tree in memory through sheet_editing.run (staged check that nothing else changed); kicad-cli's netlist of the project after the change must equal the netlist before with exactly the asked pins exchanged, and its ERC must show exactly as many fewer pin_not_connected as open unmarked pins were taken (write_not_verified, checks netlist, no_connect_markers and erc); only then it saves through write_layer.save, whose verify reloads the temporary sibling and compares it with the serialised tree before os.replace."
+proof = [
+    "tests/test_move_nets_to_pins.py::test_a_corrupted_write_is_refused",
+    "tests/test_move_nets_to_pins.py::test_the_netlist_check_fires_on_a_stub_that_misses_its_pin",
+    "tests/test_move_nets_to_pins.py::test_the_marker_check_fires_on_a_marker_that_stays",
+    "tests/test_move_nets_to_pins.py::test_the_erc_check_fires_on_a_marker_beside_its_pin",
+]

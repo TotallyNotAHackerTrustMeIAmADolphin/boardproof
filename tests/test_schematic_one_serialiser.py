@@ -304,7 +304,7 @@ def test_the_shared_edit_pipeline_says_so_too(tmp_path, tools) -> None:
 
 NOTICE_TOOLS = [
     "add_symbols", "add_wires", "add_junctions", "add_labels", "delete_symbols", "delete_wires", "delete_labels",
-    "delete_junctions", "delete_no_connects", "add_no_connects", "move_symbols", "move_labels", "set_text", "add_text",
+    "delete_junctions", "delete_no_connects", "add_no_connects", "move_symbols", "move_labels", "move_nets_to_pins", "set_text", "add_text",
     "move_text", "delete_text", "replicate_group", "set_property_positions", "align_items", "snap_to_grid",
     "distribute_items", "rotate_items", "mirror_items", "replace_symbols", "refresh_lib_symbols", "set_properties",
     "connect_pins",

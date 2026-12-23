@@ -3317,6 +3317,56 @@ def build(mcp: MCPServer) -> list[str]:
         return sheet_editing.move("label", sch_path, moves, root_sch, move_wires=move_wires, snap=snap, grid=grid,
                                   allow_connectivity_change=allow_connectivity_change, dry_run=dry_run)
 
+    def move_nets_to_pins(sch_path: str, items: list[dict], dry_run: bool = False, root_sch: str | None = None) -> dict:
+        """Move nets to other pins of the same part in one call: the label, its wire stub and the no-connect
+        markers move together.
+
+        items: a list of objects {reference, nets}. nets maps each net to its new pin number, for example
+        [{"reference": "U1", "nets": {"SDA": "12", "SCL": {"pin": "13", "from_pin": "4"}}}]. A net is named by its label
+        text or its netlist name ("SDA" or "/SDA"). from_pin is needed only when the net is on several pins of the part.
+        All moves of a call happen at once, so nets can swap pins or rotate among them when every net involved is in the call.
+
+        What moves: the wires joined end to end from the pin and the labels on them, or a label directly on the pin. They
+        move as one rigid piece and turn in steps of 90 degrees when the new pin leaves the symbol in another direction.
+        A no-connect marker on a new pin moves to a freed pin; a freed pin without one gets a new marker.
+
+        Refused by name, nothing written: a stub that also touches another pin, power symbol, sheet pin, junction, marker,
+        bus, directive label or foreign wire (stub_not_free), or would touch one at the new pin (target_place_not_free); a
+        new pin with a net this call does not move away (target_pin_not_free), a hidden one (pin_hidden) or one of the type
+        no_connect (target_pin_is_no_connect); a net that is not on the part (net_not_on_part, net_not_on_pin), on several
+        pins (net_on_several_pins) or without a label (net_has_no_label); a reference carried by several placed symbols,
+        such as the placed units of a multi-unit part (reference_shared); a sheet used more than once (sheet_used_more_than_once) or
+        whose project root is not found (root_not_found; pass root_sch); a sheet with a rule area (unsupported_item).
+        Also refused is what cannot be proven: a pin number the symbol has twice (pin_ambiguous), a symbol on the sheet without
+        its library symbol (no_library_symbol), wires or labels that look attached but that are not clearly joined for KiCad, or a label KiCad reads as a bus beside another label (stub_not_joined), instance data that gives the part another reference (reference_unproven) and a
+        part kicad-cli's netlist leaves out (pin_not_in_netlist).
+        Wires that cross without joining are not refused and not reported. Texts or bodies drawn over each other are not
+        refused either: run find_overlaps after.
+
+        Checks before the write: kicad-cli's netlist of the project must be the old one with exactly the asked pins
+        exchanged, and its ERC must show no new open pin, dangling wire or label, or marker on a connected pin; otherwise
+        write_not_verified and the sheet is unchanged. Other ERC types that grew, such as pin type conflicts at the
+        new pin, do not refuse the call: they are counted in erc_grown, so read it.
+
+        Returns moved (would_move for a dry run): reference, net, from_pin, to_pin (number, name, type, at,
+        alternate_functions: the alternate pin functions the symbol lists, often empty, and selected_alternate), turned,
+        wires, labels; already_there, freed_pins (each with marker added or moved), silenced_other_erc, erc_grown, erc_open_pins_checked
+        (false when the project ignores pin_not_connected or its project file does not read, so ERC is no proof for the
+        markers; absent when nothing moved),
+        connectivity (the net changes) and written. Whether the new pin can do the job is not checked. A net already on its
+        pin is listed in already_there; when all are, nothing is written. dry_run true checks everything and writes nothing.
+
+        Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for the sheet; close
+        the file in KiCad, then retry.
+
+        A sheet that was in another layout than KiCad's is laid out in KiCad's layout as a whole by its first write; the
+        result of that write then carries layout_normalised: true and normalised_lines: N (the lines that changed, a
+        count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run.
+        """
+        from boardproof import net_moves
+
+        return net_moves.move_nets_to_pins(sch_path, items, root_sch, dry_run=dry_run)
+
     def set_text(
         sch_path: str, items: list[dict], allow_connectivity_change: bool = False, dry_run: bool = False,
         root_sch: str | None = None,
