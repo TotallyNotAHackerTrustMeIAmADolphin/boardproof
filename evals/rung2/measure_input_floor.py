@@ -15,7 +15,10 @@ protocol pins (``source(protocol_version)``): KiCad master ``6a26ce9`` up to pro
 where the committed ``input_floor_result.json`` / ``input_fail_floor.json`` were measured
 (build ticket 07), and the KiCad 10.0.x release demo from protocol 4 on (build ticket 51;
 the install's ``share/kicad/demos/pic_programmer``). It is only read. Nothing is written
-into it. The committed records are not rewritten: their ``source`` block
+into it. The stripped copy must give the board and project shas the protocol pins for rung 2;
+any other input, such as the demo of KiCad 10.0.8 and 10.0.9 (issue 562), is refused before
+anything is measured and no record is written (``checked_source``, issue 577).
+The committed records are not rewritten: their ``source`` block
 is the protocol-3 one, with ``attribution_confirmed: false`` as it was then.
 No rule, severity or exclusion is ever changed here: the same pinned baseline
 grades every step.
@@ -51,6 +54,29 @@ def source(protocol_version: str) -> dict:
     if str(protocol_version) in ("1", "2", "3"):
         return {**_SOURCE_BASE, "commit": "6a26ce9df3067b2233b415ba2d4cbc3164272ccc"}
     return {**_SOURCE_BASE, "release": "KiCad 10.0.x (demos/pic_programmer identical in tags 10.0.0 to 10.0.7)"}
+
+
+class SourceNotPinned(RuntimeError):
+    """The input is not the rung-2 source the protocol pins; nothing was measured."""
+
+
+def checked_source(stripped_pcb: Path, protocol: dict) -> dict:
+    """``source`` of ``protocol``'s version, only for a stripped board whose board and project
+    shas are both that protocol's rung-2 pins. ``SourceNotPinned`` otherwise, also when a sha
+    cannot be computed: the label is a claim about these files, not about the version (issue 577)."""
+    from boardproof import autonomy_run
+
+    entry = protocol["rungs"]["2"]
+    measured = {"board_sha256": autonomy_run.board_sha(stripped_pcb),
+                "project_sha256": autonomy_run.project_sha(stripped_pcb)}
+    wrong = [f"{name} is {sha}, pinned {entry[name]}" for name, sha in measured.items()
+             if sha is None or sha != entry[name]]
+    if wrong:
+        raise SourceNotPinned(
+            f"the input is not the pinned rung-2 source of protocol {protocol['protocol_version']}: "
+            f"{'; '.join(wrong)}. Nothing was measured")
+    return source(protocol["protocol_version"])
+
 
 BEAUTIFIER_TIMEOUT_S = 300
 
@@ -191,7 +217,6 @@ def measure(fixture_dir: Path, work: Path, krt_dir: Path, python: Path) -> dict:
     from boardproof import input_prep, rung_runner
     from boardproof import verify_board as gate
 
-    pinned_source = source(rung_runner.load_protocol()["protocol_version"])
     fixture_before = _tree_hashes(fixture_dir)
     if work.exists():
         shutil.rmtree(work)
@@ -200,6 +225,7 @@ def measure(fixture_dir: Path, work: Path, krt_dir: Path, python: Path) -> dict:
     shutil.copytree(fixture_dir, stripped_dir)
     pcb = stripped_dir / "pic_programmer.kicad_pcb"
     strip = strip_tracks(fixture_dir / "pic_programmer.kicad_pcb", pcb)
+    pinned_source = checked_source(pcb, rung_runner.load_protocol())  # before anything is measured
 
     proposal = input_prep.propose_input_preparation(pcb, work / "prepared")
     if proposal["status"] != "proposed":

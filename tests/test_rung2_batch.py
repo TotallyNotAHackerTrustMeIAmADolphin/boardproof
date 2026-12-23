@@ -2,13 +2,14 @@
 ticket 67, protocol 5)."""
 from __future__ import annotations
 
+import copy
 import importlib.util
 import re
 from pathlib import Path
 
 import pytest
 
-from boardproof import autonomy_run, rung_runner
+from boardproof import autonomy_run, input_prep, rung_runner
 from tests._fixture_copy import copy_fixture
 from tests._rung2_pins import RUNG2_BOARD_PIN, RUNG2_PROJECT_PIN, assert_rung2_staging
 
@@ -1187,13 +1188,18 @@ def test_evals_write_kicad_files_only_through_the_write_layer():
     assert not problems, "\n".join(problems)
 
 
-def test_the_input_floor_script_strips_to_the_pinned_board(kicad_demo, tmp_path, monkeypatch):
-    """measure_input_floor.py measures the floor of the board the protocol pins, not of a
-    differently staged copy (it used PCB.load + strip_traces until build ticket 67)."""
+def _floor_module(monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / "evals" / "rung2"))  # as when the script runs: it imports stage_input
     spec = importlib.util.spec_from_file_location("measure_input_floor", ROOT / "evals" / "rung2" / "measure_input_floor.py")
     floor = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(floor)
+    return floor
+
+
+def test_the_input_floor_script_strips_to_the_pinned_board(kicad_demo, tmp_path, monkeypatch):
+    """measure_input_floor.py measures the floor of the board the protocol pins, not of a
+    differently staged copy (it used PCB.load + strip_traces until build ticket 67)."""
+    floor = _floor_module(monkeypatch)
 
     source = kicad_demo("pic_programmer")
     work = tmp_path / "stripped"
@@ -1202,6 +1208,59 @@ def test_the_input_floor_script_strips_to_the_pinned_board(kicad_demo, tmp_path,
     assert autonomy_run.board_sha(work / "pic_programmer.kicad_pcb") == rung_runner.load_protocol()["rungs"]["2"]["board_sha256"]
     assert strip["after"]["segment"] == strip["after"]["via"] == strip["after"]["zone"] == 0
     assert strip["before"]["segment"] == 370 and strip["after"]["footprint"] == 63
+
+
+class _Measured(Exception):
+    """The floor script got past its source check and started to prepare the board."""
+
+
+def _measure_until_prepared(floor, demo: Path, work: Path, monkeypatch) -> None:
+    def started(*_args, **_kwargs):
+        raise _Measured
+
+    monkeypatch.setattr(input_prep, "propose_input_preparation", started)
+    floor.measure(demo, work, work / "no_krt", work / "no_python")
+
+
+def _protocol_with_rung2_pins(board: str | None, project: str | None) -> dict:
+    protocol = copy.deepcopy(rung_runner.load_protocol())
+    protocol["rungs"]["2"].update(board_sha256=board, project_sha256=project)
+    return protocol
+
+
+def test_the_input_floor_script_refuses_a_demo_whose_project_is_not_the_pinned_one(kicad_demo, tmp_path, monkeypatch):
+    """The label "identical in tags 10.0.0 to 10.0.7" came from the protocol version alone (issue 577).
+    A missing sheet gives an unpinned project on every install; the board stays the pinned one."""
+    floor = _floor_module(monkeypatch)
+    demo = kicad_demo("pic_programmer")
+    (demo / "pic_sockets.kicad_sch").unlink()
+    with pytest.raises(RuntimeError, match="not the pinned rung-2 source") as refused:
+        _measure_until_prepared(floor, demo, tmp_path / "work", monkeypatch)
+    measured = autonomy_run.project_sha(tmp_path / "work" / "stripped" / "pic_programmer.kicad_pcb")
+    assert measured != RUNG2_PROJECT_PIN
+    assert measured in str(refused.value) and RUNG2_PROJECT_PIN in str(refused.value)
+
+
+def test_the_input_floor_script_compares_the_board_and_the_project_pin(kicad_demo, tmp_path, monkeypatch):
+    """Each pin alone decides, an unknown sha never matches, and the pinned input is measured
+    under the label of its protocol version (issue 577)."""
+    floor = _floor_module(monkeypatch)
+    demo = kicad_demo("pic_programmer")
+    pcb = Path(_stage_module().stage(demo, tmp_path / "staged")["board"])
+    board, project = autonomy_run.board_sha(pcb), autonomy_run.project_sha(pcb)
+
+    pinned = _protocol_with_rung2_pins(board, project)
+    assert floor.checked_source(pcb, pinned) == floor.source(pinned["protocol_version"])
+    monkeypatch.setattr(rung_runner, "load_protocol", lambda: pinned)
+    with pytest.raises(_Measured):
+        _measure_until_prepared(floor, demo, tmp_path / "work", monkeypatch)
+
+    for pins in ((board, "0" * 64), ("0" * 64, project), (board, None), (None, project)):
+        with pytest.raises(floor.SourceNotPinned):
+            floor.checked_source(pcb, _protocol_with_rung2_pins(*pins))
+    missing = tmp_path / "missing" / "pic_programmer.kicad_pcb"  # no sha, and no pin to compare it with
+    with pytest.raises(floor.SourceNotPinned):
+        floor.checked_source(missing, _protocol_with_rung2_pins(None, None))
 
 
 def test_staged_install_demo_reproduces_the_rung2_project_pin(kicad_demo, tmp_path):
