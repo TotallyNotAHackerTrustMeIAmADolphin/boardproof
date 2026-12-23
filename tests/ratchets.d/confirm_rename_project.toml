@@ -1,0 +1,7 @@
+[writing_tool.confirm_rename_project]
+self_check = "reload-verify"
+note = "Issue 557: project_rename writes each sheet and the board through write_layer.save with a leaf by leaf comparison against the original (project_rename._check_leaves: only the intended leaves changed, no instance block of the old project left), the .kicad_pro and .kicad_prl through save_project and the .kicad_dru through save_bytes with same_bytes; then every file must have the sha256 of the one the proposal checked with kicad-cli (netlist, ERC, DRC with parity), before the old names are deleted. Any failure restores the held originals byte for byte."
+proof = [
+    "tests/test_rename_project.py::test_a_corrupted_write_is_caught_and_the_project_is_untouched",
+    "tests/test_rename_project.py::test_a_failure_at_any_step_puts_every_original_back",
+]

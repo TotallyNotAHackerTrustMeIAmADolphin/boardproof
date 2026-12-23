@@ -4710,6 +4710,58 @@ def build(mcp: MCPServer) -> list[str]:
         return property_rename.confirm_rename_property(sch_path, revision_token)
 
     @_read_only
+    def propose_rename_project(path: str, new_name: str) -> dict:
+        """Propose renaming a whole KiCad project in place, for example board_v1.3 to board. It writes nothing in the
+        project; it returns a revision_token for confirm_rename_project.
+
+        path: the .kicad_pro, or a folder that holds exactly one. new_name: the new project name without extension.
+        Renamed together: the files <name>.kicad_pro, .kicad_prl, .kicad_dru, .kicad_pcb and .kicad_sch (those that
+        exist); the project name in every symbol and sheet instance of every sheet; the root sheet's file name on the
+        board's footprints; and the project's own file names inside .kicad_pro and .kicad_prl.
+
+        The rename is made on a scratch copy, and kicad-cli compares it with a copy of the original: netlist, ERC and
+        DRC with schematic parity must be equal apart from the name, else the call is refused (result_differs, with
+        the differences). DRC is repeated up to three times when two runs differ. proof holds the counts; a project
+        without a board has drc.same null.
+
+        Never changed, only listed: mentions (other text files that hold the old name, with line numbers, from the git
+        work tree or else the project folder), files_with_the_name (libraries and exports named after the project),
+        kept_in_project_files (titles, texts, library names and last export paths that still say the old name; line
+        numbers in the renamed files),
+        other_project_names (instance data of other projects) and not_searched (files that are binary, unreadable or over
+        5 MB; folders named node_modules, .venv or __pycache__ and linked folders).
+
+        Refusals: invalid_name, case_only_rename, target_exists, project_not_found, several_projects, no_root_sheet,
+        several_top_level_sheets, sheet_tree_incomplete (a sheet is missing, unreadable or outside the project folder),
+        same_named_sheet (a sub-sheet in another folder has the root sheet's file name), sheet_used_elsewhere (a schematic
+        or another .kicad_pro loads one of the sheets; searched where mentions are, so without git a project outside the
+        folder is not seen), sheet_unreadable, new_name_in_use (instances already hold data for the new name), rule_baseline_pinned, unfinished_rename, file_open_in_kicad and file_read_only.
+        The proof says that the rename changed nothing else; it is not a verdict on the board (only verify_board is).
+        """
+        from boardproof import project_rename
+
+        return project_rename.propose_rename_project(path, new_name)
+
+    def confirm_rename_project(path: str, revision_token: str) -> dict:
+        """Apply a rename from propose_rename_project: the same path and its revision_token. Refused when a file of the
+        project changed since the proposal (drift_detected; propose again). Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file it would write; close the file in KiCad, then retry.
+
+        The new files are written first and must be byte for byte the ones the proposal checked, and kicad-cli must read
+        the same netlist from them; only then are the old names deleted. After a failure, whatever its code, the original
+        files are put back and written is false. Each file is compared with its original right before it is replaced or
+        deleted: when another program changed it meanwhile, the call is refused and the changed file is kept. Two codes can come with written true: restore_failed (a file could
+        not be put back) and changed_during_rename (the changed file is one the rename had already written); originals then
+        names the folder that holds the originals that are not back. If the server is killed in between, the holding
+        folder (.boardproof-rename-*) stays in the project, and both tools refuse with unfinished_rename until it is gone.
+
+        Returns project_path (the new .kicad_pro) and the lists of the proposal; edit the files under mentions yourself. A
+        verify_board verdict of the old board does not carry over.
+        """
+        from boardproof import project_rename
+
+        return project_rename.confirm_rename_project(path, revision_token)
+
+    @_read_only
     def list_assembly_variants(sch_path: str, root_sch: str | None = None) -> dict:
         """List the KiCad 10 assembly variants of a project: each variant's name and description from the
         .kicad_pro (schematic.variants), in_project_file, and symbols: one entry per reference that differs in that

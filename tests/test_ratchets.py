@@ -203,6 +203,9 @@ SAVE_BYTES_CALLERS = frozenset(
         # issue 183: rename_property the same way; verify is write_layer.same_bytes
         # (tests/test_rename_property.py::test_a_failed_rename_restores_a_kicad_written_sheet_byte_for_byte)
         ("property_rename.py", "_write"),
+        # issue 557: the project's own .kicad_dru under its new name, byte for byte; verify is write_layer.same_bytes
+        # (tests/test_rename_project.py::test_a_failure_at_any_step_puts_every_original_back[digests])
+        ("project_rename.py", "_apply"),
     }
 )
 FIX_SAVE_BYTES = (

@@ -78,7 +78,8 @@ The server (`server.py`) starts with a small set of tools and keeps the rest in 
 - `schematic`: symbols, wiring, labels, footprint assignment and connectivity, including:
   - `check_schematic_style` (read-only: the house-style findings of every sheet of a project, with what could not be measured; issue 505),
   - `move_sheet_symbols` (moves and resizes sheet symbols with their pins and texts, netlist compared before and after; issue 524),
-  - `rename_sheet` (renames sheets and reports the nets whose name changes; issue 524).
+  - `rename_sheet` (renames sheets and reports the nets whose name changes; issue 524),
+  - `propose_rename_project` / `confirm_rename_project` (a whole project renamed in place, proven with kicad-cli on scratch copies first; `project_rename.py`, issue 557).
 - `placement`, footprint placement, including:
   - `place_footprints_at_edge` and `lock_footprints` (issue 133),
   - `score_part_rotations` (read-only: the rotations of a many-pin part, optionally with candidate positions of other parts, scored by crossings and length of the straight connections; issue 545),
@@ -627,6 +628,13 @@ Source: v2.8.2 (`cbb59a6`, 2026-10-01), read in a read-only clone (`paradigm-rev
 
 - `kicad_tools`' assembly export applies its own per-fab rotation table (`manufacturers/data/*_rotations.yaml`, sources named only as "KiBot", "documentation" and "community") to the CPL without saying which rows it changed. Measured on the golden ATtiny1616 board: D1 and U1, both at KiCad 0 degrees, were written as 180 and 270. `export_manufacturing_package` therefore does not use that exporter: `fab_assembly` writes the CPL from the raw `(at ...)` tokens with the caller's `rotation_corrections` only, and lists every uncorrected part. Positions equal `kicad-cli pcb export pos --use-drill-file-origin` (bottom-side x not negated), except that a through-hole part (`attr through_hole`, or unattributed with a numbered through-hole pad that shares no surface pad's number; never `attr smd`) is placed at the centre of its numbered pads.
 - `kicad_tools`' per-fab BOM formatters other than JLCPCB read `item.mfr_part`, which `BOMItem` does not have (its field is `mpn`), so their MPN column is always empty. `fab_assembly.bom_csv` writes the rows itself and takes only the column names from them.
+
+### Renaming a project (issue 557)
+
+- What carries a project's name (KiCad-written demos and the rung-1 project, kicad-cli 10.0.9): the five files `<name>.kicad_pro`, `.kicad_prl`, `.kicad_dru`, `.kicad_pcb` and `.kicad_sch`; `(instances (project "<name>" ...))` in symbols and in sheet symbols of every sheet; `(sheetfile "<name>.kicad_sch")` on each board footprint of the root sheet; in `.kicad_pro` `meta.filename`, `schematic.top_level_sheets[].filename` and `.name`, and the first entry of `sheets`; in `.kicad_prl` `meta.filename`. `pcbnew.last_paths` names export files, not project files.
+- **kicad-cli does not show a missed instance block.** With the files renamed and every `(project "<old name>")` block left as it was, the netlist, ERC and DRC with parity of `complex_hierarchy` and `pic_programmer` were the same as before, references included. What the KiCad editor does with such a file was not measured. A rename must therefore be checked in the raw files as well.
+- A symbol library that has the project's name (`complex_hierarchy.kicad_sym`) is found through `sym-lib-table`, not through the project name: renaming it with the project gave 73 new ERC findings.
+- One sheet can hold instance blocks of several project names (left by a copy or an earlier name). They are other projects' data and are kept.
 
 ### Derived symbols (issue 515)
 
