@@ -84,7 +84,12 @@ def build_server() -> MCPServer:
 
         parity: "required" (a missing or unannotated schematic, or one with stale instance
         paths, is INCOMPLETE) or "not_applicable" (give parity_reason, e.g. an imported board
-        with no schematic).
+        with no schematic). With "required", a part missing, extra or doubled on the board and a wrong
+        connection make the verdict FAIL and are in violations, although KiCad calls them warnings; one of these
+        checks set to ignore is INCOMPLETE. parity.renamed_nets: nets with another name than in the schematic but
+        the same pads; they stay warnings, but INCOMPLETE if a net class or rule can tell the two names apart, or if one
+        more DRC of the same copper under the schematic's names finds more errors. Other parity findings (value,
+        footprint name, flags, fields) stay warnings, named in a note. A parity finding the project sets to error is FAIL.
         detail (default false): the answer lists the verdict, incomplete_reasons and notes first, and
         groups the warnings by type and description (warnings_grouped: up to 20 groups, largest first,
         a count and up to 3 examples each). warnings_cut says whether anything was left out of that
@@ -131,7 +136,7 @@ def build_server() -> MCPServer:
         verdict is then never PASS. A board is never PASS (incomplete reason
         project_file_missing) unless a .kicad_pro of its own name beside it is readable and states
         the clearance of its Default net class: KiCad may have graded it against its defaults.
-        Duration: up to five full kicad-cli runs (plus short netlist and schematic-upgrade calls
+        Duration: up to five full kicad-cli runs, one more with a renamed net (plus short netlist and schematic-upgrade calls
         for the parity check, not counted): seconds on a small board, 1.5 to 2.6 minutes per run on
         the 88.7 MB jetson demo (about 9 minutes in all on one machine; a user reported 15 to 30 minutes on their board), plus one read of the
         board for the findings' labels after the last run (25 s on jetson, no notification). Before the first run it sends a progress notification with the plan (number of

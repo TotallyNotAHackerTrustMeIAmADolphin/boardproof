@@ -18,6 +18,7 @@ import shutil
 import tempfile
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
@@ -25,7 +26,8 @@ from pathlib import Path
 from typing import Any, Literal, get_args
 
 from boardproof import (
-    drc_labels, kicad_cli, kicad_lock, net_propagation, raw_geometry, rule_files, rule_loosening, write_layer,
+    drc_labels, kicad_cli, kicad_lock, net_propagation, raw_geometry, rule_files, rule_loosening, schematic_parity,
+    write_layer,
 )
 
 Parity = Literal["required", "not_applicable"]
@@ -175,7 +177,7 @@ def _union(per_run: list[dict[tuple, dict]]) -> dict[tuple, dict]:
 
 def _truncated_codes(report: dict) -> list[str]:
     counts: dict[str, int] = {}
-    for violation in report.get("violations", []):
+    for violation in [*report.get("violations", []), *report.get("schematic_parity", [])]:
         code = violation.get("type", "?")
         counts[code] = counts.get(code, 0) + 1
     counts["unconnected_items"] = len(report.get("unconnected_items", []))
@@ -734,6 +736,60 @@ def _check_parity(pcb_path: Path, parity: str, reason: str | None) -> tuple[bool
     if schematic.is_file():
         return True, ["schematic exists: the 'not_applicable' parity claim is rejected"]
     return False, problems
+
+
+def _grade_parity(
+    reports: list[dict], stored_report: dict | None, pcb_path: Path, root_sheet: Path, netlist_proven: bool,
+    drc: _Drc, timeout: float,
+) -> schematic_parity.Grade:
+    """Issue 592: what the parity findings do to the verdict (``schematic_parity.grade``)."""
+    project = pcb_path.with_suffix(".kicad_pro")
+    # The run under the schematic's names sees the stored fill: its errors under the board's own names are no news.
+    own = [*reports, *([stored_report] if stored_report is not None else [])]
+    return schematic_parity.grade(
+        reports, pcb_path, root_sheet, lambda: _project_json(project), lambda: _dru_text(pcb_path),
+        lambda names: _under_schematic_names(names, own, pcb_path, drc), timeout, netlist_proven=netlist_proven,
+    )
+
+
+def _places(report: dict) -> set[tuple]:
+    """Where a report has errors and open items, without the descriptions: those hold the net names."""
+    errors, _, _ = _classify(report)
+    return {(v.get("type"), _positions(v)) for v in [*errors.values(), *report["unconnected_items"]]}
+
+
+def _under_schematic_names(names: dict[str, str], own: list[dict], pcb_path: Path, drc: _Drc) -> list[str]:
+    """What KiCad finds on the same copper once the renamed nets carry the schematic's names, and not under the
+    board's names. The fill is not renewed: it is the copper of the file, and other rules would refill it."""
+    listed = ", ".join(f"{name!r} ({other!r} in the schematic)" for name, other in sorted(names.items()))
+    try:
+        with _graded_copy(pcb_path) as copy:
+            root = write_layer.load(copy)
+            schematic_parity.rename_nets(root, names)
+            write_layer.save(root, copy)
+            report = drc(copy, refill_zones=False, schematic_parity=False)
+        found = _places(report)
+        if cut := _truncated_codes(report):
+            raise ValueError(f"KiCad cut its list of {', '.join(cut)}")
+    except Exception as exc:  # noqa: BLE001 - fail closed
+        return [f"schematic parity: the board could not be graded with the schematic's net names for {listed} "
+                f"({type(exc).__name__}: {exc})"]
+    more = Counter(str(kind) for kind, _ in found - set().union(*map(_places, own)))
+    if not more:
+        return []
+    return [
+        f"schematic parity: with the schematic's names for {listed} KiCad finds more errors on the same copper "
+        f"({', '.join(f'{count} {kind}' for kind, count in sorted(more.items()))}), so the board is not graded by the "
+        "rules its schematic asks for. Update the board from the schematic in KiCad, then grade again"
+    ]
+
+
+def _deciding(
+    errors: dict[tuple, dict], warnings: dict[tuple, dict], parity: schematic_parity.Grade
+) -> tuple[dict[tuple, dict], dict[tuple, dict]]:
+    """``(errors, warnings)`` of one run with the warnings that decide counted among the errors."""
+    moved = {key: finding for key, finding in warnings.items() if parity.decides(finding)}
+    return {**errors, **moved}, {key: finding for key, finding in warnings.items() if key not in moved}
 
 
 # --- the netlist count guard (build ticket 50) ---------------------------------
@@ -1629,7 +1685,9 @@ def _verify_board(
 ) -> dict[str, Any]:
     pcb_path = Path(pcb_path)
     run_drc = progress.timed("DRC with zone refill", drc)
-    check_parity, incomplete_reasons = _check_parity(pcb_path, parity, parity_reason)
+    check_parity, schematic_problems = _check_parity(pcb_path, parity, parity_reason)
+    known_problems = len(schematic_problems)
+    incomplete_reasons = list(schematic_problems)
     notes: list[str] = []  # informational: never a reason, never changes the verdict
     # Issue 480: without a usable project file KiCad may grade against its defaults, so no PASS.
     if pcb_path.is_file() and (why := rule_files.problem(pcb_path)):
@@ -1665,6 +1723,7 @@ def _verify_board(
 
     reports: list[dict] = []
     stored_report: dict | None = None
+    parity_grade = schematic_parity.Grade()
     try:
         with ExitStack() as copies:
             # Issue 402: the runs run at once, each on its own copy (no shared file or lock).
@@ -1693,6 +1752,13 @@ def _verify_board(
                     raise ValueError("the DRC report has no 'unconnected_items' (not read as clean)")
                 return report
 
+            def named_run(copy: Path, **flags: bool) -> dict:
+                progress.plan(progress.record["planned_runs"] + 1, pcb_path)  # only with a renamed net: re-plan
+                report = progress.timed("DRC under the schematic's net names, no refill", drc)(copy, **flags)
+                if "unconnected_items" not in report:
+                    raise ValueError("the DRC report has no 'unconnected_items' (not read as clean)")
+                return report
+
             stored_copy = copies.enter_context(_graded_copy(pcb_path)) if grade_stored else None
             with ThreadPoolExecutor(max_workers=GATE_RUNS) as pool:
                 futures = [pool.submit(gate_run, copy) for copy in boards]
@@ -1712,11 +1778,16 @@ def _verify_board(
                 # On the graded copy: the files the parity runs read. A failure is a reason,
                 # never an exception that would discard the evidence of the runs.
                 try:
-                    incomplete_reasons.extend(_netlist_count_problems(
+                    schematic_problems.extend(_netlist_count_problems(
                         board.with_suffix(".kicad_sch"), notes, progress.record["time_limit_s"]
                     ))
                 except Exception as exc:  # noqa: BLE001 - fail closed
-                    incomplete_reasons.append(f"{_GUARD} could not run ({type(exc).__name__}: {exc})")
+                    schematic_problems.append(f"{_GUARD} could not run ({type(exc).__name__}: {exc})")
+                incomplete_reasons.extend(schematic_problems[known_problems:])
+                # Not on ``board``: the guard's load check has rewritten its sub-sheets.
+                parity_grade = _grade_parity(
+                    reports, stored_report, pcb_path, boards[-1].with_suffix(".kicad_sch"), not schematic_problems,
+                    named_run, progress.record["time_limit_s"])
         if not reports:
             return {**_incomplete_result(parity, parity_reason, incomplete_reasons, notes, stored_fill),
                     "progress": progress.record}
@@ -1754,7 +1825,10 @@ def _verify_board(
     elif real_drc:
         incomplete_reasons.append("KiCad's propagated nets were not compared: no saved copy of the board")
 
-    classified = [_classify(report) for report in reports]
+    incomplete_reasons.extend(parity_grade.reasons)
+    notes.extend(parity_grade.notes)
+    classified = [(*_deciding(errors, warnings, parity_grade), unknown)
+                  for errors, warnings, unknown in map(_classify, reports)]
     errors_by_run = [errors for errors, _, _ in classified]
     unconnected_by_run = [_unconnected(report) for report in reports]
     errors = _union(errors_by_run)
@@ -1855,7 +1929,8 @@ def _verify_board(
         "list_complete": not truncated,
         "incomplete_reasons": incomplete_reasons,
         "notes": notes,
-        "parity": {"status": parity, "reason": parity_reason},
+        "parity": {"status": parity, "reason": parity_reason,
+                   **({"renamed_nets": parity_grade.renamed} if parity == "required" else {})},
         # Digests only (issues 363, 391): the pinned file holds the keys and the text.
         "baseline_snapshot": {"dru_sha256": current["dru_sha256"], "rules_digest": rules_digest(current)},
         "rule_changes": rule_changes,

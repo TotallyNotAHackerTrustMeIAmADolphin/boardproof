@@ -399,7 +399,9 @@ def test_a_multi_unit_part_with_one_dnp_unit_still_passes(
 ) -> None:
     """With all units on one sheet, KiCad 10.0.7 took the lowest placed unit's DNP flag
     (ecc83's U1, units 1-3, also in reverse file order); across sheets its pick is not that
-    (next test). The guard accepts either netlist state for a part whose units disagree."""
+    (next test). The guard accepts either netlist state for a part whose units disagree. With
+    unit 1 out of the schematic the board, which still wires it, contradicts it; the canned clean
+    report hides that and the pad comparison of issue 592 does not."""
     project = kicad_demo("ecc83")
     sheet = project / "ecc83-pp.kicad_sch"
     _set_unit_dnp(sheet, "U1", dnp_units, remove_units)
@@ -408,7 +410,9 @@ def test_a_multi_unit_part_with_one_dnp_unit_still_passes(
 
     result = _clean_gate(project / "ecc83-pp.kicad_pcb")
 
-    assert result["verdict"] == "PASS", result["incomplete_reasons"]
+    assert not [r for r in result["incomplete_reasons"] if r.startswith("netlist count guard")]
+    assert result["verdict"] == ("INCOMPLETE" if remove_units else "PASS"), result["incomplete_reasons"]
+    assert all(r.startswith("schematic parity: these pads") for r in result["incomplete_reasons"])
 
 
 def _set_dnp_on_unit(sheet: Path, ref: str, unit: str) -> None:
@@ -483,13 +487,18 @@ def test_a_part_whose_units_disagree_on_dnp_and_is_missing_from_the_netlist_is_i
 @pytest.mark.parametrize("flag,value", [("dnp", "yes"), ("on_board", "no")])
 def test_dnp_and_off_board_parts_are_not_counted(kicad_demo, flag: str, value: str) -> None:
     """A part marked DNP stays in kicad-cli's netlist with a ``dnp`` property; a part off the
-    board leaves it. Neither is counted, on either side: the healthy board still passes."""
+    board leaves it. Neither is counted, on either side: the guard has no objection. The part
+    off the schematic's board is still on this board, and taking it out of the netlist gives its
+    neighbours' net another name: the canned clean report hides both, the pad comparison of
+    issue 592 sees the second, so that board is no PASS."""
     project = kicad_demo("complex_hierarchy")
     _set_flag(project / "ampli_ht.kicad_sch", "C", flag, value)
 
     result = _clean_gate(project / "complex_hierarchy.kicad_pcb")
 
-    assert result["verdict"] == "PASS", result["incomplete_reasons"]
+    assert not [r for r in result["incomplete_reasons"] if r.startswith("netlist count guard")]
+    assert result["verdict"] == ("PASS" if flag == "dnp" else "INCOMPLETE"), result["incomplete_reasons"]
+    assert all(r.startswith("schematic parity: these pads") for r in result["incomplete_reasons"])
 
 
 # --- a sheet that does not load on its own ---------------------------------------------------
