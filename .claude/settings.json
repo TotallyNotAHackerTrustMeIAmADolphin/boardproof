@@ -19,7 +19,7 @@
     }
   },
   "env": {
-    "CLAUDE_CODE_SUBAGENT_MODEL": "sonnet",
+    "CLAUDE_CODE_SUBAGENT_MODEL": "opus",
     "PLAYBOOK_BUILDER_CHECK": "bash scripts/builder_check.sh"
   },
   "hooks": {

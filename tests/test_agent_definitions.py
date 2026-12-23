@@ -333,15 +333,17 @@ def test_p5_gives_each_build_ticket_a_session_and_names_the_models():
         "Builders that share one container: at most 4 at once, on disjoint `Files:` lists.",
         "every worker (session, builder, reviewer, researcher) runs on the newest Opus with effort medium (owner, "
         "2026-12-23: \"I want the newest opus on medium\"), so the reviewer is at least as strong as the builder.",
-        "Pass `opus` in every dispatch: a sub-agent started without a model gets `sonnet`",
     ):
         assert _norm(sentence) in p5, sentence
+    # Issue 594: the settings default is `opus`, so P5 no longer asks for the model in every dispatch.
+    assert "Pass `opus` in every dispatch" not in p5
+    assert "sonnet" not in p5
     assert "Dispatch each unblocked, unclaimed ticket as its own session (P5)." in _section(CLAUDE, "## Working convention")
     assert _norm("you also start the reviewer, post every report as a comment on the ticket and land the ticket after `LAND`") in _read(
         AGENTS / "builder.md")
-    # The default in the settings file is the one P5 names.
+    # The default for a sub-agent started without a model is the one P5 names.
     settings = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
-    assert settings["env"]["CLAUDE_CODE_SUBAGENT_MODEL"] == "sonnet"
+    assert settings["env"]["CLAUDE_CODE_SUBAGENT_MODEL"] == "opus"
 
 
 def test_the_hand_back_check_runs_exactly_the_quick_guard_checks_of_p6():
