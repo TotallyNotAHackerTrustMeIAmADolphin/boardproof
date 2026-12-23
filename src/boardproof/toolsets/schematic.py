@@ -4154,6 +4154,21 @@ def build(mcp: MCPServer) -> list[str]:
         reference or uuid not on this sheet), invalid_spec (including a property name with leading or
         trailing white space). A refusal writes nothing.
 
+        Partial result: an item refused as ambiguous_reference or part_spans_sheets
+        is skipped, and the other items are still applied. The result then has status partial (ok stays true),
+        skipped_count and skipped: per item its index, selector, code and reason. Skipped items are NOT applied:
+        report or repair them. When every item is such a conflict, the call is refused with the first one's code.
+        Any other refusal still refuses the whole call, also one of the checks below on the applied items.
+        Nothing is partly applied while the project holds an unannotated symbol (reference ending in ?, power
+        symbols aside): the call is then refused.
+
+        Where symbols that are not the units of one part share a reference, a reference is unannotated, kicad-cli
+        lists other references than the sheets hold, or one pin is on two nets, connectivity is compared on scratch
+        copies with unique references (pins of off-board symbols are in no netlist and are not compared). When that cannot be proven (for example a text variable ${...}, a lib_name symbol,
+        a multi-unit symbol sharing a reference, an unclear instance path), the call is refused with
+        connectivity_unverifiable, also when it only edits other symbols: run fix_annotation first.
+        allow_connectivity_change true writes anyway, and connectivity.changes then holds a not_checked entry.
+
         Properties only change text, but the Value of a power symbol names its net: the netlist of the project
         is compared before and after on scratch copies, and a changed net is refused with
         connectivity_changed unless allow_connectivity_change is true. A staged check confirms that
@@ -4166,7 +4181,7 @@ def build(mcp: MCPServer) -> list[str]:
         refusal (write_not_verified, the sheet unchanged) that names the reference, the field, the asked value and
         the netlist value. The written file is read back and compared (write_not_verified, the sheet unchanged).
 
-        dry_run true computes and returns everything (would_update) and writes nothing. Returns updated: per
+        dry_run true computes and returns everything (would_update, skipped) and writes nothing. Returns updated: per
         symbol (a multi-unit part: per unit) its reference, uuid, unit and per property name, action (added, changed, unchanged, removed, absent), value,
         previous and hidden; count, connectivity and written.
 

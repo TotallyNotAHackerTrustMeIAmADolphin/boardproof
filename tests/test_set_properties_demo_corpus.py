@@ -4,7 +4,8 @@ former issue 161 point 4).
 Each demo is copied whole under tmp_path (never edited by hand); on a sample of sheets a
 harmless new field is set on a few symbols, preferring DNP, lib_name and off-board ones. The
 call must report ok or a documented refusal, and the kicad-cli netlist of the whole project
-must differ only by the new field on the edited components.
+must differ only by the new field on the edited components. A sample with a reference conflict
+is applied in part (issue 514): the skipped items carry one of the two skippable codes and stay without the field.
 """
 from __future__ import annotations
 
@@ -20,6 +21,8 @@ DEMOS = ["cm5_minima", "jetson-agx-thor-baseboard", "vme-wren"]
 SHEETS_PER_DEMO, ITEMS_PER_SHEET = 4, 3
 # documented refusals of set_properties (its tool description) that a sample may hit
 DOCUMENTED = {"ambiguous_reference", "part_spans_sheets", "unannotated_reference"}
+# the only refusals of one item that skip it in a partial result (issue 514)
+SKIPPABLE = {"ambiguous_reference", "part_spans_sheets"}
 # the one sheet file outside its project's tree, refused with parent_not_in_tree
 OUTSIDE_TREE = {("vme-wren", "front-panel-io.kicad_sch")}
 
@@ -55,6 +58,12 @@ def _part(text: str) -> tuple[frozenset[str], str]:
     return refs, re.search(r'\(lib_id "([^"]*)"\)', text).group(1)
 
 
+def _uses_here(text: str, root_uuid: str) -> set[str]:
+    """The instance references of the uses in this project: a symbol may keep a stale entry of another project
+    (jetson usb_debug_pd R149 also carries "R?"), which is no netlist component."""
+    return set(re.findall(rf'\(path "/{root_uuid}[^"]*" \(reference "([^"]*)"\)', text))
+
+
 def _has_multi_unit(sch: Path) -> bool:
     parts = [_part(t) for _, t in _symbols(sch)]
     return any(parts.count(p) > 1 for p in parts)
@@ -78,12 +87,14 @@ def test_set_properties_on_a_demo_changes_only_the_edited_field(demo, kicad_demo
     project = kicad_demo(demo)
     root = next(project.glob("*.kicad_pro")).with_suffix(".kicad_sch")
     before = _netlist(root, tmp_path / "before.net")
+    root_uuid = re.search(r'\(uuid "([^"]*)"\)', root.read_text(encoding="utf-8")).group(1)
     # sheets with a multi-unit part first (sorted() is stable), so the unit grouping is exercised
     sheets = sorted((s for s in sorted(project.glob("*.kicad_sch")) if _symbols(s)), key=lambda s: not _has_multi_unit(s))
     sheets = sheets[:SHEETS_PER_DEMO]
     assert sheets, f"{demo}: no sheet with symbols"
     edited = 0
     written: dict[Path, list[str]] = {}
+    left: dict[Path, list[str]] = {}  # the units of skipped items (issue 514)
     multi_unit_sampled = False
     for sch in sheets:
         symbols = _symbols(sch)
@@ -98,15 +109,29 @@ def test_set_properties_on_a_demo_changes_only_the_edited_field(demo, kicad_demo
             outside = result.get("code") == "parent_not_in_tree" and (demo, sch.name) in OUTSIDE_TREE
             assert outside or result.get("code") in DOCUMENTED, (sch.name, result)
             continue
+        skipped = result.get("skipped", [])
+        assert result["status"] == ("partial" if skipped else "ok"), (sch.name, result)
+        assert {row["code"] for row in skipped} <= SKIPPABLE, (sch.name, result)
+        parts = list(sample)  # in item order
+        for part in [parts[row["index"]] for row in skipped]:
+            left.setdefault(sch, []).extend(u for u, t in members if _part(t) == part)
+            del sample[part]
+        members = [(u, t) for u, t in members if _part(t) in sample]
         assert result["count"] == len(members), (sch.name, result, [u for u, _ in members])
         written[sch] = [u for u, _ in members]
         multi_unit_sampled |= len(members) > len(sample)
         # one netlist component per instance reference; kicad-cli leaves off-board symbols out
-        edited += sum(len(part[0]) for part in sample if not any("(on_board no)" in t for u, t in members if _part(t) == part))
+        texts_of = {u: t for u, t in members}
+        edited += sum(len(_uses_here(texts_of[sample[part]], root_uuid)) for part in sample
+                      if not any("(on_board no)" in t for u, t in members if _part(t) == part))
     for sch, uuids in written.items():  # off-board symbols too, which the netlist cannot show
         texts = dict(_symbols(sch))
         for u in uuids:
             assert f'(property "{FIELD}" "{TEXT}"' in texts[u], (sch.name, u)
+    for sch, uuids in left.items():
+        texts = dict(_symbols(sch))
+        for u in uuids:
+            assert f'(property "{FIELD}"' not in texts[u], (sch.name, u)
     if demo == "vme-wren":  # it has multi-unit parts; without one the unit grouping goes untested
         assert multi_unit_sampled, "vme-wren: no multi-unit part was edited"
     after = _netlist(root, tmp_path / "after.net")

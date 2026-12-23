@@ -542,6 +542,16 @@ NESTED_ONLY = {
     "ambiguous": "erc_sheets.py: per-finding sheet_status",
     "remapped": "erc_sheets.py: per-finding sheet_status",
     "not_needed": "erc_sheets.py: status of the sheet_check / erc_sheet_check sub-record",
+    # issue 565
+    "no_name_field": "bom_lcsc.py: status of a BOM line's name_check sub-record",
+    "not_judged": "bom_lcsc.py: status of a BOM line's name_check sub-record",
+    "no_path": "copper_width.py: per-pad-pair row status in paths",
+    "pads_without_net": "sheet_editing.py: per-placement row status in a replaced symbol's pad_check",
+    "not_applicable": "sheet_editing.py: per-placement row status in a replaced symbol's pad_check",
+    # issue 519
+    "not_measured": "board_tidiness.py: per-check row status of report_board_tidiness",
+    # issue 560
+    "not_checked": "zone_outline_edit.py: status of the islands sub-record of the zone outline tools",
 }
 
 

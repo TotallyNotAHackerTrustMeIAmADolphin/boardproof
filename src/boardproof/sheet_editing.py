@@ -45,6 +45,7 @@ from __future__ import annotations
 import fnmatch
 import math
 import re
+import secrets
 import tempfile
 import unicodedata
 from collections import Counter
@@ -2642,6 +2643,166 @@ def _netlist_follows(expected: list[dict], records: dict[str, list[dict]], versi
     return check
 
 
+# issue 514: the reference conflicts of one set_properties item; that item is skipped and reported, the others are applied.
+# An allow list: every other refusal refuses the whole call.
+_SKIPPABLE_ITEM_REFUSALS = frozenset({"ambiguous_reference", "part_spans_sheets"})
+
+
+# issue 514: a netlist is keyed by (reference, pin) and leaves ``?`` pins out, so compare_nets of the project's own netlists
+# proves something only when no symbols but the units of one part share a reference, kicad-cli lists exactly the tree's
+# references, none of them ``?`` (a stale or doubled instance entry can make it read another one), and no pin is on two
+# nets. Anything else is compared on scratch copies in which every symbol has its own reference; whatever cannot be proven
+# there is connectivity_unverifiable.
+# A random part keeps the mapping back to the real references away from the project's own net names.
+_UNIQUE_PREFIX = f"BPU{secrets.token_hex(4)}N"
+
+
+class _Unverifiable(Exception):
+    """Why a netlist that cannot tell pins apart cannot be compared (the text completes "..., and <why>")."""
+
+
+def _shared_references(records: list[dict]) -> list[str]:
+    """The references of symbols that are not the units of one part (one lib_id, different units). ``#`` symbols have
+    no netlist component and ``?`` references are left out of ``nets_from``."""
+    groups: dict[str, list[dict]] = {}
+    for record in records:
+        if not record["ref"].startswith("#") and not record["ref"].endswith("?"):
+            groups.setdefault(record["ref"], []).append(record)
+    return sorted(ref for ref, group in groups.items()
+                  if len({r["lib_id"] for r in group}) > 1 or len({r["unit"] for r in group}) != len(group))
+
+
+def _on_two_nets(nets: dict[str, frozenset]) -> set[str]:
+    """The references with a pin that the netlist puts on more than one net."""
+    seen = Counter(node for nodes in nets.values() for node in nodes)
+    return {ref for (ref, _pin), count in seen.items() if count > 1}
+
+
+def _under_off_board_sheets(tree: sheet_tree.SheetTree, records: list[dict]) -> list[dict]:
+    """``records`` with ``on_board`` "no" also below a sheet symbol marked ``(on_board no)``: kicad-cli's netlist leaves
+    those symbols out too."""
+    off = {_uuid(sheet).lower() for file in tree.files for sheet in sheet_tree.parsed_sheet(tree, file).find_children("sheet")
+           if any(n.get_string(0) == "no" for n in sheet.find_children("on_board"))}
+    return [{**r, "on_board": "no"} if off & set(r["path"].lower().split("/")) else r for r in records]
+
+
+def _unaccounted(records: list[dict], listed: set[str]) -> set[str]:
+    """The references on which the sheet tree and kicad-cli's components (``listed``) do not agree, and the ``?`` ones.
+    ``#`` symbols and off-board ones have no component."""
+    tree = {r["ref"] for r in records if r["on_board"] != "no" and not r["ref"].startswith("#")}
+    return (tree ^ listed) | {ref for ref in tree | listed if ref.endswith("?")}
+
+
+def _unique_names(records: list[dict], shared: list[str]) -> tuple[dict[tuple[str, str, str], str], dict[str, str]]:
+    """``{(sheet, use path, uuid): own reference}`` and ``{own reference: real one}``; the units of one part keep one."""
+    names: dict[tuple[str, str, str], str] = {}
+    given: dict[tuple, str] = {}
+    real: dict[str, str] = {}
+    for record in sorted(records, key=lambda r: (r["sheet"], r["path"], r["uuid"])):
+        if record["stale_only"] == "yes" or record["unproven_paths"]:  # a doubled entry: see "no single instance reference"
+            raise _Unverifiable("a symbol has a stale or unproven instance path")
+        ref, key = record["ref"], (record["sheet"], record["path"], record["uuid"])
+        if ref.startswith("#"):
+            continue
+        alone = ref in shared or ref.endswith("?")
+        if not record["unit_count"] or (alone and record["unit_count"] != "1"):
+            raise _Unverifiable(f"{ref} is a multi-unit symbol, or one with an unknown unit count, that cannot be told apart")
+        names[key] = given.setdefault(key if alone else (ref,), f"{_UNIQUE_PREFIX}{len(given) + 1}")
+        real[names[key]] = ref
+    return names, real
+
+
+def _renamed_nets(tree: sheet_tree.SheetTree, path: Path, replacement: SExp | None,
+                  names: dict[tuple[str, str, str], str], listed: set[str]) -> dict[str, frozenset]:
+    """``read_nets`` of a scratch copy in which the instance references are ``names``. ``listed`` is what the netlist's
+    components must then be, exactly, and no (reference, pin) may be on two nets."""
+    with tempfile.TemporaryDirectory(prefix="boardproof-sheet-unique-") as tmp:
+        scratch = Path(tmp) / "p"
+        root = sheet_authoring._copy_project(tree, [], scratch)
+        if replacement is not None:
+            sheet_authoring._save(replacement, scratch / path.resolve().relative_to(tree.project_dir))
+        for source in tree.files:
+            target = scratch / source.relative_to(tree.project_dir)
+            parsed = write_layer.load(target)
+            if "${" in write_layer.serialise(parsed, compact=True):
+                raise _Unverifiable("a sheet holds a text variable (${...}), which may depend on a reference")
+            rel = tree.rel(source)
+            uses = {sheet_tree.path_key(use): use for file, use in tree.uses if file == source}
+            for symbol in parsed.find_children("symbol"):
+                if symbol.find_children("lib_name"):
+                    raise _Unverifiable("a symbol has a lib_name (a local library copy), which this comparison does not cover")
+                wanted = {use: names[(rel, use, _uuid(symbol))] for use in uses.values() if (rel, use, _uuid(symbol)) in names}
+                done: Counter = Counter()
+                for instances in symbol.find_children("instances"):
+                    for project in instances.find_children("project"):
+                        for entry in project.find_children("path"):
+                            use = uses.get(sheet_tree.path_key(entry.get_string(0) or ""))
+                            for node in entry.find_children("reference") if use in wanted else []:
+                                write_layer.set_string(node, 0, wanted[use])
+                                done[use] += 1
+                if any(done[use] != 1 for use in wanted):
+                    raise _Unverifiable("a symbol has no single instance reference for a sheet use")
+            sheet_authoring._save(parsed, target)
+        capture: dict = {}
+        nets = nets_from(root, capture)
+    if {c["ref"] for c in capture["components"]} != listed:
+        raise _Unverifiable("kicad-cli's netlist of the renamed copy does not list exactly the renamed components")
+    seen = Counter(node for nodes in nets.values() for node in nodes)
+    if any(count > 1 or node[0] not in listed for node, count in seen.items()):
+        raise _Unverifiable("a pin is on two nets, or belongs to no component, in the renamed copy")
+    return nets
+
+
+def _shape(nets: dict[str, frozenset], real: dict[str, str]) -> Counter:
+    """The nets with the real references, automatic names (they hold a reference) left out."""
+    out: Counter = Counter()
+    for name, nodes in nets.items():
+        kept = frozenset((real.get(r, r), p) for r, p in nodes if not real.get(r, r).endswith("?"))
+        if kept:
+            out[(None if _is_auto(name) else name, kept)] += 1
+    return out
+
+
+def _real_names(value: Any, real: dict[str, str]) -> Any:
+    if isinstance(value, str):
+        return re.sub(_UNIQUE_PREFIX + r"\d+", lambda m: real.get(m.group(0), m.group(0)), value)
+    if isinstance(value, dict):
+        return {k: _real_names(v, real) for k, v in value.items()}
+    return [_real_names(v, real) for v in value] if isinstance(value, list) else value
+
+
+def _shared_reference_compare(tree: sheet_tree.SheetTree, path: Path, new: SExp, records: list[dict], shared: list[str],
+                              allow: bool, listed_refs: set[str]):
+    """The ``Outcome.compare`` of ``set_properties``: ``compare_nets`` of the project's netlists when they can tell every
+    pin apart, else of the two renamed netlists. ``listed_refs`` is filled with the edited netlist's components before the
+    comparison runs; the edit changes no reference, so they are those of both netlists."""
+    def compare(before: dict[str, frozenset], after: dict[str, frozenset], removed_refs: set[str]) -> list[dict]:
+        doubtful = sorted(set(shared) | _on_two_nets(after) | _unaccounted(records, listed_refs))
+        if not doubtful:
+            return compare_nets(before, after, removed_refs)
+        try:
+            names, real = _unique_names(records, shared)
+            listed = {names[(r["sheet"], r["path"], r["uuid"])] for r in records
+                      if (r["sheet"], r["path"], r["uuid"]) in names and r["on_board"] != "no"}
+            renamed = []
+            for replacement, original in ((None, before), (new, after)):
+                nets = _renamed_nets(tree, path, replacement, names, listed)
+                if _shape(nets, real) != _shape(original, {}):
+                    raise _Unverifiable("the renamed copy does not reproduce the project's netlist")
+                renamed.append(nets)
+        except _Unverifiable as exc:
+            reason = (f"connectivity cannot be verified: the netlist cannot tell apart the pins of {', '.join(doubtful[:10])} "
+                      f"(a reference is shared by symbols that are not one part, unannotated, or read differently by kicad-cli, "
+                      f"or a pin is on two nets), "
+                      f"and {exc}")
+            if not allow:
+                raise SheetAuthoringError("connectivity_unverifiable", reason + "; run fix_annotation first; nothing was written") from exc
+            return [{"type": "not_checked", "reason": reason}]
+        return _real_names(compare_nets(renamed[0], renamed[1], removed_refs), real)
+
+    return compare
+
+
 def set_properties(path: str, items: list[dict], root_sch: str | None, *, allow_connectivity_change: bool, dry_run: bool,
                    standalone: bool = False) -> dict[str, Any]:
     """Set, add or remove instance properties of placed symbols (GitHub issue 120)."""
@@ -2655,38 +2816,56 @@ def set_properties(path: str, items: list[dict], root_sch: str | None, *, allow_
         outcome = Outcome()
         taken: set[int] = set()
         listed = []
-        # select everything first: a missing or ambiguous symbol refuses the whole call before any edit
+        # select everything first: a refusal comes before any edit (a reference conflict skips its item only)
+        applied: list[dict] = []
         parts = []
+        skipped: list[dict] = []
+        conflicts: list[SheetAuthoringError] = []
         notes: list[str] = [standalone_note] if standalone_note else []
         for i, item in enumerate(checked):
             by_uuid = "uuids" in item["selector"]
-            part = _part_of(sheet, select(sheet, "symbol", [item["selector"]]), by_uuid, f"items[{i}]")
-            # any lib_id: the netlist keys components by reference alone
-            # the instance reference (the netlist's), as _check_part_on_one_sheet reads it
-            refs = {r["ref"] for n in part for r in records.get(_uuid(n), [])} or {_ref(part[0])}
-            unannotated = sorted(r for r in refs if r.endswith("?"))
-            twins = [n for n in sheet.symbols if ({r["ref"] for r in records.get(_uuid(n), [])} or {_ref(n)}) & set(unannotated) and all(n is not m for m in part)]
-            twins += [u for (ref, _lib), units in (part_index or {}).items() if ref in unannotated for u in units]
-            if twins:
-                raise SheetAuthoringError(
-                    "shared_unannotated_reference",
-                    f"items[{i}]: the unannotated reference {', '.join(map(repr, unannotated))} is shared with {len(twins)} other symbol(s) of the project; "
-                    "KiCad's netlist keeps one component per reference, so the edit cannot be checked; run fix_annotation first; "
-                    "nothing was written")
-            _check_part_on_one_sheet(part_index, part, records, f"items[{i}]")
-            if any(id(n) in taken for n in part):
-                raise SheetAuthoringError("invalid_spec", f"items[{i}] selects {_ref(part[0])} again; put all its changes in one item")
-            taken.update(id(n) for n in part)
+            try:
+                part = _part_of(sheet, select(sheet, "symbol", [item["selector"]]), by_uuid, f"items[{i}]")
+                if any(id(n) in taken for n in part):
+                    raise SheetAuthoringError("invalid_spec", f"items[{i}] selects {_ref(part[0])} again; put all its changes in one item")
+                taken.update(id(n) for n in part)  # before the conflict checks: a skipped part selected twice is refused too
+                # any lib_id: the netlist keys components by reference alone
+                # the instance reference (the netlist's), as _check_part_on_one_sheet reads it
+                refs = {r["ref"] for n in part for r in records.get(_uuid(n), [])} or {_ref(part[0])}
+                unannotated = sorted(r for r in refs if r.endswith("?"))
+                twins = [n for n in sheet.symbols if ({r["ref"] for r in records.get(_uuid(n), [])} or {_ref(n)}) & set(unannotated) and all(n is not m for m in part)]
+                twins += [u for (ref, _lib), units in (part_index or {}).items() if ref in unannotated for u in units]
+                if twins:
+                    raise SheetAuthoringError(
+                        "shared_unannotated_reference",
+                        f"items[{i}]: the unannotated reference {', '.join(map(repr, unannotated))} is shared with {len(twins)} other symbol(s) of the project; "
+                        "KiCad's netlist keeps one component per reference, so the edit cannot be checked; run fix_annotation first; "
+                        "nothing was written")
+                _check_part_on_one_sheet(part_index, part, records, f"items[{i}]")
+            except SheetAuthoringError as exc:
+                if exc.code not in _SKIPPABLE_ITEM_REFUSALS:
+                    raise
+                conflicts.append(exc)
+                given = items[i]
+                skipped.append({"index": i, "selector": {k: given[k] for k in ("reference", "uuid") if k in given},
+                                "code": exc.code, "reason": str(exc).removesuffix("; nothing was written")})
+                continue
             for name in item["remove"]:
                 if not any(_property(n, name) is not None for n in part):
                     raise SheetAuthoringError(
                         "property_not_found",
                         f"items[{i}]: {_ref(part[0])} has no property {name!r} to remove (it has "
                         f"{[p.get_string(0) for p in _kids(part[0], 'property')]}); nothing was written")
+            applied.append(item)
             parts.append(part)
+        everything = _under_off_board_sheets(sheet.tree, sheet_tree.placed_instances(sheet.tree))
+        # no item can be applied, or the netlist leaves unannotated symbols out (a move of their pins would go unseen
+        # beside a partial result): the call is refused as for the first conflict
+        if conflicts and (not parts or any(r["ref"].endswith("?") and not r["ref"].startswith("#") for r in everything)):
+            raise conflicts[0]
         any_change = False
         expected: list[dict] = []
-        for item, part in zip(checked, parts, strict=True):
+        for item, part in zip(applied, parts, strict=True):
             for node in part:
                 rows = []
                 before = _field_values(node)
@@ -2735,14 +2914,26 @@ def set_properties(path: str, items: list[dict], root_sch: str | None, *, allow_
                                  "keep": {n: v for n, v in before.items() if n not in item["set"] and n not in item["remove"]}})
                 listed.append({"reference": _ref(node), "uuid": _uuid(node), "unit": _unit(node), "properties": rows})
         outcome.report = {"updated": listed, "count": len(listed)}
-        outcome.post_netlist = _netlist_follows(expected, records, _root_version(root))
+        if skipped:  # "partial" with ok true: the pipeline's ok false means refused with nothing written
+            outcome.report.update(status="partial", skipped=skipped, skipped_count=len(skipped))
+            notes.insert(0, f"PARTIAL: {len(skipped)} of {len(checked)} items were skipped and are NOT applied (see skipped).")
+        follows, listed_refs = _netlist_follows(expected, records, _root_version(root)), set()
+
+        def post_netlist(components: list[dict]) -> None:
+            listed_refs.update(c["ref"] for c in components)
+            follows(components)
+
+        outcome.post_netlist = post_netlist
+        outcome.compare = _shared_reference_compare(sheet.tree, Path(path), root, everything, _shared_references(everything),
+                                                    allow_connectivity_change, listed_refs)
         if len(listed) > len(parts):
             notes.append("A reference shared by the units of one part is edited in every unit, because KiCad reads the fields "
                          "from one unit's copy; the units are listed with their unit numbers.")
         if not any_change:
             outcome.no_change = True
             outcome.check_nets = False
-            notes.append("every property already had the asked value; nothing was written")
+            which = " of the applied items" if skipped else ""
+            notes.append(f"every property{which} already had the asked value; nothing was written")
         if any(n.startswith("part_checked_standalone") for n in notes):
             outcome.report["part_checked_standalone"] = True
         if notes:
