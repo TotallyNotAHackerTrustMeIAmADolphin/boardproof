@@ -1929,37 +1929,48 @@ def build(mcp: MCPServer) -> list[str]:
         row_pitch_tol_mm: float = 0.05,
         grid_mm: float | None = None,
         detail: bool = False,
+        pair_tol_mm: float = 3.0,
+        pair_group_max: int = 8,
+        pair_patterns: list[str] | None = None,
     ) -> dict:
         """Read-only esthetic summary of a board in one call: counts and first lines of everything that looks untidy, and by name what could not be measured.
 
         Runs these checks (checks picks some, omitted: all): bundle_spacing (report_track_bundles' uneven_pitch), stubs
         (find_redundant_copper, every kind), free_ends (track_dangling and via_dangling of a kicad-cli DRC run), jogs
         (find_track_jogs, every kind), detours (find_track_detours), width_changes (find_track_width_changes), via_lines
-        (find_alignment_offsets), each at its tool's defaults, and two checks only this tool has. mini_diagonals: straight
+        (find_alignment_offsets), each at its tool's defaults, and three checks only this tool has. mini_diagonals: straight
         segments not along x or y (beyond 0.5 degrees) and at most mini_diagonal_max_mm (default 0.2) long; one with both ends on
         one pad of its own net is only counted (inside_pad_not_listed). part_rows: three or more parts of one footprint on one side, neighbours at most
         row_gap_max_mm (default 10) apart, each at most row_line_tol_mm (default 0.5) off the line most of them share, along x or
         y; a part's position is the middle of the box round all its pads' size rectangles and custom outlines (holes and paste pads included), not of its body. Its kinds: row_off_line, row_no_common_line, row_uneven_pitch (a
         spacing more than row_pitch_tol_mm, default 0.05, off a multiple of the median spacing), row_rotated, row_rotated_180 (often invisible on a
         two-pad part; a part in a row and a column is listed once, as row_rotated if either turn is no half turn), row_mixed_rotation and, only with grid_mm, row_off_grid (the footprint's (at) off that grid, from the board's grid
-        origin; grid_checked says whether that ran). parameters states the limits of these two checks; the row of each other check states its tool's in limits (free_ends has none: KiCad decides).
+        origin; grid_checked says whether that ran). part_pairs: two parts of one footprint and value on one side (or whose references match one
+        glob of pair_patterns, such as ["J*"], whatever their value and footprint) that are almost, not exactly, in line or mirrored, at the same position as in part_rows.
+        Its kinds: pair_off_line (off a common line along x or y by more than 0.001 mm and at most pair_tol_mm, default 3.0, and a quarter of their distance;
+        a larger offset is unrelated and not listed), pair_off_centre (in line or almost, at least half the board apart, their middle at most pair_tol_mm off the middle of the
+        board outline's box) and, only with grid_mm, pair_off_grid (a part in line or almost with another one, in no row, off the grid). Each gives offset_mm and, but for the grid,
+        nearest_alignment_mm: a measurement, not a proposal. One finding stands for one line of parts almost in line with another, not for each
+        combination; pair_off_line and pair_off_grid leave two parts in one row to part_rows, pair_off_centre does not. In a group of more than pair_group_max, default 8, equal parts the kinds end in _in_many: often chance.
+        parameters states the limits of these three checks; the row of each other check states its tool's in limits (free_ends has none: KiCad decides).
 
         Returns status, findings_count, coverage_complete, checks (per check: status, count, counts_by_kind, first: up to 5
         text lines, full_list: the tool that lists all), not_measured (per check: reason_count and up to 5 reasons) and checks_left_out.
         The answer is kept under 16000 bytes by listing fewer lines and reasons; the counts cover every one. detail=true lists every finding
-        and reason of mini_diagonals and part_rows, without that cap; for the other checks call the tool in full_list. detours and bundle_spacing
-        list the worst first, the others by text. Run time: 5 s (370 segments) to 80 s (7900 segments); free_ends and jogs take most of it.
+        and reason of mini_diagonals, part_rows and part_pairs, without that cap; for the other checks call the tool in full_list. detours and bundle_spacing
+        list the worst first, part_pairs the smallest group and in it the largest offset first, the others by text. Run time: 5 s (370 segments) to 80 s (7900 segments); free_ends and jogs take most of it.
 
         Status: findings (read not_measured too), none_found (every check ran, read everything and found nothing), incomplete
         (nothing found, but a check failed, read only a part or was left out: never none_found), nothing_checked. A finding is a matter of taste, not an error.
-        Pairs of parts and rows of mixed footprints are not read. Not a verdict on the board and not verify_board. Refusals:
+        Rows of mixed footprints are not read, nor how the two parts of a pair are turned. Not a verdict on the board and not verify_board. Refusals:
         status error with a reason (file not found, bad parameter, unreadable board, board changed during the run).
         """
         from boardproof import board_tidiness
 
         return board_tidiness.report_board_tidiness(
             pcb_path, checks=checks, mini_diagonal_max_mm=mini_diagonal_max_mm, row_line_tol_mm=row_line_tol_mm,
-            row_gap_max_mm=row_gap_max_mm, row_pitch_tol_mm=row_pitch_tol_mm, grid_mm=grid_mm, detail=detail
+            row_gap_max_mm=row_gap_max_mm, row_pitch_tol_mm=row_pitch_tol_mm, grid_mm=grid_mm, detail=detail,
+            pair_tol_mm=pair_tol_mm, pair_group_max=pair_group_max, pair_patterns=pair_patterns
         )
 
     def find_copper_shorts(pcb_path: str, nets: list[str] | None = None, detail: bool = False) -> dict:

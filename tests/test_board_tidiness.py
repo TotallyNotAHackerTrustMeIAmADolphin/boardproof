@@ -19,7 +19,8 @@ from boardproof import kicad_cli, raw_geometry, track_jogs, write_layer
 from boardproof.toolsets import verification
 
 
-NAMES = ("pcb_path", "checks", "mini_diagonal_max_mm", "row_line_tol_mm", "row_gap_max_mm", "row_pitch_tol_mm", "grid_mm", "detail")
+NAMES = ("pcb_path", "checks", "mini_diagonal_max_mm", "row_line_tol_mm", "row_gap_max_mm", "row_pitch_tol_mm", "grid_mm", "detail",
+         "pair_tol_mm", "pair_group_max", "pair_patterns")
 
 
 def part(ref, x, y, angle=0, lib="R:R0603", side="F.Cu", pads=((-0.8, 0), (0.8, 0))) -> str:
@@ -94,7 +95,8 @@ def test_the_answer_states_every_limit_it_used(tmp_path: Path) -> None:
     used = report(board(tmp_path / "b"), "part_rows")["parameters"]
     assert {k: used[k] for k in limits} == {"mini_diagonal_max_mm": 0.2, "row_line_tol_mm": 0.5, "row_gap_max_mm": 10.0,
                                             "row_pitch_tol_mm": 0.05, "grid_mm": None}
-    assert used["fixed"] == {"angle_tol_deg": 0.5, "same_coordinate_mm": 0.001, "row_min_parts": 3, "mini_diagonal_min_mm": 0.001}
+    assert used["fixed"] == {"angle_tol_deg": 0.5, "same_coordinate_mm": 0.001, "row_min_parts": 3, "mini_diagonal_min_mm": 0.001,
+                             "pair_offset_max_share": 0.25, "pair_centre_min_share": 0.5}
 
 
 def test_each_wrapped_check_states_the_limits_of_its_tool(tmp_path: Path) -> None:
@@ -114,7 +116,7 @@ def test_each_wrapped_check_states_the_limits_of_its_tool(tmp_path: Path) -> Non
 async def test_the_tool_hands_on_every_argument(tmp_path: Path, monkeypatch) -> None:
     seen = {}
     monkeypatch.setattr(bt, "report_board_tidiness", lambda *a, **k: seen.update(zip(NAMES, a, strict=False)) or seen.update(k) or {"status": "x"})
-    given = dict(zip(NAMES, ("b.kicad_pcb", ["jogs"], 0.3, 0.4, 9.0, 0.1, 0.5, True), strict=True))
+    given = dict(zip(NAMES, ("b.kicad_pcb", ["jogs"], 0.3, 0.4, 9.0, 0.1, 0.5, True, 2.0, 5, ["J*"]), strict=True))
     mcp = MCPServer("t")
     verification.build(mcp)
     await mcp.call_tool("report_board_tidiness", given)
@@ -269,7 +271,7 @@ def test_the_note_and_the_other_checks_reasons_with_detail(tmp_path: Path, monke
     short, full = report(pcb, "jogs"), report(pcb, "jogs", detail=True)
     assert full["not_measured"][0] == {"check": "jogs", "reason_count": 8, "reasons": list("abcde")}
     assert str(bt.SIZE_CAP_BYTES) in short["note"] and str(bt.SIZE_CAP_BYTES) not in full["note"]
-    assert "every finding and reason of mini_diagonals and part_rows" in full["note"]
+    assert "every finding and reason of mini_diagonals, part_rows and part_pairs" in full["note"]
 
 
 def test_the_answer_says_whether_the_grid_was_checked(tmp_path: Path) -> None:
@@ -469,7 +471,7 @@ def test_only_a_whole_reading_is_none_found(tmp_path: Path, monkeypatch, answer:
     assert out["checks"]["jogs"]["status"] == status
     named = [n["check"] for n in out["not_measured"]]
     assert named == ([] if status in ("none_found", "nothing_checked") else ["jogs"])
-    assert out["status"] == "incomplete" and out["coverage_complete"] is False  # eight checks were left out
+    assert out["status"] == "incomplete" and out["coverage_complete"] is False  # the other checks were left out
 
 
 def test_top_status_over_all_checks(tmp_path: Path, monkeypatch) -> None:

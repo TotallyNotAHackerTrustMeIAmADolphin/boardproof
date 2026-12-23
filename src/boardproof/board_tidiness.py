@@ -1,10 +1,10 @@
 """Board tidiness: the owner's eye for a tidy board as one repeatable, size-capped summary (GitHub issue 519).
 
 Read-only. ``report_board_tidiness`` runs the existing finders (bundle pitch, redundant copper, jogs, detours, width
-changes, via and test-point lines), counts KiCad's own dangling-copper findings, and adds the two checks that had no
-finder: ``mini_diagonals`` and ``part_rows``. Per check it gives a status, counts per kind, a few lines and, in
+changes, via and test-point lines), counts KiCad's own dangling-copper findings, and adds the three checks that had no
+finder: ``mini_diagonals``, ``part_rows`` and ``part_pairs`` (issue 540). Per check it gives a status, counts per kind, a few lines and, in
 ``not_measured``, the number of reasons why something could not be judged and the first of them (never none of them); the
-tool named in ``full_list`` gives the rest, for the two own checks this one with ``detail``.
+tool named in ``full_list`` gives the rest, for the three own checks this one with ``detail``.
 
 ``mini_diagonals``: a straight segment not along x or y (within ``ANGLE_TOL_DEG``) and at most ``mini_diagonal_max_mm``
 long. A piece with both ends on the copper of one pad of its own net is only counted (it cannot be seen).
@@ -19,7 +19,16 @@ shared by more than half), ``row_uneven_pitch`` (a spacing that is not a multipl
 ``row_pitch_tol_mm``), ``row_rotated`` and ``row_rotated_180`` (a part turned differently from more than half),
 ``row_mixed_rotation`` (no rotation is shared by more than half; a part turned in its row and in its column is listed
 once, as ``row_rotated`` when one of the two is no half turn) and, only with ``grid_mm``, ``row_off_grid`` (the
-footprint's raw (at) is off that grid, counted from the board's grid origin). Pairs are issue 540, not this module.
+footprint's raw (at) is off that grid, counted from the board's grid origin).
+
+``part_pairs``: parts of one footprint and value on one side, or of one of ``pair_patterns`` whatever their value and footprint, at
+the same position as in ``part_rows``. Per axis two parts are exactly in line up to ``FLOOR_MM`` across it, almost up to ``pair_tol_mm`` and
+``PAIR_OFFSET_MAX_SHARE`` of their distance along it, else unrelated. Lines, not combinations: parts exactly in line are joined first, then
+the nearest almost aligned parts of lines not yet joined, and each such join is one ``pair_off_line``; two parts almost in line in
+one row of ``part_rows`` are left to it and join nothing. ``pair_off_centre``: two parts in line or almost, at least ``PAIR_CENTRE_MIN_SHARE`` of the board apart, whose middle is
+almost on the middle of the board outline's box; each part only with its best partner. ``pair_off_grid``, only with
+``grid_mm``: a part in line or almost with another one, in no row, whose raw (at) is off the grid. In a group of more than ``pair_group_max``
+parts (not a pattern's) the kinds end in ``_in_many``: there a near line is often chance.
 
 P9: a check that raised, refused or read only a part is named with its reason and never counts as tidy; a check left out
 by the caller makes the result ``incomplete`` when nothing was found. Not a verdict on the board and not ``verify_board``.
@@ -27,6 +36,7 @@ by the caller makes the result ``incomplete`` when nothing was found. Not a verd
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import json
 import math
@@ -54,6 +64,11 @@ DEFAULT_MINI_DIAGONAL_MAX_MM = 0.2
 DEFAULT_ROW_LINE_TOL_MM = 0.5
 DEFAULT_ROW_GAP_MAX_MM = 10.0
 DEFAULT_ROW_PITCH_TOL_MM = 0.05
+# issue 540, measured on the KiCad demos
+DEFAULT_PAIR_TOL_MM = 3.0
+DEFAULT_PAIR_GROUP_MAX = 8
+PAIR_OFFSET_MAX_SHARE = 0.25  # of the distance along the line: beyond it two parts are placed diagonally, not almost in line
+PAIR_CENTRE_MIN_SHARE = 0.5  # of the board: a pair nearer together is not taken as mirrored about its middle
 ANGLE_TOL_DEG = 0.5
 FLOOR_MM = 0.001  # below it two coordinates are the same
 ZERO_LENGTH_MM = 1e-3
@@ -66,16 +81,19 @@ SIZE_CAP_BYTES = 16_000  # of the summary as indented JSON (detail=false)
 LIMITS = [
     "A finding is a matter of taste, not an error; some stay for a good reason (a jog that dodges a pad).",
     "Each check keeps the limits its own tool states (see full_list); one piece can be listed by more than one check.",
-    "A row is three or more parts of one footprint on one side; rows of mixed footprints, diagonal rows and pairs are not read.",
+    "A row is three or more parts of one footprint on one side; rows of mixed footprints and diagonal rows are not read.",
+    "A pair is judged by position only, not by its turn; one finding stands for one line of parts almost in line with another, not for every combination; "
+    "pair_off_line and pair_off_grid leave two parts in one row to part_rows, pair_off_centre does not. In a group of many equal parts (kinds ending in _in_many) a near line is often chance.",
     "A part's position is the middle of the box round all its pads' size rectangles and custom outlines, holes and paste pads included, not of its body "
     "or exact copper; the offset of a part turned differently from its row depends on that choice.",
-    "Whether parts sit on a placement grid is only checked when grid_mm is given (grid_checked), and only for parts in a row.",
+    "Whether parts sit on a placement grid is only checked when grid_mm is given (grid_checked), and only for parts in a row and for parts in line or almost with "
+    "another part of their pair group (equal parts, or one of pair_patterns).",
     "Not a verdict on the board and not verify_board.",
 ]
 
 
 def _result(findings: list[dict], reasons: list[str], checked: int, summary: dict) -> dict:
-    findings.sort(key=lambda f: f["line"])
+    findings.sort(key=lambda f: (f.get("group_size", 0), -abs(f.get("offset_mm", 0.0)) if "group_size" in f else 0.0, f["line"]))
     if findings:
         status = "findings"
     elif reasons:
@@ -150,6 +168,17 @@ def _middle(fp: raw_geometry.FootprintGeometry) -> tuple[float, float]:
     return raw_geometry.place(fp.at_mm, fp.angle_deg, ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2))
 
 
+def _axes(middles: list[tuple[float, float]]) -> list[tuple[str, list[tuple[float, float]]]]:
+    """Each axis a line can run along, with the points as (along, across)."""
+    return [("x", middles), ("y", [(y, x) for x, y in middles])]
+
+
+def _off_grid(at: tuple[float, float], grid: tuple[float, float], grid_mm: float) -> list[float] | None:
+    """How far a raw (at) is off the grid in x and y; None when it is on it."""
+    rest = [(c - o) - round((c - o) / grid_mm) * grid_mm for c, o in zip(at, grid, strict=True)]
+    return rest if max(map(abs, rest)) > FLOOR_MM else None
+
+
 def _rows(points: list[tuple[float, float]], line_tol: float, gap_max: float) -> list[tuple[float, list[int]]]:
     """Rows along the first coordinate as (line, member indices in order). Greedy: the line most parts share, then the
     longest row, then the smallest; its members are taken out and the search goes on. No chain can drift off the line."""
@@ -176,7 +205,15 @@ def _rows(points: list[tuple[float, float]], line_tol: float, gap_max: float) ->
         left -= set(best[2])
 
 
-def part_rows(root: Any, line_tol: float, gap_max: float, pitch_tol: float, grid_mm: float | None) -> dict:
+def _rows_once(known: dict, key: tuple, points: list[tuple[float, float]], line_tol: float, gap_max: float) -> list[tuple[float, list[int]]]:
+    """``_rows`` of one (library id, side, axis), searched once per report: the search is slow for hundreds of equal parts."""
+    if key not in known:
+        known[key] = _rows(points, line_tol, gap_max)
+    return known[key]
+
+
+def part_rows(root: Any, line_tol: float, gap_max: float, pitch_tol: float, grid_mm: float | None, known: dict | None = None) -> dict:
+    known = {} if known is None else known
     groups: dict[tuple[str, str], list] = {}
     footprints = raw_geometry.read_footprints(root)
     for fp in footprints:
@@ -195,9 +232,8 @@ def part_rows(root: Any, line_tol: float, gap_max: float, pitch_tol: float, grid
         if not lib or len(fps) < ROW_MIN_PARTS:
             continue
         middles = [_middle(fp) for fp in fps]
-        for axis in ("x", "y"):
-            points = middles if axis == "x" else [(y, x) for x, y in middles]
-            for line, run in _rows(points, line_tol, gap_max):
+        for axis, points in _axes(middles):
+            for line, run in _rows_once(known, (lib, side, axis), points, line_tol, gap_max):
                 rows += 1
                 name = {i: f"{fps[i].reference or '?'} {_fmt(middles[i])}" for i in run}
                 refs = [fps[i].reference or "?" for i in run]
@@ -236,14 +272,173 @@ def part_rows(root: Any, line_tol: float, gap_max: float, pitch_tol: float, grid
                 else:
                     add("row_mixed_rotation", whole, "angles " + ", ".join(f"{a:g}" for a in sorted(set(angles.values()))) + " deg")
                 for i in run if grid_mm else ():
-                    rest = [(c - o) - round((c - o) / grid_mm) * grid_mm for c, o in zip(fps[i].at_mm, grid, strict=True)]
-                    if max(map(abs, rest)) > FLOOR_MM and id(fps[i]) not in off_grid:
+                    rest = _off_grid(fps[i].at_mm, grid, grid_mm)
+                    if rest and id(fps[i]) not in off_grid:
                         off_grid.add(id(fps[i]))
                         add("row_off_grid", f"{fps[i].reference or '?'} (at) {_fmt(fps[i].at_mm)}",
                             f"{rest[0]:+.4f}, {rest[1]:+.4f} mm off the {grid_mm:g} mm grid", part=fps[i].reference,
                             offset_xy_mm=[round(r, 4) for r in rest])
     findings += turned.values()
     return _result(findings, reasons, rows, {"parts_read": len(footprints), "rows": rows})
+
+
+# --- part pairs (issue 540) ---
+
+
+def _value_of(node: Any) -> str:
+    """The footprint's value; "" when it has none (KiCad writes an empty field as "~")."""
+    for child in node.children:
+        if child.is_atom or len(child.children) < 2:
+            continue
+        if (child.name, child.children[0].value) in (("property", "Value"), ("fp_text", "value")):
+            value = str(child.children[1].value).strip()
+            return "" if value == "~" else value
+    return ""
+
+
+def _lines(points: list[tuple[float, float]], tol: float, one_row: Callable[[int, int], bool]) -> tuple[list[tuple[int, int]], set[int]]:
+    """Kruskal over the parts in line or almost: exact joins first, then the nearest. The joins that are not exact, one per
+    pair of lines, and every part that is in line or almost with another. Two parts of one row almost in line join nothing: such a
+    join is not reported here, so it must not hide another one between the same lines."""
+    joins = []
+    linked: set[int] = set()
+    for i, (a, across_a) in enumerate(points):
+        for k in range(i + 1, len(points)):
+            apart, off = abs(points[k][0] - a), abs(points[k][1] - across_a)
+            if _related(off, apart, tol):
+                linked |= {i, k}
+                almost = off > FLOOR_MM + 1e-9
+                if not (almost and one_row(i, k)):
+                    joins.append((almost, apart, i, k))
+    parent = list(range(len(points)))
+
+    def top(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = i = parent[parent[i]]
+        return i
+
+    near = []
+    for almost, _apart, i, k in sorted(joins):
+        if top(i) != top(k):
+            parent[top(i)] = top(k)
+            if almost:
+                near.append((i, k) if points[i] <= points[k] else (k, i))
+    return near, linked
+
+
+def _related(off: float, apart: float, tol: float) -> bool:
+    """Exactly or almost in line: off across the line, apart along it."""
+    return off <= min(tol, PAIR_OFFSET_MAX_SHARE * apart) + 1e-9
+
+
+def _mirrored(points: list[tuple[float, float]], low: float, high: float, tol: float) -> list[tuple[int, int, float]]:
+    """Pairs in line or almost, half the board apart, with the offset of their middle from the board's; each part once, best first."""
+    order = sorted(range(len(points)), key=lambda i: (points[i], i))
+    found = []
+    for n, i in enumerate(order):
+        for k in order[n + 1:]:
+            apart, off = points[k][0] - points[i][0], abs(points[k][1] - points[i][1])
+            middle = (points[i][0] + points[k][0]) / 2 - (low + high) / 2
+            if apart >= PAIR_CENTRE_MIN_SHARE * (high - low) - 1e-9 and abs(middle) <= tol + 1e-9 and _related(off, apart, tol):
+                found.append((abs(middle) + off, i, k, middle))
+    taken: set[int] = set()
+    best = []
+    for _error_mm, i, k, middle in sorted(found):
+        if not taken & {i, k}:
+            taken |= {i, k}
+            best.append((i, k, middle))
+    return best
+
+
+def part_pairs(root: Any, tol: float, group_max: int, patterns: list[str] | None, line_tol: float, gap_max: float, grid_mm: float | None,
+               known: dict) -> dict:
+    footprints = raw_geometry.read_footprints(root)
+    nodes = [n for n in root.children if not n.is_atom and n.name == "footprint"]
+    groups: dict[tuple, list] = {}  # (pattern index or -1, value or pattern, library id, side)
+    lacking: Counter = Counter()
+    for fp, node in zip(footprints, nodes, strict=True):
+        named = next((n for n, p in enumerate(patterns or ()) if fnmatch.fnmatchcase(fp.reference, p)), -1)
+        value = _value_of(node)
+        lack = "pads, so no middle" if not fp.pads else "" if named >= 0 else "a library id" if not fp.lib_id else "a value" if not value else ""
+        if lack:
+            lacking[lack] += 1
+        elif named >= 0:
+            groups.setdefault((named, patterns[named], "", fp.side), []).append(fp)
+        else:
+            groups.setdefault((-1, value, fp.lib_id, fp.side), []).append(fp)
+    reasons = [f"{n} part(s) without {what}: not compared with any other" for what, n in sorted(lacking.items())]
+    for n, pattern in enumerate(patterns or ()):
+        front, back = (len(groups.get((n, pattern, "", side), ())) for side in ("front", "back"))
+        lone = [side for side, count in (("front", front), ("back", back)) if count == 1] or ([] if front + back else ["either side"])
+        if lone:
+            reasons.append(f"pair_patterns {pattern!r}: {front} part(s) with pads on the front, {back} on the back, so nothing to compare on "
+                           f"{'the ' if front + back else ''}{' and the '.join(lone)}")
+    groups = {key: fps for key, fps in groups.items() if len(fps) > 1}
+    box = None
+    if groups:
+        outline = raw_geometry.read_board_outline(root)
+        if outline.bbox_mm is None or outline.problems:
+            why = "; ".join(outline.problems[:3]) or "no outline"
+            reasons.append(f"pairs were not compared with the board's middle: {why}")
+        else:
+            box = outline.bbox_mm
+    grid = raw_geometry.read_origins(root).grid_mm if grid_mm else (0.0, 0.0)
+    by_lib: dict[tuple[str, str], list] = {}
+    for fp in footprints:
+        if fp.pads and fp.lib_id:
+            by_lib.setdefault((fp.lib_id, fp.side), []).append(fp)
+    rows_of: dict[tuple[str, str], dict[int, set]] = {}
+
+    def rows(fp: Any) -> set:
+        """The rows of part_rows this part is in; read only for a footprint that has a pair to judge."""
+        key = (fp.lib_id, fp.side)
+        if key not in rows_of:
+            rows_of[key] = {}
+            for axis, points in _axes([_middle(f) for f in by_lib.get(key, ())]):
+                for n, (_line, run) in enumerate(_rows_once(known, (*key, axis), points, line_tol, gap_max)):
+                    for i in run:
+                        rows_of[key].setdefault(id(by_lib[key][i]), set()).add((key, axis, n))
+        return rows_of[key].get(id(fp), set())
+
+    findings: list[dict] = []
+    for (named, label, _lib, side), fps in sorted(groups.items()):
+        middles = [_middle(fp) for fp in fps]
+        tail = "_in_many" if named < 0 and len(fps) > group_max else ""
+
+        def add(kind: str, members: tuple, axis: str, offset: float, text: str, fps: list = fps, middles: list = middles,
+                about: tuple = (label, side), tail: str = tail, **figures: Any) -> None:
+            who = " / ".join(f"{fps[i].reference or '?'} {_fmt(middles[i])}" for i in members)
+            value, on = about
+            footprint = ", ".join(sorted({fps[i].lib_id or "?" for i in members}))
+            findings.append({"kind": kind + tail, "parts": [fps[i].reference or "?" for i in members], "value": value, "footprint": footprint,
+                             "side": on, "group_size": len(fps), "axis": axis, "offset_mm": round(offset, 4), **figures,
+                             "line": f"{kind}{tail}\t{who}\t{text}\t{value}\t{footprint}\t{on}"})
+
+        related: set[int] = set()
+        for axis, points in _axes(middles):
+            across = "y" if axis == "x" else "x"
+            near, linked = _lines(points, tol, lambda i, k, fps=fps: bool(rows(fps[i]) & rows(fps[k])))
+            related |= linked
+            for i, k in near:
+                (a, u), (b, v) = points[i], points[k]
+                add("pair_off_line", (i, k), across, v - u, f"{abs(v - u):.4f} mm off in {across}, {b - a:.4f} mm apart in {axis}; "
+                    f"in line at {across} {u:.4f} or {v:.4f}", distance_mm=round(b - a, 4), nearest_alignment_mm=[round(u, 4), round(v, 4)])
+            if box is None:
+                continue
+            low, high = (box[0], box[2]) if axis == "x" else (box[1], box[3])
+            centre = (low + high) / 2
+            for i, k, off in _mirrored(points, low, high, tol):
+                if abs(off) > FLOOR_MM + 1e-9:
+                    add("pair_off_centre", (i, k), axis, off, f"middle at {axis} {centre + off:.4f}, {abs(off):.4f} mm from the board's middle "
+                        f"{axis} {centre:.4f}", distance_mm=round(points[k][0] - points[i][0], 4), nearest_alignment_mm=[round(centre, 4)])
+        for i in sorted(related) if grid_mm else ():
+            rest = _off_grid(fps[i].at_mm, grid, grid_mm)
+            if rest and not rows(fps[i]):
+                worst = max((0, 1), key=lambda n: abs(rest[n]))
+                add("pair_off_grid", (i,), "xy"[worst], rest[worst], f"(at) {_fmt(fps[i].at_mm)} is {rest[0]:+.4f}, {rest[1]:+.4f} mm off the "
+                    f"{grid_mm:g} mm grid", offset_xy_mm=[round(r, 4) + 0.0 for r in rest])
+    compared = sum(map(len, groups.values()))
+    return _result(findings, reasons, compared, {"parts_read": len(footprints), "parts_compared": compared})
 
 
 # --- KiCad's own dangling copper ---
@@ -282,9 +477,10 @@ _FULL: dict[str, tuple[str, str, str, str]] = {
     "width_changes": ("find_track_width_changes", "findings", "width_change", ""),
     "via_lines": ("find_alignment_offsets", "findings", "", ""),
     "part_rows": ("report_board_tidiness", "findings", "", ""),
+    "part_pairs": ("report_board_tidiness", "findings", "", ""),
 }
 CHECKS = tuple(_FULL)
-OWN = ("mini_diagonals", "part_rows")
+OWN = ("mini_diagonals", "part_rows", "part_pairs")
 _KNOWN = ("findings", "none_found", "incomplete", "nothing_checked")
 
 
@@ -338,6 +534,9 @@ def report_board_tidiness(
     row_pitch_tol_mm: float = DEFAULT_ROW_PITCH_TOL_MM,
     grid_mm: float | None = None,
     detail: bool = False,
+    pair_tol_mm: float = DEFAULT_PAIR_TOL_MM,
+    pair_group_max: int = DEFAULT_PAIR_GROUP_MAX,
+    pair_patterns: list[str] | None = None,
 ) -> dict:
     src = Path(pcb_path)
     if not src.is_file():
@@ -354,6 +553,12 @@ def report_board_tidiness(
         return _error("row_pitch_tol_mm must be a finite number above 0 and at most 5")
     if grid_mm is not None and not _valid_number(grid_mm, 0.01, 50.0, low_open=False):
         return _error("grid_mm must be a finite number from 0.01 to 50, or omitted")
+    if not _valid_number(pair_tol_mm, FLOOR_MM, 20.0, low_open=True):
+        return _error(f"pair_tol_mm must be a finite number above {FLOOR_MM} and at most 20")
+    if isinstance(pair_group_max, bool) or not isinstance(pair_group_max, int) or pair_group_max < 2:
+        return _error("pair_group_max must be a whole number from 2")
+    if pair_patterns is not None and (not isinstance(pair_patterns, list) or not pair_patterns or not all(isinstance(p, str) and p for p in pair_patterns)):
+        return _error("pair_patterns must be a non-empty list of reference patterns such as 'J*', or omitted")
     try:
         before = hashlib.sha256(src.read_bytes()).hexdigest()
         root = write_layer.load(src)
@@ -362,6 +567,7 @@ def report_board_tidiness(
     except Exception as exc:  # noqa: BLE001 - the message names the file or token
         return _error(f"could not read the board: {exc}")
 
+    known_rows: dict = {}  # shared by part_rows and part_pairs
     run: dict[str, Callable[[], dict]] = {
         "bundle_spacing": lambda: track_bundles.report_track_bundles(src),
         "stubs": lambda: redundant_copper.find_redundant_copper(src, detail=True),
@@ -371,7 +577,8 @@ def report_board_tidiness(
         "detours": lambda: track_detours.find_track_detours(src, detail=True),
         "width_changes": lambda: track_width_changes.find_track_width_changes(src, detail=True),
         "via_lines": lambda: alignment_offsets.find_alignment_offsets(src, detail=True),
-        "part_rows": lambda: part_rows(root, row_line_tol_mm, row_gap_max_mm, row_pitch_tol_mm, grid_mm),
+        "part_rows": lambda: part_rows(root, row_line_tol_mm, row_gap_max_mm, row_pitch_tol_mm, grid_mm, known_rows),
+        "part_pairs": lambda: part_pairs(root, pair_tol_mm, pair_group_max, pair_patterns, row_line_tol_mm, row_gap_max_mm, grid_mm, known_rows),
     }
     done: dict[str, dict] = {}
     for check in CHECKS:
@@ -412,7 +619,7 @@ def report_board_tidiness(
                 row["inside_pad_not_listed"] = d["inside_pad_not_listed"]
             if d.get("limits"):
                 row["limits"] = d["limits"]
-            if check == "part_rows":
+            if check in ("part_rows", "part_pairs"):
                 row["grid_checked"] = grid_mm is not None
             rows[check] = row
             if d["reasons"]:
@@ -427,11 +634,13 @@ def report_board_tidiness(
             "checks_left_out": left_out,
             "parameters": {"mini_diagonal_max_mm": mini_diagonal_max_mm, "row_line_tol_mm": row_line_tol_mm,
                            "row_gap_max_mm": row_gap_max_mm, "row_pitch_tol_mm": row_pitch_tol_mm, "grid_mm": grid_mm,
+                           "pair_tol_mm": pair_tol_mm, "pair_group_max": pair_group_max, "pair_patterns": pair_patterns,
                            "fixed": {"angle_tol_deg": ANGLE_TOL_DEG, "same_coordinate_mm": FLOOR_MM, "row_min_parts": ROW_MIN_PARTS,
-                                     "mini_diagonal_min_mm": ZERO_LENGTH_MM}},
+                                     "mini_diagonal_min_mm": ZERO_LENGTH_MM,
+                                     "pair_offset_max_share": PAIR_OFFSET_MAX_SHARE, "pair_centre_min_share": PAIR_CENTRE_MIN_SHARE}},
             "limits": LIMITS,
             "note": "Read-only; page frame, mm. The counts cover every finding and reason. " + (
-                "Listed: every finding and reason of mini_diagonals and part_rows, of the other checks at most 5 lines and 5 reasons; "
+                "Listed: every finding and reason of mini_diagonals, part_rows and part_pairs, of the other checks at most 5 lines and 5 reasons; "
                 "no size cap." if detail else
                 f"Listed: at most 5 lines and 5 reasons per check, fewer when the answer would pass {SIZE_CAP_BYTES} bytes."),
         }
