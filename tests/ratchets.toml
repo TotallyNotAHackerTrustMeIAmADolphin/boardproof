@@ -2396,6 +2396,13 @@ code = '''faults.rewrite_bytes(broken, lambda data: data[:len(data) // 2])'''
 note = "Issue 545: a board file cut in half, which cannot be parsed: the rotation score must be an error, never a score."
 
 [[test_kicad_fault_call]]
+file = "test_connector_pin_labels.py"
+function = "test_text_is_never_below_the_silkscreen_minimums"
+kind = "rewrite_bytes"
+code = '''faults.rewrite_bytes(pcb.with_suffix('.kicad_pro'), lambda data: data[:len(data) // 2])'''
+note = "Issue 521: a project file cut in half, which cannot be parsed: the text minimums are unknown, so the pin labels must be incomplete, never written at the default size."
+
+[[test_kicad_fault_call]]
 file = "test_courtyard_hull_review.py"
 function = "test_b4_an_unreadable_footprint_makes_the_list_incomplete"
 kind = "rewrite_bytes"
@@ -3017,6 +3024,14 @@ kind = "write_text"
 count = 1
 use = "fixture"
 note = "Issue 409 review: a test-local .kicad_dru under tmp_path (the tolerated exception of P2) with one custom clearance rule, so the short check must report incomplete whatever the distance. The write layer has no .kicad_dru kind."
+
+[[test_kicad_write]]
+file = "test_connector_pin_labels.py"
+function = "test_a_custom_rule_for_the_mask_openings_blocks_the_call"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "Issue 521: a test-local .kicad_dru under tmp_path (the tolerated exception of P2) with one solder_mask_expansion rule, so the pin labels must refuse because the mask openings are unknown. The write layer has no .kicad_dru kind."
 
 [[convenience_read]]
 file = "part_rotation_score.py"

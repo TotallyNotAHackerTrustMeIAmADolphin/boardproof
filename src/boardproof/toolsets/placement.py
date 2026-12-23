@@ -20,7 +20,7 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import output_detail, placement_anchor, raw_geometry, reference_text_placement, rule_files, write_layer
+from boardproof import connector_pin_labels, output_detail, placement_anchor, raw_geometry, reference_text_placement, rule_files, write_layer
 from boardproof.testpoint_placement import CHECK_SENTENCE as TESTPOINT_CHECK_SENTENCE
 from boardproof.group_edit import CREATE_GROUP_SENTENCE, MOVE_GROUP_SENTENCE
 from boardproof.group_lock import GROUP_LOCK_SENTENCE
@@ -1588,6 +1588,17 @@ def build(mcp: MCPServer) -> list[str]:
 
         return _named_revision(reference_text_placement.confirm_reference_text_placement(pcb_path, revision_token), pcb_path)
 
+    def propose_connector_pin_labels(
+        pcb_path: str, refs: list[str], schematic_path: str | None = None, output_dir: str | None = None,
+        clearance_mm: float = connector_pin_labels.DEFAULT_CLEARANCE_MM, text_height_mm: float | None = None,
+        text_thickness_mm: float | None = None,
+    ) -> dict:
+        return connector_pin_labels.propose_connector_pin_labels(
+            pcb_path, refs, schematic_path, output_dir, clearance_mm, text_height_mm, text_thickness_mm)
+
+    def confirm_connector_pin_labels(pcb_path: str, revision_token: str) -> dict:
+        return _named_revision(connector_pin_labels.confirm_connector_pin_labels(pcb_path, revision_token), pcb_path)
+
     def propose_testpoint_placement(pcb_path: str, testpoints: list[str] | None = None, nets: list[str] | None = None, output_dir: str | None = None) -> dict:
         from boardproof import testpoint_placement
 
@@ -2572,6 +2583,42 @@ def build(mcp: MCPServer) -> list[str]:
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
     )
     mcp.add_tool(
+        propose_connector_pin_labels,
+        name="propose_connector_pin_labels",
+        description=(
+            "Dry run: silkscreen labels for the pins of named connectors, taken from the schematic. refs: references or "
+            "patterns such as \"J*\". Each pad gets the pin name kicad-cli's netlist gives its pad number, or, when that name "
+            "is generic (Pin_1, P1, 1), the net name without its sheet path; source says which. A connector whose reference, "
+            "symbol link, footprint, pad nets or stored pin names are missing or differ from the schematic is listed in refused with the "
+            "reasons and gets nothing: update the board from the schematic first. A label goes next to its pad on the "
+            "footprint's own side (mirrored on the back), clear of pads, vias, mask openings, silk, courtyards and the board edge by "
+            "clearance_mm (default 0.15) and nearer to its own pad than to any other; pins without room or without a useful "
+            "name are in not_labelled. Text size defaults to the silkscreen minimums (1.0 mm high, 0.15 mm stroke, or the "
+            "project's larger ones); smaller is an error. A later run changes only the labels this tool made: it keeps one whose "
+            "place is still right, updates one that is not, and removes one whose pin has no name or no room any more or whose "
+            "symbol link no footprint has any more. The last kind stays, listed, when a connector was refused or while it still "
+            "stands right at the pads of a footprint outside this run (may_belong_to); a connector that got a new link and was "
+            "moved away from its old labels can lose them in a run for others and needs its own run for new ones. A locked or grouped label is never "
+            "changed, but listed when it is wrong. While silk on a side cannot be measured, nothing is placed or moved there and "
+            "labels stay unchecked; only one that no pin uses any more or whose link is gone is still removed, and the labels of a "
+            "connector that was turned to the other side go with it. No other text is touched. Positions are page coordinates in mm. "
+            "Writes nothing; returns a revision_token for confirm_connector_pin_labels when something would change."
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        confirm_connector_pin_labels,
+        name="confirm_connector_pin_labels",
+        description=(
+            "Apply a propose_connector_pin_labels proposal onto a new board revision (output_pcb; the source stays untouched). "
+            "The revision is reloaded and checked before it is moved into place: every label as planned, every other item "
+            "unchanged, and KiCad's DRC, run before and after, reports no finding the source board does not have; otherwise "
+            "the result is ok false and nothing is written. The revision_token is single use and is refused if the board or "
+            "the schematic changed since the proposal. Only a verify_board PASS is a verdict on a board. " + write_layer.LOCK_SENTENCE
+        ),
+        annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+    )
+    mcp.add_tool(
         propose_remove_graphic_items,
         name="propose_remove_graphic_items",
         description="Propose removing a batch of board-level graphic items (gr_rect/gr_poly/gr_line/gr_circle/gr_arc/zone) matching layer/net/shape/bbox filters. Returns a proposal + revision_token; does not modify the board. Call confirm_remove_graphic_items to apply.",
@@ -2597,6 +2644,8 @@ def build(mcp: MCPServer) -> list[str]:
         "confirm_create_group",
         "propose_reference_text_placement",
         "confirm_reference_text_placement",
+        "propose_connector_pin_labels",
+        "confirm_connector_pin_labels",
         "propose_testpoint_placement",
         "confirm_testpoint_placement",
         "move_reference_designators_to_layer",

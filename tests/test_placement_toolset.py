@@ -62,6 +62,8 @@ def test_build_registers_expected_tools():
         "move_reference_designators_to_layer",
         "propose_reference_text_placement",
         "confirm_reference_text_placement",
+        "propose_connector_pin_labels",
+        "confirm_connector_pin_labels",
         "propose_testpoint_placement",
         "confirm_testpoint_placement",
         "align_footprints",
