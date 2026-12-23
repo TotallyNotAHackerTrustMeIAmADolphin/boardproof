@@ -68,6 +68,8 @@ def test_build_registers_expected_tools():
         "confirm_track_widening",
         "propose_track_end_snaps",
         "confirm_track_end_snaps",
+        "propose_jog_straightening",
+        "confirm_jog_straightening",
     }
 
 

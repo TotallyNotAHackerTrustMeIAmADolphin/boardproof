@@ -343,7 +343,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, dangling_copper as _dangling_copper, net_propagation, raw_geometry, rule_files, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_widening as _track_widening, via_fill_move as _via_fill_move, via_reduction as _via_reduction, write_layer, zone_outline_edit as _zone_outline_edit
+from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, dangling_copper as _dangling_copper, jog_straightening as _jog_straightening, net_propagation, raw_geometry, rule_files, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_widening as _track_widening, via_fill_move as _via_fill_move, via_reduction as _via_reduction, write_layer, zone_outline_edit as _zone_outline_edit
 from boardproof.routers import kicad_routing_tools as krt_backend
 from boardproof.toolsets import verification
 
@@ -3431,6 +3431,61 @@ def build(mcp: MCPServer) -> list[str]:
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
 
+    def propose_jog_straightening(
+        pcb_path: str, nets: list[str] | None = None, jog_max_mm: float = _jog_straightening.DEFAULT_JOG_MAX_MM,
+        protect_nets: list[str] | None = None, output_dir: str | None = None,
+    ) -> dict:
+        """Dry run: every small jog that can be straightened, and every one left alone with its reason."""
+        return _jog_straightening.propose_jog_straightening(pcb_path, nets, jog_max_mm, protect_nets, output_dir)
+
+    def confirm_jog_straightening(pcb_path: str, revision_token: str) -> dict:
+        """Apply a propose_jog_straightening proposal onto a new board revision."""
+        result = _jog_straightening.confirm_jog_straightening(pcb_path, revision_token)
+        return _revision_checked(result, pcb_path)
+
+    mcp.add_tool(
+        propose_jog_straightening,
+        description=(
+            "Dry run of straightening small track jogs, all in one call; writes nothing and returns a revision_token for "
+            "confirm_jog_straightening. A jog is a jog row of find_track_jogs (jog_max_mm, default 1.0, at most 10; nets "
+            "optional): first track, step, third track. One of the two parallel tracks stays; the step and the other one go, and "
+            "the corner at that one's outer end moves along the line of the track that ends there until it meets the line of "
+            "the track that stays. The line named by straight_piece.on_line_of is tried first, the other one when that is not possible. straightened lists each jog with its new corner, removed and moved "
+            "uuids. not_straightened lists every jog left alone with its reason: a track is locked, a group member or in a "
+            "bundle before or after the change (report_track_bundles; a foreign arc within 1 mm of the jog or its new line makes that unknown, which counts as a bundle); the net is one half of a differential pair by its "
+            "name, a length or skew rule of the .kicad_dru holds or may hold for it, its net class names a tuning "
+            "profile, or it is in protect_nets (name there sense pairs and other length-relevant nets, such as CAN_H and "
+            "CAN_L, that no name suffix P, N, + or - and no rule shows; an unknown name is an error); not exactly two track ends "
+            "meet at a joint; a via or arc lies there; widths differ; the straight piece is blocked (nearest copper, "
+            "distance and required distance); other copper of the net touches the piece that would go, its own zone fill "
+            "included; or a check below names it. Two jogs that share a track: run again on the new revision. Hooks are not changed. "
+            "Before a token is issued the change is written to a scratch copy and must pass check_changed_copper on "
+            "the changed tracks (neither status error nor status incomplete, no violation, no rule_dependent row) and a kicad-cli DRC on the stored zone "
+            "fill (no refill): no finding of any severity that the board before does not list in the same form, and the "
+            "same number of unconnected pairs on every net. Best before zones are drawn: the fill is not redone, so a stored fill of another "
+            "net blocks a jog inside it, and a zone with no stored fill gives incomplete. "
+            "Status incomplete means a check could not run, a track could not be read, the project ignores a DRC check this change could affect, or KiCad "
+            "cut a list of findings at its limit. "
+            + _track_edit.FRAME_SENTENCE
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        confirm_jog_straightening,
+        description=(
+            "Apply a propose_jog_straightening proposal: writes a NEW board revision and leaves the source as it is. The "
+            "written file is reloaded and refused (ok false, nothing kept) unless exactly the listed tracks are gone, exactly "
+            "the listed coordinates hold their targets and everything else is unchanged, check_changed_copper on the "
+            "changed tracks returns neither status error nor status incomplete, no violation and no rule_dependent row, and a kicad-cli DRC of the stored file "
+            "(stored zone fill) shows no finding of any severity that the board at the proposal did not list in the same "
+            "form and the same number of unconnected pairs on every net. A check that could not run keeps nothing. A board "
+            "changed since the proposal is refused. The revision_token is single use. This is not a routing or done claim: "
+            "only a verify_board PASS on the new revision may be reported as routed or done. "
+            + net_propagation.SENTENCE + " " + write_layer.LOCK_SENTENCE
+        ),
+        annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    )
+
     def propose_track_cleanup(pcb_path: str, output_dir: str | None = None) -> dict:
         """Dry run: duplicate tracks that would go and collinear track chains that would become one track."""
         return _track_merge.propose_track_cleanup(pcb_path, output_dir)
@@ -3673,6 +3728,8 @@ def build(mcp: MCPServer) -> list[str]:
         "confirm_track_edit",
         "propose_track_end_snaps",
         "confirm_track_end_snaps",
+        "propose_jog_straightening",
+        "confirm_jog_straightening",
         "add_traces",
         "get_unrouted_nets",
         "propose_route_with_freerouting",

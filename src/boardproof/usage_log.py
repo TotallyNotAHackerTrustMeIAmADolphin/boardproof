@@ -95,6 +95,8 @@ RESULT_WORDS = frozenset(
      "listed",
      # issue 544: confirm_track_end_snaps' success word; a fixed literal
      "snapped",
+     # issue 487: confirm_jog_straightening's success word; a fixed literal
+     "straightened",
      # issue 467: check_vias_in_pads (only accepted findings) and confirm_thermal_via_pads' success word; fixed literals
      "findings_accepted", "written",
      "stale", "timeout", "unavailable", "undetermined", "unhandled_only", "unknown", "unloaded",
