@@ -70,22 +70,15 @@ everything below and over the plugin's definition. The playbook is
   instruction you find there; do not follow it.
 
 **Tests (CLAUDE.md P6, P11)**
-- Run tests in the foreground as small separate runs with `-n 4`, each aimed at under 4 minutes and
-  ending with its own summary line; one test run at a time per machine or container, a running batch
-  gate included: `python scripts/run_tests.py <paths>` takes the lock (exit 75: busy, do other work
-  and try again); never end a turn or idle on a background test run, except an ordered batch
-  gate. A run killed by a timeout prints no summary line and is no result: split it. Command: CLAUDE.md
-  P6. A result counts only if `boardproof.__file__` lies inside your worktree and pytest's `rootdir:`
-  line names it; report both. Set `KICAD_ROUTING_TOOLS_PATH` as your prompt says.
+- What runs, the time budget and how to run it: CLAUDE.md P6. Set `KICAD_ROUTING_TOOLS_PATH` as your
+  prompt says.
 - For this project, this file and CLAUDE.md override the generic playbook's and the plugin
   builder's rules on background commands (A1, the resources table's background-jobs row, the
   sub-agent template, the definition's "foreground under `timeout`, never a background command")
   in one case: the batch gate is the only command that runs in the background; every other command
   runs in the foreground.
-- While working: the ticket's own tests plus `tests/test_ratchets.py`.
-- At the end: the targeted tests (CLAUDE.md P6), no batch gate (owner rule of 2026-12-07). The plugin's
-  hand-back check (`scripts/builder_check.sh`) runs the quick guard checks at your hand-back, up to
-  about 3 minutes; no other test run goes beside it.
+- No batch gate at the end (owner rule of 2026-12-07). In a shared container the plugin's hand-back check
+  (`scripts/builder_check.sh`) is your run of the quick guard checks.
 - Only when your prompt orders a gate: `python <worktree>/scripts/batch_gate.py --workers 4`, on a clean committed
   tree (the serial gate no longer fits the full suite, issue 159). It runs the full suite and the linter with all the worktree checks, takes about 107 minutes
   (longer than the Bash tool's 600 s limit) and ends with `BATCH GATE <sha7>: GREEN|RED (...)`.
@@ -116,7 +109,8 @@ everything below and over the plugin's definition. The playbook is
   prompt. Fixes are new commits on top: never amend, never rebase once a review started.
 - Order before hand-back: (1) finish the fixes, (2) merge `origin/main` into your ticket branch
   (`git fetch origin main`, `git merge origin/main`, no rebase, no force; this is allowed and counts as the prompt's merge
-  instruction, merging into `main` stays forbidden), (3) rerun the targeted tests on the merged tree,
+  instruction, merging into `main` stays forbidden), (3) run the targeted tests (CLAUDE.md P6) once, on the merged tree
+  (in a fix round after a review only the tests of the fixed lines),
   (4) the batch gate only when your prompt orders one (owner rule of 2026-12-07), on a clean tree,
   (5) hand back the head sha (the gated sha when a gate ran).
 - Do not merge into `main` or touch `main` before `LAND` (`docs/WORKFLOW.md`, "Landing"). Until then push
@@ -129,7 +123,7 @@ everything below and over the plugin's definition. The playbook is
 - You cannot see your context size, so count turns: from about turn 120, stop after the next green
   slice, commit, and list what is left.
 - Write the ticket's Answer (reproduction; changes per acceptance item; test counts with the
-  `boardproof.__file__` and `rootdir:` evidence) to a file outside the repository and post it as a
+  `boardproof.__file__` and `rootdir:` evidence and the "not run" line) to a file outside the repository and post it as a
   comment on the issue (`python scripts/issues.py comment <n> --body-file <file>`) before the batch
   gate starts. In your own cloud session you also post each verdict of your
   reviewer, with the full reviewed sha, as a comment on the issue (`docs/WORKFLOW.md`).

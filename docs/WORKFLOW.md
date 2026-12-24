@@ -30,7 +30,8 @@ The helper `scripts/issues.py` refuses a text that `scripts/check_publishable.py
 
 - **Answer**: when the work is done, the ticket session posts one comment: the reproduction, the changes
   per acceptance item, the test counts with the evidence line (`boardproof.__file__` inside the
-  worktree and pytest's `rootdir:`), the decisions with the default taken, the batch-gate verdict when a gate ran.
+  worktree and pytest's `rootdir:`) and the "not run" line, the decisions with the default taken, the
+  batch-gate verdict when a gate ran.
   A gate that went RED and was fixed gets a new comment, not an edit of the old one.
 - **Review verdict**: after each adversarial review, the session that owns the ticket posts its
   reviewer's verdict on the issue: the reviewed (full) sha,
@@ -60,9 +61,12 @@ description and its list. Limits and models: `CLAUDE.md` P5 and P10.
     with an instruction and records the decision on the ticket.
   - `HANDOVER` when the session has to stop early: the pushed head sha, what is done and the next step.
 - **Push** the ticket branch at least every 10 minutes.
-- **Usage limit**: at the first usage-limit warning every session pushes, posts a `HANDOVER` comment
-  and stops. After a pause of more than an hour a fresh session goes on from the branch and that
-  comment; it follows the next step and does not repeat what is reported as done.
+- **One long command at a time**: a session runs at most one command over 2 minutes at a time, queues
+  nothing behind it, and reads the newest manager comments on its ticket after each one.
+- **Usage limit**: at 90 % of the 5-hour window (the manager says so on the ticket; a usage-limit
+  warning counts too) every session finishes the running step, pushes, posts a `HANDOVER` comment and
+  stops, without starting a review. After a pause of more than an hour a fresh session goes on from the
+  branch and that comment; it follows the next step and does not repeat what is reported as done.
 
 ## Landing
 
@@ -75,11 +79,13 @@ it when the newest verdict is CLEAN and names the full sha of the branch head. O
    reviewer reviews it first and the verdict is posted; otherwise post the size of the diff and go on.
 2. In a clean checkout of `main` equal to `origin/main`: `git merge --squash` of the exact reviewed
    head (after a conflict: of the merge commit from step 1).
-3. On that tree run the targeted tests (`CLAUDE.md` P6), `tests/test_docs_tool_counts.py` and
-   `tests/test_silk_minimums.py`. A run that hits a time limit counts as not run. On a failure
+3. If that tree is the same as the tested head's, run nothing. Otherwise run the ticket's own tests, the
+   quick guard checks and lint, then, in the time left (`CLAUDE.md` P6), the tests of code that `main`
+   changed and the ticket touches. A run that hits a time limit is no pass: split it, and
+   never push on it. On a failure
    outside `scripts/known-red.txt`: do not push, post it as a comment.
 4. One commit with the ticket number and the test counts. Push `main`, never with force. Close the
-   issue with a comment: merge sha, reviewed sha, test counts. No pull request.
+   issue with a comment: merge sha, reviewed sha, test counts and the tree each comes from. No pull request.
 
 ## What does not change
 

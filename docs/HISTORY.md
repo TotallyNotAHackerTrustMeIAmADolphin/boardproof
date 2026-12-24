@@ -42,6 +42,13 @@ them", "We can start as many builders as we want now cause the hardware is not t
 usage window. Why it changed: the managing session does no work of its own any more, a cloud session cannot send it a
 message, and at most 6 sessions work at a time (issue 580).
 
+## Test lists, models and sessions before 2026-12-24 (superseded by CLAUDE.md P5, P6 and P10 and `docs/WORKFLOW.md`, issue 646)
+
+The builder, the reviewer and the landing each ran the whole targeted list, a tool ticket the whole of the files over every
+registered tool, and a landing two files more; there was no time budget. In issue 617 a test command was running or waiting for the
+lock in 47 of 47 minutes measured, in issue 615 in 65 of 67. At most 6 sessions worked at a time, every builder on Opus; at 90 % of
+the 5-hour window running work finished.
+
 ## Limit on delta reviews (superseded on 2026-12-23 by `docs/dispatch/review-rules.md`, "The delta loop has no limit")
 
 Until 2026-12-23 a stop rule ended a review loop after the fifth delta review of one module (since 2026-12-08; before that

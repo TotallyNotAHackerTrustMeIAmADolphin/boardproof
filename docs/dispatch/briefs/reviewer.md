@@ -50,19 +50,13 @@ The reasons are in that file.
 Also check that no test pins a guess that kicad-cli contradicts. A second fail-open of the same
 family means refuse everything not proven. The design is then the finding.
 
-## Test runs
-
-- Run the targeted tests (CLAUDE.md P6).
-- Run tests in the foreground as small separate runs with `-n 4`, each aimed at under 4 minutes and ending with its own summary line; one test run at a time per machine or container, a running batch gate included: `python scripts/run_tests.py <paths>` takes the lock (exit 75: busy, do other work and try again); never end a turn or idle on a background test run, except an ordered batch gate.
-- Use `PYTHONPATH=<review worktree>/src` and the shared interpreter by absolute path. A result counts only if `boardproof.__file__` lies inside the worktree and pytest's `rootdir:` line names it; report both.
-
 ## Hand-back
 
 - Class every finding BLOCKS or FOLLOW-UP (`docs/dispatch/review-rules.md`, "What a finding blocks"). The verdict is
   CLEAN only with no BLOCKS finding.
 - Report ONCE, then stop. If the hand-back tool fails, retry the same tool once, then state the report as the final message; do not invent another channel.
 - The report names: the reviewed sha, the verdict, each finding with its class and evidence, each
-  mutation you ran and its result, each run with its summary line.
+  mutation you ran and its result, each run with its summary line, and what you took over from the builder's runs.
 - Remove your review worktree (`git worktree remove --force <path>`), then report: the hand-back ends your run.
 
 ## Every reviewer dispatch adds (whoever dispatches)
