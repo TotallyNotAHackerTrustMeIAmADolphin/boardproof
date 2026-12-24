@@ -54,8 +54,11 @@ def _has_nul(value: Any) -> bool:
     return isinstance(value, list) and any(map(_has_nul, value))
 
 
-def _read_project(project: Path) -> dict[str, Any] | None:
-    """The project file as strict JSON, or None: a UTF-8 object, every number a finite double, every text
+_UNREADABLE = object()
+
+
+def _parse(project: Path) -> Any:
+    """The project file as strict JSON, or ``_UNREADABLE``: UTF-8, every number a finite double, every text
     encodable (KiCad's reader rejects a lone surrogate escape, Python's does not) and without a NUL character
     (KiCad reads a class named ``Default`` plus a NUL as ``Default``)."""
     try:
@@ -63,8 +66,14 @@ def _read_project(project: Path) -> dict[str, Any] | None:
         json.dumps(data, ensure_ascii=False).encode("utf-8")
         nul = _has_nul(data)
     except (OSError, ValueError, RecursionError):
-        return None
-    return data if isinstance(data, dict) and not nul else None
+        return _UNREADABLE
+    return _UNREADABLE if nul else data
+
+
+def _read_project(project: Path) -> dict[str, Any] | None:
+    """The project file as ``_parse`` reads it when its top level is an object, else None."""
+    data = _parse(project)
+    return data if isinstance(data, dict) else None
 
 
 _NUMBER, _WHOLE, _TEXT, _FLAG = "a number", "a whole number", "a text", "true or false"
@@ -145,6 +154,67 @@ def wrong_types(data: dict[str, Any]) -> str | None:
     return "; ".join(found[:_LISTED]) + more if found else None
 
 
+def load_typed(project: Path, named: str | None = None, every_value: bool = True) -> tuple[dict[str, Any], None] | tuple[None, str]:
+    """``(data, None)``, or ``(None, why)`` when the project file is not one strict JSON object or, with ``every_value``,
+    holds a value of a wrong type (``wrong_types``). ``why`` starts with ``named`` (default: the file name)."""
+    named = named or project.name
+    data = _parse(project)
+    if not isinstance(data, dict):
+        top = "" if data is _UNREADABLE else f": its top level is {_type_of(data)}, not an object"
+        return None, f"{named} is not a readable project file (one strict UTF-8 JSON object without NUL characters){top}"
+    if every_value and (wrong := wrong_types(data)):
+        return None, f"{named} holds values of a type KiCad does not write there ({wrong})"
+    return data, None
+
+
+# What KiCad was measured to apply as written (issue 611, kicad-cli 10.0.9): a larger class clearance is cut to 500 mm or, from
+# 2148 mm on, dropped; a board minimum above 25 mm (26 was measured) or below 0 is dropped.
+_APPLIED_CLASS_MM = 500
+_APPLIED_MINIMUM_MM = 25
+# The versions of net_settings with which the members and the order of the classes were measured to be read as ``board_rules``
+# reads them; with an older one only ``netclass_assignments`` are. Every other version, or none, is not taken as read alike.
+_MEMBERS_MEASURED = (3, 4, 5, 6)
+_ASSIGNMENTS_MEASURED = (0, 1, 2, *_MEMBERS_MEASURED)
+
+
+def unsure_clearances(data: dict[str, Any]) -> str | None:
+    """Why the net class clearances and ``min_clearance`` of a project without wrong types (``wrong_types``) are not shown to be
+    what KiCad applies, or None: a class list, name or Default clearance that is absent, a class defined twice, a value out of
+    range, class members in a file of a version not shown to be read alike. Another class may leave its clearance out (KiCad then takes Default's), and so may the board its minimum."""
+    settings = data.get("net_settings", {})
+    classes = settings.get("classes")
+    if not classes:
+        return "net_settings.classes is absent or empty"
+    found = [f"net_settings.classes[{i}] has no name" for i, c in enumerate(classes) if "name" not in c]
+    names = [c["name"] for c in classes if "name" in c]
+    found += [f"the class {name!r} is defined {names.count(name)} times" for name in dict.fromkeys(names) if names.count(name) > 1]
+    if "Default" not in names:
+        found.append("there is no class 'Default'")
+    for c in classes:
+        if "clearance" not in c:
+            if c.get("name") == "Default":
+                found.append("the class 'Default' states no clearance")
+        elif not 0 <= c["clearance"] <= _APPLIED_CLASS_MM:
+            found.append(f"the class {c.get('name')!r} states a clearance of {c['clearance']} mm, outside 0 to {_APPLIED_CLASS_MM}")
+    minimum = data.get("board", {}).get("design_settings", {}).get("rules", {}).get("min_clearance", 0)
+    if not 0 <= minimum <= _APPLIED_MINIMUM_MM:
+        found.append(f"board.design_settings.rules.min_clearance is {minimum} mm, outside 0 to {_APPLIED_MINIMUM_MM}")
+    version = settings.get("meta", {}).get("version")
+    listed = settings.get("netclass_patterns") or any(c.get("nets") for c in classes)
+    if (listed or settings.get("netclass_assignments")) and version not in (_MEMBERS_MEASURED if listed else _ASSIGNMENTS_MEASURED):
+        found.append(f"net_settings.meta.version is {'absent' if version is None else version}: KiCad is not shown to read the "
+                     "members and the order of the classes of such a file in the way this project does")
+    return "; ".join(found) or None
+
+
+def load_clearances(project: Path) -> tuple[dict[str, Any], None] | tuple[None, str]:
+    """``load_typed`` for a reader that states which clearance applies: also ``(None, why)`` for ``unsure_clearances``."""
+    data, why = load_typed(project)
+    if data is not None and (unsure := unsure_clearances(data)):
+        return None, f"{project.name} does not state the clearances in a form KiCad was measured to apply as written ({unsure})"
+    return (None, str(why)) if data is None else (data, None)
+
+
 def _states_default_clearance(data: dict[str, Any]) -> bool:
     """Whether ``net_settings.classes`` is what KiCad writes, as far as the Default class needs it: every entry an
     object with a text name (KiCad can stop reading the list at one without), one of them Default, with a
@@ -168,11 +238,9 @@ def _project_problem(pcb: Path, every_value: bool = False) -> str | None:
     project = pcb.with_suffix(".kicad_pro")
     if not project.is_file():
         return f"there is no {project.name} beside {pcb.name}"
-    data = _read_project(project)
+    data, why = load_typed(project, f"{project.name} beside {pcb.name}", every_value)
     if data is None:
-        return f"{project.name} beside {pcb.name} is not a readable project file (one strict UTF-8 JSON object without NUL characters)"
-    if every_value and (wrong := wrong_types(data)):
-        return f"{project.name} beside {pcb.name} holds values of a type KiCad does not write there ({wrong})"
+        return why
     if not _states_default_clearance(data):
         return f"{project.name} beside {pcb.name} states no Default net class with a clearance in a well-formed net_settings.classes"
     return None

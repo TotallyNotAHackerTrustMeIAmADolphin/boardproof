@@ -14,7 +14,7 @@ a connected group of neighbours. Per bundle:
   than ``pitch_spread_tol_mm``; a pair is never uneven.
 * ``target_pitch_mm``: the members' common width plus the clearance of their nets (the largest net class clearance of the
   bundle's nets from the ``.kicad_pro``, at least the board minimum); None when the widths differ, a width or the project
-  cannot be read, or a ``.kicad_dru`` exists (custom rules are not read). Never guessed.
+  cannot be read (a value of a wrong JSON type or a clearance KiCad does not apply as written counts as that), or a ``.kicad_dru`` exists (custom rules are not read). Never guessed.
 * ``outliers``: segments of other nets that run the same way and overlap a member along the direction, at a distance above
   ``max_pitch_mm`` and at most ``outlier_max_mm`` from the nearest such member: candidates to join.
 
@@ -30,7 +30,7 @@ import statistics
 from pathlib import Path
 from typing import Any
 
-from boardproof import board_rules, raw_geometry, write_layer
+from boardproof import board_rules, raw_geometry, rule_files, write_layer
 from boardproof.critical_nets import _f, _parallel_interval, _pt, _union, _width
 
 DEFAULT_MAX_PITCH_MM = 1.0
@@ -91,12 +91,13 @@ def _target_pitch(src: Path, widths: set, nets: list[str]) -> float | None:
     """Common width plus the clearance KiCad applies between the nets, or None when any part is not read."""
     if len(widths) != 1 or None in widths or src.with_suffix(".kicad_dru").exists():
         return None
-    project = src.with_suffix(".kicad_pro")
+    data, _why = rule_files.load_clearances(src.with_suffix(".kicad_pro"))
+    if data is None:  # missing, unreadable, a wrong type, or clearances KiCad is not shown to apply
+        return None
     try:
-        data = board_rules._read_project(project)
         clearances = [board_rules._net_value(data, net, "clearance")[0] for net in nets]
         board_min = board_rules._constraint_before(data, "min_clearance")[0] or 0.0
-    except Exception:  # noqa: BLE001 - a missing or unreadable project, or an unsupported net class pattern: no target
+    except Exception:  # noqa: BLE001 - an unsupported net class pattern: no target
         return None
     if any(c is None for c in clearances):
         return None

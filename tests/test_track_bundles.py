@@ -10,6 +10,7 @@ import json
 import shutil
 from pathlib import Path
 
+import pytest
 from kicad_tools.sexp import parse_string
 
 from boardproof import track_bundles, write_layer
@@ -264,10 +265,24 @@ def test_not_checked_says_the_pitch_is_centreline_spacing_and_no_false_claim(tmp
     assert "clearances are not read" not in text
 
 
-def test_kicad_demo_video_report_is_byte_identical_to_before_the_neighbour_extraction(kicad_demos_dir: Path) -> None:
-    """Issue 372 moved the neighbour test into ``centre_distance``; the sha256 was taken on main 16d4261 (KiCad 10.0 demo)."""
+@pytest.mark.parametrize(
+    "routed, bundles, digest",
+    [
+        ("r2krt/out/pic_programmer.kicad_pcb", 11, "968adf3fc5969af55551c644cd82923df677da6d4ce53b4c63e31c9fd4abb9b1"),
+        ("r1krt/out/rung1_usbc_attiny1616.kicad_pcb", 10, "49f183e8249209e57110138452a877261af6930852cb44de011d2502c8f586a9"),
+    ],
+)
+def test_the_report_of_a_routed_board_is_byte_identical_to_before_the_neighbour_extraction(routed: str, bundles: int, digest: str) -> None:
+    """Issue 372 moved the neighbour test into ``centre_distance``; each sha256 was taken with the code of main 16d4261,
+    before it. Boards of this repository, because KiCad's demo ``video`` changed in 10.0.8 (issue 611)."""
     import hashlib
 
-    report = rep(kicad_demos_dir / "video" / "video.kicad_pcb")
-    digest = hashlib.sha256(json.dumps(report, sort_keys=True).encode()).hexdigest()
-    assert digest == "22c0f5fc28f5755130df1d0972ef8cfe174ff7e7c57fd9d71fa3fdd89fac52d8"
+    report = rep(Path(__file__).parent / "fixtures" / "uw" / routed)
+    assert report["summary"]["bundles"] == bundles
+    assert hashlib.sha256(json.dumps(report, sort_keys=True).encode()).hexdigest() == digest
+
+
+def test_the_pitch_of_tracks_that_are_not_quite_parallel_is_measured_at_the_midpoint(tmp_path: Path) -> None:
+    """The second track rises by 0.1 mm over 10 mm (0.57 degrees): 0.5 mm apart at its start, 0.55 at its midpoint, 0.6 at its end."""
+    [b] = rep(board(tmp_path, seg(140, 80, 150, 80, net=1), seg(140, 80.5, 150, 80.6, net=2)))["bundles"]
+    assert b["pitch_median_mm"] == b["pitch_min_mm"] == b["pitch_max_mm"] == 0.55

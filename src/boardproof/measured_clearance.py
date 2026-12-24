@@ -228,6 +228,8 @@ def report_measured_clearances(
     if not isinstance(pairs, list) or not 1 <= len(pairs) <= MAX_PAIRS:
         return _error(f"pairs must be a list of 1 to {MAX_PAIRS} {{a, b, expect_mm?}}")
     coverage = clearance_coverage.report_clearance_coverage(src, check_loading=True, limit=1, drc=drc)
+    if coverage.get("status") == "incomplete":  # the project's own values cannot be taken as written
+        return {"status": "incomplete", "reason": f"could not resolve the net classes: {coverage['reason']}"}
     if coverage.get("status") == "error":
         return _error(f"could not resolve the net classes: {coverage.get('reason')}")
     classes = {c["name"] for c in coverage["classes"]}

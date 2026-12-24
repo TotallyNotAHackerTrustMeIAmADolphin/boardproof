@@ -1333,18 +1333,17 @@ _VIOLATION_CATEGORIES: dict[str, tuple[str, bool, str]] = {
 
 def _read_board_constraints(pcb_path: str | Path) -> dict:
     """Read the design constraints DRC will actually enforce, from the
-    sibling `.kicad_pro`. Read-only -- this never writes a KiCad file.
+    sibling `.kicad_pro`. Read-only -- this never writes a KiCad file. When the file is
+    missing, unreadable or holds a value of a wrong type, only ``not_read`` with the reason: that
+    must not break routing, and must not read as a board without constraints.
     """
     project = Path(pcb_path).with_suffix(".kicad_pro")
     if not project.is_file():
-        return {}
-    try:
-        import json
-
-        data = json.loads(project.read_text(encoding="utf-8"))
-        return data.get("board", {}).get("design_settings", {}).get("rules", {}) or {}
-    except Exception:  # noqa: BLE001 - a missing/odd project file must not break routing
-        return {}
+        return {"not_read": f"there is no {project.name}"}
+    data, why = rule_files.load_typed(project)
+    if data is None:
+        return {"not_read": why}
+    return data.get("board", {}).get("design_settings", {}).get("rules", {})
 
 
 def _raw_reference(node: Any) -> str:
@@ -1540,7 +1539,7 @@ def _diagnose_routing(drc_summary: dict, status: dict, constraints: dict, freero
         "unrouted_nets": unrouted,
         "board_constraints": {
             key: constraints.get(key)
-            for key in ("min_track_width", "min_clearance", "min_hole_clearance", "min_via_diameter")
+            for key in ("min_track_width", "min_clearance", "min_hole_clearance", "min_via_diameter", "not_read")
             if key in constraints
         },
         "freerouting_self_report": freerouting or {},

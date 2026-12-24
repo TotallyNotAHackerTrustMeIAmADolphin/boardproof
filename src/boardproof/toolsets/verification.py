@@ -1250,6 +1250,11 @@ def build(mcp: MCPServer) -> list[str]:
         it is listed as may_be_overridden_by on every pair it could touch and the status is partial. checked false means a matching
         rule has severity ignore: KiCad does not report that pair at all. Only copper-to-copper clearance of two different nets is
         covered; this is not a verdict on the board (verify_board is).
+        Status incomplete, with a reason and no matrix: the .kicad_pro is not readable or holds a value of a JSON type KiCad does
+        not write there (a clearance as a text), or its clearances are not in a form KiCad applies as written (no class list, no Default
+        class or no clearance in it, a class defined twice, a class clearance above 500 mm, a board minimum above 25 mm, a negative one, class
+        members in a file whose net_settings version is absent, negative or above 6, or is 0 to 2 with members in nets or netclass_patterns).
+        The reason names the file and what is wrong.
 
         Freerouting does not see the .kicad_dru itself (measured with Freerouting 2.5.0: routing is byte-identical with and without a
         pair rule), but the freerouting backend of the route tools adds a copy to the exported DSN: the plain two-class pair rules of the
@@ -1272,7 +1277,8 @@ def build(mcp: MCPServer) -> list[str]:
         Per pair: status measured (min_mm is exact), at_least (nothing closer than at_least_mm, less KiCad's DRC epsilon; not a minimum) or incomplete with a
         reason. Incomplete, never a pass: KiCad's cap of 499 clearance violations still hit after re-runs (min_mm_upper_bound), a
         failed or timed-out run, a probe violation that does not parse, a clearance violation of any other rule between items that may be of the pair's two classes (an item whose class is not resolved counts; others are counted in unrelated_clearance_violations), a rules file KiCad did not load, a short on the board,
-        clearance exclusions or an ignored clearance or short severity in the project, or an unreadable project. Also: items (the two closest items: uuid, copper layer, position from the raw tokens; with uuid_shared true several items have the uuid, so layer and position
+        clearance exclusions or an ignored clearance or short severity in the project, or an unreadable project (one that is not readable
+        or for which report_clearance_coverage is incomplete gives status incomplete and a reason for the whole call, without pairs). Also: items (the two closest items: uuid, copper layer, position from the raw tokens; with uuid_shared true several items have the uuid, so layer and position
         are not known and KiCad's own words and position may be those of another one),
         rule_mm (the value report_clearance_coverage resolves for the pair), below_expected (min_mm < expect_mm; null when unknown).
         detail=true adds up to 50 closest rows. Zones are measured as saved (no refill). Creepage is not measured.

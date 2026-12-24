@@ -8,7 +8,9 @@ resolves every unordered pair of nets the way KiCad does (measured on kicad-cli 
 board minimum; with no matching rule the largest of the two net classes' clearances and the board
 minimum applies. A rule whose condition depends on something this module does not model (an item
 type, a layer, a wildcard) is never guessed: it is reported as ``may_be_overridden_by`` on every
-pair it could touch.
+pair it could touch. A project file that is not readable or holds a value of a wrong JSON type, or
+states a clearance in a form KiCad does not apply as written (``rule_files.load_clearances``),
+gives status ``incomplete`` with the reason and no matrix (issue 611).
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from boardproof import board_rules, dru, kicad_cli
+from boardproof import board_rules, dru, kicad_cli, rule_files
 from boardproof import verify_board as gate
 
 MAX_NETS = 800
@@ -101,11 +103,14 @@ def report_clearance_coverage(
     project = src.with_suffix(".kicad_pro")
     if not project.is_file():
         return _error(f"no project file next to the board ({project.name}): net classes live there")
+    data, why = rule_files.load_clearances(project)
+    if data is None:  # no matrix: which values KiCad then applies is not known
+        return {"status": "incomplete", "reason": f"{why}, so KiCad is not shown to apply the net classes and constraints "
+                                                  "it states and no pair of nets was checked"}
     try:
-        data = board_rules._read_project(project)
         nets = sorted(board_rules._board_net_names(src))
     except Exception as exc:  # noqa: BLE001
-        return _error(f"could not read the board or its project: {exc}")
+        return _error(f"could not read the board: {exc}")
     if not nets:  # never "complete" over nothing: a net form the reader missed would look the same
         return _error("the board has no nets, so no pair of nets was checked")
     if len(nets) > MAX_NETS:
