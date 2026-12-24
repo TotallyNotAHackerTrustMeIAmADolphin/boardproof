@@ -4,6 +4,8 @@ and the minimal-subset KLC validator."""
 from __future__ import annotations
 
 import os
+import stat
+import sys
 from pathlib import Path
 
 import pytest
@@ -562,3 +564,80 @@ def test_register_description_does_not_claim_in_use_is_always_another_program():
     assert "lib_table_in_use means the OS refused to replace the table, usually because another program" in text
     assert "a permission problem on the folder gives the same code" in text
     assert "another program held the table open and nothing was written" not in text
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="POSIX os.replace ignores the target file's mode")
+def test_register_reports_a_really_read_only_table(tmp_path):
+    table = tmp_path / "fp-lib-table"
+    table.write_bytes(_fp_table())
+    os.chmod(table, stat.S_IREAD)
+    try:
+        result = _register_new_pretty(tmp_path)
+    finally:
+        os.chmod(table, stat.S_IWRITE | stat.S_IREAD)
+    assert result["footprint"]["code"] == "lib_table_read_only", result
+    assert table.read_bytes() == _fp_table()
+
+_UNPRIVILEGED_UID = 1000
+
+_REGISTER_SCRIPT = (
+    "import json, sys\n"
+    "from pathlib import Path\n"
+    "from mcp.server.mcpserver import MCPServer\n"
+    "from boardproof.toolsets import library\n"
+    "mcp = MCPServer('t'); library.build(mcp)\n"
+    "fns = {t.name: t.fn for t in mcp._tool_manager.list_tools()}\n"
+    "p = Path(sys.argv[1]); (p / 'New.pretty').mkdir(exist_ok=True)\n"
+    "print(json.dumps(fns['register_library_asset'](str(p), footprint_lib_path=str(p / 'New.pretty'))))\n"
+)
+
+
+def _register_as_unprivileged(project: Path) -> dict:
+    """Run register_library_asset in a child process that cannot ignore file modes: root
+    ignores them, so a root run drops to uid 1000 for the child (issue 530)."""
+    import json
+    import subprocess
+
+    import boardproof
+
+    root = os.geteuid() == 0
+    if root:
+        os.chown(project, _UNPRIVILEGED_UID, _UNPRIVILEGED_UID)
+        os.chmod(project, 0o755)
+    env = {**os.environ, "PYTHONPATH": str(Path(boardproof.__file__).resolve().parent.parent)}
+    done = subprocess.run(
+        [sys.executable, "-c", _REGISTER_SCRIPT, str(project)],
+        capture_output=True, text=True, env=env, timeout=120,
+        **({"user": _UNPRIVILEGED_UID, "group": _UNPRIVILEGED_UID} if root else {}),
+    )
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the POSIX mode semantics; win32 has its own test above")
+@pytest.mark.parametrize("mode", [0o400, 0o600], ids=["read-only", "private"])
+def test_register_with_a_real_mode_on_the_table_posix(tmp_path, mode):
+    # Issue 530: os.replace on POSIX checks only the folder, so a real 0400 table was replaced
+    # (status ok, mode 0644). A 0600 table must keep its mode when it is written.
+    import tempfile
+
+    project = Path(tempfile.mkdtemp(prefix="bp530-"))
+    try:
+        table = project / "fp-lib-table"
+        table.write_bytes(_fp_table())
+        os.chmod(table, mode)
+        if os.geteuid() == 0:
+            os.chown(table, _UNPRIVILEGED_UID, _UNPRIVILEGED_UID)
+        result = _register_as_unprivileged(project)
+        entry = result["footprint"]
+        if mode == 0o400:
+            assert entry.get("code") == "lib_table_read_only", result
+            assert table.read_bytes() == _fp_table()
+        else:
+            assert entry["status"] == "ok", result
+            assert table.read_bytes().endswith(_NEW_FP_ROW + b")\r\n")
+        assert stat.S_IMODE(table.stat().st_mode) == mode
+    finally:
+        import shutil
+
+        shutil.rmtree(project, ignore_errors=True)

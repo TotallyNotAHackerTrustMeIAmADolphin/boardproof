@@ -11,12 +11,11 @@ from __future__ import annotations
 import importlib.util
 import io
 import os
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
-
-from tests._table import pick
 
 ROOT = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location("check_publishable", ROOT / "scripts" / "check_publishable.py")
@@ -64,7 +63,7 @@ def test_a_clean_tree_passes(tmp_path, capsys):
     assert "0 hits" in out.out
 
 
-@pytest.mark.parametrize("name", pick(sorted(PLANTED), 0))
+@pytest.mark.parametrize("name", sorted(PLANTED))
 def test_each_builtin_pattern_fails_its_own_mutant(tmp_path, capsys, name):
     _clean_tree(tmp_path)
     (tmp_path / "src" / "planted.txt").write_text("ok line\n" + PLANTED[name] + "\n", encoding="utf-8")
@@ -114,8 +113,8 @@ def test_a_clean_tree_passes_with_a_forbidden_file(tmp_path, capsys):
 
 @pytest.mark.parametrize(
     "content",
-    [None],
-    ids=["missing"],
+    [None, "", "\n\n", "# only a comment\n   \n", "(unclosed\n"],
+    ids=["missing", "empty", "blank-lines", "comments-only", "invalid-regex"],
 )
 def test_a_missing_empty_or_invalid_forbidden_file_exits_2(tmp_path, capsys, content):
     tree = tmp_path / "tree"
@@ -244,7 +243,7 @@ def test_b2_a_utf8_bom_forbidden_file_still_catches_its_first_pattern(tmp_path, 
     assert "[forbidden#1]" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("junk", ["﻿"], ids=["inner-bom"])
+@pytest.mark.parametrize("junk", ["﻿", "\x00"], ids=["inner-bom", "nul"])
 def test_b2_a_pattern_line_with_a_bom_or_nul_after_decoding_exits_2(tmp_path, capsys, junk):
     tree = tmp_path / "tree"
     tree.mkdir()
@@ -275,7 +274,7 @@ def test_b3_an_uppercase_or_lowercase_windows_home_path_fails_and_generic_names_
     assert "ok.txt" not in out.out
 
 
-@pytest.mark.parametrize("escape", ["\\n"], ids=["n"])
+@pytest.mark.parametrize("escape", ["\\n", "\\t", "\\r", "\\\\n"], ids=["n", "t", "r", "doubled-n"])
 def test_b3_an_address_after_a_literal_escape_sequence_is_found(tmp_path, capsys, escape):
     _write(tmp_path, "d.json", '{"a": "line' + escape + "alice" + "@" + "corp" + '.io"}\n')
 
@@ -408,7 +407,7 @@ NEW_SHAPES = {
 }
 
 
-@pytest.mark.parametrize("name", pick(sorted(NEW_SHAPES), 0))
+@pytest.mark.parametrize("name", sorted(NEW_SHAPES))
 def test_f_new_builtin_shapes_fail_their_own_mutant(tmp_path, capsys, name):
     _write(tmp_path, "p.txt", "ok\n" + NEW_SHAPES[name] + "\n")
 
@@ -495,6 +494,24 @@ def test_delta_a_junction_is_reported_and_not_followed(tmp_path, capsys, monkeyp
     assert "scanned 0 text files" in out.out
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions are a Windows feature")
+def test_delta_a_real_junction_to_the_parent_does_not_loop(tmp_path, capsys):
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "f.txt").write_text("fine\n", encoding="utf-8")
+    made = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(tree / "up"), str(tree)], capture_output=True
+    )
+    if made.returncode != 0:
+        pytest.skip("cannot create a junction here")
+
+    code, out = _run(tree, capsys)
+
+    assert code == 1
+    assert "up:0: [junction]" in out.out
+    assert "scanned 1 text files" in out.out
+
+
 def test_delta_archives_are_named_as_not_opened(tmp_path, capsys):
     import zipfile
 
@@ -525,6 +542,23 @@ def test_c1_a_python_without_os_path_isjunction_still_runs_the_checker(tmp_path,
 
     assert code == 0, out
     assert "scanned 3 text files" in out.out
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions are a Windows feature")
+def test_c1_a_real_junction_is_still_found_without_os_path_isjunction(tmp_path, capsys, monkeypatch):
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / "f.txt").write_text("fine\n", encoding="utf-8")
+    made = subprocess.run(["cmd", "/c", "mklink", "/J", str(tree / "up"), str(tree)], capture_output=True)
+    if made.returncode != 0:
+        pytest.skip("cannot create a junction here")
+    monkeypatch.delattr(os.path, "isjunction", raising=False)
+
+    code, out = _run(tree, capsys)
+
+    assert code == 1
+    assert "up:0: [junction]" in out.out
+    assert "scanned 1 text files" in out.out
 
 
 def test_c1_a_plain_file_or_directory_is_not_a_junction_without_os_path_isjunction(tmp_path, monkeypatch):
@@ -617,6 +651,9 @@ def test_c4_the_docstring_states_the_remaining_limits():
 
 @pytest.mark.parametrize("name, data", [
     ("a.bz2", b"BZh9" + b"\x31\x41\x59\x26\x53\x59" * 4),
+    ("a.xz", b"\xfd7zXZ\x00" + b"\x00\x04\xe6\xd6\xb4\x46" * 4),
+    ("a.zst", b"\x28\xb5\x2f\xfd" + b"\x20\x05\x29\x00\x00" * 4),
+    ("a.tar", b"f.txt".ljust(257, b"\x00") + b"ustar\x0000" + b"\x00" * 200),
 ])
 def test_c3_bz2_xz_zstd_and_tar_are_unopened_archives_too(tmp_path, capsys, name, data):
     (tmp_path / name).write_bytes(data)
@@ -698,7 +735,7 @@ def test_scan_submodules_flag_scans_them_too(tmp_path, capsys):
     assert "submodule skipped" not in out.out
 
 
-@pytest.mark.parametrize("bad", ["."])
+@pytest.mark.parametrize("bad", [".", "./", "..", "../x", "/abs", "a/../b", ""])
 def test_an_unsafe_gitmodules_path_never_hides_anything(tmp_path, capsys, bad):
     """A `path = .` entry must not turn the whole tree into 'another project's content'."""
     _clean_tree(tmp_path)

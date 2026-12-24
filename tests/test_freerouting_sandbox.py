@@ -15,6 +15,9 @@ Python under ``PYTHONUTF8=1`` against a fake ``java`` that prints cp1252 bytes.
 
 from __future__ import annotations
 
+import shutil
+import sys
+import time
 import subprocess
 from pathlib import Path
 
@@ -22,6 +25,22 @@ import pytest
 
 from boardproof import rung_backends
 from boardproof.toolsets import routing as routing_toolset
+
+
+def _freerouting_available() -> bool:
+    try:
+        routing_toolset.find_java()
+        routing_toolset.find_freerouting_jar()
+    except routing_toolset.FreeroutingError:
+        return False
+    return True
+
+needs_freerouting = pytest.mark.skipif(
+    not _freerouting_available(), reason="FREEROUTING_JAR_PATH/java not available in this environment")
+
+
+def _kicad_dsn(fixture_dsn: Path, dsn: Path) -> None:
+    shutil.copy(fixture_dsn, dsn)
 
 # --- the subprocess boundary ---------------------------------------------------------------------
 
@@ -180,6 +199,47 @@ def test_run_freerouting_and_the_probe_both_pass_the_no_gui_override(tmp_path, m
     assert seen["args"].count(NO_GUI) == 1
     _result, probe_seen = _probe_with(monkeypatch, tmp_path, _BANNER)
     assert probe_seen["args"].count(NO_GUI) == 1
+
+
+def _main_window_titles(pid: int) -> str:
+    out = subprocess.run(
+        ["powershell", "-NoProfile", "-Command",
+         f"$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; "
+         "if ($p) { '{0}|{1}' -f $p.MainWindowHandle, $p.MainWindowTitle }"],
+        capture_output=True, check=False, timeout=30)
+    return decode_jvm_text(out.stdout)
+
+
+def decode_jvm_text(data: bytes) -> str:
+    return routing_toolset.decode_jvm_output(data).strip()
+
+
+@needs_freerouting
+@pytest.mark.skipif(sys.platform != "win32", reason="the window is measured per process id with PowerShell")
+def test_a_real_freerouting_run_opens_no_window(tmp_path, fixture_dsn):
+    """Started from here, so the only process id measured and stopped is this one."""
+    dsn, ses = tmp_path / "board.dsn", tmp_path / "board.ses"
+    _kicad_dsn(fixture_dsn, dsn)
+    with routing_toolset.freerouting_sandbox() as sandbox:
+        cmd = routing_toolset.freerouting_command(
+            routing_toolset.find_java(), routing_toolset.find_freerouting_jar(), sandbox,
+            "-de", str(dsn), "-do", str(ses), "-mp", "2", "-mt", "1")
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=sandbox)
+        seen: set[str] = set()
+        try:
+            deadline = time.monotonic() + 120
+            while proc.poll() is None and time.monotonic() < deadline:
+                row = _main_window_titles(proc.pid)
+                if row:
+                    seen.add(row)
+                time.sleep(0.5)
+        finally:
+            if proc.poll() is None:
+                subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, check=False)
+            proc.communicate()
+    assert ses.exists()
+    windows = {row for row in seen if row.split("|", 1)[0] not in ("", "0")}
+    assert not windows, windows
 
 
 # --- build ticket 243: -mp is deprecated in Freerouting 2.5.0 ------------------------------------

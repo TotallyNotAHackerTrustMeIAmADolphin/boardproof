@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ import pytest
 from boardproof import kicad_cli
 
 FIXTURES = Path(__file__).parent / "fixtures"
+PCB_FIXTURE = FIXTURES / "simple_led.kicad_pcb"
 SCH_FIXTURE = FIXTURES / "simple_led.kicad_sch"
 
 def _kicad_cli_available() -> bool:
@@ -28,6 +30,71 @@ requires_kicad_cli = pytest.mark.skipif(
 def test_find_kicad_cli_returns_existing_file() -> None:
     path = kicad_cli.find_kicad_cli()
     assert path.is_file()
+
+
+@requires_kicad_cli
+def test_run_drc_returns_parsed_json_report() -> None:
+    report = kicad_cli.run_drc(PCB_FIXTURE)
+    assert "violations" in report
+    assert isinstance(report["violations"], list)
+
+
+@requires_kicad_cli
+def test_run_drc_reports_warnings_and_refills_only_when_asked(tmp_path) -> None:
+    """The GND pads are joined by a zone the file holds without a fill. Two tracks end in the air, which KiCad
+    calls a warning; the project excludes the second one. Both are in every report: without --severity-all
+    kicad-cli leaves out what is excluded. The board file is read only, refill or not (issue 596)."""
+    from boardproof import write_layer
+    from tests.test_pour_step import FULL, add_nodes, build_board
+
+    board = build_board(tmp_path / "proj")
+    add_nodes(board, [
+        '(zone (net 3) (net_name "GND") (layer "F.Cu") (uuid "00000000-0000-4000-8000-000000005921") '
+        "(hatch edge 0.5) (connect_pads yes (clearance 0.2)) (min_thickness 0.1) "
+        "(fill yes (thermal_gap 0.2) (thermal_bridge_width 0.2)) "
+        f"(polygon (pts {' '.join(f'(xy {x} {y})' for x, y in FULL)})))",
+        '(segment (start 141 86.23) (end 141 82) (width 0.25) (layer "B.Cu") (net 1) '
+        '(uuid "00000000-0000-4000-8000-000000005922"))',
+        '(segment (start 141 86.23) (end 138 86.23) (width 0.25) (layer "B.Cu") (net 1) '
+        '(uuid "00000000-0000-4000-8000-000000005923"))',
+    ])
+    project = board.with_suffix(".kicad_pro")
+    settings = json.loads(project.read_text(encoding="utf-8"))
+    settings["board"]["design_settings"]["drc_exclusions"] = [
+        "track_dangling|138000000|86230000|00000000-0000-4000-8000-000000005923|00000000-0000-0000-0000-000000000000"
+    ]
+    write_layer.save_project(settings, project)
+    before = board.read_bytes()
+    as_stored, refilled = kicad_cli.run_drc(board), kicad_cli.run_drc(board, refill_zones=True)
+
+    def gnd_items(report: dict) -> list[dict]:
+        return [u for u in report["unconnected_items"] if "[GND]" in str(u)]
+
+    assert gnd_items(as_stored) and not gnd_items(refilled)
+    for report in (as_stored, refilled):
+        dangling = [(v["severity"], v.get("excluded", False)) for v in report["violations"] if v["type"] == "track_dangling"]
+        assert sorted(dangling) == [("warning", False), ("warning", True)]
+    assert board.read_bytes() == before
+
+
+@requires_kicad_cli
+def test_run_erc_returns_parsed_json_report() -> None:
+    report = kicad_cli.run_erc(SCH_FIXTURE)
+    assert "sheets" in report
+
+
+@requires_kicad_cli
+def test_export_svg_pcb_produces_layer_files(tmp_path) -> None:
+    out_dir = kicad_cli.export_svg(PCB_FIXTURE, tmp_path / "pcb_svg")
+    files = list(out_dir.glob("*.svg"))
+    assert files, "expected at least one layer SVG to be produced"
+
+
+@requires_kicad_cli
+def test_export_svg_schematic_produces_a_file(tmp_path) -> None:
+    out_dir = kicad_cli.export_svg(SCH_FIXTURE, tmp_path / "sch_svg")
+    files = list(out_dir.glob("*.svg"))
+    assert files, "expected at least one schematic SVG to be produced"
 
 
 def test_find_kicad_cli_respects_env_override(monkeypatch, tmp_path) -> None:
@@ -92,7 +159,7 @@ def test_run_names_utf8_even_where_the_platform_default_is_not(monkeypatch) -> N
     assert kicad_cli._run(["-c", script]).stdout == "Verstöße �"
 
 
-@pytest.mark.parametrize(("exit_code", "writes"), [(0, False)], ids=["no-new-file"])
+@pytest.mark.parametrize(("exit_code", "writes"), [(3, True), (0, False)], ids=["non-zero-exit", "no-new-file"])
 def test_export_netlist_never_returns_a_file_of_a_failed_or_an_earlier_run(monkeypatch, tmp_path, exit_code, writes) -> None:
     """A file written before a non-zero exit is not a netlist, and neither is the one an earlier run left (issue 596)."""
     import subprocess

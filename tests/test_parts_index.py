@@ -926,6 +926,14 @@ def test_the_text_rule_alone_refuses_every_form(given):
     assert pi._network_by_text(given) is True
 
 
+@pytest.mark.skipif(__import__("os").name != "nt", reason="pathlib reads the drive of a UNC path only on Windows")
+@pytest.mark.parametrize("given", [BS * 2 + "192.0.2.1" + BS + "share" + BS + "x", "/" + BS + "192.0.2.1" + BS + "share" + BS + "x",
+                                   BS + "/192.0.2.1/share/x", "//192.0.2.1/share/x"])
+def test_the_drive_rule_alone_refuses_what_pathlib_calls_unc(given):
+    assert pi._network_by_drive(given) is True
+    assert pi._network_by_drive("C:/data/x") is False
+
+
 def test_the_two_rules_are_ored_each_one_alone_is_enough(monkeypatch):
     unc = BS * 2 + "192.0.2.1" + BS + "share" + BS + "x"
     monkeypatch.setattr(pi, "_network_by_drive", lambda given: False)

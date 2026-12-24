@@ -15,12 +15,9 @@ import pytest
 
 from boardproof import dru, kicad_cli, rule_files, write_layer
 from boardproof.verify_board import pin_baseline_file, verify_board
-from tests._table import pick
 from tests._fixture_copy import copy_fixture
 from tests._kicad_faults import rewrite_bytes
 from tests.test_verify_board import _FakeDrc, _report, _write_board_dir
-
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
 
 TESTS = Path(__file__).parent
 DESIGN = "board.design_settings"
@@ -60,8 +57,8 @@ def _reason(result: dict, board: Path) -> str:
 
 @pytest.mark.parametrize(
     "key, found",
-    pick([(key, found) for key in ("", "board", DESIGN, f"{DESIGN}.rule_severities", f"{DESIGN}.drc_exclusions")
-     for found in WRONG if (key, found) != (f"{DESIGN}.drc_exclusions", "list")], 1, 6, 16),
+    [(key, found) for key in ("", "board", DESIGN, f"{DESIGN}.rule_severities", f"{DESIGN}.drc_exclusions")
+     for found in WRONG if (key, found) != (f"{DESIGN}.drc_exclusions", "list")],
 )
 def test_a_section_of_the_wrong_type_is_incomplete_and_named(tmp_path: Path, key: str, found: str) -> None:
     board = _write_board_dir(tmp_path)
@@ -75,7 +72,7 @@ def test_a_section_of_the_wrong_type_is_incomplete_and_named(tmp_path: Path, key
 
 @pytest.mark.parametrize(
     "key, value, said",
-    pick([
+    [
         *[(f"{DESIGN}.rules", value, "not an object") for value in WRONG.values()],
         (f"{DESIGN}.rules.min_clearance", "0.2", "is a text, not a number"),
         (f"{DESIGN}.rules.min_track_width", True, "is true or false, not a number"),
@@ -103,7 +100,7 @@ def test_a_section_of_the_wrong_type_is_incomplete_and_named(tmp_path: Path, key
         ("tuning_profiles", 5, "not an object"),
         ("tuning_profiles", {"tuning_profiles_impedance_geometric": [{"layer_entries": [{"width": "1"}]}]},
          "layer_entries[0].width is a text, not a number"),
-    ], 3, 12, 26),
+    ],
 )
 def test_a_wrong_type_that_was_pinned_too_never_passes(tmp_path: Path, key: str, value: Any, said: str) -> None:
     board = _write_board_dir(tmp_path)
@@ -151,7 +148,7 @@ def test_the_list_of_keys_is_the_whole_table() -> None:
     assert set(KEYS) == _keys_of(rule_files._FORM)
 
 
-@pytest.mark.parametrize("key", pick(KEYS, 12, 40, 57))
+@pytest.mark.parametrize("key", KEYS)
 def test_every_key_of_the_table_is_refused_when_the_broken_file_was_pinned(tmp_path: Path, key: str) -> None:
     """The broken value is ``{"odd": 1}`` or, where the form is an object, a number: a wrong type everywhere."""
     parts = key.split(".")
@@ -188,8 +185,8 @@ def test_every_key_of_the_table_is_refused_when_the_broken_file_was_pinned(tmp_p
 
 
 @pytest.mark.parametrize(
-    "data", [b"board", '{"x": "é"}'.encode("latin-1"), "{}".encode("utf-16")],
-    ids=["text", "Latin-1", "UTF-16"],
+    "data", [b"", b"{", b"board", '{"x": "é"}'.encode("latin-1"), "{}".encode("utf-16")],
+    ids=["empty", "cut off", "text", "Latin-1", "UTF-16"],
 )
 def test_a_file_that_is_not_json_or_not_utf8_is_incomplete_and_named(tmp_path: Path, data: bytes) -> None:
     board = _write_board_dir(tmp_path)

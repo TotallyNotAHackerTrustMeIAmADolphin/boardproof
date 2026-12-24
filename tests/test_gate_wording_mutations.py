@@ -29,8 +29,6 @@ from test_description_gate_wording import (
     has_passes_or_connected,
 )
 
-from tests._table import pick
-
 _P = PASSES_OR_CONNECTED
 _Q = _QUESTION.pattern
 _SOURCES = {"P": _P, "Q": _Q}
@@ -296,7 +294,7 @@ def test_the_table_has_unique_row_names():
     assert len({repr(r) for r in ROWS}) == len(ROWS)
 
 
-@pytest.mark.parametrize("row", pick(ROWS, 0, 12, 24, 36, 48, 60, 72, 84), ids=pick(_ids(ROWS), 0, 12, 24, 36, 48, 60, 72, 84))
+@pytest.mark.parametrize("row", ROWS, ids=_ids(ROWS))
 def test_each_fragment_flips_exactly_its_own_sentence(row):
     src = _SOURCES[row.target]
     assert row.before != row.after, row
@@ -321,7 +319,7 @@ def test_every_fragment_of_the_regex_has_a_row(target):
     assert _uncovered(src, target) == [], "fragments without a row; add one to ROWS"
 
 
-@pytest.mark.parametrize("row", pick(ROWS, 0, 12, 24, 36, 48, 60, 72, 84), ids=pick(_ids(ROWS), 0, 12, 24, 36, 48, 60, 72, 84))
+@pytest.mark.parametrize("row", ROWS, ids=_ids(ROWS))
 def test_a_row_names_few_fragments(row):
     # a row spanning half the regex would cover everything and prove nothing
     a, b = row.span(_SOURCES[row.target])

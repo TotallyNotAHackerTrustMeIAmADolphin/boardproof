@@ -197,8 +197,8 @@ def test_a_symbol_without_instance_entries_is_not_stale(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "entry_path",
-    [f"/{LETTER_UUID.upper()}", "/"],
-    ids=["upper-case-uuid", "slash-only"],
+    [ROOT_UUID, f"/{LETTER_UUID.upper()}", f"/{ROOT_UUID}/", "", "/"],
+    ids=["no-leading-slash", "upper-case-uuid", "trailing-slash", "empty", "slash-only"],
 )
 def test_a_path_that_is_not_exactly_the_use_path_is_reported_stale(tmp_path: Path, entry_path: str) -> None:
     """Fail-closed by design (round-1 review finding 2): the comparison is exact and

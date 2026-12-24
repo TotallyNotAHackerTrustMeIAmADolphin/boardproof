@@ -276,6 +276,31 @@ def _lib_tools() -> dict:
     return _tools(library_toolset)
 
 
+def _junction(link: Path, target: Path) -> None:
+    import subprocess
+    import sys
+
+    if sys.platform != "win32":
+        pytest.skip("a junction is a Windows reparse point")
+    done = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if done.returncode != 0 or not link.exists():
+        pytest.skip(f"cannot create a junction here: {done.stderr or done.stdout}")
+
+
+def test_junctions_below_a_library_row_are_not_followed(tmp_path) -> None:
+    sch = _library_project(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "o.txt").write_text("secret", encoding="utf-8")
+    _junction(sch.parent / "lib" / "jn", outside)
+    _junction(sch.parent / "lib" / "loop", sch.parent)
+    _lib_table(sch.parent / "sym-lib-table", "sym_lib_table", '"${KIPRJMOD}/lib"')
+    problems, scratch = _copy(sch.parent, tmp_path)
+    got = _files(scratch)
+    assert "lib/scbe.kicad_sym" in got and "lib/jn/o.txt" not in got and not any(f.startswith("lib/loop") for f in got), got
+    assert len([p for p in problems if "is a link" in p]) == 2, problems
+
+
 def test_unquoted_and_parenthesised_uri_forms_are_read_and_odd_ones_reported(tmp_path) -> None:
     sch = _library_project(tmp_path)
     table = sch.parent / "sym-lib-table"
@@ -287,6 +312,21 @@ def test_unquoted_and_parenthesised_uri_forms_are_read_and_odd_ones_reported(tmp
         _lib_table(table, "sym_lib_table", odd)
         problems, _ = _copy(sch.parent, tmp_path / f"o{abs(hash(odd))}")
         assert len(problems) == 1 and "form this check does not read" in problems[0], (odd, problems)
+
+
+def test_a_junction_is_kept_out_by_the_inside_guard_when_the_link_check_misses_it(tmp_path, monkeypatch) -> None:
+    """With _is_link blind, only the resolve-and-compare guard of the directory loop stands between a junction and the copy."""
+    sch = _library_project(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "o.txt").write_text("secret", encoding="utf-8")
+    _junction(sch.parent / "lib" / "jn", outside)
+    _lib_table(sch.parent / "sym-lib-table", "sym_lib_table", '"${KIPRJMOD}/lib"')
+    monkeypatch.setattr(project_check, "_is_link", lambda p: False)
+    problems, scratch = _copy(sch.parent, tmp_path)
+    got = _files(scratch)
+    assert "lib/scbe.kicad_sym" in got and not any(f.startswith("lib/jn") for f in got), got
+    assert any("lib/jn" in p and "is a link" in p for p in problems), problems
 
 
 # --- third delta review: the guards that the link check alone hid, the early stop, OSError, the directory bound ------
@@ -311,6 +351,16 @@ def test_the_tool_text_names_every_bound_and_the_unreadable_case() -> None:
 
     text = (schematic.__doc__ or "") + Path(schematic.__file__).read_text(encoding="utf-8")
     assert "2000 files, 2000 directories or 200 MB" in text and "cannot be read (an OS error)" in text
+
+
+def test_the_library_copy_runs_on_a_python_without_os_path_isjunction(tmp_path, monkeypatch) -> None:
+    """Issue 9: os.path.isjunction exists from Python 3.12 only (pyproject allows 3.11); the copy used to crash."""
+    sch = _library_project(tmp_path)
+    monkeypatch.delattr(os.path, "isjunction", raising=False)
+    assert not hasattr(os.path, "isjunction")
+    problems, scratch = _copy(sch.parent, tmp_path)
+    assert problems == []
+    assert any(f.startswith("lib/") for f in _files(scratch)), _files(scratch)
 
 
 # --- the Python 3.11 fallback of the junction test (issue 9) --------------------------------------------------------

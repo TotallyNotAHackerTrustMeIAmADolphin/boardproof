@@ -17,8 +17,6 @@ from boardproof import drc_compare, kicad_cli
 from boardproof.verify_board import pin_baseline_file, rules_digest, snapshot_rules, verify_board
 from tests.test_verify_board import _FakeDrc, _report, _write_board_dir
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 DRU = "golden_attiny1616_board.kicad_dru"
 HV = "(rule hv (constraint clearance (min 8mm)))"
 MAINS = f"(version 1)\n#mains\n{HV}\n".encode()
@@ -44,10 +42,15 @@ def _grade(board: Path, **baseline) -> dict:
 @pytest.mark.parametrize(
     "now",
     [
+        MAINS.replace(b"#mains\n", b"#mains "),
+        MAINS.replace(b"#mains\n", b"#mains\r"),
         b"\xef\xbb\xbf" + MAINS,
+        MAINS.replace(b"8mm)))", b"8mm))) # trailing"),
+        MAINS.replace(b"#mains", b"# ${mains"),
         MAINS.replace(b"8mm", b"9mm"),
+        None,
     ],
-    ids=["BOM", "tightened"],
+    ids=["joined", "lone CR", "BOM", "trailing comment", "unclosed variable", "tightened", "removed"],
 )
 def test_an_edit_not_proven_neutral_changes_the_digest_and_never_passes(tmp_path: Path, now: bytes | None) -> None:
     board, pinned = _pin(tmp_path, MAINS)
@@ -64,10 +67,13 @@ def test_an_edit_not_proven_neutral_changes_the_digest_and_never_passes(tmp_path
 @pytest.mark.parametrize(
     "now",
     [
+        MAINS.replace(b"#mains", b"# renamed.kicad_pro (severity ignore) \" ("),
+        MAINS.replace(b"#mains\n", b""),
         MAINS.replace(b"\n", b"\r\n"),
         MAINS.replace(b"#mains", "# für".encode()),
+        MAINS.replace(b"(rule hv ", b"(rule  hv\t"),
     ],
-    ids=["CRLF", "umlaut"],
+    ids=["comment text", "comment removed", "CRLF", "umlaut", "blanks"],
 )
 def test_a_comment_only_edit_gets_the_normal_verdict_and_a_note(tmp_path: Path, now: bytes) -> None:
     board, pinned = _pin(tmp_path, MAINS)
@@ -179,7 +185,7 @@ def _pin_with(tmp_path: Path, data: bytes | None, variables: dict, pattern: str 
     return board, pin_baseline_file(board, drc=_FakeDrc(_report()))["baseline_path"]
 
 
-@pytest.mark.parametrize("now", [{"CLR": "0.01mm", "NOTE": "x"}, None], ids=["changed", "all removed"])
+@pytest.mark.parametrize("now", [{"CLR": "0.01mm", "NOTE": "x"}, {"NOTE": "x"}, None], ids=["changed", "removed", "all removed"])
 def test_a_changed_variable_the_rules_file_uses_never_passes(tmp_path: Path, now: dict | None) -> None:
     board, pinned = _pin_with(tmp_path, VAR, {"CLR": "8mm", "NOTE": "x"})
     _project(tmp_path, now)
@@ -190,7 +196,7 @@ def test_a_changed_variable_the_rules_file_uses_never_passes(tmp_path: Path, now
     assert any("CLR" in r and "text variable" in r for r in result["incomplete_reasons"])
 
 
-@pytest.mark.parametrize("data", [MAINS, None], ids=["uses none", "no rules file"])
+@pytest.mark.parametrize("data", [VAR, MAINS, None], ids=["uses another", "uses none", "no rules file"])
 def test_an_unrelated_variable_change_does_not_block(tmp_path: Path, data: bytes | None) -> None:
     board, pinned = _pin_with(tmp_path, data, {"CLR": "8mm", "NOTE": "x"})
     _project(tmp_path, {"CLR": "8mm", "NOTE": "y", "MORE": "z"})
@@ -203,7 +209,14 @@ def test_an_unrelated_variable_change_does_not_block(tmp_path: Path, data: bytes
 @pytest.mark.parametrize(
     "value, variables",
     [
+        ("${OTHER}", {"CLR": "8mm"}),
+        ("${COMMENT1}", {"COMMENT1": "8mm"}),
+        ("${REVISION}", {"REVISION": "8mm"}),
+        ("${CURRENT_DATE}", {"CURRENT_DATE": "8mm"}),
+        ("${CLR}", {"CLR": "${COMMENT1}"}),
+        ("@{4mm+4mm}", {"CLR": "8mm"}),
         ("${CLR", {"CLR": "8mm"}),
+        ("${R1:VALUE}", {"R1:VALUE": "8mm"}),
         ("${CLR}", {"CLR": 8}),
     ],
 )
@@ -218,7 +231,7 @@ def test_a_variable_the_project_does_not_provably_set_never_passes(tmp_path: Pat
 
 
 @pytest.mark.parametrize("now, verdict", [({"AC": "N", "X": "1"}, "INCOMPLETE"), ({"AC": "L", "X": "2"}, "PASS")])
-@pytest.mark.parametrize("data", [None], ids=["no rules file"])
+@pytest.mark.parametrize("data", [MAINS, None], ids=["rules file", "no rules file"])
 def test_a_project_value_blocks_only_on_the_variable_it_uses(tmp_path: Path, data, now: dict, verdict: str) -> None:
     board, pinned = _pin_with(tmp_path, data, {"AC": "L", "X": "1"}, pattern="${AC}*")
     _project(tmp_path, now)
@@ -282,7 +295,7 @@ def test_stored_variables_that_do_not_match_their_digest_never_pass(tmp_path: Pa
     assert any("no verified raw rules text" in r for r in result["incomplete_reasons"])
 
 
-@pytest.mark.parametrize("extra", [{"a": "b"}, True], ids=repr)
+@pytest.mark.parametrize("extra", [None, 5, ["x"], {"a": "b"}, True], ids=repr)
 @pytest.mark.parametrize("pattern", [None, "${AC}*"], ids=["rules file", "project setting"])
 def test_an_unrelated_variable_that_is_not_text_never_passes(tmp_path: Path, extra: object, pattern: str | None) -> None:
     """One value that is not text can make KiCad drop every text variable, so the rules that use one go too."""
@@ -303,7 +316,19 @@ def test_a_pin_taken_with_a_variable_that_is_not_text_never_passes(tmp_path: Pat
 
 
 NOT_JSON = [
+    "NaN",
+    "Infinity",
+    "-Infinity",
+    "1e999",
+    "1" * 400,
     '"\\ud800"',
+    '{"\\udc00": 1}',
+    '"\\ud800", "x": 1',  # Python keeps the last duplicate and never shows the first
+    '{"a": ["\\ud800"], "a": 1}',
+    '1, "x": 1',
+    '"a\\u0000b"',
+    '{"a\\u0000b": 1}',
+    '["\\ud800"]',
     '[{"b": "a\\u0000b"}]',
 ]
 
@@ -316,7 +341,7 @@ def _break_project(tmp_path: Path, value: str) -> None:
 
 
 @pytest.mark.parametrize("value", NOT_JSON)
-@pytest.mark.parametrize("data", [None], ids=["no rules file"])
+@pytest.mark.parametrize("data", [VAR, MAINS, None], ids=["variable", "no variable", "no rules file"])
 def test_a_project_file_kicad_cannot_read_never_passes(tmp_path: Path, data: bytes | None, value: str) -> None:
     board, pinned = _pin_with(tmp_path, data, {"CLR": "8mm"})
     _break_project(tmp_path, value)
@@ -327,7 +352,7 @@ def test_a_project_file_kicad_cannot_read_never_passes(tmp_path: Path, data: byt
     assert any(".kicad_pro" in r for r in result["incomplete_reasons"])
 
 
-@pytest.mark.parametrize("value", ["1e999", "1" * 400], ids=["float", "integer"])
+@pytest.mark.parametrize("value", ["NaN", "1e999", "1" * 400], ids=["NaN", "float", "integer"])
 def test_a_project_file_kicad_cannot_read_is_not_pinned_and_gives_no_digest(tmp_path: Path, value: str) -> None:
     board = _write_board_dir(tmp_path)
     assert drc_compare.rules_digest(board, {}) is not None
@@ -338,7 +363,7 @@ def test_a_project_file_kicad_cannot_read_is_not_pinned_and_gives_no_digest(tmp_
     assert drc_compare.rules_digest(board, {}) is None
 
 
-@pytest.mark.parametrize("text", ['{"board": 5}', "{"])
+@pytest.mark.parametrize("text", ["[]", "5", '{"board": 5}', "{"])
 def test_a_project_file_of_another_shape_is_incomplete_not_an_exception(tmp_path: Path, text: str) -> None:
     board, pinned = _pin(tmp_path, MAINS)
     (tmp_path / DRU.replace(".kicad_dru", ".kicad_pro")).write_text(text, encoding="utf-8")
@@ -357,7 +382,7 @@ def test_a_project_file_that_is_no_object_is_not_pinned(tmp_path: Path) -> None:
         pin_baseline_file(board, drc=_FakeDrc(_report()))
 
 
-@pytest.mark.parametrize("name", ["CLR\x00x", "CLR\x01"], ids=repr)
+@pytest.mark.parametrize("name", ["CLR\x00x", "CLR\x01", "CLR\u200b"], ids=repr)
 def test_a_variable_name_with_an_unprintable_character_never_passes(tmp_path: Path, name: str) -> None:
     """KiCad reads ``CLR``, a NUL and more as another value of ``CLR``."""
     board, pinned = _pin_with(tmp_path, VAR, {"CLR": "8mm"})
@@ -378,7 +403,7 @@ def test_a_variable_that_is_not_text_blocks_only_for_its_type_when_nothing_uses_
 
 
 @pytest.mark.skipif(shutil.which("kicad-cli") is None, reason="kicad-cli not installed")
-@pytest.mark.parametrize("edit", ["hidden surrogate"])
+@pytest.mark.parametrize("edit", ["null variable", "NaN", "hidden surrogate", "NUL name"])
 def test_real_kicad_drops_the_variables_and_the_gate_does_not_pass(tmp_path: Path, edit: str) -> None:
     board, pinned = _pin_with(tmp_path, VAR, {"CLR": "8mm"})
     if edit == "NaN":

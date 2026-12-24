@@ -6,6 +6,7 @@ The edits go through the write layer on a tmp_path copy of a fixture.
 
 from __future__ import annotations
 
+import collections
 import copy
 import json
 from collections.abc import Callable
@@ -17,12 +18,9 @@ from kicad_tools.sexp import parse_string
 
 from boardproof import dru, kicad_cli, rule_files, write_layer
 from boardproof.verify_board import pin_baseline_file, verify_board
-from tests._table import pick
 from tests._fixture_copy import copy_fixture
 from tests.test_verify_board import _FakeDrc, _report, _write_board_dir
-from tests.test_verify_board_project_form import _grade, _pin, _reason, real_kicad
-
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
+from tests.test_verify_board_project_form import _grade, _pin, _projects, _reason, real_kicad
 
 FIXTURES = Path(__file__).parent / "fixtures"
 RULES = "board.design_settings.rules"
@@ -176,7 +174,7 @@ REFUSED: dict[str, tuple[Edit, str]] = {
 }
 
 
-@pytest.mark.parametrize("name", pick(REFUSED, 64))
+@pytest.mark.parametrize("name", REFUSED)
 def test_a_value_kicad_does_not_apply_never_passes_when_it_was_pinned_too(tmp_path: Path, name: str) -> None:
     change, said = REFUSED[name]
     board = _write_board_dir(tmp_path)
@@ -217,7 +215,7 @@ APPLIED: dict[str, Edit] = {
 }
 
 
-@pytest.mark.parametrize("name", pick(APPLIED, 28))
+@pytest.mark.parametrize("name", APPLIED)
 def test_a_value_kicad_applies_as_written_still_passes(tmp_path: Path, name: str) -> None:
     board = _write_board_dir(tmp_path)
     _edit(board, APPLIED[name])
@@ -225,6 +223,18 @@ def test_a_value_kicad_applies_as_written_still_passes(tmp_path: Path, name: str
     result = _grade(board, _pin(board))
 
     assert result["verdict"] == "PASS", result["incomplete_reasons"]
+
+
+def test_a_fail_does_not_hide_the_value(tmp_path: Path) -> None:
+    board = _write_board_dir(tmp_path)
+    _edit(board, _rule("min_track_width", 26))
+    pinned = _pin(board)
+    error = {"type": "clearance", "severity": "error", "description": "Clearance violation", "items": []}
+
+    result = verify_board(board, parity="required", drc=_FakeDrc(_report(violations=[error])), baseline_path=pinned)
+
+    assert result["verdict"] == "FAIL"
+    assert any("min_track_width is 26 mm" in reason for reason in result["incomplete_reasons"])
 
 
 def test_pinning_names_the_value_and_how_to_mend_it(tmp_path: Path) -> None:
@@ -244,6 +254,16 @@ def test_only_the_gate_asks(tmp_path: Path) -> None:
     assert rule_files.problem(board) is None and rule_files.refusal(board, "autorouting") is None
 
 
+def test_every_project_of_the_tests_and_of_kicads_install_is_accepted() -> None:
+    """``template/kicad.kicad_pro`` states no net classes: such a project was refused before (issue 480)."""
+    named = {}
+    for project in _projects():
+        board = project.with_suffix(".kicad_pcb")
+        if why := rule_files.unapplied_values(rule_files._read_project(project), board if board.is_file() else None):
+            named[project.name] = why
+    assert named in ({}, {"kicad.kicad_pro": "net_settings.classes is absent or empty"})
+
+
 def _with_vias(board: Path, *vias: str) -> Path:
     """Vias of the net GND: ``<kind> <size> <drill>``, 3 mm apart, below the parts of ``verify_pass_base``."""
     root = write_layer.load(board)
@@ -254,6 +274,20 @@ def _with_vias(board: Path, *vias: str) -> Path:
                                  f'(layers "F.Cu" "B.Cu") (net "{net}") (uuid "61561561-0000-4000-8000-00000000000{i}"))'))
     write_layer.save(root, board)
     return board
+
+
+@pytest.mark.parametrize("kind, refused", [("micro", True), ("blind", False), ("buried", False), ("through", False)])
+def test_a_class_micro_via_below_the_minimum_counts_only_with_a_micro_via(tmp_path: Path, kind: str, refused: bool) -> None:
+    board = _with_vias(_write_board_dir(tmp_path), f"{kind} 0.4 0.2")
+    _edit(board, _all(lambda data: data["net_settings"]["classes"][0].update(microvia_diameter=0.3), _rule("min_microvia_diameter", 0.5),
+                      _rule("allow_microvias", False), _rule("allow_blind_buried_vias", False)))
+
+    result = _grade(board, _pin(board))
+
+    if refused:
+        assert "the class 'Default' states a micro via diameter of 0.3 mm, which KiCad applies in place of" in _reason(result, board)
+    else:
+        assert result["verdict"] == "PASS", result["incomplete_reasons"]
 
 
 def test_a_board_that_cannot_be_read_is_not_taken_as_without_vias(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -280,7 +314,9 @@ HV = _all(_class("HV", clearance=8), _patterns(("*", "HV")))
 
 @real_kicad
 @pytest.mark.parametrize("change, said", [
+    (_all(HV, _class("HV", clearance=0.1)), "the class 'HV' is defined 2 times"),
     (_all(HV, _class("x\\")), "holds a backslash"),
+    (_rule("min_track_width", 26), "min_track_width is 26 mm"),
 ])
 def test_the_real_gate_gives_no_pass_on_a_board_that_breaks_its_stated_rule(tmp_path: Path, change: Edit, said: str) -> None:
     board = _base(tmp_path)
@@ -299,12 +335,72 @@ def _found(board: Path, kind: str = "clearance") -> list[str]:
 
 
 @real_kicad
+def test_kicad_drops_every_class_clearance_for_one_class_name(tmp_path: Path) -> None:
+    board = _base(tmp_path)
+    _edit(board, HV)
+    assert _found(board)
+    good = json.loads(board.with_suffix(".kicad_pro").read_text(encoding="utf-8"))
+    for change, dropped in [(_class(""), True), (_class("x\\"), True), (_patterns(("*", "HV"), ("GND", "x\\")), True),
+                            (_net(netclass_assignments={"GND": ["x\\"]}), True), (_class("a'b\"(c) ${X} *?"), False), (_class("Ω"), False)]:
+        data = copy.deepcopy(good)
+        change(data)
+        write_layer.save_project(data, board.with_suffix(".kicad_pro"))
+        assert (_found(board) == []) is dropped
+
+
+@real_kicad
+def test_the_limits_of_the_board_constraints_are_kicads(tmp_path: Path) -> None:
+    """At its upper limit KiCad names each constraint as stated; 1 above it, none of them."""
+    board = _with_vias(_base(tmp_path), "through 0.6 0.3", "micro 0.4 0.2")
+    limits = {key: high for key, (_low, high) in LIMITS.items()}
+    severities = dict.fromkeys(("text_height", "text_thickness", "hole_to_hole", "connection_width", "silk_overlap"), "error")
+
+    def named(more: int) -> str:
+        _edit(board, _all(_design(rules={key: high + more for key, high in limits.items()}, rule_severities=severities),
+                          lambda data: data["net_settings"]["classes"][0].pop("microvia_diameter", None)))
+        report = kicad_cli.run_drc(board, refill_zones=False, schematic_parity=False)
+        return " ".join(v["description"] for v in report["violations"])
+
+    stated = ("board minimum clearance 25", "minimum connection width 100", "min width 25", "min annular width 25", "min diameter 25",
+              "min diameter 10", "min hole 25", "min hole 10", "constraints min 10", "hole clearance 100", "silk clearance 100",
+              "min height 100", "min thickness 25", "edge clearance 25")
+    at, beyond = named(0), named(1)
+    assert [text for text in stated if f"{text}.0000 mm" not in at] == []
+    assert not any(f"{high + more}.0000 mm" in beyond for high in (10, 25, 100) for more in (0, 1))
+
+
+@real_kicad
 def test_kicad_applies_a_class_micro_via_diameter_in_place_of_the_board_minimum(tmp_path: Path) -> None:
     board = _with_vias(_base(tmp_path), "micro 0.4 0.2")
     _edit(board, _all(_rule("min_microvia_diameter", 0.5), _rule("allow_microvias", False)))
     for size, found in ((0.5, 1), (0.3, 0)):
         _edit(board, lambda data, size=size: data["net_settings"]["classes"][0].update(microvia_diameter=size))
         assert len(_found(board, "via_diameter")) == found
+
+
+@real_kicad
+def test_kicad_drops_or_misreads_a_component_class_assignment(tmp_path: Path) -> None:
+    board = _base(tmp_path)
+    dru.save_probed(board, "(version 1)\n", (
+        "(rule m (condition \"A.hasComponentClass('MAINS')\") (constraint clearance (min 8mm)))",))
+    other = {**MAINS, "component_class": "X"}
+    seen = collections.OrderedDict()
+    for name, assigned in {"sound": [MAINS], "empty name": [MAINS, {**MAINS, "component_class": ""}], "typo": [MAINS, {**other, **_when("CUSTOM", "foo(")}],
+                           "rotation": [_when("ROTATION", "45.5")], "side": [_when("SIDE", "Top")]}.items():
+        _edit(board, _component(*assigned))
+        seen[name] = len(_found(board))
+    assert seen["sound"] > 0 and seen["rotation"] > seen["sound"]
+    assert seen["empty name"] == seen["typo"] == seen["side"] == 0
+
+
+@real_kicad
+def test_kicad_reads_the_first_of_two_tuning_profiles_in_nanometres(tmp_path: Path) -> None:
+    board = _base(tmp_path)
+    severity = _design(rule_severities={"tuning_profile_track_geometries": "error"})
+    for profiles, version, found in [([_profile(width=9000000)], 5, True), ([_profile(width=0.9)], 5, False), ([_profile(width=9000000)], 4, False),
+                                     ([_profile(width=250000), _profile(width=9000000)], 5, False), ([_profile(width=9000000, signal_layer="Top")], 5, False)]:
+        _edit(board, _all(_profiles(*profiles, version=version), severity))
+        assert any("9.0000 mm" in text for text in _found(board, "track_width")) is found
 
 
 def _named(board: Path, kind: str) -> str:
@@ -355,7 +451,7 @@ MEASURED: dict[str, tuple[Edit, str, str, str]] = {
 
 
 @real_kicad
-@pytest.mark.parametrize("name", pick(MEASURED, 29))
+@pytest.mark.parametrize("name", MEASURED)
 def test_the_value_kicad_applies(tmp_path: Path, name: str) -> None:
     change, kind, holds, lacks = MEASURED[name]
     board = _with_vias(_base(tmp_path), "through 0.6 0.3", "micro 0.4 0.2")
@@ -373,3 +469,14 @@ def test_a_severity_kicad_does_not_know_is_an_error_and_part_of_a_spoke_is_dropp
     report = kicad_cli.run_drc(board, refill_zones=False, schematic_parity=False)
     assert {v["severity"] for v in report["violations"] if v["type"] == "clearance"} == {"error"}
     assert "min spoke count 8;" in " ".join(v["description"] for v in report["violations"] if v["type"] == "starved_thermal")
+
+
+@real_kicad
+def test_kicad_cli_leaves_the_project_file_as_it_is(tmp_path: Path) -> None:
+    """So a leftover stays, and only KiCad's editor writes a project; the gate accepts one with every leftover."""
+    board = _base(tmp_path)
+    _edit(board, _all(*(_rule(key, value) for key, value in LEFTOVERS.items()), _design(meta={"version": 2})))
+    before = board.with_suffix(".kicad_pro").read_bytes()
+    kicad_cli.refill_and_save(board, schematic_parity=False)
+    assert board.with_suffix(".kicad_pro").read_bytes() == before
+    assert rule_files.problem(board, every_value=True) is None

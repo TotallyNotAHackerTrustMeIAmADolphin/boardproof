@@ -16,7 +16,8 @@ _CLEAN = {"violations": [], "unconnected_items": [], "schematic_parity": [], "ig
 
 @pytest.mark.parametrize(
     ("requested", "used", "noted"),
-    [(10, 900, True), (float("nan"), 900, True)],
+    [(None, 900, False), (900, 900, False), (2000, 2000, False), (3600, 3600, False),
+     (10, 900, True), (5000, 3600, True), (float("nan"), 900, True)],
 )
 def test_the_limit_is_bounded_and_a_clamp_is_noted(requested, used, noted) -> None:
     limit, note = gate.time_limit(requested)

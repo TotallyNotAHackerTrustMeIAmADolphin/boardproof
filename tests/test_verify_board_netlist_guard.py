@@ -29,8 +29,6 @@ from boardproof.verify_board import snapshot_rules, verify_board
 from tests._fixture_copy import copy_fixture
 from boardproof import verify_board as _gate
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 
 @pytest.fixture(autouse=True)
 def _no_stored_fill_check(monkeypatch):
@@ -70,6 +68,14 @@ class _FakeDrc:
         return self._report
 
 
+def _assert_nothing_but_lowered_checks(result: dict, demo: str) -> None:
+    """The guard has nothing to say. vme-wren lowers nine copper checks, so it is never PASS (issue 591): there every
+    reason is one of those nine; every other demo gives a plain PASS."""
+    muted = [r for r in result["incomplete_reasons"] if r.startswith("the copper check ")]
+    assert result["incomplete_reasons"] == muted and len(muted) == (9 if demo == "vme-wren" else 0), result["incomplete_reasons"]
+    assert result["verdict"] == ("INCOMPLETE" if muted else "PASS")
+
+
 def _clean_gate(pcb: Path, report: dict | None = None) -> dict:
     """The gate with clean (or the given) DRC reports and a pinned baseline: without the
     guard this is a PASS whenever ``report`` carries no error."""
@@ -94,6 +100,10 @@ def _break_first_value(sheet: Path) -> None:
     prop = next(p for p in symbol.find_children("property") if p.get_string(0) == "Value")
     prop.children[1] = _raw_line_break("line|break")
     doc.save(sheet)
+
+
+def _guard_reasons(result: dict) -> list[str]:
+    return [r for r in result["incomplete_reasons"] if "netlist" in r or "load" in r]
 
 
 # --- reproduction, end to end on the real kicad-cli ----------------------------------------
@@ -147,6 +157,24 @@ def _stage_rung2(kicad_demo, tmp_path: Path) -> Path:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return Path(module.stage(kicad_demo("pic_programmer"), tmp_path / "rung2")["board"])
+
+
+@pytest.mark.parametrize(
+    "demo,board",
+    [
+        ("complex_hierarchy", "complex_hierarchy.kicad_pcb"),  # one sheet used twice: 68 parts
+        ("multichannel", "multichannel_mixer.kicad_pcb"),  # one sheet used four times
+        ("vme-wren", "vme-wren.kicad_pcb"),  # 36 sheet files, 73 sheet uses, 1507 parts
+        ("royalblue54L_feather", "RoyalBlue54L-Feather.kicad_pcb"),  # DNP and on_board no
+        ("ecc83", "ecc83-pp.kicad_pcb"),  # multi-unit tubes
+    ],
+)
+def test_a_healthy_demo_still_passes(kicad_demo, demo: str, board: str) -> None:
+    pcb = kicad_demo(demo) / board
+
+    result = _clean_gate(pcb)
+
+    _assert_nothing_but_lowered_checks(result, demo)
 
 
 def test_the_rung1_input_still_passes(tmp_path: Path) -> None:
@@ -368,6 +396,9 @@ def _set_unit_dnp(sheet: Path, ref: str, dnp_units: set[str], remove_units: set[
 @pytest.mark.parametrize(
     "dnp_units,remove_units,netlist_dnp",
     [
+        ({"2"}, set(), False),  # delta review 1, finding 1
+        ({"1"}, set(), True),
+        ({"2"}, {"1"}, True),  # no unit 1: the lowest placed unit decides
         ({"3"}, {"1"}, False),
     ],
 )
@@ -392,7 +423,76 @@ def test_a_multi_unit_part_with_one_dnp_unit_still_passes(
     assert all(r.startswith("schematic parity: these pads") for r in result["incomplete_reasons"])
 
 
-@pytest.mark.parametrize("flag,value", [("on_board", "no")])
+def _set_dnp_on_unit(sheet: Path, ref: str, unit: str) -> None:
+    """``(dnp yes)`` on the one unit ``unit`` of ``ref`` placed in ``sheet``. Document API only."""
+    from kicad_tools.sexp import Document
+
+    doc = Document.load(sheet)
+    symbol = next(
+        s
+        for s in doc.root.find_children("symbol")
+        if s.find("unit").get_string(0) == unit
+        and any(p.get_string(0) == "Reference" and p.get_string(1) == ref for p in s.find_children("property"))
+    )
+    symbol.find("dnp").set_value(0, "yes")
+    doc.save(sheet)
+
+
+@pytest.mark.parametrize(
+    "demo,board,sheet,ref,unit,netlist_dnp",
+    [
+        ("vme-wren", "vme-wren.kicad_pcb", "fpga-hd-banks.kicad_sch", "IC14", "1", False),
+        ("vme-wren", "vme-wren.kicad_pcb", "fpga-hp-banks.kicad_sch", "IC14", "7", True),
+        ("jetson-agx-thor-baseboard", "jetson-agx-thor-baseboard.kicad_pcb", "usb_dp.kicad_sch", "U30", "3", True),
+    ],
+)
+def test_a_multi_unit_part_spread_over_sheets_with_one_dnp_unit_still_passes(
+    kicad_demo, demo: str, board: str, sheet: str, ref: str, unit: str, netlist_dnp: bool
+) -> None:
+    """Delta review 2. With a part's units on several sheets, KiCad 10.0.7's netlist takes
+    neither the lowest unit's DNP flag nor any fixed one (measured: IC14 DNP on unit 1 only is
+    not DNP, on unit 7 only it is; U30 DNP on unit 3 only is DNP). The guard does not model
+    the pick: it accepts either state, still checks the part is listed, and notes the
+    disagreement."""
+    project = kicad_demo(demo)
+    _set_dnp_on_unit(project / sheet, ref, unit)
+    root = project / board.replace(".kicad_pcb", ".kicad_sch")
+    listed = next(c for c in sheet_tree.netlist_components(root) if c["ref"] == ref)
+    assert ("dnp" in listed["properties"]) is netlist_dnp
+
+    result = _clean_gate(project / board)
+
+    _assert_nothing_but_lowered_checks(result, demo)
+    assert any(
+        f"units of {ref} disagree on DNP" in n and f"DNP: unit {unit};" in n for n in result["notes"]
+    ), result["notes"]
+
+
+def test_a_part_whose_units_disagree_on_dnp_and_is_missing_from_the_netlist_is_incomplete(kicad_demo) -> None:
+    """Accepting either DNP state never excuses absence: ecc83's U1 with DNP on unit 2 only and
+    a lib id that has no ``lib_symbols`` entry on every unit, so kicad-cli leaves it out."""
+    from kicad_tools.sexp import Document
+
+    project = kicad_demo("ecc83")
+    sheet = project / "ecc83-pp.kicad_sch"
+    _set_unit_dnp(sheet, "U1", {"2"}, set())
+    doc = Document.load(sheet)
+    for symbol in doc.root.find_children("symbol"):
+        if any(p.get_string(0) == "Reference" and p.get_string(1) == "U1" for p in symbol.find_children("property")):
+            symbol.find("lib_id").set_value(0, "Device:NotInThisFile")
+    doc.save(sheet)
+    assert "U1" not in {c["ref"] for c in sheet_tree.netlist_components(sheet)}
+
+    result = _clean_gate(project / "ecc83-pp.kicad_pcb")
+
+    assert result["verdict"] == "INCOMPLETE"
+    assert any("units of U1 disagree on DNP" in n and "(here: not listed)" in n for n in result["notes"]), result["notes"]
+    assert any(
+        "missing from the netlist: ecc83-pp.kicad_sch at /" in r and "(U1)" in r for r in result["incomplete_reasons"]
+    ), result["incomplete_reasons"]
+
+
+@pytest.mark.parametrize("flag,value", [("dnp", "yes"), ("on_board", "no")])
 def test_dnp_and_off_board_parts_are_not_counted(kicad_demo, flag: str, value: str) -> None:
     """A part marked DNP stays in kicad-cli's netlist with a ``dnp`` property; a part off the
     board leaves it. Neither is counted, on either side: the guard has no objection. The part
@@ -446,6 +546,33 @@ def test_a_sheet_that_does_not_load_on_its_own_is_incomplete_even_when_the_count
     assert any(
         "ampli_ht.kicad_sch" in r and "does not load" in r and "sch upgrade" in r for r in result["incomplete_reasons"]
     ), result["incomplete_reasons"]
+
+
+def test_every_sub_sheet_is_load_checked_down_the_tree(kicad_demo) -> None:
+    """Review round 1, finding 2. ``pp_driver_2x.kicad_sch`` is three levels down in vme-wren
+    (under ``pp_driver_32x`` and ``pp_driver_8x``, the fourth file of the walk). Its fault
+    after the last symbol keeps the count; only its own load check reports it. Upgrading the
+    sheets above it does not rewrite it, so the order of the checks cannot hide the fault."""
+    import hashlib
+
+    project = kicad_demo("vme-wren")
+    sheet = project / "pp_driver_2x.kicad_sch"
+    _break_after_the_last_symbol(sheet)
+
+    result = _clean_gate(project / "vme-wren.kicad_pcb")
+
+    assert result["verdict"] == "INCOMPLETE"
+    load = [r for r in result["incomplete_reasons"] if "does not load" in r]
+    assert len(load) == 1 and "sheet pp_driver_2x.kicad_sch does not load" in load[0], result["incomplete_reasons"]
+
+    def digest() -> str:
+        return hashlib.sha256(sheet.read_bytes()).hexdigest()
+
+    before = digest()
+    for parent in ("vme-wren.kicad_sch", "pp_driver_32x.kicad_sch", "pp_driver_8x.kicad_sch"):
+        assert kicad_cli.upgrade_schematic(project / parent).returncode == 0
+    assert digest() == before
+    assert kicad_cli.upgrade_schematic(sheet).returncode != 0
 
 
 def test_a_load_check_that_cannot_run_is_incomplete(kicad_demo, monkeypatch) -> None:

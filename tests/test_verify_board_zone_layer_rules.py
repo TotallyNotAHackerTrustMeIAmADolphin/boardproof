@@ -66,6 +66,10 @@ def _flagged(tmp_path: Path, condition: str) -> list[str]:
 
 
 @pytest.mark.parametrize("condition", [
+    "B.Layer == 'F.Cu'",
+    "A.Layer == 'F.Cu' && B.Type == 'Zone'",
+    "A.Layer==B.Layer",
+    "B.Layer  !=  A.Layer",
     "B.Type == 'Zone' && B.Layer",
 ])
 def test_every_layer_read_is_flagged(tmp_path: Path, condition: str) -> None:
@@ -73,6 +77,7 @@ def test_every_layer_read_is_flagged(tmp_path: Path, condition: str) -> None:
 
 
 @pytest.mark.parametrize("condition", [
+    "B.Type == 'Zone' && B.existsOnLayer(A.Layer)",
     "B.existsOnLayer( A.Layer ) && A.NetClass == 'x'",
 ])
 def test_the_measured_replacement_is_not_flagged(tmp_path: Path, condition: str) -> None:

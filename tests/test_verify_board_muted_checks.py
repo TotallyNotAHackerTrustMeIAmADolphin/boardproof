@@ -17,12 +17,9 @@ from kicad_tools.sexp import SExp, parse_string
 from boardproof import dru as dru_file
 from boardproof import kicad_cli, muted_checks, write_layer
 from boardproof.verify_board import _Progress, _short_run, _short_run_needed, pin_baseline_file, shape_for_display, snapshot_rules, verify_board
-from tests._table import pick
 from tests._fixture_copy import copy_fixture
 from tests._kicad_faults import rewrite_bytes
 from tests.test_verify_board import GOLDEN_PCB, _FakeDrc, _report, _write_board_dir
-
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
 
 FIXTURES = Path(__file__).parent / "fixtures"
 FOUR = ("shorting_items", "clearance", "tracks_crossing", "hole_clearance")
@@ -87,7 +84,7 @@ def test_an_open_net_with_its_check_ignored_is_not_a_pass(tmp_path: Path) -> Non
 
 
 @real_kicad
-@pytest.mark.parametrize("severity", [None])
+@pytest.mark.parametrize("severity", [None, "warning"])
 def test_an_open_net_kicad_lists_fails(tmp_path: Path, severity: str | None) -> None:
     muted = {"unconnected_items": severity} if severity else None
     result = _gate(_board(tmp_path, "verify_pass_base", muted, cut=("segment", "LED_ANODE")))
@@ -120,7 +117,7 @@ def test_a_short_with_the_four_checks_at_warning_is_a_listed_violation(tmp_path:
 
 @real_kicad
 @pytest.mark.parametrize(
-    "severity, verdict, found", [("warning", "FAIL", 2)]
+    "severity, verdict, found", [("ignore", "INCOMPLETE", 0), ("warning", "FAIL", 2), ("error", "FAIL", 2)]
 )
 def test_a_clearance_error_under_a_rule_with_a_severity(tmp_path: Path, severity: str, verdict: str, found: int) -> None:
     dru = _rule(f"(severity {severity}) (constraint clearance (min 0.2mm))")
@@ -190,7 +187,7 @@ HIDDEN = {  # each hides the short from KiCad's own runs
 
 
 @real_kicad
-@pytest.mark.parametrize("how", pick(HIDDEN.values(), 2, 6, 8, 11), ids=pick(HIDDEN.keys(), 2, 6, 8, 11))
+@pytest.mark.parametrize("how", HIDDEN.values(), ids=HIDDEN.keys())
 def test_a_short_that_a_clearance_near_zero_hides_is_found(tmp_path: Path, how: dict) -> None:
     how = dict(how)
     board = _crossing(tmp_path, *how.pop("rules", []), **how)
@@ -231,8 +228,8 @@ def test_a_comment_line_in_the_board_file_is_not_certified(tmp_path: Path) -> No
 
 
 @real_kicad
-@pytest.mark.parametrize("holder", ["pad"])
-@pytest.mark.parametrize("dru", ["(version 1)\n(rule a (constraint clearance (min 0.2mm)))\n"], ids=["custom rule"])
+@pytest.mark.parametrize("holder", ["pad", "footprint"])
+@pytest.mark.parametrize("dru", [None, "(version 1)\n(rule a (constraint clearance (min 0.2mm)))\n"], ids=["plain project", "custom rule"])
 def test_a_track_that_touches_a_pad_with_a_tiny_local_clearance_fails(tmp_path: Path, holder: str, dru: str | None) -> None:
     board = _board(tmp_path, "verify_pass_base", dru=dru, refill=False)
     root = write_layer.load(board)
@@ -249,7 +246,7 @@ def test_a_track_that_touches_a_pad_with_a_tiny_local_clearance_fails(tmp_path: 
 
 
 @real_kicad
-@pytest.mark.parametrize("holder", ["footprint"])
+@pytest.mark.parametrize("holder", ["pad", "footprint"])
 def test_a_zone_poured_up_to_a_pad_with_a_tiny_local_clearance_fails(tmp_path: Path, holder: str) -> None:
     result = _gate(_poured_up_to_the_pads(tmp_path, holder))
     assert result["verdict"] == "FAIL"
@@ -267,6 +264,13 @@ def test_the_stated_limit_is_the_one_the_run_has(tmp_path: Path, gap_nm: int, fo
     report = _short_run(board, None, _Progress(None), kicad_cli.run_drc)["report"]
     pairs = [{item["description"][:11] for item in v["items"]} for v in report["violations"] if muted_checks.is_short(v)]
     assert ({"Track [GND]", "Track [VCC]"} in pairs) is found
+
+
+@real_kicad
+def test_a_short_kicad_reports_itself_is_not_said_to_come_from_the_extra_run(tmp_path: Path) -> None:
+    result = _gate(_board(tmp_path, "b3_short", dru="(version 1)\n(rule a (constraint clearance (min 0.2mm)))\n"))
+    assert "shorting_items" in _kinds(result["violations"])
+    assert not any("short_run_only" in v for v in result["violations"] if v["type"] in FOUR)
 
 
 @real_kicad
@@ -299,8 +303,9 @@ WIDE = "(rule wide (constraint clearance (min 5mm)))"  # 25 clearance errors on 
 
 
 @real_kicad
-@pytest.mark.parametrize("defect", ["(rule b (constraint clearance (min 5)))"],
-                         ids=["boardproof sees it"])
+@pytest.mark.parametrize("defect", ["(rule b (constraint clearance (min 5)))",
+                                    "(rule b (condition \"A.nofunc('x')\") (constraint clearance (min 1mm)))"],
+                         ids=["boardproof sees it", "only KiCad sees it"])
 def test_a_rules_file_kicad_ignores_is_not_a_pass(tmp_path: Path, defect: str) -> None:
     board = _board(tmp_path, "verify_pass_base", dru=f"(version 1)\n{WIDE}\n{defect}\n")
     result = _gate(board)
@@ -320,6 +325,14 @@ def test_a_rules_file_kicad_reads_is_checked_with_one_more_run(tmp_path: Path) -
     kinds = [run["kind"] for run in result["progress"]["runs"]]
     assert kinds.count(RUN) == 1
     assert len(kinds) == result["progress"]["planned_runs"]
+
+
+@real_kicad
+def test_the_probe_is_not_blamed_on_the_file_when_the_project_mutes_the_probe(tmp_path: Path) -> None:
+    muted = {"track_width": "ignore", "drill_out_of_range": "ignore"}
+    result = _gate(_board(tmp_path, "verify_pass_base", muted, dru=f"(version 1)\n{WIDE}\n"))
+    assert not any("KiCad ignores the whole" in reason for reason in result["incomplete_reasons"])
+    assert any("(the project ignores drill_out_of_range and track_width)" in reason for reason in result["incomplete_reasons"])
 
 
 @real_kicad
@@ -432,7 +445,7 @@ def test_each_copper_check_below_error_is_incomplete_and_named(tmp_path: Path, c
     assert [entry["check"] for entry in result["lowered_checks"]] == [check]
 
 
-@pytest.mark.parametrize("check", pick(sorted(muted_checks.LEFT_OUT.keys() & muted_checks.KICAD_DEFAULTS.keys()), 17, 31, 32))
+@pytest.mark.parametrize("check", sorted(muted_checks.LEFT_OUT.keys() & muted_checks.KICAD_DEFAULTS.keys()))
 def test_each_check_left_out_keeps_the_pass(tmp_path: Path, check: str) -> None:
     board = _canned_board(tmp_path)
     _edit_project(board, {check: "ignore"})
@@ -520,6 +533,10 @@ def test_a_rules_file_that_can_mute_a_copper_check_is_incomplete(tmp_path: Path,
     "rules, variables",
     [
         ("# (rule m (severity ignore) (constraint clearance (min 0mm)))", {}),
+        ('(rule m (condition "A.Name == \'(severity ignore)\'") (constraint clearance (min 0.2mm)))', {}),
+        ("(rule m (severity error) (constraint clearance (min 0.2mm)))", {}),
+        ("(rule m (severity exclusion) (constraint clearance (min 0.2mm)))", {}),  # stays an error in the report
+        ("(rule m (constraint clearance (min ${S})))", {"S": "0.2mm"}),
         ("(rule m (constraint clearance (max 1mm)))", {}),
         ("(rule m (constraint hole_clearance (min 0mm)))", {}),
     ],
@@ -605,7 +622,7 @@ def test_only_contact_between_two_nets_counts_in_the_extra_run() -> None:
     assert not muted_checks.is_short({"type": "track_width", "description": "rule 'boardproof_probe_short'"})
 
 
-@pytest.mark.parametrize("minimum, zero", [("-1mm", True),
+@pytest.mark.parametrize("minimum, zero", [("0mm", True), ("0.0004mm", True), ("-1mm", True), ("0.2mm", False),
                                            ('"5mm"', False), ("0.1mm+0.1mm", False)])
 def test_only_a_plainly_stated_zero_is_called_zero(minimum: str, zero: bool) -> None:
     named = muted_checks.rules_file(f"(version 1)\n(rule m (constraint clearance (min {minimum})))\n", {})[2]
@@ -647,13 +664,12 @@ def test_a_failed_run_is_not_read_as_loaded(tmp_path: Path) -> None:
     assert found["loaded"] is None and "no report" in found["reason"]
 
 
-@pytest.mark.parametrize("report", [[], {"violations": []}, {"violations": None, "unconnected_items": []}])
+@pytest.mark.parametrize("report", [{}, [], {"violations": []}, {"violations": None, "unconnected_items": []}])
 def test_a_report_of_the_extra_run_that_cannot_be_read_is_a_failed_run(tmp_path: Path, report: object) -> None:
     found = _short_run(_canned_board(tmp_path), None, _Progress(None), lambda *_a, **_k: report)
     assert found["loaded"] is None and "report" not in found and "not read as clean" in found["reason"]
 
 
-@pytest.mark.installed_library_tables  # issue 623: a real run as a user's machine has it
 @real_kicad
 def test_an_extra_run_that_fails_turns_a_pass_into_incomplete(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     board = _board(tmp_path, "verify_pass_base", dru="(version 1)\n(rule a (constraint clearance (min 0.2mm)))\n")
@@ -691,7 +707,7 @@ def test_an_answer_without_a_run_does_not_claim_that_nothing_is_lowered(tmp_path
 
 @real_kicad
 @pytest.mark.parametrize(
-    "value, verdict", [("0.1 MM", "INCOMPLETE")]
+    "value, verdict", [("0.1mm", "PASS"), ("0.05mm + 0.05mm", "PASS"), ("100um", "INCOMPLETE"), ("0.1 MM", "INCOMPLETE")]
 )
 def test_the_verdict_follows_kicad_on_a_length_boardproof_does_not_read(tmp_path: Path, value: str, verdict: str) -> None:
     rule = f'(version 1)\n(rule "t" (condition "A.NetClass == \'nosuch\'") (constraint clearance (min {value})))\n'

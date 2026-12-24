@@ -88,7 +88,7 @@ def test_missing_pattern_file_is_red(repo, monkeypatch, tmp_path):
     assert reasons and "not a file" in reasons[0]
 
 
-@pytest.mark.parametrize("text", [""])
+@pytest.mark.parametrize("text", ["", "\n\n", "# only a comment\n"])
 def test_empty_pattern_file_is_red(repo, monkeypatch, tmp_path, text):
     commit(repo)
     f = tmp_path / "empty.txt"

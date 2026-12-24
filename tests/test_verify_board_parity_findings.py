@@ -26,8 +26,6 @@ from boardproof.verify_board import kicad_refill_in_place, pin_baseline_file, ve
 from tests._fixture_copy import copy_fixture
 from tests.test_verify_board_netlist_guard import RUNG1_INPUT, _hierarchical_pass_board
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config_module")  # issue 623
-
 Change = Callable[[Any, Path], None]
 
 
@@ -183,6 +181,9 @@ def _kinds(result: dict, key: str) -> Counter:
 @pytest.mark.parametrize(
     "changes, kinds",
     [
+        pytest.param([remove("R1")], {"missing_footprint": 1}, id="part-missing"),
+        pytest.param([add("H1")], {"extra_footprint": 1}, id="part-extra"),
+        pytest.param([add("R1")], {"duplicate_footprints": 1}, id="part-twice"),
         pytest.param([turn("D1")], {"net_conflict": 2}, id="led-reversed"),
         pytest.param([turn("J1")], {"net_conflict": 2}, id="supply-reversed"),
         # Only the names differ: every pad is still joined to the same pads. But a net class or a rule for
@@ -221,6 +222,9 @@ def test_an_empty_board_fails(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "kind, change",
     [
+        ("net_conflict", turn("D1")),
+        ("missing_footprint", remove("R1")),
+        ("extra_footprint", add("H1")),
         ("duplicate_footprints", add("R1")),
     ],
 )
@@ -259,7 +263,7 @@ def test_a_renamed_net_with_the_same_pads_stays_a_pass_and_is_named(base: Path, 
     assert any("VBUS" in n and "VCC" in n and "same pads" in n for n in result["notes"])
 
 
-@pytest.mark.parametrize("net", ["VBUS"], ids=["on-the-renamed-net"])
+@pytest.mark.parametrize("net", [None, "VBUS"], ids=["no-net", "on-the-renamed-net"])
 def test_a_board_only_part_costs_nothing(base: Path, tmp_path: Path, net: str | None) -> None:
     """A mounting hole or logo marked "not in schematic": KiCad does not compare it. ``net``: also with its pads on a renamed net
     (GND keeps no open item: the pads of the added part sit on their own net name only where asked)."""
@@ -305,12 +309,56 @@ def test_a_rename_out_of_a_net_class_is_no_pass(base: Path, tmp_path: Path) -> N
     _rules_judge_the_name(result, "net class", "VCC", "SUPPLY")
 
 
+def test_a_rename_inside_one_net_class_keeps_its_verdict(base: Path, tmp_path: Path) -> None:
+    result = _grade_once(base, tmp_path, supply_class("VCC", "VBUS"), rename(VCC="VBUS"))
+
+    assert result["verdict"] == "FAIL" and {v["type"] for v in result["violations"]} == {"clearance"}
+    assert not any("VBUS" in r for r in result["incomplete_reasons"])
+
+
 def test_a_rename_out_of_a_custom_rule_is_no_pass(base: Path, tmp_path: Path) -> None:
     rule = custom_rule("(rule \"supply\" (condition \"A.NetName == 'VCC'\") (constraint clearance (min 1.5mm)))")
     result = _grade_once(base, tmp_path, rule, rename(VCC="VBUS"))
 
     assert result["violations"] == []
     _rules_judge_the_name(result, "rule", "supply")
+
+
+def test_a_custom_rule_that_reads_no_net_name_costs_nothing(base: Path, tmp_path: Path) -> None:
+    rule = custom_rule(
+        "(rule \"vias\" (condition \"A.Type == 'Via' && !A.hasNetclass('HV')\") (constraint hole_size (min 0.2mm)))"
+    )
+    result = _grade_once(base, tmp_path, rule, rename(VCC="VBUS"))
+
+    assert result["verdict"] == "PASS", (result["violations"], result["incomplete_reasons"])
+
+
+def test_a_rename_out_of_an_assertion_is_no_pass(base: Path, tmp_path: Path) -> None:
+    """A rule can read the name in its assertion too (review 1, B1): 2 errors as VCC, none as VBUS."""
+    rule = custom_rule(
+        "(rule \"wide\" (condition \"A.Type == 'Track'\") (constraint assertion \"A.NetName != 'VCC' || A.Width >= 2mm\"))"
+    )
+    honest = _grade_once(base, tmp_path / "a", rule)
+    assert honest["verdict"] == "FAIL" and _count(honest, "assertion_failure") == 2
+
+    result = _grade_once(base, tmp_path / "b", rule, rename(VCC="VBUS"))
+
+    assert result["violations"] == []
+    _rules_judge_the_name(result, "rule", "wide")
+
+
+def test_a_rename_that_makes_a_differential_pair_is_no_pass(base: Path, tmp_path: Path) -> None:
+    """KiCad pairs nets by the end of their names and allows the pair gap between the two, here less than the
+    clearance: of the board's 5 clearance errors 3 are left. Only KiCad's run under the schematic's names sees it."""
+
+    def edit(data: dict) -> None:
+        data["net_settings"]["classes"][0].update(clearance=1.0, diff_pair_gap=0.1)
+
+    honest = _grade_once(base, tmp_path / "a", project(edit))
+    result = _grade_once(base, tmp_path / "b", project(edit), rename(VCC="S_P", GND="S_N"))
+
+    assert _count(honest, "clearance") > _count(result, "clearance")
+    assert any("S_P" in r and "more errors on the same copper" in r and "clearance" in r for r in result["incomplete_reasons"])
 
 
 def test_a_rename_that_hides_a_short_is_no_pass(base: Path, tmp_path: Path) -> None:
@@ -330,6 +378,31 @@ def test_a_rename_that_hides_a_short_is_no_pass(base: Path, tmp_path: Path) -> N
     assert not _count(result, "shorting_items")
     assert result["verdict"] == "INCOMPLETE", (result["verdict"], result["violations"])
     assert any("shorting_items" in r and "same copper" in r for r in result["incomplete_reasons"])
+
+
+def test_a_renamed_net_and_a_custom_rule_each_get_their_own_run(base: Path, tmp_path: Path) -> None:
+    """The run for shorts (issue 591) and the run under the schematic's names share the scratch copy's function only."""
+    result = _grade(_changed(base, tmp_path, custom_rule("(rule \"plain\" (constraint clearance (min 0.2mm)))")))
+
+    assert (result["verdict"], result["incomplete_reasons"]) == ("PASS", [])
+    assert [r["board_net"] for r in result["parity"]["renamed_nets"]] == ["LED_ANODE"]
+    kinds = Counter(run["kind"] for run in result["progress"]["runs"])
+    assert kinds["DRC under the schematic's net names, no refill"] == 1
+    assert kinds["DRC for shorts at any clearance and for a .kicad_dru that KiCad ignores"] == 1
+    assert sum(kinds.values()) == result["progress"]["planned_runs"]
+
+
+def test_an_error_of_the_stored_fill_is_not_blamed_on_the_name(base: Path, tmp_path: Path) -> None:
+    """A track through the stored fill of the zone: an error under either name, gone only after a refill."""
+
+    def through_the_fill(root: Any, _pcb: Path) -> None:
+        root.children.append(_track(root, "LED_ANODE", "F.Cu", (157.27, 87.5), (157.27, 93)))
+
+    result = _grade(_write(base, tmp_path, through_the_fill))  # not refilled
+
+    assert result["verdict"] == "FAIL" and [v.get("stored_fill_only") for v in result["violations"]] == [True]
+    assert [r["board_net"] for r in result["parity"]["renamed_nets"]] == ["LED_ANODE"]
+    assert not any("same copper" in r for r in result["incomplete_reasons"])
 
 
 def test_a_rename_that_hides_an_open_item_is_no_pass(base: Path, tmp_path: Path) -> None:
@@ -388,7 +461,7 @@ def _set_pintype(pad: Any, kind: str) -> None:
 # --- what KiCad leaves out -------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("alone", [True], ids=["wrong-net"])
+@pytest.mark.parametrize("alone", [True, False], ids=["wrong-net", "whole-net-renamed"])
 def test_a_wrong_net_kicad_does_not_list_is_no_silent_pass(base: Path, tmp_path: Path, alone: bool) -> None:
     """KiCad skips a pad of type ``no_connect`` whose net begins with the schematic's name and ``_`` (review 1, B3)."""
 
@@ -410,6 +483,14 @@ def test_a_wrong_net_kicad_does_not_list_is_no_silent_pass(base: Path, tmp_path:
         assert [r["board_net"] for r in result["parity"]["renamed_nets"]] == ["GND_ISO"]
 
 
+def test_a_second_board_only_part_of_the_same_name_costs_nothing(base: Path, tmp_path: Path) -> None:
+    """KiCad compares the first R1 only, also beside a renamed net (review 1, B5)."""
+    result = _grade_once(base, tmp_path, add("R1", attr="board_only"))
+
+    assert result["verdict"] == "PASS", (result["violations"], result["incomplete_reasons"])
+    assert [r["board_net"] for r in result["parity"]["renamed_nets"]] == ["LED_ANODE"]
+
+
 def test_a_pin_without_a_pad_fails(base: Path, tmp_path: Path) -> None:
     """KiCad lists it on the footprint, not on a pad."""
 
@@ -419,6 +500,17 @@ def test_a_pin_without_a_pad_fails(base: Path, tmp_path: Path) -> None:
     result = _grade_once(base, tmp_path, SAME_NAMES, no_pad)
 
     assert result["verdict"] == "FAIL" and _kinds(result, "violations") == {"net_conflict": 1}
+
+
+def test_an_excluded_finding_still_decides(base: Path, tmp_path: Path) -> None:
+    nobody = "00000000-0000-0000-0000-000000000000"
+    exclude = project(
+        lambda d: d["board"]["design_settings"].update(drc_exclusions=[f"missing_footprint|0|0|{nobody}|{nobody}"])
+    )
+    result = _grade_once(base, tmp_path, SAME_NAMES, remove("R1"), exclude)
+
+    assert result["verdict"] == "FAIL"
+    assert [v.get("excluded") for v in result["violations"] if v["type"] == "missing_footprint"] == [True]
 
 
 def test_a_kind_the_project_raises_to_error_fails_and_no_note_denies_it(base: Path, tmp_path: Path) -> None:
@@ -435,7 +527,7 @@ def test_a_kind_the_project_raises_to_error_fails_and_no_note_denies_it(base: Pa
     assert any("LED_ANODE" in n and "raises net_conflict" in n for n in result["notes"])
 
 
-@pytest.mark.parametrize("failure", ["cut"])
+@pytest.mark.parametrize("failure", ["error", "no list", "cut"])
 def test_a_run_under_the_schematics_names_that_fails_is_incomplete(base: Path, tmp_path: Path, failure: str) -> None:
     pcb = _changed(base, tmp_path)
     ran: list[tuple[str, dict]] = []
@@ -457,6 +549,15 @@ def test_a_run_under_the_schematics_names_that_fails_is_incomplete(base: Path, t
     assert ran == [(pcb.name, {"refill_zones": False, "schematic_parity": False})]
     assert result["verdict"] == "INCOMPLETE", (result["verdict"], result["violations"])
     assert any("could not be graded with the schematic's net names" in r for r in result["incomplete_reasons"])
+
+
+def test_the_extra_run_is_made_only_for_a_renamed_net(base: Path, tmp_path: Path) -> None:
+    def extra(result: dict) -> int:
+        assert result["verdict"] == "PASS" and result["progress"]["planned_runs"] == len(result["progress"]["runs"])
+        return sum("schematic's net names" in run["kind"] for run in result["progress"]["runs"])
+
+    assert extra(_grade_once(base, tmp_path / "a")) == 1
+    assert extra(_grade_once(base, tmp_path / "b", SAME_NAMES)) == 0
 
 
 # --- a comparison that cannot be made ----------------------------------------------------------
@@ -487,6 +588,21 @@ def test_a_uuid_used_twice_names_no_pad(base: Path, tmp_path: Path) -> None:
     assert any("net_conflict" in r and "uuid" in r for r in result["incomplete_reasons"])
 
 
+def test_the_netlist_comes_from_untouched_sheets(base: Path, tmp_path: Path, monkeypatch) -> None:
+    """The netlist guard rewrites the sub-sheets of its copy (``sch upgrade``); the comparison reads another one."""
+    pcb = _changed(base, tmp_path)
+    real, seen = schematic_parity.schematic_nets, []
+
+    def watched(root_sheet: Path, *rest: Any):
+        seen.append(all(s.read_bytes() == (pcb.parent / s.name).read_bytes() for s in root_sheet.parent.glob("*.kicad_sch")))
+        return real(root_sheet, *rest)
+
+    monkeypatch.setattr(schematic_parity, "schematic_nets", watched)
+
+    assert _grade(pcb)["verdict"] == "PASS"
+    assert seen == [True]
+
+
 def test_a_pad_kicad_cannot_name_is_incomplete(base: Path, tmp_path: Path) -> None:
     """A pad without a uuid gets another one in every run, so its finding cannot be matched to a pad."""
     pcb = _changed(base, tmp_path)
@@ -499,6 +615,20 @@ def test_a_pad_kicad_cannot_name_is_incomplete(base: Path, tmp_path: Path) -> No
 
     assert result["verdict"] == "INCOMPLETE", (result["verdict"], result["violations"])
     assert any("net_conflict" in r and "uuid" in r for r in result["incomplete_reasons"])
+
+
+def test_pads_without_uuids_are_not_said_to_be_unlisted(base: Path, tmp_path: Path) -> None:
+    def nameless(root: Any, _pcb: Path) -> None:
+        for footprint in root.find_children("footprint"):
+            for pad in footprint.find_children("pad"):
+                pad.children.remove(pad.find("uuid"))
+
+    result = _grade(_write(base, tmp_path, SAME_NAMES, turn("D1"), nameless))
+
+    assert result["verdict"] == "INCOMPLETE", (result["verdict"], result["violations"])
+    assert not any("does not list" in r for r in result["incomplete_reasons"])
+    assert any("D1.1 is on LED_ANODE" in r.replace("/LED/", "") and "matched" in r for r in result["incomplete_reasons"])
+    assert any(": 2 net_conflict finding(s)" in r for r in result["incomplete_reasons"])  # not once per run
 
 
 def test_a_declared_missing_schematic_is_not_judged(base: Path, tmp_path: Path) -> None:

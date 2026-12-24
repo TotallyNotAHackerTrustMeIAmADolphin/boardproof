@@ -17,12 +17,9 @@ from boardproof import kicad_cli
 from boardproof.dru_diff import compare_custom_rules
 from boardproof.rule_loosening import PROJECT_SECTIONS
 from boardproof.verify_board import pin_baseline_file, rules_digest, verify_board
-from tests._table import pick
 from tests._fixture_copy import copy_fixture
 from tests.test_verify_board import _FakeDrc, _report, _write_board_dir
 from tests.test_verify_board_rules_text import _grade, _write
-
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
 
 SECTION = "component_class_settings"
 ABSENT = object()
@@ -66,10 +63,17 @@ def _as_before_588(path: str) -> None:
 @pytest.mark.parametrize(
     "before, now",
     [
+        (_assigned(MAINS), DEFAULTS),
+        (_assigned(MAINS), ABSENT),
         (_assigned(MAINS), None),
+        (_assigned(MAINS), _assigned(MAINS, {**MAINS, "component_class": ""})),
+        (_assigned(MAINS), _assigned({**MAINS, "conditions": {"REFERENCE": {"primary": "U2"}}})),
+        (_assigned(enabled=True), DEFAULTS),
+        (_assigned(enabled=True), _assigned(enabled=1)),
         (ABSENT, _assigned(MAINS)),
+        (DEFAULTS, _assigned(enabled=True)),
     ],
-    ids=["null", "added"],
+    ids=["emptied", "removed", "null", "empty name added", "other part", "sheets off", "sheets 1", "added", "sheets on"],
 )
 def test_a_changed_section_never_passes_and_is_listed(tmp_path: Path, before: object, now: object) -> None:
     board, pinned = _pinned(tmp_path, before)
@@ -110,9 +114,10 @@ def test_the_section_as_pinned_passes(tmp_path: Path) -> None:
     assert result["rule_loosening"]["status"] == "none_found"
 
 
-@pytest.mark.parametrize("old", [True], ids=["old baseline"])
+@pytest.mark.parametrize("old", [False, True], ids=["new baseline", "old baseline"])
 @pytest.mark.parametrize("rules", [None, PLAIN_RULE], ids=["no rules file", "netclass rule"])
-@pytest.mark.parametrize("before, now", [(DEFAULTS, DEFAULTS), (ABSENT, {"meta": {"version": 1}})])
+@pytest.mark.parametrize("before, now", [(ABSENT, DEFAULTS), (DEFAULTS, ABSENT), (DEFAULTS, {}), (DEFAULTS, DEFAULTS),
+                                         ({"assignments": []}, ABSENT), (ABSENT, {"meta": {"version": 1}})])
 def test_no_section_and_kicads_defaults_are_the_same(tmp_path: Path, old: bool, rules, before, now) -> None:
     board, pinned = _pinned(tmp_path, before, rules)
     if old:
@@ -142,7 +147,7 @@ CLASS_FORMS = {
 }
 
 
-@pytest.mark.parametrize("rules", pick(CLASS_FORMS.values(), 2, 4), ids=pick(CLASS_FORMS, 2, 4))
+@pytest.mark.parametrize("rules", CLASS_FORMS.values(), ids=CLASS_FORMS)
 def test_an_old_baseline_is_refused_when_a_rule_can_read_a_class_that_may_be_gone(tmp_path: Path, rules: bytes) -> None:
     """The assignment was removed after the old pin: the project shows nothing and the old file cannot say so."""
     board, pinned = _pinned(tmp_path, _assigned(MAINS), rules)
@@ -163,9 +168,9 @@ def test_an_old_baseline_is_refused_when_a_variable_could_hold_the_class_functio
     assert any(SECTION in r for r in _grade(board, baseline_path=pinned)["incomplete_reasons"])
 
 
-@pytest.mark.parametrize("rules", [None, PLAIN_RULE], ids=["no rules file", "netclass rule"])
-@pytest.mark.parametrize("section", [None], ids=["null"])
-@pytest.mark.parametrize("inline", [True], ids=["inline"])
+@pytest.mark.parametrize("rules", [None, PLAIN_RULE, CLASS_RULE], ids=["no rules file", "netclass rule", "class rule"])
+@pytest.mark.parametrize("section", [_assigned(MAINS), _assigned(enabled=True), None], ids=["assigned", "sheets", "null"])
+@pytest.mark.parametrize("inline", [False, True], ids=["file", "inline"])
 def test_an_old_baseline_is_refused_when_the_project_has_settings(tmp_path: Path, rules, section, inline: bool) -> None:
     board, pinned = _pinned(tmp_path, section, rules)
     _as_before_588(pinned)
@@ -209,7 +214,7 @@ def _clearances(board: Path) -> int:
 
 
 @real_kicad
-@pytest.mark.parametrize("rules", pick(CLASS_FORMS.values(), 4), ids=pick(CLASS_FORMS, 4))
+@pytest.mark.parametrize("rules", CLASS_FORMS.values(), ids=CLASS_FORMS)
 def test_real_kicad_reads_the_class_in_each_form(tmp_path: Path, rules: bytes) -> None:
     board = _write_board_dir(tmp_path)
     _write(tmp_path, rules)
@@ -221,7 +226,7 @@ def test_real_kicad_reads_the_class_in_each_form(tmp_path: Path, rules: bytes) -
 
 
 @real_kicad
-@pytest.mark.parametrize("old", [False], ids=["new baseline"])
+@pytest.mark.parametrize("old", [False, True], ids=["new baseline", "old baseline"])
 def test_the_real_gate_does_not_pass_on_a_removed_assignment(tmp_path: Path, old: bool) -> None:
     copy_fixture(Path(__file__).parent / "fixtures" / "verify_pass_base", tmp_path / "board")
     board = tmp_path / "board" / "verify_pass_base.kicad_pcb"
@@ -244,3 +249,4 @@ def test_the_real_gate_does_not_pass_on_a_removed_assignment(tmp_path: Path, old
 def _rules_file(tmp_path: Path) -> Path:
     _write(tmp_path, CLASS_RULE)
     return next(tmp_path.glob("*.kicad_dru"))
+

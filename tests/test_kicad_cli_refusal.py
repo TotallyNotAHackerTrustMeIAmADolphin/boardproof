@@ -15,11 +15,8 @@ import pytest
 from boardproof import kicad_cli
 from boardproof.toolsets import project as project_toolset
 
-from tests._table import pick
 from tests._fixture_copy import copy_fixture
 from tests.test_sheet_editing import _tools, _wire
-
-pytestmark = pytest.mark.usefixtures("empty_kicad_config_module")  # issue 623
 
 MESSAGE = "Failed to load schematic (simulated)"
 
@@ -83,7 +80,7 @@ CASES = [
 ]
 
 
-@pytest.mark.parametrize(("tool", "args", "kwargs"), pick(CASES, 2, 4, 6, 9, 11, 13), ids=pick([c[0] for c in CASES], 2, 4, 6, 9, 11, 13))
+@pytest.mark.parametrize(("tool", "args", "kwargs"), CASES, ids=[c[0] for c in CASES])
 def test_an_unloadable_sheet_is_a_kicad_cli_failed_refusal_naming_the_sheet(tools, root, monkeypatch, tool, args, kwargs):
     before = {p: p.read_bytes() for p in root.parent.rglob("*") if p.is_file()}
 

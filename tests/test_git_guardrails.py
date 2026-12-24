@@ -411,6 +411,25 @@ def test_the_scan_deadline_stays_well_below_the_hook_timeout():
     assert 0 < guard._FIND_SCAN_SECONDS <= 5
 
 
+# Fix round 2, finding C: find does not descend into a junction (MSYS reports it as a symlink), so
+# the scan does not follow one either.
+@pytest.mark.skipif(sys.platform != "win32", reason="directory junctions exist on Windows only")
+def test_the_scan_does_not_follow_a_junction(tmp_path):
+    import _winapi
+
+    other = tmp_path / "other"
+    (other / "repo" / ".git").mkdir(parents=True)
+    start = tmp_path / "start"
+    start.mkdir()
+    _winapi.CreateJunction(str(other), str(start / "link"))
+    assert os.path.isjunction(start / "link")
+    assert guard.check_command(_find_all(start), "bash") is None
+    assert guard.check_command(_find_all(other), "bash")
+    # with -L (or -follow) find enters the junction, and so does the scan
+    assert guard.check_command(f"find -L '{start.as_posix()}' -type f -delete", "bash")
+    assert guard.check_command(f"find '{start.as_posix()}' -follow -type f -delete", "bash")
+
+
 def test_a_bracket_dot_regex_stays_readable():
     # `[.]` is a plain bracket expression in both syntaxes; only [[:class:]] and the like are not.
     assert guard.check_command("find . -regex '.*[.]pyc' -delete", "bash") is None
@@ -693,6 +712,22 @@ def test_absolute_find_scan_works_without_os_path_isjunction(tmp_path, monkeypat
     monkeypatch.delattr(os.path, "isjunction", raising=False)
     assert not hasattr(os.path, "isjunction")
     assert guard.check_command(_find_all(tmp_path), "bash") is None
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions are a Windows feature")
+def test_absolute_find_scan_does_not_enter_a_junction_without_os_path_isjunction(tmp_path, monkeypatch):
+    """A junction to a folder that holds .git is not entered by a find without -L, with the fallback too."""
+    repo = tmp_path / "elsewhere" / "repo"
+    repo.mkdir(parents=True)
+    (repo / ".git").mkdir()
+    scan = tmp_path / "scan"
+    scan.mkdir()
+    made = subprocess.run(["cmd", "/c", "mklink", "/J", str(scan / "j"), str(repo)], capture_output=True)
+    if made.returncode != 0:
+        pytest.skip("cannot create a junction here")
+    with_native = guard.check_command(_find_all(scan), "bash")
+    monkeypatch.delattr(os.path, "isjunction", raising=False)
+    assert guard.check_command(_find_all(scan), "bash") == with_native
 
 
 def test_issue9_the_junction_fallback_recognises_a_mount_point_reparse_tag_and_nothing_else(tmp_path, monkeypatch):

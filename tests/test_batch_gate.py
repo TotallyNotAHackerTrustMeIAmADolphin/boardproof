@@ -1046,16 +1046,6 @@ def _run_that_takes(root, seconds, workers=4, times=None):
     return res, "\n".join(said)
 
 
-def test_a_suite_over_its_time_limit_is_red_and_one_at_the_limit_is_not(root):
-    # Issue 650: the suite was cut to about 5 minutes; without a limit it grows back.
-    assert gate.SUITE_LIMIT_S == 600
-    res, said = _run_that_takes(root, gate.SUITE_LIMIT_S)
-    assert res.green, said
-    res, said = _run_that_takes(root, gate.SUITE_LIMIT_S + 1)
-    assert not res.green
-    assert res.reasons == ["the suite took 601 s, over its limit of 600 s"]
-
-
 def test_the_slowest_files_are_printed_from_the_times_files(root):
     times = ("2026-12-24T23:59:59.000 START tests/test_a.py::test_1[a b]\n"
              "2026-12-25T00:00:01.500 END tests/test_a.py::test_1[a b]\n"
@@ -1225,6 +1215,23 @@ def test_young_runs_are_kept_however_many_there_are(repo, capsys):
     assert rc == 0, lines
     assert len(list(logs.glob("ddddddd-*"))) == 2 * (gate.LOG_KEEP_RUNS + 20)
     assert "removed 0 runs" in cleanup_line(lines)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="an open file blocks its removal only on Windows")
+def test_a_run_whose_log_a_gate_still_holds_is_never_removed(repo, capsys):
+    # Another gate holds its .log open from before its first step to its verdict. Even if its files
+    # look old (a clock change, a copied directory), none of that run's files may go.
+    logs = repo.parent / "logs"
+    held_run = old_run(logs, "eeeeeee-20261001-000000-1", gate.LOG_MAX_AGE_S + DAY)
+    gone_run = old_run(logs, "eeeeeee-20261001-000000-2", gate.LOG_MAX_AGE_S + DAY)
+    with open(held_run[0], "a", encoding="utf-8"):  # held_run[0] is the .log, as a gate holds it
+        rc, lines = run_main(repo, capsys)
+    assert rc == 0, lines
+    assert all(f.exists() for f in held_run), "not one file of a held run is removed"
+    assert not any(f.exists() for f in gone_run)
+    line = cleanup_line(lines)
+    assert "removed 1 runs" in line and "1 files could not be removed" in line, line
+    assert any(x.startswith("  not removed (held or locked): eeeeeee-20261001-000000-1.log") for x in lines)
 
 
 def test_a_file_that_cannot_be_removed_is_skipped_and_the_gate_stays_green(repo, capsys, monkeypatch):

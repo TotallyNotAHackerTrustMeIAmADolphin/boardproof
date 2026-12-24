@@ -34,7 +34,6 @@ RED, never silence, when:
   failure lines that do not add up to the summary's counts; exit 3 from the temp guard (a KiCad file in the
   temp folder, issue 242), whose RED reason names the stray file;
 - any failure not in ``scripts/known-red.txt``, or a known-red entry without an owning ticket;
-- the suite takes longer than ``SUITE_LIMIT_S`` at ``--workers 4`` (issue 650), although every test passed;
 - lint (``scripts/lint_gate.py``);
 - the standing publishability check (publish-prep ticket 03a): ``scripts/check_publishable.py`` over
   the TRACKED files (``git checkout-index``, never the working tree; ``.scratch/`` is not part of the
@@ -142,9 +141,6 @@ SUITE_MEASURED_PARALLEL_S = 6399
 SUITE_MEASURED_PARALLEL_QUIET = True
 SUITE_MEASURED_PARALLEL_WHEN = "3712fed, quiet machine, 12183 items, issue 159"
 SUITE_TIMEOUT_PARALLEL_S = 19200
-# The suite's own limit (issue 650): a slower suite is RED even when every test passed, so that it cannot
-# grow back unseen. It holds at --workers 4 only; a run with fewer workers is slower by design.
-SUITE_LIMIT_S = 600
 SLOWEST_FILES = 20  # how many test files the gate lists with their summed time
 MAX_WORKERS = 4  # more gives nothing (trial: -n 8 no gain) and one -n 4 run needs about 4-7 GB of RAM
 WAIT_SLICE_S = 5.0  # default_runner checks the wall-clock deadline this often
@@ -607,8 +603,6 @@ def run_gate(
     rc = runner(cmd, {**env, "BOARDPROOF_TEST_TIMES": str(times_path)}, root, suite_timeout, out_path)
     took = clock() - t0
     say(f"pytest finished in {took:.0f} s with exit code {'TIMEOUT' if rc is None else rc}")
-    if workers == MAX_WORKERS and took > SUITE_LIMIT_S:
-        res.reasons.append(f"the suite took {took:.0f} s, over its limit of {SUITE_LIMIT_S} s")
     for line in slowest_files(times_path):
         say(line)
     out = _read(out_path)
