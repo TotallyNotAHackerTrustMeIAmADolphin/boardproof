@@ -159,10 +159,10 @@ def test_every_footprint_that_shares_a_reference_is_measured(tmp_path):
     def move(x: float, y: float) -> list[dict]:
         result = _tools()["place_footprints"](path, [{"reference": "R1", "x": x - origin[0], "y": y - origin[1]}])
         assert result["status"] == "ok" and result["collision_check"] == "measured", result
-        return result["collisions"]
+        return _entries(result["collisions"])
 
-    assert move(31, 30) == [{"between": ["Q1", "R1"], "existed_before": False}]
-    assert move(71, 80) == [{"between": ["R1", "R1"], "existed_before": False}]
+    assert move(31, 30) == [("Q1", "R1", [1], False)]
+    assert move(71, 80) == [("R1", "R1", [1, 2], False)]
 
 
 def test_a_shared_reference_does_not_hide_a_new_collision_nor_list_the_part_that_stayed(tmp_path):
@@ -173,11 +173,11 @@ def test_a_shared_reference_does_not_hide_a_new_collision_nor_list_the_part_that
     origin = placement_anchor.outline_rect(write_layer.load(Path(path)))[0].origin
 
     def move(x: float, y: float) -> list[dict]:
-        return _tools()["place_footprints"](path, [{"reference": "R1", "x": x - origin[0], "y": y - origin[1]}])["collisions"]
+        return _entries(_tools()["place_footprints"](path, [{"reference": "R1", "x": x - origin[0], "y": y - origin[1]}])["collisions"])
 
     assert move(80, 80) == []
-    assert move(26, 30) == [{"between": ["Q1", "R1"], "existed_before": False}]
-    assert move(26.5, 30) == [{"between": ["Q1", "R1"], "existed_before": True}]
+    assert move(26, 30) == [("Q1", "R1", [1], False)]
+    assert move(26.5, 30) == [("Q1", "R1", [1], True)]
 
 
 def test_moving_from_one_namesake_onto_the_other_is_a_new_collision(tmp_path):
@@ -188,9 +188,14 @@ def test_moving_from_one_namesake_onto_the_other_is_a_new_collision(tmp_path):
                      fp("Q1", "F", x, 30, yard, smd(0, 0)))
         return write_layer.load(Path(path))
 
-    for to, existed in ((61, False), (31, True)):
+    for to, copy, existed in ((61, 2, False), (31, 1, True)):
         report = placement_anchor.collision_report(root(32), root(to), {"Q1"})
-        assert report["collisions"] == [{"between": ["Q1", "R1"], "existed_before": existed}]
+        assert _entries(report["collisions"]) == [("Q1", "R1", [copy], existed)]
+
+
+def _entries(collisions: list[dict]) -> list[tuple]:
+    """(references, {the number of each footprint whose reference is shared}, existed_before) of every overlap (issue 568)."""
+    return [(*c["between"], [w["copy"] for w in c.get("which", [])], c["existed_before"]) for c in collisions]
 
 
 def _moves(tmp_path, before: list[str], after: list[str], moved: str) -> dict:
@@ -205,7 +210,7 @@ def _chip(ref: str, x: float, y: float = 30, angle: float = 0) -> str:
 def test_a_new_overlap_beside_an_old_one_with_a_namesake_is_new(tmp_path):
     r1 = [_chip("R1", 30), _chip("R1", 35)]
     report = _moves(tmp_path, [*r1, _chip("Q1", 37)], [*r1, _chip("Q1", 33)], "Q1")
-    assert report["collisions"] == [{"between": ["Q1", "R1"], "existed_before": False}]
+    assert _entries(report["collisions"]) == [("Q1", "R1", [1], False), ("Q1", "R1", [2], True)]
 
 
 def test_a_turn_in_place_tells_the_moved_namesake(tmp_path):
@@ -215,13 +220,13 @@ def test_a_turn_in_place_tells_the_moved_namesake(tmp_path):
 
 def test_a_shared_reference_that_did_not_change_counts_every_namesake(tmp_path):
     same = [_chip("R1", 70, 70), _chip("R1", 34), _chip("Q1", 30)]
-    assert _moves(tmp_path, same, same, "R1")["collisions"] == [{"between": ["Q1", "R1"], "existed_before": True}]
+    assert _entries(_moves(tmp_path, same, same, "R1")["collisions"]) == [("Q1", "R1", [2], True)]
 
 
 def test_each_of_three_namesakes_is_measured(tmp_path):
     r1 = [_chip("R1", 30), _chip("R1", 50), _chip("R1", 80)]
     report = _moves(tmp_path, [*r1, _chip("Q1", 65)], [*r1, _chip("Q1", 51)], "Q1")
-    assert report["collisions"] == [{"between": ["Q1", "R1"], "existed_before": False}]
+    assert _entries(report["collisions"]) == [("Q1", "R1", [2], False)]
 
 
 @pytest.mark.parametrize("items, layer", [((), None), ((courtyard("F", C), smd(0, 0)), "In1.Cu")])
@@ -261,7 +266,7 @@ def test_a_moved_footprint_without_reference_that_cannot_be_measured_leaves_its_
 def test_an_added_namesake_is_the_one_that_moved(tmp_path):
     old = [_chip("R1", 34), _chip("Q1", 30)]
     assert _moves(tmp_path, old, [*old, _chip("R1", 70, 70)], "R1")["collisions"] == []
-    assert _moves(tmp_path, old, [*old, _chip("R1", 26)], "R1")["collisions"] == [{"between": ["Q1", "R1"], "existed_before": False}]
+    assert _entries(_moves(tmp_path, old, [*old, _chip("R1", 26)], "R1")["collisions"]) == [("Q1", "R1", [2], False)]
 
 
 @pytest.mark.parametrize("ref", ["R1", ""])

@@ -76,6 +76,14 @@ class Part:
     side_known: bool = True  # False: the footprint's (layer ...) is neither F.Cu nor B.Cu, so ``side`` is a guess
     # (``box`` when it was measured, {side: the boxes the part takes there}); see ``_side_boxes`` (issue 559)
     extents: tuple[Box, dict[str, tuple[Box, ...]]] | None = None
+    # its number among the footprints with its reference, in file order from 1, measured or not, and how many there
+    # are: what tells namesakes apart (issue 568; a uuid can be shared too, issue 606)
+    copy: int = 1
+    copies: int = 1
+
+    @property
+    def key(self) -> tuple[str, int]:
+        return self.reference, self.copy
 
     def sides(self) -> set[str]:
         if not self.side_known:
@@ -113,12 +121,26 @@ def is_locked(footprint: Any) -> bool:
 
 
 def locked_references(root: Any) -> set[str]:
-    """References of the locked footprints (read raw; needs no courtyard or pad)."""
-    return {
-        raw_geometry.reference_of(n)
-        for n in root.children
-        if not n.is_atom and n.name == "footprint" and is_locked(n)
-    }
+    """References whose footprint is locked (read raw; needs no courtyard or pad). Of footprints that share a
+    reference the first one counts: it is the one a move by reference takes (issue 568)."""
+    return {ref for node, (ref, copy) in _copies(root) if copy == 1 and is_locked(node)}
+
+
+def reference_count(root: Any, reference: str) -> int:
+    """How many footprints on the board carry ``reference``."""
+    return sum(ref == reference for _node, (ref, _copy) in _copies(root))
+
+
+def _copies(root: Any) -> list[tuple[Any, tuple[str, int]]]:
+    """Every footprint node in file order with its key: its reference and its number among those that share it."""
+    count: Counter[str] = Counter()
+    out = []
+    for node in root.children:
+        if not node.is_atom and node.name == "footprint":
+            ref = raw_geometry.reference_of(node)
+            count[ref] += 1
+            out.append((node, (ref, count[ref])))
+    return out
 
 
 def _num(value: Any) -> float:
@@ -262,11 +284,10 @@ def read_parts(root: Any, only: set[str] | None = None, unmeasured: list[str] | 
     as ``unmeasured`` a footprint with no courtyard and no pad is left out of the result and its name
     appended to that list instead (it is absent from every box check, never a pass of one)."""
     geometry = raw_geometry.read_footprints(root, only)
-    nodes = [c for c in root.children if not c.is_atom and c.name == "footprint"]
-    if only is not None:
-        nodes = [n for n in nodes if raw_geometry.reference_of(n) in only]
+    numbered = _copies(root)
+    copies = Counter(ref for _node, (ref, _copy) in numbered)
     parts = []
-    for node, geo in zip(nodes, geometry, strict=True):
+    for (node, (_ref, copy)), geo in zip([n for n in numbered if only is None or n[1][0] in only], geometry, strict=True):
         # the hull of the courtyard and the pads: an adopted footprint can have pads outside its courtyard (issue 228)
         points = _courtyard_points(node, geo.at_mm, geo.angle_deg)
         source = "courtyard" if points else "pads"
@@ -284,6 +305,7 @@ def read_parts(root: Any, only: set[str] | None = None, unmeasured: list[str] | 
             any(p.kind == "thru_hole" for p in geo.pads), box, source, geo.pads,
             layer is not None and layer.values[:1] in (["F.Cu"], ["B.Cu"]),
             (box, _side_boxes(node, geo.at_mm, geo.angle_deg, geo.side, geo.pads)),
+            copy, copies[geo.reference],
         ))
     return parts
 
@@ -608,20 +630,39 @@ def _taken(part: Part, box: Box) -> dict[str, tuple[Box, ...]]:
     return {side: part.boxes_on(side, box) for side in _COURTYARD}
 
 
+def _identity(reference: str, copy: int, copies: int, node: Any, at: Point) -> dict:
+    return {"reference": reference, "copy": copy, "copies": copies,
+            "uuid": raw_geometry.direct_uuid(node) or None, "at_page_mm": [round(v, 6) for v in at]}
+
+
+def _pair(a: Part, b: Part) -> dict:
+    """The two parts of one overlap by reference, plus ``which``: those of them whose reference several footprints share."""
+    a, b = sorted((a, b), key=lambda p: p.key)
+    which = [_identity(p.reference, p.copy, p.copies, p.node, p.at) for p in (a, b) if p.copies > 1]
+    return {"between": [a.reference, b.reference], **({"which": which} if which else {})}
+
+
+def pair_text(pair: dict) -> str:
+    """An overlap as words for a refusal: the references, and which footprint a shared one means."""
+    which = [f"{w['reference'] or 'the footprint without a reference'} number {w['copy']} of {w['copies']} in the file, "
+             f"uuid {w['uuid']}, at page {w['at_page_mm']}" for w in pair.get("which", ())]
+    return str(pair["between"]) + (f" ({'; '.join(which)})" if which else "")
+
+
 def collisions(moved: dict[str, Box], parts: list[Part]) -> list[dict]:
     """Courtyard overlaps involving a part in ``moved`` (reference -> its planned box), the other
     parts at their current boxes, side by side (``_side_boxes``): a front part and a back part meet only
     at a drilled pad or where one also has a courtyard on the other's side (or, with no courtyard at all,
-    pads there). Each pair is listed once. Raises ``RawGeometryError`` for a reference in ``moved`` that
-    several parts share (the plan does not say which one it means) and ``KeyError`` for one no part has."""
+    pads there). Each pair of footprints is listed once, with ``which`` for a shared reference (``_pair``).
+    Raises ``RawGeometryError`` for a reference in ``moved`` that several parts share (the plan does not say
+    which one it means) and ``KeyError`` for one no part has."""
     index: dict[str, list[int]] = {}
     for i, p in enumerate(parts):
         index.setdefault(p.reference, []).append(i)
     if shared := sorted(ref for ref in moved if len(index[ref]) > 1):
         raise RawGeometryError(f"several footprints carry the reference {', '.join(shared)}")
     taken = [_taken(p, moved.get(p.reference, p.box)) for p in parts]
-    pairs = (sorted((parts[i].reference, parts[j].reference)) for i, j in _overlapping([index[ref][0] for ref in moved], taken))
-    return [{"between": list(pair)} for pair in dict.fromkeys(map(tuple, pairs))]
+    return [_pair(parts[i], parts[j]) for i, j in _overlapping([index[ref][0] for ref in moved], taken)]
 
 
 COLLISION_NOTE = (
@@ -631,17 +672,19 @@ COLLISION_NOTE = (
     "back ones, and two footprints on opposite sides only at a drilled pad of one of them or where one also has a courtyard on the "
     "other's side (or, with no courtyard at all, pads there). A footprint with neither "
     "courtyard nor pad, or whose side cannot be read, is named under collisions_not_measured and is "
-    "absent from the check; collision_check not_measured means the check could not run and no count is given."
+    "absent from the check. Each overlapping pair of footprints is one entry; where several footprints on the board share a "
+    "reference (or have none), which tells the ones meant apart: copy (its number among them in file order), copies, uuid and "
+    "at_page_mm (its position on the page after the call), and not_measured_which does so for those not measured. "
+    "collision_check not_measured means the check could not run and no count is given."
 )
 
 
 def _numbered(parts: list[Part]) -> dict[tuple[str, int], Part]:
-    """The parts by reference and place among those that share it, in file order (a move keeps the order)."""
-    count: dict[str, int] = {}
-    out = {}
-    for p in parts:
-        count[p.reference] = count.get(p.reference, -1) + 1
-        out[p.reference, count[p.reference]] = p
+    """The parts by their key (a move keeps the file order). Raises rather than drop one of two with the same key."""
+    out = {p.key: p for p in parts}
+    if len(out) != len(parts):
+        double = sorted({ref or "(no reference)" for (ref, _copy), n in Counter(p.key for p in parts).items() if n > 1})
+        raise RawGeometryError(f"footprints that share the reference {', '.join(double)} cannot be told apart")
     return out
 
 
@@ -650,8 +693,7 @@ def moved_collisions(before: list[Part], after: list[Part], moved: set[str], bli
     ``existed_before``: the pair also overlapped in ``before`` (a footprint new in ``after`` has no before).
     Of footprints that share a reference only those whose pose changed count as moved. When none changed all
     of them count, except for a reference in ``blind``: a footprint of that name could not be measured, is
-    not in ``after`` and may be the one that moved. A pair of references is listed once, ``existed_before`` only
-    when each of its overlaps did."""
+    not in ``after`` and may be the one that moved. Each pair of footprints is one entry (``_pair``)."""
     old, new = _numbered(before), _numbered(after)
 
     def changed(key: tuple[str, int]) -> bool:
@@ -667,10 +709,7 @@ def moved_collisions(before: list[Part], after: list[Part], moved: set[str], bli
         return [tuple(sorted((keys[i], keys[j]))) for i, j in found]
 
     was = set(pairs(old))
-    out: dict[tuple[str, str], bool] = {}
-    for a, b in pairs(new):
-        out[a[0], b[0]] = out.get((a[0], b[0]), True) and (a, b) in was
-    return [{"between": list(names), "existed_before": existed} for names, existed in out.items()]
+    return [{**_pair(new[a], new[b]), "existed_before": (a, b) in was} for a, b in pairs(new)]
 
 
 def collision_report(before_root: Any, after_parts: Callable[[list[str]], list[Part]] | Any, moved: set[str]) -> dict:
@@ -685,12 +724,17 @@ def collision_report(before_root: Any, after_parts: Callable[[list[str]], list[P
         known = [p for p in before if p.side_known]
         fresh = [p for p in after if p.side_known]
         board = before_root if callable(after_parts) else after_parts  # a planned move leaves every reference as it is
-        every = Counter(raw_geometry.reference_of(n) for n in board.children if not n.is_atom and n.name == "footprint")
-        unread = set(every - Counter(p.reference for p in fresh))  # raw references, "" too: ``blind`` holds shown names
-        found = moved_collisions(known, fresh, moved, unread)
+        every = _copies(board)
+        measured = {p.key for p in fresh}
+        unread = [(node, key) for node, key in every if key not in measured]  # raw references, "" too: ``blind`` holds shown names
+        found = moved_collisions(known, fresh, moved, {ref for _node, (ref, _copy) in unread})
+        copies = Counter(ref for _node, (ref, _copy) in every)
+        which = [_identity(ref, copy, copies[ref], node, raw_geometry.at_of(node, f"footprint {ref or '?'}")[:2])
+                 for node, (ref, copy) in sorted(unread, key=lambda u: u[1]) if copies[ref] > 1]
     except Exception as exc:  # noqa: BLE001 - unknown never reads as no collision
         return {"collision_check": "not_measured", "collision_reason": f"the collision check could not run: {exc}"}
-    return {"collision_check": "measured", "collisions": found, **({"collisions_not_measured": sorted(blind)} if blind else {})}
+    return {"collision_check": "measured", "collisions": found, **({"collisions_not_measured": sorted(blind)} if blind else {}),
+            **({"not_measured_which": which} if which else {})}
 
 
 def collision_fields(report: dict, detail: bool) -> dict:
@@ -820,9 +864,9 @@ def write_positions(
 
     def check(reloaded: Any, parts: list[Part]) -> list[str]:
         complaints = []
-        after = {p.reference: p for p in read_parts(reloaded, unmeasured=[])}
+        after = _numbered(read_parts(reloaded, unmeasured=[]))
         for part in parts:
-            now = after.get(part.reference)
+            now = after.get(part.key)
             if now is None:
                 complaints.append(f"{part.reference} is gone")
                 continue
@@ -1076,7 +1120,7 @@ def plan_edge_placement(
     if not problems:
         for pair in collisions(boxes, parts):
             a, b = pair["between"]
-            bad(a, "collision", f"its courtyard at the new position overlaps {b}'s")
+            bad(a, "collision", f"its courtyard at the new position overlaps {b}'s" + (f": {pair_text(pair)}" if "which" in pair else ""))
     return new_at, info, problems
 
 

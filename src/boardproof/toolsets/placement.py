@@ -76,6 +76,9 @@ _MOVED_RULE = (
 )
 
 
+_SHARED_RULE = " A reference that several footprints share is refused (ambiguous_reference) and nothing is moved."
+
+
 def _moved_lists(moved: list[dict], detail: bool) -> dict:
     """The footprints a call moved: the first 20 with ``moved_count`` without ``detail`` (issue 261)."""
     return output_detail.listing("moved", moved, detail)
@@ -160,16 +163,20 @@ def _pack_pairs(path: Path, board: Any, ordered: list[str], floor: float) -> lis
 def _hull_boxes(path: Path, refs: list[str]) -> tuple[dict[str, tuple[tuple[float, float, float, float], bool]], dict | None]:
     """({reference: (box, has_courtyard)}, refusal): the hull of each footprint's courtyard and
     pads, read from the raw tokens (issue 228: pads can reach outside the courtyard of an adopted
-    footprint). A refusal dict when a reference is unknown or a footprint cannot be measured."""
+    footprint). A refusal dict when a reference is unknown or shared, or a footprint cannot be measured."""
     try:
-        parts = {p.reference: p for p in placement_anchor.read_parts(write_layer.load_file(path), set(refs))}
+        found = placement_anchor.read_parts(write_layer.load_file(path), set(refs))
     except placement_anchor.RawGeometryError as exc:
         return {}, {"status": "error", "code": "footprint_unmeasurable", "reason": f"{exc}: nothing was moved"}
     except Exception as exc:  # noqa: BLE001 - an unreadable board measures nothing
         return {}, {"status": "incomplete", "reason": f"the board's footprints cannot be read raw: {exc}: nothing was moved"}
+    parts = {p.reference: p for p in found}
     missing = [r for r in refs if r not in parts]
     if missing:
         return {}, {"status": "error", "reason": f"unknown references: {missing}"}
+    if doubled := [r for r in dict.fromkeys(refs) if parts[r].copies > 1]:  # one would be measured and another moved (issue 568)
+        return {}, {"status": "error", "code": "ambiguous_reference",
+                    "reason": f"several footprints carry the reference(s) {doubled}: nothing was moved"}
     return {r: (parts[r].box, parts[r].box_source == "courtyard") for r in refs}, None
 
 
@@ -735,7 +742,7 @@ class _LockUnreadable(Exception):
 
 
 def _locked_references(path: Path) -> set[str]:
-    """References of the locked footprints, read from the RAW tokens. Fails closed: when the
+    """References of the locked footprints (of namesakes the first), read from the RAW tokens. Fails closed: when the
     file cannot be read the lock state is unknown and the tool refuses (``_fail_closed``)."""
     try:
         return placement_anchor.locked_references(write_layer.load(path))
@@ -835,11 +842,13 @@ def _slot_conflicts(path: Path, specs: list[dict], locked: set[str], flips: dict
         if not node.is_atom and node.name == "footprint" and (flip := flips.get(raw_geometry.reference_of(node))) is not None:
             root.children[i] = flip.node
     for ref in sorted(named):
-        if ref in locked or raw_refs.count(ref) != 1:
+        if ref in locked or ref not in raw_refs:
             continue
-        try:
-            for part in placement_anchor.read_parts(root, {ref}):
-                by_ref.setdefault(part.reference, []).append(part)
+        try:  # of namesakes the first one: it is the one place_footprints moves (issue 568)
+            first = [p for p in placement_anchor.read_parts(root, {ref}, unmeasured=[]) if p.copy == 1]
+            if not first:
+                raise placement_anchor.RawGeometryError(f"footprint {ref} has no courtyard and no pad to measure")
+            by_ref[ref] = first
         except placement_anchor.RawGeometryError as exc:
             problems.append({"reference": ref, "code": "footprint_unmeasurable",
                              "reason": f"{ref} has no courtyard and no pad to measure against the slots ({exc})"})
@@ -1078,7 +1087,8 @@ def build(mcp: MCPServer) -> list[str]:
         reference that already exists on the board is moved (via
         update_footprint_position); one that doesn't and has a "library_id"
         is added (via add_footprint). Never call this once per footprint --
-        pass the whole batch.
+        pass the whole batch. Where several footprints share the reference, the first one in the
+        file moves; the slot check looks at that one, and collisions name it by copy, uuid and position.
 
         The answer carries counts (placed_count, moved_count, rotation_kept_count) and every error;
         detail=true adds the lists placed, moved and rotation_kept, which a partial or error answer
@@ -1135,8 +1145,11 @@ def build(mcp: MCPServer) -> list[str]:
             layer = spec.get("layer") or "F.Cu"
             existing = board.get_footprint(ref)
             if existing is not None and ref in locked:
-                errors.append({"spec": spec, "code": "locked_footprint",
-                               "reason": f"{ref} is locked and was not moved; unlock it with lock_footprints (locked=false) first"})
+                n = placement_anchor.reference_count(source, ref)
+                errors.append({"spec": spec, "code": "locked_footprint", "reason": (
+                    f"{ref} is locked and was not moved; unlock it with lock_footprints (locked=false) first" if n == 1 else
+                    f"the first of {n} footprints with the reference {ref} is locked and was not moved; lock_footprints refuses "
+                    "a shared reference: unlock it in KiCad or give the footprints references of their own there")})
                 continue
             try:
                 if ref in flips:
@@ -1244,6 +1257,7 @@ def build(mcp: MCPServer) -> list[str]:
 
         The answer lists the first 20 footprints under moved with moved_count (and moved_truncated when more were
         moved); detail=true lists every one. locked_skipped is never cut.
+        A reference that several footprints share is refused (ambiguous_reference), nothing is moved.
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
@@ -1325,6 +1339,7 @@ def build(mcp: MCPServer) -> list[str]:
 
         The answer lists the first 20 footprints under moved with moved_count (and moved_truncated when more were
         moved); detail=true lists every one. locked_skipped is never cut.
+        A reference that several footprints share is refused (ambiguous_reference), nothing is moved.
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
@@ -1500,6 +1515,8 @@ def build(mcp: MCPServer) -> list[str]:
         whichever axis they're already predominantly separated on (inferred
         from their current positions, not re-specified) -- pack along the
         axis with greater spread among the given footprints' centers.
+
+        A reference that several footprints share is refused (ambiguous_reference), nothing is moved.
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
@@ -2148,7 +2165,7 @@ def build(mcp: MCPServer) -> list[str]:
                     if outline is not None and not placement_anchor.inside(b, outline.box)]
         problems += [f"{r} would overlap a slot of the outline" for r, b in new_boxes.items()
                      if outline is not None and any(placement_anchor.overlap(b, cut) for cut in outline.cutouts)]
-        problems += [f"courtyards of {c['between']} would overlap" for c in placement_anchor.collisions(new_boxes, [turned.get(p.reference, p) for p in parts])]
+        problems += [f"courtyards of {placement_anchor.pair_text(c)} would overlap" for c in placement_anchor.collisions(new_boxes, [turned.get(p.reference, p) for p in parts])]
         if problems:
             return {"status": "error", "code": "placer_result_illegal", "problems": problems, **base,
                     "reason": "the placer's poses fail this tool's own measurement (its own legality claim is not trusted): "
@@ -2471,7 +2488,7 @@ def build(mcp: MCPServer) -> list[str]:
     mcp.add_tool(
         place_footprints,
         name="place_footprints",
-        description=("Place or move a batch of footprints on a board in one call (add new ones with a library_id, move existing ones by reference; spec keys: reference, library_id, x, y, rotation, layer, side, value; side front or back flips an existing footprint that is on the other side as KiCad's own flip does, about its position and then to x, y: with rotation it ends at that angle, without at 180 minus its old one (the flipped list gives it), one already on that side is only moved, tracks and vias stay, a footprint with a token whose flip is not proven refuses the whole call as flip_unsupported, and the pads (position, rotation, side, net) are read back before the file is replaced, and a mismatch leaves the board untouched; all specs are checked first, and an unknown key, a reference, library_id or value that is no text, a reference named twice, or a layer (without side), library_id or value that differs from the existing footprint's own refuses the whole call by name, nothing written: this tool does not swap a footprint or change its value, and it adds a new one on F.Cu only (flip it with a second call); a locked footprint is refused per spec; a move of an existing footprint whose courtyard would overlap a slot or a rounded corner of the outline refuses the whole call as in_cutout, nothing written; a footprint that already overlaps a cut-out is refused for any move whose new courtyard still overlaps one; also refused: outline_arcs_unreadable, slots_unreadable, footprint_unmeasurable; an outer loop of lines and arcs, or a gr_poly, that is neither a plain rectangle nor a rectangle with quarter-circle corner arcs is refused for the whole call, nothing written (outline_arcs_unreadable when it has any arc, such as a bite, a notch or a corner built from several arcs; outline_not_rectangular when it is lines only or a gr_poly, such as an L shape); circles, stadiums and well-formed slots are not refused; any other Edge.Cuts problem (a stray or open item, a slot that touches the outline or another slot, a duplicate outer loop, an item the tool cannot read) is refused as slots_unreadable; a board with no Edge.Cuts at all is not checked). The answer carries counts (placed_count, moved_count, rotation_kept_count) and every error; the optional detail=true adds the lists placed, moved and rotation_kept, which a partial or error answer always carries. " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count (collisions_truncated when more); detail=true lists every one, and a partial answer always does." + " " + _FRAME_RULE + " " + write_layer.LOCK_SENTENCE),
+        description=("Place or move a batch of footprints on a board in one call (add new ones with a library_id, move existing ones by reference; spec keys: reference, library_id, x, y, rotation, layer, side, value; side front or back flips an existing footprint that is on the other side as KiCad's own flip does, about its position and then to x, y: with rotation it ends at that angle, without at 180 minus its old one (the flipped list gives it), one already on that side is only moved, tracks and vias stay, a footprint with a token whose flip is not proven refuses the whole call as flip_unsupported, and the pads (position, rotation, side, net) are read back before the file is replaced, and a mismatch leaves the board untouched; all specs are checked first, and an unknown key, a reference, library_id or value that is no text, a reference named twice, or a layer (without side), library_id or value that differs from the existing footprint's own refuses the whole call by name, nothing written: this tool does not swap a footprint or change its value, and it adds a new one on F.Cu only (flip it with a second call); a locked footprint is refused per spec; where several footprints share the reference, the first one in the file moves; a move of an existing footprint whose courtyard would overlap a slot or a rounded corner of the outline refuses the whole call as in_cutout, nothing written; a footprint that already overlaps a cut-out is refused for any move whose new courtyard still overlaps one; also refused: outline_arcs_unreadable, slots_unreadable, footprint_unmeasurable; an outer loop of lines and arcs, or a gr_poly, that is neither a plain rectangle nor a rectangle with quarter-circle corner arcs is refused for the whole call, nothing written (outline_arcs_unreadable when it has any arc, such as a bite, a notch or a corner built from several arcs; outline_not_rectangular when it is lines only or a gr_poly, such as an L shape); circles, stadiums and well-formed slots are not refused; any other Edge.Cuts problem (a stray or open item, a slot that touches the outline or another slot, a duplicate outer loop, an item the tool cannot read) is refused as slots_unreadable; a board with no Edge.Cuts at all is not checked). The answer carries counts (placed_count, moved_count, rotation_kept_count) and every error; the optional detail=true adds the lists placed, moved and rotation_kept, which a partial or error answer always carries. " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count (collisions_truncated when more); detail=true lists every one, and a partial answer always does." + " " + _FRAME_RULE + " " + write_layer.LOCK_SENTENCE),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
     mcp.add_tool(
@@ -2628,25 +2645,25 @@ def build(mcp: MCPServer) -> list[str]:
     mcp.add_tool(
         align_footprints,
         name="align_footprints",
-        description=("Align a batch of footprints' edges or centers (of the hull of courtyard and pads; a custom pad counts by its anchor and its primitives) along a shared X/Y coordinate; locked footprints stay (locked_skipped)." + " " + _RELATIVE_RULE + " " + _MOVED_RULE + " " + write_layer.LOCK_SENTENCE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count, every one with detail=true."),
+        description=("Align a batch of footprints' edges or centers (of the hull of courtyard and pads; a custom pad counts by its anchor and its primitives) along a shared X/Y coordinate; locked footprints stay (locked_skipped)." + _SHARED_RULE + " " + _RELATIVE_RULE + " " + _MOVED_RULE + " " + write_layer.LOCK_SENTENCE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count, every one with detail=true."),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
     mcp.add_tool(
         distribute_footprints,
         name="distribute_footprints",
-        description=("Evenly space a batch of footprints along an axis between the first and last given ref, by the centres of the hull of courtyard and pads (not the footprint origins; a custom pad counts by its anchor and its primitives); locked footprints stay (locked_skipped)." + " " + _RELATIVE_RULE + " " + _MOVED_RULE + " " + write_layer.LOCK_SENTENCE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count, every one with detail=true."),
+        description=("Evenly space a batch of footprints along an axis between the first and last given ref, by the centres of the hull of courtyard and pads (not the footprint origins; a custom pad counts by its anchor and its primitives); locked footprints stay (locked_skipped)." + _SHARED_RULE + " " + _RELATIVE_RULE + " " + _MOVED_RULE + " " + write_layer.LOCK_SENTENCE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count, every one with detail=true."),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
     mcp.add_tool(
         snap_footprints_to_grid,
         name="snap_footprints_to_grid",
-        description=("Snap a batch of footprints' positions to the nearest grid point in one call; locked footprints stay (locked_skipped)." + " " + _FRAME_RULE + " The grid is anchored at the outline corner, so snapped parts are not on the editor's absolute grid unless the corner is." + ' Optional anchor (default "outline", unchanged): anchor="absolute" snaps the page coordinate to a grid whose origin is the grid origin KiCad stores in the board (setup grid_origin, honoured; page (0, 0) when none); a malformed grid_origin or any other anchor value refuses and writes nothing. The result carries anchor and grid_anchor_mm.' + " " + _MOVED_RULE + " " + write_layer.LOCK_SENTENCE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count, every one with detail=true."),
+        description=("Snap a batch of footprints' positions to the nearest grid point in one call; locked footprints stay (locked_skipped); where several footprints share a reference, the first one in the file moves." + " " + _FRAME_RULE + " The grid is anchored at the outline corner, so snapped parts are not on the editor's absolute grid unless the corner is." + ' Optional anchor (default "outline", unchanged): anchor="absolute" snaps the page coordinate to a grid whose origin is the grid origin KiCad stores in the board (setup grid_origin, honoured; page (0, 0) when none); a malformed grid_origin or any other anchor value refuses and writes nothing. The result carries anchor and grid_anchor_mm.' + " " + _MOVED_RULE + " " + write_layer.LOCK_SENTENCE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count, every one with detail=true."),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
     mcp.add_tool(
         pack_footprints_densely,
         name="pack_footprints_densely",
-        description=("Tighten spacing between an aligned row/column of footprints toward the board's clearance between the hulls of courtyard and pads of each neighbouring pair: the largest net-class clearance of their pad nets, the board minimum and unconditioned custom clearance rules, with min_clearance_mm (default 0.2) as a floor only. pairs lists each pair's clearance_mm and source (netclass:<name>, board_minimum, caller_floor) and clearance_by_class_pair the limit per class pair; a pair a conditioned or layer .kicad_dru rule, or a two-item rule of another type than clearance (courtyard_clearance, physical_clearance, hole_clearance, creepage and the like), may change is checked=false with may_be_overridden_by and counted in not_checked_count, and unreadable board rules pack every pair at the floor, not checked; either makes the answer partial (refuses locked footprints; a custom pad counts by its anchor and its primitives here), then re-checked with the placement collision checker, which is not a verdict: only verify_board gives one. " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count (collisions_truncated when more); detail=true lists every one, and a partial answer always does." + " " + write_layer.LOCK_SENTENCE),
+        description=("Tighten spacing between an aligned row/column of footprints toward the board's clearance between the hulls of courtyard and pads of each neighbouring pair: the largest net-class clearance of their pad nets, the board minimum and unconditioned custom clearance rules, with min_clearance_mm (default 0.2) as a floor only. pairs lists each pair's clearance_mm and source (netclass:<name>, board_minimum, caller_floor) and clearance_by_class_pair the limit per class pair; a pair a conditioned or layer .kicad_dru rule, or a two-item rule of another type than clearance (courtyard_clearance, physical_clearance, hole_clearance, creepage and the like), may change is checked=false with may_be_overridden_by and counted in not_checked_count, and unreadable board rules pack every pair at the floor, not checked; either makes the answer partial (refuses locked footprints; a custom pad counts by its anchor and its primitives here), then re-checked with the placement collision checker, which is not a verdict: only verify_board gives one." + _SHARED_RULE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count (collisions_truncated when more); detail=true lists every one, and a partial answer always does." + " " + write_layer.LOCK_SENTENCE),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
     )
     mcp.add_tool(

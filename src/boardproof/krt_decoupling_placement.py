@@ -177,7 +177,7 @@ def propose_decoupling_placement(
     if "summary" not in after:
         return _error("parse_gap", f"the decoupling check could not read the placed copy: {after.get('reason')}", seed=seed)
     boxes = {p.reference: p.box for p in after_parts if p.reference in delta}
-    problems = [f"{c['between']} overlap" for c in placement_anchor.collisions(boxes, after_parts)]
+    problems = [f"{placement_anchor.pair_text(c)} overlap" for c in placement_anchor.collisions(boxes, after_parts)]
     if outline is not None and outline_problem is None:
         problems += [f"{r} lies outside the outline" for r, b in boxes.items() if not placement_anchor.inside(b, outline.box)]
     if problems:
