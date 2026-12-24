@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import os
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -132,6 +132,16 @@ def empty_kicad_config(request, monkeypatch, tmp_path_factory) -> Path | None:
     home = tmp_path_factory.mktemp("empty-kicad-config")
     monkeypatch.setenv("KICAD_CONFIG_HOME", str(home))
     return home
+
+
+@pytest.fixture(scope="module")
+def empty_kicad_config_module(tmp_path_factory) -> Iterator[Path]:
+    """``empty_kicad_config`` for a whole test file whose module fixtures run DRC or ERC themselves (issue 650).
+    Asked for by name in that file's ``pytestmark``; no test of such a file can keep the installed tables."""
+    home = tmp_path_factory.mktemp("empty-kicad-config")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("KICAD_CONFIG_HOME", str(home))
+        yield home
 
 
 @pytest.fixture

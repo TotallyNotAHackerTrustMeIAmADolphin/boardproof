@@ -10,22 +10,24 @@ from pathlib import Path
 import pytest
 
 NAME = "empty_kicad_config"
+MODULE_NAME = "empty_kicad_config_module"
 
 
 def test_a_test_that_does_not_ask_does_not_get_the_empty_configuration(request):
-    assert NAME not in request.fixturenames, f"{NAME} is set for the whole suite"
+    assert not {NAME, MODULE_NAME} & set(request.fixturenames), f"{NAME} is set for the whole suite"
     assert not Path(os.environ.get("KICAD_CONFIG_HOME", "")).name.startswith("empty-kicad-config")
 
 
 def test_only_the_fixture_in_conftest_touches_the_kicad_configuration():
     tree = ast.parse((Path(__file__).parent / "conftest.py").read_text(encoding="utf-8"))
-    fixture = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == NAME)
-    assert [ast.unparse(d) for d in fixture.decorator_list] == ["pytest.fixture"], f"{NAME} must not be autouse"
-    inside = set(ast.walk(fixture))
+    fixtures = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in (NAME, MODULE_NAME)}
+    assert {name: [ast.unparse(d) for d in n.decorator_list] for name, n in fixtures.items()} == {
+        NAME: ["pytest.fixture"], MODULE_NAME: ["pytest.fixture(scope='module')"]}, "neither may be autouse"
+    inside = {node for n in fixtures.values() for node in ast.walk(n)}
     docstrings = {n.value for n in ast.walk(tree) if isinstance(n, ast.Expr)}
     stray = [n.lineno for n in ast.walk(tree)
              if isinstance(n, ast.Constant) and isinstance(n.value, str) and n not in inside and n not in docstrings
-             and ("KICAD_CONFIG_HOME" in n.value or n.value == NAME)]
+             and ("KICAD_CONFIG_HOME" in n.value or n.value in (NAME, MODULE_NAME))]
     assert not stray, f"conftest.py lines {stray} set or request the empty configuration outside the fixture"
 
 
