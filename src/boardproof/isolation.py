@@ -212,7 +212,7 @@ class _Copper:
             self.pads.append(
                 {
                     "ring": _pad_area(pad, read, f"footprint {ref or '?'}"),
-                    "layers": self._expand(_names(pad, "layers")),
+                    "layers": {layer for layer in self.layers if read.may_be_on(layer)},
                     "reference": ref,
                     "number": read.number,
                 }

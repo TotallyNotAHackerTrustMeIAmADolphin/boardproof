@@ -74,22 +74,16 @@ def _polyline_dist(points: list[Point], box: tuple[float, float, float, float]) 
     return min(_seg_dist(points[i], points[i + 1], box) for i in range(len(points) - 1))
 
 
-def _pad_layers(names: tuple[str, ...], copper: list[str], what: str) -> set[str]:
-    """The pad's copper layers; a pad on non-copper layers only (mask, paste) has none, but an empty (layers) or a
-    copper layer the board does not have raises."""
-    if not names:
-        raise rg.RawGeometryError(f"{what} has an empty (layers)")
-    out: set[str] = set()
-    for name in names:
-        if name == "*.Cu":
-            out.update(copper)
-        elif name == "F&B.Cu":
-            out.update(("F.Cu", "B.Cu"))
-        elif name in copper:
-            out.add(name)
-        elif name.endswith(".Cu"):
-            raise rg.RawGeometryError(f"{what} is on copper layer {name!r}, which the board does not have")
-    return out
+def _pad_layers(pad: rg.PadGeometry, copper: list[str], what: str) -> set[str]:
+    """The pad's copper layers (``raw_geometry.pad_on_layer``: all of the board for a plated one). Another pad on non-copper
+    layers only (mask, paste) has none, but an empty (layers) or a copper layer the board does not have raises."""
+    if pad.kind != "thru_hole":
+        if not pad.layers:
+            raise rg.RawGeometryError(f"{what} has an empty (layers)")
+        for name in pad.layers:
+            if name.endswith(".Cu") and name not in ("*.Cu", "F&B.Cu") and name not in copper:
+                raise rg.RawGeometryError(f"{what} is on copper layer {name!r}, which the board does not have")
+    return {name for name in copper if pad.may_be_on(name)}
 
 
 def _via_layers(node: Any, copper: list[str]) -> set[str]:
@@ -150,7 +144,7 @@ def _items(root: Any) -> list[dict]:
             pad = rg.read_pad(node, (x, y), angle, what, rows)
             poly = rg.pad_ring(pad, what)
             row = {"kind": "pad", "net": rg.net_name(node, table), "reference": ref, "number": pad.number,
-                   "at": [round(v, 6) for v in pad.at_mm], "angle": pad.angle_deg, "layers": sorted(_pad_layers(pad.layers, copper, f"{what} pad {pad.number or '?'}"))}
+                   "at": [round(v, 6) for v in pad.at_mm], "angle": pad.angle_deg, "layers": sorted(_pad_layers(pad, copper, f"{what} pad {pad.number or '?'}"))}
             out.append({"layers": set(row["layers"]), "near": lambda b, poly=poly: 0.0 if _poly_touches(poly, b) else math.inf, "half": 0.0, "row": row})
     return out
 

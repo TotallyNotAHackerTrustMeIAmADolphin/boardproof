@@ -37,8 +37,7 @@ def _pins(lib_symbol: Any) -> set[str]:
 def _is_copper(pad: Any) -> bool:
     if len(pad.children) > 1 and pad.children[1].is_atom and str(pad.children[1].value) == "np_thru_hole":
         return False
-    layers = [str(c.value) for n in pad.find_children("layers") for c in n.children if c.is_atom]
-    return any(layer.endswith(".Cu") for layer in layers)
+    return raw_geometry.is_on_copper(pad)
 
 
 def compare(parts: list[tuple[str, Any]], board: Any) -> dict:

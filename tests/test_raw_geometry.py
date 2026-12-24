@@ -687,9 +687,11 @@ def _refused(pad, layer):
     ("smd", ("F.Cu", "F.Paste", "F.Mask"), {"F.Cu"}),  # StickHub D4/1 (delta review 1)
     ("smd", ("B.Cu", "B.Mask", "B.Paste"), {"B.Cu"}),
     ("thru_hole", ("*.Cu", "*.Mask"), set(BOARD_CU)),
-    ("thru_hole", ("F&B.Cu", "*.Mask"), {"F.Cu", "B.Cu"}),
+    ("connect", ("F&B.Cu", "*.Mask"), {"F.Cu", "B.Cu"}),
     ("connect", ("F.Cu", "In2.Cu"), {"F.Cu", "In2.Cu"}),
-], ids=["smd-front", "smd-back", "all-copper", "front-and-back", "named-inner"])
+    ("thru_hole", ("F&B.Cu", "*.Mask"), set(BOARD_CU)),  # a plated pad is on every copper layer (issue 617)
+    ("thru_hole", ("F.Mask",), set(BOARD_CU)),
+], ids=["smd-front", "smd-back", "all-copper", "front-and-back", "named-inner", "plated-front-and-back", "plated-mask-only"])
 def test_copper_on_answers_only_the_copper_layers_the_pad_is_on(kind, layers, on):
     pad = _one_pad(kind=kind, layers=layers)
     for layer in BOARD_CU:
@@ -727,7 +729,9 @@ def test_a_pad_layer_given_by_its_user_name_is_not_copper():
 
 @pytest.mark.parametrize("token", ["*In.Cu", "Inner1.Cu", "In3.Cu"])
 def test_a_pad_layer_the_reader_cannot_resolve_is_refused_naming_it(token):
-    pad = _one_pad(layers=("F.Cu", token))
+    plated = _one_pad(layers=("F.Cu", token))  # on every copper layer whatever its layers say (issue 617)
+    assert all(plated.copper_on(layer) == plated.copper[0] for layer in BOARD_CU)
+    pad = _one_pad(kind="smd", layers=("F.Cu", token))
     for layer in ("F.Cu", "In1.Cu"):  # even the layer it plainly names: its copper set is unknown
         message = _refused(pad, layer) or "answered"
         assert f"pad layer {token!r} is not resolved" in message, message

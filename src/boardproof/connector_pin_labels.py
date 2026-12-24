@@ -174,7 +174,7 @@ def _disagreements(ref: str, fps: list[Any], sch: dict, table: dict[int, str]) -
     for pad in _kids(fp, "pad"):
         number = str(pad.values[0]) if pad.values else ""
         net = raw_geometry.net_name(pad, table)
-        if not any(v.endswith(".Cu") for v in _item_layers(pad)):  # a paste or mask opening is no pad of its pin
+        if not raw_geometry.is_on_copper(pad):  # a paste or mask opening is no pad of its pin
             if net and net not in {want for want, _ in pins.get(number, [])}:
                 why.append(f"pad {number!r} without copper is on net {net!r}, which its pin is not")
             continue
@@ -313,7 +313,7 @@ def _side_view(root: Any, side: str, skip: set[str]) -> dict:
     for index, (fp, node) in enumerate(zip(raw_geometry.read_footprints(root), _footprints(root), strict=True)):
         for pad, pad_node in zip(fp.pads, _kids(node, "pad"), strict=True):
             on = set(pad.layers)
-            on_copper = bool(on & {copper, "*.Cu", "F&B.Cu"})
+            on_copper = pad.may_be_on(copper)
             if on_copper or on & masks or pad.kind in ("thru_hole", "np_thru_hole"):
                 pads.append(((index, pad.number if on_copper else ""), Polygon(raw_geometry.pad_ring(pad, f"footprint {fp.reference or '?'}"))))
                 items.append(pads[-1][1].buffer(_mask_margin(pad_node, node, setup), join_style="mitre"))

@@ -76,7 +76,9 @@ def _item_index(pcb: Path) -> dict[str, Any]:
     index: dict[str, Any] = {}
     for fp in raw_geometry.read_footprints(root):
         for pad in fp.pads:
-            entry = {"kind": "pad", "owner": fp.reference, "layers": list(pad.layers), "position_mm": list(pad.at_mm)}
+            # KiCad has a plated pad on every copper layer, whatever its layers say (raw_geometry.pad_on_layer)
+            layers = ["*.Cu"] if pad.kind == "thru_hole" else list(pad.layers)
+            entry = {"kind": "pad", "owner": fp.reference, "layers": layers, "position_mm": list(pad.at_mm)}
             if pad.uuid:
                 index[_as_one(pad.uuid)] = entry
             # a pad stored without a uuid gets a fresh one from KiCad on load: match it by its raw centre

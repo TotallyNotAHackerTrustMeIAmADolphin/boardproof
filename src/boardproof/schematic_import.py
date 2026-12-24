@@ -1370,9 +1370,8 @@ def _plan_board(
 
 
 def _copper_pad(pad: Any) -> bool:
-    layers = pad.find("layers")
     kind = str(pad.values[1]) if len(pad.values) > 1 else ""
-    return kind != "np_thru_hole" and layers is not None and any(str(v).endswith(".Cu") for v in layers.values)
+    return kind != "np_thru_hole" and raw_geometry.is_on_copper(pad)
 
 
 def _swap_plan(
@@ -2047,9 +2046,7 @@ def _pin_data(netlist: Any) -> dict[tuple[str, str], tuple[str, str]]:
 def _pad_pin_values(pad: Any, values: tuple[str, str]) -> tuple[str, str]:
     """KiCad 10.0 ``updateComponentPadConnections`` clears the pin function of a pad on no copper
     layer (``if( !net.IsValid() || !pad->IsOnCopperLayer() )``); its pin type stays."""
-    layers = pad.find("layers")
-    on_copper = layers is not None and any(str(v).endswith(".Cu") for v in layers.values)
-    return values if on_copper else ("", values[1])
+    return values if raw_geometry.is_on_copper(pad) else ("", values[1])
 
 
 def _set_pin_data(root: Any, netlist: Any) -> None:

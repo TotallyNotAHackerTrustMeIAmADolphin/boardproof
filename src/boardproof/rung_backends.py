@@ -1062,10 +1062,10 @@ def _neck_pads(root: Any, copper: list[str]) -> list[_NeckPad]:
         flipped = layer is None or not layer.values or str(layer.values[0]) != "F.Cu"
         ref = pour_step._footprint_reference(fp)
         for pad in fp.find_all("pad"):
-            on: set[str] = set()
-            layers_node = pad.find("layers")
-            for token in layers_node.values if layers_node is not None else []:
-                on.update(krt_tools._expand_layer_token(str(token), copper))
+            try:
+                on = raw_geometry.node_copper_layers(pad, copper)
+            except raw_geometry.RawGeometryError as exc:
+                raise UnderWidthCheckError(f"pad {pad.values[0] if pad.values else ''} of {ref}: {exc}") from exc
             if not on or _npth_without_copper(pad):
                 continue  # paste, mask or hole only: no copper
             at = pad.find("at")
