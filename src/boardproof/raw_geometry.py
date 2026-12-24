@@ -60,6 +60,7 @@ class PadCopper:
     extent_mm: Point | None = None  # None: not measured, ``unmeasured`` says why
     offset_mm: Point = (0.0, 0.0)  # this layer's own offset from the pad's (at), turned with the pad
     unmeasured: str = "a shape that was not read"
+    chamfered: bool = False  # it has a (chamfer ...) or (chamfer_ratio ...): KiCad can draw a chamfered rect, whatever the shape
 
     def box(self, what: str) -> tuple[float, float, float, float]:
         """The box of ``extent_mm`` round the copper centre. Raises, naming ``what``, for copper not proven measured."""
@@ -368,6 +369,19 @@ def _arc_points(node: Any, what: str) -> list[tuple[float, float]]:
     return arc_extent(start, mid, end) or [start, mid, end]
 
 
+def half_stroke(prim: Any) -> float:
+    """Half the line width KiCad draws a custom-pad primitive with: its ``(width)`` or ``(stroke (width))``, and the
+    default width when that is zero or absent and the primitive is not filled."""
+    width_node, stroke, fill = _one(prim, "width"), _one(prim, "stroke"), _one(prim, "fill")
+    if width_node is not None and stroke is not None:
+        raise RawGeometryError(f"both a width and a stroke in its {prim.name}")
+    holder = width_node if stroke is None else _one(stroke, "width")
+    width = num(holder.values[0], "(width)") if holder is not None and holder.values else 0.0
+    closed = prim.name in ("gr_rect", "gr_circle", "gr_poly")
+    filled = closed and (fill is None or fill.get_string(0) in ("yes", "solid"))
+    return abs(width) / 2 + (_DEFAULT_STROKE_MM / 2 if width < 1e-6 and not filled else 0.0)
+
+
 def primitive_box(prim: Any) -> tuple[float, float, float, float]:
     """The pad-local box of one custom-pad primitive with its line width as KiCad draws it, never smaller than the
     copper (issues 543 and 570; checked against the outlines of ``pcbnew``). The box of a ``gr_curve`` is the one of
@@ -378,10 +392,6 @@ def primitive_box(prim: Any) -> tuple[float, float, float, float]:
     _only(prim, _PRIMITIVE_TOKENS | {"radius"} if prim.name == "gr_rect" else _PRIMITIVE_TOKENS, prim.name)
     parts = {name: _one(prim, name) for name in _PRIMITIVE_TOKENS}
     at = {name: _pair(parts[name], name) for name in ("start", "end", "center", "mid") if parts[name] is not None}
-    if parts["width"] is not None and parts["stroke"] is not None:
-        raise RawGeometryError(f"both a width and a stroke in its {prim.name}")
-    holder = parts["width"] if parts["stroke"] is None else _one(parts["stroke"], "width")
-    width = num(holder.values[0], "(width)") if holder is not None and holder.values else 0.0
     needs = {"gr_line": ("start", "end"), "gr_rect": ("start", "end"), "gr_circle": ("center", "end")}.get(prim.name, ())
     if missing := [name for name in needs if name not in at]:
         raise RawGeometryError(f"a {prim.name} without ({missing[0]})")
@@ -403,9 +413,7 @@ def primitive_box(prim: Any) -> tuple[float, float, float, float]:
                 raise RawGeometryError(f"a point token {part.name} in its {prim.name}")
         if not points:
             raise RawGeometryError(f"a {prim.name} without points")
-    closed = prim.name in ("gr_rect", "gr_circle", "gr_poly")
-    filled = closed and (parts["fill"] is None or parts["fill"].get_string(0) in ("yes", "solid"))
-    half = abs(width) / 2 + (_DEFAULT_STROKE_MM / 2 if width < 1e-6 and not filled else 0.0)
+    half = half_stroke(prim)
     return (min(p[0] for p in points) - half, min(p[1] for p in points) - half,
             max(p[0] for p in points) + half, max(p[1] for p in points) + half)  # fmt: skip
 
@@ -430,7 +438,7 @@ def _custom_boxes(pad: Any) -> list[tuple[float, float, float, float]]:
     """The box of a custom pad's anchor, then one for each primitive, before the pad's turn and drill offset."""
     w, h = (abs(v) for v in _pair(_one(pad, "size"), "size"))
     if custom_anchor(pad) == "circle":
-        h = w
+        h = max(w, h) if has_chamfer(pad) else w
     primitives = _one(pad, "primitives")
     return [(-w / 2, -h / 2, w / 2, h / 2)] + [
         primitive_box(c) for c in (primitives.children if primitives is not None else []) if not c.is_atom]
@@ -467,6 +475,77 @@ def copper_boxes(pad: PadGeometry) -> list[tuple[float, float, float, float]]:
     return [pad.copper[0].box(f"pad {pad.number or '?'}")] + ([pad.custom_box] if pad.custom_box else [])
 
 
+def layer_boxes(pad: PadGeometry, owner: str = "") -> list[tuple[float, float, float, float]]:
+    """The boxes that together hold the pad's copper on every layer, in its own frame round its ``(at)``: each layer at
+    its own offset, the front with a custom pad's primitives. Raises for a layer that is not proven measured, naming
+    ``owner`` (the footprint) and the pad."""
+    out = []
+    for copper in pad.copper:
+        ox, oy = copper.offset_mm
+        own = [copper.box(f"{owner} pad {pad.number or '?'} on {copper.layer}".lstrip())]
+        own += [pad.custom_box] if copper is pad.copper[0] and pad.custom_box else []
+        out += [(x0 + ox, y0 + oy, x1 + ox, y1 + oy) for x0, y0, x1, y1 in own]
+    return out
+
+
+def pad_ring(pad: PadGeometry, owner: str = "") -> list[Point]:
+    """The corners, on the page, of the turned rectangle that holds the pad's copper on every layer (``layer_boxes``)."""
+    x0, y0, x1, y1 = _hull(layer_boxes(pad, owner))
+    return [place(pad.at_mm, pad.angle_deg, p) for p in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+
+
+def front_centre(pad: PadGeometry) -> Point:
+    """The page point the front copper is centred on: ``(at)`` plus the drill offset."""
+    return place(pad.at_mm, pad.angle_deg, pad.offset_mm)
+
+
+def pad_reach(pad: PadGeometry) -> float:
+    """The radius round ``front_centre`` that holds the pad's copper on every layer; ``inf`` when a layer is not
+    measured, so that no distance proves a point clear of it."""
+    ox, oy = pad.offset_mm
+    try:
+        return max(math.hypot(x - ox, y - oy) for x0, y0, x1, y1 in layer_boxes(pad) for x in (x0, x1) for y in (y0, y1))
+    except RawGeometryError:
+        return math.inf
+
+
+def pad_outline(pad: PadGeometry, copper: PadCopper) -> tuple[Point, float, float, float] | None:
+    """The exact outline of one copper entry (``copper_on``) as ``(centre, half width, half height, radius)``: the
+    rectangle of these half sizes round the page point ``centre``, turned with the pad and grown by ``radius``. None
+    (not proven) for a custom pad, a trapezoid, a chamfered pad, an unknown shape and a padstack layer's roundrect,
+    whose ratio is not read."""
+    if copper.extent_mm is None or copper.chamfered or (pad.chamfered and copper.layer == "F.Cu"):
+        return None
+    w, h = copper.extent_mm
+    if copper.shape == "rect":
+        r = 0.0
+    elif copper.shape in ("circle", "oval"):
+        r = min(w, h) / 2
+    elif copper.shape == "roundrect" and copper.layer == "F.Cu":
+        r = min(max(pad.rratio, 0.0), 0.5) * min(w, h)
+    else:
+        return None
+    return place(pad.at_mm, pad.angle_deg, copper.offset_mm), w / 2 - r, h / 2 - r, r
+
+
+def outline_gap(pad: PadGeometry, outline: tuple[Point, float, float, float], point: Point) -> float:
+    """The distance from ``point`` (page) to a ``pad_outline``, 0 or below inside it."""
+    centre, hx, hy, r = outline
+    x, y = pad_local(pad, centre, point)
+    return math.hypot(max(abs(x) - hx, 0.0), max(abs(y) - hy, 0.0)) - r
+
+
+def pad_local(pad: PadGeometry, centre: Point, point: Point) -> Point:
+    """``point`` (page) in the pad's own frame round the page point ``centre``: the inverse of ``place``'s rotation."""
+    cos, sin = angle_cos_sin(pad.angle_deg)
+    dx, dy = point[0] - centre[0], point[1] - centre[1]
+    return dx * cos - dy * sin, dx * sin + dy * cos
+
+
+def has_chamfer(node: Any) -> bool:
+    return any(not c.is_atom and c.name in ("chamfer", "chamfer_ratio") for c in node.children)
+
+
 def refuse_repeats(node: Any) -> None:
     """Refuse a pad or padstack layer that states a geometry token twice: KiCad 10.0.9 takes the last one, the
     readers here the first."""
@@ -482,8 +561,8 @@ def _extent(node: Any, shape: str, size: Point) -> Point:
     w, h = abs(size[0]), abs(size[1])
     if shape in ("rect", "oval", "roundrect"):
         return w, h
-    if shape == "circle":
-        return w, w
+    if shape == "circle":  # with a chamfer token KiCad draws the circle or a rectangle of the size: hold both
+        return w, max(w, h) if has_chamfer(node) else w
     if shape == "custom":  # a round anchor has the diameter size x; never smaller than the size
         return w, max(w, h) if custom_anchor(node) == "circle" else h
     if shape == "trapezoid":
@@ -495,7 +574,7 @@ def _extent(node: Any, shape: str, size: Point) -> Point:
 
 def _copper(node: Any, layer: str, shape: str, size: Point, offset: Point) -> PadCopper:
     try:
-        return PadCopper(layer, shape, size, _extent(node, shape, size), offset)
+        return PadCopper(layer, shape, size, _extent(node, shape, size), offset, chamfered=has_chamfer(node))
     except RawGeometryError as exc:
         return PadCopper(layer, shape, size, None, offset, str(exc))
 
@@ -551,7 +630,7 @@ def _pad(pad: Any, fp_at: Point, fp_angle: float, owner: str,
         keep_end_layers=_yes_no(pad, "keep_end_layers", what),
         zone_layer_connections=_strings(pad, "zone_layer_connections"),
         rratio=_rratio(pad, what),
-        chamfered=any(not c.is_atom and c.name in ("chamfer", "chamfer_ratio") for c in pad.children),
+        chamfered=has_chamfer(pad),
         offset_mm=offset,
         carries_copper=atoms[1:2] != ["np_thru_hole"] or npth_ring(
             shape, front.size_mm[0] / 2, front.size_mm[1] / 2, drill := pad.find("drill"),
@@ -599,41 +678,20 @@ def _drill_offset(pad: Any, what: str) -> Point:
 def pad_covers(pad: PadGeometry, layer: str, point: Point) -> bool | None:
     """Whether ``point`` (page frame) on copper ``layer`` lies on the pad's copper, edge included.
 
-    False when the pad's ``(layers ...)`` does not put it on ``layer`` or the point is outside even the pad's
-    bounding circle; True or False from the exact outline of a circle, oval, rect or roundrect (its rratio), turned
-    by the pad's board-absolute angle about its copper centre (``(at)`` plus the drill offset). None (not proven)
-    for any other shape (custom, trapezoid, a chamfered rect), a padstack roundrect (its per-layer ratio is not
-    read), and every case ``copper_on`` refuses (an np_thru_hole pad with no copper or a padstack, remove_unused_layers, an unresolved layer)."""
-    cos, sin = angle_cos_sin(pad.angle_deg)
-    cx, cy = place(pad.at_mm, pad.angle_deg, pad.offset_mm)
-    dx, dy = point[0] - cx, point[1] - cy
-    lx, ly = dx * cos - dy * sin, dx * sin + dy * cos  # the inverse of place's rotation
-    box = pad.custom_box or (0.0, 0.0, 0.0, 0.0)
-    reach = max([math.hypot(*c.size_mm) / 2 for c in pad.copper]
-                + [math.hypot(box[i], box[j]) for i in (0, 2) for j in (1, 3)])
-    if math.hypot(lx, ly) > reach + _EDGE_EPS_MM:
+    False when the pad's ``(layers ...)`` does not put it on ``layer`` or the point is outside even the circle that
+    holds the pad's copper on every layer (``pad_reach``); True or False from the exact outline of a circle, oval, rect
+    or roundrect (``pad_outline``) at the layer's own offset. None (not proven) for any other shape (custom, trapezoid,
+    chamfered), a padstack roundrect, copper that is not measured, and every case ``copper_on`` refuses (an np_thru_hole
+    pad with no copper or a padstack, remove_unused_layers, an unresolved layer)."""
+    if math.dist(point, front_centre(pad)) > pad_reach(pad) + _EDGE_EPS_MM:
         return False
     try:
         if layer not in pad._on_copper("pad"):
             return False
-        copper = pad.copper_on(layer)
+        outline = pad_outline(pad, pad.copper_on(layer))
     except RawGeometryError:
         return None
-    w, h = copper.size_mm
-    if copper.shape == "circle":
-        return math.hypot(lx, ly) <= w / 2 + _EDGE_EPS_MM
-    if pad.chamfered and copper.shape == "roundrect":
-        return None
-    if copper.shape == "rect":
-        r = 0.0
-    elif copper.shape == "oval":
-        r = min(w, h) / 2
-    elif copper.shape == "roundrect" and copper.layer == "F.Cu":
-        r = min(max(pad.rratio, 0.0), 0.5) * min(w, h)
-    else:
-        return None
-    ex, ey = max(abs(lx) - (w / 2 - r), 0.0), max(abs(ly) - (h / 2 - r), 0.0)
-    return math.hypot(ex, ey) <= r + _EDGE_EPS_MM
+    return None if outline is None else outline_gap(pad, outline, point) <= _EDGE_EPS_MM
 
 
 _EDGE_EPS_MM = 1e-6

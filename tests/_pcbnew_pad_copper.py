@@ -41,7 +41,8 @@ def main(library, out):
         for back in (False, True):
             fp = pcbnew.FootprintLoad(library, file.stem)
             board.Add(fp)
-            fp.SetPosition(pcbnew.VECTOR2I(20_000_000 * (index + 1), 60_000_000 if back else 20_000_000))
+            row, column = divmod(index, 50)  # KiCad's coordinates end at 2147 mm
+            fp.SetPosition(pcbnew.VECTOR2I(20_000_000 * (column + 1), (60_000_000 if back else 20_000_000) + 80_000_000 * row))
             if back:
                 fp.Flip(fp.GetPosition(), pcbnew.FLIP_DIRECTION_TOP_BOTTOM)
             fp.SetOrientationDegrees(30)

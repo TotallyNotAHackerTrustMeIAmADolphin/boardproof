@@ -36,7 +36,7 @@ from typing import Any
 from boardproof import silk_minimums, write_layer
 from boardproof.manufacturing_profiles.models import UnknownManufacturerError, UnsupportedConfigurationError
 from boardproof.manufacturing_profiles.registry import get_design_rules, list_manufacturer_ids
-from boardproof.raw_geometry import RawGeometryError, custom_pad_box, npth_ring, refuse_repeats
+from boardproof.raw_geometry import RawGeometryError, custom_pad_box, has_chamfer, npth_ring, refuse_repeats
 
 _EPS = 1e-6
 _CHORD_TOL = 0.0005
@@ -116,6 +116,7 @@ class _Pad:
             self.cx += ox * self.cos - oy * self.sin
             self.cy += ox * self.sin + oy * self.cos
         self.poly: list[Pt] | None = None
+        chamfered = has_chamfer(pad)
         layers = pad.find("layers")
         self.layers = [str(v) for v in layers.values] if layers is not None else []
         self.approximate: str | None = None
@@ -137,7 +138,14 @@ class _Pad:
                 self.a, self.b = max(-x0, x1), max(-y0, y1)
                 self.approximate = "custom pad measured by the bounding box of its anchor and primitives"
 
-        if any(not c.is_atom and c.name in ("chamfer", "chamfer_ratio") for c in pad.children) and self.approximate is None:
+        if chamfered and self.shape in ("circle", "oval", "trapezoid"):
+            # KiCad draws that shape or a chamfered rectangle of the size: the rectangle that holds both
+            if self.poly is not None:
+                self.a, self.b = max([self.a, *(abs(p[0]) for p in self.poly)]), max([self.b, *(abs(p[1]) for p in self.poly)])
+            elif self.shape == "circle":
+                self.b = max(self.a, self.b)
+            self.shape, self.poly = "rect", None
+        if chamfered and self.approximate is None:
             self.approximate = "chamfered corners measured as square or rounded: the gap may be smaller than the real one"
 
     def on_side(self, silk_layer: str) -> bool:

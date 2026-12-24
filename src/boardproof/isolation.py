@@ -123,6 +123,22 @@ def _existing_keepouts(root: Any) -> list[dict]:
     return out
 
 
+def _pad_area(node: Any, pad: raw_geometry.PadGeometry, owner: str) -> list[tuple[float, float]]:
+    """The turned rectangle that holds the pad's copper on every layer; where its hole leaves that, the hull of both."""
+    from shapely.geometry import Polygon
+
+    from boardproof.copper_width import _pad_hole
+
+    ring = raw_geometry.pad_ring(pad, owner)
+    try:
+        hole, copper = _pad_hole(node, pad), Polygon(ring)
+    except raw_geometry.RawGeometryError as exc:
+        raise raw_geometry.RawGeometryError(f"{owner} pad {pad.number or '?'}: {exc}") from exc
+    if hole is None or hole.is_empty or copper.buffer(1e-6).covers(hole):
+        return ring
+    return [(x, y) for x, y in list(copper.union(hole).convex_hull.exterior.coords)[:-1]]
+
+
 class _Copper:
     """The existing items a slot or keepout can hit, read once per board from raw tokens."""
 
@@ -187,24 +203,18 @@ class _Copper:
 
     def _footprint(self, fp: Any) -> None:
         ref = board_outline._fp_reference(fp)
-        to_abs = board_outline._fp_transform(fp)
+        x, y, angle = raw_geometry.at_of(fp, f"footprint {ref or '?'}")
         side = board_outline._layer(fp) or "F.Cu"
         for pad in fp.children:
             if pad.is_atom or pad.name != "pad":
                 continue
-            local, size = board_outline._xy(pad, "at"), pad.find("size")
-            if local is None or size is None or not size.values:
-                continue
-            w, h = (float(v) for v in size.values[:2])
-            half = math.hypot(w, h) / 2  # the circle round the pad: a square that holds it turned by any angle
-            cx, cy = to_abs(*local)
-            number = str(pad.values[0]) if pad.values else ""
+            read = raw_geometry.read_pad(pad, (x, y), angle, f"footprint {ref or '?'}", None)
             self.pads.append(
                 {
-                    "ring": edge_loops.box_ring((cx - half, cy - half, cx + half, cy + half)),
+                    "ring": _pad_area(pad, read, f"footprint {ref or '?'}"),
                     "layers": self._expand(_names(pad, "layers")),
                     "reference": ref,
-                    "number": number,
+                    "number": read.number,
                 }
             )
         box = board_outline._courtyard_box(fp)
@@ -487,7 +497,10 @@ def _plan(
     except Exception as exc:  # noqa: BLE001
         return None, {"status": "incomplete", "reason": f"failed to parse board: {exc}", "revision_token": None}
 
-    copper = _Copper(root)
+    try:
+        copper = _Copper(root)
+    except raw_geometry.RawGeometryError as exc:
+        return None, {"status": "incomplete", "reason": f"the board's copper cannot be measured: {exc}", "revision_token": None}
     existing_keepouts = _existing_keepouts(root)
     outline = edge_loops.classify(root)
     existing_slots = [{"id": s.id, "kinds": list(s.kinds), "box": [_r(v) for v in s.box]} for s in outline.slots]

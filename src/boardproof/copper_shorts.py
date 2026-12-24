@@ -21,7 +21,7 @@ from typing import Any
 
 from boardproof import output_detail, raw_geometry, write_layer
 from boardproof.edge_loops import point_segment_distance, shape_distance
-from boardproof.track_jogs import _box, _clearance_reader, _error, _fmt, _Grid, _pad_distance, _pad_reach, _pt
+from boardproof.track_jogs import _box, _clearance_reader, _error, _fmt, _Grid, _pad_distance, _pt
 
 SEARCH_MARGIN_MM = 1.0  # copper farther apart than this is not measured
 ARC_SAGITTA_MM = 1e-4  # an arc is measured as chords; the chord error is at most this
@@ -157,7 +157,7 @@ def find_copper_shorts(pcb_path: str | Path, nets: list[str] | None = None, deta
     for k, (_kind, _net, _layers, pts, half, _d) in enumerate(movers):
         grid.add(_box(pts, half), ("m", k))
     for k, (_net, _label, pad) in enumerate(pads):
-        grid.add(_box([raw_geometry.place(pad.at_mm, pad.angle_deg, pad.offset_mm)], _pad_reach(pad)), ("p", k))
+        grid.add(_box([raw_geometry.front_centre(pad)], raw_geometry.pad_reach(pad)), ("p", k))
 
     # KiCad 10 writes no net table: a net that has only pads is named on its pads alone
     declared = (set(table.values()) | {m[1] for m in movers} | {p[0] for p in pads}) - {""}

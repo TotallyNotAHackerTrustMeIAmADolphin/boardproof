@@ -148,7 +148,7 @@ FOUR = ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]
 def _pad(layer: str, shape: str = "rect", size=(1.0, 1.0), at=(0.0, 0.0), **kw) -> raw_geometry.PadGeometry:
     return raw_geometry.PadGeometry(
         number="1", uuid="p", kind="smd", shape=shape, at_mm=at, local_mm=(0.0, 0.0), angle_deg=0.0,
-        local_angle_deg=0.0, size_mm=size, copper=(raw_geometry.PadCopper(layer, shape, size),), layers=(layer,),
+        local_angle_deg=0.0, size_mm=size, copper=(raw_geometry.PadCopper(layer, shape, size, size),), layers=(layer,),
         board_copper=tuple((n, "") for n in FOUR), **kw,
     )
 

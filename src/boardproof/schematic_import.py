@@ -926,7 +926,7 @@ def _islands(full: Any, items: list[tuple[Any, str]], pads: list[Any]) -> list[s
         import math
 
         copper = pad.copper_on(lay)
-        w, h = copper.size_mm
+        w, h = copper.extent_mm or (0.0, 0.0)
         if copper.shape == "rect":
             local = [(-w / 2, -h / 2), (w / 2, -h / 2), (w / 2, h / 2), (-w / 2, h / 2)]
         elif copper.shape in ("circle", "oval", "roundrect"):
@@ -983,7 +983,10 @@ def _islands(full: Any, items: list[tuple[Any, str]], pads: list[Any]) -> list[s
                 if any(lay in lays and poly.covers(SPoint(p)) for p, lays in plist):
                     parent[find(i)] = find(j)
             for pad in pads:
-                centre = raw_geometry.place(pad.at_mm, pad.angle_deg, pad.offset_mm)
+                try:
+                    centre = raw_geometry.place(pad.at_mm, pad.angle_deg, pad.copper_on(lay).offset_mm)
+                except raw_geometry.RawGeometryError:
+                    continue  # no copper there, or not known
                 if raw_geometry.pad_covers(pad, lay, centre) is True and poly.intersects(pad_area(pad, lay, centre)):
                     anchored.add(i)
     roots = {find(i) for i in anchored}
@@ -1471,41 +1474,24 @@ _TOUCH_EPS = 1e-6
 
 def _pad_gap(pad: Any, layer: str, point: tuple[float, float]) -> float | None:
     """Distance from ``point`` (page mm) to the pad's copper on ``layer`` (<= 0 inside), ``inf`` when the pad is not
-    on that layer, None when the shape is not measured. The outline math of ``raw_geometry.pad_covers``."""
+    on that layer, None when the outline is not proven (``raw_geometry.pad_outline``)."""
     try:
         if layer not in pad._on_copper("pad"):
             return math.inf
-        copper = pad.copper_on(layer)
+        outline = raw_geometry.pad_outline(pad, pad.copper_on(layer))
     except RawGeometryError:
         return None
-    cos, sin = raw_geometry.angle_cos_sin(pad.angle_deg)
-    cx, cy = raw_geometry.place(pad.at_mm, pad.angle_deg, pad.offset_mm)
-    dx, dy = point[0] - cx, point[1] - cy
-    lx, ly = dx * cos - dy * sin, dx * sin + dy * cos
-    w, h = copper.size_mm
-    if copper.shape == "circle":
-        return math.hypot(lx, ly) - w / 2
-    if copper.shape == "rect" and not pad.chamfered:
-        r = 0.0
-    elif copper.shape == "oval":
-        r = min(w, h) / 2
-    elif copper.shape == "roundrect" and copper.layer == "F.Cu" and not pad.chamfered:
-        r = min(max(pad.rratio, 0.0), 0.5) * min(w, h)
-    else:
-        return None
-    return math.hypot(max(abs(lx) - (w / 2 - r), 0.0), max(abs(ly) - (h / 2 - r), 0.0)) - r
+    return None if outline is None else raw_geometry.outline_gap(pad, outline, point)
 
 
 def _segment_gap(pad: Any, layer: str, a: tuple[float, float], b: tuple[float, float]) -> float | None:
     """The least ``_pad_gap`` along the segment a-b. The gap of a convex outline is convex along a line,
     so a ternary search finds its minimum."""
-    cx, cy = raw_geometry.place(pad.at_mm, pad.angle_deg, pad.offset_mm)
-    box = pad.custom_box or (0.0, 0.0, 0.0, 0.0)  # a custom pad reaches as far as its primitives
-    reach = max([math.hypot(*c.size_mm) / 2 for c in pad.copper] + [math.hypot(box[i], box[j]) for i in (0, 2) for j in (1, 3)])
+    cx, cy = raw_geometry.front_centre(pad)
     vx, vy = b[0] - a[0], b[1] - a[1]
     t0 = 0.0 if vx == vy == 0 else min(max(((cx - a[0]) * vx + (cy - a[1]) * vy) / (vx * vx + vy * vy), 0.0), 1.0)
-    if math.hypot(a[0] + t0 * vx - cx, a[1] + t0 * vy - cy) > reach:
-        return math.inf  # outside even the pad's bounding circle
+    if math.hypot(a[0] + t0 * vx - cx, a[1] + t0 * vy - cy) > raw_geometry.pad_reach(pad):
+        return math.inf  # outside even the circle that holds the pad's copper
 
     def gap(t: float) -> float | None:
         return _pad_gap(pad, layer, (a[0] + t * vx, a[1] + t * vy))

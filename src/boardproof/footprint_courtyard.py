@@ -86,10 +86,10 @@ def _copper_box(pad: Any, rotation: float) -> tuple[float, float, float, float]:
     boxes = []
     if shape == "circle" or (shape == "custom" and anchor == "circle"):  # KiCad draws the diameter size x
         boxes.append((centre[0] - w / 2, centre[1] - w / 2, centre[0] + w / 2, centre[1] + w / 2))
-        corners = []
+        corners = corners if raw_geometry.has_chamfer(pad) else []  # KiCad can then draw a rectangle of the size
     elif shape == "trapezoid" and delta is not None and _pair(delta, "rect_delta") != (0.0, 0.0):
         try:
-            corners = footprint_silk._trapezoid(pad, w / 2, h / 2, atoms[0])
+            corners = footprint_silk._trapezoid(pad, w / 2, h / 2, atoms[0]) + (corners if raw_geometry.has_chamfer(pad) else [])
         except footprint_silk.SilkError as exc:
             raise RawGeometryError(str(exc)) from exc
     if shape == "custom" and primitives is not None:

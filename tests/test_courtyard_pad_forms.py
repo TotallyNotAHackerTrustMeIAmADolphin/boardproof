@@ -125,8 +125,17 @@ MEASURED = {
     "polygon_arc_ends_one_nanometre_apart": _custom("rect", (0.1, 0.1), _poly((0, 0), _arc((0, 0), (2, 1), (0.000001, 0)), (0.5, 0.5))),
     "curve": _custom("rect", (0.1, 0.1), ["gr_curve", _pts((0, 0), (3, 0), (3, 3), (0, 3)), ["width", 0.2]]),
 }  # fmt: skip
+# A chamfer token can make KiCad draw a chamfered rectangle of the size, or leave the shape as it is
+_CHAMFERS = {"ratio": [["chamfer_ratio", 0.2]], "corner": [["chamfer", "top_left"]], "both": [["chamfer_ratio", 0.2], ["chamfer", "top_left"]],
+             "ratio_zero": [["chamfer_ratio", 0]], "ratio_negative": [["chamfer_ratio", -0.2]], "no_corner": [["chamfer"]]}
+CHAMFERED = {f"{shape}_{k}": pad(tokens) for k, tokens in _CHAMFERS.items() for shape, pad in {
+    "wide_circle_chamfer": lambda c: _pad("circle", (2, 1), *c), "tall_circle_chamfer": lambda c: _pad("circle", (1, 2), *c),
+    "oval_chamfer": lambda c: _pad("oval", (1, 2), *c), "trapezoid_chamfer": lambda c: _pad("trapezoid", (1, 1), ["rect_delta", 0, 0.9], *c),
+    "round_anchor_chamfer": lambda c: _custom("circle", (1, 0.4), SMALL, extra=c), "tall_anchor_chamfer": lambda c: _custom("circle", (0.4, 1), SMALL, extra=c),
+}.items()}  # fmt: skip
+MEASURED |= CHAMFERED
 # the forms whose box is exact when the pad is not turned
-EXACT = [k for k in MEASURED if k != "curve" and k != "polygon_two_arcs"]
+EXACT = [k for k in MEASURED if k != "curve" and k != "polygon_two_arcs" and k not in CHAMFERED]
 
 FIB = ["padstack", ["mode", "front_inner_back"], ["layer", "'Inner", ["shape", "circle"], ["size", 1, 1]],
        ["layer", "'B.Cu", ["shape", "rect"], ["size", 4, 1]]]  # fmt: skip

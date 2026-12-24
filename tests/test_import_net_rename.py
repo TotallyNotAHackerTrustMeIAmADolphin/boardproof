@@ -395,6 +395,20 @@ def test_a_padstack_pad_is_measured_by_its_copper_on_the_fills_layer() -> None:
     assert _pad_zone_islands(pad, tip, "B.Cu") == ["zone z (N)"]
 
 
+def test_a_circle_pad_anchors_a_fill_only_inside_its_real_diameter() -> None:
+    pad = '(pad "1" smd circle (at 0 0) (size 1 2) (layers "F.Cu") (net 1 "N"))'  # KiCad draws 1 mm, the size x
+    assert _pad_zone_islands(pad, (0.0, 0.9)) == ["zone z (N)"]
+    assert _pad_zone_islands(pad, (0.0, 0.4)) == []
+
+
+def test_a_padstack_layer_anchors_a_fill_at_its_own_offset() -> None:
+    pad = ('(pad "1" thru_hole rect (at 0 0) (size 1 1) (drill 0.3 (offset 2 0)) (layers "*.Cu") (net 1 "N")'
+           ' (padstack (mode custom) (layer "B.Cu" (shape rect) (size 1 1))))')  # the drill offset moves the front copper only
+    assert _pad_zone_islands(pad, (2.0, 0.0), "B.Cu") == ["zone z (N)"]
+    assert _pad_zone_islands(pad, (0.2, 0.0), "B.Cu") == []
+    assert _pad_zone_islands(pad, (2.0, 0.0), "F.Cu") == []
+
+
 def test_a_swap_with_copper_is_refused_at_propose_naming_both_nets(rev: Path, tmp_path: Path) -> None:
     _stub(rev, "/UPDI")
     _edit_sch(rev.parent, _relabel({"UPDI": "LED_CTL", "LED_CTL": "UPDI"}))

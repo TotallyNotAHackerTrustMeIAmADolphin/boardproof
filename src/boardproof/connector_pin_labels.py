@@ -199,22 +199,6 @@ def _disagreements(ref: str, fps: list[Any], sch: dict, table: dict[int, str]) -
     return list(dict.fromkeys(why))
 
 
-def _pad_polygon(pad: raw_geometry.PadGeometry, node: Any) -> Polygon:
-    """The rectangle around the pad's copper on any layer (a custom pad's primitives and a trapezoid's long side included)."""
-    boxes = [(-w / 2, -h / 2, w / 2, h / 2) for w, h in [pad.size_mm, *(c.size_mm for c in pad.copper)]]
-    if pad.custom_box is not None:
-        boxes.append(pad.custom_box)
-    x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
-    x1, y1 = max(b[2] for b in boxes), max(b[3] for b in boxes)
-    if "trapezoid" in {pad.shape, *(c.shape for c in pad.copper)}:  # (rect_delta dx dy) pushes the x edges out by dy/2, the y edges by dx/2
-        deltas = [[abs(raw_geometry.num(v, "rect_delta")) / 2 for v in c.values] for c in silk_minimums._descendants(node) if c.name == "rect_delta"]
-        gx, gy = max((d[1] for d in deltas), default=0.0), max((d[0] for d in deltas), default=0.0)
-        x0, y0, x1, y1 = x0 - gx, y0 - gy, x1 + gx, y1 + gy
-    ox, oy = pad.offset_mm
-    ring = [(x0 + ox, y0 + oy), (x1 + ox, y0 + oy), (x1 + ox, y1 + oy), (x0 + ox, y1 + oy)]
-    return Polygon([raw_geometry.place(pad.at_mm, pad.angle_deg, p) for p in ring])
-
-
 def _item_layers(node: Any) -> set[str]:
     return {str(v) for tag in ("layer", "layers") for c in _kids(node, tag) for v in c.values}
 
@@ -331,7 +315,7 @@ def _side_view(root: Any, side: str, skip: set[str]) -> dict:
             on = set(pad.layers)
             on_copper = bool(on & {copper, "*.Cu", "F&B.Cu"})
             if on_copper or on & masks or pad.kind in ("thru_hole", "np_thru_hole"):
-                pads.append(((index, pad.number if on_copper else ""), _pad_polygon(pad, pad_node)))
+                pads.append(((index, pad.number if on_copper else ""), Polygon(raw_geometry.pad_ring(pad, f"footprint {fp.reference or '?'}"))))
                 items.append(pads[-1][1].buffer(_mask_margin(pad_node, node, setup), join_style="mitre"))
             else:
                 other_side.append((index, pad.number))

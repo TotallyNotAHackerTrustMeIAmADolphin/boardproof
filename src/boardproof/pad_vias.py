@@ -215,12 +215,7 @@ def _read(root: Any) -> dict:
                         continue
                     copper.setdefault((pad.number, side), []).append(_pad_shape(pad, layer))
                 except RawGeometryError as exc:
-                    box = pad.custom_box or (0.0, 0.0, 0.0, 0.0)
-                    reach = max([math.hypot(*c.size_mm) / 2 for c in pad.copper]
-                                + [math.hypot(box[i], box[j]) for i in (0, 2) for j in (1, 3)])
-                    centre = raw_geometry.place(pad.at_mm, pad.angle_deg, pad.offset_mm)
-                    if any(c.shape == "trapezoid" for c in pad.copper):
-                        reach *= 2  # its delta can move a corner beyond the size
+                    centre, reach = raw_geometry.front_centre(pad), raw_geometry.pad_reach(pad)
                     unread_copper.append({
                         "item": f"{label} ({side})", "reference": fp.reference, "side": side, "centre": centre, "reach": reach,
                         "reason": str(exc),
@@ -444,10 +439,11 @@ def check_vias_in_pads(
     unmeasured = [u for u in board["unmeasured"] if "reference" not in u or wanted(u["reference"])]
     for pad in board["unread_copper"]:  # an unread pad matters only where a hole can be in it or in its opening
         layers = _SIDES[pad["side"]][1:]
-        disc = _round_hole(pad["centre"], 2 * pad["reach"])
+        known = math.isfinite(pad["reach"])  # else every hole of its side may be near it
+        disc = _round_hole(pad["centre"], 2 * pad["reach"] if known else 1.0)
         zone = unary_union([disc, *(o for layer in layers for o in openings[layer].touching(disc))]).buffer(MIN_COVER_MM)
         if wanted(pad["reference"]) and tree is not None and any(
-                pad["side"] in holes[k].sides for k in tree.query(zone, predicate="intersects")):
+                pad["side"] in holes[k].sides for k in (tree.query(zone, predicate="intersects") if known else range(len(holes)))):
             unmeasured.append({"item": pad["item"], "reason": f"its copper cannot be measured and a hole is near it: {pad['reason']}"})
     for h in holes:
         if h.machined > h.drill and (math.isinf(h.machined) or any(

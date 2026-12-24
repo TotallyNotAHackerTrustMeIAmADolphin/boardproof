@@ -151,6 +151,14 @@ def test_a_through_hole_part_is_centred_on_the_whole_custom_pad() -> None:
     assert fab_assembly._centroid_offset(footprint, (0.0, 0.0), 0.0, "J1") == pytest.approx((3 + 1.75, 1 + 0.25))  # -0.5..4, -0.5..1
 
 
+def test_a_drill_offset_does_not_move_the_centre_of_a_through_hole_part() -> None:
+    """The centre is taken at the holes, where the leads stand (issue 603); the copper of pad 2 lies 0.5 mm further right."""
+    pads = [["pad", f"'{n}", "thru_hole", "rect", ["at", x, 0], ["size", 1, 1], ["drill", 0.4, *extra], ["layers", "'*.Cu"]]
+            for n, x, extra in ((1, 0, []), (2, 5, [["offset", 0.5, 0]]))]
+    footprint = forms._node(_placed("J1", *pads, attr="through_hole"))
+    assert fab_assembly._centroid_offset(footprint, (0.0, 0.0), 0.0, "J1") == pytest.approx((2.5, 0.0))
+
+
 def test_a_round_anchor_without_primitives_has_the_diameter_size_x() -> None:
     options = ["options", ["clearance", "outline"], ["anchor", "circle"]]
     for size, box in (((1, 0.4), (-0.5, -0.5, 0.5, 0.5)), ((1, 1), None)):  # None: the size says it all

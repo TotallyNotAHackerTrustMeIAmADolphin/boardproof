@@ -3,8 +3,8 @@
 Every coordinate comes from the raw tokens in the file's own page coordinates (the frame of track_edit): tracks
 from ``(start)``/``(mid)``/``(end)``, vias from ``(at)``, pads placed by ``raw_geometry.read_pad`` (footprint-relative
 ``(at)``, board-absolute pad angle). An item is inside when any part of its copper touches the window (bounds
-inclusive): a track by its centreline widened by half its width, a via by its ``(size)`` circle, a pad by its
-rotated bounding rectangle. An unreadable board or window is an error, never an empty list.
+inclusive): a track by its centreline widened by half its width, a via by its ``(size)`` circle, a pad by the
+rotated rectangle that holds its copper on every layer (``raw_geometry.pad_ring``); a pad whose copper is not measured is an error. An unreadable board or window is an error, never an empty list.
 """
 
 from __future__ import annotations
@@ -22,8 +22,8 @@ _ARC_CHORDS = 64  # shortcut: 64 chords lie up to r(1 - cos(pi/64)) (0.12 % of t
 INSIDE_SENTENCE = (
     "An item counts as inside when any part of its copper touches the window (bounds inclusive): a track or arc by "
     "its centreline widened by half its width (an arc as 64 chords, so a bulge entering by less than 0.12 % of its radius "
-    "can be missed), a via by its (size) circle, a pad by its rotated bounding rectangle "
-    "(so a round pad corner can count early)."
+    "can be missed), a via by its (size) circle, a pad by the rotated rectangle that "
+    "holds its copper on every layer (so a round pad corner can count early)."
 )
 
 
@@ -101,17 +101,6 @@ def _via_layers(node: Any, copper: list[str]) -> set[str]:
     return set(copper[i : j + 1])
 
 
-def _pad_polygon(pad: rg.PadGeometry) -> list[Point]:
-    w = max(c.size_mm[0] for c in pad.copper) if pad.copper else pad.size_mm[0]  # largest over the padstack
-    h = max(c.size_mm[1] for c in pad.copper) if pad.copper else pad.size_mm[1]
-    bx0, by0, bx1, by1 = -w / 2, -h / 2, w / 2, h / 2
-    if pad.custom_box is not None:  # a custom pad is its anchor and its primitives together
-        cx0, cy0, cx1, cy1 = pad.custom_box
-        bx0, by0, bx1, by1 = min(bx0, cx0), min(by0, cy0), max(bx1, cx1), max(by1, cy1)
-    ox, oy = pad.offset_mm
-    return [rg.place(pad.at_mm, pad.angle_deg, (x + ox, y + oy)) for x, y in ((bx0, by0), (bx1, by0), (bx1, by1), (bx0, by1))]
-
-
 def _poly_touches(poly: list[Point], box: tuple[float, float, float, float]) -> bool:
     if _polyline_dist([*poly, poly[0]], box) == 0.0:
         return True
@@ -159,7 +148,7 @@ def _items(root: Any) -> list[dict]:
         x, y, angle = rg.at_of(fp, what)
         for node in (c for c in fp.children if not c.is_atom and c.name == "pad"):
             pad = rg.read_pad(node, (x, y), angle, what, rows)
-            poly = _pad_polygon(pad)
+            poly = rg.pad_ring(pad, what)
             row = {"kind": "pad", "net": rg.net_name(node, table), "reference": ref, "number": pad.number,
                    "at": [round(v, 6) for v in pad.at_mm], "angle": pad.angle_deg, "layers": sorted(_pad_layers(pad.layers, copper, f"{what} pad {pad.number or '?'}"))}
             out.append({"layers": set(row["layers"]), "near": lambda b, poly=poly: 0.0 if _poly_touches(poly, b) else math.inf, "half": 0.0, "row": row})

@@ -118,7 +118,9 @@ def _pad_shape(pad: raw_geometry.PadGeometry, layer: str) -> Any:
 
     copper = pad.copper_on(layer)
     w, h = copper.size_mm
-    centre = raw_geometry.place(pad.at_mm, pad.angle_deg, pad.offset_mm)
+    centre = raw_geometry.place(pad.at_mm, pad.angle_deg, copper.offset_mm)
+    if copper.chamfered:  # its corners are cut, and KiCad can draw another shape than the one written
+        raise raw_geometry.RawGeometryError("a chamfered pad outline is not supported")
     if copper.shape == "circle":
         return _disc(centre, w)
     if copper.shape == "oval":

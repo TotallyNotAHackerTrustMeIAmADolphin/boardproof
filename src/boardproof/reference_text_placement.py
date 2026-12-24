@@ -225,15 +225,7 @@ def _pad_geoms(fp: Any, pose: tuple, copper: Any, layer: str, setup: Any) -> lis
         pad = raw_geometry.read_pad(node, pose[:2], pose[2], "pad", copper)
         if not set(pad.layers) & {"*.Cu", "*.Mask", "F&B.Cu", "F&B.Mask", *_SIDE_COPPER[layer][:2]}:
             continue
-        w, h = pad.size_mm
-        corners = [(-w / 2, -h / 2), (w / 2, h / 2)]
-        if pad.custom_box is not None:
-            corners += [pad.custom_box[:2], pad.custom_box[2:]]
-        x0, y0 = min(p[0] for p in corners), min(p[1] for p in corners)
-        x1, y1 = max(p[0] for p in corners), max(p[1] for p in corners)
-        ox, oy = pad.offset_mm  # the copper centre is (at) plus the drill offset, turned with the pad
-        ring = [(x0 + ox, y0 + oy), (x1 + ox, y0 + oy), (x1 + ox, y1 + oy), (x0 + ox, y1 + oy)]
-        out.append(Polygon([raw_geometry.place(pad.at_mm, pad.angle_deg, p) for p in ring]).buffer(_mask_margin(setup, fp, node)))
+        out.append(Polygon(raw_geometry.pad_ring(pad, f"footprint {raw_geometry.reference_of(fp) or '?'}")).buffer(_mask_margin(setup, fp, node)))
     return out
 
 

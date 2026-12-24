@@ -339,8 +339,12 @@ class _Grid:
     def __init__(self) -> None:
         self.cells: dict[tuple[int, int], list[int]] = {}
         self.items: list[tuple[tuple[float, float, float, float], Any]] = []
+        self.everywhere: list[Any] = []  # items with no known bound: near every box
 
     def add(self, box: tuple[float, float, float, float], item: Any) -> None:
+        if not all(map(math.isfinite, box)):
+            self.everywhere.append(item)
+            return
         k = len(self.items)
         self.items.append((box, item))
         for cx in range(math.floor(box[0] / _CELL_MM), math.floor(box[2] / _CELL_MM) + 1):
@@ -349,7 +353,7 @@ class _Grid:
 
     def near(self, box: tuple[float, float, float, float]) -> list[Any]:
         seen: set[int] = set()
-        out = []
+        out = list(self.everywhere)
         for cx in range(math.floor(box[0] / _CELL_MM), math.floor(box[2] / _CELL_MM) + 1):
             for cy in range(math.floor(box[1] / _CELL_MM), math.floor(box[3] / _CELL_MM) + 1):
                 for k in self.cells.get((cx, cy), ()):
@@ -396,8 +400,7 @@ class _ForeignCopper:
             else:
                 grid(None).add(_box([at], size / 2), ("via", onet, (at, size)))
         for onet, pad in pads:
-            cx, cy = raw_geometry.place(pad.at_mm, pad.angle_deg, pad.offset_mm)
-            grid(None).add(_box([(cx, cy)], _pad_reach(pad)), ("pad", onet, pad))
+            grid(None).add(_box([raw_geometry.front_centre(pad)], raw_geometry.pad_reach(pad)), ("pad", onet, pad))
         zone_nodes = [z for z in root.children if not z.is_atom and z.name == "zone"]
         zone_nodes += [z for fp in root.children if not fp.is_atom and fp.name == "footprint"
                        for z in fp.children if not z.is_atom and z.name == "zone"]
@@ -523,11 +526,6 @@ class _ForeignCopper:
         return out
 
 
-def _pad_reach(pad: Any) -> float:
-    box = pad.custom_box or (0.0, 0.0, 0.0, 0.0)
-    return max([math.hypot(*c.size_mm) / 2 for c in pad.copper] + [math.hypot(box[i], box[j]) for i in (0, 2) for j in (1, 3)])
-
-
 def _pt_xy(node: Any) -> tuple[float, float]:
     if node.name != "xy" or len(node.values) < 2:
         raise raw_geometry.RawGeometryError(f"({node.name} ...) in a zone fill")
@@ -536,31 +534,18 @@ def _pt_xy(node: Any) -> tuple[float, float]:
 
 def _pad_distance(pad: Any, layer: str, s: tuple, e: tuple) -> float | tuple[float] | None:
     """Edge distance from the centreline ``s``-``e`` to the pad's copper on ``layer``; None when the pad has no copper
-    there; a one-tuple ``(lower bound,)`` when its outline is not proven (the shapes ``pad_covers`` does not prove)."""
-    cos, sin = raw_geometry.angle_cos_sin(pad.angle_deg)
-    cx, cy = raw_geometry.place(pad.at_mm, pad.angle_deg, pad.offset_mm)
-    reach = _pad_reach(pad)
+    there; a one-tuple ``(lower bound,)`` when its outline is not proven (``raw_geometry.pad_outline``), minus infinity
+    for a pad whose copper is not measured."""
     try:
         if layer not in pad._on_copper("pad"):
             return None
-        copper = pad.copper_on(layer)
+        outline = raw_geometry.pad_outline(pad, pad.copper_on(layer))
     except raw_geometry.RawGeometryError:
-        return (point_segment_distance((cx, cy), s, e) - reach,)
-
-    def local(p: tuple) -> tuple[float, float]:
-        dx, dy = p[0] - cx, p[1] - cy
-        return dx * cos - dy * sin, dx * sin + dy * cos
-
-    w, h = copper.size_mm
-    if copper.shape == "circle":
-        return point_segment_distance((cx, cy), s, e) - w / 2
-    if copper.shape == "rect" and not pad.chamfered:
-        r = 0.0
-    elif copper.shape == "oval":
-        r = min(w, h) / 2
-    elif copper.shape == "roundrect" and copper.layer == "F.Cu" and not pad.chamfered:
-        r = min(max(pad.rratio, 0.0), 0.5) * min(w, h)
-    else:
-        return (point_segment_distance((cx, cy), s, e) - reach,)
-    hx, hy = w / 2 - r, h / 2 - r
-    return shape_distance([local(s), local(e)], False, [(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)], True) - r
+        outline = None
+    if outline is None:
+        return (point_segment_distance(raw_geometry.front_centre(pad), s, e) - raw_geometry.pad_reach(pad),)
+    centre, hx, hy, r = outline
+    if hx == hy == 0:
+        return point_segment_distance(centre, s, e) - r
+    ends = [raw_geometry.pad_local(pad, centre, p) for p in (s, e)]
+    return shape_distance(ends, False, [(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)], True) - r

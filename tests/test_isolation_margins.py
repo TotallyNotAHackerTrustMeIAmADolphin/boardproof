@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 from kicad_tools.sexp import SExp
 
-from boardproof import _self_check, isolation, write_layer
+from boardproof import _self_check, isolation, raw_geometry, write_layer
 from tests._self_check_helpers import corrupt_writes, in_revision_tmp, sexp_edit
 from tests.test_edge_loops import board_with, classify, line
 from tests.test_isolation import CLEAN, MAINS, SLOT, _planned_slot_nodes, build, pour, propose, rect_lines, seg, via
@@ -62,16 +62,83 @@ def test_a_large_radius_track_arc_is_not_measured_through_a_coarse_chord(tmp_pat
     assert max(r - ((x - ux) ** 2 + (y - uy) ** 2) ** 0.5 for x, y in mids) <= 0.006
 
 
-def test_a_pad_is_a_square_that_covers_it_in_every_rotation(tmp_path):
-    """hypot(w, h) / 2 around the centre holds a pad turned by any angle; side / 2 does not."""
+@pytest.mark.parametrize(("number", "shape"), [("1", "custom"), ("2", "roundrect")])
+def test_a_pad_is_the_turned_rectangle_that_holds_its_copper(tmp_path, number, shape):
+    """Turned by 30 degrees; the pad's own (size) unturned does not hold it. Pad 1 is a custom pad: its (size) is a 0.14 mm
+    anchor, its copper the 0.8 x 0.2 mm of its polygon with the 0.1 mm line (issue 603)."""
     root = write_layer.load(build(tmp_path))
-    copper = isolation._Copper(root)
     pad_node = next(p for fp in root.children if not fp.is_atom and fp.name == "footprint" for p in fp.children
-                    if not p.is_atom and p.name == "pad" and str(p.values[0]) == "1" and fp.find("at").values[:2] == [148.5, 105.0])
-    w, h = (float(v) for v in pad_node.find("size").values[:2])
-    ring = next(p["ring"] for p in copper.pads if p["reference"] == "U1" and p["number"] == "1")
-    xs = [p[0] for p in ring]
-    assert max(xs) - min(xs) == pytest.approx((w * w + h * h) ** 0.5, abs=1e-6)
+                    if not p.is_atom and p.name == "pad" and str(p.values[0]) == number and fp.find("at").values[:2] == [148.5, 105.0])
+    assert str(pad_node.values[2]) == shape
+    w, h = (0.8, 0.2) if shape == "custom" else (float(v) for v in pad_node.find("size").values[:2])
+    at = pad_node.find("at")
+    if len(at.values) > 2:
+        write_layer.set_number(at, 2, 30)
+    else:
+        at.append(write_layer.number(30))
+    ring = next(p["ring"] for p in isolation._Copper(root).pads if p["reference"] == "U1" and p["number"] == number)
+    x, y = (148.5 + float(at.values[0]), 105.0 + float(at.values[1]))
+    assert ring == [pytest.approx(raw_geometry.place((x, y), 30, (sx * w / 2, sy * h / 2)), abs=1e-6) for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+
+
+def _with_pad(tmp_path, pad, name):
+    """The golden board with a footprint X1 at (150, 112) that has this pad."""
+    from kicad_tools.sexp import parse_string
+
+    fp = (f'(footprint "X:X" (layer "F.Cu") (uuid "{uuid.uuid4()}") (at 150 112) (property "Reference" "X1" (at 0 0 0) (layer "F.Fab") '
+          f'(uuid "{uuid.uuid4()}") (effects (font (size 1 1) (thickness 0.15)))) {pad})')
+    return build(tmp_path, [parse_string(fp)], name=name)
+
+
+def test_a_slot_is_refused_only_on_the_side_a_custom_pad_has_copper(tmp_path):
+    """The copper runs from x = 149.9 to 155: the circle round it also reaches 5 mm to the left, where nothing is."""
+    pad = ('(pad "1" smd custom (at 0 0) (size 0.2 0.2) (layers "F.Cu") (options (clearance outline) (anchor rect)) '
+           f'(primitives (gr_poly (pts (xy 0 0) (xy 5 0) (xy 5 0.4) (xy 0 0.4)) (width 0) (fill yes))) (uuid "{uuid.uuid4()}"))')
+    pcb = _with_pad(tmp_path, pad, "c")
+    slots = [{"x1": x, "y1": 110, "x2": x, "y2": 114, "width_mm": 1.0, "ends": "round"} for x in (147.5, 152.5)]
+    assert propose(pcb, tmp_path / "a", slots=slots[:1])["status"] == "proposed"
+    over = propose(pcb, tmp_path / "b", slots=slots[1:])
+    assert over["status"] == "refused" and "X1.1" in str(over), over
+
+
+@pytest.mark.parametrize(("pad", "x"), [
+    ('thru_hole rect (at 0 0) (size 1 1) (drill 0.5 (offset -1 0))', 150.7),  # the slot cuts into the hole
+    ('thru_hole rect (at 0 0) (size 1 1) (drill 0.5 (offset -1 0))', 148.4),  # over the copper, on the other side
+    ('thru_hole rect (at 0 0 90) (size 1 1) (drill oval 0.5 3 (offset 0 0))', 152.2),  # an oblong hole, turned: x 148.5..151.5
+    ('np_thru_hole circle (at 0 0) (size 1 1) (drill 2)', 151.6),  # 0.1 mm beside it
+    ('np_thru_hole circle (at 0 0) (size 1 1) (drill 4)', 151.6),  # inside it
+])  # fmt: skip
+def test_a_slot_keeps_clear_of_a_hole_that_leaves_the_pads_copper(tmp_path, pad, x):
+    """Issue 603, review round 2: the margin is 0.5 mm, the slot 1 mm wide."""
+    pcb = _with_pad(tmp_path, f'(pad "1" {pad} (layers "*.Cu" "*.Mask") (uuid "{uuid.uuid4()}"))', "h")
+    out = propose(pcb, tmp_path / "a", slots=[{"x1": x, "y1": 110, "x2": x, "y2": 114, "width_mm": 1.0, "ends": "round"}])
+    assert out["status"] == "refused" and "X1.1" in str(out), out
+    far = propose(pcb, tmp_path / "b", slots=[{"x1": 153.2, "y1": 110, "x2": 153.2, "y2": 114, "width_mm": 1.0, "ends": "round"}])
+    assert far["status"] == "proposed", far
+
+
+def test_a_pad_without_a_size_and_with_a_zero_drill_is_read():
+    from kicad_tools.sexp import parse_string
+
+    root = parse_string('(kicad_pcb (layers (0 "F.Cu" signal) (2 "B.Cu" signal)) (footprint "X:X" (layer "F.Cu") (at 3 4) '
+                        '(property "Reference" "X1") (pad "1" np_thru_hole circle (at 0 0) (size 0 0) (drill 0) (layers "*.Cu"))))')
+    assert [p["ring"] for p in isolation._Copper(root).pads] == [[(3.0, 4.0)] * 4]
+
+
+def test_a_hole_whose_size_cannot_be_read_makes_the_proposal_incomplete():
+    from kicad_tools.sexp import parse_string
+
+    root = parse_string('(kicad_pcb (layers (0 "F.Cu" signal) (2 "B.Cu" signal)) (footprint "X:X" (layer "F.Cu") (at 0 0) '
+                        '(property "Reference" "X1") (pad "1" thru_hole rect (at 0 0) (size 1 1) (layers "*.Cu"))))')
+    with pytest.raises(raw_geometry.RawGeometryError, match="footprint X1 pad 1: .*drill"):
+        isolation._Copper(root)
+
+
+def test_a_pad_that_is_not_measured_makes_the_proposal_incomplete(tmp_path):
+    pad = ('(pad "1" thru_hole rect (at 0 0) (size 1 1) (drill 0.5) (layers "*.Cu") (padstack (mode custom) '
+           f'(layer "B.Cu" (shape rect) (size 1 1) (size 5 5))) (uuid "{uuid.uuid4()}"))')
+    result = propose(_with_pad(tmp_path, pad, "m"), tmp_path, slots=[{"x1": 140, "y1": 112, "x2": 142, "y2": 112, "width_mm": 1.0, "ends": "round"}])
+    assert result["status"] == "incomplete" and "not measured" in result["reason"] and result["revision_token"] is None, result
 
 
 def test_the_sampling_tolerance_is_part_of_every_margin(tmp_path):

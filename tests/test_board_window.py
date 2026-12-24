@@ -194,16 +194,16 @@ def _span(poly: list) -> tuple[float, float, float, float]:
     return (min(p[0] for p in poly), min(p[1] for p in poly), max(p[0] for p in poly), max(p[1] for p in poly))
 
 
-def test_padstack_pad_counts_by_its_largest_layer_size() -> None:
+def test_padstack_pad_counts_by_the_copper_of_its_largest_layer() -> None:
     pad = _stub_pad('(pad "1" thru_hole circle (at 0 0) (size 1 1) (drill 0.5) (layers "*.Cu") '
                     '(padstack (mode custom) (layer "In1.Cu" (shape circle) (size 1 1)) (layer "B.Cu" (shape circle) (size 3 2))))')
-    assert _span(board_window._pad_polygon(pad)) == pytest.approx((-1.5, -1.0, 1.5, 1.0))
+    assert _span(raw_geometry.pad_ring(pad)) == pytest.approx((-1.5, -1.5, 1.5, 1.5))  # a circle's diameter is size x
 
 
 def test_custom_pad_counts_by_anchor_and_primitives_together() -> None:
     pad = _stub_pad('(pad "1" smd custom (at 0 0) (size 2 2) (layers "F.Cu") '
                     '(primitives (gr_line (start 0 0) (end 3 0) (width 0.2))))')
-    assert _span(board_window._pad_polygon(pad)) == pytest.approx((-1.0, -1.0, 3.1, 1.0))
+    assert _span(raw_geometry.pad_ring(pad)) == pytest.approx((-1.0, -1.0, 3.1, 1.0))
 
 
 def test_shared_helpers_are_public():

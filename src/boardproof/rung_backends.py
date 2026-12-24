@@ -876,12 +876,15 @@ def _anchor_kind(pad: Any) -> str:
 
 
 def _half_stroke(prim: Any) -> float | None:
-    """Half a primitive's ``(width x)`` stroke; 0 with no width, ``None`` for a malformed one."""
+    """Half the line width KiCad draws a primitive with (``raw_geometry.half_stroke``: 0.1 mm for an unfilled one
+    without a width, issue 603); ``None`` for a malformed one."""
     stroke = prim.find("width")
-    if stroke is None:
-        return 0.0
-    w = _numbers(stroke.values[:1])
-    return w[0] / 2 if w else None
+    if stroke is not None and not stroke.values:
+        return None
+    try:
+        return raw_geometry.half_stroke(prim)
+    except raw_geometry.RawGeometryError:
+        return None
 
 
 def _pad_local_box(pad: Any) -> tuple[float, float, float, float] | None:

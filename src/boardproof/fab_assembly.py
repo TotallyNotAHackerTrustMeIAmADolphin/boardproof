@@ -11,7 +11,10 @@ Pure functions; ``toolsets/manufacturing.py`` writes the files.
   --use-drill-file-origin``: page millimetres, y up, from the aux origin, bottom-side x not
   negated: the footprint's origin, as there. One exception: a footprint with
   ``(attr through_hole)``, or with neither that nor ``smd`` but a numbered through-hole pad whose
-  number no surface pad shares, is placed at the centre of its numbered pads.
+  number no surface pad shares, is placed at the centre of the box round its numbered pads. Each
+  pad counts with the size of its front copper round its ``(at)``, the hole; a drill offset, which
+  moves the copper off the hole, is not counted (issue 603: JLCPCB's help page asks for "the
+  component centroid" and names neither holes nor copper; the leads stand in the holes).
 * **Rotation.** No correction ships with the project (no verifiable source): only the caller's
   table is applied, and every uncorrected part is listed. ``kicad_tools``' built-in per-fab
   tables are deliberately not used.
@@ -165,10 +168,11 @@ def _attributes(footprint: Any) -> set[str]:
 
 
 def _centroid_offset(footprint: Any, origin: tuple[float, float], angle: float, owner: str) -> tuple[float, float]:
-    """Page offset from the footprint origin to the centre of its numbered pads, for a
+    """Page offset from the footprint origin to the centre of the box round its numbered pads, for a
     through-hole part (whose origin is usually pin 1); (0, 0) for any other. The footprint's own
     attribute decides, as in KiCad: ``smd`` keeps the origin whatever pads it has. Only a
-    footprint with neither ``smd`` nor ``through_hole`` is judged by its pads."""
+    footprint with neither ``smd`` nor ``through_hole`` is judged by its pads. Each pad's front
+    copper is taken round its ``(at)``, the hole, without the drill offset (module docstring)."""
     attributes = _attributes(footprint)
     if "smd" in attributes:
         return (0.0, 0.0)
