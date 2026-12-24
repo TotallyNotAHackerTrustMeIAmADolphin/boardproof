@@ -2425,8 +2425,10 @@ def replace_symbols(path: str, replacements: Any, root_sch: str | None, *, allow
             ref, uid, lib_id = _ref(node), _uuid(node), spec["lib_id"]
             who = f"{ref} ({uid})"
             old_lib_id = node.find_children("lib_id")[0].get_string(0)
-            if lib_id == old_lib_id:
-                raise SheetAuthoringError("same_lib_id", f"{who} already uses {lib_id}; nothing was written")
+            if lib_id == old_lib_id and _lib_name_of(node) == lib_id:  # with a lib_name it uses a copy of another name (issue 581)
+                raise SheetAuthoringError(
+                    "same_lib_id", f"{who} already uses {lib_id}; nothing was written. To bring the sheet's copy of it up to date with the library "
+                    f"call refresh_lib_symbols with lib_ids [{lib_id!r}].")
             old_pins = pin_positions(root, node, with_type=True)
             old_name = _lib_name_of(node)
             if lib_id not in added:

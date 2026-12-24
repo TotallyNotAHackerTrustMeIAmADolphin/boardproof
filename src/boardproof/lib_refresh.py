@@ -11,11 +11,19 @@ The gap, measured with kicad-cli 10 on a project library changed through the wri
 
 ``refresh_lib_symbols`` replaces the embedded copy of each STALE chosen ``lib_id`` by the library's current
 symbol, the one ``add_symbols`` would embed (``sheet_editing._load_library_entry``). Stale means: kicad-cli's ERC
-names a placed symbol of it in a ``lib_symbol_mismatch`` finding, or its pin census differs from the library's.
-Text is never compared: a sheet KiCad wrote embeds copies in KiCad's newer format (``in_pos_files``,
+names a placed symbol of it in a ``lib_symbol_mismatch`` finding, or its pin census differs from the library's, or
+the two differ in anything else the sheet draws or connects from the copy (issue 581: ERC says nothing about the
+visibility of pin numbers and names, a pin's length, shape and hidden state, text sizes, graphic texts, alternate pin
+functions or the jumper flag; measured). For the comparison KiCad brings both into one form: ``kicad-cli sym upgrade
+--force`` rewrites scratch libraries, the embedded copy read with the sheet's file version and the raw library symbol with
+the library's (KiCad reads the same text differently in another version). The results are compared node by node, whatever
+the node is; only the nodes in ``_PLACED_SYMBOL_HAS_ITS_OWN`` and the place and look of library fields do not count, and
+a difference there is listed. A copy that cannot be compared is listed as ``undecided``, never as unchanged.
+The text of the files is never compared: a sheet KiCad wrote embeds copies in KiCad's newer format (``in_pos_files``,
 ``duplicate_pin_numbers_are_jumpers``, ``show_name``, an empty pin name), the library file of the pic_programmer
 demo is older, and the two differ as text while KiCad sees no mismatch (measured). The copy this tool writes has
-the form of the library file, like the one ``add_symbols`` writes. Nothing else is touched: placed symbols, their instance data, wires and labels keep their bytes. It runs on the pipeline of
+the form of the library file, like the one ``add_symbols`` writes, if KiCad reads it in this sheet as it reads the library;
+else KiCad's current form of the symbol, if that holds for it; else nothing is written for it and it is ``undecided``. Nothing else is touched: placed symbols, their instance data, wires and labels keep their bytes. It runs on the pipeline of
 every sheet writer (``sheet_editing.run``: lock check, staged check, kicad-cli netlist and ERC of scratch
 copies before and after, write layer with reload verify, ``dry_run``).
 
@@ -28,26 +36,49 @@ What it refuses, and what it reports:
   a new unconnected pin) unless ``allow_connectivity_change``;
 - an ERC census with MORE violations of any type than before (``erc_changed``) unless
   ``allow_connectivity_change``; fewer is the point (the ``lib_symbol_mismatch`` warnings go) and is listed;
-- a refreshed copy whose pins differ from the pins of the library file read raw (``write_not_verified``).
+- a loaded library symbol whose pins differ from the library file read raw, and a refreshed copy that would not read in the
+  sheet as the library symbol does in its file (``write_not_verified``).
 
-Pins that moved, were renamed or retyped, and pins the new symbol adds, are listed per symbol. Placed
-symbols that use a ``lib_name`` variant of a library symbol are listed and left alone.
+Pins that moved, were renamed or retyped, and pins the new symbol adds, are listed per symbol.
+
+A placed symbol with a ``lib_name`` uses an embedded copy of another name (a variant: KiCad keeps one when the
+symbol on the sheet differs from the copy of its ``lib_id``, which can be an edit someone made on the sheet). A
+``lib_id`` named in ``lib_ids`` addresses every placed symbol of it, so its variants are refreshed too, each in
+place under its own name (the placed symbols keep their bytes). Without ``lib_ids`` variants are left alone and listed
+with what differs. A copy that placed symbols of several ``lib_id``s share has no single library symbol to follow: it
+is undecided, and refused when named. A placed symbol whose copy the sheet does not embed is undecided too.
 """
 
 from __future__ import annotations
 
+import copy
 import tempfile
 from collections import Counter
+from collections.abc import Iterable
+from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import kicad_cli, project_check, sheet_authoring, symbol_libs, title_block, write_layer
+from boardproof import kicad_cli, project_check, sheet_authoring, symbol_derive, symbol_libs, title_block, write_layer
 from boardproof import sheet_editing as se
 from boardproof.sheet_authoring import SheetAuthoringError
+from boardproof.sheet_tree import property_parts
 
 MAX_LISTED = se.MAX_LISTED
+
+# Nodes of the embedded copy whose value is neither drawn nor connected, because the placed symbol carries its own (measured:
+# SVG and nets stay equal). Every other node counts as a difference, a token nobody has seen yet included. The place and look
+# of a library field belongs here too, its text does not: a graphic text such as ${SYMBOL_KEYWORDS} draws it and the netlist
+# lists it. A symbol whose graphics hold such a ${..} has no exempt node at all (see ``_differences``).
+_PLACED_SYMBOL_HAS_ITS_OWN = frozenset({
+    "in_bom",  # the bill of materials reads the placed symbol's own flag
+    "on_board",  # the netlist reads the placed symbol's own flag
+    "in_pos_files",  # the placed symbol has its own flag; it only concerns position files
+    "exclude_from_sim",  # the simulator reads the placed symbol's own flag
+})
 
 
 def _check_lib_ids(lib_ids: Any) -> list[str] | None:
@@ -96,9 +127,8 @@ def _library_file(sheet_path: Path, lib_id: str) -> Path | None:
     return None
 
 
-def _raw_library_census(sheet_path: Path, lib_id: str) -> Counter | None:
-    """The pins of the library symbol read raw from its file; None when the symbol extends another (the embedded copy is
-    flattened, so the two are not comparable pin for pin here)."""
+def _raw_library_symbol(sheet_path: Path, lib_id: str) -> SExp:
+    """The library symbol read raw from its file."""
     file = _library_file(sheet_path, lib_id)
     if file is None:
         raise SheetAuthoringError("write_not_verified", f"check embedded_pins_equal_library: the library file of {lib_id!r} cannot be found again; nothing was written", check="embedded_pins_equal_library")
@@ -107,9 +137,111 @@ def _raw_library_census(sheet_path: Path, lib_id: str) -> Counter | None:
     found = [s for s in se._kids(root, "symbol") if s.get_string(0) == name]
     if len(found) != 1:
         raise SheetAuthoringError("write_not_verified", f"check embedded_pins_equal_library: the library file has {len(found)} symbols named {name!r}; nothing was written", check="embedded_pins_equal_library")
-    if found[0].find_children("extends"):
-        return None
-    return _pin_census(found[0])
+    return found[0]
+
+
+def _raw_library_census(sheet_path: Path, lib_id: str) -> Counter | None:
+    """The pins of the library symbol read raw from its file; None when the symbol extends another (the embedded copy is
+    flattened, so the two are not comparable pin for pin here)."""
+    symbol = _raw_library_symbol(sheet_path, lib_id)
+    return None if symbol.find_children("extends") else _pin_census(symbol)
+
+
+def _file_version(root: SExp) -> int | None:
+    found = root.find_children("version")
+    return found[0].get_int(0) if found else None
+
+
+def _renamed(entry: SExp, name: str) -> SExp:
+    """A copy of a library symbol under another name, its drawing blocks named ``<name>_<unit>_<style>`` as KiCad needs them."""
+    out = copy.deepcopy(entry)
+    write_layer.set_string(out, 0, name)
+    for sub in se._kids(out, "symbol"):
+        write_layer.set_string(sub, 0, "_".join([name.split(":", 1)[-1], *(sub.get_string(0) or "").rsplit("_", 2)[1:]]))
+    return out
+
+
+def _library_tree(symbols: list[SExp], version: int) -> SExp:
+    return SExp.list("kicad_symbol_lib", SExp.list("version", version), SExp.list("generator", write_layer.string("boardproof")), *symbols)
+
+
+def _upgraded(symbols: list[SExp], version: int) -> SExp | str:
+    """The library of ``symbols`` as this kicad-cli writes it, or why KiCad does not take it. Raises ``KicadCliError``
+    when kicad-cli cannot run."""
+    with tempfile.TemporaryDirectory(prefix="boardproof-refresh-compare-") as tmp:
+        file = Path(tmp) / "compare.kicad_sym"
+        try:
+            write_layer.save(_library_tree(symbols, version), file)
+        except write_layer.WriteLayerError as exc:
+            if "exit_code" in exc.details:  # KiCad read the library and refused it
+                return str(exc)
+            raise kicad_cli.KicadCliError(str(exc)) from exc
+        done = kicad_cli._run(["sym", "upgrade", "--force", str(file)])
+        if done.returncode != 0:
+            return f"kicad-cli sym upgrade exited {done.returncode}: {((done.stdout or '') + (done.stderr or '')).strip()[-300:]}"
+        return write_layer.load(file)
+
+
+@lru_cache(maxsize=4)
+def _newest_library_version(cli: str) -> int:
+    """The symbol library version kicad-cli ``cli`` writes; it refuses a newer one (a sheet's own version can be higher)."""
+    root = _upgraded([], 20211014)
+    version = None if isinstance(root, str) else _file_version(root)
+    if version is None:
+        raise kicad_cli.KicadCliError(f"{cli} does not write a symbol library with a version")
+    return version
+
+
+def _in_kicads_form(symbols: list[SExp], version: int | None) -> list[SExp | str]:
+    """Each library symbol as KiCad reads it in a file of ``version`` and writes it today; a text says why one could not be had."""
+    if version is None:
+        return ["the file has no version KiCad would read it with"] * len(symbols)
+    names = [f"S{i}" for i in range(len(symbols))]
+    version = min(version, _newest_library_version(str(kicad_cli.find_kicad_cli())))
+    renamed = [_renamed(symbol, name) for symbol, name in zip(symbols, names, strict=True)]
+    root = _upgraded(renamed, version)
+    if isinstance(root, str):  # one symbol KiCad does not take fails the whole library
+        return [root] if len(symbols) == 1 else [_in_kicads_form([symbol], version)[0] for symbol in symbols]
+    found = {s.get_string(0): s for s in se._kids(root, "symbol")}
+    return [found.get(name, "KiCad dropped the symbol when it rewrote the library") for name in names]
+
+
+def _items(symbol: SExp) -> Counter:
+    """Every node of a library symbol in KiCad's form as (it counts, what it is, its text). The order is not kept: KiCad
+    sorts the nodes itself (measured, two overlapping filled bodies swapped give the same SVG)."""
+    items: Counter = Counter()
+    for node in symbol.children[1:]:
+        text = write_layer.serialise(node, compact=True)
+        if node.is_atom:
+            items[(True, text, text)] += 1
+        elif node.name == "symbol":
+            unit, style = (node.get_string(0) or "").rsplit("_", 2)[1:]
+            where = f"unit {unit} style {style}"
+            items[(True, where, "")] += 1
+            for child in node.children[1:]:
+                number = se._kids(child, "number") if not child.is_atom and child.name == "pin" else []
+                what = f"pin {number[0].get_string(0)}" if number else str(child.value) if child.is_atom else child.name
+                items[(True, f"{what} ({where})", write_layer.serialise(child, compact=True))] += 1
+        elif node.name == "property":
+            key, value, private = property_parts(node)
+            items[(True, f"field {key}", f"{private} {value}")] += 1
+            items[(False, f"field {key} (place or look)", " ".join(write_layer.serialise(c, compact=True) for c in node.children if not c.is_atom))] += 1
+        else:
+            items[(node.name not in _PLACED_SYMBOL_HAS_ITS_OWN, node.name, text)] += 1
+    return items
+
+
+def _differences(old: SExp, new: SExp) -> tuple[list[str], list[str]]:
+    """What differs between two library symbols in KiCad's form: what counts, and what the placed symbol carries itself."""
+    a, b = _items(old), _items(new)
+    odd = [*(a - b), *(b - a)]
+    variables = any("${" in write_layer.serialise(sub, compact=True) for symbol in (old, new) for sub in se._kids(symbol, "symbol"))
+    return sorted({what for counts, what, _ in odd if counts or variables}), sorted({what for counts, what, _ in odd if not (counts or variables)})
+
+
+def _listed(items: list) -> list:
+    """At most ``MAX_LISTED`` items, the cut said."""
+    return items if len(items) <= MAX_LISTED else [*items[:MAX_LISTED], f"... and {len(items) - MAX_LISTED} more"]
 
 
 def _load(path: Path, lib_id: str, explicit: bool) -> tuple[SExp | None, str | None]:
@@ -158,6 +290,119 @@ def _erc(sheet: se.Sheet, sheet_file: Path, replacement: SExp | None) -> tuple[C
         return census, problems, stale
 
 
+def _sources(entries: list[SExp], placed: list[SExp]) -> dict[str, list[str]]:
+    """Per embedded copy the ``lib_id``s it stands for: those of the placed symbols that use it, else its own name."""
+    users: dict[str, set[str]] = {}
+    for node in placed:
+        users.setdefault(se._lib_name_of(node), set()).add(node.find_children("lib_id")[0].get_string(0) or "")
+    names = [e.get_string(0) or "" for e in entries]
+    return {n: sorted(users[n]) if n in users else [n] if ":" in n else [] for n in names}
+
+
+def _alternates_lost(node: SExp, entry: SExp) -> list[dict]:
+    """The alternate pin functions chosen on the placed symbol that the library symbol does not offer for that pin number."""
+    offered = {(number.get_string(0), alternate.get_string(0)) for sub in se._kids(entry, "symbol") for pin in se._kids(sub, "pin")
+               for number in se._kids(pin, "number") for alternate in se._kids(pin, "alternate")}
+    chosen = [(pin.get_string(0), alternate.get_string(0)) for pin in se._kids(node, "pin") for alternate in se._kids(pin, "alternate")]
+    return [{"pin": number, "alternate": name} for number, name in chosen if (number, name) not in offered]
+
+
+def _flattened_as_kicad(root: SExp, lib_id: str) -> SExp | str:
+    """The library symbol ``lib_id`` that extends another, from its library's ``root``: KiCad rewrites it with the symbols it
+    extends, then ``symbol_derive`` flattens them like KiCad's ``LIB_SYMBOL::Flatten``. A text says why it cannot be had."""
+    name, version = lib_id.split(":", 1)[1], _file_version(root)
+    if version is None:
+        return "the library file has no version KiCad would read it with"
+    try:
+        upgraded = _upgraded(list(reversed(symbol_derive._chain(root, name, lib_id))), version)  # a parent stands before its child
+        return upgraded if isinstance(upgraded, str) else symbol_derive._flattened(symbol_derive._chain(upgraded, name, lib_id), name, lib_id)
+    except symbol_derive._Refused as exc:
+        return str(exc).replace("; nothing was written", "")
+
+
+def _library_symbols(sheet_file: Path, chosen: dict[str, str], loaded: Iterable[str]) -> dict[str, SExp | str]:
+    """Per embedded name the library symbol as KiCad reads it in the library file, in KiCad's form, or why it cannot be had.
+    It is the raw node of the file, read with the file's own version: KiCad reads the same text differently in another version
+    (``~`` as no name, ``~X~`` as an overbar, a second body style without ``body_styles``). A symbol that extends another is
+    flattened as KiCad does it (``_flattened_as_kicad``), not as the loader does: the loader keeps an empty Footprint, Datasheet,
+    Description, ki_keywords or ki_fp_filters where KiCad takes the parent's text (measured)."""
+    roots: dict[Path, SExp] = {}
+    out: dict[str, SExp | str] = {}
+    groups: dict[int | None, list[tuple[str, SExp]]] = {}
+    for name in loaded:
+        lib_id = chosen[name]
+        file = _library_file(sheet_file, lib_id)
+        if file is None:
+            out[name] = "its library file cannot be found again"
+            continue
+        if file not in roots:
+            roots[file] = write_layer.load(file)
+        found = [s for s in se._kids(roots[file], "symbol") if s.get_string(0) == lib_id.split(":", 1)[1]]
+        if len(found) != 1:
+            out[name] = f"the library file has {len(found)} symbols of that name"
+            continue
+        if found[0].find_children("extends"):
+            out[name] = _flattened_as_kicad(roots[file], lib_id)
+        else:
+            groups.setdefault(_file_version(roots[file]), []).append((name, found[0]))
+    for version, items in groups.items():
+        out.update(zip([name for name, _ in items], _in_kicads_form([node for _, node in items], version), strict=True))
+    return out
+
+
+@dataclass
+class _Judged:
+    """The comparison of one embedded copy with its library symbol, both as KiCad reads them."""
+
+    differs: list[str]
+    not_drawn: list[str]
+    pins_differ: bool
+    library: SExp                 # the library symbol in KiCad's form
+    entry: SExp | None = None     # what to embed: proven to read in this sheet as the library symbol does in its file
+    form: str = ""                # "library": the text of the library file, "kicad": KiCad's current spelling of it
+    why_not: str = ""             # why there is no such entry
+
+
+def _judge(old_entries: dict[str, SExp], loaded: dict[str, SExp], library: dict[str, SExp | str], sheet_version: int | None) -> dict[str, _Judged | str]:
+    """Per embedded name what differs from the library symbol and what a refresh would embed, or why that cannot be told."""
+    out: dict[str, _Judged | str] = {n: why for n, why in library.items() if isinstance(why, str)}
+    names = [n for n in loaded if n not in out]
+    if not names:
+        return out
+    candidates = {n: _renamed(loaded[n], n) if loaded[n].get_string(0) != n else loaded[n] for n in names}
+    forms = _in_kicads_form([*(old_entries[n] for n in names), *candidates.values()], sheet_version)
+    open_: list[str] = []
+    for name, old, new in zip(names, forms, forms[len(names):], strict=False):
+        if isinstance(old, str):
+            unflattened = "the sheet's copy still extends another symbol and KiCad does not take it on its own: " if old_entries[name].find_children("extends") else ""
+            out[name] = unflattened + old
+            continue
+        judged = _Judged(*_differences(old, library[name]), _pin_census(old) != _pin_census(library[name]), library[name])
+        if not isinstance(new, str) and not _differences(new, library[name])[0]:
+            judged.entry, judged.form = candidates[name], "library"
+        else:
+            open_.append(name)
+        out[name] = judged
+    # the text of the library file reads otherwise in this sheet's version: KiCad's current spelling may not
+    for name, form in zip(open_, _in_kicads_form([library[n] for n in open_], sheet_version) if open_ else [], strict=True):
+        odd = form if isinstance(form, str) else ", ".join(_differences(form, library[name])[0][:5])
+        if odd:
+            out[name].why_not = f"a sheet of file version {sheet_version} cannot hold the library's symbol as KiCad reads it there: {odd}"
+        else:
+            out[name].entry, out[name].form = _renamed(library[name], name), "kicad"
+    return out
+
+
+def _check_drawn_as_library(refreshed: dict[str, SExp], judged: dict[str, _Judged | str], sheet_version: int | None) -> None:
+    """Self-check: each copy now in the tree, read with the sheet's version, is the library symbol as KiCad reads it."""
+    for (name, _), form in zip(refreshed.items(), _in_kicads_form(list(refreshed.values()), sheet_version), strict=True):
+        odd = form if isinstance(form, str) else ", ".join(_differences(form, judged[name].library)[0][:5])
+        if odd:
+            raise SheetAuthoringError(
+                "write_not_verified", f"check embedded_draws_as_library: the refreshed copy {name} would not draw as the library symbol ({odd}); nothing was written",
+                check="embedded_draws_as_library", subject=name)
+
+
 def refresh(path: str, lib_ids: Any, root_sch: str | None, *, allow_connectivity_change: bool, dry_run: bool) -> dict[str, Any]:
     """Refresh the embedded library symbols of one sheet file (the module doc says what and why)."""
     sheet_file = Path(path)
@@ -169,17 +414,33 @@ def refresh(path: str, lib_ids: Any, root_sch: str | None, *, allow_connectivity
         names = [e.get_string(0) or "" for e in entries]
         if len(set(names)) != len(names):
             raise SheetAuthoringError("invalid_spec", f"the sheet embeds a library symbol twice ({sorted(n for n in set(names) if names.count(n) > 1)}); nothing was written")
-        skipped: list[dict] = []
-        if wanted is None:
-            chosen = [n for n in names if ":" in n]
-            skipped += [{"library_symbol": n, "reason": "not a Library:Symbol name (a lib_name variant or a symbol of this sheet only)"} for n in names if ":" not in n]
-        else:
-            missing = [n for n in wanted if n not in names]
-            if missing:
-                raise SheetAuthoringError("not_found", f"the sheet embeds no library symbol named {missing}; nothing was written (it embeds {sorted(names)[:MAX_LISTED]})", not_found=missing)
-            chosen = list(wanted)
-
         placed = se._placed(sheet)
+        sources = _sources(entries, placed)
+        skipped: list[dict] = []
+        undecided: list[dict] = []
+        shared = {n: ids for n, ids in sources.items() if len(ids) > 1 and (wanted is None or set(ids) & set(wanted))}
+        if wanted is None:
+            skipped += [{"library_symbol": n, "reason": "not a Library:Symbol name (a lib_name variant or a symbol of this sheet only)"} for n in names if ":" not in n]
+            undecided += [{"library_symbol": n, "reason": f"placed symbols of several lib_ids use this copy: {ids}"} for n, ids in shared.items()]
+        else:
+            missing = [n for n in wanted if not any(n in ids for ids in sources.values())]
+            if missing:
+                raise SheetAuthoringError(
+                    "not_found", f"the sheet embeds no library symbol for {missing}: no copy of that name that is unused or used under it, and no lib_name copy whose placed symbols have that lib_id; "
+                    f"nothing was written (it embeds {sorted(names)[:MAX_LISTED]})", not_found=missing)
+            if shared:
+                name, ids = next(iter(shared.items()))
+                raise SheetAuthoringError(
+                    "shared_library_symbol", f"placed symbols of several lib_ids {ids} use the embedded copy {name}, so a refresh from one of their libraries would change the others; "
+                    "nothing was written. Give each its own library symbol with replace_symbols, or leave them out of lib_ids.", library_symbol=name, lib_ids=ids)
+            wanted_set = set(wanted)
+        for node in placed:  # nothing to compare and nothing to rewrite: KiCad has no symbol for it either
+            lib_id = node.find_children("lib_id")[0].get_string(0)
+            if se._lib_name_of(node) not in names and (wanted is None or lib_id in wanted_set):
+                undecided.append({"library_symbol": lib_id, "reference": se._ref(node), "uuid": se._uuid(node),
+                                  "reason": f"the placed symbol uses the copy {se._lib_name_of(node)!r}, which the sheet does not embed"})
+        chosen = {n: ids[0] for n, ids in sources.items() if len(ids) == 1 and (wanted is None or ids[0] in wanted)}
+
         outcome = se.Outcome()
         erc_memo: dict[str, Any] = {}
 
@@ -193,43 +454,72 @@ def refresh(path: str, lib_ids: Any, root_sch: str | None, *, allow_connectivity
             erc_read = True
         except kicad_cli.KicadCliError:
             stale_uuids, erc_read = set(), False
-        stale_names = {s.find_children("lib_id")[0].get_string(0) for s in placed
-                       if se._uuid(s) in stale_uuids and not s.find_children("lib_name")}
+        stale_names = {se._lib_name_of(s) for s in placed if se._uuid(s) in stale_uuids}
         refreshed: list[dict] = []
         unchanged: list[str] = []
+        not_drawn: list[dict] = []
+        embedded: dict[str, SExp] = {}
         removed_pins: list[dict] = []
         extras: list[dict] = []
         lib_name_users: list[dict] = []
-        expected: dict[str, Counter | None] = {}
-        for name in chosen:
-            new_entry, why = _load(sheet_file, name, wanted is not None)
-            if new_entry is None:
+        sheet_version = _file_version(root)
+        old_entries = {e.get_string(0) or "": e for e in entries}
+        loaded: dict[str, SExp] = {}
+        for name, lib_id in chosen.items():
+            node, why = _load(sheet_file, lib_id, wanted is not None)
+            if node is None:
                 skipped.append({"library_symbol": name, "reason": why})
+            else:
+                loaded[name] = node
+        try:
+            judged = _judge(old_entries, loaded, _library_symbols(sheet_file, chosen, loaded), sheet_version)
+        except kicad_cli.KicadCliError as exc:
+            judged = dict.fromkeys(loaded, f"kicad-cli could not compare it: {exc}")
+        for name, lib_id in chosen.items():
+            users = [s for s in placed if se._lib_name_of(s) == name]
+            verdict = judged.get(name, "its library symbol cannot be read (see skipped)")
+            if wanted is None and name != lib_id:  # a lib_name copy can be an edit made on the sheet: only a named lib_id touches it
+                state = {"differs": None, "reason": verdict} if isinstance(verdict, str) else {"differs": _listed(verdict.differs), "not_drawn_differs": _listed(verdict.not_drawn)}
+                lib_name_users += [{"library_symbol": lib_id, "reference": se._ref(s), "uuid": se._uuid(s), "lib_name": name, **state} for s in users]
                 continue
-            old_entry = next(e for e in entries if e.get_string(0) == name)
-            users = [s for s in placed if se._lib_name_of(s) == name and s.find_children("lib_id")[0].get_string(0) == name]
-            variants = [s for s in placed if s.find_children("lib_id")[0].get_string(0) == name and s.find_children("lib_name")]
-            lib_name_users += [{"library_symbol": name, "reference": se._ref(s), "uuid": se._uuid(s), "lib_name": se._lib_name_of(s)} for s in variants]
-            reasons = (["erc_lib_symbol_mismatch"] if name in stale_names else []) + (["pins"] if _pin_census(old_entry) != _pin_census(new_entry) else [])
+            if name not in loaded:
+                continue
+            if isinstance(verdict, str):
+                undecided.append({"library_symbol": name, "reason": verdict})
+                continue
+            reasons = (["erc_lib_symbol_mismatch"] if name in stale_names else []) + (["pins"] if verdict.pins_differ else [])
+            if not reasons and verdict.differs:
+                reasons = ["drawing"]
             if not reasons:
+                if verdict.not_drawn:
+                    not_drawn.append({"library_symbol": name, "differs": _listed(verdict.not_drawn)})
                 unchanged.append(name)
                 continue
+            if verdict.entry is None:
+                undecided.append({"library_symbol": name, "differs": _listed(verdict.differs), "reason": verdict.why_not})
+                continue
+            census = _raw_library_census(sheet_file, lib_id)
+            if census is not None and _pin_census(loaded[name]) != census:  # what the loader handed over is not what the file holds
+                raise SheetAuthoringError(
+                    "write_not_verified", f"check embedded_pins_equal_library: {lib_id} as loaded has other pins than the library file; nothing was written",
+                    check="embedded_pins_equal_library", subject=name)
+            new_entry = verdict.entry
             before = {se._uuid(s): se.pin_positions(root, s, with_type=True) for s in users}
-            table.children[table.children.index(old_entry)] = new_entry
+            table.children[table.children.index(old_entries[name])] = new_entry
             outcome.lib_changed.add(name)
-            expected[name] = _raw_library_census(sheet_file, name)
+            embedded[name] = new_entry
             per_symbol: list[dict] = []
             for node in users:
                 who = f"{se._ref(node)} ({se._uuid(node)})"
                 unit = se._unit_of(node)
                 units = se._library_units(new_entry)
                 if unit not in units - {0} and not (unit == 1 and not units - {0}):
-                    raise SheetAuthoringError("unit_missing", f"{who} is unit {unit} but the library's {name} has units {sorted(units - {0})}; nothing was written", lib_id=name)
+                    raise SheetAuthoringError("unit_missing", f"{who} is unit {unit} but the library's {lib_id} has units {sorted(units - {0})}; nothing was written", lib_id=lib_id)
                 old_pins = before[se._uuid(node)]
                 new_pins = se.pin_positions(root, node, with_type=True)
                 pairs, gone = se._pair_pins(old_pins, new_pins, {}, who)
                 for pin in gone:
-                    removed_pins.append({"library_symbol": name, "reference": se._ref(node), "uuid": se._uuid(node), **_pin_row(pin),
+                    removed_pins.append({"library_symbol": lib_id, "reference": se._ref(node), "uuid": se._uuid(node), **_pin_row(pin),
                                          "wired": bool(se._attached(sheet, (pin["x"], pin["y"]), node))})
                 moved, renamed = [], []
                 for old, new in pairs:
@@ -252,8 +542,9 @@ def refresh(path: str, lib_ids: Any, root_sch: str | None, *, allow_connectivity
                     if found:
                         extras.append({"type": "new_pin_attached", "reference": se._ref(node), "pin": pin["number"], "at": [pin["x"], pin["y"]], "attached": found[:5]})
                 per_symbol.append({"reference": se._ref(node), "uuid": se._uuid(node), "unit": unit, "pins_moved": moved,
-                                   "pins_changed": renamed, "pins_added": added})
-            refreshed.append({"library_symbol": name, "found_by": reasons, "placed_symbols": len(users), "symbols": per_symbol})
+                                   "pins_changed": renamed, "pins_added": added, "alternates_lost": _alternates_lost(node, new_entry)})
+            refreshed.append({"library_symbol": lib_id, "embedded_as": name, "found_by": reasons, "differs": _listed(verdict.differs), "form": verdict.form,
+                              "placed_symbols": len(users), "symbols": per_symbol})
         if removed_pins:
             raise SheetAuthoringError(
                 "pins_removed", f"{len(removed_pins)} placed pin(s) no longer exist in the library symbol "
@@ -261,25 +552,23 @@ def refresh(path: str, lib_ids: Any, root_sch: str | None, *, allow_connectivity
                 "Replace those symbols with replace_symbols (pin_map) or delete them, or leave the library symbol out of lib_ids.",
                 removed_pins=removed_pins[:MAX_LISTED], count=len(removed_pins))
 
-        # the refreshed copy must carry the pins of the library file read raw
-        for name, census in expected.items():
-            if census is None:
-                continue
-            now = next(e for e in se._kids(table, "symbol") if e.get_string(0) == name)
-            if _pin_census(now) != census:
-                raise SheetAuthoringError(
-                    "write_not_verified", f"check embedded_pins_equal_library: the refreshed copy of {name} has other pins than the library file; nothing was written",
-                    check="embedded_pins_equal_library", subject=name)
+        if embedded:
+            _check_drawn_as_library({e.get_string(0) or "": e for e in se._kids(table, "symbol") if e.get_string(0) in embedded}, judged, sheet_version)
 
         outcome.report = {
-            "refreshed": refreshed, "unchanged": unchanged, "skipped": skipped, "lib_name_symbols_left": lib_name_users[:MAX_LISTED],
+            "refreshed": refreshed, "unchanged": unchanged, "undecided": undecided, "not_drawn_differences": not_drawn, "skipped": skipped, "lib_name_symbols_left": lib_name_users[:MAX_LISTED],
             "count": len(refreshed), "erc_mismatch_read": erc_read,
             "note": "only the embedded copies in this sheet file changed; placed symbols, wires, labels and instance data are untouched; "
                     "other sheet files keep their own copies (call again per sheet)"}
         if not refreshed:
             outcome.no_change = True
             outcome.check_nets = False
-            outcome.report["note"] = "every embedded library symbol already equals the library (or could not be read: see skipped); nothing to write"
+            outcome.report["note"] = (
+                "nothing to write: the copies under unchanged draw and connect as the library's current symbols"
+                + "".join(f"; see {key} for those that {what}" for key, what, found in (
+                    ("undecided", "could not be compared or not be brought up to date", undecided), ("skipped", "were not looked at", skipped),
+                    ("lib_name_symbols_left", "use a copy of another name, which is refreshed only when lib_ids names the lib_id", lib_name_users),
+                    ("not_drawn_differences", "differ in what each placed symbol carries itself", not_drawn)) if found))
             return outcome
         outcome.compare = lambda before, after, removed: [*extras, *se.compare_nets(before, after, removed)]
         erc_before, problems_before, _stale = erc_state()
