@@ -1105,11 +1105,10 @@ def _read_stored_fill(pcb_path: str | Path) -> dict[str, Any]:
             status = "none"
         else:
             status = "partial"
-        uuid = zone.find("uuid")
         name = zone.find("name")
         zones.append(
             {
-                "uuid": str(uuid.values[0]) if uuid is not None and uuid.values else "",
+                "uuid": _zone_uuid(zone),
                 "name": str(name.values[0]) if name is not None and name.values else "",
                 "net": _zone_net_label(zone, net_names),
                 "intended_layers": intended,
@@ -1303,18 +1302,71 @@ def compare_zone_fill(
     return {"comparison": "partial" if missing else "matches", "differences": []}
 
 
-def _zone_nodes(root: Any) -> dict[str, Any]:
-    """Copper zones by uuid (board-level and footprint-nested), keepouts left out."""
+def _zone_uuid(zone: Any) -> str:
+    """The zone's one ``(uuid ...)``, or "" when it has none, or more than one id token: KiCad then takes the last (issue 606)."""
+    ids = [c for c in zone.children if not c.is_atom and c.name in ("uuid", "tstamp")]
+    return str(ids[0].values[0]) if len(ids) == 1 and ids[0].name == "uuid" and ids[0].values else ""
+
+
+def _zones_by_uuid(root: Any) -> dict[str, list[Any]]:
+    """Every copper zone with a uuid (board-level and footprint-nested) in file order, keepouts left out. KiCad keeps a
+    uuid that several zones share when it saves (issue 606), so each uuid has a list."""
     nodes = [c for c in root.children if c.name == "zone"]
     for footprint in root.children:
         if footprint.name == "footprint":
             nodes.extend(c for c in footprint.children if c.name == "zone")
-    out: dict[str, Any] = {}
+    out: dict[str, list[Any]] = {}
     for zone in nodes:
-        uuid = zone.find("uuid")
-        if zone.find("keepout") is None and uuid is not None and uuid.values:
-            out[str(uuid.values[0])] = zone
+        if zone.find("keepout") is None and _zone_uuid(zone):
+            out.setdefault(_zone_uuid(zone), []).append(zone)
     return out
+
+
+def _zone_nodes(root: Any) -> dict[str, Any]:
+    """``_zones_by_uuid`` for a caller that needs one zone per uuid: raises ``ValueError`` on a shared one, which would
+    hide a zone."""
+    zones = _zones_by_uuid(root)
+    shared = sorted(u for u, same in zones.items() if len(same) > 1)
+    if shared:
+        raise ValueError(f"several copper zones share a uuid ({', '.join(shared)})")
+    return {u: same[0] for u, same in zones.items()}
+
+
+def _zone_identity(zone: Any) -> tuple:
+    """What tells zones with one uuid apart, as KiCad writes it: name, priority, layers and outline."""
+    def values(name: str) -> tuple:
+        node = zone.find(name)
+        return tuple(map(str, node.values)) if node is not None else ()
+
+    outline = tuple(write_layer.serialise(p, compact=True) for p in zone.find_all("polygon"))
+    return values("name"), values("priority") or ("0",), tuple(sorted(values("layers") or values("layer"))), outline
+
+
+def _own_refilled(node: Any, stored: list[Any], refilled: list[Any]) -> tuple[list[Any | None], str]:
+    """The zones of the refilled copy that ``node`` may be, given every zone of its uuid in the file and in the copy, or
+    none and why. A uuid used once on both sides decides alone. KiCad may save zones in another order, so their place in
+    the file tells nothing (issue 606)."""
+    if len(stored) == 1 and len(refilled) <= 1:
+        return [refilled[0] if refilled else None], ""
+    if len(stored) != len(refilled):
+        return [], f"{len(stored)} zone(s) carry this uuid in the file, {len(refilled)} after the refill"
+    mine = _zone_identity(node)
+    own = [z for z in refilled if _zone_identity(z) == mine]
+    if len(own) != sum(_zone_identity(z) == mine for z in stored):
+        return [], "several zones share this uuid, and the refilled copy writes name, priority, layers or outline differently"
+    return own, ""
+
+
+def _compare_with_own(node: Any, stored: list[Any], refilled: list[Any], intended: list[str], saved: bool) -> dict[str, Any]:
+    """``compare_zone_fill`` of ``node`` with its own zone of the refilled copy, never with another one's data."""
+    own, why = _own_refilled(node, stored, refilled)
+    results = [compare_zone_fill(node, z, intended, refill_saved=saved) for z in own]
+    if results and len({r["comparison"] for r in results}) == 1:
+        return results[0]
+    if why:
+        return {"comparison": "not_compared", "differences": [why]}
+    return {"comparison": "not_compared", "indistinct": True, "differences": [
+        "several zones share this uuid, name, priority, layers and outline but not the refilled fill, so they cannot be told apart"]}
 
 
 _TEARDROP_OUTLINE_DIGITS = 4  # mm; KiCad writes 1e-6, the regenerated outline is deterministic
@@ -1364,8 +1416,7 @@ def _teardrop_nodes(root: Any) -> list[tuple[tuple | None, Any]]:
             nodes.extend(c for c in footprint.children if c.name == "zone")
     out = []
     for zone in nodes:
-        uuid = zone.find("uuid")
-        if zone.find("keepout") is None and not (uuid is not None and uuid.values) and any(
+        if zone.find("keepout") is None and not _zone_uuid(zone) and any(
             a.find("teardrop") is not None for a in zone.find_all("attr")
         ):
             out.append((_teardrop_key(zone), zone))
@@ -1374,11 +1425,16 @@ def _teardrop_nodes(root: Any) -> list[tuple[tuple | None, Any]]:
 
 REPAIR_BY_TOOL = "store a fresh fill with propose_zone_refill / confirm_zone_refill (routing toolset)"
 REPAIR_IN_KICAD = "refill and save the board in KiCad 10 (confirm_zone_refill cannot store a fill in this board)"
+REPAIR_BY_DELETING = ("in KiCad 10 delete all but one of the zones that share uuid, name, priority, layers and outline, then refill "
+                      "and save the board")
 
 
 def fill_repair(zones: list[dict[str, Any]]) -> str:
-    """What repairs the stored fill of a board with these ``zones`` (of its report): the tool only where it takes the
-    board, so not with a zone without a uuid, a uuid used twice or a zone this report does not read."""
+    """What repairs the stored fill of a board with these ``zones`` (of its report, compared): the tool only where it takes the
+    board, so not with a zone without a uuid, a uuid used twice or a zone this report does not read. Zones that cannot be
+    told apart (``indistinct``) stay so after a save in KiCad: all but one have to go."""
+    if any(z.get("indistinct") for z in zones):
+        return REPAIR_BY_DELETING
     uuids = [z["uuid"] for z in zones]
     by_tool = all(uuids) and len(set(uuids)) == len(uuids) and not any(z.get("unread") for z in zones)
     return REPAIR_BY_TOOL if by_tool else REPAIR_IN_KICAD
@@ -1426,7 +1482,8 @@ def stored_fill_comparison(
     ``not_compared`` (no refill available or it failed; ``reason`` says why). A zone whose fill KiCad reads
     larger than stored (``read_wider_mm``, issue 600) is ``stale`` even when its points equal the refill:
     KiCad plots and checks more copper than the points show; an ``unread`` zone is never more than
-    ``not_compared``. Never raises."""
+    ``not_compared``. Zones that share a uuid are each compared with their own refilled zone (``_own_refilled``, issue 606)
+    or not at all. Never raises."""
     zones = stored_fill.get("zones", [])
     if stored_fill.get("status") == "unreadable":
         return _comparison_summary("not_compared", "the stored fill could not be read")
@@ -1442,10 +1499,11 @@ def stored_fill_comparison(
             before = (scratch.read_bytes(), scratch.stat().st_mtime_ns)
             refill(scratch)
             saved = (scratch.read_bytes(), scratch.stat().st_mtime_ns) != before  # issue 435: proof of a save
-            fresh = _zone_nodes(write_layer.load(scratch))
+            fresh = _zones_by_uuid(write_layer.load(scratch))
             fresh_tears = _teardrop_nodes(write_layer.load(scratch))
         stored_root = write_layer.load(pcb_path)
-        stored_nodes = _zone_nodes(stored_root)
+        stored_nodes = _zones_by_uuid(stored_root)
+        seen: Counter[str] = Counter()  # zones of a uuid so far: this list and the report are both in file order
         stored_tears = iter(_teardrop_nodes(stored_root))
         fresh_by_key: dict[tuple, list[Any]] = {}
         for key, node in fresh_tears:
@@ -1456,7 +1514,9 @@ def stored_fill_comparison(
         for zone in zones:
             if zone.get("stray"):  # no node of its own among those compared here
                 continue
-            node = stored_nodes.get(zone["uuid"])
+            same = stored_nodes.get(zone["uuid"], [])
+            node = same[seen[zone["uuid"]]] if same else None
+            seen[zone["uuid"]] += 1
             if node is None and zone.get("teardrop") and not zone["uuid"]:
                 key, node = next(stored_tears)
                 if legacy:
@@ -1480,12 +1540,12 @@ def stored_fill_comparison(
                 zone.update(compare_zone_fill(node, pair, zone["intended_layers"], refill_saved=saved))
                 continue
             if node is None:
-                zone["differences"] = ["the zone has no uuid in the original"]
+                zone["differences"] = ["the zone has no uuid in the original, or more than one"]
                 continue
             if zone["filled_layers"] and not saved:  # issue 436: an unsaved copy equals the stored fill
                 zone["differences"] = ["the refill saved nothing (no proof it ran)"]
                 continue
-            zone.update(compare_zone_fill(node, fresh.get(zone["uuid"]), zone["intended_layers"], refill_saved=saved))
+            zone.update(_compare_with_own(node, same, fresh.get(zone["uuid"], []), zone["intended_layers"], saved))
         extra = [] if legacy else [key for key in fresh_by_key if key is not None and key not in stored_keys]
         for key in extra:  # a teardrop the refill regenerates and the file lacks: its copper is missing
             zones.append({

@@ -105,6 +105,7 @@ class _Board:
         self.unmeasured: list[str] = []
         self.parts = placement_anchor.read_parts(root, unmeasured=self.unmeasured)
         hulls: list[str] = []
+        self.uses = Counter(raw_geometry.direct_uuid(p.node) for p in self.parts)
         self.courtyards = {id(p): _courtyards(p, hulls) for p in self.parts} if courtyards else {}
         if hulls:
             more = f" and {len(hulls) - 20} more" if len(hulls) > 20 else ""
@@ -162,6 +163,8 @@ class _Board:
         uid = raw_geometry.direct_uuid(part.node)
         if not uid:
             return None, "the footprint has no uuid"
+        if self.uses[uid] > 1:
+            return None, f"{self.uses[uid]} footprints share its uuid, so its pad cannot be told from theirs"
         if part.locked:
             return None, "locked: unlock it with lock_footprints first"
         if uid in grouped:

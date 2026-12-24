@@ -152,7 +152,7 @@ def _arc_points(s, m, e) -> list[tuple[float, float]]:
 
 
 def _read_items(root: Any, notes: list[str]) -> tuple[dict[str, _Item], dict[str, list[str]], list[str]]:
-    """uuid -> item, footprint uuid -> its item uuids, and the board's copper layer names."""
+    """uuid -> item, footprint uuid -> the item uuids of every footprint that has it, and the board's copper layer names."""
     from shapely.geometry import LineString, Point, Polygon
 
     table = raw_geometry.net_table(root)
@@ -204,7 +204,7 @@ def _read_items(root: Any, notes: list[str]) -> tuple[dict[str, _Item], dict[str
             add(item)
             members.append(item.uuid)
         if fp_uuid:
-            groups[fp_uuid] = members
+            groups.setdefault(fp_uuid, []).extend(members)  # footprints may share a uuid: all are checked (issue 606)
 
     for node in root.children:
         if node.is_atom or node.name not in ("segment", "arc", "via"):
@@ -406,11 +406,9 @@ def check_changed_copper(pcb_path: str | Path, uuids: list[str] | None = None, c
     changed: list[str] = []
     missing = []
     for u in wanted:
-        if u in items:
-            changed.append(u)
-        elif u in groups:
-            changed += groups[u]
-        else:
+        named = [u] * (u in items) + groups.get(u, [])  # an item and a footprint may share the uuid: both are checked
+        changed += named
+        if u not in items and u not in groups:
             missing.append(u)
     if missing:
         return _error(f"uuids not found on the board (a changed item is never skipped): {missing}")

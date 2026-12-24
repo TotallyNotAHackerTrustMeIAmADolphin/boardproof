@@ -106,7 +106,7 @@ def propose_zone_refill(pcb_path: str | Path, output_dir: str | Path | None = No
     if not zones:
         return {"status": "nothing_to_do", "revision_token": None, "reason": "the board has no copper zone", "zones": []}
     if any(not z["uuid"] for z in zones):
-        return {"status": "blocked", "revision_token": None, "reason": "a copper zone has no uuid", "zones": zones}
+        return {"status": "blocked", "revision_token": None, "reason": "a copper zone has no uuid, or more than one", "zones": zones}
     unread = [z for z in stored["zones"] if z.get("unread")]
     if unread:
         return {"status": "blocked", "revision_token": None, "zones": zones,

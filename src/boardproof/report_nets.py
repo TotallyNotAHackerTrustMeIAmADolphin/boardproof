@@ -9,6 +9,9 @@ A name that cannot be told is ``None``, never a guess: two nets of the board tha
 ``A/B``), a text that holds the bracketed name of more than one net (a pad, zone or footprint may itself be called
 ``[GND]``; only a part of a longer name, as ``[0]`` in ``[D[0]]``, is no second one), a net the board does not have, an unreadable item. ``None`` is not "another net": a caller that looks for
 the links of one net has no proof while a link is ``None``.
+
+An item whose uuid items of several nets share is ``None`` too (:func:`uuids_on_several_nets`): KiCad looks the item up by its
+uuid, finds the same one every time and prints that one's net for all of them (measured, issue 606).
 """
 
 from __future__ import annotations
@@ -18,6 +21,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from boardproof import raw_geometry
+from boardproof.drc_compare import _as_one
 from boardproof.schematic_readability import _ESCAPES
 
 _PRINTED = {**_ESCAPES, "{return}": "\n"}
@@ -39,12 +43,26 @@ def _may_be_kicads(text: str, start: int) -> bool:
     return before in ("", "'") or before.isspace() or not before.isascii()
 
 
+def uuids_on_several_nets(root: Any, table: Mapping[int, str]) -> frozenset[str]:
+    """The uuids of a parsed board that items of different nets share, in the one form of ``drc_compare._as_one``."""
+    nets: dict[str, set[str]] = {}
+    for node in root.iter_all():
+        if node.is_atom:
+            continue
+        own = {c.name: c for c in node.children if not c.is_atom and c.name in ("uuid", "tstamp", "net") and c.values}
+        uid = own.get("uuid") or own.get("tstamp")
+        if uid is not None and "net" in own:
+            nets.setdefault(_as_one(str(uid.values[0])), set()).add(raw_geometry.net_node_name(own["net"], table))
+    return frozenset(u for u, names in nets.items() if len(names) > 1)
+
+
 class BoardNets:
     """The net names of one board, looked up by what a report prints. ``uuids`` (item uuid to net name) decides
     first where a caller has it; a pad without a uuid in the file gets a new one per kicad-cli run."""
 
-    def __init__(self, names: Iterable[str], uuids: Mapping[str, str] | None = None) -> None:
+    def __init__(self, names: Iterable[str], uuids: Mapping[str, str] | None = None, unclear: Iterable[str] = ()) -> None:
         self.names = frozenset(names) - {""}
+        self._unclear = frozenset(unclear)  # of uuids_on_several_nets: they tell no net, whatever the report prints
         self._uuids = dict(uuids or {})
         self._by_text: dict[str, set[str]] = {}
         for name in self.names:
@@ -55,11 +73,13 @@ class BoardNets:
         """Every net a parsed board names anywhere (net table, pads, copper, zones, graphics); an unknown form of
         a net node raises ``RawGeometryError``."""
         table = raw_geometry.net_table(root)
-        return cls((raw_geometry.net_node_name(n, table) for n in root.find_all("net")), uuids)
+        return cls((raw_geometry.net_node_name(n, table) for n in root.find_all("net")), uuids, uuids_on_several_nets(root, table))
 
     def of_item(self, item: Any) -> str | None:
         """The net of one report item, or None when it is not exactly one net of the board."""
         if not isinstance(item, dict):
+            return None
+        if _as_one(str(item.get("uuid"))) in self._unclear:
             return None
         known = self._uuids.get(str(item.get("uuid")))
         if known:

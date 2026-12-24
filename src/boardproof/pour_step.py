@@ -615,11 +615,13 @@ def _assess(
         for p in waiting
         if (p["ref"], p["pad"]) in listed
     ]
-    known_open = {(u["net"], _descriptions(u)) for u in before["unconnected"]}
+    known_open = Counter((u["net"], _descriptions(u)) for u in before["unconnected"])  # links of pads that share a uuid read alike (issue 606)
     for net, entry in entries:
         if net in plane_layers:
             continue
-        if (entry["net"], _descriptions(entry)) not in known_open:  # report against report: both as printed
+        key = (entry["net"], _descriptions(entry))  # report against report: both as printed
+        known_open[key] -= 1
+        if known_open[key] < 0:
             reasons.append(
                 f"the pour introduced an unconnected item on net {net}: "
                 + "; ".join(_descriptions(entry))

@@ -55,6 +55,7 @@ from boardproof import checkpoint, drc_compare, kicad_cli, output_detail, raw_ge
 from boardproof.board_view import OUTLINE_SHAPES, read_board_view
 from boardproof import verify_board as gate
 from boardproof.raw_geometry import RawGeometryError, net_name, net_node_name, net_table
+from boardproof.report_nets import uuids_on_several_nets
 from boardproof.sheet_tree import netlist_disagreement, parsed_sheet, path_key, placed_instances, property_parts
 from boardproof.sheet_tree import walk as walk_sheet_tree
 
@@ -874,7 +875,8 @@ def _islands(full: Any, items: list[tuple[Any, str]], pads: list[Any]) -> list[s
     from shapely.geometry import Point as SPoint
     from shapely.geometry import Polygon
 
-    zones = {z.uuid: z for z in raw_geometry.read_zones(full)}
+    # By node: zones may share a uuid (issue 606). read_zones lists the board's own zones first, in file order.
+    zones = {id(n): z for n, z in zip([c for c in full.children if c.name == "zone"], raw_geometry.read_zones(full), strict=False)}
     stack = [name for name, _ in raw_geometry.board_copper_layers(full) or ()]
 
     def span(layers: tuple[str, ...]) -> tuple[str, ...]:
@@ -938,7 +940,7 @@ def _islands(full: Any, items: list[tuple[Any, str]], pads: list[Any]) -> list[s
     for n, _ in items:
         what = _item_text(n, "")
         if n.name == "zone":
-            z = zones.get(raw_geometry.direct_uuid(n))
+            z = zones.get(id(n))
             if z is None:
                 raise _Blocked(f"{what}: the zone outline could not be read")
             polys.append(zone_shape(n, z))
@@ -1004,6 +1006,7 @@ def _stale_fills(pcb_path: Path, uuids: set[str]) -> None:
     bad = [f"zone {z['uuid']} ({z['comparison']}: {'; '.join(z['differences']) or summary['reason']})"
            for z in report.get("zones", [])
            if z.get("uuid") in uuids and z.get("comparison") in ("stale", "not_compared")]
+    bad += [f"zone {u} (no zone of the comparison)" for u in sorted(uuids - {z.get("uuid") for z in report.get("zones", [])})]
     if bad or summary["status"] == "not_compared":
         raise _Blocked("the island check reads the stored zone fill, which a refill did not confirm: "
                        + ("; ".join(bad) or str(summary["reason"])) + f". First {gate.fill_repair(report.get('zones', []))}")
@@ -1057,7 +1060,7 @@ def _net_map(
             "renetting existing pads would move copper of one net to several nets or several nets onto one: "
             + "; ".join(problems) + ". Only a one-to-one rename is applied; reconcile the board first"
         )
-    _stale_fills(pcb_path, {raw_geometry.direct_uuid(n) for n, _ in items if n.name == "zone"})
+    _stale_fills(pcb_path, {gate._zone_uuid(n) for n, _ in items if n.name == "zone"})
     geo = raw_geometry.read_footprints(full)
     islands: list[str] = []
     for old in with_copper:
@@ -2363,7 +2366,8 @@ def _fields_problem(fresh: Any, plan: dict, sync: dict) -> tuple[str, str, Any, 
 
 
 def _uuid_nets(root: Any) -> dict[str, str]:
-    """uuid -> net name of every pad, segment, arc, via and zone, read from the raw board."""
+    """uuid -> net name of every pad, segment, arc, via and zone, read from the raw board. A uuid that items of different
+    nets share names no net and is left out (issue 606)."""
     net_of: dict[str, str] = {}
     table = net_table(root)  # a track's (net N) names no net without it
     for n in root.children:
@@ -2372,20 +2376,28 @@ def _uuid_nets(root: Any) -> dict[str, str]:
             net = item.find("net") if uid is not None else None
             if uid is not None and uid.values and net is not None and net.values:
                 net_of[str(uid.values[0])] = net_node_name(net, table)
-    return net_of
+    unclear = uuids_on_several_nets(root, table)
+    return {uid: net for uid, net in net_of.items() if drc_compare._as_one(uid) not in unclear}
 
 
 def _pad_labels(root: Any, pads: set[tuple[str, str]], refs: set[str]) -> dict[str, str]:
-    """uuid -> "REF.PAD" of every pad in ``pads`` and every pad of a footprint in ``refs``."""
+    """uuid -> "REF.PAD" of every pad in ``pads`` and every pad of a footprint in ``refs``. Raises when another pad has the
+    uuid of one of them: it would be left out of the open-link count too (issue 606)."""
     out: dict[str, str] = {}
+    others: dict[str, str] = {}
     for fp in root.children:
         if fp.name != "footprint":
             continue
         ref = _reference_of(fp)
         for pad in fp.children:
             uid = pad.find("uuid") if pad.name == "pad" and pad.values else None
-            if uid is not None and uid.values and (ref in refs or (ref, str(pad.values[0])) in pads):
-                out[str(uid.values[0])] = f"{ref}.{pad.values[0]}"
+            if uid is not None and uid.values:
+                mine = ref in refs or (ref, str(pad.values[0])) in pads
+                (out if mine else others)[str(uid.values[0])] = f"{ref}.{pad.values[0]}"
+    foreign = {drc_compare._as_one(uid): pad for uid, pad in others.items()}
+    if both := sorted(uid for uid in out if drc_compare._as_one(uid) in foreign):
+        raise ValueError(f"pads {out[both[0]]} and {foreign[drc_compare._as_one(both[0])]} share the uuid {both[0]}, so the open links of one cannot be "
+                         "told from the other's")
     return out
 
 

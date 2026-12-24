@@ -29,6 +29,7 @@ from boardproof import checkpoint, drc_compare, kicad_cli, write_layer
 from boardproof.drc_limits import truncated_codes
 from boardproof.placement_anchor import is_locked
 from boardproof.raw_geometry import RawGeometryError, net_name, net_table
+from boardproof.report_nets import uuids_on_several_nets
 
 _clock = time.time  # replaced in tests
 _PENDING = checkpoint.Pending(clock=lambda: _clock())
@@ -84,9 +85,8 @@ def _describe(node: Any, table: dict[int, str]) -> dict:
 
 def net_of_uuids(root: Any, table: dict[int, str]) -> dict[str, str]:
     """uuid -> net name of every pad, track, via and zone in the tree (an unknown net form raises). A uuid that items
-    of two nets share is left out: it names no net."""
+    of two nets share is left out: it names no net (``report_nets.uuids_on_several_nets``)."""
     found: dict[str, str] = {}
-    torn: set[str] = set()
     stack = list(root.children)
     while stack:
         node = stack.pop()
@@ -95,11 +95,10 @@ def net_of_uuids(root: Any, table: dict[int, str]) -> dict[str, str]:
         if node.name in ("pad", "segment", "arc", "via", "zone") and node.find("net") is not None:
             uid = _uuid(node)
             if uid:
-                net = net_name(node, table)
-                if found.setdefault(uid, net) != net:
-                    torn.add(uid)
+                found[uid] = net_name(node, table)
         stack.extend(node.children)
-    return {uid: net for uid, net in found.items() if uid not in torn}
+    unclear = uuids_on_several_nets(root, table)
+    return {uid: net for uid, net in found.items() if drc_compare._as_one(uid) not in unclear}
 
 
 def _open_links(report: dict, pcb: Path, root: Any) -> dict:
