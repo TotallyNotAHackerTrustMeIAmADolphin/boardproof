@@ -992,3 +992,26 @@ def test_no_seam_is_reachable_from_the_tools() -> None:
 
     source = inspect.getsource(placement)
     assert "def confirm_testpoint_placement(pcb_path: str, revision_token: str) -> dict:" in source
+
+
+@pytest.mark.parametrize(("side", "width", "status"), [("F", 1.0, "proposed"), ("B", 14.0, "nothing_to_do")])
+def test_a_part_without_a_courtyard_counts_with_its_copper_on_its_own_side(tmp_path: Path, side: str, width: float, status: str) -> None:
+    """J9's pad is 1 mm wide on the front and 14 mm on the back, where it covers the track of SIG (issue 601)."""
+    wide = (f'(footprint "X:J9" (layer "{side}.Cu") (uuid "{uid("J9")}") (at 148 81.6) (property "Reference" "J9" (at 0 0 0) (layer "{side}.Fab"))'
+            f' (pad "1" thru_hole circle (at 0 0) (size 1 1) (drill 0.5) (layers "*.Cu") (uuid "{uid("J9/p")}")'
+            ' (padstack (mode front_inner_back) (layer "Inner" (shape circle) (size 1 1)) (layer "B.Cu" (shape rect) (size 14 1)))))')
+    pcb = board(tmp_path, seg("SIG", (151, 80.6), (153, 80.6), layer=f"{side}.Cu"), tp("TP1", "SIG", layer=side), wide)
+    [part] = [p for p in placement_anchor.read_parts(write_layer.load(pcb)) if p.reference == "J9"]
+    area = tpp._courtyards(part, [])[part.side].bounds
+    assert area[2] - area[0] == pytest.approx(width)
+    found = propose(pcb, tmp_path)
+    assert found["status"] == status, found
+
+
+def test_a_pad_whose_copper_is_not_measured_is_named_with_its_footprint(tmp_path: Path) -> None:
+    text = ('(footprint "X:J9" (layer "B.Cu") (at 148 81.6) (property "Reference" "J9" (at 0 0 0) (layer "B.Fab"))'
+            ' (pad "2" smd rect (at 0 0) (size 1 1) (layers "B.Cu"))'
+            ' (pad "1" smd rect (at 2 0) (size 1 1) (layers "F.Cu") (padstack (mode front_inner_back) (layer "Inner" (shape rect) (size 1 1)))))')
+    [part] = [p for p in placement_anchor.read_parts(write_layer.load(board(tmp_path, text))) if p.reference == "J9"]
+    with pytest.raises(raw_geometry.RawGeometryError, match="footprint J9 pad 1: .*not measured"):
+        tpp._courtyards(part, [])

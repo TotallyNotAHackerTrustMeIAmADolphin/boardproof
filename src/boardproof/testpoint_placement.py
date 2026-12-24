@@ -518,7 +518,7 @@ def _courtyards(part: placement_anchor.Part, hulls: list[str]) -> dict[str, Any]
         elif rings:
             out[side] = area
     if part.side not in out and part.pads:
-        out[part.side] = shapely.convex_hull(shapely.MultiPoint(placement_anchor._pad_points(part.pads)))
+        out[part.side] = shapely.convex_hull(shapely.MultiPoint(placement_anchor._pad_points(part.pads, part.side, placement_anchor._owner(part.node))))
         hull = True
     if hull:
         hulls.append(part.reference or raw_geometry.direct_uuid(part.node) or "?")

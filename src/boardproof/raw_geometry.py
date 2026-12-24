@@ -145,6 +145,10 @@ class PadGeometry:
             raise RawGeometryError(
                 f"{what}: with (remove_unused_layers yes) KiCad flashes {layer!r} only where a track "
                 "or via connects, which the file does not state")
+        return self._entry(layer, what)
+
+    def _entry(self, layer: str, what: str) -> PadCopper:
+        """The copper entry KiCad uses for the canonical copper ``layer``, wherever the pad has copper."""
         if self.stack_mode == "normal" or layer == "F.Cu":
             return self.copper[0]
         key = "Inner" if self.stack_mode == "front_inner_back" and _is_inner(layer) else layer
@@ -475,12 +479,31 @@ def copper_boxes(pad: PadGeometry) -> list[tuple[float, float, float, float]]:
     return [pad.copper[0].box(f"pad {pad.number or '?'}")] + ([pad.custom_box] if pad.custom_box else [])
 
 
-def layer_boxes(pad: PadGeometry, owner: str = "") -> list[tuple[float, float, float, float]]:
-    """The boxes that together hold the pad's copper on every layer, in its own frame round its ``(at)``: each layer at
-    its own offset, the front with a custom pad's primitives. Raises for a layer that is not proven measured, naming
-    ``owner`` (the footprint) and the pad."""
+def side_copper(pad: PadGeometry, side: str, owner: str = "") -> tuple[PadCopper, ...]:
+    """The copper entries a part on board ``side`` ("front" or "back") can meet: the one of the outer layer, then those of
+    the inner layers the board has, when the pad is on one (its copper there is in the way of a drilled pad from either
+    side). KiCad puts a plated through-hole pad on every copper layer, whatever its ``(layers ...)`` says (measured,
+    ``pcbnew`` 10.0.9). Every entry when the board names no copper layers. The caller knows whether the pad is on ``side`` at all.
+    Raises, naming ``owner`` and the pad, for a front_inner_back padstack without the entry."""
+    if pad.stack_mode == "normal":
+        return pad.copper[:1]
+    what = f"{owner} pad {pad.number or '?'}".lstrip()
+    try:
+        out = [pad._entry("F.Cu" if side == "front" else "B.Cu", what)]
+        if pad.kind == "thru_hole" or any(t.endswith(".Cu") and t not in ("F.Cu", "B.Cu", "F&B.Cu") for t in pad.layers):
+            inner = [name for name, _ in pad.board_copper or () if _is_inner(name)]
+            out += pad.copper if pad.board_copper is None else [pad._entry(name, what) for name in inner]
+    except RawGeometryError as exc:
+        raise RawGeometryError(f"{exc}: its copper is not measured") from exc
+    return tuple(dict.fromkeys(out))
+
+
+def layer_boxes(pad: PadGeometry, owner: str = "", entries: tuple[PadCopper, ...] | None = None) -> list[tuple[float, float, float, float]]:
+    """The boxes that together hold the pad's copper on every layer (or that of ``entries``, from ``side_copper``), in its
+    own frame round its ``(at)``: each layer at its own offset, the front with a custom pad's primitives. Raises for a
+    layer that is not proven measured, naming ``owner`` (the footprint) and the pad."""
     out = []
-    for copper in pad.copper:
+    for copper in pad.copper if entries is None else entries:
         ox, oy = copper.offset_mm
         own = [copper.box(f"{owner} pad {pad.number or '?'} on {copper.layer}".lstrip())]
         own += [pad.custom_box] if copper is pad.copper[0] and pad.custom_box else []
@@ -654,7 +677,7 @@ def npth_ring(shape: str, a: float, b: float, drill: Any, offset: Any) -> bool:
     measured with kicad-cli 10.0 fp export svg) and ``PAD::FlashLayer`` decides: none only for a
     circle pad on a round drill or an oval pad on an oblong drill, centred and no larger than it;
     any other shape pairing, an offset or an unreadable drill counts as copper."""
-    values = drill.values if drill is not None else []
+    values = [c.value for c in drill.children if c.is_atom] if drill is not None else []  # (offset x y) is a node, no size
     sizes = [float(v) for v in values if not isinstance(v, str)]
     if not sizes or (offset is not None and any(float(v) for v in offset.values)):
         return True

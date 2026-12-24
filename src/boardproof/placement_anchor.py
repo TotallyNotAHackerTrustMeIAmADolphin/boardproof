@@ -202,22 +202,25 @@ def _courtyard_points(fp: Any, at: Point, angle: float, layers: tuple[str, ...] 
     return out
 
 
-def _pad_corners(pad: raw_geometry.PadGeometry) -> list[Point]:
-    """Pad-local corners of the pad's anchor box and, for a custom pad, its primitives' box (issue 233), both
-    where the copper is: ``(drill (offset x y))`` shifts it from the pad's (at), also on an undrilled pad."""
-    ox, oy = pad.offset_mm
-    return [(x + ox, y + oy) for x0, y0, x1, y1 in raw_geometry.copper_boxes(pad) for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
-
-
-def _pad_points(pads: tuple[raw_geometry.PadGeometry, ...]) -> list[Point]:
+def _pad_points(pads: tuple[raw_geometry.PadGeometry, ...], side: str | None = None, owner: str = "") -> list[Point]:
+    """Page points whose box holds the copper of ``pads`` on board ``side``, or on every side each pad is on: each
+    padstack layer by its own shape, size and offset, a custom pad with its primitives (issues 233, 601). Raises,
+    naming ``owner`` and the pad, for a layer that is not measured."""
     out: list[Point] = []
     for pad in pads:
-        out += [raw_geometry.place(pad.at_mm, pad.angle_deg, c) for c in _pad_corners(pad)]
+        # no side named: a pad whose layers name none counts as mounted on either
+        for on in (side,) if side else sorted(_pad_sides(pad, "front") | _pad_sides(pad, "back")):
+            for x0, y0, x1, y1 in raw_geometry.layer_boxes(pad, owner, raw_geometry.side_copper(pad, on, owner)):
+                out += [raw_geometry.place(pad.at_mm, pad.angle_deg, c) for c in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
     return out
 
 
 def _box(points: list[Point]) -> Box:
     return (min(p[0] for p in points), min(p[1] for p in points), max(p[0] for p in points), max(p[1] for p in points))
+
+
+def _owner(node: Any) -> str:
+    return f"footprint {raw_geometry.reference_of(node) or '?'}"
 
 
 def _drilled(pad: raw_geometry.PadGeometry) -> bool:
@@ -233,11 +236,11 @@ def _pad_sides(pad: raw_geometry.PadGeometry, mounted: str) -> set[str]:
     return named or {mounted}
 
 
-def _drilled_box(node: Any, pad: raw_geometry.PadGeometry) -> Box:
-    """The box of a drilled pad: its copper and its hole, which can be the wider one.
+def _drilled_box(node: Any, pad: raw_geometry.PadGeometry, side: str | None, owner: str) -> Box:
+    """The box of a drilled pad on ``side`` (None: on both): its copper and its hole, which can be the wider one.
     KiCad's own rule (pth_inside_courtyard) looks at the hole only; the copper ring is counted too, as the
     hull of courtyard and pads counts it."""
-    points = _pad_points((pad,))
+    points = _pad_points((pad,), side, owner)
     drill = node.find("drill")
     # the hole's size atoms; (offset x y) is a child list, and "oval" a word
     sizes = [_num(c.value) for c in drill.children if c.is_atom and c.value != "oval"][:2] if drill is not None else []
@@ -247,14 +250,14 @@ def _drilled_box(node: Any, pad: raw_geometry.PadGeometry) -> Box:
     return _box(points)
 
 
-def _drilled_boxes(node: Any, pads: tuple[raw_geometry.PadGeometry, ...]) -> tuple[Box, ...]:
+def _drilled_boxes(node: Any, pads: tuple[raw_geometry.PadGeometry, ...], side: str | None = None) -> tuple[Box, ...]:
     nodes = [c for c in node.children if not c.is_atom and c.name == "pad"]
-    return tuple(_drilled_box(n, p) for n, p in zip(nodes, pads, strict=True) if _drilled(p))
+    return tuple(_drilled_box(n, p, side, _owner(node)) for n, p in zip(nodes, pads, strict=True) if _drilled(p))
 
 
 def _pad_hull(node: Any, pads: tuple[raw_geometry.PadGeometry, ...]) -> list[Point]:
     """Points whose box holds all ``pads`` of footprint ``node``, their holes and offset copper included."""
-    return _pad_points(pads) + [c for b in _drilled_boxes(node, pads) for c in (b[:2], b[2:])]
+    return _pad_points(pads, None, _owner(node)) + [c for b in _drilled_boxes(node, pads) for c in (b[:2], b[2:])]
 
 
 def _side_boxes(node: Any, at: Point, angle: float, mounted: str, pads: tuple[raw_geometry.PadGeometry, ...]) -> dict[str, tuple[Box, ...]]:
@@ -262,15 +265,16 @@ def _side_boxes(node: Any, at: Point, angle: float, mounted: str, pads: tuple[ra
     a side with a courtyard of its own layer takes the hull of it and the pads on that side; the mounted
     side without one takes the hull of its pads, and so does a side with undrilled pads when the footprint has no
     courtyard at all; any other side takes only its drilled pads, each by its own box, so
-    a part fits between the pin rows of one on the other side."""
+    a part fits between the pin rows of one on the other side. A pad counts with its copper on that side
+    (``raw_geometry.side_copper``)."""
     yards = {side: _courtyard_points(node, at, angle, (layer,)) for side, layer in _COURTYARD.items()}
-    holes = _drilled_boxes(node, pads)
     out: dict[str, tuple[Box, ...]] = {}
     for side, yard in yards.items():
+        holes = _drilled_boxes(node, pads, side)
         own = tuple(p for p in pads if side in _pad_sides(p, mounted))
         bare = not any(yards.values()) and any(not _drilled(p) for p in own)
         if yard or side == mounted or bare:
-            points = yard + _pad_points(own) + [c for b in holes for c in (b[:2], b[2:])]
+            points = yard + _pad_points(own, side, _owner(node)) + [c for b in holes for c in (b[:2], b[2:])]
             out[side] = (_box(points),) if points else ()
         else:
             out[side] = holes

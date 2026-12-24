@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 from kicad_tools.schema import PCB
-from kicad_tools.sexp import SExp
+from kicad_tools.sexp import SExp, parse_string
 from mcp.server.mcpserver import MCPServer
 
 from boardproof import footprint_silk as fs
@@ -410,3 +410,10 @@ def test_a_board_measures_every_front_copy_and_groups_identical_findings(tmp_pat
     assert by_check["silk_to_pad"]["copies"] == 3  # one grouped finding, not three
     assert by_check["text_height"]["copies"] == 1 and by_check["text_height"]["value_mm"] == 0.8
     assert len(entry["findings"]) == 2
+
+
+@pytest.mark.parametrize(("offset", "copper"), [("0.5 0.2", True), ("0 0", False)])
+def test_an_unplated_hole_with_a_drill_offset_is_read(offset: str, copper: bool) -> None:
+    """The (offset ...) node was taken for a drill size and raised a TypeError (issue 620); KiCad flashes the shifted pad."""
+    pad = parse_string(f'(pad "" np_thru_hole circle (at 0 0) (size 1 1) (drill 1 (offset {offset})) (layers "*.Cu" "*.Mask"))')
+    assert fs._Pad(pad, 0.0).carries_copper is copper
