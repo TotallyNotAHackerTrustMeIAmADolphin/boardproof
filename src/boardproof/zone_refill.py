@@ -13,6 +13,9 @@ Self-check before the revision is moved into place: the reloaded revision withou
 loading and saving a scratch copy without a refill, reads every stored fill point for point as stored
 (``_check_reading``). Anything else, a failed or timed-out refill included, writes nothing.
 
+A board with teardrops is refused (issue 602): KiCad 10 saves teardrop zones without a uuid and a refill draws them
+anew, so no zone of the refilled copy is the stored teardrop, and the other fills lie around the new ones.
+
 Test seam ``fill`` is a keyword of the Python functions only; the tool layer must not expose it.
 """
 
@@ -64,19 +67,33 @@ def _duplicates(uuids: list[str]) -> list[str]:
     return sorted(u for u, n in Counter(uuids).items() if n > 1)
 
 
-def _zone_uuids(root: Any) -> list[str]:
-    """Copper zone uuids, board-level and footprint-nested, keepouts left out (as
-    ``verify_board._zone_nodes`` reads them, but as a list so that duplicates show)."""
+def _copper_zones(root: Any) -> list[Any]:
+    """Copper zone nodes, board-level and footprint-nested, keepouts left out (as ``verify_board._zones_by_uuid`` reads
+    them, but with the zones that have no uuid)."""
     nodes = [c for c in root.children if c.name == "zone"]
     for footprint in root.children:
         if footprint.name == "footprint":
             nodes.extend(c for c in footprint.children if c.name == "zone")
-    out = []
-    for zone in nodes:
-        uuid = zone.find("uuid")
-        if zone.find("keepout") is None and uuid is not None and uuid.values:
-            out.append(str(uuid.values[0]))
-    return out
+    return [z for z in nodes if z.find("keepout") is None]
+
+
+def _zone_uuids(root: Any) -> list[str]:
+    """The uuids of the copper zones, as a list so that duplicates show."""
+    ids = [zone.find("uuid") for zone in _copper_zones(root)]
+    return [str(uuid.values[0]) for uuid in ids if uuid is not None and uuid.values]
+
+
+def _teardrop_reason(root: Any) -> str:
+    """Why this board is refused, and the repair, or "" when it has no teardrop zone (issue 602)."""
+    count = sum(map(gate._is_teardrop, _copper_zones(root)))
+    if not count:
+        return ""
+    why = f"the board has {count} teardrop zone(s), and KiCad 10 saves teardrop zones without a uuid"
+    if gate._legacy_teardrops(root):
+        return (f"{why}; it does not redraw legacy teardrops when it fills the zones, so their fill can be neither matched nor "
+                f"confirmed: {gate.REPAIR_LEGACY_TEARDROPS}")
+    return (f"{why} and draws those of the board anew when it fills the zones, so their fill cannot be matched by uuid: "
+            f"{gate.REPAIR_TEARDROPS}. Nothing is left to do when verify_board's stored_fill.comparison is matches")
 
 
 def _stripped(pcb: Path) -> str:
@@ -105,6 +122,8 @@ def propose_zone_refill(pcb_path: str | Path, output_dir: str | Path | None = No
     ]
     if not zones:
         return {"status": "nothing_to_do", "revision_token": None, "reason": "the board has no copper zone", "zones": []}
+    if teardrops := _teardrop_reason(write_layer.load(src)):
+        return {"status": "blocked", "revision_token": None, "reason": teardrops, "zones": zones}
     if any(not z["uuid"] for z in zones):
         return {"status": "blocked", "revision_token": None, "reason": "a copper zone has no uuid, or more than one", "zones": zones}
     unread = [z for z in stored["zones"] if z.get("unread")]
@@ -151,10 +170,15 @@ def _transplant(target: Any, refilled: Any) -> None:
     if dup:
         raise checkpoint.Failed("blocked", f"several copper zones share a uuid ({', '.join(dup)}): nothing was written")
     fresh = gate._zone_nodes(refilled)
-    for uuid, zone in gate._zone_nodes(target).items():
-        source = fresh.get(uuid)
-        if source is None:
+    own = gate._zone_nodes(target)
+    lost = {uuid: zone for uuid, zone in own.items() if uuid not in fresh}
+    for uuid, zone in lost.items():  # first: a lost pour is never explained by the teardrops
+        if not gate._is_teardrop(zone):
             raise checkpoint.Failed("error", f"the refilled copy has no zone {uuid}: nothing was written")
+    if lost:
+        raise checkpoint.Failed("blocked", f"{_teardrop_reason(target)}; nothing was written")
+    for uuid, zone in own.items():
+        source = fresh[uuid]
         zone.children[:] = [c for c in zone.children if c.is_atom or c.name != "filled_polygon"]
         zone.children.extend(source.find_all("filled_polygon"))
         new_fill, old_fill = source.find("fill"), zone.find("fill")

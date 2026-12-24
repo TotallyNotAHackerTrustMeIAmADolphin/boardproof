@@ -133,13 +133,19 @@ def _fake_report(monkeypatch, zones: list[dict], status: str) -> None:
 
 
 def test_stale_zones_keep_the_refill_hint_and_the_list_is_capped(monkeypatch) -> None:
-    zones = [_zone(f"z{i}", "stale") for i in range(7)] + [_zone("$teardrop_padvia$", "not_compared")]
+    zones = [_zone(f"z{i}", "stale") for i in range(7)] + [_zone("other", "not_compared")]
     _fake_report(monkeypatch, zones, "stale")
     result = mf._unconfirmed_fill(Path("x.kicad_pcb"))
     reason = result["reason"]
     assert "propose_zone_refill" in reason and "issue 445" not in reason
     assert "zone z4 " in reason and "zone z5 " not in reason and "and 3 more" in reason
     assert len(result["stale_zones"]) == 8
+    from boardproof import verify_board as gate
+
+    # issue 602: the refill pair refuses a board with teardrops, so one teardrop changes the hint
+    _fake_report(monkeypatch, [*zones[:7], _zone("$teardrop_padvia$", "not_compared")], "stale")
+    reason = mf._unconfirmed_fill(Path("x.kicad_pcb"))["reason"]
+    assert gate.REPAIR_TEARDROPS in reason and "propose_zone_refill" not in reason and "and 3 more" in reason
 
 
 def _first_teardrop(root):

@@ -140,7 +140,7 @@ def _read_zones(root: Any) -> list[dict]:
             "layers": zone_fill_pieces._zone_layers(geo.layers, copper),
             "priority": int(raw_geometry.num(priority.values[0], "zone priority")) if priority is not None else 0,
             "locked": is_locked(node), "in_locked_group": bool(geo.uuid) and geo.uuid in in_locked_group,
-            "teardrop": any(a.find("teardrop") is not None for a in node.find_all("attr")),
+            "teardrop": gate._is_teardrop(node),
             "in_footprint": geo.footprint_uuid is not None,
             "arcs": any(isinstance(i, raw_geometry.Arc) for c in (geo.outline, *geo.holes) for i in c.items),
             "ring": _ring(geo.outline), "holes": [_ring(h) for h in geo.holes],

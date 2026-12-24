@@ -1081,6 +1081,7 @@ def _read_stored_fill(pcb_path: str | Path) -> dict[str, Any]:
     except raw_geometry.RawGeometryError:
         net_names = None  # the net is only the zone's label here; the fill is matched by uuid
     zones: list[dict[str, Any]] = []
+    legacy = _legacy_teardrops(root)
     # Board-level zones and zones nested in footprints: both are copper the file may hold.
     candidates = [c for c in root.children if c.name == "zone"]
     for footprint in root.children:
@@ -1122,9 +1123,11 @@ def _read_stored_fill(pcb_path: str | Path) -> dict[str, Any]:
                 "missing_layers": missing,
                 "status": status,
                 # KiCad 10 saves teardrop zones without name or uuid; (attr (teardrop ...)) marks them (issue 320)
-                "teardrop": any(a.find("teardrop") is not None for a in zone.find_all("attr")),
+                "teardrop": _is_teardrop(zone),
             }
         )
+        if zones[-1]["teardrop"] and legacy:
+            zones[-1]["legacy_teardrop"] = True
         # Issue 600: decided here, on the node itself, so a zone without a uuid or with a shared one counts too.
         wider = raw_geometry.fill_read_wider_mm(root, zone) if zone.find("filled_polygon") is not None else 0.0
         if wider:
@@ -1378,6 +1381,13 @@ def _compare_with_own(node: Any, stored: list[Any], refilled: list[Any], intende
 _TEARDROP_OUTLINE_DIGITS = 4  # mm; KiCad writes 1e-6, the regenerated outline is deterministic
 
 
+def _is_teardrop(zone: Any) -> bool:
+    """As KiCad's parser: only the type makes a zone a teardrop. ``(attr (teardrop))`` alone leaves it an ordinary zone,
+    which keeps its uuid (issue 602)."""
+    types = [t for a in zone.find_all("attr") for d in a.find_all("teardrop") for t in d.find_all("type")]
+    return any(str(v) in ("padvia", "track_end") for t in types for v in t.values)
+
+
 def _teardrop_key(zone: Any) -> tuple | None:
     """Issue 445: KiCad 10 saves teardrop zones without uuid, and the refill (FillAllZones)
     regenerates them unless the board has legacy teardrops (see _legacy_teardrops), so they are matched by type, layers, net and raw outline instead. None for a
@@ -1422,15 +1432,20 @@ def _teardrop_nodes(root: Any) -> list[tuple[tuple | None, Any]]:
             nodes.extend(c for c in footprint.children if c.name == "zone")
     out = []
     for zone in nodes:
-        if zone.find("keepout") is None and not _zone_uuid(zone) and any(
-            a.find("teardrop") is not None for a in zone.find_all("attr")
-        ):
+        if zone.find("keepout") is None and not _zone_uuid(zone) and _is_teardrop(zone):
             out.append((_teardrop_key(zone), zone))
     return out
 
 
 REPAIR_BY_TOOL = "store a fresh fill with propose_zone_refill / confirm_zone_refill (routing toolset)"
 REPAIR_IN_KICAD = "refill and save the board in KiCad 10 (confirm_zone_refill cannot store a fill in this board)"
+_FILL_BY_HAND = "choose Edit > Fill All Zones and save the board"
+_VERIFY_AGAIN = "so the copper changes a little: run verify_board again"
+REPAIR_TEARDROPS = f"open the board in KiCad 10, {_FILL_BY_HAND}; this draws the teardrops anew, {_VERIFY_AGAIN}"
+REPAIR_LEGACY_TEARDROPS = (
+    "open the board in KiCad 10, choose Edit > Edit Teardrops, there \"Add teardrops with default values for shape\" for the pads "
+    f"and vias that shall have one, and confirm, which ends the legacy form; then {_FILL_BY_HAND}; this draws the teardrops anew "
+    f"from the pad and via settings and removes those of pads and vias without one, {_VERIFY_AGAIN}")
 REPAIR_BY_DELETING = ("in KiCad 10 delete all but one of the zones that share uuid, name, priority, layers and outline, then refill "
                       "and save the board")
 
@@ -1438,9 +1453,13 @@ REPAIR_BY_DELETING = ("in KiCad 10 delete all but one of the zones that share uu
 def fill_repair(zones: list[dict[str, Any]]) -> str:
     """What repairs the stored fill of a board with these ``zones`` (of its report, compared): the tool only where it takes the
     board, so not with a zone without a uuid, a uuid used twice or a zone this report does not read. Zones that cannot be
-    told apart (``indistinct``) stay so after a save in KiCad: all but one have to go."""
+    told apart (``indistinct``) stay so after a save in KiCad: all but one have to go. Teardrops are for KiCad to redraw (issue 602)."""
     if any(z.get("indistinct") for z in zones):
         return REPAIR_BY_DELETING
+    if any(z.get("legacy_teardrop") for z in zones):
+        return REPAIR_LEGACY_TEARDROPS
+    if any(z.get("teardrop") for z in zones):
+        return REPAIR_TEARDROPS
     uuids = [z["uuid"] for z in zones]
     by_tool = all(uuids) and len(set(uuids)) == len(uuids) and not any(z.get("unread") for z in zones)
     return REPAIR_BY_TOOL if by_tool else REPAIR_IN_KICAD
