@@ -161,7 +161,7 @@ def move_text(path: str, moves: Any, root_sch: str | None, *, snap: Any, grid: A
     def mutate(sheet: se.Sheet, root: SExp) -> se.Outcome:
         se._check_move_args(snap, grid, False)
         planned = _plan(moves, root, snap, float(grid))
-        outcome = se.Outcome(no_change=not planned)
+        outcome = se.Outcome(no_change=not planned, pins_stay=True)
         listed = []
         for node, nx, ny, rotation, record in planned:
             x, y, a = se._at(node)
@@ -233,7 +233,7 @@ def delete_text(path: str, selectors: Any, root_sch: str | None, *, dry_run: boo
             where = f"selectors[{i}]"
             picked += [n for n in _pick(root, _check_selector(sel, where), where) if all(n is not p for p in picked)]
         listed = [_describe(n) for n in picked]
-        outcome = se.Outcome(deleted={se._uuid(n) for n in picked})
+        outcome = se.Outcome(deleted={se._uuid(n) for n in picked}, pins_stay=True)
         se._remove(root, picked)
         group_changes, groups_removed = _leave_groups(root, {se._uuid(n) for n in picked}, outcome)
         outcome.post_check = add_text._erc_unchanged(sheet, root)

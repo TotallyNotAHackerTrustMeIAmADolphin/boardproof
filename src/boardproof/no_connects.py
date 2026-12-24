@@ -146,7 +146,7 @@ def add_no_connects(path: str, selectors: Any, root_sch: str | None, *, allow_co
         added: list[dict[str, Any]] = []
         skipped = []
         points: list[tuple[tuple[float, float], str]] = []
-        outcome = se.Outcome()
+        outcome = se.Outcome(pins_stay=True)
         for entry in chosen.values():
             point = entry.pop("point")
             if entry.pop("skip", False):

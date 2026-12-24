@@ -619,7 +619,7 @@ def rename_sheet(parent_sch: str, renames: Any, root_sch: str | None = None, *, 
         _need_project(sheet)
         old = copy.deepcopy(root)
         planned = [(where, _new_name(spec.get("new"), f"{where}.new"), node) for where, spec, node in _specs(root, renames, "renames", {"sheet", "uuid", "new"})]
-        outcome = se.Outcome()
+        outcome = se.Outcome(pins_stay=True)
         rows = []
         for where, new, node in planned:
             prop = _text(node, "name_at", where)

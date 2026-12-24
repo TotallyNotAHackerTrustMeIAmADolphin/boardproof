@@ -588,7 +588,7 @@ def connect_pins(path: str, connections: list[dict], root_sch: str | None, *, sn
                 raise SheetAuthoringError("invalid_spec", f"{where}.net_label holds a control character, line break, tab, line separator, DEL or Unicode format character")
             if not isinstance(item.get("stub", True), bool) or ("stub" in item and text is None):
                 raise SheetAuthoringError("invalid_spec", f"{where}.stub must be true or false and goes with net_label")
-            if start["id"] == end["id"] and start["unit"] == end["unit"]:
+            if start["id"] == end["id"] and start["unit"] == end["unit"] and start["symbol"] is end["symbol"]:
                 raise SheetAuthoringError("invalid_spec", f"{where}: from and to are the same pin {start['id']}")
             if "via" in item:
                 _parse_via(item["via"], where)
@@ -596,7 +596,8 @@ def connect_pins(path: str, connections: list[dict], root_sch: str | None, *, sn
         world = World(sheet)
         pins_on_sheet = pin_points(root)
         part_pins = [p.point for p in label_stubs.read_parts(root)[0]]
-        net_of = {node: name for name, nodes in sheet.nets_before().items() for node in nodes}
+        told = sheet.told_before()  # the net of a pin is read by reference: every symbol needs its own (issue 567)
+        net_of = {node: name for name, nodes in told.nets[0].items() for node in nodes}
         outcome = se.Outcome()
         parent: dict[str, str] = {}
 
@@ -610,19 +611,25 @@ def connect_pins(path: str, connections: list[dict], root_sch: str | None, *, sn
         added_junctions: list[SExp] = []
         listed: list[dict[str, Any]] = []
         skipped: list[dict[str, Any]] = []
-        made: list[tuple[tuple[str, str], tuple[str, str]]] = []
+        made: list[tuple[tuple[SExp, str], tuple[SExp, str]]] = []
+
+        def nets_of(ep: dict[str, Any]) -> list[str | None]:
+            """The net of the endpoint's pin, one per use of the sheet where the symbols were told apart by use."""
+            return [net_of.get((ref, ep["number"])) for ref in told.refs(ep["symbol"])]
+
         for i, item, start, end, text in parsed:
             where = f"connections[{i}]"
-            a_key, b_key = (start["reference"], start["number"]), (end["reference"], end["number"])
-            for key, ep in ((a_key, start), (b_key, end)):
-                if key not in net_of:
+            a_nets, b_nets = nets_of(start), nets_of(end)
+            a_pin, b_pin = f"{told.refs(start['symbol'])}.{start['number']}", f"{told.refs(end['symbol'])}.{end['number']}"
+            for nets, ep in ((a_nets, start), (b_nets, end)):
+                if None in nets or not nets:
                     raise SheetAuthoringError(
                         "pin_not_in_netlist", f"{where}: pin {ep['id']} is not in kicad-cli's netlist of the project (a symbol that is not on the board, or a sheet used "
                         "more than once, whose per-use references differ from the sheet's own Reference property); the connection could not be checked, so it was not drawn")
             record: dict[str, Any] = {"index": i, "from": _describe(start), "to": _describe(end)}
-            by_call = find(start["id"]) == find(end["id"])
-            if by_call or net_of[a_key] == net_of[b_key]:
-                entry = {**record, "reason": "already on one net" + (" (by an earlier connection of this call)" if by_call else ""), "net": net_of[a_key]}
+            by_call = find(a_pin) == find(b_pin)
+            if by_call or a_nets == b_nets:
+                entry = {**record, "reason": "already on one net" + (" (by an earlier connection of this call)" if by_call else ""), "net": told.show(a_nets[0])}
                 if text is not None:
                     entry["net_label_ignored"] = text
                 skipped.append(entry)
@@ -672,15 +679,15 @@ def connect_pins(path: str, connections: list[dict], root_sch: str | None, *, sn
                     record.setdefault("junctions_added", []).append(se._round_pt(*pt))
             for a, b in zip(drawn, drawn[1:], strict=False):
                 world.wires.append(("a wire drawn earlier in this call", a, b))
-            parent[find(start["id"])] = find(end["id"])
-            made.append((a_key, b_key))
+            parent[find(a_pin)] = find(b_pin)
+            made.append(((start["symbol"], start["number"]), (end["symbol"], end["number"])))
             listed.append(record)
         junctions = _junction_candidates(listed, world, pins_on_sheet, sheet)
         outcome.no_change = not made
-        outcome.compare = _compare(made, net_of)
-        outcome.post_check = _post_check(made)
+        outcome.compare = _compare(sheet, made)
         outcome.check_nets = bool(made)
         outcome.preview_nets = True
+        outcome.must_tell = True  # the self-check needs the net of each requested pin
         outcome.report = {
             "connections": listed, "count": len(listed), "already_connected": skipped,
             "grid": grid_mm if snap else None,
@@ -723,22 +730,24 @@ def _describe(ep: dict[str, Any]) -> dict[str, Any]:
     return {"reference": ep["reference"], "unit": ep["unit"], "pin": ep["number"], "name": ep["name"], "at": se._round_pt(*ep["point"]), "exit": list(ep["exit"]) if ep["exit"] else None}
 
 
-def _post_check(made: list[tuple[tuple[str, str], tuple[str, str]]]):
+def _check_made(made: list[tuple[tuple[str, str], tuple[str, str]]], after: dict[str, frozenset]) -> None:
     """The self-check: in kicad-cli's netlist of the edited sheet every requested pair is on one net."""
-    def check(_before: dict[str, frozenset], after: dict[str, frozenset]) -> None:
-        where = {node: name for name, nodes in after.items() for node in nodes}
-        bad = [f"{a[0]}.{a[1]} and {b[0]}.{b[1]}" for a, b in made if where.get(a) is None or where.get(a) != where.get(b)]
-        if bad:
-            raise SheetAuthoringError(
-                "write_not_verified", f"the netlist of the edited sheet does not put these requested pairs on one net: {'; '.join(bad[:10])}; nothing was written",
-                pairs=bad[:se.MAX_LISTED])
-    return check
+    where = {node: name for name, nodes in after.items() for node in nodes}
+    bad = [f"{a[0]}.{a[1]} and {b[0]}.{b[1]}" for a, b in made if where.get(a) is None or where.get(a) != where.get(b)]
+    if bad:
+        raise SheetAuthoringError(
+            "write_not_verified", f"the netlist of the edited sheet does not put these requested pairs on one net: {'; '.join(bad[:10])}; nothing was written",
+            pairs=bad[:se.MAX_LISTED])
 
 
-def _compare(made: list[tuple[tuple[str, str], tuple[str, str]]], net_of: dict[tuple[str, str], str]):
+def _compare(sheet: se.Sheet, pairs: list[tuple[tuple[SExp, str], tuple[SExp, str]]]):
     """The connectivity changes beyond the requested ones: a net that merged with another that no requested pair
-    asked for, and two differently named nets joined (even when asked for)."""
+    asked for, and two differently named nets joined (even when asked for). ``pairs``: (symbol, pin number) each."""
     def compare(before: dict[str, frozenset], after: dict[str, frozenset], _removed: set[str]) -> list[dict]:
+        net_of = {node: name for name, nodes in before.items() for node in nodes}
+        made = [((a, a_pin), (b, b_pin)) for (a_node, a_pin), (b_node, b_pin) in pairs
+                for a, b in zip(sheet.told.refs(a_node), sheet.told.refs(b_node), strict=True)]
+        _check_made(made, after)
         parent: dict[str, str] = {}
 
         def find(x: str) -> str:

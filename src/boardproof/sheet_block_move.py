@@ -26,8 +26,8 @@ to its new end, slanted if need be; ``refuse`` refuses the call. A wire with bot
    leaves out (power symbols, parts that are not on the board). A lost contact is ``would_disconnect``, a new one ``would_connect``.
 2. *Free place*: no new overlap between a block item and an outside item (``lands_on_items``), nothing further off the
    page or its frame (``outside_page``).
-3. kicad-cli's netlist of the project, name by name and pin by pin (``connectivity_changed``), and first that this
-   netlist can stand for the project at all: with a shared or unannotated reference it cannot (``connectivity_unverifiable``, issue 567).
+3. kicad-cli's netlist of the project, name by name and pin by pin (``connectivity_changed``). Where a reference is shared or
+   not annotated, the pipeline hands over netlists that tell every pin apart or refuses (``connectivity_unverifiable``, issue 567).
 4. kicad-cli's ERC: no (type, severity) count grows (``erc_grew``). Counts, not items: for a finding about a net KiCad
    picks the reported pin by position, so the item can differ although nothing changed.
 5. Everything outside the block is unchanged (``sheet_editing._staged_check``) and every block item is its old self plus
@@ -656,21 +656,6 @@ def _check_place(root: SExp, items: list[_Item], block: _Block, solids_before: d
 # --------------------------------------------------------------------------- kicad-cli
 
 
-def _netlist_stands(tree: sheet_tree.SheetTree):
-    """The ``Outcome.post_netlist`` that refuses when kicad-cli's netlist cannot show every net change (issue 567)."""
-
-    def check(components: list[dict]) -> None:
-        records = sheet_tree.placed_instances(tree)
-        problems = sheet_tree.netlist_disagreement(tree, [c["ref"] for c in components], records=records)
-        if open_refs := sorted({r["ref"] or "(empty)" for r in records if r["ref"].endswith("?") or not r["ref"]}):
-            problems.append("references that are not annotated: " + ", ".join(open_refs[:10]))
-        if problems:
-            raise _refuse("connectivity_unverifiable", "kicad-cli's netlist cannot show every net change in this project, so the move cannot be proven: "
-                          + "; ".join(problems[:5]) + "; give every part its own reference first (rename_ref, or annotate in KiCad)", problems=problems[:se.MAX_LISTED])
-
-    return check
-
-
 def _net_changes(sheet: se.Sheet, root: SExp):
     """The ``Outcome.compare``: the netlists must be equal, then no ERC count may grow."""
 
@@ -760,7 +745,9 @@ def _move(path: str, spec: dict[str, Any], *, dry_run: bool) -> dict[str, Any]:
         found_after, _ = sheet_overlaps._findings("", root, margin, True)
         warnings = _check_place(root, now, block, solids_before, _solids(now, root), items, landings, elements, found_before, found_after, origin)
 
-        outcome.post_netlist = _netlist_stands(sheet.tree)
+        if sheet.standalone and any(r["stale_only"] == "yes" for r in sheet_tree.placed_instances(sheet.tree)):
+            raise _refuse("connectivity_unverifiable", "the symbols of this sheet have their references from a project that was not found "
+                          f"({sheet.standalone}), so what the move does to its nets cannot be proven; pass root_sch")
         outcome.compare = _net_changes(sheet, root)
         outcome.report = {
             "offset": se._round_pt(dx, dy), "grid": float(grid), "count": len(block.moved),

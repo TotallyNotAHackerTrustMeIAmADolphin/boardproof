@@ -776,10 +776,16 @@ class SchematicWriteNotVerified(RuntimeError):
         self.netlist_check = netlist_check
 
 
+class ConnectivityUnverifiable(SchematicWriteNotVerified):
+    """The net change of an edit cannot be told (issue 567): the netlist cannot tell every pin apart."""
+
+
 def _not_verified_result(exc: SchematicWriteNotVerified) -> dict:
     """Decision 4 and 9: a failed self-check is ``ok: false`` with ``write_not_verified``."""
     from boardproof import _self_check
 
+    if isinstance(exc, ConnectivityUnverifiable):
+        return {"ok": False, "status": "incomplete", "code": "connectivity_unverifiable", "reason": str(exc)}
     return {
         "ok": False,
         "status": "error",
@@ -895,8 +901,36 @@ def _describe_lost_node(label: str, source_root: Any, written_root: Any) -> tupl
     )
 
 
+def _told_apart(path: Path, written_root: Any, before: dict, after: dict) -> tuple[Any, bool]:
+    """``(sheet_editing.Told, whether it covers the project)`` for a builder write, or ``(None, False)`` when the two
+    censuses of ``path`` tell every pin apart (issue 567). Else the project's netlists are read, because a sheet that a
+    parent uses has its instance data at the parent's path. Raises ``ConnectivityUnverifiable``."""
+    from boardproof import sheet_authoring, sheet_editing, sheet_tree
+
+    here = path.resolve()
+    alone = sheet_tree.walk(here)
+    if not any(sheet_editing.doubtful_references(sheet_editing._records(tree), census["named_nets"], census["component_records"])
+               for tree, census in ((alone, before), (sheet_editing.with_sheets(alone, {here: written_root}), after))):
+        return None, False
+    try:
+        tree, standalone = sheet_editing._tree_for(path, None)
+        sides = []
+        for changed, census in (({}, before), ({here: written_root}, after)):
+            if tree.root.resolve() == here:
+                sides.append((changed, census["named_nets"], census["component_records"]))
+            else:
+                capture: dict = {}
+                sides.append((changed, sheet_editing.read_nets(tree, here, changed.get(here), capture), capture["components"]))
+        return sheet_editing.tell_apart(tree, sides), not standalone
+    except sheet_editing.Unverifiable as exc:
+        raise ConnectivityUnverifiable(str(sheet_editing.unverifiable_refusal(exc)), [], {}, None) from exc
+    except sheet_authoring.SheetAuthoringError as exc:
+        raise ConnectivityUnverifiable(f"connectivity cannot be verified: the sheet holds a shared or unannotated reference, and its project "
+                                       f"cannot be read ({exc}); nothing was written", [], {}, None) from exc
+
+
 def _verify_schematic_write(path: Path, written: Path, added_refs: set[str], expected_fields: dict[str, dict[str, str]] | None = None,
-                            stub_check: Any = None) -> dict:
+                            stub_check: Any = None, tell_nets: bool = False) -> dict:
     """The builder tools' self-check (decision 4, build ticket 38), on the temporary file
     ``written`` before it replaces ``path``; raises ``SchematicWriteNotVerified``.
 
@@ -913,7 +947,8 @@ def _verify_schematic_write(path: Path, written: Path, added_refs: set[str], exp
 
     Returns the net change of ``written`` against ``path`` (``sheet_editing.net_change`` of the two named netlists,
     GitHub issue 124): the checks above already read both, so the preview of a dry run and the ``nets`` of a real
-    call cost no kicad-cli run of their own."""
+    call cost no kicad-cli run of their own. ``tell_nets``: the caller reports that change, so where a reference is shared
+    or unannotated the nets of check 2 and the change are read with every pin told apart (``_told_apart``), or refused."""
     from collections import Counter
 
     from boardproof import write_layer
@@ -969,11 +1004,14 @@ def _verify_schematic_write(path: Path, written: Path, added_refs: set[str], exp
             mismatches.append({"file": path.name, "check": "netlist_follows_fields", "expected": f"{ref} field {name} = {value!r}",
                                "actual": ("no such field" if got is None else repr(got))
                                + ("" if cause == "elsewhere" else f" (likely cause: {sheet_editing._CAUSES[cause]})")})
-    net_of = {node: i for i, net in enumerate(after["nets"]) for node in net}
+    told, whole_project = _told_apart(path, written_root, before, after) if tell_nets else (None, False)
+    nets_before, nets_after = [list(n.values()) for n in told.nets] if told else (before["nets"], after["nets"])
+    net_of = {node: i for i, net in enumerate(nets_after) for node in net}
     split_refs: set[str] = set()
-    for net in before["nets"]:
+    for net in nets_before:
         landed = {net_of.get(node) for node in net}
         if None in landed or len(landed) > 1:
+            net = {(told.show(r), told.show(p)) for r, p in net} if told else net
             pins = ", ".join(f"{r}.{p}" for r, p in sorted(net)[:6])
             mismatches.append({"file": path.name, "expected": f"one net holding {pins}", "actual": "split or pin lost"})
             split_refs.update(r for r, _ in net)
@@ -995,6 +1033,8 @@ def _verify_schematic_write(path: Path, written: Path, added_refs: set[str], exp
             f"write_not_verified: check stubs_keep_the_nets on {path.name}: " + "; ".join(unproven[:5]),
             [{"file": path.name, "check": "stubs_keep_the_nets", "expected": "the nets of the labels on their pins", "actual": u} for u in unproven],
             write_check, netlist_check)
+    if told:
+        return {**told.show(sheet_editing.net_change(*told.nets)), **({"scope": "project"} if whole_project else {})}
     return sheet_editing.net_change(before["named_nets"], after["named_nets"])
 
 
@@ -1589,11 +1629,12 @@ def _write_schematic_utf8(
         tmp.write_text(content, encoding="utf-8")
         if tmp.read_text(encoding="utf-8") != content:
             raise OSError(f"read-back of the written schematic differs from its content; {path.name} left unchanged")
-        nets = _verify_schematic_write(path, tmp, set(added_refs), expected_fields, **({"stub_check": stubs.problems} if stubs else {}))
+        nets = _verify_schematic_write(path, tmp, set(added_refs), expected_fields, **({"stub_check": stubs.problems} if stubs else {}),
+                                       **({"tell_nets": True} if report is not None else {}))
         if deferred is not None:
             raise deferred
         if report is not None:
-            report["nets"], report["content"] = {**nets, **_net_scope(path)}, content
+            report["nets"], report["content"] = nets if "scope" in nets else {**nets, **_net_scope(path)}, content
         if not dry_run:
             write_layer.check_writable(path)  # KiCad may have opened the sheet while the checks ran
             write_layer.replace_file(tmp, path)  # retries a transient sharing denial, then file_busy
@@ -1986,6 +2027,9 @@ def build(mcp: MCPServer) -> list[str]:
         component and every connection; otherwise the result is ok: false and lists
         each mismatch, and the sheet stays unchanged.
 
+        Parts that share a reference, or have none yet (R?), are told apart on scratch copies for nets (the sheet's project is
+        read then); where that cannot be proven, the call is refused as connectivity_unverifiable, nothing written.
+
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
 
@@ -2162,6 +2206,9 @@ def build(mcp: MCPServer) -> list[str]:
         aside, which the write may enlarge) and kicad-cli's netlist must keep every
         component and every connection; otherwise the result is ok: false and lists
         each mismatch, and the sheet stays unchanged.
+
+        Parts that share a reference, or have none yet (R?), are told apart on scratch copies for nets (the sheet's project is
+        read then); where that cannot be proven, the call is refused as connectivity_unverifiable, nothing written.
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
@@ -2398,6 +2445,9 @@ def build(mcp: MCPServer) -> list[str]:
         aside, which the write may enlarge) and kicad-cli's netlist must keep every
         component and every connection; otherwise the result is ok: false and lists
         each mismatch, and the sheet stays unchanged.
+
+        Parts that share a reference, or have none yet (R?), are told apart on scratch copies for nets (the sheet's project is
+        read then); where that cannot be proven, the call is refused as connectivity_unverifiable, nothing written.
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
@@ -2863,6 +2913,10 @@ def build(mcp: MCPServer) -> list[str]:
         Other refusals (ok: false, a code, nothing written): sheet_not_found, pin_off_edge,
         pin_position_taken, no_room_on_edge, sheet_file_shared, invalid_spec.
 
+        Parts that share a reference, or have none yet (R?), are told apart on scratch copies for this comparison; where that
+        cannot be proven, the call is refused as connectivity_unverifiable (with allow_connectivity_change it goes on,
+        and the changes hold a not_checked entry).
+
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
         """
@@ -2892,6 +2946,10 @@ def build(mcp: MCPServer) -> list[str]:
         writes nothing. A sheet file that several sheet symbols use is refused with remove_child_labels
         (sheet_file_shared).
 
+        Parts that share a reference, or have none yet (R?), are told apart on scratch copies for this comparison; where that
+        cannot be proven, the call is refused as connectivity_unverifiable (with allow_connectivity_change it goes on,
+        and the changes hold a not_checked entry).
+
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
         """
@@ -2918,6 +2976,10 @@ def build(mcp: MCPServer) -> list[str]:
         an item: connectivity_changed, nothing written, the items listed, unless allow_connectivity_change
         is true. The netlist before and after is compared net by net as well. dry_run true computes and
         returns everything and writes nothing. The result lists each pin's old and new absolute position.
+
+        Parts that share a reference, or have none yet (R?), are told apart on scratch copies for this comparison; where that
+        cannot be proven, the call is refused as connectivity_unverifiable (with allow_connectivity_change it goes on,
+        and the changes hold a not_checked entry).
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
@@ -2960,6 +3022,10 @@ def build(mcp: MCPServer) -> list[str]:
         (pin_not_connected, unconnected_wire_endpoint, isolated_pin_label, label_dangling, hier_label_mismatch) written and
         listed in erc_new_violations. A refusal writes nothing. dry_run true returns the same report (would_move) and writes nothing. root_sch: the project's root
         sheet, needed only when it cannot be found from parent_sch (root_not_found).
+
+        Parts that share a reference, or have none yet (R?), are told apart on scratch copies for this comparison; where that
+        cannot be proven, the call is refused as connectivity_unverifiable (with allow_connectivity_change it goes on,
+        and the changes hold a not_checked entry).
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
@@ -3051,6 +3117,10 @@ def build(mcp: MCPServer) -> list[str]:
         true. dry_run true computes and returns everything and writes nothing. The result lists each pin's
         absolute position (at) like add_sheet_pins.
 
+        Parts that share a reference, or have none yet (R?), are told apart on scratch copies for this comparison; where that
+        cannot be proven, the call is refused as connectivity_unverifiable (with allow_connectivity_change it goes on,
+        and the changes hold a not_checked entry).
+
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
         """
@@ -3087,6 +3157,10 @@ def build(mcp: MCPServer) -> list[str]:
         tree cannot be read (sheet_tree_incomplete). root_sch names the project's root sheet when sch_path
         is a sub-sheet and its folder holds several projects; a sheet no sheet symbol uses yet is checked
         alone. Instance data of the symbols is never touched.
+
+        Parts that share a reference, or have none yet (R?), are told apart on scratch copies for this comparison; where that
+        cannot be proven, the call is refused as connectivity_unverifiable (with allow_connectivity_change it goes on,
+        and the changes hold a not_checked entry).
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
@@ -3132,6 +3206,10 @@ def build(mcp: MCPServer) -> list[str]:
         is a sub-sheet and its folder holds several projects; a sheet no sheet symbol uses yet is checked
         alone. Instance data of the symbols is never touched.
 
+        Parts that share a reference, or have none yet (R?), are told apart on scratch copies for this comparison; where that
+        cannot be proven, the call is refused as connectivity_unverifiable (with allow_connectivity_change it goes on,
+        and the changes hold a not_checked entry).
+
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
 
@@ -3176,6 +3254,10 @@ def build(mcp: MCPServer) -> list[str]:
         is a sub-sheet and its folder holds several projects; a sheet no sheet symbol uses yet is checked
         alone. Instance data of the symbols is never touched.
 
+        Parts that share a reference, or have none yet (R?), are told apart on scratch copies for this comparison; where that
+        cannot be proven, the call is refused as connectivity_unverifiable (with allow_connectivity_change it goes on,
+        and the changes hold a not_checked entry).
+
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
 
@@ -3219,6 +3301,10 @@ def build(mcp: MCPServer) -> list[str]:
         tree cannot be read (sheet_tree_incomplete). root_sch names the project's root sheet when sch_path
         is a sub-sheet and its folder holds several projects; a sheet no sheet symbol uses yet is checked
         alone. Instance data of the symbols is never touched.
+
+        Parts that share a reference, or have none yet (R?), are told apart on scratch copies for this comparison; where that
+        cannot be proven, the call is refused as connectivity_unverifiable (with allow_connectivity_change it goes on,
+        and the changes hold a not_checked entry).
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
@@ -3383,6 +3469,10 @@ def build(mcp: MCPServer) -> list[str]:
         sheet (sheet_tree_incomplete). root_sch names the project's root sheet when sch_path is a sub-sheet and
         its folder holds several projects.
 
+        Parts that share a reference, or have none yet (R?), are told apart on scratch copies for this comparison; where that
+        cannot be proven, the call is refused as connectivity_unverifiable (with allow_connectivity_change it goes on,
+        and the changes hold a not_checked entry).
+
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
 
@@ -3427,6 +3517,10 @@ def build(mcp: MCPServer) -> list[str]:
         A label may sit on the middle of a wire (KiCad connects it there). With move_wires true, a drag that runs a wire
         over a pin, no-connect marker, junction, sheet pin or wire end that is not its own is refused (drag_crosses_connection,
         nothing written).
+
+        Parts that share a reference, or have none yet (R?), are told apart on scratch copies for this comparison; where that
+        cannot be proven, the call is refused as connectivity_unverifiable (with allow_connectivity_change it goes on,
+        and the changes hold a not_checked entry).
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
@@ -3527,6 +3621,10 @@ def build(mcp: MCPServer) -> list[str]:
         (write_not_verified, the sheet unchanged). root_sch names the project's root sheet when sch_path is a
         sub-sheet and its folder holds several projects.
 
+        Parts that share a reference, or have none yet (R?), are told apart on scratch copies for this comparison; where that
+        cannot be proven, the call is refused as connectivity_unverifiable (with allow_connectivity_change it goes on,
+        and the changes hold a not_checked entry).
+
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
 
@@ -3576,6 +3674,10 @@ def build(mcp: MCPServer) -> list[str]:
         when sch_path is a sub-sheet and its folder holds several projects. erc.scope is project, or
         sheet_alone when no project root reaches the sheet (standalone_sheet): that count is the sheet
         alone, not the project's ERC; pass root_sch for the project's.
+
+        A net named by a text variable such as ${TITLE} (in a label or a power symbol) follows the title block. An edit that
+        would move pins to another net that way is refused (check netlist_unchanged). Where parts share a reference and the
+        effect on their pins cannot be shown, the refusal is connectivity_unverifiable.
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
@@ -3860,8 +3962,9 @@ def build(mcp: MCPServer) -> list[str]:
         meets the bounding box of a rule area before or after the move (rule_area); a sheet symbol (move it with
         move_sheet_symbols), table or unknown item in the block (unsupported_item);
         an item that cannot be read or has no uuid (unreadable_item, page_unreadable). kicad-cli's netlist of the project must then be equal
-        before and after (connectivity_changed) and no ERC count may grow (erc_grew). A project with shared or unannotated
-        references is refused (connectivity_unverifiable), because its netlist hides net changes.
+        before and after (connectivity_changed) and no ERC count may grow (erc_grew). Parts that share a
+        reference, or have none yet (R?), are told apart on scratch copies for this; where that cannot be proven, the call is
+        refused (connectivity_unverifiable).
         Not checked: wires that cross without joining, landing on images, tables, drawn shapes and the texts of directive labels, and
         what an image or a directive label draws beside its anchor: an image and a directive label count by their anchor alone, also at the page
         edge. A drawn shape counts by its box. Small overlaps may be missed: a line counts when more than 0.5 mm of it lies deeper
@@ -4011,6 +4114,10 @@ def build(mcp: MCPServer) -> list[str]:
         runs a wire over a pin, no-connect marker, junction, sheet pin or wire end that is not its own (drag_crosses_connection, also with
         move_wires false; nothing is written) and a project whose sheet tree cannot be read
         (sheet_tree_incomplete). root_sch names the project's root sheet when sch_path is a sub-sheet.
+        Parts that share a reference, or have none yet (R?), are told apart on scratch copies for this comparison; where that
+        cannot be proven, the call is refused as connectivity_unverifiable (with allow_connectivity_change it goes on,
+        and the changes hold a not_checked entry).
+
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
 
@@ -4066,6 +4173,9 @@ def build(mcp: MCPServer) -> list[str]:
         Works on one sheet file per call (a sheet a parent uses included; instance data is not touched);
         call it again for each sheet. root_sch names the project's root sheet when sch_path is a sub-sheet
         and its folder holds several projects.
+
+        Parts that share a reference, or have none yet (R?), are told apart on scratch copies for this comparison; where that
+        cannot be proven, the call is refused as connectivity_unverifiable.
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file it
         would write; close the file in KiCad, then retry.
@@ -4160,6 +4270,10 @@ def build(mcp: MCPServer) -> list[str]:
         writes nothing. Instance data is not touched. Refuses with file_open_in_kicad, naming the lock file,
         while KiCad holds a lock file for a file it would write; close the file in KiCad, then retry.
         root_sch names the project's root sheet when sch_path is a sub-sheet.
+
+        Parts that share a reference, or have none yet (R?), are told apart on scratch copies for this comparison; where that
+        cannot be proven, the call is refused as connectivity_unverifiable (with allow_connectivity_change it goes on,
+        and the changes hold a not_checked entry).
 
         Returns rotated (per symbol: reference, uuid, unit, at, before and after {rotation, mirror}, changed,
         pins with was and now, property_texts with was and now, off_grid_pins), unchanged, followed, slanted,
@@ -4274,6 +4388,10 @@ def build(mcp: MCPServer) -> list[str]:
         missing, unparseable or cyclic sheet (sheet_tree_incomplete). root_sch names the project's root
         sheet when sch_path is a sub-sheet and its folder holds several projects.
 
+        Parts that share a reference, or have none yet (R?), are told apart on scratch copies for this comparison; where that
+        cannot be proven, the call is refused as connectivity_unverifiable (with allow_connectivity_change it goes on,
+        and the changes hold a not_checked entry).
+
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
 
@@ -4326,6 +4444,10 @@ def build(mcp: MCPServer) -> list[str]:
         replaces the original. dry_run true computes and returns everything (would_refresh) and writes nothing. A
         sheet with nothing to refresh is not written. A library symbol that extends another is embedded
         flattened and its pins are not compared with the raw file.
+
+        Parts that share a reference, or have none yet (R?), are told apart on scratch copies for this comparison; where that
+        cannot be proven, the call is refused as connectivity_unverifiable (with allow_connectivity_change it goes on,
+        and the changes hold a not_checked entry).
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file it would
         write; close the file in KiCad, then retry. root_sch names the project's root sheet when sch_path is a
@@ -4402,9 +4524,9 @@ def build(mcp: MCPServer) -> list[str]:
 
         Where symbols that are not the units of one part share a reference, a reference is unannotated, kicad-cli
         lists other references than the sheets hold, or one pin is on two nets, connectivity is compared on scratch
-        copies with unique references (pins of off-board symbols are in no netlist and are not compared). When that cannot be proven (for example a text variable ${...}, a lib_name symbol,
-        a multi-unit symbol sharing a reference, an unclear instance path), the call is refused with
-        connectivity_unverifiable, also when it only edits other symbols: run fix_annotation first.
+        copies with unique references (pins of off-board symbols are in no netlist and are not compared). When that cannot be proven (for example a net name with a text variable
+        ${...} that may depend on a reference, an unclear instance path), the call is refused with connectivity_unverifiable, also when it
+        only edits other symbols: give every part a reference of its own first.
         allow_connectivity_change true writes anyway, and connectivity.changes then holds a not_checked entry.
 
         Properties only change text, but the Value of a power symbol names its net: the netlist of the project
@@ -4473,6 +4595,10 @@ def build(mcp: MCPServer) -> list[str]:
         Returns updated: per symbol (a multi-unit part: per unit) its reference, uuid, unit and per asked flag previous, value and
         action (changed, unchanged); count, connectivity and written. A flag node that is absent reads as KiCad's default
         (in_bom true, on_board true, dnp false).
+
+        Parts that share a reference, or have none yet (R?), are told apart on scratch copies for this comparison; where that
+        cannot be proven, the call is refused as connectivity_unverifiable (with allow_connectivity_change it goes on,
+        and the changes hold a not_checked entry).
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file it would write; close
         the file in KiCad, then retry.
@@ -4686,6 +4812,10 @@ def build(mcp: MCPServer) -> list[str]:
         cyclic sheet (sheet_tree_incomplete). root_sch names the project's root sheet when sch_path is a sub-sheet
         and its folder holds several projects. A sheet that a parent uses more than once is not supported (its
         per-use references differ from the sheet's own).
+
+        Parts that share a reference, or have none yet (R?), are told apart on scratch copies for this comparison; where that
+        cannot be proven, the call is refused as connectivity_unverifiable, also with
+        allow_connectivity_change.
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.

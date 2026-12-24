@@ -133,7 +133,7 @@ def add_text(path: str, items: Any, root_sch: str | None, *, snap: Any, grid: An
         specs = _check_items(items)
         se._check_move_args(snap, grid, False)
         version = _sheet_version(root)
-        outcome = se.Outcome()
+        outcome = se.Outcome(pins_stay=True)
         added: list[dict[str, Any]] = []
         warnings: list[dict[str, Any]] = []
         for item in specs:

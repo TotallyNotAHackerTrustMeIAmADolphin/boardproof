@@ -500,7 +500,7 @@ def _fix(selectors: Any, stub_mm: float):
             else:
                 group[1].append(label)
         planned, blocked = planner.batch([(p, [se._at(n)[:2] for n in nodes], tuple(n.get_string(0) or "" for n in nodes)) for p, nodes in groups], stub_mm)
-        outcome = se.Outcome(no_change=True, check_nets=False, compare=net_differences, keep_classes=True)
+        outcome = se.Outcome(no_change=True, check_nets=False, compare=net_differences, keep_classes=True, pins_stay=True)
         nodes_before = {node for nodes in sheet.nets_before().values() for node in nodes} if planned else set()
         for i in list(planned):  # what the netlist cannot show is not moved
             if missing := unproven_pins(planned[i], nodes_before):

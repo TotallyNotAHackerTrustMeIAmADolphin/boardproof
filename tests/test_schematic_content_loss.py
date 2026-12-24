@@ -486,11 +486,12 @@ def test_netlist_check_passes_a_net_join_and_a_new_part(kicad_demo, monkeypatch)
     schematic._verify_schematic_write(sheet, sheet, {"R3"})
 
 
-def test_add_symbols_on_a_sheet_with_a_planted_duplicate_reference_is_refused_as_a_net_split(sch_tools, kicad_demo) -> None:
-    """The net-split branch end to end against real kicad-cli (issue 449): a resistor added for real is given
-    C104's reference through the write layer (add_symbols itself refuses a duplicate), then an unrelated part is
-    added. kicad-cli's netlist of the written sheet moves C104's pins between the two C104 symbols, so two nets of
-    the sheet before split; the write is refused as write_not_verified and every file stays byte-identical."""
+def test_add_symbols_on_a_sheet_with_a_planted_duplicate_reference_is_no_net_split(sch_tools, kicad_demo) -> None:
+    """A resistor added for real is given C104's reference through the write layer (add_symbols itself refuses a
+    duplicate), then an unrelated part is added. kicad-cli's netlist moves C104's pins between the two C104 symbols, which
+    read as a split and refused the write (issue 449). With every pin told apart (issue 567) nothing split: only the new
+    part's two pins are new nets. The net-split branch itself: the tests with a planted census above and below, and
+    test_shared_reference_netlists.py."""
     project = kicad_demo("complex_hierarchy")
     sheet = project / "complex_hierarchy.kicad_sch"
     assert sch_tools["add_symbols"](str(sheet), HARMLESS["add_symbols"])["status"] == "ok"
@@ -500,16 +501,12 @@ def test_add_symbols_on_a_sheet_with_a_planted_duplicate_reference_is_refused_as
     for node in _reference_nodes(planted, []):  # (property "Reference" R ...) or (reference R)
         wl.set_string(node, 1 if node.name == "property" else 0, "C104")
     wl.save(root, sheet)
-    before = {p.name: p.read_bytes() for p in project.iterdir() if p.is_file()}
 
     result = sch_tools["add_symbols"](str(sheet), [{"lib_id": "Device:R", "x": 50.8, "y": 12.7, "ref": "R9039", "value": "1k"}])
 
-    assert result["ok"] is False and result["error"] == "write_not_verified", result
-    items = result["mismatches"]["items"]
-    assert items and all(m["actual"] == "split or pin lost" for m in items), items
-    assert all("C104." in m["expected"] for m in items), items
-    assert "duplicate reference(s) C104," in result["reason"] and "fix_annotation" in result["reason"], result["reason"]  # issue 457
-    assert {p.name: p.read_bytes() for p in project.iterdir() if p.is_file()} == before
+    assert result["status"] == "ok" and result["written"] is True, result
+    assert {k: result["nets"][k] for k in ("merged", "renamed", "extended", "split", "removed")} == dict.fromkeys(("merged", "renamed", "extended", "split", "removed"), []), result
+    assert sorted(n["pins"] for n in result["nets"]["created"]) == [["R9039.1"], ["R9039.2"]], result
 
 
 def _plant_twice(sheet: Path, ref: str) -> None:

@@ -268,6 +268,20 @@ def test_a_pure_renumbering_pin_map_is_no_connectivity_change(sheet):
     assert after["/GNDX"] == (before["/GNDX"] - {("R1", "2")}) | {("R1", "1")}
 
 
+def test_a_pure_renumbering_of_one_of_two_namesakes_is_no_connectivity_change(sheet):
+    """Issue 567: R2 becomes a second R1, so the map is applied to the replaced symbol's own reference in the told-apart nets."""
+    root = write_layer.load(sheet)
+    first, second = (next(s for s in root.find_children("symbol") if sheet_editing._ref(s) == ref) for ref in ("R1", "R2"))
+    write_layer.set_string(sheet_editing._property(second, "Reference"), 1, "R1")
+    write_layer.set_string(second.find_children("instances")[0].find_children("project")[0].find_children("path")[0].find_children("reference")[0], 0, "R1")
+    write_layer.save(root, sheet)
+    spec = {"uuid": sheet_editing._uuid(first), "lib_id": "parts:Renum"}
+    result = _replace(sheet, [{**spec, "pin_map": {"1": "3", "2": "1"}}], dry_run=True)
+    assert result["ok"] is True and result["connectivity"]["changed"] is False, result
+    wrong = _replace(sheet, [{**spec, "pin_map": {"1": "1", "2": "3"}}], dry_run=True)
+    assert wrong["ok"] is False and {"split", "pin_moved"} <= {c["type"] for c in wrong["connectivity"]["changes"]["items"]}, wrong
+
+
 def test_a_renumbering_map_in_the_wrong_direction_is_refused(sheet):
     """The asymmetric inverse map (new -> old read as old -> new) moves both wired pins: refused, named."""
     before = _bytes(sheet)

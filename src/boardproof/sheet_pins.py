@@ -610,9 +610,17 @@ def _staged_verify(plan: Plan, tree: sheet_tree.SheetTree, parent_key: Path) -> 
         before_erc = sheet_authoring.erc_census(before_root)
         after_erc = sheet_authoring.erc_census(staged_root)
         new = {f"{t}/{s}": n - before_erc[(t, s)] for (t, s), n in after_erc.items() if n > before_erc[(t, s)]}
-        nets_before = se.nets_from(before_root)
-        nets_after = se.nets_from(staged_root)
-        return {"erc_new_violations": new, "erc_baseline_types": {t for (t, _s) in before_erc}, "nets_before": nets_before, "nets_after": nets_after}
+        was: dict[str, Any] = {}
+        now: dict[str, Any] = {}
+        nets_before = se.nets_from(before_root, was)
+        nets_after = se.nets_from(staged_root, now)
+        proof = {"erc_new_violations": new, "erc_baseline_types": {t for (t, _s) in before_erc}, "nets_before": nets_before, "nets_after": nets_after}
+        try:
+            told = se.tell_apart(tree, [({}, nets_before, was["components"]),
+                                        ({**plan.children, parent_key: plan.parent}, nets_after, now["components"])])
+            return {**proof, "changes": told.show(se.compare_nets(*told.nets)), "unverifiable": None}
+        except se.Unverifiable as exc:
+            return {**proof, "changes": [{"type": "not_checked", "reason": str(exc)}], "unverifiable": exc}
     finally:
         shutil.rmtree(before_dir, ignore_errors=True)
         shutil.rmtree(staged_dir, ignore_errors=True)
@@ -828,8 +836,9 @@ def _locked(op: str, parent: Path, parent_key: Path, tree: sheet_tree.SheetTree,
     _staged_check(plan, original_parent, originals)
 
     proof = _staged_verify(plan, tree, parent_key)
-    changes = list(plan.changes)
-    changes += se.compare_nets(proof["nets_before"], proof["nets_after"])
+    if proof["unverifiable"] and not allow and not plan.changes:
+        raise se.unverifiable_refusal(proof["unverifiable"])
+    changes = [*plan.changes, *proof["changes"]]
     connectivity = {"nets_before": len(proof["nets_before"]), "nets_after": len(proof["nets_after"]), "changed": bool(changes),
                     "changes": se._bounded(changes)}
     # A wire end, label or pin left dangling by a change that moves connectivity is what the connectivity gate reports; the

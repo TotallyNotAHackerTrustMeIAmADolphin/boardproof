@@ -1612,11 +1612,21 @@ def _edit_sheet(sheet: Path, change) -> None:
 
 def test_a_text_variable_keeps_the_refusal_where_a_reference_is_shared(sheet, tools):
     items = _twin_sheet_with_an_extra_resistor(sheet, tools)
-    _edit_sheet(sheet, lambda root, symbols: write_layer.set_string(sheet_editing._property(symbols["R1"], "Value"), 1, "${X}"))
+    _edit_sheet(sheet, lambda root, symbols: write_layer.set_string(root.find_children("label")[0], 0, "${X}"))
     _unverifiable(sheet, tools, items, "text variable")
 
 
-def test_a_lib_name_keeps_the_refusal_where_a_reference_is_shared(sheet, tools):
+def _proven(sheet: Path, tools: dict, items: list[dict]) -> None:
+    """The edit of R2 is written as unchanged, and a wire end of R1 pulled off its net is still seen."""
+    result = tools["set_properties"](str(sheet), items)
+    assert result["ok"] is True and result["written"] is True and result["connectivity"]["changed"] is False, result
+    before = _bytes(sheet)
+    cut = tools["delete_wires"](str(sheet), [{"region": [50.0, 40.0, 51.0, 47.5]}])
+    assert cut["ok"] is False and cut["code"] == "connectivity_changed" and _bytes(sheet) == before, cut
+
+
+def test_a_lib_name_symbol_is_told_apart_where_a_reference_is_shared(sheet, tools):
+    """Refused until issue 567; its pins are those of the local library copy, and only its reference is renamed."""
     items = _twin_sheet_with_an_extra_resistor(sheet, tools)
 
     def change(root, symbols):
@@ -1631,14 +1641,15 @@ def test_a_lib_name_keeps_the_refusal_where_a_reference_is_shared(sheet, tools):
         symbols["R1"].children.insert(symbols["R1"].children.index(lib) + 1, write_layer_lib_name("R_1"))
 
     _edit_sheet(sheet, change)
-    _unverifiable(sheet, tools, items, "lib_name")
+    _proven(sheet, tools, items)
 
 
-def test_a_multi_unit_symbol_that_shares_a_reference_keeps_the_refusal(sheet, tools):
+def test_a_multi_unit_symbol_that_shares_a_reference_is_told_apart(sheet, tools):
+    """Refused until issue 567; each placed unit now has a reference of its own."""
     items = _twin_sheet_with_an_extra_resistor(sheet, tools)
     placed = tools["add_symbols"](str(sheet), [{**LM324, "x": 127.0, "y": 90.17, "unit": 1}])
     _rename(sheet, placed["symbols"][0]["uuid"], "C1")
-    _unverifiable(sheet, tools, items, "multi-unit")
+    _proven(sheet, tools, items)
 
 
 def test_a_stale_instance_path_keeps_the_refusal_where_a_reference_is_shared(sheet, tools):
@@ -1692,16 +1703,16 @@ def test_one_of_two_namesakes_leaving_their_common_net_is_a_connectivity_change(
     _refused_as_changed(sch, tools, [{"uuid": power[0], "set": {"Value": "GND"}}])
 
 
-def test_the_units_of_one_part_keep_one_name_and_namesakes_get_their_own():
+def test_every_placed_unit_gets_a_name_of_its_own():
     def record(ref, uuid, unit, lib="Device:R", count="1"):
         return {"sheet": "a.kicad_sch", "path": "/p", "uuid": uuid, "ref": ref, "unit": unit, "lib_id": lib, "unit_count": count,
                 "stale_only": "no", "live_entries": "", "unproven_paths": "", "on_board": "yes"}
 
     records = [record("R1", "a", "1"), record("R1", "b", "1"), record("U1", "c", "1", "x:LM", "5"), record("U1", "d", "2", "x:LM", "5")]
     assert sheet_editing._shared_references(records) == ["R1"]
-    names, real = sheet_editing._unique_names(records, ["R1"])
+    names, real = sheet_editing._unique_names(records)
     by_uuid = {key[2]: name for key, name in names.items()}
-    assert by_uuid["a"] != by_uuid["b"] and by_uuid["c"] == by_uuid["d"] and len(real) == 3
+    assert by_uuid["a"] != by_uuid["b"] and by_uuid["c"] != by_uuid["d"] and sorted(real.values()) == ["R1", "R1", "U1", "U1"]
     two_parts = [record("U1", "c", "1", "x:LM324", "5"), record("U1", "d", "2", "x:LM358", "3")]
     assert sheet_editing._shared_references(two_parts) == ["U1"]  # other lib_id: not one part, whatever the unit numbers
 
@@ -1883,8 +1894,8 @@ def test_an_unannotated_power_symbol_does_not_stop_a_partial_result(sheet, tools
 def test_an_unproven_instance_path_is_not_given_a_name():
     record = {"sheet": "a.kicad_sch", "path": "/p", "uuid": "a", "ref": "R1", "unit": "1", "lib_id": "Device:R", "unit_count": "1",
               "stale_only": "no", "live_entries": "", "unproven_paths": "/x", "on_board": "yes"}
-    with pytest.raises(sheet_editing._Unverifiable):
-        sheet_editing._unique_names([record], [])
+    with pytest.raises(sheet_editing._CannotRename):
+        sheet_editing._unique_names([record])
 
 
 # issue 514 delta review 3

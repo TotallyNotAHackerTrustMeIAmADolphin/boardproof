@@ -580,7 +580,7 @@ def replicate_group(path: str, region: Any, copies: Any, pitch: Any, numbered_la
             raise SheetAuthoringError(
                 "overlaps_existing", "the copies would overlap existing objects: " + "; ".join(touching[:10]) + "; nothing was written",
                 overlaps=touching[:se.MAX_LISTED])
-        outcome = se.Outcome()
+        outcome = se.Outcome(pins_stay=True)
         used = {sub.get_string(0) or "" for node in root.children if not node.is_atom for sub in _walk(node) if sub.name == "uuid" and sub.children}
         made: list[dict[str, Any]] = []
         sources: dict[str, str] = {}
@@ -621,7 +621,9 @@ def replicate_group(path: str, region: Any, copies: Any, pitch: Any, numbered_la
         outcome.post_netlist = keep
         outcome.post_check = _oracle(sheet, file, root, set(outcome.added), {se._uuid(g) for g in group}, new_refs, sources, copy_of,
                                      components, summary, plan.numbered)
-        outcome.compare = lambda _b, _a, _r: []  # the oracle replaces the "no connectivity change" rule: copies add nets
+        # the oracle replaces the "no connectivity change" rule, because copies add nets; it reads the project's own netlists,
+        # so the pins that were there are compared once more where every pin is told apart (issue 567)
+        outcome.compare = lambda b, a, _r: se.compare_nets(b, a) if sheet.told else []
         shared = sorted({g.get_string(0) or "" for g in group if g.name == "label"} - set(plan.numbered))
         outcome.report = {
             "created": {"copies": made, "count": n, "objects": dict(counts), "uuids": len(outcome.added)},

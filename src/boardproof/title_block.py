@@ -293,6 +293,29 @@ def erc_report(erc_before: Counter, erc_after: Counter, standalone: str) -> dict
     return {"violations_before": sum(erc_before.values()), "violations_after": sum(erc_after.values()), **erc_scope(standalone)}
 
 
+def _variable_names_a_net(tree: sheet_tree.SheetTree) -> bool:
+    """Whether a label or a power symbol holds a text variable: a title block field such as ``${TITLE}`` then
+    names a net, and the edit can move pins to another one."""
+    for file in tree.files:
+        root = sheet_tree.parsed_sheet(tree, file)
+        texts = [n.get_string(0) for tag in sheet_editing.LABEL_TAGS for n in root.find_children(tag)]
+        texts += [v.get_string(1) for s in root.find_children("symbol") if (v := sheet_editing._property(s, "Value")) is not None]
+        if any("${" in (t or "") for t in texts):
+            return True
+    return False
+
+
+def _nets_told_apart(tree: sheet_tree.SheetTree, edited: dict[Path, SExp], root_before: Path, root_after: Path) -> list[dict[str, frozenset]]:
+    """The nets of both scratch copies with every pin told apart (``sheet_editing.tell_apart``), else a refusal."""
+    was: dict[str, Any] = {}
+    now: dict[str, Any] = {}
+    before, after = sheet_editing.nets_from(root_before, was), sheet_editing.nets_from(root_after, now)
+    try:
+        return sheet_editing.tell_apart(tree, [({}, before, was["components"]), (edited, after, now["components"])]).nets
+    except sheet_editing.Unverifiable as exc:
+        raise sheet_editing.unverifiable_refusal(exc) from exc
+
+
 def _check_netlist_follows(tree: sheet_tree.SheetTree, expected: dict[Path, Fields], blocks: list[tuple[str, Fields]]) -> None:
     """Every sheet instance of the staged netlist shows exactly the block its own file holds after the
     edit. Instances are matched by path (``tree.uses`` against the netlist's tstamps), never by file
@@ -409,11 +432,13 @@ def _locked(tree: sheet_tree.SheetTree, standalone: str, checked: list[dict], wa
         root_after = _scratch_project(tree, {f: staged[f] for f in edited}, str(scratch_after))
         nets_before, _ = _read_netlist(root_before)
         nets_after, blocks = _read_netlist(root_after)
+        if _variable_names_a_net(tree):
+            nets_before, nets_after = _nets_told_apart(tree, {f.resolve(): staged[f] for f in edited}, root_before, root_after)
         erc_before = sheet_authoring.erc_census(root_before)
         erc_after = sheet_authoring.erc_census(root_after)
     _check_netlist_follows(tree, {f: expected[f] for f in edited}, blocks)
     if nets_before != nets_after:
-        raise SheetAuthoringError("write_not_verified", "check netlist_unchanged: kicad-cli's netlist of the result has other nets than before; a title block cannot change connectivity; nothing was written",
+        raise SheetAuthoringError("write_not_verified", "check netlist_unchanged: kicad-cli's netlist of the result has other nets than before; a title block edit may not change connectivity (a label or power symbol whose text holds a variable such as ${TITLE} follows the title block); nothing was written",
                                   check="netlist_unchanged")
     if Counter(erc_before) != Counter(erc_after):
         raise SheetAuthoringError("write_not_verified", f"check erc_unchanged: kicad-cli's ERC of the result differs from before ({dict(erc_before)} -> {dict(erc_after)}); nothing was written",

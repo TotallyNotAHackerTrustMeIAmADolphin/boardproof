@@ -520,7 +520,7 @@ def move_nets_to_pins(path: str, items: Any, root_sch: str | None, *, dry_run: b
                 open_unmarked += 1
 
         _check_tied(sheet, Path(path), drawn)
-        outcome = se.Outcome(no_change=not moves, check_nets=bool(moves))
+        outcome = se.Outcome(no_change=not moves, check_nets=bool(moves), pins_stay=True)
         listed = []
         for m in moves:
             turn = _turn(m["src"]["exit"], m["dst"]["exit"])

@@ -50,7 +50,7 @@ def sch(template, tmp_path) -> Path:
 def no_cli(monkeypatch):
     """The kicad-cli checks answer "unchanged": for tests of the checks that come before them."""
     monkeypatch.setattr(se, "read_nets", lambda *a, **k: {})
-    monkeypatch.setattr(sheet_block_move, "_netlist_stands", lambda tree: None)
+    monkeypatch.setattr(se, "tell_apart", lambda tree, sides: se.Told([nets for _changed, nets, _components in sides]))
     monkeypatch.setattr(sheet_block_move, "_net_changes", lambda sheet, root: lambda *a: [])
 
 
@@ -338,11 +338,21 @@ def _set_reference(root: SExp, old: str, new: str) -> None:
                 write_layer.set_string(entry.find_children("reference")[0], 0, new)
 
 
-@pytest.mark.parametrize("new", ["R1", "R?"])
-def test_shared_or_open_references_are_refused(tools, sch, new):
-    fx.edit(sch, lambda root: _set_reference(root, "R3", new))  # R3 is not even in the block
-    result = _refused(tools, sch, "connectivity_unverifiable", 0, 2.54)
-    assert new in result["reason"]
+@pytest.mark.parametrize("old, new", [("R3", "R1"), ("R3", "R?"), ("R2", "R1"), ("R1", "R?")])
+def test_shared_or_open_references_are_told_apart(tools, sch, monkeypatch, old, new):
+    """Issue 567: the block moves, and a pin that leaves its net is still seen (the contact check is off for that)."""
+    fx.edit(sch, lambda root: _set_reference(root, old, new))
+    assert _propose(tools, sch, 0, 2.54)["ok"] is True
+    _no_contact_check(monkeypatch)
+    uid = next(u for u, n in fx.nodes(sch).items() if n.name == "symbol" and se._same(se._at(n)[:2], (50.8, 50.8)))  # R1, as built
+    result = _refused(tools, sch, "connectivity_changed", 38.1, 3.81, uuids=[uid], edge_wires="drag")
+    assert "BPU" not in str(result), result
+
+
+def test_a_shared_reference_that_cannot_be_told_apart_is_refused(tools, sch):
+    fx.edit(sch, lambda root: _set_reference(root, "R3", "R1"))
+    fx.edit(sch, lambda root: write_layer.set_string(next(n for n in root.find_children("label") if n.get_string(0) == "IN"), 0, "${X}"))
+    assert "R1" in _refused(tools, sch, "connectivity_unverifiable", 0, 2.54)["reason"]
 
 
 # --------------------------------------------------------------------------- the guards fire
@@ -511,19 +521,19 @@ def test_a_sheet_in_a_subfolder_is_checked_in_its_project_or_refused(tools, tmp_
             pro.unlink()
     result = _propose(tools, sheet, 2.54, 0, uuids=[_uuid_of(sheet, "symbol", lambda n: se._ref(n) == "TP9")], **kw)
     if root_is == "missing":
-        assert (result["ok"], result["code"]) == (False, "connectivity_unverifiable"), result
+        assert (result["ok"], result["code"]) == (False, "connectivity_unverifiable") and "pass root_sch" in result["reason"], result
     else:
         assert result["ok"] is True and "standalone_sheet" not in result and result["connectivity"]["nets_before"] > 50, result
 
 
-def test_a_reference_used_again_on_another_sheet_is_refused(tools, sch):
+def test_a_reference_used_again_on_another_sheet_is_told_apart(tools, sch):
     assert tools["create_sheets"](str(sch), [{"file": "child.kicad_sch"}])["status"] == "ok"
     spec = {"file": "child.kicad_sch", "name": "child", "x": 152.4, "y": 50.8, "height": 25.4, "pins": [{"name": "SER", "direction": "input"}]}
     assert tools["add_sheet_symbols"](str(sch), [spec])["status"] == "ok"
     child = sch.parent / "child.kicad_sch"
     assert tools["add_symbols"](str(child), [{"lib_id": "Device:R", "x": 101.6, "y": 101.6, "ref": "R8", "value": "1k"}])["status"] == "ok"
     fx.edit(child, lambda root: _set_reference(root, "R8", "R1"))
-    assert "R1" in _refused(tools, sch, "connectivity_unverifiable", 0, 2.54)["reason"]
+    assert _propose(tools, sch, 0, 2.54)["ok"] is True
     child.unlink()  # a sheet of the tree that cannot be read
     _refused(tools, sch, "sheet_tree_incomplete", 0, 2.54)
 
