@@ -22,6 +22,7 @@ netlist export must see every new sheet. A failed check restores the files this 
 from __future__ import annotations
 
 import copy
+import os
 import shutil
 import tempfile
 import unicodedata
@@ -168,7 +169,7 @@ def _degenerate(name: str) -> str | None:
     """Why a path ``name`` cannot be a sheet file on Windows or is an empty name, or None."""
     for part in name.split("/"):
         if part == "..":
-            continue  # a way out of the project: refused as sheet_outside_project
+            continue  # may lead out of the project: _sheet_path checks that
         stem = part[: -len(".kicad_sch")] if part.endswith(".kicad_sch") else part
         if part.endswith(".kicad_sch") and not stem.strip(" ."):
             return f"{part!r} has an empty file name before .kicad_sch"
@@ -432,6 +433,13 @@ def _plan_sheet(spec: Any, i: int, parent_dir: Path, project_dir: Path) -> dict[
     _geometry(where, "height", height, positive=True)
     return {"file": file, "name": name, "x": x, "y": y, "width": width, "height": height,
             "pins": _plan_pins(spec, where, width, height)}
+
+
+def _sheet_file_text(file: Path, parent_dir: Path) -> str:
+    """The Sheetfile text for ``file`` in a sheet that lies in ``parent_dir`` (both resolved, both inside the project), with
+    forward slashes. Measured (kicad-cli 10.0.9, issue 599): KiCad reads it against the folder of the sheet that holds the
+    symbol, not of the root sheet, and follows ``..``, so a child above that folder is ``../name.kicad_sch``."""
+    return Path(os.path.relpath(file, parent_dir)).as_posix()
 
 
 def _pin_position(plan: dict, pin: dict) -> tuple[float, float]:
@@ -733,7 +741,7 @@ def _add_sheet_symbols(parent: Path, specs: list[dict], root_sch: str | None, un
             "labels_added": added, "labels_reused": reused,
             "pin_positions": {p["name"]: list(_pin_position(plan, p)) for p in plan["pins"]},
         })
-        node = sheet_node(plan, plan["file"].relative_to(parent_key.parent).as_posix(), project, [(path, str(page)) for path in uses])
+        node = sheet_node(plan, _sheet_file_text(plan["file"], parent_key.parent), project, [(path, str(page)) for path in uses])
         page += 1
         sheet_uuid = _text(node.find_children("uuid")[0])
         rewritten[plan["file"]] = rewrite_child_instances(child, project, [f"{path}/{sheet_uuid}" for path in uses])
@@ -762,7 +770,7 @@ def _add_sheet_symbols(parent: Path, specs: list[dict], root_sch: str | None, un
         _save(parent_root, staged_dir / parent_key.relative_to(base))
         staged_parent = write_layer.load(staged_dir / parent_key.relative_to(base))
         mismatches = [m for p in plans for m in interface_mismatches(
-            staged_parent, write_layer.load(staged_dir / p["file"].relative_to(base)), p["file"].relative_to(parent_key.parent).as_posix())]
+            staged_parent, write_layer.load(staged_dir / p["file"].relative_to(base)), _sheet_file_text(p["file"], parent_key.parent))]
         if mismatches:
             raise SheetAuthoringError("write_not_verified", "sheet pins and hierarchical labels disagree after the insert: " + "; ".join(mismatches))
         # the ERC counts each sheet pin once per use of the parent, but a child label once: the uses share one screen (issue 183)

@@ -2847,7 +2847,8 @@ def build(mcp: MCPServer) -> list[str]:
         parent_sch: the sheet that receives the symbols. root_sch: the project's root sheet (optional
         when parent_sch is the root or the only .kicad_pro of the folder names it). Each spec: file
         (the child sheet, already created with create_sheets and not yet referenced; relative to
-        parent_sch's folder), x, y (mm, top-left corner of the symbol; a multiple of 1.27),
+        parent_sch's folder, so ../name.kicad_sch is a file above it; outside the project is refused:
+        sheet_outside_project), x, y (mm, top-left corner of the symbol; a multiple of 1.27),
         pins (required, a list), name (the sheet name; default the file's stem), width (default
         30.48), height (default fits the pins). Each pin: name, direction (input, output,
         bidirectional or passive), side (left, right, top or bottom; default left for input,
