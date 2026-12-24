@@ -15,6 +15,7 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import add_text, kicad_cli, sheet_authoring, sheet_editing, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
+from tests._refusal_table import RefusalTable
 
 SExp = write_layer.SExp
 
@@ -240,12 +241,13 @@ def test_a_text_at_the_cap_and_one_with_a_visible_char_beside_a_format_char_pass
     add_text._check_items([{"x": 1, "y": 1, "text": "a" * add_text.MAX_TEXT_LEN}, {"x": 1, "y": 2, "text": "\u200bA"}])
 
 
-@pytest.mark.parametrize("items", [[], None, "x", {"x": 1}], ids=["empty", "none", "string", "object"])
-def test_items_must_be_a_non_empty_list(sheet, tools, items):
-    before = _bytes(sheet)
-    result = tools["add_text"](str(sheet), items)
-    assert result["ok"] is False and result["code"] == "invalid_spec", result
-    assert _bytes(sheet) == before
+def test_items_must_be_a_non_empty_list(sheet, tools):
+    """One project for the whole table: no case writes anything (issue 618)."""
+    with RefusalTable(sheet.parent) as table:
+        for items in [[], None, "x", {"x": 1}]:
+            with table.case(items):
+                result = tools["add_text"](str(sheet), items)
+                assert result["ok"] is False and result["code"] == "invalid_spec", (items, result)
 
 
 def test_two_identical_items_are_refused(sheet, tools):
@@ -256,12 +258,13 @@ def test_two_identical_items_are_refused(sheet, tools):
     assert _bytes(sheet) == before
 
 
-@pytest.mark.parametrize("args", [{"snap": "yes"}, {"grid": 0}, {"grid": -1.27}, {"grid": float("inf")}, {"dry_run": "no"}], ids=str)
-def test_bad_snap_grid_or_dry_run_is_refused(sheet, tools, args):
-    before = _bytes(sheet)
-    result = tools["add_text"](str(sheet), [{"x": 25.4, "y": 30.48, "text": "T"}], **args)
-    assert result["ok"] is False and result["code"] == "invalid_spec", result
-    assert _bytes(sheet) == before
+def test_bad_snap_grid_or_dry_run_is_refused(sheet, tools):
+    """One project for the whole table: no case writes anything (issue 618)."""
+    with RefusalTable(sheet.parent) as table:
+        for args in [{"snap": "yes"}, {"grid": 0}, {"grid": -1.27}, {"grid": float("inf")}, {"dry_run": "no"}]:
+            with table.case(args):
+                result = tools["add_text"](str(sheet), [{"x": 25.4, "y": 30.48, "text": "T"}], **args)
+                assert result["ok"] is False and result["code"] == "invalid_spec", (args, result)
 
 
 def test_a_missing_sheet_is_refused(tmp_path, tools):

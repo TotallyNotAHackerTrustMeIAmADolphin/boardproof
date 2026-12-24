@@ -20,6 +20,7 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import kicad_cli, sheet_editing, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
+from tests._refusal_table import RefusalTable
 
 CONN = "Connector_Generic:Conn_01x08"
 
@@ -247,17 +248,21 @@ def test_the_mirror_node_sits_right_after_the_at_node(tools, sch):
     assert names.index("mirror") == names.index("at") + 1, names
 
 
-@pytest.mark.parametrize("key, bad", [
+_BAD_VALUES = [
     ("x", float("nan")), ("y", float("inf")), ("x", float("-inf")),
     ("rotation", 45), ("rotation", "90"), ("rotation", True), ("rotation", float("nan")),
     ("unit", 0), ("unit", -1), ("unit", 1.5), ("unit", "1"), ("unit", 1.0), ("unit", True),
-])
-def test_non_finite_coordinates_and_bad_rotation_or_unit_are_refused_as_invalid_spec(tools, sch, key, bad):
-    before = sch.read_bytes()
-    res = tools["add_symbols"](str(sch), [_spec(**{key: bad})] if key not in ("x", "y") else [{**_spec(), key: bad}])
-    assert res.get("ok") is False and res["code"] == "invalid_spec", res
-    assert key in res["reason"]
-    assert sch.read_bytes() == before
+]
+
+
+def test_non_finite_coordinates_and_bad_rotation_or_unit_are_refused_as_invalid_spec(tools, sch):
+    """One project for the whole table: no case writes anything (issue 618)."""
+    with RefusalTable(sch.parent) as table:
+        for key, bad in _BAD_VALUES:
+            with table.case((key, bad)):
+                res = tools["add_symbols"](str(sch), [_spec(**{key: bad})] if key not in ("x", "y") else [{**_spec(), key: bad}])
+                assert res.get("ok") is False and res["code"] == "invalid_spec", (key, bad, res)
+                assert key in res["reason"], (key, bad, res)
 
 
 def test_apply_mirrors_never_touches_a_symbol_that_was_already_on_the_sheet(tools, sch):

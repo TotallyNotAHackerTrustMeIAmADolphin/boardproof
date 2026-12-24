@@ -856,6 +856,7 @@ def _bindings(scope: ast.AST) -> dict[str, list[ast.AST]]:
     return dict(bindings)
 
 
+@cache  # one tree, one answer: the whole-tree scans ask once per name they resolve (issue 618)
 def _import_refs(tree: ast.Module) -> dict[str, str]:
     """Local name -> the dotted path it was imported as, module-wide and flow-insensitive:
     ``from tests import _kicad_faults as faults`` gives ``faults -> tests._kicad_faults``,
@@ -2780,10 +2781,15 @@ def test_fault_scanners_follow_a_top_level_import_between_test_modules() -> None
         "    ff.rewrite_bytes(tmp_path / 'x.kicad_pcb', lambda data: data.replace(b'GND', b'VCC'))\n"
         "    ff._r(tmp_path)"
     )
-    calls = [(s.function, s.kind) for s in scan(KicadFaultCallScanner, real) if s.file == "test_probe_e2e.py"]
-    assert calls == [("t", "rewrite_bytes")]
-    uses = [(s.function, s.kind) for s in scan(FaultHelperUseScanner, real) if s.file == "test_probe_e2e.py"]
-    assert uses == [("t", "unclassified _r")]
+    # Only the probe is visited (``scan`` makes one visitor per file): the scan of the whole tree is
+    # the two ratchet tests above (issue 618).
+    def in_probe(scanner: type[_Scanner]) -> list[tuple[str, str]]:
+        visitor = scanner("test_probe_e2e.py", real)
+        visitor.visit(real["test_probe_e2e.py"])
+        return [(s.function, s.kind) for s in visitor.sites]
+
+    assert in_probe(KicadFaultCallScanner) == [("t", "rewrite_bytes")]
+    assert in_probe(FaultHelperUseScanner) == [("t", "unclassified _r")]
 
 
 def test_fault_writers_are_every_callable_the_helper_defines() -> None:

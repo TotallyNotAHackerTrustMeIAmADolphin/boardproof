@@ -15,6 +15,7 @@ from boardproof import kicad_cli, label_stubs, pin_wiring, write_layer
 from tests import _label_stub_fixture as fx
 from tests._fixture_copy import copy_fixture
 from tests._label_stub_fixture import BOTTOM, RES, TOP
+from tests._refusal_table import RefusalTable
 
 tools = fx.tools
 _need_kicad_cli = fx._need_kicad_cli
@@ -351,26 +352,43 @@ def test_a_child_that_uses_a_sheet_above_its_folder(tmp_path, tools):
 # ---- B5: the locks of the confirm
 
 
-@pytest.mark.parametrize("held,waits", [("root", False), ("mid", False), ("leaf", True), ("below", True)])
-def test_the_confirm_locks_its_sheet_and_the_sheets_below_only(tmp_path, tools, monkeypatch, held, waits):
-    root = fx.new_sheet(tmp_path)
-    files = {"root": root, **{n: root.parent / f"{n}.kicad_sch" for n in ("mid", "leaf", "below")}}
-    assert tools["create_sheets"](str(root), [{"file": files[n].name} for n in ("mid", "leaf", "below")])["status"] == "ok"
-    for parent, child in (("root", "mid"), ("mid", "leaf"), ("leaf", "below")):
-        out = tools["add_sheet_symbols"](str(files[parent]), [{"file": files[child].name, "name": child, "x": 152.4, "y": 50.8, "width": 25.4, "height": 25.4,
-                                                    "pins": [{"name": "IO", "direction": "input"}]}],
-                                         **({} if parent == "root" else {"root_sch": str(root)}))
+def test_the_confirm_locks_its_sheet_and_the_sheets_below_only(tmp_path, tools, monkeypatch):
+    """Four cases on copies of one project (issue 618: it was built once per case)."""
+    (tmp_path / "built").mkdir()
+    built = fx.new_sheet(tmp_path / "built")
+    sheets = {n: built.parent / f"{n}.kicad_sch" for n in ("mid", "leaf", "below")}
+    assert tools["create_sheets"](str(built), [{"file": f.name} for f in sheets.values()])["status"] == "ok"
+    for parent, child in ((built, "mid"), (sheets["mid"], "leaf"), (sheets["leaf"], "below")):
+        out = tools["add_sheet_symbols"](str(parent), [{"file": sheets[child].name, "name": child, "x": 152.4, "y": 50.8, "width": 25.4, "height": 25.4,
+                                                        "pins": [{"name": "IO", "direction": "input"}]}],
+                                         **({} if parent == built else {"root_sch": str(built)}))
         assert out["status"] == "ok", out
-    leaf = files["leaf"]
-    fx.add(tools, leaf, RES)
-    fx.on_pin(tools, leaf, ("SIG", TOP))
-    token = tools["propose_label_stubs"](str(leaf))["revision_token"]
-    before = leaf.read_bytes()
-    monkeypatch.setattr(write_layer, "LOCK_TIMEOUT_S", 0.3)
+    fx.add(tools, sheets["leaf"], RES)
+    fx.on_pin(tools, sheets["leaf"], ("SIG", TOP))
+    timeout = write_layer.LOCK_TIMEOUT_S
+    with RefusalTable(built.parent) as table:  # every case runs, and none touches the shared project
+        for held, waits in (("root", False), ("mid", False), ("leaf", True), ("below", True)):
+            with table.case(held):
+                copy_fixture(built.parent, tmp_path / held)
+                leaf = tmp_path / held / "leaf.kicad_sch"
+                monkeypatch.setattr(write_layer, "LOCK_TIMEOUT_S", timeout)
+                token = tools["propose_label_stubs"](str(leaf))["revision_token"]
+                before = leaf.read_bytes()
+                monkeypatch.setattr(write_layer, "LOCK_TIMEOUT_S", 0.3)
+                out = _confirm_while_held(leaf, token, tmp_path / held / (built.name if held == "root" else f"{held}.kicad_sch"))
+                if waits:
+                    assert out["code"] == "file_busy" and leaf.read_bytes() == before, (held, out)
+                else:
+                    assert out["ok"] is True and out["written"] is True, (held, out)
+
+
+def _confirm_while_held(leaf, token, held):
+    """The answer of the confirm on ``leaf`` while another thread holds the lock of the sheet ``held``."""
+    assert held.is_file()
     taken, release = threading.Event(), threading.Event()
 
     def holder() -> None:
-        with write_layer.path_lock([files[held]]):
+        with write_layer.path_lock([held]):
             taken.set()
             release.wait(60)
 
@@ -378,14 +396,10 @@ def test_the_confirm_locks_its_sheet_and_the_sheets_below_only(tmp_path, tools, 
     thread.start()
     assert taken.wait(5)
     try:
-        out = label_stubs.confirm(str(leaf), token)
+        return label_stubs.confirm(str(leaf), token)
     finally:
         release.set()
         thread.join(10)
-    if waits:
-        assert out["code"] == "file_busy" and leaf.read_bytes() == before, out
-    else:
-        assert out["ok"] is True and out["written"] is True, out
 
 
 # ---- B7: bodies

@@ -17,6 +17,7 @@ from boardproof import kicad_cli, sheet_editing, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests.test_property_arrange import _rendered_texts
+from tests._refusal_table import RefusalTable
 
 
 @pytest.fixture(autouse=True)
@@ -77,13 +78,14 @@ def test_add_labels_pairs_each_justify_with_its_own_label(tmp_path, tools):
     assert (stored["A"], stored["C"]) == ("right top", "left") and stored["B"] != "right top"
 
 
-@pytest.mark.parametrize("bad", ["sideways", "left right", "top bottom", "left left", 3, None])
-def test_add_labels_refuses_a_bad_justify_and_writes_nothing(tmp_path, tools, bad):
+def test_add_labels_refuses_a_bad_justify_and_writes_nothing(tmp_path, tools):
+    """One project for the whole table: no case writes anything (issue 618)."""
     sch = _sheet(tmp_path)
-    before = sch.read_bytes()
-    r = tools["add_labels"](str(sch), [{"kind": "label", "x": 50.8, "y": 50.8, "text": "A", "justify": bad}])
-    assert r["status"] != "ok" and "justify" in str(r), r
-    assert sch.read_bytes() == before
+    with RefusalTable(sch.parent) as table:
+        for bad in ["sideways", "left right", "top bottom", "left left", 3, None]:
+            with table.case(bad):
+                r = tools["add_labels"](str(sch), [{"kind": "label", "x": 50.8, "y": 50.8, "text": "A", "justify": bad}])
+                assert r["status"] != "ok" and "justify" in str(r), (bad, r)
 
 
 def test_add_labels_refuses_justify_on_a_power_symbol_or_no_connect(tmp_path, tools):

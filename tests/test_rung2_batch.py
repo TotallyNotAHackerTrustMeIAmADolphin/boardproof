@@ -1166,6 +1166,7 @@ def test_an_import_that_outlives_its_scope_is_refused():
 
 @pytest.mark.parametrize("name", sorted(_MUTANTS))
 def test_the_evals_ratchet_kills_the_reviews_mutants(name):
+    """That the unmutated tree has no problem is the test below (issue 618: it was scanned again per mutant)."""
     file, anchor, inserted = _MUTANTS[name]
     sources = _evals_sources()
     text = sources[file]
@@ -1179,7 +1180,6 @@ def test_the_evals_ratchet_kills_the_reviews_mutants(name):
         body = text.index(anchor) + len(anchor)
         doc_end = text.index('"""', text.index('"""', body) + 3) + 4  # after the docstring
         text = text[:doc_end] + inserted + text[doc_end:]
-    assert not _evals_problems(_evals_sites(sources)), "the unmutated tree must pass"
     assert _evals_problems(_evals_sites({**sources, file: text})), f"{name} survived"
 
 

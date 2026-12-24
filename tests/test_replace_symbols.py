@@ -22,6 +22,7 @@ from boardproof import kicad_cli, sheet_authoring, sheet_editing, write_layer
 from boardproof.toolsets import library as library_toolset
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
+from tests._refusal_table import RefusalTable
 
 
 @pytest.fixture(autouse=True)
@@ -320,7 +321,7 @@ def test_pins_without_numbers_are_paired_by_name():
 # --------------------------------------------------------------------------- refusals write nothing
 
 
-@pytest.mark.parametrize("spec, code", [
+_REFUSED = [
     ({"reference": "R9", "lib_id": "parts:Quad"}, "not_found"),
     ({"reference": "R1", "lib_id": "nolib:Quad"}, "lib_unresolved"),
     ({"reference": "R1", "lib_id": "parts:Missing"}, "lib_unresolved"),
@@ -331,12 +332,16 @@ def test_pins_without_numbers_are_paired_by_name():
     ({"reference": "R1", "uuid": "x", "lib_id": "parts:Quad"}, "invalid_spec"),
     ({"reference": "R1", "lib_id": "Quad"}, "invalid_spec"),
     ({"reference": "R1", "lib_id": "parts:Quad", "colour": "red"}, "invalid_spec"),
-])
-def test_a_refused_spec_writes_nothing(sheet, spec, code):
-    before = _bytes(sheet)
-    result = _replace(sheet, [spec])
-    assert result["ok"] is False and result["code"] == code, result
-    assert _bytes(sheet) == before
+]
+
+
+def test_a_refused_spec_writes_nothing(sheet):
+    """One project for the whole table: no case writes anything (issue 618)."""
+    with RefusalTable(sheet.parent) as table:
+        for spec, code in _REFUSED:
+            with table.case(spec):
+                result = _replace(sheet, [spec])
+                assert result["ok"] is False and result["code"] == code, (spec, result)
 
 
 def test_one_bad_entry_refuses_the_whole_batch(sheet):

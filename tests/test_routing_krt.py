@@ -729,52 +729,6 @@ def _tools() -> dict:
     return {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
 
 
-def test_no_new_tools_only_a_backend_parameter():
-    """P4-05's principle: KRT is a `backend=` choice on the shared
-    propose/confirm pair, not a parallel `propose_route_with_kicad_routing_tools`
-    tool family. `diagnose_placement_congestion` (ticket 11) is a genuinely
-    separate diagnostic capability, not a routing-backend variant, so its
-    addition doesn't violate what this test guards; nor does the
-    `propose_zone_refill` / `confirm_zone_refill` pair (issue 384), a separate
-    zone-fill capability, nor the
-    track-widening pair (issue 295)."""
-    mcp = MCPServer("test")
-    names = routing_toolset.build(mcp)
-    assert set(names) == {
-        "add_traces",
-        "get_unrouted_nets",
-        "propose_route_with_freerouting",
-        "confirm_route",
-        "propose_route_with_retry",
-        "diagnose_placement_congestion",
-        "propose_dangling_copper_removal",
-        "confirm_dangling_copper_removal",
-        "propose_via_reduction",  # issue 414: a via-reduction capability, not a routing-backend variant
-        "confirm_via_reduction",
-        "propose_via_fill_moves",
-        "confirm_via_fill_moves",
-        "propose_pad_stitching_vias",
-        "confirm_pad_stitching_vias",
-        "propose_track_cleanup",
-        "confirm_track_cleanup",
-        "propose_track_window_clear",
-        "propose_track_end_moves",
-        "propose_bundle_pitch",
-        "confirm_track_edit",
-        "query_board_window",
-        "propose_zone_refill",
-        "propose_zone_outline_edits",
-        "confirm_zone_outline_edits",
-        "confirm_zone_refill",
-        "propose_track_widening",
-        "confirm_track_widening",
-        "propose_track_end_snaps",
-        "confirm_track_end_snaps",
-        "propose_jog_straightening",
-        "confirm_jog_straightening",
-    }
-
-
 def test_propose_with_unknown_backend_or_escalation_is_incomplete(tmp_path):
     pcb = _golden_copy(tmp_path)
     tools = _tools()

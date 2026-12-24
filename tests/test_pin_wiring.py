@@ -17,6 +17,7 @@ import pytest
 from boardproof import kicad_cli, pin_wiring, sheet_authoring, sheet_editing, write_layer
 from boardproof.toolsets import project as project_toolset
 from tests.test_sheet_editing import _bytes, _mirror_symbols, _nets, _nodes, _tools
+from tests._refusal_table import RefusalTable
 
 
 @pytest.fixture(autouse=True)
@@ -312,14 +313,15 @@ def test_net_label_names_the_net(tmp_path, tools):
     assert clash["code"] == "connectivity_changed" and any(c["type"] == "merged" for c in clash["connectivity"]["changes"]["items"]), clash
 
 
-@pytest.mark.parametrize("brk", [*sorted(sheet_authoring.LABEL_BREAKS), *["\u200b", "\ufeff", "\u200e", "\u200f", "\u2060", "\x00", "\x01", "\x08", "\x0e", "\x1b"]])  # Cf: kicad-cli keeps them verbatim
-def test_a_net_label_with_a_line_break_or_separator_is_refused(tmp_path, tools, brk):
+def test_a_net_label_with_a_line_break_or_separator_is_refused(tmp_path, tools):
+    """One project for the whole table: no case writes anything (issue 618)."""
     # measured: kicad-cli keeps U+2028, U+2029, U+0085 and DEL verbatim in the net name, an invisible distinct net
     sch = _project(tmp_path, tools, [_r("R1", 50.8, 50.8), _r("R2", 76.2, 50.8)])
-    before = _bytes(sch)
-    result = tools["connect_pins"](str(sch), [{"from": "R1.1", "to": "R2.1", "net_label": f"A{brk}B"}])
-    assert result["ok"] is False and result["code"] == "invalid_spec", result
-    assert _bytes(sch) == before
+    with RefusalTable(sch.parent) as table:
+        for brk in [*sorted(sheet_authoring.LABEL_BREAKS), *["\u200b", "\ufeff", "\u200e", "\u200f", "\u2060", "\x00", "\x01", "\x08", "\x0e", "\x1b"]]:  # Cf: kicad-cli keeps them verbatim
+            with table.case(brk):
+                result = tools["connect_pins"](str(sch), [{"from": "R1.1", "to": "R2.1", "net_label": f"A{brk}B"}])
+                assert result["ok"] is False and result["code"] == "invalid_spec", (brk, result)
 
 
 def test_junction_candidates_name_a_point_where_three_things_meet(tmp_path, tools):

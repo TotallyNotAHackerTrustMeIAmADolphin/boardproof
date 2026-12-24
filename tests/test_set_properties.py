@@ -20,6 +20,7 @@ from boardproof import kicad_cli, sheet_authoring, sheet_editing, sheet_tree, wr
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests._fixture_copy import copy_fixture
+from tests._refusal_table import RefusalTable
 
 
 @pytest.fixture(autouse=True)
@@ -187,7 +188,7 @@ def test_dry_run_writes_nothing_and_says_what_would_happen(sheet, tools):
 # --------------------------------------------------------------------------- refusals write nothing
 
 
-@pytest.mark.parametrize("items, code", [
+_REFUSED = [
     ([{"reference": "R1", "set": {"Reference": "R9"}}], "reference_not_settable"),
     ([{"reference": "R1", "remove": ["Reference"]}], "property_not_removable"),
     ([{"reference": "R1", "remove": ["uuid"]}], "property_not_removable"),
@@ -220,12 +221,16 @@ def test_dry_run_writes_nothing_and_says_what_would_happen(sheet, tools):
     ([{"reference": "R1", "set": {"LCSC": "1"}}, {"reference": "R1", "set": {"MPN": "1"}}], "invalid_spec"),
     ([{"reference": "R1", "set": {"LCSC": "1"}, "colour": "red"}], "invalid_spec"),
     (["R1"], "invalid_spec"),
-])
-def test_a_refusal_has_its_code_and_writes_nothing(sheet, tools, items, code):
-    before = _bytes(sheet)
-    result = tools["set_properties"](str(sheet), items)
-    assert result["ok"] is False and result["code"] == code, result
-    assert _bytes(sheet) == before
+]
+
+
+def test_a_refusal_has_its_code_and_writes_nothing(sheet, tools):
+    """One project for the whole table: no case writes anything (issue 618)."""
+    with RefusalTable(sheet.parent) as table:
+        for items, code in _REFUSED:
+            with table.case(items):
+                result = tools["set_properties"](str(sheet), items)
+                assert result["ok"] is False and result["code"] == code, (items, result)
 
 
 def test_a_reference_shared_by_several_nodes_is_ambiguous_and_the_uuid_picks_one(sheet, tools):

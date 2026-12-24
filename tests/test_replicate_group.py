@@ -23,6 +23,7 @@ from boardproof import kicad_cli, sheet_authoring, sheet_editing, sheet_replicat
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests._fixture_copy import copy_fixture
+from tests._refusal_table import RefusalTable
 
 SExp = write_layer.SExp
 REGION = {"x1": 43.18, "y1": 26.67, "x2": 58.42, "y2": 66.04}
@@ -389,12 +390,13 @@ _BAD_ARGS = [
 ]
 
 
-@pytest.mark.parametrize("name, kw", _BAD_ARGS, ids=[b[0] for b in _BAD_ARGS])
-def test_bad_arguments_refuse_with_nothing_written(sheet, tools, name, kw):
-    before = _bytes(sheet)
-    result = _run(tools, sheet, **kw)
-    assert result["ok"] is False and result["code"] in ("invalid_spec", "off_grid"), result
-    assert _bytes(sheet) == before
+def test_bad_arguments_refuse_with_nothing_written(sheet, tools):
+    """One project for the whole table: no case writes anything (issue 618)."""
+    with RefusalTable(sheet.parent) as table:
+        for name, kw in _BAD_ARGS:
+            with table.case(name):
+                result = _run(tools, sheet, **kw)
+                assert result["ok"] is False and result["code"] in ("invalid_spec", "off_grid"), (name, result)
 
 
 def test_a_missing_sheet_refuses(tmp_path, tools):

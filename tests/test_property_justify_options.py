@@ -18,6 +18,7 @@ from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests.test_label_justify import TURNS
 from tests.test_property_arrange import _rendered_texts
+from tests._refusal_table import RefusalTable
 
 
 @pytest.fixture(autouse=True)
@@ -196,13 +197,14 @@ def test_size_keeps_the_rest_of_the_effects(tmp_path, tools):
     assert _justify(sch) == "left bottom"
 
 
-@pytest.mark.parametrize("bad", [0, 0.05, 50.1, -1, True, "1.27", None, float("nan")])
-def test_a_bad_size_is_refused_and_writes_nothing(tmp_path, tools, bad):
+def test_a_bad_size_is_refused_and_writes_nothing(tmp_path, tools):
+    """One project for the whole table: no case writes anything (issue 618)."""
     sch = _one(tmp_path, tools)
-    before = sch.read_bytes()
-    r = _set(tools, sch, {"size": bad})
-    assert r["ok"] is False and r["code"] == "invalid_spec", r
-    assert sch.read_bytes() == before
+    with RefusalTable(sch.parent) as table:
+        for bad in (0, 0.05, 50.1, -1, True, "1.27", None, float("nan")):
+            with table.case(bad):
+                r = _set(tools, sch, {"size": bad})
+                assert r["ok"] is False and r["code"] == "invalid_spec", (bad, r)
 
 
 def test_the_tool_text_names_the_new_keys_and_stays_true():

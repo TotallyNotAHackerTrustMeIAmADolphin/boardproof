@@ -25,6 +25,7 @@ from boardproof import kicad_cli, sheet_authoring, sheet_tree, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests._fixture_copy import copy_fixture
+from tests._refusal_table import RefusalTable
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -115,24 +116,25 @@ def test_create_sheets_is_a_batch_and_reports_the_tree(blank):
     assert result["unreferenced_sheets"] == ["a.kicad_sch", "b.kicad_sch"] and result["sheet_problems"] == []
 
 
-@pytest.mark.parametrize(
-    ("spec", "code"),
-    [
-        ({"file": "demo.kicad_sch"}, "sheet_exists"),
-        ({"file": "../outside.kicad_sch"}, "sheet_outside_project"),
-        ({"file": "/abs.kicad_sch"}, "invalid_spec"),
-        ({"file": "sub\\x.kicad_sch"}, "invalid_spec"),
-        ({"file": "notasheet.txt"}, "invalid_spec"),
-        ({"file": "nodir/x.kicad_sch"}, "invalid_spec"),
-        ({"file": "x.kicad_sch", "title": "line\nbreak"}, "invalid_spec"),
-        ({"file": "x.kicad_sch", "extra": 1}, "invalid_spec"),
-    ],
-)
-def test_create_sheets_refuses_and_writes_nothing(blank, spec, code):
-    before = _tree(blank)
-    result = sheet_authoring.create_sheets(str(blank), [{"file": "ok.kicad_sch"}, spec])
-    assert result["ok"] is False and result["code"] == code, result
-    assert _tree(blank) == before, "the valid first spec must not be written either"
+_REFUSED_FILES = [
+    ({"file": "demo.kicad_sch"}, "sheet_exists"),
+    ({"file": "../outside.kicad_sch"}, "sheet_outside_project"),
+    ({"file": "/abs.kicad_sch"}, "invalid_spec"),
+    ({"file": "sub\\x.kicad_sch"}, "invalid_spec"),
+    ({"file": "notasheet.txt"}, "invalid_spec"),
+    ({"file": "nodir/x.kicad_sch"}, "invalid_spec"),
+    ({"file": "x.kicad_sch", "title": "line\nbreak"}, "invalid_spec"),
+    ({"file": "x.kicad_sch", "extra": 1}, "invalid_spec"),
+]
+
+
+def test_create_sheets_refuses_and_writes_nothing(blank):
+    """One project for the whole table: no case writes anything (issue 618)."""
+    with RefusalTable(blank.parent) as table:
+        for spec, code in _REFUSED_FILES:
+            with table.case(spec):
+                result = sheet_authoring.create_sheets(str(blank), [{"file": "ok.kicad_sch"}, spec])
+                assert result["ok"] is False and result["code"] == code, (spec, result)
 
 
 def test_create_sheets_refuses_a_broken_tree(blank):
@@ -284,33 +286,34 @@ def test_a_label_the_child_already_has_is_reused_not_duplicated(blank):
     assert [c.get_string(0) for c in _node(child, "hierarchical_label")].count("SER") == 1
 
 
-@pytest.mark.parametrize(
-    ("override", "code", "fragment"),
-    [
-        ({"file": "missing.kicad_sch"}, "sheet_file_missing", "create_sheets"),
-        ({"file": "demo.kicad_sch"}, "sheet_already_referenced", "already a sheet"),
-        ({"pins": []}, "invalid_spec", "pins"),
-        ({"pins": [{"name": "A", "direction": "in"}]}, "invalid_spec", "direction"),
-        ({"pins": [{"name": "A", "direction": "input"}, {"name": "A", "direction": "output"}]}, "invalid_spec", "twice"),
-        ({"pins": [{"name": "A\nB", "direction": "input"}]}, "invalid_spec", "control character"),
-        *[({"pins": [{"name": f"A{brk}B", "direction": "input"}]}, "invalid_spec", "control character")
-          for brk in ("\x7f", "\x85", " ", " ", *["\u200b", "\ufeff", "\u200e", "\u200f", "\u2060"])],
-        ({"pins": [{"name": "A", "direction": "input", "side": "middle"}]}, "invalid_spec", "side"),
-        ({"pins": [{"name": "A", "direction": "input", "offset": 1.0}]}, "invalid_spec", "multiple of 1.27"),
-        ({"height": 15.24, "pins": [{"name": "A", "direction": "input", "offset": 99.06}]}, "invalid_spec", "strictly inside"),
-        ({"pins": [{"name": "A", "direction": "input", "offset": 2.54}, {"name": "B", "direction": "input", "offset": 2.54}]}, "invalid_spec", "already sits"),
-        ({"x": 101.0}, "invalid_spec", "multiple of 1.27"),
-        ({"width": -5}, "invalid_spec", "positive"),
-        ({"name": ""}, "invalid_spec", "name"),
-        ({"bogus": 1}, "invalid_spec", "specs[0]"),
-    ],
-)
-def test_insert_refuses_a_bad_spec_and_changes_nothing(blank, override, code, fragment):
+_BAD_SPECS = [
+    ({"file": "missing.kicad_sch"}, "sheet_file_missing", "create_sheets"),
+    ({"file": "demo.kicad_sch"}, "sheet_already_referenced", "already a sheet"),
+    ({"pins": []}, "invalid_spec", "pins"),
+    ({"pins": [{"name": "A", "direction": "in"}]}, "invalid_spec", "direction"),
+    ({"pins": [{"name": "A", "direction": "input"}, {"name": "A", "direction": "output"}]}, "invalid_spec", "twice"),
+    ({"pins": [{"name": "A\nB", "direction": "input"}]}, "invalid_spec", "control character"),
+    *[({"pins": [{"name": f"A{brk}B", "direction": "input"}]}, "invalid_spec", "control character")
+      for brk in ("\x7f", "\x85", " ", " ", *["\u200b", "\ufeff", "\u200e", "\u200f", "\u2060"])],
+    ({"pins": [{"name": "A", "direction": "input", "side": "middle"}]}, "invalid_spec", "side"),
+    ({"pins": [{"name": "A", "direction": "input", "offset": 1.0}]}, "invalid_spec", "multiple of 1.27"),
+    ({"height": 15.24, "pins": [{"name": "A", "direction": "input", "offset": 99.06}]}, "invalid_spec", "strictly inside"),
+    ({"pins": [{"name": "A", "direction": "input", "offset": 2.54}, {"name": "B", "direction": "input", "offset": 2.54}]}, "invalid_spec", "already sits"),
+    ({"x": 101.0}, "invalid_spec", "multiple of 1.27"),
+    ({"width": -5}, "invalid_spec", "positive"),
+    ({"name": ""}, "invalid_spec", "name"),
+    ({"bogus": 1}, "invalid_spec", "specs[0]"),
+]
+
+
+def test_insert_refuses_a_bad_spec_and_changes_nothing(blank):
+    """One project for the whole table: no case writes anything (issue 618)."""
     sheet_authoring.create_sheets(str(blank), [{"file": "sensors.kicad_sch"}])
-    snapshot = {p.name: p.read_bytes() for p in blank.parent.iterdir()}
-    result = _insert(blank, [_spec(**override)])
-    assert result["ok"] is False and result["code"] == code and fragment in result["reason"], result
-    assert {p.name: p.read_bytes() for p in blank.parent.iterdir()} == snapshot
+    with RefusalTable(blank.parent) as table:
+        for override, code, fragment in _BAD_SPECS:
+            with table.case(override):
+                result = _insert(blank, [_spec(**override)])
+                assert result["ok"] is False and result["code"] == code and fragment in result["reason"], (override, result)
 
 
 def test_insert_refuses_a_label_with_another_direction(blank):
@@ -626,16 +629,20 @@ def test_the_lock_check_refuses_before_anything_is_written(blank, which):
     assert {p.name: p.read_bytes() for p in blank.parent.iterdir()} == snapshot  # children untouched, no temp file
 
 
-@pytest.mark.parametrize("name", [".kicad_sch", " .kicad_sch", "NUL.kicad_sch", "con.kicad_sch", "COM1.kicad_sch",
-                                  "lpt9.kicad_sch", "aux.x.kicad_sch", "sub/PRN.kicad_sch", "sub./x.kicad_sch"])
-def test_degenerate_sheet_file_names_are_refused(blank, name):
+_DEGENERATE = [".kicad_sch", " .kicad_sch", "NUL.kicad_sch", "con.kicad_sch", "COM1.kicad_sch",
+               "lpt9.kicad_sch", "aux.x.kicad_sch", "sub/PRN.kicad_sch", "sub./x.kicad_sch"]
+
+
+def test_degenerate_sheet_file_names_are_refused(blank):
+    """One project for the whole table: no case writes anything (issue 618)."""
     (blank.parent / "sub").mkdir(exist_ok=True)
-    before = _tree(blank)
-    result = sheet_authoring.create_sheets(str(blank), [{"file": name}])
-    assert result["ok"] is False and result["code"] == "invalid_spec", result
-    assert _tree(blank) == before
-    result = _insert(blank, [_spec(file=name)])
-    assert result["ok"] is False and result["code"] == "invalid_spec", result
+    with RefusalTable(blank.parent) as table:
+        for name in _DEGENERATE:
+            with table.case(name):
+                result = sheet_authoring.create_sheets(str(blank), [{"file": name}])
+                assert result["ok"] is False and result["code"] == "invalid_spec", (name, result)
+                result = _insert(blank, [_spec(file=name)])
+                assert result["ok"] is False and result["code"] == "invalid_spec", (name, result)
 
 
 # --------------------------------------------------------------------------- add_symbols on a sheet used in a tree (issue 79)

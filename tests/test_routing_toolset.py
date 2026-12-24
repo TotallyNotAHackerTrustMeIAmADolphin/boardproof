@@ -38,6 +38,8 @@ def _freerouting_available() -> bool:
 
 
 def test_build_registers_expected_tools():
+    """The whole set, so a router backend that adds a tool family of its own turns it red: KRT is a
+    ``backend=`` choice on the shared propose/confirm pair (P4-05)."""
     mcp = MCPServer("test")
     names = routing_toolset.build(mcp)
     assert set(names) == {

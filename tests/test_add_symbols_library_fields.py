@@ -19,6 +19,7 @@ from boardproof import kicad_cli, sheet_authoring, sheet_editing, write_layer
 from boardproof.toolsets import library as library_toolset
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
+from tests._refusal_table import RefusalTable
 
 
 @pytest.fixture(autouse=True)
@@ -163,7 +164,7 @@ def _bytes(sch: Path) -> dict:
     return {p.name: p.read_bytes() for p in sch.parent.iterdir() if p.is_file()}
 
 
-@pytest.mark.parametrize("extra, text", [
+_BAD_MAPS = [
     ({"properties": {"Reference": "X1"}}, "Reference"),
     ({"properties": {"Value": "X"}}, "Value"),
     ({"properties": {"uuid": "x"}}, "uuid"),
@@ -173,12 +174,16 @@ def _bytes(sch: Path) -> dict:
     ({"properties": {"LCSC": {"value": "x", "hidden": "yes"}}}, "hidden"),
     ({"properties": ["LCSC"]}, "object"),
     ({"properties": {"Footprint": "A:B"}, "footprint": "C:D"}, "twice"),
-])
-def test_a_bad_properties_map_refuses_and_writes_nothing(sheet, extra, text):
-    before = _bytes(sheet)
-    result = _tools()["add_symbols"](str(sheet), [_spec(**extra)])
-    assert result["ok"] is False and result["code"] == "invalid_spec" and text in result["reason"], result
-    assert _bytes(sheet) == before
+]
+
+
+def test_a_bad_properties_map_refuses_and_writes_nothing(sheet):
+    """One project for the whole table: no case writes anything (issue 618)."""
+    with RefusalTable(sheet.parent) as table:
+        for extra, text in _BAD_MAPS:
+            with table.case(extra):
+                result = _tools()["add_symbols"](str(sheet), [_spec(**extra)])
+                assert result["ok"] is False and result["code"] == "invalid_spec" and text in result["reason"], (extra, result)
 
 
 def test_two_units_of_one_reference_must_ask_for_the_same_fields(sheet):

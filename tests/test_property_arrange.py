@@ -18,6 +18,7 @@ from boardproof import kicad_cli, sheet_editing, write_layer
 from boardproof import sheet_property_arrange as spa
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
+from tests._refusal_table import RefusalTable
 
 
 @pytest.fixture(autouse=True)
@@ -178,7 +179,7 @@ def test_neighbours_closer_than_the_text_is_wide_are_reported_not_hidden(tmp_pat
     assert overlaps["after"] == len(_text_text(tools, sch))  # the same measure as find_overlaps
 
 
-@pytest.mark.parametrize("kwargs", [
+_ODD = [
     {"arrange": {}, "items": [{"references": ["R1"], "properties": {"Value": {"angle": 90}}}]},
     {"arrange": {"nope": 1}},
     {"arrange": {"gap": -1}},
@@ -188,12 +189,16 @@ def test_neighbours_closer_than_the_text_is_wide_are_reported_not_hidden(tmp_pat
     {"arrange": {"selector": {"footprint": "x"}}},
     {"arrange": []},
     {},
-])
-def test_odd_arguments_are_refused_and_nothing_is_written(sheet, tools, kwargs):
-    before = sheet.read_bytes()
-    result = tools["set_property_positions"](str(sheet), **kwargs)
-    assert result["ok"] is False and result["code"] == "invalid_spec", result
-    assert sheet.read_bytes() == before
+]
+
+
+def test_odd_arguments_are_refused_and_nothing_is_written(sheet, tools):
+    """One project for the whole table: no case writes anything (issue 618)."""
+    with RefusalTable(sheet.parent) as table:
+        for kwargs in _ODD:
+            with table.case(kwargs):
+                result = tools["set_property_positions"](str(sheet), **kwargs)
+                assert result["ok"] is False and result["code"] == "invalid_spec", (kwargs, result)
 
 
 def test_a_selector_that_matches_nothing_is_refused(sheet, tools):

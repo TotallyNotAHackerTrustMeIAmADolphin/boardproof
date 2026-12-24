@@ -17,6 +17,7 @@ from boardproof import kicad_cli, no_connects, sheet_authoring, sheet_editing, w
 from boardproof.toolsets import project as project_toolset
 from tests.test_sheet_editing import _bytes, _nets, _nodes, _tools
 from tests._fixture_copy import copy_fixture
+from tests._refusal_table import RefusalTable
 
 
 @pytest.fixture(autouse=True)
@@ -172,24 +173,32 @@ def test_hidden_pin_is_left_out_of_unconnected_and_refused_when_named(tmp_path, 
     assert _bytes(sch) == before
 
 
-@pytest.mark.parametrize("selectors", [
+_MISSING = [
     [{"references": ["J9"]}],
     [{"references": ["J1"], "pins": ["3", "99"]}],
     [{"uuids": ["nope"]}],
-])
-def test_a_missing_reference_pin_or_uuid_refuses_the_whole_call(board, tools, selectors):
-    before = _bytes(board)
-    result = tools["add_no_connects"](str(board), selectors)
-    assert result["ok"] is False and result["code"] == "not_found", result
-    assert _bytes(board) == before
+]
 
 
-@pytest.mark.parametrize("selectors", [[], [{}], [{"pins": ["1"]}], [{"references": ["J1"], "colour": 1}], [{"references": ["J1"], "pins": []}], "unconnected"])
-def test_bad_selectors_are_invalid_spec(board, tools, selectors):
-    before = _bytes(board)
-    result = tools["add_no_connects"](str(board), selectors)
-    assert result["ok"] is False and result["code"] == "invalid_spec", result
-    assert _bytes(board) == before
+def test_a_missing_reference_pin_or_uuid_refuses_the_whole_call(board, tools):
+    """One project for the whole table: no case writes anything (issue 618)."""
+    with RefusalTable(board.parent) as table:
+        for selectors in _MISSING:
+            with table.case(selectors):
+                result = tools["add_no_connects"](str(board), selectors)
+                assert result["ok"] is False and result["code"] == "not_found", (selectors, result)
+
+
+_BAD_SELECTORS = [[], [{}], [{"pins": ["1"]}], [{"references": ["J1"], "colour": 1}], [{"references": ["J1"], "pins": []}], "unconnected"]
+
+
+def test_bad_selectors_are_invalid_spec(board, tools):
+    """One project for the whole table: no case writes anything (issue 618)."""
+    with RefusalTable(board.parent) as table:
+        for selectors in _BAD_SELECTORS:
+            with table.case(selectors):
+                result = tools["add_no_connects"](str(board), selectors)
+                assert result["ok"] is False and result["code"] == "invalid_spec", (selectors, result)
 
 
 def test_rotated_and_mirrored_connectors_get_markers_on_their_pins(tmp_path, tools):
@@ -305,20 +314,24 @@ def test_delete_dry_run_writes_nothing(board, tools):
     assert _bytes(board) == before
 
 
-@pytest.mark.parametrize("selectors", [
+_FINDS_NOTHING = [
     [{"uuids": ["nope"]}],
     [{"points": [[1.0, 1.0]]}],
     [{"references": ["J1"], "pins": ["1"]}],      # a wired pin has no marker
     [{"references": ["J9"], "pins": ["3"]}],
     [{"references": ["J1"], "pins": ["99"]}],
     [{"region": [0, 0, 1, 1]}],
-])
-def test_delete_refuses_a_selector_that_finds_nothing_and_writes_nothing(board, tools, selectors):
+]
+
+
+def test_delete_refuses_a_selector_that_finds_nothing_and_writes_nothing(board, tools):
+    """One project for the whole table: no case writes anything (issue 618)."""
     _marked(board, tools)
-    before = _bytes(board)
-    result = tools["delete_no_connects"](str(board), selectors)
-    assert result["ok"] is False and result["code"] in ("not_found", "selector_matched_nothing"), result
-    assert _bytes(board) == before
+    with RefusalTable(board.parent) as table:
+        for selectors in _FINDS_NOTHING:
+            with table.case(selectors):
+                result = tools["delete_no_connects"](str(board), selectors)
+                assert result["ok"] is False and result["code"] in ("not_found", "selector_matched_nothing"), (selectors, result)
 
 
 def test_delete_requires_references_and_pins_together(board, tools):

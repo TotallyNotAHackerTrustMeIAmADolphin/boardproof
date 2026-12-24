@@ -11,6 +11,7 @@ from boardproof import kicad_cli, label_stubs, write_layer
 from tests import _label_stub_fixture as fx
 from tests._fixture_copy import copy_fixture
 from tests._label_stub_fixture import BOTTOM, RES, TOP
+from tests._refusal_table import RefusalTable
 
 tools = fx.tools
 _need_kicad_cli = fx._need_kicad_cli
@@ -82,10 +83,13 @@ def test_the_length_asked_for(tmp_path, tools, asked, length):
     assert done["moved"][0]["length"] == length and fx.labels(sch)["SIG"] == (TOP[0], round(TOP[1] - length, 2))
 
 
-@pytest.mark.parametrize("bad", [1.0, 0, -2.54, 30, "2.54", True, float("nan"), None])
-def test_a_bad_length_is_refused(tmp_path, tools, bad):
+def test_a_bad_length_is_refused(tmp_path, tools):
+    """One project for the whole table: no case writes anything (issue 618)."""
     sch = fx.new_sheet(tmp_path)
-    assert tools["propose_label_stubs"](str(sch), stub_mm=bad)["code"] == "invalid_spec"
+    with RefusalTable(sch.parent) as table:
+        for bad in [1.0, 0, -2.54, 30, "2.54", True, float("nan"), None]:
+            with table.case(bad):
+                assert tools["propose_label_stubs"](str(sch), stub_mm=bad)["code"] == "invalid_spec", bad
 
 
 def test_selectors_pick_the_labels_and_the_rest_stays(tmp_path, tools):

@@ -31,6 +31,7 @@ from tests.test_set_properties import (
     _symbol,
     _units,
 )
+from tests._refusal_table import RefusalTable
 
 
 @pytest.fixture(autouse=True)
@@ -148,7 +149,7 @@ def test_a_flag_that_already_has_the_asked_value_writes_nothing(sheet, tools):
 # --------------------------------------------------------------------------- refusals write nothing
 
 
-@pytest.mark.parametrize("items,code,needle", [
+_REFUSED = [
     ([], "invalid_spec", "non-empty list"),
     ("R1", "invalid_spec", "non-empty list"),
     ([{"reference": "R1"}], "invalid_spec", "at least one of"),
@@ -164,12 +165,16 @@ def test_a_flag_that_already_has_the_asked_value_writes_nothing(sheet, tools):
     ([{"reference": " R1", "dnp": True}], "not_found", "R1"),
     ([{"reference": "R1 ", "dnp": True}], "not_found", "R1"),
     ([{"uuid": "00000000-0000-0000-0000-000000000000", "dnp": True}], "not_found", "uuid"),
-])
-def test_a_refusal_has_its_code_and_writes_nothing(sheet, tools, items, code, needle):
-    before = _bytes(sheet)
-    result = _set(tools, sheet, items)
-    assert result["ok"] is False and result["code"] == code and needle in result["reason"], result
-    assert _bytes(sheet) == before
+]
+
+
+def test_a_refusal_has_its_code_and_writes_nothing(sheet, tools):
+    """One project for the whole table: no case writes anything (issue 618)."""
+    with RefusalTable(sheet.parent) as table:
+        for items, code, needle in _REFUSED:
+            with table.case(items):
+                result = _set(tools, sheet, items)
+                assert result["ok"] is False and result["code"] == code and needle in result["reason"], (items, result)
 
 
 def test_a_refusal_in_a_later_item_leaves_the_earlier_ones_unwritten(sheet, tools):

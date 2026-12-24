@@ -16,6 +16,7 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import kicad_cli, sheet_editing, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
+from tests._refusal_table import RefusalTable
 
 
 @pytest.fixture(autouse=True)
@@ -116,7 +117,7 @@ def test_noop_hide_writes_nothing(tmp_path, tools):
     assert sch.read_bytes() == before
 
 
-@pytest.mark.parametrize("spec, code", [
+_REFUSED = [
     ("R9", "reference_not_settable"),
     ({"value": "R9"}, "reference_not_settable"),
     ({"value": "R9", "hidden": True}, "reference_not_settable"),
@@ -127,14 +128,18 @@ def test_noop_hide_writes_nothing(tmp_path, tools):
     ({"hidden": True, "angle": 0}, "invalid_spec"),
     (None, "invalid_spec"),
     (True, "invalid_spec"),
-])
-def test_reference_value_stays_refused(tmp_path, tools, spec, code):
+]
+
+
+def test_reference_value_stays_refused(tmp_path, tools):
+    """One project for the whole table: no case writes anything (issue 618)."""
     sch = _fresh(tmp_path)
     assert tools["add_symbols"](str(sch), [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R1"}])["status"] == "ok"
-    before = sch.read_bytes()
-    got = tools["set_properties"](str(sch), [{"reference": "R1", "set": {"Reference": spec}}])
-    assert got["ok"] is False and got["code"] == code, got
-    assert sch.read_bytes() == before
+    with RefusalTable(sch.parent) as table:
+        for spec, code in _REFUSED:
+            with table.case(spec):
+                got = tools["set_properties"](str(sch), [{"reference": "R1", "set": {"Reference": spec}}])
+                assert got["ok"] is False and got["code"] == code, (spec, got)
 
 
 def test_hide_reference_with_other_fields_in_one_item(tmp_path, tools):

@@ -17,6 +17,7 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import kicad_cli, sheet_align, sheet_authoring, sheet_editing, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
+from tests._refusal_table import RefusalTable
 
 
 @pytest.fixture(autouse=True)
@@ -203,7 +204,7 @@ def test_nothing_to_move_writes_nothing(sheet):
     assert _bytes(sheet) == before
 
 
-@pytest.mark.parametrize("groups,code", [
+_BAD_GROUPS = [
     ([], "invalid_spec"),
     ([{"kind": "symbol", "references": ["R1"], "edge": "top"}], "invalid_spec"),                       # one item
     ([{"kind": "symbol", "references": ["R1", "R2"], "edge": "middle"}], "invalid_spec"),
@@ -215,12 +216,16 @@ def test_nothing_to_move_writes_nothing(sheet):
     ([{"kind": "symbol", "references": ["R1", "R2"], "uuids": ["x"], "edge": "top"}], "invalid_spec"),
     ([{"kind": "symbol", "references": ["R1", "R2"], "edge": "top"}, {"kind": "symbol", "references": ["R2", "R3"], "edge": "left"}], "invalid_spec"),
     ([{"kind": "label", "texts": ["A1", "A9"], "edge": "left"}], "not_found"),
-])
-def test_bad_input_refuses_and_writes_nothing(sheet, groups, code):
-    before = _bytes(sheet)
-    result = _align(sheet, groups)
-    assert result["ok"] is False and result["code"] == code, result
-    assert _bytes(sheet) == before
+]
+
+
+def test_bad_input_refuses_and_writes_nothing(sheet):
+    """One project for the whole table: no case writes anything (issue 618)."""
+    with RefusalTable(sheet.parent) as table:
+        for groups, code in _BAD_GROUPS:
+            with table.case(groups):
+                result = _align(sheet, groups)
+                assert result["ok"] is False and result["code"] == code, (groups, result)
 
 
 def test_bad_options_refuse(sheet):
@@ -527,24 +532,25 @@ def test_distribute_says_when_the_grid_made_the_spacing_uneven(sheet):
 # --------------------------------------------------------------------------- review of issue 90: numbers (F3)
 
 
-@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf"), 1e9, -1e9])
-def test_non_finite_and_absurd_numbers_are_invalid_spec(sheet, bad):
-    before = _bytes(sheet)
-    for snap in (True, False):
-        r = _align(sheet, [{"kind": "symbol", "references": ["R1", "R2"], "edge": "top", "reference": bad}], snap=snap)
-        assert r["ok"] is False and r["code"] == "invalid_spec", (bad, snap, r)
-        r = _distribute(sheet, [{"kind": "symbol", "references": ["R1", "R2", "R3"], "axis": "x", "spacing": bad}], snap=snap)
-        assert r["ok"] is False and r["code"] == "invalid_spec", (bad, snap, r)
-    g = [{"kind": "symbol", "references": ["R1", "R2"], "edge": "top"}]
-    assert _align(sheet, g, grid=bad)["code"] == "invalid_spec"
-    assert _distribute(sheet, [{"kind": "symbol", "references": ["R1", "R2", "R3"], "axis": "x"}], grid=bad)["code"] == "invalid_spec"
-    assert sheet_editing.move("symbol", str(sheet), [{"references": ["R1"], "offset": [1.27, 0]}], None, move_wires=True,
-                              snap=True, grid=bad, allow_connectivity_change=False, dry_run=False)["code"] == "invalid_spec"
-    assert sheet_editing.move("symbol", str(sheet), [{"references": ["R1"], "offset": [bad, 0]}], None, move_wires=True,
-                              snap=True, grid=1.27, allow_connectivity_change=False, dry_run=False)["code"] == "invalid_spec"
-    assert sheet_editing.move("symbol", str(sheet), [{"references": ["R1"], "to": [0, bad]}], None, move_wires=True,
-                              snap=False, grid=1.27, allow_connectivity_change=False, dry_run=False)["code"] == "invalid_spec"
-    assert _bytes(sheet) == before
+def test_non_finite_and_absurd_numbers_are_invalid_spec(sheet):
+    """One project for the whole table: no case writes anything (issue 618)."""
+    with RefusalTable(sheet.parent) as table:
+        for bad in [float("nan"), float("inf"), float("-inf"), 1e9, -1e9]:
+            with table.case(bad):
+                for snap in (True, False):
+                    r = _align(sheet, [{"kind": "symbol", "references": ["R1", "R2"], "edge": "top", "reference": bad}], snap=snap)
+                    assert r["ok"] is False and r["code"] == "invalid_spec", (bad, snap, r)
+                    r = _distribute(sheet, [{"kind": "symbol", "references": ["R1", "R2", "R3"], "axis": "x", "spacing": bad}], snap=snap)
+                    assert r["ok"] is False and r["code"] == "invalid_spec", (bad, snap, r)
+                g = [{"kind": "symbol", "references": ["R1", "R2"], "edge": "top"}]
+                assert _align(sheet, g, grid=bad)["code"] == "invalid_spec", bad
+                assert _distribute(sheet, [{"kind": "symbol", "references": ["R1", "R2", "R3"], "axis": "x"}], grid=bad)["code"] == "invalid_spec", bad
+                assert sheet_editing.move("symbol", str(sheet), [{"references": ["R1"], "offset": [1.27, 0]}], None, move_wires=True,
+                                          snap=True, grid=bad, allow_connectivity_change=False, dry_run=False)["code"] == "invalid_spec", bad
+                assert sheet_editing.move("symbol", str(sheet), [{"references": ["R1"], "offset": [bad, 0]}], None, move_wires=True,
+                                          snap=True, grid=1.27, allow_connectivity_change=False, dry_run=False)["code"] == "invalid_spec", bad
+                assert sheet_editing.move("symbol", str(sheet), [{"references": ["R1"], "to": [0, bad]}], None, move_wires=True,
+                                          snap=False, grid=1.27, allow_connectivity_change=False, dry_run=False)["code"] == "invalid_spec", bad
 
 
 def test_the_tools_return_invalid_spec_for_nan_instead_of_raising(sheet, tools):
@@ -581,16 +587,16 @@ def _kinds_mix(op: str):
 
 
 @pytest.mark.parametrize("op", ["align", "distribute"])
-@pytest.mark.parametrize("reverse", [False, True])
-@pytest.mark.parametrize("allow", [False, True])
-def test_a_symbol_group_and_a_label_group_in_one_call_are_refused(sheet, op, reverse, allow):
+def test_a_symbol_group_and_a_label_group_in_one_call_are_refused(sheet, op):
+    """One project for the whole table: no case writes anything (issue 618)."""
     sym, lab = _kinds_mix(op)
-    groups = [lab, sym] if reverse else [sym, lab]
-    before = _bytes(sheet)
     run = _align if op == "align" else _distribute
-    result = run(sheet, groups, allow_connectivity_change=allow)
-    assert result["ok"] is False and result["code"] == "invalid_spec" and "one kind" in result["reason"], result
-    assert _bytes(sheet) == before
+    with RefusalTable(sheet.parent) as table:
+        for groups in ([sym, lab], [lab, sym]):
+            for allow in (False, True):
+                with table.case((groups, allow)):
+                    result = run(sheet, groups, allow_connectivity_change=allow)
+                    assert result["ok"] is False and result["code"] == "invalid_spec" and "one kind" in result["reason"], (groups, allow, result)
 
 
 # --------------------------------------------------------------------------- delta review of issue 90: B2 exactly one node per entry
@@ -732,10 +738,17 @@ def _good_group(op, kind="symbol"):
 
 
 @pytest.mark.parametrize("op", ["align", "distribute"])
-@pytest.mark.parametrize("junk", _JUNK, ids=repr)
-def test_no_argument_of_any_type_raises_instead_of_refusing(sheet, tools, op, junk):
+def test_no_argument_of_any_type_raises_instead_of_refusing(sheet, tools, op):
     """Every group key and every option takes a junk value of every type: the call returns a refusal, it never raises. Values that
-    are valid for a key (a coordinate for reference, a pitch for spacing) are skipped for it."""
+    are valid for a key (a coordinate for reference, a pitch for spacing) are skipped for it. One project for all of them: no case
+    writes anything (issue 618)."""
+    with RefusalTable(sheet.parent) as table:
+        for junk in _JUNK:
+            with table.case(junk):
+                _junk_is_refused_everywhere(sheet, tools, op, junk)
+
+
+def _junk_is_refused_everywhere(sheet, tools, op, junk):
     tool = tools[f"{op}_items"]
     before = _bytes(sheet)
 
@@ -768,7 +781,7 @@ def test_no_argument_of_any_type_raises_instead_of_refusing(sheet, tools, op, ju
         if option in ("move_wires", "snap", "allow_connectivity_change", "dry_run") and isinstance(junk, bool):
             continue
         refused(tool(str(sheet), [_good_group(op)], **{option: junk}), option)
-    assert _bytes(sheet) == before
+    assert _bytes(sheet) == before, repr(junk)
 
 
 # --------------------------------------------------------------------------- delta review of issue 90: F-b pin lines and bezier curves

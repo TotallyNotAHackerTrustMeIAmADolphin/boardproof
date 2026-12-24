@@ -17,6 +17,7 @@ from boardproof import kicad_cli, sheet_authoring, sheet_editing, sheet_grid, wr
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests._fixture_copy import copy_fixture
+from tests._refusal_table import RefusalTable
 
 GRID = 1.27
 
@@ -216,12 +217,17 @@ def test_a_wire_the_snap_would_shrink_to_a_point_is_refused(sheet):
     assert out["ok"] is False and out["code"] == "degenerate_wire" and _bytes(sheet) == before
 
 
-@pytest.mark.parametrize("args", [{"kinds": []}, {"kinds": ["nope"]}, {"kinds": ["wire", "wire"]}, {"kinds": "wire"},
-                                  {"grid": 0}, {"grid": -1.27}, {"grid": True}, {"grid": "1.27"}, {"grid": float("nan")}, {"grid": float("inf")}, {"grid": 1e9}])
-def test_bad_arguments_are_refused_and_write_nothing(sheet, args):
-    before = _bytes(sheet)
-    out = _snap(sheet, **args)
-    assert out["ok"] is False and out["code"] == "invalid_spec" and _bytes(sheet) == before
+_BAD_ARGS = [{"kinds": []}, {"kinds": ["nope"]}, {"kinds": ["wire", "wire"]}, {"kinds": "wire"},
+             {"grid": 0}, {"grid": -1.27}, {"grid": True}, {"grid": "1.27"}, {"grid": float("nan")}, {"grid": float("inf")}, {"grid": 1e9}]
+
+
+def test_bad_arguments_are_refused_and_write_nothing(sheet):
+    """One project for the whole table: no case writes anything (issue 618)."""
+    with RefusalTable(sheet.parent) as table:
+        for args in _BAD_ARGS:
+            with table.case(args):
+                out = _snap(sheet, **args)
+                assert out["ok"] is False and out["code"] == "invalid_spec", (args, out)
 
 
 def test_a_missing_sheet_is_refused(tmp_path):

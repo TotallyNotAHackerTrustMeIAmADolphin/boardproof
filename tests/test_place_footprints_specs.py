@@ -12,6 +12,7 @@ from boardproof.toolsets import placement as placement_toolset
 from tests import test_placement_toolset
 from tests.test_placement_toolset import _build_and_get_fns
 from tests.two_sided_board import board, courtyard, fp, smd
+from tests._refusal_table import RefusalTable
 
 C = (-3.0, -3.0, 3.0, 3.0)
 KEYS = ["layer", "library_id", "reference", "rotation", "side", "value", "x", "y"]
@@ -111,13 +112,16 @@ def test_another_value_on_an_existing_footprint_is_refused_and_its_own_accepted(
     assert _place(two, [{**GOOD, "value": None}])["status"] == "ok"
 
 
-@pytest.mark.parametrize("key", ["value", "library_id"])
-@pytest.mark.parametrize("given", [0, 10, 0.0, False, []])
 @pytest.mark.parametrize("new", [False, True])
-def test_a_value_or_library_id_that_is_no_text_is_refused_never_dropped(two, chip_footprint, key, given, new):
-    """A 0 ohm part given as the number 0 was added with an empty value and status ok."""
+def test_a_value_or_library_id_that_is_no_text_is_refused_never_dropped(two, chip_footprint, new):
+    """A 0 ohm part given as the number 0 was added with an empty value and status ok. One board for the
+    whole table: no case writes anything (issue 618)."""
     spec = {"reference": "R9", "library_id": str(chip_footprint), "x": 40.0, "y": 40.0} if new else GOOD
-    _refused(two, [{**spec, key: given}], "invalid_spec", key, repr(given), "text")
+    with RefusalTable(two.parent) as table:
+        for key in ("value", "library_id"):
+            for given in (0, 10, 0.0, False, []):
+                with table.case((key, given)):
+                    _refused(two, [{**spec, key: given}], "invalid_spec", key, repr(given), "text")
 
 
 def test_a_batch_with_an_empty_value_can_be_sent_twice(two, chip_footprint):

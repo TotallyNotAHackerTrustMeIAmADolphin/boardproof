@@ -160,21 +160,21 @@ def test_an_off_board_symbol_sharing_a_reference_is_refused(kicad_demo, tmp_path
     ]
 
 
-@pytest.mark.parametrize("named", ["R14", "C1", "D2", "P1"])
 def test_a_stale_only_entry_that_renames_a_unit_to_another_part_is_refused(
-    kicad_demo, tmp_path: Path, named: str
+    kicad_demo, tmp_path: Path
 ) -> None:
     """U1's unit 2 keeps its Reference property "U1" but its only instance entry names another
     existing part, at a path no sheet use has. kicad-cli takes the stale entry: its netlist
     lists that part as a 74LS125 in DIP-14 and drops the real part (R14, a 100 ohm resistor),
     exit 0 (checked, kicad-cli 10). Both reference sets still agree, so before ticket 73 the
     BOM shipped with R14 as a 74LS125. Refused, naming the symbol: KiCad's instance data does
-    not match the sheet hierarchy (build ticket 68's check a)."""
+    not match the sheet hierarchy (build ticket 68's check a). Which part the entry names is not read
+    by the check, so one stands for all (issue 618)."""
     project = kicad_demo("sonde xilinx")
     sch = project / "sonde xilinx.kicad_sch"
-    _only_instance_entry(sch, U1_UNIT2, project="sonde xilinx", path="/" + DELETED_SHEET, ref=named)
+    _only_instance_entry(sch, U1_UNIT2, project="sonde xilinx", path="/" + DELETED_SHEET, ref="R14")
     listed = {c["ref"]: (c["value"], c["footprint"]) for c in sheet_tree.netlist_components(sch)}
-    assert listed[named] == ("74LS125", DIP14)  # kicad-cli gave the stale entry's reference to the gate
+    assert listed["R14"] == ("74LS125", DIP14)  # kicad-cli gave the stale entry's reference to the gate
 
     result = manufacturing.export_manufacturing_package(project / "sonde xilinx.kicad_pcb", tmp_path / "mfg")
 
@@ -212,28 +212,36 @@ def _add_entry_at_live_path(
     raise AssertionError(f"no symbol {uuid} in {sheet}")
 
 
-@pytest.mark.parametrize("project", ["other", None], ids=["foreign-project", "same-project"])
-@pytest.mark.parametrize("named", ["R14", "C1", "D2", "P1"])
+PROJECT_NAMES = {
+    "foreign-project": "other",
+    "same-project": None,
+    "other-case": "Sonde Xilinx",
+    "padded-name": " sonde xilinx",
+}
+
+
+@pytest.mark.parametrize("project", PROJECT_NAMES.values(), ids=PROJECT_NAMES.keys())
 def test_a_second_entry_at_the_live_path_that_renames_a_unit_to_another_part_is_refused(
-    kicad_demo, tmp_path: Path, named: str, project: str | None
+    kicad_demo, tmp_path: Path, project: str | None
 ) -> None:
     """U1's unit 2 gets a second instance entry at the live sheet use's path, naming another
     existing part. kicad-cli 10 takes the LAST entry at a path, whatever project it belongs to:
     its netlist lists that part as a 74LS125 in DIP-14 and drops the real one (checked), exit 0.
     ``placed_instances`` read this project's entry first, so the symbol was not ``stale_only``
     and the BOM shipped a wrong part. A symbol with more than one entry at its own sheet use is
-    refused by name, whatever project the entries belong to."""
+    refused by name, whatever project the entries belong to and whichever part they name (which
+    part is not read by the check, so one stands for all: issue 618)."""
     project_dir = kicad_demo("sonde xilinx")
     sch = project_dir / "sonde xilinx.kicad_sch"
-    _add_entry_at_live_path(sch, U1_UNIT2, project=project, ref=named)
+    _add_entry_at_live_path(sch, U1_UNIT2, project=project, ref="R14")
     listed = {c["ref"]: (c["value"], c["footprint"]) for c in sheet_tree.netlist_components(sch)}
-    assert listed[named] == ("74LS125", DIP14)  # kicad-cli took the last entry
+    assert listed["R14"] == ("74LS125", DIP14)  # kicad-cli took the last entry
 
     result = manufacturing.export_manufacturing_package(project_dir / "sonde xilinx.kicad_pcb", tmp_path / "mfg")
 
     assert result["bom"] is None, result
     assert any(
-        DUPLICATE_ENTRIES in e and f"U1 uuid {U1_UNIT2} in sonde xilinx.kicad_sch" in e and named in e
+        DUPLICATE_ENTRIES in e and f"U1 uuid {U1_UNIT2} in sonde xilinx.kicad_sch" in e and "R14" in e
         for e in result["errors"]
     ), result["errors"]
 
@@ -284,37 +292,26 @@ SPELLINGS = {
     ),
     "exact": lambda p: p,
 }
-PROJECT_NAMES = {
-    "foreign-project": "other",
-    "same-project": None,
-    "other-case": "Sonde Xilinx",
-    "padded-name": " sonde xilinx",
-}
 
 
-@pytest.mark.parametrize("project", PROJECT_NAMES.values(), ids=PROJECT_NAMES.keys())
 @pytest.mark.parametrize("spelling", SPELLINGS.values(), ids=SPELLINGS.keys())
-def test_a_second_entry_in_any_spelling_of_the_live_path_is_refused(
-    kicad_demo, tmp_path: Path, spelling, project: str | None
-) -> None:
+def test_a_second_entry_in_any_spelling_of_the_live_path_is_refused(kicad_demo, spelling) -> None:
     """The reviewer's matrix (ticket 73, delta 1, F1b). kicad-cli reads the entry's path as an id
-    vector and ignores the project name, so every spelling below is the live path and its entry
-    (last) renames U1's unit 2 to R14: the netlist lists R14 as a 74LS125 and drops the resistor,
-    exit 0 (asserted first). Compared as strings, the entry was neither a duplicate nor stale and
-    the BOM shipped. Refused by name, whatever the spelling or project name."""
-    project_dir = kicad_demo("sonde xilinx")
-    sch = project_dir / "sonde xilinx.kicad_sch"
-    _add_entry_at_live_path(sch, U1_UNIT2, project=project, ref="R14", path=spelling(SONDE_ROOT))
+    vector, so every spelling below is the live path and its entry (last) renames U1's unit 2 to
+    R14: the netlist lists R14 as a 74LS125 and drops the resistor, exit 0 (asserted first).
+    Compared as strings, the entry was neither a duplicate nor stale and the BOM shipped. Refused
+    by name, whatever the spelling. Each project name goes through the whole export above: the
+    path and the project name are read independently (issue 618)."""
+    sch = kicad_demo("sonde xilinx") / "sonde xilinx.kicad_sch"
+    _add_entry_at_live_path(sch, U1_UNIT2, project=None, ref="R14", path=spelling(SONDE_ROOT))
     listed = {c["ref"]: (c["value"], c["footprint"]) for c in sheet_tree.netlist_components(sch)}
     assert listed["R14"] == ("74LS125", DIP14)  # kicad-cli took the variant entry
 
-    result = manufacturing.export_manufacturing_package(project_dir / "sonde xilinx.kicad_pcb", tmp_path / "mfg")
+    problems = _disagreement(sch)
 
-    assert result["bom"] is None, result
     assert any(
-        DUPLICATE_ENTRIES in e and f"U1 uuid {U1_UNIT2} in sonde xilinx.kicad_sch" in e and "R14" in e
-        for e in result["errors"]
-    ), result["errors"]
+        DUPLICATE_ENTRIES in p and f"U1 uuid {U1_UNIT2} in sonde xilinx.kicad_sch" in p and "R14" in p for p in problems
+    ), problems
 
 
 SUBSHEETS_ROOT = "/e63e39d7-6ac0-4ffd-8aa3-1841a4541b55"
