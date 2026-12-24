@@ -131,6 +131,7 @@ _MUST_NAME_THE_GATE = {
     "render_region",
     # manufacturing
     "export_manufacturing_package",
+    "run_pre_order_check",
     "panelize_board",
     # routing
     "add_traces",

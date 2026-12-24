@@ -209,6 +209,9 @@ _SWEEP_ARGUMENTS = {
     # Outputs go beside the board in a scratch dir; missing KiKit/ngspice just
     # yields the tool's honest "incomplete", which is still output to scan.
     "export_manufacturing_package": lambda board: {"output_dir": str(board.parent / "fab")},
+    # Outside the project, or it refuses before it has anything to say.
+    "run_pre_order_check": lambda board: {
+        "output_dir": str(board.parent.with_name(board.parent.name + "-order")), "parity": "required"},
     "panelize_board": lambda board: {
         "output_path": str(board.parent / "panel.kicad_pcb"), "rows": 1, "cols": 2},
     "export_spice_netlist": lambda board: {"output_path": str(board.parent / "out.cir")},

@@ -74,7 +74,8 @@ def _build_and_get_fns(mcp: MCPServer) -> dict:
 def test_build_registers_expected_tools():
     mcp = MCPServer("test")
     names = manufacturing_toolset.build(mcp)
-    assert names == ["export_manufacturing_package", "panelize_board", "propose_fab_rules", "confirm_fab_rules", "check_fab_rules"]
+    assert names == ["export_manufacturing_package", "panelize_board", "propose_fab_rules", "confirm_fab_rules", "check_fab_rules",
+                     "run_pre_order_check"]
 
 
 def test_export_manufacturing_package_produces_real_files(tmp_path):

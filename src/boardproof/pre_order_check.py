@@ -1,0 +1,718 @@
+"""run_pre_order_check: the checks before a board is ordered, bundled in one call (issue 518).
+
+It calls the existing checks and has no second version of any of them:
+
+* ``board_gate``: ``verify_board`` with the caller's parity and baseline. Only its PASS counts.
+* ``bom_fields``: ``bom_lcsc.check_bom`` plus the export's list of parts without any part number.
+* ``silkscreen_minimums``: ``silk_minimums.below_minimums`` with the manufacturer profile's figures.
+* ``decoupling_distance``: ``decoupling_check.check_decoupling_placement``.
+* ``copper_to_edge``: ``copper_edge.find_copper_outside_edge``, the ``copper_edge_clearance`` findings of the
+  gate run, and the edge row of ``compare_to_profile`` (is the board's own rule as strict as the fab's figure).
+* ``order_files``: ``export_manufacturing_package`` into ``output_dir``.
+
+New here are ``revision_marking`` (the title block revision against the silkscreen and the file names) and
+``order_files_match`` (the fresh order files against existing ones).
+
+Every item has its own state; ``STATES`` orders them from best to worst and the whole answer is the worst item. An
+item that raised, got an unknown answer or lacked an input is ``incomplete``. The project is only read: its KiCad
+files are hashed before and after the run, and a change in between makes every item ``incomplete``, because the
+items may then describe different boards.
+
+Order files are compared by file name, zip members included, line by line. Left out of the comparison: dates, and
+the name and GUID of the Gerber project id. The revision in the project id stays in. A pair that differs only in
+the KiCad version that wrote it is a warning.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import zipfile
+from collections.abc import Callable
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+from boardproof import (
+    bom_lcsc, copper_edge, decoupling_check, gate_state, muted_checks, raw_geometry, silk_minimums, title_block, write_layer,
+)
+from boardproof import verify_board as gate
+from boardproof.manufacturing_profiles.compare import compare_to_profile
+from boardproof.manufacturing_profiles.registry import get_profile
+from boardproof.output_detail import listing
+
+STATES = ("not_applicable", "no_findings", "warnings", "incomplete", "findings")  # best to worst
+ITEMS = ("board_gate", "bom_fields", "silkscreen_minimums", "decoupling_distance", "copper_to_edge",
+         "revision_marking", "order_files", "order_files_match")
+MAY_NOT_APPLY = ("decoupling_distance", "order_files_match")
+
+NOTE = ("status is the state of the worst item, not a verdict on the board: only a verify_board PASS (item board_gate) "
+        "counts for the board. no_findings means only that the listed checks found nothing.")
+NOT_CHECKED = (
+    "the board's other rules against the fab's limits: pcb_check_manufacturability",
+    "the line width of silkscreen graphics, and revisions drawn as graphics or placed outside the board outline",
+    "copper to a V-cut edge: the fab's figure for a milled edge is used",
+    "stock and prices of the parts, and part rotations against the fab's placement preview",
+    "file names in subfolders of the project, except the order files compared, and a version letter in a file name that stands alone "
+    "or behind a ver glued into other letters without a change of case",
+)
+
+
+def _item(state: str, reasons: list[str], **details: Any) -> dict[str, Any]:
+    return {"state": state, "reasons": reasons, **details}
+
+
+def worst(states: list[str]) -> str:
+    """The worst of ``states``; an unknown state counts as incomplete, and so does an empty list."""
+    known = [s if s in STATES else "incomplete" for s in states]
+    return max(known, key=STATES.index) if known else "incomplete"
+
+
+def _judged(parts: list[tuple[str, str]], **details: Any) -> dict[str, Any]:
+    """An item from its (state, reason) parts: the worst state, every reason, worst first."""
+    ordered = sorted(parts, key=lambda p: -STATES.index(p[0]))
+    return _item(worst([s for s, _ in parts]) if parts else "no_findings", [r for _, r in ordered], **details)
+
+
+def _guarded(call: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    try:
+        return call()
+    except Exception as exc:  # noqa: BLE001 - a check that raised did not run: incomplete, never clear
+        return _item("incomplete", [f"the check raised {type(exc).__name__}: {exc}"])
+
+
+# --------------------------------------------------------------------------- the existing checks
+
+
+def _parity_part(pcb: Path, root: Path, parity: str, reason: str | None) -> list[tuple[str, str]]:
+    """What the gate run did not compare: verify_board knows only the schematic beside the board."""
+    beside = pcb.with_suffix(".kicad_sch")
+    if root.is_file() and (parity != "required" or not beside.is_file() or not root.samefile(beside)):
+        return [("incomplete", f"verify_board did not compare the board with {root.name}: it compares only with a schematic beside "
+                               "the board that has the board's name, and with parity required")]
+    if parity != "required":
+        return [("warnings", f"the board was not compared with a schematic (parity {parity}: {reason})")]
+    return []
+
+
+def _with(item: dict[str, Any], parts: list[tuple[str, str]]) -> dict[str, Any]:
+    """``item`` with further (state, reason) parts."""
+    return {**item, "state": worst([item["state"], *(s for s, _ in parts)]), "reasons": [*item["reasons"], *(r for _, r in parts)]}
+
+
+def _board_gate(result: dict[str, Any], detail: bool) -> dict[str, Any]:
+    verdict = result.get("verdict")
+    shown = {"verdict": verdict, "verify_board": gate.shape_for_display(result, detail=detail)}
+    if verdict == "PASS":
+        parts = []
+        if result.get("warnings"):
+            parts.append(("warnings", f"verify_board verdict PASS with {len(result['warnings'])} DRC warning(s)"))
+        if result.get("lowered_checks"):
+            parts.append(("warnings", f"{len(result['lowered_checks'])} check(s) below KiCad's default severity (lowered_checks)"))
+        loosening = (result.get("rule_loosening") or {}).get("status")
+        if loosening != "none_found":
+            parts.append(("warnings", f"rule loosening since the baseline: {loosening} (rule_loosening)"))
+        return _judged(parts, **shown)
+    if verdict == "FAIL":
+        counts = {"unconnected item(s)": len(result.get("unconnected") or []), "violation(s)": len(result.get("violations") or []),
+                  "net difference(s)": len(result.get("net_differences") or []),
+                  "stored fill finding(s)": len((result.get("stored_fill") or {}).get("findings") or [])}
+        named = ", ".join(f"{n} {what}" for what, n in counts.items() if n)
+        return _item("findings", [f"verify_board verdict FAIL: {named or 'see its lists'}", *result.get("incomplete_reasons", [])], **shown)
+    if verdict == "INCOMPLETE":
+        return _item("incomplete", ["verify_board verdict INCOMPLETE", *result.get("incomplete_reasons", [])], **shown)
+    return _item("incomplete", [f"verify_board gave no known verdict ({verdict!r})"], **shown)
+
+
+def _bom_fields(pcb: Path, root: Path, export: dict[str, Any], detail: bool) -> dict[str, Any]:
+    result = bom_lcsc.check_bom(str(root), root_sch=str(root), pcb_path=str(pcb))
+    if result.get("ok") is not True:
+        return _item("incomplete", [f"the BOM check did not run: {result.get('reason')}"])
+    parts: list[tuple[str, str]] = []
+    if result["sheet_problems"]:
+        parts.append(("incomplete", "the sheet tree is incomplete: " + "; ".join(result["sheet_problems"])))
+    if not result["line_count"]:
+        parts.append(("incomplete", "no placed part was checked"))
+    if result["error_count"]:
+        parts.append(("findings", f"{result['error_count']} error(s) on {', '.join(result['error_references'])}"))
+    if result["warning_count"]:
+        parts.append(("warnings", f"{result['warning_count']} warning(s), for example an empty LCSC field"))
+    if result["skipped_counts"].get("no_lib_id"):
+        parts.append(("warnings", f"{result['skipped_counts']['no_lib_id']} symbol(s) without a library id were not checked"))
+    unknown = result["fit_summary"]["unknown"]
+    if unknown:
+        parts.append(("warnings", f"package against footprint is unknown for {unknown} line(s): no data, not a match"))
+    without = export.get("parts_without_part_number") if export.get("bom") else None
+    if without is None:
+        parts.append(("incomplete", "empty MPN fields were not checked: the export wrote no BOM"))
+    elif without:
+        parts.append(("warnings", f"neither an LCSC number nor an MPN: {', '.join(without)}"))
+    no_mpn = [ln["reference"] for ln in result["lines"] if ln["lcsc"] and ln.get("name_check", {}).get("status") == "no_name_field"]
+    if no_mpn:
+        parts.append(("warnings", f"an LCSC number but no MPN field: {', '.join(no_mpn)}"))
+    lines = [{"reference": ln["reference"], "lcsc": ln["lcsc"], "placed_footprint": ln["placed_footprint"], "findings": found}
+             for ln in result["lines"] if (found := [f for f in ln["findings"] if f["severity"] in ("error", "warning")])]
+    lines.sort(key=lambda ln: all(f["severity"] != "error" for f in ln["findings"]))
+    return _judged(parts, line_count=result["line_count"], fit_summary=result["fit_summary"],
+                   parts_without_part_number=without, parts_with_lcsc_without_mpn=no_mpn, **listing("lines", lines, detail))
+
+
+def _fab_choice(root: Any, layer_count: int | None, copper_weight_oz: float | None, config_id: str | None) -> tuple:
+    """(layer_count, copper_weight_oz, config_id) for the profile: the board's own layer count unless ``config_id`` names the rules."""
+    layers = raw_geometry.board_copper_layers(root)
+    if not layers:
+        raise ValueError("the board's copper layers could not be read")
+    if layer_count is not None and layer_count != len(layers):
+        raise ValueError(f"layer_count is {layer_count}, but the board has {len(layers)} copper layers")
+    if config_id is not None:
+        return layer_count, copper_weight_oz, config_id
+    return len(layers), 1.0 if copper_weight_oz is None else copper_weight_oz, None
+
+
+def _silkscreen(pcb: Path, manufacturer: str, choice: Callable[[], tuple], detail: bool) -> dict[str, Any]:
+    floor = get_profile(manufacturer).canonical_floor(*choice())
+    height, stroke = floor.get("text_height_mm"), floor.get("text_thickness_mm")
+    if height is None or stroke is None:
+        return _item("incomplete", [f"{manufacturer} publishes no silkscreen text height or stroke in this profile"])
+    result = silk_minimums.below_minimums(pcb, height, stroke)
+    minimums = {"height_mm": height, "thickness_mm": stroke, "source": manufacturer}
+    if result["status"] != "complete":
+        return _item("incomplete", [str(result.get("reason"))], minimums=minimums)
+    small = [c for c in result["changes"] if not c["hidden"]]
+    unread = [u for u in result["unhandled"] if not u.get("hidden")]
+    parts = []
+    if small:
+        parts.append(("findings", f"{len(small)} silkscreen text(s) below {height} mm height or {stroke} mm stroke"))
+    if unread:
+        parts.append(("incomplete", f"{len(unread)} silkscreen text(s) could not be measured"))
+    rows = [{k: c[k] for k in ("text", "owner", "field", "layer", "at", "before")} for c in small]
+    return _judged(parts, minimums=minimums, hidden_texts_not_counted=len(result["changes"]) - len(small),
+                   **listing("texts", rows, detail),
+                   **listing("not_measured", [{k: u.get(k) for k in ("text", "owner", "field", "layer", "reason")} for u in unread], detail))
+
+
+def _decoupling(pcb: Path, power_nets: list[str] | None, declared: str | None) -> dict[str, Any]:
+    result = decoupling_check.check_decoupling_placement(pcb, power_nets=power_nets)
+    if result.get("status") not in ("ok", "nothing_checked"):
+        return _item("incomplete", [str(result.get("reason"))])
+    summary = result["summary"]
+    shown = {"threshold_mm": result["threshold_mm"], "summary": summary, "skipped": result["skipped"],
+             "not_judged_on_supply_nets": result["classification"]["excluded_by_reference_rule_on_supply_nets"],
+             "unclassified_shared_nets": result["classification"]["unclassified_shared_nets"], "capacitors": result["capacitors"]}
+    if result["status"] == "nothing_checked":
+        if declared and not result["skipped"] and not shown["unclassified_shared_nets"]:
+            if shown["not_judged_on_supply_nets"]:
+                return _item("warnings", [f"declared not applicable by the caller ({declared}), but parts on supply nets that are neither U<digits> "
+                                          f"nor C<digits> were not judged: {', '.join(shown['not_judged_on_supply_nets'])}"], **shown)
+            return _item("not_applicable", [f"declared by the caller: {declared}"], **shown)
+        return _item("incomplete", ["no capacitor on a supply net shared with an IC was found: name the nets in power_nets, or declare "
+                                    "decoupling_distance in not_applicable when the board has none"], **shown)
+    parts = []
+    if summary["flagged"]:
+        parts.append(("warnings", f"{summary['flagged']} of {summary['checked']} capacitor supply pad(s) too far from an IC supply pin or on the other side"))
+    if not summary["coverage_complete"]:
+        parts.append(("warnings", f"not every part on a supply net was judged: {', '.join(summary['coverage_gaps'])}"))
+    return _judged(parts, **shown)
+
+
+def _copper_to_edge(pcb: Path, manufacturer: str, choice: Callable[[], tuple], graded: dict[str, Any], detail: bool) -> dict[str, Any]:
+    parts: list[tuple[str, str]] = []
+    outside = copper_edge.find_copper_outside_edge(pcb)
+    if outside["status"] != "complete":
+        parts.append(("incomplete", str(outside.get("reason"))))
+    elif outside["findings"]:
+        parts.append(("findings", f"{len(outside['findings'])} copper item(s) reach past the board outline"))
+    near = [v for v in graded.get("violations") or [] if v.get("type") == "copper_edge_clearance"]
+    if near:
+        parts.append(("findings", f"{len(near)} copper_edge_clearance finding(s) in the verify_board run"))
+    elif graded.get("verdict") not in ("PASS", "FAIL") or graded.get("incomplete_reasons"):
+        parts.append(("incomplete", "the verify_board run is missing or has incomplete_reasons: that it lists no copper_edge_clearance finding shows nothing"))
+    layers, copper, config = choice()
+    compared = compare_to_profile(pcb, manufacturer, layers, copper, config_id=config)
+    row = next((f for f in compared.get("findings") or [] if f["rule"] == "edge_clearance_mm"), None)
+    rule = {k: row[k] for k in ("verdict", "board_value_mm", "board_value_source", "fab_floor_mm", "fab_floor_source")} if row else None
+    if rule is None:
+        parts.append(("incomplete", f"the board's edge rule was not compared with the fab's figure: {compared.get('reason')}"))
+    elif rule["verdict"] == "below_fab_floor":
+        parts.append(("findings", f"the board's copper to edge rule is {rule['board_value_mm']} mm, below the fab's {rule['fab_floor_mm']} mm: "
+                                  "KiCad does not report copper between the two"))
+    elif rule["verdict"] != "ok":
+        parts.append(("incomplete", f"the board's edge rule could not be compared with the fab's figure: {rule['verdict']}"))
+    return _judged(parts, rule_against_fab=rule, edge_clearance_violation_count=len(near), **listing("copper_outside", outside["findings"], detail))
+
+
+# --------------------------------------------------------------------------- the revision
+
+_MARK = r"(?:revision|version|rev|ver)"
+_PART = r"\d{1,3}[a-z]?(?:(?P<sep>[._-])\d{1,3}[a-z]?(?:(?P=sep)\d{1,3}[a-z]?)*)?"
+# "rev A", "Rev. 1.4", "ver-2", "v1.4", "MPPTv1.4": what a file name or a text calls a version
+_NAMED = re.compile(rf"(?<![a-z0-9]){_MARK}[\s.:_-]*(?P<a>{_PART}|[a-z]\d{{0,3}})(?![a-z0-9])", re.IGNORECASE)
+_V_NUMBER = re.compile(rf"(?:(?<![a-z0-9])v[\s._-]?|(?<=[a-z])v(?=\d+[._]\d))(?P<a>{_PART})(?![a-z0-9])", re.IGNORECASE)
+# What a file name says plainly. Whatever digits or markers these leave over are reported as undecided, not passed over.
+_WHOLE = r"(?(sep)|(?![._-]\d))"  # "1" of "1_3rc1" is no version of its own
+_FILE_RULES = (
+    re.compile(rf"(?<![a-z0-9]){_MARK}[\s.:_-]*(?P<a>{_PART}|[a-z]\d{{0,3}})(?![a-z0-9]){_WHOLE}", re.IGNORECASE),
+    re.compile(rf"(?:(?<![a-z0-9])v[\s._-]?|(?<=[a-z])v)(?P<a>{_PART})(?![a-z0-9]){_WHOLE}", re.IGNORECASE),
+    re.compile(rf"rev[\s._-]?(?P<a>{_PART}|[a-z]\d{{0,3}})(?![a-z0-9]){_WHOLE}", re.IGNORECASE),
+    re.compile(r"(?<![a-z0-9])(?<!\d[._-])(?P<a>\d{1,2}(?P<sep>[._-])\d{1,2}(?:(?P=sep)\d{1,2})*)(?![a-z0-9]|(?P=sep)\d)", re.IGNORECASE),
+)
+# not behind a marker: "v2026-12-01" is a version
+_DATE = re.compile(r"(?<!\d)(?<!v)(?<!v[\s._-])(?<!ver)(?<!ver[\s._-])(?<!version)(?<!version[\s._-])20\d\d(?P<s>[._-]?)(?:0[1-9]|1[0-2])(?:(?P=s)(?:0[1-9]|[12]\d|3[01]))?(?:[T_-]\d{4}(?:\d\d)?)?(?!\d)", re.IGNORECASE)
+_LAYER_NAME = re.compile(r"(?<![A-Za-z0-9])(?:In\d{1,2}_Cu|User_\d{1,2}|Eco[12]_User)(?![A-Za-z0-9])")
+_LEFT_OVER = re.compile(r"\d+(?:[._-]\d+)*(?:[A-Za-z]+\d*)?|(?:[Rr]ev|REV)(?:ision|ISION)?(?![a-z])|(?<![A-Za-z])(?:[Vv]er|VER)(?:sion|SION)?(?![a-z])"
+                        r"|(?:Version|VERSION)(?![a-z])|Ver(?=[A-Z](?![A-Za-z]))")
+# "V3.3" on a board is as likely a supply as a version
+_SUPPLIES = frozenset({"1.8", "2.5", "2.8", "3.0", "3.3", "3.6", "3.7", "4.2", "5.0", "6.0", "7.4", "9.0", "12.0", "15.0", "24.0", "48.0"})
+_VARIABLE = re.compile(r"\$\{([^}]*)\}")
+_NOT_A_REVISION = ("Reference", "Value", "reference", "value")  # fields of a part
+
+
+def normal_revision(text: str) -> str:
+    """A revision without its marker and case, separators as dots: "Rev. 1_4", "v1.4" and "1.4" are one."""
+    bare = re.sub(rf"^\s*(?:{_MARK}|v(?=[\s._-]*\d))[\s.:_-]*", "", text, flags=re.IGNORECASE).strip()
+    return re.sub(r"[_-]", ".", bare).casefold()
+
+
+def file_versions(name: str, revision: str) -> tuple[list[str], list[str]]:
+    """(versions, undecided) of a file name beside ``revision`` (normalised): the other versions it plainly carries, and every
+    remaining number or rev/ver marker, which may be one. Left out as proven: the revision itself, KiCad's numbered layer
+    names, and dates that follow no marker, unless the revision is one. A letter alone is not reported (``NOT_CHECKED``)."""
+    suffix = re.search(r"\.(?:7z|[A-Za-z]\w*)$", name)
+    stem = name[:suffix.start()] if suffix and not re.match(r"\.(?:v|rev|ver)\w*\d", suffix.group(), re.IGNORECASE) else name
+    stem = re.sub(r"([\s._-])[\s._-]+", r"\1", _LAYER_NAME.sub(" ", stem))  # "v__2026-12" is "v_2026-12"
+    if not _DATE.search(revision):
+        stem = _DATE.sub(" ", stem)
+    versions: list[str] = []
+    for rule in _FILE_RULES:
+        def read(m: re.Match) -> str:
+            versions.append(normal_revision(m.group("a")))
+            return " "
+        stem = rule.sub(read, stem)
+    undecided = [t for t in _LEFT_OVER.findall(stem) if normal_revision(t) != revision]
+    return [v for v in dict.fromkeys(versions) if v != revision], list(dict.fromkeys(undecided))
+
+
+def strong_versions(text: str) -> list[str]:
+    """The versions a silkscreen text names; a "V1" or "V3.3" is as likely a net, a pin or a supply and is left out."""
+    by_v = [v for m in _V_NUMBER.finditer(text) if not _weak(v := normal_revision(m.group("a")))]
+    return list(dict.fromkeys([*(normal_revision(m.group("a")) for m in _NAMED.finditer(text)), *by_v]))
+
+
+def _weak(version: str) -> bool:
+    return version.isdigit() or version in _SUPPLIES
+
+
+def _silk_verdict(texts: list[str], revision: str) -> str:
+    """"named" when a text calls ``revision`` a revision, "bare" when it only stands there, else "absent"."""
+    spelled = re.escape(revision).replace(re.escape("."), "[._-]")
+    bare = re.compile(rf"(?:(?<![a-z0-9.])|(?<=^v)|(?<=[^0-9]v)){spelled}(?![a-z0-9]|\.\d)", re.IGNORECASE)
+    marked = re.compile(rf"(?<![a-z0-9]){_MARK}[\s.:_-]*{spelled}(?![a-z0-9]|\.\d)", re.IGNORECASE)
+    seen = "absent"
+    for text in texts:
+        if revision in strong_versions(text) or marked.search(text):
+            return "named"
+        if bare.search(text):
+            seen = "bare"
+    return seen
+
+
+def _expand(text: str, variables: dict[str, Any]) -> str:
+    for _ in range(5):  # a variable may name another
+        expanded = muted_checks._expanded(text, variables)
+        if expanded == text:
+            break
+        text = expanded
+    return text
+
+
+def _revision(pcb: Path, board: Any, root: Path, names: list[str], detail: bool) -> dict[str, Any]:
+    fields = title_block.read_fields(board, pcb.name)
+    project = gate._text_variables(pcb)
+    block = {"REVISION": "rev", "TITLE": "title", "ISSUE_DATE": "date", "COMPANY": "company", **{f"COMMENT{n}": f"comment{n}" for n in range(1, 10)}}
+    # a name both the title block and the project define is left unresolved: which one wins is not known here
+    variables = {**{k: v for k, v in project.items() if k not in block}, **{k: fields.get(f, "") for k, f in block.items() if k not in project}}
+    stated = _expand(fields.get("rev", ""), {k: v for k, v in variables.items() if k != "REVISION"}).strip()
+    if not stated:
+        return _item("incomplete", ["the board's title block states no revision, so neither the silkscreen nor a file name can be compared with it"],
+                     revision=None)
+    if _VARIABLE.search(stated):
+        return _item("incomplete", [f"the title block revision {stated!r} holds a text variable the project does not set"], revision=stated)
+    revision = normal_revision(stated)
+    if not revision:
+        return _item("incomplete", [f"the title block revision {stated!r} names no revision"], revision=stated)
+    if "REVISION" in variables:
+        variables["REVISION"] = f"rev {revision}"  # the variable itself says what the text is
+    parts: list[tuple[str, str]] = []
+
+    texts, unresolved = [], []
+    records = [*silk_minimums.scan_silk_texts(pcb), *silk_minimums._collect_unhandled_kinds(board)]
+    for record in records:
+        if record.get("hidden") or record["field"] in _NOT_A_REVISION:
+            continue
+        text = _expand(re.sub(r"\$\{(?:REFERENCE|VALUE)\}", "", record["text"]).replace("\\n", "\n"), variables)
+        texts.append(text)
+        if _VARIABLE.search(text):
+            unresolved.append(text)
+    on_silk = _silk_verdict(texts, revision)
+    if on_silk == "absent" and unresolved:
+        parts.append(("incomplete", f"revision {stated} was not found on the silkscreen, but {len(unresolved)} text(s) hold variables that could not be resolved"))
+    elif on_silk == "absent":
+        parts.append(("warnings", f"revision {stated} of the title block appears nowhere in the silkscreen texts"))
+    elif on_silk == "bare":
+        parts.append(("warnings", f"{stated} stands on the silkscreen, but no text calls it a revision (rev, ver, v): it may be a value or a pin number"))
+
+    if root.is_file():
+        sheet = _expand(title_block.read_fields(write_layer.load(root), root.name).get("rev", ""), variables).strip()
+        if normal_revision(sheet) != revision:
+            parts.append(("warnings", f"the root sheet's title block says {sheet or 'no revision'}, the board's says {stated}"))
+
+    other: dict[str, list[str]] = {}
+    undecided: dict[str, list[str]] = {}
+    for name in dict.fromkeys(names):
+        versions, rest = file_versions(name, revision)
+        for found, where in ((versions, other), (rest, undecided)):
+            for version in found:
+                where.setdefault(version, []).append(name)
+    if undecided:
+        parts.append(("warnings", "file names carry numbers or markers that may be another version: "
+                                  + ", ".join(f"{token} ({files[0]})" for token, files in sorted(undecided.items())[:5])))
+    for version, files in sorted(other.items()):
+        parts.append(("warnings", f"{len(files)} file name(s) carry version {version}, the title block says {stated}: for example {files[0]}"))
+    weak = sorted({v for t in texts for m in _V_NUMBER.finditer(t) if _weak(v := normal_revision(m.group("a")))} - {revision})
+    silk_versions = sorted({v for t in texts for v in strong_versions(t)} - {revision})
+    if silk_versions:
+        parts.append(("warnings", f"silkscreen text(s) read as another version: {', '.join(silk_versions)}"))
+    return _judged(parts, revision=stated, on_silkscreen=on_silk, other_versions_on_silkscreen=silk_versions, v_numbers_on_silkscreen_not_judged=weak,
+                   file_names_with_another_version={v: files if detail else files[:5] for v, files in sorted(other.items())},
+                   file_names_undecided={t: files if detail else files[:5] for t, files in sorted(undecided.items())})
+
+
+# --------------------------------------------------------------------------- the order files
+
+_MAX_FILE = 256 * 1024 * 1024
+_MAX_FILES = 5000
+_ORDER_SUFFIX = re.compile(r"\.(?:zip|csv|drl|xln|exc|nc|txt|gbr|ger|pho|gbrjob|g[a-z0-9]{1,3})$", re.IGNORECASE)
+_TABLE_NAME = re.compile(r"bom|cpl|pnp|centroid|placement|(?<![a-z])(?:pos|xy|pick|place|positions?)(?![a-z])", re.IGNORECASE)
+# What is known to be no order file. Everything else that is not compared is named and makes the item incomplete.
+_NEVER_ONE = re.compile(r"\.(?:kicad_[\w-]+|rule_baseline\.json|png|jpe?g|gif|webp|bmp|step|stp|wrl|stl|igs|iges)$", re.IGNORECASE)
+_NO_ORDER_FILE = re.compile(r"\.(?:lck|net|dsn|ses|cir|spice|lib|dcm|mod|md|rst|pdf|svg|toml|ya?ml|ini|cfg|py|sh|c|h|cpp|hpp|ino"
+                            r"|log)$|^(?:fp-lib-table|sym-lib-table|fp-info-cache|licen[sc]e|readme|makefile|\.[a-z]\w*)(?:\.txt)?$", re.IGNORECASE)
+_ID_LINE = re.compile(r"^(.*\bTF\.ProjectId,)[^,]*,[^,]*,", re.MULTILINE)
+_DATE_LINE = re.compile(r"^.*\bTF\.CreationDate,.*\n?", re.MULTILINE)
+_MADE_LINE = re.compile(r"^((?:G04 Created by KiCad|; DRILL file) .*?)\s+date .*$", re.MULTILINE)
+_VERSION_LINE = re.compile(r"^(?:.*\bTF\.GenerationSoftware,|G04 Created by KiCad |; DRILL file ).*\n?", re.MULTILINE)
+
+
+def _kind(name: str, data: bytes) -> str:
+    """gerber, drill, job, table, or other: by content, only a job file and a table by name."""
+    if name.lower().endswith(".gbrjob"):
+        return "job"
+    head = data[:4096]
+    if head.lstrip().startswith(b"M48"):
+        return "drill"
+    if re.search(rb"^%(?:FS|MO|TF\.)", head, re.MULTILINE):
+        return "gerber"
+    return "table" if name.lower().endswith(".csv") else "other"
+
+
+def comparable(data: bytes, kind: str, *, version: bool) -> str:
+    """The text of an order file without dates and project ids, and without the KiCad version unless ``version``."""
+    text = data.decode("latin-1").replace("\r\n", "\n")  # latin-1 keeps every byte apart
+    if kind == "job":
+        try:
+            job = json.loads(data)
+            job["Header"].pop("CreationDate", None)
+            for key in ("Name", "GUID"):
+                job["GeneralSpecs"]["ProjectId"].pop(key, None)
+            if not version:
+                job["Header"].pop("GenerationSoftware", None)
+            return json.dumps(job, indent=1)
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            return text  # not the job file KiCad writes: compared as it is
+    if kind in ("gerber", "drill"):
+        text = _MADE_LINE.sub(r"\1", _ID_LINE.sub(r"\1", _DATE_LINE.sub("", text)))
+        if not version:
+            text = _VERSION_LINE.sub("", text)
+    return text
+
+
+def _undecided(places: list[str]) -> list[str]:
+    """Those of ``places`` (``other`` of ``collect``) that may be order files in a form this module does not read."""
+    names = [(where, PurePosixPath(where.rsplit(":", 1)[-1].replace("\\", "/")).name) for where in places]
+    return [where for where, name in names if not _NEVER_ONE.search(name)
+            and (_TABLE_NAME.search(name) or not _NO_ORDER_FILE.search(name))]
+
+
+def collect(folder: Path, backups_of: str | None = None) -> dict[str, Any]:
+    """The order files under ``folder``, zip members included: ``files`` {name: [(where, kind, bytes)]}, ``names`` (every
+    file and member name), ``other`` (files not read as order files) and ``problems`` (what could not be read). Passed over:
+    git's own store, and with ``backups_of`` (a board's name) the ``<board>-backups`` folder KiCad keeps right in ``folder``."""
+    files: dict[str, list[tuple[str, str, bytes]]] = {}
+    out: dict[str, Any] = {"files": files, "names": [], "other": [], "problems": []}
+
+    def add(name: str, where: str, data: bytes) -> None:
+        kind = _kind(name, data)
+        if kind == "other":
+            out["other"].append(where)
+        else:
+            files.setdefault(name, []).append((where, kind, data))
+            out["names"].append(name)
+
+    def failed(exc: OSError) -> None:
+        out["problems"].append(f"a folder could not be read: {exc.strerror}")
+
+    seen = 0
+    for directory, dirs, names in os.walk(folder, onerror=failed):
+        here = Path(directory)
+        dirs[:] = sorted(d for d in dirs if not (d == ".git" and (here / d / "HEAD").is_file())
+                         and not (here == folder and backups_of is not None and d == f"{backups_of}-backups"))
+        out["problems"] += [f"the linked folder {(Path(directory) / d).relative_to(folder).as_posix()} was not read"
+                            for d in dirs if (Path(directory) / d).is_symlink()]
+        for name in sorted(names):
+            path = Path(directory) / name
+            where = path.relative_to(folder).as_posix()
+            if not _ORDER_SUFFIX.search(name):
+                out["other"].append(where)
+                continue
+            seen += 1
+            if seen > _MAX_FILES:
+                out["problems"].append(f"more than {_MAX_FILES} possible order files: the rest was not read")
+                return out
+            try:
+                if path.stat().st_size > _MAX_FILE:
+                    raise ValueError("too large to compare")
+                if not name.lower().endswith(".zip"):
+                    add(name, where, path.read_bytes())
+                    continue
+                with zipfile.ZipFile(path) as archive:
+                    members = [m for m in archive.infolist() if not m.is_dir()]
+                    if sum(m.file_size for m in members) > _MAX_FILE or len(members) > _MAX_FILES:
+                        raise ValueError("too large to compare")
+                    before = len(out["names"])
+                    for member in members:
+                        base = PurePosixPath(member.filename.replace("\\", "/")).name
+                        add(base, f"{where}:{member.filename}", archive.read(member))
+                    if len(out["names"]) > before:
+                        out["names"].append(name)
+            except Exception as exc:  # noqa: BLE001 - a file that cannot be read is named, never skipped
+                out["problems"].append(f"{where} could not be read: {type(exc).__name__}: {exc}")
+    return out
+
+
+def _order_file_places(found: dict[str, Any]) -> list[str]:
+    """Where ``collect`` saw Gerber, drill, job or table files."""
+    return sorted({where.split(":", 1)[0] for copies in found["files"].values() for where, _, _ in copies})
+
+
+def _first_differences(old: str, new: str) -> list[dict[str, Any]]:
+    a, b = old.split("\n"), new.split("\n")
+    rows = [{"line": i + 1, "existing": a[i][:160] if i < len(a) else None, "fresh": b[i][:160] if i < len(b) else None}
+            for i in range(max(len(a), len(b))) if a[i:i + 1] != b[i:i + 1]]
+    return rows[:3]
+
+
+def compare_order_files(existing: dict[str, Any], fresh: dict[str, Any], detail: bool = True) -> dict[str, Any]:
+    """The item ``order_files_match`` for two ``collect`` results."""
+    parts: list[tuple[str, str]] = [("incomplete", p) for p in (*existing["problems"], *fresh["problems"])]
+    if not fresh["files"]:
+        parts.append(("incomplete", "there are no fresh order files to compare with"))
+    if not existing["files"]:
+        parts.append(("incomplete", "the folder holds no Gerber, drill, BOM or placement file"))
+    unmatched = [(name, where, kind) for name, copies in existing["files"].items() if name not in fresh["files"] for where, kind, _ in copies]
+    loose = sorted(where for name, where, kind in unmatched if kind == "table" and not _TABLE_NAME.search(name))
+    not_compared = [*existing["other"], *loose]
+    unknown = [*_undecided(existing["other"]), *loose]
+    if unknown:
+        parts.append(("incomplete", f"{len(unknown)} file(s) were not compared and may be order files: for example {unknown[0]}"))
+    same, version_only, different = [], [], []
+    for name, copies in sorted(fresh["files"].items()):
+        new, kind = copies[0][2], copies[0][1]
+        for where, old_kind, old in existing["files"].get(name, []):
+            if comparable(old, old_kind, version=True) == comparable(new, kind, version=True):
+                same.append(where)
+            elif comparable(old, old_kind, version=False) == comparable(new, kind, version=False):
+                version_only.append(where)
+            else:
+                different.append({"file": where, "first_differences": _first_differences(
+                    comparable(old, old_kind, version=False), comparable(new, kind, version=False))})
+    missing = sorted(set(fresh["files"]) - set(existing["files"])) if existing["files"] else []
+    extra = sorted(where for _, where, _ in unmatched if where not in loose) if fresh["files"] else []
+    if different:
+        parts.append(("findings", f"{len(different)} existing order file(s) differ from the fresh ones: for example {different[0]['file']}"))
+    if missing:
+        parts.append(("findings", f"{len(missing)} fresh order file(s) have no existing one of the same name: for example {missing[0]}"))
+    if extra:
+        parts.append(("findings", f"{len(extra)} existing order file(s) have no fresh one of the same name: for example {extra[0]}"))
+    if version_only:
+        parts.append(("warnings", f"{len(version_only)} existing order file(s) differ only in the KiCad version that wrote them"))
+    return _judged(parts, same_count=len(same), **listing("different", different, detail), **listing("only_fresh", missing, detail),
+                   **listing("only_existing", extra, detail), **listing("other_kicad_version", version_only, detail),
+                   **listing("not_compared", not_compared, detail),
+                   ignored="dates, and the name and GUID of the Gerber project id")
+
+
+def _order_files(export: dict[str, Any], fresh: dict[str, Any]) -> dict[str, Any]:
+    status = export.get("status")
+    if status != "ok":
+        return _item("incomplete", [f"the export answered {status}: {export.get('reason') or '; '.join(export.get('errors') or []) or 'no reason given'}"],
+                     export=export)
+    parts: list[tuple[str, str]] = [("incomplete", p) for p in fresh["problems"]]
+    kinds = {kind for copies in fresh["files"].values() for _, kind, _ in copies}
+    for kind, what in (("gerber", "Gerber"), ("drill", "drill")):
+        if kind not in kinds:
+            parts.append(("incomplete", f"the export wrote no {what} file"))
+    for key, what in (("gerbers", "Gerber zip"), ("bom", "BOM"), ("placement", "placement file")):
+        if not export.get(key) or not Path(export[key]).is_file():
+            parts.append(("incomplete", f"the export wrote no {what}"))
+    for key, what in (("bom_not_in_cpl", "in the BOM but not in the placement file"), ("cpl_not_in_bom", "in the placement file but not in the BOM"),
+                      ("part_number_conflicts", "part number conflict(s)"), ("lcsc_overrides_unmatched", "lcsc_overrides without a part"),
+                      ("spreadsheet_formula_values", "value(s) a spreadsheet reads as a formula")):
+        if export.get(key):
+            parts.append(("warnings", f"{len(export[key])} {what} ({key})"))
+    return _judged(parts, export=export)
+
+
+def _order_files_match(folder: str | None, pcb: Path, export_item: dict[str, Any], fresh: dict[str, Any], declared: str | None,
+                       detail: bool) -> dict[str, Any]:
+    if folder is None:
+        found = collect(pcb.parent, pcb.stem)
+        places = sorted({*_order_file_places(found), *_undecided(found["other"])})
+        if declared and not places and not found["problems"]:
+            return _item("not_applicable", [f"declared by the caller: {declared}"])
+        if places:
+            why = f"files that are or may be order files were found in the project: name their folder in order_files_dir (for example {places[0]})"
+        else:
+            why = "no order_files_dir was given: name the folder of the existing order files, or declare order_files_match in not_applicable when there are none"
+        return _item("incomplete", [why, *found["problems"]], **listing("found", places, detail))
+    path = Path(folder)
+    if not path.is_dir():
+        return _item("incomplete", [f"order_files_dir is not a folder: {folder}"])
+    item = compare_order_files(collect(path), fresh, detail)
+    if export_item["state"] == "incomplete":
+        item["state"] = worst([item["state"], "incomplete"])
+        item["reasons"].append("the fresh order files are not complete (item order_files)")
+    return item
+
+
+# --------------------------------------------------------------------------- the call
+
+
+def _inside(path: Path, folder: Path) -> bool:
+    """Whether ``path`` is ``folder`` or lies below it, by file identity, so links and letter case do not hide it."""
+    resolved = path.resolve()
+    return any(p.exists() and p.samefile(folder) for p in (resolved, *resolved.parents)) if folder.exists() else False
+
+
+def _refusal(pcb: Path, root: Path, out: Path, order_files_dir: str | None, not_applicable: Any) -> str | None:
+    if not pcb.is_file():
+        return f"file not found: {pcb}"
+    if not_applicable is not None and not (isinstance(not_applicable, dict) and all(
+            k in MAY_NOT_APPLY and isinstance(v, str) and v.strip() for k, v in not_applicable.items())):
+        return f"not_applicable maps {' or '.join(MAY_NOT_APPLY)} to a non-empty reason; no other item can be left out"
+    if out.exists() and (not out.is_dir() or any(out.iterdir())):
+        return "output_dir must be a new or empty folder: files of an earlier run could be taken for fresh ones"
+    for folder in {pcb.parent, pcb.resolve().parent, root.parent, root.resolve().parent}:
+        if _inside(out, folder):
+            return "output_dir must lie outside the project folder: this check only reads the project"
+    if order_files_dir is not None and _inside(out, Path(order_files_dir)):
+        return "output_dir must lie outside order_files_dir: the fresh files would be compared with themselves"
+    return None
+
+
+def _snapshot(pcb: Path, root: Path) -> list[tuple[str | None, str | None]]:
+    """The hashes of the board's project and, when it lies elsewhere, of the schematic's."""
+    state = gate_state.GateState()
+    paths = [pcb] if root.parent.resolve() == pcb.parent.resolve() or not root.is_file() else [pcb, root]
+    return [(s.sha, s.project_sha) for s in map(state.begin_grading, paths)]
+
+
+def run_pre_order_check(
+    pcb_path: str | Path,
+    output_dir: str | Path,
+    *,
+    parity: str,
+    parity_reason: str | None = None,
+    baseline_path: str | None = None,
+    manufacturer: str = "jlcpcb",
+    layer_count: int | None = None,
+    copper_weight_oz: float | None = None,
+    config_id: str | None = None,
+    schematic_path: str | None = None,
+    order_files_dir: str | None = None,
+    lcsc_overrides: dict[str, str] | None = None,
+    rotation_corrections: dict[str, float] | None = None,
+    power_nets: list[str] | None = None,
+    not_applicable: dict[str, str] | None = None,
+    time_limit_s: int | None = None,
+    detail: bool = False,
+    progress: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Run every item once and return them with the worst state on top (see the module docstring)."""
+    from boardproof.toolsets import manufacturing
+
+    pcb, out = Path(pcb_path), Path(output_dir)
+    root = Path(schematic_path) if schematic_path else pcb.with_suffix(".kicad_sch")
+    problem = _refusal(pcb, root, out, order_files_dir, not_applicable)
+    if problem:
+        return {"status": "refused", "reason": problem, "written": False}
+    declared = not_applicable or {}
+    before = _snapshot(pcb, root)
+
+    graded: dict[str, Any] = {}
+
+    def grade() -> dict[str, Any]:
+        graded.update(gate.verify_board(pcb, parity=parity, parity_reason=parity_reason, baseline_path=baseline_path,
+                                        progress=progress, time_limit_s=time_limit_s))
+        return _with(_board_gate(graded, detail), _parity_part(pcb, root, parity, parity_reason))
+
+    board_gate = _guarded(grade)
+    export: dict[str, Any] = {}
+
+    def build() -> dict[str, Any]:
+        export.update(manufacturing.export_manufacturing_package(
+            pcb, out, schematic_path=root if schematic_path else None, manufacturer=manufacturer,
+            lcsc_overrides=lcsc_overrides, rotation_corrections=rotation_corrections))
+        return _order_files(export, collect(out))
+
+    order_files = _guarded(build)
+    fresh = collect(out)
+
+    def choice() -> tuple:
+        return _fab_choice(write_layer.load(pcb), layer_count, copper_weight_oz, config_id)
+
+    def revision() -> dict[str, Any]:
+        names = sorted(p.name for p in pcb.parent.iterdir() if p.is_file())
+        names += fresh["names"] + (collect(Path(order_files_dir))["names"] if order_files_dir else [])
+        return _revision(pcb, write_layer.load(pcb), root, names, detail)
+
+    items = {
+        "board_gate": board_gate,
+        "bom_fields": _guarded(lambda: _bom_fields(pcb, root, export, detail)),
+        "silkscreen_minimums": _guarded(lambda: _silkscreen(pcb, manufacturer, choice, detail)),
+        "decoupling_distance": _guarded(lambda: _decoupling(pcb, power_nets, declared.get("decoupling_distance"))),
+        "copper_to_edge": _guarded(lambda: _copper_to_edge(pcb, manufacturer, choice, graded, detail)),
+        "revision_marking": _guarded(revision),
+        "order_files": order_files,
+        "order_files_match": _guarded(lambda: _order_files_match(
+            order_files_dir, pcb, order_files, fresh, declared.get("order_files_match"), detail)),
+    }
+    after = _snapshot(pcb, root)
+    unchanged = before == after and all(None not in pair for pair in before)
+    if not unchanged:
+        why = ("the project's files changed during the run: the items may describe different boards, run it again" if before != after
+               else "the project's files could not be hashed, so a change during the run would go unseen")
+        for item in items.values():
+            item["state"] = worst([item["state"], "incomplete"])
+            item["reasons"].insert(0, why)
+    states = {name: item["state"] for name, item in items.items()}
+    result: dict[str, Any] = {
+        "status": worst(list(states.values())),
+        "states": states,
+        "note": NOTE,
+        "output_dir": str(out),
+        "items": items,
+        "not_checked": list(NOT_CHECKED),
+    }
+    if unchanged and graded.get("verdict"):  # popped by gate_state.attach_gate_field, which records the run
+        result[gate_state.GRADED_KEY] = {"pcb_path": str(pcb_path), "verdict": graded["verdict"], "sha": before[0][0], "project_sha": before[0][1]}
+    return result

@@ -95,9 +95,9 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
 from pydantic import Field
 
 from boardproof import fab_assembly, rule_files, write_layer
@@ -887,7 +887,79 @@ def build(mcp: MCPServer) -> list[str]:
         },
     )
     _fab_rule_tools(mcp)
-    return ["export_manufacturing_package", "panelize_board", "propose_fab_rules", "confirm_fab_rules", "check_fab_rules"]
+    _pre_order_tool(mcp)
+    return ["export_manufacturing_package", "panelize_board", "propose_fab_rules", "confirm_fab_rules", "check_fab_rules",
+            "run_pre_order_check"]
+
+
+def _pre_order_tool(mcp: MCPServer) -> None:
+    from boardproof import pre_order_check
+
+    def run_pre_order_check(
+        pcb_path: str,
+        output_dir: str,
+        parity: Literal["required", "not_applicable"],
+        parity_reason: str | None = None,
+        baseline_path: str | None = None,
+        manufacturer: str = "jlcpcb",
+        layer_count: int | None = None,
+        copper_weight_oz: float | None = None,
+        config_id: str | None = None,
+        schematic_path: str | None = None,
+        order_files_dir: str | None = None,
+        lcsc_overrides: dict[str, str] | None = None,
+        rotation_corrections: dict[str, Annotated[float, Field(strict=True)]] | None = None,
+        power_nets: list[str] | None = None,
+        not_applicable: dict[str, str] | None = None,
+        time_limit_s: int | None = None,
+        detail: bool = False,
+        ctx: Context | None = None,
+    ) -> dict:
+        import anyio.from_thread
+
+        sent = 0
+
+        def tell(message: str) -> None:
+            nonlocal sent
+            anyio.from_thread.run(ctx.report_progress, sent, None, message)  # type: ignore[union-attr]
+            sent += 1
+
+        return pre_order_check.run_pre_order_check(
+            pcb_path, output_dir, parity=parity, parity_reason=parity_reason, baseline_path=baseline_path,
+            manufacturer=manufacturer, layer_count=layer_count, copper_weight_oz=copper_weight_oz, config_id=config_id,
+            schematic_path=schematic_path, order_files_dir=order_files_dir, lcsc_overrides=lcsc_overrides,
+            rotation_corrections=rotation_corrections, power_nets=power_nets, not_applicable=not_applicable,
+            time_limit_s=time_limit_s, detail=detail, progress=tell if ctx is not None else None,
+        )
+
+    mcp.add_tool(
+        run_pre_order_check,
+        name="run_pre_order_check",
+        description=(
+            "The checks before a board is ordered, in one call; the project is only read, the fresh order files go to "
+            "output_dir (a new or empty folder outside the project). Items: board_gate (a full verify_board run with your "
+            "parity, parity_reason, baseline_path from pin_rule_baseline, and time_limit_s; only its PASS counts for the board), "
+            "bom_fields (check_bom_against_lcsc, plus parts with neither LCSC number nor MPN), silkscreen_minimums (visible "
+            "texts below the manufacturer's text height or stroke), decoupling_distance (check_decoupling_placement; name "
+            "further supply nets in power_nets), copper_to_edge (copper past the outline, KiCad's edge clearance findings, the "
+            "board's edge rule against the manufacturer's figure), revision_marking (the title block revision is missing in "
+            "the silkscreen texts, or a file name carries another version or a number that may be one), order_files (export_manufacturing_package: "
+            "Gerber zip with drill files, BOM, CPL; lcsc_overrides and rotation_corrections as there), order_files_match "
+            "(the fresh files against the existing ones in order_files_dir, by file name, zip members included, ignoring "
+            "dates and the project id's name and GUID; a file it cannot compare or place makes it incomplete). Each item has a state, best to worst: not_applicable and "
+            "no_findings, warnings, incomplete (it could not run or prove its point), findings. status is the worst "
+            "item's state; it is not a verdict on the board and not a go-ahead: report every item that is not no_findings with its "
+            "reasons. no_findings is not a full fab check; the answer's not_checked names what was not looked at: "
+            + "; ".join(pre_order_check.NOT_CHECKED) + ". not_applicable ({item: reason}) can leave out only "
+            "decoupling_distance and order_files_match, and only where the check finds nothing that contradicts it. "
+            "parity not_applicable is a warning of its own, and incomplete when schematic_path names a schematic. "
+            "layer_count defaults to the board's own; config_id names a manufacturer rule set, as in "
+            "get_manufacturer_design_rules (required for eurocircuits). Without detail=true long lists are cut, each with its count; "
+            "verify_board's violations and unconnected items are always listed in full. Takes as long as verify_board plus one "
+            "zone refill and the export; sends verify_board's progress notifications."
+        ),
+        annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+    )
 
 
 _FAB_LIMITS = (

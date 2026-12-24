@@ -112,6 +112,7 @@ The server (`server.py`) starts with a small set of tools and keeps the rest in 
 - `diagnostics`: renders, `authoritative: false`.
 - `manufacturing`:
   - `export_manufacturing_package`,
+  - `run_pre_order_check` (the checks before an order in one call: a `verify_board` run, BOM fields, silkscreen minimums, decoupling distance, copper to edge, the revision on the silkscreen and in file names, fresh order files and their comparison with existing ones; the worst item is the answer; `pre_order_check.py`, issue 518),
   - `panelize_board`,
   - `propose_fab_rules`,
   - `confirm_fab_rules`,
@@ -662,6 +663,13 @@ Source: v2.8.2 (`cbb59a6`, 2026-10-01), read in a read-only clone (`paradigm-rev
 
 - `kicad_tools`' assembly export applies its own per-fab rotation table (`manufacturers/data/*_rotations.yaml`, sources named only as "KiBot", "documentation" and "community") to the CPL without saying which rows it changed. Measured on the golden ATtiny1616 board: D1 and U1, both at KiCad 0 degrees, were written as 180 and 270. `export_manufacturing_package` therefore does not use that exporter: `fab_assembly` writes the CPL from the raw `(at ...)` tokens with the caller's `rotation_corrections` only, and lists every uncorrected part. Positions equal `kicad-cli pcb export pos --use-drill-file-origin` (bottom-side x not negated), except that a through-hole part (`attr through_hole`, or unattributed with a numbered through-hole pad that shares no surface pad's number; never `attr smd`) is placed at the centre of its numbered pads.
 - `kicad_tools`' per-fab BOM formatters other than JLCPCB read `item.mfr_part`, which `BOMItem` does not have (its field is `mpn`), so their MPN column is always empty. `fab_assembly.bom_csv` writes the rows itself and takes only the column names from them.
+
+### Pre-order check (issue 518)
+
+- `run_pre_order_check` calls the existing checks and keeps no second version of any. The answer is its worst item (`not_applicable`, `no_findings`, `warnings`, `incomplete`, `findings`), and only the item `board_gate`, a full `verify_board` run, speaks for the board.
+- Its gate run is recorded like a `verify_board` call: the tool hands verdict and hashes over under `gate_state.GRADED_KEY`, and the wrapper takes the key out of the answer. Without that the answer carried a PASS and, in its `gate` field, "no PASS exists for this file". The verdict is handed over only when the project's hashes are the same before and after the whole call.
+- **What changes between two exports of one board** (measured, `kicad-cli` 10.0.9, `verify_pass_base`, two exports 11 s apart): only `TF.CreationDate`, the date in the line `G04 Created by KiCad`, the date in the drill file's `; DRILL file` line and `CreationDate` in the job file. The project id (`TF.ProjectId,<name>,<guid>,<revision>`) carries the title block revision, so the comparison drops its name and GUID and keeps the revision.
+- The exports of `kicad-cli` 10.0.9 left every file of that project byte for byte as it was, the `.kicad_prl` included.
 
 ### Renaming a project (issue 557)
 

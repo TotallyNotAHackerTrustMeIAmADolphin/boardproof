@@ -897,7 +897,7 @@ def _register_all_toolsets(registry: ToolsetRegistry) -> None:
     else:
         registry.register(
             "manufacturing",
-            "Manufacturing file export (gerbers, drill, BOM, CPL) for a target manufacturer, e.g. JLCPCB's BOM/CPL format with LCSC part numbers, and KiKit panelization -- exporting checks nothing: only verify_board gives a verdict",
+            "Manufacturing file export (gerbers, drill, BOM, CPL) for a target manufacturer, e.g. JLCPCB's BOM/CPL format with LCSC part numbers, and KiKit panelization -- exporting checks nothing: only verify_board gives a verdict; run_pre_order_check bundles the checks before an order in one call",
             manufacturing_toolset.build,
         )
 

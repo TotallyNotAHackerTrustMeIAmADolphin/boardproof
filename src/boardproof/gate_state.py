@@ -291,6 +291,10 @@ class GateState:
             self._seq += 1
             self._unknown_seq = self._seq
 
+    def mutation_seq(self) -> int:
+        with self._lock:
+            return self._seq
+
     # -- reads ---------------------------------------------------------------
     def gate_fields(self, pcb_paths: list[str | Path]) -> dict[str, dict[str, Any]]:
         """The gate field for each board; boards sharing a directory share one walk."""
@@ -365,6 +369,15 @@ def _str_paths(value: Any) -> list[str]:
     return []
 
 
+# A tool that itself ran verify_board on its board (run_pre_order_check, issue 518) hands the run over under this
+# key: {"pcb_path", "verdict", "sha", "project_sha"}, the hashes taken before grading and found unchanged after the
+# call. The wrapper takes the key out of the answer and records the verdict, so that the ``gate`` field agrees with it.
+# Recorded only for the board the call itself named, with one of the gate's own verdicts and both hashes; anything
+# else is dropped. A scan in tests/test_pre_order_check.py keeps run_pre_order_check the only tool that uses the key.
+GRADED_KEY = "_graded"
+_GATE_VERDICTS = ("PASS", "FAIL", "INCOMPLETE")
+
+
 def attach_gate_field(fn, annotations: Any, state: GateState):
     """Wrap a toolset tool so board-state results carry ``gate``.
 
@@ -428,22 +441,36 @@ def attach_gate_field(fn, annotations: Any, state: GateState):
         named = [p for name in _MUTATION_ARGS for p in _str_paths(arguments.get(name))]
         return write_layer.path_lock(named)
 
-    def _mark_mutation(arguments: dict, result: Any) -> None:
+    def _record_run(arguments: dict, result: Any, started: int, own_marks: int) -> None:
+        """Record a handed-over gate run. The call's ``own_marks`` do not stale it (its hashes were compared around the
+        whole call); a mark another call set meanwhile does: the verdict then keeps the count from the start."""
+        run = result.pop(GRADED_KEY, None) if isinstance(result, dict) else None
+        if run and run.get("pcb_path") == arguments.get("pcb_path") and run.get("verdict") in _GATE_VERDICTS \
+                and run.get("sha") and run.get("project_sha"):
+            now = state.mutation_seq()
+            seq = now if now == started + own_marks else started
+            state.record_verdict(run["pcb_path"], run["verdict"], Snapshot(run["sha"], run["project_sha"], seq))
+
+    def _mark_mutation(arguments: dict, result: Any) -> int:
+        """Mark what the call touched; the number of marks set."""
         if read_only:
-            return
+            return 0
         if isinstance(result, dict) and result.get("code") == "write_not_verified":
             # Issue 400: this code means the check refused before anything real was written
             # (or the call restored what it changed); the hashes still catch any byte change.
-            return
+            return 0
         touched = _board_paths(arguments, result)
         for name in _MUTATION_ARGS:
             touched += _str_paths(arguments.get(name))
+        marks = len(dict.fromkeys(touched))
         for path in dict.fromkeys(touched):
             state.note_mutation(path)
         if not touched and "revision_token" in signature.parameters:
             # A token-only mutating call whose board is unknown (the token was not
             # issued by a tool that named a board, e.g. a live-GUI proposal): fail safe.
             state.note_unknown_mutation()
+            marks += 1
+        return marks
 
     if inspect.iscoroutinefunction(fn):
 
@@ -463,6 +490,7 @@ def attach_gate_field(fn, annotations: Any, state: GateState):
         def wrapper(*args, **kwargs):
             arguments = _bind(args, kwargs)
             result = None
+            started = state.mutation_seq()
             try:
                 with _write_serialised(arguments):
                     result = fn(*args, **kwargs)
@@ -475,7 +503,8 @@ def attach_gate_field(fn, annotations: Any, state: GateState):
                     raise
                 result = write_layer.busy_refusal_result(exc)
             finally:
-                _mark_mutation(arguments, result)
+                own_marks = _mark_mutation(arguments, result)
+            _record_run(arguments, result, started, own_marks)
             return _finish(arguments, result)
 
     return wrapper
