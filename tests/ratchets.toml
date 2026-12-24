@@ -3628,3 +3628,17 @@ function = "Supervisor._to_client"
 kind = "write"
 code = '''sys.stdout.buffer.write(line)'''
 note = "Issue 564: passes a protocol line to the client's stdout; a pipe, not a file."
+
+[[test_kicad_fault_call]]
+file = "test_utf8_mode.py"
+function = "test_a_board_saved_in_a_code_page_is_refused_and_left_as_it_is"
+kind = "rewrite_bytes"
+code = '''faults.rewrite_bytes(board, lambda data: data.replace(TEXT.encode(), 'Ü'.encode('cp1252')))'''
+note = "Issue 627: a board with a byte of the Windows code page, as a writer without an encoding left it; the write layer writes only UTF-8."
+
+[[test_kicad_fault_call]]
+file = "test_utf8_mode.py"
+function = "test_drc_of_a_board_saved_in_a_code_page_still_comes_from_kicad_cli"
+kind = "rewrite_bytes"
+code = '''faults.rewrite_bytes(board, lambda data: data.replace(TEXT.encode(), 'Ü'.encode('cp1252')))'''
+note = "Issue 627: a board with a byte of the Windows code page, as a writer without an encoding left it; the write layer writes only UTF-8."

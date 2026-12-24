@@ -8,6 +8,8 @@ on demand via the `load_toolset` meta-tool, per docs/ARCHITECTURE.md's
 
 from __future__ import annotations
 
+import codecs
+import os
 import sys
 from typing import Literal
 
@@ -937,9 +939,18 @@ def _register_all_toolsets(registry: ToolsetRegistry) -> None:
         )
 
 
+def _reads_utf8() -> bool:
+    """Whether a file opened without an encoding is read as UTF-8 in this process."""
+    with open(os.devnull) as probe:
+        return codecs.lookup(probe.encoding).name == "utf-8"
+
+
 def main() -> None:
     """Run the supervisor, which starts this module again with ``--worker`` as the server itself."""
     if "--worker" in sys.argv[1:]:
+        if not _reads_utf8():  # a supervisor from before issue 627 is still running, or the worker was started by hand
+            sys.exit("this process would read KiCad files in the system code page and misread them. Restart the server "
+                     "(reconnect it in the client); a worker started by hand needs PYTHONUTF8=1")
         build_server().run()
     else:
         sys.exit(Supervisor().run())

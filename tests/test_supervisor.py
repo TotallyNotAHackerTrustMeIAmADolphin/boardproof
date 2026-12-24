@@ -42,6 +42,14 @@ EXTRA_TOOLS = '''
         return {"status": "ok"}
 
     @mcp.tool()
+    def encodings() -> dict:
+        """The default encoding here and in a child process."""
+        import subprocess
+        code = "import os; print(open(os.devnull).encoding)"
+        child = subprocess.run([sys.executable, "-c", code], capture_output=True).stdout.decode()
+        return {"worker": open(os.devnull).encoding.lower(), "child": child.strip().lower(), "pid": os.getpid()}
+
+    @mcp.tool()
     def die() -> dict:
         """End the process."""
         import os
@@ -52,8 +60,8 @@ EXTRA_TOOLS = '''
 
 
 class Client:
-    def __init__(self, src: Path, *args: str, modern: bool = True):
-        env = {**os.environ, "PYTHONPATH": str(src), "BOARDPROOF_USAGE_LOG": "off"}
+    def __init__(self, src: Path, *args: str, modern: bool = True, **variables: str):
+        env = {**os.environ, "PYTHONPATH": str(src), "BOARDPROOF_USAGE_LOG": "off", **variables}
         self.proc = subprocess.Popen([sys.executable, "-m", "boardproof.server", *args], env=env,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self.modern, self.next_id, self.other = modern, 0, []
@@ -265,6 +273,33 @@ def test_source_that_changes_while_a_cancelled_call_is_finished_is_not_missed(sr
          "    @mcp.tool(description=str(Path(__file__).with_name('late.py').exists()))\n    def slow_write(")
     tools = {t["name"]: t["description"] for t in client.request("tools/list")["tools"]}
     assert late.exists() and tools["slow_write"] == "True"
+
+
+# A default encoding that is not UTF-8: the code page on Windows, ASCII elsewhere (issue 627).
+OTHER_ENCODING = {"PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0", "LC_ALL": "C"}
+
+
+def test_every_worker_and_its_children_default_to_utf8(src, connect):
+    client = connect(**OTHER_ENCODING)
+    first = json.loads(client.call("encodings")["content"][0]["text"])
+    edit(src, OLD_TEXT, NEW_TEXT)
+    second = json.loads(client.call("encodings")["content"][0]["text"])
+    assert first.pop("pid") != second.pop("pid")
+    assert first == second == {"worker": "utf-8", "child": "utf-8"}
+
+
+def test_a_supervisor_from_before_issue_627_keeps_its_worker_and_says_why(src, connect):
+    """An update of the checkout reaches a supervisor that is already running and starts workers without UTF-8 mode."""
+    path = src / "boardproof" / "supervisor.py"
+    text = path.read_text(encoding="utf-8")
+    assert text.count('"PYTHONUTF8": "1"') == 1
+    path.write_text(text.replace('"PYTHONUTF8": "1"', '"BOARDPROOF_OLD": "1"'), encoding="utf-8")
+    edit(src, "    if not _reads_utf8():", "    if False:")
+    client = connect(**OTHER_ENCODING)
+    assert json.loads(client.call("encodings")["content"][0]["text"])["worker"] != "utf-8"
+    edit(src, "    if False:", "    if not _reads_utf8():")
+    note = client.call("encodings")["content"][-1]["text"]
+    assert "comes from old code" in note and "PYTHONUTF8=1" in note
 
 
 def test_a_dead_worker_ends_the_server(connect):

@@ -77,7 +77,10 @@ class _Worker:
         self.replies: queue.Queue[dict | None] = queue.Queue()
         self.errors: deque[str] = deque(maxlen=20)
         self.own_ids = (f"{_OWN_ID}{n}" for n in itertools.count())
+        # UTF-8 mode: kicad_tools reads KiCad files and kicad-cli's output without naming an encoding, and a Windows
+        # code page fails on them or misreads them (issue 627). Set here, so no client has to set it.
         self.proc = subprocess.Popen([sys.executable, "-m", "boardproof.server", "--worker"],
+                                     env={**os.environ, "PYTHONUTF8": "1"},
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self._stderr = threading.Thread(target=self._read_errors, daemon=True)
         self._stderr.start()

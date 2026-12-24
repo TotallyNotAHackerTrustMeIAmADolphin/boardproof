@@ -766,6 +766,21 @@ def test_an_export_that_is_not_ok_leaves_both_order_file_items_incomplete(tmp_pa
     result = _run(pcb, tmp_path / "order", order_files_dir=str(tmp_path / "old"))
     assert (result["states"]["order_files"], result["states"]["order_files_match"]) == ("incomplete", "incomplete")
     assert "stale fill" in result["items"]["order_files"]["reasons"][0]
+    assert result["status"] in ("incomplete", "findings")
+
+
+def test_a_partial_export_alone_keeps_the_answer_from_passing(tmp_path, monkeypatch, stubbed):
+    """Issue 627: no Gerbers were written, and every other item is clear."""
+    pcb = _project(tmp_path)
+    answer = {"status": "partial", "gerbers": None, "errors": ["Gerber generation failed: 'charmap' codec can't decode byte 0x9d"]}
+    monkeypatch.setattr(mf, "export_manufacturing_package", lambda *_a, **_k: dict(answer))
+    clear = {"state": "no_findings", "reasons": []}
+    for check in ("_bom_fields", "_silkscreen", "_decoupling", "_copper_to_edge", "_revision", "_order_files_match"):
+        monkeypatch.setattr(poc, check, lambda *_a, **_k: {**clear, "reasons": []})
+    result = _run(pcb, tmp_path / "order")
+    assert result["status"] == "incomplete"
+    assert {name for name, state in result["states"].items() if state != "no_findings"} == {"order_files"}
+    assert "Gerber generation failed" in result["items"]["order_files"]["reasons"][0]
 
 
 def test_an_export_without_a_drill_or_bom_file_is_incomplete(tmp_path, stubbed):
