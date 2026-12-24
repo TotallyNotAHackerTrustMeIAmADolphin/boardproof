@@ -67,7 +67,7 @@ class ProvenResolver:
     def __init__(self, project_dir: Path, sheets: list | tuple = ()) -> None:
         self.project_dirs = _spellings(project_dir, list(sheets))
         self.project_dir = self.project_dirs[0]
-        version = re.match(r"(\d+)\.(\d+)", kicad_cli._run(["version"]).stdout.strip())
+        version = re.match(r"(\d+)\.(\d+)", self._version())
         if not version:
             raise Unproven("the version of kicad-cli cannot be read, so its global library table cannot be located")
         if version[1] != "10":
@@ -80,6 +80,9 @@ class ProvenResolver:
         if not root.is_absolute():
             raise Unproven(f"the KiCad configuration folder {str(root)!r} is not an absolute path")
         self.config = _collapsed(root / f"{version[1]}.{version[2]}", "the KiCad configuration folder")
+
+    def _version(self) -> str:
+        return kicad_cli._run(["version"]).stdout.strip()
 
     def resolve(self, footprint: str) -> Path:
         # under every spelling of the project folder: each must pass _collapsed, and then all name the same place

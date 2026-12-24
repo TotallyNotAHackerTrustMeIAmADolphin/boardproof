@@ -44,7 +44,7 @@ _SKIP_DIRS = {".git", "__pycache__", ".venv", "node_modules"}
 _FORBIDDEN = set('<>:"/\\|?*$')
 _RESERVED = {"con", "prn", "aux", "nul", *(f"{p}{n}" for p in ("com", "lpt") for n in range(1, 10))}
 _DRIFT = "drift_detected: a file of the project changed since the proposal; propose again"
-_REPORT_NOISE = ("$schema", "date", "source", "kicad_version")
+_REPORT_NOISE = ("$schema", "date", "source", "kicad_version", "library_tables")
 
 
 def _clock() -> float:

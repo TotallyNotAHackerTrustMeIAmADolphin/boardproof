@@ -1869,18 +1869,19 @@ class _Progress:
             except BaseException:
                 self._done(kind, "failed", time.monotonic() - start)
                 raise
-            self._done(kind, "finished", time.monotonic() - start)
+            self._done(kind, "finished", time.monotonic() - start, out.get("library_tables") if isinstance(out, dict) else None)
             return out
 
         return run
 
-    def _done(self, kind: str, status: str, seconds: float) -> None:
+    def _done(self, kind: str, status: str, seconds: float, tables: dict | None = None) -> None:
         with self._lock:  # the gate runs report from parallel threads (issue 402)
-            self._done_locked(kind, status, seconds)
+            self._done_locked(kind, status, seconds, tables)
 
-    def _done_locked(self, kind: str, status: str, seconds: float) -> None:
+    def _done_locked(self, kind: str, status: str, seconds: float, tables: dict | None) -> None:
         runs, planned = self.record["runs"], self.record["planned_runs"]
-        runs.append({"run": len(runs) + 1, "kind": kind, "status": status, "seconds": round(seconds, 1)})
+        runs.append({"run": len(runs) + 1, "kind": kind, "status": status, "seconds": round(seconds, 1),
+                     **({"library_tables": tables} if tables else {})})  # issue 651: the tables KiCad was given
         line = f"run {len(runs)} of {planned} {status}: {kind}, {seconds:.1f} s"
         if len(runs) == 1 and planned > 1:
             line += f"; about {seconds * (planned - 1):.0f} s remaining if the others take as long"

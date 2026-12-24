@@ -27,6 +27,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 from boardproof import rule_files
@@ -103,7 +104,7 @@ _TIMEOUT_SECONDS = 900
 MAX_TIMEOUT_SECONDS = 3600  # the largest per-run limit a verify_board caller may set (issue 362)
 
 
-def _run(args: list[str], timeout: float | None = None) -> subprocess.CompletedProcess[str]:
+def _run(args: list[str], timeout: float | None = None, *, config_home: Path | None = None) -> subprocess.CompletedProcess[str]:
     cli = find_kicad_cli()
     limit = _TIMEOUT_SECONDS if timeout is None else timeout
     locks_before = _project_locks_present(args)
@@ -116,6 +117,7 @@ def _run(args: list[str], timeout: float | None = None) -> subprocess.CompletedP
             errors="replace",
             check=False,
             timeout=limit,
+            env=None if config_home is None else {**os.environ, "KICAD_CONFIG_HOME": str(config_home)},
         )
     except subprocess.TimeoutExpired as exc:
         removed = _remove_new_project_locks(args, locks_before)
@@ -156,7 +158,15 @@ def _run_report(
     extra_args: tuple[str, ...] = (),
     ok_exit_codes: tuple[int, ...] | None = None,
     timeout: float | None = None,
+    before_repeat: Callable[[], object] | None = None,
 ) -> dict:
+    """The one place a DRC or ERC of kicad-cli runs. It gets a throw-away configuration whose global library tables hold
+    only the libraries the files name (issue 651, ``reduced_tables``: about 4 s less per run); on any doubt the user's
+    own configuration, as before. ``report["library_tables"]`` says which and why: ``{"used": "reduced", "kept": ...}``
+    or ``{"used": "configured", "reason": ...}``. ``before_repeat`` runs before a run is repeated with the user's
+    configuration."""
+    from boardproof import reduced_tables  # it reads tables with modules that import this one
+
     input_path = Path(input_path)
     with tempfile.TemporaryDirectory() as tmp_dir:
         out_path = Path(tmp_dir) / report_name
@@ -170,18 +180,36 @@ def _run_report(
             str(out_path),
             str(input_path),
         ]
-        proc = _run(args) if timeout is None else _run(args, timeout)
-        if ok_exit_codes is not None and proc.returncode not in ok_exit_codes:
-            raise KicadCliError(
-                f"kicad-cli {' '.join(subcommand)} exited {proc.returncode} "
-                f"(expected one of {ok_exit_codes}):\nstderr: {proc.stderr}"
-            )
-        if not out_path.exists():
-            raise KicadCliError(
-                f"kicad-cli {' '.join(subcommand)} did not produce a report "
-                f"(exit {proc.returncode}):\nstdout: {proc.stdout}\nstderr: {proc.stderr}"
-            )
-        return json.loads(out_path.read_text(encoding="utf-8"))
+
+        def report_of(**config: Path) -> dict:
+            out_path.unlink(missing_ok=True)
+            proc = _run(args, **config) if timeout is None else _run(args, timeout, **config)
+            if ok_exit_codes is not None and proc.returncode not in ok_exit_codes:
+                raise KicadCliError(
+                    f"kicad-cli {' '.join(subcommand)} exited {proc.returncode} "
+                    f"(expected one of {ok_exit_codes}):\nstderr: {proc.stderr}"
+                )
+            if not out_path.exists():
+                raise KicadCliError(
+                    f"kicad-cli {' '.join(subcommand)} did not produce a report "
+                    f"(exit {proc.returncode}):\nstdout: {proc.stdout}\nstderr: {proc.stderr}"
+                )
+            return json.loads(out_path.read_text(encoding="utf-8"))
+
+        try:
+            # Without --severity-all a finding that would show a missing library can be left out of the report.
+            if not severity_all:
+                raise ValueError("the run does not list every severity")
+            reduced = reduced_tables.prepare(input_path, Path(tmp_dir) / "config", sheets="--schematic-parity" in extra_args)
+        except Exception as exc:  # noqa: BLE001 - whatever is not proven: the user's configuration decides, as before
+            return {**report_of(), "library_tables": {"used": "configured", "reason": str(exc) or type(exc).__name__}}
+        report = report_of(config_home=reduced.home)
+        doubt = reduced.doubt(report)
+        if doubt is None:
+            return {**report, "library_tables": {"used": "reduced", "kept": reduced.kept}}
+        if before_repeat is not None:
+            before_repeat()
+        return {**report_of(), "library_tables": {"used": "configured", "reason": doubt}}
 
 
 def run_drc(
@@ -236,18 +264,24 @@ def refill_and_save(
     its callers are frozen in tests/test_rule_files.py."""
     if not compare_only and (why := rule_files.problem(pcb_path)):
         raise KicadCliError(f"{rule_files.CODE}: a zone fill is not saved: {why}")
-    return _run_report(
-        ["pcb", "drc"],
-        pcb_path,
-        severity_all=True,
-        report_name="refill_report.json",
-        extra_args=(
-            "--refill-zones", "--save-board", "--all-track-errors",
-            *(("--schematic-parity",) if schematic_parity else ()),
-        ),
-        ok_exit_codes=(0,),
-        timeout=_TIMEOUT_SECONDS if timeout is None else timeout,
-    )
+    board = Path(pcb_path)
+    with tempfile.TemporaryDirectory() as kept:
+        original = Path(kept) / "original"
+        if board.is_file():
+            shutil.copyfile(board, original)
+        return _run_report(
+            ["pcb", "drc"],
+            pcb_path,
+            severity_all=True,
+            report_name="refill_report.json",
+            extra_args=(
+                "--refill-zones", "--save-board", "--all-track-errors",
+                *(("--schematic-parity",) if schematic_parity else ()),
+            ),
+            ok_exit_codes=(0,),
+            timeout=_TIMEOUT_SECONDS if timeout is None else timeout,
+            before_repeat=lambda: shutil.copyfile(original, board),  # the first run saved its refill into the scratch copy
+        )
 
 
 def run_erc(sch_path: str | Path, *, severity_all: bool = True) -> dict:

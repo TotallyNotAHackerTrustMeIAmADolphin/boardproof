@@ -1,6 +1,8 @@
 [read_only_tool_writes.propose_label_stubs]
 reason = "Issue 523: the proposal is the dry run of the confirm (sheet_editing.run with dry_run true): it edits an in-memory copy of the sheet, saves that copy into a TemporaryDirectory that holds a copy of the project (sheet_editing.read_nets) for kicad-cli's netlist, and returns before the save of the sheet itself; the project folder is only read (tests/test_label_stubs_fix.py::_both compares the sheet's bytes after every proposal)."
 reaches = [
+    "reduced_tables.py | _copy_settings | shutil.copytree",
+    "reduced_tables.py | prepare | write_bytes",
     "sheet_authoring.py | _copy_project | shutil.copyfile",
     "write_layer.py | _check_sub_sheets | shutil.copyfile",
     "write_layer.py | _commit | os.replace",
