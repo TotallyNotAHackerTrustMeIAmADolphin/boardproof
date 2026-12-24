@@ -18,8 +18,6 @@ from tests._table import pick
 from tests import _pair_fixture as fx
 from tests.test_verify_board_project_form import WRONG, _set, real_kicad
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 CLASSES = "net_settings.classes"
 
 

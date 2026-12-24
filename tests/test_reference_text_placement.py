@@ -18,8 +18,6 @@ from boardproof import drc_compare, kicad_cli, raw_geometry, silk_text_proof, wr
 from boardproof import reference_text_placement as rtp
 from tests.test_silk_overlap import _board
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 
 def _uid(tag: str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"issue-415/{tag}"))

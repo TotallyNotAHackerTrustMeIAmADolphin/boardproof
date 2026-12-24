@@ -12,12 +12,9 @@ from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
 
-import pytest
 
 from boardproof.routers import kicad_routing_tools as krt
 from boardproof.toolsets import routing as routing_toolset
-
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
 
 GOLDEN_PCB = Path(__file__).parent / "fixtures" / "golden_attiny1616_board" / "golden_attiny1616_board.kicad_pcb"
 

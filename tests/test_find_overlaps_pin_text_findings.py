@@ -15,8 +15,6 @@ from boardproof import sheet_overlaps, write_layer
 from boardproof import kicad_cli
 from tests.test_find_overlaps_pin_text import _export, _project, _svg_texts, _tools
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config_module")  # issue 623
-
 
 @pytest.fixture(autouse=True)
 def _need_kicad_cli():

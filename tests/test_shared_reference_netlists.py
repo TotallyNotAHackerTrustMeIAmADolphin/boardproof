@@ -20,8 +20,6 @@ from boardproof.toolsets import schematic as schematic_toolset
 from tests._table import pick
 from tests._fixture_copy import copy_fixture
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config_module")  # issue 623
-
 FORMS = {"own": ("R1", "R9"), "shared": ("R1", "R1"), "unannotated": ("R?", "R?")}
 
 

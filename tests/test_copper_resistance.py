@@ -21,8 +21,6 @@ from tests import test_copper_width as w
 from tests.test_copper_width import seg, smd, tht, via
 from tests.test_zone_fill_pieces import zone
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 RHO = 1.724e-5  # ohm mm
 T = 0.035
 BIG = (smd("J1", 100, 80, (2, 2)), smd("J2", 120, 80, (2, 2)))

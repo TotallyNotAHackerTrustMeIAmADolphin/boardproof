@@ -16,8 +16,6 @@ from kicad_tools.sexp import parse_string
 from boardproof import kicad_cli, write_layer, zone_islands
 from tests._table import pick
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 FIXTURES = Path(__file__).parent / "fixtures"
 _SEG = '(segment (start {x1} {y1}) (end {x2} {y2}) (width 0.4) (layer "B.Cu") (net 1) (uuid "00000000-0000-4000-8000-{n:012d}"))'
 RING = (145.0, 81.0, 153.0, 91.0)  # a closed VCC track on B.Cu, 8 x 10 mm, inside the board outline (136..161 x 77.5..97.5)

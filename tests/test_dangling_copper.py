@@ -18,7 +18,7 @@ from boardproof import checkpoint, dangling_copper as dc
 from boardproof import write_layer
 from tests.test_orphan_footprints import _cli, _digest, make_board
 
-pytestmark = [pytest.mark.skipif(not _cli(), reason="kicad-cli not installed"), pytest.mark.usefixtures("empty_kicad_config")]
+pytestmark = pytest.mark.skipif(not _cli(), reason="kicad-cli not installed")
 
 NET = "+3V3"
 U = "aaaaaaaa-0000-4000-8000-0000000000{:02d}"

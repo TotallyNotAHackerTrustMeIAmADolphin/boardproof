@@ -10,7 +10,7 @@ from boardproof import assembly_variants as av
 from boardproof import kicad_cli, write_layer
 from tests import rename_fixture
 
-pytestmark = [pytest.mark.skipif(not kicad_cli.find_kicad_cli(), reason="kicad-cli needed"), pytest.mark.usefixtures("empty_kicad_config_module")]
+pytestmark = pytest.mark.skipif(not kicad_cli.find_kicad_cli(), reason="kicad-cli needed")
 
 _FP = ('(footprint "Resistor_SMD:R_0603" (layer "F.Cu") (uuid "{uuid}") (at {x} 20)'
        ' (property "Reference" "{ref}" (at 0 -1.5 0) (layer "F.SilkS") (uuid "{uuid}1") (effects (font (size 1 1) (thickness 0.15))))'

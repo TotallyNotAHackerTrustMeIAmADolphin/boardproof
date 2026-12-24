@@ -15,8 +15,6 @@ from boardproof import kicad_cli, sheet_authoring
 from boardproof.toolsets import project as project_toolset
 from tests.rename_fixture import tools as make_tools
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 
 @pytest.fixture(autouse=True)
 def _need_kicad_cli():

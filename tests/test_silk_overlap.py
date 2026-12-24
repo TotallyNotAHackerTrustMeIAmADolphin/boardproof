@@ -19,8 +19,6 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import kicad_cli, raw_geometry, silk_overlap, write_layer
 from boardproof.toolsets import verification
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 FIXTURE = Path(__file__).parent / "fixtures" / "simple_led.kicad_pcb"  # outline 136..161 x 77.5..97.5
 
 

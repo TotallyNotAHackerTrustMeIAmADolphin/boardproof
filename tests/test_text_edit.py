@@ -21,8 +21,6 @@ from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests._fixture_copy import copy_fixture
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config_module")  # issue 623
-
 BOX_UUID = "00000000-0000-4000-8000-0000000000b1"
 
 

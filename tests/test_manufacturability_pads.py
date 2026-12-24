@@ -14,8 +14,6 @@ from boardproof import write_layer
 from boardproof.manufacturing_profiles import compare_to_profile
 from tests.test_manufacturability_floor import _all_above_floor, _board, _compare, _finding, _pcb_with, _rule
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 FP = (
     '(footprint "T:T" (layer "F.Cu") (uuid "88888888-0000-4000-8000-000000000001") (at 10 10) '
     '(pad "1" {kind} {shape} (at 0 0) (size {size}) {drill} (layers "*.Cu" "*.Mask") '

@@ -18,8 +18,6 @@ from tests._table import pick
 from tests import move_region_fixture as fx
 from tests._fixture_copy import copy_fixture
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config_module")  # issue 623
-
 REGION = fx.REGION
 DEMOS = Path("/usr/share/kicad/demos")
 

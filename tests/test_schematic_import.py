@@ -37,7 +37,7 @@ def _kicad_cli_available() -> bool:
         return False
 
 
-pytestmark = [pytest.mark.skipif(not _kicad_cli_available(), reason="kicad-cli not installed"), pytest.mark.usefixtures("empty_kicad_config")]
+pytestmark = pytest.mark.skipif(not _kicad_cli_available(), reason="kicad-cli not installed")
 
 
 @pytest.fixture()

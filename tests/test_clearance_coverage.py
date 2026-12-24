@@ -17,8 +17,6 @@ from tests import _pair_fixture as fx
 from tests.test_pair_clearance_rules import HAND, probe_drc, put_rules
 from tests._fixture_copy import copy_fixture
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 
 @pytest.fixture
 def board(tmp_path: Path) -> Path:

@@ -18,8 +18,6 @@ from tests import test_replace_symbols_pads as pads
 from tests._kicad_faults import drift, rewrite_bytes
 from tests.test_replace_symbols import _tools
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 _need_kicad_cli, config_home = pads.base._need_kicad_cli, pads.config_home
 
 
@@ -95,7 +93,6 @@ def _library(project: Path) -> Path:
 # --------------------------------------------------------------------------- what is derived
 
 
-@pytest.mark.installed_library_tables  # the footprint is found through the installed tables
 @pytest.mark.parametrize("footprint, status", [(pads.R0603, "mismatch")])
 def test_pads_and_pins_that_do_not_match_are_warned(project, footprint, status):
     more = {"footprint": footprint} if footprint else {}

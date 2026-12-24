@@ -23,8 +23,6 @@ from boardproof.toolsets import project as project_toolset
 from tests import test_sheet_pins as _base
 from tests._fixture_copy import copy_fixture
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config_module")  # issue 623
-
 _need_kicad_cli = _base._need_kicad_cli
 
 

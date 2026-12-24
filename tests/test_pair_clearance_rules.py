@@ -16,8 +16,6 @@ import pytest
 from boardproof import board_rules, dru, kicad_cli, write_layer
 from tests import _pair_fixture as fx
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 HAND = (
     '(version 1)\n# hand-written, must survive\n'
     '(rule "Sense gap"\n\t(condition "A.NetClass == \'Sense\' && A.Type == \'Track\'")\n\t(constraint clearance (min 0.2mm)))\n'

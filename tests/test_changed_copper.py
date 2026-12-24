@@ -13,8 +13,6 @@ import pytest
 
 from boardproof import board_rules, changed_copper as cc, raw_geometry, write_layer
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 
 def _board(kicad_demo) -> Path:
     return kicad_demo("pic_programmer") / "pic_programmer.kicad_pcb"

@@ -19,8 +19,6 @@ from boardproof import write_layer
 from boardproof.kicad_cli import find_kicad_cli
 from tests._fixture_copy import copy_fixture
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 REPO = Path(__file__).resolve().parents[1]
 RUNG1 = REPO / "evals" / "rung1"
 NAME = "rung1_usbc_attiny1616"

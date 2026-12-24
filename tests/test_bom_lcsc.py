@@ -23,8 +23,6 @@ from tests import test_check_symbol_fields as _check
 from tests import test_sheet_pins as _base
 from tests._fixture_copy import copy_fixture
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config_module")  # issue 623
-
 FIXTURES = Path(__file__).parent / "fixtures"
 RES = "Resistor_SMD:R_0603_1608Metric"
 CAP0402 = "Capacitor_SMD:C_0402_1005Metric"

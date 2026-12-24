@@ -15,7 +15,8 @@ from boardproof import schematic_import as si
 from tests._fixture_copy import copy_fixture
 from tests.test_schematic_import import NAME, RUNG1, _edit_sch, _first_revision, _kicad_cli_available, _symbol_with_ref
 
-pytestmark = [pytest.mark.skipif(not _kicad_cli_available(), reason="kicad-cli not installed"), pytest.mark.usefixtures("empty_kicad_config")]
+pytestmark = pytest.mark.skipif(not _kicad_cli_available(), reason="kicad-cli not installed")
+
 
 def _set_footprint(ref: str, lib_id: str):
     def edit(root) -> None:

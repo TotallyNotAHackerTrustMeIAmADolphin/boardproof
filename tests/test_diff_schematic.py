@@ -21,8 +21,6 @@ from tests import rename_fixture as F
 from tests._hermetic_git import apply_hermetic_env, run_git
 from tests._fixture_copy import copy_fixture
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config_module")  # issue 623
-
 # ------------------------------------------------------------------------------------------ unit: symbols
 
 

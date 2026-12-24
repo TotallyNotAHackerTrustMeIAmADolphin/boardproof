@@ -15,8 +15,6 @@ from test_autonomy_run_review import _measure
 from test_rung_backends import KRT_BASELINE, needs_krt  # noqa: F401
 from test_rung_backends_pour import _zone_board
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 # --- (1) embedded zones are seen --------------------------------------------------------------
 
 

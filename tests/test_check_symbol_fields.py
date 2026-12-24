@@ -18,8 +18,6 @@ from boardproof import field_check, kicad_cli, write_layer
 from tests import test_sheet_pins as _base
 from tests._fixture_copy import copy_fixture
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config_module")  # issue 623
-
 root = _base.root
 tools = _base.tools
 

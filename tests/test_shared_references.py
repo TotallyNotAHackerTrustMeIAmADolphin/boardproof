@@ -14,7 +14,6 @@ from tests._table import pick
 from tests.test_collision_sides import _chip, _tools
 from tests.two_sided_board import board
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
 
 def _with_uuids(path: str, *uuids: str) -> str:
     """Give the footprints, in file order, these uuids (KiCad keeps a uuid it reads)."""

@@ -16,8 +16,6 @@ from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests._table import pick
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 SExp = write_layer.SExp
 
 

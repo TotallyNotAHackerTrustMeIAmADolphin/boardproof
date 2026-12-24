@@ -21,8 +21,6 @@ from boardproof import kicad_cli, sheet_authoring, sheet_tree
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 PIN = [{"name": "A", "direction": "input"}]
 R = [{"lib_id": "Device:R", "x": 101.6, "y": 50.8, "ref": "R3", "value": "3k"}]
 

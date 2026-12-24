@@ -16,8 +16,6 @@ from tests._table import pick
 from tests.test_placement_toolset import _build_and_get_fns
 from tests.two_sided_board import board, courtyard, drc_pairs, fp, npth, pth, smd
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 C = (-3.0, -3.0, 3.0, 3.0)
 BACK = (courtyard("B", C), smd(0, 2, side="B"))
 OFFSET = '(pad "1" thru_hole rect (at 0 0) (size 2 1.6) (drill 0.8 (offset 0.5 0)) (layers "*.Cu" "*.Mask"))'

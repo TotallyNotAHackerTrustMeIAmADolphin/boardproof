@@ -35,7 +35,7 @@ from tests.test_import_duplicate_scan import (
     _rename_symbol,
 )
 
-pytestmark = [pytest.mark.filterwarnings("ignore::DeprecationWarning"), pytest.mark.usefixtures("empty_kicad_config")]
+pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 
 U1_UNIT1 = "00000000-0000-0000-0000-00003ebf7d9f"  # U1's unit 1 (a 74LS125 gate, four units)
 DUPLICATE_ENTRIES = "more than one instance entry at the symbol's own sheet use"

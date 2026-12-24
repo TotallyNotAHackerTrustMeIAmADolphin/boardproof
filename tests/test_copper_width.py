@@ -17,8 +17,6 @@ from kicad_tools.sexp import parse_string
 from boardproof import copper_width, kicad_cli, write_layer
 from tests.test_zone_fill_pieces import rect, zone
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 FIXTURES = Path(__file__).parent / "fixtures"
 _N = iter(range(1, 10_000))
 VCC, GND = 1, 3

@@ -23,8 +23,6 @@ from boardproof.toolsets import manufacturing as mf
 from tests._table import pick
 from tests._fixture_copy import copy_fixture
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 FIXTURES = Path(__file__).parent / "fixtures"
 NAME = "verify_pass_base"
 

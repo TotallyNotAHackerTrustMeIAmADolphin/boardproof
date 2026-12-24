@@ -5,12 +5,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
 
 from boardproof import kicad_cli, via_fill_move as vm, write_layer
 from tests.test_zone_islands import island_board
-
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
 
 VIA = "00000000-0000-4000-8000-0000000004a1"
 

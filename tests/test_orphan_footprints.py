@@ -32,7 +32,7 @@ def _cli() -> bool:
         return False
 
 
-pytestmark = [pytest.mark.skipif(not _cli(), reason="kicad-cli not installed"), pytest.mark.usefixtures("empty_kicad_config")]
+pytestmark = pytest.mark.skipif(not _cli(), reason="kicad-cli not installed")
 
 
 def _digest(root: Path) -> dict[str, str]:

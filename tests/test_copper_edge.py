@@ -6,14 +6,11 @@ appended through the write layer.
 
 from __future__ import annotations
 
-import pytest
 
 from kicad_tools.sexp import parse_string
 
 from boardproof import copper_edge, kicad_cli, write_layer
 from tests.test_silk_overlap import _board, _uid
-
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
 
 
 def _with(tmp_path, name, items):

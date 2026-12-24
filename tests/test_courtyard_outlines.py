@@ -11,8 +11,6 @@ import pytest
 from boardproof import courtyard_area, placement_anchor, write_layer
 from tests.two_sided_board import board, courtyard, drc_pairs, fp, pth, smd
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 _STROKE = "(stroke (width 0.05) (type solid))"
 
 

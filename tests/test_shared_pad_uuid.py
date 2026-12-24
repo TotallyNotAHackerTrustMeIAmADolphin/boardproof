@@ -11,8 +11,6 @@ from boardproof import changed_copper, kicad_cli, measured_clearance, track_wide
 from boardproof import pad_stitching_vias as psv
 from tests import test_testpoint_placement as tps
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 ONE = "abcdef00-0000-4000-8000-0000000000a1"
 XS = (139.0, 142.0, 145.0, 148.0)  # four pads in a row, 3 mm apart
 

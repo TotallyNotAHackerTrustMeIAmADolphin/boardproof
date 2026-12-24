@@ -16,8 +16,6 @@ from tests import test_check_symbol_fields as _check
 from tests import test_sheet_pins as _base
 from tests._fixture_copy import copy_fixture
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config_module")  # issue 623
-
 
 @pytest.fixture(scope="module")
 def _template(tmp_path_factory) -> Path:

@@ -19,7 +19,7 @@ from boardproof import sheet_tree
 from tests._table import pick
 from tests._sheet_tree_fixture import build_stray_project, oracle_netlist
 
-pytestmark = [pytest.mark.filterwarnings("ignore::DeprecationWarning"), pytest.mark.usefixtures("empty_kicad_config")]
+pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 
 
 @pytest.fixture(autouse=True)

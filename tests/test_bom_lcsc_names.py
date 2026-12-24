@@ -19,8 +19,6 @@ from boardproof.sourcing.models import PartResult
 from tests import test_bom_lcsc as _bom
 from tests.test_bom_lcsc import FIXTURES, _lines, _Registry, _set
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config_module")  # issue 623
-
 # the fixtures of tests/test_bom_lcsc.py, reused
 _template = _bom._template
 tools = _bom.tools

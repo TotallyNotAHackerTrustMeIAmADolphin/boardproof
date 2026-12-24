@@ -21,8 +21,6 @@ from boardproof import kicad_cli, sheet_authoring, sheet_tree, write_layer
 from boardproof.toolsets import project as project_toolset
 from tests._refusal_table import RefusalTable
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 PINS = [
     {"name": "SER", "direction": "input"},
     {"name": "SRCLK", "direction": "input"},

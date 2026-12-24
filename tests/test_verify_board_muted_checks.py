@@ -358,9 +358,9 @@ def test_the_gate_asks_kicad_cli_for_schematic_parity(monkeypatch: pytest.Monkey
     commands: list[list[str]] = []
     real = kicad_cli._run
 
-    def spy(args: list[str], timeout: float | None = None):
+    def spy(args: list[str], timeout: float | None = None, **options):
         commands.append(args)
-        return real(args, timeout)
+        return real(args, timeout, **options)
 
     monkeypatch.setattr(kicad_cli, "_run", spy)
     result = verify_board(GOLDEN_PCB, parity="required")

@@ -21,8 +21,6 @@ from boardproof.toolsets import simulation as simulation_toolset
 from boardproof.toolsets import verification
 from tests import test_simulation_toolset as _simulation_tests
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config_module")  # issue 623
-
 FIXTURES = Path(__file__).parent / "fixtures"
 rc_filter_schematic = _simulation_tests.rc_filter_schematic  # the RC filter fixture of the simulation tests
 

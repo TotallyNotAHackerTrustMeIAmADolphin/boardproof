@@ -19,7 +19,7 @@ from boardproof.raw_geometry import net_table
 from tests.test_dangling_copper import U, _add, _seg
 from tests.test_orphan_footprints import _cli, make_board
 
-pytestmark = [pytest.mark.skipif(not _cli(), reason="kicad-cli not installed"), pytest.mark.usefixtures("empty_kicad_config")]
+pytestmark = pytest.mark.skipif(not _cli(), reason="kicad-cli not installed")
 
 NETS = ["+3V3", "/CC1", "VBUS"]
 YS = {"+3V3": 10.0, "/CC1": 10.4, "VBUS": 11.2}

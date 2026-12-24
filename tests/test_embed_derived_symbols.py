@@ -38,8 +38,6 @@ from tests.test_refresh_lib_symbols_drawing import (
     _set_versioned_library,
 )
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 # the fixtures of the base module, used here by name
 template, sheet = base.template, base.sheet
 

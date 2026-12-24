@@ -18,8 +18,6 @@ from boardproof.toolsets import project as project_toolset
 from tests.test_sheet_editing import _bytes, _nets, _nodes, _tools
 from tests._fixture_copy import copy_fixture
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 
 @pytest.fixture(autouse=True)
 def _need_kicad_cli():

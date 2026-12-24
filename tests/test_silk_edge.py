@@ -12,8 +12,6 @@ from kicad_tools.sexp import parse_string
 from boardproof import kicad_cli, silk_overlap, write_layer
 from tests.test_silk_overlap import _board, _fp, _line, _uid
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 # E1's line runs along y=85 from x 158 to 163: it crosses the right edge at x=161.
 CROSS = [_fp("E1", (158, 85, 0), "front", [_line("e1", (0, 0), (5, 0))])]
 

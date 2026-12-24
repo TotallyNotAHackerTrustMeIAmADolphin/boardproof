@@ -24,8 +24,6 @@ from boardproof import write_layer as wl
 from boardproof.toolsets import schematic as schematic_toolset
 from tests.test_sheet_layout import _kicad_saved
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config_module")  # issue 623
-
 FIXTURE = Path(__file__).parent / "fixtures" / "simple_led.kicad_sch"
 DEMO = "pic_programmer/pic_programmer.kicad_sch"
 

@@ -18,7 +18,7 @@ from tests.test_import_conflicting_copper import CROSS, R1206, _add_copper, _nod
 from tests.test_import_footprint_swap import _set_footprint, _swap
 from tests.test_schematic_import import NAME, RUNG1, _edit_sch, _first_revision, _kicad_cli_available
 
-pytestmark = [pytest.mark.skipif(not _kicad_cli_available(), reason="kicad-cli not installed"), pytest.mark.usefixtures("empty_kicad_config")]
+pytestmark = pytest.mark.skipif(not _kicad_cli_available(), reason="kicad-cli not installed")
 
 
 @pytest.fixture()

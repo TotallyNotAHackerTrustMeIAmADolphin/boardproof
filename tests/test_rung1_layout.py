@@ -15,8 +15,6 @@ from pathlib import Path
 
 import pytest
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config_module")  # issue 623
-
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / "evals" / "rung1" / "build_rung1_layout.py"
 PROJECT = ROOT / "evals" / "rung1" / "project"

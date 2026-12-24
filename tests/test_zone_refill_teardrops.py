@@ -16,8 +16,6 @@ from boardproof import verify_board as gate
 from boardproof import zone_refill as zr
 from tests._fixture_copy import copy_fixture
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 BASE = Path(__file__).parent / "fixtures" / "verify_pass_base"
 ENABLED = ("(teardrops (best_length_ratio 0.5) (max_length 1) (best_width_ratio 1) (max_width 2) (curved_edges no) "
            "(filter_ratio 0.9) (enabled yes) (allow_two_segments yes) (prefer_zone_connections yes))")

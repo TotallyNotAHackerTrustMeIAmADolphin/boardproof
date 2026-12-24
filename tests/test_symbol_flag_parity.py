@@ -19,8 +19,6 @@ from boardproof import symbol_flag_parity as sfp
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 _s, _sym = write_layer.string, write_layer.symbol
 
 

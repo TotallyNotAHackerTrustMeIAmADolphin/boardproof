@@ -18,8 +18,6 @@ from tests._table import pick
 from tests._fixture_copy import copy_fixture
 from tests.rename_fixture import tools as make_tools
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config_module")  # issue 623
-
 HARMLESS = {
     "add_symbols": [{"lib_id": "Device:R", "x": 152.4, "y": 152.4, "ref": "R9038", "value": "1k"}],
     "add_wires": [{"p1": [12.7, 12.7], "p2": [17.78, 12.7], "route": "direct"}],

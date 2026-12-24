@@ -18,8 +18,6 @@ from boardproof.toolsets import project as project_toolset
 from tests._fixture_copy import copy_fixture
 from tests.test_sheet_editing import _bytes, _nets, _nodes, _tools
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config_module")  # issue 623
-
 # J2 is a 2x4 header: odd pins leave to the left, even pins to the right
 
 

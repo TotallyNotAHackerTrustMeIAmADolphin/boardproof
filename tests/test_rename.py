@@ -23,7 +23,6 @@ import pytest
 from boardproof import kicad_cli, sheet_editing, sheet_rename, write_layer
 from tests import rename_fixture as F
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config_module")  # issue 623
 
 @pytest.fixture(autouse=True)
 def _need_kicad_cli():

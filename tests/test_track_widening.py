@@ -16,8 +16,6 @@ import pytest
 from boardproof import changed_copper, track_widening as tw, write_layer
 from tests.test_track_merge import CLEAN, NET, U, _board, _seg
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 OTHER = "VCC"
 
 

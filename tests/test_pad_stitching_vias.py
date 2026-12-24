@@ -17,8 +17,6 @@ from boardproof import pad_stitching_vias as psv
 from tests.test_testpoint_placement import board as plain_board
 from tests.test_testpoint_placement import keepout, pour, tp
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config_module")  # issue 623
-
 BOTH = (pour("GND", "F.Cu"), pour("GND", "B.Cu"))
 SPOT = (147.5, 80.0)  # more than 10 mm from both through-hole pads
 

@@ -21,8 +21,6 @@ from tests import _kicad_faults as faults
 from tests import _kicad_oracle as oracle
 from tests.test_silk_overlap import FIXTURE, _uid
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 NETS = ["VBUS", "/usb/D+", "/usb/D-", "GND"]
 SHEET = FIXTURE.with_suffix(".kicad_sch")
 

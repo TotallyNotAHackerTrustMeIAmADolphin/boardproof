@@ -15,8 +15,6 @@ from boardproof import sheet_editing, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config_module")  # issue 623
-
 
 def _tools() -> dict:
     mcp = MCPServer("test")

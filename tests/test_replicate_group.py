@@ -24,8 +24,6 @@ from boardproof.toolsets import schematic as schematic_toolset
 from tests._fixture_copy import copy_fixture
 from tests._refusal_table import RefusalTable
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config_module")  # issue 623
-
 REGION = {"x1": 43.18, "y1": 26.67, "x2": 58.42, "y2": 66.04}
 PITCH = {"dx": 17.78, "dy": 0}
 

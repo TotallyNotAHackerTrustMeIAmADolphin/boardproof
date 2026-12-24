@@ -9,14 +9,11 @@ from __future__ import annotations
 import copy
 from pathlib import Path
 
-import pytest
 
 from boardproof import verify_board as gate
 from boardproof import write_layer
 from boardproof import zone_refill as zr
 from tests._fixture_copy import copy_fixture
-
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
 
 FIXTURES = Path(__file__).parent / "fixtures"
 OBSTACLE = FIXTURES / "zone_obstacle"

@@ -8,12 +8,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
 
 from boardproof.toolsets import manufacturing as mf
 from tests._fixture_copy import copy_fixture
-
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
 
 OBSTACLE = Path(__file__).parent / "fixtures" / "zone_obstacle"
 

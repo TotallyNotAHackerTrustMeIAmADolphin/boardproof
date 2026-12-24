@@ -18,8 +18,6 @@ from boardproof.toolsets import routing
 from tests._table import pick
 from tests import _pair_fixture as fx
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 real_kicad = pytest.mark.skipif(shutil.which("kicad-cli") is None, reason="kicad-cli not installed")
 V = "(version 1)\n"
 C = "(constraint clearance (min 0.5mm))"

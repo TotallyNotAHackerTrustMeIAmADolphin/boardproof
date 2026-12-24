@@ -29,8 +29,6 @@ from boardproof import write_layer
 from boardproof.toolsets import placement as placement_toolset
 from tests import _kicad_faults as faults
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 FIXTURES = Path(__file__).parent / "fixtures"
 GRAPHICS_FIXTURE = FIXTURES / "graphics_removal_board.kicad_pcb"
 

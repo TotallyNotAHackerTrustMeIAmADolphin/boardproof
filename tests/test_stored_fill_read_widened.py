@@ -19,8 +19,6 @@ from tests._fixture_copy import copy_fixture
 from tests.test_zone_outline_edit import LEFT, A, _zone
 from tests.test_zone_refill_fill_form import NO
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 PASS_BASE = Path(__file__).parent / "fixtures" / "verify_pass_base"
 
 

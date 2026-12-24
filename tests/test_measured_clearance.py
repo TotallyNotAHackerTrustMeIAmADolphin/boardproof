@@ -13,8 +13,6 @@ import pytest
 from boardproof import board_rules, kicad_cli, measured_clearance as mc
 from tests import _pair_fixture as fx
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config_module")  # issue 623
-
 # measured in research 358 (pic_programmer, kicad-cli 10.0.7, German UI)
 GERMAN = 'Freiraum-Verstoß (Regel "probe" Freiraum 50,0000 mm; tatsächlich 46,1165 mm)'
 # KiCad's English source format, "(%s clearance %s; actual %s)" with the rule name "rule '%s'"

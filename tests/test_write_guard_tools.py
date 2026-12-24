@@ -47,8 +47,6 @@ from tests import _tool_registry
 from tests.test_write_guard import CODE, OTHER_HOST, TOOL_CASES, WRITING_TOOLS
 from tests._fixture_copy import copy_fixture
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 FIXTURES = Path(__file__).parent / "fixtures"
 RUNG1 = Path(__file__).resolve().parents[1] / "evals" / "rung1"
 FAILED = ("incomplete", "error", "refused", "blocked", "invalid_params")

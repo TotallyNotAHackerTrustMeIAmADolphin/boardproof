@@ -20,8 +20,6 @@ from tests import _kicad_oracle, flip_board
 from tests.flip_board import children, differences, footprints, fp, pad
 from tests.test_placement_toolset import _build_and_get_fns
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config_module")  # issue 623
-
 SCRIPT = Path(__file__).with_name("_pcbnew_flip.py")
 USER = ('(39 "User.1" user)', '(41 "User.2" user)')
 

@@ -28,8 +28,6 @@ from boardproof.toolsets.manufacturing import export_manufacturing_package
 from tests import _kicad_faults as faults
 from tests._fixture_copy import copy_fixture
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures"
 MODULE = ["-m", "boardproof.server"]

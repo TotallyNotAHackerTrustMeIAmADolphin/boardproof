@@ -21,7 +21,7 @@ from tests.test_orphan_footprints import _cli
 from tests.test_track_end_snaps import _ends, board
 from tests.test_track_jogs import arc, seg, via
 
-pytestmark = [pytest.mark.skipif(not _cli(), reason="kicad-cli not installed"), pytest.mark.usefixtures("empty_kicad_config")]
+pytestmark = pytest.mark.skipif(not _cli(), reason="kicad-cli not installed")
 
 # V runs down to (140, 83); a 0.5 mm step at x 145; both outer ends are plain corners
 V, S1, S2, S3, W = ((140, 78.5, 140, 83), (140, 83, 145, 83), (145, 83, 145.5, 83.5), (145.5, 83.5, 150, 83.5), (150, 83.5, 150, 78.5))

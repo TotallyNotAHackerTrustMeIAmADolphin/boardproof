@@ -26,8 +26,6 @@ from boardproof import (
 from tests import sheet_symbol_fixture as F
 from tests.rename_fixture import children, copy_of, nets, snapshot, tools as make_tools
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config_module")  # issue 623
-
 
 @pytest.fixture(autouse=True)
 def _need_kicad_cli():

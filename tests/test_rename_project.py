@@ -17,8 +17,6 @@ from boardproof import kicad_cli, project_rename, write_layer
 from tests import _kicad_faults as faults
 from tests import rename_fixture
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config_module")  # issue 623
-
 RULES = b'(version 1)\n(rule "wide"\n  (condition "A.NetClass == \'HV\'")\n  (constraint clearance (min 0.5mm)))\n'
 
 

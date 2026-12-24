@@ -10,8 +10,6 @@ from kicad_tools.sexp import parse_string
 from boardproof import kicad_cli, stitching_vias as sv, write_layer
 from tests.test_zone_islands import island_board
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 ZONE_B = "00000000-0000-4000-8000-0000000000e2"
 
 

@@ -18,7 +18,7 @@ from tests._fixture_copy import copy_fixture
 from tests.test_import_footprint_swap import _set_footprint, _swap
 from tests.test_schematic_import import NAME, RUNG1, _edit_sch, _first_revision, _kicad_cli_available
 
-pytestmark = [pytest.mark.skipif(not _kicad_cli_available(), reason="kicad-cli not installed"), pytest.mark.usefixtures("empty_kicad_config")]
+pytestmark = pytest.mark.skipif(not _kicad_cli_available(), reason="kicad-cli not installed")
 
 R1206 = "Resistor_SMD:R_1206_3216Metric"
 CROSS, STUB, VIA = (f"aaaaaaaa-0431-4000-8000-00000000000{i}" for i in (1, 2, 3))

@@ -17,8 +17,6 @@ from boardproof import zone_refill as zr
 from tests._fixture_copy import copy_fixture
 from tests.test_zone_outline_edit import LEFT, RIGHT, VCC, A, B, _board, _zone
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 NO, YES = "(filled_areas_thickness no)", "(filled_areas_thickness yes)"
 
 

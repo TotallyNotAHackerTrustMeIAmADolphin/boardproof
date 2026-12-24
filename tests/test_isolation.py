@@ -24,8 +24,6 @@ from tests._self_check_helpers import corrupt_writes, footprint_reference, in_re
 from tests.test_edge_loops import rect_lines
 from tests._fixture_copy import copy_fixture
 
-pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
-
 GOLDEN_DIR = Path(__file__).parent / "fixtures" / "golden_attiny1616_board"
 GOLDEN_NAME = "golden_attiny1616_board.kicad_pcb"
 

@@ -10,7 +10,7 @@ from boardproof import assembly_variants as av
 from boardproof import kicad_cli
 from tests import rename_fixture
 
-pytestmark = [pytest.mark.skipif(not kicad_cli.find_kicad_cli(), reason="kicad-cli needed"), pytest.mark.usefixtures("empty_kicad_config_module")]
+pytestmark = pytest.mark.skipif(not kicad_cli.find_kicad_cli(), reason="kicad-cli needed")
 
 
 @pytest.fixture(scope="module")
