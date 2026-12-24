@@ -228,11 +228,16 @@ def _chain(root: SExp, name: str, lib_id: str) -> list[SExp]:
     seen: set[str] = set()
     while name:
         found = [s for s in _kids(root, "symbol") if _text(s) == name]
-        if len(found) != 1 or name in seen:
-            raise _Refused("symbol_not_found", f"{lib_id}: the library has {len(found)} symbols named {name!r}, or it extends itself; nothing was written", lib_id=lib_id)
+        if name in seen:
+            raise _Refused("symbol_not_found", f"{lib_id}: {name!r} extends itself, directly or through others; nothing was written", lib_id=lib_id)
+        if len(found) != 1:
+            raise _Refused("symbol_not_found", f"{lib_id}: the library has {len(found)} symbols named {name!r}; nothing was written", lib_id=lib_id)
         seen.add(name)
         chain.append(found[0])
-        name = _child_text(found[0], "extends")
+        try:
+            name = symbol_libs.parent_of(found[0])
+        except SheetAuthoringError as exc:
+            raise _Refused(exc.code, f"{lib_id}: {exc}", lib_id=lib_id) from exc
     return chain
 
 
@@ -240,10 +245,10 @@ def _flattened(chain: list[SExp], name: str, lib_id: str) -> SExp:
     """The stand-alone symbol ``name`` with everything ``chain`` gives it (KiCad's ``LIB_SYMBOL::Flatten``)."""
     root = chain[-1]
     if len(chain) > 1 and any(_kids(s, "embedded_files") for s in chain[:-1]):
-        raise _Refused("unsupported_symbol", f"{lib_id} extends another symbol and holds embedded files of its own; not supported, nothing was written")
+        raise _Refused("unsupported_symbol", f"{lib_id} extends another symbol and holds embedded files of its own; not supported, nothing was written", lib_id=lib_id)
     if len(chain) > 2 and any(_child_text(root, k) not in ("", v) for k, v in _DEFAULT_FLAGS.items()):
         # KiCad takes these flags from the symbol directly above, which cannot store them in the file
-        raise _Refused("unsupported_symbol", f"{lib_id} extends over more than one level from a symbol with a flag such as in_bom changed; not supported, nothing was written")
+        raise _Refused("unsupported_symbol", f"{lib_id} extends over more than one level from a symbol with a flag such as in_bom changed; not supported, nothing was written", lib_id=lib_id)
     out = copy.deepcopy(root)
     write_layer.set_string(out, 0, name)
     for unit in _kids(out, "symbol"):

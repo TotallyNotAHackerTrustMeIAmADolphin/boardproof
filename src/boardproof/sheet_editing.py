@@ -2164,9 +2164,11 @@ def _require_unit_block_names(entry: SExp, lib_id: str) -> None:
             lib_id=lib_id)
 
 
-def _load_library_entry(sheet_path: Path, lib_id: str) -> list[SExp]:
+def _load_library_entry(sheet_path: Path, lib_id: str, embed_in: SExp | None = None) -> list[SExp]:
     """The embeddable ``(symbol "Lib:Name" ...)`` node of ``lib_id`` read from its library file (the
-    project's tables first, then KiCad's own folder), the same source ``add_symbols`` seeds from."""
+    project's tables first, then KiCad's own folder), the same source ``add_symbols`` seeds from.
+    A symbol that extends another is flattened (issue 607); a caller that embeds it gives the sheet's root as ``embed_in``,
+    and the copy is then proven to read in that sheet as KiCad reads the library symbol, or refused."""
     from kicad_tools.schematic.models.symbol import SymbolDef
 
     from boardproof import symbol_libs
@@ -2179,10 +2181,24 @@ def _load_library_entry(sheet_path: Path, lib_id: str) -> list[SExp]:
     last: Exception | None = None
     for folder in folders:
         try:
-            nodes = SymbolDef.from_library(lib_id, lib_paths=[folder]).to_sexp_nodes()
+            definition = SymbolDef.from_library(lib_id, lib_paths=[folder])
+            derived = symbol_libs.extends_another(definition)
+        except SheetAuthoringError:
+            raise
         except Exception as exc:  # noqa: BLE001 - reported as a refusal naming the library
             last = exc
             continue
+        try:
+            nodes = [] if derived else symbol_libs.embeddable_nodes(definition)
+        except Exception as exc:  # noqa: BLE001 - reported as a refusal naming the library
+            last = exc
+            continue
+        if derived:
+            from boardproof import lib_refresh
+
+            if embed_in is not None:
+                return [lib_refresh.embeddable(sheet_path, [lib_id], _root_version(embed_in))[lib_id]]
+            return [lib_refresh.flattened_text(write_layer.load(folder / f"{nick}.kicad_sym"), lib_id)]
         if nodes:
             for node in nodes:
                 _require_unit_block_names(node, lib_id)
@@ -2409,6 +2425,7 @@ def replace_symbols(path: str, replacements: Any, root_sch: str | None, *, allow
     """Replace placed symbols by another ``lib_id`` in place (issue 112): same uuid, reference, position, rotation,
     mirror, unit, properties and instance data; the embedded library symbol is added (or reused) and the old one
     dropped when no other symbol uses it. Wires are never dragged."""
+    from boardproof import symbol_libs
 
     def mutate(sheet: Sheet, root: SExp) -> Outcome:
         specs = _check_replace_specs(replacements)
@@ -2458,10 +2475,11 @@ def replace_symbols(path: str, replacements: Any, root_sch: str | None, *, allow
             old_pins = pin_positions(root, node, with_type=True)
             old_name = _lib_name_of(node)
             if lib_id not in added:
-                if any(e.get_string(0) == lib_id for e in _kids(table, "symbol")):
+                if (copy_in_sheet := next((e for e in _kids(table, "symbol") if e.get_string(0) == lib_id), None)) is not None:
+                    symbol_libs.require_whole_copy(copy_in_sheet, lib_id)
                     added[lib_id] = "reused"
                 else:
-                    for entry in _load_library_entry(Path(path), lib_id):
+                    for entry in _load_library_entry(Path(path), lib_id, embed_in=root):
                         table.children.append(entry)
                         outcome.lib_added.add(entry.get_string(0) or lib_id)
                     added[lib_id] = "added"

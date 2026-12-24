@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import kicad_cli, sheet_authoring, write_layer
+from boardproof import kicad_cli, sheet_authoring, symbol_libs, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 
@@ -191,6 +191,7 @@ def test_a_library_symbol_that_fails_to_load_is_a_structured_refusal(tmp_path, m
         raise RuntimeError("library file damaged")
 
     monkeypatch.setattr(Schematic, "_load_symbol_def", boom)
+    monkeypatch.setattr(symbol_libs, "_global_tables", list)  # a user's global table would name the file, and the patched lookup is not used
     before = root.read_bytes()
     got = _tools()["add_labels"](str(root), _power())
     assert got["status"] == "incomplete" and got["code"] == "reference_prefix_unknown", got

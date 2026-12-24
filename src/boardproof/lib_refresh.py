@@ -55,6 +55,7 @@ import copy
 import tempfile
 from collections import Counter
 from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -144,7 +145,7 @@ def _raw_library_census(sheet_path: Path, lib_id: str) -> Counter | None:
     """The pins of the library symbol read raw from its file; None when the symbol extends another (the embedded copy is
     flattened, so the two are not comparable pin for pin here)."""
     symbol = _raw_library_symbol(sheet_path, lib_id)
-    return None if symbol.find_children("extends") else _pin_census(symbol)
+    return None if symbol_libs.parent_of(symbol) else _pin_census(symbol)
 
 
 def _file_version(root: SExp) -> int | None:
@@ -249,6 +250,8 @@ def _load(path: Path, lib_id: str, explicit: bool) -> tuple[SExp | None, str | N
     request refuses instead)."""
     try:
         nodes = se._load_library_entry(path, lib_id)
+    except symbol_derive._Refused:  # it extends another and cannot be flattened: its raw node stands in, and the comparison with the library says why it is undecided
+        return _renamed(_raw_library_symbol(path, lib_id), lib_id), None
     except SheetAuthoringError as exc:
         if explicit:
             raise
@@ -307,27 +310,61 @@ def _alternates_lost(node: SExp, entry: SExp) -> list[dict]:
     return [{"pin": number, "alternate": name} for number, name in chosen if (number, name) not in offered]
 
 
-def _flattened_as_kicad(root: SExp, lib_id: str) -> SExp | str:
-    """The library symbol ``lib_id`` that extends another, from its library's ``root``: KiCad rewrites it with the symbols it
-    extends, then ``symbol_derive`` flattens them like KiCad's ``LIB_SYMBOL::Flatten``. A text says why it cannot be had."""
-    name, version = lib_id.split(":", 1)[1], _file_version(root)
+def flattened_text(root: SExp, lib_id: str) -> SExp:
+    """The library symbol ``lib_id`` that extends another, flattened from the text of its library ``root`` as it stands. What KiCad
+    makes of it in a sheet is NOT proven here (``embeddable`` does that). Raises ``symbol_derive._Refused``."""
+    name = lib_id.split(":", 1)[1]
+    chain = symbol_derive._chain(root, name, lib_id)
+    for symbol in chain:
+        se._require_unit_block_names(symbol, lib_id)
+    return _renamed(symbol_derive._flattened(chain, name, lib_id), lib_id)
+
+
+def _flattened_as_kicad(root: SExp, lib_ids: list[str]) -> dict[str, SExp | str]:
+    """Each library symbol of ``lib_ids`` that extends another, from its library's ``root``: KiCad rewrites it with the symbols it
+    extends (one run for all), then ``symbol_derive`` flattens them like KiCad's ``LIB_SYMBOL::Flatten``. A text says why one cannot be had."""
+    version = _file_version(root)
     if version is None:
-        return "the library file has no version KiCad would read it with"
-    try:
-        upgraded = _upgraded(list(reversed(symbol_derive._chain(root, name, lib_id))), version)  # a parent stands before its child
-        return upgraded if isinstance(upgraded, str) else symbol_derive._flattened(symbol_derive._chain(upgraded, name, lib_id), name, lib_id)
-    except symbol_derive._Refused as exc:
-        return str(exc).replace("; nothing was written", "")
+        return dict.fromkeys(lib_ids, "the library file has no version KiCad would read it with")
+    out: dict[str, SExp | str] = {}
+    chains: dict[str, list[SExp]] = {}
+    for lib_id in lib_ids:
+        try:
+            chains[lib_id] = symbol_derive._chain(root, lib_id.split(":", 1)[1], lib_id)
+        except symbol_derive._Refused as exc:
+            out[lib_id] = str(exc).replace("; nothing was written", "")
+    if not chains:
+        return out
+    needed = {symbol.get_string(0): symbol for chain in chains.values() for symbol in chain}
+    neutral = {name: f"S{i}" for i, name in enumerate(needed)}  # KiCad may spell a name differently when it rewrites it ({slash})
+    renamed = [_renamed(symbol, neutral[name]) for name, symbol in needed.items()]
+    for symbol in renamed:
+        for parent in se._kids(symbol, "extends"):
+            write_layer.set_string(parent, 0, neutral.get(parent.get_string(0) or "", ""))
+    upgraded = _upgraded(renamed, version)
+    if isinstance(upgraded, str):  # one symbol KiCad does not take fails the whole library
+        if len(chains) == 1:
+            return {**out, **dict.fromkeys(chains, upgraded)}
+        for lib_id in chains:
+            out.update(_flattened_as_kicad(root, [lib_id]))
+        return out
+    for lib_id in chains:
+        name = lib_id.split(":", 1)[1]
+        try:
+            out[lib_id] = symbol_derive._flattened(symbol_derive._chain(upgraded, neutral[name], lib_id), name, lib_id)
+        except symbol_derive._Refused as exc:
+            out[lib_id] = str(exc).replace("; nothing was written", "")
+    return out
 
 
-def _library_symbols(sheet_file: Path, chosen: dict[str, str], loaded: Iterable[str]) -> dict[str, SExp | str]:
+def _library_symbols(sheet_file: Path, chosen: dict[str, str], loaded: Iterable[str], roots: dict[Path, SExp] | None = None) -> dict[str, SExp | str]:
     """Per embedded name the library symbol as KiCad reads it in the library file, in KiCad's form, or why it cannot be had.
     It is the raw node of the file, read with the file's own version: KiCad reads the same text differently in another version
     (``~`` as no name, ``~X~`` as an overbar, a second body style without ``body_styles``). A symbol that extends another is
-    flattened as KiCad does it (``_flattened_as_kicad``), not as the loader does: the loader keeps an empty Footprint, Datasheet,
-    Description, ki_keywords or ki_fp_filters where KiCad takes the parent's text (measured)."""
-    roots: dict[Path, SExp] = {}
+    flattened as KiCad does it (``_flattened_as_kicad``). ``roots`` keeps the libraries read."""
+    roots = {} if roots is None else roots
     out: dict[str, SExp | str] = {}
+    derived: dict[Path, list[str]] = {}
     groups: dict[int | None, list[tuple[str, SExp]]] = {}
     for name in loaded:
         lib_id = chosen[name]
@@ -341,10 +378,14 @@ def _library_symbols(sheet_file: Path, chosen: dict[str, str], loaded: Iterable[
         if len(found) != 1:
             out[name] = f"the library file has {len(found)} symbols of that name"
             continue
-        if found[0].find_children("extends"):
-            out[name] = _flattened_as_kicad(roots[file], lib_id)
+        if symbol_libs.parent_of(found[0]):
+            derived.setdefault(file, []).append(name)
         else:
             groups.setdefault(_file_version(roots[file]), []).append((name, found[0]))
+    with ThreadPoolExecutor(max_workers=4) as pool:  # one kicad-cli run per library file, each on its own scratch file
+        flattened = pool.map(lambda file: _flattened_as_kicad(roots[file], list(dict.fromkeys(chosen[n] for n in derived[file]))), derived)
+        for names, flat in zip(derived.values(), flattened, strict=True):
+            out.update({n: flat[chosen[n]] for n in names})
     for version, items in groups.items():
         out.update(zip([name for name, _ in items], _in_kicads_form([node for _, node in items], version), strict=True))
     return out
@@ -373,11 +414,18 @@ def _judge(old_entries: dict[str, SExp], loaded: dict[str, SExp], library: dict[
     forms = _in_kicads_form([*(old_entries[n] for n in names), *candidates.values()], sheet_version)
     open_: list[str] = []
     for name, old, new in zip(names, forms, forms[len(names):], strict=False):
-        if isinstance(old, str):
-            unflattened = "the sheet's copy still extends another symbol and KiCad does not take it on its own: " if old_entries[name].find_children("extends") else ""
-            out[name] = unflattened + old
+        try:
+            unflattened = bool(symbol_libs.parent_of(old_entries[name], (loaded[name].get_string(0) or "").split(":", 1)[0]))
+        except SheetAuthoringError as exc:
+            out[name] = f"the sheet's copy cannot be read: {exc}".replace("; nothing was written", "")
             continue
-        judged = _Judged(*_differences(old, library[name]), _pin_census(old) != _pin_census(library[name]), library[name])
+        if isinstance(old, str) and not unflattened:
+            out[name] = old
+            continue
+        if unflattened:  # KiCad does not take such a copy on its own and gives its parts no pin (issue 607): all of it differs
+            judged = _Judged(["extends"], [], True, library[name])
+        else:
+            judged = _Judged(*_differences(old, library[name]), _pin_census(old) != _pin_census(library[name]), library[name])
         if not isinstance(new, str) and not _differences(new, library[name])[0]:
             judged.entry, judged.form = candidates[name], "library"
         else:
@@ -390,6 +438,29 @@ def _judge(old_entries: dict[str, SExp], loaded: dict[str, SExp], library: dict[
             out[name].why_not = f"a sheet of file version {sheet_version} cannot hold the library's symbol as KiCad reads it there: {odd}"
         else:
             out[name].entry, out[name].form = _renamed(library[name], name), "kicad"
+    return out
+
+
+def embeddable(sheet_file: Path, lib_ids: Iterable[str], sheet_version: int | None) -> dict[str, SExp]:
+    """Per ``lib_id`` whose library symbol extends another the stand-alone copy to embed in a sheet of ``sheet_version``, proven: KiCad
+    reads it there as it reads the library symbol with everything it extends (pins, units, body styles, graphics, fields). It is the
+    text of the library file, flattened, or KiCad's current form of it (``_judge``). Anything not proven refuses the call."""
+    ids = list(dict.fromkeys(lib_ids))
+    files = {i: _library_file(sheet_file, i) for i in ids}
+    if None in files.values():
+        raise SheetAuthoringError("lib_unresolved", f"the library file of {[i for i, f in files.items() if f is None]} cannot be found; nothing was written")
+    roots = {file: write_layer.load(file) for file in dict.fromkeys(files.values())}
+    texts = {i: flattened_text(roots[file], i) for i, file in files.items()}
+    library = _library_symbols(sheet_file, {i: i for i in ids}, ids, roots)
+    judged = _judge(texts, texts, library, sheet_version)
+    out: dict[str, SExp] = {}
+    for lib_id in ids:
+        verdict = judged[lib_id]
+        if isinstance(verdict, str) or verdict.entry is None:
+            why = verdict if isinstance(verdict, str) else verdict.why_not
+            raise SheetAuthoringError(
+                "library_symbol_unproven", f"{lib_id} extends another symbol, and the copy a sheet needs cannot be made of it as KiCad does: {why}; nothing was written", lib_id=lib_id)
+        out[lib_id] = verdict.entry
     return out
 
 

@@ -792,6 +792,7 @@ proof = [
     "tests/test_schematic_content_loss.py::test_add_symbols_self_check_fires_when_a_bus_changes",
     "tests/test_schematic_content_loss.py::test_add_symbols_netlist_check_fires_when_the_new_part_is_not_a_component",
     "tests/test_add_symbols_mirror.py::test_add_symbols_mirror_self_check_fires_when_the_mirror_is_not_written_and_leaves_the_sheet_unchanged",
+    "tests/test_embed_derived_symbols.py::test_a_copy_that_is_written_differently_from_the_proven_one_is_refused",
 ]
 
 [writing_tool.add_wires]

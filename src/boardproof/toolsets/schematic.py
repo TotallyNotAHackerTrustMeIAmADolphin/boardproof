@@ -1551,7 +1551,7 @@ def _write_schematic_utf8(
     mirrors: list[str] | None = None, old_uuids: set[str] = frozenset(),
     field_overrides: list[dict] | None = None, hide_power_references: bool = False, dry_run: bool = False,
     report: dict | None = None, label_justify: list[tuple[str, str, list[str], int]] | None = None,
-    old_label_uuids: set[str] = frozenset(), stubs: label_stubs.SpecStubs | None = None,
+    old_label_uuids: set[str] = frozenset(), stubs: label_stubs.SpecStubs | None = None, proven: dict[str, Any] | None = None,
 ) -> dict | None:
     """Write a kicad_tools high-level ``Schematic`` to ``path`` as UTF-8.
 
@@ -1620,6 +1620,8 @@ def _write_schematic_utf8(
         node = write_layer.parse_string(content)
         if _hide_power_references(node, set(old_uuids)):
             content = write_layer.serialise(node) + chr(10)
+    if proven:  # GitHub issue 607: the copy of a symbol that extends another is the one proven to be KiCad's
+        symbol_libs.check_embedded(write_layer.parse_string(content), proven)
     if "\r" in content:  # backstop: the tools refuse \r in their input before this
         raise ValueError("carriage return in the schematic text; kicad_tools would write it unescaped")
     scratch = tempfile.TemporaryDirectory(prefix="boardproof-sch-dry-") if dry_run else None
@@ -2003,6 +2005,14 @@ def build(mcp: MCPServer) -> list[str]:
         library file must be named <nickname>.kicad_sym and lie inside the project or the KiCad
         install. An unknown nickname is refused (nothing written) with the tables searched.
 
+        A library symbol that extends another (issue 607) is embedded with everything it extends, over any number of levels,
+        as KiCad does it: a Footprint, Datasheet, Description, ki_keywords or ki_fp_filters it leaves empty takes the parent's
+        text, any other empty field stays empty. kicad-cli must read the copy in this sheet as it reads the library symbol; when that cannot be shown (a parent
+        that is missing or that KiCad does not load, a circle, a sheet version that cannot hold it) the call is refused, the code says
+        which (library_symbol_unproven, symbol_not_found, unsupported_symbol, unit_block_name_invalid), nothing written. Only the symbol
+        and what it extends are checked, not the rest of the library file. Also refused is a lib_id whose copy in the sheet still
+        extends another symbol: KiCad gives such a part no pin (refresh_lib_symbols with allow_connectivity_change true repairs the copy).
+
         On a sheet that a parent sheet uses (add_sheet_symbols), each new symbol's instance data
         gets the project's name and one path per use of the sheet in the tree; on the root sheet,
         or a sheet no sheet symbol uses yet, it keeps the sheet's own uuid path. Symbols already on
@@ -2066,15 +2076,15 @@ def build(mcp: MCPServer) -> list[str]:
             return refused
         if (refused := _duplicate_reference_refusal(path, specs)) is not None:
             return refused
+        from boardproof import sheet_authoring
+
         lib_ids = [spec.get("lib_id") for spec in specs]
         libs = symbol_libs.resolve_symbol_libraries(path, lib_ids)
         if libs.problems:
             return _incomplete(libs.reason)
         try:
-            from kicad_tools.schematic.models.schematic import Schematic
-
-            sch = write_layer.load_model(Schematic, path)
-            symbol_libs.seed_symbol_defs(sch, libs, lib_ids)
+            sch = symbol_libs.load_sheet_model(path)
+            proven = symbol_libs.seed_symbol_defs(sch, path, libs, lib_ids)
             placed = []
             before_uuids = pin_wiring.symbol_uuids(write_layer.load(path))
             grid = float(getattr(sch, "grid", 1.27) or 1.27)
@@ -2103,14 +2113,15 @@ def build(mcp: MCPServer) -> list[str]:
             notice = {} if dry_run else _layout_notice(path)
             instance_data = _write_schematic_utf8(sch, path, added_refs=set(placed), reattach=True,
                                   mirrors=[spec.get("mirror", "") for spec in specs], old_uuids=before_uuids,
-                                  field_overrides=_library_field_overrides(specs), hide_power_references=True, dry_run=dry_run, report=stage)
+                                  field_overrides=_library_field_overrides(specs), hide_power_references=True, dry_run=dry_run, report=stage, proven=proven)
         except SchematicWriteNotVerified as exc:
             return _not_verified_result(exc)
         except kicad_cli.KicadCliError as exc:  # the netlist check runs before the file is replaced (issue 183)
-            from boardproof import sheet_authoring
             return sheet_authoring.kicad_cli_refusal(exc, path)
         except InstanceDataUnproven as exc:
             return _instance_refusal(exc)
+        except sheet_authoring.SheetAuthoringError as exc:  # a library symbol that extends another and is not proven (issue 607)
+            return sheet_authoring.refusal(exc)
         except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
             if (locked := write_layer.as_lock_refusal(exc)) is not None:
                 return locked
@@ -2242,11 +2253,10 @@ def build(mcp: MCPServer) -> list[str]:
         if (refused := _old_format_refusal(path)) is not None:
             return refused
         try:
-            from kicad_tools.schematic.models.schematic import Schematic
 
             from boardproof import sheet_editing
 
-            sch = write_layer.load_model(Schematic, path)
+            sch = symbol_libs.load_sheet_model(path)
             pin_axes = _pin_axis_index(sch)
             raw = write_layer.load(path)
             pins = pin_wiring.connector_points(raw)
@@ -2380,9 +2390,7 @@ def build(mcp: MCPServer) -> list[str]:
         if (refused := _old_format_refusal(path)) is not None:
             return refused
         try:
-            from kicad_tools.schematic.models.schematic import Schematic
-
-            sch = write_layer.load_model(Schematic, path)
+            sch = symbol_libs.load_sheet_model(path)
             for x, y in points:
                 sch.add_junction(x, y)
             notice = _layout_notice(path)
@@ -2405,7 +2413,7 @@ def build(mcp: MCPServer) -> list[str]:
         Each spec: kind ("label"|"global"|"hier"|"power"|"no_connect"),
         x, y (required); text (required for label/global/hier/power -- for
         "power" it's the power symbol lib_id, e.g. "power:GND", resolved through the project
-        sym-lib-table, then the global one, then KiCad's folder, as add_symbols does; the symbol is placed as
+        sym-lib-table, then the global one, then KiCad's folder, as add_symbols does (a symbol that extends another is flattened or refused as there); the symbol is placed as
         add_symbols places a power lib_id (its #PWR Reference text is hidden, issue 202), so its instance data is the same: the project's name and the
         use path(s) on an attached sheet, and a reference #PWR01.. that is new in the whole sheet tree (a flag symbol, power:PWR_FLAG or a library symbol whose Reference field starts with #FLG, gets #FLG01.., counted apart, as KiCad does); a call with a
         power spec is refused as unproven_instance_data (instance_reason tree_problems, nothing written) when the sheet tree cannot be read whole, so the next number is not known, and also when the project's tree cannot prove where the sheet is used,
@@ -2506,10 +2514,8 @@ def build(mcp: MCPServer) -> list[str]:
         if libs.problems:
             return _incomplete(libs.reason)
         try:
-            from kicad_tools.schematic.models.schematic import Schematic
-
-            sch = write_layer.load_model(Schematic, path)
-            symbol_libs.seed_symbol_defs(sch, libs, power_ids)
+            sch = symbol_libs.load_sheet_model(path)
+            proven = symbol_libs.seed_symbol_defs(sch, path, libs, power_ids)
             pins = pin_wiring.connector_points(write_layer.load(path))
             grid = float(getattr(sch, "grid", 1.27) or 1.27)
             prefixes = {t: _reference_prefix(sch, t) for t in power_ids}
@@ -2524,8 +2530,8 @@ def build(mcp: MCPServer) -> list[str]:
             spots = [pin_wiring.land((float(s["x"]), float(s["y"])), pins, grid, bool(s.get("snap", True)))[0] for s in specs]
             plan_root = write_layer.load(path)
             if power_ids:  # the power symbols of this call are in the way of its stubs like those of the sheet
-                preview = write_layer.load_model(Schematic, path)
-                symbol_libs.seed_symbol_defs(preview, libs, power_ids)
+                preview = symbol_libs.load_sheet_model(path)
+                preview._symbol_defs.update({t: sch._symbol_defs[t] for t in power_ids})
                 for n, (spec, spot) in enumerate(zip(specs, spots, strict=True)):
                     if spec["kind"] == "power":
                         preview.add_symbol(lib_id=spec["text"], x=spot[0], y=spot[1], ref=f"specs[{n}] ({spec['text']})", rotation=spec.get("rotation", 0), snap=False)
@@ -2567,7 +2573,7 @@ def build(mcp: MCPServer) -> list[str]:
             notice = {} if dry_run else _layout_notice(path)
             instance_data = _write_schematic_utf8(sch, path, reattach=bool(power_ids), old_uuids=before_uuids,
                                                   hide_power_references=bool(power_ids), dry_run=dry_run, report=stage,
-                                                  label_justify=label_justify, old_label_uuids=before_labels,
+                                                  label_justify=label_justify, old_label_uuids=before_labels, proven=proven,
                                                   stubs=label_stubs.SpecStubs(
                                                       path, specs, stubs, lambda control: _netlist_census(path, control)) if stubs else None)
         except SchematicWriteNotVerified as exc:
@@ -4342,7 +4348,7 @@ def build(mcp: MCPServer) -> list[str]:
         replacements: a list of objects {reference | uuid, lib_id, pin_map, library_fields}. reference (exact, one placed
         symbol; use uuid when several share a reference such as "R?") or uuid picks the symbol; lib_id is
         the new Library:Symbol, read from the project's symbol library table or KiCad's own folder (or
-        reused when the sheet already embeds it). The symbol's own lib_id is refused (same_lib_id: refresh_lib_symbols brings the
+        reused when the sheet already embeds it); one that extends another is embedded flattened as KiCad does it, or refused, as in add_symbols. The symbol's own lib_id is refused (same_lib_id: refresh_lib_symbols brings the
         sheet's copy up to date), except for a symbol with a lib_name, which then uses the plain library symbol instead of its own copy; pin_map is optional: {old pin number: new pin number}
         for pins whose numbers differ. Without a pin_map pins are paired by pin number (by pin name for a
         pin that has no number). library_fields (default false, issue 162): true also takes over every field

@@ -17,6 +17,7 @@ nickname is refused with that reason instead of being copied or renamed.
 
 from __future__ import annotations
 
+import copy
 import os
 import re
 from dataclasses import dataclass, field
@@ -212,17 +213,132 @@ def resolve_symbol_libraries(sheet: str | Path, lib_ids: Iterable[str]) -> Symbo
     return out
 
 
-def seed_symbol_defs(sch: Any, resolution: SymbolLibResolution, lib_ids: Iterable[str]) -> None:
-    """Load each project-table symbol from its file into ``sch``'s symbol cache, so add_symbol and
-    add_power use it. Raises kicad_tools' own symbol errors (library file named) for a missing symbol."""
+def parent_of(symbol: Any, nickname: str = "") -> str:
+    """The name in ``(extends ..)`` of a library symbol, "" for none, for the tools that embed, compare or refresh a library symbol. Only what KiCad reads
+    without doubt is accepted: no token, or one with one text (measured: an empty text is no parent). Anything else is refused: no value,
+    a number written without quotes or two values, which KiCad does not load, and two tokens. In the copy a sheet holds kicad_tools
+    put the library's ``nickname`` in front of the name: ``parts:`` is then the empty name."""
+    from boardproof.sheet_authoring import SheetAuthoringError
+
+    found = [c for c in symbol.children if not c.is_atom and c.name == "extends"]
+    if not found:
+        return ""
+    if len(found) != 1 or len(found[0].children) != 1 or not found[0].children[0].is_atom or not isinstance(found[0].children[0].value, str):
+        raise SheetAuthoringError(
+            "library_symbol_unproven", f"the symbol {symbol.get_string(0)!r} has an extends token that is not one text ({' '.join(write_layer.serialise(c, compact=True) for c in found)}), "
+            "so what it extends is not known; nothing was written")
+    name = found[0].children[0].value
+    return "" if nickname and name == f"{nickname}:" else name
+
+
+def extends_another(definition: Any) -> bool:
+    """Whether the kicad_tools ``SymbolDef`` comes from a library symbol that extends another. kicad_tools flattens such a
+    symbol in its own way (one level only, an empty field stays empty; issue 607), so its nodes are never embedded."""
+    if definition._sexp_node is not None:
+        return bool(parent_of(definition._sexp_node))
+    if "extends" not in definition.raw_sexp:
+        return False
+    texts = definition._split_symbol_definitions(definition.raw_sexp)  # the registry hands over text, a parent before its child
+    return any(parent_of(write_layer.parse_string(text)) for text in texts)
+
+
+def embeddable_nodes(definition: Any) -> list[Any]:
+    """``definition.to_sexp_nodes()`` of a symbol that extends nothing, under its ``lib_id``: kicad_tools leaves the nickname off a
+    name that ends like a drawing block (``Raspberry_Pi_2_3``), and KiCad then finds no library symbol for the part (measured).
+    An empty ``(extends "")`` is left out."""
+    nodes = definition.to_sexp_nodes()
+    for node in nodes:
+        node.children[:] = [c for c in node.children if c.is_atom or c.name != "extends"]
+        if node.get_string(0) == definition.lib_id.split(":", 1)[1]:
+            write_layer.set_string(node, 0, definition.lib_id)
+    return nodes
+
+
+def require_whole_copy(entry: Any, lib_id: str) -> None:
+    """Refuse a copy in the sheet that still extends another symbol: KiCad gives a part placed with it no pin (measured)."""
+    from boardproof.sheet_authoring import SheetAuthoringError
+
+    if parent_of(entry, lib_id.split(":", 1)[0]):
+        raise SheetAuthoringError(
+            "library_symbol_unproven", f"the sheet's copy of {lib_id} still extends another symbol, so KiCad gives a part that uses it no pin; nothing was written. "
+            f"Repair the copy first: refresh_lib_symbols with lib_ids [{lib_id!r}] and allow_connectivity_change true, because its parts gain their pins", lib_id=lib_id)
+
+
+def load_sheet_model(path: Path) -> Any:
+    """kicad_tools' ``Schematic`` of a sheet, whose symbol cache holds only what the sheet embeds. For a placed symbol that uses a
+    copy of another name (``lib_name``) kicad_tools caches what it finds for the ``lib_id`` in the installed libraries, or an
+    empty definition, and takes it for a symbol the sheet has: one placed from that cache got no library symbol (issue 607)."""
+    from kicad_tools.schematic.models.schematic import Schematic
+
+    sch = write_layer.load_model(Schematic, path)
+    for lib_id in set(sch._symbol_defs) - set(sch._embedded_lib_symbols):
+        del sch._symbol_defs[lib_id]
+    return sch
+
+
+def seed_symbol_defs(sch: Any, sheet: Path, resolution: SymbolLibResolution, lib_ids: Iterable[str]) -> dict[str, Any]:
+    """Load each library symbol the sheet lacks into ``sch``'s symbol cache, so add_symbol uses it: a project-table symbol from
+    its file, and a symbol that extends another as the copy proven for this sheet (``lib_refresh.embeddable``); those copies are
+    returned by ``lib_id``, for ``check_embedded``. Raises kicad_tools' own symbol errors (library file named) for a missing
+    symbol and refuses a symbol whose copy is not proven."""
     from kicad_tools.schematic.models.symbol import SymbolDef
 
-    for lib_id in lib_ids:
+    derived: list[str] = []
+    for lib_id in dict.fromkeys(lib_ids):
+        if lib_id in sch._embedded_lib_symbols:
+            entry = sch._embedded_lib_symbols[lib_id]
+            require_whole_copy(entry, lib_id)
+            if lib_id not in sch._symbol_defs:  # kicad_tools caches only a copy that a placed part uses; the sheet's copy is the one KiCad reads
+                sch._symbol_defs[lib_id] = _proven_definition(lib_id, entry)
+            continue
+        if lib_id in sch._symbol_defs:
+            continue
         nick = lib_id.split(":", 1)[0]
         path = resolution.files.get(nick)
-        if path is None or lib_id in sch._symbol_defs:
-            continue
         try:
-            sch._symbol_defs[lib_id] = SymbolDef.from_library(lib_id, lib_paths=[path.parent])
+            definition = sch._load_symbol_def(lib_id) if path is None else SymbolDef.from_library(lib_id, lib_paths=[path.parent])
         except Exception as exc:  # noqa: BLE001 - re-raised with where the nickname came from
+            if path is None:
+                continue  # placing it makes the same lookup again and reports this error itself
             raise ValueError(f"{exc} (library {nick!r} resolved through the {resolution.sources[nick]} to {path})") from exc
+        sch._symbol_defs[lib_id] = definition
+        if extends_another(definition):
+            derived.append(lib_id)
+        elif any(n.get_string(0) != lib_id or n.find_children("extends") for n in definition.to_sexp_nodes()):
+            nodes = embeddable_nodes(definition)
+            if len(nodes) == 1:
+                sch._symbol_defs[lib_id] = _proven_definition(lib_id, nodes[0])
+    if not derived:
+        return {}
+    from boardproof import lib_refresh
+
+    proven = lib_refresh.embeddable(sheet, derived, lib_refresh._file_version(write_layer.load(sheet)))
+    for lib_id, node in proven.items():
+        sch._symbol_defs[lib_id] = _proven_definition(lib_id, node)
+    return proven
+
+
+def _proven_definition(lib_id: str, node: Any) -> Any:
+    """A kicad_tools ``SymbolDef`` that embeds ``node`` as it is. (Its own ``to_sexp_nodes`` flattens, and leaves the nickname off a
+    symbol whose name ends like a drawing block, ``Name_3_4``.)"""
+    from kicad_tools.schematic.models.symbol import SymbolDef
+
+    class Proven(SymbolDef):
+        def to_sexp_nodes(self) -> list[Any]:
+            return [copy.deepcopy(node)]
+
+    return Proven(lib_id=lib_id, name=lib_id.split(":", 1)[1], raw_sexp=node.to_string(), pins=SymbolDef._parse_pins_sexp(node), _sexp_node=node)
+
+
+def check_embedded(root: Any, proven: dict[str, Any]) -> None:
+    """Self-check of the staged sheet ``root``: it embeds each copy of ``proven`` once, node for node as proven."""
+    from boardproof._self_check import node_text
+    from boardproof.sheet_authoring import SheetAuthoringError
+
+    entries = [e for table in root.find_children("lib_symbols") for e in table.find_children("symbol")]
+    for lib_id, node in proven.items():
+        found = [node_text(e) for e in entries if e.get_string(0) == lib_id]
+        if found != [node_text(node)]:
+            raise SheetAuthoringError(
+                "write_not_verified", f"check embedded_is_the_proven_copy: the sheet would hold {len(found)} copies of {lib_id}, or another text than the one proven; nothing was written",
+                check="embedded_is_the_proven_copy", subject=lib_id)

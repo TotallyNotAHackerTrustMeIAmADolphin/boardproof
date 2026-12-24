@@ -14,6 +14,7 @@ from collections import Counter
 from pathlib import Path
 
 import pytest
+from kicad_tools.schematic.models.symbol import SymbolDef
 from kicad_tools.sexp import SExp, parse_string
 
 from boardproof import kicad_cli, lib_refresh, sheet_editing, write_layer
@@ -317,18 +318,26 @@ def _family(length: str = "1.27") -> list[str]:
     return [parent, *(_derived(f"No{f}", "Base", f) for f in FIELDS), _derived("Grandchild", "NoMPN", "Datasheet")]
 
 
+def _embed_as_before_607(sch: Path, *names: str) -> None:
+    """The copy add_symbols embedded before issue 607: kicad_tools' own flattening, one level and empty fields kept."""
+    for name in names:
+        node = SymbolDef.from_library(f"parts:{name}", lib_paths=[_project(sch) / "lib"]).to_sexp_nodes()[0]
+        _embed(sch, _text(node), f"parts:{name}")
+
+
 def _field(entry: SExp, name: str) -> str:
     return next(p.get_string(1) for p in _kids(entry, "property") if p.get_string(0) == name)
 
 
 @pytest.mark.parametrize("version", [20231120, 20251024])
 def test_a_field_a_derived_symbol_leaves_empty_is_the_parents_as_kicad_reads_it(sheet, version):
-    """The oracle is ERC: 0 lib_symbol_mismatch after the refresh. add_symbols embeds the empty text, which KiCad does not accept."""
+    """The oracle is ERC: 0 lib_symbol_mismatch after the refresh. add_symbols embedded the empty text until issue 607, which KiCad does not accept."""
     names = [f"No{f}" for f in FIELDS] + ["Grandchild"]
     _set_versioned_library(sheet, version, _part(P1, P2), OTHER, DUAL, *_family())
     added = _tools()["add_symbols"](str(sheet), [{"lib_id": f"parts:{n}", "x": 25.4 + 25.4 * i, "y": 127, "ref": f"X{i + 1}"} for i, n in enumerate(names)])
     assert added["status"] == "ok", added
-    _embed(sheet, _family()[0].replace("Base", "Grandchild"), "parts:Grandchild")  # the loader flattens one level only; this copy has the parent's fields
+    _embed_as_before_607(sheet, *names[:-1])
+    _embed(sheet, _family()[0].replace("Base", "Grandchild"), "parts:Grandchild")  # that flattening is one level only; this copy has the parent's fields
     assert _mismatches(sheet) == len(INHERITED) + 1
     out = _refresh(sheet)
     assert out["ok"] is True and out["written"] is True and out["undecided"] == [], out
@@ -352,22 +361,25 @@ def test_a_field_a_derived_symbol_leaves_empty_is_the_parents_as_kicad_reads_it(
     assert _refresh(sheet)["count"] == 0
 
 
-def test_a_copy_that_still_extends_another_symbol_is_undecided_and_the_reason_names_it(sheet):
-    """add_symbols embeds a symbol over two levels like this (issue 607)."""
+def test_a_copy_that_still_extends_another_symbol_is_never_unchanged_and_needs_the_callers_word(sheet):
+    """add_symbols embedded a symbol over two levels like this before issue 607."""
     _set_library(_project(sheet), _part(P1, P2), OTHER, DUAL, *_family())
     assert _tools()["add_symbols"](str(sheet), [{"lib_id": "parts:Grandchild", "x": 25.4, "y": 127, "ref": "X1"}])["status"] == "ok"
+    _embed_as_before_607(sheet, "Grandchild")
     assert _kids(_embedded(sheet, "parts:Grandchild"), "extends")
     before = _bytes(sheet)
     out = _refresh(sheet, lib_ids=["parts:Grandchild"])
-    assert out["ok"] is True and out["unchanged"] == [] and _bytes(sheet) == before, out
-    assert "the sheet's copy still extends another symbol" in out["undecided"][0]["reason"]
+    assert out["ok"] is False and out["code"] == "erc_changed" and _bytes(sheet) == before, out
+    out = _refresh(sheet, lib_ids=["parts:Grandchild"], allow_connectivity_change=True)
+    assert out["ok"] is True and [r["library_symbol"] for r in out["refreshed"]] == ["parts:Grandchild"] and _mismatches(sheet) == 0, out
 
 
 def test_a_derived_symbol_whose_flattening_is_not_proven_is_undecided(sheet):
     """symbol_derive refuses to flatten over two levels when the root has a flag such as in_bom changed."""
     family = [_family()[0].replace("(in_bom yes)", "(in_bom no)"), *_family()[1:]]
-    _set_library(_project(sheet), _part(P1, P2), OTHER, DUAL, *family)
+    _set_library(_project(sheet), _part(P1, P2), OTHER, DUAL, *_family())
     assert _tools()["add_symbols"](str(sheet), [{"lib_id": "parts:Grandchild", "x": 25.4, "y": 127, "ref": "X1"}])["status"] == "ok"
+    _set_library(_project(sheet), _part(P1, P2), OTHER, DUAL, *family)
     _embed(sheet, family[0].replace("Base", "Grandchild"), "parts:Grandchild")
     out = _refresh(sheet, lib_ids=["parts:Grandchild"])
     assert out["ok"] is True and out["written"] is False and out["unchanged"] == [], out

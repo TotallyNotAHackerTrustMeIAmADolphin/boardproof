@@ -56,7 +56,7 @@ def on_pin(tools: dict, sch: Path, *labels: tuple) -> None:
 
 
 def found(tools: dict, sch: Path) -> list[dict]:
-    out = tools["find_overlaps"](str(sch), ["label_on_pin"])
+    out = tools["find_overlaps"](str(sch), ["label_on_pin"], detail=True)
     assert out["status"] == "ok", out
     return out["findings"]
 
