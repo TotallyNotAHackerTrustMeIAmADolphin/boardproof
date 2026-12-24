@@ -1025,6 +1025,55 @@ def test_kill_tree_returns_when_taskkill_hangs(monkeypatch):
     assert Proc.killed
 
 
+def _run_that_takes(root, seconds, workers=4, times=None):
+    """run_gate on a green xdist-shaped suite whose pytest step takes ``seconds`` on the gate's clock."""
+    clock = [0.0]
+
+    class Slow(FakeRunner):
+        def __call__(self, cmd, env, cwd, timeout, out_path):
+            rc = super().__call__(cmd, env, cwd, timeout, out_path)
+            if "not network" in cmd:
+                clock[0] += seconds
+                if times is not None:
+                    base = Path(env["BOARDPROOF_TEST_TIMES"])
+                    base.with_name(base.stem + "-gw0.out").write_text(times, encoding="utf-8")
+            return rc
+
+    out = pytest_output(root, deselected=0)
+    if workers > 1:
+        out = out.replace("collected 400 items", f"created: {workers}/{workers} workers\n{workers} workers [400 items]")
+    log = root.parent / "logs"
+    log.mkdir(exist_ok=True)
+    said: list[str] = []
+    res = gate.run_gate(root=root, sha="abcdef1234567", dirty=[], python="py", known_red_text=KNOWN_TEXT,
+                        known_skips_text=KNOWN_SKIPS, tracked_tests=TRACKED, pyproject_text=PYPROJECT,
+                        runner=Slow(root, suite_out=out, network=NETWORK if workers > 1 else 0), log_dir=log,
+                        say=said.append, clock=lambda: clock[0], workers=workers)
+    return res, "\n".join(said)
+
+
+def test_a_suite_over_its_time_limit_is_red_and_one_at_the_limit_is_not(root):
+    # Issue 650: the suite was cut to about 5 minutes; without a limit it grows back.
+    assert gate.SUITE_LIMIT_S == 600
+    res, said = _run_that_takes(root, gate.SUITE_LIMIT_S)
+    assert res.green, said
+    res, said = _run_that_takes(root, gate.SUITE_LIMIT_S + 1)
+    assert not res.green
+    assert res.reasons == ["the suite took 601 s, over its limit of 600 s"]
+
+
+def test_the_slowest_files_are_printed_from_the_times_files(root):
+    times = ("2026-12-24T23:59:59.000 START tests/test_a.py::test_1[a b]\n"
+             "2026-12-25T00:00:01.500 END tests/test_a.py::test_1[a b]\n"
+             "2026-12-25T00:00:02.000 START tests/test_b.py::test_2\n"
+             "2026-12-25T00:00:09.000 END tests/test_b.py::test_2\n"
+             "2026-12-25T00:00:10.000 START tests/test_b.py::test_never_ended\n")
+    _, said = _run_that_takes(root, 10, times=times)
+    lines = said.splitlines()
+    at = next(k for k, line in enumerate(lines) if line.startswith("slowest test files"))
+    assert lines[at + 1:at + 3] == ["     7.0 s  tests/test_b.py", "     2.5 s  tests/test_a.py"]
+
+
 def test_reruns_stay_within_their_budget(root):
     # Ten new failures whose reruns each hang to their timeout: the reruns may not take
     # 10 x RERUN_TIMEOUT_S; they stop at RERUN_BUDGET_S, and the verdict stays RED.
