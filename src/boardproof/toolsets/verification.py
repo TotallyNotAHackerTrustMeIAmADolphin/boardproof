@@ -1252,7 +1252,8 @@ def build(mcp: MCPServer) -> list[str]:
         covered; this is not a verdict on the board (verify_board is).
         Status incomplete, with a reason and no matrix: the .kicad_pro is not readable or holds a value of a JSON type KiCad does
         not write there (a clearance as a text), or its clearances are not in a form KiCad applies as written (no class list, no Default
-        class or no clearance in it, a class defined twice, a class clearance above 500 mm, a board minimum above 25 mm, a negative one, class
+        class or no clearance in it, a class defined twice, a class name that is empty, holds a backslash or equals the joined names of a net's
+        classes, a priority outside 32 bits, a class clearance above 500 mm, a board minimum above 25 mm, a negative one, class
         members in a file whose net_settings version is absent, negative or above 6, or is 0 to 2 with members in nets or netclass_patterns).
         The reason names the file and what is wrong.
 
