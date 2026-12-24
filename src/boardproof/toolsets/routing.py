@@ -837,7 +837,7 @@ def custom_rules_not_seen(pcb_path: str | Path) -> list[dict]:
     """Every rule of the board's ``.kicad_dru`` outside the managed block: the DSN carries only the managed
     two-class clearances, so the router sees none of these and DRC may flag copper they forbid (issue 236).
     ``[{"name", "condition", "constraints", "layer", "reason"}]``; an unreadable file is one entry named ``?``.
-    The ``?`` entries cover only the defects ``dru.parse`` can see; shapes it cannot judge (an unknown constraint
+    The ``?`` entries cover only the defects ``dru.parse`` can see; words it does not know (a constraint
     or layer name) are left to ``dru.load_probe``.
     shortcut: a hand-written rule of the managed shape is listed, not converted; convert when a board needs it."""
     from boardproof import dru
@@ -853,7 +853,8 @@ def custom_rules_not_seen(pcb_path: str | Path) -> list[dict]:
     block = dru.split_block(text) if dru.BLOCK_BEGIN in text or dru.BLOCK_END in text else None
     # "managed" is the block's position, never a rule's name; a damaged block makes every rule unseen
     rules = dru.parse(dru.outside_block(text) if block is None or not block[3] else text)[0]
-    problems = dru.parse(text)[2]  # the whole file: a managed rule before (version N) drops the file too
+    # the whole file: a managed rule before (version N) drops the file too. A rule with a part that is only not read is listed itself
+    problems = [p for p in dru.parse(text)[2] if type(p) is not dru.Unread]
     listed = [{"name": r.name, "condition": r.condition, "constraints": r.as_dict()["constraints"], "layer": r.layer,
                "reason": "not carried into the DSN (only the managed two-class clearances are)"} for r in rules]
     for problem in problems:

@@ -49,11 +49,11 @@ def _resolve(
     unknown: list[dru.Rule] = []
     for rule in rules:
         clearance = rule.clearance()
-        if clearance is None or clearance.min_mm is None:
+        if clearance is None or (clearance.min_mm is None and not clearance.unread):
             continue
         matched = dru.matches(rule.condition, a, b)
-        if matched is not False and rule.layer:
-            matched = None  # applies on some layers only: never claimed for the pair as a whole
+        if matched is not False and (rule.layer or clearance.min_mm is None):
+            matched = None  # some layers only, or a value that is not read: never claimed for the pair as a whole
         if matched is True:
             winner, unknown = rule, []
         elif matched is None:
@@ -132,7 +132,9 @@ def report_clearance_coverage(
         except Exception as exc:  # noqa: BLE001  (kicad-cli missing, project too large, ...)
             loading = {"loaded": None, "reason": f"the load probe could not run: {exc}"}
     # the probe is authoritative: the parser's defects count only where KiCad could not be asked
-    ignored_by_kicad = loading["loaded"] is False or (loading["loaded"] is None and bool(own_problems))
+    defects = [p for p in own_problems if not isinstance(p, dru.Unread)]
+    obscured = any(isinstance(p, dru.Obscured) for p in own_problems)  # then the defects may not be real ones
+    ignored_by_kicad = loading["loaded"] is False or (loading["loaded"] is None and bool(defects) and not obscured)
     effective_rules = [] if ignored_by_kicad else rules
 
     board_min = board_rules._constraint_before(data, "min_clearance")[0] or 0.0
@@ -191,8 +193,10 @@ def report_clearance_coverage(
         )
     if loading["loaded"] is None and text is not None:
         partial_reasons.append(f"whether KiCad loads the rules file is not known: {loading['reason']}")
+    if own_problems and not ignored_by_kicad:
+        partial_reasons.append(f"part of the rules file is not read: {'; '.join(own_problems)}")
     if unevaluated:
-        partial_reasons.append(f"rule(s) {unevaluated} have conditions this report cannot evaluate (item type, layer or wildcard)")
+        partial_reasons.append(f"rule(s) {unevaluated} have conditions this report cannot evaluate (item type, layer or wildcard) or a clearance it does not read")
     return {
         "status": "partial" if partial_reasons else "complete",
         "partial_reasons": partial_reasons,

@@ -427,11 +427,14 @@ def _rule_changes(baseline: dict, pcb_path: Path, notes: list[str]) -> dict | No
         return None
     from boardproof import dru_diff
 
-    changes = dru_diff.diff_rules(old_text, _dru_text(pcb_path))  # capped at dru_diff.LISTED, counts complete
+    # The raw texts, for the old one where the baseline has it: a translated line end can show a rule that is part of a comment (issue 571).
+    if isinstance(baseline.get("dru_raw"), str):
+        old_text = baseline["dru_raw"]
+    changes = dru_diff.diff_rules(old_text, _dru_raw(pcb_path))  # capped at dru_diff.LISTED, counts complete
     if changes.get("changes_truncated"):
         notes.append(
             f"rules file change list cut to the first {dru_diff.LISTED} of {changes['summary']['changes']} changes "
-            f"({changes['summary']['loosened']} loosened); compare_custom_rules with detail=true lists all"
+            f"({changes['summary']['loosened']} loosened, {changes['summary']['direction_unknown']} of unknown direction); compare_custom_rules with detail=true lists all"
         )
     for c in changes["changes"]:
         values = ""
@@ -442,7 +445,7 @@ def _rule_changes(baseline: dict, pcb_path: Path, notes: list[str]) -> dict | No
         what = f"{c['constraint']} " if c["constraint"] else ""
         notes.append(
             f"rules file change since pinning: rule {c['rule']}: {what}{c['change']}{values}"
-            + (" (loosened)" if c["loosened"] else "")
+            + {True: " (loosened)", None: " (direction unknown: it can loosen)", False: ""}[c["loosened"]]
         )
     if changes["incomplete_reasons"]:
         notes.append("rules file change list incomplete: " + "; ".join(changes["incomplete_reasons"]))

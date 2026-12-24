@@ -227,11 +227,12 @@ def rules_file(raw: str | None, variables: dict[str, Any], loaded: bool | None =
     if "${" in text:
         return None, ["the .kicad_dru uses a variable the project does not set to a plain text: a muted check cannot be ruled out"], []
     problems = dru.parse(text)[2]
-    if problems:
-        who = "KiCad reads the .kicad_dru but boardproof cannot" if loaded else "KiCad may ignore the whole .kicad_dru"
+    who = "KiCad reads the .kicad_dru but boardproof cannot" if loaded else "KiCad may ignore the whole .kicad_dru"
+    if any(type(p) is not dru.Unread for p in problems):
         return None, [f"{who}, so its rules could not be judged: {'; '.join(problems)}"], []
     lowered: list[dict] = []
-    reasons: list[str] = []
+    # A value, word or condition that is only not read hides no severity, but KiCad must be known to read the file (issue 571).
+    reasons = [f"{who}: {'; '.join(problems)}"] if problems and not loaded else []
     zero: list[str] = []
     for node in (node for node in dru.tokenize(text) if dru.atom(node[0]) == "rule"):
         name = f"rule {dru.render(node[1])}"

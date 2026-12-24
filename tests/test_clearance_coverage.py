@@ -231,7 +231,7 @@ def test_a_later_definite_rule_clears_the_earlier_unknown_one(board: Path) -> No
 def test_the_probe_decides_over_the_parser_when_it_ran(board: Path) -> None:
     put_rules(
         board,
-        '(version 1)\n(rule "odd" (condition "A.NetClass == \'Mains\' && B.NetClass == \'Sense\'") (constraint clearance (min 0.9)))\n',
+        '(version 1)\n(rule "odd" (priority 3) (condition "A.NetClass == \'Mains\' && B.NetClass == \'Sense\'") (constraint clearance (min 0.9mm)))\n',
     )
 
     def kicad_loads_it(path, **_k):

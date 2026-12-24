@@ -885,10 +885,12 @@ def _hand_minimum(rules: list, a: str, b: str) -> tuple[float, list[str]]:
     first, second = dru.NetCtx("", (a,)), dru.NetCtx("", (b,))
     for rule in rules:
         clearance = rule.clearance()
-        if clearance is None or clearance.min_mm is None:
+        if clearance is None or (clearance.min_mm is None and not clearance.unread):
             continue
         condition = rule.condition or ""
         verdict = None if ("NetName" in condition or rule.layer) else dru.matches(rule.condition, first, second)
+        if verdict is True and clearance.min_mm is None:
+            verdict = None  # it matches with a value that is not read
         if verdict is True:
             best = max(best, clearance.min_mm)
         elif verdict is None:

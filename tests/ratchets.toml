@@ -2771,6 +2771,46 @@ note = "Issue 460 item 14: an easyeda2kicad-style legacy footprint (module head,
 
 [[test_kicad_write]]
 file = "test_dru_diff.py"
+function = "test_a_lone_cr_in_a_file_is_not_read_as_a_line_end"
+kind = "write_bytes"
+count = 1
+use = "stub"
+note = "Issue 571: test-local .kicad_dru texts under tmp_path (the tolerated exception of P2) with a lone CR, which KiCad does not read as a line end; kicad_tools has no .kicad_dru writer."
+
+[[test_kicad_write]]
+file = "test_dru_diff.py"
+function = "test_kicad_shows_both_directions_of_a_change_called_unknown.violations"
+kind = "write_text"
+count = 2
+use = "stub"
+note = "Issue 571: test-local .kicad_dru texts under tmp_path (the tolerated exception of P2), and the net class clearance of the copied .kicad_pro set through json; kicad-cli judges both."
+
+[[test_kicad_write]]
+file = "test_dru_reading.py"
+function = "_put"
+kind = "write_bytes"
+count = 1
+use = "stub"
+note = "Issue 571: test-local .kicad_dru texts under tmp_path (the tolerated exception of P2): the forms under test, which KiCad refuses or reads differently; kicad_tools has no .kicad_dru writer."
+
+[[test_kicad_write]]
+file = "test_verify_board_rule_changes.py"
+function = "test_a_rule_behind_a_lone_cr_in_a_comment_gets_no_direction"
+kind = "write_bytes"
+count = 2
+use = "stub"
+note = "Issue 571: test-local .kicad_dru texts under tmp_path (the tolerated exception of P2) with a lone CR in a comment, which KiCad does not read as a line end; kicad_tools has no .kicad_dru writer."
+
+[[test_kicad_write]]
+file = "test_verify_board_rule_changes.py"
+function = "test_a_removed_rule_is_named_with_an_unknown_direction"
+kind = "write_text"
+count = 2
+use = "stub"
+note = "Issue 571: test-local .kicad_dru texts under tmp_path (the tolerated exception of P2), the state at the pin and after a rule was removed; kicad_tools has no .kicad_dru writer."
+
+[[test_kicad_write]]
+file = "test_dru_diff.py"
 function = "test_file_against_a_git_revision"
 kind = "write_text"
 count = 3

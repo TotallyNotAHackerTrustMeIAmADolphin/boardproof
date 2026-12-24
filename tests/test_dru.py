@@ -155,7 +155,9 @@ def test_file_shapes_kicad_loads_are_not_reported(text):
     assert dru.parse(text)[2] == []
 
 
-def test_probe_agrees_with_the_shape_lists(tmp_path):  # the ground truth behind both lists (kicad-cli 10)
+def test_probe_agrees_with_the_shape_lists(tmp_path, monkeypatch):  # the ground truth behind both lists (kicad-cli 10)
+    (tmp_path / "config").mkdir()
+    monkeypatch.setenv("KICAD_CONFIG_HOME", str(tmp_path / "config"))  # no global library tables: several times faster
     board = fx.build_pair_board(tmp_path, classes=False)
     for label, text in {**_KICAD_REFUSES, **_KICAD_ACCEPTS}.items():
         expected = label in _KICAD_ACCEPTS or text in _KICAD_ACCEPTS.values()

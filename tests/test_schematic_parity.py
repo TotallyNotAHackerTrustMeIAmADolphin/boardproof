@@ -140,7 +140,7 @@ def test_kicad_grades_the_second_pad_of_an_open_pin_under_kicads_name(monkeypatc
 
 def _rule(body: str):
     rules, _version, problems = dru.parse(f'(version 1)\n(rule "r" {body})')
-    assert not problems
+    assert all(isinstance(p, dru.Unread) for p in problems)  # a condition dru.parse does not know keeps its text (issue 571)
     return rules[0]
 
 

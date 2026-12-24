@@ -66,10 +66,13 @@ def reach_mm(pcb: Path) -> float:
         if project.is_file():
             design = json.loads(project.read_text(encoding="utf-8")).get("board", {}).get("design_settings", {})
             limits.append(float(design.get("rules", {}).get("min_silk_clearance") or 0.0))
-        for rule in dru.parse(rules.read_text(encoding="utf-8"))[0] if rules.is_file() else ():
+        found, _version, problems = dru.parse(rules.read_bytes().decode("utf-8")) if rules.is_file() else ([], None, [])
+        if hidden := [p for p in problems if isinstance(p, dru.Obscured)]:
+            raise ValueError("; ".join(hidden))
+        for rule in found:
             for limit in (c for c in rule.constraints if c.kind == "silk_clearance"):
                 values = [v for v in (limit.min_mm, limit.opt_mm, limit.max_mm) if v is not None]
-                if not values:
+                if not values or limit.unread:
                     raise ValueError(f"rule {rule.name!r} states no length")
                 limits += values
     except Exception as exc:  # noqa: BLE001 - an unknown limit means the list cannot be completed

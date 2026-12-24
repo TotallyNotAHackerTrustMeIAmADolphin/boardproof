@@ -407,11 +407,20 @@ def test_a_removed_constraint_is_unproven():
     assert "constraint_removed" in {c["change"] for c in result["changes"]}
 
 
-def test_a_severity_set_to_ignore_is_certain_another_severity_change_is_not():
+def test_a_severity_is_certain_only_against_a_stated_one():
+    """Without a stated severity the project's own applies, which can be ignore already (issue 571)."""
     old = f"(version 1)\n{HV}\n"
-    ignored = _dru(old, old.replace("(constraint", "(severity ignore) (constraint"))
-    warned = _dru(old, old.replace("(constraint", "(severity warning) (constraint"))
-    assert ignored["status"] == "loosened" and warned["status"] == "unproven"
+    stated = old.replace("(constraint", "(severity error) (constraint")
+    for new in ("ignore", "warning"):
+        changed = old.replace("(constraint", f"(severity {new}) (constraint")
+        assert _dru(old, changed)["status"] == "unproven" and _dru(stated, changed)["status"] == "loosened"
+
+
+def test_a_severity_beside_a_changed_condition_is_unproven():
+    """Measured: at a board minimum of 1 mm this change raises the track_width errors, the rule no longer covers for it."""
+    old = "(version 1)\n(rule r (constraint track_width (min 0.1mm)))\n"
+    new = "(version 1)\n(rule r (severity ignore) (condition \"A.NetClass == 'no'\") (constraint track_width (min 0.1mm)))\n"
+    assert _dru(old, new)["status"] == "unproven"
 
 
 def test_pinned_text_that_does_not_match_its_digest_is_unproven():
@@ -490,7 +499,7 @@ def test_verify_board_lists_a_rule_commented_out_by_joining_lines(tmp_path: Path
     result = verify_board(board, parity="required", baseline_path=pinned["baseline_path"], drc=_FakeDrc(_report()))
 
     assert result["verdict"] == "INCOMPLETE"  # the digest saw nothing before issue 550
-    assert result["rule_changes"]["loosened_rules"] == ["hv"]
+    assert result["rule_changes"]["direction_unknown_rules"] == ["hv"]  # a removal is no proven loosening (issue 571)
     assert result["rule_loosening"]["status"] == "unproven"
     assert any("rules file change since pinning: rule hv: rule_removed" in n for n in result["notes"])
 

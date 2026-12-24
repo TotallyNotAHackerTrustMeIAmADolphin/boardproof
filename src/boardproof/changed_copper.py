@@ -315,7 +315,7 @@ class PairClearances:
         dru_path = src.with_suffix(dru.DRU_SUFFIX)
         if dru_path.is_file():
             try:
-                rules, _version, problems = dru.parse(dru_path.read_text(encoding="utf-8"))
+                rules, _version, problems = dru.parse(dru_path.read_bytes().decode("utf-8"))  # bytes: a lone CR is no line end for KiCad
             except Exception as exc:  # noqa: BLE001
                 rules, problems = [], [str(exc)]
             if problems:

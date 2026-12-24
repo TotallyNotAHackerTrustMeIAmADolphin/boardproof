@@ -1311,8 +1311,10 @@ def mark_rule_dependent(board: Path, items: list[dict], project: dict) -> tuple[
     if text is None:
         return False, []
     rules, _version, problems = dru.parse(text)
+    # a value or condition that is only not read makes its own rule count as raising or as one that may match (issue 571)
+    problems = [p for p in problems if type(p) is not dru.Unread]
     if problems:
-        raise UnderWidthCheckError(f".kicad_dru KiCad would not load: {'; '.join(problems)}"[:500])
+        raise UnderWidthCheckError(f".kicad_dru not readable as KiCad loads it: {'; '.join(problems)}"[:500])
     try:
         loading = dru.load_probe(board, text, kicad_cli.run_drc, max_bytes=_MAX_COPY_BYTES)
     except Exception as exc:  # noqa: BLE001 - unknown loading is not evidence of loaded
@@ -1356,6 +1358,8 @@ def mark_rule_dependent(board: Path, items: list[dict], project: dict) -> tuple[
 
     def raises(rule: Any, net: str) -> bool:
         for c in rule.constraints:
+            if c.kind in compared and c.unread:
+                return True
             if c.kind in compared and c.min_mm is not None:
                 low = floor(net, c.kind)
                 if low is None or c.min_mm > low + _UNDER_WIDTH_TOLERANCE_MM:

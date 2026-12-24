@@ -68,12 +68,7 @@ _SEVERITY_RANK = {"ignore": 0, "warning": 1, "error": 2}
 
 # .kicad_dru constraint kinds where a higher min (a lower max) refuses more. A change of the rules file is
 # silent only when it is on this list's terms (_tightens); everything else is at least unproven.
-_MIN_STRICTER = frozenset(
-    "clearance creepage hole_clearance hole_to_hole edge_clearance courtyard_clearance silk_clearance "
-    "physical_clearance physical_hole_clearance track_width annular_width via_diameter hole_size text_height "
-    "text_thickness thermal_relief_gap thermal_spoke_width connection_width diff_pair_gap".split()
-)
-_MAX_STRICTER = _MIN_STRICTER | {"length", "skew", "diff_pair_uncoupled"}
+_MIN_STRICTER, _MAX_STRICTER = dru_diff.MIN_STRICTER, dru_diff.MAX_STRICTER
 # The only spelling of a length whose reading is taken as proven (KiCad drops the whole file for some others).
 _STRICT_LENGTH = re.compile(r"([0-9]+(?:\.[0-9]+)?)(mm|mil|in)")
 _UNIT_MM = {"mm": 1.0, "mil": 0.0254, "in": 25.4}
@@ -662,19 +657,6 @@ def _reading_proven(raw: str | None) -> bool:
     return all(_length_mm(tokens[i]) is not None for i, (_, kind) in _slots(tokens).items() if kind in _MAX_STRICTER)
 
 
-def _certain(change: dict) -> bool:
-    """Looser by the values of a proven reading; a removal is never certain."""
-    if change["change"] == "severity_changed":
-        return change["new"] == "ignore"
-    if change["change"] == "value_changed":
-        old, new = change["old"], change["new"]
-        return change["constraint"] in _MAX_STRICTER and any(
-            old[k] is not None and new[k] is not None and (new[k] < old[k] if k == "min_mm" else new[k] > old[k])
-            for k in ("min_mm", "max_mm")
-        )
-    return False
-
-
 def _translated(raw: str | None) -> str | None:
     """``raw`` as a universal-newline read gives it (the baseline's ``dru_text``)."""
     return None if raw is None else raw.replace("\r\n", "\n").replace("\r", "\n")
@@ -705,7 +687,7 @@ def _custom_rules(baseline: dict, current_raw: str | None) -> list[dict]:
     diff = dru_diff.diff_rules(_translated(raw), _translated(current_raw), detail=True)
     for change in diff["changes"]:
         setting = change["constraint"] or change["change"]
-        certain = proven and _certain(change)
+        certain = proven and change["loosened"] is True  # only what dru_diff proves; never a removal
         entry = _entry("custom_rule", change["rule"], setting, change["old"], change["new"], certain)
         out.append({**entry, "change": change["change"]})
     for reason in diff["incomplete_reasons"]:

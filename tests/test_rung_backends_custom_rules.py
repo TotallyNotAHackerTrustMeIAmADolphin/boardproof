@@ -232,3 +232,10 @@ def test_a_via_rule_above_the_micro_via_minimum_makes_the_count_incomplete(tmp_p
     """The count may judge a via as a micro via (0.3 mm here, the via asks 0.45 mm): the smaller minimum is compared."""
     check = _run(tmp_path, _rule("mid", "via_diameter", value="0.4mm"), monkeypatch)["facts"]["under_width_check"]
     assert check["incomplete_rules"] == ["mid"]
+
+
+def test_a_minimum_that_is_not_read_makes_the_count_incomplete(tmp_path, monkeypatch):  # issue 571
+    """KiCad asks 0.2 mm; read as its first length the rule seemed to lower the minimum."""
+    out = _run(tmp_path, _rule("sum", "track_width", value="0.1mm + 0.1mm"), monkeypatch)
+    check = out["facts"]["under_width_check"]
+    assert check["incomplete"] is True and check["incomplete_rules"] == ["sum"]

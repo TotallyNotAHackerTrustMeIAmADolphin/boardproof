@@ -8,6 +8,10 @@ What KiCad 10.0.7 does with the file (measured with ``kicad-cli pcb drc`` on scr
   condition or a number without a unit (``(min 0.5)``; write ``0.5mm``) makes ``kicad-cli`` ignore
   EVERY rule of the file: exit code 0, no message, the report simply lacks the rule's violations.
   ``load_probe`` is the only authoritative check that a file loads.
+* **A length is read only as KiCad was measured to read it** (10.0.9, issue 571): digits, an optional
+  fraction, then ``mm``, ``mil`` or ``in`` in lower case, with nothing or plain spaces between. KiCad drops the
+  file for ``um``, ``MM``, ``.5mm`` or a tab before the unit, and computes ``5mm + 1mm``, ``(5mm)`` and
+  ``"5mm"``, which this module names and does not work out. ``parse`` accepts only measured forms.
 * A clearance rule **replaces** the net class clearance and the board minimum for the items it
   matches, in either direction: a rule of 0.1 mm lets 0.25 mm gaps pass where the class asks for
   0.8 mm (a loosening). Of several matching rules the LAST in the file wins.
@@ -34,7 +38,22 @@ from boardproof import write_layer
 
 DRU_SUFFIX = ".kicad_dru"
 
+
+class Unread(str):
+    """A problem of ``parse`` that does not mean that KiCad drops the file: the rule's structure is read, but one
+    of its values, words or conditions is not one this module knows. A plain problem is a defect KiCad drops the
+    whole file for, as measured, unless an ``Obscured`` one stands beside it: then the text was not split into
+    words as KiCad splits it, and the plain ones can be a consequence of that."""
+
+
+class Obscured(Unread):
+    """KiCad may load the file and see other rules than the ones read here."""
+
+
 # --- tokenizer ---------------------------------------------------------------------
+
+_LEXED_NUMBER = re.compile(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")  # no name for KiCad (measured)
+_BLANKS = " \t\r\n"  # measured: any other blank character is part of a word for KiCad
 
 
 class Str(str):
@@ -44,37 +63,57 @@ class Str(str):
 def tokenize_checked(text: str) -> tuple[list[Any], list[str]]:
     """Parse ``.kicad_dru`` text into nested lists: ``#`` comments, double-quoted strings with
     backslash escapes, bare atoms. Unbalanced input is closed at end of file and reported in the
-    second result (KiCad drops a file with such a defect)."""
+    second result (KiCad drops a file with such a defect, but for the ``Obscured`` ones)."""
     problems: list[str] = []
+    if "${" in text or "@{" in text:
+        problems.append(Obscured("a text variable or expression (${..} or @{..}), which KiCad fills in before it reads the rules"))
+    if "\0" in text:
+        problems.append(Obscured("a NUL character: KiCad skips the rest of its line"))
+        text = re.sub(r"\0[^\n]*", "", text)
+    number: tuple[int, str] | None = None  # the last token and where it ended, when it was a number
     root: list[Any] = []
     stack: list[list[Any]] = [root]
     i, n = 0, len(text)
     while i < n:
         char = text[i]
         if char.isspace():
+            if char not in _BLANKS:
+                problems.append(f"a blank character {char!r} outside a string: KiCad takes only space, tab and line ends")
             i += 1
         elif char == "#":
             if text[text.rfind("\n", 0, i) + 1 : i].strip():  # measured: only a comment that starts its line is one
-                problems.append("a # comment after other text on its line: KiCad ignores the whole file")
+                problems.append(Obscured("a # after other text on its line, which KiCad does not take as a comment"))
             while i < n and text[i] not in "\r\n":
                 i += 1
+            if text[i : i + 1] == "\r" and text[i + 1 : i + 2] != "\n":
+                problems.append(Obscured("a comment that ends in a lone carriage return: for KiCad it runs on to the next line feed"))
         elif char == "(":
+            number = None
             child: list[Any] = []
             stack[-1].append(child)
             stack.append(child)
             i += 1
         elif char == ")":
+            number = None
             if len(stack) > 1:
                 stack.pop()
             else:
                 problems.append("a closing parenthesis without an opening one")
             i += 1
         elif char == '"':
+            number = None
+            if i and text[i - 1] not in _BLANKS + '()"':
+                problems.append(Obscured("a quote inside a word"))
             i += 1
             chars: list[str] = []
             while i < n and text[i] != '"':
+                if text[i] == "\n":
+                    problems.append("a string over more than one line: KiCad ignores the whole file")
                 if text[i] == "\\" and i + 1 < n:
                     i += 1
+                    if text[i] not in '"\\':
+                        problems.append(Unread(f"an escape in a string that is not read: \\{text[i]}"))
+                        chars.append("\\")  # kept, so that nobody takes the rest for the text KiCad sees
                 chars.append(text[i])
                 i += 1
             if i >= n:
@@ -85,7 +124,13 @@ def tokenize_checked(text: str) -> tuple[list[Any], list[str]]:
             start = i
             while i < n and not text[i].isspace() and text[i] not in '()"#':
                 i += 1
-            stack[-1].append(text[start:i])
+            word = text[start:i]
+            if number is not None and text[number[0] : start].strip(" "):
+                problems.append(f"more than spaces between {number[1]} and {word}: KiCad ignores the whole file")
+            if "|" in word:
+                problems.append(f"a | outside a string: {word}")
+            number = (i, word) if _LEXED_NUMBER.fullmatch(word) else None
+            stack[-1].append(word)
     if len(stack) > 1:
         problems.append(f"{len(stack) - 1} opening parenthesis(es) never closed")
     return root, problems
@@ -102,7 +147,10 @@ def atom(node: Any) -> str | None:
 def render(node: Any) -> str:
     if isinstance(node, list):
         return "(" + " ".join(render(c) for c in node) + ")"
-    return f'"{node}"' if isinstance(node, Str) else str(node)
+    if isinstance(node, Str):
+        escaped = node.replace("\\", "\\\\").replace('"', '\\"')
+        return f'"{escaped}"'
+    return str(node)
 
 
 def constraints_in(node: Any) -> list[str]:
@@ -119,8 +167,10 @@ def constraints_in(node: Any) -> list[str]:
 
 # --- the rule model ------------------------------------------------------------------
 
-_NUMBER = re.compile(r"^([0-9]*\.?[0-9]+)(mm|in|mil|um)?$", re.IGNORECASE)
-_UNIT_MM = {"mm": 1.0, "in": 25.4, "mil": 0.0254, "um": 0.001}
+_LENGTH = re.compile(r"(-?[0-9]+(?:\.[0-9]+)?)(mm|mil|in)")
+_PLAIN = re.compile(r"-?[0-9]+(?:\.[0-9]+)?")
+_UNIT_MM = {"mm": 1.0, "in": 25.4, "mil": 0.0254}
+_MAX_MM = 2147.0  # KiCad holds lengths as 32-bit nanometres: 3000mm is 2147.4836 mm (measured)
 
 
 @dataclass(frozen=True)
@@ -129,7 +179,7 @@ class Constraint:
     min_mm: float | None = None
     max_mm: float | None = None
     opt_mm: float | None = None
-    unitless: bool = False  # a number with no unit: KiCad drops the whole file
+    unread: bool = False  # one of its min, max and opt is not read: that value is None, not absent
 
 
 @dataclass(frozen=True)
@@ -154,6 +204,7 @@ class Rule:
                 {
                     "kind": c.kind,
                     **{k: v for k, v in (("min_mm", c.min_mm), ("max_mm", c.max_mm), ("opt_mm", c.opt_mm)) if v is not None},
+                    **({"value_not_read": True} if c.unread else {}),
                 }
                 for c in self.constraints
             ],
@@ -165,47 +216,101 @@ class Rule:
         }
 
 
-def _length(token: Any) -> tuple[float | None, bool]:
-    """``(mm, unitless)`` of a length token; ``(None, False)`` when it is not a length at all."""
-    if not isinstance(token, str) or isinstance(token, Str):
-        return None, False
-    match = _NUMBER.match(token)
-    if not match:
-        return None, False
-    unit = match.group(2)
-    return float(match.group(1)) * _UNIT_MM[(unit or "mm").lower()], unit is None
+def _bare(node: Any) -> bool:
+    return isinstance(node, str) and not isinstance(node, Str)
+
+
+def _length(args: list) -> float | None:
+    """The millimetres of a length written as KiCad is known to read it (``0.5mm``, ``0.5 mm``), else None."""
+    if not all(map(_bare, args)) or not (len(args) == 1 or (len(args) == 2 and args[1] in _UNIT_MM)):
+        return None
+    match = _LENGTH.fullmatch("".join(args))
+    value = float(match[1]) * _UNIT_MM[match[2]] if match else None
+    return value if value is not None and abs(value) <= _MAX_MM else None
+
+
+_COUNT_TYPES = frozenset(("via_count", "via_dangling", "track_angle", "bridged_mask"))  # measured: a bare number, no unit
+
+
+def _value(kind: str, args: list) -> float | None:
+    if kind in _COUNT_TYPES:
+        return float(args[0]) if len(args) == 1 and _bare(args[0]) and _PLAIN.fullmatch(args[0]) else None
+    return None if kind == "solder_paste_rel_margin" else _length(args)
+
+
+def _is_limit(part: Any) -> bool:
+    return isinstance(part, list) and bool(part) and _bare(part[0]) and part[0] in ("min", "max", "opt")
 
 
 def _constraint(node: list) -> Constraint | None:
     kind = atom(node[1]) if len(node) > 1 else None
     if not kind:
         return None
-    values: dict[str, float] = {}
-    unitless = False
-    for part in node[2:]:
-        if isinstance(part, list) and len(part) > 1 and atom(part[0]) in ("min", "max", "opt"):
-            number = part[1]
-            if len(part) == 3 and isinstance(part[2], str) and not isinstance(part[2], Str) and part[2].lower() in _UNIT_MM:
-                number = f"{part[1]}{part[2]}"  # KiCad accepts a space before the unit (measured): (min 0.9 mm)
-            mm, bare = _length(number)
-            if mm is not None:
-                values[atom(part[0])] = mm
-                unitless = unitless or bare
-    return Constraint(kind, values.get("min"), values.get("max"), values.get("opt"), unitless)
+    values = {part[0]: _value(kind, part[1:]) for part in node[2:] if _is_limit(part)}  # measured: the last one counts
+    return Constraint(kind, values.get("min"), values.get("max"), values.get("opt"), None in values.values())
 
 
-_RULE_ITEMS = ("constraint", "condition", "layer", "severity")  # measured: priority and comments are refused too
-_LENGTH_TYPES = frozenset(  # measured on kicad-cli 10: each loads with (item <length>) lists, refuses a bare atom or a unit-less length
+# Measured on kicad-cli 10.0.9: what a rule and a constraint may hold. priority and comments are refused in a rule.
+_RULE_ITEMS = ("constraint", "condition", "layer", "severity")
+_LENGTH_TYPES = frozenset(
     "clearance creepage hole_clearance hole_to_hole edge_clearance courtyard_clearance silk_clearance "
-    "physical_clearance physical_hole_clearance track_width annular_width via_diameter hole_size text_height "
-    "text_thickness thermal_relief_gap thermal_spoke_width connection_width solder_mask_expansion "
-    "solder_paste_abs_margin diff_pair_gap diff_pair_uncoupled length skew".split()
+    "physical_clearance physical_hole_clearance mechanical_clearance mechanical_hole_clearance track_width annular_width "
+    "via_diameter hole_size text_height text_thickness thermal_relief_gap thermal_spoke_width connection_width "
+    "solder_mask_expansion solder_mask_sliver solder_paste_abs_margin diff_pair_gap diff_pair_uncoupled length "
+    "track_segment_length skew".split()
 )
+_LIMIT_TYPES = _LENGTH_TYPES | _COUNT_TYPES | {"solder_paste_rel_margin"}  # the last: a ratio, whose number is never read
+_WORDS = {
+    "disallow": frozenset("track via through_via micro_via buried_via blind_via pad zone text graphic hole footprint".split()),
+    "zone_connection": frozenset(("solid", "thermal_reliefs", "none")),
+}
 _SEVERITIES = ("ignore", "warning", "error", "exclusion")
 
 
-def _bare(node: Any) -> bool:
-    return isinstance(node, str) and not isinstance(node, Str)
+def _constraint_problem(node: list) -> str | None:
+    """Why the constraint cannot be called read, or None."""
+    text = render(node)[:80]
+    args = node[1:]
+    if not args or not _bare(args[0]) or _LEXED_NUMBER.fullmatch(args[0]):
+        return f"a malformed constraint: {text}"
+    kind, items = args[0], args[1:]
+    if kind in _WORDS:
+        if any(isinstance(x, list) for x in items) or (kind == "zone_connection" and len(items) != 1):
+            return f"a malformed constraint: {text}"
+        unknown = [x for x in items if x not in _WORDS[kind]]
+        return Unread(f"a word of {kind} that is not known: {unknown[0]}") if unknown else None
+    if kind == "min_resolved_spokes":
+        if len(items) != 1 or not _bare(items[0]):
+            return f"a malformed constraint: {text}"
+        return None if re.fullmatch(r"-?[0-9]+", items[0]) else Unread(f"a number that is not read: {text}")
+    if kind == "assertion":  # KiCad loads a file with a broken assertion: its expression is not judged here
+        bad = len(items) != 1 or isinstance(items[0], list) or (_bare(items[0]) and _LEXED_NUMBER.fullmatch(items[0]))
+        return f"a malformed constraint: {text}" if bad else None
+    if kind not in _LIMIT_TYPES:
+        return Unread(f"a constraint type that is not known (KiCad ignores a file with one it does not know): {text}")
+    for item in items:
+        if not _is_limit(item) and not (kind == "skew" and item == ["within_diff_pairs"]):
+            return f"a malformed constraint: {text}"
+        if _is_limit(item) and _value(kind, item[1:]) is None:
+            if kind in _LENGTH_TYPES and len(item) == 2 and _bare(item[1]) and re.fullmatch(r"[0-9]+(\.[0-9]+)?", item[1]):
+                return f"a length without a unit (write 0.5mm, not 0.5): {text}"
+            wanted = "a plain number" if kind in _COUNT_TYPES else "a plain length such as 0.5mm, 0.5 mm, 20mil or 0.1in"
+            return Unread(f"a value that is not read, because it is not {wanted}: {text}")
+    return None
+
+
+_LAYERS = (
+    "F.Cu", "B.Cu", *(f"In{n}.Cu" for n in range(1, 31)), "Edge.Cuts", "Margin", "Rescue",
+    *(f"{side}.{name}" for side in "FB" for name in ("Mask", "Paste", "Adhes", "Adhesive", "SilkS", "Silkscreen", "Fab", "CrtYd", "Courtyard")),
+    "Dwgs.User", "User.Drawings", "Cmts.User", "User.Comments", "Eco1.User", "User.Eco1", "Eco2.User", "User.Eco2",
+    *(f"User.{n}" for n in range(1, 46)),
+)
+
+
+def _known_layer(name: str) -> bool:
+    """A layer name of KiCad, or a pattern with ``*`` or ``?`` that one of them fits."""
+    pattern = re.escape(name).replace(r"\*", ".*").replace(r"\?", ".")
+    return name in ("outer", "inner") or any(re.fullmatch(pattern, layer) for layer in _LAYERS)
 
 
 def _shape_problems(tree: list[Any]) -> list[str]:
@@ -232,36 +337,46 @@ def _rule_shape_problems(rule: list[Any]) -> list[str]:
     if len(rule) > 1 and isinstance(rule[1], list):
         return []  # parse() reports a rule without a name
     seen: set[str] = set()
+    kinds: set[str | None] = set()
     found: list[str] = []
+    if len(rule) > 1 and _bare(rule[1]) and _LEXED_NUMBER.fullmatch(rule[1]):
+        found.append(f"rule {name}: a number as a name must be in quotes: KiCad ignores the whole file")
     for part in rule[2:]:
         head = part[0] if isinstance(part, list) and part else None
         args = part[1:] if head is not None else []
         if not _bare(head) or head not in _RULE_ITEMS:
             found.append(f"rule {name}: an item KiCad does not accept in a rule: {render(part)[:60]}")
         elif head == "constraint":
-            ok = bool(args) and _bare(args[0]) and not _NUMBER.match(args[0])
-            # only the length types are probed for their arguments; the others (zone_connection solid, assertion
-            # "...", disallow ..., min_resolved_spokes 2) take other forms and are left to load_probe
-            if ok and args[0] in _LENGTH_TYPES:
-                ok = all(isinstance(a, list) and a and _bare(a[0]) and a[0] == a[0].lower() for a in args[1:])  # any lower-case head: skew also takes (within_diff_pairs)
-            if not ok:
-                found.append(f"rule {name}: a malformed constraint: {render(part)[:60]}")
+            if (problem := _constraint_problem(part)) is not None:
+                found.append(type(problem)(f"rule {name}: {problem}"))
+            kind = args[0] if args and _bare(args[0]) else None
+            if kind is not None and kind in kinds:
+                found.append(f"rule {name}: two constraints of the type {kind}: KiCad ignores the whole file")
+            kinds.add(kind)
+        elif head == "condition" and len(args) == 1 and _bare(args[0]):
+            found.append(Unread(f"rule {name}: a condition that is not one quoted string: {render(part)[:60]}"))
         elif head == "condition" and not (len(args) == 1 and isinstance(args[0], Str)):
             found.append(f"rule {name}: a condition must be one quoted string: {render(part)[:60]}")
         elif head == "layer" and (len(args) != 1 or head in seen or isinstance(args[0], list) or (isinstance(args[0], Str) and args[0] in ("outer", "inner"))):
             found.append(f"rule {name}: a layer item must be one layer, once: {render(part)[:60]}")
         elif head == "severity" and not (len(args) == 1 and _bare(args[0]) and args[0] in _SEVERITIES):
             found.append(f"rule {name}: a severity must be ignore, warning, error or exclusion: {render(part)[:60]}")
+        elif head == "layer" and not _known_layer(args[0]):
+            found.append(Unread(f"rule {name}: a layer that is not known: {render(part)[:60]}"))
+        elif head == "condition" and (why := condition_problem(args[0])) is not None:
+            found.append(Unread(f"rule {name}: a condition that is not read ({why}): {render(part)[:80]}"))
         if head == "layer":
             seen.add(head)
     return found
 
 
 def parse(text: str) -> tuple[list[Rule], int | None, list[str]]:
-    """``(rules, version, problems)``. ``problems`` are the defects that make KiCad drop the whole
-    file and that can be seen without KiCad: unbalanced input, no ``(version N)``, a rule without a
-    name, a length without a unit. A file this finds nothing wrong with may still be refused by
-    KiCad (an unknown constraint name or condition function): ``load_probe`` decides."""
+    """``(rules, version, problems)``. No problem means that every part of the file has a form KiCad 10.0.9 was
+    measured to load and to read as given here; anything else is named (issue 571). A plain problem is a defect
+    KiCad drops the whole file for (see ``Unread`` for the exception); an ``Unread`` one is a value, word or condition this module does not know,
+    and an ``Obscured`` one can hide or change a rule. A length that is not read is None with ``unread`` set.
+    Not judged: the expression of an ``assertion`` (KiCad loads a file with a broken one). ``load_probe`` decides
+    whether KiCad loads the file."""
     tree, problems = tokenize_checked(text)
     problems.extend(_shape_problems(tree))
     version: int | None = None
@@ -273,6 +388,8 @@ def parse(text: str) -> tuple[list[Rule], int | None, list[str]]:
         head = atom(node[0])
         if head == "version" and len(node) > 1:
             try:
+                if not _LEXED_NUMBER.fullmatch(str(node[1])):  # float() also takes 1_0 and other scripts' digits
+                    raise ValueError
                 version = int(float(str(node[1])))  # measured: (version 1.5) loads
             except (ValueError, OverflowError):
                 problems.append(f"the version line is not a number: {render(node)}")
@@ -299,8 +416,6 @@ def parse(text: str) -> tuple[list[Rule], int | None, list[str]]:
                     parsed = _constraint(part)
                     if parsed is not None:
                         constraints.append(parsed)
-                        if parsed.unitless and parsed.kind in _LENGTH_TYPES:  # track_angle (degrees), via_dangling, bridged_mask take bare numbers
-                            problems.append(f"rule {name!r}: a length without a unit (write 0.5mm, not 0.5)")
             rules.append(
                 Rule(name, condition, tuple(constraints), layer, severity, render(node), len(rules), name in managed_names)
             )
@@ -314,6 +429,140 @@ def parse(text: str) -> tuple[list[Rule], int | None, list[str]]:
 
 
 # --- conditions -------------------------------------------------------------------------
+
+# Measured on kicad-cli 10.0.9, one DRC per name: a name KiCad does not know drops the whole file. Case is ignored.
+_FUNCTIONS = {  # name -> number of arguments
+    **dict.fromkeys("isplated ismicrovia isblindvia isburiedvia isblindburiedvia iscoupleddiffpair".split(), 0),
+    **dict.fromkeys(
+        "existsonlayer insidecourtyard insidefrontcourtyard insidebackcourtyard insidearea intersectscourtyard "
+        "intersectsfrontcourtyard intersectsbackcourtyard intersectsarea intersectskeepout enclosedbyarea memberof "
+        "memberofgroup memberoffootprint memberofsheet memberofsheetorchildren indiffpair hasnetclass hasexactnetclass "
+        "hascomponentclass getfield".split(), 1),
+    "fromto": 2,
+}
+_PROPERTIES = frozenset(
+    "type layer width netclass net_class netname net position_x position_y start_x start_y end_x end_y locked parent "
+    "orientation reference pad_type pad_number pad_shape shape hole_size_x hole_size_y hole_shape hole diameter via_type "
+    "layer_top layer_bottom size_x size_y pin_name pin_type fabrication_property clearance_override thermal_relief_gap "
+    "thermal_relief_spoke_width thermal_relief_spoke_angle soldermask_margin_override solderpaste_margin_override "
+    "solderpaste_margin_ratio_override corner_radius corner_radius_ratio pad_to_die_length pad_to_die_delay name clearance "
+    "thickness mirrored text height bold italic visible keep_upright line_width line_style radius knockout component_class "
+    "library_link library_description keywords do_not_populate exempt_from_courtyard_requirement "
+    "exclude_from_bill_of_materials exclude_from_position_files not_in_schematic fill fill_mode hatch_gap hatch_width "
+    "remove_islands soldermask front_tenting pad_connections minimum_width copper_layers zone_connection_style".split()
+)
+# KiCad drops a file whose condition holds about 100 open symbols at once: one per parenthesis and "!", two per waiting
+# "&&" or "||" (measured: 96 levels of "(" load, 24 of "A.Locked && !(", 10 of "!!!!!!!!("). At most two operators wait
+# in one level, so a level is counted as 5 and each "!" as 1.
+_MAX_OPEN = 80
+_READ_TOKEN = re.compile(
+    r""" *(?:(?P<str>'[^'\\]*')|(?P<num>-?[0-9]+(?:\.[0-9]+)? *(?:mm|mil|in|deg)(?![\w.]))|(?P<op>==|!=|<=|>=|&&|\|\||[()!,<>])"""
+    r"""|(?P<call>(?:AB|A|B)\.[A-Za-z_]+(?= *\())|(?P<prop>(?:[AB]\.[A-Za-z_]+|L|null)(?![\w.])))"""
+)
+
+
+class _ConditionReader:
+    """Reads the conditions made of comparisons, functions, ``!``, ``&&``, ``||`` and parentheses, whose names and units
+    are all measured. Arithmetic and everything else raises ``_Unsupported`` with the reason."""
+
+    def __init__(self, text: str) -> None:
+        self.tokens: list[tuple[str, str]] = []
+        self.at = self.open = position = 0
+        text = text.rstrip(" ")
+        while position < len(text):
+            match = _READ_TOKEN.match(text, position)
+            if match is None:
+                raise _Unsupported(f"at {text[position:].strip(' ')[:30]!r}")
+            self.tokens.append((str(match.lastgroup), match[str(match.lastgroup)]))
+            position = match.end()
+
+    def next(self) -> tuple[str, str]:
+        return self.tokens[self.at] if self.at < len(self.tokens) else ("end", "its end")
+
+    def take(self, *values: str) -> bool:
+        if self.next()[0] == "op" and self.next()[1] in values:
+            self.at += 1
+            return True
+        return False
+
+    def need(self, value: str) -> None:
+        if not self.take(value):
+            raise _Unsupported(f"{value!r} was expected at {self.next()[1]}")
+
+    def read(self) -> None:
+        self.either()
+        if self.next()[0] != "end":
+            raise _Unsupported(f"at {self.next()[1]}")
+
+    def either(self) -> None:
+        self.term()
+        while self.take("&&", "||"):
+            self.term()
+
+    def term(self) -> None:
+        negations = 0
+        while self.take("!"):
+            negations += 1
+        nested = self.take("(")
+        cost = negations + (5 if nested else 0)
+        if self.open + cost > _MAX_OPEN:
+            raise _Unsupported("nested too deep")
+        if nested:
+            self.open += cost
+            self.either()
+            self.need(")")
+            self.open -= cost
+            return
+        kind, value = self.next()
+        if kind == "call" and value.lower() != "a.getfield" and value.lower() != "b.getfield":
+            self.call()
+            return
+        self.operand()
+        if self.take("==", "!=", "<", ">", "<=", ">="):
+            if negations:
+                raise _Unsupported("KiCad applies ! to the left value of a comparison only")
+            self.operand()
+        elif kind != "prop":
+            raise _Unsupported(f"a comparison was expected after {value}")
+
+    def operand(self) -> None:
+        kind, value = self.next()
+        if kind == "call" and value.lower().endswith(".getfield"):
+            self.call()
+            return
+        if kind not in ("str", "num", "prop"):
+            raise _Unsupported(f"a value was expected at {value}")
+        if kind == "prop" and "." in value and value[2:].lower() not in _PROPERTIES:
+            raise _Unsupported(f"the property {value} is not known")
+        self.at += 1
+
+    def call(self) -> None:
+        item, name = self.next()[1].split(".")
+        count = _FUNCTIONS.get(name.lower())
+        if count is None or (item == "AB" and name.lower() != "iscoupleddiffpair"):
+            raise _Unsupported(f"the function {item}.{name} is not known")
+        self.at += 1
+        self.need("(")
+        for index in range(count):
+            if index:
+                self.need(",")
+            kind, value = self.next()
+            if kind != "str" and not (name.lower() == "existsonlayer" and value.lower() in ("a.layer", "b.layer")):
+                raise _Unsupported(f"{name} takes a name in single quotes")
+            if value == "''" and name.lower() not in ("existsonlayer", "getfield"):  # measured: drops the file
+                raise _Unsupported(f"{name} with an empty name")
+            self.at += 1
+        self.need(")")
+
+
+def condition_problem(condition: str) -> str | None:
+    """Why ``condition`` is not one KiCad is known to load as written, or None. Blank: it holds everywhere."""
+    try:
+        if condition.strip(" "):
+            _ConditionReader(condition).read()
+    except (_Unsupported, RecursionError) as exc:
+        return str(exc) or "nested too deep"
+    return None
 
 
 @dataclass(frozen=True)
@@ -372,6 +621,9 @@ def _wild(value: str) -> bool:
 
 
 class _Evaluator:
+    """KiCad's own precedence (measured, issue 571): ``||`` binds tighter than ``&&``, and ``!`` applies to the left
+    value of a comparison only, which is not modelled."""
+
     def __init__(self, tokens: list[tuple[str, str]], a: NetCtx, b: NetCtx) -> None:
         self.t, self.i, self.items = tokens, 0, {"A": a, "B": b}
 
@@ -390,29 +642,32 @@ class _Evaluator:
             raise _Unsupported(value)
 
     def parse(self) -> bool | None:
-        result = self.or_()
+        result = self.and_()
         if self.peek()[0] is not None:
             raise _Unsupported("trailing tokens")
         return result
 
-    def or_(self) -> bool | None:
-        result = self.and_()
-        while self.peek() == ("op", "||"):
-            self.take()
-            result = _or(result, self.and_())
-        return result
-
     def and_(self) -> bool | None:
-        result = self.not_()
+        result = self.or_()
         while self.peek() == ("op", "&&"):
             self.take()
-            result = _and(result, self.not_())
+            result = _and(result, self.or_())
+        return result
+
+    def or_(self) -> bool | None:
+        result = self.not_()
+        while self.peek() == ("op", "||"):
+            self.take()
+            result = _or(result, self.not_())
         return result
 
     def not_(self) -> bool | None:
         if self.peek() == ("op", "!"):
             self.take()
-            return _not(self.not_())
+            following = self.peek()
+            result = _not(self.not_())
+            whole = following[0] == "op" or str(following[1]).endswith(".hasNetclass")  # "(" or another "!", or a function
+            return result if whole else None
         return self.atom_()
 
     def string(self) -> str:
@@ -424,7 +679,7 @@ class _Evaluator:
     def atom_(self) -> bool | None:
         kind, value = self.take()
         if (kind, value) == ("op", "("):
-            result = self.or_()
+            result = self.and_()
             self.expect(")")
             return result
         if kind != "word":
@@ -479,9 +734,11 @@ def evaluate(condition: str | None, a: NetCtx, b: NetCtx) -> bool | None:
     does not know). No condition holds everywhere."""
     if condition is None or not condition.strip():
         return True
+    if "\\" in condition:
+        return None  # an escape this module does not read
     try:
         return _Evaluator(_cond_tokens(condition), a, b).parse()
-    except _Unsupported:
+    except (_Unsupported, RecursionError):
         return None
 
 
@@ -611,8 +868,8 @@ def _managed_rule(node: Any) -> tuple[tuple[str, str], float] | None:
     inner = cons[2]
     if not (isinstance(inner, list) and len(inner) == 2 and atom(inner[0]) == "min"):
         return None
-    mm, bare = _length(inner[1])
-    if mm is None or bare:
+    mm = _length(inner[1:])
+    if mm is None:
         return None
     return (a, b), mm
 

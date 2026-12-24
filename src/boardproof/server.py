@@ -119,8 +119,8 @@ def build_server() -> MCPServer:
         rule_loosening (with a baseline): every clearance or creepage setting that loosened (loosened) or may have
         (unproven) since pinning, with before and after; status none_found holds only for what it compares, and
         its not_compared list says what it does not (e.g. clearance overrides stored in the board file). Not a verdict input,
-        so read it beside a PASS too. "(loosened)" in rule_changes and its notes means the change can loosen;
-        rule_loosening says whether that is proven (loosened) or only possible (unproven).
+        so read it beside a PASS too. In rule_changes, loosened true (note "(loosened)") means proven by the changed values, null (note
+        "(direction unknown: it can loosen)") that a removed, added, moved or re-conditioned rule can loosen or tighten: never read null as harmless.
         FAIL takes precedence over INCOMPLETE. incomplete_reasons say why a verdict is
         INCOMPLETE. notes are informational hints (e.g. the units of one part disagree on DNP):
         they are never reasons and never change the verdict, so a note neither doubts a PASS

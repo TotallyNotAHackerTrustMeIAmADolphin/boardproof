@@ -500,7 +500,9 @@ def test_a_copper_finding_at_warning_is_a_violation(tmp_path: Path, check: str) 
 ])
 def test_a_rule_severity_blocks_by_its_constraint(tmp_path: Path, text: str, kind: str, passes: bool) -> None:
     board = _canned_board(tmp_path)
-    board.with_suffix(".kicad_dru").write_text("(version 1)\n" + text.replace("{kind}", kind) + "\n", encoding="utf-8")
+    limit = {"assertion": '"A.Width > 1mm"', "via_dangling": "(max 1)"}.get(kind, "(min 0.2mm)")  # what KiCad loads (issue 571)
+    text = text.replace("{kind}", kind).replace("(min 0.2mm)", limit)
+    board.with_suffix(".kicad_dru").write_text(f"(version 1)\n{text}\n", encoding="utf-8")
     result = _grade(board)
     assert result["verdict"] == ("PASS" if passes else "INCOMPLETE"), result["incomplete_reasons"]
     assert [entry["set_by"] for entry in result["lowered_checks"]] == ['rule "m"']
@@ -698,3 +700,17 @@ def test_an_answer_without_a_run_does_not_claim_that_nothing_is_lowered(tmp_path
 
     result = verify_board(_canned_board(tmp_path), **NO_SCHEMATIC, drc=broken)
     assert (result["verdict"], result["lowered_checks"]) == ("INCOMPLETE", None)
+
+
+# --- a rules file that boardproof reads only in part (issue 571) ----------------------------------
+
+
+@real_kicad
+@pytest.mark.parametrize(
+    "value, verdict", [("0.1mm", "PASS"), ("0.05mm + 0.05mm", "PASS"), ("100um", "INCOMPLETE"), ("0.1 MM", "INCOMPLETE")]
+)
+def test_the_verdict_follows_kicad_on_a_length_boardproof_does_not_read(tmp_path: Path, value: str, verdict: str) -> None:
+    rule = f'(version 1)\n(rule "t" (condition "A.NetClass == \'nosuch\'") (constraint clearance (min {value})))\n'
+    result = _gate(_board(tmp_path, "verify_pass_base", dru=rule))
+    assert result["verdict"] == verdict, result["incomplete_reasons"]
+    assert any("KiCad ignores the whole .kicad_dru" in r for r in result["incomplete_reasons"]) is (verdict == "INCOMPLETE")

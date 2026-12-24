@@ -1236,8 +1236,8 @@ def build(mcp: MCPServer) -> list[str]:
         clearance rule of the .kicad_dru wins and REPLACES the net class clearance and the board minimum (in either direction); with
         no matching rule the largest of the two net classes' clearances and the board minimum applies. Use it after
         propose_board_rules / confirm_board_rules with pair_clearances, and for any board with a hand-written .kicad_dru: KiCad drops
-        EVERY rule of a rules file that has one defect (a length without a unit, an unknown constraint or condition function, an
-        unbalanced parenthesis, no (version 1)), silently, with exit code 0, so a rule that never reports a violation proves nothing.
+        EVERY rule of a rules file that has one defect (a length without a unit or in um or MM, an unknown constraint or condition
+        function, an unbalanced parenthesis, no (version 1)), silently, with exit code 0, so a rule that never reports a violation proves nothing.
         check_loading (default true) runs one kicad-cli DRC on a scratch copy with two probe rules at the end of the file and reports
         rules_file_loaded_by_kicad true, false or null (the board has no track, via or hole the probe can fire on); when the file is
         not loaded (or has defects this tool can see) the matrix shows what applies WITHOUT the file and status is partial.
@@ -1246,7 +1246,7 @@ def build(mcp: MCPServer) -> list[str]:
         class_pairs (one row per pair of effective net classes with clearance_mm, source rule | netclass | board_minimum, the rule
         name and how many net pairs it covers; no pair is left out), net_pairs (every pair {a, b, a_class, b_class, clearance_mm, source, rule,
         checked, severity}; total, offset, returned, all_listed and next_offset: page with offset and limit up to 2000), classes with
-        their nets, and notes. A rule whose condition this tool cannot evaluate (an item type, a layer, a wildcard) is never guessed:
+        their nets, and notes. A rule whose condition this tool cannot evaluate (an item type, a layer, a wildcard), or whose clearance it does not read (an expression, value_not_read), is never guessed:
         it is listed as may_be_overridden_by on every pair it could touch and the status is partial. checked false means a matching
         rule has severity ignore: KiCad does not report that pair at all. Only copper-to-copper clearance of two different nets is
         covered; this is not a verdict on the board (verify_board is).
@@ -2061,14 +2061,18 @@ def build(mcp: MCPServer) -> list[str]:
         detail: bool = False,
         baseline_path: str | None = None,
     ) -> dict:
-        """Read-only: list every change between two states of a .kicad_dru custom rules file, rule by rule, and flag each change that can loosen a rule.
+        """Read-only: list every change between two states of a .kicad_dru custom rules file, rule by rule, and say of each whether it loosened, did not, or cannot be told.
 
         dru_path is the new state. The old state is other_dru_path, or dru_path at git_revision (read with git show; the
         file must lie inside its git repository). Each change has rule, constraint, change, old and new (min_mm, opt_mm,
-        max_mm) and loosened. Loosened (fail closed): a lower or dropped min, a higher or dropped max, a removed or added rule
-        or constraint, a changed condition, layer or severity, a changed rule order (the last matching rule wins) and any
-        change the reader does not model (rule_text_changed). Not loosened: a raised min, a lowered max, a newly set min or
-        max, an opt change. The (version N) line is not compared. summary counts first; loosened_rules names every rule with a loosened change; changes lists
+        max_mm) and loosened. true: proven by the changed values (a lower min, a higher max where DRC checks one, a lower severity). false: proven not
+        to loosen (a raised min, a lowered max, a raised severity, an opt change). null: the direction is not known, so it can
+        have loosened: a removed or added rule or constraint, a changed condition, layer or rule order (a rule replaces the net
+        class clearance and the last matching rule wins, so each can go either way), a min or max dropped or newly set, a change
+        the reader does not model (rule_text_changed), a severity set where none was, a value of a rule ignored before and after, any change of a rule that also changed in such or an
+        opposite way, a rule name used twice, and every change while a state is not fully read.
+        The (version N) line is not compared. summary counts first (loosened, direction_unknown); loosened_rules and
+        direction_unknown_rules name the rules; changes lists
         loosened first, at most 50 unless detail=true. Status: findings, none_found (both states read in full, no change),
         incomplete (a state was not fully read or git failed: never none_found), error with a reason (bad path, both or
         none or several old states given, a revision that is not a plain name, a file outside the repository). Not a DRC run
@@ -2078,9 +2082,8 @@ def build(mcp: MCPServer) -> list[str]:
         in the .kicad_dru (which may have been removed; without the .kicad_pcb beside the path: not_compared) and in the .kicad_pro:
         board clearance minimums, netclass clearances, netclass assignments and patterns, component class
         settings, tuning profiles, the design settings version, rule severities and DRC exclusions, each with before, after and assessment: loosened, or unproven (possibly loosened). All nets: mains or
-        isolation nets are not identified. loosened here means proven from the values; a removal, or a rules file not read with
-        certainty, is unproven, where the other two modes' loosened flag (and verify_board's "(loosened)" notes) means only
-        that the change can loosen. Status then: loosened, unproven, none_found or not_compared (baseline or
+        isolation nets are not identified. loosened means proven from the values; a removal, or a rules file not read with
+        certainty, is unproven (null in the other two modes). Status then: loosened, unproven, none_found or not_compared (baseline or
         current files unusable; never none_found). not_compared lists what is outside the comparison (e.g. pad, footprint
         and zone clearance overrides in the board file, net renames).
         """

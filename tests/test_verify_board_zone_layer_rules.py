@@ -21,7 +21,7 @@ JETSON_RULE = """(version 1)
 \t(constraint clearance (min 1mm))
 )
 (rule "plain"
-\t(condition "B.isOnLayer('F.Cu') && A.NetClass == 'x'")
+\t(condition "B.existsOnLayer('F.Cu') && A.NetClass == 'x'")
 \t(constraint clearance (min 1mm))
 )
 """

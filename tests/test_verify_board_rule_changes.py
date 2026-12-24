@@ -85,3 +85,33 @@ def test_the_mismatch_list_and_notes_are_capped(tmp_path: Path) -> None:
     assert changes["summary"]["changes"] == 120 and changes["summary"]["loosened"] == 120
     assert sum("rules file change since pinning" in n for n in result["notes"]) == 50
     assert any("120 changes" in n for n in result["notes"])
+
+
+def test_a_removed_rule_is_named_with_an_unknown_direction(tmp_path: Path) -> None:
+    """Issue 571: a removal is no proven loosening, and its note must not read as harmless either."""
+    board = _write_board_dir(tmp_path)
+    (tmp_path / DRU).write_text(OLD, encoding="utf-8")
+    baseline = snapshot_rules(board, drc=_FakeDrc(_report()))
+    (tmp_path / DRU).write_text(OLD[: OLD.index('(rule "untouched"')], encoding="utf-8")
+
+    result = verify_board(board, parity="required", baseline=baseline, drc=_FakeDrc(_report()))
+
+    assert result["verdict"] == "INCOMPLETE" and result["rule_changes"]["loosened_rules"] == []
+    [note] = [n for n in result["notes"] if "rules file change since pinning" in n]
+    assert "untouched: rule_removed (direction unknown: it can loosen)" in note
+
+
+@pytest.mark.parametrize("side", ["old", "new"])
+def test_a_rule_behind_a_lone_cr_in_a_comment_gets_no_direction(tmp_path: Path, side: str) -> None:
+    """KiCad reads on in the comment and sees no rule; with translated line ends it looked like a loosened one."""
+    board = _write_board_dir(tmp_path)
+    old, new = (f'(version 1)\n# c{chr(13) if side == name else chr(10)}(rule "r" (constraint clearance (min {mm}mm)))\n'
+                for name, mm in (("old", 1), ("new", 0.5)))
+    (tmp_path / DRU).write_bytes(old.encode())
+    baseline = snapshot_rules(board, drc=_FakeDrc(_report()))
+    (tmp_path / DRU).write_bytes(new.encode())
+
+    result = verify_board(board, parity="required", baseline=baseline, drc=_FakeDrc(_report()))
+
+    assert result["rule_changes"]["status"] == "incomplete" and result["rule_changes"]["loosened_rules"] == []
+    assert not any("(loosened)" in note for note in result["notes"])

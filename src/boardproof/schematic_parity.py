@@ -194,7 +194,7 @@ _PAIR_CONSTRAINT = re.compile(r"\(\s*constraint\s+\"?(diff_pair|skew)")
 
 
 def _expressions(rule: Any) -> list[str]:
-    """The condition of a rule and the expressions of its ``assertion`` constraints."""
+    """The condition of a rule, the expressions of its ``assertion`` constraints and the values of the others."""
     from boardproof import dru
 
     found = [] if rule.condition is None else [rule.condition]
@@ -202,6 +202,8 @@ def _expressions(rule: Any) -> list[str]:
         for part in node[2:]:
             if isinstance(part, list) and [dru.atom(x) for x in part[:2]] == ["constraint", "assertion"]:
                 found += [str(x) for x in part[2:]]
+            elif isinstance(part, list) and dru.atom(part[0]) == "constraint":
+                found += [str(x) if isinstance(x, str) else dru.render(x) for item in part[2:] if isinstance(item, list) for x in item[1:]]
     return found
 
 
@@ -212,7 +214,7 @@ def _reads_net_names(rule: Any) -> bool:
 
 
 def _may_read_a_name(expression: str) -> bool:
-    if "${" in expression:
+    if "${" in expression or "\\" in expression:  # an escape can hide a name
         return True
     bare = re.sub(r"'(?:[^'\\]|\\.)*'", " ", expression)
     bare = re.sub(r"\b\d+(?:\.\d+)?\s*(?:mm|mil|in|deg)?\b", " ", bare)
@@ -230,6 +232,7 @@ def rules_tell_apart(renamed: dict[str, Renamed], project: dict, dru_text: str |
     readers: list[str] = []
     if renamed and dru_text is not None:
         rules, _version, problems = dru.parse(dru_text)
+        problems = [p for p in problems if type(p) is not dru.Unread]  # its text is searched for names below
         readers = [f"custom rule {r.name!r}" for r in rules if _reads_net_names(r)]
         if problems:
             readers.append(f"the rules file could not be fully read ({'; '.join(problems)})")
