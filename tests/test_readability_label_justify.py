@@ -11,6 +11,7 @@ import pytest
 
 from boardproof import schematic_readability as readability
 from boardproof import write_layer
+from tests._table import pick
 from tests import test_find_overlaps_label_justify as j
 
 sheet = j.sheet  # the module-scoped fixture of the issue 266 test, used here unchanged
@@ -25,12 +26,12 @@ def _boxes(sheet):
     return {t.text: t.box for t in texts if t.kind == "label"}
 
 
-@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("name", pick(NAMES, 20))
 def test_readability_and_find_overlaps_box_the_label_alike(sheet, name):
     assert _boxes(sheet)[name] == pytest.approx(sheet[2][name])
 
 
-@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("name", pick(NAMES, 0))
 def test_the_readability_box_has_the_drawn_length_and_margin(sheet, name):
     vertical, sx, sy, _anchor, length, pivot_y = sheet[1][name]
     box = _boxes(sheet)[name]

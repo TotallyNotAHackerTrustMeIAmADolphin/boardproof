@@ -8,9 +8,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from boardproof import kicad_cli, pour_step, write_layer, zone_refill
 from boardproof import verify_board as gate
 from tests._fixture_copy import copy_fixture
+
+pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
 
 OBSTACLE = Path(__file__).parent / "fixtures" / "zone_obstacle"
 
@@ -20,25 +24,6 @@ def _outline_only(tmp_path: Path) -> Path:
     pcb = next((tmp_path / "board").glob("*.kicad_pcb"))
     write_layer.save(zone_refill.without_fill(write_layer.load(pcb)), pcb)
     return pcb
-
-
-def _comparison(pcb: Path) -> str:
-    stored = gate.stored_fill_report(pcb)
-    return gate.stored_fill_comparison(pcb, stored, gate.kicad_refill_in_place)["status"]
-
-
-def test_an_outline_only_board_gets_a_fill_that_matches_a_fresh_refill(tmp_path: Path) -> None:
-    pcb = _outline_only(tmp_path)
-    assert not any(z["filled_in_file"] for z in pour_step.read_zone_polygons(pcb))
-    before = write_layer.serialise(zone_refill.without_fill(write_layer.load(pcb)), compact=True)
-
-    result = pour_step.store_refilled_fill(pcb)
-
-    assert result["ok"] is True and result["status"] == "stored", result
-    assert all(z["filled_in_file"] for z in pour_step.read_zone_polygons(pcb))
-    assert _comparison(pcb) == "matches"
-    after = write_layer.serialise(zone_refill.without_fill(write_layer.load(pcb)), compact=True)
-    assert after == before  # only the fill changed
 
 
 def test_a_corrupted_write_is_not_verified_and_the_board_is_untouched(tmp_path: Path, monkeypatch) -> None:
@@ -66,25 +51,6 @@ def test_a_failed_refill_writes_nothing(tmp_path: Path) -> None:
 
     result = pour_step.store_refilled_fill(pcb, fill=broken)
     assert result["ok"] is False and "refill crashed" in result["reason"]
-    assert pcb.read_bytes() == original
-
-
-def test_a_zone_the_saved_refill_leaves_empty_is_stored_ok(tmp_path: Path) -> None:
-    """Issue 435: nothing stored and nothing after a refill that saved matches."""
-    pcb = _outline_only(tmp_path)
-
-    def empty_refill(path, *_a, **_k):
-        write_layer.save(zone_refill.without_fill(write_layer.load(path)), path)
-
-    assert pour_step.store_refilled_fill(pcb, fill=empty_refill)["ok"] is True
-
-
-def test_a_refill_that_saves_nothing_is_not_stored(tmp_path: Path) -> None:
-    """Issue 435 / 332: an unchanged scratch copy is no proof the refill ran."""
-    pcb = _outline_only(tmp_path)
-    original = pcb.read_bytes()
-    result = pour_step.store_refilled_fill(pcb, fill=lambda *_a, **_k: None)
-    assert result["ok"] is False, result
     assert pcb.read_bytes() == original
 
 

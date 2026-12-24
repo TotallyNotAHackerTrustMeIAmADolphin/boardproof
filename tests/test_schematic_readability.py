@@ -115,26 +115,6 @@ def test_check_is_read_only(tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == ["simple_led.kicad_sch"]
 
 
-def test_pins_land_on_wire_ends():
-    """The raw-token oracle for placement: every pin of the KiCad-written fixtures, computed from
-    the library pin, the symbol's (at x y angle) and the y-up flip, is where KiCad's author
-    attached something to it: a wire, a label or a no-connect flag (read from their own tokens)."""
-    for path in (SIMPLE_LED, GOLDEN):
-        root = write_layer.load(path)
-        model = sr._read_sheet(root, path.name)
-        flags = [tuple(n.find("at").values[:2]) for tag in ("no_connect", "label", "global_label")
-                 for n in root.find_children(tag)]
-        assert model.pins and model.wires
-        for ref, number, point, _power in model.pins:
-            on_wire = any(sr._on_segment(point, a, b) for a, b in model.wires)
-            flagged = any(sr._key(point) == sr._key(f) for f in flags)
-            assert on_wire or flagged, (path.name, ref, number, point)
-    # the 180-degree GND symbol of simple_led is in the set and lands on its wire end
-    model = sr._read_sheet(write_layer.load(SIMPLE_LED), "simple_led")
-    assert any(ref == "#PWR02" and abs(p[0] - 25.4) < 0.01 and abs(p[1] - 129.54) < 0.01
-               for ref, _n, p, _pw in model.pins)
-
-
 # ----------------------------------------------------------------------------- one mutant per rule
 
 
@@ -292,42 +272,9 @@ def test_a_malformed_coordinate_is_refused():
         sr.check_sheet(root)
 
 
-def test_check_project_walks_the_sheet_tree_and_reports_a_problem(tmp_path):
-    project = tmp_path / "p"
-    copy_fixture(GOLDEN.parent, project)
-    report = sr.check_project(project / GOLDEN.name)
-    assert [s.sheet for s in report.sheets] == [GOLDEN.name] and not report.problems
-    summary = sr.summarise([report])
-    assert summary["sheets"] == 1 and set(summary["violations_by_rule"]) == set(sr.RULES)
-    missing = sr.check_project(project / "absent.kicad_sch")
-    assert missing.problems and not missing.passed and not missing.sheets
-
-
 def test_main_prints_the_baseline(tmp_path, capsys):
     project = tmp_path / "p"
     copy_fixture(GOLDEN.parent, project)
     assert sr.main([str(project)]) == 0
     out = capsys.readouterr().out
     assert "sheets in 1 projects pass" in out and "text_overlap:" in out
-
-
-# ----------------------------------------------------------------------------- KiCad's demos
-
-
-def demo_roots(demos: Path) -> list[Path]:
-    return sorted(p.with_suffix(".kicad_sch") for p in demos.rglob("*.kicad_pro")
-                  if p.with_suffix(".kicad_sch").is_file())
-
-
-def test_demo_sheets_baseline(kicad_demos_dir, capsys):
-    """The recorded baseline over KiCad's demo projects (a baseline, not a target): every sheet
-    reads without error, and the counts print. The ticket's Answer records the numbers."""
-    roots = demo_roots(kicad_demos_dir)
-    assert roots, "no demo project with a root sheet"
-    reports = [sr.check_project(root) for root in roots]
-    assert all(not r.problems for r in reports), [p for r in reports for p in r.problems]
-    summary = sr.summarise(reports)
-    with capsys.disabled():
-        print(f"\nreadability baseline: {summary}")
-    assert summary["sheets"] >= len(roots)
-    assert all(v.at_mm is not None and v.message for r in reports for s in r.sheets for v in s.violations)

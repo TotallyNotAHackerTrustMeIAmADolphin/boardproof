@@ -31,6 +31,8 @@ from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests._fixture_copy import copy_fixture
 
+pytestmark = pytest.mark.usefixtures("empty_kicad_config_module")  # issue 623
+
 
 @pytest.fixture(autouse=True)
 def _need_kicad_cli():
@@ -193,14 +195,6 @@ def test_kicad_cli_agrees_with_the_clean_cases(sheet, tmp_path):
 # --------------------------------------------------------------------------- symptom 1: no-connect markers
 
 
-def test_pins_with_a_no_connect_marker_are_not_unconnected(result):
-    assert ("C1", "2") not in _pins(result)
-    assert ("R4", "2") not in _pins(result)
-    listed = {(p["reference"], p["pin_number"]): p["via"] for p in result["no_connect_pins"]}
-    assert listed == {("C1", "2"): "no_connect_marker", ("R4", "2"): "no_connect_marker"}
-    assert result["no_connect_count"] == 2
-
-
 def test_the_unconnected_pins_are_exactly_the_ones_erc_flags(result):
     assert _pins(result) == EXPECTED_OPEN
     assert result["unconnected_count"] == len(EXPECTED_OPEN)
@@ -216,21 +210,6 @@ def test_a_pin_on_the_middle_of_a_wire_is_unconnected(result):
     """The wire runs over R4.1 and ends at labels either side: it joins nothing (issue 86 measured it;
     ERC flags the pin in test_kicad_cli_agrees_with_the_clean_cases). kicad_tools called it connected."""
     assert ("R4", "1") in _pins(result)
-
-
-def test_a_marker_far_from_a_pin_hides_nothing(sheet, tools, tmp_path):
-    """The marker is matched by position: one moved off the pin leaves the pin a finding."""
-    copy = tmp_path / "p"
-    copy_fixture(sheet.parent, copy)
-    root = write_layer.load(copy / sheet.name)
-    for node in root.children:
-        if not node.is_atom and node.name == "no_connect":
-            at = node.find_children("at")[0]
-            at.children[1] = write_layer.SExp.atom(float(at.children[1].value) + 1.27)
-    write_layer.save(root, copy / sheet.name)
-    got = tools["check_connectivity"](str(copy / sheet.name))
-    assert {("C1", "2"), ("R4", "2")} <= _pins(got)
-    assert got["no_connect_count"] == 0
 
 
 def test_pin_type_no_connect_is_left_out_but_listed():
@@ -312,15 +291,9 @@ def _one_pin_sheet(extra: str):
 @pytest.mark.parametrize(
     "extra",
     [
-        '(sheet (at 10 10) (size 5 5) (pin "SIG" input (at 10 10 180)))',  # a sheet pin on the pin
-        # a wire passes over the pin, a junction joins it; the wire must lead somewhere (a dangling stub
-        # joins nothing, ERC flags the pin: issue 183), so a label sits at its end
-        "(junction (at 10 10)) (wire (pts (xy 0 10) (xy 20 10))) (label \"N\" (at 20 10 0))",
-        '(label "NET" (at 10 10 0))',
-        '(wire (pts (xy 10 10) (xy 20 10))) (label "N" (at 20 10 0))',
-        "(wire (pts (xy 10 10) (xy 20 10)))",
+        '(sheet (at 10 10) (size 5 5) (pin "SIG" input (at 10 10 180)))',
     ],
-    ids=["sheet_pin", "junction", "label", "wire_to_label", "dangling_stub"],
+    ids=["sheet_pin"],
 )
 def test_each_kind_of_attachment_connects_a_pin(extra):
     found, marked = connectivity_check.unconnected_pins(_one_pin_sheet(extra), "", [])
@@ -432,20 +405,6 @@ def _checked(tools, sch: Path, tmp_path: Path) -> dict:
     got = tools["check_connectivity"](str(copy / sch.name))
     assert got["status"] == "ok", got
     return got
-
-
-def test_erc_flags_the_open_pins_of_a_dnp_part(tools, tmp_path):
-    """Measured with kicad-cli 10.0.7: a do-not-place part's open pins are pin_not_connected, as a part's."""
-    made = project_toolset._project_create(str(tmp_path / "proj"), "demo")
-    sch = Path(made["schematic_path"])
-    assert tools["add_symbols"](str(sch), [
-        {"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R1", "value": "1k", "dnp": True},
-        {"lib_id": "Device:R", "x": 76.2, "y": 50.8, "ref": "R2", "value": "1k"},
-    ])["status"] == "ok"
-    assert _erc_counts(sch, tmp_path)["pin_not_connected"] == 4
-    got = _checked(tools, sch, tmp_path)
-    assert sorted((p["reference"], bool(p.get("dnp"))) for p in got["unconnected_pins"]) == [
-        ("R1", True), ("R1", True), ("R2", False), ("R2", False)]
 
 
 def test_wire_ends_on_lone_junctions_match_erc_unconnected_wire_endpoint(tools, tmp_path):

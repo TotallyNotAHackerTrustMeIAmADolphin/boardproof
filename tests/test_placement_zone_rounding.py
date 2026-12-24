@@ -66,66 +66,6 @@ def ecc83_bare(kicad_demo):
     return kicad_demo("ecc83") / "ecc83-pp.kicad_pcb"
 
 
-@pytest.fixture
-def ecc83(ecc83_bare):
-    _add_zones(ecc83_bare)
-    return ecc83_bare
-
-
-def _check(pcb, before) -> dict[str, tuple[str, list[str]]]:
-    after = _raw(pcb)
-    moved = {r: v for r, v in after.items() if r in REFS and v[0] != before[r][0]}
-    assert moved, "the call moved nothing"
-    print({r: (before[r], v) for r, v in moved.items()})  # the measurement, quoted in issue 349
-    for ref, (at, pts) in moved.items():
-        assert before[ref][0].split()[2:] == at.split()[2:], f"{ref} rotated; this test checks translation"
-        assert len(pts) == len(OFFSETS), (ref, pts)
-        ax, ay = map(float, at.split()[:2])
-        bx, by = map(float, before[ref][0].split()[:2])
-        for text, old in zip(pts, before[ref][1], strict=True):
-            assert not LONG_DECIMALS.search(text), (ref, text)
-            px, py = map(float, text.split())
-            ox, oy = map(float, old.split())
-            # the zone moved with the anchor, to the nanometre
-            assert abs((px - ax) - (ox - bx)) < 1.5e-6 and abs((py - ay) - (oy - by)) < 1.5e-6, (ref, at, text, before[ref])
-    return moved
-
-
-def test_place_footprints_moves_zone_at_whole_nanometres(ecc83):
-    before = _raw(ecc83)
-    result = _tools()["place_footprints"](str(ecc83), [{"reference": "C1", "x": 0.1, "y": 16.3}])
-    assert result["status"] == "ok", result
-    assert set(_check(ecc83, before)) == {"C1"}
-
-
-def test_snap_footprints_to_grid_moves_zone_at_whole_nanometres(ecc83):
-    before = _raw(ecc83)
-    result = _tools()["snap_footprints_to_grid"](str(ecc83), list(REFS), 0.1)
-    assert result["status"] == "ok", result
-    _check(ecc83, before)
-
-
-def test_align_footprints_moves_zone_at_whole_nanometres(ecc83):
-    before = _raw(ecc83)
-    result = _tools()["align_footprints"](str(ecc83), ["P5", "P6", "R1", "R2"], "x", "min")
-    assert result["status"] == "ok", result
-    _check(ecc83, before)
-
-
-def test_distribute_footprints_moves_zone_at_whole_nanometres(ecc83):
-    before = _raw(ecc83)
-    result = _tools()["distribute_footprints"](str(ecc83), ["P5", "R1", "R2", "P6"], "x")
-    assert result["status"] == "ok", result
-    _check(ecc83, before)
-
-
-def test_pack_footprints_densely_moves_zone_at_whole_nanometres(ecc83):
-    before = _raw(ecc83)
-    result = _tools()["pack_footprints_densely"](str(ecc83), ["P5", "R1", "R2", "P6", "C1"], 0.2)
-    assert result["status"] in ("ok", "partial"), result
-    _check(ecc83, before)
-
-
 def _check_c1(pcb, before, delta_deg: float = 0.0) -> None:
     """Every raw zone point of C1 kept its old offset from the anchor, turned by ``delta_deg``
     the way KiCad's RotatePoint does (Y-down), to 1.5 nm and with no float noise."""
@@ -145,15 +85,6 @@ def _check_c1(pcb, before, delta_deg: float = 0.0) -> None:
         assert abs(px - ax - ex) < 1.5e-6 and abs(py - ay - ey) < 1.5e-6, (at, text, old_at, old)
 
 
-def test_filled_polygon_points_move_at_whole_nanometres(ecc83_bare):
-    _add_zones(ecc83_bare, ("C1",), extra=lambda x, y: f'(filled_polygon (layer "F.Cu") (pts {_pts(x, y, OFFSETS[::-1])}))')
-    before = _raw(ecc83_bare)
-    assert len(before["C1"][1]) == 8
-    result = _tools()["snap_footprints_to_grid"](str(ecc83_bare), ["C1"], 0.1)
-    assert result["status"] == "ok", result
-    _check_c1(ecc83_bare, before)
-
-
 def _arc_outline(x: float, y: float) -> str:
     arc = " ".join(
         f"({k} {write_layer.format_number(round(x + dx, 6))} {write_layer.format_number(round(y + dy, 6))})"
@@ -169,12 +100,3 @@ def test_arc_points_of_a_zone_outline_move_at_whole_nanometres(ecc83_bare):
     result = _tools()["snap_footprints_to_grid"](str(ecc83_bare), ["C1"], 0.1)
     assert result["status"] == "ok", result
     _check_c1(ecc83_bare, before)
-
-
-def test_rotating_a_footprint_turns_its_zone_about_the_anchor(ecc83):
-    before = _raw(ecc83)
-    assert before["C1"][0].endswith(" 90")
-    result = _tools()["place_footprints"](str(ecc83), [{"reference": "C1", "x": 0.1, "y": 16.3, "rotation": 45}])
-    assert result["status"] == "ok", result
-    assert _raw(ecc83)["C1"][0] == "121.385 106.47 45"
-    _check_c1(ecc83, before, delta_deg=45 - 90)

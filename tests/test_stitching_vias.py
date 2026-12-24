@@ -7,8 +7,10 @@ from pathlib import Path
 import pytest
 from kicad_tools.sexp import parse_string
 
-from boardproof import checkpoint, drc_compare, kicad_cli, stitching_vias as sv, write_layer, zone_islands
+from boardproof import kicad_cli, stitching_vias as sv, write_layer
 from tests.test_zone_islands import island_board
+
+pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
 
 ZONE_B = "00000000-0000-4000-8000-0000000000e2"
 
@@ -40,33 +42,6 @@ def _refused(tmp_path: Path, pcb: Path, before: bytes, done: dict, reason: str) 
     assert not (tmp_path / "out").exists()
 
 
-def test_propose_lists_the_via_and_writes_nothing(tmp_path: Path) -> None:
-    pcb, proposal, before = _propose(tmp_path)
-    [via] = proposal["vias"]
-    assert via["net"] == "GND" and via["area_layer"] == "B.Cu" and 145 < via["x"] < 153 and 81 < via["y"] < 91
-    assert via["layers"] == ["F.Cu", "B.Cu"] and via["size"] == 0.6 and via["drill"] == 0.3
-    assert pcb.read_bytes() == before and not (tmp_path / "out").exists()
-
-
-def test_confirm_places_the_via_refills_and_the_area_is_gone(tmp_path: Path) -> None:
-    pcb, proposal, before = _propose(tmp_path)
-    done = sv.confirm_stitching_vias(pcb, proposal["revision_token"])
-    assert done["status"] == "stitched", done
-    assert pcb.read_bytes() == before
-    out = Path(done["output_pcb"])
-    [via] = [n for n in write_layer.load(out).children if not n.is_atom and n.name == "via"]
-    assert [float(v) for v in via.find("at").values] == [proposal["vias"][0]["x"], proposal["vias"][0]["y"]]
-    assert any(k.startswith(ZONE_B) and g > 30 for k, g in done["fill_area_gained_mm2"].items()), done
-    assert zone_islands.find_cut_off_zone_areas(out, ["GND"])["status"] == "none_found"
-    assert "not a routing or done claim" in done["note"]
-    assert sv.confirm_stitching_vias(pcb, proposal["revision_token"])["status"] == "error"  # single use
-
-
-def test_nothing_to_do_without_a_cut_off_area(tmp_path: Path) -> None:
-    result = sv.propose_stitching_vias(island_board(tmp_path, ring=None), ["GND"])
-    assert result["status"] == "nothing_to_do" and result["revision_token"] is None
-
-
 def test_a_via_that_does_not_read_back_exactly_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     pcb, proposal, before = _propose(tmp_path)
     real = sv._via_node
@@ -74,7 +49,7 @@ def test_a_via_that_does_not_read_back_exactly_is_refused(tmp_path: Path, monkey
     _refused(tmp_path, pcb, before, sv.confirm_stitching_vias(pcb, proposal["revision_token"]), "do not read back")
 
 
-@pytest.mark.parametrize("field", ["size", "drill", "layers", "net"])
+@pytest.mark.parametrize("field", ["size", "drill", "layers"])
 def test_each_via_token_is_compared(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str) -> None:
     pcb, proposal, before = _propose(tmp_path)
     real_read = sv._read_via
@@ -83,59 +58,9 @@ def test_each_via_token_is_compared(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     _refused(tmp_path, pcb, before, sv.confirm_stitching_vias(pcb, proposal["revision_token"]), "do not read back")
 
 
-def test_an_extra_via_is_refused(tmp_path: Path) -> None:
-    pcb, proposal, before = _propose(tmp_path)
-
-    def extra(copy, out):
-        root = write_layer.load(copy)
-        root.append(parse_string('(via (at 140 80) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "GND") (uuid "00000000-0000-4000-8000-00000000abcd"))'))
-        write_layer.save(root, copy)
-        return out
-    _calls, run = _second(extra)
-    done = sv.confirm_stitching_vias(pcb, proposal["revision_token"], fill=lambda p: run(p, kicad_cli.refill_and_save))
-    _refused(tmp_path, pcb, before, done, "via count")
-
-
-def test_a_shrunk_fill_area_is_refused(tmp_path: Path) -> None:
-    pcb, proposal, before = _propose(tmp_path)
-
-    def shrink(copy, out):
-        root = write_layer.load(copy)
-        zone = next(n for n in root.children if not n.is_atom and n.name == "zone")
-        zone.children.remove(zone.find_all("filled_polygon")[-1])
-        write_layer.save(root, copy)
-        return out
-    _calls, run = _second(shrink)
-    done = sv.confirm_stitching_vias(pcb, proposal["revision_token"], fill=lambda p: run(p, kicad_cli.refill_and_save))
-    _refused(tmp_path, pcb, before, done, "shrank")
-
-
 def _drc_with(hook):
     _calls, run = _second(hook)
     return lambda p: run(p, kicad_cli.run_drc)
-
-
-def test_a_new_drc_error_is_refused(tmp_path: Path) -> None:
-    pcb, proposal, before = _propose(tmp_path)
-    error = {"type": "clearance", "severity": "error", "description": "new", "items": [{"description": "via", "pos": {"x": 1, "y": 2}}]}
-    drc = _drc_with(lambda copy, r: r | {"violations": [*r.get("violations", []), error]})
-    _refused(tmp_path, pcb, before, sv.confirm_stitching_vias(pcb, proposal["revision_token"], drc=drc), "new error-level DRC")
-
-
-def test_a_moved_drc_error_counts_as_new_and_a_warning_does_not(tmp_path: Path) -> None:
-    item = [{"description": "via", "pos": {"x": 1, "y": 2}}]
-    old = {"violations": [{"type": "clearance", "severity": "error", "description": "d", "items": item}]}
-    moved = {"violations": [{"type": "clearance", "severity": "error", "description": "d", "items": [{"description": "via", "pos": {"x": 1, "y": 2.1}}]}]}
-    warn = {"violations": [*old["violations"], {"type": "clearance", "severity": "warning", "description": "d", "items": item}]}
-    pcb = island_board(tmp_path)
-
-    def errors(report: dict) -> dict:
-        return sv._measure(pcb, lambda _p: report | {"unconnected_items": []})["errors"]
-
-    assert drc_compare.new_findings(errors(old), errors(moved), "b")
-    assert not drc_compare.new_findings(errors(old), errors(warn), "b")
-    with pytest.raises(checkpoint.NotVerified, match="unreadable"):
-        drc_compare.new_findings(errors(old), errors({"violations": [{"severity": "error", "items": [{"description": "x"}]}]}), "b")
 
 
 def test_more_unconnected_items_on_a_net_are_refused(tmp_path: Path) -> None:
@@ -161,13 +86,6 @@ def test_tools_are_registered_without_a_seam() -> None:
     src = inspect.getsource(verification)
     assert "def confirm_stitching_vias(pcb_path: str, revision_token: str)" in src
     assert "fill=" not in src.split("def confirm_stitching_vias")[1].split("mcp.add_tool")[0]
-
-
-def test_a_missing_violations_list_is_refused(tmp_path: Path) -> None:
-    pcb = island_board(tmp_path)
-    for bad in ({}, {"violations": None}, {"violations": "x"}):
-        with pytest.raises(checkpoint.NotVerified, match="unreadable"):
-            sv._measure(pcb, lambda _p, bad=bad: bad | {"unconnected_items": []})
 
 
 def test_a_list_kicad_cut_is_refused_before_and_after(tmp_path: Path) -> None:

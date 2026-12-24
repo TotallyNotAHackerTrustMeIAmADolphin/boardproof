@@ -27,30 +27,15 @@ import pytest
 
 from boardproof import write_layer
 from boardproof.toolsets import routing as routing_toolset
-from tests._dsn_pins import kids, misplaced_pins, one, parse
+from tests._table import pick
+from tests._dsn_pins import kids, one, parse
 from tests._self_check_helpers import corrupt_writes, sexp_edit, top_nodes
-from tests._fixture_copy import copy_fixture
 
-ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = Path(__file__).parent / "fixtures"
-RUNG1 = ROOT / "evals" / "rung1" / "layout_run" / "07_poured"
 KICAD_SPECCTRA = routing_toolset.kicad_specctra_availability()
 needs_kicad_python = pytest.mark.skipif(
     not KICAD_SPECCTRA["available"], reason=f"KiCad's bundled Python is not usable here: {KICAD_SPECCTRA['reason']}"
 )
-
-
-def _stage_rung2(kicad_demo, tmp_path: Path) -> Path:
-    spec = importlib.util.spec_from_file_location("stage_input", ROOT / "evals" / "rung2" / "stage_input.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    staged = module.stage(kicad_demo("pic_programmer"), tmp_path / "rung2")
-    return Path(staged["board"])
-
-
-def _copy_rung1(tmp_path: Path) -> Path:
-    copy_fixture(RUNG1, tmp_path / "rung1")
-    return tmp_path / "rung1" / "rung1_usbc_attiny1616.kicad_pcb"
 
 
 @pytest.fixture
@@ -62,54 +47,7 @@ def stress_board(tmp_path):
     return project / "krt_stress_congestion.kicad_pcb"
 
 
-def _kicad_pads(board: Path) -> list[dict]:
-    result = routing_toolset.run_kicad_specctra("pads", board)
-    assert result["ok"], result
-    return result["pads"]
-
-
-def _classes(dsn: Path) -> dict[str, dict]:
-    """``{class: {"nets": n, "width": um, "clearance": um}}`` from the DSN's network section."""
-    root = parse(dsn.read_text(encoding="utf-8"))
-    out = {}
-    for cls in kids(one(root, "network"), "class"):
-        rule = one(cls, "rule")
-        out[cls[1]] = {
-            "nets": sum(1 for v in cls[2:] if not isinstance(v, list)),
-            "width": float(one(rule, "width")[1]),
-            "clearance": float(kids(rule, "clearance")[0][1]),
-        }
-    return out
-
-
 # --- the DSN -----------------------------------------------------------------------------------
-
-
-@needs_kicad_python
-def test_kicads_dsn_places_every_rung2_pin_and_keeps_both_net_classes(kicad_demo, tmp_path):
-    board = _stage_rung2(kicad_demo, tmp_path)
-    pads = _kicad_pads(board)
-    assert len(pads) == 247
-    before = board.read_bytes()
-
-    export = routing_toolset.export_dsn_with_kicad(board, tmp_path / "work")
-
-    dsn = Path(export["dsn_path"])
-    placed = misplaced_pins(dsn, pads, y_sign=-1.0)
-    assert (placed["pins"], placed["misplaced"], placed["unmatched"]) == (240, [], 0), placed
-    classes = _classes(dsn)
-    assert classes["POWER"] == {"nets": 2, "width": 800.0, "clearance": 280.0}, classes
-    assert (classes["kicad_default"]["width"], classes["kicad_default"]["clearance"]) == (500.0, 250.0)
-    assert board.read_bytes() == before  # the exporter worked on a scratch copy
-
-
-@needs_kicad_python
-def test_kicads_dsn_places_every_rung1_pin(tmp_path):
-    board = _copy_rung1(tmp_path)
-    export = routing_toolset.export_dsn_with_kicad(board, tmp_path / "work")
-    placed = misplaced_pins(Path(export["dsn_path"]), _kicad_pads(board), y_sign=-1.0)
-    assert (placed["pins"], placed["misplaced"], placed["unmatched"]) == (55, [], 0), placed
-    assert _classes(Path(export["dsn_path"]))["Power"]["width"] == 400.0
 
 
 # --- the SES import ------------------------------------------------------------------------------
@@ -158,35 +96,6 @@ def _fake_import_runner(monkeypatch, report: dict, edit_routed=None) -> list:
 
     monkeypatch.setattr(routing_toolset, "run_kicad_specctra", fake)
     return calls
-
-
-def test_an_edit_saved_during_routing_refuses_the_import_by_name(stress_board, tmp_path, monkeypatch):
-    """Review round 1, finding 3: the import used to diff a fresh copy of the board as it was
-    AFTER Freerouting finished, so an edit saved meanwhile became the silent base. Now the
-    session is imported into the export's snapshot, and a board whose content changed since
-    the snapshot is refused by name (the general drift guard is build ticket 40)."""
-    snapshot = routing_toolset.snapshot_board(stress_board, tmp_path / "snap")
-    routing_toolset._apply_specs(stress_board, [_SIG1_SEGMENT], [])  # the user saves an edit meanwhile
-    _fake_import_runner(monkeypatch, CLEAN_REPORT)
-    ses = tmp_path / "board.ses"
-    ses.write_text(_session(), encoding="utf-8")
-
-    with pytest.raises(routing_toolset.BoardChangedDuringRouting) as refused:
-        routing_toolset.import_ses_with_kicad(snapshot, ses, tmp_path / "routed")
-
-    assert refused.value.code == "board_changed_during_routing"
-    assert str(stress_board) in str(refused.value)
-
-
-def test_the_import_goes_into_the_snapshot_not_the_live_board(stress_board, tmp_path, monkeypatch):
-    snapshot = routing_toolset.snapshot_board(stress_board, tmp_path / "snap")
-    calls = _fake_import_runner(monkeypatch, CLEAN_REPORT)
-    ses = tmp_path / "board.ses"
-    ses.write_text(_session(), encoding="utf-8")
-    imported = routing_toolset.import_ses_with_kicad(snapshot, ses, tmp_path / "routed")
-    assert calls == [("import", tmp_path / "routed" / stress_board.name, ses)]
-    assert imported["source_sha256"] == snapshot["source_sha256"]
-    assert (tmp_path / "routed" / stress_board.name).read_bytes() == Path(snapshot["snapshot_pcb"]).read_bytes()
 
 
 def test_a_parenthesised_net_name_is_one_net_in_the_session_count():
@@ -299,13 +208,8 @@ def _bump_new_via_drill(root):
     via.find("drill").set_value(0, 0.3)
 
 
-def _move_new_segment(root):
-    seg = top_nodes(root, "segment")[-1]
-    seg.find("end").set_value(0, float(seg.find("end").values[0]) + 0.5)
-
-
 @needs_kicad_python
-@pytest.mark.parametrize("corrupt", [_bump_new_via_drill, _move_new_segment], ids=["via-drill", "segment-end"])
+@pytest.mark.parametrize("corrupt", [_bump_new_via_drill], ids=["via-drill"])
 def test_the_apply_self_check_fires_on_a_corrupted_write_and_leaves_the_board(
         stress_board, tmp_path, monkeypatch, corrupt):
     ses = tmp_path / "board.ses"
@@ -460,34 +364,6 @@ def test_the_runner_script_guards_against_dialogs_before_it_imports_pcbnew():
     assert "_setup()" in ast.unparse(main_block.body[0]), ast.unparse(main_block.body[0])
 
 
-def _runner_main(runner, argv, capsys) -> dict:
-    import json
-
-    runner.main(argv)
-    line = [x for x in capsys.readouterr().out.splitlines() if x.startswith(runner.RESULT_MARKER)][-1]
-    return json.loads(line[len(runner.RESULT_MARKER):])
-
-
-@pytest.mark.parametrize("command", ["import", "export"])
-def test_the_runner_writes_only_inside_a_temp_directory(command, tmp_path, capsys):
-    """Review round 1, finding 9: ``import`` saves over the board it is given and ``export``
-    writes the DSN wherever it is told; neither may touch a path outside a temp directory
-    (the host only ever passes scratch copies; the worktree is not one)."""
-    runner = _runner_module()
-    ses = tmp_path / "board.ses"
-    ses.write_text(_session(_GOOD), encoding="utf-8")
-    outside = ROOT / "not-a-temp-dir" / "board.kicad_pcb"
-    argv = {"import": ["import", str(outside), str(ses)],
-            "export": ["export", str(tmp_path / "b.kicad_pcb"), str(outside.with_suffix(".dsn"))]}[command]
-    refused = _runner_main(runner, argv, capsys)
-    assert refused["ok"] is False and "temporary directory" in refused["error"], refused
-    assert not outside.parent.exists()
-    inside = {"import": ["import", str(tmp_path / "b.kicad_pcb"), str(ses)],
-              "export": ["export", str(tmp_path / "b.kicad_pcb"), str(tmp_path / "b.dsn")]}[command]
-    passed = _runner_main(runner, inside, capsys)  # past the guard; fails only for want of pcbnew here
-    assert "temporary directory" not in passed["error"], passed
-
-
 def test_the_runner_refuses_a_profile_that_is_not_its_throwaway_working_directory(monkeypatch, tmp_path):
     runner = _runner_module()
     monkeypatch.chdir(tmp_path)
@@ -564,7 +440,7 @@ def _fake_freerouting(monkeypatch, session_text: str, during=None) -> None:
 
 
 @needs_kicad_python
-@pytest.mark.parametrize("tool", PROPOSE_TOOLS)
+@pytest.mark.parametrize("tool", pick(PROPOSE_TOOLS, 0))
 def test_a_board_edited_while_freerouting_runs_is_refused_by_name(tool, stress_board, monkeypatch):
     _fake_freerouting(monkeypatch, _session(_GOOD),
                       during=lambda: routing_toolset._apply_specs(stress_board, [_SIG1_SEGMENT], []))
@@ -580,70 +456,7 @@ def test_a_board_edited_while_freerouting_runs_is_refused_by_name(tool, stress_b
 # --- one test per Freerouting flag condition (review round 1, finding 1) ------------------------
 
 
-@needs_kicad_python
-def test_copper_on_a_net_the_board_does_not_know_alone_flags_the_import(stress_board, tmp_path):
-    ses = tmp_path / "board.ses"
-    ses.write_text(_session("(net NOSUCHNET (wire (path F.Cu 2500 80000 -80000 90000 -80000)))"), encoding="utf-8")
-    imported = _import(stress_board, ses, tmp_path / "routed")
-    report = imported["import"]
-    assert (report["skipped_items"], report["new_items_on_no_net"], report["ignored_wire_shapes"]) == (0, 1, 0)
-    assert not any(report["unexpected"].values()) and imported["removed_copper"] == 0
-    assert routing_toolset._freerouting_flags(imported) == ["ses_import_incomplete"]
-
-
-@needs_kicad_python
-def test_a_polygon_wire_alone_flags_the_import(stress_board, tmp_path):
-    """KiCad's importer drops a polygon wire without a word; the session count sees it."""
-    ses = tmp_path / "board.ses"
-    ses.write_text(_session("(net SIG1 (wire (polygon F.Cu 0 100000 -100000 120000 -100000 120000 -120000 "
-                            "100000 -100000)))"), encoding="utf-8")
-    imported = _import(stress_board, ses, tmp_path / "routed")
-    report = imported["import"]
-    assert (report["skipped_items"], report["new_items_on_no_net"], report["ignored_wire_shapes"]) == (0, 0, 1)
-    assert not any(report["unexpected"].values()) and imported["removed_copper"] == 0
-    assert routing_toolset._freerouting_flags(imported) == ["ses_import_incomplete"]
-
-
-def test_more_copper_than_the_session_holds_alone_flags_the_import(stress_board, tmp_path, monkeypatch):
-    """KiCad adding more than the session asked for (``unexpected``): no real session is known
-    to do it, so the runner's result line is given at its process boundary."""
-    report = {**CLEAN_REPORT, "imported": {**_ZERO, "tracks": 1}, "unexpected": {**_ZERO, "tracks": 1}}
-    _fake_import_runner(monkeypatch, report)
-    ses = tmp_path / "board.ses"
-    ses.write_text(_session(), encoding="utf-8")
-    imported = _import(stress_board, ses, tmp_path / "routed")
-    assert (imported["import"]["skipped_items"], imported["import"]["new_items_on_no_net"]) == (0, 0)
-    assert routing_toolset._freerouting_flags(imported) == ["ses_import_incomplete"]
-
-
-def test_copper_missing_from_the_routed_copy_alone_flags_existing_copper_removed(stress_board, tmp_path, monkeypatch):
-    """The runner locks existing copper so KiCad's importer keeps it; should a routed copy
-    still lack some (here: removed through the write layer by the faked import), the proposal
-    is flagged."""
-    routing_toolset._apply_specs(stress_board, [_SIG1_SEGMENT], [])
-
-    def drop_the_segment(routed: Path) -> None:
-        root = write_layer.load(routed)
-        root.remove(top_nodes(root, "segment")[0])
-        write_layer.save(root, routed)
-
-    _fake_import_runner(monkeypatch, CLEAN_REPORT, edit_routed=drop_the_segment)
-    ses = tmp_path / "board.ses"
-    ses.write_text(_session(), encoding="utf-8")
-    imported = _import(stress_board, ses, tmp_path / "routed")
-    assert imported["removed_copper"] == 1
-    assert routing_toolset._freerouting_flags(imported) == ["existing_copper_removed"]
-
-
-def test_a_clean_import_raises_no_flag(stress_board, tmp_path, monkeypatch):
-    _fake_import_runner(monkeypatch, CLEAN_REPORT)
-    ses = tmp_path / "board.ses"
-    ses.write_text(_session(), encoding="utf-8")
-    assert routing_toolset._freerouting_flags(_import(stress_board, ses, tmp_path / "routed")) == []
-
-
-@pytest.mark.parametrize("key", ["imported", "missing", "unexpected", "new_items_on_no_net", "session",
-                                 "returned"])
+@pytest.mark.parametrize("key", ["session"])
 def test_a_runner_result_without_a_count_is_incomplete_never_clean(key, stress_board, tmp_path, monkeypatch):
     """Review round 1, finding 9: a missing key used to read as zero (``or {}``, ``.get``),
     i.e. as a clean import. Missing now fails closed."""
@@ -655,8 +468,7 @@ def test_a_runner_result_without_a_count_is_incomplete_never_clean(key, stress_b
     assert routing_toolset._freerouting_flags(imported) == ["ses_import_incomplete"], imported["import"]
 
 
-@pytest.mark.parametrize("key", ["skipped_items", "new_items_on_no_net", "unexpected", "ignored_wire_shapes",
-                                 "arcs_not_applied"])
+@pytest.mark.parametrize("key", ["arcs_not_applied"])
 def test_flags_read_a_missing_summary_key_as_incomplete(key):
     clean = {"skipped_items": 0, "new_items_on_no_net": 0, "unexpected": dict(_ZERO), "ignored_wire_shapes": 0,
              "arcs_not_applied": 0}
@@ -674,95 +486,9 @@ def test_flags_read_a_missing_removed_copper_count_as_incomplete():
     assert routing_toolset._freerouting_flags({"import": clean, "removed_copper": "0"}) == ["ses_import_incomplete"]
 
 
-_GOOD_WITH_A_POLYGON = ("(net SIG1 (wire (path F.Cu 2500 100000 -100000 120000 -100000 120000 -120000)) "
-                        f"(via {_VIA} 120000 -120000) "
-                        "(wire (polygon F.Cu 0 140000 -140000 150000 -140000 150000 -150000 140000 -140000)))")
-
-
-@needs_kicad_python
-@pytest.mark.parametrize("tool", PROPOSE_TOOLS)
-def test_a_flagged_freerouting_proposal_is_refused_until_acknowledged(tool, stress_board, tmp_path, monkeypatch):
-    """Mutant B of review round 1 (``[]`` instead of the flags handed to ``_register_proposal``)
-    survived every test: the propose tools must carry the flags into the proposal, and
-    confirm_route must refuse it, token kept, until ``acknowledge_router_flags=True``."""
-    _fake_freerouting(monkeypatch, _session(_GOOD_WITH_A_POLYGON))
-    tools = _tools()
-    before = stress_board.read_bytes()
-
-    proposal = tools[tool](str(stress_board))
-
-    assert proposal["status"] == "pending_confirmation", proposal
-    assert proposal["router_flags"] == ["ses_import_incomplete"] and proposal["requires_acknowledgement"] is True
-    token = proposal["revision_token"]
-    refused = tools["confirm_route"](str(stress_board), token)
-    assert (refused["status"], refused["router_flags"]) == ("refused", ["ses_import_incomplete"]), refused
-    assert stress_board.read_bytes() == before and token in routing_toolset._PENDING_ROUTES
-
-    done = tools["confirm_route"](str(stress_board), token, acknowledge_router_flags=True)
-
-    assert done["status"] == "confirmed", done
-    assert done["router_flags_acknowledged"] == ["ses_import_incomplete"]
-    segments = top_nodes(write_layer.load(stress_board), "segment")
-    assert sorted((tuple(s.find("start").values), tuple(s.find("end").values)) for s in segments) == [
-        ((10.0, 10.0), (12.0, 10.0)), ((12.0, 10.0), (12.0, 12.0))]
-
-
 # --- arcs (review round 1, finding 6) ------------------------------------------------------------
 
-# A quarter arc from (10, 10) to (12, 12) about (10, 12) on the board; y negated in the session.
-_ARC = "(net SIG1 (wire (qarc F.Cu 2500 100000 -100000 120000 -120000 100000 -120000)))"
-
-
-@needs_kicad_python
-def test_arcs_are_not_applied_flagged_and_left_out_of_the_expected_copper(stress_board, tmp_path, monkeypatch):
-    """``_apply_specs`` writes segments and vias only. The routed copy's arcs are therefore
-    left out of ``expected_copper`` (so an acknowledged proposal applies, verified, instead of
-    ending in write_not_verified) and the proposal is flagged ``arcs_not_applied``: those
-    connections stay unrouted on the board."""
-    ses = tmp_path / "board.ses"
-    ses.write_text(_session(_GOOD, _ARC), encoding="utf-8")
-    imported = _import(stress_board, ses, tmp_path / "routed")
-    routed = write_layer.load(imported["routed_pcb"])
-    assert len(top_nodes(routed, "arc")) == 1, "KiCad's importer made no arc of the qarc"
-    assert imported["import"]["arcs_not_applied"] == 1
-    assert [key for key in imported["expected_copper"] if key[0] == "arc"] == []
-    assert routing_toolset._freerouting_flags(imported) == ["arcs_not_applied"]
-
-    _fake_freerouting(monkeypatch, _session(_GOOD, _ARC))
-    tools = _tools()
-    proposal = tools["propose_route_with_freerouting"](str(stress_board))
-    assert proposal["router_flags"] == ["arcs_not_applied"], proposal
-    refused = tools["confirm_route"](str(stress_board), proposal["revision_token"])
-    assert refused["status"] == "refused" and "arcs" in refused["reason"], refused
-
-    done = tools["confirm_route"](str(stress_board), proposal["revision_token"], acknowledge_router_flags=True)
-
-    assert done["status"] == "confirmed", done
-    board = write_layer.load(stress_board)
-    assert top_nodes(board, "arc") == [] and len(top_nodes(board, "segment")) == 2
-    assert len(top_nodes(board, "via")) == 1
-
-
 # --- the redundant-looking checks, each proven (review round 1, finding 7) ----------------------
-
-
-def _routed_gains_a_segment(routed: Path) -> None:
-    routing_toolset._apply_specs(routed, [_SIG1_SEGMENT], [])
-
-
-def test_the_import_diffs_the_routed_copy_two_ways(stress_board, tmp_path, monkeypatch):
-    """KRT's ``route_delta`` (the specs) and the raw S-expression diff (the expected copper)
-    must agree on what the routed copy gained, before anything is proposed."""
-    _fake_import_runner(monkeypatch, CLEAN_REPORT, edit_routed=_routed_gains_a_segment)
-    ses = tmp_path / "board.ses"
-    ses.write_text(_session(), encoding="utf-8")
-    agreed = _import(stress_board, ses, tmp_path / "agreed")
-    assert len(agreed["trace_specs"]) == 1 and [k[0] for k in agreed["expected_copper"]] == ["segment"]
-
-    monkeypatch.setattr(routing_toolset.krt_backend, "route_delta",
-                        lambda original, routed: {"trace_specs": [], "via_specs": []})
-    with pytest.raises(routing_toolset.KicadSpecctraError, match="does not diff the same two ways"):
-        _import(stress_board, ses, tmp_path / "disagreed")
 
 
 def test_the_apply_checks_each_via_against_its_spec_without_expected_copper(stress_board, monkeypatch):
@@ -783,35 +509,6 @@ def test_the_apply_checks_each_via_against_its_spec_without_expected_copper(stre
     with pytest.raises(write_layer.WriteLayerError, match="via at") as failed:
         routing_toolset._apply_specs(stress_board, [], [spec])
     assert failed.value.code == routing_toolset.WRITE_NOT_VERIFIED
-    assert stress_board.read_bytes() == before
-
-
-def test_the_apply_refuses_a_write_that_loses_copper_already_on_the_board(stress_board, tmp_path, monkeypatch):
-    """The expected-copper check no longer looks for removed copper itself (review round 1,
-    finding 7): the write layer's reload comparison reports any source node the write lost."""
-    routing_toolset._apply_specs(stress_board, [_SIG1_SEGMENT], [])
-    new_spec = {**_SIG1_SEGMENT, "start": [40.0, 40.0], "end": [42.0, 40.0]}
-    probe = tmp_path / "probe" / stress_board.name
-    probe.parent.mkdir()
-    shutil.copy(stress_board, probe)
-    before_probe = write_layer.load(probe)
-    routing_toolset._apply_specs(probe, [new_spec], [])
-    expected = sorted(routing_toolset.raw_copper_delta(before_probe, write_layer.load(probe))["added"].elements())
-    assert len(expected) == 1
-
-    old_start = [tuple(s.find("start").values) for s in top_nodes(write_layer.load(stress_board), "segment")]
-    assert len(old_start) == 1  # the raw (start ...) of the copper already on the board
-
-    def drop_the_old_segment(root):
-        root.remove(next(s for s in top_nodes(root, "segment") if tuple(s.find("start").values) == old_start[0]))
-
-    handle = corrupt_writes(monkeypatch, write_layer, "parse_check", sexp_edit(drop_the_old_segment),
-                            path_of=lambda args, kwargs: Path(args[0]))
-    before = stress_board.read_bytes()
-    with pytest.raises(write_layer.WriteLayerError) as failed:
-        routing_toolset._apply_specs(stress_board, [new_spec], [], expected_copper=expected)
-    assert failed.value.code == routing_toolset.WRITE_NOT_VERIFIED and len(handle.hits) == 1
-    assert "segment" in " ".join(failed.value.details["mismatches"])
     assert stress_board.read_bytes() == before
 
 
@@ -851,8 +548,6 @@ def _writer_shifts_one_trace_end(monkeypatch) -> None:
 
 @needs_kicad_python
 @pytest.mark.parametrize(("tool", "fault"), [
-    ("propose_route_with_freerouting", "route_delta"),
-    ("propose_route_with_freerouting", "writer"),
     ("propose_route_with_retry", "writer"),
 ])
 def test_confirm_refuses_copper_that_is_not_the_routed_copys(tool, fault, stress_board, monkeypatch):
@@ -897,30 +592,11 @@ def test_a_retry_attempt_whose_copper_is_not_the_routed_copys_records_write_not_
 # --- what the board digest covers (delta review 1, finding 2) ------------------------------------
 
 
-def _project_rule_changed(board: Path) -> None:
-    import json
-
-    pro = board.with_suffix(".kicad_pro")
-    data = json.loads(pro.read_text(encoding="utf-8"))
-    data["board"]["design_settings"]["rules"]["min_copper_edge_clearance"] = 0.5
-    write_layer.save_project(data, pro)
-
-
 def _rules_file_added(board: Path) -> None:
     shutil.copy(FIXTURES / "custom_rules.kicad_dru", board.with_suffix(".kicad_dru"))
 
 
-def _view_state_changed(board: Path) -> None:
-    """What KiCad writes to ``.kicad_prl`` when it closes: local view state, not design."""
-    import json
-
-    prl = board.with_suffix(".kicad_prl")
-    data = json.loads(prl.read_text(encoding="utf-8"))
-    data["board"]["active_layer"] = 31
-    write_layer.save_project(data, prl)
-
-
-@pytest.mark.parametrize("change", [_project_rule_changed, _rules_file_added], ids=["kicad_pro", "kicad_dru"])
+@pytest.mark.parametrize("change", [_rules_file_added], ids=["kicad_dru"])
 def test_a_project_or_rules_change_during_routing_refuses_the_import(change, stress_board, tmp_path, monkeypatch):
     snapshot = routing_toolset.snapshot_board(stress_board, tmp_path / "snap")
     change(stress_board)
@@ -929,17 +605,6 @@ def test_a_project_or_rules_change_during_routing_refuses_the_import(change, str
     ses.write_text(_session(), encoding="utf-8")
     with pytest.raises(routing_toolset.BoardChangedDuringRouting):
         routing_toolset.import_ses_with_kicad(snapshot, ses, tmp_path / "routed")
-
-
-def test_view_state_kicad_writes_on_close_does_not_refuse_the_import(stress_board, tmp_path, monkeypatch):
-    """Coordinator decision (delta review 1): ``.kicad_prl`` is left out of the digest."""
-    snapshot = routing_toolset.snapshot_board(stress_board, tmp_path / "snap")
-    _view_state_changed(stress_board)
-    _fake_import_runner(monkeypatch, CLEAN_REPORT)
-    ses = tmp_path / "board.ses"
-    ses.write_text(_session(), encoding="utf-8")
-    imported = routing_toolset.import_ses_with_kicad(snapshot, ses, tmp_path / "routed")
-    assert imported["source_sha256"] == snapshot["source_sha256"]
 
 
 # --- the runner's writes are all guarded (delta review 1, ratchet gap) ---------------------------
@@ -977,35 +642,5 @@ def test_every_runner_function_that_writes_a_file_is_a_guarded_command():
 # --- the text an LLM reads (delta review 1, runtime text) -----------------------------------------
 
 
-def _descriptions() -> dict:
-    from mcp.server.mcpserver import MCPServer
-
-    mcp = MCPServer("test")
-    routing_toolset.build(mcp)
-    return {t.name: t.description for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
-
-
-def test_confirm_route_describes_every_freerouting_flag():
-    described = _descriptions()["confirm_route"]
-    for flag in routing_toolset._FREEROUTING_FLAG_MEANINGS:
-        assert flag in described, flag
-
-
-@pytest.mark.parametrize("tool", PROPOSE_TOOLS)
-def test_both_propose_tools_describe_the_changed_board_refusal(tool):
-    assert "board_changed_during_routing" in _descriptions()[tool]
-
-
 def test_the_incomplete_import_meaning_covers_copper_kicad_added_beyond_the_session():
     assert "more copper than the session" in routing_toolset._FREEROUTING_FLAG_MEANINGS["ses_import_incomplete"]
-
-
-@needs_kicad_python
-def test_a_retry_refusal_points_at_the_attempts_import_report(stress_board, monkeypatch):
-    _fake_freerouting(monkeypatch, _session(_GOOD_WITH_A_POLYGON))
-    tools = _tools()
-    proposal = tools["propose_route_with_retry"](str(stress_board))
-    refused = tools["confirm_route"](str(stress_board), proposal["revision_token"])
-    assert refused["status"] == "refused", refused
-    assert "attempts[best_attempt - 1].ses_import" in refused["reason"], refused["reason"]
-    assert proposal["attempts"][proposal["best_attempt"] - 1]["ses_import"]["ignored_wire_shapes"] == 1

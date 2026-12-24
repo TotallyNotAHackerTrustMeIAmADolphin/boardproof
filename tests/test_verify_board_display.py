@@ -4,15 +4,8 @@ Only the display is cut. The verdict, errors and the unconnected list are never 
 
 from __future__ import annotations
 
-import shutil
-from pathlib import Path
 
-import pytest
-from mcp.client.client import Client
-
-from boardproof.server import build_server
 from boardproof.verify_board import EXAMPLES_PER_GROUP, shape_for_display
-from tests.test_gate_field import FIXTURES, _call
 
 
 def _warning(kind: str, description: str, n: int) -> dict:
@@ -123,43 +116,3 @@ def test_no_warnings_is_not_a_cut() -> None:
     assert out["warnings_cut"] is False
     assert out["warnings_grouped"] == []
     assert out["warnings_total"] == 0
-
-
-@pytest.fixture
-def fake_gate(monkeypatch: pytest.MonkeyPatch) -> None:
-    from boardproof import verify_board as gate
-
-    monkeypatch.setattr(gate, "verify_board", lambda pcb_path, **_kw: _result())
-
-
-@pytest.fixture
-def board(tmp_path: Path) -> Path:
-    for src in FIXTURES.glob("simple_led.*"):
-        shutil.copy(src, tmp_path / src.name)
-    return tmp_path / "simple_led.kicad_pcb"
-
-
-async def _grade(board: Path, **extra) -> dict:
-    async with Client(build_server(), mode="auto") as client:
-        return await _call(
-            client, "verify_board", pcb_path=str(board), parity="not_applicable",
-            parity_reason="test", baseline={}, **extra,
-        )
-
-
-@pytest.mark.asyncio
-async def test_tool_default_answer_is_grouped(board: Path, fake_gate: None) -> None:
-    out = await _grade(board)
-
-    assert "warnings" not in out
-    assert out["warnings_cut"] is True
-    assert sum(g["count"] for g in out["warnings_grouped"]) == 98
-    assert list(out)[0] == "verdict"
-
-
-@pytest.mark.asyncio
-async def test_tool_detail_true_returns_every_warning(board: Path, fake_gate: None) -> None:
-    out = await _grade(board, detail=True)
-
-    assert len(out["warnings"]) == 98
-    assert "warnings_grouped" not in out

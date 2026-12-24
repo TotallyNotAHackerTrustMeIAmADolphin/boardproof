@@ -111,18 +111,3 @@ def test_registers_into_provider_registry():
     from boardproof.sourcing import PROVIDER_REGISTRY
 
     assert any(p.name == "lcsc" for p in PROVIDER_REGISTRY.providers())
-
-
-@pytest.mark.skip(
-    reason=(
-        "Hits the real, live LCSC endpoint -- excluded from the default run per docs/TESTING.md "
-        "(flaky/rate-limited/bot-walled by nature). Remove the skip and run manually to "
-        "re-verify against reality; as of 2026-09-02 this endpoint returns HTTP 500 JSON to "
-        "plain httpx clients (see module docstring) so this test is currently expected to fail "
-        "until a browser-capable fetch path exists."
-    )
-)
-def test_live_lcsc_search_manual():
-    provider = LCSCProvider()
-    results = provider.search("ATtiny1616")
-    assert results

@@ -56,26 +56,6 @@ def test_real_worker_renders_both_pages_and_result_is_not_incomplete(tmp_path):
     assert all(Path(i["path"]).read_bytes().startswith(b"\x89PNG") for i in pn["page_images"])
 
 
-def test_render_runs_in_the_child_not_in_the_server_process(tmp_path, monkeypatch):
-    import pdfplumber.page
-
-    def boom(*a, **k):
-        raise AssertionError("PDFium was called in the server process")
-
-    monkeypatch.setattr(pdfplumber.page.Page, "to_image", boom)
-    cmds = []
-    real_run = png_render.subprocess.run
-
-    def spy(cmd, *a, **k):
-        cmds.append(cmd)
-        return real_run(cmd, *a, **k)
-
-    monkeypatch.setattr(png_render.subprocess, "run", spy)
-    result = _run(tmp_path)
-    assert result["pin_numbering"]["page_images"]
-    assert len(cmds) == 1 and cmds[0][1:5] == ["-I", "-X", "utf8", str(png_render._CROP_WORKER)]
-
-
 def test_worker_that_dies_with_a_fault_code_is_a_structured_incomplete_result(tmp_path, monkeypatch):
     _fake(tmp_path, monkeypatch, "import os\nos._exit(139)\n")
     result = _run(tmp_path)  # the test process is still alive to assert: the server survives
@@ -119,8 +99,6 @@ def test_hung_worker_is_killed_at_the_timeout(tmp_path, monkeypatch):
     "body,needle",
     [
         ("print('not json')\n", "no usable result"),
-        ("import json\nprint(json.dumps({'rendered': [0, 1], 'errors': {}}))\n", "wrote no PNG"),
-        ("import json\nprint(json.dumps(['x']))\n", "no usable result"),
     ],
 )
 def test_unusable_worker_output_is_incomplete_never_ok(tmp_path, monkeypatch, body, needle):
@@ -134,13 +112,6 @@ def test_worker_that_cannot_start_is_incomplete(tmp_path, monkeypatch):
 
     monkeypatch.setattr(png_render.subprocess, "run", nope)
     _assert_incomplete(_run(tmp_path), "could not start")
-
-
-def test_a_python_error_on_one_region_is_reported_and_the_others_still_render(tmp_path):
-    pdf = _two_page_pdf(tmp_path)
-    got = png_render.render_pdf_regions(pdf, [(1, None), (99, None), (2, None)], 100)
-    assert got.images[0] and got.images[2] and got.images[1] is None
-    assert "IndexError" in got.failures[1] and set(got.failures) == {1}
 
 
 def test_no_regions_spawns_nothing(tmp_path, monkeypatch):

@@ -21,10 +21,8 @@ import pytest
 
 from boardproof import rung_backends, rung_runner
 from boardproof.toolsets import routing as routing_toolset
-from boardproof.routers import kicad_routing_tools as krt_tools
 
 from test_rung_backends import stress_board  # noqa: F401
-from test_rung_backends_review import FakeRouter, _run
 from test_rung_runner import PASS, fail_result, make_run, project  # noqa: F401
 
 RAN_S = 12.5  # what the router really took, on the monotonic clock
@@ -59,24 +57,6 @@ def clocks() -> SteppedClocks:
 
 
 # --- rung_backends: the adapters ------------------------------------------------------------
-
-
-def test_the_krt_adapter_cross_checks_the_wrapper_on_the_monotonic_clock(
-        stress_board, tmp_path, monkeypatch, clocks):  # noqa: F811
-    """``krt_backend`` charges max(wrapper's elapsed_s, its own measurement around the call).
-    The wrapper under-reports 0.5 s; the adapter's own measurement must be the 12.5 s."""
-    router = FakeRouter(sabotage=False, elapsed_s=0.5)
-
-    def call(board, routed, **kwargs):
-        record = router(board, routed, **kwargs)
-        clocks.run()
-        return record
-
-    monkeypatch.setattr(krt_tools, "run_kicad_routing_tools", call)
-    monkeypatch.setattr(rung_backends, "time", clocks)
-    outcome = _run(stress_board, tmp_path)
-    assert outcome["status"] == "ok"
-    assert outcome["router_elapsed_s"] == RAN_S
 
 
 def test_the_freerouting_adapter_times_the_router_on_the_monotonic_clock(

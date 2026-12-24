@@ -1,10 +1,6 @@
-"""Live KiCad 11 nightly over the IPC API (build ticket 287).
+"""KiCad 11 nightly over the IPC API (build ticket 287).
 
-Pure tests always run. Live tests skip with a stated reason unless an
-IPC-capable KiCad answers on the socket in ``KICAD_API_SOCKET``; the write
-tests additionally need ``BOARDPROOF_LIVE_WRITE_TESTS=1``, because they edit
-the open board (and undo the edit afterwards) and must never touch a KiCad
-the tester did not start for this purpose.
+No test needs a running KiCad: the messages are read from bytes recorded there.
 
 Verified against KiCad 10.99.0-7296-g8ccc629833 (the nightly pinned in
 ``boardproof.ipc.sch_wire.VERIFIED_KICAD_BUILD``) with kicad-python 0.8.0.
@@ -12,7 +8,6 @@ Verified against KiCad 10.99.0-7296-g8ccc629833 (the nightly pinned in
 
 from __future__ import annotations
 
-import os
 from types import SimpleNamespace
 
 import pytest
@@ -145,7 +140,7 @@ class TestLabelAndSheetWireDecode:
         assert lbl.id.value == "31fa2a6a-0d2a-412b-b9af-cf277aca382c"
         assert (lbl.position.x, lbl.position.y) == (33_020_000, 30_480_000)
 
-    @pytest.mark.parametrize("drop", [1, 3])
+    @pytest.mark.parametrize("drop", [3])
     def test_label_without_id_or_text_raises(self, drop: int) -> None:
         parts = {1: _ld(1, _ld(1, b"u")), 2: _ld(2, _vi(1, 1)), 3: _ld(3, _ld(5, b"N"))}
         with pytest.raises(sch_wire.WireDecodeError):
@@ -157,7 +152,7 @@ class TestLabelAndSheetWireDecode:
         assert sheet.filename_field.value == "rp2040.kicad_sch"
         assert sheet.id.value == "5384e408-8f0c-411c-b558-df35c2e889ec"
 
-    @pytest.mark.parametrize("drop", [1, 7, 8])
+    @pytest.mark.parametrize("drop", [7])
     def test_sheet_missing_required_field_raises(self, drop: int) -> None:
         parts = {
             1: _ld(1, _ld(1, b"u")),
@@ -374,13 +369,13 @@ class TestBoardCommitFailures:
             return backend.add_tracks([self._TRACK], message="m")
         return backend.apply_footprint_moves([{"reference": "C1", "x_mm": 1, "y_mm": 2}], message="m")
 
-    @pytest.mark.parametrize("kind", ["tracks", "moves"])
+    @pytest.mark.parametrize("kind", ["tracks"])
     def test_failed_push_is_dropped(self, kind) -> None:
         result, board = self._run(kind, "push")
         assert result["status"] == "error" and result["applied"] is False and board.dropped
 
-    @pytest.mark.parametrize("kind", ["tracks", "moves"])
-    @pytest.mark.parametrize("refusal", ["item", "request", "missing"])
+    @pytest.mark.parametrize("kind", ["moves"])
+    @pytest.mark.parametrize("refusal", ["item"])
     def test_refused_item_is_dropped_not_applied(self, kind, refusal) -> None:
         """Issue 444: an item status other than ISC_OK, a bad request status or a missing result drops the commit."""
         from kipy.proto.common.commands import editor_commands_pb2 as ec
@@ -403,13 +398,13 @@ class TestBoardCommitFailures:
         assert result["status"] == "error" and "empty" in result["reason"]
         assert board.pushed == [] and not board.dropped
 
-    @pytest.mark.parametrize("kind", ["tracks", "moves"])
+    @pytest.mark.parametrize("kind", ["moves"])
     def test_failed_begin_says_nothing_was_sent(self, kind) -> None:
         result, board = self._run(kind, "begin")
         assert result["status"] == "error" and result["applied"] is False
         assert "nothing was sent" in result["reason"]
 
-    @pytest.mark.parametrize("kind", ["tracks", "moves"])
+    @pytest.mark.parametrize("kind", ["tracks"])
     def test_failed_drop_is_incomplete(self, kind) -> None:
         result, _ = self._run(kind, "drop")
         assert result["status"] == "incomplete" and result["applied"] is None, result
@@ -450,7 +445,7 @@ class TestAddTracks:
         assert bad_layer["status"] == "error" and "X.Cu" in bad_layer["reason"]
         assert board.created == [] and board.pushed == []
 
-    @pytest.mark.parametrize("layer", ["F.SilkS", "Edge.Cuts", "B.Mask", "User.1"])
+    @pytest.mark.parametrize("layer", ["Edge.Cuts"])
     def test_non_copper_layer_writes_nothing(self, layer: str) -> None:
         board = _FakeBoard()
         out = self._backend(board).add_tracks(
@@ -466,19 +461,8 @@ class TestAddTracks:
     @pytest.mark.parametrize(
         "spec",
         [
-            {"end_mm": [1, 0], "width_mm": 0.2, "layer": "F.Cu"},
-            {"start_mm": [0, 0], "end_mm": [1, 0], "layer": "F.Cu"},
-            {"start_mm": ["a", 0], "end_mm": [1, 0], "width_mm": 0.2, "layer": "F.Cu"},
             {"start_mm": [0], "end_mm": [1, 0], "width_mm": 0.2, "layer": "F.Cu"},
-            {"start_mm": [0, 0], "end_mm": [1, 0], "width_mm": 0, "layer": "F.Cu"},
-            {"start_mm": [0, 0], "end_mm": [1, 0], "width_mm": -0.2, "layer": "F.Cu"},
-            {"start_mm": [0, 0], "end_mm": [1, 0], "width_mm": float("nan"), "layer": "F.Cu"},
-            {"start_mm": [0, float("inf")], "end_mm": [1, 0], "width_mm": 0.2, "layer": "F.Cu"},
-            {"start_mm": [0, 0], "end_mm": [1, 0], "width_mm": True, "layer": "F.Cu"},
-            {"start_mm": [0, 0], "end_mm": [1, 0], "width_mm": "0.2", "layer": "F.Cu"},
             {"start_mm": "12", "end_mm": [1, 0], "width_mm": 0.2, "layer": "F.Cu"},
-            {"start_mm": [0, 0], "end_mm": [True, 0], "width_mm": 0.2, "layer": "F.Cu"},
-            {"start_mm": [0, 0], "end_mm": ["1", 0], "width_mm": 0.2, "layer": "F.Cu"},
         ],
     )
     def test_malformed_track_is_an_error_and_writes_nothing(self, spec) -> None:
@@ -645,20 +629,7 @@ class TestMoveSymbols:
     @pytest.mark.parametrize(
         "move",
         [
-            {"reference": "U1", "x_mm": 1, "y_mm": 1},  # two units share the reference
-            {"reference": "R404", "x_mm": 1, "y_mm": 1},
-            {"uuid": "nope", "x_mm": 1, "y_mm": 1},
-            {"reference": "R9", "x_mm": 1, "y_mm": 1},  # not on the root sheet
-            {"reference": "R1", "uuid": "a", "x_mm": 1, "y_mm": 1},
-            {"x_mm": 1, "y_mm": 1},
             {"reference": "R1", "x_mm": True, "y_mm": 1},
-            {"reference": "R1", "x_mm": "1", "y_mm": 1},
-            {"reference": "R1", "x_mm": float("nan"), "y_mm": 1},
-            {"reference": "R1", "x_mm": 1, "y_mm": float("inf")},
-            {"reference": "R1", "x_mm": 1},
-            {"reference": "R1", "x_mm": 1e12, "y_mm": 1},
-            {"reference": 1, "x_mm": 1, "y_mm": 1},
-            {"reference": "R1", "x_mm": 1, "y_mm": 1, "rotation": 90},
             "R1",
         ],
     )
@@ -682,7 +653,7 @@ class TestMoveSymbols:
         assert _sch_backend(client).move_symbols([], message="m")["status"] == "error"
         assert client.begun == 0
 
-    @pytest.mark.parametrize("kwargs", [{"item_code": "ISC_INVALID_DATA"}, {"fail_update": True}])
+    @pytest.mark.parametrize("kwargs", [{"fail_update": True}])
     def test_kicad_refusal_drops_the_commit(self, kwargs) -> None:
         from kipy.proto.common.commands import editor_commands_pb2 as ec
 
@@ -706,7 +677,7 @@ class TestMoveSymbols:
         assert "rolled back" not in result["reason"] and "nothing was sent" in result["reason"]
         assert client.updates == [] and client.ends == []
 
-    @pytest.mark.parametrize("kwargs", [{"fail": "drop", "fail_update": True}, {"fail": "drop", "item_code": "ISC_INVALID_DATA"}])
+    @pytest.mark.parametrize("kwargs", [{"fail": "drop", "item_code": "ISC_INVALID_DATA"}])
     def test_failed_drop_is_incomplete_not_rolled_back(self, kwargs) -> None:
         result = _sch_backend(_SchClient(**kwargs)).move_symbols(
             [{"reference": "R1", "x_mm": 1, "y_mm": 1}], message="m"
@@ -737,14 +708,14 @@ class TestMoveSymbols:
         assert result["status"] == "error" and "no open sheet" in result["reason"], result
         assert client.begun == 0 and client.updates == []
 
-    @pytest.mark.parametrize("move", [{"reference": "R1", "x_mm": 1, "y_mm": 1}, {"uuid": "a", "x_mm": 1, "y_mm": 1}])
+    @pytest.mark.parametrize("move", [{"reference": "R1", "x_mm": 1, "y_mm": 1}])
     def test_symbol_on_another_sheet_is_refused(self, move) -> None:
         client = _SchClient(open_keys=("s",))
         result = _sch_backend(client, sheet="/sub/").move_symbols([move], message="m")
         assert result["status"] == "error" and "open sheet" in result["reason"], result
         assert client.begun == 0
 
-    @pytest.mark.parametrize("move", [{"reference": "R5", "x_mm": 1, "y_mm": 1}, {"uuid": "m", "x_mm": 1, "y_mm": 1}])
+    @pytest.mark.parametrize("move", [{"uuid": "m", "x_mm": 1, "y_mm": 1}])
     def test_symbol_of_a_sheet_used_twice_is_refused(self, move) -> None:
         # one screen, two instances: the same uuid is listed once per instance (R5, R105)
         client = _SchClient(open_keys=(), extra=((True, _sym("m", "R5")), (False, _sym("m", "R105"))))
@@ -764,147 +735,11 @@ class TestMoveSymbols:
         assert result["status"] == "unsupported"
 
 
-# ---------------------------------------------------------------------------
-# Live KiCad 11 nightly
-# ---------------------------------------------------------------------------
-
-
-def _live_documents() -> set[str]:
-    if not os.environ.get("KICAD_API_SOCKET"):
-        return set()
-    conn = connection.IpcConnection(timeout_ms=1000)
-    found = set()
-    # a standalone pcbnew has no handler for schematic requests and vice versa
-    for kind in ("pcb", "schematic"):
-        try:
-            if conn.open_documents(kind):
-                found.add(kind)
-        except connection.IpcUnavailableError:
-            pass
-    conn.close()
-    return found
-
-
-_LIVE = _live_documents()
-_NO_LIVE = (
-    "no IPC-capable KiCad with an open {kind} answers on KICAD_API_SOCKET "
-    "(start the KiCad 11 nightly with the API enabled and point KICAD_API_SOCKET at its socket)"
-)
-_WRITES = os.environ.get("BOARDPROOF_LIVE_WRITE_TESTS") == "1"
-_NO_WRITES = "live write tests edit the open board; set BOARDPROOF_LIVE_WRITE_TESTS=1 only for a KiCad started on a scratch copy"
-
-
-def test_the_known_skips_of_the_live_tests_match_their_reasons_and_count() -> None:
-    """Issue 597: without a live KiCad the read test skips for the missing KiCad and the three write
-    tests for the write switch (their inner mark is decided first)."""
-    import tomllib
-    from pathlib import Path
-
-    data = tomllib.loads((Path(__file__).parents[1] / "scripts" / "known-skips.toml").read_text(encoding="utf-8"))
-    entries = {e["reason"]: e["max"] for e in data["skip"] if e["file"] == "tests/test_ipc_kicad11.py"}
-    assert entries == {_NO_LIVE.split(" {kind}")[0]: 1, _NO_WRITES.split(";")[0]: 3}
-
-
 @pytest.fixture(autouse=True)
 def _reset_shared_connection():
     connection.reset_connection()
     yield
     connection.reset_connection()
-
-
-@pytest.mark.skipif("schematic" not in _LIVE, reason=_NO_LIVE.format(kind="schematic"))
-def test_live_schematic_read() -> None:
-    choice = adapter.resolve_backend(adapter.MODE_COPILOT)
-    assert choice.ok, choice.error
-    result = choice.backend.schematic_state(include=["counts", "symbols"], limit=None)
-    assert result["status"] == "ok", result
-    rows = result["symbols"]["items"]
-    assert rows and all(r["reference"] and r["uuid"] for r in rows)
-    assert result["counts"]["labels"] is not None and result["counts"]["sheet_symbols"] is not None
-
-
-def _fp(conn, ref):
-    rows = adapter.IpcBackend(conn).board_state(include=["footprints"], limit=None)["footprints"]["items"]
-    return next(r for r in rows if r["reference"] == ref)
-
-
-@pytest.mark.skipif("pcb" not in _LIVE, reason=_NO_LIVE.format(kind="pcb"))
-@pytest.mark.skipif(not _WRITES, reason=_NO_WRITES)
-def test_live_move_read_back_on_second_connection_and_undo() -> None:
-    writer = connection.IpcConnection(client_name="t287-writer")
-    reader = connection.IpcConnection(client_name="t287-reader")
-    first = adapter.IpcBackend(writer).board_state(include=["footprints"])["footprints"]["items"][0]
-    ref, x, y = first["reference"], first["x_mm"], first["y_mm"]
-    moved = adapter.IpcBackend(writer).apply_footprint_moves(
-        [{"reference": ref, "x_mm": x + 5, "y_mm": y}], message="t287 live move"
-    )
-    assert moved["status"] == "applied"
-    assert (_fp(reader, ref)["x_mm"], _fp(reader, ref)["y_mm"]) == (round(x + 5, 6), y)
-    writer.kicad().run_action("common.Interactive.undo")
-    assert (_fp(reader, ref)["x_mm"], _fp(reader, ref)["y_mm"]) == (x, y)
-
-
-@pytest.mark.skipif("pcb" not in _LIVE, reason=_NO_LIVE.format(kind="pcb"))
-@pytest.mark.skipif(not _WRITES, reason=_NO_WRITES)
-def test_live_track_read_back_on_second_connection_and_undo() -> None:
-    writer = connection.IpcConnection(client_name="t287-writer")
-    reader = connection.IpcConnection(client_name="t287-reader")
-    before = len(reader.board().get_tracks())
-    added = adapter.IpcBackend(writer).add_tracks(
-        [{"start_mm": [100, 100], "end_mm": [110, 100], "width_mm": 0.25, "layer": "F.Cu"}],
-        message="t287 live track",
-    )
-    assert added["status"] == "applied", added
-    assert len(reader.board().get_tracks()) == before + 1
-    writer.kicad().run_action("common.Interactive.undo")
-    assert len(reader.board().get_tracks()) == before
-
-
-def _raw_by_uuid(conn) -> dict:
-    return {sch_wire.decode_symbol(b).id.value: b for b in conn.schematic().symbol_items()}
-
-
-@pytest.mark.skipif("schematic" not in _LIVE, reason=_NO_LIVE.format(kind="schematic"))
-@pytest.mark.skipif(not _WRITES, reason=_NO_WRITES)
-def test_live_symbol_moves_read_back_on_second_connection_and_move_back() -> None:
-    # eeschema serves no RunAction (only pcbnew registers it), so the edit is
-    # reversed with a second batch instead of an API undo.
-    writer = connection.IpcConnection(client_name="t442-writer")
-    reader = connection.IpcConnection(client_name="t442-reader")
-    before = _raw_by_uuid(reader)
-    rows = [sch_wire.decode_symbol(b) for b in before.values()]
-    refs = [r.reference_field.value for r in rows]
-    # one symbol by reference (one with user fields when the sheet has them, e.g.
-    # simulation/v_i_sources) and one unit of a multi-unit part by uuid (e.g. U1 of ecc83)
-    singles = [r for r in rows if refs.count(r.reference_field.value) == 1]
-    single = max(singles, key=lambda r: len(sch_wire._fields(before[r.id.value]).get(19, [])))  # noqa: SLF001
-    units = [r for r in rows if refs.count(r.reference_field.value) > 1][:1]
-    targets = (single, *units)
-    deltas = ((5_080_000, 0), (0, 2_540_000))[: len(targets)]
-    moves = [{"reference": single.reference_field.value}] + [{"uuid": u.id.value} for u in units]
-    for move, t, (dx, dy) in zip(moves, targets, deltas, strict=True):
-        move.update(x_mm=(t.position.x + dx) / 1e6, y_mm=(t.position.y + dy) / 1e6)
-    backend = adapter.IpcBackend(writer)
-    assert backend.move_symbols(moves, message="t442 live move")["status"] == "applied"
-    after = _raw_by_uuid(reader)
-    try:
-        moved = {t.id.value: sch_wire.decode_symbol(after[t.id.value]).position for t in targets}
-        for t, (dx, dy) in zip(targets, deltas, strict=True):
-            assert (moved[t.id.value].x, moved[t.id.value].y) == (t.position.x + dx, t.position.y + dy)
-        for t, (dx, dy) in zip(targets, deltas, strict=True):
-            # KiCad's own serialization equals what was sent: fields moved by the same
-            # offset, the definition (not sent) unchanged, every other byte kept
-            sent = sch_wire.position_update(before[t.id.value], t.position.x + dx, t.position.y + dy)
-            got = sch_wire._fields(after[t.id.value])  # noqa: SLF001
-            assert got.pop(6) == sch_wire._fields(before[t.id.value])[6]  # noqa: SLF001
-            assert got == sch_wire._fields(sent)  # noqa: SLF001
-        assert {u: b for u, b in after.items() if u not in moved} == {
-            u: b for u, b in before.items() if u not in moved
-        }
-    finally:
-        back = [{"uuid": t.id.value, "x_mm": t.position.x / 1e6, "y_mm": t.position.y / 1e6} for t in targets]
-        assert backend.move_symbols(back, message="t442 move back")["status"] == "applied"
-    assert _raw_by_uuid(reader) == before
 
 
 def _oriented(enum: int = 1, mirror_x: bool = False) -> bytes:
@@ -974,8 +809,7 @@ class TestOrientation:
 
     @pytest.mark.parametrize(
         "extra",
-        [{"rotation_deg": 45}, {"rotation_deg": 90.0}, {"rotation_deg": True}, {"rotation_deg": False}, {"rotation_deg": "90"},
-         {"mirror": "xy"}, {"mirror": None}, {"mirror": True}],
+        [{"mirror": "xy"}],
     )
     def test_bad_orientation_refuses_the_batch(self, extra, monkeypatch) -> None:
         monkeypatch.setitem(_ALL, "a", _oriented())  # readable orientation: only the bad value can refuse

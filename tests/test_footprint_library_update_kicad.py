@@ -4,9 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from boardproof import footprint_library_diff as fld
 from boardproof import footprint_library_update as flu
 from boardproof import write_layer
+
+pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
 
 
 def _damage(board: Path) -> list[str]:

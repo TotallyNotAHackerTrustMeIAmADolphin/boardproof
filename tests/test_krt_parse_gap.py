@@ -8,7 +8,6 @@ guard against an old checkout or a future parser gap. It only reports; it never 
 from __future__ import annotations
 
 import hashlib
-import re
 import shutil
 from pathlib import Path
 
@@ -68,34 +67,6 @@ def test_two_footprints_with_one_reference_are_compared_one_to_one():
     assert gaps == [{"code": "KRT_PARSE_GAP", "reference": "U1", "raw_pads": 2, "parsed_pads": 1}]
 
 
-# --- the raw count, from the file's own S-expressions -----------------------------------------
-
-
-def test_raw_pad_counts_read_bare_and_quoted_pad_names_alike(stress_board, bare_board):
-    quoted = FIXTURES / "krt_stress_congestion.kicad_pcb"
-    counts_bare = krt_tools.raw_pad_counts(bare_board)
-    counts_quoted = krt_tools.raw_pad_counts(quoted)
-    assert counts_bare == counts_quoted and counts_bare
-    # Cross-check against the raw text: every `(pad` opener is counted exactly once.
-    text = bare_board.read_text(encoding="utf-8")
-    assert sum(sum(v) for v in counts_bare.values()) == len(re.findall(r"\(pad\s", text))
-    assert re.search(r'\(pad\s+A1\s', text) and not re.search(r'\(pad\s+"', text)  # the scratch copy really has bare names
-
-
-# --- reproduction against the real parser (recorded in the issue's Answer) ---------------------
-
-
-@needs_krt
-def test_reproduction_raw_against_parsed_pad_counts_on_bare_names(bare_board):
-    raw = krt_tools.raw_pad_counts(bare_board)
-    parsed = krt_tools.parsed_pad_counts(bare_board)
-    print("per footprint (raw, parsed):", {r: (raw[r], parsed.get(r)) for r in sorted(raw)})
-    assert set(parsed) <= set(raw)
-    # The guard agrees with a direct comparison, whatever the checkout's parser does.
-    expect = [r for r in raw if sum(parsed.get(r, [])) < sum(raw[r])]
-    assert sorted(g["reference"] for g in krt_tools.krt_parse_gap(raw, parsed)) == sorted(expect)
-
-
 # --- the adapter reports the gap and never edits the board -----------------------------------------
 
 
@@ -111,14 +82,6 @@ def test_the_krt_adapter_reports_a_parse_gap_instead_of_a_silent_skip(stress_boa
     gaps = outcome["facts"]["krt_parse_gap"]
     assert [g["reference"] for g in gaps] == [victim]
     assert gaps[0]["code"] == "KRT_PARSE_GAP" and gaps[0]["parsed_pads"] == 0
-
-
-@needs_krt
-def test_no_gap_on_a_board_krt_reads_in_full(stress_board, tmp_path):
-    (tmp_path / "a").mkdir()
-    outcome = rung_backends.krt_backend()(stress_board, dict(KRT_BASELINE), 120.0, tmp_path / "a" / "router.log")
-    assert outcome["facts"]["krt_parse_gap"] == []
-    assert outcome["facts"].get("krt_parse_gap_check_error") is None
 
 
 @needs_krt

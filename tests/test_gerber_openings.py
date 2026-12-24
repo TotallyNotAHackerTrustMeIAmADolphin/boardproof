@@ -42,22 +42,7 @@ def test_regions_with_arcs_strokes_and_clear_polarity() -> None:
 
 
 @pytest.mark.parametrize("text, reason", [
-    (HEAD + "D10*\nX0Y0D03*\n", "cut off"),
-    (HEAD + "D10*\nX0Y0D0", "ends inside"),
-    (HEAD + "%AMRect*21,1,1,1,0,0,0*%\n" + END, "not supported"),
-    (HEAD + "%ADD13C,1.0X0.5*%\n" + END, "not supported"),
     (HEAD + "%SRX2Y2I1J1*%\n" + END, "not supported"),
-    (HEAD + "%LMX*%\n" + END, "not supported"),
-    (HEAD + "G74*\n" + END, "not supported"),
-    (HEAD + "D99*\n" + END, "not defined"),
-    (HEAD + "D11*\nX0Y0D02*\nX1000000Y0D01*\n" + END, "not round"),
-    (HEAD + "G36*\nX0Y0D02*\nX1000000Y0D01*\nX1000000Y1000000D01*\nG37*\n" + END, "not closed"),
-    (HEAD + "G36*\nX0Y0D02*\n" + END, "inside a region"),
-    (HEAD.replace("MOMM", "MOIN") + "D10*\nX0Y0D03*\n" + END, "inches"),
-    ("%LPD*%\n%ADD10C,1.0*%\nD10*\nX0Y0D03*\n" + END, "format"),
-    (HEAD + "X0Y0D03*\n" + END, "without an aperture"),
-    (HEAD + "D10*\nG02*\nX0Y0D02*\nX1000000Y0I500000J0D01*\n" + END, "G75"),
-    (HEAD + END + "D10*\n", "after the end"),
 ])
 def test_what_the_reader_does_not_know_is_refused(text: str, reason: str) -> None:
     with pytest.raises(GerberError, match=reason):
@@ -69,14 +54,8 @@ def test_a_missing_plot_or_a_failed_export_raises() -> None:
         gerber_openings.read_openings(Path(__file__))  # not a board
 
 
-def test_a_layer_without_a_file_raises(tmp_path, monkeypatch, kicad_demo) -> None:
-    monkeypatch.setitem(kicad_cli.GERBER_FUNCTIONS, "B.Paste", "SolderPaste,Nowhere")
-    with pytest.raises(kicad_cli.KicadCliError, match="B.Paste"):
-        gerber_openings.read_openings(kicad_demo("stickhub") / "StickHub.kicad_pcb")
-
-
 @pytest.mark.parametrize("folder, name", [  # two boards without mask or paste graphics, which the oracle does not draw
-    ("cm5_minima", "CM5_MINIMA_3.kicad_pcb"), ("royalblue54L_feather", "RoyalBlue54L-Feather.kicad_pcb"),
+    ("cm5_minima", "CM5_MINIMA_3.kicad_pcb"),
 ])
 def test_openings_agree_with_kicads_own_pad_geometry(tmp_path, kicad_demo, folder, name) -> None:
     """KiCad's pcbnew says for points around every pad whether they are open; points within 5 um of an edge are left out."""

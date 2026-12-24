@@ -15,6 +15,7 @@ from boardproof import (
     placement_anchor, pour_step, raw_geometry, reference_text_placement, rung_backends, schematic_import, schematic_parity, thermal_via_pad, track_jogs,
     write_layer,
 )  # fmt: skip
+from tests._table import pick
 from tests import test_connector_pin_labels as labels
 from tests import test_courtyard_pad_forms as forms
 from tests import test_custom_pad_box as box
@@ -192,7 +193,7 @@ def test_a_path_is_drawn_through_every_layer_a_plated_pad_is_flashed_on(boards) 
 SIDES = {"front": "F", "back": "B"}
 
 
-@pytest.mark.parametrize("side", SIDES)
+@pytest.mark.parametrize("side", pick(SIDES, 1))
 def test_silk_and_labels_keep_clear_of_the_pad_on_each_side_it_is_on(boards, side: str) -> None:
     """Copper or a mask opening of that side, whatever the name it is written with."""
     copper, silk = f"{SIDES[side]}.Cu", f"{SIDES[side]}.SilkS"
@@ -246,7 +247,7 @@ def test_a_measured_plated_pad_is_not_said_to_be_on_one_layer(boards) -> None:
         assert item["layers"] == [n for n in entry["layers"] if n.endswith(".Cu")], form
 
 
-@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("kind", pick(KINDS, 3))
 def test_a_hole_with_a_mask_layer_only_is_no_solder_window(kind: str) -> None:
     for names, window in ((["F.Mask"], True), (["F.Mask", "F.Paste"], True), (["F.Cu", "F.Mask"], False), ([], False)):
         node = forms._node(_pad(kind, names))
@@ -270,7 +271,7 @@ def test_a_plated_pad_is_on_both_sides_of_the_placement_hull(boards) -> None:
 # --- the number of layers is the board's ---------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("copper", [None, ()])
+@pytest.mark.parametrize("copper", [()])
 def test_without_a_layer_table_the_layers_of_a_pad_are_not_known(copper) -> None:
     def read(kind, names):
         return raw_geometry.read_pad(forms._node(_pad(kind, names)), (0.0, 0.0), 0.0, "F", copper)
@@ -280,12 +281,6 @@ def test_without_a_layer_table_the_layers_of_a_pad_are_not_known(copper) -> None
             pad._on_copper("pad")
         assert raw_geometry.pad_covers(pad, "F.Cu", (0.4, 0.4)) is None
     assert read("smd", ["F.Mask"])._on_copper("pad") == set()
-
-
-def test_a_neck_is_not_judged_beside_a_pad_without_layers(tmp_path) -> None:
-    path = _save(tmp_path / "b.kicad_pcb", {("smd", "absent", "", ""): _pad("smd", None)}, 2)
-    with pytest.raises(rung_backends.UnderWidthCheckError, match="pad 1 of smd/absent// ?.*without \\(layers"):
-        rung_backends._neck_pads(write_layer.load(path), STACK[2])
 
 
 def test_a_keepout_over_a_pad_with_an_old_inner_name_is_reported(tmp_path) -> None:

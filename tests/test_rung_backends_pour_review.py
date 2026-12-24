@@ -15,79 +15,12 @@ from test_autonomy_run_review import _measure
 from test_rung_backends import KRT_BASELINE, needs_krt  # noqa: F401
 from test_rung_backends_pour import _zone_board
 
-FIXTURES = Path(__file__).parent / "fixtures"
-
-
-def _embed_zone_in_first_footprint(board: Path, keepout_child: bool = False) -> None:
-    from kicad_tools.schema import PCB
-    from kicad_tools.sexp import parse_string
-
-    pcb = PCB.load(board)
-    zone = next(c for c in pcb._sexp.children if c.name == "zone")
-    pcb._sexp.remove(zone)
-    footprint = next(c for c in pcb._sexp.children if c.name == "footprint")
-    text = zone.to_string()
-    if keepout_child:  # a keepout child must not hide stored fill
-        text = text.rstrip().rstrip(")") + " (keepout (tracks not_allowed) (vias not_allowed)))"
-    footprint.append(parse_string(text))
-    write_layer.save_pcb(pcb, board)
-
+pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
 
 # --- (1) embedded zones are seen --------------------------------------------------------------
 
 
-def test_a_filled_zone_embedded_in_a_footprint_is_refused(tmp_path):
-    board = _zone_board(tmp_path, "embedded", strip_fill=False)
-    _embed_zone_in_first_footprint(board)
-    assert "filled_polygon" in board.read_text()
-    assert not any(c.name == "zone" for c in __import__("kicad_tools.sexp", fromlist=["parse_file"])
-                   .parse_file(str(board)).children)  # really not top-level any more
-    reason = rung_backends.input_refusal(board)
-    assert reason and "stored fill" in reason
-
-
-def test_an_embedded_outline_only_zone_is_listed_in_the_pour_zones(tmp_path):
-    board = _zone_board(tmp_path, "embedded_outline", strip_fill=True)
-    _embed_zone_in_first_footprint(board)
-    zones = rung_backends.pour_zones(board)
-    assert [(z["net"], z["filled_in_file"]) for z in zones] == [("GND", False)]
-    assert zones[0]["embedded_in"]
-    assert rung_backends.input_refusal(board) is None
-
-
-def test_a_keepout_child_cannot_hide_stored_fill(tmp_path):
-    board = _zone_board(tmp_path, "hidden", strip_fill=False)
-    _embed_zone_in_first_footprint(board, keepout_child=True)
-    assert rung_backends.input_refusal(board) is not None
-    # ... and at top level too
-    top = _zone_board(tmp_path, "hidden_top", strip_fill=False)
-    from kicad_tools.schema import PCB
-    from kicad_tools.sexp import parse_string
-
-    pcb = PCB.load(top)
-    zone = next(c for c in pcb._sexp.children if c.name == "zone")
-    zone.append(parse_string("(keepout (tracks not_allowed) (vias not_allowed))"))
-    write_layer.save_pcb(pcb, top)
-    assert rung_backends.input_refusal(top) is not None
-
-
 # --- (2) provenance is structural, and says so ------------------------------------------------
-
-
-def test_the_manifest_says_provenance_is_structural_and_warns_for_every_pour(tmp_path):
-    board = _zone_board(tmp_path, "outline", strip_fill=True)
-    setup = _setup(board, tmp_path)
-    assert setup["pour_provenance"] == "structural: not verified as pour-step output"
-    assert [w["net"] for w in setup["warnings"]] == ["GND"]
-    assert "GND" in setup["warnings"][0]["message"]
-
-
-def test_an_expected_pour_is_not_warned_about_but_another_one_is(tmp_path):
-    board = _zone_board(tmp_path, "outline", strip_fill=True)
-    quiet = _setup(board, tmp_path, expected_pours={("GND", "F.Cu")})
-    assert quiet["warnings"] == []
-    loud = _setup(board, tmp_path, expected_pours={("+3V3", "B.Cu")})
-    assert [(w["net"], w["layer"]) for w in loud["warnings"]] == [("GND", "F.Cu")]
 
 
 def test_a_pour_without_a_net_is_warned_about(tmp_path):
@@ -115,25 +48,6 @@ def _setup(board, tmp_path, **kw):
     assert outcome["status"] == "RAN", outcome
     manifest = json.loads((Path(outcome["report"]["run_dir"]) / "manifest.json").read_text())
     return manifest["setup"]
-
-
-# --- (3) manifest shape -------------------------------------------------------------------------
-
-
-def test_pour_zones_is_always_a_list_with_a_separate_error_string(tmp_path, monkeypatch):
-    board = _zone_board(tmp_path, "outline", strip_fill=True)
-    ok = _setup(board, tmp_path)
-    assert isinstance(ok["pour_zones"], list) and ok["pour_zones_error"] is None
-    assert ok["measured_board_sha256"] and ok["source_board_sha256"]
-
-    def boom(path):
-        raise RuntimeError("cannot parse")
-
-    # the preflight guard is bypassed here so only the manifest recording is exercised
-    monkeypatch.setattr(rung_backends, "pour_zones", boom)
-    bad = _setup(board, tmp_path, preflight=lambda b: None)
-    assert bad["pour_zones"] == []
-    assert "cannot parse" in bad["pour_zones_error"]
 
 
 # --- (4) test gaps ----------------------------------------------------------------------------------

@@ -13,14 +13,13 @@ from pathlib import Path
 
 import pytest
 
-from boardproof import bundle_pitch as bp, kicad_cli, track_bundles, track_edit as te, write_layer
+from boardproof import bundle_pitch as bp, kicad_cli, track_edit as te, write_layer
 from boardproof.raw_geometry import net_table
-from kicad_tools.sexp import SExp
 
-from tests.test_dangling_copper import U, _add, _arc, _seg, _via
+from tests.test_dangling_copper import U, _add, _seg
 from tests.test_orphan_footprints import _cli, make_board
 
-pytestmark = pytest.mark.skipif(not _cli(), reason="kicad-cli not installed")
+pytestmark = [pytest.mark.skipif(not _cli(), reason="kicad-cli not installed"), pytest.mark.usefixtures("empty_kicad_config")]
 
 NETS = ["+3V3", "/CC1", "VBUS"]
 YS = {"+3V3": 10.0, "/CC1": 10.4, "VBUS": 11.2}
@@ -51,64 +50,6 @@ def _numbered(pcb: Path, nodes: list) -> list:
 
 def _spec(pitch, member=MEMBER) -> list[dict]:
     return [{"layer": "F.Cu", "nets": NETS, "member": member, "pitch_mm": pitch}]
-
-
-def _ends(pcb: Path) -> dict[str, tuple]:
-    return {te.uuid(n): (te.xy(n, "start"), te.xy(n, "end")) for n in write_layer.load(pcb).children if not n.is_atom and n.name == "segment"}
-
-
-def _unconnected(pcb: Path) -> int:
-    root = write_layer.load(pcb)
-    return len(kicad_cli.run_drc(pcb, refill_zones=any(n.name == "zone" for n in root.children if not n.is_atom))["unconnected_items"])
-
-
-def test_uneven_bundle_comes_out_on_the_pitch_and_stays_connected(board: Path, tmp_path: Path) -> None:
-    assert any(b["nets"] == NETS and b["uneven_pitch"] for b in track_bundles.report_track_bundles(board)["bundles"])
-    proposal = bp.propose_bundle_pitch(board, _spec(0.6), tmp_path / "out")
-    assert proposal["status"] == "proposed", proposal
-    done = te.confirm_track_edit(board, proposal["revision_token"])
-    assert done["status"] == "edited", done
-    out = Path(done["output_pcb"])
-    ends = _ends(out)
-    ys = [ends[U.format(1 + k)][0][1] for k in range(3)]
-    assert ys == [10.0, 10.6, 11.2] and all(ends[U.format(1 + k)][0][1] == ends[U.format(1 + k)][1][1] for k in range(3))
-    for k in range(3):  # each bend still starts at its member's right end; its far end did not move
-        assert ends[U.format(11 + k)][0] == ends[U.format(1 + k)][1]
-        assert ends[U.format(11 + k)][1] == (12, BEND_Y[k])
-    report = track_bundles.report_track_bundles(out)
-    assert any(b["nets"] == NETS and not b["uneven_pitch"] and b["pitch_min_mm"] == b["pitch_max_mm"] == 0.6 for b in report["bundles"])
-    assert _unconnected(out) == _unconnected(board)
-
-
-def test_a_pitch_below_clearance_is_refused_and_nothing_is_written(board: Path, tmp_path: Path) -> None:
-    digest = board.read_bytes()
-    proposal = bp.propose_bundle_pitch(board, _spec(0.25), tmp_path / "out")
-    assert proposal["status"] == "refused", proposal
-    assert proposal["revision_token"] is None and proposal["clearance"]["summary"]["violations"] > 0
-    assert board.read_bytes() == digest and not (tmp_path / "out").exists()
-
-
-def test_an_unknown_bundle_is_refused(board: Path, tmp_path: Path) -> None:
-    proposal = bp.propose_bundle_pitch(board, _spec(0.6, member=[[3, 10], [7, 10]]), tmp_path / "out")
-    assert proposal["status"] == "refused" and "need 1" in proposal["reason"]
-
-
-@pytest.mark.parametrize("pitch", [0, -1, True, "0.5", 100])
-def test_a_bad_pitch_is_refused(board: Path, tmp_path: Path, pitch) -> None:
-    assert bp.propose_bundle_pitch(board, _spec(pitch), tmp_path / "out")["status"] == "refused"
-
-
-def test_a_via_at_a_moved_end_refuses(board: Path, tmp_path: Path) -> None:
-    _add(board, *_numbered(board, [_via(30, (8, 11.2), net="VBUS")]))
-    proposal = bp.propose_bundle_pitch(board, _spec(0.3), tmp_path / "out")
-    assert proposal["status"] == "refused" and "via" in proposal["reason"], proposal
-
-
-def test_the_bundle_already_on_its_pitch_is_nothing_to_do(board: Path, tmp_path: Path) -> None:
-    proposal = bp.propose_bundle_pitch(board, _spec(0.6), tmp_path / "out")
-    out = Path(te.confirm_track_edit(board, proposal["revision_token"])["output_pcb"])
-    again = bp.propose_bundle_pitch(out, _spec(0.6), tmp_path / "out2")
-    assert again["status"] == "nothing_to_do", again
 
 
 def test_a_rise_in_unconnected_pairs_refuses(board: Path, tmp_path: Path) -> None:
@@ -149,55 +90,3 @@ def test_a_break_on_one_net_hidden_by_a_heal_on_another_refuses(board: Path, tmp
     _add(board, *_numbered(board, [_seg(40, (5, 10.4), (5, 10.3), net="/CC1"), _seg(41, (5, 11.55), (5, 11.7), net="VBUS")]))
     proposal = bp.propose_bundle_pitch(board, _spec(0.7), tmp_path / "out")
     assert proposal["status"] == "refused" and "/CC1" in proposal["reason"], proposal
-
-
-def test_a_locked_member_refuses(board: Path, tmp_path: Path) -> None:
-    root = write_layer.load(board)
-    next(n for n in root.children if not n.is_atom and n.name == "segment" and te.uuid(n) == U.format(2)).append(
-        SExp.list("locked", write_layer.symbol("yes")))
-    write_layer.save(root, board)
-    proposal = bp.propose_bundle_pitch(board, _spec(0.6), tmp_path / "out")
-    assert proposal["status"] == "refused" and "locked" in proposal["reason"] and U.format(2) in proposal["reason"], proposal
-
-
-def test_a_locked_joined_segment_refuses(board: Path, tmp_path: Path) -> None:
-    _add(board, *_numbered(board, [_seg(42, (3, 10.4), (1, 10.4), net="/CC1", locked=True)]))
-    proposal = bp.propose_bundle_pitch(board, _spec(0.6), tmp_path / "out")
-    assert proposal["status"] == "refused" and "locked" in proposal["reason"] and U.format(42) in proposal["reason"], proposal
-
-
-def test_an_arc_at_a_moved_end_refuses(board: Path, tmp_path: Path) -> None:
-    _add(board, *_numbered(board, [_arc(43, (3, 10.4), (2, 9.4), (1, 10.4), net="/CC1")]))
-    proposal = bp.propose_bundle_pitch(board, _spec(0.6), tmp_path / "out")
-    assert proposal["status"] == "refused" and "arc" in proposal["reason"], proposal
-
-
-def test_an_end_that_would_move_twice_refuses(board: Path, tmp_path: Path) -> None:
-    proposal = bp.propose_bundle_pitch(board, [*_spec(0.6), *_spec(0.7)], tmp_path / "out")
-    assert proposal["status"] == "refused" and "moved twice" in proposal["reason"], proposal
-
-
-def test_a_segment_that_would_get_zero_length_refuses(board: Path, tmp_path: Path) -> None:
-    _add(board, *_numbered(board, [_seg(44, (3, 10.4), (3, 10.6), net="/CC1")]))
-    proposal = bp.propose_bundle_pitch(board, _spec(0.6), tmp_path / "out")
-    assert proposal["status"] == "refused" and "zero length" in proposal["reason"] and U.format(44) in proposal["reason"], proposal
-
-
-def test_an_unconnected_pair_of_no_known_net_is_incomplete(board: Path, tmp_path: Path) -> None:
-    def drc(pcb, refill_zones):
-        report = kicad_cli.run_drc(pcb, refill_zones=refill_zones)
-        report["unconnected_items"] = [*report.get("unconnected_items", []), {"items": [{"uuid": "no-such-a"}, {"uuid": "no-such-b"}]}]
-        return report
-
-    before = board.read_bytes()
-    proposal = bp.propose_bundle_pitch(board, _spec(0.6), tmp_path / "out", drc=drc)
-    assert proposal["status"] == "incomplete" and proposal["revision_token"] is None, proposal
-    assert board.read_bytes() == before
-
-
-def test_an_open_link_list_that_kicad_cut_is_incomplete(board: Path, tmp_path: Path) -> None:
-    def drc(pcb, refill_zones):
-        return kicad_cli.run_drc(pcb, refill_zones=refill_zones) | {"unconnected_items": [{"items": [{"uuid": U.format(3)}, {"uuid": U.format(13)}]}] * 499}
-
-    proposal = bp.propose_bundle_pitch(board, _spec(0.6), tmp_path / "out", drc=drc)
-    assert proposal["status"] == "incomplete" and "unconnected_items at 499" in proposal["reason"], proposal

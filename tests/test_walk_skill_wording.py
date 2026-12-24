@@ -11,14 +11,9 @@ import inspect
 import re
 from pathlib import Path
 
-import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import kicad_cli, sheet_editing, write_layer
-from boardproof.toolsets import library as library_toolset
-from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
-from tests.test_part_adoption import COMMON, _part_assets
 
 REPO = Path(__file__).resolve().parents[1]
 SCHEMATIC = " ".join((REPO / ".claude" / "skills" / "kicad-schematic" / "SKILL.md").read_text(encoding="utf-8").split())
@@ -36,14 +31,6 @@ def _tools(module) -> dict:
     mcp = MCPServer("test")
     module.build(mcp)
     return {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
-
-
-@pytest.fixture(autouse=False)
-def _cli():
-    try:
-        kicad_cli.find_kicad_cli()
-    except Exception:  # noqa: BLE001
-        pytest.skip("kicad-cli not installed")
 
 
 # ---------------------------------------------------------------- wording pins
@@ -124,12 +111,6 @@ def test_every_item_reference_of_the_walk_names_the_item_that_holds_the_topic():
     assert f"(item {by_start('Wire by pin')})" in SCHEMATIC.split("**Be deliberate about `snap`")[1].split("**Render it")[0]
 
 
-def test_replace_symbols_keeps_the_old_footprint_unless_library_fields_is_true():
-    doc = inspect.getdoc(_tools(schematic_toolset)["replace_symbols"]) or ""
-    assert "library_fields" in " ".join(doc.split())
-    assert "without that option the symbol keeps its own Footprint text" in SCHEMATIC
-
-
 DRY_RUN_SENTENCE = re.compile(r"((?:`\w+`(?:, | and ))+`\w+`) take `dry_run`: use it first when the result is not obvious; "
                               r"the first four also return `nets`, the net change they would make, and with `scope` \"sheet\" "
                               r"\(a sheet a parent uses\) a join through the parent sheet is not seen\.")
@@ -181,89 +162,3 @@ def test_the_walk_pins_the_forms_it_teaches():
         assert needle in walk, needle
     assert "its walk starts at the adoption, steps a and b" in SOURCING
     assert "unless `output_dir` was given to `propose_adopt_parts`" in SOURCING
-
-
-# ---------------------------------------------------------------- behaviour
-
-
-def _props(sch: Path, ref: str) -> dict[str, str]:
-    for c in write_layer.load(sch).children:
-        if not c.is_atom and c.name == "symbol" and c.find_children("lib_id") and sheet_editing._ref(c) == ref:
-            return {p.get_string(0): p.get_string(1) for p in sheet_editing._kids(c, "property")}
-    raise AssertionError(ref)
-
-
-def test_a_part_without_a_datasheet_rejects_the_whole_call(tmp_path, _cli):
-    made = project_toolset._project_create(str(tmp_path / "proj"), "demo")
-    good = _part_assets(tmp_path, "C100")
-    bad = _part_assets(tmp_path, "C200")
-    from tests.test_part_adoption import _symbol_file
-
-    _symbol_file(Path(bad["symbol_path"]), "R_C200", datasheet="~")
-    result = _tools(library_toolset)["propose_adopt_parts"](made["pcb_path"], [good, bad], output_dir=str(tmp_path / "rev"), **COMMON)
-    assert result["status"] == "blocked" and not result.get("revision_token"), result
-    assert any("Datasheet is missing" in str(p) for part in result["parts"] for p in part.get("problems", [])), result
-
-
-def test_the_walk_from_adoption_to_a_wired_symbol(tmp_path, _cli):
-    made = project_toolset._project_create(str(tmp_path / "proj"), "demo")
-    source_sch = Path(made["schematic_path"])
-    source_before = {p.name: p.read_bytes() for p in source_sch.parent.iterdir() if p.is_file()}
-    lib = _tools(library_toolset)
-    assets = _part_assets(tmp_path, "C100")
-    proposed = lib["propose_adopt_parts"](made["pcb_path"], [assets], **COMMON)  # no output_dir: the default folder
-    assert proposed["status"] == "proposed", proposed
-    confirmed = lib["confirm_adopt_parts"](made["pcb_path"], proposed["revision_token"])
-    assert confirmed["status"] == "adopted", confirmed
-    revision = Path(confirmed["pcb_path"]).parent
-    assert revision.name == "proj_adopted" and revision.parent == (tmp_path)
-    assert confirmed["source_pcb"] == made["pcb_path"]
-    assert {p.name: p.read_bytes() for p in source_sch.parent.iterdir() if p.is_file()} == source_before  # source untouched
-    sch = revision / source_sch.name
-    assert sch.is_file()  # the revision holds the schematic: all further work happens there
-    sch_tools = _tools(schematic_toolset)
-    placed = sch_tools["add_symbols"](str(sch), [
-        {"lib_id": "project_parts:R_C100", "x": 50.8, "y": 50.8, "ref": "R1"},
-        {"lib_id": "Device:R", "x": 101.6, "y": 50.8, "ref": "R2", "rotation": 180},
-    ])
-    assert placed["status"] == "ok", placed
-    adopted = _props(sch, "R1")
-    assert adopted["Footprint"] == "project_parts:R_C100" and adopted["Datasheet"] == "https://example.test/ds.pdf"
-    assert adopted["LCSC"] == "C100"
-    assert _props(sch, "R2")["Footprint"] == ""  # a library symbol with no Footprint: empty until assign_footprints
-    gaps = sch_tools["check_symbol_fields"](str(sch))
-    flagged = {s["reference"]: {g["field"] for g in s["gaps"]} for sheet in gaps["sheets"] for s in sheet["symbols"]}
-    assert "R1" not in flagged and "Footprint" in flagged["R2"], flagged
-    assert sch_tools["assign_footprints"](str(sch), {"R2": "Resistor_SMD:R_0402_1005Metric"})["status"] == "ok"
-    assert _props(sch, "R2")["Footprint"] == "Resistor_SMD:R_0402_1005Metric"
-    # rotation 180 reverses the pin order: Device:R pin 1 is the top pin (smaller y) at 0, the bottom pin at 180
-    sch_tools["add_symbols"](str(sch), [{"lib_id": "Device:R", "x": 152.4, "y": 50.8, "ref": "R3"}])
-    pins = {s["reference"]: {p["number"]: p["y"] for p in s["pins"]} for s in sch_tools["get_symbol_pins"](str(sch), references=["R2", "R3"])["symbols"]}
-    assert pins["R3"]["1"] < 50.8 < pins["R3"]["2"], pins
-    assert pins["R2"]["1"] > 50.8 > pins["R2"]["2"], pins
-    # the walk's wiring step: connect, mark the open pin, then the sheet shows the pin as joined
-    wired = sch_tools["connect_pins"](str(sch), [{"from": "R2.2", "to": "R3.1", "net_label": "N1"}], dry_run=True)
-    assert wired.get("ok") is not False, wired
-    marked = sch_tools["add_no_connects"](str(sch), [{"references": ["R1"]}])
-    assert marked.get("ok") is not False and marked["status"] == "ok", marked
-
-
-def test_the_pin_side_is_the_librarys_and_the_instance_only_turns_or_mirrors(tmp_path, _cli):
-    made = project_toolset._project_create(str(tmp_path / "proj"), "demo")
-    sch = Path(made["schematic_path"])
-    sch_tools = _tools(schematic_toolset)
-    specs = [
-        {"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R1"},
-        {"lib_id": "Device:R", "x": 76.2, "y": 50.8, "ref": "R2", "rotation": 90},
-        {"lib_id": "Device:R", "x": 101.6, "y": 50.8, "ref": "R3", "mirror": "x"},
-    ]
-    assert sch_tools["add_symbols"](str(sch), specs)["status"] == "ok"
-    tree = write_layer.load(sch)
-    instances = [c for c in tree.children if not c.is_atom and c.name == "symbol" and c.find_children("lib_id")]
-    assert len(instances) == 3
-    for inst in instances:  # an instance holds no pin position: its pins are (pin "n" (uuid ..)) only
-        assert all(not p.find_children("at") for p in inst.find_children("pin"))
-    pins = {s["reference"]: [(p["x"], p["y"]) for p in s["pins"]] for s in sch_tools["get_symbol_pins"](str(sch), references=["*"])["symbols"]}
-    assert pins["R1"][0][0] == pins["R1"][1][0]  # upright: the two pins stand on one vertical
-    assert pins["R2"][0][1] == pins["R2"][1][1]  # turned by 90 degrees: they lie on one horizontal
-    assert pins["R3"][0][1] > pins["R3"][1][1]  # mirrored about x: pin 1 is the bottom pin

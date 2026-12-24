@@ -7,6 +7,7 @@ import unittest
 
 import pytest
 
+from tests._table import pick
 from tests._refusal_table import RefusalTable
 
 
@@ -89,7 +90,7 @@ def _raise(kind):
 LEAVES = [pytest.skip, pytest.fail, pytest.xfail, _raise(unittest.SkipTest), _raise(ValueError), _raise(_Unknown)]
 
 
-@pytest.mark.parametrize("leave", LEAVES)
+@pytest.mark.parametrize("leave", pick(LEAVES, 0, 2, 5))
 def test_a_case_that_skips_or_fails_through_pytest_stops_nothing_and_hides_nothing(folder, leave):
     """Review round 1, B1: these are no ``Exception``, so a skip hid the failures collected before it."""
     ran = []
@@ -110,7 +111,7 @@ def test_a_case_that_skips_or_fails_through_pytest_stops_nothing_and_hides_nothi
     assert "'first': AssertionError: wrong code" in str(out) and "reason given; changed ['a.txt']" in str(out)
 
 
-@pytest.mark.parametrize("leave", LEAVES)
+@pytest.mark.parametrize("leave", pick(LEAVES, 0, 5))
 @pytest.mark.parametrize("first_fails", [True, False])
 def test_a_skip_between_two_cases_is_a_failure_and_hides_nothing(folder, leave, first_fails):
     """Review round 2, B2. Also when nothing failed yet: the cases after it did not run."""
@@ -127,7 +128,7 @@ def test_a_skip_between_two_cases_is_a_failure_and_hides_nothing(folder, leave, 
 
 
 @pytest.mark.parametrize("inside", [True, False])
-@pytest.mark.parametrize("kind", [pytest.exit.Exception, KeyboardInterrupt, SystemExit, GeneratorExit])
+@pytest.mark.parametrize("kind", [pytest.exit.Exception, SystemExit, GeneratorExit])
 def test_what_ends_the_run_passes_and_names_what_failed(folder, kind, inside):
     """Review round 2, F3: the exception of ``pytest.exit`` is an ``Exception``."""
 

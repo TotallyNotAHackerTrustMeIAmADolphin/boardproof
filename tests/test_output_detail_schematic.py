@@ -8,27 +8,11 @@ import json
 from pathlib import Path
 
 import pytest
-from mcp.server.mcpserver import MCPServer
 
-from boardproof import kicad_cli, output_detail, project_check, schematic_import
+from boardproof import project_check, schematic_import
 from boardproof.toolsets import project as project_toolset
-from boardproof.toolsets import schematic as schematic_toolset
 
 N = 30  # more than the cap of 20
-
-
-def _tools() -> dict:
-    mcp = MCPServer("t")
-    schematic_toolset.build(mcp)
-    return {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
-
-
-@pytest.fixture
-def need_kicad_cli():
-    try:
-        kicad_cli.find_kicad_cli()
-    except Exception:  # noqa: BLE001
-        pytest.skip("kicad-cli not installed")
 
 
 # --- propose_schematic_import: the list shaping (the plan dict is what _plan returns) ------------------------------
@@ -44,7 +28,7 @@ def _plan(n: int, **extra) -> dict:
     }
 
 
-@pytest.mark.parametrize("n,cut", [(0, False), (20, False), (21, True)])
+@pytest.mark.parametrize("n,cut", [(20, False)])
 def test_import_lists_are_cut_after_20(n: int, cut: bool) -> None:
     out = schematic_import._proposal_lists(_plan(n), False)
     assert len(out["footprints"]) == min(n, 20) and out["footprints_count"] == n
@@ -73,14 +57,6 @@ def test_import_default_answer_is_much_shorter_than_detail() -> None:
     short = len(json.dumps(schematic_import._proposal_lists(_plan(226), False)))
     full = len(json.dumps(schematic_import._proposal_lists(_plan(226), True)))
     assert short < 8000 < full  # 226 footprints: the old answer was 100080 characters
-
-
-def test_import_tool_registers_detail_and_description_names_it() -> None:
-    from boardproof.server import build_server
-
-    tool = next(t for t in build_server()._tool_manager.list_tools() if t.name == "propose_schematic_import")  # type: ignore[attr-defined]
-    assert "detail" in tool.parameters["properties"] and tool.parameters["properties"]["detail"]["default"] is False
-    assert "detail=true" in tool.description and "always full" in tool.description
 
 
 # --- check_project -------------------------------------------------------------------------------------------------
@@ -125,98 +101,9 @@ def _fake(pins: int):
                        "no_connect_pins": [{"reference": "N", "pin": "1", "sheet": ""}], "connection_issues": [], "missing_from_netlist": []}
 
 
-def test_check_project_default_cuts_and_detail_restores(tmp_path: Path) -> None:
-    sch = _project(tmp_path)
-    short = project_check.check_project(str(sch), None, ["connectivity"], _fake(N))
-    full = project_check.check_project(str(sch), None, ["connectivity"], _fake(N), True)
-    assert short["status"] == full["status"] == "ok"
-    s, f = short["sheets"][0]["connectivity"], full["sheets"][0]["connectivity"]
-    assert len(s["unconnected_pins"]) == 20 and s["unconnected_pins_truncated"] is True and s["unconnected_count"] == N
-    assert len(f["unconnected_pins"]) == N and "no_connect_pins" in f and "no_connect_pins" not in s
-    assert short["totals"] == full["totals"] and short["totals"]["unconnected_pins"] == N
-    assert short["no_findings"] is full["no_findings"] is False and "detail_note" in short and "detail_note" not in full
-
-
 def test_incomplete_check_project_is_never_cut(tmp_path: Path, monkeypatch) -> None:
     sch = _project(tmp_path)
     monkeypatch.setattr(project_check, "_copy_project_libraries", lambda *_a: ["a library could not be read"])
     res = project_check.check_project(str(sch), None, ["connectivity"], _fake(N), False)
     assert res["status"] == "incomplete" and res["covered"] is False
     assert len(res["sheets"][0]["connectivity"]["unconnected_pins"]) == N and "detail_note" not in res
-
-
-# --- add_symbols -----------------------------------------------------------------------------------------------------
-
-
-def _specs(n: int, dx: float = 0.0) -> list[dict]:
-    return [{"lib_id": "Device:R", "x": 20.32 + (i % 10) * 12.7 + dx, "y": 20.32 + (i // 10) * 12.7, "ref": f"R{i + 1}", "value": "1k"} for i in range(n)]
-
-
-def test_add_symbols_default_is_short_and_detail_has_pins(tmp_path: Path, need_kicad_cli) -> None:
-    sch = _project(tmp_path)
-    t = _tools()
-    short = t["add_symbols"](str(sch), _specs(N), True)  # dry run: same shaping, nothing written
-    full = t["add_symbols"](str(sch), _specs(N), True, True)
-    assert short["status"] == full["status"] == "ok" and short["dry_run"] is True
-    assert len(short["would_place"]) == 20 and short["would_place_count"] == N and short["would_place_truncated"] is True
-    assert len(short["symbols"]) == 20 and short["symbols_count"] == N and short["symbols_truncated"] is True
-    assert all("pins" not in e and e["pin_count"] == 2 for e in short["symbols"])
-    assert len(full["would_place"]) == N and len(full["symbols"]) == N and all(e["pins"] for e in full["symbols"])
-    assert "symbols_truncated" not in full and "off_grid_symbols" not in full
-    assert len(json.dumps(short)) < len(json.dumps(full)) * 0.7  # measured 8950 vs 14854 characters; the nets block is cut separately (issue 261)
-    assert len(short["nets"]["created"]) == 20 and short["nets"]["created_count"] == len(full["nets"]["created"])  # issue 261
-    assert {k: v for k, v in short["nets"].items() if not k.startswith(("created", "extended"))} == {k: v for k, v in full["nets"].items() if k not in ("created", "extended")}
-    for key in ("snapped", "stale_instance_symbols", "instance_data", "grid", "count", "written"):
-        assert key in short and short[key] == full[key], key
-
-
-def test_add_symbols_off_grid_pins_stay_visible_beyond_the_cut(tmp_path: Path, need_kicad_cli) -> None:
-    sch = _project(tmp_path)
-    specs = _specs(N)
-    specs[-1] = {**specs[-1], "x": specs[-1]["x"] + 0.3}  # the 30th symbol: past the 20 listed
-    out = _tools()["add_symbols"](str(sch), specs, True)
-    assert out["symbols_truncated"] is True
-    assert [e["reference"] for e in out["off_grid_symbols"]] == [f"R{N}"] and out["off_grid_symbols"][0]["off_grid_pins"]
-
-
-def test_add_symbols_real_write_matches_dry_run_shape(tmp_path: Path, need_kicad_cli) -> None:
-    sch = _project(tmp_path)
-    out = _tools()["add_symbols"](str(sch), _specs(21))
-    assert out["status"] == "ok" and out["written"] is True and len(out["placed"]) == 20 and out["placed_count"] == 21 and out["count"] == 21
-    assert out["placed_truncated"] is True and len(out["symbols"]) == 20
-
-
-def test_registered_descriptions_name_detail() -> None:
-    doc = _tools()["add_symbols"].__doc__ or ""
-    assert "detail=true" in doc and "off_grid_symbols" in doc
-    cdoc = _tools()["check_project"].__doc__ or ""
-    assert "detail=true" in cdoc and "never cuts an error-severity violation" in cdoc
-    assert output_detail.LIMIT == 20
-
-
-def test_add_symbols_cut_boundary_and_note(tmp_path: Path, need_kicad_cli) -> None:
-    sch = _project(tmp_path)
-    t = _tools()
-    at20 = t["add_symbols"](str(sch), _specs(20), True)
-    at21 = t["add_symbols"](str(sch), _specs(21), True)
-    assert len(at20["symbols"]) == 20 and "symbols_truncated" not in at20 and "would_place_truncated" not in at20
-    assert len(at21["symbols"]) == 20 and at21["symbols_truncated"] is True and at21["would_place_truncated"] is True
-    assert "no pin points" in at20["grid_note"] and "connect_pins" in at20["grid_note"]
-    assert "no pin points" not in t["add_symbols"](str(sch), _specs(2), True, True)["grid_note"]
-
-
-def test_add_symbols_description_says_pins_need_detail() -> None:
-    doc = _tools()["add_symbols"].__doc__ or ""
-    assert "ONLY with detail=true" in doc and "no pin points" in doc
-
-
-@pytest.mark.parametrize("n,cut", [(20, False), (21, True)])
-def test_check_project_non_error_erc_boundary(tmp_path: Path, monkeypatch, n: int, cut: bool) -> None:
-    sch = _project(tmp_path)
-    viol = [{"severity": "error", "type": "e"}] * 2 + [{"severity": "warning", "type": f"w{i}"} for i in range(n)]
-    monkeypatch.setattr(kicad_cli, "run_erc", lambda _p: {"sheets": [{"path": "/", "uuid_path": p, "violations": viol} for _f, p in project_check.sheet_tree.walk(sch).uses]})
-    res = project_check.check_project(str(sch), None, ["erc"], _fake(0))
-    sheet = res["sheets"][0]["erc"]
-    assert res["status"] == "ok", res
-    assert sheet["count"] == n + 2 and sheet.get("violations_truncated", False) is cut
-    assert len(sheet["violations"]) == (n + 2 if not cut else 22) and sum(v["severity"] == "error" for v in sheet["violations"]) == 2

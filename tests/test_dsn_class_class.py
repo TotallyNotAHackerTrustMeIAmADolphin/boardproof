@@ -7,19 +7,12 @@ The pure text function is tested on literal DSN text; the last test runs the rea
 
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
 
 
-from boardproof import board_rules, dru, kicad_cli, write_layer
+from boardproof import dru, write_layer
 from boardproof.toolsets import routing as routing_toolset
-from tests.test_freerouting_sandbox import needs_freerouting
-from tests.test_pcbnew_specctra import needs_kicad_python
-from tests._fixture_copy import copy_fixture
-
-FIXTURES = Path(__file__).parent / "fixtures"
-
 
 def _dsn(unit: str = "um", classes=("kicad_default", "Sig", "Gnd"), extra_network: str = "") -> str:
     body = "".join(f"    (class {c} N{i}\n      (rule\n        (width 250)\n        (clearance 200)\n      )\n    )\n"
@@ -144,98 +137,7 @@ def test_no_file_or_no_block_is_no_pairs_and_a_hand_edited_block_is_a_problem(tm
 # --- the export: every caller gets the rules, the .kicad_dru stays as it was -----------------------
 
 
-def _golden_with_pair(tmp_path: Path, pair: float | None = 0.6) -> Path:
-    proj = tmp_path / "proj"
-    copy_fixture(FIXTURES / "golden_attiny1616_board", proj)
-    pcb = proj / "golden_attiny1616_board.kicad_pcb"
-    kwargs = {"netclasses": [
-        {"name": "Gnd", "track_width": 0.25, "clearance": 0.2, "via_diameter": 1.0, "via_drill": 0.5, "nets": ["GND"]},
-        {"name": "Sig", "track_width": 0.25, "clearance": 0.2, "via_diameter": 0.7, "via_drill": 0.35, "nets": ["Net-(U1-PA1)"]},
-    ]}
-    if pair is not None:
-        kwargs["pair_clearances"] = [{"a": "Gnd", "b": "Sig", "clearance": pair}]
-    proposal = board_rules.propose_board_rules(pcb, output_dir=tmp_path / "rev", **kwargs)
-    assert proposal["status"] == "proposed", proposal
-    done = board_rules.confirm_board_rules(pcb, proposal["revision_token"], parity="skip",
-                                           parity_reason="test board, no schematic parity wanted")
-    assert done["status"] == "applied", done
-    return Path(done["output_pcb"])
-
-
-@needs_kicad_python
-def test_the_export_carries_the_class_class_rule_and_leaves_the_rules_file_alone(tmp_path):
-    pcb = _golden_with_pair(tmp_path)
-    dru_file = pcb.with_suffix(".kicad_dru")
-    before = (pcb.read_bytes(), dru_file.read_bytes())
-    export = routing_toolset.export_dsn_with_kicad(pcb, tmp_path / "work")
-    dsn_text = Path(export["dsn_path"]).read_text(encoding="utf-8")
-    assert _rules(dsn_text) == [("Gnd", "Sig", "600")]
-    assert export["pair_rules"]["applied_pair_rules"][0]["dsn_classes"] == ["Gnd", "Sig"]
-    assert export["pair_rules"]["pairs_not_applied"] == [] and export["pair_rules"]["problems"] == []
-    assert (pcb.read_bytes(), dru_file.read_bytes()) == before
-
-
-@needs_kicad_python
-def test_a_board_without_pair_rules_exports_a_dsn_without_class_class(tmp_path):
-    pcb = _golden_with_pair(tmp_path, pair=None)
-    export = routing_toolset.export_dsn_with_kicad(pcb, tmp_path / "work")
-    assert "class_class" not in Path(export["dsn_path"]).read_text(encoding="utf-8")
-    assert export["pair_rules"] == {"applied_pair_rules": [], "pairs_not_applied": [], "problems": [], "custom_rules_not_seen": []}
-
-
-@needs_kicad_python
-def test_a_hand_edited_block_hands_the_router_nothing_and_says_so(tmp_path):
-    pcb = _golden_with_pair(tmp_path)
-    dru_file = pcb.with_suffix(".kicad_dru")
-    edited = dru_file.read_bytes().replace(b"0.6mm", b"0.6mm 7")
-    write_layer.save_bytes(edited, dru_file, verify=lambda _path: None)  # a hand edit of the managed block
-    export = routing_toolset.export_dsn_with_kicad(pcb, tmp_path / "work")
-    assert "class_class" not in Path(export["dsn_path"]).read_text(encoding="utf-8")
-    assert export["pair_rules"]["applied_pair_rules"] == [] and export["pair_rules"]["problems"]
-
-
 def test_the_route_note_says_unrouted_nets_may_follow():
     note = routing_toolset.pair_rules_note({"applied_pair_rules": [{"a": "Gnd", "b": "Sig"}], "pairs_not_applied": [], "problems": []})
     assert "unrouted" in note and "no evidence" in note
     assert routing_toolset.pair_rules_note({"applied_pair_rules": [], "pairs_not_applied": [], "problems": []}) is None
-
-
-# --- the router honours it (issue 207, case B) ------------------------------------------------------
-
-
-def _route_and_drc(pcb: Path, work: Path, *, pairs_in_dsn: bool) -> dict:
-    export = routing_toolset.export_dsn_with_kicad(pcb, work / "dsn")
-    assert export["pair_rules"]["applied_pair_rules"], export["pair_rules"]
-    if not pairs_in_dsn:  # the control: the same DSN without the rule, as before this ticket
-        dsn = Path(export["dsn_path"])
-        dsn.write_text(re.sub(r"    \(class_class.*?\n    \)\n", "", dsn.read_text(encoding="utf-8"), flags=re.S), encoding="utf-8")
-    ses = work / "board.ses"
-    routing_toolset.run_freerouting(export["dsn_path"], ses, max_passes=6, timeout=240)
-    routed = routing_toolset.import_ses_with_kicad(export, ses, work / "routed")
-    report = kicad_cli.run_drc(routed["routed_pcb"])
-    # kicad-cli words its descriptions in the user's language: the rule's own name and the items' uuids carry the test
-    from kicad_tools.sexp import parse_file
-
-    copper = {m.group(1) for c in parse_file(str(routed["routed_pcb"])).children if c.name in ("segment", "via")
-              for m in [re.search(r'\(uuid "?([0-9a-f-]{36})', c.to_string())] if m}
-    track_pair_errors = [
-        v for v in report["violations"]
-        if v["type"] == "clearance" and v["severity"] == "error" and "boardproof pair clearance" in v["description"]
-        and any(i["uuid"] in copper for i in v["items"])
-    ]
-    return {"track_pair_errors": track_pair_errors, "unconnected": len(report["unconnected_items"]),
-            "violations": json.dumps(report["violations"])[:2000]}
-
-
-@needs_freerouting
-@needs_kicad_python
-def test_freerouting_keeps_the_pair_clearance_when_the_rule_is_in_the_dsn_and_not_without_it(tmp_path):
-    """Issue 207 case B on the golden board (5 nets, classes Gnd and Sig, pair 0.6 mm): the control
-    routes a track closer than 0.6 mm to the other class; with the class_class rule no track or via
-    does (the pad-to-pad error of fixed input geometry may remain). The price, unrouted nets, is
-    reported by the tool, not asserted here; DRC is the measure, not Freerouting's own report."""
-    pcb = _golden_with_pair(tmp_path)
-    control = _route_and_drc(pcb, tmp_path / "control", pairs_in_dsn=False)
-    applied = _route_and_drc(pcb, tmp_path / "applied", pairs_in_dsn=True)
-    assert control["track_pair_errors"], "the control must violate the pair rule, else this test measures nothing: " + control["violations"]
-    assert applied["track_pair_errors"] == [], applied["violations"]

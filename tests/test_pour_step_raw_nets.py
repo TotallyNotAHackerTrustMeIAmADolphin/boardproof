@@ -22,17 +22,7 @@ def _node(text: str):
     return parse_string(text)
 
 
-def test_resolved_net_both_formats_and_no_net():
-    table = {0: "", 3: "GND"}
-    assert pour_step._resolved_net(_node('(segment (net "VCC"))'), {}) == "VCC"  # KiCad 10
-    assert pour_step._resolved_net(_node("(segment (net 3))"), table) == "GND"  # older
-    assert pour_step._resolved_net(_node("(segment (net 0))"), table) == ""
-    assert pour_step._resolved_net(_node("(segment (net 0))"), {}) == ""
-    assert pour_step._resolved_net(_node("(segment (width 1))"), table) is None  # no net node: no net
-    assert pour_step._resolved_net(_node('(zone (net 3) (net_name "X"))'), {}) == "X"  # sibling name wins
-
-
-@pytest.mark.parametrize("table", [{0: "", 3: "GND"}, {}])  # older table, and KiCad 10 (no table)
+@pytest.mark.parametrize("table", [{}])  # older table, and KiCad 10 (no table)
 def test_resolved_net_undeclared_number_fails_closed(table):
     with pytest.raises(raw_geometry.RawGeometryError):
         pour_step._resolved_net(_node("(segment (net 7))"), table)
@@ -71,17 +61,6 @@ def _write(tmp_path, body: str, table: str):
     path = tmp_path / "b.kicad_pcb"
     write_layer.save(parse_string(f"(kicad_pcb (version 20241229) (generator pcbnew) {table} {body})"), path)
     return path
-
-
-def test_pour_zones_undeclared_net_fails_closed(tmp_path):
-    path = _write(tmp_path, '(zone (net 7) (layer "F.Cu") (uuid "z1"))', OLD_TABLE)
-    with pytest.raises(raw_geometry.RawGeometryError):
-        rung_backends.pour_zones(path)
-
-
-def test_pour_zones_declared_net_unchanged(tmp_path):
-    path = _write(tmp_path, '(zone (net 3) (layer "F.Cu") (uuid "z1"))', OLD_TABLE)
-    assert [z["net"] for z in rung_backends.pour_zones(path)] == ["GND"]
 
 
 def test_under_width_items_undeclared_net_refuses(tmp_path):

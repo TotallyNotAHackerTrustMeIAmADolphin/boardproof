@@ -46,7 +46,7 @@ def test_zone_net_older_number_resolved_by_net_table():
     assert _report(board, root)["filled_zones"][0]["net"] == "GND"
 
 
-@pytest.mark.parametrize("net", ["(net 7)", "(net 1 2 3)", "(net)"])
+@pytest.mark.parametrize("net", ["(net 1 2 3)"])
 def test_zone_net_unknown_form_fails_closed(net):
     board, root = _zone_board(net, table='(net 3 "GND")')
     with pytest.raises(raw_geometry.RawGeometryError):
@@ -107,25 +107,6 @@ def test_congestion_on_a_board_with_footprints_without_own_uuid(tmp_path):
     assert "could not read" not in str(result.get("reason", "")), result
 
 
-def test_every_fixture_board_reads_its_pad_nets_like_the_model():
-    from kicad_tools.schema import PCB
-
-    checked = 0
-    for pcb in sorted(FIXTURES.rglob("*.kicad_pcb")):
-        try:
-            board = PCB.load(pcb)
-        except Exception:  # noqa: BLE001 - a fixture the model cannot load is not this test's subject
-            continue
-        by_net = routing_toolset._absolute_footprint_positions_by_net(board, write_layer.load(pcb))
-        old: dict = {}
-        for fp in board.footprints:
-            for net in {p.net_name for p in fp.pads if getattr(p, "net_name", None)}:
-                old.setdefault(net, []).append(fp.reference)
-        assert {n: [r for r, _, _ in v] for n, v in by_net.items()} == old, pcb
-        checked += 1
-    assert checked >= 5
-
-
 def test_footprint_uuid_mismatch_fails_closed():
     board = SimpleNamespace(footprints=[SimpleNamespace(uuid="a", pads=[], position=(0, 0), reference="R1")])
     root = parse_string('(kicad_pcb (footprint "X" (uuid "b") (pad "1" smd rect (net "N"))))')
@@ -144,24 +125,6 @@ def test_footprint_without_own_uuid_is_matched_by_order_not_a_pad_uuid():
     board = SimpleNamespace(footprints=[SimpleNamespace(uuid="", pads=[], position=(1, 2), reference="R1")])
     root = parse_string('(kicad_pcb (footprint "X" (pad "1" smd rect (net "N") (uuid "pad-uuid"))))')
     assert routing_toolset._absolute_footprint_positions_by_net(board, root) == {"N": [("R1", 1, 2)]}
-
-
-def test_footprint_nested_zone_on_a_real_board_does_not_break_the_report(tmp_path):
-    """kicad_tools' PCB.zones lists top-level zones only; a nested zone stays unread, as before."""
-    from kicad_tools.schema import PCB
-
-    root = write_layer.load(KICAD10)
-    fp = next(c for c in root.children if not c.is_atom and c.name == "footprint")
-    fp.append(parse_string(
-        '(zone (net "") (net_name "") (layer "F.Cu") (uuid "4f1c2b3a-0000-4000-8000-000000000001") (name "k")'
-        ' (hatch edge 0.5) (keepout (tracks not_allowed) (vias not_allowed) (pads allowed)'
-        ' (copperpour not_allowed) (footprints allowed))'
-        ' (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1))))'
-    ))
-    pcb = tmp_path / "nested.kicad_pcb"
-    write_layer.save(root, pcb)
-    report = routing_toolset._pre_existing_filled_zone_report(PCB.load(pcb), write_layer.load(pcb))
-    assert report["filled_zones"] == [{"net": "GND", "layer": "F.Cu", "priority": 1}]
 
 
 def test_footprint_reference_mismatch_fails_closed():

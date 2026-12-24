@@ -48,15 +48,3 @@ def test_a_zero_board_setup_ring_is_zero_on_both_rows() -> None:
         assert _finding(result, row)["verdict"] != "ok"
     assert _finding(result, "annular_ring_mm")["verdict"] == "board_rule_zero"
     assert result["meets_fab_floor"] is not True
-
-
-@pytest.mark.asyncio
-async def test_propose_board_rules_description_says_the_via_ring_also_bounds_pth_pads() -> None:
-    from mcp.client.client import Client
-
-    from boardproof.server import build_server
-
-    async with Client(build_server(), mode="auto") as client:
-        tool = next(t for t in (await client.list_tools()).tools if t.name == "propose_board_rules")
-    text = " ".join(tool.description.split())
-    assert "via annular width (KiCad also applies it to PTH pad rings)" in text

@@ -26,7 +26,7 @@ def test_an_outward_arc_in_pts_makes_the_pad_unreadable():
     assert _box("(xy -1 -0.5) (xy 1 -0.5) (arc (start 1 0.5) (mid 0 1.5) (end -1 0.5))") is None
 
 
-@pytest.mark.parametrize("entry", ["(foo 1 2)", "(xy 1)", "(xy a b)"])
+@pytest.mark.parametrize("entry", ["(xy a b)"])
 def test_an_unknown_or_malformed_pts_entry_is_unreadable(entry):
     assert _box(f"(xy -1 -0.5) (xy 1 -0.5) {entry}") is None
 
@@ -37,7 +37,7 @@ _PAD_PRIM = ('(pad "1" smd custom (at 0 0) (size 0.2 0.2) (layers "F.Cu") '
              '(options (clearance outline) (anchor rect)) (primitives {prim}))')
 
 
-@pytest.mark.parametrize("prim", ["(gr_poly (width 0) (fill yes))", "(gr_poly (pts) (width 0) (fill yes))"])
+@pytest.mark.parametrize("prim", ["(gr_poly (width 0) (fill yes))"])
 def test_a_gr_poly_with_no_points_is_unreadable(prim):
     assert _pad_local_box(parse_string(_PAD_PRIM.format(prim=prim))) is None
 

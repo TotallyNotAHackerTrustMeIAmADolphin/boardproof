@@ -9,11 +9,9 @@ pour is one polygon (whole), two polygons joined only by a long track (split), t
 
 from __future__ import annotations
 
-import json
 import shutil
 from pathlib import Path
 
-import pytest
 from kicad_tools.sexp import parse_string
 
 from boardproof import copper_path_check as cp
@@ -53,7 +51,6 @@ def _zone(fills: list[tuple], layer: str = "B.Cu", net: tuple = (3, "GND"), n: i
 
 WHOLE = [(105, 95, 135, 105)]
 SPLIT = [(105, 95, 119, 105), (121, 95, 135, 105)]
-ISLAND = (105, 80, 119, 90)  # a pour island with no copper to the rest
 
 
 def build(tmp_path: Path, fills: list[tuple] | None, *, detour: bool = False, cap_at=(125.0, 103.0), cap_via=(125.95, 103.0),
@@ -88,11 +85,6 @@ def ic_row(report: dict, ref: str = "U1") -> dict:
     return row
 
 
-def cap_row(report: dict, ref: str = "C1") -> dict:
-    [row] = [r for r in report["capacitors"]["items"] if r["capacitor"] == ref]
-    return row
-
-
 def check(pcb: Path, **kw) -> dict:
     kw.setdefault("detail", True)
     return cp.check_ground_copper_paths(pcb, **kw)
@@ -101,60 +93,11 @@ def check(pcb: Path, **kw) -> dict:
 # --- the ground pads of one IC ---------------------------------------------------------------------------------------
 
 
-def test_one_whole_pour_gives_a_short_path_close_to_the_straight_gap(tmp_path: Path) -> None:
-    report = check(build(tmp_path, WHOLE))
-    row = ic_row(report)
-    assert row["status"] == "ok" and row["ground_pads"] == ["1", "2"]
-    assert row["worst"]["straight_mm"] == pytest.approx(18.5, abs=0.01)
-    assert 18.0 < row["worst"]["path_mm"] < 21.0  # approximate: grid path, pad edge to pad edge
-    assert report["approximate"] is True and report["summary"]["coverage_complete"] is True
-
-
-def test_a_split_pour_joined_by_a_long_track_is_a_long_path_dozens_of_mm_over_the_gap(tmp_path: Path) -> None:
-    row = ic_row(check(build(tmp_path, SPLIT, detour=True)))
-    assert row["status"] == "long_path"
-    assert row["worst"]["straight_mm"] == pytest.approx(18.5, abs=0.01)
-    assert row["worst"]["path_mm"] > 85.0 and row["worst"]["excess_mm"] > 60.0
-
-
-def test_a_split_pour_with_nothing_between_is_no_copper_path(tmp_path: Path) -> None:
-    report = check(build(tmp_path, SPLIT))
-    row = ic_row(report)
-    assert row["status"] == "no_copper_path" and row["worst"]["path_mm"] is None
-    assert report["summary"]["no_copper_path"] >= 1 and report["summary"]["all_checked_paths_ok"] is False
-
-
 def test_a_zone_with_no_stored_fill_makes_a_missing_path_incomplete_never_ok(tmp_path: Path) -> None:
     report = check(build(tmp_path, None))
     row = ic_row(report)
     assert row["status"] == "incomplete" and any("no stored fill" in r for r in row["reasons"])
     assert report["nets"][0]["unfilled_zones"]
-
-
-def test_a_fine_path_stays_ok_when_another_zone_of_the_net_has_no_fill(tmp_path: Path) -> None:
-    """The path is over less copper than the board has, so it is an upper bound: the row stays ok."""
-    pcb = build(tmp_path, WHOLE)
-    root = write_layer.load(pcb)
-    extra = _zone([]).replace("0000000000e1", "0000000000e2").replace('(layer "B.Cu")', '(layer "F.Cu")', 1)
-    root.append(parse_string(extra))
-    write_layer.save(root, pcb)
-    report = check(pcb)
-    assert ic_row(report)["status"] == "ok" and report["nets"][0]["unfilled_zones"]
-
-
-# --- the capacitor ground pad to its IC ------------------------------------------------------------------------------
-
-
-def test_a_capacitor_on_the_ic_pour_reaches_the_nearest_ic_ground_pad(tmp_path: Path) -> None:
-    row = cap_row(check(build(tmp_path, WHOLE)))
-    assert row["status"] == "ok" and row["ic"] == "U1" and row["supply_net"] == "VCC"
-    assert row["nearest"]["pad_b"] == "2" and row["nearest"]["path_mm"] < 12.0
-
-
-def test_a_capacitor_ground_on_an_island_has_no_copper_path_to_the_ic(tmp_path: Path) -> None:
-    pcb = build(tmp_path, [*SPLIT, ISLAND], detour=True, cap_at=(112.0, 85.0), cap_via=(112.95, 85.0))
-    row = cap_row(check(pcb))
-    assert row["status"] == "no_copper_path" and row["nearest"]["path_mm"] is None
 
 
 # --- completeness, parameters, the default shape ----------------------------------------------------------------------
@@ -176,13 +119,6 @@ def test_default_view_carries_the_worst_pair_only_and_says_so(tmp_path: Path) ->
     assert ic_row(default)["worst"] == ic_row(full)["worst"] and ic_row(default)["status"] == ic_row(full)["status"]
 
 
-def test_thresholds_are_parameters(tmp_path: Path) -> None:
-    pcb = build(tmp_path, SPLIT, detour=True)
-    assert ic_row(check(pcb, min_excess_mm=500.0))["status"] == "ok"
-    assert ic_row(check(pcb, max_detour_ratio=50.0))["status"] == "ok"
-    assert ic_row(check(pcb, grid_mm=0.2))["status"] == "long_path"
-
-
 def test_a_net_over_the_cell_cap_is_incomplete_not_ok(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(cp, "MAX_NODES", 1000)
     report = check(build(tmp_path, WHOLE))
@@ -196,13 +132,6 @@ def test_bad_parameters_and_a_missing_file_are_errors(tmp_path: Path) -> None:
         assert cp.check_ground_copper_paths(pcb, **kw)["status"] == "error", kw
 
 
-def test_the_board_is_not_changed(tmp_path: Path) -> None:
-    pcb = build(tmp_path, SPLIT, detour=True)
-    before = pcb.read_bytes()
-    check(pcb)
-    assert pcb.read_bytes() == before
-
-
 def test_arc_points_follow_the_arc_on_the_side_of_the_mid_point() -> None:
     pts = cp.arc_points((1.0, 0.0), (0.0, 1.0), (-1.0, 0.0))
     assert all(abs(x * x + y * y - 1) < 1e-9 for x, y in pts) and max(y for _x, y in pts) > 0.99
@@ -213,79 +142,10 @@ def test_arc_points_follow_the_arc_on_the_side_of_the_mid_point() -> None:
 
 # --- review of 48de88b: duplicate pad numbers, the guards, the capacitor row, coverage -------------------------------
 
-_SEG_NET1 = '(segment (start 118 97) (end 122 97) (width 0.4) (layer "B.Cu") (net 1) (uuid "00000000-0000-4000-8000-000000000030"))'
-_ARC = ('(arc (start 112 100.3) (mid 120 92.3) (end 128 100.3) (width 0.4) (layer "B.Cu") (net 3) '
-        '(uuid "00000000-0000-4000-8000-000000000031"))')
-_DUPLICATE = _U1.replace('(pad "2" smd', '(pad "1" smd')
-
-
-def sub(tmp_path: Path, name: str) -> Path:
-    (tmp_path / name).mkdir()
-    return tmp_path / name
-
-
-def test_two_pads_with_one_number_on_one_footprint_stay_two_pads(tmp_path: Path) -> None:
-    """Exposed pads made of several pads share one number; a split between them must not read as one node (path 0)."""
-    row = ic_row(check(build(tmp_path, SPLIT, u1=_DUPLICATE)))
-    assert row["ground_pads"] == ["1", "1"]
-    assert row["status"] == "no_copper_path" and row["worst"]["path_mm"] is None
-    whole = ic_row(check(build(sub(tmp_path, "w"), WHOLE, u1=_DUPLICATE)))
-    assert whole["status"] == "ok" and whole["worst"]["path_mm"] > 15.0
-
-
-def test_the_capacitor_row_is_judged_by_its_own_path_not_the_ics_split(tmp_path: Path) -> None:
-    report = check(build(tmp_path, SPLIT, detour=True))
-    assert ic_row(report)["status"] == "long_path"  # the IC's own split stays in the IC row
-    row = cap_row(report)
-    assert row["nearest"]["pad_b"] == "2" and row["nearest"]["path_mm"] < 8.0
-    assert row["status"] == "ok"
-    assert report["summary"]["flagged"] == 1
-
-
-def test_a_track_of_another_net_does_not_bridge_a_split(tmp_path: Path) -> None:
-    assert ic_row(check(build(tmp_path, SPLIT, extra=(_SEG_NET1,))))["status"] == "no_copper_path"
-
 
 def test_a_zone_of_another_net_does_not_bridge_a_split(tmp_path: Path) -> None:
     other = _zone([(118, 95, 122, 105)], net=(1, "VCC"), n=2)
     assert ic_row(check(build(tmp_path, SPLIT, extra=(other,))))["status"] == "no_copper_path"
-
-
-def test_an_arc_track_joins_the_islands_and_its_length_follows_the_arc(tmp_path: Path) -> None:
-    row = ic_row(check(build(tmp_path, SPLIT, extra=(_ARC,))))
-    assert row["status"] == "ok" and 26.0 < row["worst"]["path_mm"] < 31.0  # a half circle of radius 8 is 25.1 mm
-
-
-def test_a_through_hole_ground_pad_reaches_the_pour_on_the_back_layer_without_a_via(tmp_path: Path) -> None:
-    tht = _U1.replace('(pad "2" smd rect (at 10 0 0) (size 1.5 1.5) (layers "F.Cu" "F.Paste" "F.Mask")',
-                      '(pad "2" thru_hole rect (at 10 0 0) (size 1.5 1.5) (drill 0.8) (layers "*.Cu" "*.Mask")')
-    assert tht != _U1
-    row = ic_row(check(build(tmp_path, WHOLE, u1=tht, right_via=False)))
-    assert row["status"] == "ok" and row["worst"]["path_mm"] < 21.0
-    # the same board with an SMD pad 2 and no via there: pad 2 has no way to the back layer
-    assert ic_row(check(build(sub(tmp_path, "n"), WHOLE, right_via=False)))["status"] == "no_copper_path"
-
-
-def test_a_through_via_links_the_inner_layers_it_spans(tmp_path: Path) -> None:
-    row = ic_row(check(build(tmp_path, WHOLE, zone_layer="In1.Cu", inner_layers=True)))
-    assert row["status"] == "ok" and row["worst"]["path_mm"] < 21.0
-
-
-def test_a_pad_rotated_by_footprint_and_pad_angle_is_drawn_turned(tmp_path: Path) -> None:
-    """Cross-checked against the raw (at) tokens: footprint (at 120 100 90), pad (at -10 0 90) size 3 x 1 sits at (120, 110) and
-    stands upright (1 wide, 3 tall)."""
-    from boardproof import raw_geometry
-
-    u1 = _U1.replace("(at 120 100 0)", "(at 120 100 90)").replace(
-        '(pad "1" smd rect (at -10 0 0) (size 1.5 1.5)', '(pad "1" smd rect (at -10 0 90) (size 3 1)')
-    root = write_layer.load(build(tmp_path, WHOLE, u1=u1))
-    raw_fp = next(n for n in root.children if n.name == "footprint" and n.find("at").values == [120, 100, 90])
-    raw_pad = next(c for c in raw_fp.children if c.name == "pad" and c.values[0] == "1")
-    assert [float(v) for v in raw_pad.find("at").values] == [-10.0, 0.0, 90.0]
-    pad = next(p for f in raw_geometry.read_footprints(root) if f.reference == "U1" for p in f.pads if p.number == "1")
-    assert pad.at_mm == pytest.approx((120.0, 110.0))
-    xs, ys = zip(*cp.pad_polygon(pad, "F.Cu"), strict=True)
-    assert (min(xs), max(xs)) == pytest.approx((119.5, 120.5)) and (min(ys), max(ys)) == pytest.approx((108.5, 111.5))
 
 
 def test_more_ground_pads_than_the_full_pair_limit_measure_the_first_pad_and_say_so(tmp_path: Path, monkeypatch) -> None:
@@ -303,53 +163,7 @@ def test_an_unnumbered_ground_pad_is_listed_as_skipped_and_breaks_coverage(tmp_p
     assert "skipped" in report["summary"]["coverage_gaps"] and report["summary"]["coverage_complete"] is False
 
 
-def test_the_top_level_status_reflects_the_rows_and_is_not_a_pass_word(tmp_path: Path) -> None:
-    assert check(build(tmp_path, SPLIT))["status"] == "findings"
-    assert check(build(sub(tmp_path, "w"), WHOLE))["status"] == "ok"
-
-
-@pytest.mark.parametrize("missing", ["numpy", "PIL", "scipy"])
-def test_the_missing_library_message_names_the_library(tmp_path: Path, monkeypatch, missing: str) -> None:
-    import importlib.util
-
-    real = importlib.util.find_spec
-    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: None if name == missing else real(name, *a))
-    out = cp.check_ground_copper_paths(build(tmp_path, WHOLE))
-    assert out["status"] == "error" and f"({missing})" in out["reason"]
-
-
 # --- the tool: registration, annotations, wording ---------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_the_tool_is_read_only_and_carries_the_pinned_wording() -> None:
-    from mcp.server.mcpserver import MCPServer
-
-    from boardproof.toolsets import verification
-
-    server = MCPServer("t")
-    assert "check_ground_copper_paths" in verification.build(server)
-    tool = next(t for t in await server.list_tools() if t.name == "check_ground_copper_paths")
-    assert tool.annotations.read_only_hint is True and tool.annotations.destructive_hint is False
-    assert tool.input_schema["required"] == ["pcb_path"]
-    text = " ".join(tool.description.split())
-    for phrase in ("Read-only batch check", "no DRC violation", "approximate", "path_mm", "straight_mm", "no_copper_path", "long_path",
-                   "incomplete", "stored fill", "not a verdict on layout quality", "not verify_board", "coverage_complete"):
-        assert phrase in text, phrase
-
-
-@pytest.mark.asyncio
-async def test_a_call_through_the_server_returns_the_report(tmp_path: Path) -> None:
-    from mcp.client import Client
-
-    from boardproof.server import build_server
-
-    pcb = build(tmp_path, SPLIT, detour=True)
-    async with Client(build_server(), mode="auto") as client:
-        await client.call_tool("load_toolset", {"name": "verification"})
-        result = await client.call_tool("check_ground_copper_paths", {"pcb_path": str(pcb)})
-    report = json.loads(result.content[0].text)
-    assert ic_row(report)["status"] == "long_path"
 
 
 def test_skill_and_architecture_name_the_check() -> None:

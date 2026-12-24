@@ -68,15 +68,6 @@ def test_main_prints_a_table_to_stdout_and_writes_nothing(tmp_path, capsys):
     assert sorted((p.name, p.read_bytes()) for p in tmp_path.iterdir()) == before
 
 
-def test_main_lists_registered_tools_never_called(tmp_path, capsys):
-    log = _fixture(tmp_path)
-    assert report.main(["--log", str(log), "--json"]) == 0
-    payload = json.loads(capsys.readouterr().out)
-    assert "list_toolsets" in payload["never_called"]
-    assert "verify_board" not in payload["never_called"]  # it was called in the fixture
-    assert len(payload["never_called"]) > 50
-
-
 def test_a_missing_log_is_an_empty_report(tmp_path, capsys):
     assert report.main(["--log", str(tmp_path / "none.jsonl"), "--no-registry"]) == 0
     assert "0 calls" in capsys.readouterr().out

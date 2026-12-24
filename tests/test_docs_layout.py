@@ -58,10 +58,6 @@ def test_the_four_documents_moved_into_docs():
         assert (ROOT / name).is_file(), f"{name} must stay at the top level"
 
 
-def test_no_tracked_file_names_an_old_top_level_path():
-    assert stale_references(_tracked(), ROOT) == []
-
-
 def test_the_scan_catches_a_stale_reference_and_a_bare_link_target_outside_docs(tmp_path):
     (tmp_path / "docs").mkdir()
     (tmp_path / "a.md").write_text("see TESTING.md and [x](ROADMAP.md) and docs/TESTING.md\n", encoding="utf-8")

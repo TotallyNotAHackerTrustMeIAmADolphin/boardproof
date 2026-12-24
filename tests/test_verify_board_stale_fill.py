@@ -24,6 +24,8 @@ from boardproof import verify_board as gate
 from boardproof import rule_loosening, write_layer
 from tests._fixture_copy import copy_fixture
 
+pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
+
 FIXTURES = Path(__file__).parent / "fixtures"
 OBSTACLE = FIXTURES / "zone_obstacle"
 R1FR = FIXTURES / "uw" / "r1fr" / "out"

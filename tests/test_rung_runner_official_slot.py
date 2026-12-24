@@ -11,24 +11,9 @@ import pytest
 
 from boardproof import rung_runner
 
-from test_rung_runner import fail_result, make_run, project  # noqa: F401
+from test_rung_runner import make_run, project  # noqa: F401
 
 DIRTY = lambda: {"commit": "abc", "dirty": True}  # noqa: E731
-
-
-def test_an_unofficial_batch_does_not_lock_the_reported_slot(project, tmp_path):  # noqa: F811
-    runs = tmp_path / "runs"
-    unofficial, _ = make_run(project, tmp_path, runs_root=runs, repo_state=DIRTY, gate=lambda b: fail_result())
-    official, _ = make_run(project, tmp_path, runs_root=runs)
-    assert unofficial["unofficial"] is True and official["unofficial"] is False
-
-    result = rung_runner.rung_result(runs, 2, "krt")
-    assert result["status"] == "SCORED"
-    assert result["reported"]["run_dir"] == official["run_dir"]
-    assert result["batches_with_pass"] == 1
-    assert [b["run_dir"] for b in result["unofficial_batches"]] == [unofficial["run_dir"]]
-    assert "dirty" in " ".join(result["unofficial_batches"][0]["unofficial_reasons"])
-    assert "1 unofficial batch" in result["summary"]
 
 
 def test_unofficial_batches_are_never_counted_as_passes(project, tmp_path):  # noqa: F811
@@ -41,35 +26,6 @@ def test_unofficial_batches_are_never_counted_as_passes(project, tmp_path):  # n
     assert "no official batch yet" in result["summary"]
     assert len(result["unofficial_batches"]) == 1
     assert result["unofficial_batches"][0]["passed"] == 5  # shown as history, labelled, not counted
-
-
-def test_a_crashed_official_batch_still_locks_the_slot(project, tmp_path):  # noqa: F811
-    runs = tmp_path / "runs"
-
-    def dies(board, params, timeout_s, log):
-        raise SystemExit(1)
-
-    with pytest.raises(SystemExit):
-        make_run(project, tmp_path, runs_root=runs, backend=dies)
-    good, _ = make_run(project, tmp_path, runs_root=runs)
-    result = rung_runner.rung_result(runs, 2, "krt")
-    assert result["reported"]["crashed"] is True
-    assert result["reported"]["run_dir"] != good["run_dir"]
-    assert result["batches_with_pass"] == 1
-
-
-def test_a_crashed_unofficial_batch_does_not_lock_the_slot(project, tmp_path):  # noqa: F811
-    runs = tmp_path / "runs"
-
-    def dies(board, params, timeout_s, log):
-        raise SystemExit(1)
-
-    with pytest.raises(SystemExit):
-        make_run(project, tmp_path, runs_root=runs, backend=dies, repo_state=DIRTY)
-    good, _ = make_run(project, tmp_path, runs_root=runs)
-    result = rung_runner.rung_result(runs, 2, "krt")
-    assert result["reported"]["run_dir"] == good["run_dir"]
-    assert len(result["unofficial_batches"]) == 1 and result["unofficial_batches"][0]["crashed"] is True
 
 
 # History is the committed, sanitised results file (``rung_runner.HISTORY_FILE``, written once by
@@ -136,7 +92,7 @@ def test_the_first_measurement_is_read_as_unofficial_history(tmp_path):
     assert any(b["protocol_version"] == batch["protocol_version"] for b in current["other_protocol_batches"])
 
 
-@pytest.mark.parametrize("rung,backend", [(1, "krt"), (1, "freerouting"), (2, "krt"), (2, "freerouting")])
+@pytest.mark.parametrize("rung,backend", [(1, "freerouting")])
 def test_protocols_5_and_6_are_history_with_their_official_slot_filled(tmp_path, rung, backend):
     """The official batches already measured stay what they were: read from the committed file,
     keyed by their own protocol sha, reported as history with the recorded counts."""

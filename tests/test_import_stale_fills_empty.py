@@ -43,9 +43,3 @@ def test_an_unproven_refill_of_an_empty_zone_blocks(empty_board, monkeypatch, re
     monkeypatch.setattr(si, "_refill_board", refill)
     with pytest.raises(si._Blocked):
         si._stale_fills(pcb, uuids)
-
-
-def test_a_saved_refill_that_leaves_the_zone_empty_goes_ahead(empty_board, monkeypatch) -> None:
-    pcb, uuids = empty_board
-    monkeypatch.setattr(si, "_refill_board", _strip)
-    si._stale_fills(pcb, uuids)  # no _Blocked

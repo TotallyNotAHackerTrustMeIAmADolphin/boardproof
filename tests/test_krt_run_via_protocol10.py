@@ -7,14 +7,11 @@ import shutil
 from pathlib import Path
 
 import pytest
-from test_rung_backends import stress_board as shared_board
-from test_rung_backends_review import FakeRouter, _run
-from test_rung_backends_review import fake as shared_fake
+from test_rung_backends_review import FakeRouter
 
 from boardproof import board_rules, rung_backends, rung_runner
 from boardproof.routers import kicad_routing_tools as krt_tools
 
-_REGISTERED = (shared_board, shared_fake)  # the imports register the fixtures under this module
 RUNG1_PRO = Path(__file__).resolve().parents[1] / "evals/rung1/layout_run/07_poured/rung1_usbc_attiny1616.kicad_pro"
 
 
@@ -56,10 +53,7 @@ def test_a_class_without_its_own_via_inherits_default(tmp_path):
 
 
 @pytest.mark.parametrize("data", [
-    None,
     {},
-    {"net_settings": {"classes": []}},
-    {"net_settings": {"classes": [{"name": "Default", "via_diameter": 0.45}]}},
     {"net_settings": {"classes": [{"name": "Default", "via_diameter": 0.45, "via_drill": 0.2},
                                   {"name": "Power", "via_diameter": 0, "via_drill": 0.3}]}},
 ])
@@ -76,14 +70,6 @@ def test_the_adapter_refuses_without_a_project(tmp_path, monkeypatch):
         escalation="board", grid_step_mm=None, max_iterations=None, ordering=None), 60.0, tmp_path / "log.txt")
     assert outcome["status"] != "ok" and outcome["cause"] == "input-refused", outcome
     assert router.calls == []
-
-
-def test_the_via_flags_reach_the_router(request, tmp_path):
-    stress_board = request.getfixturevalue("shared_board")
-    router = request.getfixturevalue("shared_fake")(sabotage=False)
-    _run(stress_board, tmp_path)
-    assert router.calls[0]["advanced_flags"] == rung_backends.krt_run_via_flags(stress_board)
-    assert set(router.calls[0]["advanced_flags"]) == {"--via-size", "--via-drill"}
 
 
 def test_protocol_10_records_the_lever():

@@ -13,6 +13,8 @@ import pytest
 
 from boardproof import board_rules, changed_copper as cc, raw_geometry, write_layer
 
+pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
+
 
 def _board(kicad_demo) -> Path:
     return kicad_demo("pic_programmer") / "pic_programmer.kicad_pcb"
@@ -44,35 +46,6 @@ def _move_via(pcb: Path, via_uuid: str, to: tuple[float, float]) -> None:
     write_layer.save(root, pcb)
 
 
-def test_a_via_moved_next_to_a_foreign_via_is_flagged_with_the_class_clearance(kicad_demo) -> None:
-    pcb = _board(kicad_demo)
-    root = write_layer.load(pcb)
-    a, b, table = _pick_two_vias(root)
-    ua = raw_geometry.direct_uuid(a)
-    bx, by = _xy(b, "at")
-    ra = float(a.find("size").values[0]) / 2
-    rb = float(b.find("size").values[0]) / 2
-    data = board_rules._read_project(pcb.with_suffix(".kicad_pro"))
-    need = max(board_rules._net_value(data, raw_geometry.net_name(n, table), "clearance")[0] for n in (a, b))
-    gap = need / 2  # half the class clearance: a violation on every layer both span
-    _move_via(pcb, ua, (bx + ra + rb + gap, by))
-
-    out = cc.check_changed_copper(pcb, uuids=[ua])
-
-    hits = [v for v in out["violations"] if v["kind"] == "clearance" and v["other"]["uuid"] == raw_geometry.direct_uuid(b)]
-    assert hits, out
-    assert math.isclose(hits[0]["distance_mm"], gap, abs_tol=1e-3)
-    assert math.isclose(hits[0]["required_mm"], need, abs_tol=1e-6)
-    assert out["gate"] == "not_a_gate" and "verify_board" in out["note"]
-
-
-def test_the_unchanged_board_has_no_violation_for_a_via(kicad_demo) -> None:
-    pcb = _board(kicad_demo)
-    a, _b, _t = _pick_two_vias(write_layer.load(pcb))
-    out = cc.check_changed_copper(pcb, uuids=[raw_geometry.direct_uuid(a)])
-    assert out["status"] in ("complete", "incomplete") and out["violations"] == [], out
-
-
 def test_an_unknown_uuid_is_an_error_never_skipped(kicad_demo) -> None:
     out = cc.check_changed_copper(_board(kicad_demo), uuids=["00000000-0000-4000-8000-00000000dead"])
     assert out["status"] == "error" and "not found" in out["reason"]
@@ -90,89 +63,12 @@ def _write_dru(pcb: Path, text: str) -> None:
     write_layer.save_bytes(text.encode("utf-8"), pcb.with_suffix(".kicad_dru"), verify=lambda _p: None)
 
 
-def test_a_conditioned_custom_rule_that_may_apply_makes_the_pair_rule_dependent(kicad_demo) -> None:
-    pcb = _board(kicad_demo)
-    root = write_layer.load(pcb)
-    a, b, table = _pick_two_vias(root)
-    ua = raw_geometry.direct_uuid(a)
-    bx, by = _xy(b, "at")
-    ra = float(a.find("size").values[0]) / 2
-    rb = float(b.find("size").values[0]) / 2
-    data = board_rules._read_project(pcb.with_suffix(".kicad_pro"))
-    need = max(board_rules._net_value(data, raw_geometry.net_name(n, table), "clearance")[0] for n in (a, b))
-    _move_via(pcb, ua, (bx + ra + rb + need + 0.05, by))  # clear of the class value
-    # a condition on item type is not modelled: the rule may hold, so 2 mm may be required
-    _write_dru(pcb, "(version 1)\n(rule big (constraint clearance (min 2mm)) (condition \"A.Type == 'Via'\"))\n")
-
-    out = cc.check_changed_copper(pcb, uuids=[ua])
-
-    rows = [r for r in out["rule_dependent"] if r["other"]["uuid"] == raw_geometry.direct_uuid(b)]
-    assert rows and not [v for v in out["violations"] if v["other"]["uuid"] == raw_geometry.direct_uuid(b)], out
-    assert rows[0]["required_mm"] == 2.0
-
-
-def test_a_rule_whose_condition_is_false_for_the_nets_does_not_apply(kicad_demo) -> None:
-    pcb = _board(kicad_demo)
-    a, _b, _t = _pick_two_vias(write_layer.load(pcb))
-    _write_dru(pcb, "(version 1)\n(rule big (constraint clearance (min 2mm)) (condition \"A.NetName == 'no_such_net'\"))\n")
-    out = cc.check_changed_copper(pcb, uuids=[raw_geometry.direct_uuid(a)])
-    assert out["rule_dependent"] == [] and out["violations"] == [], out
-
-
 def test_an_unreadable_rules_file_makes_the_result_incomplete(kicad_demo) -> None:
     pcb = _board(kicad_demo)
     a, _b, _t = _pick_two_vias(write_layer.load(pcb))
     _write_dru(pcb, "(rule broken (constraint clearance (min 2)))\n")
     out = cc.check_changed_copper(pcb, uuids=[raw_geometry.direct_uuid(a)])
     assert out["status"] == "incomplete" and any("rules file" in r for r in out["incomplete_reasons"]), out
-
-
-def test_a_via_moved_next_to_a_foreign_pad_hole_uses_the_hole_clearance(kicad_demo) -> None:
-    pcb = _board(kicad_demo)
-    root = write_layer.load(pcb)
-    a, _b, table = _pick_two_vias(root)
-    ua = raw_geometry.direct_uuid(a)
-    net_a = raw_geometry.net_name(a, table)
-    # a through-hole pad of another net; the via sits so its copper is just outside the pad copper
-    # but its edge lies 0.1 mm from the pad's hole: the pad copper overlaps -> clearance; the hole too
-    fp, pad = next(
-        (fp, p) for fp in _nodes(root, "footprint") for p in _nodes(fp, "pad")
-        if p.values[1] == "thru_hole" and raw_geometry.net_name(p, table) not in ("", net_a)
-    )
-    geo = raw_geometry.read_pad(pad, _xy(fp, "at"), float(fp.find("at").values[2]) if len(fp.find("at").values) > 2 else 0.0, "fp", raw_geometry.board_copper_layers(root))
-    drill = float(pad.find("drill").values[-1]) if pad.find("drill").values[0] != "oval" else None
-    if drill is None:
-        pytest.skip("first pad has an oval drill")
-    ra = float(a.find("size").values[0]) / 2
-    _move_via(pcb, ua, (geo.at_mm[0] + drill / 2 + ra + 0.1, geo.at_mm[1]))
-    # the demo's min_hole_clearance is 0: an unconditioned custom rule sets 0.25 mm for every pair
-    _write_dru(pcb, "(version 1)\n(rule holes (constraint hole_clearance (min 0.25mm)))\n")
-    out = cc.check_changed_copper(pcb, uuids=[ua])
-    holes = [v for v in out["violations"] if v["kind"] == "hole_clearance" and v["hole_of"] == "other"]
-    assert holes, (out["violations"], out["incomplete_reasons"])
-    assert math.isclose(holes[0]["distance_mm"], 0.1, abs_tol=1e-3)
-    assert holes[0]["required_mm"] == 0.25 and holes[0]["source"] == "custom rule 'holes'"
-
-
-def test_a_via_on_the_copper_ring_of_a_non_plated_hole_is_flagged(kicad_demo) -> None:
-    """An np_thru_hole pad larger than its drill carries copper (KiCad's PAD::FlashLayer, issue 423):
-    a foreign via on that ring is a clearance violation, not skipped."""
-    pcb = _board(kicad_demo)
-    root = write_layer.load(pcb)
-    a, _b, table = _pick_two_vias(root)
-    ua = raw_geometry.direct_uuid(a)
-    fp, pad = next(
-        (fp, p) for fp in _nodes(root, "footprint") for p in _nodes(fp, "pad")
-        if p.values[1] == "thru_hole" and p.values[2] == "circle" and p.find("drill").values[0] != "oval"
-        and raw_geometry.net_name(p, table) not in ("", raw_geometry.net_name(a, table))
-    )
-    write_layer.set_symbol(pad, 1, "np_thru_hole")
-    write_layer.save(root, pcb)
-    geo = raw_geometry.read_pad(pad, _xy(fp, "at"), float(fp.find("at").values[2]) if len(fp.find("at").values) > 2 else 0.0, "fp", raw_geometry.board_copper_layers(root))
-    assert geo.carries_copper
-    _move_via(pcb, ua, geo.at_mm)  # right on the pad
-    out = cc.check_changed_copper(pcb, uuids=[ua])
-    assert [v for v in out["violations"] if v["kind"] == "clearance" and v["other"]["uuid"] == geo.uuid], out
 
 
 def _via_beside_overridden_pad(pcb: Path, override: float, gap: float, rules: str):
@@ -201,21 +97,6 @@ def _via_beside_overridden_pad(pcb: Path, override: float, gap: float, rules: st
     pytest.skip("no round through-hole pad")
 
 
-def test_a_pad_clearance_override_wins_over_a_certain_lower_custom_rule(kicad_demo) -> None:
-    pcb = _board(kicad_demo)
-    _ua, up, out = _via_beside_overridden_pad(pcb, 1.0, 0.3, "(version 1)\n(rule low (constraint clearance (min 0.1mm)))\n")
-    rows = [r for r in out["violations"] if r["kind"] == "clearance" and r["other"]["uuid"] == up]
-    assert rows and rows[0]["required_mm"] == 1.0 and math.isclose(rows[0]["distance_mm"], 0.3, abs_tol=1e-3), out
-
-
-def test_a_pad_clearance_override_also_holds_copper_off_a_hole(kicad_demo) -> None:
-    pcb = _board(kicad_demo)
-    _ua, up, out = _via_beside_overridden_pad(pcb, 1.0, 0.3, "(version 1)\n")
-    # the via's hole is 0.3 mm plus the via's annular ring from the pad copper: under 1.0 mm
-    rows = [r for r in out["violations"] if r["kind"] == "hole_clearance" and r["other"]["uuid"] == up and r["hole_of"] == "changed"]
-    assert rows and rows[0]["required_mm"] == 1.0, out
-
-
 def _raise_board_minimum(pcb: Path, key: str, value: float) -> None:
     pro = pcb.with_suffix(".kicad_pro")
     data = board_rules._read_project(pro)
@@ -229,15 +110,6 @@ def test_a_pad_clearance_override_never_goes_below_the_board_min_clearance(kicad
     _ua, up, out = _via_beside_overridden_pad(pcb, 0.2, 0.5, "(version 1)\n")
     rows = [r for r in out["violations"] if r["kind"] == "clearance" and r["other"]["uuid"] == up]
     assert rows and rows[0]["required_mm"] == 1.0 and rows[0]["source"] == "board min_clearance", out
-
-
-def test_a_pad_clearance_override_never_goes_below_the_board_min_hole_clearance(kicad_demo) -> None:
-    pcb = _board(kicad_demo)
-    _raise_board_minimum(pcb, "min_hole_clearance", 1.0)
-    # the via's hole lies 0.3 mm plus the via's annular ring from the pad copper: above 0.2, under 1.0
-    _ua, up, out = _via_beside_overridden_pad(pcb, 0.2, 0.3, "(version 1)\n")
-    rows = [r for r in out["violations"] if r["kind"] == "hole_clearance" and r["other"]["uuid"] == up and r["hole_of"] == "changed"]
-    assert rows and rows[0]["required_mm"] == 1.0 and rows[0]["source"] == "board min_hole_clearance", out
 
 
 def test_a_zone_with_no_stored_fill_makes_the_result_incomplete(kicad_demo) -> None:

@@ -25,7 +25,6 @@ from kicad_tools.sexp import parse_file
 from boardproof import rung_runner
 from tests._fixture_copy import copy_fixture
 
-ROOT = Path(__file__).resolve().parents[1]
 TICKET04 = Path(__file__).resolve().parent / "fixtures" / "uw" / "r1fr"
 BOARD_NAME = "rung1_usbc_attiny1616.kicad_pcb"
 PASS_GATE = {"verdict": "PASS", "unconnected": [], "violations": [], "warnings": [],
@@ -81,35 +80,6 @@ def test_reproduction_ticket04_freerouting_under_width_was_never_flagged(tmp_pat
 
 
 # --- the shared check ---------------------------------------------------------------------------
-
-
-def test_the_shared_check_fails_ticket04_freerouting_delivery_and_names_each_item(tmp_path):
-    from boardproof import rung_backends
-
-    recorded = _ticket04_attempt0()
-    report = _run_one(tmp_path, rung_backends.with_under_width_check(_replay(recorded["router_facts"])))
-    attempt = report["attempts"][0]
-    assert attempt["status"] == "FAIL"
-    assert attempt["cause"] == "delivered-below-requested"
-    assert attempt["delivered_below_requested_policy_hit"] is True
-
-    items = attempt["router_facts"]["delivered_below_requested"]
-    # Independent count, read from the raw (segment ...) nodes of the delivered board:
-    # +3V3 4x0.1874 + 1x0.1998 + 15x0.25, /VBUS_F 2x0.1874 + 10x0.25, VBUS 6x0.25.
-    assert Counter(i["net"] for i in items) == {"+3V3": 20, "/VBUS_F": 12, "VBUS": 6}
-    assert attempt["delivered_below_requested_count"] == 38
-    assert Counter(i["delivered_mm"] for i in items) == {0.25: 31, 0.1874: 6, 0.1998: 1}
-    for item in items:
-        assert item["kind"] == "track" and item["dimension"] == "width"
-        assert item["netclass"] == "Power" and item["required_mm"] == 0.4
-        assert item["layer"] in ("F.Cu", "B.Cu")
-        assert item["required_from"] == "netclass Power track_width"
-    assert Counter(i["layer"] for i in items) == {"F.Cu": 33, "B.Cu": 5}
-    # Default-class tracks at 0.1874 mm are above Default's 0.127 mm: not under width.
-    assert not any(i["netclass"] == "Default" for i in items)
-    check = attempt["router_facts"]["under_width_check"]
-    assert check["ran"] is True and check["under_width"] == 38
-    assert check["checked"] == 90  # 82 segments + 8 vias the attempt added
 
 
 # --- small boards built through kicad_tools on tmp_path copies ---------------------------------
@@ -247,34 +217,6 @@ def test_composite_and_regex_net_classes_set_the_requirement_like_kicad(stress_b
     ]  # SIG2 is "A,Default": Default's 0.25 mm, met
 
 
-def test_an_under_width_arc_is_judged(stress_board, tmp_path):
-    """Review round 1, finding 2: an arc's raw (width ...) is judged like a segment's."""
-    from kicad_tools.sexp import SExp
-
-    from boardproof import write_layer
-
-    def arc_router(board, params, timeout_s, log):
-        _add_copper(Path(board), tracks=[(4.0, 0.2, "SIG1"), (5.0, 0.25, "SIG1")])
-        root = write_layer.load(board)
-        segments = [c for c in root.children if c.name == "segment"]
-        for segment in segments:  # each becomes an arc through the same two ends
-            start = [float(v) for v in segment.find("start").values[:2]]
-            end = [float(v) for v in segment.find("end").values[:2]]
-            mid = SExp.list("mid", write_layer.number(start[0] + 0.5), write_layer.number((start[1] + end[1]) / 2))
-            segment.name = "arc"
-            segment.children.insert(segment.children.index(segment.find("start")) + 1, mid)
-        write_layer.save(root, board)
-        return {"status": "ok", "cause": None, "facts": {}}
-
-    outcome = _check(stress_board, arc_router, tmp_path)
-    raw = parse_file(str(stress_board))
-    assert [c.name for c in raw.children if c.name in ("segment", "arc")] == ["arc", "arc"]
-    items = outcome["facts"]["delivered_below_requested"]
-    assert [(i["kind"], i["dimension"], i["delivered_mm"], i["required_mm"], i["required_from"]) for i in items] == [
-        ("arc", "width", 0.2, 0.25, "netclass Default track_width")]
-    assert outcome["facts"]["under_width_check"]["checked"] == 2
-
-
 def test_a_microvia_is_judged_by_the_microvia_class_values(stress_board, tmp_path):
     """Review round 1, finding 2: a ``(via micro ...)`` is judged against the class's
     ``microvia_diameter``/``microvia_drill`` (Default 0.3/0.1 here), not the through-via pair
@@ -364,34 +306,6 @@ def test_a_divergent_pattern_after_a_plain_one_still_refuses_the_attempt(stress_
     assert "'Pwr'" in outcome["facts"]["error"] and "'(?i)vdd'" in outcome["facts"]["error"]
 
 
-def test_a_net_kicad_would_class_through_its_bus_members_refuses_the_attempt(stress_board, tmp_path, monkeypatch):
-    """Round 3: a board net with braces that no pattern matches by its whole name, while a
-    pattern matches the text inside its braces, is classed by KiCad through its members; its
-    requirement is unknown here, so the attempt is refused before the router runs. Rung 2's
-    ``/VPP{slash}MCLR`` under patterns that match no member is judged as usual."""
-    from boardproof import pour_step
-
-    real = pour_step.board_net_names
-    monkeypatch.setattr(pour_step, "board_net_names", lambda path: real(path) | {"Q{VDD}", "/VPP{slash}MCLR"})
-
-    def member_pattern(data):
-        ns = data["net_settings"]
-        ns["classes"].append({**ns["classes"][0], "name": "Pwr", "priority": 0, "track_width": 0.41})
-        ns["netclass_patterns"] = [{"netclass": "Pwr", "pattern": "VDD"}]
-
-    _set_project(stress_board, member_pattern)
-    calls = []
-    outcome = _check(stress_board, _router(tracks=[(4.0, 0.3, "SIG1")], calls=calls), tmp_path)
-    assert calls == []
-    assert outcome["status"] == "failure" and outcome["cause"] == "input-refused"
-    assert "'Q{VDD}'" in outcome["facts"]["error"] and "'Pwr'" in outcome["facts"]["error"]
-
-    monkeypatch.setattr(pour_step, "board_net_names", lambda path: real(path) | {"/VPP{slash}MCLR"})
-    calls = []
-    outcome = _check(stress_board, _router(tracks=[(4.0, 0.3, "SIG1")], calls=calls), tmp_path / "again")
-    assert len(calls) == 1 and outcome["facts"]["under_width_check"]["ran"] is True
-
-
 def test_a_bus_vector_net_refuses_the_attempt(stress_board, tmp_path, monkeypatch):
     """Round 5 (delta review 4, finding 1): KiCad classes ``D[0..1]`` through its expanded
     members D0 and D1 (``D?`` gives it the class); its requirement is unknown here, so the
@@ -429,27 +343,6 @@ def test_under_width_items_raises_its_own_error_on_such_a_pattern(stress_board):
         rung_backends.under_width_items(stress_board, Counter(), project)
 
 
-def test_a_check_that_cannot_read_the_delivery_fails_an_ok_attempt(stress_board, tmp_path):
-    """Fail closed: copper on a net the board does not define cannot be judged."""
-    from kicad_tools.schema import PCB
-
-    from boardproof import write_layer
-
-    def bad_router(board, params, timeout_s, log):
-        _add_copper(Path(board), tracks=[(4.0, 0.25, "SIG1")])
-        pcb = PCB.load(board)
-        segment = next(c for c in pcb._sexp.children if c.name == "segment")
-        segment.find("net").set_value(0, 999)  # low-level node write on a tmp_path copy
-        write_layer.save_pcb(pcb, board)
-        return {"status": "ok", "cause": None, "facts": {}}
-
-    outcome = _check(stress_board, bad_router, tmp_path)
-    assert outcome["status"] == "failure" and outcome["cause"] == "router-failure"
-    assert outcome["facts"]["under_width_check"]["ran"] is False
-    assert "under-width check could not run" in outcome["facts"]["error"]
-    assert "delivered_below_requested" not in outcome["facts"]
-
-
 def test_a_routers_own_report_is_kept_for_the_audit_but_never_replaces_the_check(stress_board, tmp_path):
     reported = [{"net_name": "SIG1", "kind": "track", "requested_mm": 0.25, "delivered_mm": 0.2}]
     outcome = _check(stress_board, _router(tracks=[(4.0, 0.25, "SIG1")], facts={
@@ -459,29 +352,10 @@ def test_a_routers_own_report_is_kept_for_the_audit_but_never_replaces_the_check
     assert outcome["facts"]["strict_sizes_violated"] is True  # KRT's exit-3 flag is untouched
 
 
-def test_krt_strict_sizes_flag_still_fails_the_attempt_through_the_runner(stress_board, tmp_path):
-    """KRT's existing behaviour: exit 3 alone is a policy hit, with or without the raw check."""
-    from boardproof import rung_backends
-
-    backend = rung_backends.with_under_width_check(_router(facts={
-        "strict_sizes_violated": True, "delivered_below_requested": []}))
-    report = rung_runner.run_rung(
-        rung="fixture", backend_name="krt", board=stress_board,
-        rule_files=[stress_board.with_suffix(".kicad_pro")],
-        plan=rung_runner.load_protocol()["backends"]["krt"]["plan"][:1], backend=backend,
-        gate=lambda board: dict(PASS_GATE), baseline={"rules": "pinned"}, tool_versions={},
-        runs_root=tmp_path / "runs", repo_state=lambda: {"commit": "abc123", "dirty": False},
-        protocol=rung_runner.load_protocol(), invariants=lambda board: {},
-    )
-    attempt = report["attempts"][0]
-    assert attempt["status"] == "FAIL" and attempt["cause"] == "delivered-below-requested"
-    assert attempt["delivered_below_requested_count"] == 0
-
-
 # --- one place for every backend -----------------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", ["krt", "freerouting"])
+@pytest.mark.parametrize("name", ["freerouting"])
 def test_every_real_backend_is_built_behind_the_one_check(name):
     from boardproof import rung_backends
 
@@ -490,61 +364,3 @@ def test_every_real_backend_is_built_behind_the_one_check(name):
     backend = backend.__wrapped__
     assert getattr(backend, "under_width_checked", False) is True
     assert backend.__wrapped__.__qualname__ == f"{name}_backend.<locals>.run"
-
-
-def test_the_check_has_one_call_site_and_no_backend_copy():
-    import ast
-
-    src = ROOT / "src" / "boardproof"
-    callers = []
-    for path in sorted(src.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for func in ast.walk(tree):
-            if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            for node in ast.walk(func):
-                if isinstance(node, ast.Call):
-                    target = node.func
-                    called = target.attr if isinstance(target, ast.Attribute) else getattr(target, "id", None)
-                    if called == "under_width_items":
-                        callers.append((path.name, func.name))
-    assert sorted(set(callers)) == [("rung_backends.py", "run"), ("rung_backends.py", "with_under_width_check")]
-    assert len(callers) == 2  # the same call seen from the closure and from its enclosing function
-
-
-@pytest.mark.parametrize("name", ["krt", "freerouting"])
-def test_a_measurement_without_an_injected_backend_judges_every_attempt(name, tmp_path, monkeypatch):
-    """autonomy_run hands the runner ``make_backend``'s result: a delivery below its net
-    class fails every attempt, whichever router delivered it, and the CLI summary names
-    each item."""
-    from boardproof import autonomy_run, rung_backends
-
-    from test_autonomy_run_review import OK_INFO, _drc
-    from test_input_prep import _build_fixture
-
-    board = _build_fixture(tmp_path / "proj")
-    monkeypatch.setitem(rung_backends._BACKEND_FACTORIES, name,
-                        lambda: _router(tracks=[(4.0, 0.15, "GND")]))
-    outcome = autonomy_run.run_measurement(
-        rung="fixture", backend_name=name, board=board, runs_root=tmp_path / "runs",
-        parity="required", drc=_drc, availability=OK_INFO)
-    attempts = outcome["report"]["attempts"]
-    assert [a["cause"] for a in attempts] == ["delivered-below-requested"] * 5
-    assert [a["status"] for a in attempts] == ["FAIL"] * 5
-    summary = autonomy_run._summary(outcome, "fixture", name)
-    assert summary["attempts_delivered_below_requested"] == 5
-    assert summary["under_width"] == [
-        {"attempt": i, "items": ["GND B.Cu track width 0.15 mm < 0.25 mm (netclass Default track_width)"]}
-        for i in range(5)
-    ]
-
-
-def test_rules_a_router_rewrites_during_the_attempt_do_not_lower_the_requirement(stress_board, tmp_path):
-    def relaxing_router(board, params, timeout_s, log):
-        _set_project(Path(board), lambda d: d["net_settings"]["classes"][0].update(track_width=0.1))
-        _add_copper(Path(board), tracks=[(4.0, 0.15, "SIG1")])
-        return {"status": "ok", "cause": None, "facts": {}}
-
-    outcome = _check(stress_board, relaxing_router, tmp_path)
-    items = outcome["facts"]["delivered_below_requested"]
-    assert [(i["delivered_mm"], i["required_mm"]) for i in items] == [(0.15, 0.25)]

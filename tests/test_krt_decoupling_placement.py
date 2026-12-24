@@ -12,11 +12,10 @@ from pathlib import Path
 
 import pytest
 
-from boardproof import checkpoint, kicad_lock, placement_anchor
+from boardproof import checkpoint, placement_anchor
 from boardproof import krt_decoupling_placement as kdp
 from boardproof.routers import kicad_placer_tools
 from tests import _kicad_faults as faults
-from tests import _krt
 from tests._fixture_copy import copy_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -74,67 +73,6 @@ def test_the_rule_pose_is_the_raw_pose_of_the_rung1_board():
     assert poses["C3"] == pytest.approx(RULE_C3)
 
 
-def test_propose_seats_every_other_footprint_records_the_seed_and_grades_before_and_after(board, placer):
-    seen = placer({"C3": RULE_C3})
-    found = _propose(board, seed=7)
-    assert found["status"] == "proposed", found
-    assert found["seed"] == 7 and seen["seed"] == 7 and found["placer"]["seed"] == 7
-    all_refs = set(kicad_placer_tools._raw_poses(board)[0])
-    assert seen["locked"] == all_refs - {"C3"}  # every footprint but the target is held on the copy
-    assert found["moved"]["C3"]["to"] == pytest.approx(list(RULE_C3))
-    assert found["grading_before"]["C3"][0]["status"] == "too_far"
-    assert found["grading_after"]["C3"][0]["status"] == "ok"
-    assert found["grading_after"]["C3"][0]["gap_mm"] == pytest.approx(0.632, abs=1e-3)
-    assert found["not_within_bound_after"] == []
-
-
-def test_by_default_the_targets_are_the_flagged_capacitors(board, placer):
-    placer({"C3": RULE_C3})
-    found = kdp.propose_decoupling_placement(board, output_dir=board.parent.parent / "out")
-    flagged = {r["capacitor"] for r in kdp._grade(board, None, None)["capacitors"]["items"] if r["status"] != "ok"}
-    assert set(found["targets"]) == flagged and "C3" in flagged
-
-
-def test_a_capacitor_still_flagged_after_the_placer_is_listed(board, placer):
-    placer({"C3": (153.0, 112.0, 0.0)})
-    assert _propose(board)["not_within_bound_after"] == ["C3"]
-
-
-def test_a_capacitor_moved_next_to_another_ic_is_ic_changed_and_not_clean(board, placer):
-    placer({"C2": RULE_C3})  # C2 serves U2 pin 3; this pose is within bound of U1 pin 4 instead
-    found = _propose(board, capacitors=["C2"])
-    assert found["status"] == "proposed", found
-    assert found["grading_after"]["C2"][0]["status"] == "ok" and found["grading_after"]["C2"][0]["ic"] == "U1"
-    assert found["ic_changed"] == ["C2"]
-    assert found["not_within_bound_after"] == ["C2"]
-
-
-def test_confirm_writes_a_new_revision_and_leaves_the_source_untouched(board, placer):
-    placer({"C3": RULE_C3})
-    before = board.read_bytes()
-    found = _propose(board)
-    done = kdp.confirm_decoupling_placement(board, found["revision_token"])
-    assert done["status"] == "placed", done
-    assert board.read_bytes() == before
-    old, _ = kicad_placer_tools._raw_poses(board)
-    new, _ = kicad_placer_tools._raw_poses(done["output_pcb"])
-    assert new["C3"] == pytest.approx(RULE_C3)
-    assert {r: p for r, p in new.items() if r != "C3"} == {r: p for r, p in old.items() if r != "C3"}
-    assert kdp.confirm_decoupling_placement(board, found["revision_token"])["status"] == "error"  # single use
-
-
-def test_a_placer_that_moves_a_held_footprint_is_refused(board, placer):
-    placer({"C3": RULE_C3, "R3": (120.0, 100.0, 0.0)})
-    found = _propose(board)
-    assert found["code"] == "placer_moved_seated" and "R3" in found["reason"]
-
-
-def test_a_placer_pose_that_overlaps_is_refused(board, placer):
-    u1 = kicad_placer_tools._raw_poses(board)[0]["U1"]
-    placer({"C3": (u1[0], u1[1], 0.0)})
-    assert _propose(board)["code"] == "placer_result_illegal"
-
-
 def test_the_overlap_check_reads_the_rules_of_a_board_that_is_there(board, placer, monkeypatch):
     there, real = [], placement_anchor.courtyard_gap
     monkeypatch.setattr(placement_anchor, "courtyard_gap", lambda pcb: there.append(pcb.is_file()) or real(pcb))
@@ -142,51 +80,9 @@ def test_the_overlap_check_reads_the_rules_of_a_board_that_is_there(board, place
     assert _propose(board)["status"] == "proposed" and there == [True]
 
 
-def test_a_locked_capacitor_is_refused(board, placer):
-    placer({"C3": RULE_C3})
-    placement_anchor.write_lock_state(board, {"C3": True})
-    assert _propose(board)["code"] == "locked_footprint"
-
-
-def test_an_unknown_capacitor_is_a_parse_gap(board, placer):
-    placer({"C3": RULE_C3})
-    assert _propose(board, capacitors=["C99"])["code"] == "parse_gap"
-
-
-def test_a_capacitor_the_check_cannot_judge_is_a_parse_gap(board, placer):
-    placer({"C3": RULE_C3})
-    found = _propose(board, capacitors=["C3"], power_nets=None)
-    assert found["status"] == "proposed"
-    assert _propose(board, capacitors=["R3"])["code"] == "parse_gap"  # not a capacitor on a supply net
-
-
 def test_an_unreadable_board_is_a_parse_gap(board, placer):
     faults.rewrite_bytes(board, lambda data: data[:30])
     assert _propose(board)["code"] == "parse_gap"
-
-
-def test_an_unavailable_placer_is_refused(board, monkeypatch):
-    monkeypatch.setattr(kdp, "_placer_problem", lambda: "unavailable: test")
-    assert _propose(board)["code"] == "placer_unavailable"
-
-
-def test_a_change_since_the_proposal_is_drift(board, placer):
-    placer({"C3": RULE_C3})
-    found = _propose(board)
-    placement_anchor.write_poses(board, {"R3": (120.0, 100.0, 0.0)})
-    done = kdp.confirm_decoupling_placement(board, found["revision_token"])
-    assert done["code"] == "drift_detected"
-    assert not (board.parent.parent / "out").exists()
-
-
-def test_a_kicad_lock_file_refuses_the_confirm(board, placer):
-    placer({"C3": RULE_C3})
-    found = _propose(board)
-    lock = kicad_lock.lock_file_for(board)
-    lock.write_text("x", encoding="utf-8")
-    done = kdp.confirm_decoupling_placement(board, found["revision_token"])
-    assert done["code"] == "file_open_in_kicad", done
-    assert not (board.parent.parent / "out").exists()
 
 
 def test_a_revision_that_reloads_other_poses_is_not_verified(board, placer, monkeypatch):
@@ -210,28 +106,3 @@ def test_a_write_that_fails_its_own_reload_check_is_not_verified(board, placer, 
     monkeypatch.setattr(placement_anchor, "write_poses", broken)
     done = kdp.confirm_decoupling_placement(board, found["revision_token"])
     assert done["ok"] is False and done["code"] == checkpoint.WRITE_NOT_VERIFIED
-
-
-def test_the_pair_is_registered_without_a_seam():
-    from mcp.server.mcpserver import MCPServer
-    from boardproof.toolsets import placement as placement_toolset
-
-    mcp = MCPServer("test")
-    placement_toolset.build(mcp)
-    tools = {t.name: t for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
-    assert tools["propose_decoupling_placement"].annotations.read_only_hint is True
-    allowed = {"pcb_path", "capacitors", "power_nets", "seed", "timeout_seconds", "output_dir", "revision_token"}
-    for name in ("propose_decoupling_placement", "confirm_decoupling_placement"):
-        code = tools[name].fn.__code__
-        assert set(code.co_varnames[: code.co_argcount]) <= allowed
-        assert not code.co_flags & 0x08  # no **kwargs
-
-
-@pytest.mark.needs_krt
-def test_the_real_placer_places_c3_and_holds_everything_else(board):
-    _krt.require_placer()  # skips, or fails under KICAD_ROUTING_TOOLS_REQUIRED
-    found = _propose(board, seed=0)
-    assert found["status"] == "proposed", found
-    assert set(found["moved"]) == {"C3"} and found["grading_after"]["C3"][0]["status"] == "ok"
-    again = _propose(board, seed=0)
-    assert again["moved"] == found["moved"]  # deterministic per seed

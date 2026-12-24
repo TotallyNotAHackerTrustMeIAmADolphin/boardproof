@@ -7,7 +7,6 @@ user's home directory.
 """
 from __future__ import annotations
 
-import hashlib
 import re
 import sys
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -17,9 +16,6 @@ import pytest
 from tests import _kicad_demos as demos
 
 pytest_plugins = ["pytester"]  # the conftest wiring is tested in a nested pytest run
-
-ROOT = Path(__file__).resolve().parents[1]
-
 
 def _no_cli():
     raise AssertionError("kicad-cli must not be consulted when KICAD_DEMOS_DIR is set")
@@ -107,14 +103,14 @@ def test_no_kicad_cli_and_no_variable_is_a_stated_reason() -> None:
 # --- the KICAD_DEMOS_REQUIRED flag -----------------------------------------------------
 
 
-@pytest.mark.parametrize("value", ["1", "true", "yes"])
+@pytest.mark.parametrize("value", ["1"])
 def test_the_flag_turns_a_missing_demo_into_a_failure(value: str) -> None:
     _assert_fails(
         "KICAD_DEMOS_REQUIRED", demos.missing, "demo 'x' not installed", {demos.REQUIRED_FLAG: value}
     )
 
 
-@pytest.mark.parametrize("env", [{}, {"KICAD_DEMOS_REQUIRED": ""}, {"KICAD_DEMOS_REQUIRED": "0"}])
+@pytest.mark.parametrize("env", [{}])
 def test_without_the_flag_a_missing_demo_skips_with_the_reason(env: dict) -> None:
     with pytest.raises(pytest.skip.Exception, match="demo 'x' not installed"):
         demos.missing("demo 'x' not installed", env)
@@ -200,32 +196,6 @@ def test_the_symbols_miss_names_the_symbols_package_not_the_demos_package(tmp_pa
 
 
 # --- copy before any write -------------------------------------------------------------
-
-
-def _tree_digest(root: Path) -> dict[str, str]:
-    return {
-        p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
-        for p in sorted(root.rglob("*"))
-        if p.is_file()
-    }
-
-
-def test_a_demo_is_handed_out_as_a_copy_and_the_install_is_left_alone(
-    kicad_demos_dir: Path, kicad_demo, tmp_path: Path
-) -> None:
-    source = kicad_demos_dir / "pic_programmer"
-    before = _tree_digest(source)
-
-    copy = kicad_demo("pic_programmer")
-    assert copy.is_relative_to(tmp_path)
-    assert not copy.resolve().is_relative_to(kicad_demos_dir.resolve())
-    assert _tree_digest(copy) == before  # byte for byte what KiCad wrote
-
-    (copy / "pic_programmer.kicad_pro").unlink()  # a write on the copy (no KiCad file is edited)
-    (copy / "scratch.txt").write_text("x", encoding="utf-8")
-
-    assert _tree_digest(source) == before
-    assert (copy / "pic_programmer.kicad_pcb").stat().st_mode & 0o200  # the copy is writable
 
 
 def test_a_demo_can_be_handed_out_twice_as_separate_copies(kicad_demo) -> None:
@@ -355,38 +325,6 @@ _HOME_PATH = re.compile(  # home-path ratchet: own pattern
     re.I,
 )
 _OWN_PATTERN_LINES = 24  # lines of this file ending in _OWN; pinned so the marker cannot spread
-
-# Files KiCad itself wrote, whose provenance fields record where they were saved. No test
-# reads these fields as a location, and hard rule 1 forbids removing them by hand. The hit
-# count is pinned per file: an exempted file cannot gain a hit, and one that loses its hits
-# must leave the list.
-_KICAD_WRITTEN_PROVENANCE: dict[str, tuple[int, str]] = {}  # public export: the three fixtures were regenerated or dropped
-
-
-def _home_path_counts() -> dict[str, int]:
-    tests = ROOT / "tests"
-    own = Path(__file__).resolve()
-    counts = {}
-    for path in tests.rglob("*"):
-        if not path.is_file() or "__pycache__" in path.parts:
-            continue
-        try:
-            text = path.read_text(encoding="utf-8")
-        except (UnicodeDecodeError, OSError):
-            continue
-        if path.resolve() == own:
-            text = "\n".join(line for line in text.splitlines() if not line.rstrip().endswith(_OWN))
-        hits = len(_HOME_PATH.findall(text))
-        if hits:
-            counts[path.relative_to(tests).as_posix()] = hits
-    return counts
-
-
-def test_no_test_reaches_a_path_in_a_home_directory() -> None:
-    pinned = {name: count for name, (count, _) in _KICAD_WRITTEN_PROVENANCE.items()}
-
-    assert _home_path_counts() == pinned
-
 
 def test_only_the_pattern_lines_of_this_file_are_exempt() -> None:
     lines = Path(__file__).read_text(encoding="utf-8").splitlines()

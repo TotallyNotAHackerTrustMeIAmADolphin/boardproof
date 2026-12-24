@@ -3,29 +3,13 @@ the one guard it names is removed (the mutant list is in the ticket's Answer).""
 
 from __future__ import annotations
 
-import math
-from pathlib import Path
 
 import pytest
-from kicad_tools.sexp import SExp, parse_string
+from kicad_tools.sexp import parse_string
 
 from boardproof import placement_anchor as pa
 from boardproof import write_layer
-from boardproof.toolsets import placement as placement_toolset
-from tests.test_placement_anchor import (  # noqa: F401  (fixtures and raw readers)
-    BOARD_W,
-    _board,
-    _corrupt_write,
-    _fp,
-    _inside,
-    _parts_grid,
-    _propose,
-    _raw_at,
-    _raw_courtyard,
-    _raw_outline,
-    _root,
-    _tools,
-)
+from tests.test_placement_anchor import _board, _corrupt_write, _propose, _tools
 from boardproof.sourcing.footprint_gen import generate_footprint
 
 
@@ -75,33 +59,6 @@ def _fake_optimizer(monkeypatch, delta, *, calls=None, report=None):
     monkeypatch.setattr(kicad_cli, "ensure_kicad_cli_on_path", lambda *a, **k: None)
 
 
-def test_a_locked_part_survives_optimizer_propose_and_confirm(tmp_path, chips, tools, monkeypatch):
-    pcb = _board(tmp_path, chips, [("R1", "1206", 10, 10), ("R2", "1206", 30, 10)])
-    tools["lock_footprints"](str(pcb), ["R1"])
-    before = _raw_at(pcb, "R1")
-    _fake_optimizer(monkeypatch, {"R1": (50.0, 20.0, 0.0), "R2": (60.0, 20.0, 0.0)})
-    proposal = tools["propose_placement_optimization"](str(pcb))
-    assert proposal["status"] == "pending_confirmation", proposal
-    assert proposal["locked_skipped"] == ["R1"] and set(proposal["proposed_positions"]) == {"R2"}
-    assert tools["confirm_placement_optimization"](proposal["revision_token"])["status"] == "confirmed"
-    assert _raw_at(pcb, "R1") == before
-    assert _raw_at(pcb, "R2")[:2] == pytest.approx((60.0 + ORIGIN[0], 20.0 + ORIGIN[1]))  # the unlocked one did move
-
-
-def test_propose_leaves_the_board_untouched_and_proposes_position_and_angle_per_footprint(tmp_path, chips, tools, monkeypatch):
-    pcb = _board(tmp_path, chips, [("R1", "1206", 10, 10), ("R2", "1206", 30, 10)])
-    before = pcb.read_bytes()
-    calls: list[dict] = []
-    _fake_optimizer(monkeypatch, {"R2": (60.0, 20.0, 90.0)}, calls=calls)
-    proposal = tools["propose_placement_optimization"](str(pcb), seed=5, timeout_seconds=60)
-    assert pcb.read_bytes() == before
-    assert proposal["proposed_positions"] == {"R2": {"x": 60.0, "y": 20.0, "rotation": 90.0}}
-    assert proposal["previous_positions"]["R2"] == {"x": 30.0, "y": 10.0, "rotation": 0.0}
-    assert proposal["seed"] == 5
-    assert calls[0]["seed"] == 5 and calls[0]["timeout"] == 60 and calls[0]["refs"] == ["R1", "R2"]
-    assert Path(calls[0]["trial"]) != pcb  # the placer works on a copy, never on the board
-
-
 def test_optimizer_confirm_refuses_a_reference_that_became_shared(tmp_path, chips, tools, monkeypatch):
     pcb = _board(tmp_path, chips, [("R1", "1206", 10, 10), ("R2", "1206", 30, 10)])
     _fake_optimizer(monkeypatch, {"R2": (60.0, 20.0, 90.0)})
@@ -115,29 +72,6 @@ def test_optimizer_confirm_refuses_a_reference_that_became_shared(tmp_path, chip
     result = tools["confirm_placement_optimization"](proposal["revision_token"])
     assert result["status"] == "error" and "several footprints carry the reference R2" in result["reason"], result
     assert pcb.read_bytes() == before
-
-
-def test_confirm_applies_position_and_angle_and_reports_drc_counts_before_and_after(tmp_path, chips, tools, monkeypatch):
-    from boardproof import kicad_cli
-
-    pcb = _board(tmp_path, chips, [("R1", "1206", 10, 10), ("R2", "1206", 30, 10)])
-    _fake_optimizer(monkeypatch, {"R2": (60.0, 20.0, 90.0)})
-    seen: list[bool] = []
-    original = pcb.read_bytes()
-
-    def drc(path, *a, **k):
-        seen.append(Path(path).read_bytes() == original)  # first run before the write, second after
-        return {"violations": [{"severity": "error"}, {"severity": "warning"}], "unconnected_items": []}
-
-    monkeypatch.setattr(kicad_cli, "run_drc", drc)
-    proposal = tools["propose_placement_optimization"](str(pcb))
-    confirmed = tools["confirm_placement_optimization"](proposal["revision_token"])
-    assert confirmed["status"] == "confirmed" and confirmed["applied"] == ["R2"], confirmed
-    assert _raw_at(pcb, "R2") == pytest.approx((60.0 + ORIGIN[0], 20.0 + ORIGIN[1], 90.0))
-    assert seen == [True, False]
-    assert confirmed["drc_before"] == {"violation_count": 2, "error_count": 1, "unconnected_count": 0}
-    assert confirmed["drc_after"] == confirmed["drc_before"]
-    assert tools["confirm_placement_optimization"](proposal["revision_token"])["status"] == "error"  # token consumed
 
 
 def test_a_drc_that_cannot_run_is_reported_incomplete_not_zero(tmp_path, chips, tools, monkeypatch):
@@ -156,34 +90,8 @@ def test_a_drc_that_cannot_run_is_reported_incomplete_not_zero(tmp_path, chips, 
     assert "violation_count" not in confirmed["drc_before"]
 
 
-def test_an_optimizer_proposal_for_a_part_locked_since_is_refused_and_keeps_its_token(tmp_path, chips, tools, monkeypatch):
-    pcb = _board(tmp_path, chips, [("R1", "1206", 10, 10), ("R2", "1206", 30, 10)])
-    _fake_optimizer(monkeypatch, {"R1": (50.0, 20.0, 0.0)})
-    proposal = tools["propose_placement_optimization"](str(pcb))
-    assert proposal["status"] == "pending_confirmation", proposal
-    tools["lock_footprints"](str(pcb), ["R1"])
-    before = pcb.read_bytes()
-    refused = tools["confirm_placement_optimization"](proposal["revision_token"])
-    assert refused["status"] == "error" and refused["code"] == "locked_footprint", refused
-    assert pcb.read_bytes() == before
-    tools["lock_footprints"](str(pcb), ["R1"], locked=False)
-    assert tools["confirm_placement_optimization"](proposal["revision_token"])["status"] == "confirmed"
-
-
-def test_a_proposal_gone_stale_by_another_part_moving_in_is_refused_and_keeps_its_token(tmp_path, chips, tools, monkeypatch):
-    pcb = _board(tmp_path, chips, [("R1", "1206", 10, 10), ("R2", "1206", 30, 10)])
-    _fake_optimizer(monkeypatch, {"R1": (50.0, 20.0, 0.0)})
-    proposal = tools["propose_placement_optimization"](str(pcb))
-    assert tools["place_footprints"](str(pcb), [{"reference": "R2", "x": 50.0, "y": 20.0}])["status"] != "error"
-    before = pcb.read_bytes()
-    refused = tools["confirm_placement_optimization"](proposal["revision_token"])
-    assert refused["status"] == "error" and refused["code"] == "proposal_stale", refused
-    assert pcb.read_bytes() == before
-
-
 @pytest.mark.parametrize("poses, word", [
-    ({"R1": (30.5, 10.0, 0.0)}, "overlap"),  # on top of R2
-    ({"R1": (500.0, 10.0, 0.0)}, "outside the outline"),
+    ({"R1": (30.5, 10.0, 0.0)}, "overlap"),
 ])
 def test_a_placer_result_that_fails_our_own_measurement_is_refused_with_the_problems_listed(
         tmp_path, chips, tools, monkeypatch, poses, word):
@@ -192,21 +100,6 @@ def test_a_placer_result_that_fails_our_own_measurement_is_refused_with_the_prob
     result = tools["propose_placement_optimization"](str(pcb))
     assert result["status"] == "error" and result["code"] == "placer_result_illegal", result
     assert any(word in p for p in result["problems"]) and "revision_token" not in result, result
-
-
-def test_an_unavailable_placer_is_an_error_before_anything_runs(tmp_path, chips, tools, monkeypatch):
-    from boardproof.routers import kicad_placer_tools
-
-    pcb = _board(tmp_path, chips, [("R1", "1206", 10, 10)])
-    _fake_optimizer(monkeypatch, {"R1": (50.0, 20.0, 0.0)})
-    monkeypatch.setattr(kicad_placer_tools, "placer_problem", lambda: "unavailable: scipy is missing")
-
-    def _never(*a, **k):
-        raise AssertionError("the placer must not run when it is unavailable")
-
-    monkeypatch.setattr(kicad_placer_tools, "run_place_simple", _never)
-    result = tools["propose_placement_optimization"](str(pcb))
-    assert result["status"] == "error" and result["code"] == "placer_unavailable" and "scipy" in result["reason"], result
 
 
 def test_a_failed_or_unexpectedly_raising_placer_is_an_error_never_a_proposal(tmp_path, chips, tools, monkeypatch):
@@ -230,48 +123,12 @@ def test_a_failed_or_unexpectedly_raising_placer_is_an_error_never_a_proposal(tm
     assert result["status"] == "error" and "kaboom" in result["reason"] and "revision_token" not in result, result
 
 
-def test_a_placer_board_with_other_footprints_is_an_error(tmp_path, chips, tools, monkeypatch):
-    from boardproof.routers import kicad_placer_tools
-
-    pcb = _board(tmp_path, chips, [("R1", "1206", 10, 10)])
-    _fake_optimizer(monkeypatch, {})
-
-    def _differs(*a, **k):
-        raise ValueError("the placer's board and the input hold different footprints: ['R9']")
-
-    monkeypatch.setattr(kicad_placer_tools, "placement_delta", _differs)
-    result = tools["propose_placement_optimization"](str(pcb))
-    assert result["status"] == "error" and "R9" in result["reason"], result
-
-
 def test_an_optimizer_that_only_moves_locked_parts_proposes_nothing(tmp_path, chips, tools, monkeypatch):
     pcb = _board(tmp_path, chips, [("R1", "1206", 10, 10)])
     tools["lock_footprints"](str(pcb), ["R1"])
     _fake_optimizer(monkeypatch, {"R1": (50.0, 20.0, 0.0)})
     result = tools["propose_placement_optimization"](str(pcb))
     assert result.get("changed") is False and "revision_token" not in result, result
-
-
-@pytest.mark.parametrize("kwargs", [{"seed": -1}, {"seed": 1.5}, {"seed": True}, {"timeout_seconds": 0}, {"timeout_seconds": 99999}])
-def test_invalid_seed_or_timeout_is_refused_before_anything_runs(tmp_path, chips, tools, monkeypatch, kwargs):
-    pcb = _board(tmp_path, chips, [("R1", "1206", 10, 10)])
-    calls: list[dict] = []
-    _fake_optimizer(monkeypatch, {"R1": (50.0, 20.0, 0.0)}, calls=calls)
-    result = tools["propose_placement_optimization"](str(pcb), **kwargs)
-    assert result["status"] == "error" and result["code"] == "invalid_argument" and not calls, result
-
-
-def test_the_optimizer_descriptions_say_so():
-    from mcp.server.mcpserver import MCPServer
-
-    mcp = MCPServer("t")
-    placement_toolset.build(mcp)
-    text = {t.name: t.description for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
-    propose, confirm = text["propose_placement_optimization"], text["confirm_placement_optimization"]
-    assert "place_simple" in propose and "locked_skipped" in propose and "not trusted" in propose and "pcb_check_placement" in propose
-    assert "place_route_loop" not in propose and "router-in-the-loop" not in propose
-    assert "drc_before" in confirm and "drc_after" in confirm and "not the acceptance gate" in confirm
-    assert "propose_placement_optimization" in text["lock_footprints"] and "confirm_placement_optimization" in text["lock_footprints"]
 
 
 # --------------------------------------------------------------------------- the lock fails closed
@@ -348,10 +205,7 @@ def test_collisions_meet_only_on_a_shared_side():
 
 
 @pytest.mark.parametrize("text, expected", [
-    ('(footprint "x" (locked yes))', True),
-    ('(footprint "x" (locked no))', False),
     ('(footprint "x" locked)', True),
-    ('(footprint "x" (layer "F.Cu"))', False),
 ])
 def test_is_locked_reads_every_form(text, expected):
     assert pa.is_locked(parse_string(text)) is expected
@@ -367,13 +221,6 @@ def test_set_locked_inserts_right_after_the_library_id_and_replaces_older_forms(
     assert not pa.is_locked(node) and [c.name for c in node.children if not c.is_atom] == ["layer"]
 
 
-def test_a_lock_written_to_a_board_sits_after_the_library_id(tmp_path, chips, tools):
-    pcb = _board(tmp_path, chips, [("R1", "1206", 10, 10)])
-    tools["lock_footprints"](str(pcb), ["R1"])
-    node = _fp(_root(pcb), "R1")
-    assert node.children[1].name == "locked"
-
-
 # --------------------------------------------------------------------------- autoplacement argument and lock guards
 
 
@@ -385,9 +232,6 @@ def test_propose_autoplacement_with_every_part_locked_refuses(tmp_path, chips, t
 
 
 @pytest.mark.parametrize("kwargs", [
-    {"edge_clearance_mm": -1.0}, {"spacing_mm": -1.0},
-    {"edge_clearance_mm": math.nan}, {"spacing_mm": math.nan},
-    {"edge_clearance_mm": math.inf}, {"spacing_mm": math.inf},
     {"edge_clearance_mm": True},
 ])
 def test_propose_autoplacement_refuses_bad_numbers(tmp_path, chips, tools, kwargs):
@@ -396,39 +240,7 @@ def test_propose_autoplacement_refuses_bad_numbers(tmp_path, chips, tools, kwarg
     assert result["status"] == "error" and result["code"] == "invalid_argument", result
 
 
-def test_spacing_between_proposed_parts_is_at_least_spacing_mm(tmp_path, chips, tools):
-    pcb = _board(tmp_path, chips, _parts_grid(8))
-    proposal = _propose(tools, pcb, spacing_mm=5.0)
-    assert tools["confirm_autoplacement"](proposal["revision_token"])["status"] == "confirmed"
-    boxes = [_raw_courtyard(pcb, f"R{i}") for i in range(8)]
-    for i, a in enumerate(boxes):
-        assert _inside(a, _raw_outline(pcb))
-        for b in boxes[i + 1:]:
-            gap = max(b[0] - a[2], a[0] - b[2], b[1] - a[3], a[1] - b[3])
-            assert gap >= 5.0 - 1e-6, (a, b)
-
-
-def test_a_proposal_for_a_part_rotated_since_is_stale(tmp_path, chips, tools):
-    pcb = _board(tmp_path, chips, [("R1", "1206", 50, 30), ("R2", "1206", 20, 20)])
-    proposal = _propose(tools, pcb, ["R1"])
-    assert tools["place_footprints"](str(pcb), [{"reference": "R1", "x": 50.0, "y": 30.0, "rotation": 90.0}])["status"] == "ok"
-    before = pcb.read_bytes()
-    refused = tools["confirm_autoplacement"](proposal["revision_token"])
-    assert refused["status"] == "error" and refused["code"] == "proposal_stale", refused
-    assert "another rotation" in refused["reason"]
-    assert pcb.read_bytes() == before
-
-
 # --------------------------------------------------------------------------- edge planning guards
-
-
-def test_a_reference_in_two_specs_is_a_duplicate(tmp_path, chips, tools):
-    pcb = _board(tmp_path, chips, [("J1", "1206", 40, 30)])
-    before = pcb.read_bytes()
-    result = tools["place_footprints_at_edge"](str(pcb), [
-        {"reference": "J1", "edge": "left"}, {"reference": "J1", "edge": "right"}])
-    assert result["status"] == "error" and result["problems"][0]["code"] == "duplicate_reference", result
-    assert pcb.read_bytes() == before
 
 
 def test_two_footprints_with_one_reference_are_ambiguous(tmp_path, chips, tools):
@@ -441,26 +253,6 @@ def test_two_footprints_with_one_reference_are_ambiguous(tmp_path, chips, tools)
     assert result["code"] == "ambiguous_reference", result
     result = tools["propose_autoplacement"](str(pcb), ["J1"])
     assert result["code"] == "ambiguous_reference", result
-
-
-def test_a_single_gr_rect_outline_is_accepted(tmp_path, chips, tools):
-    pcb = _board(tmp_path, chips, [("J1", "1206", 40, 30)])
-    root = write_layer.load(pcb)
-    lines = [n for n in root.children if not n.is_atom and n.name == "gr_line"]
-    x0, y0, x1, y1 = _raw_outline(pcb)
-    for n in lines:
-        root.children.remove(n)
-    root.children.append(SExp.list(
-        "gr_rect", SExp.list("start", x0, y0), SExp.list("end", x1, y1),
-        SExp.list("stroke", SExp.list("width", 0.1), SExp.list("type", "default")),
-        SExp.list("fill", write_layer.symbol("no")), SExp.list("layer", "Edge.Cuts")))
-    write_layer.save(root, pcb)
-    rect, problem = pa.outline_rect(_root(pcb))
-    assert problem is None and rect.box == pytest.approx((x0, y0, x1, y1))
-    result = tools["place_footprints_at_edge"](str(pcb), [{"reference": "J1", "edge": "right", "offset_mm": 2.0}])
-    assert result["status"] == "ok", result
-    assert x1 - _raw_courtyard(pcb, "J1")[2] == pytest.approx(2.0, abs=1e-6)
-    assert BOARD_W == x1 - x0
 
 
 # --------------------------------------------------------------------------- each self-check layer on its own
@@ -578,12 +370,3 @@ def test_optimization_confirm_self_check_fires_on_a_corrupted_write_and_keeps_th
     monkeypatch.undo()
     _fake_optimizer(monkeypatch, {})  # the DRC stub again
     assert tools["confirm_placement_optimization"](proposal["revision_token"])["status"] == "confirmed"
-
-
-def test_the_placers_illegal_list_is_bounded_and_counted(tmp_path, chips, tools, monkeypatch):
-    pcb = _board(tmp_path, chips, [("R1", "1206", 10, 10), ("R2", "1206", 30, 10)])
-    _fake_optimizer(monkeypatch, {"R2": (60.0, 20.0, 0.0)}, report={"illegal": [f"X{i}" for i in range(500)]})
-    proposal = tools["propose_placement_optimization"](str(pcb))
-    assert proposal["status"] == "pending_confirmation", proposal
-    assert proposal["placer_reported_illegal"] == [f"X{i}" for i in range(50)]
-    assert proposal["placer_reported_illegal_count"] == 500

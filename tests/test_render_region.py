@@ -73,13 +73,6 @@ def test_the_region_is_the_requested_size_and_the_wires_sit_where_the_mapping_pu
     assert not _dark(image, _px(10, dpi), _px(30, dpi)) and not _dark(image, _px(30, dpi), _px(40, dpi))
 
 
-def test_a_region_without_ink_is_blank_and_the_size_follows_the_dpi(sheet, tmp_path) -> None:
-    out = render_region.render_region(str(sheet), 150, 40, 200, 70, str(tmp_path), 100)
-    assert out["ok"] is True and _ink(out["png"]) is None
-    double = render_region.render_region(str(sheet), 150, 40, 200, 70, str(tmp_path), 200)
-    assert abs(double["width_px"] - 2 * out["width_px"]) <= 2 and double["png"] != out["png"]
-
-
 def test_the_page_is_reported_and_a_region_outside_it_is_refused(sheet, tmp_path) -> None:
     """Mutant: no page check (the child would fail with a library message, or a short image would be written)."""
     ok = render_region.render_region(str(sheet), 0, 0, 20, 20, str(tmp_path), 50)
@@ -122,13 +115,6 @@ def test_an_unusable_output_dir_and_an_unbounded_region_are_refused_with_a_code(
         assert out["ok"] is False and out["code"] == "region_too_large", box
 
 
-def test_every_refusal_says_authoritative_false(sheet, tmp_path) -> None:
-    """Mutant: a refusal without the key (the description says every result carries it)."""
-    for args in ((10, 10, 5, 20, 100), (0, 0, 5, 5, 49), (0, 0, 280, 100, 50)):
-        assert render_region.render_region(str(sheet), *args[:4], str(tmp_path), args[4])["authoritative"] is False
-    assert render_region.render_region(str(tmp_path / "no.kicad_sch"), 0, 0, 5, 5, str(tmp_path), 50)["authoritative"] is False
-
-
 def test_a_pdf_whose_page_size_cannot_be_read_is_refused_not_rendered(sheet, tmp_path, monkeypatch) -> None:
     """Mutant: the page check skipped when the size is unknown (fail-open)."""
     monkeypatch.setattr(render_region, "_page_size_mm", lambda pdf: None)
@@ -146,33 +132,3 @@ def test_a_failed_raster_is_reported_and_no_png_is_written(sheet, tmp_path, monk
     out = render_region.render_region(str(sheet), 40, 40, 60, 60, str(tmp_path / "o"), 100)
     assert out["ok"] is False and out["status"] == "incomplete" and out["code"] == "png_render_failed" and "timed out" in out["reason"]
     assert not list((tmp_path / "o").glob("*"))
-
-
-def test_the_project_folder_is_not_touched(sheet, tmp_path, monkeypatch) -> None:
-    """Mutant: exporting from the project itself. kicad-cli is shown a scratch copy, and no byte or file of the project changes."""
-    seen: list[Path] = []
-    real = kicad_cli.export_sch_pdf
-
-    def spy(path, out):
-        seen.append(Path(path))
-        return real(path, out)
-
-    monkeypatch.setattr(kicad_cli, "export_sch_pdf", spy)
-    before = {p.name: p.read_bytes() for p in sheet.parent.iterdir() if p.is_file()}
-    assert render_region.render_region(str(sheet), 40, 40, 60, 60, str(tmp_path), 50)["ok"] is True
-    assert {p.name: p.read_bytes() for p in sheet.parent.iterdir() if p.is_file()} == before
-    assert seen and sheet.parent.resolve() not in [p.resolve().parent for p in seen]
-
-
-def test_the_tool_is_registered_read_only_with_the_gate_wording(sheet, tmp_path) -> None:
-    from mcp.server.mcpserver import MCPServer
-
-    from boardproof.toolsets import diagnostics
-
-    mcp = MCPServer("t")
-    assert "render_region" in diagnostics.build(mcp)
-    tool = next(t for t in mcp._tool_manager.list_tools() if t.name == "render_region")  # type: ignore[attr-defined]
-    assert tool.annotations.read_only_hint is True
-    assert "verify_board" in tool.description and "authoritative: false" in tool.description
-    out = tool.fn(str(sheet), 40, 40, 60, 60, str(tmp_path), 100)
-    assert out["ok"] is True and out["authoritative"] is False

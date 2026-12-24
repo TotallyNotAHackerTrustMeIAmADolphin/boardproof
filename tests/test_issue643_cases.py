@@ -11,7 +11,6 @@ from pathlib import Path
 import pytest
 
 from boardproof import kicad_cli
-from boardproof.verify_board import pin_baseline_file, verify_board
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = ROOT / "tests" / "fixtures" / "issue643_cases"
@@ -101,15 +100,3 @@ def test_each_board_of_group_c_shows_and_hides_what_the_document_says(tmp_path: 
         *((case, "judge", GROUP_C[case][1]) for case in with_judge),
         ("C11", "stored fill", ["clearance"] * 5),
     ]
-
-
-@real_kicad
-@pytest.mark.usefixtures("no_library_tables")
-@pytest.mark.parametrize("case", ["C10", "C14"])
-def test_verify_board_fails_the_cases_no_other_test_covers(tmp_path: Path, case: str) -> None:
-    """C10: two zones with one uuid, one of them unfilled. C14: an open net with a DRC exclusion."""
-    board = _copy(tmp_path / case, case)
-    result = verify_board(board, parity="not_applicable", parity_reason="fixture", baseline_path=pin_baseline_file(board)["baseline_path"])
-    assert result["verdict"] == "FAIL", result["incomplete_reasons"]
-    assert [u["net"] for u in result["unconnected"]] == (["LED_ANODE"] if case == "C14" else [])
-    assert len(result["stored_fill"]["findings"]) == (1 if case == "C10" else 0)

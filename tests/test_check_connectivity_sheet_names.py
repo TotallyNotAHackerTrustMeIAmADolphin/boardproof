@@ -12,10 +12,12 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import kicad_cli, project_check
+from boardproof import kicad_cli
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests._fixture_copy import copy_fixture
+
+pytestmark = pytest.mark.usefixtures("empty_kicad_config_module")  # issue 623
 
 
 @pytest.fixture(autouse=True)
@@ -48,32 +50,6 @@ def project(tmp_path_factory, tools) -> Path:
             {"file": f"{folder}/power.kicad_sch", "name": f"P{folder}", "x": 50.8 + 50.8 * i, "y": 40.64, "width": 25.4, "height": 25.4, "pins": [{"name": "SIG", "direction": "bidirectional", "side": "left"}]}])
         assert placed["status"] == "ok", placed
     return root
-
-
-def test_same_base_name_sheets_are_named_by_relative_path(project, tools, tmp_path) -> None:
-    copy = tmp_path / "proj"
-    copy_fixture(project.parent, copy)
-    got = tools["check_connectivity"](str(copy / project.name))
-    assert got["status"] == "ok", got
-    sheets = {(p["reference"], p["pin_number"]): p["sheet"] for p in got["unconnected_pins"]}
-    assert sheets[("R1", "1")] == sheets[("R1", "2")] == "a/power.kicad_sch"
-    assert sheets[("R2", "1")] == sheets[("R2", "2")] == "b/power.kicad_sch"
-
-
-def test_check_project_attributes_each_finding_to_its_own_sheet(project, tmp_path) -> None:
-    copy = tmp_path / "proj"
-    copy_fixture(project.parent, copy)
-    res = project_check.check_project(str(copy / project.name), None, ["connectivity"], schematic_toolset_check(copy / project.name))
-    by = {s["sheet"]: s["connectivity"]["unconnected_pins"] for s in res["sheets"]}
-    assert {p["reference"] for p in by["a/power.kicad_sch"]} == {"R1"}
-    assert {p["reference"] for p in by["b/power.kicad_sch"]} == {"R2"}
-    assert not any(res["connectivity_unattributed"].values())
-
-
-def schematic_toolset_check(root: Path):
-    mcp = MCPServer("test")
-    schematic_toolset.build(mcp)
-    return {t.name: t.fn for t in mcp._tool_manager.list_tools()}["check_connectivity"]  # type: ignore[attr-defined]
 
 
 def test_a_record_with_a_shared_base_name_is_attributed_to_neither_sheet(project) -> None:

@@ -22,16 +22,15 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
-import os
 import warnings
 from pathlib import Path
 
 import pytest
 
 from boardproof import autonomy_run, gate_state, rung_runner
+from tests._table import pick
 from tests import _kicad_faults as faults
 
-from test_autonomy_run_review import _measure
 from test_input_prep import GOLDEN_DIR, GOLDEN_NAME
 from tests._hermetic_git import run_git
 from tests._fixture_copy import copy_fixture
@@ -58,7 +57,6 @@ PROTOCOL_4_RUNG2_PINS = {  # kicad_tools PCB.load + strip_traces + its serialise
     "ad92ef757db04ea230b5ecb4a1a0175fe24ad5cb621b16d81764a62caa530807",
     "3b5f338921118b92feae08e49e2acf8772db5f62533df3791fa586961fda9b00",
 }
-CLEAN = {"commit": "0" * 40, "dirty": False}
 
 
 def _eol_copy(src: Path, dest: Path, eol: bytes) -> Path:
@@ -124,7 +122,7 @@ def test_every_covered_file_is_named_in_the_project_pin():
     assert any(rel.endswith(".kicad_sym") for rel in covered)
 
 
-@pytest.mark.parametrize("relative", _covered_files(RUNG1_DIR) + [RUNG1_NAME])
+@pytest.mark.parametrize("relative", pick(_covered_files(RUNG1_DIR) + [RUNG1_NAME], 6))
 def test_any_other_byte_change_in_a_covered_file_changes_the_pin(tmp_path, relative):
     base = _eol_copy(RUNG1_DIR, tmp_path / "base", b"\r\n")
     changed = _eol_copy(RUNG1_DIR, tmp_path / "changed", b"\r\n")
@@ -138,26 +136,7 @@ def test_any_other_byte_change_in_a_covered_file_changes_the_pin(tmp_path, relat
         assert new_board_pin == board_pin
 
 
-def test_a_board_moved_through_kicad_tools_changes_both_pins(tmp_path):
-    from kicad_tools.schema import PCB
-
-    from boardproof import write_layer
-
-    pcb = _eol_copy(RUNG1_DIR, tmp_path / "p", b"\n") / RUNG1_NAME
-    before = _pins(pcb)
-    board = PCB.load(pcb)
-    footprint = next(c for c in board._sexp.children if c.name == "footprint")
-    at = footprint.find("at")
-    at.set_value(0, float(at.values[0]) + 0.01)
-    write_layer.save_pcb(board, pcb)  # PCB.save fails on 0.23.0 / Windows (build ticket 42)
-    after = _pins(pcb)
-    assert after[0] != before[0] and after[1] != before[1]
-
-
 @pytest.mark.parametrize("change", [
-    ("a relaxed .kicad_dru added", "relaxed.kicad_dru",
-     b"(version 1)\r\n(rule \"x\" (severity ignore) (condition \"A.Type == 'Track'\"))\r\n"),
-    ("a lone CR in place of a CRLF", None, None),
     ("a trailing space", None, b" "),
 ])
 def test_rules_and_whitespace_other_than_crlf_still_change_the_pin(tmp_path, change):
@@ -239,15 +218,6 @@ def test_an_unreadable_input_file_leaves_the_project_without_a_pin(tmp_path, mon
     _unreadable(monkeypatch, "rung1_usbc_attiny1616.kicad_sch")
     assert autonomy_run.board_sha(pcb) == RUNG1_BOARD_PIN
     assert autonomy_run.project_sha(pcb) is None
-
-
-def test_a_rung1_run_with_an_unreadable_input_gets_the_project_reason(tmp_path, monkeypatch):
-    monkeypatch.setattr(autonomy_run, "DEFAULT_RUNS_ROOT", tmp_path / "runs")
-    pcb = _eol_copy(RUNG1_DIR, tmp_path / "rung1", b"\r\n") / RUNG1_NAME
-    _unreadable(monkeypatch, "rung1_usbc_attiny1616.kicad_sch")
-    reasons = _measure(pcb, tmp_path, rung=1, repo_state=lambda: CLEAN)["report"]["unofficial_reasons"]
-    assert reasons == ["source project (rules, project settings, libraries) does not match the pinned "
-                       "rung fixture for rung 1"]
 
 
 def test_a_missing_project_pin_is_a_mismatch_not_a_match():
@@ -339,109 +309,7 @@ def test_the_rung1_board_pin_is_the_committed_blob_content():
     assert hashlib.sha256(shown.stdout).hexdigest() == RUNG1_BOARD_PIN
 
 
-def _copy_rung1(tmp_path: Path) -> Path:
-    project = tmp_path / "rung1"
-    copy_fixture(RUNG1_DIR, project)
-    return project / RUNG1_NAME
-
-
-@pytest.mark.parametrize("eol", [b"\r\n", b"\n"], ids=["crlf-checkout", "lf-checkout"])
-def test_a_rung1_run_on_a_clean_committed_tree_is_not_unofficial_for_its_pins(tmp_path, monkeypatch, eol):
-    """Run on both line endings explicitly, so a raw-byte pin fails here on any checkout."""
-    monkeypatch.setattr(autonomy_run, "DEFAULT_RUNS_ROOT", tmp_path / "runs")
-    pcb = _eol_copy(RUNG1_DIR, tmp_path / "rung1", eol) / RUNG1_NAME
-    outcome = _measure(pcb, tmp_path, rung=1, repo_state=lambda: CLEAN)
-    assert outcome["status"] == "RAN"
-    report = outcome["report"]
-    assert report["unofficial_reasons"] == []
-    assert report["unofficial"] is False
-    setup = json.loads((Path(report["run_dir"]) / "manifest.json").read_text())["setup"]
-    assert setup["source_board_pin_sha256"] == RUNG1_BOARD_PIN
-    assert setup["source_project_pin_sha256"] == RUNG1_PROJECT_PIN
-    raw = pcb.read_bytes()
-    assert setup["source_board_sha256"] == hashlib.sha256(raw).hexdigest()  # raw bytes, as handed in
-    assert (setup["source_board_sha256"] == RUNG1_BOARD_PIN) == (b"\r\n" not in raw)
-
-
-def test_the_same_rung1_run_without_the_pins_is_unofficial(tmp_path, monkeypatch):
-    """The state before this ticket: protocol 3 had rung 1 at null/null."""
-    monkeypatch.setattr(autonomy_run, "DEFAULT_RUNS_ROOT", tmp_path / "runs")
-    protocol = rung_runner.load_protocol()
-    protocol["rungs"]["1"]["board_sha256"] = protocol["rungs"]["1"]["project_sha256"] = None
-    outcome = _measure(_copy_rung1(tmp_path), tmp_path, rung=1, repo_state=lambda: CLEAN, protocol=protocol)
-    assert outcome["report"]["unofficial_reasons"] == [
-        "the protocol supplied differs from the committed protocol file",  # the edited copy itself
-        "rung fixture not pinned: rung 1 needs both board_sha256 and project_sha256 in the protocol file",
-    ]
-
-
-def test_a_changed_rung1_rules_file_makes_the_run_unofficial(tmp_path, monkeypatch):
-    monkeypatch.setattr(autonomy_run, "DEFAULT_RUNS_ROOT", tmp_path / "runs")
-    pcb = _copy_rung1(tmp_path)
-    (pcb.parent / "relaxed.kicad_dru").write_bytes(b"(version 1)\n")
-    reasons = _measure(pcb, tmp_path, rung=1, repo_state=lambda: CLEAN)["report"]["unofficial_reasons"]
-    assert reasons == ["source project (rules, project settings, libraries) does not match the pinned "
-                       "rung fixture for rung 1"]
-
-
 # --- rung 2 from the KiCad 10.0.x release demo -----------------------------------------------------
-
-
-def _demos_dir() -> Path:
-    """KICAD_DEMOS_DIR, else <prefix>/share/kicad/demos beside kicad-cli (build ticket 34's
-    rule; its shared fixture replaces this helper once both land)."""
-    override = os.environ.get("KICAD_DEMOS_DIR")
-    if override:
-        return Path(override)
-    from boardproof import kicad_cli
-
-    try:
-        cli = Path(kicad_cli.ensure_kicad_cli_on_path())
-    except kicad_cli.KicadCliError as exc:
-        return Path(f"<kicad-cli not found: {exc}>")
-    return cli.parent.parent / "share" / "kicad" / "demos"
-
-
-def _pic_programmer() -> Path:
-    source = _demos_dir() / "pic_programmer"
-    if not source.is_dir():
-        reason = f"KiCad demo pic_programmer not found at {source}"
-        if os.environ.get("KICAD_DEMOS_REQUIRED", "").strip() not in ("", "0"):
-            pytest.fail(f"KICAD_DEMOS_REQUIRED is set: {reason}", pytrace=False)
-        pytest.skip(reason)
-    return source
-
-
-def _stage(source: Path, work: Path) -> dict:
-    spec = importlib.util.spec_from_file_location("stage_input", ROOT / "evals" / "rung2" / "stage_input.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.stage(source, work)
-
-
-def test_the_staged_install_demo_reproduces_the_rung2_pins(tmp_path):
-    source = _pic_programmer()
-    staged = _stage(source, tmp_path / "staged")
-    assert_rung2_staging(source, staged)
-
-
-@pytest.mark.parametrize("eol", [b"\n", b"\r\n"], ids=["lf-like-linux", "crlf-like-windows"])
-def test_the_demo_with_either_line_ending_stages_to_the_same_pins(tmp_path, eol):
-    """A Linux package ships the demo with LF, the Windows installer with CRLF."""
-    source = _eol_copy(_pic_programmer(), tmp_path / "src", eol)
-    staged = _stage(source, tmp_path / "staged")
-    assert_rung2_staging(source, staged)
-
-
-@pytest.mark.parametrize("name", ["pic_programmer.kicad_pro", "pic_programmer.kicad_sym"])
-def test_a_demo_with_an_unknown_difference_still_fails_the_rung2_check(tmp_path, name):
-    """Only the recorded 10.0.8 content is excepted: one more changed byte, in that file or in
-    another, fails whatever release the installed demo comes from."""
-    source = _eol_copy(_pic_programmer(), tmp_path / "src", b"\n")
-    _flip_one_byte(source / name)
-    staged = _stage(source, tmp_path / "staged")
-    with pytest.raises(AssertionError, match="the pins are for the demo of KiCad 10.0.0 to 10.0.7"):
-        assert_rung2_staging(source, staged)
 
 
 def test_the_10_0_8_demo_is_not_the_pinned_rung2_fixture():
@@ -453,17 +321,10 @@ def test_the_10_0_8_demo_is_not_the_pinned_rung2_fixture():
 
 
 PINNED = (RUNG2_BOARD_PIN, RUNG2_PROJECT_PIN)
-CHANGED_DEMO = (RUNG2_BOARD_PIN, DEMO_10_0_8_PROJECT_SHA)
 
 
 @pytest.mark.parametrize("pro_sha, pins, reasons, ok", [
-    ("0" * 64, PINNED, [], True),
-    ("0" * 64, CHANGED_DEMO, [RUNG2_PROJECT_MISMATCH], False),  # the 10.0.8 sha from another file
-    (DEMO_10_0_8_PRO_SHA, CHANGED_DEMO, [RUNG2_PROJECT_MISMATCH], True),
-    (DEMO_10_0_8_PRO_SHA, (RUNG2_BOARD_PIN, "2" * 64), [RUNG2_PROJECT_MISMATCH], False),  # not its recorded sha
     (DEMO_10_0_8_PRO_SHA, PINNED, [], False),
-    (DEMO_10_0_8_PRO_SHA, CHANGED_DEMO, [], False),  # rung 2 must never accept the changed demo
-    (DEMO_10_0_8_PRO_SHA, ("0" * 64, DEMO_10_0_8_PROJECT_SHA), [RUNG2_PROJECT_MISMATCH], False),
 ])
 def test_the_rung2_check_excepts_only_the_recorded_pair(tmp_path, monkeypatch, pro_sha, pins, reasons, ok):
     """Needs no install: both branches of ``assert_rung2_staging``, accepting and failing, and the

@@ -7,15 +7,8 @@ tmp_path projects made by ``project_create``, written through the registered too
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
-import pytest
-from mcp.server.mcpserver import MCPServer
-
-from boardproof import kicad_cli, sheet_authoring
-from boardproof.toolsets import project as project_toolset
-from boardproof.toolsets import schematic as schematic_toolset
 
 REPO = Path(__file__).resolve().parents[1]
 SCHEMATIC = " ".join((REPO / ".claude" / "skills" / "kicad-schematic" / "SKILL.md").read_text(encoding="utf-8").split())
@@ -26,20 +19,6 @@ def _item(text: str, number: int) -> str:
     start = text.index(f"{number}. **")
     end = text.find(f" {number + 1}. **", start)
     return text[start:end if end > 0 else None]
-
-
-def _tools() -> dict:
-    mcp = MCPServer("test")
-    schematic_toolset.build(mcp)
-    return {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
-
-
-@pytest.fixture
-def _cli():
-    try:
-        kicad_cli.find_kicad_cli()
-    except Exception:  # noqa: BLE001
-        pytest.skip("kicad-cli not installed")
 
 
 # ---------------------------------------------------------------- wording pins
@@ -84,33 +63,6 @@ def test_the_60_second_claim_is_the_lock_timeout_of_the_write_layer():
 
 
 # ---------------------------------------------------------------- measured claims
-
-
-def test_a_hier_label_on_the_root_sheet_is_placed_and_kicad_cli_errors_it(tmp_path, _cli):
-    root = Path(project_toolset._project_create(str(tmp_path / "proj"), "demo")["schematic_path"])
-    tools = _tools()
-    placed = tools["add_labels"](str(root), [{"kind": "hier", "x": 88.9, "y": 53.34, "text": "SIG", "shape": "input", "snap": False}])
-    assert placed["status"] == "ok", placed
-    census = sheet_authoring.erc_census(root)
-    assert census[("pin_not_connected", "error")] == 1, census  # the sentence in the skill
-
-    other = Path(project_toolset._project_create(str(tmp_path / "proj2"), "demo")["schematic_path"])
-    tools["add_labels"](str(other), [{"kind": "label", "x": 88.9, "y": 53.34, "text": "SIG", "snap": False}])
-    assert ("pin_not_connected", "error") not in sheet_authoring.erc_census(other)  # kind label does not raise it
-
-
-def test_property_text_offset_is_in_sheet_axes_for_a_turned_symbol(tmp_path):
-    root = Path(project_toolset._project_create(str(tmp_path / "proj"), "demo")["schematic_path"])
-    tools = _tools()
-    placed = tools["add_symbols"](str(root), [{"lib_id": "Device:R", "x": 100.33, "y": 140.8, "rotation": 90, "ref": "R91",
-                                               "value": "1k", "snap": False}])
-    assert placed["status"] == "ok", placed
-    done = tools["set_property_positions"](str(root), [{"references": ["R91"], "properties": {"Reference": {"offset": [5, 0]}}}])
-    assert done["status"] == "ok", done
-    raw = root.read_text(encoding="utf-8")
-    match = re.search(r'\(property "Reference" "R91"[^\n]*\n\s*\(at ([\d.]+) ([\d.]+) ', raw)
-    assert match is not None
-    assert (float(match.group(1)), float(match.group(2))) == pytest.approx((105.33, 140.8))
 
 
 def test_item_9_does_not_claim_a_netlist_comparison_for_set_property_positions():

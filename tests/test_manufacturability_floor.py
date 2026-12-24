@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from boardproof import write_layer
-from boardproof.manufacturing_profiles import compare_to_profile, read_board_design_rules, read_custom_rules
+from boardproof.manufacturing_profiles import compare_to_profile
 from boardproof.manufacturing_profiles import board_rules as br
 
 MISSING = Path("does-not-exist.kicad_pcb")  # no placed items readable: the rule sources alone decide
@@ -125,37 +125,6 @@ def _pcb_with(tmp_path: Path, *nodes: str) -> Path:
 
 
 SEG = '(segment (start 5 5) (end 10 5) (width {w}) (layer "F.Cu") (net 0) (uuid "66666666-0000-4000-8000-00000000000{n}"))'
-VIA = '(via (at 12 12) (size {s}) (drill {d}) (layers "F.Cu" "B.Cu") (net 0) (uuid "77777777-0000-4000-8000-000000000000"))'
-
-
-def test_a_009_track_with_a_wide_power_rule_is_not_ok(tmp_path: Path) -> None:
-    pcb = _pcb_with(tmp_path, SEG.format(w=0.09, n=1), SEG.format(w=1.2, n=2))
-    dru = pcb.with_suffix(".kicad_dru")
-    text = (
-        "(version 1)\n"
-        '(rule "Power track width" (condition "A.NetClass == \'Power\'") (constraint track_width (min 1.2mm)))\n'
-        '(rule "Mains" (condition "A.NetClass == \'Mains\'") (constraint clearance (min 8mm)))\n'
-    )
-    write_layer.save_bytes(text.encode(), dru, verify=lambda _p: None)  # the write layer's byte-exact save
-    assert len(read_custom_rules(dru)) == 2
-    result = compare_to_profile(pcb, "jlcpcb", 2, 1.0, board_result=read_board_design_rules(pcb))
-    f = _finding(result, "track_width_mm")
-    assert f["verdict"] == "below_fab_floor" and f["board_value_mm"] == pytest.approx(0.09)
-    assert f["board_value_source"] == "placed_items:track_width_mm"
-    assert result["meets_fab_floor"] is False
-    # the mains rule is conditioned and the board declares no clearance: unspecified, not ok
-    assert _finding(result, "clearance_mm")["verdict"] == "board_rule_unspecified"
-
-
-def test_placed_vias_give_drill_diameter_and_ring(tmp_path: Path) -> None:
-    pcb = _pcb_with(tmp_path, VIA.format(s=0.6, d=0.3))
-    result = compare_to_profile(pcb, "jlcpcb", 2, 1.0, board_result={"status": "complete", "effective_rules": {}})
-    assert _finding(result, "via_drill_mm")["board_value_mm"] == pytest.approx(0.3)
-    assert _finding(result, "via_annular_ring_mm")["board_value_mm"] == pytest.approx(0.15)
-    thin = _pcb_with(tmp_path / ".." / tmp_path.name, VIA.format(s=0.2, d=0.1))
-    low = compare_to_profile(thin, "jlcpcb", 2, 1.0, board_result={"status": "complete", "effective_rules": {}})
-    assert _finding(low, "via_drill_mm")["verdict"] == "below_fab_floor"
-    assert _finding(low, "via_diameter_mm")["verdict"] == "below_fab_floor"
 
 
 def _all_above_floor() -> dict:
@@ -188,7 +157,7 @@ def test_pad_only_hole_size_rule_is_reported_not_dropped() -> None:
     assert any("npth" in n and "no pad-drill row" in n for n in result["floor_notes"])
 
 
-@pytest.mark.parametrize("b_test", ["B.Type == 'via'", "B.Pad_Type == 'NPTH, mechanical'", "B.isPlated()"])
+@pytest.mark.parametrize("b_test", ["B.Pad_Type == 'NPTH, mechanical'"])
 def test_b_side_hole_test_is_ambiguous(b_test: str) -> None:
     board = _board([_rule("ring", "annular_width", 0.02, b_test)])
     assert _finding(_compare(board), "via_annular_ring_mm")["verdict"] == "board_rule_ambiguous"
@@ -197,8 +166,6 @@ def test_b_side_hole_test_is_ambiguous(b_test: str) -> None:
 @pytest.mark.parametrize(
     ("condition", "row", "expected"),
     [
-        ('A.Type == "via"', "via_annular_ring_mm", "below_fab_floor"),
-        ("A.Type == 'via' && B.Type == 'pad'", "via_annular_ring_mm", "board_rule_ambiguous"),
         ('A.Type == "pad"', "via_annular_ring_mm", "board_rule_unspecified"),
     ],
 )

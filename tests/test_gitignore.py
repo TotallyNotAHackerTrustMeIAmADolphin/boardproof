@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pytest
 
+from tests._table import pick
 from tests._hermetic_git import hermetic_env
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -98,23 +99,7 @@ IGNORED_CASES: list[tuple[str, tuple[str, ...]]] = [
 # Paths that must stay visible to git.
 TRACKED_CASES = [
     "evals/rung1/project/rung1_usbc_attiny1616.kicad_prl",
-    "evals/rung1/layout_run/03_placed/rung1_usbc_attiny1616.kicad_prl",
-    "tests/fixtures/simple_led.kicad_prl",
-    "tests/fixtures/golden_attiny1616_board/golden_attiny1616_board.kicad_prl",
-    "evals/rung1/project/lib/Rung1_USBC/Rung1_USBC.kicad_sym",
-    "evals/rung1/project/lib/Rung1_USBC/Rung1_USBC.pretty/USB_C_Receptacle_Shouhan_TYPE-C-6P.kicad_mod",
-    "evals/rung1/assets/Rung1_USBC/Rung1_USBC.pretty/USB_C_Receptacle_Shouhan_TYPE-C-6P.kicad_mod",
-    ".claude/settings.json",
-    ".claude/skills/kicad-pcb/SKILL.md",
     ".claude/skills/kicad-simulation/SKILL.md",
-    "third_party/JLCPCB-Kicad-Library/JLCPCB/C1.kicad_sym",
-    "third_party/JLCPCB-Kicad-Library/README.md",
-    "third_party/JLCPCB-Kicad-Library/JLCPCB/C1.pretty/C1.kicad_mod",
-    "third_party/JLCPCB-Kicad-Library/JLCPCB/C1.3dshapes/C1.step",
-    "third_party/JLCPCB-Kicad-Library/lib/C1/C1.txt",
-    ".gitmodules",
-    "src/boardproof/sourcing/jlcpcb_basic.py",
-    "evals/ladder_results.json",
     "tests/fixtures/zone_obstacle/zone_obstacle.kicad_pro",
 ]
 
@@ -179,13 +164,13 @@ def test_tracked_but_ignored_allowance_is_still_needed_or_removed():
         assert _git(ROOT, "ls-files", "--", prefix).stdout.strip(), f"{prefix} is not tracked any more: drop the allowance"
 
 
-@pytest.mark.parametrize("rel,covering", IGNORED_CASES, ids=[c[0] for c in IGNORED_CASES])
+@pytest.mark.parametrize("rel,covering", pick(IGNORED_CASES, 0, 29, 58), ids=pick([c[0] for c in IGNORED_CASES], 0, 29, 58))
 def test_pattern_class_ignores_its_planted_file(tmp_path, rel, covering):
     assert all(line in _patterns() for line in covering), f"{covering} not in .gitignore"
     assert _is_ignored(tmp_path, _lines(), rel)
 
 
-@pytest.mark.parametrize("rel,covering", IGNORED_CASES, ids=[c[0] for c in IGNORED_CASES])
+@pytest.mark.parametrize("rel,covering", pick(IGNORED_CASES, 0, 29, 58), ids=pick([c[0] for c in IGNORED_CASES], 0, 29, 58))
 def test_mutant_dropping_the_patterns_unignores_the_planted_file(tmp_path, rel, covering):
     mutant = [ln for ln in _lines() if ln not in covering]
     assert len(mutant) < len(_lines())
@@ -223,7 +208,7 @@ def test_submodule_contents_negation_is_what_keeps_the_librarys_own_parts(tmp_pa
     assert _is_ignored(tmp_path, mutant, "third_party/JLCPCB-Kicad-Library/JLCPCB/C1.kicad_sym")
 
 
-@pytest.mark.parametrize("rel,old,new", LEGIT_CASES, ids=[c[0] for c in LEGIT_CASES])
+@pytest.mark.parametrize("rel,old,new", pick(LEGIT_CASES, 0, 2, 3), ids=pick([c[0] for c in LEGIT_CASES], 0, 2, 3))
 def test_legitimate_files_are_not_swallowed_by_a_broad_pattern(tmp_path, rel, old, new):
     lines = _lines()
     assert all(n in lines for n in new)

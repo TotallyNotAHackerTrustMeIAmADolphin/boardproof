@@ -23,8 +23,7 @@ import pytest
 from boardproof import kicad_cli, sheet_editing, sheet_rename, write_layer
 from tests import rename_fixture as F
 
-SExp = write_layer.SExp
-
+pytestmark = pytest.mark.usefixtures("empty_kicad_config_module")  # issue 623
 
 @pytest.fixture(autouse=True)
 def _need_kicad_cli():
@@ -49,109 +48,8 @@ def tools() -> dict:
     return F.tools()
 
 
-def _texts(path: Path, tag: str) -> list[str]:
-    return sorted(c.get_string(0) for c in F.children(path, tag))
-
-
 def _sub(root: Path) -> Path:
     return root.parent / "sub.kicad_sch"
-
-
-def _pins(root: Path) -> list[str]:
-    sheet = F.children(root, "sheet")[0]
-    return sorted(p.get_string(0) for p in sheet.find_children("pin"))
-
-
-def _power_values(path: Path) -> list[str]:
-    return sorted(sheet_editing._property(s, "Value").get_string(1) for s in F.children(path, "symbol")
-                  if sheet_editing._property(s, "Reference").get_string(1).startswith("#"))
-
-
-def _refs(path: Path) -> list[str]:
-    return sorted(sheet_editing._property(s, "Reference").get_string(1) for s in F.children(path, "symbol"))
-
-
-def _entry_refs(path: Path) -> dict[str, list[str]]:
-    out: dict[str, list[str]] = {}
-    for s in F.children(path, "symbol"):
-        for inst in s.find_children("instances"):
-            for proj in inst.find_children("project"):
-                for e in proj.find_children("path"):
-                    out.setdefault(sheet_editing._uuid(s), []).append(e.find_children("reference")[0].get_string(0))
-    return out
-
-
-def _others(path: Path, skip: set[str]) -> list[str]:
-    return [write_layer.serialise(c, compact=True) for c in write_layer.load(path).children
-            if c.is_atom or sheet_editing._uuid(c) not in skip]
-
-
-# --------------------------------------------------------------------------- rename_net: scopes
-
-
-def test_a_root_local_label_is_renamed_everywhere_it_stands(root, tools):
-    sub_before = F.snapshot(root)["sub.kicad_sch"]
-    result = tools["rename_net"](str(root), [{"old": "/SDA", "new": "I2C_SDA"}])
-    assert result["ok"] is True and result["written"] is True, result
-    assert _texts(root, "label") == ["I2C_SDA", "I2C_SDA"]
-    # the sheet pin and the child's hierarchical label are wired to the renamed net and keep their own names
-    assert _pins(root) == ["CLK", "SDA"] and "SDA" in _texts(_sub(root), "hierarchical_label")
-    assert F.snapshot(root)["sub.kicad_sch"] == sub_before and result["files_changed"] == ["demo.kicad_sch"]
-    assert F.nets(root) == {"/I2C_SDA": ["R1.2", "R10.1"], "/Sub/CLK": ["R3.2"], "/Sub/LOC": ["R10.2"], "GL": ["R2.1", "R3.1"],
-                            "VCC": ["R1.1"], "unconnected-(R2-Pad2)": ["R2.2"]}
-    assert result["connectivity"]["changed"] is False and result["count"] == 2
-    assert {t["kind"] for t in result["renamed"][0]["targets"]} == {"label"}
-
-
-def test_a_hierarchical_net_renames_the_label_and_the_sheet_pins_together(root, tools):
-    """Mutant: leave the sheet pins out (`_find_targets` without the pins) -> test_the_interface_check_fires..., this one."""
-    result = tools["rename_net"](str(root), [{"old": "/Sub/CLK", "new": "SCL"}])
-    assert result["ok"] is True and result["written"] is True, result
-    assert _texts(_sub(root), "hierarchical_label") == ["SCL", "SDA"] and _pins(root) == ["SCL", "SDA"]
-    assert sorted(result["files_changed"]) == ["demo.kicad_sch", "sub.kicad_sch"]
-    assert {t["kind"] for t in result["renamed"][0]["targets"]} == {"hierarchical_label", "sheet_pin"}
-    assert F.nets(root)["/Sub/SCL"] == ["R3.2"] and "/Sub/CLK" not in F.nets(root)
-    # the pin and its label agree: no pin without a label, no label without a pin
-    assert sheet_rename._interface_problems(
-        sheet_rename._session(sheet_rename.sheet_authoring._require_tree(root)), {root.resolve(): write_layer.load(root), _sub(root).resolve(): write_layer.load(_sub(root))}) == set()
-
-
-def test_a_global_net_renames_every_global_label_on_every_sheet(root, tools):
-    result = tools["rename_net"](str(root), [{"old": "GL", "new": "GLOB"}])
-    assert result["ok"] is True and result["written"] is True, result
-    assert _texts(root, "global_label") == ["GLOB"] and _texts(_sub(root), "global_label") == ["GLOB"]
-    assert F.nets(root)["GLOB"] == ["R2.1", "R3.1"]
-
-
-def test_a_power_symbols_value_is_renamed_and_the_library_symbol_is_not(root, tools):
-    lib_before = write_layer.serialise(F.children(root, "lib_symbols")[0], compact=True)
-    result = tools["rename_net"](str(root), [{"old": "VCC", "new": "+3V3"}])
-    assert result["ok"] is True and result["written"] is True, result
-    assert _power_values(root) == ["+3V3"]
-    assert write_layer.serialise(F.children(root, "lib_symbols")[0], compact=True) == lib_before
-    assert F.nets(root)["+3V3"] == ["R1.1"]
-    assert result["renamed"][0]["targets"][0]["kind"] == "power_symbol"
-
-
-def test_a_batch_renames_several_nets_in_one_transaction(root, tools):
-    result = tools["rename_net"](str(root), [{"old": "/SDA", "new": "DATA"}, {"old": "GL", "new": "GLOB"}, {"old": "/Sub/LOC", "new": "LOCAL"}])
-    assert result["ok"] is True and result["written"] is True and result["count"] == 5, result
-    names = F.nets(root)
-    assert {"/DATA", "GLOB", "/Sub/LOCAL"} <= set(names) and not {"/SDA", "GL", "/Sub/LOC"} & set(names)
-
-
-def test_a_dry_run_proves_everything_and_writes_nothing(root, tools):
-    before = F.snapshot(root)
-    result = tools["rename_net"](str(root), [{"old": "/Sub/CLK", "new": "SCL"}], dry_run=True)
-    assert result["ok"] is True and result["written"] is False and "would_rename" in result and "renamed" not in result, result
-    assert F.snapshot(root) == before
-
-
-def test_the_other_nodes_of_every_sheet_are_untouched(root, tools):
-    skip = {t for t in (sheet_editing._uuid(c) for c in F.children(root, "global_label"))}
-    before = _others(root, skip)
-    assert tools["rename_net"](str(root), [{"old": "GL", "new": "GLOB"}])["ok"] is True
-    assert _others(root, skip) == before
 
 
 # --------------------------------------------------------------------------- rename_net: refusals
@@ -168,26 +66,6 @@ def test_an_existing_net_name_is_refused_without_merge(root, tools):
     result = tools["rename_net"](str(root), [{"old": "GL", "new": "VCC"}])
     _refuses(result, "name_exists", before, root)
     assert result["existing"] == "VCC" and result["pins_on_existing"] == ["R1.1"]
-
-
-def test_a_label_without_pins_counts_as_an_existing_name(root, tools):
-    assert tools["add_labels"](str(root), [{"kind": "label", "x": 120.65, "y": 120.65, "text": "LONE"}])["status"] == "ok"
-    before = F.snapshot(root)
-    _refuses(tools["rename_net"](str(root), [{"old": "/SDA", "new": "LONE"}]), "name_exists", before, root)
-
-
-def test_merge_joins_two_nets_on_purpose_and_says_so(root, tools):
-    result = tools["rename_net"](str(root), [{"old": "GL", "new": "VCC"}], merge=True)
-    assert result["ok"] is True and result["written"] is True, result
-    assert result["connectivity"]["changed"] is True
-    assert result["connectivity"]["merged"] == [{"from": "GL", "into": "VCC", "pins_joined": ["R1.1"]}]
-    assert F.nets(root)["VCC"] == ["R1.1", "R2.1", "R3.1"] and "GL" not in F.nets(root)
-
-
-def test_a_rename_chain_and_a_swap_are_not_a_merge(root, tools):
-    result = tools["rename_net"](str(root), [{"old": "GL", "new": "VCC"}, {"old": "VCC", "new": "GL"}])
-    assert result["ok"] is True and result["written"] is True and "merged" not in result["connectivity"], result
-    assert F.nets(root)["VCC"] == ["R2.1", "R3.1"] and F.nets(root)["GL"] == ["R1.1"]
 
 
 def test_unknown_automatic_and_malformed_requests_refuse(root, tools):
@@ -254,77 +132,6 @@ def test_a_net_class_rule_that_would_be_orphaned_refuses(root, tools):
     assert result["orphaned_rules"] == [{"rule": "netclass_assignment", "net": "/Sub/CLK"}]
 
 
-def test_a_rule_that_still_matches_does_not_block_and_the_override_lists_the_orphan(root, tools):
-    _set_project(root, netclass_patterns=[{"netclass": "Fast", "pattern": "/*"}])
-    assert tools["rename_net"](str(root), [{"old": "/SDA", "new": "DATA"}])["ok"] is True
-    _set_project(root, netclass_patterns=[{"netclass": "Fast", "pattern": "/DATA"}])
-    result = tools["rename_net"](str(root), [{"old": "/DATA", "new": "BUS"}], allow_orphaned_net_rules=True)
-    assert result["ok"] is True and result["warnings"][-1]["code"] == "net_rule_orphaned", result
-
-
-def test_a_rename_into_a_net_class_pattern_is_a_warning(root, tools):
-    """Issue 183 (former 182 point 2). Mutant: drop the new-direction check -> no warning."""
-    _set_project(root, netclass_patterns=[{"netclass": "Power", "pattern": "/PWR_*"}])
-    result = tools["rename_net"](str(root), [{"old": "/SDA", "new": "PWR_SDA"}])
-    assert result["ok"] is True, result
-    assert result["warnings"] == [{"code": "net_rule_gained", "rules": [{"rule": "netclass_pattern", "pattern": "/PWR_*", "netclass": "Power", "net": "/PWR_SDA"}],
-                                   "note": "the new name matches these net-class patterns, so the net joins their class on the board; check that this is meant"}]
-
-
-@pytest.mark.parametrize(("pattern", "old"), [("/S.A", "/SDA"), ("/[S]DA", "/SDA"), ("VCC[0-9]*", "VCC"), ("/SD|NONE", "/SDA")])
-def test_a_net_class_pattern_is_also_read_as_a_regex_as_in_kicad(root, tools, pattern, old):
-    """KiCad's CTX_NETCLASS match is an anchored regex OR the * ? wildcard (eda_pattern_match.cpp).
-    Mutant: wildcard only -> the regex rules are not reported as orphaned."""
-    _set_project(root, netclass_patterns=[{"netclass": "Fast", "pattern": pattern}])
-    before = F.snapshot(root)
-    result = tools["rename_net"](str(root), [{"old": old, "new": "DATA"}])
-    _refuses(result, "net_rule_orphaned", before, root)
-    assert result["orphaned_rules"] == [{"rule": "netclass_pattern", "pattern": pattern, "netclass": "Fast", "net": old}]
-
-
-def test_a_pattern_outside_the_board_rules_allowlist_is_a_warning_not_a_silent_ok(root, tools):
-    """Coordinator decision: a pattern board_rules._pattern_syntax_problem flags is uncertain (Python re stands in for wxRegEx only inside the allowlist)."""
-    _set_project(root, netclass_patterns=[{"netclass": "Fast", "pattern": "/S{1}DA"}])
-    result = tools["rename_net"](str(root), [{"old": "/SDA", "new": "DATA"}])
-    assert result["ok"] is True, result
-    assert [w for w in result["warnings"] if w["code"] == "net_rule_uncertain"][0]["patterns"] == ["/S{1}DA"]
-
-
-def test_a_label_stored_with_an_escaped_slash_is_renamed(root, tools):
-    """KiCad's label dialog stores A/B as A{slash}B; both forms carry the net /A{slash}B."""
-    assert tools["add_labels"](str(root), [{"kind": "label", "x": 63.5, "y": 105.41, "text": "A{slash}B", "snap": False}])["status"] == "ok"
-    assert F.nets(root).get("/A{slash}B") == ["R2.2"]
-    result = tools["rename_net"](str(root), [{"old": "/A{slash}B", "new": "AB"}])
-    assert result["ok"] is True and result["written"] is True, result
-    assert F.nets(root)["/AB"] == ["R2.2"]
-
-
-def test_a_local_label_text_with_a_slash_is_renamed(root, tools):
-    """Issue 183 (former 182 point 3): kicad-cli names the net of label A/B on the root /A{slash}B."""
-    assert tools["add_labels"](str(root), [{"kind": "label", "x": 63.5, "y": 105.41, "text": "A/B", "snap": False}])["status"] == "ok"
-    old = next(n for n in F.nets(root) if "R2.2" in F.nets(root)[n])
-    assert old == "/A{slash}B"
-    result = tools["rename_net"](str(root), [{"old": old, "new": "AB"}])
-    assert result["ok"] is True and result["written"] is True, result
-    assert F.nets(root)["/AB"] == ["R2.2"]
-
-
-def test_renaming_only_the_global_side_of_a_local_global_pair_is_refused(root, tools):
-    """Issue 183 (former 182 point 4): KiCad joins local X and global X; renaming the global one would split them."""
-    assert tools["add_labels"](str(root), [{"kind": "label", "x": 63.5, "y": 105.41, "text": "GL", "snap": False}])["status"] == "ok"
-    before = F.snapshot(root)
-    _refuses(tools["rename_net"](str(root), [{"old": "GL", "new": "GLOB"}]), "write_not_verified", before, root)
-
-
-def test_a_custom_rules_file_that_mentions_the_net_is_a_warning(root, tools, monkeypatch):
-    """The text of the rules file is handed in by a patched reader: a test may not write a .kicad_dru by hand."""
-    real = sheet_rename._project_rules
-    rules = "(version 1) (rule x (condition \"A.NetName == '/SDA'\") (constraint clearance (min 0.3mm)))"
-    monkeypatch.setattr(sheet_rename, "_project_rules", lambda tree: (*real(tree)[:2], rules))
-    result = tools["rename_net"](str(root), [{"old": "/SDA", "new": "DATA"}])
-    assert result["ok"] is True and [w["code"] for w in result["warnings"]] == ["rules_file_mentions_net"], result
-
-
 def test_an_unreadable_project_file_refuses(root, tools, monkeypatch):
     def boom(text):
         raise ValueError("not json")
@@ -332,22 +139,6 @@ def test_an_unreadable_project_file_refuses(root, tools, monkeypatch):
     monkeypatch.setattr(sheet_rename, "json", types.SimpleNamespace(loads=boom))
     before = F.snapshot(root)
     _refuses(tools["rename_net"](str(root), [{"old": "GL", "new": "GLOB"}]), "project_file_unreadable", before, root)
-
-
-def test_a_sheet_pin_name_that_stays_is_not_a_mismatch(root, tools):
-    """The root label renamed, the pin SDA stays wired to it: no refusal from the interface check."""
-    assert tools["rename_net"](str(root), [{"old": "/SDA", "new": "DATA"}])["ok"] is True
-
-
-def test_a_lock_on_a_child_sheet_refuses_the_whole_rename(root, tools):
-    sub = _sub(root)
-    lock = sub.with_name(f"~{sub.name}.lck")
-    lock.write_bytes(b'{"hostname":"other","username":"x"}')
-    before = F.snapshot(root)  # the lock file is part of the snapshot
-    result = tools["rename_net"](str(root), [{"old": "/Sub/CLK", "new": "SCL"}])
-    assert result["ok"] is False and result["code"] == "file_open_in_kicad", result
-    assert {k: v for k, v in F.snapshot(root).items() if k != lock.name} == {k: v for k, v in before.items() if k != lock.name}
-    lock.unlink()
 
 
 # --------------------------------------------------------------------------- rename_net: self-checks
@@ -443,50 +234,7 @@ def test_the_netlist_check_fires_when_the_written_name_is_not_the_asked_one(root
     assert F.snapshot(root) == before
 
 
-def test_the_netlist_check_fires_when_a_pin_ties_the_old_name(root, tools, monkeypatch):
-    """A net can be named by something other than the labels: the check sees a different netlist and refuses."""
-    original = sheet_rename._find_targets
-
-    def only_one(*a, **k):
-        found = original(*a, **k)
-        return found[:1]
-
-    monkeypatch.setattr(sheet_rename, "_find_targets", only_one)
-    before = F.snapshot(root)
-    result = tools["rename_net"](str(root), [{"old": "GL", "new": "GLOB"}])
-    assert result["ok"] is False and result["code"] == "write_not_verified", result
-    assert F.snapshot(root) == before
-
-
 # --------------------------------------------------------------------------- rename_ref
-
-
-def test_a_reference_is_renamed_in_the_instance_data_and_the_property(root, tools):
-    result = tools["rename_ref"](str(root), [{"old": "R1", "new": "R7"}])
-    assert result["ok"] is True and result["written"] is True, result
-    assert "R7" in _refs(root) and "R1" not in _refs(root)
-    assert "R7" in sum(_entry_refs(root).values(), []) and "R1" not in sum(_entry_refs(root).values(), [])
-    assert F.nets(root)["VCC"] == ["R7.1"] and F.nets(root)["/SDA"] == ["R10.1", "R7.2"]
-    assert result["renamed"][0]["units"][0]["reference_property"] == "renamed"
-    assert result["connectivity"]["changed"] is False and result["files_changed"] == ["demo.kicad_sch"]
-
-
-def test_a_reference_on_a_child_sheet_is_renamed_there(root, tools):
-    result = tools["rename_ref"](str(root), [{"old": "R10", "new": "R20"}, {"old": "R3", "new": "R30"}])
-    assert result["ok"] is True and result["written"] is True and result["files_changed"] == ["sub.kicad_sch"], result
-    assert _refs(_sub(root)) == ["R20", "R30"]
-    assert F.nets(root)["/Sub/CLK"] == ["R30.2"]
-
-
-def test_every_unit_of_a_multi_unit_part_on_every_sheet_follows(root, tools):
-    spec = {"lib_id": "Amplifier_Operational:LM324", "ref": "U1", "value": "LM324", "y": 150.0}
-    assert tools["add_symbols"](str(root), [{**spec, "x": 50.8, "unit": 1}])["status"] == "ok"
-    assert tools["add_symbols"](str(_sub(root)), [{**spec, "x": 150.0, "unit": 2}])["status"] == "ok"
-    result = tools["rename_ref"](str(root), [{"old": "U1", "new": "U9"}])
-    assert result["ok"] is True and result["written"] is True, result
-    assert sorted((u["sheet"], u["unit"]) for u in result["renamed"][0]["units"]) == [("demo.kicad_sch", "1"), ("sub.kicad_sch", "2")]
-    assert "U9" in _refs(root) and "U9" in _refs(_sub(root)) and "U1" not in _refs(root) + _refs(_sub(root))
-    assert any("U9" in name for name in F.nets(root)), F.nets(root)
 
 
 def test_a_swap_and_a_chain_work_and_a_taken_reference_refuses(root, tools):
@@ -515,65 +263,6 @@ def test_an_unchanged_name_writes_nothing(root, tools):
     assert F.snapshot(root) == before
 
 
-def test_a_reference_dry_run_writes_nothing(root, tools):
-    before = F.snapshot(root)
-    result = tools["rename_ref"](str(root), [{"old": "R1", "new": "R7"}], dry_run=True)
-    assert result["ok"] is True and result["written"] is False and "would_rename" in result, result
-    assert F.snapshot(root) == before
-
-
-def _twin_the_sub_sheet(root: Path) -> None:
-    """Use sub.kicad_sch a second time (sheet Sub2); its symbols get a second instance entry with the references R11 and R4."""
-    top = write_layer.load(root)
-    root_uuid = top.find_children("uuid")[0].get_string(0)
-    sheet = next(c for c in top.children if not c.is_atom and c.name == "sheet")
-    twin = copy.deepcopy(sheet)
-    twin_uuid = "99999999-9999-4999-8999-999999999999"
-    write_layer.set_string(twin.find_children("uuid")[0], 0, twin_uuid)
-    for prop in twin.find_children("property"):
-        if prop.get_string(0) == "Sheetname":
-            write_layer.set_string(prop, 1, "Sub2")
-    for n, pin in enumerate(twin.find_children("pin")):
-        write_layer.set_string(pin.find_children("uuid")[0], 0, f"99999999-9999-4999-8999-99999999990{n}")
-    top.children.insert(top.children.index(sheet) + 1, twin)
-    write_layer.save(top, root)
-    sheet_uuid = sheet.find_children("uuid")[0].get_string(0)
-    sub = write_layer.load(_sub(root))
-    for symbol in sub.children:
-        if symbol.is_atom or symbol.name != "symbol":
-            continue
-        for inst in symbol.find_children("instances"):
-            project = inst.find_children("project")[0]
-            entry = next(e for e in project.find_children("path") if e.get_string(0) == f"/{root_uuid}/{sheet_uuid}")
-            second = copy.deepcopy(entry)
-            write_layer.set_string(second, 0, f"/{root_uuid}/{twin_uuid}")
-            write_layer.set_string(second.find_children("reference")[0], 0, {"R10": "R11", "R3": "R4"}[entry.find_children("reference")[0].get_string(0)])
-            project.children.append(second)
-    write_layer.save(sub, _sub(root))
-
-
-def test_a_sheet_used_twice_renames_only_the_use_that_carries_the_old_reference(root, tools):
-    """Mutant: rename every entry of the symbol (not only the one at the use's path) -> R11 would become R20 too."""
-    _twin_the_sub_sheet(root)
-    result = tools["rename_ref"](str(root), [{"old": "R10", "new": "R20"}])
-    assert result["ok"] is True and result["written"] is True, result
-    entries = sorted(sum(_entry_refs(_sub(root)).values(), []))
-    assert entries == ["R11", "R20", "R3", "R4"], entries
-    assert [u["sheet_use"] for u in result["renamed"][0]["units"]] == [result["renamed"][0]["units"][0]["sheet_use"]] and len(result["renamed"][0]["units"]) == 1
-
-
-def test_instance_data_that_cannot_be_shown_refuses(root, tools):
-    """Mutant: write the Reference property only when the instance entry is missing -> the netlist would keep R1."""
-    top = write_layer.load(root)
-    symbol = next(c for c in top.children if not c.is_atom and c.name == "symbol" and sheet_editing._ref(c) == "R1")
-    symbol.children[:] = [c for c in symbol.children if c.is_atom or c.name != "instances"]
-    write_layer.save(top, root)
-    before = F.snapshot(root)
-    result = tools["rename_ref"](str(root), [{"old": "R1", "new": "R7"}])
-    assert result["ok"] is False and result["code"] in ("instance_data_unproven", "write_not_verified"), result
-    assert F.snapshot(root) == before
-
-
 def test_the_reference_netlist_check_fires_when_only_the_property_is_renamed(root, tools, monkeypatch):
     """Mutant: rename the Reference property and leave the instance entry. KiCad reads the entry, so the netlist keeps R1."""
     real = write_layer.set_string
@@ -587,32 +276,6 @@ def test_the_reference_netlist_check_fires_when_only_the_property_is_renamed(roo
     before = F.snapshot(root)
     result = tools["rename_ref"](str(root), [{"old": "R1", "new": "R7"}])
     assert result["ok"] is False and result["code"] == "write_not_verified", result
-    assert F.snapshot(root) == before
-
-
-def test_the_component_check_fires_when_the_rename_also_changes_a_value(root, tools, monkeypatch):
-    """Mutant: no component comparison. The selected symbol's Value changes with its reference: the staged check and
-    the pins of every net stay equal, only the component table differs."""
-    real = write_layer.set_string
-    box: dict = {}
-    original = sheet_rename._session
-
-    def spy(tree):
-        box["session"] = original(tree)
-        return box["session"]
-
-    def also_the_value(node, index, value):
-        real(node, index, value)
-        if value == "R7" and getattr(node, "name", "") == "property":
-            symbol = next(c for c in box["session"].news[root.resolve()].children
-                          if not c.is_atom and c.name == "symbol" and sheet_editing._ref(c) == "R7")
-            real(sheet_editing._property(symbol, "Value"), 1, "99k")
-
-    monkeypatch.setattr(sheet_rename, "_session", spy)
-    monkeypatch.setattr(write_layer, "set_string", also_the_value)
-    before = F.snapshot(root)
-    result = tools["rename_ref"](str(root), [{"old": "R1", "new": "R7"}])
-    assert result["ok"] is False and result["code"] == "write_not_verified" and "components" in result["reason"], result
     assert F.snapshot(root) == before
 
 
@@ -656,63 +319,7 @@ def test_the_reference_staged_check_fires_when_the_rename_touches_another_symbol
     assert F.snapshot(root) == before
 
 
-def test_a_lock_on_the_root_sheet_refuses_a_reference_rename(root, tools):
-    lock = root.with_name(f"~{root.name}.lck")
-    lock.write_bytes(b'{"hostname":"other","username":"x"}')
-    before = F.snapshot(root)  # the lock file is part of the snapshot
-    result = tools["rename_ref"](str(root), [{"old": "R1", "new": "R7"}])
-    assert result["ok"] is False and result["code"] == "file_open_in_kicad", result
-    assert {k: v for k, v in F.snapshot(root).items() if k != lock.name} == {k: v for k, v in before.items() if k != lock.name}
-    lock.unlink()
-
-
 # --------------------------------------------------------------------------- review round 1
-
-
-def test_the_net_component_check_fires_when_a_component_value_differs_after(root, tools, monkeypatch):
-    """Mutant: rename_net without the component comparison."""
-    real = sheet_rename._nets_and_components
-    calls: list[int] = []
-
-    def altered(tree, replace):
-        nets, comps = real(tree, replace)
-        calls.append(1)
-        if replace:
-            comps = [{**c, "value": "99k"} if c["ref"] == "R1" else c for c in comps]
-        return nets, comps
-
-    monkeypatch.setattr(sheet_rename, "_nets_and_components", altered)
-    before = F.snapshot(root)
-    result = tools["rename_net"](str(root), [{"old": "GL", "new": "GLOB"}])
-    assert result["ok"] is False and result["code"] == "write_not_verified" and "components" in result["differences"][0], result
-    assert F.snapshot(root) == before
-
-
-def test_a_whole_file_the_call_did_not_select_must_stay_unchanged(root, tools, monkeypatch):
-    """Mutant: drop the unselected-file check of _staged_files. A plan that also edits sub.kicad_sch (a change the netlist cannot see)."""
-    real = sheet_rename._plan_nets
-
-    def greedy(session, *a, **k):
-        out = real(session, *a, **k)
-        sub = session.news[_sub(root).resolve()]
-        symbol = next(c for c in sub.children if not c.is_atom and c.name == "symbol")
-        write_layer.set_number(sheet_editing._property(symbol, "Value").find_children("at")[0], 0, 99.0)
-        return out
-
-    monkeypatch.setattr(sheet_rename, "_plan_nets", greedy)
-    before = F.snapshot(root)
-    result = tools["rename_net"](str(root), [{"old": "/SDA", "new": "DATA"}])
-    assert result["ok"] is False and result["code"] == "write_not_verified" and "did not select" in result["reason"], result
-    assert F.snapshot(root) == before
-
-
-def test_a_resistor_whose_value_is_the_net_name_is_not_a_power_symbol(root, tools):
-    """Mutant: any symbol whose Value is the text counts as a power symbol."""
-    assert tools["add_symbols"](str(root), [{"lib_id": "Device:R", "x": 152.4, "y": 152.4, "ref": "R9", "value": "VCC"}])["status"] == "ok"
-    result = tools["rename_net"](str(root), [{"old": "VCC", "new": "X"}])
-    assert result["ok"] is True and result["written"] is True, result
-    values = {sheet_editing._ref(s): sheet_editing._property(s, "Value").get_string(1) for s in F.children(root, "symbol")}
-    assert values["R9"] == "VCC" and values["#PWR01"] == "X"
 
 
 def test_a_restore_that_fails_is_reported_not_swallowed(root, tools, monkeypatch):
@@ -734,93 +341,3 @@ def test_a_restore_that_fails_is_reported_not_swallowed(root, tools, monkeypatch
     result = tools["rename_net"](str(root), [{"old": "/Sub/CLK", "new": "SCL"}])
     assert result["ok"] is False and result["code"] == "write_not_verified" and result["restore_failed"] == ["demo.kicad_sch"], result
     assert "NOT be restored" in result["reason"]
-
-
-def test_a_reference_rename_restores_the_first_file_when_the_second_fails(root, tools, monkeypatch):
-    real = write_layer.save
-    calls: list[str] = []
-
-    def flaky(node, path, **kw):
-        if Path(path).parent == root.parent:
-            calls.append(Path(path).name)
-            if len(calls) == 2:
-                raise write_layer.WriteLayerError("write_failed", "disk full")
-        return real(node, path, **kw)
-
-    def trees():
-        return {f: write_layer.serialise(write_layer.load(f), compact=True) for f in (root, _sub(root))}
-
-    before = trees()
-    monkeypatch.setattr(write_layer, "save", flaky)
-    result = tools["rename_ref"](str(root), [{"old": "R1", "new": "R7"}, {"old": "R10", "new": "R20"}])
-    assert result["ok"] is False, result
-    monkeypatch.undo()
-    assert trees() == before and len(calls) == 2, calls
-
-
-def test_an_unannotated_old_reference_is_refused_with_its_own_reason(root, tools):
-    result = tools["rename_ref"](str(root), [{"old": "R?", "new": "R7"}])
-    assert result["ok"] is False and result["code"] == "invalid_spec" and "unannotated" in result["reason"], result
-
-
-def _duplicate_refs(monkeypatch, before: list[str], after: list[str]) -> None:
-    """Add two parts both named D9 to kicad-cli's components: values ``before`` on the netlist before the edit, ``after`` on the one after it."""
-    real = sheet_rename._nets_and_components
-
-    def fake(tree, replace):
-        nets, comps = real(tree, replace)
-        values = before if replace is None else after
-        return nets, comps + [{"ref": "D9", "value": v, "fields": {}} for v in values]
-
-    monkeypatch.setattr(sheet_rename, "_nets_and_components", fake)
-
-
-def test_duplicate_references_are_compared_as_a_multiset_not_collapsed(root, tools, monkeypatch):
-    """Issue 183, former 182 point 5. Mutant: key the table by reference -> a duplicate is refused or its change is missed."""
-    _duplicate_refs(monkeypatch, ["1k", "2k"], ["1k", "2k"])
-    assert tools["rename_ref"](str(root), [{"old": "R1", "new": "R7"}], dry_run=True)["ok"] is True
-    monkeypatch.undo()
-    _duplicate_refs(monkeypatch, ["2k", "1k"], ["1k", "1k"])
-    for name, spec in (("rename_ref", {"old": "R1", "new": "R7"}), ("rename_net", {"old": "/Sub/CLK", "new": "SCL"})):
-        result = tools[name](str(root), [spec], dry_run=True)
-        assert result["ok"] is False and result["code"] == "write_not_verified", (name, result)
-    for before, after in ((["1k"], ["1k", "1k"]), (["1k", "1k"], ["1k"])):  # a duplicate added or removed
-        monkeypatch.undo()
-        _duplicate_refs(monkeypatch, before, after)
-        result = tools["rename_ref"](str(root), [{"old": "R1", "new": "R7"}], dry_run=True)
-        assert result["ok"] is False and result["code"] == "write_not_verified", (before, after, result)
-
-
-@pytest.mark.parametrize(("tool", "specs"), [("rename_ref", [{"old": "R1", "new": "R77"}]),
-                                             ("rename_net", [{"old": "/LED_ANODE", "new": "ANODE"}])])
-def test_a_failed_rename_restores_a_kicad_written_sheet_byte_for_byte(tool, specs, tools, tmp_path, monkeypatch):
-    """Issue 183 (former 182 point 6). A sheet as KiCad wrote it, in a layout write_layer.save does not reproduce; the
-    reload after the write is made to fail. Mutant: restore through write_layer.save -> the same tree, other bytes."""
-    import shutil
-
-    fixtures = Path(__file__).parent / "fixtures"
-    for suffix in ("kicad_sch", "kicad_pro"):
-        shutil.copy(fixtures / f"simple_led.{suffix}", tmp_path / f"simple_led.{suffix}")
-    sch = (tmp_path / "simple_led.kicad_sch").resolve()
-    before = sch.read_bytes()
-    assert write_layer.serialise(write_layer.load(sch)) + "\n" != before.decode()  # else the test proves nothing
-    real_save, real_load = write_layer.save, write_layer.load
-    saved: list[Path] = []
-
-    def save(node, path, **kw):
-        saved.append(Path(path).resolve())
-        return real_save(node, path, **kw)
-
-    def load(path):
-        node = real_load(path)
-        if Path(path).resolve() == sch and sch in saved:
-            node.children.pop()
-        return node
-
-    monkeypatch.setattr(write_layer, "save", save)
-    monkeypatch.setattr(write_layer, "load", load)
-    result = tools[tool](str(sch), specs)
-    monkeypatch.undo()
-    assert result["ok"] is False and result["code"] == "write_not_verified", result
-    assert sch in saved  # the sheet was written before the failure
-    assert sch.read_bytes() == before

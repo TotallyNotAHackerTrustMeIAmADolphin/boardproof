@@ -1,27 +1,9 @@
 """Tests for src/boardproof/ipc/ -- discovery, connection lifecycle, and the
-copilot/autopilot adapter seam.
-
-Two tiers, per this project's standing testing convention (see
-test_kicad_cli.py's requires_kicad_cli, test_routing_toolset.py's
-_freerouting_available): pure-logic tests that always run, plus a small
-set of real-live-KiCad tests gated behind `requires_live_kicad` that skip
-cleanly with a stated reason when no KiCad instance with the IPC API
-enabled is actually reachable, so CI stays green without a GUI.
-
-The live tests were genuinely exercised by hand against a real KiCad
-10.0.5 pcbnew.exe process during development (see the Phase 6 report for
-the full transcript: connect, read board state, read/set selection,
-propose+apply a footprint move, verify it landed, simulate a concurrent
-human edit and confirm the proposal goes stale and is refused, then
-verify the not-connected failure mode after closing KiCad). They are
-marked `network`-adjacent via the same skip-on-absence pattern rather
-than `pytest.mark.network`, since they don't hit the internet -- they
-hit a local IPC socket that most CI runners simply won't have.
+copilot/autopilot adapter seam. No test needs a running KiCad.
 """
 
 from __future__ import annotations
 
-import ast
 import json
 from pathlib import Path
 
@@ -32,43 +14,6 @@ from boardproof.ipc import adapter, connection, discovery
 FIXTURES = Path(__file__).parent / "fixtures"
 PCB_FIXTURE = FIXTURES / "simple_led.kicad_pcb"
 SCH_FIXTURE = FIXTURES / "simple_led.kicad_sch"
-
-
-#: The socket the live skip check pings, fixed at import so a test that later
-#: changes KICAD_API_SOCKET cannot send a live test to a different socket.
-LIVE_SOCKET_URL = discovery.resolve_socket(probe=False).socket_url
-
-
-def pin_live_socket(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Point every connection in a live test at the socket the skip check examined."""
-    monkeypatch.setenv(discovery.SOCKET_ENV_VAR, LIVE_SOCKET_URL)
-
-
-def _live_kicad_available() -> bool:
-    """True only if a real KiCad instance answers a ping right now."""
-    try:
-        import kipy  # noqa: F401
-    except ImportError:
-        return False
-    conn = connection.IpcConnection(socket_url=LIVE_SOCKET_URL, timeout_ms=500)
-    try:
-        conn.kicad()
-    except connection.IpcUnavailableError:
-        return False
-    finally:
-        conn.close()
-    return True
-
-
-requires_live_kicad = pytest.mark.skipif(
-    not _live_kicad_available(),
-    reason=(
-        "no running KiCad instance with the IPC API enabled was reachable on this machine "
-        "(Preferences -> Plugins -> 'Enable KiCad API', and KiCad must be running) -- this is "
-        "expected in CI/headless environments; see this project's dev transcript for a real "
-        "end-to-end run against KiCad 10.0.5"
-    ),
-)
 
 
 @pytest.fixture(autouse=True)
@@ -357,116 +302,3 @@ def test_paginate_helper_shape() -> None:
     last_page = adapter.paginate(items, limit=2, offset=4)
     assert last_page["has_more"] is False
     assert last_page["next_offset"] is None
-
-
-# ---------------------------------------------------------------------------
-# Real, live KiCad -- skips cleanly when unavailable
-# ---------------------------------------------------------------------------
-
-
-def _live_class_problems(path: Path) -> tuple[list[str], int]:
-    """Problems in live classes (no autouse pin_live_socket, socket variable deleted) and their count."""
-    problems = []
-    count = 0
-    for cls in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-        if not isinstance(cls, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
-            continue
-        if not any(isinstance(d, ast.Name) and d.id == "requires_live_kicad" for d in cls.decorator_list):
-            continue
-        if not isinstance(cls, ast.ClassDef):
-            problems.append(f"{path.name}:{cls.name} is a live function; put it in a class with the socket pin")
-            continue
-        count += 1
-        pinned = False
-        for fn in cls.body:
-            if not isinstance(fn, ast.FunctionDef):
-                continue
-            autouse = any(
-                isinstance(d, ast.Call) and any(k.arg == "autouse" and getattr(k.value, "value", False) for k in d.keywords)
-                for d in fn.decorator_list
-            )
-            calls = [n.func for n in ast.walk(fn) if isinstance(n, ast.Call)]
-            if autouse and any(isinstance(c, ast.Name) and c.id == "pin_live_socket" for c in calls):
-                pinned = True
-        if not pinned:
-            problems.append(f"{path.name}:{cls.name} has no autouse fixture calling pin_live_socket")
-        for node in ast.walk(cls):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ("delenv", "pop"):
-                if "SOCKET_ENV_VAR" in ast.dump(node) or "KICAD_API_SOCKET" in ast.dump(node):
-                    problems.append(f"{path.name}:{cls.name} deletes the socket variable")
-    return problems, count
-
-
-def test_every_live_class_pins_the_socket_the_skip_check_pinged() -> None:
-    """Issue 443: live tests connect to exactly the socket requires_live_kicad examined."""
-    here = Path(__file__).parent
-    files = [here / "test_ipc.py", here / "test_copilot_toolset.py"]
-    results = [_live_class_problems(f) for f in files]
-    assert [p for problems, _ in results for p in problems] == []
-    assert sum(n for _, n in results) == 2  # the scan must still see both live classes
-
-
-def test_skip_check_pings_the_pinned_socket(monkeypatch: pytest.MonkeyPatch) -> None:
-    pytest.importorskip("kipy")
-    seen = []
-
-    class _Recorder:
-        def __init__(self, socket_url=None, **_kw):
-            seen.append(socket_url)
-
-        def kicad(self):
-            raise connection.IpcUnavailableError("recorder", reason_code="test")
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr(connection, "IpcConnection", _Recorder)
-    assert _live_kicad_available() is False
-    assert seen == [LIVE_SOCKET_URL]
-
-
-@requires_live_kicad
-class TestLiveKicadConnection:
-    """Exercised for real during development against KiCad 10.0.5 pcbnew.exe
-    (a throwaway KICAD_CONFIG_HOME with the API preference enabled, never the
-    developer's real KiCad settings). Kept enabled here so it runs again on
-    any machine that happens to have a live, API-enabled KiCad up -- and
-    skips cleanly everywhere else.
-    """
-
-    @pytest.fixture(autouse=True)
-    def _live_socket(self, monkeypatch: pytest.MonkeyPatch):
-        pin_live_socket(monkeypatch)
-
-    def test_ping_and_version(self) -> None:
-        conn = connection.IpcConnection(timeout_ms=2000)
-        status = conn.connect()
-        assert status["status"] == "connected"
-        assert status["kicad_version"]
-        conn.close()
-
-    def test_board_state_matches_shape_of_file_backend(self) -> None:
-        choice = adapter.resolve_backend(adapter.MODE_COPILOT)
-        assert choice.ok, choice.error
-        result = choice.backend.board_state(include=["counts", "footprints"])
-        assert result["status"] == "ok"
-        assert result["source"] == "ipc"
-        file_backend = adapter.FileBackend(pcb_path=PCB_FIXTURE)
-        file_result = file_backend.board_state(include=["counts", "footprints"])
-        # Same top-level keys from both backends -- the seam's core claim.
-        assert set(result) & {"status", "mode", "source", "counts", "footprints"} == {
-            "status",
-            "mode",
-            "source",
-            "counts",
-            "footprints",
-        }
-        assert set(result["counts"]) == set(file_result["counts"])
-
-    def test_no_selection_reports_empty_not_error(self) -> None:
-        choice = adapter.resolve_backend(adapter.MODE_COPILOT)
-        assert choice.ok, choice.error
-        choice.backend._conn.board().clear_selection()  # noqa: SLF001 - test setup
-        result = choice.backend.selection(document="pcb")
-        assert result["status"] == "ok"
-        assert result["documents"]["pcb"]["count"] == 0

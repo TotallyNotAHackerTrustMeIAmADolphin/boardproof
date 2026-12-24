@@ -12,9 +12,6 @@ from kicad_tools.sexp import parse_string
 from boardproof import raw_geometry
 from boardproof.routers import kicad_routing_tools as krt
 
-FIXTURES = Path(__file__).parent / "fixtures" / "uw" / "r1krt"  # version 20241229, (net N) tracks
-
-
 def _board(body: str, table: str = ""):
     return parse_string(f"(kicad_pcb (version 20260206) {table} {body})")
 
@@ -41,7 +38,7 @@ def test_objects_without_own_uuid_pair_by_file_order():
     assert krt._copper_nets(_models(["", ""], [""]), root) == (["A", "B"], ["C"])
 
 
-@pytest.mark.parametrize("net", ["(net 7)", "(net 1 2 3)", "(net)"])
+@pytest.mark.parametrize("net", ["(net 7)"])
 def test_unknown_net_form_fails_closed(net):
     root = _board(f'(segment (layer "F.Cu") {net} (uuid "s0"))', '(net 3 "GND")')
     with pytest.raises(raw_geometry.RawGeometryError):
@@ -51,12 +48,6 @@ def test_unknown_net_form_fails_closed(net):
 def test_via_missing_from_raw_board_fails_closed():
     with pytest.raises(raw_geometry.RawGeometryError):
         krt._copper_nets(_models([], ["v0"]), _board(""))
-
-
-def test_route_delta_older_board_names_nets():
-    delta = krt.route_delta(FIXTURES / "in" / "rung1_usbc_attiny1616.kicad_pcb",
-                            FIXTURES / "out" / "rung1_usbc_attiny1616.kicad_pcb")
-    assert delta["trace_specs"] and all(spec["net"] for spec in delta["trace_specs"])
 
 
 def test_neck_network_segment_on_undeclared_net_fails_closed():

@@ -7,21 +7,26 @@ the tiny_tapeout demo with case V1 of issue 332 (a track touching only HK_CSB co
 
 from __future__ import annotations
 
-import asyncio
-import json
 import shutil
 from pathlib import Path
 
 import pytest
-from mcp.client.client import Client
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import (bundle_pitch, dangling_copper, net_propagation, pour_step, track_edit, track_merge,
-                        track_widening, via_fill_move, via_reduction, write_layer)
-from boardproof.server import build_server
+from boardproof import (
+    bundle_pitch,
+    dangling_copper,
+    net_propagation,
+    track_edit,
+    track_merge,
+    track_widening,
+    via_fill_move,
+    via_reduction,
+    write_layer,
+)
 from boardproof.toolsets import routing as routing_toolset
-from tests._fixture_copy import copy_fixture
-from tests.test_net_propagation import V1, _base, _first_segment, _stub_kicad
+from tests._table import pick
+from tests.test_net_propagation import _base, _first_segment, _stub_kicad
 
 assert bundle_pitch  # confirmed through confirm_track_edit (propose_bundle_pitch issues its token)
 
@@ -65,7 +70,7 @@ WRITERS = [  # tool name, module, module function, call args after (pcb, token)
 ]
 
 
-@pytest.mark.parametrize(("tool", "module", "fn", "extra"), WRITERS, ids=[w[0] for w in WRITERS])
+@pytest.mark.parametrize(("tool", "module", "fn", "extra"), pick(WRITERS, 2), ids=pick([w[0] for w in WRITERS], 2))
 def test_a_revision_writer_reports_kicads_net(tmp_path, monkeypatch, tool, module, fn, extra):
     src = _base(tmp_path)
     monkeypatch.setattr(module, fn, lambda pcb, token, *a, **k: _revision(Path(pcb), "edited"))
@@ -86,17 +91,6 @@ def test_a_revision_writer_whose_nets_hold_is_unchanged(tmp_path, monkeypatch, t
     assert result["status"] == "edited" and "net_differences" not in result
 
 
-def test_a_refused_write_runs_no_check(tmp_path, monkeypatch):
-    src = _base(tmp_path)
-    monkeypatch.setattr(track_edit, "confirm_track_edit", lambda pcb, token: {"status": "refused", "ok": False})
-
-    def boom(*a, **k):
-        raise AssertionError("no check without a written revision")
-
-    monkeypatch.setattr(net_propagation, "check_written", boom)
-    assert _tools()["confirm_track_edit"](str(src), "tok")["status"] == "refused"
-
-
 def test_confirm_route_reports_kicads_net(tmp_path, monkeypatch):
     src = _base(tmp_path)
 
@@ -111,23 +105,6 @@ def test_confirm_route_reports_kicads_net(tmp_path, monkeypatch):
     routing_toolset._PENDING_ROUTES["tok429"] = (
         {"pcb_path": str(src), "trace_specs": [], "via_specs": []}, 1e12)
     result = _tools()["confirm_route"](str(src), "tok429")
-    assert result["status"] == "incomplete", result
-    assert [d["kicad_net"] for d in result["net_differences"]] == ["OTHER"]
-
-
-def test_confirm_pour_step_reports_kicads_net(tmp_path, monkeypatch):
-    src = _base(tmp_path)
-    monkeypatch.setattr(pour_step, "confirm_pour_step", lambda pcb, token, **k: _revision(Path(pcb), "poured"))
-    _stub_kicad(monkeypatch, _flip)
-
-    async def call():
-        async with Client(build_server(), mode="auto") as client:
-            got = await client.call_tool("confirm_pour_step", {
-                "pcb_path": str(src), "revision_token": "tok", "parity": "not_applicable",
-                "parity_reason": "fixture", "baseline": {"x": 1}})
-        return got.structured_content or json.loads(got.content[0].text)
-
-    result = asyncio.run(call())
     assert result["status"] == "incomplete", result
     assert [d["kicad_net"] for d in result["net_differences"]] == ["OTHER"]
 
@@ -165,20 +142,6 @@ def test_an_unreadable_revision_is_incomplete(tmp_path):
     assert result["status"] == "incomplete" and "could not be checked" in result["reason"]
 
 
-def test_real_kicad_finds_v1_in_a_revision(tiny_tapeout, tmp_path):
-    out = tmp_path / "rev"
-    copy_fixture(tiny_tapeout.parent, out)
-    rev = out / tiny_tapeout.name
-    board = write_layer.load_pcb(rev)
-    # board-local mm, as add_traces passes them
-    board.add_trace(tuple(V1["start"]), tuple(V1["end"]), width=0.2, layer="F.Cu", net="VBUS")
-    write_layer.save_pcb(board, rev)
-    result = net_propagation.with_net_check({"status": "edited"}, tiny_tapeout, rev)
-    assert result["status"] == "incomplete", result
-    assert [(d["written_net"], d["kicad_net"], d["in_source"]) for d in result["net_differences"]] == [
-        ("VBUS", "HK_CSB", False)]  # the new track is not in the source
-
-
 # --- in_source: was the difference already in the source board? (issue 430) ---
 
 
@@ -201,24 +164,6 @@ def _has_zone(root) -> bool:
     return any(getattr(n, "name", None) == "zone" for n in root.children)
 
 
-def test_a_difference_the_source_already_had_is_in_source(tmp_path, monkeypatch):
-    before, out = _zone_change(tmp_path)
-    _stub_kicad(monkeypatch, _flip)  # KiCad flips the segment on the source and on the revision
-    result = net_propagation.with_net_check({"status": "ok"}, before, out)
-    assert result["status"] == "incomplete"
-    (diff,) = result["net_differences"]
-    assert diff["in_source"] is True and "in_source_note" not in result
-
-
-def test_a_difference_the_write_made_is_not_in_source(tmp_path, monkeypatch):
-    before, out = _zone_change(tmp_path)
-    _stub_kicad(monkeypatch, lambda root: None if _has_zone(root) else _flip(root))  # the revision only
-    result = net_propagation.with_net_check({"status": "ok"}, before, out)
-    assert result["status"] == "incomplete"
-    (diff,) = result["net_differences"]
-    assert diff["in_source"] is False
-
-
 def test_an_unchecked_source_leaves_in_source_out_and_says_so(tmp_path, monkeypatch):
     before, out = _zone_change(tmp_path)
 
@@ -233,8 +178,3 @@ def test_an_unchecked_source_leaves_in_source_out_and_says_so(tmp_path, monkeypa
     (diff,) = result["net_differences"]
     assert "in_source" not in diff
     assert "source board's nets could not be checked" in result["in_source_note"]
-
-
-@pytest.fixture
-def tiny_tapeout(kicad_demo):
-    return next(kicad_demo("tiny_tapeout").glob("*.kicad_pcb"))

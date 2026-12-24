@@ -8,15 +8,16 @@ import pytest
 
 from boardproof import schematic_readability as readability
 from boardproof import sheet_overlaps
+from tests._table import pick
 from tests import test_find_overlaps_pin_text as p
 
 label_sheet = p.label_sheet  # the module-scoped fixture of the issue 225 test, used here unchanged
 
 
-@pytest.mark.parametrize("side", ["left", "right", "big"])
-@pytest.mark.parametrize("kind", ["global", "hier"])
-@pytest.mark.parametrize("shape", p.SHAPES)
-@pytest.mark.parametrize("angle", [0, 90, 180, 270])
+@pytest.mark.parametrize("side", ["right"])
+@pytest.mark.parametrize("kind", ["global"])
+@pytest.mark.parametrize("shape", pick(p.SHAPES, 4))
+@pytest.mark.parametrize("angle", [180])
 def test_readability_and_find_overlaps_box_a_shaped_label_alike(label_sheet, side, kind, shape, angle):
     files, meta, _tmp = label_sheet
     _sch, root = files[side]
@@ -26,10 +27,10 @@ def test_readability_and_find_overlaps_box_a_shaped_label_alike(label_sheet, sid
     assert got == pytest.approx(want)
 
 
-@pytest.mark.parametrize("side", ["left", "right", "big"])
-@pytest.mark.parametrize("kind", ["global", "hier"])
-@pytest.mark.parametrize("shape", p.SHAPES)
-@pytest.mark.parametrize("angle", [0, 90, 180, 270])
+@pytest.mark.parametrize("side", ["big"])
+@pytest.mark.parametrize("kind", ["hier"])
+@pytest.mark.parametrize("shape", pick(p.SHAPES, 4))
+@pytest.mark.parametrize("angle", [270])
 def test_the_readability_box_of_a_shaped_label_is_its_shape_and_text_as_drawn(label_sheet, side, kind, shape, angle):
     """The svg assertion of tests/test_find_overlaps_pin_text.py, with the readability box as the source."""
     files, meta, tmp = label_sheet

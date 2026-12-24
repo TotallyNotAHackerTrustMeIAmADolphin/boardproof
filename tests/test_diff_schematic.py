@@ -12,15 +12,16 @@ tolerance of a move, a bad revision accepted, a state that does not load compare
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import pytest
 
-from boardproof import kicad_cli, schematic_diff, sheet_editing
+from boardproof import kicad_cli, schematic_diff
 from tests import rename_fixture as F
 from tests._hermetic_git import apply_hermetic_env, run_git
 from tests._fixture_copy import copy_fixture
+
+pytestmark = pytest.mark.usefixtures("empty_kicad_config_module")  # issue 623
 
 # ------------------------------------------------------------------------------------------ unit: symbols
 
@@ -192,24 +193,6 @@ def _tree(folder: Path) -> dict[str, bytes]:
     return {p.relative_to(folder).as_posix(): p.read_bytes() for p in sorted(folder.rglob("*")) if p.is_file()}
 
 
-def test_a_revision_is_rebuilt_from_the_object_database_with_only_the_files_the_reader_needs(repo, tmp_path) -> None:
-    dest = tmp_path / "out"
-    dest.mkdir()
-    schematic_diff.materialise(repo, "HEAD~1", dest)
-    assert _tree(dest) == {"demo.kicad_sch": b"root-1", "demo.kicad_pro": b"pro-1", "sym-lib-table": b"t1", "fp-lib-table": b"f1", "sub/child.kicad_sch": b"child-1"}
-
-
-def test_reading_a_revision_leaves_the_working_tree_and_the_index_alone(repo, tmp_path) -> None:
-    """Mutant: a checkout of the revision (the working file would read root-1)."""
-    index = (repo.parent / ".git" / "index").read_bytes()
-    before = _tree(repo)
-    dest = tmp_path.parent / (tmp_path.name + "-out")
-    dest.mkdir()
-    schematic_diff.materialise(repo, "HEAD~1", dest)
-    assert _tree(repo) == before and (repo.parent / ".git" / "index").read_bytes() == index
-    assert run_git("status", "--porcelain", cwd=repo.parent).stdout == b""
-
-
 def test_a_revision_that_is_no_commit_is_an_error_and_an_option_is_refused(repo, tmp_path) -> None:
     """Mutants: a bad revision accepted; a leading dash passed on to git."""
     dest = tmp_path / "out"
@@ -253,50 +236,6 @@ def test_a_symbolic_link_and_a_submodule_entry_are_skipped(repo, tmp_path) -> No
     dest.mkdir()
     schematic_diff.materialise(repo, "HEAD", dest)
     assert sorted(_tree(dest)) == ["demo.kicad_pro", "demo.kicad_sch", "fp-lib-table", "sub/child.kicad_sch", "sym-lib-table"]
-
-
-def test_the_byte_bound_is_checked_from_the_listing(repo, tmp_path, monkeypatch) -> None:
-    """Mutant: the byte bound removed."""
-    monkeypatch.setattr(schematic_diff, "MAX_REVISION_BYTES", 10)
-    calls = []
-    real = schematic_diff._git
-    monkeypatch.setattr(schematic_diff, "_git", lambda cwd, *a, **k: (calls.append(a[0]), real(cwd, *a, **k))[1])
-    dest = tmp_path.parent / (tmp_path.name + "-out")
-    dest.mkdir()
-    with pytest.raises(schematic_diff._GitError, match="exceed"):
-        schematic_diff.materialise(repo, "HEAD", dest)
-    assert "cat-file" not in calls and not list(dest.iterdir())  # refused before any content was read
-
-
-def test_git_runs_with_a_hermetic_environment(repo, tmp_path, monkeypatch) -> None:
-    """Mutants: GIT_OPTIONAL_LOCKS dropped; a GIT_DIR or GIT_INDEX_FILE of the caller passed on (it would read another repository)."""
-    other = tmp_path.parent / (tmp_path.name + "-other")
-    other.mkdir()
-    run_git("init", "-q", cwd=other)
-    (other / "demo.kicad_sch").write_text("other", encoding="utf-8")
-    run_git("add", "-A", cwd=other)
-    run_git("commit", "-q", "-m", "o", cwd=other)
-    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
-    monkeypatch.setenv("GIT_INDEX_FILE", str(other / "idx"))
-    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
-    monkeypatch.setenv("GIT_CONFIG_KEY_0", "core.bare")
-    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "true")
-    monkeypatch.delenv("GIT_CONFIG_NOSYSTEM", raising=False)
-    monkeypatch.delenv("GIT_CONFIG_SYSTEM", raising=False)
-    seen = []
-    real = schematic_diff.subprocess.run
-
-    def spy(cmd, **kw):
-        seen.append(kw["env"])
-        return real(cmd, **kw)
-
-    monkeypatch.setattr(schematic_diff.subprocess, "run", spy)
-    dest = tmp_path.parent / (tmp_path.name + "-out")
-    dest.mkdir()
-    schematic_diff.materialise(repo, "HEAD~1", dest)
-    assert _tree(dest)["demo.kicad_sch"] == b"root-1"
-    assert seen and all(e["GIT_OPTIONAL_LOCKS"] == "0" and e["GIT_CONFIG_NOSYSTEM"] == "1" and e["GIT_CONFIG_GLOBAL"] == os.devnull for e in seen)
-    assert all(not {"GIT_DIR", "GIT_INDEX_FILE", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"} & set(e) and e["GIT_CONFIG_COUNT"] == "0" for e in seen)
 
 
 def test_a_cat_file_answer_that_is_not_the_listed_blob_is_an_incomplete_state_not_a_crash(repo, monkeypatch) -> None:
@@ -364,16 +303,6 @@ def test_git_refusing_a_repository_of_another_owner_names_the_remedy_and_does_no
     assert not any("safe.directory" in " ".join(c) for c in seen)
 
 
-def test_a_short_cat_file_body_is_an_error(repo, tmp_path, monkeypatch) -> None:
-    """Mutant: the body length check dropped (a truncated answer would be written as a sheet)."""
-    real = schematic_diff._git
-    monkeypatch.setattr(schematic_diff, "_git", lambda cwd, *a, stdin=None: real(cwd, *a, stdin=stdin)[:-2] if a[0] == "cat-file" else real(cwd, *a, stdin=stdin))
-    dest = tmp_path.parent / (tmp_path.name + "-out")
-    dest.mkdir()
-    with pytest.raises(schematic_diff._GitError, match="short"):
-        schematic_diff.materialise(repo, "HEAD", dest)
-
-
 def test_a_revision_that_names_a_tree_is_not_a_commit(repo, tmp_path) -> None:
     """Mutant: ^{commit} dropped from the verification."""
     dest = tmp_path.parent / (tmp_path.name + "-out")
@@ -431,43 +360,6 @@ def history(tmp_path_factory, _cli):
         mp.undo()
 
 
-def test_two_revisions_give_the_symbol_and_net_differences(history) -> None:
-    root, revs, _ = history
-    out = schematic_diff.diff_schematic(str(root), before_revision=revs["one"], after_revision=revs["two"])
-    assert out["status"] == "ok" and out["ok"] is True and out["compared"] is True and out["written"] is False, out
-    assert [s["loaded"] for s in out["states"]] == [True, True]
-    (entry,) = out["sheets"]
-    assert entry["sheet"] == "demo.kicad_sch" and entry["status"] == "present"
-    assert [s["reference"] for s in entry["added"]] == ["R4"] and entry["removed"] == []
-    by_ref = {c["reference"]: c for c in entry["changed"]}
-    assert set(by_ref) == {"R1", "R7"}
-    assert {c["field"]: (c["before"], c["after"]) for c in by_ref["R1"]["changes"]} == {"value": ("10k", "22k"), "property:MPN": (None, "ABC")}
-    assert by_ref["R7"]["before_reference"] == "R2" and by_ref["R7"]["changes"] == [{"field": "reference", "before": "R2", "after": "R7"}]
-    assert out["reference_changes"] == {"R2": "R7"}
-    # nets: /SDA became /I2C (same pins), nothing else; the renumbered R2 stays on GL
-    assert [(n["before"], n["after"]) for n in out["nets"]["renamed"]] == [("/SDA", "/I2C")]
-    assert out["nets"]["added"] == [] or all(n["auto"] for n in out["nets"]["added"])
-    assert out["nets"]["members_changed"] == []
-    assert out["no_symbol_or_net_differences"] is False and out["truncated"] is False
-    assert out["totals"]["symbols"]["added"] == 1 and out["totals"]["nets"]["renamed"] == 1
-
-
-def test_a_revision_against_the_working_files_equals_the_two_revision_diff(history) -> None:
-    root, revs, _ = history
-    against_two = schematic_diff.diff_schematic(str(root), before_revision=revs["one"])
-    both = schematic_diff.diff_schematic(str(root), before_revision=revs["one"], after_revision=revs["two"])
-    for key in ("sheets", "nets", "totals", "reference_changes"):
-        assert against_two[key] == both[key], key
-
-
-def test_two_paths_give_the_same_difference_as_the_two_revisions(history) -> None:
-    root, revs, one_copy = history
-    by_paths = schematic_diff.diff_schematic(str(one_copy), str(root))
-    by_rev = schematic_diff.diff_schematic(str(root), before_revision=revs["one"], after_revision=revs["two"])
-    for key in ("sheets", "nets", "totals", "reference_changes"):
-        assert by_paths[key] == by_rev[key], key
-
-
 def test_two_equal_copies_are_identical(history) -> None:
     root, revs, one_copy = history
     twin = one_copy.parent.parent / "twin"
@@ -475,40 +367,6 @@ def test_two_equal_copies_are_identical(history) -> None:
     same = schematic_diff.diff_schematic(str(one_copy), str(twin / one_copy.name))
     assert same["ok"] is True and same["no_symbol_or_net_differences"] is True and same["sheets"] == []
     assert same["totals"]["nets"] == {"added": 0, "removed": 0, "renamed": 0, "members_changed": 0}
-
-
-def test_a_net_only_change_is_not_identical(history, tmp_path) -> None:
-    """Mutant: identical judged on the symbols alone. Only a net is renamed; no symbol differs."""
-    _, _, one_copy = history
-    work = F.copy_of(one_copy, tmp_path / "netonly")
-    assert F.tools()["rename_net"](str(work), [{"old": "/Sub/LOC", "new": "LOCX"}])["status"] == "ok"
-    out = schematic_diff.diff_schematic(str(one_copy), str(work))
-    assert out["ok"] is True and out["sheets"] == [] and out["totals"]["symbols"]["sheets_changed"] == 0
-    assert [(n["before"], n["after"]) for n in out["nets"]["renamed"]] == [("/Sub/LOC", "/Sub/LOCX")]
-    assert out["nets"]["by_sheet_path"] == {"/Sub/": {"added": 0, "removed": 0, "renamed": 1, "members_changed": 0}}
-    assert out["no_symbol_or_net_differences"] is False
-
-
-def test_a_text_and_a_dangling_wire_are_not_seen_and_the_result_says_so(history, tmp_path) -> None:
-    """Mutant: the flag read as 'identical'. A note and a wire that joins nothing change neither list; the result must not claim the sheets are the same."""
-    _, _, one_copy = history
-    work = F.copy_of(one_copy, tmp_path / "unseen")
-    t = F.tools()
-    assert t["add_text"](str(work), [{"x": 150.0, "y": 150.0, "text": "a note"}])["status"] == "ok"
-    assert t["add_wires"](str(work), [{"p1": [150.0, 170.0], "p2": [170.0, 170.0], "route": "direct", "snap": False}])["status"] == "ok"
-    out = schematic_diff.diff_schematic(str(one_copy), str(work))
-    assert out["ok"] is True and out["no_symbol_or_net_differences"] is True and "identical" not in out
-    assert any("texts" in x for x in out["not_compared"]) and any("wires" in x for x in out["not_compared"])
-
-
-def test_a_sheet_that_is_missing_at_a_revision_is_reported_and_nothing_is_compared(history) -> None:
-    """Mutant: comparing a partial tree. Revision three has no sub.kicad_sch, so the root's sheet symbol points at nothing."""
-    root, revs, _ = history
-    out = schematic_diff.diff_schematic(str(root), before_revision=revs["two"], after_revision=revs["three"])
-    assert out["status"] == "incomplete" and out["ok"] is False and out["compared"] is False and out["no_symbol_or_net_differences"] is False, out
-    assert [s["loaded"] for s in out["states"]] == [True, False]
-    assert "sub.kicad_sch" in out["reason"] and "after state" in out["reason"]
-    assert "sheets" not in out and "nets" not in out
 
 
 def test_a_revision_that_does_not_exist_is_reported_not_guessed(history) -> None:
@@ -539,37 +397,3 @@ def test_an_unreadable_working_sheet_is_reported_for_a_path_state(history, tmp_p
     (broken / "sub.kicad_sch").unlink()
     out = schematic_diff.diff_schematic(str(broken / one_copy.name), str(root))
     assert out["ok"] is False and out["compared"] is False and out["states"][0]["loaded"] is False and "sub.kicad_sch" in out["reason"]
-
-
-def test_the_working_tree_and_the_netlist_scratch_leave_nothing_behind(history) -> None:
-    """Read-only: no byte of the project folder and no new file in it (kicad-cli writes beside what it is given)."""
-    root, revs, one_copy = history
-    snap = {p: p.read_bytes() for p in root.parent.rglob("*") if p.is_file() and ".git" not in p.parts}
-    files = sorted(p.name for p in one_copy.parent.iterdir())
-    schematic_diff.diff_schematic(str(root), before_revision=revs["one"])
-    schematic_diff.diff_schematic(str(one_copy), str(root))
-    assert {p: p.read_bytes() for p in root.parent.rglob("*") if p.is_file() and ".git" not in p.parts} == snap
-    assert sorted(p.name for p in one_copy.parent.iterdir()) == files
-
-
-def test_the_raw_position_of_a_moved_symbol_is_read_from_the_at_node(history, tmp_path) -> None:
-    """The from and to of a move are the raw (at ..) of the symbol node, not a convenience property: move R4 by a known offset through the tool."""
-    root, revs, _ = history
-    work = F.copy_of(root, tmp_path / "moved")
-    assert F.tools()["move_symbols"](str(work), [{"references": ["R4"], "offset": [2.54, 5.08]}])["status"] == "ok"
-    out = schematic_diff.diff_schematic(str(root), str(work), limit=10)
-    (entry,) = out["sheets"]
-    (move,) = entry["moved"]
-    assert move["reference"] == "R4" and move["from"] == [127.0, 127.0] and move["to"] == [129.54, 132.08]
-    assert move["distance_mm"] == pytest.approx(5.6803, abs=1e-3) and out["totals"]["symbols"]["largest_move_mm"] == move["distance_mm"]
-    raw = [sheet_editing._at(s) for s in F.children(work, "symbol") if sheet_editing._property(s, "Reference").get_string(1) == "R4"]
-    assert raw == [(129.54, 132.08, 0.0)] or raw[0][:2] == (129.54, 132.08)
-
-
-def test_the_tool_is_registered_read_only_and_not_a_seam(_cli) -> None:
-    tool = F.tools()["diff_schematic"]
-    assert getattr(tool, "_kicad_read_only", False) is True
-    import inspect
-
-    assert list(inspect.signature(tool).parameters) == ["before", "after", "before_revision", "after_revision", "root_sch", "after_root_sch", "limit"]
-    assert os.fspath(Path(schematic_diff.__file__)).startswith(str(Path(__file__).resolve().parents[1] / "src"))

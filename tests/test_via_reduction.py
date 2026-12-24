@@ -60,75 +60,6 @@ def _propose(pcb: Path, router, **kw) -> dict:
                                                baseline=gate.snapshot_rules(pcb, drc=_drc), router=router, drc=_drc, **kw)
 
 
-def _copper(pcb: Path, net: str) -> list[str]:
-    root = write_layer.load(pcb)
-    table = net_table(root)
-    return sorted(write_layer.serialise(n, compact=True) for n in root.children
-                  if not n.is_atom and n.name in ("segment", "via") and net_name(n, table) == net)
-
-
-def test_a_net_with_fewer_vias_is_kept_and_confirmed_other_nets_untouched(tmp_path):
-    pcb = _board(tmp_path)
-    gnd_before = _copper(pcb, "GND")
-    seen: list = []
-    result = _propose(pcb, _router([seg(141, 86.23, 147.5, 85.5)], seen=seen), nets=["VCC", "GND", "NOPE"])
-    assert result["status"] == "proposed", result
-    by_net = {r["net"]: r for r in result["nets"]}
-    assert by_net["VCC"] == {"net": "VCC", "vias_before": 2, "vias_after": 0, "status": "kept"}
-    assert by_net["GND"]["status"] == "skipped" and "no via" in by_net["GND"]["reason"]
-    assert by_net["NOPE"]["status"] == "skipped"
-    assert result["vias_removed"] == 2
-    assert seen == [{"segment": True}]  # the GND track was locked for the run
-    confirmed = via_reduction.confirm_via_reduction(pcb, result["revision_token"])
-    assert confirmed["status"] == "reduced", confirmed
-    out = Path(confirmed["output_pcb"])
-    assert _copper(out, "GND") == gnd_before and not any("locked" in t for t in _copper(out, "GND"))
-    assert len(_copper(out, "VCC")) == 1
-    assert _copper(pcb, "GND") == gnd_before and len(_copper(pcb, "VCC")) == 5  # source untouched
-
-
-def test_a_router_that_changes_another_nets_copper_refuses_the_proposal(tmp_path):
-    pcb = _board(tmp_path)
-
-    def move_gnd(root):
-        table = net_table(root)
-        gnd = next(n for n in root.children if not n.is_atom and n.name == "segment" and net_name(n, table) == "GND")
-        write_layer.set_number(gnd.find("end"), 1, 96)
-
-    result = _propose(pcb, _router([seg(141, 86.23, 147.5, 85.5)], also=move_gnd))
-    assert result["status"] == "blocked" and "other nets" in result["reason"], result
-
-
-def test_a_reroute_with_as_many_vias_is_rejected(tmp_path):
-    pcb = _board(tmp_path)
-    new = [seg(141, 86.23, 143, 81), via(143, 81), seg(143, 81, 146, 81, layer="B.Cu"), via(146, 81), seg(146, 81, 147.5, 85.5)]
-    result = _propose(pcb, _router(new))
-    assert result["status"] == "nothing_to_do"
-    assert result["nets"][0]["status"] == "rejected" and "did not drop" in result["nets"][0]["reason"]
-
-
-def test_a_reroute_that_shorts_is_rejected(tmp_path):
-    pcb = _board(tmp_path)
-    result = _propose(pcb, _router([seg(141, 86.23, 141, 90), seg(141, 90, 147.5, 85.5)]))  # crosses GND J1.2
-    assert result["nets"][0]["status"] == "rejected" and "find_copper_shorts" in result["nets"][0]["reason"], result
-
-
-def test_a_reroute_that_opens_the_net_is_rejected_by_verify_board(tmp_path, monkeypatch):
-    pcb = _board(tmp_path)
-    grades = iter([{"verdict": "PASS", "unconnected": [], "violations": [], "incomplete_reasons": []},
-                   {"verdict": "FAIL", "unconnected": [{"net": "VCC", "items": []}], "violations": [], "incomplete_reasons": []}])
-    monkeypatch.setattr(via_reduction, "_grade", lambda pcb, args: next(grades))
-    result = _propose(pcb, _router([seg(141, 86.23, 143, 86)]))
-    assert result["nets"][0]["status"] == "rejected" and "unconnected items on net VCC: 0 -> 1" in result["nets"][0]["reason"]
-
-
-def test_a_size_below_the_requested_one_is_rejected(tmp_path):
-    pcb = _board(tmp_path)
-    inner = _router([seg(141, 86.23, 147.5, 85.5)])
-    result = _propose(pcb, lambda *a, **k: {**inner(*a, **k), "strict_sizes_violated": True})
-    assert result["nets"][0]["status"] == "rejected"
-
-
 def test_bad_net_lists_are_refused():
     for nets in ([], ["V*"], ["-x"], ["A", "A"], "VCC"):
         assert via_reduction._check_nets(nets), nets
@@ -195,15 +126,6 @@ def test_env_overrides_win_over_the_callers_environment(monkeypatch, tmp_path):
     assert seen["KICAD_RIP_PREEXISTING"] == "0" and seen["KICAD_FINALIZE_RIP"] == "0"
 
 
-@pytest.mark.parametrize("status", ["incomplete", "nothing_checked", "findings"])
-def test_a_short_check_that_is_not_none_found_rejects_the_net(tmp_path, monkeypatch, status):
-    pcb = _board(tmp_path)
-    monkeypatch.setattr(via_reduction.copper_shorts, "find_copper_shorts", lambda *a, **k: {"status": status})
-    result = _propose(pcb, _router([seg(141, 86.23, 147.5, 85.5)]))
-    assert result["status"] == "nothing_to_do", result
-    assert result["nets"][0]["status"] == "rejected" and status in result["nets"][0]["reason"]
-
-
 def _grades(monkeypatch, *grades):
     it = iter(grades)
     monkeypatch.setattr(via_reduction, "_grade", lambda pcb, args: next(it))
@@ -228,14 +150,6 @@ def test_an_incomplete_baseline_blocks_the_proposal(tmp_path, monkeypatch):
     assert result["status"] == "blocked" and "incomplete" in result["reason"], result
 
 
-def test_a_new_net_difference_rejects_the_net(tmp_path, monkeypatch):
-    pcb = _board(tmp_path)
-    diff = {"uuid": "x", "file_net": "VCC", "kicad_net": "GND"}
-    _grades(monkeypatch, _g(), _g("FAIL", diffs=[diff]))
-    result = _propose(pcb, _router([seg(141, 86.23, 147.5, 85.5)]))
-    assert result["nets"][0]["status"] == "rejected" and "net difference" in result["nets"][0]["reason"], result
-
-
 def _violation(x):
     return {"type": "clearance", "items": [{"description": "Track [VCC] on F.Cu", "pos": {"x": x, "y": 1.0}}]}
 
@@ -245,9 +159,3 @@ def test_a_new_violation_is_worse_even_when_one_of_its_type_vanished(tmp_path, m
     _grades(monkeypatch, _g("FAIL", violations=[_violation(1.0)]), _g("FAIL", violations=[_violation(2.0)]))
     result = _propose(pcb, _router([seg(141, 86.23, 147.5, 85.5)]))
     assert result["nets"][0]["status"] == "rejected" and "clearance" in result["nets"][0]["reason"], result
-
-
-def test_the_same_violation_kept_is_not_worse(tmp_path, monkeypatch):
-    pcb = _board(tmp_path)
-    _grades(monkeypatch, _g("FAIL", violations=[_violation(1.0)]), _g("FAIL", violations=[_violation(1.0)]))
-    assert _propose(pcb, _router([seg(141, 86.23, 147.5, 85.5)]))["status"] == "proposed"

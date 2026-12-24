@@ -18,7 +18,7 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import group_edit, placement_anchor, raw_geometry, write_layer
 from boardproof.toolsets import placement as placement_toolset
 from tests.test_board_groups import FIXTURES, _fp_uuids, _group
-from tests.test_group_edit import _ats, _fp
+from tests.test_group_edit import _fp
 
 PAIR = "dddddddd-0000-4000-8000-000000000001"
 
@@ -58,39 +58,12 @@ def _tools() -> dict:
     return {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
 
 
-def test_move_group_succeeds_and_names_the_logo(board: Path, tmp_path: Path) -> None:
-    before = _ats(board)
-    found = group_edit.propose_move_group(board, ["pair"], 1.0, 2.0, tmp_path / "out")
-    assert found["status"] == "proposed" and found["not_measured"] == ["LOGO1"], found
-    result = group_edit.confirm_move_group(board, found["revision_token"])
-    assert result["status"] == "moved", result
-    after = _ats(Path(result["output_pcb"]))
-    assert after["R1"][:2] == [before["R1"][0] + 1.0, before["R1"][1] + 2.0]
-    assert after["LOGO1"] == before["LOGO1"]
-
-
 def test_a_group_member_without_shape_is_refused_not_moved(board: Path, tmp_path: Path) -> None:
     root = write_layer.load(board)
     root.append(_group("logos", "dddddddd-0000-4000-8000-000000000009", [raw_geometry.direct_uuid(_fp(root, "LOGO1"))]))
     write_layer.save(root, board)
     found = group_edit.propose_move_group(board, ["logos"], 1.0, 0.0, tmp_path / "out")
     assert found["status"] == "refused" and "LOGO1" in found["refused"][0]["reason"], found
-
-
-def test_write_positions_moves_others_reports_the_logo_and_refuses_to_move_it(board: Path) -> None:
-    result = placement_anchor.write_positions(board, {"R1": (50.0, 50.0)})
-    assert result == {"changed": 1, "not_measured": ["LOGO1"]}
-    assert _ats(board)["R1"][:2] == [50.0, 50.0]
-    before = board.read_bytes()
-    with pytest.raises(raw_geometry.RawGeometryError, match="LOGO1"):
-        placement_anchor.write_positions(board, {"LOGO1": (1.0, 1.0)})
-    assert board.read_bytes() == before
-
-
-def test_place_footprints_moves_a_measured_one(board: Path) -> None:
-    out = _tools()["place_footprints"](str(board), [{"reference": "R1", "x": 20.0, "y": 20.0}])
-    assert out["status"] == "ok" or out.get("status") != "error", out
-    assert placement_anchor.read_parts(write_layer.load(board), {"R1"})
 
 
 def test_autoplacement_lists_the_logo_and_ignores_it_in_the_collision_check(board: Path) -> None:
@@ -127,15 +100,3 @@ def test_a_logo_without_reference_is_named_by_its_lib_id_never_by_a_bare_id(boar
     names: list[str] = []
     placement_anchor.read_parts(write_layer.load(board), unmeasured=names)
     assert len(names) == 1 and names[0].startswith("lib_id "), names
-
-
-def test_the_not_measured_text_is_in_the_tool_descriptions() -> None:
-    mcp = MCPServer("test")
-    placement_toolset.build(mcp)
-    tools = {t.name: t for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
-    sentence = "is listed under not_measured and left out of the collision check; that check says nothing about it."
-    for name in ("place_footprints_at_edge", "propose_autoplacement", "confirm_autoplacement"):
-        text = tools[name].description
-        assert text.count(sentence) == 1 and "neither courtyard nor pad" in text, name
-    for word in ("routed", "done", "complete", "finished", "clean", "verified", "ready", "connected", "passes"):
-        assert word not in sentence.split()

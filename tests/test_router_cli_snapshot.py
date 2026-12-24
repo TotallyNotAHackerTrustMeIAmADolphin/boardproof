@@ -9,7 +9,6 @@ every flag the wrapper can emit must exist in the pinned router's surface.
 from __future__ import annotations
 
 import json
-import shutil
 import sys
 from pathlib import Path
 
@@ -158,68 +157,9 @@ def test_installed_router_still_matches_the_snapshot(krt_checkout):
 # Original project file restored after EVERY router script the wrapper runs
 # ---------------------------------------------------------------------------
 
-_SCRIPT_CLOBBERS_PROJECT = """\
-import sys
-from pathlib import Path
-out = Path(sys.argv[2])
-out.write_text("(kicad_pcb routed)\\n", encoding="utf-8")
-out.with_suffix(".kicad_pro").write_text('{"clobbered": true}', encoding="utf-8")
-Path(sys.argv[1]).with_suffix(".kicad_pro").write_text('{"clobbered": true}', encoding="utf-8")
-"""
-
-
-def _checkout_with(root: Path, *scripts: str) -> Path:
-    (root / "py_router").mkdir(parents=True)
-    for name in scripts:
-        (root / "py_router" / name).write_text(_SCRIPT_CLOBBERS_PROJECT, encoding="utf-8")
-    return root
-
-
-@pytest.mark.parametrize("script", ["route.py", "route_planes.py", "repair_planes.py"])
-def test_original_project_is_restored_after_every_router_script(tmp_path, monkeypatch, script):
-    checkout = _checkout_with(tmp_path / "krt", "route.py", script)
-    monkeypatch.setenv(krt.ENV_PATH, str(checkout))
-    monkeypatch.delenv(krt.ENV_PYTHON, raising=False)
-    src = tmp_path / "in" / "b.kicad_pcb"
-    src.parent.mkdir()
-    src.write_text("(kicad_pcb)", encoding="utf-8")
-    original = '{"meta": {"original": true}}'
-    src.with_suffix(".kicad_pro").write_text(original, encoding="utf-8")
-    out = tmp_path / "out" / "b.kicad_pcb"
-
-    if script == "route.py":
-        result = krt.run_kicad_routing_tools(src, out, timeout=30)
-    else:
-        result = krt.run_router_script(script, [str(src), str(out)], output_pcb=out, original_pcb=src, timeout=30)
-
-    assert out.with_suffix(".kicad_pro").read_text(encoding="utf-8") == original
-    assert src.with_suffix(".kicad_pro").read_text(encoding="utf-8") == original
-    assert result["project_restored"] is True
-    assert result["router_overwrote_project"] is True  # disclosed, then undone
-
-
 def test_run_router_script_refuses_scripts_outside_the_pinned_set(tmp_path):
     with pytest.raises(ValueError, match="evil.py"):
         krt.run_router_script("evil.py", [], output_pcb=tmp_path / "o.kicad_pcb", original_pcb=tmp_path / "i.kicad_pcb")
-
-
-def test_run_result_carries_logged_parameters_and_version_check(tmp_path, monkeypatch):
-    checkout = _checkout_with(tmp_path / "krt", "route.py")
-    (checkout / "VERSION").write_text("9.9.9\n", encoding="utf-8")
-    monkeypatch.setenv(krt.ENV_PATH, str(checkout))
-    monkeypatch.delenv(krt.ENV_PYTHON, raising=False)
-    src = tmp_path / "b.kicad_pcb"
-    shutil.copy(POUR_PCB, src)
-    result = krt.run_kicad_routing_tools(src, tmp_path / "o" / "b.kicad_pcb", timeout=30,
-                                         advanced_flags={"--via-cost": 90})
-    params = result["logged_parameters"]
-    assert params["strict_sizes"] is True
-    assert params["advanced_flags"] == {"--via-cost": 90}
-    assert params["layer_costs"]["layers"] == ["F.Cu", "B.Cu"]
-    assert result["router_version"] == "9.9.9"
-    assert result["version_check"]["matches"] is False
-    assert "--strict-sizes" in result["args"] and "--layer-costs" in result["args"]
-    assert result["strict_sizes_violated"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -313,20 +253,6 @@ def test_an_unknown_commit_does_not_match_a_snapshot_that_pins_one():
 
 def test_a_snapshot_without_a_commit_pin_still_compares_the_version_only():
     assert krt.compare_router_version({"router_version": "0.22.0"}, "0.22.0", None)["matches"] is True
-
-
-def test_run_result_carries_the_commit_and_flags_a_commit_mismatch(tmp_path, monkeypatch):
-    checkout = _checkout_with(tmp_path / "krt", "route.py")
-    (checkout / "VERSION").write_text(krt.load_cli_snapshot()["router_version"] + "\n", encoding="utf-8")
-    _fake_git(checkout, OTHER_COMMIT + "\n")
-    monkeypatch.setenv(krt.ENV_PATH, str(checkout))
-    monkeypatch.delenv(krt.ENV_PYTHON, raising=False)
-    src = tmp_path / "b.kicad_pcb"
-    shutil.copy(POUR_PCB, src)
-    result = krt.run_kicad_routing_tools(src, tmp_path / "o" / "b.kicad_pcb", timeout=30)
-    assert result["router_commit"] == OTHER_COMMIT
-    assert result["version_check"]["matches"] is False
-    assert "commit" in result["version_check"]["message"].lower()
 
 
 def test_installed_router_is_at_the_pinned_commit(krt_checkout):

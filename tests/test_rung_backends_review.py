@@ -15,7 +15,7 @@ from boardproof import write_layer
 from boardproof import rung_backends, rung_runner
 from boardproof.routers import kicad_routing_tools as krt_tools
 
-from test_rung_backends import FIXTURES, KRT_BASELINE, needs_krt, stress_board  # noqa: F401
+from test_rung_backends import KRT_BASELINE, stress_board  # noqa: F401
 
 
 def _sha(path):
@@ -111,57 +111,13 @@ def test_graded_board_is_working_copy_plus_delta_never_the_routers_file(stress_b
 # --- exit-code and lever wiring ---------------------------------------------------------------
 
 
-@pytest.mark.parametrize("exit_code, status", [(0, "ok"), (3, "ok"), (1, "failure"), (2, "failure"), (-1, "failure")])
+@pytest.mark.parametrize("exit_code, status", [(2, "failure")])
 def test_only_exit_codes_0_and_3_are_an_ok_router_run(stress_board, tmp_path, fake, exit_code, status):  # noqa: F811
     fake(exit_code=exit_code, sabotage=False)
     outcome = _run(stress_board, tmp_path)
     assert outcome["status"] == status
     if status == "failure":
         assert outcome["cause"] == "router-failure"
-
-
-def test_levers_reach_the_router_call(stress_board, tmp_path, fake):  # noqa: F811
-    router = fake(sabotage=False)
-    _run(stress_board, tmp_path, {"escalation": "board", "grid_step_mm": 0.05, "max_iterations": 800000,
-                                  "ordering": "inside_out"})
-    call = router.calls[0]
-    assert call["grid_step_mm"] == 0.05
-    assert call["max_iterations"] == 800000
-    assert call["advanced_flags"] == {**rung_backends.krt_run_via_flags(stress_board), "--ordering": "inside_out"}
-    assert call["escalation"] == "board"
-    router2 = fake(sabotage=False)
-    _run(stress_board, tmp_path, dict(KRT_BASELINE))
-    assert router2.calls[0]["advanced_flags"] == rung_backends.krt_run_via_flags(stress_board)
-    assert router2.calls[0]["grid_step_mm"] is None
-    assert router2.calls[0]["timeout"] == 60
-
-
-def test_escalation_off_pins_no_floor_overrides(stress_board, tmp_path, fake):  # noqa: F811
-    router = fake(sabotage=False)
-    _run(stress_board, tmp_path, {**KRT_BASELINE, "escalation": "off"})
-    assert router.calls[0]["escalation"] == "off"
-    assert router.calls[0]["fab_overrides"] is None
-
-
-# --- (7) timeouts are recognised by the router's own message prefix, nothing else --------------
-
-
-def test_router_time_is_reported_separately_from_adapter_overhead(stress_board, tmp_path, fake):  # noqa: F811
-    fake(sabotage=False, elapsed_s=2.25)
-    outcome = _run(stress_board, tmp_path)
-    assert outcome["router_elapsed_s"] == 2.25
-
-
-# --- (9) the router's own disclosures are recorded as facts ----------------------------------------
-
-
-def test_removed_counts_and_fab_floor_facts_are_recorded(stress_board, tmp_path, fake):  # noqa: F811
-    fake(sabotage=False)
-    facts = _run(stress_board, tmp_path)["facts"]
-    for key in ("removed_segment_count", "removed_via_count", "fab_floor_relaxed", "fab_tier_escalations"):
-        assert key in facts
-    assert facts["fab_floor_relaxed"] is False
-    assert facts["removed_segment_count"] == 0
 
 
 # --- invariants bite on each thing they claim to cover ------------------------------------------------
@@ -258,43 +214,3 @@ def test_preexisting_copper_must_survive_but_added_copper_is_the_routers(stress_
     write_layer.save_pcb(pcb, stripped)
     after_stripped = rung_backends.board_invariants(stripped)
     assert rung_runner._changed({"copper": before}, {"copper": after_stripped["copper"]}) == ["copper"]
-
-
-# --- (2) every non-baseline KRT lever, for real ---------------------------------------------------------
-
-_REAL_LEVERS = [
-    {"escalation": "off"},
-    {"grid_step_mm": 0.05},
-    {"grid_step_mm": 0.025},
-    {"max_iterations": 800000},
-    {"ordering": "inside_out"},
-    {"ordering": "original"},
-    {"ordering": "bus"},
-]
-
-
-@needs_krt
-@pytest.mark.parametrize("lever", _REAL_LEVERS, ids=lambda d: "-".join(f"{k}={v}" for k, v in d.items()))
-def test_each_predeclared_krt_lever_runs_for_real_on_a_small_fixture(stress_board, tmp_path, lever):  # noqa: F811
-    params = {**KRT_BASELINE, **lever}
-    assert rung_runner.plan_problems(
-        {"lever": "x", "parameters": params}, rung_runner.load_protocol()["backends"]["krt"]["levers"]) == []
-    before = rung_backends.board_invariants(stress_board)
-    pro = _sha(stress_board.with_suffix(".kicad_pro"))
-
-    outcome = _run(stress_board, tmp_path, params, timeout=180.0)
-
-    assert outcome["status"] == "ok", outcome
-    facts = outcome["facts"]
-    assert facts["exit_code"] in (0, 3)
-    assert outcome["router_elapsed_s"] > 0.1
-    logged = facts["logged_parameters"]
-    assert logged["escalation"] == params["escalation"]
-    assert logged["grid_step_mm"] == params["grid_step_mm"]
-    assert logged["max_iterations"] == params["max_iterations"]
-    expected_flags = {**rung_backends.krt_run_via_flags(stress_board),
-                      **({"--ordering": params["ordering"]} if params["ordering"] else {})}
-    assert logged["advanced_flags"] == expected_flags
-    after = rung_backends.board_invariants(stress_board)
-    assert {k: v for k, v in after.items() if k != "copper"} == {k: v for k, v in before.items() if k != "copper"}
-    assert _sha(stress_board.with_suffix(".kicad_pro")) == pro

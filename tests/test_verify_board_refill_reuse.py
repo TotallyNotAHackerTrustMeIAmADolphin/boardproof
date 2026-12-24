@@ -7,9 +7,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from boardproof import kicad_cli
 from boardproof import verify_board as gate
 from tests._fixture_copy import copy_fixture
+
+pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
 
 BASE = Path(__file__).parent / "fixtures" / "verify_pass_base"
 

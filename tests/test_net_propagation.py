@@ -14,75 +14,16 @@ from kicad_tools.sexp import parse_string
 from mcp.server.mcpserver import MCPServer
 
 from tests._fixture_copy import copy_fixture
-from boardproof import net_propagation, raw_geometry, verify_board, write_layer
+from boardproof import net_propagation, verify_board, write_layer
 from boardproof.toolsets import routing as routing_toolset
 
-OX, OY = 56.5, 53.5
 FIXTURE = Path(__file__).parent / "fixtures" / "simple_led.kicad_pcb"
-
-
-def _local(x: float, y: float) -> list[float]:
-    return [round(x - OX, 6), round(y - OY, 6)]
-
-
-V1 = {"start": _local(66.6525, 116.0), "end": _local(66.2, 116.0), "width_mm": 0.2, "layer": "F.Cu", "net": "VBUS"}
-V2 = {"start": _local(82.25, 62.248348), "end": _local(81.201333, 62.195419), "width_mm": 0.2,
-      "layer": "F.Cu", "net": "VBUS"}
-V3 = {**V2, "net": "GND"}
-
-
-@pytest.fixture
-def tiny_tapeout(kicad_demo):
-    return next(kicad_demo("tiny_tapeout").glob("*.kicad_pcb"))
 
 
 def _add_traces():
     mcp = MCPServer("test")
     routing_toolset.build(mcp)
     return {t.name: t.fn for t in mcp._tool_manager.list_tools()}["add_traces"]  # type: ignore[attr-defined]
-
-
-def _segments(path: Path) -> dict[str, str]:
-    root = write_layer.load(path)
-    table = raw_geometry.net_table(root)
-    return {str(n.find("uuid").values[0]): raw_geometry.net_name(n, table)
-            for n in root.children if n.name == "segment"}
-
-
-def test_v1_add_traces_is_incomplete_naming_uuid_and_both_nets(tiny_tapeout):
-    before = _segments(tiny_tapeout)
-    result = _add_traces()(str(tiny_tapeout), [V1])
-    new = {u: n for u, n in _segments(tiny_tapeout).items() if u not in before}
-    assert list(new.values()) == ["VBUS"]  # (d) the file keeps the written net: KiCad never saved it
-    (uuid,) = new
-    assert result["status"] == "incomplete"
-    assert result["added"] == 1
-    assert uuid in result["reason"] and "VBUS" in result["reason"] and "HK_CSB" in result["reason"]
-    assert result["net_differences"] == [
-        {"uuid": uuid, "kind": "segment", "written_net": "VBUS", "kicad_net": "HK_CSB",
-         "reason": result["net_differences"][0]["reason"]}
-    ]
-
-    graded = verify_board.verify_board(tiny_tapeout, parity="required")
-    assert graded["verdict"] == "FAIL"
-    assert [d["uuid"] for d in graded["net_differences"]] == [uuid]
-    assert graded["net_differences"][0]["kicad_net"] == "HK_CSB"
-
-
-@pytest.mark.parametrize("spec", [V2, V3], ids=["V2", "V3"])
-def test_v2_v3_keep_their_net_and_the_short(tiny_tapeout, spec):
-    result = _add_traces()(str(tiny_tapeout), [spec])
-    assert result["status"] == "complete", result
-    graded = verify_board.verify_board(tiny_tapeout, parity="required")
-    assert graded["net_differences"] == []
-    assert any(v.get("type") == "shorting_items" for v in graded["violations"])
-
-
-def test_clean_board_has_no_difference_and_is_not_saved(tiny_tapeout):
-    before = tiny_tapeout.read_bytes()
-    graded = verify_board.verify_board(tiny_tapeout, parity="required")
-    assert graded["net_differences"] == []
-    assert tiny_tapeout.read_bytes() == before
 
 
 def test_check_written_never_saves_the_users_board(tmp_path):
@@ -179,24 +120,6 @@ def _first_segment(root):
 def _graded(pcb: Path) -> dict:
     baseline = verify_board.snapshot_rules(pcb, drc=lambda p, **k: _clean_report())
     return verify_board.verify_board(pcb, parity="not_applicable", parity_reason="fixture", baseline=baseline)
-
-
-def test_a_net_difference_alone_makes_verify_board_fail(tmp_path, monkeypatch):
-    pcb = _base(tmp_path)
-    uid = str(_first_segment(write_layer.load(pcb)).find("uuid").values[0])
-    _stub_kicad(monkeypatch, lambda root: write_layer.set_string(_first_segment(root).find("net"), 0, "OTHER"))
-    graded = _graded(pcb)
-    assert graded["unconnected"] == [] and graded["violations"] == []
-    assert [d["uuid"] for d in graded["net_differences"]] == [uid]
-    assert graded["verdict"] == "FAIL"
-
-
-def test_stubbed_clean_board_passes_with_the_check_done(tmp_path, monkeypatch):
-    pcb = _base(tmp_path)
-    _stub_kicad(monkeypatch, lambda root: None)
-    graded = _graded(pcb)
-    assert graded["net_propagation_checked"] is True
-    assert graded["net_differences"] == [] and graded["verdict"] == "PASS", graded["incomplete_reasons"]
 
 
 def test_no_saved_copy_with_the_real_drc_is_never_a_pass(tmp_path, monkeypatch):

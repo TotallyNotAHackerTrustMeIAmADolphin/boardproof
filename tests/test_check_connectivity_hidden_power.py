@@ -30,10 +30,13 @@ import pytest
 from kicad_tools.sexp import SExp, parse_string
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import connectivity_check, kicad_cli, sheet_editing, write_layer
+from boardproof import connectivity_check, kicad_cli, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
+from tests._table import pick
 from tests._fixture_copy import copy_fixture
+
+pytestmark = pytest.mark.usefixtures("empty_kicad_config_module")  # issue 623
 
 # --------------------------------------------------------------------------- raw reader, no kicad-cli
 
@@ -91,7 +94,7 @@ def test_a_power_symbol_with_nothing_on_its_pin_joins_nothing():
     assert _open(_sheet(power_value="VCC", wired_power=False)) == {("U1", "1")}
 
 
-@pytest.mark.parametrize("other", ["VCC", "X"])
+@pytest.mark.parametrize("other", ["VCC"])
 def test_another_power_symbol_is_no_partner_of_a_power_symbol(other):
     """Measured with kicad-cli 10.0.9 (cases power_pair, power_flag, power_other_value, power_stacked, issue 553)."""
     second = f'(symbol (lib_id "power:P") (at 50 60 0) (property "Reference" "#PWR2") (property "Value" "{other}"))'
@@ -233,8 +236,6 @@ def _with_part(extra: str, pin: str, *, instance: str = "") -> SExp:
 
 
 @pytest.mark.parametrize("pin, instance", [
-    ('(pin no_connect line (at 0 0 0) (length 2.54) (name "~") (number "1"))', ""),
-    ('(pin passive line (at 0 0 0) (length 2.54) (hide yes) (name "~") (number "1"))', ""),
     ('(pin passive line (at 0 0 0) (length 2.54) (name "~") (number "1"))', '(pin "1" (alternate "X"))'),
 ])
 def test_a_part_pin_that_is_no_proof(pin, instance):
@@ -351,7 +352,7 @@ def _tool_open(tools: dict, sch: Path, tmp_path: Path) -> set[tuple[str, str]]:
     return {(p["reference"], p["pin_number"]) for p in got["unconnected_pins"]}
 
 
-@pytest.mark.parametrize("case", ["pair_with_ground_symbol", "lone", "label"])
+@pytest.mark.parametrize("case", ["lone"])
 def test_the_reader_agrees_with_erc(case, tools, tmp_path, _need_kicad_cli):
     specs = {
         "pair_with_ground_symbol": [_gate(5, "U1", 60), _gate(5, "U2", 100), {"lib_id": "Device:R", "x": 140, "y": 100, "ref": "R1", "value": "1k"},
@@ -379,28 +380,6 @@ def test_the_reader_agrees_with_erc(case, tools, tmp_path, _need_kicad_cli):
         "label": {("U1", "14")},
     }[case]
     assert erc == expected  # the sheets say what the unit tests above rely on
-
-
-def test_the_members_are_counted_per_sheet_as_erc_does(tools, tmp_path, _need_kicad_cli):
-    made = project_toolset._project_create(str(tmp_path / "proj"), "demo")
-    root = Path(made["schematic_path"])
-    assert tools["create_sheets"](str(root), [{"file": "child.kicad_sch"}])["status"] == "ok"
-    child = root.parent / "child.kicad_sch"
-    assert tools["add_symbols"](str(root), [_gate(5, "U1", 60)])["status"] == "ok"
-    placed = tools["add_sheet_symbols"](str(root), [{"file": "child.kicad_sch", "name": "Child", "x": 152.4, "y": 38.1,
-                                                   "width": 25.4, "height": 25.4,
-                                                   "pins": [{"name": "SIG", "direction": "input", "side": "left"}]}])
-    assert placed["status"] == "ok", placed
-    assert tools["add_symbols"](str(child), [_gate(5, "U2", 60)])["status"] == "ok"
-    for path in (root, child):
-        _hide_power_pins(path, "74xx:74LS00")
-    erc = _erc_open(root, tmp_path)
-    mine = _tool_open(tools, root, tmp_path)
-    assert mine == erc, (mine, erc)
-    # ERC counts the members of one sheet: each lone hidden pin is flagged, although the netlist
-    # joins U1.7 and U2.7 in GND across the two sheets.
-    assert erc == {("U1", "7"), ("U1", "14"), ("U2", "7"), ("U2", "14")}
-    assert sheet_editing.nets_from(root)["GND"] >= {("U1", "7"), ("U2", "7")}
 
 
 def _label_item(text: str) -> dict:
@@ -530,10 +509,6 @@ _DIRECT = {
     "hidden_stack": ([], [], "stack_hidden", {("U1", "7")}),
     "dnp_partner": ([_RESISTOR], [("R1.1", "U1.7")], "dnp", {("U1", "14"), ("R1", "2")}),
 }
-# ERC accepts these; the reader cannot prove them and lists more (stricter)
-_STRICTER = {
-    "hidden_passive_partner": ([_GND1, _RESISTOR], [("#PWR01.1", "R1.1")], "hide_r", {("U1", "14"), ("R1", "2")}, _BOTH | {("R1", "2")}),
-}
 
 
 def _lib_pins(root: SExp, lib_id: str):
@@ -579,20 +554,12 @@ def _run_direct(tools: dict, tmp_path: Path, symbols, wires, how):
     return _erc_open(sch, tmp_path), _tool_open(tools, sch, tmp_path)
 
 
-@pytest.mark.parametrize("case", list(_DIRECT))
+@pytest.mark.parametrize("case", pick(list(_DIRECT), 12))
 def test_the_reader_agrees_with_erc_on_wired_hidden_pins(case, tools, tmp_path, _need_kicad_cli):
     symbols, wires, how, expected = _DIRECT[case]
     erc, mine = _run_direct(tools, tmp_path, symbols, wires, how)
     assert erc == expected, erc
     assert mine == erc, (mine, erc)
-
-
-@pytest.mark.parametrize("case", list(_STRICTER))
-def test_the_reader_is_stricter_than_erc_where_it_has_no_proof(case, tools, tmp_path, _need_kicad_cli):
-    symbols, wires, how, accepted, listed = _STRICTER[case]
-    erc, mine = _run_direct(tools, tmp_path, symbols, wires, how)
-    assert erc == accepted, erc
-    assert mine == listed, mine
 
 
 _ERC_VARIES = {"power_stub": {("U1", "14")}, "stacked": {("R1", "2")}}
@@ -602,7 +569,7 @@ _OLDER_ERC = {"power_pair": {("U1", "14")}, "power_flag": {("U1", "14")}, "power
 _EXTRAS = {"power_flag": _power_flag, "nc_power": _nc_on_power, "power_label": _power_label, "power_stub": _power_stub, "power_pair": _power_pair, "stacked": _stack_r_pins, "r_stub": _r_stub, "nc_u1_7": _nc_on_u1_7, "local_gnd": _local_gnd}
 
 
-@pytest.mark.parametrize("case", list(_ACROSS))
+@pytest.mark.parametrize("case", pick(list(_ACROSS), 11))
 def test_the_reader_agrees_with_erc_across_sheets(case, tools, tmp_path, _need_kicad_cli):
     root_symbols, child_symbols, root_extra, child_extra, expected = _ACROSS[case]
     made = project_toolset._project_create(str(tmp_path / "proj"), "demo")

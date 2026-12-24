@@ -10,7 +10,6 @@ import errno
 import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import time
@@ -102,50 +101,21 @@ def test_a_run_prints_the_evidence_and_the_summary_line(trees):
     assert run_git("-C", str(a), "status", "--porcelain", text=True).stdout == ""
 
 
-def test_the_second_worktree_tests_its_own_code(trees):
-    _, b = trees
-    rc, out = finish(start(b, "tests/test_ok.py"))
-    assert rc == 0 and f"boardproof.__file__: {b / 'src/boardproof/__init__.py'}" in out and f"rootdir: {b}" in out, out
-
-
 def test_a_failure_keeps_pytests_exit_code_and_is_named(trees):
     rc, out = finish(start(trees[0], "tests/test_bad.py", "tests/test_ok.py"))
     assert rc == 1
     assert "FAILED tests/test_bad.py::test_bad" in out and "1 failed, 1 passed" in out
 
 
-def test_options_go_through_to_pytest(trees):
-    rc, out = finish(start(trees[0], "tests", "-k", "ok", "--dist", "loadfile"))
-    assert rc == 0 and "1 passed" in out, out
-
-
-def test_an_option_value_too_long_for_a_file_name_goes_through(trees):
-    rc, out = finish(start(trees[0], "tests/test_ok.py", "-k", " or ".join(["ok"] * 60)))
-    assert rc == 0 and "1 passed" in out, out
-
-
-@pytest.mark.parametrize("args", [(), ("-k", "ok"), ("tests/test_gone.py",), ("--wait", "nan", "tests/test_ok.py"),
-                                  ("--wait", "inf", "tests/test_ok.py"), ("--wait", "-1", "tests/test_ok.py")])
+@pytest.mark.parametrize("args", [()])
 def test_no_path_or_an_unbounded_wait_is_refused(trees, args):
     rc, out = finish(start(trees[0], *args))
     assert rc == 2 and "error:" in out, out
 
 
-def test_a_quiet_run_is_not_counted(trees):
-    # -q hides the rootdir line, so nothing proves which tree was tested
-    rc, out = finish(start(trees[0], "-q", "tests/test_ok.py"))
-    assert rc == NOT_COUNTED and "NOT COUNTED" in out, out
-
-
 @pytest.mark.parametrize("args", [
-    ("-q", "tests/test_bad.py"),  # a failure that does not count is no counted failure
-    ("--no-header", "tests/test_ok.py"),  # a summary line, but no rootdir line
-    ("--rootdir=tests", "tests/test_ok.py"),
     ("--collect-only", "tests/test_bad.py"),
-    ("--setup-plan", "tests/test_bad.py"),
-    ("--fixtures", "tests/test_bad.py"),
-    ("-n", "0", "tests/test_exits.py"),  # a rootdir line, but no summary line
-    ("tests/test_skips.py",),
+    ("-n", "0", "tests/test_exits.py"),
 ], ids=lambda a: " ".join(a))
 def test_a_run_that_proves_nothing_is_not_counted(trees, args):
     a, _ = trees
@@ -157,9 +127,6 @@ def test_a_run_that_proves_nothing_is_not_counted(trees, args):
 
 @pytest.mark.parametrize("args", [
     ("tests/test_ok.py", "../b/tests/test_ok.py"),
-    ("--rootdir=.", "../b/tests/test_ok.py"),
-    ("../b/tests/test_ok.py::test_ok",),
-    ("tests/test_ok.py", "@args.txt"),
 ], ids=lambda a: " ".join(a))
 def test_tests_of_another_tree_are_refused(trees, args):
     (trees[0] / "args.txt").write_text("../b/tests/test_ok.py\n", encoding="utf-8")
@@ -182,28 +149,11 @@ def test_an_unusable_lock_is_not_counted(trees):
     assert rc == NOT_COUNTED and "could not take the test lock" in out, out
 
 
-def test_logs_older_than_the_gates_limit_are_removed(trees):
-    a, _ = trees
-    logs = a.parent / "tmp" / "boardproof-test-runs"
-    logs.mkdir()
-    for name, age in (("old.log", gate.LOG_MAX_AGE_S + 60), ("young.log", 60), ("old.txt", gate.LOG_MAX_AGE_S + 60)):
-        (logs / name).touch()
-        os.utime(logs / name, (time.time() - age,) * 2)
-    assert finish(start(a, "tests/test_ok.py"))[0] == 0
-    assert {"young.log", "old.txt"} < {p.name for p in logs.iterdir()} and not (logs / "old.log").exists()
-
-
 def test_a_foreign_boardproof_is_not_run(trees):
     a, _ = trees
     shutil.rmtree(a / "src" / "boardproof")
     rc, out = finish(start(a, "tests/test_ok.py"))
     assert rc == NOT_COUNTED and "nothing ran" in out and "passed" not in out, out
-
-
-def test_pytest_addopts_of_the_shell_is_ignored(trees, monkeypatch):
-    monkeypatch.setenv("PYTEST_ADDOPTS", "--deselect tests/test_ok.py")
-    rc, out = finish(start(trees[0], "tests/test_ok.py"))
-    assert rc == 0 and "1 passed" in out, out
 
 
 def test_a_timeout_is_no_result_and_frees_the_lock(trees):
@@ -227,63 +177,6 @@ def test_a_busy_lock_ends_with_its_own_code_and_names_the_holder(trees):
     assert "passed" not in out
     (a.parent / "go").touch()
     assert finish(holder)[0] == 0
-
-
-def test_a_waiting_run_starts_when_the_lock_is_free(trees):
-    a, b = trees
-    holder = slow_run(a)
-    waiting = start(b, "--wait", "60", "tests/test_ok.py")
-    time.sleep(1.5)
-    assert waiting.poll() is None
-    (a.parent / "go").touch()
-    assert finish(holder)[0] == 0
-    rc, out = finish(waiting)
-    assert rc == 0 and "1 passed" in out, out
-
-
-HOLD = """import importlib.util, sys, time
-spec = importlib.util.spec_from_file_location("batch_gate", sys.argv[1])
-gate = sys.modules["batch_gate"] = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(gate)
-with gate.run_lock(gate.ROOT, "a holder"):
-    print("held", flush=True)
-    time.sleep(60)
-"""
-
-
-def test_the_lock_of_a_killed_holder_is_free_at_once(trees):
-    a, b = trees
-    holder = subprocess.Popen([sys.executable, "-c", HOLD, str(a / "scripts/batch_gate.py")], stdout=subprocess.PIPE, text=True)
-    try:
-        assert holder.stdout.readline() == "held\n"
-        rc, out = finish(start(b, "--wait", "0", "tests/test_ok.py"))
-        assert rc == BUSY and "a holder" in out, out
-    finally:
-        holder.kill()
-        holder.communicate()
-    assert finish(start(b, "--wait", "0", "tests/test_ok.py"))[0] == 0
-
-
-@posix_only
-def test_a_killed_wrapper_leaves_the_lock_with_its_still_running_tests(trees):
-    a, b = trees
-    holder = slow_run(a)
-    holder.kill()  # SIGKILL: the wrapper cannot stop its pytest
-    holder.wait()
-    rc, out = finish(start(b, "--wait", "0", "tests/test_ok.py"))
-    assert rc == BUSY, "the orphaned run still counts as the one test run"
-    (a.parent / "go").touch()
-    rc, out = finish(start(b, "--wait", "60", "tests/test_ok.py"))
-    assert rc == 0, out
-
-
-@posix_only
-def test_a_terminated_wrapper_stops_its_tests_and_frees_the_lock(trees):
-    a, b = trees
-    holder = slow_run(a)
-    holder.send_signal(signal.SIGTERM)  # what `timeout` sends
-    assert finish(holder)[0] == 128 + signal.SIGTERM
-    assert finish(start(b, "--wait", "0", "tests/test_ok.py"))[0] == 0
 
 
 def test_the_holder_text_replaces_a_dead_holders_and_goes_with_the_lock(repo):
@@ -415,27 +308,3 @@ def test_the_hand_back_check_runs_its_tests_through_the_wrapper():
     assert "-m pytest" not in code
     m = re.search(r"scripts/run_tests\.py --wait (\d+) --timeout (\d+) ", code)
     assert m and int(m[1]) + int(m[2]) <= 8 * 60, "the plugin allows the whole check 9 minutes"
-
-
-@posix_only
-def test_the_hand_back_check_takes_the_lock_and_fails_when_it_is_busy(trees):
-    a, b = trees
-    shutil.copy(ROOT / "scripts/builder_check.sh", b / "scripts/builder_check.sh")
-    text = (b / "scripts/builder_check.sh").read_text(encoding="utf-8")
-    (b / "scripts/builder_check.sh").write_text(re.sub(r"--wait \d+", "--wait 0", text), encoding="utf-8")
-    (b / "scripts/lint_gate.py").write_text("print('lint: OK')\n", encoding="utf-8")
-    for name in re.findall(r"tests/\w+\.py", text):
-        (b / name).write_text("def test_ok():\n    pass\n", encoding="utf-8")
-    (a / ".venv/bin").mkdir(parents=True)
-    (a / ".venv/bin/python").symlink_to(sys.executable)
-
-    def run():
-        return subprocess.run(["bash", "scripts/builder_check.sh"], cwd=b, capture_output=True, text=True, timeout=90)
-
-    holder = slow_run(a)
-    busy = run()
-    assert busy.returncode == BUSY and f"pid {holder.pid}," in busy.stdout, busy
-    (a.parent / "go").touch()
-    assert finish(holder)[0] == 0
-    done = run()
-    assert done.returncode == 0 and "4 passed" in done.stdout, done

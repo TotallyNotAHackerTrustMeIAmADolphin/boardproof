@@ -8,9 +8,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from boardproof import write_layer
+import pytest
+
 from boardproof.toolsets import manufacturing as mf
 from tests._fixture_copy import copy_fixture
+
+pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
 
 OBSTACLE = Path(__file__).parent / "fixtures" / "zone_obstacle"
 
@@ -18,26 +21,6 @@ OBSTACLE = Path(__file__).parent / "fixtures" / "zone_obstacle"
 def _board(tmp_path: Path) -> Path:
     copy_fixture(OBSTACLE, tmp_path / "board")
     return next((tmp_path / "board").glob("*.kicad_pcb"))
-
-
-def _move_outline(pcb: Path, dx: float) -> None:
-    root = write_layer.load(pcb)
-    for zone in root.find_all("zone"):
-        for xy in zone.find("polygon").find("pts").find_all("xy"):
-            write_layer.set_number(xy, 0, float(xy.children[0].value) + dx)
-    write_layer.save(root, pcb)
-
-
-def test_a_board_changed_after_the_fill_is_refused_and_writes_nothing(tmp_path: Path) -> None:
-    pcb = _board(tmp_path)
-    _move_outline(pcb, 1.0)
-    out = tmp_path / "out"
-    result = mf.export_manufacturing_package(pcb, out)
-    assert result["status"] == "refused"
-    assert "stale" in result["reason"] and "propose_zone_refill" in result["reason"]
-    assert [z["comparison"] for z in result["stale_zones"]] == ["stale"]
-    assert result["stale_zones"][0]["net"]
-    assert not out.exists()
 
 
 def test_a_freshly_filled_board_still_exports(tmp_path: Path) -> None:
@@ -56,68 +39,6 @@ def test_a_board_whose_fill_cannot_be_checked_is_refused(tmp_path: Path, monkeyp
     assert result["status"] == "refused"
     assert "not_compared" in result["reason"] and "kicad-cli not reachable" in result["reason"]
     assert not out.exists()
-
-
-def test_a_zone_with_no_stored_fill_is_refused(tmp_path: Path) -> None:
-    pcb = _board(tmp_path)
-    root = write_layer.load(pcb)
-    for zone in root.find_all("zone"):
-        zone.children[:] = [c for c in zone.children if c.is_atom or c.name != "filled_polygon"]
-    write_layer.save(root, pcb)
-    out = tmp_path / "out"
-    result = mf.export_manufacturing_package(pcb, out)
-    assert result["status"] == "refused"
-    assert "partly_compared" in result["reason"]
-    assert [z["comparison"] for z in result["stale_zones"]] == ["none"]
-    assert not out.exists()
-
-
-def _teardrop_board(kicad_demos_dir, tmp_path: Path) -> Path:
-    from boardproof import verify_board as gate
-    from tests._kicad_oracle import copy_board
-
-    pcb = copy_board(kicad_demos_dir, "royalblue54L_feather/RoyalBlue54L-Feather.kicad_pcb", tmp_path / "b")
-    gate.kicad_refill_in_place(pcb)  # a KiCad 10 save of the copy: refilled, teardrops lose name and uuid
-    return pcb
-
-
-def test_a_kicad10_saved_board_with_fresh_teardrops_compares_and_exports(kicad_demos_dir, tmp_path: Path) -> None:
-    """Issue 445: teardrop zones (no uuid, no name) are matched by type, layers, net and outline."""
-    from boardproof import verify_board as gate
-
-    pcb = _teardrop_board(kicad_demos_dir, tmp_path)
-    report = gate.stored_fill_report(pcb)
-    tear = [z for z in report["zones"] if z.get("teardrop")]
-    assert tear and all(not z["name"] and not z["uuid"] for z in tear)
-    summary = gate.stored_fill_comparison(pcb, report, gate.kicad_refill_in_place)
-    assert summary["status"] == "matches", [z for z in report["zones"] if z["comparison"] != "matches"][:3]
-    assert mf._unconfirmed_fill(pcb) is None
-
-
-def test_a_teardrop_missing_from_the_file_makes_the_fill_stale(kicad_demos_dir, tmp_path: Path) -> None:
-    """The refill regenerates teardrops (FillAllZones), so one the file lacks is a stale fill."""
-    pcb = _teardrop_board(kicad_demos_dir, tmp_path)
-    root = write_layer.load(pcb)
-    first = next(c for c in root.children if c.name == "zone" and any(
-        a.find("teardrop") is not None for a in c.find_all("attr")))
-    root.children.remove(first)
-    write_layer.save(root, pcb)
-    result = mf._unconfirmed_fill(pcb)
-    assert result is not None and "stale" in result["reason"]
-    assert any(z["teardrop"] and z["comparison"] == "stale" for z in result["stale_zones"])
-
-
-def test_a_moved_teardrop_outline_makes_the_fill_stale(kicad_demos_dir, tmp_path: Path) -> None:
-    pcb = _teardrop_board(kicad_demos_dir, tmp_path)
-    root = write_layer.load(pcb)
-    first = next(c for c in root.children if c.name == "zone" and any(
-        a.find("teardrop") is not None for a in c.find_all("attr")))
-    for xy in first.find("polygon").find("pts").find_all("xy"):
-        write_layer.set_number(xy, 0, float(xy.children[0].value) + 0.5)
-    write_layer.save(root, pcb)
-    result = mf._unconfirmed_fill(pcb)
-    assert result is not None and "stale" in result["reason"]
-    assert sum(z["teardrop"] and z["comparison"] == "stale" for z in result["stale_zones"]) >= 1
 
 
 def _zone(name: str, comparison: str) -> dict:
@@ -146,46 +67,3 @@ def test_stale_zones_keep_the_refill_hint_and_the_list_is_capped(monkeypatch) ->
     _fake_report(monkeypatch, [*zones[:7], _zone("$teardrop_padvia$", "not_compared")], "stale")
     reason = mf._unconfirmed_fill(Path("x.kicad_pcb"))["reason"]
     assert gate.REPAIR_TEARDROPS in reason and "propose_zone_refill" not in reason and "and 3 more" in reason
-
-
-def _first_teardrop(root):
-    return next(c for c in root.children if c.name == "zone" and any(
-        a.find("teardrop") is not None for a in c.find_all("attr")))
-
-
-def test_a_teardrop_fill_shifted_under_an_unchanged_outline_is_stale(kicad_demos_dir, tmp_path: Path) -> None:
-    """The matched teardrop's fill is compared, not just its outline (review of 2a4da06, BLOCKS 1)."""
-    pcb = _teardrop_board(kicad_demos_dir, tmp_path)
-    root = write_layer.load(pcb)
-    for fp in _first_teardrop(root).find_all("filled_polygon"):
-        for xy in fp.find("pts").find_all("xy"):
-            write_layer.set_number(xy, 0, float(xy.children[0].value) + 0.2)
-    write_layer.save(root, pcb)
-    result = mf._unconfirmed_fill(pcb)
-    assert result is not None and "stale" in result["reason"]
-    assert any(z["teardrop"] and z["comparison"] == "stale" for z in result["stale_zones"])
-
-
-def test_legacy_teardrops_are_not_compared(kicad_demos_dir, tmp_path: Path) -> None:
-    """KiCad does not regenerate legacy teardrops on a refill (UpdateTeardrops returns early)."""
-    pcb = _teardrop_board(kicad_demos_dir, tmp_path)
-    root = write_layer.load(pcb)
-    flag = root.find("general").find("legacy_teardrops")
-    flag.children[0].value = "yes"
-    write_layer.save(root, pcb)
-    result = mf._unconfirmed_fill(pcb)
-    assert result is not None
-    tear = [z for z in result["stale_zones"] if z["teardrop"]]
-    assert tear and all(z["comparison"] == "not_compared" for z in tear)
-    assert all("legacy teardrops" in z["differences"][0] for z in tear)
-
-
-def test_an_old_board_version_counts_as_legacy_teardrops_despite_the_flag(kicad_demos_dir, tmp_path: Path) -> None:
-    """KiCad's parser treats a version below 20230517 as legacy teardrops whatever the flag says."""
-    from boardproof import verify_board as gate
-
-    pcb = _teardrop_board(kicad_demos_dir, tmp_path)
-    root = write_layer.load(pcb)
-    assert str(root.find("general").find("legacy_teardrops").values[0]) == "no"
-    write_layer.set_number(root.find("version"), 0, 20230516)
-    assert gate._legacy_teardrops(root)

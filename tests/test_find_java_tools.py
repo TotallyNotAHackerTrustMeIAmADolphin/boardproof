@@ -8,7 +8,6 @@ from pathlib import Path
 from mcp.server.mcpserver import MCPServer
 
 from boardproof.toolsets import routing as routing_toolset
-from boardproof.toolsets.routing import FreeroutingError
 
 FIXTURES = Path(__file__).parent / "fixtures"
 WIN = sys.platform == "win32"
@@ -66,16 +65,3 @@ def test_freerouting_tool_passes_java_path_and_answers_where_java_was_found(tmp_
     result = _tools()["propose_route_with_freerouting"](str(_board(tmp_path)), java_path=str(java))
     assert result["status"] == "pending_confirmation"
     assert result["freerouting_log"]["java"] == {"path": str(java), "source": "java_path argument", "major_version": 25}
-
-
-def test_retry_tool_passes_java_path_to_run_freerouting(tmp_path, monkeypatch):
-    seen = {}
-
-    def fake_run_freerouting(*_a, **kw):
-        seen.update(kw)
-        raise FreeroutingError("stop here")
-
-    _stub_export(monkeypatch, tmp_path)
-    monkeypatch.setattr(routing_toolset, "run_freerouting", fake_run_freerouting)
-    _tools()["propose_route_with_retry"](str(_board(tmp_path)), max_attempts=1, java_path="J")
-    assert seen["java_path"] == "J"

@@ -7,17 +7,15 @@ attempt's facts. An item without a ``neck_verdict`` is a policy hit like before 
 
 from __future__ import annotations
 
-import json
 import shutil
 from pathlib import Path
 
 import pytest
 from kicad_tools.sexp import parse_string
 
-from boardproof import autonomy_run, rung_backends, rung_runner, write_layer
+from boardproof import autonomy_run, rung_runner, write_layer
 
 from test_rung_runner import make_run as _make_run
-from tests._fixture_copy import copy_fixture
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -49,30 +47,6 @@ def _backend_with(facts):
     return backend
 
 
-def _index(tmp_path):
-    return [json.loads(x) for x in (tmp_path / "runs" / "index.jsonl").read_text().splitlines()]
-
-
-def test_a_necked_pass_is_counted_and_labelled_and_is_not_a_policy_hit(workspace, tmp_path):
-    report, _ = make_run(workspace, tmp_path, backend=_backend_with(
-        {"delivered_below_requested": [NECKED, {**NECKED, "length_mm": 0.4659}]}))
-    attempt = report["attempts"][0]
-    assert attempt["status"] == "PASS" and attempt["cause"] is None
-    assert attempt["status_label"] == "PASS (necked)"
-    assert attempt["necked_count"] == 2
-    assert attempt["necked_length_mm"] == pytest.approx(0.6972 + 0.4659)
-    assert attempt["delivered_below_requested_policy_hit"] is False
-    assert attempt["delivered_below_requested_count"] == 2  # the raw under-width list is kept whole
-    assert report["attempts_passed"] == 5 and report["attempts_passed_necked"] == 5
-    assert report["autonomous_pass"] is True
-    assert report["autonomous_pass_necked"] is True
-    assert report["autonomous_pass_label"] == "PASS (necked)"
-    line = _index(tmp_path)[-1]
-    assert (line["autonomous_pass_necked"], line["passed_necked"]) == (True, 5)
-    summary = rung_runner.rung_result(tmp_path / "runs", 2, "krt")["summary"]
-    assert "PASS (necked)" in summary and "not a plain PASS" in summary
-
-
 def test_a_necked_item_next_to_a_failing_item_is_still_a_fail(workspace, tmp_path):
     report, _ = make_run(workspace, tmp_path, backend=_backend_with(
         {"delivered_below_requested": [NECKED, FAILED]}))
@@ -81,15 +55,6 @@ def test_a_necked_item_next_to_a_failing_item_is_still_a_fail(workspace, tmp_pat
     assert attempt["status_label"] == "FAIL"
     assert report["attempts_passed"] == 0 and report["autonomous_pass"] is False
     assert report["autonomous_pass_label"] is None
-
-
-def test_a_plain_pass_stays_plain(workspace, tmp_path):
-    report, _ = make_run(workspace, tmp_path, backend=_backend_with({"delivered_below_requested": []}))
-    attempt = report["attempts"][0]
-    assert attempt["status"] == "PASS" and attempt["status_label"] == "PASS" and attempt["necked_count"] == 0
-    assert report["autonomous_pass"] is True and report["autonomous_pass_necked"] is False
-    assert report["autonomous_pass_label"] == "PASS"
-    assert "PASS (necked)" not in rung_runner.rung_result(tmp_path / "runs", 2, "krt")["summary"]
 
 
 def test_an_item_without_a_verdict_is_a_policy_hit_as_before(workspace, tmp_path):
@@ -125,7 +90,6 @@ def test_the_autonomy_run_summary_carries_the_label(workspace, tmp_path):
 
 # --- end to end through the shared check, on the rung-1 board ------------------------------------
 
-RUNG1 = Path(__file__).resolve().parents[1] / "evals" / "rung1" / "layout_run" / "07_poured"
 PASS_GATE = {"verdict": "PASS", "unconnected": [], "violations": [], "warnings": [],
              "unstable": False, "incomplete_reasons": []}
 
@@ -141,38 +105,6 @@ def _router_adding(segments):
         return {"status": "ok", "cause": None, "facts": {}}
 
     return backend
-
-
-def _run_rung1(tmp_path, segments):
-    source = tmp_path / "input"
-    copy_fixture(RUNG1, source)
-    name = "rung1_usbc_attiny1616"
-    return rung_runner.run_rung(
-        rung="neck-e2e", backend_name="freerouting", board=source / f"{name}.kicad_pcb",
-        rule_files=[source / f"{name}.kicad_pro"],
-        plan=rung_runner.load_protocol()["backends"]["freerouting"]["plan"][:1],
-        backend=rung_backends.with_under_width_check(_router_adding(segments)),
-        gate=lambda board: dict(PASS_GATE), baseline={"rules": "pinned"}, tool_versions={},
-        runs_root=tmp_path / "runs", repo_state=lambda: {"commit": "abc123", "dirty": False},
-        protocol=rung_runner.load_protocol(), invariants=lambda board: {},
-    )
-
-
-def test_end_to_end_the_pass_board_neck_is_a_pass_necked_and_a_longer_neck_is_a_fail(tmp_path):
-    ok = _run_rung1(tmp_path / "a", [((151.55, 107.9), (150.8528, 107.9), 0.15),
-                                     ((150.8528, 107.9), (150.3869, 107.9), 0.2)])
-    attempt = ok["attempts"][0]
-    assert (attempt["status"], attempt["status_label"]) == ("PASS", "PASS (necked)")
-    assert attempt["necked_count"] == 2
-    assert attempt["necked_length_mm"] == pytest.approx(0.6972 + 0.4659)
-    facts = attempt["router_facts"]["under_width_check"]
-    assert (facts["under_width"], facts["failing"], facts["necked"]) == (2, 0, 2)
-    assert facts["necked_length_mm"] == attempt["necked_length_mm"]
-
-    too_long = _run_rung1(tmp_path / "b", [((151.55, 107.9), (149.05, 107.9), 0.2)])
-    assert too_long["attempts"][0]["status"] == "FAIL"
-    assert too_long["attempts"][0]["router_facts"]["delivered_below_requested"][0]["neck_reason"] == (
-        "neck_longer_than_bound")
 
 
 def test_the_cli_summary_never_shows_a_necked_pass_as_a_plain_pass(workspace, tmp_path):

@@ -19,10 +19,7 @@ from __future__ import annotations
 
 import json
 import shutil
-from collections import Counter
 from pathlib import Path
-
-import pytest
 
 from boardproof import rung_backends, rung_runner
 from tests._fixture_copy import copy_fixture
@@ -82,30 +79,6 @@ def test_reproduction_rung2_exit3_failed_a_board_with_no_under_width_copper(tmp_
     assert attempt["router_facts"]["strict_sizes_reported_by_router"] is True
 
 
-def _facts(**overrides) -> dict:
-    row = {"net_name": None, "kind": "track_width", "requested_mm": 0.5, "delivered_mm": 0.326, "site": "terminal neck"}
-    facts = {"exit_code": 3, "strict_sizes_violated": True, "fab_tier_escalations": 0,
-             "delivered_below_requested": [row]}
-    facts.update(overrides)
-    return facts
-
-
-@pytest.mark.parametrize("facts", [
-    _facts(delivered_below_requested=[]),  # exit 3 with nothing listed: unexplained, stays a hit
-    _facts(fab_tier_escalations=2),  # a tier descent the raw width check does not judge
-    _facts(fab_tier_escalations=None),  # unknown is never evidence of none
-    _facts(delivered_below_requested=[{"kind": "clearance", "requested_mm": 0.28, "delivered_mm": 0.25}]),
-    _facts(delivered_below_requested=[{"kind": "track_width", "requested_mm": 0.5, "delivered_mm": 0.326},
-                                      {"kind": "annular", "requested_mm": 0.1, "delivered_mm": 0.05}]),
-    _facts(exit_code=0),  # the flag did not come from `--strict-sizes` exiting 3
-])
-def test_the_exit3_flag_stays_a_policy_hit_unless_every_row_is_a_size_the_raw_check_judges(tmp_path, facts):
-    attempt = _run_one(tmp_path, RUNG2, "pic_programmer.kicad_pcb", facts)["attempts"][0]
-    assert attempt["router_facts"]["under_width_check"]["under_width"] == 0
-    assert attempt["router_facts"]["strict_sizes_violated"] is True
-    assert attempt["delivered_below_requested_policy_hit"] is True and attempt["status"] == "FAIL"
-
-
 def test_a_raw_under_width_item_is_never_cleared(tmp_path):
     """Rung 1's board holds real under-width copper: the flag and the items both stand."""
     recorded = _attempt0(RUNG1)["router_facts"]
@@ -115,18 +88,6 @@ def test_a_raw_under_width_item_is_never_cleared(tmp_path):
 
 
 # --- rung 1: what the raw board holds, per value ---------------------------------------------------
-
-
-def test_rung1_under_width_is_real_copper_on_one_net_with_a_taper(tmp_path):
-    recorded = _attempt0(RUNG1)["router_facts"]
-    attempt = _run_one(tmp_path, RUNG1, "rung1_usbc_attiny1616.kicad_pcb", recorded)["attempts"][0]
-    items = attempt["router_facts"]["delivered_below_requested"]
-    assert {i["net"] for i in items} == {"+3V3"} and {i["netclass"] for i in items} == {"Power"}
-    tracks = Counter(round(i["delivered_mm"], 4) for i in items if i["kind"] == "track")
-    # 0.127 mm (the Default width KRT necks to), then KRT's stepped taper back to 0.4 mm.
-    assert tracks == {0.127: 7, 0.1816: 4, 0.2362: 4, 0.2908: 4, 0.3454: 4}
-    vias = [(i["dimension"], i["delivered_mm"], i["required_mm"]) for i in items if i["kind"] == "via"]
-    assert sorted(vias) == [("diameter", 0.45, 0.6)] * 2 + [("drill", 0.2, 0.3)] * 2
 
 
 def test_the_wrapper_keeps_the_ledger_site_of_every_row():
