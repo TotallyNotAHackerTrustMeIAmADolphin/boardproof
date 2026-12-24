@@ -53,6 +53,8 @@ def test_build_registers_expected_tools():
         "confirm_via_reduction",
         "propose_via_fill_moves",
         "confirm_via_fill_moves",
+        "propose_pad_stitching_vias",
+        "confirm_pad_stitching_vias",
         "propose_track_cleanup",
         "confirm_track_cleanup",
         "propose_track_window_clear",

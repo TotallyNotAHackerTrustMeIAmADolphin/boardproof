@@ -1,0 +1,6 @@
+[writing_tool.confirm_pad_stitching_vias]
+self_check = "reload-verify"
+proof = [
+    "tests/test_pad_stitching_vias.py::test_a_via_written_other_than_planned_is_refused",
+]
+note = "Issue 488; the copy is refilled by kicad-cli as the baseline, the vias are added through the write layer and refilled; the reload must give each via exactly from its raw at, size, drill, layers and net tokens and every other node but zone fill unchanged, every pad of the plan must measure a layer change within the limit, with no smaller fill of a stitched net, no new via dangling, no new error-level DRC finding and no net with more unconnected items."

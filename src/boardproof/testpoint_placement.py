@@ -89,7 +89,8 @@ class _TestPoint:
 class _Board:
     """The board as the search sees it; ``place`` keeps it current while test points are moved."""
 
-    def __init__(self, pcb: Path, root: Any) -> None:
+    def __init__(self, pcb: Path, root: Any, *, courtyards: bool = True) -> None:
+        """Without ``courtyards`` none are read: for a caller that places no footprint (``pad_stitching_vias``)."""
         import shapely
 
         self.incomplete: list[str] = []
@@ -100,12 +101,12 @@ class _Board:
         self.reach = self.rules.reach(self.items.values())
         severities = self.rules.data.get("board", {}).get("design_settings", {}).get("rule_severities") or {}
         if severities.get("unconnected_items") == "ignore":
-            self.incomplete.append("the project sets the severity of unconnected_items to ignore, so KiCad would not list a test point that "
+            self.incomplete.append("the project sets the severity of unconnected_items to ignore, so KiCad would not list an item that "
                                    "is not connected: set it to warning or error first")
         self.unmeasured: list[str] = []
         self.parts = placement_anchor.read_parts(root, unmeasured=self.unmeasured)
         hulls: list[str] = []
-        self.courtyards = {id(p): _courtyards(p, hulls) for p in self.parts}
+        self.courtyards = {id(p): _courtyards(p, hulls) for p in self.parts} if courtyards else {}
         if hulls:
             more = f" and {len(hulls) - 20} more" if len(hulls) > 20 else ""
             self.notes.append(f"{len(hulls)} footprint(s) count with a convex hull because a courtyard of theirs is missing on their own side, does not close "

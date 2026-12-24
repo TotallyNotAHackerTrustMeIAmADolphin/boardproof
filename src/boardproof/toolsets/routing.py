@@ -343,7 +343,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, dangling_copper as _dangling_copper, jog_straightening as _jog_straightening, net_propagation, raw_geometry, rule_files, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_widening as _track_widening, via_fill_move as _via_fill_move, via_reduction as _via_reduction, write_layer, zone_outline_edit as _zone_outline_edit
+from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, dangling_copper as _dangling_copper, jog_straightening as _jog_straightening, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_widening as _track_widening, via_fill_move as _via_fill_move, via_reduction as _via_reduction, write_layer, zone_outline_edit as _zone_outline_edit
 from boardproof.routers import kicad_routing_tools as krt_backend
 from boardproof.toolsets import verification
 
@@ -3304,6 +3304,50 @@ def build(mcp: MCPServer) -> list[str]:
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
+    def propose_pad_stitching_vias(
+        pcb_path: str, nets: list[str] | None = None, pads: list[str] | None = None, exclude_pads: list[str] | None = None,
+        max_path_mm: float = _pad_stitching.DEFAULT_MAX_PATH_MM, output_dir: str | None = None,
+    ) -> dict:
+        """Dry run: a stitching via for each ground SMD pad with no layer change near it."""
+        return _pad_stitching.propose_pad_stitching_vias(pcb_path, nets, pads, exclude_pads, max_path_mm, output_dir)
+
+    def confirm_pad_stitching_vias(pcb_path: str, revision_token: str) -> dict:
+        """Apply a propose_pad_stitching_vias proposal onto a new board revision."""
+        result = _pad_stitching.confirm_pad_stitching_vias(pcb_path, revision_token)
+        return _revision_checked(result, pcb_path)
+
+    mcp.add_tool(
+        propose_pad_stitching_vias,
+        description=(
+            "Dry run of one stitching via beside each ground SMD pad that has no layer change near it (propose_stitching_vias takes "
+            "cut-off pour areas, not pads); the board is not written and a revision_token is returned. One call covers the board: every SMD "
+            "pad on nets (default: every net whose name reads as ground), narrowed by pads and exclude_pads (\"U1\" or \"U1.7\"). On a "
+            "scratch copy refilled by kicad-cli it measures, on a 0.1 mm grid, the shortest way from the pad's edge through the copper of "
+            "its net on its own layer to a via or plated pad of the net that meets a track or fill of the net on another layer. Within "
+            "max_path_mm (default 5, 0.5 to 20) the pad is in near_a_layer_change. Otherwise vias gets one through via, size and drill of "
+            "the net class, at the point nearest by that way where the whole via lies in fill of its net on the pad's layer and on another "
+            "one, clear by the board's own rules of all other copper but zone fill, of holes, the board edge and rule areas, and of pads and vias of its own net, so "
+            "never in a pad. It can pierce fill of another net on a layer between; the refill makes room there. Pads a planned via "
+            "serves too are in served_by_a_planned_via; every other pad is in without_via with its reason (for example no fill of its net "
+            "on its own layer: this tool lays no track). Not seen here, only by the confirm: a custom rule that disallows vias, and copper "
+            "graphics (named in not_measured). not_found lists names that match no such pad; not_measured what the search did "
+            "not read. Status: proposed; nothing_to_do (every checked pad is near a layer change); incomplete (no via can be planned but a pad or "
+            "name is open, or the board could not be read); nothing_checked. " + rule_files.SENTENCE
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        confirm_pad_stitching_vias,
+        description=(
+            "Apply a propose_pad_stitching_vias proposal: writes a NEW board revision with every proposed via, the original is untouched. "
+            + _pad_stitching.CHECK_SENTENCE + " fill_area_change lists each zone layer whose fill changed (net, layer, zone, change_mm2), a plane "
+            "of another net that a via pierces included; without_via repeats the pads that got none. The revision_token is single use. This is not a routing or "
+            "done claim: only a verify_board PASS on the new revision may be reported as routed or done. "
+            + net_propagation.SENTENCE + " " + rule_files.SENTENCE + " " + write_layer.LOCK_SENTENCE
+        ),
+        annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    )
+
     def propose_track_window_clear(pcb_path: str, windows: list[dict], output_dir: str | None = None) -> dict:
         """Dry run: the segments each window would remove."""
         return _track_edit.propose_track_window_clear(pcb_path, windows, output_dir)
@@ -3744,6 +3788,8 @@ def build(mcp: MCPServer) -> list[str]:
         "confirm_via_reduction",
         "propose_via_fill_moves",
         "confirm_via_fill_moves",
+        "propose_pad_stitching_vias",
+        "confirm_pad_stitching_vias",
         "propose_track_cleanup",
         "confirm_track_cleanup",
     ]
