@@ -210,8 +210,7 @@ def _read_items(root: Any, notes: list[str]) -> tuple[dict[str, _Item], dict[str
                     try:
                         entry = pad.copper_on(layer)
                     except raw_geometry.RawGeometryError:
-                        named = layer in pad.layers or "*.Cu" in pad.layers or ("F&B.Cu" in pad.layers and layer in ("F.Cu", "B.Cu"))
-                        if not named:
+                        if not pad.may_be_on(layer):
                             continue
                         # unresolved flashing (remove_unused_layers, a padstack gap): the largest entry, which can only flag more
                         entry = max(pad.copper, key=lambda c: c.size_mm[0] * c.size_mm[1])

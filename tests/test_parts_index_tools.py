@@ -15,7 +15,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from boardproof.sourcing import parts_index as pi
 from boardproof.sourcing import parts_index_refresh as pir
 from boardproof.toolsets import sourcing as sourcing_toolset
-from tests._parts_index_fixture import FIXTURE_DATE, build_fixture, ignore_ancestors_of
+from tests._parts_index_fixture import FIXTURE_DATE, build_fixture, build_fixture_v2, ignore_ancestors_of, use_default_place
 from tests._parts_index_zip import FakeOpener, single_files
 
 REPO = Path(__file__).resolve().parents[1]
@@ -32,6 +32,7 @@ def mcp() -> MCPServer:
 @pytest.fixture(autouse=True)
 def _no_ancestor_scan(tmp_path, monkeypatch):
     ignore_ancestors_of(monkeypatch, tmp_path)
+    use_default_place(monkeypatch, tmp_path)
 
 
 @pytest.fixture
@@ -168,7 +169,8 @@ async def test_a_corrupt_index_is_refused_not_raised(mcp, tmp_path):
 def test_the_tool_descriptions_say_what_the_pins_need():
     assert _having("Read-only. Start here before filter_parts", "downloaded", "nothing ships with this server",
                    "so an attribute name is never guessed")
-    assert _having("days old: stock and price may have changed", "index_not_configured", "refused with the valid names")
+    assert _having("days old: stock and price may have changed", "index_not_configured", "how_to_get")
+    assert _having("an unknown category, subcategory or attribute name is refused with the valid names")
     assert _having("Read-only. Filter parts in a local parts index", "one call for the whole question")
     assert _having("A misspelled filter name, attribute name, op, tier or", "sort field is refused with the valid names, never ignored")
     assert _having("a part with no parameter data has attributes null and a note", "no attribute filter")
@@ -254,8 +256,8 @@ async def test_refresh_parts_index_takes_exactly_target_dir_and_dry_run(mcp):
 def test_refresh_description_pins_the_wording():
     (text,) = _having("on the user's say-so")
     for needle in ("never automatic", "downloads the data to their own disk", "nothing ships with this server",
-                   "no claim about the terms the data is published under", "The download is large", "about 316 MB", "dry_run is true by default",
-                   "downloads nothing", "dry_run=false", "old_index_kept", "does not change BOARDPROOF_PARTS_INDEX",
+                   "no claim about the terms the data is published under", "The download is large", "tell the user the sizes the dry run reports", "dry_run is true by default",
+                   "does not download the data", "dry_run=false", "old_index_kept", "does not change BOARDPROOF_PARTS_INDEX",
                    "path inside a git repository or a KiCad project folder is refused", "Writes no KiCad file"):
         assert needle in text, needle
     assert "ensure" not in text.lower() and "guarantee" not in text.lower()
@@ -266,13 +268,13 @@ def test_the_read_tools_name_the_refresh_tool_when_there_is_no_index():
 
 
 @pytest.mark.asyncio
-async def test_a_plain_call_is_a_dry_run_that_writes_nothing(mcp, tmp_path, monkeypatch):
-    opener = FakeOpener(single_files("cache.sqlite3", b"x" * 100))
+async def test_a_plain_call_is_a_dry_run_that_writes_nothing(mcp, tmp_path, monkeypatch, idx):
+    opener = FakeOpener(single_files("cache.sqlite3", Path(idx).read_bytes()))
     monkeypatch.setattr(pir, "build_opener", lambda: opener)
     target = tmp_path / "idx"
     r = await _call(mcp, "refresh_parts_index", {"target_dir": str(target)})
     assert r["ok"] is True and r["status"] == "planned" and r["written"] is False
-    assert not target.exists() and {m for m, _ in opener.calls} == {"HEAD"}
+    assert not target.exists() and {m for m, _ in opener.calls} == {"HEAD", "RANGE"}
 
 
 @pytest.mark.asyncio
@@ -304,6 +306,39 @@ def test_the_skill_paragraph_and_its_wording_pins():
         assert needle in item, needle
 
 
-def test_refresh_description_says_a_failed_probe_is_not_ok():
+def test_refresh_description_says_what_a_dry_run_finds():
     (text,) = _having("on the user's say-so")
-    assert "if the probe fails it answers ok false with would_fail true" in text
+    assert "ok false with would_fail true: a real run would fail or refuse" in text and "probe failed" in text
+    for needle in ("a size over a cap, segments, zip format, unknown table layout, disk space", "status check_incomplete and would_fail null",
+                   "archive.unpacked_bytes", "disk.needed_bytes", "adds a search index to this copy", "read_without_setting"):
+        assert needle in text, needle
+
+
+def test_no_text_names_a_fixed_download_size_that_grows_out_of_date():
+    """Issue 633: "about 316 MB" was wrong a month later; the dry run names the size."""
+    texts = [*_having("jlcparts"), pi.HOW_TO_GET, SKILL.split(" 8. **Getting or updating")[1].split("Never hand-write")[0]]
+    assert len(texts) >= 4
+    for text in texts:
+        assert "316" not in text and "495" not in text
+
+
+def test_the_texts_say_where_the_index_is_found_and_that_a_part_can_be_older():
+    assert _having("read from index_path, else from the file BOARDPROOF_PARTS_INDEX names, else from the default place of refresh_parts_index",
+                   "index.path_source")
+    assert _having("index.withdrawn_parts the parts JLCPCB no longer lists", "parts_without_category")
+    assert _having("parts in the scope are refused with its subcategories, to choose one")
+    assert _having("stock and price are as old as data_date", "months before index.index_date", "jlcpcb_class is null")
+    for needle in ("else from the default place of `refresh_parts_index`", "stock and price are as old as its `data_date`",
+                   "`index.withdrawn_parts`", "refused with its `subcategories`", "`check_incomplete`", "`read_without_setting` true"):
+        assert needle in SKILL, needle
+
+
+@pytest.mark.asyncio
+async def test_after_a_refresh_into_the_default_place_the_search_works_without_a_setting(mcp, tmp_path, monkeypatch):
+    monkeypatch.setattr(pi, "_now", lambda: FIXTURE_DATE + timedelta(days=1))
+    data = build_fixture_v2(tmp_path / "new.sqlite3").read_bytes()
+    monkeypatch.setattr(pir, "build_opener", lambda: FakeOpener(single_files("cache.sqlite3", data)))
+    r = await _call(mcp, "refresh_parts_index", {"dry_run": False})
+    assert r["ok"] is True and r["read_without_setting"] is True
+    out = await _call(mcp, "filter_parts", {"category": "Resistors", "attributes": [{"name": "Resistance", "value": "10k"}]})
+    assert out["total_count"] == 3 and out["index"]["path"] == r["target_path"] and out["index"]["layout"] == "source-db-v2"

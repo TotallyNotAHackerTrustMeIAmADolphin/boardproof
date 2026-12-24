@@ -10,10 +10,15 @@ import pytest
 
 from boardproof.sourcing import parts_index as pi
 from boardproof.sourcing.models import PartResult
-from tests._parts_index_fixture import FIXTURE_DATE, build_fixture
+from tests._parts_index_fixture import FIXTURE_DATE, build_fixture, use_default_place
 
 OHM = "Ω"
 MICRO = "µ"
+
+
+@pytest.fixture(autouse=True)
+def _no_installed_index(tmp_path, monkeypatch):
+    use_default_place(monkeypatch, tmp_path)
 
 
 @pytest.fixture

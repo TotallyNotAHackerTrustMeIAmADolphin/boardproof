@@ -25,7 +25,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 
-from boardproof import _self_check, edge_loops, output_detail, raw_geometry, write_layer
+from boardproof import _self_check, courtyard_area, dru, edge_loops, output_detail, raw_geometry, write_layer
 from boardproof.raw_geometry import Point, RawGeometryError
 
 Box = tuple[float, float, float, float]  # (min x, min y, max x, max y), page mm, y down
@@ -35,6 +35,10 @@ _COURTYARD = {"front": "F.CrtYd", "back": "B.CrtYd"}
 EDGES = ("left", "right", "top", "bottom")
 _EDGE_KEYS = frozenset({"reference", "edge", "offset_mm", "along_mm"})
 _EPS = 1e-6
+# The outline test (issue 637). KiCad deflates each courtyard by 0.005 mm before it collides two; this tool erodes one of
+# them by less, so what the polylines and the 0.005 mm grid cost stays on the side of a reported overlap.
+_OUTLINE_SAG_MM = 5e-4
+_OUTLINE_DEPTH_MM = 1e-3
 
 
 class NotVerified(Exception):
@@ -620,13 +624,88 @@ def shift(box: Box, dx: float, dy: float) -> Box:
     return (box[0] + dx, box[1] + dy, box[2] + dx, box[3] + dy)
 
 
-def _overlapping(movers: list[int], taken: list[dict[str, tuple[Box, ...]]]) -> list[tuple[int, int]]:
-    """Index pairs ``(mover, other)`` of the parts whose boxes on one board side (``taken``) overlap, each once."""
-    out: dict[frozenset[int], tuple[int, int]] = {}
+def courtyard_gap(pcb: Path) -> float | None:
+    """The distance the board's custom rules ask courtyards to keep: the largest minimum any ``courtyard_clearance``
+    constraint sets, whatever its condition (it can only report more), 0 without one; None when the rules cannot be read."""
+    path = pcb.with_suffix(dru.DRU_SUFFIX)
+    try:
+        if not pcb.is_file():
+            return None  # no board here: its rules file cannot be told from a missing one
+        if not path.is_file():
+            return 0.0
+        rules, _version, problems = dru.parse(path.read_bytes().decode("utf-8"))  # bytes: a lone CR is no line end for KiCad
+    except Exception:  # noqa: BLE001 - unreadable rules say nothing about the distance
+        return None
+    minima = [c.min_mm for r in rules for c in r.constraints if c.kind == "courtyard_clearance"]
+    if problems or any(v is None for v in minima):
+        return None
+    return max([0.0, *minima])
+
+
+def _outline_on(part: Part, side: str, boxes: tuple[Box, ...]) -> tuple[Any, bool]:
+    """``(area, doubt)``: what the part takes on ``side``, by outline, when its boxes there are ``boxes``. The area is the
+    courtyard and each pad by its own box. None where the box is the measure: no courtyard on the side, a courtyard that
+    is an axis-parallel rectangle (the box holds it and the pads, issue 228), a turned part or one not measured. ``doubt``:
+    a courtyard is there and its outline cannot be used, so the box stands in."""
+    import shapely
+
+    if not part.side_known or part.extents is None:
+        return None, False
+    measured, by_side = part.extents
+    dx, dy = boxes[0][0] - by_side[side][0][0], boxes[0][1] - by_side[side][0][1]
+    if len(by_side[side]) != len(boxes) or any(math.dist(shift(a, dx, dy), b) > 1e-5 for a, b in zip(by_side[side], boxes, strict=True)):
+        return None, False
+    layer = _COURTYARD[side]
+    try:
+        if not _courtyard_points(part.node, part.at, part.angle, (layer,)):
+            return None, False
+        area, _broken, _rings = courtyard_area.side_area(part.node, part.at, part.angle, layer, _OUTLINE_SAG_MM)
+        if area is None:
+            return None, True
+        if shapely.box(*area.bounds).area - area.area < 1e-6:
+            return None, False
+        own = tuple(p for p in part.pads if side in _pad_sides(p, part.side))
+        corners = _pad_points(own, side, _owner(part.node))
+        pads = [shapely.Polygon(corners[i:i + 4]) for i in range(0, len(corners), 4)]
+        holes = [shapely.box(*b) for b in _drilled_boxes(part.node, part.pads, side)]
+        whole = shapely.union_all([area, *pads, *holes])
+        return shapely.transform(whole, lambda c: c + (dx, dy)), False
+    except Exception:  # noqa: BLE001 - what cannot be measured by outline counts as its box
+        return None, True
+
+
+def _meet(a: Part, boxes_a: tuple[Box, ...], b: Part, boxes_b: tuple[Box, ...], side: str, gap: float | None) -> bool | list[Part]:
+    """Whether two parts whose boxes overlap on ``side`` meet there: False, or True, or the parts whose box stood in for
+    an outline that cannot be used. ``gap`` None: the rules are not known, so the boxes decide."""
+    import shapely
+
+    if gap is None:
+        return True
+    (area_a, doubt_a), (area_b, doubt_b) = _outline_on(a, side, boxes_a), _outline_on(b, side, boxes_b)
+    doubted = [p for p, doubt in ((a, doubt_a), (b, doubt_b)) if doubt]
+    if area_a is None and area_b is None:
+        return doubted or True
+    area_a = area_a if area_a is not None else shapely.union_all([shapely.box(*x) for x in boxes_a])
+    area_b = area_b if area_b is not None else shapely.union_all([shapely.box(*x) for x in boxes_b])
+    if area_a.buffer(-_OUTLINE_DEPTH_MM).intersects(area_b) or area_a.distance(area_b) < gap:
+        return doubted or True
+    return False
+
+
+def _overlapping(movers: list[int], parts: list[Part], taken: list[dict[str, tuple[Box, ...]]],
+                 gap: float | None) -> list[tuple[int, int, list[Part]]]:
+    """``(mover, other, parts that count by their box for want of an outline)`` for the parts that meet on one board side,
+    each pair once: the boxes (``taken``) first, then the outlines (``_meet``; ``gap`` None keeps the boxes)."""
+    out: dict[frozenset[int], tuple[int, int, list[Part]]] = {}
     for i in movers:
         for j, theirs in enumerate(taken):
-            if i != j and any(overlap(a, b) for side in _COURTYARD for a in taken[i][side] for b in theirs[side]):
-                out.setdefault(frozenset((i, j)), (i, j))
+            if i == j or frozenset((i, j)) in out:
+                continue
+            for side in _COURTYARD:
+                if any(overlap(a, b) for a in taken[i][side] for b in theirs[side]):
+                    if met := _meet(parts[i], taken[i][side], parts[j], theirs[side], side, gap):
+                        out[frozenset((i, j))] = (i, j, [] if met is True else met)
+                        break
     return list(out.values())
 
 
@@ -639,25 +718,33 @@ def _identity(reference: str, copy: int, copies: int, node: Any, at: Point) -> d
             "uuid": raw_geometry.direct_uuid(node) or None, "at_page_mm": [round(v, 6) for v in at]}
 
 
-def _pair(a: Part, b: Part) -> dict:
-    """The two parts of one overlap by reference, plus ``which``: those of them whose reference several footprints share."""
+def _pair(a: Part, b: Part, boxed: list[Part] | tuple = ()) -> dict:
+    """The two parts of one overlap by reference, plus ``which``: those of them whose reference several footprints share,
+    and ``by_box``: those whose box stood in for a courtyard outline that cannot be used."""
     a, b = sorted((a, b), key=lambda p: p.key)
     which = [_identity(p.reference, p.copy, p.copies, p.node, p.at) for p in (a, b) if p.copies > 1]
-    return {"between": [a.reference, b.reference], **({"which": which} if which else {})}
+    by_box = sorted(p.reference for p in boxed)
+    return {"between": [a.reference, b.reference], **({"which": which} if which else {}), **({"by_box": by_box} if by_box else {})}
 
 
 def pair_text(pair: dict) -> str:
     """An overlap as words for a refusal: the references, and which footprint a shared one means."""
     which = [f"{w['reference'] or 'the footprint without a reference'} number {w['copy']} of {w['copies']} in the file, "
              f"uuid {w['uuid']}, at page {w['at_page_mm']}" for w in pair.get("which", ())]
+    if by_box := pair.get("by_box"):
+        which.append(f"counted by its box for want of a usable courtyard outline: {', '.join(by_box)}")
+    if reason := pair.get("boxes_only"):
+        which.append(f"counted by their boxes, {reason}")
     return str(pair["between"]) + (f" ({'; '.join(which)})" if which else "")
 
 
-def collisions(moved: dict[str, Box], parts: list[Part]) -> list[dict]:
+def collisions(moved: dict[str, Box], parts: list[Part], pcb: Path | None = None) -> list[dict]:
     """Courtyard overlaps involving a part in ``moved`` (reference -> its planned box), the other
     parts at their current boxes, side by side (``_side_boxes``): a front part and a back part meet only
     at a drilled pad or where one also has a courtyard on the other's side (or, with no courtyard at all,
     pads there). Each pair of footprints is listed once, with ``which`` for a shared reference (``_pair``).
+    With ``pcb`` (the board, for its custom rules) courtyards that are no axis-parallel rectangle are compared by their
+    outlines (``_meet``); without it by their boxes.
     Raises ``RawGeometryError`` for a reference in ``moved`` that several parts share (the plan does not say
     which one it means) and ``KeyError`` for one no part has."""
     index: dict[str, list[int]] = {}
@@ -666,11 +753,16 @@ def collisions(moved: dict[str, Box], parts: list[Part]) -> list[dict]:
     if shared := sorted(ref for ref in moved if len(index[ref]) > 1):
         raise RawGeometryError(f"several footprints carry the reference {', '.join(shared)}")
     taken = [_taken(p, moved.get(p.reference, p.box)) for p in parts]
-    return [_pair(parts[i], parts[j]) for i, j in _overlapping([index[ref][0] for ref in moved], taken)]
+    gap = None if pcb is None else courtyard_gap(pcb)
+    unread = {"boxes_only": "the custom rules cannot be read"} if pcb is not None and gap is None else {}
+    return [{**_pair(parts[i], parts[j], boxed), **unread}
+            for i, j, boxed in _overlapping([index[ref][0] for ref in moved], parts, taken, gap)]
 
 
 COLLISION_NOTE = (
-    "collisions lists the courtyard overlaps (hull of courtyard and pads) in which a footprint this call moved takes part, "
+    "collisions lists the courtyard overlaps in which a footprint this call moved takes part (boxes of courtyard and pads "
+    "first; where a courtyard is no axis-parallel rectangle, its outline and each pad; an entry's by_box names footprints "
+    "whose outline is open, crossing or unreadable and counted as its box, which can be a false alarm), "
     "existed_before marking one that was there before the call; it is a measurement of those footprints only, and a count of 0 says "
     "only that none was measured. Sides count as in KiCad's courtyard rules: front courtyards count against front ones, back against "
     "back ones, and two footprints on opposite sides only at a drilled pad of one of them or where one also has a courtyard on the "
@@ -692,7 +784,8 @@ def _numbered(parts: list[Part]) -> dict[tuple[str, int], Part]:
     return out
 
 
-def moved_collisions(before: list[Part], after: list[Part], moved: set[str], blind: set[str] | None = None) -> list[dict]:
+def moved_collisions(before: list[Part], after: list[Part], moved: set[str], blind: set[str] | None = None,
+                     gap: float | None = None) -> list[dict]:
     """Courtyard overlaps in which a footprint of ``moved`` takes part, in ``after``; each with
     ``existed_before``: the pair also overlapped in ``before`` (a footprint new in ``after`` has no before).
     Of footprints that share a reference only those whose pose changed count as moved. When none changed all
@@ -707,18 +800,20 @@ def moved_collisions(before: list[Part], after: list[Part], moved: set[str], bli
     changed_refs = {key[0] for key in new if changed(key)}
     movers = {k for k in new if k[0] in moved and (changed(k) or k[0] not in changed_refs | (blind or set()))}
 
-    def pairs(parts: dict[tuple[str, int], Part]) -> list[tuple]:
-        keys = list(parts)
-        found = _overlapping([i for i, k in enumerate(keys) if k in movers], [_taken(p, p.box) for p in parts.values()])
-        return [tuple(sorted((keys[i], keys[j]))) for i, j in found]
+    def pairs(parts: dict[tuple[str, int], Part]) -> dict[tuple, list[Part]]:
+        keys, listed = list(parts), list(parts.values())
+        found = _overlapping([i for i, k in enumerate(keys) if k in movers], listed, [_taken(p, p.box) for p in listed], gap)
+        return {tuple(sorted((keys[i], keys[j]))): boxed for i, j, boxed in found}
 
     was = set(pairs(old))
-    return [{**_pair(new[a], new[b]), "existed_before": (a, b) in was} for a, b in pairs(new)]
+    return [{**_pair(new[a], new[b], boxed), "existed_before": (a, b) in was} for (a, b), boxed in pairs(new).items()]
 
 
-def collision_report(before_root: Any, after_parts: Callable[[list[str]], list[Part]] | Any, moved: set[str]) -> dict:
+def collision_report(before_root: Any, after_parts: Callable[[list[str]], list[Part]] | Any, moved: set[str],
+                     pcb: Path | None = None) -> dict:
     """The full collision fields of a call that moved ``moved`` (references), read raw: ``before_root`` is
     the board before and ``after_parts`` the board after (a parsed root) or a callable giving its parts.
+    ``pcb`` as in ``collisions``; rules that cannot be read leave the boxes and add ``collision_outlines_not_used``.
     Never raises: a board that cannot be read gives ``collision_check: not_measured`` and a reason."""
     blind: list[str] = []
     try:
@@ -731,13 +826,16 @@ def collision_report(before_root: Any, after_parts: Callable[[list[str]], list[P
         every = _copies(board)
         measured = {p.key for p in fresh}
         unread = [(node, key) for node, key in every if key not in measured]  # raw references, "" too: ``blind`` holds shown names
-        found = moved_collisions(known, fresh, moved, {ref for _node, (ref, _copy) in unread})
+        gap = None if pcb is None else courtyard_gap(pcb)
+        found = moved_collisions(known, fresh, moved, {ref for _node, (ref, _copy) in unread}, gap)
         copies = Counter(ref for _node, (ref, _copy) in every)
         which = [_identity(ref, copy, copies[ref], node, raw_geometry.at_of(node, f"footprint {ref or '?'}")[:2])
                  for node, (ref, copy) in sorted(unread, key=lambda u: u[1]) if copies[ref] > 1]
     except Exception as exc:  # noqa: BLE001 - unknown never reads as no collision
         return {"collision_check": "not_measured", "collision_reason": f"the collision check could not run: {exc}"}
     return {"collision_check": "measured", "collisions": found, **({"collisions_not_measured": sorted(blind)} if blind else {}),
+            **({"collision_outlines_not_used": "the custom rules cannot be read, so courtyards count as their boxes"}
+               if pcb is not None and gap is None else {}),
             **({"not_measured_which": which} if which else {})}
 
 
@@ -1057,7 +1155,7 @@ def _finite(value: Any) -> bool:
 
 
 def plan_edge_placement(
-    parts: list[Part], rect: Box, specs: list[dict], cutouts: tuple[Box, ...] = ()
+    parts: list[Part], rect: Box, specs: list[dict], cutouts: tuple[Box, ...] = (), pcb: Path | None = None
 ) -> tuple[dict[str, tuple[float, float]], dict[str, dict], list[dict]]:
     """``(new_at, info, problems)``: for every valid spec the new page ``(x, y)`` of the footprint
     and its facts; each problem is ``{"reference", "code", "reason"}``. All or nothing: the caller
@@ -1122,9 +1220,9 @@ def plan_edge_placement(
         boxes[ref] = box
         info[ref] = {"edge": edge, "offset_mm": float(offset), "box": box, "box_source": part.box_source}
     if not problems:
-        for pair in collisions(boxes, parts):
+        for pair in collisions(boxes, parts, pcb):
             a, b = pair["between"]
-            bad(a, "collision", f"its courtyard at the new position overlaps {b}'s" + (f": {pair_text(pair)}" if "which" in pair else ""))
+            bad(a, "collision", f"its courtyard at the new position overlaps {b}'s" + (f": {pair_text(pair)}" if {"which", "by_box", "boxes_only"} & pair.keys() else ""))
     return new_at, info, problems
 
 

@@ -15,7 +15,7 @@ import pytest
 
 from boardproof.sourcing import parts_index as pi
 from boardproof.sourcing import parts_index_refresh as pr
-from tests._parts_index_fixture import FIXTURE_DATE, build_fixture, ignore_ancestors_of
+from tests._parts_index_fixture import FIXTURE_DATE, build_fixture, ignore_ancestors_of, use_default_place
 from tests._parts_index_zip import FakeOpener, FakeResponse, single_files, split_zip, single_zip
 
 OLD = b"old index bytes, untouched"
@@ -35,7 +35,7 @@ def _no_ancestor_scan(tmp_path, monkeypatch):
 @pytest.fixture
 def target(tmp_path, monkeypatch) -> Path:
     monkeypatch.setattr(pi, "_now", lambda: FIXTURE_DATE + timedelta(days=1))
-    monkeypatch.delenv(pi.ENV_VAR, raising=False)
+    use_default_place(monkeypatch, tmp_path)
     return tmp_path / "cache"
 
 
@@ -112,14 +112,19 @@ def test_dry_run_reports_the_plan_and_writes_nothing(target, sqlite_bytes):
     result = pr.run(str(target), dry_run=True, opener=opener)
     assert result["ok"] is True and result["status"] == "planned" and result["written"] is False
     assert not target.exists(), "a dry run must not even create the directory"
-    assert all(method == "HEAD" for method, _ in opener.calls)
+    assert {method for method, _ in opener.calls} == {"HEAD", "RANGE"} and opener.range_bytes <= pr.PROBE_TOTAL_BYTES
+    assert result["would_fail"] is False and result["archive"]["unpacked_bytes"] == len(sqlite_bytes)
+    assert result["archive"]["layout"] == "components"
+    needed = sum(len(v) for v in files.values()) + pr._room_for(len(sqlite_bytes))
+    assert result["disk"]["needed_bytes"] == needed and result["disk"]["free_bytes"] >= needed
     assert result["download"]["urls"][-1] == pr.BASE_URL + "cache.zip"
     assert result["download"]["sizes_bytes"] == [len(v) for v in files.values()]
     assert result["download"]["total_bytes"] == sum(len(v) for v in files.values())
     assert result["target_path"] == str(target.resolve() / "cache.sqlite3")
     assert result["existing_index"] is None
     text = " ".join(result["notes"])
-    assert "large" in text and "316 MB" in text and "terms" in text and "nothing ships" in text.lower()
+    assert "The download is 0 MB and unpacks to 0.00 GB" in text and "terms" in text and "nothing ships" in text.lower()
+    assert "Only a real run can check the data itself" in text and "316" not in text
 
 
 def test_dry_run_is_the_default_and_leaves_an_existing_index_alone(target, sqlite_bytes):
@@ -360,7 +365,7 @@ def test_a_zip_bomb_that_inflates_past_its_declared_size_stops_there(target, sql
     _with_old(target)
     big = b"\0" * 200_000
     files = single_files("cache.sqlite3", big, usize=1000)
-    result = pr.run(str(target), dry_run=False, opener=FakeOpener(files))
+    result = pr.run(str(target), dry_run=False, opener=FakeOpener(files, ranges=False))  # past the preflight, to the inflater
     _assert_failed_and_kept(result, target, "member_size_mismatch")
 
 
@@ -371,8 +376,9 @@ def test_a_bomb_is_stopped_while_inflating_not_after(target, sqlite_bytes, monke
     files = single_files("cache.sqlite3", bytes(2_000_000), usize=1000)
     monkeypatch.setattr(pr, "CHUNK", 256)
     monkeypatch.setattr(pr.zlib, "crc32", lambda data, value=0: (seen.append(len(data)), real(data, value))[1])
-    _assert_failed_and_kept(pr.run(str(target), dry_run=False, opener=FakeOpener(files)), target, "member_size_mismatch")
-    assert sum(seen) <= 1000, f"{sum(seen)} bytes were inflated for a member that declared 1000"
+    opener = FakeOpener(files, ranges=False)  # past the preflight, to the inflater
+    _assert_failed_and_kept(pr.run(str(target), dry_run=False, opener=opener), target, "member_size_mismatch")
+    assert seen and sum(seen) <= 1000, f"{sum(seen)} bytes were inflated for a member that declared 1000"
 
 
 def test_two_members_with_the_expected_name_are_refused(target, sqlite_bytes):
@@ -646,7 +652,7 @@ def test_the_default_directory_is_the_platform_data_dir(monkeypatch, tmp_path):
     expected = (tmp_path / ("local" if os.name == "nt" else "xdg")) / "boardproof" / "parts-index"
     if os.name != "nt" and os.uname().sysname == "Darwin":
         pytest.skip("the macOS data directory is under the home folder")
-    assert pr.default_target_dir() == expected
+    assert pi.default_target_dir() == expected
     assert pr.run(None, dry_run=True, opener=FakeOpener({}))["target_dir"] == str(expected.resolve())
 
 
@@ -660,6 +666,16 @@ def test_the_live_site_answers_head_for_every_segment():
     segments = pr.probe_segments(pr.build_opener())
     assert segments[-1]["url"].endswith("cache.zip")
     assert all(s["size_bytes"] and s["size_bytes"] > 0 for s in segments)
+
+
+@pytest.mark.network
+def test_the_live_archive_passes_the_preflight(target):
+    """HEAD and range requests of a few MB; red as soon as the published file changes its layout again (issue 633)."""
+    if os.environ.get("BOARDPROOF_NETWORK_TEST") != "1":
+        pytest.skip("set BOARDPROOF_NETWORK_TEST=1 to contact the live site")
+    plan = pr.run(str(target), dry_run=True)
+    assert plan["archive"]["layout"] == pi.V2_FORMAT and plan["archive"]["unpacked_bytes"] > 4_000_000_000, plan
+    assert plan["ok"] is True or plan["reason"] == "disk_space"
 
 
 def test_threading_lock_is_a_real_lock():
@@ -717,15 +733,15 @@ def test_a_bad_content_length_on_get_is_a_refusal_not_an_exception(target, sqlit
 
 
 @pytest.mark.parametrize("where,fmt,value", [(10, "<H", 0xFFFF), (12, "<I", 0xFFFFFFFF), (16, "<I", 0xFFFFFFFF)])
-def test_zip64_markers_in_the_end_record_are_unsupported_not_damaged(target, sqlite_bytes, where, fmt, value):
+def test_zip64_markers_in_the_end_record_without_zip64_data_are_refused(target, sqlite_bytes, where, fmt, value):
     data = single_zip("cache.sqlite3", sqlite_bytes)
-    _assert_failed_and_kept(_run_archive(target, _patched(data, _eocd(data) + where, fmt, value)), target, "archive_unsupported")
+    _assert_failed_and_kept(_run_archive(target, _patched(data, _eocd(data) + where, fmt, value)), target, "archive_invalid")
 
 
 @pytest.mark.parametrize("where", [20, 24])
-def test_zip64_member_sizes_are_unsupported(target, sqlite_bytes, where):
+def test_zip64_member_sizes_without_the_extra_field_are_refused(target, sqlite_bytes, where):
     data = single_zip("cache.sqlite3", sqlite_bytes)
-    _assert_failed_and_kept(_run_archive(target, _patched(data, _cd(data) + where, "<I", 0xFFFFFFFF)), target, "archive_unsupported")
+    _assert_failed_and_kept(_run_archive(target, _patched(data, _cd(data) + where, "<I", 0xFFFFFFFF)), target, "archive_invalid")
 
 
 @pytest.mark.parametrize("comment", [200, 65535])
@@ -871,7 +887,7 @@ def test_a_12_digit_content_length_is_read_and_judged_by_the_cap(target):
 
 def test_a_12_digit_content_length_with_leading_zeros_is_a_small_size(target):
     result = pr.run(str(target), dry_run=True, opener=_head_says("000000000005"))
-    assert result["status"] == "planned" and result["download"]["sizes_bytes"] == [5]
+    assert result["reason"] != "download_too_large" and result["download"]["sizes_bytes"] == [5]
 
 
 def test_a_13_digit_content_length_is_still_a_probe_failure(target):
@@ -886,12 +902,12 @@ def test_a_12_digit_content_length_on_get_is_judged_by_the_cap(target):
 
 
 def test_the_total_cap_boundary_in_the_plan(target):
-    assert pr.run(str(target), dry_run=True, opener=_head_says("1500000000"))["status"] == "planned"
+    assert pr.run(str(target), dry_run=True, opener=_head_says("1500000000"))["reason"] == "not_checked"  # under the cap; b"x" has no directory to read
     over = pr.run(str(target), dry_run=True, opener=_head_says("1500000001"))
     assert over["status"] == "refused" and over["reason"] == "download_too_large"
 
 
 def test_a_padded_content_length_is_read(target):
     result = pr.run(str(target), dry_run=True, opener=_head_says(" 123 "))
-    assert result["status"] == "planned" and result["download"]["sizes_bytes"] == [123]
+    assert result["reason"] == "not_checked" and result["download"]["sizes_bytes"] == [123]
 

@@ -75,6 +75,8 @@ RESULT_WORDS = frozenset(
      # issue 439: fixed literals of confirm_decoupling_placement (placed, missing), the pour step
      # (stored, no_zones), the silkscreen trim (trimmed) and the via reduction (reduced, kept, skipped)
      "placed", "missing", "stored", "no_zones", "trimmed", "reduced", "kept", "skipped",
+     # issue 633: refresh_parts_index' dry run could not check everything; a fixed literal
+     "check_incomplete",
      "below_fab_floor", "blocked", "board_rule_unspecified", "built", "complete", "confirmed",
      "connected", "created", "disconnected", "error", "errors", "fail", "failed", "failure",
      "imported", "incomplete", "invalid_params", "known", "loaded", "match",

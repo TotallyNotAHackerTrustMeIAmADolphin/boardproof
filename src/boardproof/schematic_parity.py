@@ -57,8 +57,7 @@ class Pad:
 def _copper(pad: Any) -> bool:
     """False for the pads KiCad gives no number and does not compare: an NPTH and an aperture without copper."""
     atoms = [str(c.value) for c in pad.children if c.is_atom]
-    layers = pad.find("layers")
-    return atoms[1:2] != ["np_thru_hole"] and layers is not None and any(str(v).endswith(".Cu") for v in layers.values)
+    return atoms[1:2] != ["np_thru_hole"] and raw_geometry.is_on_copper(pad)
 
 
 def board_pads(root: Any, parts: set[str]) -> list[Pad]:

@@ -1,0 +1,2 @@
+(version 1)
+# supply tracks keep 0.5 mm (rule "supply_gap" (condition "A.Type == 'Track' && B.Type == 'Track' && A.NetName == 'VCC' && B.NetName == 'GND'") (constraint clearance (min 0.5mm)))

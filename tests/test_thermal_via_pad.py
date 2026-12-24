@@ -151,6 +151,36 @@ def test_old_windows_go_and_old_vias_only_when_asked(tmp_path: Path) -> None:
     assert sum(p.kind == "thru_hole" for p in pads_of(result)) == 15
 
 
+def test_a_plated_hole_is_a_via_whatever_its_layers_say(tmp_path: Path) -> None:
+    """KiCad has it on every copper layer (issue 617): what is written is what the same hole on ``*.Cu`` gives."""
+    def old(layers: str) -> tuple:
+        return ep("4 5", '"F.Cu" "F.Mask"'), ep("1 1", '"F.Paste"', number=""), hole(1, 1, layers=layers)
+
+    def facts(folder: str, layers: str) -> tuple:
+        refused = propose(project(tmp_path / folder / "a", *old(layers)), tmp_path / folder / "a")["refused"]
+        assert "1 plated holes" in refused[0]["reason"]
+        result = written(project(tmp_path / folder / "b", *old(layers)), tmp_path / folder / "b", replace_existing_vias=True)
+        assert (result["pads"][0]["replaced_vias"], result["pads"][0]["replaced_windows"]) == (1, 1)
+        return result["pads"], [(p.kind, p.number, p.at_mm, p.size_mm, p.layers) for p in pads_of(result)]
+
+    assert facts("front", '"F.Cu"') == facts("all", '"*.Cu"')
+    for name, layers in (("mask", '"F.Mask"'), ("outer", '"F&B.Cu" "*.Mask"')):  # KiCad writes other layers back: refused
+        pcb = project(tmp_path / name, *old(layers))
+        before = files(tmp_path / name)
+        found = propose(pcb, tmp_path / name, replace_existing_vias=True)
+        assert "KiCad reads its pads differently" in found["refused"][0]["reason"] and found["revision_token"] is None
+        assert files(tmp_path / name) == before
+
+
+def test_an_unplated_hole_with_a_mask_layer_only_is_no_window_to_replace(tmp_path: Path) -> None:
+    bare = hole(1, 1, number="", layers='"F.Mask"').replace("thru_hole", "np_thru_hole")
+    pcb = project(tmp_path, ep("4 5"), bare)
+    before = files(tmp_path)
+    found = propose(pcb, tmp_path, replace_existing_vias=True)
+    assert found["status"] == "nothing_to_do" and "a hole of pad (unnumbered) lies in the pad" in found["refused"][0]["reason"]
+    assert files(tmp_path) == before
+
+
 @pytest.mark.parametrize("pads, items, change, reason", [
     ((ep("4 5", shape="circle"),), "", {}, "not a plain rect"),
     ((ep("4 5"), ep("4 5", at="10 0")), "", {}, "similar size"),

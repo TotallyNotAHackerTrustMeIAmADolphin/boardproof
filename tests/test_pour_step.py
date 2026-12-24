@@ -835,6 +835,36 @@ def test_keyboard_interrupt_leaves_nothing_behind(board, tmp_path, module_baseli
     assert token in pour_step._PENDING
 
 
+def test_a_plated_pad_waits_for_no_via_whatever_its_layers_say(board, tmp_path):
+    """KiCad has it on every copper layer (issue 617): the revision is that of the board whose pads say ``*.Cu``."""
+    from kicad_tools.sexp import parse_string
+
+    def pour(name: str, kind: str | None) -> tuple[list, str]:
+        copy = tmp_path / name / "src" / NAME
+        copy_fixture(board.parent, copy.parent)
+        root = write_layer.load(copy)
+        named = []
+        for pad in (p for fp in root.find_all("footprint") for p in fp.find_all("pad")):
+            if str(pad.values[1]) == kind:
+                named.append(pad.find("layers"))
+                named[-1].children[:] = parse_string('(layers "F.Cu" "F.Mask")').children
+        assert bool(named) is (kind is not None)
+        write_layer.save(root, copy)
+        waiting = pour_step._waiting_pads(pour_step._pad_records(root, ["F.Cu", "B.Cu"]), {"GND": "B.Cu"})
+        result = confirm_fake(copy, tmp_path / name, router=make_fake_router(FULL), drc=run_drc)
+        assert result["status"] == "poured", result
+        assert [(p["ref"], p["pad"]) for p in result["pending_pads"]] == [("C1", "2")]
+        after = write_layer.load(tmp_path / name / "o" / NAME)
+        for pad in (p for fp in after.find_all("footprint") for p in fp.find_all("pad")):
+            if str(pad.values[1]) == "thru_hole":
+                pad.remove(pad.find("layers"))
+        return [(p["ref"], p["pad"]) for p in waiting], write_layer.serialise(after)
+
+    stored = pour("stored", None)
+    assert stored[0] == [("C1", "2")]  # the surface pad on F.Cu still waits for a via to the pour on B.Cu
+    assert pour("front", "thru_hole") == stored
+
+
 def test_a_same_layer_pour_covers_the_pad_that_sits_on_the_pour_layer(board, tmp_path):
     f_cu = [{"net_id": 3, "net": "GND", "layer": "F.Cu", "polygon": FULL}]
     result = confirm_fake(

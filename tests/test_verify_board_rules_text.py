@@ -455,12 +455,14 @@ def test_a_priority_beyond_kicads_integers_spelled_as_a_float_never_passes(tmp_p
     board = _write_board_dir(tmp_path)
     _project(tmp_path, {}, priority=4294967301)
     pinned = pin_baseline_file(board, drc=_FakeDrc(_report()))["baseline_path"]
-    assert _grade(board, baseline_path=pinned)["verdict"] == "PASS"
+    [reason] = _grade(board, baseline_path=pinned)["incomplete_reasons"]
+    assert "a priority of 4294967301, outside 32 bits" in reason  # its only reason: KiCad wraps it to 5 (issue 615)
     _project(tmp_path, {}, priority=4294967301.0)
 
     result = _grade(board, baseline_path=pinned)
 
     assert result["verdict"] == "INCOMPLETE"
+    assert "rules changed since pinning: net_settings" in result["incomplete_reasons"]
     assert result["rule_loosening"]["status"] == "unproven"
 
 

@@ -223,7 +223,8 @@ def _pad_geoms(fp: Any, pose: tuple, copper: Any, layer: str, setup: Any) -> lis
     out = []
     for node in (c for c in fp.children if not c.is_atom and c.name == "pad"):
         pad = raw_geometry.read_pad(node, pose[:2], pose[2], "pad", copper)
-        if not set(pad.layers) & {"*.Cu", "*.Mask", "F&B.Cu", "F&B.Mask", *_SIDE_COPPER[layer][:2]}:
+        outer, mask = _SIDE_COPPER[layer][:2]
+        if not pad.may_be_on(outer) and not set(pad.layers) & {"*.Mask", "F&B.Mask", mask}:
             continue
         out.append(Polygon(raw_geometry.pad_ring(pad, f"footprint {raw_geometry.reference_of(fp) or '?'}")).buffer(_mask_margin(setup, fp, node)))
     return out

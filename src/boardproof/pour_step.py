@@ -245,10 +245,6 @@ def _pad_records(root: Any, copper: list[str]) -> list[dict]:
             at = pad.find("at")
             px, py = (float(at.values[0]), float(at.values[1])) if at is not None else (0.0, 0.0)
             size = pad.find("size")
-            layers: set[str] = set()
-            layers_node = pad.find("layers")
-            for token in layers_node.values if layers_node is not None else []:
-                layers.update(krt._expand_layer_token(str(token), copper))
             uuid = pad.find("uuid")
             records.append(
                 {
@@ -258,7 +254,7 @@ def _pad_records(root: Any, copper: list[str]) -> list[dict]:
                     "pad": str(pad.values[0]) if pad.values else "",
                     "kind": str(pad.values[1]) if len(pad.values) > 1 else "",
                     "net": _resolved_net(pad, table) or "",
-                    "layers": layers,
+                    "layers": raw_geometry.node_copper_layers(pad, copper),
                     "size": (float(size.values[0]), float(size.values[1]))
                     if size is not None and len(size.values) >= 2
                     else (0.0, 0.0),

@@ -12,20 +12,24 @@ download): the site is the project's GitHub Pages, ``https://yaqwsx.github.io/jl
 creates the archive with ``zip -s 50m cache.zip cache.sqlite3`` and its own download step fetches
 ``cache.zip``, then ``cache.z01``, ``cache.z02`` ... until one is missing, and extracts with ``7z x``. So the
 parts are ``cache.z01 .. cache.zNN`` followed by ``cache.zip``, the last segment (it holds the central
-directory). Verified live on 2026-11-17 with HEAD requests only (no data downloaded): the site answers HEAD with
-Content-Length and no redirect; the parts are cache.z01 .. cache.z06 of 52,428,800 bytes each and a last segment
-cache.zip of 1,904,211 bytes, 316,477,011 bytes in all. NOT verified: that the real archive's local header
-offsets count the 4-byte split marker (both readings are tried; the local header signature and name and the
-CRC decide), the content of the real archive (never downloaded) and the size of the extracted file.
+directory). Measured on the real file of 2026-12-22: nine parts of 52,428,800 bytes and a last segment of 23,566,975
+(495,426,175 in all), one deflated member of 4,118,228,992 bytes whose local header offset counts the 4-byte split
+marker, HEAD answered with Content-Length and no redirect, byte ranges answered with 206.
+
+Before anything is downloaded, ``_preflight`` reads the archive's directory and the first pages of the database by
+range requests, through the same functions the real run uses on the downloaded file, so a dry run finds what the
+real run would refuse: a size, the number of segments, the zip format, the table layout, too little free disk. What
+it cannot read is reported as not checked, never as fine.
 
 Safety: https only, host allow-list ``ALLOWED_HOSTS`` re-checked on every redirect and on the final URL, no
 credentials or port, the path must stay under ``/jlcparts/data/``; per-socket timeout and a deadline checked between reads of at most 64 KiB (not a hard total deadline: a server that drips bytes can stretch one read); a
 cap on the total download (read as max+1) and on the extracted size; the archive is read by this module's own
 reader of the split-zip layout (Python's ``zipfile`` cannot read a split archive): exactly one member named
 ``cache.sqlite3`` (any other name, a path, ``..`` or a backslash is refused, never extracted), stored or
-deflate only, no encryption, no zip64, sizes taken from the central directory and enforced while inflating
-(a zip bomb stops at the declared size), CRC-32 checked. The target directory is never inside a git
-repository or a KiCad project folder and never a network path.
+deflate only, no encryption, 32-bit or zip64 sizes, taken from the central directory, compared with the local header
+and enforced while inflating (a zip bomb stops at the declared size), CRC-32 checked. The target directory is never
+inside a git repository or a KiCad project folder and never a network path. A ``source-db-v2`` file has no index but
+its primary keys, so the refresh adds one search index to its own copy before that copy is checked and put in place.
 """
 
 from __future__ import annotations
@@ -33,6 +37,7 @@ from __future__ import annotations
 import http.client
 import os
 import shutil
+import sqlite3
 import struct
 import tempfile
 import threading
@@ -41,6 +46,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -51,13 +58,15 @@ ALLOWED_HOSTS = frozenset({"yaqwsx.github.io"})
 ALLOWED_PATH_PREFIX = "/jlcparts/data/"
 ARCHIVE_NAME = "cache.zip"
 MEMBER_NAME = "cache.sqlite3"
-TARGET_NAME = "cache.sqlite3"
+TARGET_NAME = parts_index.INDEX_NAME
 TEMP_PREFIX = ".refresh-"
 STALE_TEMP_SECONDS = 24 * 3600
 
 MAX_SEGMENTS = 40  # 39 split parts of 50 MB plus the last segment
 MAX_DOWNLOAD_BYTES = 1_500_000_000
-MAX_MEMBER_BYTES = 4_000_000_000
+# The real file unpacks to 4.12 GB (2026-12-22) and grows. At its ratio of 8.3 to 1 the download cap above corresponds to
+# about 12 GB, so the two caps end together: three times today's size. The cap is there to stop a zip bomb.
+MAX_MEMBER_BYTES = 12_000_000_000
 MAX_ENTRIES = 16
 MAX_CD_BYTES = 1 << 20  # one expected member: a few hundred bytes; 16 entries with long names stay far below this
 MAX_LENGTH_DIGITS = 12  # a Content-Length of more digits is over 100 GB; refused before int() (which also caps at 4300)
@@ -66,9 +75,12 @@ TEMP_MARKER = ".boardproof-refresh-temp"
 TIMEOUT_S = 60
 DEADLINE_S = 7200
 CHUNK = 1 << 20
-DOCUMENTED_SIZE_NOTE = (
-    "The jlcparts cache is large: about 316 MB to download (the sizes the site announced by HEAD on 2026-11-17; "
-    "they change with every build) and the extracted file is bigger. Check free disk space."
+PROBE_PACKED_BYTES = 1 << 20  # of the member, by range request: inflates to about 8 MB, the table definitions are in the first pages
+PROBE_INFLATED_BYTES = 16 << 20
+PROBE_TOTAL_BYTES = 4 << 20  # everything one preflight may read
+SEARCH_INDEX = (
+    "CREATE INDEX IF NOT EXISTS boardproof_parts_search ON jlc_components "
+    "(category, subcategory, lcsc, stock, package, library_type, preferred, present, fetched_at)"
 )
 
 _LOCK = threading.Lock()
@@ -78,7 +90,10 @@ _EOCD = struct.Struct("<4sHHHHIIH")
 _CD = struct.Struct("<4s6H3I5H2I")
 _LOCAL = struct.Struct("<4s5H3I2H")
 _SPLIT_MARKER = b"PK\x07\x08"
-_NO_ZIP64 = (0xFFFFFFFF, 0xFFFF)
+_ZIP64_LOCATOR = struct.Struct("<4sIQI")
+_ZIP64_EOCD = struct.Struct("<4sQ2H2I4Q")
+_IN_ZIP64_32 = 0xFFFFFFFF  # a field of this value is recorded in the zip64 data instead
+_IN_ZIP64_16 = 0xFFFF
 
 
 class RefreshRefusal(Exception):
@@ -95,24 +110,17 @@ class _NotFound(Exception):
     pass
 
 
+class _NotReadable(Exception):
+    """The preflight could not read something; the message says what. No statement about the archive."""
+
+
 # ---------------------------------------------------------------- where to write
-
-def default_target_dir() -> Path:
-    """The platform's per-user data directory, ``boardproof/parts-index`` below it (never in a project)."""
-    if os.name == "nt":
-        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-    elif os.uname().sysname == "Darwin":  # type: ignore[attr-defined]
-        base = str(Path.home() / "Library" / "Application Support")
-    else:
-        base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
-    return Path(base) / "boardproof" / "parts-index"
-
 
 _KICAD_SUFFIXES = (".kicad_pro", ".kicad_sch", ".kicad_pcb")
 
 
 def _check_target(target_dir: str | None) -> Path:
-    given = target_dir if target_dir not in (None, "") else str(default_target_dir())
+    given = target_dir if target_dir not in (None, "") else str(parts_index.default_target_dir())
     if "\x00" in given:
         raise RefreshRefusal("target_refused", "The target directory holds a NUL character.")
     if parts_index._is_network_path(given):
@@ -135,7 +143,7 @@ def _check_target(target_dir: str | None) -> Path:
             raise RefreshRefusal(
                 "target_refused",
                 f"{str(resolved)!r} lies inside a git repository ({str(folder)!r}); the index is a download of hundreds of MB "
-                "download and never belongs in a repository. Choose a directory outside it.",
+                "and never belongs in a repository. Choose a directory outside it.",
             )
         try:
             hit = next((e.name for e in folder.iterdir() if e.name.lower().endswith(_KICAD_SUFFIXES)), None)
@@ -193,11 +201,11 @@ def segment_urls(count: int) -> list[str]:
     return [BASE_URL + name for name in names]
 
 
-def _open(opener: Any, url: str, method: str) -> Any:
+def _open(opener: Any, url: str, method: str, **headers: str) -> Any:
     problem = check_url(url)
     if problem:
         raise RefreshRefusal("url_refused", f"Refused to fetch {url}: {problem}.", url=url)
-    request = urllib.request.Request(url, method=method, headers={"User-Agent": "boardproof-parts-index-refresh"})
+    request = urllib.request.Request(url, method=method, headers={"User-Agent": "boardproof-parts-index-refresh", **headers})
     try:
         response = opener.open(request, timeout=TIMEOUT_S)
     except urllib.error.HTTPError as exc:
@@ -250,6 +258,49 @@ def probe_segments(opener: Any) -> list[dict]:
     with response:
         found.append({"url": url, "size_bytes": _declared_length(response, url)})
     return found
+
+
+def _range_reader(opener: Any, segments: list[dict]) -> Callable[[int, int], bytes]:
+    """``read(position, count)`` over the segments laid end to end, by range requests; fewer bytes only at the end."""
+    left = PROBE_TOTAL_BYTES
+
+    def one(url: str, size: int, start: int, count: int) -> bytes:
+        nonlocal left
+        left -= count
+        if left < 0:
+            raise _NotReadable(f"more than {PROBE_TOTAL_BYTES} bytes would be needed")
+        wanted = f"bytes {start}-{start + count - 1}/{size}"
+        try:
+            with _open(opener, url, "GET", Range=f"bytes={start}-{start + count - 1}") as response:
+                headers = getattr(response, "headers", None)
+                if getattr(response, "status", None) != 206 or headers is None or headers.get("Content-Range") != wanted:
+                    raise _NotReadable(f"{url} did not answer the range request with that range")
+                data = b""
+                while len(data) < count and (block := response.read(min(READ_BLOCK, count - len(data)))):
+                    data += block
+        except _NotFound:
+            raise _NotReadable(f"{url} is gone (HTTP 404)") from None
+        except RefreshRefusal as exc:
+            raise _NotReadable(exc.message) from None
+        except (OSError, http.client.HTTPException, ValueError) as exc:
+            raise _NotReadable(f"reading {url} broke off: {type(exc).__name__}: {exc}") from None
+        if len(data) != count:
+            raise _NotReadable(f"{url} delivered {len(data)} of {count} bytes")
+        return data
+
+    def read(position: int, count: int) -> bytes:
+        out = b""
+        for segment in segments:
+            size = segment["size_bytes"]
+            if count > 0 and 0 <= position < size:
+                part = one(segment["url"], size, position, min(count, size - position))
+                out += part
+                position, count = 0, count - len(part)
+            else:
+                position -= size
+        return out
+
+    return read
 
 
 def _download_segment(opener: Any, url: str, sink: Any, budget: int, deadline: float) -> int:
@@ -317,100 +368,286 @@ def _invalid(message: str) -> RefreshRefusal:
     return RefreshRefusal("archive_invalid", f"The downloaded archive is not a readable zip: {message}")
 
 
-def extract_member(archive: Path, sizes: list[int], out_path: Path) -> int:
-    """Write the one expected member of the (split) zip in ``archive`` to ``out_path``; returns its size.
+@dataclass(frozen=True)
+class _Member:
+    """Where the one expected member lies in the segments laid end to end, and what the directory says of it."""
 
-    ``archive`` is the segments concatenated in order, ``sizes`` their lengths. Offsets in a split archive
-    count from the start of the disk they name, so they are turned into positions in the concatenation.
+    method: int
+    packed: int
+    size: int
+    crc: int
+    data_at: int
+
+
+def _zip64_values(extra: bytes, wanted: list[bool]) -> list[int | None]:
+    """The zip64 extra field (id 1): the values of (size, packed size, offset, disk) that the fixed fields of the
+    header leave to it, in that order; ``None`` for the others."""
+    pos = 0
+    while pos + 4 <= len(extra):
+        ident, length = struct.unpack_from("<HH", extra, pos)
+        body = extra[pos + 4:pos + 4 + length]
+        pos += 4 + length
+        if ident != 1:
+            continue
+        out: list[int | None] = []
+        at = 0
+        for needed, form in zip(wanted, ("<Q", "<Q", "<Q", "<I"), strict=True):
+            if not needed:
+                out.append(None)
+                continue
+            if at + struct.calcsize(form) > len(body):
+                raise _invalid("a zip64 extra field is cut short")
+            out.append(struct.unpack_from(form, body, at)[0])
+            at += struct.calcsize(form)
+        return out
+    raise _invalid("a header points to a zip64 extra field that is not there")
+
+
+def _zip64_end(read: Callable[[int, int], bytes], sizes: list[int], prefix: list[int], end_at: int) -> tuple[int, ...]:
+    """(disk, directory disk, entries, directory size, directory offset) from the zip64 end record before ``end_at``."""
+    at = end_at - _ZIP64_LOCATOR.size
+    raw = read(at, _ZIP64_LOCATOR.size) if at >= 0 else b""
+    if len(raw) != _ZIP64_LOCATOR.size or raw[:4] != b"PK\x06\x07":
+        raise _invalid("the end record points to zip64 data, and there is no zip64 locator")
+    _, on_disk, offset, _ = _ZIP64_LOCATOR.unpack(raw)
+    if on_disk >= len(sizes) or prefix[on_disk] + offset + _ZIP64_EOCD.size > at:
+        raise _invalid("the zip64 end record is not where its locator says")
+    raw = read(prefix[on_disk] + offset, _ZIP64_EOCD.size)
+    if len(raw) != _ZIP64_EOCD.size or raw[:4] != b"PK\x06\x06":
+        raise _invalid("the zip64 end record is not where its locator says")
+    _, _, _, _, disk, cd_disk, _, n_total, cd_size, cd_off = _ZIP64_EOCD.unpack(raw)
+    return disk, cd_disk, n_total, cd_size, cd_off
+
+
+def read_member(read: Callable[[int, int], bytes], sizes: list[int]) -> _Member:
+    """Find and check the one expected member of the (split) zip, before a byte of it is unpacked.
+
+    ``read(position, count)`` reads from the segments laid end to end, ``sizes`` are their lengths. Offsets in a split
+    archive count from the start of the disk they name, so they are turned into positions in that sequence.
     """
     total = sum(sizes)
     prefix = [sum(sizes[:i]) for i in range(len(sizes) + 1)]
+    tail_len = min(total, 65_557)  # the end record is 22 bytes plus a comment of at most 65535: exactly this window
+    tail = read(total - tail_len, tail_len)
+    at = tail.rfind(b"PK\x05\x06")
+    if at < 0 or len(tail) - at < _EOCD.size:
+        raise _invalid("no end-of-central-directory record (a segment is missing or cut short)")
+    _, disk, cd_disk, n_here, n_total, cd_size, cd_off, _ = _EOCD.unpack_from(tail, at)
+    if _IN_ZIP64_16 in (disk, cd_disk, n_here, n_total) or _IN_ZIP64_32 in (cd_size, cd_off):
+        disk, cd_disk, n_total, cd_size, cd_off = _zip64_end(read, sizes, prefix, total - tail_len + at)
+    if disk != len(sizes) - 1:
+        raise RefreshRefusal(
+            "segment_count_mismatch",
+            f"The archive says it has {disk + 1} segments and {len(sizes)} are there: a part is missing or extra.",
+        )
+    if cd_disk > disk:
+        raise _invalid("the central directory starts on a disk after the last")
+    if n_total > MAX_ENTRIES:
+        raise RefreshRefusal("too_many_members", f"The archive lists {n_total} members; at most {MAX_ENTRIES} are accepted.")
+    if cd_size > MAX_CD_BYTES:
+        raise _invalid(f"the central directory claims {cd_size} bytes, which is too large (at most {MAX_CD_BYTES} are read)")
+    cd_start = prefix[cd_disk] + cd_off
+    # The bound and the length check below overlap on purpose: the bound keeps the read inside the file,
+    # the length check catches a file that changed; either alone gives the same refusal.
+    if cd_start + cd_size > total:
+        raise _invalid("the central directory lies outside the file")
+    directory = read(cd_start, cd_size)
+    if len(directory) != cd_size:
+        raise _invalid("the central directory is cut short")
+    entries = []
+    pos = 0
+    for _ in range(n_total):
+        if directory[pos:pos + 4] != b"PK\x01\x02" or pos + _CD.size > len(directory):
+            raise _invalid("a central directory entry is damaged")
+        (_, _, _, flags, method, _, _, crc, csize, usize, nlen, xlen, clen, disk_start, _, _, loc_off) = _CD.unpack_from(directory, pos)
+        raw = directory[pos + _CD.size:pos + _CD.size + nlen]
+        extra = directory[pos + _CD.size + nlen:pos + _CD.size + nlen + xlen]
+        if len(raw) != nlen or len(extra) != xlen:
+            raise _invalid("a member name or its extra field is cut short")
+        pos += _CD.size + nlen + xlen + clen
+        try:
+            name = raw.decode("utf-8" if flags & 0x800 else "cp437")
+        except UnicodeDecodeError:
+            raise RefreshRefusal("unsafe_member", "A member name is not readable text; refused.") from None
+        entries.append((name, flags, method, crc, csize, usize, disk_start, loc_off, extra))
+    for name, *_rest in entries:
+        if _unsafe_name(name):
+            raise RefreshRefusal("unsafe_member", f"The archive holds a member named {name!r} (a path, '..', a backslash or similar); refused, nothing extracted.")
+    for name, *_rest in entries:
+        if name != MEMBER_NAME:
+            raise RefreshRefusal("unexpected_member", f"The archive holds {name!r}; only {MEMBER_NAME!r} is expected; refused, nothing extracted.")
+    if len(entries) != 1:
+        raise RefreshRefusal("unexpected_member", f"The archive must hold exactly one member {MEMBER_NAME!r}; it lists {len(entries)}.")
+    name, flags, method, crc, csize, usize, disk_start, loc_off, extra = entries[0]
+    if flags & 0x1:
+        raise RefreshRefusal("archive_unsupported", "An encrypted member is not supported.")
+    if method not in (0, 8):
+        raise RefreshRefusal("archive_unsupported", f"Compression method {method} is not supported (stored and deflate only).")
+    wanted = [usize == _IN_ZIP64_32, csize == _IN_ZIP64_32, loc_off == _IN_ZIP64_32, disk_start == _IN_ZIP64_16]
+    if any(wanted):
+        wide = _zip64_values(extra, wanted)
+        usize, csize, loc_off, disk_start = (
+            fixed if value is None else value for value, fixed in zip(wide, (usize, csize, loc_off, disk_start), strict=True))
+    if usize > MAX_MEMBER_BYTES:
+        raise RefreshRefusal("member_too_large", f"The member declares {usize} bytes; at most {MAX_MEMBER_BYTES} are accepted.")
+    if method == 0 and csize != usize:
+        raise _invalid("a stored member whose sizes differ")
+    if disk_start >= len(sizes):
+        raise _invalid("a member starts on a disk that does not exist")
+    marker = read(0, 4) == _SPLIT_MARKER
+    base = prefix[disk_start] + loc_off
+    if base + _LOCAL.size > total:
+        raise _invalid("the member's local header lies outside the file")
+    start = None
+    for candidate in (base, base + 4) if marker and disk_start == 0 else (base,):
+        head = read(candidate, _LOCAL.size)
+        if len(head) != _LOCAL.size or head[:4] != b"PK\x03\x04":
+            continue
+        _, _, lflags, _, _, _, _, lcsize, lusize, lnlen, lxlen = _LOCAL.unpack(head)
+        rest = read(candidate + _LOCAL.size, lnlen + lxlen)
+        if len(rest) != lnlen + lxlen or rest[:lnlen] != MEMBER_NAME.encode("ascii"):
+            continue
+        if not lflags & 0x8:  # with that flag the sizes follow the data and the header need not hold them
+            lwanted = [lusize == _IN_ZIP64_32, lcsize == _IN_ZIP64_32, False, False]
+            if any(lwanted):
+                wide = _zip64_values(rest[lnlen:], lwanted)
+                lusize, lcsize = (fixed if value is None else value for value, fixed in zip(wide[:2], (lusize, lcsize), strict=True))
+            if (lusize, lcsize) != (usize, csize):
+                raise _invalid("the member's local header and the directory give different sizes")
+        start = candidate + _LOCAL.size + lnlen + lxlen
+        break
+    # The bound overlaps with _inflate's short-read refusal (same code); kept so no read starts past the end.
+    if start is None or start + csize > total:
+        raise _invalid("the member's local header or data is not where the directory says")
+    return _Member(method, csize, usize, crc, start)
+
+
+def _file_reader(fh: Any) -> Callable[[int, int], bytes]:
+    def read(position: int, count: int) -> bytes:
+        fh.seek(position)
+        return fh.read(count)
+
+    return read
+
+
+def extract_member(archive: Path, sizes: list[int], out_path: Path) -> int:
+    """Write the one expected member of the (split) zip in ``archive`` (its segments laid end to end, ``sizes`` their
+    lengths) to ``out_path``; returns its size. Refuses before the first byte when the disk has no room for it."""
     with archive.open("rb") as fh:
-        tail_len = min(total, 65_557)  # the end record is 22 bytes plus a comment of at most 65535: exactly this window
-        fh.seek(total - tail_len)
-        tail = fh.read(tail_len)
-        at = tail.rfind(b"PK\x05\x06")
-        if at < 0 or len(tail) - at < _EOCD.size:
-            raise _invalid("no end-of-central-directory record (a segment is missing or cut short)")
-        _, disk, cd_disk, _, n_total, cd_size, cd_off, _ = _EOCD.unpack_from(tail, at)
-        if n_total == 0xFFFF or cd_size == 0xFFFFFFFF or cd_off == 0xFFFFFFFF:
-            raise RefreshRefusal("archive_unsupported", "A zip64 archive is not supported.")
-        if disk != len(sizes) - 1:
-            raise RefreshRefusal(
-                "segment_count_mismatch",
-                f"The archive says it has {disk + 1} segments and {len(sizes)} were downloaded: a part is missing or extra.",
-            )
-        if cd_disk > disk:
-            raise _invalid("the central directory starts on a disk after the last")
-        if n_total > MAX_ENTRIES:
-            raise RefreshRefusal("too_many_members", f"The archive lists {n_total} members; at most {MAX_ENTRIES} are accepted.")
-        if cd_size > MAX_CD_BYTES:
-            raise _invalid(f"the central directory claims {cd_size} bytes, which is too large (at most {MAX_CD_BYTES} are read)")
-        cd_start = prefix[cd_disk] + cd_off
-        # The bound and the length check below overlap on purpose: the bound keeps the read inside the file,
-        # the length check catches a file that changed; either alone gives the same refusal.
-        if cd_start + cd_size > total:
-            raise _invalid("the central directory lies outside the file")
-        fh.seek(cd_start)
-        directory = fh.read(cd_size)
-        if len(directory) != cd_size:
-            raise _invalid("the central directory is cut short")
-        marker = False
-        fh.seek(0)
-        marker = fh.read(4) == _SPLIT_MARKER
-        entries = []
-        pos = 0
-        for _ in range(n_total):
-            if directory[pos:pos + 4] != b"PK\x01\x02" or pos + _CD.size > len(directory):
-                raise _invalid("a central directory entry is damaged")
-            (_, _, _, flags, method, _, _, crc, csize, usize, nlen, xlen, clen, disk_start, _, _, loc_off) = _CD.unpack_from(directory, pos)
-            raw = directory[pos + _CD.size:pos + _CD.size + nlen]
-            if len(raw) != nlen:
-                raise _invalid("a member name is cut short")
-            pos += _CD.size + nlen + xlen + clen
+        member = read_member(_file_reader(fh), sizes)
+        _check_space(out_path.parent, _room_for(member.size))
+        fh.seek(member.data_at)
+        return _inflate(fh, out_path, member.method, member.packed, member.size, member.crc)
+
+
+# ---------------------------------------------------------------- before the download
+
+def _room_for(member_size: int) -> int:
+    """The unpacked file and a quarter more for the search index (measured on the real file: 12.1 percent of it)."""
+    return member_size + member_size // 4
+
+
+def _free_bytes(folder: Path) -> int | None:
+    """Free bytes of the disk ``folder`` is or will be on; ``None`` when the system does not say."""
+    for place in (folder, *folder.parents):
+        if place.exists():
             try:
-                name = raw.decode("utf-8" if flags & 0x800 else "cp437")
-            except UnicodeDecodeError:
-                raise RefreshRefusal("unsafe_member", "A member name is not readable text; refused.") from None
-            entries.append((name, flags, method, crc, csize, usize, disk_start, loc_off))
-        for name, *_rest in entries:
-            if _unsafe_name(name):
-                raise RefreshRefusal("unsafe_member", f"The archive holds a member named {name!r} (a path, '..', a backslash or similar); refused, nothing extracted.")
-        for name, *_rest in entries:
-            if name != MEMBER_NAME:
-                raise RefreshRefusal("unexpected_member", f"The archive holds {name!r}; only {MEMBER_NAME!r} is expected; refused, nothing extracted.")
-        if len(entries) != 1:
-            raise RefreshRefusal("unexpected_member", f"The archive must hold exactly one member {MEMBER_NAME!r}; it lists {len(entries)}.")
-        name, flags, method, crc, csize, usize, disk_start, loc_off = entries[0]
-        if flags & 0x1:
-            raise RefreshRefusal("archive_unsupported", "An encrypted member is not supported.")
-        if method not in (0, 8):
-            raise RefreshRefusal("archive_unsupported", f"Compression method {method} is not supported (stored and deflate only).")
-        if csize == 0xFFFFFFFF or usize == 0xFFFFFFFF:
-            raise RefreshRefusal("archive_unsupported", "A zip64 member is not supported.")
-        if usize > MAX_MEMBER_BYTES:
-            raise RefreshRefusal("member_too_large", f"The member declares {usize} bytes; at most {MAX_MEMBER_BYTES} are accepted.")
-        if method == 0 and csize != usize:
-            raise _invalid("a stored member whose sizes differ")
-        if disk_start >= len(sizes):
-            raise _invalid("a member starts on a disk that does not exist")
-        base = prefix[disk_start] + loc_off
-        data_start = None
-        for candidate in (base, base + 4) if marker and disk_start == 0 else (base,):
-            fh.seek(candidate)
-            head = fh.read(_LOCAL.size)
-            if len(head) != _LOCAL.size or head[:4] != b"PK\x03\x04":
-                continue
-            lnlen, lxlen = _LOCAL.unpack(head)[-2:]
-            if fh.read(lnlen) != MEMBER_NAME.encode("ascii"):
-                continue
-            data_start = candidate + _LOCAL.size + lnlen + lxlen
-            break
-        # The bound overlaps with _inflate's short-read refusal (same code); kept so no read starts past the end.
-        if data_start is None or data_start + csize > total:
-            raise _invalid("the member's local header or data is not where the directory says")
-        fh.seek(data_start)
-        return _inflate(fh, out_path, method, csize, usize, crc)
+                return shutil.disk_usage(place).free
+            except OSError:
+                return None
+    return None
+
+
+def _check_space(folder: Path, needed: int) -> None:
+    free = _free_bytes(folder)
+    if free is not None and free < needed:
+        raise RefreshRefusal("disk_space", f"{needed} bytes are needed on the disk of {str(folder)!r} and {free} are free.",
+                             needed_bytes=needed, free_bytes=free)
+
+
+def _first_pages(read: Callable[[int, int], bytes], member: _Member) -> bytes:
+    packed = read(member.data_at, min(member.packed, PROBE_PACKED_BYTES))
+    if member.method == 0:
+        return packed
+    try:
+        return zlib.decompressobj(-15).decompress(packed, PROBE_INFLATED_BYTES)
+    except zlib.error as exc:
+        raise _invalid(f"the deflate stream is damaged ({exc})") from None
+
+
+def _layout_of_first_pages(data: bytes) -> str:
+    """The table layout of a database of which only the first pages are at hand, read in memory."""
+    if data[:16] != b"SQLite format 3\x00" or len(data) < 512:
+        raise RefreshRefusal("index_unreadable", "The published file does not start as a SQLite database.")
+    page = int.from_bytes(data[16:18], "big")
+    page = 65536 if page == 1 else page
+    if page < 512 or page & (page - 1) or len(data) < page:
+        raise RefreshRefusal("index_unreadable", f"The published file names the page size {page}, which SQLite does not have.")
+    cut = bytearray(data[:len(data) - len(data) % page])
+    cut[18:20] = b"\x01\x01"  # not in WAL mode: a database in memory has no log beside it
+    cut[28:32] = (len(cut) // page).to_bytes(4, "big")  # the header's page count: SQLite refuses a file that is shorter
+    conn = sqlite3.connect(":memory:")
+    try:
+        if not hasattr(conn, "deserialize"):
+            raise _NotReadable("this Python's SQLite cannot open a database in memory")
+        conn.deserialize(bytes(cut))
+        return parts_index.detect_layout(conn, "The published file").name
+    except parts_index.IndexRefusal as exc:
+        raise RefreshRefusal(exc.code, exc.message, **exc.extra) from None
+    except sqlite3.Error as exc:
+        raise _NotReadable(f"the table definitions are not in the first {len(cut)} bytes ({exc})") from None
+    finally:
+        conn.close()
+
+
+@dataclass
+class _Preflight:
+    """What is known before the download. ``refusal``: a real run would refuse, and why. ``unknown``: what could not
+    be checked; it is never a pass."""
+
+    segments: list[dict]
+    member: _Member | None = None
+    layout: str | None = None
+    needed: int | None = None
+    free: int | None = None
+    refusal: RefreshRefusal | None = None
+    unknown: str | None = None
+
+
+def _preflight(opener: Any, target: Path) -> _Preflight:
+    """HEAD every segment, then read the archive's directory and the first pages of the database by range requests.
+    Raises only when the segments themselves cannot be probed."""
+    check = _Preflight(probe_segments(opener))
+    sizes = [s["size_bytes"] for s in check.segments]
+    if any(size is None for size in sizes):
+        check.unknown = "the site does not announce the size of every segment"
+        return check
+    if 0 in sizes:
+        check.refusal = RefreshRefusal("truncated_download", f"{check.segments[sizes.index(0)]['url']} is empty.")
+        return check
+    if sum(sizes) > MAX_DOWNLOAD_BYTES:
+        check.refusal = RefreshRefusal("download_too_large", f"The announced download is {sum(sizes)} bytes, over the {MAX_DOWNLOAD_BYTES} byte cap.")
+        return check
+    check.free = _free_bytes(target)
+    read = _range_reader(opener, check.segments)
+    try:
+        check.member = read_member(read, sizes)
+        check.needed = sum(sizes) + _room_for(check.member.size)
+        _check_space(target, check.needed)
+        check.layout = _layout_of_first_pages(_first_pages(read, check.member))
+        if check.free is None:
+            check.unknown = "the system does not say how much disk space is free"
+    except _NotReadable as exc:
+        check.unknown = str(exc)
+    except RefreshRefusal as exc:
+        check.refusal = exc
+    if check.member is None and check.refusal is None:
+        check.needed = sum(sizes)  # the unpacked size is unknown: at least the download has to fit
+        try:
+            _check_space(target, check.needed)
+        except RefreshRefusal as exc:
+            check.refusal = exc
+    return check
 
 
 def _inflate(fh: Any, out_path: Path, method: int, csize: int, usize: int, crc: int) -> int:
@@ -458,12 +695,47 @@ def _inflate(fh: Any, out_path: Path, method: int, csize: int, usize: int, crc: 
 
 # ---------------------------------------------------------------- the index
 
+def _add_search_index(path: Path) -> bool:
+    """Add the search index to our own copy of a source-db-v2 file (the published one has none, and a search would read
+    millions of rows). The older layout brings its own. A file no layout fits is left to ``_validate`` to refuse."""
+    try:
+        conn = sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True, isolation_level=None)
+    except sqlite3.Error as exc:
+        raise RefreshRefusal("index_unreadable", f"The downloaded file could not be opened: {exc}") from None
+    try:
+        if parts_index.detect_layout(conn, TARGET_NAME).name != parts_index.V2_FORMAT:
+            return False
+        conn.execute("PRAGMA journal_mode = OFF")  # a failure throws the whole copy away
+        # SQLite would sort in the system's temp folder, a disk that may be small and is not checked. In memory it took
+        # 0.8 GB for the 6.5 million parts of 2026-12-22.
+        conn.execute("PRAGMA temp_store = MEMORY")
+        conn.execute("PRAGMA cache_size = -64000")
+        conn.execute(SEARCH_INDEX)
+        return True
+    except parts_index.IndexRefusal:
+        return False
+    except MemoryError:
+        raise RefreshRefusal("search_index_failed", "There is too little memory to build the search index of the new file (it needs about 1 GB).") from None
+    except sqlite3.OperationalError as exc:
+        raise RefreshRefusal("search_index_failed", f"The search index could not be added to the new file (is the disk full?): {exc}") from None
+    except sqlite3.Error as exc:
+        raise RefreshRefusal("index_unreadable", f"The downloaded file could not be read: {exc}") from None
+    finally:
+        conn.close()
+
+
+def _info(conn: Any, layout: Any, path: Path) -> dict:
+    """The reader's own index block for ``path``, without the path (the temporary copy's would only confuse)."""
+    info = parts_index.index_info(parts_index.summarise(conn, layout), layout, path)
+    del info["path"]
+    info["file"] = TARGET_NAME
+    return info
+
+
 def _validate(path: Path) -> dict:
     """The extracted file must open as the reader needs it and hold parts; returns its index info."""
-    import sqlite3
-
     try:
-        conn, _columns = parts_index.open_index(str(path))
+        conn, layout = parts_index.open_index(str(path))
     except parts_index.IndexRefusal as exc:
         raise RefreshRefusal(exc.code, f"The downloaded file is not a usable parts index: {exc.message}", **exc.extra) from None
     try:
@@ -471,7 +743,7 @@ def _validate(path: Path) -> dict:
             verdict = conn.execute("PRAGMA quick_check(1)").fetchone()
             if verdict is None or verdict[0] != "ok":
                 raise RefreshRefusal("index_unreadable", f"The downloaded file fails SQLite's integrity check: {verdict[0] if verdict else 'no answer'}.")
-            info = parts_index.index_info(conn, TARGET_NAME)
+            info = _info(conn, layout, path)
         except sqlite3.Error as exc:
             raise RefreshRefusal("index_unreadable", f"The downloaded file could not be read: {exc}") from None
     finally:
@@ -484,14 +756,12 @@ def _validate(path: Path) -> dict:
 def _existing_info(target: Path) -> dict | None:
     if not target.is_file():
         return None
-    import sqlite3
-
     try:
-        conn, _ = parts_index.open_index(str(target))
+        conn, layout = parts_index.open_index(str(target))
     except (parts_index.IndexRefusal, sqlite3.Error) as exc:
         return {"file": str(target), "readable": False, "note": f"The existing file is not a readable index: {exc}"}
     try:
-        info = parts_index.index_info(conn, TARGET_NAME)
+        info = _info(conn, layout, target)
     except sqlite3.Error as exc:
         return {"file": str(target), "readable": False, "note": f"The existing file could not be read: {exc}"}
     finally:
@@ -525,8 +795,17 @@ def _licence_note() -> str:
 
 # ---------------------------------------------------------------- the two entry points
 
+def _size_note(check: _Preflight | None) -> str:
+    if check is None or check.member is None:
+        return "The jlcparts cache is large: hundreds of MB to download and several GB unpacked. Check free disk space."
+    total = sum(s["size_bytes"] for s in check.segments)
+    return (f"The download is {total / 1e6:.0f} MB and unpacks to {check.member.size / 1e9:.2f} GB; during the refresh about "
+            f"{(check.needed or 0) / 1e9:.1f} GB of free disk are needed. The sizes change with every build.")
+
+
 def plan(target_dir: str | None, *, opener: Any = None) -> dict:
-    """Dry run: where it would write and what it would download. Writes nothing, not even the directory."""
+    """Dry run: where it would write, what it would download and whether a real run would refuse it. Writes nothing, not
+    even the directory."""
     target = _check_target(target_dir)
     out_path = target / TARGET_NAME
     result: dict[str, Any] = {
@@ -537,11 +816,11 @@ def plan(target_dir: str | None, *, opener: Any = None) -> dict:
             "max_download_bytes": MAX_DOWNLOAD_BYTES, "max_extracted_bytes": MAX_MEMBER_BYTES,
             "timeout_seconds_per_socket_operation": TIMEOUT_S, "deadline_seconds": DEADLINE_S,
         },
-        "notes": [DOCUMENTED_SIZE_NOTE, _licence_note()],
+        "notes": [_size_note(None), _licence_note()],
         "next_step": "Call again with dry_run=false to download, check and replace the index.",
     }
     try:
-        segments = probe_segments(opener if opener is not None else build_opener())
+        check = _preflight(opener if opener is not None else build_opener(), target)
     except RefreshRefusal as exc:
         result["download"] = {"urls": segment_urls(1), "sizes_known": False,
                               "probe_failed": {"reason": exc.code, "message": exc.message},
@@ -550,18 +829,29 @@ def plan(target_dir: str | None, *, opener: Any = None) -> dict:
                       message=f"A real run would fail now: {exc.message}")
         result.pop("next_step", None)
         return result
-    sizes = [s["size_bytes"] for s in segments]
+    sizes = [s["size_bytes"] for s in check.segments]
     known = all(s is not None for s in sizes)
+    result["notes"][0] = _size_note(check)
     result["download"] = {
-        "urls": [s["url"] for s in segments], "sizes_bytes": sizes, "sizes_known": known,
+        "urls": [s["url"] for s in check.segments], "sizes_bytes": sizes, "sizes_known": known,
         "total_bytes": sum(sizes) if known else None, "size_source": "HEAD Content-Length",
     }
-    if known and sum(sizes) > MAX_DOWNLOAD_BYTES:
-        result["ok"] = False
-        result["status"] = "refused"
-        result["reason"] = "download_too_large"
+    result["archive"] = {"unpacked_bytes": check.member.size if check.member else None, "layout": check.layout,
+                         "source": "range requests: the archive's directory and the first pages of the database"}
+    result["disk"] = {"needed_bytes": check.needed, "free_bytes": check.free}
+    if check.refusal is not None:
+        result.update(ok=False, status="refused", would_fail=True, reason=check.refusal.code,
+                      message=f"A real run would refuse this: {check.refusal.message}")
         result.pop("next_step", None)
-        result["message"] = f"The announced download is {sum(sizes)} bytes, over the {MAX_DOWNLOAD_BYTES} byte cap."
+    elif check.unknown is not None:
+        result.update(ok=False, status="check_incomplete", would_fail=None, reason="not_checked",
+                      message=f"Not everything could be checked before the download: {check.unknown}.",
+                      next_step="Tell the user what could not be checked. A real run (dry_run=false) checks it after the "
+                                "download and may refuse then; start it only if the user wants that.")
+    else:
+        result["would_fail"] = False
+        result["notes"].append("Checked before the download: sizes, number of segments, zip format, table layout and free disk. "
+                               "Only a real run can check the data itself (CRC-32, SQLite's integrity check, that it holds parts).")
     return result
 
 
@@ -575,16 +865,32 @@ def refresh(target_dir: str | None, *, opener: Any = None) -> dict:
     work: Path | None = None
     try:
         try:
+            source = opener if opener is not None else build_opener()
+            unchecked = None
+            try:
+                check = _preflight(source, target)
+            except RefreshRefusal as exc:
+                if exc.code in _PROBE_IS_FINAL:
+                    exc.extra["downloaded_bytes"] = 0
+                    raise
+                unchecked = exc.message  # a passing error: the download below meets the same error or gets past it
+            else:
+                unchecked = check.unknown
+                if check.refusal is not None:
+                    check.refusal.extra["downloaded_bytes"] = 0
+                    raise check.refusal
             target.mkdir(parents=True, exist_ok=True)
             _sweep_stale_temps(target)
             work = Path(tempfile.mkdtemp(prefix=TEMP_PREFIX, dir=target))
             (work / TEMP_MARKER).touch()
             archive = work / "download.part"
-            sizes = _download_all(opener if opener is not None else build_opener(), archive)
+            sizes = _download_all(source, archive)
             extracted = work / "extracted.sqlite3"
             member_bytes = extract_member(archive, sizes, extracted)
             archive.unlink()
+            indexed = _add_search_index(extracted)
             info = _validate(extracted)
+            index_bytes = extracted.stat().st_size
             try:
                 os.replace(extracted, out_path)
             except OSError as exc:
@@ -598,16 +904,32 @@ def refresh(target_dir: str | None, *, opener: Any = None) -> dict:
         _LOCK.release()
         if work is not None:
             shutil.rmtree(work, ignore_errors=True)
-    return {
+    result = {
         "ok": True, "status": "refreshed", "dry_run": False, "written": True,
         "target_path": str(out_path), "replaced_previous_index": old_kept is not None,
-        "downloaded_bytes": sum(sizes), "segments": len(sizes), "index_bytes": member_bytes,
-        "index": info,
-        "set_env": {parts_index.ENV_VAR: str(out_path)},
-        "message": (f"The index is at {out_path} (index_date {info['index_date']}, {info['part_count']} parts). "
-                    f"{parts_index.ENV_VAR} is not changed by this tool: set it to that path, or pass index_path to "
-                    "list_part_filters and filter_parts."),
+        "downloaded_bytes": sum(sizes), "segments": len(sizes), "unpacked_bytes": member_bytes,
+        "index_bytes": index_bytes, "search_index_added": indexed, "index": info,
         "notes": [_licence_note()],
+    }
+    if unchecked is not None:
+        result["notes"].append(f"Not checked before the download, only after it: {unchecked}.")
+    result.update(_how_it_is_read(out_path, info))
+    return result
+
+
+def _how_it_is_read(out_path: Path, info: dict) -> dict:
+    """Whether list_part_filters and filter_parts read the new file as things are, and what to set when they do not."""
+    done = f"The index is at {out_path} (index_date {info['index_date']}, {info['part_count']} parts)."
+    try:
+        read = parts_index.resolve_index_path(None).resolve() == out_path.resolve()
+    except parts_index.IndexRefusal:
+        read = False
+    if read:
+        return {"read_without_setting": True, "message": f"{done} list_part_filters and filter_parts read it now; nothing has to be set."}
+    return {
+        "read_without_setting": False, "set_env": {parts_index.ENV_VAR: str(out_path)},
+        "message": (f"{done} list_part_filters and filter_parts do not read it yet: this tool does not change "
+                    f"{parts_index.ENV_VAR}; set it to that path, or pass index_path."),
     }
 
 
@@ -618,11 +940,12 @@ def run(target_dir: str | None = None, dry_run: bool = True, *, opener: Any = No
             return plan(target_dir, opener=opener)
         return refresh(target_dir, opener=opener)
     except RefreshRefusal as exc:
-        out = {"ok": False, "status": "refused" if exc.code in _REFUSED_BEFORE_DOWNLOAD else "failed",
+        out = {"ok": False, "status": "refused" if exc.code in _REFUSED_BEFORE_DOWNLOAD or exc.extra.get("downloaded_bytes") == 0 else "failed",
                "reason": exc.code, "message": exc.message, **exc.extra}
         if exc.extra.get("old_index_kept"):
             out["message"] += f" The previous index at {exc.extra['old_index_kept']} was not changed."
         return out
 
 
+_PROBE_IS_FINAL = frozenset({"too_many_segments", "archive_missing", "url_refused"})  # the download would end the same way
 _REFUSED_BEFORE_DOWNLOAD = frozenset({"target_refused", "url_refused", "refresh_in_progress"})

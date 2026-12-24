@@ -113,6 +113,9 @@ def build_server() -> MCPServer:
         project does not provably set (title block, date, expression), or a .kicad_dru pin too old to hold its raw text (pin again).
         INCOMPLETE as well: component class assignments, tuning profiles or the design settings version of the .kicad_pro changed
         since pinning, or a baseline too old to hold them where they can matter (the reason names the setting; pin again).
+        INCOMPLETE too, also when it was so at the pin: a .kicad_pro value of a wrong JSON type, or one KiCad does not apply as
+        written (a net class defined twice, a value out of range, an unusable class name); the reason names the value, also beside a FAIL.
+        Not judged: keys KiCad no longer uses, such as allow_microvias, allow_blind_buried_vias and min_via_drill: a PASS does not show that they hold.
         A copper check (open nets, shorts, clearances, holes, widths, mask bridges and the like) below severity error in the
         project or in a .kicad_dru rule is INCOMPLETE and named, also when it was so at the pin; its findings count as errors
         whatever their severity. With custom rules, or a clearance near zero, one more run looks for shorts

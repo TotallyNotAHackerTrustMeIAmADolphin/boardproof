@@ -216,6 +216,10 @@ def test_a_pad_whose_layers_cannot_be_resolved_makes_it_incomplete(tmp_path: Pat
     pad.remove(pad.find("layers"))
     pad.append(parse_string('(layers "F.Cu" "In5.Cu")'))
     write_layer.save(root, pcb)
+    assert find(pcb)["status"] == "listed"  # KiCad has a plated pad on every copper layer whatever its layers say (issue 617)
+    assert pad.children[1].value == "thru_hole"
+    pad.children[1].value = "smd"
+    write_layer.save(root, pcb)
     report = find(pcb)
     assert report["status"] == "incomplete" and any("In5.Cu" in u for u in report["unreadable"]), report
 

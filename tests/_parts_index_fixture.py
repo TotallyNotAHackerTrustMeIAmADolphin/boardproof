@@ -115,12 +115,12 @@ def _rows() -> list[tuple]:
     rows.append((4006, 4, "LISTEXTRA-1", "SOT-23", 4, 0, 0, 60, _price((1, 0.6)), "[]", "Schottky Diode with list extra"))
     rows.append((4007, 4, "NOPRICE-1", "SOT-23", 4, 0, 0, 70, "[]", _attrs(Reverse_Voltage="60V", Forward_Current="2A"),
                  "Schottky Diode without price"))
-    rows.append((1013, 1, "OVERRIDE-1", "0603", 1, 0, 0, 10, _price((1, 0.01)), _attrs(Resistance="-", Tolerance="±2%"),
+    rows.append((1013, 1, "OVERRIDE-1", "0603", 1, 0, 0, 10, _price((1, 0.01)), _attrs(Resistance="-", Tolerance="±2%", Power_Watts="1W"),
                  "resistor with an LCSC dash and a JLCPCB value"))
     return rows
 
 
-JLC_OVERRIDES = {1013: {"attributes": {"Resistance": "33k" + "Ω", "Tolerance": "-"}}}
+JLC_OVERRIDES = {1013: {"attributes": {"Resistance": "33k" + "Ω", "Tolerance": "-", "Power Watts": "2W"}}}
 
 
 def build_fixture(path: Path, *, newest: int = NEWEST, with_optional_columns: bool = True) -> Path:
@@ -160,3 +160,92 @@ def ignore_ancestors_of(monkeypatch, tmp_path: Path) -> None:
         return iter(()) if self in above else real(self)
 
     monkeypatch.setattr(Path, "iterdir", iterdir)
+
+
+# ---------------------------------------------------------------- the second layout (issue 633): source-db-v2
+# The statements and the value forms are those of jlcparts/sourceDb.py (read at commit 7ef2c97): createSchema,
+# _priceRangesToCsv, _normalizeLibraryType, _lcscSourceFromExtra and _jsonDumps.
+
+SCHEMA_V2 = """
+CREATE TABLE meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
+CREATE TABLE jlc_components (
+    lcsc INTEGER PRIMARY KEY NOT NULL, fetched_at INTEGER NOT NULL, present INTEGER NOT NULL,
+    sync_seen INTEGER NOT NULL DEFAULT 0, category TEXT NOT NULL, subcategory TEXT NOT NULL, mfr TEXT NOT NULL,
+    package TEXT NOT NULL, joints INTEGER NOT NULL, manufacturer TEXT NOT NULL, library_type TEXT NOT NULL,
+    preferred INTEGER NOT NULL, last_on_stock INTEGER NOT NULL, description TEXT NOT NULL, datasheet TEXT NOT NULL,
+    stock INTEGER NOT NULL, price TEXT NOT NULL, attributes TEXT NOT NULL, rohs INTEGER, eccn TEXT NOT NULL,
+    assembly INTEGER, assembly_process TEXT, assembly_mode TEXT, website_component_id TEXT, attrition TEXT NOT NULL
+);
+CREATE TABLE lcsc_components (
+    lcsc INTEGER PRIMARY KEY NOT NULL, fetched_at INTEGER NOT NULL, manufacturer TEXT NOT NULL,
+    attributes TEXT NOT NULL, image TEXT, url_slug TEXT
+);
+INSERT INTO meta VALUES ('format', 'source-db-v2');
+"""
+
+JLC_COLUMNS = ("lcsc", "fetched_at", "present", "sync_seen", "category", "subcategory", "mfr", "package", "joints",
+               "manufacturer", "library_type", "preferred", "last_on_stock", "description", "datasheet", "stock",
+               "price", "attributes", "rohs", "eccn", "assembly", "assembly_process", "assembly_mode",
+               "website_component_id", "attrition")
+
+
+def _price_text(price_json: str) -> str:
+    return ",".join(f"{t['qFrom']}-{'' if t['qTo'] is None else t['qTo']}:{t['price']}" for t in json.loads(price_json))
+
+
+def _compact(value) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+
+
+def jlc_row(lcsc: int, **over) -> dict:
+    """One jlc_components row with plausible values; ``over`` replaces columns."""
+    row = dict(lcsc=lcsc, fetched_at=NEWEST, present=1, sync_seen=1, category="Diodes", subcategory="Schottky Diodes",
+               mfr=f"PART-{lcsc}", package="SOT-23", joints=3, manufacturer="Nexperia", library_type="expand", preferred=0,
+               last_on_stock=NEWEST, description="Schottky Diode", datasheet="", stock=10, price="1-:0.5", attributes="{}",
+               rohs=1, eccn="EAR99", assembly=0, assembly_process="SMT", assembly_mode="smtWeld",
+               website_component_id="1", attrition="{}")
+    row.update(over)
+    return row
+
+
+def insert_jlc(conn: sqlite3.Connection, *rows: dict) -> None:
+    conn.executemany(f"INSERT INTO jlc_components ({', '.join(JLC_COLUMNS)}) VALUES ({', '.join('?' * len(JLC_COLUMNS))})",
+                     [[row[c] for c in JLC_COLUMNS] for row in rows])
+
+
+def build_fixture_v2(path: Path, *, newest: int = NEWEST, extra_rows: tuple = (), sql: str = "") -> Path:
+    """The parts of ``build_fixture`` in the source-db-v2 layout. The LCSC-side attributes go to lcsc_components,
+    the JLCPCB-side ones to jlc_components, as the project's own migration places them."""
+    conn = sqlite3.connect(path)
+    try:
+        conn.executescript(SCHEMA_V2)
+        for k, (lcsc, cat, mfr, pkg, mid, basic, pref, stock, price, extra, desc) in enumerate(_rows()):
+            stamp = newest if k == 0 else newest - 86400 * (k % 5)
+            category, subcategory = CATEGORIES[cat]
+            blob = json.loads(extra)
+            lcsc_attrs = blob.get("attributes", {}) if isinstance(blob, dict) else {}
+            insert_jlc(conn, jlc_row(
+                lcsc, fetched_at=stamp, category=category, subcategory=subcategory, mfr=mfr, package=pkg, joints=2,
+                manufacturer=MANUFACTURERS[mid] if lcsc % 2 else "", library_type="base" if basic else "expand",
+                preferred=pref, description=desc, datasheet=f"https://example.invalid/ds/{lcsc}.pdf", stock=stock,
+                price=_price_text(price), attributes=_compact(JLC_OVERRIDES.get(lcsc, {}).get("attributes", {}))))
+            conn.execute("INSERT INTO lcsc_components VALUES (?, ?, ?, ?, NULL, NULL)",
+                         (lcsc, stamp, MANUFACTURERS[mid], _compact(lcsc_attrs)))
+        insert_jlc(conn, *extra_rows)
+        if sql:
+            conn.executescript(sql)
+        conn.commit()
+    finally:
+        conn.close()
+    return path
+
+
+def use_default_place(monkeypatch, tmp_path: Path) -> Path:
+    """Point the default place of the index below ``tmp_path`` on every platform and unset the variable, so that no test
+    reads (or misses) an index the developer has installed. Returns the index file's path; nothing is created."""
+    from boardproof.sourcing import parts_index
+
+    monkeypatch.delenv(parts_index.ENV_VAR, raising=False)
+    place = tmp_path / "user-data" / "boardproof" / "parts-index"
+    monkeypatch.setattr(parts_index, "default_target_dir", lambda: place)
+    return place / parts_index.INDEX_NAME

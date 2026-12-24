@@ -77,6 +77,47 @@ def _is_inner(layer: str) -> bool:
     return layer.startswith("In") and layer.endswith(".Cu") and layer[2:-3].isdigit() and int(layer[2:-3]) > 0
 
 
+_COPPER_NAMES = ("F.Cu", "B.Cu", "*.Cu", "F&B.Cu", "*In.Cu")
+
+
+def pad_on_layer(kind: str, names: tuple[str, ...], layer: str) -> bool | None:
+    """Whether KiCad puts a pad of type ``kind`` with ``(layers <names>)`` on ``layer``, a copper layer the board has: a
+    plated ``thru_hole`` pad whatever its layers say, any other only where a name says so (measured with ``pcbnew`` 10.0.9,
+    issue 617). ``In<n>.Cu`` that the board lacks and a user layer name without .Cu put it nowhere. None (not known) when only
+    another name that ends in .Cu could: KiCad reads the old ``Inner<n>.Cu`` as an inner layer (Inner14.Cu is In1.Cu). A
+    padstack and removed rings do not matter."""
+    if (kind == "thru_hole" or layer in names or "*.Cu" in names
+            or ("F&B.Cu" in names and layer in ("F.Cu", "B.Cu")) or ("*In.Cu" in names and _is_inner(layer))):
+        return True
+    return None if any(n.endswith(".Cu") and n not in _COPPER_NAMES and not _is_inner(n) for n in names) else False
+
+
+def node_copper_layers(pad: Any, copper: list[str]) -> set[str]:
+    """The layers of ``copper`` (the board's) a raw ``(pad ...)`` node is on (``pad_on_layer``). Raises for a pad that is not
+    plated and states no layers or one with a copper name that is not proven, and for layers stated twice."""
+    kind, layers = _pad_kind(pad), _one(pad, "layers")
+    if layers is None and kind != "thru_hole":
+        raise RawGeometryError("a pad without (layers ...): its copper layers are not known")
+    names = tuple(str(v) for v in layers.values) if layers is not None else ()
+    on = {name: pad_on_layer(kind, names, name) for name in copper}
+    if None in on.values():
+        raise RawGeometryError(f"a pad on {list(names)}: its copper layers are not known")
+    return {name for name in copper if on[name]}
+
+
+def is_on_copper(pad: Any) -> bool:
+    """Whether a raw ``(pad ...)`` node is on any copper layer, on the board or not, as KiCad's ``PAD::IsOnCopperLayer`` says
+    from its layers (measured, issue 617): plated, without ``(layers ...)``, or with a name that ends in .Cu. A name that ends
+    so and is none of KiCad's (``Foo.Cu``, a user layer name) counts too, although KiCad says no."""
+    layers = _children(pad, "layers")
+    return _pad_kind(pad) == "thru_hole" or not layers or any(str(v).endswith(".Cu") for v in layers[0].values)
+
+
+def _pad_kind(pad: Any) -> str:
+    atoms = [str(c.value) for c in pad.children if c.is_atom]
+    return atoms[1] if len(atoms) > 1 else ""
+
+
 @dataclass(frozen=True)
 class PadGeometry:
     number: str  # "" for an unnumbered pad (a mounting hole, an NPTH)
@@ -111,6 +152,7 @@ class PadGeometry:
     # carries_copper decides from the front copper only, while KiCad's PAD::FlashLayer decides per layer. Kept on
     # purpose: measured in the issue 425 review, an NPTH 2 mm pad on a 2 mm drill with a 4 mm B.Cu padstack circle at
     # the board edge gets no report from KiCad 10 DRC and none from copper_edge. Do not "fix" this into a divergence.
+    layers_stated: bool = True  # False: no (layers ...) token, so where a pad that is not plated has copper is not known
     carries_copper: bool = True  # False only for an np_thru_hole pad KiCad flashes nowhere (npth_ring)
 
     def copper_on(self, layer: str) -> PadCopper:
@@ -118,8 +160,8 @@ class PadGeometry:
         "In<n>.Cu", "B.Cu"), resolved as KiCad does by ``stack_mode``.
 
         Raises ``RawGeometryError`` naming the pad where the file does not put copper there,
-        or does not say: a layer that is not copper or not on the board; a layer outside the
-        pad's ``(layers ...)`` (wildcards ``*.Cu`` and ``F&B.Cu`` resolved against the board's
+        or does not say: a layer that is not copper or not on the board; for a pad that is not a plated
+        ``thru_hole`` one (KiCad puts that on every copper layer) a layer outside its ``(layers ...)`` (wildcards ``*.Cu`` and ``F&B.Cu`` resolved against the board's
         table; only canonical names count: a board user layer name there is KiCad's Rescue
         layer, not copper, and it and any other token naming copper refuse every layer); an
         ``np_thru_hole`` pad KiCad flashes nowhere (``npth_ring``) or one with a padstack; a ``remove_unused_layers`` pad on a
@@ -162,26 +204,33 @@ class PadGeometry:
         raise RawGeometryError(f"{what}: its {self.stack_mode} padstack holds no {key!r} entry")
 
     def _on_copper(self, what: str) -> set[str]:
-        """The board copper layers the pad's ``(layers ...)`` puts it on."""
+        """The board copper layers the pad is on (``pad_on_layer``). Raises where the file does not say: a pad with copper on
+        a board without a layer table, and for a pad that is not plated no ``(layers ...)`` or a name that is not resolved."""
         board = self.board_copper or ()
         names = {name for name, _ in board}
+        if self.kind != "thru_hole" and not self.layers_stated:
+            raise RawGeometryError(f"{what} has no (layers ...): its copper layers are not known")
+        if not names and (self.kind == "thru_hole" or any(token.endswith(".Cu") for token in self.layers)):
+            raise RawGeometryError(f"{what}: the board has no (layers ...) table with copper, so its copper layers are unknown")
+        if self.kind == "thru_hole":
+            return names
         users = {user for _, user in board if user}
-        on: set[str] = set()
         for token in self.layers:
-            if token == "*.Cu":
-                on |= names
-            elif token == "F&B.Cu":
-                on |= names & {"F.Cu", "B.Cu"}
-            elif token in names:
-                on.add(token)
-            elif token in users:  # KiCad 10.0.7: not that copper layer (delta review 2)
+            if token in ("*.Cu", "F&B.Cu") or token in names:
+                continue
+            if token in users:  # KiCad 10.0.7: not that copper layer (delta review 2)
                 raise RawGeometryError(
                     f"{what}: pad layer {token!r} is a board user layer name; KiCad reads a user layer "
                     "name in a pad's layers as the Rescue layer, not as copper")
-            elif token.endswith(".Cu"):  # "*In.Cu", a legacy "Inner1.Cu", a layer the board lacks
+            if token.endswith(".Cu"):  # "*In.Cu", a legacy "Inner1.Cu", a layer the board lacks
                 raise RawGeometryError(
                     f"{what}: pad layer {token!r} is not resolved against the board's copper {sorted(names)}")
-        return on
+        return {name for name in names if pad_on_layer(self.kind, self.layers, name)}
+
+    def may_be_on(self, layer: str) -> bool:
+        """Whether the pad is on ``layer``, a copper layer of the board, or the file does not say. For a reader that must not
+        miss copper: False only where KiCad has none."""
+        return not self.layers_stated or pad_on_layer(self.kind, self.layers, layer) is not False
 
 
 @dataclass(frozen=True)
@@ -648,6 +697,7 @@ def _pad(pad: Any, fp_at: Point, fp_angle: float, owner: str,
         stack_mode=mode,
         copper=(front, *stack),
         layers=_strings(pad, "layers"),
+        layers_stated=bool(_children(pad, "layers")),
         board_copper=board_copper,
         remove_unused_layers=_yes_no(pad, "remove_unused_layers", what),
         keep_end_layers=_yes_no(pad, "keep_end_layers", what),
@@ -701,7 +751,7 @@ def _drill_offset(pad: Any, what: str) -> Point:
 def pad_covers(pad: PadGeometry, layer: str, point: Point) -> bool | None:
     """Whether ``point`` (page frame) on copper ``layer`` lies on the pad's copper, edge included.
 
-    False when the pad's ``(layers ...)`` does not put it on ``layer`` or the point is outside even the circle that
+    False when the pad is not on ``layer`` (``pad_on_layer``) or the point is outside even the circle that
     holds the pad's copper on every layer (``pad_reach``); True or False from the exact outline of a circle, oval, rect
     or roundrect (``pad_outline``) at the layer's own offset. None (not proven) for any other shape (custom, trapezoid,
     chamfered), a padstack roundrect, copper that is not measured, and every case ``copper_on`` refuses (an np_thru_hole

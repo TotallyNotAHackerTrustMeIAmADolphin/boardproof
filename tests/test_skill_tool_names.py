@@ -30,6 +30,7 @@ _NOT_TOOLS = {
     "pin_numbering": "result field of the datasheet reader",
     "pin_pad_acknowledgement_required": "result field of the sourcing propose",
     "set_env": "result field of refresh_parts_index",
+    "check_incomplete": "status of refresh_parts_index",
 }
 _SNAKE = re.compile(r"`([a-z0-9]+)_([a-z0-9_]+)(?:\([^`]*\))?`")  # `name` or `name(...)`
 

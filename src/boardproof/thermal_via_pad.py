@@ -222,7 +222,9 @@ def _target(root: Any, name: str) -> tuple[Any, raw_geometry.PadGeometry]:
 
 
 def _aperture_only(node: Any) -> bool:
-    layers = set(raw_geometry._strings(node, "layers")) if not node.is_atom and node.name == "pad" else set()
+    if node.is_atom or node.name != "pad" or str(node.children[1].value) in ("thru_hole", "np_thru_hole"):
+        return False  # a hole is no window: KiCad gives a plated one copper on every layer, whatever its layers say
+    layers = set(raw_geometry._strings(node, "layers"))
     return bool(layers) and layers <= _APERTURES
 
 

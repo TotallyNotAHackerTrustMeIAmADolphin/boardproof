@@ -36,12 +36,13 @@ from typing import Any
 from boardproof import silk_minimums, write_layer
 from boardproof.manufacturing_profiles.models import UnknownManufacturerError, UnsupportedConfigurationError
 from boardproof.manufacturing_profiles.registry import get_design_rules, list_manufacturer_ids
-from boardproof.raw_geometry import RawGeometryError, custom_pad_box, has_chamfer, npth_ring, refuse_repeats
+from boardproof.raw_geometry import RawGeometryError, custom_pad_box, has_chamfer, npth_ring, pad_on_layer, refuse_repeats
 
 _EPS = 1e-6
 _CHORD_TOL = 0.0005
 SILK_LAYERS = ("F.SilkS", "B.SilkS")
-_COPPER_OF = {"F.SilkS": ("F.Cu", "*.Cu", "F.Mask", "*.Mask"), "B.SilkS": ("B.Cu", "*.Cu", "B.Mask", "*.Mask")}
+_COPPER_OF = {"F.SilkS": "F.Cu", "B.SilkS": "B.Cu"}
+_MASK_OF = {"F.SilkS": ("F.Mask", "*.Mask", "F&B.Mask"), "B.SilkS": ("B.Mask", "*.Mask", "F&B.Mask")}
 _TEXT_KINDS = ("property", "fp_text", "fp_text_box")
 _SHAPE_KINDS = ("fp_line", "fp_rect", "fp_circle", "fp_arc", "fp_poly", "fp_curve")
 Pt = tuple[float, float]
@@ -149,7 +150,8 @@ class _Pad:
             self.approximate = "chamfered corners measured as square or rounded: the gap may be smaller than the real one"
 
     def on_side(self, silk_layer: str) -> bool:
-        return not self.layers or any(layer in self.layers for layer in _COPPER_OF[silk_layer])
+        return (not self.layers or pad_on_layer(self.kind, tuple(self.layers), _COPPER_OF[silk_layer]) is not False
+                or any(layer in self.layers for layer in _MASK_OF[silk_layer]))
 
     def distance(self, p: Pt) -> float:
         dx, dy = p[0] - self.cx, p[1] - self.cy
