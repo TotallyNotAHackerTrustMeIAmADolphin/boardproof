@@ -12,6 +12,9 @@ default (``rung_runner.SEAMS_ENFORCED = False``); tests of the policy itself req
 ``needs_krt`` marker / ``krt_checkout``: KiCadRoutingTools; absent, the test skips with the
 probe's reason, or fails when ``KICAD_ROUTING_TOOLS_REQUIRED`` is set (the gate run; build
 ticket 53, rule in ``tests/_krt.py``).
+
+``empty_kicad_config``: an empty ``KICAD_CONFIG_HOME`` for one test, so that ``kicad-cli`` DRC and
+ERC skip the installed library tables (issue 623). Asked for by name, never for the whole suite.
 """
 
 from __future__ import annotations
@@ -110,6 +113,20 @@ def _seams_lifted_for_rung_tests(request, monkeypatch):
         from boardproof import rung_runner
 
         monkeypatch.setattr(rung_runner, "SEAMS_ENFORCED", False)
+
+
+@pytest.fixture
+def empty_kicad_config(monkeypatch, tmp_path_factory) -> Path:
+    """An empty KiCad configuration folder, as ``KICAD_CONFIG_HOME``, for this test (issue 623).
+
+    ``kicad-cli`` then reads no global library tables: DRC and ERC are several times faster, and
+    their library checks are not those a user gets. Ask for it by name, only in tests that test
+    nothing that needs a library: ``pytestmark = pytest.mark.usefixtures("empty_kicad_config")``.
+    Never autouse (``tests/test_empty_kicad_config.py``). Module-scoped fixtures do not see it.
+    """
+    home = tmp_path_factory.mktemp("empty-kicad-config")
+    monkeypatch.setenv("KICAD_CONFIG_HOME", str(home))
+    return home
 
 
 @pytest.fixture
