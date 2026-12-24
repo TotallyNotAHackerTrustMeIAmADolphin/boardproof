@@ -3179,7 +3179,7 @@ def build(mcp: MCPServer) -> list[str]:
 
     def delete_wires(
         sch_path: str, selectors: list[dict], allow_connectivity_change: bool = False,
-        remove_dangling: bool = False, dry_run: bool = False, root_sch: str | None = None,
+        remove_dangling: bool = False, dry_run: bool = False, root_sch: str | None = None, detail: bool = False,
     ) -> dict:
         """Delete wire segments from a sheet in one call.
 
@@ -3192,7 +3192,7 @@ def build(mcp: MCPServer) -> list[str]:
         with nothing else on its net, a renamed net or a vanished named net refuses the call with
         connectivity_changed (nothing written; the changes are listed under connectivity). Pass
         allow_connectivity_change true when that is meant; the result then lists the changes. dry_run true
-        computes and returns everything and writes nothing.
+        computes the same answer and writes nothing.
 
         Dangling items: the result lists under dangling_after the wires with an end that touches
         nothing, the junctions where fewer than three wire ends or pins meet, and the labels that
@@ -3214,7 +3214,13 @@ def build(mcp: MCPServer) -> list[str]:
         it would write; close the file in KiCad, then retry.
 
         Returns deleted (uuid, points), count, dangling_after, dangling_removed, connectivity (nets_before,
-        nets_after, changed, changes) and written.
+        nets_after, changed, changes) and written. Of deleted (would_delete with dry_run) and of dangling_removed only the
+        first 20 items are listed: deleted_count, would_delete_count and dangling_removed_count are the full counts, a cut list has
+        deleted_truncated (would_delete_truncated, dangling_removed_truncated) true, a cut dangling_removed also
+        dangling_removed_by_kind, and detail_note says what was cut. Every selected wire is deleted, listed or not.
+        detail=true lists every item; a call that has written cannot list them afterwards, so pass it with that call or
+        call with dry_run true and detail=true first. dangling_after and refusals are never cut by this (connectivity
+        lists at most 50 changes, with count and truncated).
 
         A sheet that was in another layout than KiCad's is laid out in KiCad's layout as a whole by its first write; the
         result of that write then carries layout_normalised: true and normalised_lines: N (the lines that changed, a
@@ -3223,7 +3229,7 @@ def build(mcp: MCPServer) -> list[str]:
         from boardproof import sheet_editing
 
         return sheet_editing.delete("wire", sch_path, selectors, root_sch, remove_dangling=remove_dangling,
-                                    allow_connectivity_change=allow_connectivity_change, dry_run=dry_run)
+                                    allow_connectivity_change=allow_connectivity_change, dry_run=dry_run, detail=detail)
 
     def delete_labels(
         sch_path: str, selectors: list[dict], allow_connectivity_change: bool = False,
@@ -4478,7 +4484,7 @@ def build(mcp: MCPServer) -> list[str]:
 
     def set_properties(
         sch_path: str, items: list[dict], allow_connectivity_change: bool = False, dry_run: bool = False,
-        root_sch: str | None = None, standalone: bool = False,
+        root_sch: str | None = None, standalone: bool = False, detail: bool = False,
     ) -> dict:
         """Set, add or remove the properties (fields: LCSC, MPN, Datasheet, Description, Value, Footprint, any
         custom name) of placed symbols in one call, for example to put the LCSC number on every new instance.
@@ -4551,9 +4557,15 @@ def build(mcp: MCPServer) -> list[str]:
         refusal (write_not_verified, the sheet unchanged) that names the reference, the field, the asked value and
         the netlist value. The written file is read back and compared (write_not_verified, the sheet unchanged).
 
-        dry_run true computes and returns everything (would_update, skipped) and writes nothing. Returns updated: per
+        dry_run true computes the same answer (would_update, skipped) and writes nothing. Returns updated: per
         symbol (a multi-unit part: per unit) its reference, uuid, unit and per property name, action (added, changed, unchanged, removed, absent), value,
-        previous and hidden; count, connectivity and written.
+        previous and hidden; count, connectivity and written. Only the first 20 symbols are listed: updated_count
+        (would_update_count) is the full count; a cut list has updated_truncated (would_update_truncated) true,
+        updated_by_action (would_update_by_action: how many property rows of all symbols were added, changed, unchanged,
+        removed, absent) and a detail_note. Every item is applied, listed or not, except those under skipped.
+        detail=true lists every symbol; a call that has written cannot list them (and the previous values) afterwards, so pass it with
+        that call or call with dry_run true and detail=true first. skipped, note and refusals are never cut by this
+        (connectivity lists at most 50 changes, with count and truncated).
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
@@ -4565,7 +4577,7 @@ def build(mcp: MCPServer) -> list[str]:
         from boardproof import sheet_editing
 
         return sheet_editing.set_properties(sch_path, items, root_sch, allow_connectivity_change=allow_connectivity_change, dry_run=dry_run,
-                                            standalone=standalone)
+                                            standalone=standalone, detail=detail)
 
     def set_symbol_flags(
         sch_path: str, items: list[dict], allow_connectivity_change: bool = False, dry_run: bool = False,
@@ -5120,7 +5132,7 @@ def build(mcp: MCPServer) -> list[str]:
 
     @_read_only
     def find_overlaps(
-        sch_path: str, kinds: list[str] | None = None, root_sch: str | None = None, max_findings: int = 500,
+        sch_path: str, kinds: list[str] | None = None, root_sch: str | None = None, max_findings: int | None = None, detail: bool = False,
     ) -> dict:
         """Read-only layout check over every sheet of the project in one call: what lies on top of what. It
         writes nothing, makes no scratch copy and takes no write lock. It is the way to find the overlaps
@@ -5133,8 +5145,12 @@ def build(mcp: MCPServer) -> list[str]:
         text_symbol, text_wire, wire_through_pin, outside_page, label_over_own_symbol,
         text_hidden_behind_symbol, text_over_pin_text, pin_on_wire, short_stub_to_power, pin_on_pin, label_on_pin and text_over_own_graphics; omitted, all of them. sch_path: any sheet of the
         project; every sheet file of the tree is read once, starting at the root sheet (root_sch, optional
-        when sch_path is the root or the only .kicad_pro of its folder names it). max_findings (1 to 5000,
-        default 500) limits the listed findings, not the counts.
+        when sch_path is the root or the only .kicad_pro of its folder names it). By default 50 findings are
+        listed; detail=true lists every one, and max_findings (1 to 5000) sets another limit, also with detail=true.
+        No limit touches found or counts, which are the full numbers. In a cut list (truncated true) the places are shared between the kinds, one finding of each
+        kind in turn, so the listed findings are not the first of the project: listed_by_kind says how many
+        of each kind are listed, detail_note how to get the rest (detail=true, best with kinds set to the ones wanted; a project
+        with hundreds of findings gives a very long answer). skipped is never cut.
 
         symbol_symbol: the boxes of two placed symbols (or hierarchical sheet symbols) overlap by more than
         0.1 mm in both axes. A symbol's box comes from the raw geometry of its library symbol in the sheet
@@ -5251,7 +5267,7 @@ def build(mcp: MCPServer) -> list[str]:
 
         Returns found, counts (per kind, the full numbers), findings (each: kind, sheet, at, items with
         their uuid and box or points or text, estimated, fix, and the numbers behind it: overlap in mm,
-        length_inside, pin, page_mm, frame_margin_mm, over_frame_mm, over_paper_mm, covered_fraction, dnp), truncated, skipped
+        length_inside, pin, page_mm, frame_margin_mm, over_frame_mm, over_paper_mm, covered_fraction, dnp), truncated, listed_by_kind and detail_note (cut list only), skipped
         (symbols whose library geometry is not in the sheet file, and outside_page gaps with a reason)
         and sheets_read. Refuses with invalid_spec, file_not_found, parent_not_in_tree, root_not_found or a
         missing, unparseable or cyclic sheet (sheet_tree_incomplete). unreferenced_sheets leaves out sheet files inside
@@ -5259,7 +5275,7 @@ def build(mcp: MCPServer) -> list[str]:
         """
         from boardproof import sheet_overlaps
 
-        result = sheet_overlaps.find_overlaps(sch_path, kinds, root_sch, max_findings)
+        result = sheet_overlaps.find_overlaps(sch_path, kinds, root_sch, max_findings, detail)
         if "unreferenced_sheets" in result:  # report only: dot folders (.history) hold editor backups (issue 338)
             result["unreferenced_sheets"] = [r for r in result["unreferenced_sheets"]
                                              if not any(p.startswith(".") for p in r.split("/")[:-1])]

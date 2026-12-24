@@ -58,7 +58,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import _self_check, kicad_cli, sheet_authoring, sheet_tree, write_layer
+from boardproof import _self_check, kicad_cli, output_detail, sheet_authoring, sheet_tree, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError
 
 GRID = 1.27
@@ -1406,13 +1406,36 @@ def _describe(kind: str, node: SExp) -> dict[str, Any]:
     return {"uuid": uid, "at": _round_pt(x, y)}
 
 
+def _short_echo(result: dict[str, Any], *lists: tuple[str, str, Any]) -> dict[str, Any]:
+    """``result`` of a call that did not refuse, with its echo of the items cut as ``output_detail.listing`` cuts (issue 512).
+    ``lists`` holds ``(key, name of the count per kind, items -> count per kind or None)``. It works on the finished answer:
+    the checks, the self-check and the write are done, and nothing else in the answer changes. The counts per kind and the
+    note come only with a list that was cut; the note says how to get the rest, which a call that has written cannot repeat."""
+    cut = []
+    for key, by_name, by_kind in lists:
+        items = result[key]
+        result.update(output_detail.listing(key, items, False))
+        if result.get(f"{key}_truncated"):
+            cut.append(f"{key} ({output_detail.LIMIT} of {len(items)} listed)")
+            if by_kind is not None:
+                result[f"{key}_{by_name}"] = dict(sorted(by_kind(items).items()))
+    if cut:
+        result["detail_note"] = f"Cut: {', '.join(cut)}. " + (
+            "This call has written, so its full list cannot be listed afterwards: to see every item, pass detail=true with the "
+            "call itself, or call with dry_run true and detail=true before it." if result.get("written") else "Pass detail=true for every item.")
+    return result
+
+
 def delete(kind: str, path: str, selectors: list[dict], root_sch: str | None, *, remove_dangling: bool,
-           allow_connectivity_change: bool, dry_run: bool) -> dict[str, Any]:
-    """Delete the ``kind`` items the ``selectors`` pick (see ``select``)."""
+           allow_connectivity_change: bool, dry_run: bool, detail: bool = True) -> dict[str, Any]:
+    """Delete the ``kind`` items the ``selectors`` pick (see ``select``). ``detail`` false cuts the echo of the deleted
+    items (``_short_echo``; only ``delete_wires`` asks for it, issue 512)."""
 
     def mutate(sheet: Sheet, root: SExp) -> Outcome:
         if not isinstance(remove_dangling, bool):
             raise SheetAuthoringError("invalid_spec", "remove_dangling must be true or false")
+        if not isinstance(detail, bool):
+            raise SheetAuthoringError("invalid_spec", "detail must be true or false")
         picked = select(sheet, kind, selectors)
         before = dangling(sheet)
         listed = [_describe(kind, n) for n in picked]
@@ -1451,6 +1474,9 @@ def delete(kind: str, path: str, selectors: list[dict], root_sch: str | None, *,
     result = run(path, root_sch, mutate, allow_connectivity_change=allow_connectivity_change, dry_run=dry_run)
     if result.get("ok") and dry_run:
         result["would_delete"] = result.pop("deleted")
+    if result.get("ok") and not detail:
+        _short_echo(result, ("would_delete" if dry_run else "deleted", "", None),
+                    ("dangling_removed", "by_kind", lambda items: Counter(i["kind"] for i in items)))
     return result
 
 
@@ -3009,13 +3035,16 @@ _SKIPPABLE_ITEM_REFUSALS = frozenset({"ambiguous_reference", "part_spans_sheets"
 
 
 def set_properties(path: str, items: list[dict], root_sch: str | None, *, allow_connectivity_change: bool, dry_run: bool,
-                   standalone: bool = False) -> dict[str, Any]:
-    """Set, add or remove instance properties of placed symbols (GitHub issue 120)."""
+                   standalone: bool = False, detail: bool = False) -> dict[str, Any]:
+    """Set, add or remove instance properties of placed symbols (GitHub issue 120). Without ``detail`` the echo of the
+    edited symbols is cut (``_short_echo``, issue 512)."""
 
     def mutate(sheet: Sheet, root: SExp) -> Outcome:
         checked = _check_property_items(items)
         if not isinstance(standalone, bool):
             raise SheetAuthoringError("invalid_spec", "standalone must be true or false")
+        if not isinstance(detail, bool):
+            raise SheetAuthoringError("invalid_spec", "detail must be true or false")
         part_index, standalone_note = _part_index(path, root_sch, standalone)  # once per call, not per item
         records = _instance_records(sheet, path)
         outcome = Outcome()
@@ -3140,4 +3169,7 @@ def set_properties(path: str, items: list[dict], root_sch: str | None, *, allow_
     result = run(path, root_sch, mutate, allow_connectivity_change=allow_connectivity_change, dry_run=dry_run)
     if result.get("ok") and dry_run:
         result["would_update"] = result.pop("updated")
+    if result.get("ok") and not detail:
+        _short_echo(result, ("would_update" if dry_run else "updated", "by_action",
+                             lambda items: Counter(row["action"] for i in items for row in i["properties"])))
     return result

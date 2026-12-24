@@ -101,7 +101,7 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
-from boardproof import connectivity_check, field_check, label_stubs, sheet_align, sheet_authoring, sheet_editing as se, sheet_extents, sheet_tree
+from boardproof import connectivity_check, field_check, label_stubs, output_detail, sheet_align, sheet_authoring, sheet_editing as se, sheet_extents, sheet_tree
 from boardproof import schematic_readability as readability
 from boardproof.sheet_authoring import SheetAuthoringError
 from boardproof.sheet_property_arrange import drawn_box
@@ -120,7 +120,6 @@ BODY_MM = readability.OVERLAP_MM  # boxes must overlap by more than this in both
 TEXT_MM = readability.TEXT_OVERLAP_MM  # the same for the (estimated) text boxes
 TEXT_INSET_MM = 0.25
 TEXT_WIRE_MM = 0.5
-DEFAULT_MAX = 500
 MAX_MAX = 5000
 
 Box = tuple[float, float, float, float]
@@ -666,11 +665,27 @@ def _findings(sheet: str, root: Any, margin: float | None, page_check: bool) -> 
     return found, skipped
 
 
-def find_overlaps(sch_path: str, kinds: Any = None, root_sch: str | None = None, max_findings: Any = DEFAULT_MAX) -> dict[str, Any]:
-    """Read-only: the overlaps of every sheet file of the project (see the module docstring)."""
+def _shared_out(findings: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    """At most ``limit`` of ``findings``, in their order: the places go round the kinds, one finding of each in turn, so a
+    frequent kind (issue 512: 766 of 920 findings were two kinds) cannot push a rare one out of a cut list."""
+    if len(findings) <= limit:
+        return findings
+    turn: dict[str, int] = {}
+    ranked = []
+    for i, finding in enumerate(findings):
+        turn[finding["kind"]] = turn.get(finding["kind"], 0) + 1
+        ranked.append((turn[finding["kind"]], KINDS.index(finding["kind"]), i))
+    return [findings[i] for i in sorted(i for _turn, _kind, i in sorted(ranked)[:limit])]
+
+
+def find_overlaps(sch_path: str, kinds: Any = None, root_sch: str | None = None, max_findings: Any = None, detail: Any = False) -> dict[str, Any]:
+    """Read-only: the overlaps of every sheet file of the project (see the module docstring). At most
+    ``output_detail.FINDINGS_LIMIT`` findings are listed, every one with ``detail``; ``max_findings`` sets another limit (issue 512)."""
     try:
         chosen = _kinds(kinds)
-        if not isinstance(max_findings, int) or isinstance(max_findings, bool) or not 1 <= max_findings <= MAX_MAX:
+        if not isinstance(detail, bool):
+            raise SheetAuthoringError("invalid_spec", "detail must be true or false")
+        if max_findings is not None and (not isinstance(max_findings, int) or isinstance(max_findings, bool) or not 1 <= max_findings <= MAX_MAX):
             raise SheetAuthoringError("invalid_spec", f"max_findings must be a whole number from 1 to {MAX_MAX}, got {max_findings!r}")
         root_file, tree = field_check._resolve(sch_path, root_sch)
         page_check = "outside_page" in chosen
@@ -685,10 +700,18 @@ def find_overlaps(sch_path: str, kinds: Any = None, root_sch: str | None = None,
         order = {k: i for i, k in enumerate(KINDS)}
         everything.sort(key=lambda f: (f["sheet"], order[f["kind"]], f["at"], [i["uuid"] for i in f["items"]]))
         counts = {k: sum(1 for f in everything if f["kind"] == k) for k in KINDS if k in chosen}
+        limit = max_findings if max_findings is not None else len(everything) if detail else output_detail.FINDINGS_LIMIT
+        shown = _shared_out(everything, limit)
+        cut = len(shown) < len(everything)
         return {
             "status": "ok", "ok": True, "written": False, "root": tree.rel(root_file), "kinds": [k for k in KINDS if k in chosen],
             "sheets_read": len(tree.files), "found": len(everything), "counts": counts,
-            "findings": everything[:max_findings], "truncated": len(everything) > max_findings,
+            "truncated": cut,
+            **({"listed_by_kind": {k: sum(1 for f in shown if f["kind"] == k) for k in counts},
+                "detail_note": f"findings is cut: {len(shown)} of {len(everything)} are listed (counts has the full number of each kind, "
+                               "listed_by_kind the listed ones). For the rest pass detail=true without max_findings, "
+                               "best with kinds set to the ones wanted."} if cut else {}),
+            "findings": shown,
             "skipped": skipped,
             "note": "a layout aid, not a verdict: symbol boxes are the raw library geometry of the sheet file (graphics plus visible pins), "
                     "text boxes are estimates from the font size (a finding with estimated true), power symbols are not compared as bodies of symbol_symbol and text_hidden_behind_symbol (their texts are read; a text over one is a text_symbol)",
