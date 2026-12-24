@@ -39,9 +39,9 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import board_groups, board_rules, changed_copper, checkpoint, drc_compare, edge_loops, kicad_cli, placement_anchor, raw_geometry, rule_files, write_layer
+from boardproof import board_groups, board_rules, changed_copper, checkpoint, courtyard_area, drc_compare, edge_loops, kicad_cli, placement_anchor, raw_geometry, rule_files, write_layer
 from boardproof.alignment_offsets import _is_test_point
-from boardproof.copper_path_check import arc_points, node_layer, node_num, node_xy
+from boardproof.copper_path_check import node_layer, node_num, node_xy
 from boardproof.dangling_copper import net_of_uuids
 from boardproof.stitching_vias import _fill_areas, _read_via, _via_node
 from boardproof.track_merge import pairs_per_net
@@ -55,8 +55,6 @@ _OUT_SUFFIX = "_testpoints"
 _STEP_MM = 0.25  # search resolution along a track and over a fill; not a rule
 _MAX_FILL_SPOTS = 20_000  # per zone fill piece: a larger one is searched on a coarser grid
 _EPS = 1e-7
-_COINCIDE_MM = 0.02  # an outline closer than this to another is no proven hole in it (KiCad joins outline ends below 0.02 mm)
-_GRID_MM = 5e-3  # courtyard lines are joined on this grid
 _SAG_MM = 5e-3  # courtyard arcs and circles are polylines, and a chain is closed on a grid
 # KiCad's values when the project file does not hold the key (include/board_design_settings.h, 10.0.7)
 _KICAD_DEFAULTS = {"min_hole_clearance": 0.25, "min_hole_to_hole": 0.25, "min_copper_edge_clearance": 0.5}
@@ -115,7 +113,7 @@ class _Board:
         if hulls:
             more = f" and {len(hulls) - 20} more" if len(hulls) > 20 else ""
             self.notes.append(f"{len(hulls)} footprint(s) count with a convex hull because a courtyard of theirs is missing on their own side, does not close "
-                              f"on a {_GRID_MM} mm grid, encloses no area, or has outlines that cross or come closer than {_COINCIDE_MM} mm: {', '.join(hulls[:20])}{more}")
+                              f"on a {courtyard_area._GRID_MM} mm grid, encloses no area, or has outlines that cross or come closer than {courtyard_area._COINCIDE_MM} mm: {', '.join(hulls[:20])}{more}")
         self.hole_floor = self._limit("min_hole_clearance", "hole_clearance", custom=False)
         self.hole_to_hole = self._limit("min_hole_to_hole", "hole_to_hole")
         self.edge = self._limit("min_copper_edge_clearance", "edge_clearance")
@@ -151,8 +149,8 @@ class _Board:
             if not any(c.values and str(c.values[0]) == "not_allowed" for c in keep.children if not c.is_atom and c.name != "copperpour"):
                 continue
             on = {la for la in self.layers if la in geo.layers or "*.Cu" in geo.layers or ("F&B.Cu" in geo.layers and la in ("F.Cu", "B.Cu"))}
-            ring = _ring(geo.outline)
-            area = _polygon(ring)  # its holes are not opened: that can only refuse more
+            ring = courtyard_area.ring(geo.outline)
+            area = courtyard_area.polygon(ring)  # its holes are not opened: that can only refuse more
             if area is None:
                 area, crossed = _wound_area(ring)
                 if crossed:
@@ -422,14 +420,6 @@ def _own_connection(tp: _TestPoint) -> str:
     return _zone_connect(pad) or _zone_connect(tp.part.node)
 
 
-def _polygon(points: list[tuple[float, float]]) -> Any:
-    """The area inside ``points``, or None when they enclose none or the outline crosses or touches itself."""
-    import shapely
-
-    poly = shapely.Polygon(points) if len(points) > 2 else None
-    return poly if poly is not None and poly.is_valid and poly.area > 0 else None
-
-
 def _wound_area(points: list[tuple[float, float]]) -> tuple[Any, bool]:
     """The area an outline that touches or crosses itself goes round (winding number not 0), and whether it goes round parts of it in
     opposite directions. A ring drawn as one outline with a slit is the ring alone; an outline that goes round nothing is its line."""
@@ -450,72 +440,20 @@ def _wound_area(points: list[tuple[float, float]]) -> tuple[Any, bool]:
     return outline if area.is_empty else area, len({n > 0 for _f, n in faces if n}) > 1
 
 
-def _ring(contour: raw_geometry.Contour) -> list[tuple[float, float]]:
-    """The contour's points in order, its arcs as polylines."""
-    out: list[tuple[float, float]] = []
-    for entry in contour.items:
-        out += arc_points(entry.start, entry.mid, entry.end) if isinstance(entry, raw_geometry.Arc) else [entry]
-    return out
-
-
-def _curve_points(p: list[tuple[float, float]]) -> list[tuple[float, float]]:
-    """A polyline of 32 pieces for the cubic Bezier curve with the control points ``p``."""
-    return [tuple(sum(w * q[k] for w, q in zip(((1 - t) ** 3, 3 * t * (1 - t) ** 2, 3 * t * t * (1 - t), t ** 3), p, strict=True)) for k in (0, 1))
-            for t in (i / 32 for i in range(33))]
-
-
 def _courtyards(part: placement_anchor.Part, hulls: list[str]) -> dict[str, Any]:
     """Side -> courtyard area (page mm) from the raw items on F.CrtYd and B.CrtYd. As in KiCad an outline strictly inside another is a
     hole in it. Where the part's own side has no courtyard, or an outline does not close, crosses itself or crosses or coincides with
     another, the convex hull of what is there stands in, and the part is named once in ``hulls``."""
     import shapely
-    from shapely.ops import polygonize_full, unary_union
 
     out: dict[str, Any] = {}
     hull = False
     for side, layer in (("front", "F.CrtYd"), ("back", "B.CrtYd")):
-        lines, rings, broken = [], [], []
-        for node in part.node.children:
-            if node.is_atom or not node.name.startswith("fp_") or node_layer(node) != layer:
-                continue
-            if node.name[3:] not in raw_geometry._SHAPES:
-                continue  # a text is no part of the courtyard
-            item = raw_geometry._outline_item(node, "fp_", part.node, part.at, part.angle)
-            page = list(item.points)
-            if item.kind in ("line", "arc", "curve"):
-                lines.append(shapely.LineString(arc_points(*page) if item.kind == "arc" else _curve_points(page) if item.kind == "curve" else page))
-                continue
-            if item.kind == "circle":
-                area = shapely.Point(page[0]).buffer(math.dist(*page), quad_segs=32)
-                area = None if area.is_empty else area
-            else:
-                if item.kind == "rect":
-                    (x0, y0), (x1, y1) = page
-                    page = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
-                else:
-                    page = _ring(item.contour)
-                area = _polygon(page)
-            if area is None:
-                broken.append(shapely.MultiPoint(page))
-            else:
-                rings.append(area)
-        if lines:
-            closed, cuts, dangles, invalid = polygonize_full(unary_union(shapely.set_precision(lines, _GRID_MM)))
-            if len(cuts.geoms) + len(dangles.geoms) + len(invalid.geoms):
-                broken += lines
-            rings += [shapely.Polygon(g.exterior) for g in closed.geoms]
-        area = shapely.Polygon()
-        for ring in [] if broken else sorted(rings, key=lambda g: -g.area):
-            if area.is_empty or area.distance(ring) > 0:
-                area = area.union(ring)
-            elif area.contains(ring) and area.boundary.distance(ring) > _COINCIDE_MM:
-                area = area.difference(ring)
-            else:
-                broken.append(ring)
+        area, broken, rings = courtyard_area.side_area(part.node, part.at, part.angle, layer)
         if broken:
             out[side] = shapely.convex_hull(shapely.GeometryCollection([*broken, *rings]))
             hull = True
-        elif rings:
+        elif area is not None:
             out[side] = area
     if part.side not in out and part.pads:
         out[part.side] = shapely.convex_hull(shapely.MultiPoint(placement_anchor._pad_points(part.pads, part.side, placement_anchor._owner(part.node))))

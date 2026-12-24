@@ -97,7 +97,7 @@ def _collision_fields(before_root: Any, path: Path, moved: set[str], detail: boo
     if before_root is None:
         report = {"collision_check": "not_measured", "collision_reason": "the board before the move could not be read"}
     else:
-        report = placement_anchor.collision_report(before_root, _raw_or_none(path), moved)
+        report = placement_anchor.collision_report(before_root, _raw_or_none(path), moved, path)
     return placement_anchor.collision_fields(report, detail)
 
 
@@ -1824,7 +1824,7 @@ def build(mcp: MCPServer) -> list[str]:
         if outline is None:
             return {"status": "error", "code": "no_outline",
                     "reason": "the board has no Edge.Cuts outline to anchor to (propose_board_outline makes one): nothing was moved"}
-        new_at, info, problems = placement_anchor.plan_edge_placement(parts, outline.box, specs, outline.cutouts)
+        new_at, info, problems = placement_anchor.plan_edge_placement(parts, outline.box, specs, outline.cutouts, path)
         if problems:
             return {"status": "error", "code": problems[0]["code"], "problems": problems,
                     "reason": f"{len(problems)} problem(s), nothing was moved"}
@@ -1985,7 +1985,7 @@ def build(mcp: MCPServer) -> list[str]:
         # the proposal is measured again on its own boxes before it is offered
         if outline is not None and any(not placement_anchor.inside(local(b), region) for b in new_boxes.values()):
             return {"status": "error", "code": "internal_check_failed", "reason": "a proposed courtyard lies outside the region: nothing was proposed"}
-        if placement_anchor.collisions(new_boxes, parts):
+        if placement_anchor.collisions(new_boxes, parts, path):
             return {"status": "error", "code": "internal_check_failed", "reason": "proposed courtyards overlap: nothing was proposed"}
 
         _evict_stale_pending_placements()
@@ -2068,7 +2068,7 @@ def build(mcp: MCPServer) -> list[str]:
                 if outline is not None and any(placement_anchor.overlap(boxes[ref], cut) for cut in outline.cutouts):
                     problems.append(f"{ref} would overlap a slot of the outline")
             if not problems:
-                overlaps = placement_anchor.collisions(boxes, parts)
+                overlaps = placement_anchor.collisions(boxes, parts, path)
                 if overlaps:
                     problems.append("courtyards would overlap: " + str(overlaps[:5]))
             if problems:
@@ -2166,7 +2166,7 @@ def build(mcp: MCPServer) -> list[str]:
                     if outline is not None and not placement_anchor.inside(b, outline.box)]
         problems += [f"{r} would overlap a slot of the outline" for r, b in new_boxes.items()
                      if outline is not None and any(placement_anchor.overlap(b, cut) for cut in outline.cutouts)]
-        problems += [f"courtyards of {placement_anchor.pair_text(c)} would overlap" for c in placement_anchor.collisions(new_boxes, [turned.get(p.reference, p) for p in parts])]
+        problems += [f"courtyards of {placement_anchor.pair_text(c)} would overlap" for c in placement_anchor.collisions(new_boxes, [turned.get(p.reference, p) for p in parts], path)]
         if problems:
             return {"status": "error", "code": "placer_result_illegal", "problems": problems, **base,
                     "reason": "the placer's poses fail this tool's own measurement (its own legality claim is not trusted): "
@@ -2179,7 +2179,7 @@ def build(mcp: MCPServer) -> list[str]:
         moved_refs = set(proposed)
         collision = placement_anchor.collision_fields(placement_anchor.collision_report(
             root, lambda blind: [turned.get(p.reference, p)
-                                 for p in placement_anchor.read_parts(root, unmeasured=blind)], moved_refs), detail)
+                                 for p in placement_anchor.read_parts(root, unmeasured=blind)], moved_refs, path), detail)
         return {
             "status": "pending_confirmation",
             **collision,
@@ -2253,7 +2253,7 @@ def build(mcp: MCPServer) -> list[str]:
                         problems.append(f"{ref} would lie outside the outline")
                     if outline is not None and any(placement_anchor.overlap(boxes[ref], cut) for cut in outline.cutouts):
                         problems.append(f"{ref} would overlap a slot of the outline")
-            if not problems and (overlaps := placement_anchor.collisions(boxes, [turned.get(p.reference, p) for p in parts])):
+            if not problems and (overlaps := placement_anchor.collisions(boxes, [turned.get(p.reference, p) for p in parts], path)):
                 problems.append("courtyards would overlap: " + str(overlaps[:5]))
             if problems:
                 return {"status": "error", "code": "locked_footprint" if locked_refs else "proposal_stale",
@@ -2276,7 +2276,7 @@ def build(mcp: MCPServer) -> list[str]:
                 return locked
             return {"status": "incomplete", "reason": f"failed to apply proposal: {exc}", **fields}
         collision = placement_anchor.collision_fields(
-            placement_anchor.collision_report(root, _raw_or_none(path), set(proposed)), detail)
+            placement_anchor.collision_report(root, _raw_or_none(path), set(proposed), path), detail)
         return {"status": "confirmed", "applied": list(proposed.keys()), **collision, "drc_before": drc_before,
                 "drc_after": _drc_counts(path), "note": GATE_NOTE, **fields}
 

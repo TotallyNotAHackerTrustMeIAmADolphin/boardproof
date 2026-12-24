@@ -135,6 +135,13 @@ def test_a_placer_pose_that_overlaps_is_refused(board, placer):
     assert _propose(board)["code"] == "placer_result_illegal"
 
 
+def test_the_overlap_check_reads_the_rules_of_a_board_that_is_there(board, placer, monkeypatch):
+    there, real = [], placement_anchor.courtyard_gap
+    monkeypatch.setattr(placement_anchor, "courtyard_gap", lambda pcb: there.append(pcb.is_file()) or real(pcb))
+    placer({"C3": RULE_C3})
+    assert _propose(board)["status"] == "proposed" and there == [True]
+
+
 def test_a_locked_capacitor_is_refused(board, placer):
     placer({"C3": RULE_C3})
     placement_anchor.write_lock_state(board, {"C3": True})

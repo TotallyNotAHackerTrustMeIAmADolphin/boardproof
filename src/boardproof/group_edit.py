@@ -214,7 +214,7 @@ def _plan_move(pcb: Path, a: dict) -> dict:
     tracks_left = sorted(raw_geometry.direct_uuid(t) for t in root.children if not t.is_atom and t.name in ("segment", "arc", "via")
                          and any(abs(float(e.values[0]) - x) <= 1e-3 and abs(float(e.values[1]) - y) <= 1e-3
                                  for e in t.children if not e.is_atom and e.name in ("start", "end", "at") for x, y in pads))
-    report = placement_anchor.collision_report(root, lambda blind: _shifted(root, moved, a, blind), moved) if plan else {}
+    report = placement_anchor.collision_report(root, lambda blind: _shifted(root, moved, a, blind), moved, pcb) if plan else {}
     return {"groups": plan, "refused": refused, "changes": bool(plan), "digest": _hash(key), "not_measured": sorted(not_measured),
             "collision": report, "tracks_left": tracks_left}
 
@@ -343,7 +343,7 @@ def _verify_move(tmp: Path, state: dict) -> dict:
         raise checkpoint.NotVerified(
             f"CRITICAL: {len(bad)} difference(s) between the intended move and the saved file (first: {bad[0]['item']}); nothing is written", bad
         )
-    report = placement_anchor.collision_report(state["before_root"], fresh, {m["reference"] for m in state["moved"].values()})
+    report = placement_anchor.collision_report(state["before_root"], fresh, {m["reference"] for m in state["moved"].values()}, state["pcb"])
     out = {"footprints_moved": len(state["moved"]), "zones_moved": len(state["zones"]),
            "tracks_left": state["tracks_left"], "_collision_report": report}
     if state["zones"]:

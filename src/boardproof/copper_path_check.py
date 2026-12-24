@@ -69,8 +69,9 @@ def node_layer(node: Any) -> str:
     return str(child.values[0]) if child is not None and child.values else ""
 
 
-def arc_points(s: tuple[float, float], m: tuple[float, float], e: tuple[float, float]) -> list[tuple[float, float]]:
-    """A polyline for a three-point arc; a degenerate (collinear) arc is its chord."""
+def arc_points(s: tuple[float, float], m: tuple[float, float], e: tuple[float, float], sag: float | None = None) -> list[tuple[float, float]]:
+    """A polyline for a three-point arc; a degenerate (collinear) arc is its chord. Pieces are at most 0.1 mm long, or with
+    ``sag`` none is farther than that from the arc."""
     d = 2 * (s[0] * (m[1] - e[1]) + m[0] * (e[1] - s[1]) + e[0] * (s[1] - m[1]))
     if abs(d) < 1e-12:
         return [s, e]
@@ -83,7 +84,8 @@ def arc_points(s: tuple[float, float], m: tuple[float, float], e: tuple[float, f
         sweep = -((a0 - a1) % tau)
     else:
         sweep = (a1 - a0) % tau
-    n = max(2, int(abs(sweep) * r / 0.1) + 1)
+    step = 0.1 / r if sag is None or r <= sag else 2 * math.acos(1 - sag / r)
+    n = max(2, int(abs(sweep) / step) + 1)
     return [(ux + r * math.cos(a0 + sweep * i / n), uy + r * math.sin(a0 + sweep * i / n)) for i in range(n + 1)]
 
 

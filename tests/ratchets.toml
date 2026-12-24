@@ -498,16 +498,16 @@ path = "cross-checked"
 note = "raw_geometry.Arc.end, fed to arc_extent; not a kicad_tools property."
 
 [[convenience_read]]
-file = "testpoint_placement.py"
-function = "_ring"
+file = "courtyard_area.py"
+function = "ring"
 kind = "start"
 count = 1
 path = "cross-checked"
 note = "Issue 522: raw_geometry.Arc.start, the raw (start ...) token of a contour arc (rule area or courtyard polygon), fed to arc_points; not a kicad_tools property."
 
 [[convenience_read]]
-file = "testpoint_placement.py"
-function = "_ring"
+file = "courtyard_area.py"
+function = "ring"
 kind = "end"
 count = 1
 path = "cross-checked"
@@ -1493,6 +1493,14 @@ kind = "open"
 count = 1
 use = "fault"
 note = "The sanctioned fault helper (build ticket 74): the layer's serialisation with raw atoms, no parse check."
+
+[[test_kicad_write]]
+file = "test_courtyard_outlines.py"
+function = "_rules"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "Issue 637: a test-local .kicad_dru under tmp_path (the tolerated exception of P2) with a courtyard_clearance rule, so kicad-cli's answer under it is the reference. The write layer has no .kicad_dru kind."
 
 [[test_kicad_write]]
 file = "test_autonomy_run_pins.py"
