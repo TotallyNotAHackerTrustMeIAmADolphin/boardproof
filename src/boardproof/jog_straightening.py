@@ -228,7 +228,7 @@ class _Planner:
         start = _other_end(mover, joint)
         corner = _crossing(start, joint, far, near, row["offset_mm"])
         self._no_arc(net, on, [(te.xy(n, "start"), te.xy(n, "end")) for n in four] + [(start, corner), (corner, far)])
-        self._no_contact(net, on, set(uuids), [(joint, _other_end(step, near)), (_other_end(step, near), near), (joint, corner), (near, corner)],
+        self._no_contact(net, on, {id(n) for n in four}, [(joint, _other_end(step, near)), (_other_end(step, near), near), (joint, corner), (near, corner)],
                          _width(step) / 2e6)
         moves = [[te.uuid(n), "start" if te.xy(n, "start") == at else "end", list(corner)] for n, at in ((mover, joint), (kept, near))]
         return {"net": net, "layer": on, "uuid": te.uuid(step), "offset_mm": row["offset_mm"], "corner": list(corner),
@@ -243,14 +243,14 @@ class _Planner:
         if any(item.net != net and layer == on and core.distance(near) <= track_bundles.DEFAULT_MAX_PITCH_MM for item, layer, core, _r in self.arcs):
             raise _Left("it is not known whether the jog or its new line runs in a bundle: an arc of another net lies within the bundle pitch")
 
-    def _no_contact(self, net: str, on: str, mine: set[str], removed: list, half: float) -> None:
+    def _no_contact(self, net: str, on: str, mine: set[int], removed: list, half: float) -> None:
         """No other copper of the net may touch the copper that goes: it could be what holds a connection. The pieces from
         the old joints to the new corner are looked at even where a track grows there, which can only refuse more."""
         from shapely.geometry import LineString, MultiLineString
 
         gone = MultiLineString([LineString(p) for p in removed if p[0] != p[1]])
         for item in self.copper.get(net, []):
-            if item.uuid in mine:
+            if id(item.node) in mine:  # by node: a pad may share the uuid of a track (issue 575)
                 continue
             if any(layer == on and core.distance(gone) <= half + r + TOUCH_MM for layer, core, r in item.shapes):
                 raise _Left(f"other copper of the net touches the piece that would go: {item.kind} {item.owner or item.uuid}")

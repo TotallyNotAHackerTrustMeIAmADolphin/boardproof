@@ -115,6 +115,7 @@ def _plan(src: Path, nets: list[str], target: int, step: int, work_parent: Path,
     root = write_layer.load(src)
     table = net_table(root)
     members = track_edit._members(root)
+    shared = drc_compare._uuids(root)[1]
     rules, data = _rule_blocks(src)
     chosen: dict[str, dict] = {}
     kept: list[dict] = []
@@ -129,6 +130,8 @@ def _plan(src: Path, nets: list[str], target: int, step: int, work_parent: Path,
                "end": list(track_edit.xy(node, "end")), "width_mm": _width(node) / _NM}
         if is_locked(node) or uid in members:
             kept.append({**row, "reason": "locked" if is_locked(node) else "group member"})
+        elif shared.intersection(changed_copper._ids(node)):  # widths are set and proven by uuid (issue 575)
+            kept.append({**row, "reason": "shares its uuid with another item"})
         elif _width(node) >= target:
             kept.append({**row, "reason": "already at least the target width"})
         elif uid in flagged:  # an existing error can grow under the same key: never widened

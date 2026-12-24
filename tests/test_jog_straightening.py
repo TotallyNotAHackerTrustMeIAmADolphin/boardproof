@@ -312,6 +312,15 @@ def test_other_copper_of_the_net_on_the_removed_tracks_is_left_alone(tmp_path: P
     assert "touches" in reason_of(pcb, tmp_path / "v")
 
 
+def test_a_pad_with_the_uuid_of_a_removed_track_still_counts(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *chain(parts=(V, S1, S2, S3)))
+    own = track_edit.uuid(track(write_layer.load(pcb), S1[:2]))
+    pad = (f'(footprint "x" (layer "F.Cu") (at 142.5 82.6) (uuid "00000000-0000-4000-8000-0000000000f1") (property "Reference" "X1" (at 0 0 0) (layer "F.Fab"))'
+           f' (pad "1" smd circle (at 0 0) (size 0.6 0.6) (layers "F.Cu") (net 1 "VCC") (uuid "{own}")))')
+    edit(pcb, lambda root: root.append(parse_string(pad)))
+    assert "touches the piece that would go: pad X1 pad 1" in reason_of(pcb, tmp_path)
+
+
 def test_copper_that_touches_only_the_edge_of_a_removed_track_counts(tmp_path: Path) -> None:
     # 0.4 mm from S1's centre line: the via's 0.3 mm alone does not reach it, with half the track width it does
     assert "touches" in reason_of(board(tmp_path, *chain(parts=(V, S1, S2, S3)), via(142.5, 82.6)), tmp_path)

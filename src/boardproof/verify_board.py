@@ -162,6 +162,41 @@ def _unconnected(report: dict) -> dict[tuple, dict]:
     return found
 
 
+def _unclear_uuids(root: Any) -> set[str]:
+    """The uuids (``drc_compare._as_one``) that board items share which are not all on one net; an item without a net, such as a
+    text or a footprint, is on none. KiCad may print any of them."""
+    from boardproof import changed_copper  # they import checkpoint, which imports this module
+
+    table = raw_geometry.net_table(root)
+    nets: dict[str, set[str | None]] = {}
+    for node in root.iter_all():
+        if node.is_atom:
+            continue
+        net = next((c for c in node.children if not c.is_atom and c.name == "net" and c.values), None)
+        for uid in changed_copper._ids(node):
+            nets.setdefault(uid, set()).add(raw_geometry.net_node_name(net, table) if net is not None else None)
+    return {uid for uid, names in nets.items() if len(names) > 1}
+
+
+def _uncertain_nets(pcb_path: Path, entries: list[dict], notes: list[str]) -> list[bool]:
+    """Per unconnected entry, whether the net KiCad prints for it may be another item's: KiCad looks an item up by its uuid, and
+    items of different nets, or one without a net, can share one (issue 575). It is a label: no entry is dropped, and the verdict does not read it."""
+    if not entries:
+        return []
+    from boardproof import drc_compare
+
+    try:
+        unclear = _unclear_uuids(write_layer.load(pcb_path))
+    except Exception as exc:  # noqa: BLE001 - not checked is not certain
+        notes.append(f"which unconnected items name a certain net could not be checked ({type(exc).__name__}: {exc})")
+        return [True] * len(entries)
+    found = [any(drc_compare._as_one(str(i.get("uuid"))) in unclear for i in e.get("items", [])) for e in entries]
+    if any(found):
+        notes.append(f"{sum(found)} unconnected item(s) name an item whose uuid the board also gives to an item of another net or of none: "
+                     "KiCad prints the net and the place of one of them for all, so net and position are not certain there (net_uncertain); the count is right")
+    return found
+
+
 def _union(per_run: list[dict[tuple, dict]]) -> dict[tuple, dict]:
     merged: dict[tuple, dict] = {}
     for found in per_run:
@@ -2105,6 +2140,8 @@ def _verify_board(
     labelled, labels_error = drc_labels.label_findings(pcb_path, [*errors.values(), *warnings.values()])
     labelled_errors, labelled_warnings = labelled[: len(errors)], labelled[len(errors):]
 
+    uncertain = _uncertain_nets(pcb_path, list(unconnected_entries.values()), notes)
+
     # FAIL (demonstrably bad board) takes precedence over INCOMPLETE (missing evidence).
     if unconnected_entries or errors or net_differences:
         verdict = "FAIL"
@@ -2116,8 +2153,9 @@ def _verify_board(
         "verdict": verdict,
         "unconnected": [
             {"net": net, "items": entry.get("items", []),
-             **({"stored_fill_only": True} if entry.get("stored_fill_only") else {})}
-            for (net, _, _), entry in unconnected_entries.items()
+             **({"stored_fill_only": True} if entry.get("stored_fill_only") else {}),
+             **({"net_uncertain": True} if unsure else {})}
+            for ((net, _, _), entry), unsure in zip(unconnected_entries.items(), uncertain, strict=True)
         ],
         "violations": labelled_errors,
         # FAIL reasons: the file states a net KiCad does not give this copper (issue 332).

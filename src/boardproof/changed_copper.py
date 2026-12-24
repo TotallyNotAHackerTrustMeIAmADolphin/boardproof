@@ -22,6 +22,9 @@ Below every candidate is a violation, at or above every candidate is clear, betw
 ``rule_dependent`` (never clear). KiCad subtracts its DRC epsilon before comparing; this check does not, so it
 flags at most one epsilon more than DRC.
 
+Items may share a uuid, and KiCad keeps it so (issue 575): each is an item of its own here, and a named uuid stands for every
+item and footprint that has it, in any spelling KiCad reads as the same.
+
 Fail closed (P9): a uuid not found is an error, and so is a confirm result that names no uuid; an unreadable
 project, net class or rules file, copper graphics on a copper layer, or a zone with no stored fill on one of
 its copper layers makes the result ``incomplete``. The full
@@ -31,10 +34,12 @@ DRC (``pcb_run_drc``) and ``verify_board`` still decide; this result is never ev
 from __future__ import annotations
 
 import math
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
 from boardproof import dru, raw_geometry, write_layer
+from boardproof.drc_compare import _as_one
 
 NOT_A_GATE = (
     "A quick pre-check of the changed items only, not a gate: the full DRC (pcb_run_drc) and verify_board still decide. "
@@ -48,10 +53,13 @@ _COPPER_GRAPHICS = {"gr_line", "gr_rect", "gr_circle", "gr_arc", "gr_poly", "gr_
 
 
 class _Item:
-    __slots__ = ("uuid", "kind", "net", "owner", "shapes", "holes", "local_clearance", "arc")
+    __slots__ = ("uuid", "kind", "net", "owner", "shapes", "holes", "local_clearance", "arc", "node", "parent", "at", "sharers")
 
-    def __init__(self, uuid: str, kind: str, net: str, owner: str = "") -> None:
+    def __init__(self, uuid: str, kind: str, net: str, owner: str = "", node: Any = None, parent: Any = None) -> None:
         self.uuid, self.kind, self.net, self.owner = uuid, kind, net, owner
+        self.node, self.parent = node, parent  # the raw node, and the footprint it lies in
+        self.at: tuple[float, float] | None = None  # page mm: a pad's or via's (at), a track's or arc's (start)
+        self.sharers = 1  # how many copper items have this uuid, this one included
         self.shapes: list[tuple[str, Any, float]] = []  # (copper layer, core geometry, radius)
         self.holes: list[tuple[list[str] | None, Any, float]] = []  # (layers or None for all, core, radius)
         self.local_clearance: float | None = None
@@ -151,8 +159,22 @@ def _arc_points(s, m, e) -> list[tuple[float, float]]:
     return [(ux + r * math.cos(a0 + sweep * i / n), uy + r * math.sin(a0 + sweep * i / n)) for i in range(n + 1)]
 
 
+def _stored_ids(node: Any) -> list[str]:
+    """Every uuid the node itself carries, as stored (an unquoted ``(tstamp 5E123456)`` is a number to the parser, so its text is read)."""
+    found = [c.children[0].to_string().strip('"') for c in node.children if not c.is_atom and c.name in ("uuid", "tstamp") and c.values]
+    return [uid for uid in found if uid]
+
+
+def _ids(node: Any) -> list[str]:
+    """The same in one spelling. KiCad writes one uuid per item; of several it takes the last, so here all of them count."""
+    return [_as_one(uid) for uid in _stored_ids(node)]
+
+
 def _read_items(root: Any, notes: list[str]) -> tuple[dict[str, _Item], dict[str, list[str]], list[str]]:
-    """uuid -> item, footprint uuid -> the item uuids of every footprint that has it, and the board's copper layer names."""
+    """``(items, named, layers)``: every copper item under a key of its own, for each uuid in the form of ``_as_one`` the keys of
+    every item it names (the items that carry it and those in a footprint that does), and the board's copper layer names.
+    The key is the item's uuid unless another item carries it too: a shared uuid is no key, so looking it up finds nothing
+    instead of one of the items (issue 575)."""
     from shapely.geometry import LineString, Point, Polygon
 
     table = raw_geometry.net_table(root)
@@ -160,27 +182,24 @@ def _read_items(root: Any, notes: list[str]) -> tuple[dict[str, _Item], dict[str
     if copper is None:
         raise raw_geometry.RawGeometryError("the board has no (layers ...) table")
     layers = [name for name, _ in copper]
-    items: dict[str, _Item] = {}
-    groups: dict[str, list[str]] = {}
+    everything: list[_Item] = []
 
     def add(item: _Item) -> None:
-        if not item.uuid:
+        own = _stored_ids(item.node)  # the text: the parser reads unquoted 5E1234 and 6E2345 both as infinity
+        if not own:
             notes.append(f"a {item.kind} without a uuid is checked as foreign copper but cannot be named as changed")
-            item.uuid = f"no-uuid-{len(items)}"
-        if item.uuid in items:
-            raise raw_geometry.RawGeometryError(f"uuid {item.uuid} is carried by two items")
-        items[item.uuid] = item
+        item.uuid = own[0] if own else f"no-uuid-{len(everything)}"
+        everything.append(item)
 
     for fp in [c for c in root.children if not c.is_atom and c.name == "footprint"]:
         ref = raw_geometry.reference_of(fp)
         x, y, angle = raw_geometry.at_of(fp, f"footprint {ref}")
-        fp_uuid = raw_geometry.direct_uuid(fp)
-        members: list[str] = []
         local = [c for c in fp.children if not c.is_atom and c.name == "clearance" and c.values]
         fp_clear = raw_geometry.num(local[0].values[0], "footprint clearance") if local else None
         for node in [c for c in fp.children if not c.is_atom and c.name == "pad"]:
             pad = raw_geometry.read_pad(node, (x, y), angle, f"footprint {ref}", copper)
-            item = _Item(pad.uuid, "pad", raw_geometry.net_name(node, table), f"{ref} pad {pad.number}")
+            item = _Item(pad.uuid, "pad", raw_geometry.net_name(node, table), f"{ref} pad {pad.number}", node, fp)
+            item.at = pad.at_mm
             own = [c for c in node.children if not c.is_atom and c.name == "clearance" and c.values]
             if own:
                 item.local_clearance = raw_geometry.num(own[0].values[0], "pad clearance")
@@ -202,16 +221,14 @@ def _read_items(root: Any, notes: list[str]) -> tuple[dict[str, _Item], dict[str
             if hole is not None:
                 item.holes.append((None, *hole))
             add(item)
-            members.append(item.uuid)
-        if fp_uuid:
-            groups.setdefault(fp_uuid, []).extend(members)  # footprints may share a uuid: all are checked (issue 606)
 
     for node in root.children:
         if node.is_atom or node.name not in ("segment", "arc", "via"):
             continue
-        item = _Item(raw_geometry.direct_uuid(node), {"segment": "track"}.get(node.name, node.name), raw_geometry.net_name(node, table))
+        item = _Item(raw_geometry.direct_uuid(node), {"segment": "track"}.get(node.name, node.name), raw_geometry.net_name(node, table), node=node)
         if node.name == "via":
             at, size = _xy(node, "at"), _num(node, "size")
+            item.at = at
             span = node.find("layers")
             names = [str(v) for v in span.values] if span is not None and span.values else [layers[0], layers[-1]]
             if names[0] not in layers or names[-1] not in layers:
@@ -224,6 +241,7 @@ def _read_items(root: Any, notes: list[str]) -> tuple[dict[str, _Item], dict[str
             layer_node = node.find("layer")
             layer = str(layer_node.values[0]) if layer_node is not None and layer_node.values else ""
             pts = [_xy(node, "start"), _xy(node, "end")]
+            item.at = pts[0]
             if node.name == "arc":
                 pts = _arc_points(_xy(node, "start"), _xy(node, "mid"), _xy(node, "end"))
                 item.arc = True
@@ -233,11 +251,11 @@ def _read_items(root: Any, notes: list[str]) -> tuple[dict[str, _Item], dict[str
 
     zone_nodes = [(z, None) for z in root.children if not z.is_atom and z.name == "zone"]
     for fp in [c for c in root.children if not c.is_atom and c.name == "footprint"]:
-        zone_nodes += [(z, raw_geometry.direct_uuid(fp)) for z in fp.children if not z.is_atom and z.name == "zone"]
-    for node, fp_uuid in zone_nodes:
+        zone_nodes += [(z, fp) for z in fp.children if not z.is_atom and z.name == "zone"]
+    for node, parent in zone_nodes:
         if node.find("keepout") is not None:
             continue
-        item = _Item(raw_geometry.direct_uuid(node), "zone", raw_geometry.net_name(node, table))
+        item = _Item(raw_geometry.direct_uuid(node), "zone", raw_geometry.net_name(node, table), node=node, parent=parent)
         for fill in [c for c in node.children if not c.is_atom and c.name == "filled_polygon"]:
             layer = fill.find("layer")
             pts = fill.find("pts")
@@ -258,8 +276,6 @@ def _read_items(root: Any, notes: list[str]) -> tuple[dict[str, _Item], dict[str
             label = str(name.values[0]) if name is not None and name.values else ""
             notes.append(f"zone {label} {item.uuid or '(no uuid)'} has no stored fill on {missing}: refill it, its copper is not checked")
         add(item)
-        if fp_uuid in groups:
-            groups[fp_uuid].append(item.uuid)
 
     stack = [root]
     graphics = 0
@@ -276,7 +292,19 @@ def _read_items(root: Any, notes: list[str]) -> tuple[dict[str, _Item], dict[str
                 stack.append(child)
     if graphics:
         notes.append(f"{graphics} copper graphic(s) or text on a copper layer are not checked")
-    return items, groups, layers
+    carried = Counter(uid for item in everything for uid in set(_ids(item.node)))
+    items: dict[str, _Item] = {}
+    named: dict[str, list[str]] = {uid: [] for fp in root.children if not fp.is_atom and fp.name == "footprint" for uid in _ids(fp)}
+    for n, item in enumerate(everything):
+        own = set(_ids(item.node))
+        item.sharers = max((carried[uid] for uid in own), default=1)
+        key = item.uuid if item.sharers == 1 else f"{item.uuid} (item {n})"
+        if key in items:
+            raise raw_geometry.RawGeometryError(f"two items would be read as one: {key}")
+        items[key] = item
+        for uid in own | set(_ids(item.parent) if item.parent is not None else []):
+            named.setdefault(uid, []).append(key)
+    return items, named, layers
 
 
 def _confirm_uuids(result: Any) -> list[str]:
@@ -398,7 +426,7 @@ def check_changed_copper(pcb_path: str | Path, uuids: list[str] | None = None, c
     notes: list[str] = []
     incomplete: list[str] = []
     try:
-        items, groups, layers = _read_items(write_layer.load(src), notes)
+        items, named, layers = _read_items(write_layer.load(src), notes)
     except Exception as exc:  # noqa: BLE001 - geometry not read is no check at all
         return _error(f"could not read the board's copper from the raw tokens: {exc}")
     incomplete += [n for n in notes if "copper graphic" in n or "no stored fill" in n]
@@ -406,10 +434,13 @@ def check_changed_copper(pcb_path: str | Path, uuids: list[str] | None = None, c
     changed: list[str] = []
     missing = []
     for u in wanted:
-        named = [u] * (u in items) + groups.get(u, [])  # an item and a footprint may share the uuid: both are checked
-        changed += named
-        if u not in items and u not in groups:
+        if _as_one(u) not in named:
             missing.append(u)
+            continue
+        keys = named[_as_one(u)]  # every item with the uuid and every item of each footprint with it: all are checked
+        changed += keys
+        if any(items[k].sharers > 1 for k in keys):
+            notes.append(f"uuid {u} names {len(keys)} items, among them some that share a uuid: all of them were checked, whichever one was changed")
     if missing:
         return _error(f"uuids not found on the board (a changed item is never skipped): {missing}")
     changed = list(dict.fromkeys(changed))
@@ -433,16 +464,15 @@ def check_changed_copper(pcb_path: str | Path, uuids: list[str] | None = None, c
 
     violations: list[dict] = []
     dependent: list[dict] = []
-    seen: set[tuple] = set()
-    checked = 0
+    nearest: dict[tuple, tuple] = {}
+
+    def measured(a: _Item, b: _Item, layer: str, distance: float, hole: str | None) -> None:
+        """Keep the smallest distance of the two items on the layer: a zone's stored fill can have several pieces there."""
+        key = (frozenset((id(a), id(b))), layer, hole)  # not by uuid: items may share one
+        if key not in nearest or distance < nearest[key][3]:
+            nearest[key] = (a, b, layer, distance, hole)
 
     def judge(a: _Item, b: _Item, layer: str, distance: float, hole: str | None) -> None:
-        nonlocal checked
-        key = (tuple(sorted((a.uuid, b.uuid))), layer, hole)
-        if key in seen:
-            return
-        seen.add(key)
-        checked += 1
         found = candidates(a, b, hole is not None)
         if found is None:
             dependent.append(_row(a, b, layer, distance, hole, None, "net class not resolved"))
@@ -457,8 +487,8 @@ def check_changed_copper(pcb_path: str | Path, uuids: list[str] | None = None, c
         else:
             dependent.append(_row(a, b, layer, distance, hole, hi, "a custom rule whose condition may hold sets a different clearance", values))
 
-    for uuid in changed:
-        a = items[uuid]
+    for key in changed:
+        a = items[key]
         for layer, core, r in a.shapes:
             if layer not in trees:
                 continue
@@ -468,13 +498,13 @@ def check_changed_copper(pcb_path: str | Path, uuids: list[str] | None = None, c
                 if b is a or (b.net == a.net and a.net != ""):
                     continue
                 d = core.distance(other_core) - r - rb - (_ARC_TOL if a.arc or b.arc else 0.0)
-                judge(a, b, layer, d, None)
+                measured(a, b, layer, d, None)
             if hole_tree is not None:  # this copper against foreign holes on this layer
                 for idx in hole_tree.query(core, predicate="dwithin", distance=r + max_r + reach):
                     on, hcore, b, rb = holes[int(idx)]
                     if b is a or (b.net == a.net and a.net != "") or (on is not None and layer not in on):
                         continue
-                    judge(a, b, layer, core.distance(hcore) - r - rb, "other")
+                    measured(a, b, layer, core.distance(hcore) - r - rb, "other")
         for on, hcore, rh in a.holes:  # this item's holes against foreign copper
             for layer in on or layers:
                 if layer not in trees:
@@ -484,7 +514,9 @@ def check_changed_copper(pcb_path: str | Path, uuids: list[str] | None = None, c
                     other_core, b, rb = shapes[int(idx)]
                     if b is a or (b.net == a.net and a.net != ""):
                         continue
-                    judge(a, b, layer, hcore.distance(other_core) - rh - rb, "changed")
+                    measured(a, b, layer, hcore.distance(other_core) - rh - rb, "changed")
+    for pair in nearest.values():
+        judge(*pair)
 
     violations.sort(key=lambda v: v["distance_mm"])
     dependent.sort(key=lambda v: v["distance_mm"] if v["distance_mm"] is not None else 0.0)
@@ -493,13 +525,20 @@ def check_changed_copper(pcb_path: str | Path, uuids: list[str] | None = None, c
         "status": status,
         "gate": "not_a_gate",
         "note": NOT_A_GATE,
-        "summary": {"changed_items": len(changed), "pairs_checked": checked, "violations": len(violations), "rule_dependent": len(dependent)},
+        "summary": {"changed_items": len(changed), "pairs_checked": len(nearest), "violations": len(violations), "rule_dependent": len(dependent)},
         "violations": violations[:ROW_LIMIT],
         "rule_dependent": dependent[:ROW_LIMIT],
         "truncated": len(violations) > ROW_LIMIT or len(dependent) > ROW_LIMIT,
         "incomplete_reasons": incomplete,
         "notes": [n for n in notes if n not in incomplete],
     }
+
+
+def _named_in_row(item: _Item) -> dict:
+    out = {"uuid": item.uuid, "kind": item.kind, "net": item.net, "owner": item.owner or None}
+    if item.sharers > 1:  # the uuid does not say which one: its place does
+        out |= {"at_mm": [round(v, 6) for v in item.at] if item.at else None, "items_with_uuid": item.sharers}
+    return out
 
 
 def _row(a: _Item, b: _Item, layer: str, distance: float, hole: str | None, req: tuple[float, str] | None, why: str | None,
@@ -510,8 +549,8 @@ def _row(a: _Item, b: _Item, layer: str, distance: float, hole: str | None, req:
         "distance_mm": round(distance, 4),
         "required_mm": round(req[0], 4) if req else None,
         "source": req[1] if req else None,
-        "changed": {"uuid": a.uuid, "kind": a.kind, "net": a.net, "owner": a.owner or None},
-        "other": {"uuid": b.uuid, "kind": b.kind, "net": b.net, "owner": b.owner or None},
+        "changed": _named_in_row(a),
+        "other": _named_in_row(b),
     }
     if hole:
         row["hole_of"] = hole

@@ -1,6 +1,6 @@
 """Issue 379: set a bundle pitch (propose_bundle_pitch, applied by confirm_track_edit).
 
-The KiCad demos were tried first: cm5_minima is refused by check_changed_copper (two items share a uuid) and every
+The KiCad demos were tried first: check_changed_copper refused cm5_minima then (pads share a uuid; read since issue 575) and every
 uneven bundle of stickhub ends in an arc (arcs are not moved), so the board is a tmp copy of the imported rung-1
 board with a bundle added through the write layer far from every pad, as tests/test_track_edit.py does: three nets
 on F.Cu at y 10, 10.4 and 11.2 (pitches 0.4 and 0.8), each member joined at its right end to a bend segment. Every

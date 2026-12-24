@@ -27,13 +27,15 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, drc_limits, dru, raw_geometry, write_layer
+from boardproof import checkpoint, drc_compare, drc_limits, dru, raw_geometry, write_layer
+from boardproof.drc_compare import _as_one
 
 RULE_NAME = "boardproof_measure"
 CLEARANCE_CAP = drc_limits.list_limit("clearance")
 MAX_PAIRS = 50
 MAX_RUNS = 4  # per pair: the first run plus at most three re-runs below a capped run's smallest value
 DETAIL_ROWS = 50
+_SHARED = {"kind": None}  # the index entry of a uuid that several items have
 # measured on pic_programmer: a re-run at smallest + 0.0001 mm returned nothing (KiCad keeps a DRC epsilon)
 RERUN_MARGIN_MM = 0.01
 _NAME = re.compile(r"^[^'\"\\\s]+$")
@@ -68,14 +70,15 @@ def _probe_text(a: str, b: str, t: float) -> str:
 
 
 def _item_index(pcb: Path) -> dict[str, Any]:
-    """uuid -> layer and position from the raw tokens (hard rule 2): pads, tracks, arcs, vias, zones."""
+    """uuid (in the form of ``drc_compare._as_one``) -> layer and position from the raw tokens (hard rule 2): pads, tracks, arcs,
+    vias, zones. A uuid that items share gives ``_SHARED``: KiCad's report does not say which one it means (issue 575)."""
     root = write_layer.load(pcb)
     index: dict[str, Any] = {}
     for fp in raw_geometry.read_footprints(root):
         for pad in fp.pads:
             entry = {"kind": "pad", "owner": fp.reference, "layers": list(pad.layers), "position_mm": list(pad.at_mm)}
             if pad.uuid:
-                index[pad.uuid] = entry
+                index[_as_one(pad.uuid)] = entry
             # a pad stored without a uuid gets a fresh one from KiCad on load: match it by its raw centre
             index.setdefault(_at_key(pad.at_mm), []).append(entry)
     for node in root.children:
@@ -89,8 +92,8 @@ def _item_index(pcb: Path) -> dict[str, Any]:
         if point is None and node.name == "via":
             point = node.find("at")
         position = [raw_geometry.num(point.values[0], "x"), raw_geometry.num(point.values[1], "y")] if point is not None else None
-        index[uuid] = {"kind": node.name, "layers": names, "position_mm": position}
-    return index
+        index[_as_one(uuid)] = {"kind": node.name, "layers": names, "position_mm": position}
+    return index | dict.fromkeys(drc_compare._uuids(root)[1], _SHARED)
 
 
 def _item_classes(pcb: Path) -> dict[str, frozenset[str]]:
@@ -136,9 +139,12 @@ def _at_key(point: Any) -> str:
 
 
 def _item(raw: dict, index: dict[str, Any]) -> dict:
-    found = index.get(str(raw.get("uuid", "")))
+    found = index.get(_as_one(str(raw.get("uuid", ""))))
+    shared = found is _SHARED
     pos = raw.get("pos") or {}
-    if found is None and "x" in pos and "y" in pos:
+    if shared:
+        found = None  # KiCad's position and words are those of the last item with the uuid, so they prove nothing either
+    elif found is None and "x" in pos and "y" in pos:
         at = index.get(_at_key((pos["x"], pos["y"])), [])
         found = at[0] if len(at) == 1 else None  # two raw pads at one point: nothing claimed
     layers = [n for n in found["layers"] if n.endswith(".Cu")] if found else []  # copper only: "*.Cu" stays as stored
@@ -151,6 +157,7 @@ def _item(raw: dict, index: dict[str, Any]) -> dict:
         "position_mm": found["position_mm"] if found else None,  # None: no raw token found, nothing claimed
         "kicad_pos": raw.get("pos"),
         "kicad_description": raw.get("description"),
+        **({"uuid_shared": True} if shared else {}),
     }
 
 

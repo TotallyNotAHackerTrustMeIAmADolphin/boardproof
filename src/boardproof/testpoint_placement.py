@@ -95,7 +95,11 @@ class _Board:
         self.incomplete: list[str] = []
         self.notes: list[str] = []
         self.root = root
-        self.items, self.members, self.layers = changed_copper._read_items(root, self.notes)
+        self.items, _named, self.layers = changed_copper._read_items(root, self.notes)
+        self.members: dict[int, list[Any]] = {}  # by footprint node, not by uuid: footprints may share one (issue 575)
+        for item in self.items.values():
+            if item.parent is not None:
+                self.members.setdefault(id(item.parent), []).append(item)
         self.rules = changed_copper.PairClearances(pcb, self.incomplete)
         self.reach = self.rules.reach(self.items.values())
         severities = self.rules.data.get("board", {}).get("design_settings", {}).get("rule_severities") or {}
@@ -105,13 +109,13 @@ class _Board:
         self.unmeasured: list[str] = []
         self.parts = placement_anchor.read_parts(root, unmeasured=self.unmeasured)
         hulls: list[str] = []
-        self.uses = Counter(raw_geometry.direct_uuid(p.node) for p in self.parts)
+        self.uses = Counter(uid for n in root.children if not n.is_atom and n.name == "footprint" for uid in set(changed_copper._ids(n)))
+        self.shared = drc_compare._uuids(root)[1]
         self.courtyards = {id(p): _courtyards(p, hulls) for p in self.parts} if courtyards else {}
         if hulls:
             more = f" and {len(hulls) - 20} more" if len(hulls) > 20 else ""
             self.notes.append(f"{len(hulls)} footprint(s) count with a convex hull because a courtyard of theirs is missing on their own side, does not close "
                               f"on a {_GRID_MM} mm grid, encloses no area, or has outlines that cross or come closer than {_COINCIDE_MM} mm: {', '.join(hulls[:20])}{more}")
-        self.no_pads = {raw_geometry.direct_uuid(z) for z in root.children if not z.is_atom and z.name == "zone" and _connects_no_pads(z)}
         self.hole_floor = self._limit("min_hole_clearance", "hole_clearance", custom=False)
         self.hole_to_hole = self._limit("min_hole_to_hole", "hole_to_hole")
         self.edge = self._limit("min_copper_edge_clearance", "edge_clearance")
@@ -163,16 +167,20 @@ class _Board:
         uid = raw_geometry.direct_uuid(part.node)
         if not uid:
             return None, "the footprint has no uuid"
-        if self.uses[uid] > 1:
-            return None, f"{self.uses[uid]} footprints share its uuid, so its pad cannot be told from theirs"
+        if (uses := max(self.uses[u] for u in changed_copper._ids(part.node))) > 1:
+            return None, f"{uses} footprints share its uuid, so its pad cannot be told from theirs"
+        if self.shared.intersection(changed_copper._ids(part.node)):
+            return None, "it shares its uuid with another item of the board, so the DRC of the confirm could not tell the two apart"
         if part.locked:
             return None, "locked: unlock it with lock_footprints first"
         if uid in grouped:
             return None, f"member of group {grouped[uid]!r}: this tool does not take a footprint out of its group"
-        mine = [self.items[u] for u in self.members.get(uid, [])]
+        mine = self.members.get(id(part.node), [])
         pads = [i for i in mine if i.kind == "pad" and i.shapes]
         if len(pads) != 1 or len(mine) != 1:
             return None, f"it has {len(pads)} copper pads and {len(mine) - len(pads)} other holes or zones; only a test point with exactly one pad is moved"
+        if self.shared.intersection(changed_copper._ids(pads[0].node)):
+            return None, "its pad shares its uuid with another item of the board, so the DRC of the confirm could not tell the two apart"
         if any(not c.is_atom and c.name == "zone" for c in part.node.children):
             return None, "it carries its own zone or rule area, which this tool does not move along"
         if not pads[0].net:
@@ -185,8 +193,8 @@ class _Board:
     def touching(self, tp: _TestPoint) -> set[str]:
         """Kinds of the same-net items whose copper meets the pad where it is now; stored fill that connects no pads is none."""
         kinds = set()
-        for uid, other in self.items.items():
-            if other is tp.item or other.net != tp.item.net or (other.kind == "zone" and not self.joins(tp, uid)):
+        for other in self.items.values():
+            if other is tp.item or other.net != tp.item.net or (other.kind == "zone" and not self.joins(tp, other)):
                 continue
             for layer, core, r in other.shapes:
                 if any(la == layer and c.distance(core) <= r + ra for la, c, ra in tp.item.shapes):
@@ -279,14 +287,14 @@ class _Board:
 
     # ---- candidate spots
 
-    def joins(self, tp: _TestPoint, zone: str) -> bool:
+    def joins(self, tp: _TestPoint, zone: Any) -> bool:
         """Whether KiCad lets the fill of ``zone`` meet the test point's pad: the pad's own setting wins, then the footprint's, then the zone's."""
         own = _own_connection(tp)
-        return own != "0" if own else zone not in self.no_pads
+        return own != "0" if own else not _connects_no_pads(zone.node)
 
     def fills(self, net: str, layers: set[str], tp: _TestPoint | None = None) -> list[tuple[str, Any]]:
         """The stored fill of ``net`` that joins the pad of ``tp``, or without ``tp`` that of the zones that connect pads."""
-        return [(la, poly) for u, i in self.items.items() if i.kind == "zone" and i.net == net and (self.joins(tp, u) if tp else u not in self.no_pads)
+        return [(la, poly) for i in self.items.values() if i.kind == "zone" and i.net == net and (self.joins(tp, i) if tp else not _connects_no_pads(i.node))
                 for la, poly, _r in i.shapes if la in layers]
 
     def spots(self, tp: _TestPoint) -> Any:
@@ -576,7 +584,7 @@ def _select(board: _Board, testpoints: list[str] | None, nets: list[str] | None)
     found: list[_TestPoint] = []
     seen: set[str] = set()
     for part in chosen:
-        on = {board.items[u].net for u in board.members.get(raw_geometry.direct_uuid(part.node), [])}
+        on = {i.net for i in board.members.get(id(part.node), [])}
         if nets is not None and not on & set(nets):
             continue
         seen |= on

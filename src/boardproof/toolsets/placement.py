@@ -1667,7 +1667,8 @@ def build(mcp: MCPServer) -> list[str]:
         """List the KiCad groups of a board, read only. Per group: name, uuid, locked, member count,
         the references of its footprints (and which of them are locked), nested group uuids, the
         count of other members by kind, and member uuids that match nothing on the board
-        (unresolved). Placement writes keep groups and members; a plain move of one footprint does
+        (unresolved). shared_member_uuids is there only when several items of the board have a member's
+        uuid: it lists them all, and which one belongs to the group is not certain. Placement writes keep groups and members; a plain move of one footprint does
         not move the rest of its group."""
         from boardproof import board_groups
 
@@ -2619,7 +2620,7 @@ def build(mcp: MCPServer) -> list[str]:
             "(net class, custom rules, board minimums, holes, board edge) from other copper and from vias and pads of its own net, stays out of rule areas and out "
             "of other courtyards; pour of other nets does not block, the refill moves it back. Its present position does not matter. With no "
             "spot on its side but fill of its net on another layer, it gets a through via beside the pad and a short track. Lists moves (from, to, "
-            "via, track), already_on_net_copper (left alone), without_room with the reason, refused (locked, grouped, no net, not exactly one plain pad, own rule area) and "
+            "via, track), already_on_net_copper (left alone), without_room with the reason, refused (locked, grouped, no net, not exactly one plain pad, own rule area, a footprint or pad uuid that another item shares) and "
             "not_measured. Use it after routing and a zone refill: it reads the stored fill. Writes nothing; returns a "
             "revision_token for confirm_testpoint_placement when something moves. " + rule_files.SENTENCE
         ),

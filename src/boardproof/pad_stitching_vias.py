@@ -111,8 +111,9 @@ class _Copper:
 
     def __init__(self, pcb: Path, root: Any) -> None:
         self.board = tpp._Board(pcb, root, courtyards=False)
-        nodes = {raw_geometry.direct_uuid(n): n for n in root.children if not n.is_atom and n.name == "via"}
-        pads = {p.uuid: (part.reference, p) for part in self.board.parts for p in part.pads if p.uuid}
+        # by node, not by uuid: pads may share one (issue 575)
+        pads = {id(n): (part.reference, p) for part in self.board.parts
+                for n, p in zip([c for c in part.node.children if not c.is_atom and c.name == "pad"], part.pads, strict=True) if p.uuid}
         self.smd: list[_Pad] = []
         self.shapes: dict[tuple[str, str], list[tuple[str, Any]]] = {}  # (net, layer) -> (item uuid, copper that is surely there)
         self.runs: dict[tuple[str, str], list[Any]] = {}  # (net, layer) -> tracks, arcs and fill alone
@@ -120,7 +121,7 @@ class _Copper:
         for uid, item in self.board.items.items():
             if not item.net:
                 continue
-            reference, pad = pads.get(uid, ("", None))
+            reference, pad = pads.get(id(item.node), ("", None))
             if item.kind == "pad":
                 if pad is None:
                     raise raw_geometry.RawGeometryError(f"{item.owner} on net {item.net} could not be matched to its footprint")
@@ -133,7 +134,7 @@ class _Copper:
             for layer, core, r in item.shapes:
                 if item.kind == "pad" and not _plain(pad, layer):
                     continue
-                if item.kind == "via" and not (uid in nodes and _flashed(nodes[uid], layer)):
+                if item.kind == "via" and not _flashed(item.node, layer):
                     continue
                 shape = core.buffer(r, quad_segs=_QUAD_SEGS) if r else core  # its chords lie inside the true outline
                 self.shapes.setdefault((item.net, layer), []).append((uid, shape))
@@ -354,6 +355,8 @@ def _plan(copper: _Copper, chosen: list[_Pad], limit: float) -> dict:
             without.append(pad.row() | {"reason": why})
         elif reach[2] is not None:
             near.append({"pad": pad.name, "path_mm": round(reach[2], 2)})
+        elif pad.item.sharers > 1:  # the confirm finds the pad of a planned via again by its uuid
+            without.append(pad.row() | {"reason": "it shares its uuid with another item, so the confirm could not tell the two apart"})
         else:
             waiting.append(pad)
     failed = []
@@ -504,7 +507,11 @@ def _verify(tmp: Path, state: dict) -> dict:
         for c in entry["covered"]:
             reach = _measure(copper, by_uuid[c["uuid"]], entry["limit"])[0] if c["uuid"] in by_uuid else None
             reached[c["uuid"]] = reach[2] if reach else None
-        return reached, {u: i.net for u, i in copper.board.items.items() if i.kind == "zone"}
+        nets: dict[str, set[str]] = {}  # by uuid, as the fill areas are: zones that share one are summed there (issue 575)
+        for item in copper.board.items.values():
+            if item.kind == "zone":
+                nets.setdefault(item.uuid, set()).add(item.net)
+        return reached, {u: next(iter(names)) for u, names in nets.items() if len(names) == 1}
     reached, zone_net = tpp._checked(name, "the path check", paths)
     if still := [c for c in entry["covered"] if reached[c["uuid"]] is None]:
         raise checkpoint.NotVerified(f"CRITICAL: {len(still)} pad(s) of the plan still have no layer change within {entry['limit']} mm; refused",
@@ -513,7 +520,7 @@ def _verify(tmp: Path, state: dict) -> dict:
     stitched = {v["net"] for v in vias}
     change = {k: after["areas"].get(k, 0.0) - before["areas"].get(k, 0.0) for k in sorted({*before["areas"], *after["areas"]})}
     if shrunk := [k for k, d in change.items() if d < -_AREA_TOL_MM2 and zone_net.get(k.split(" ")[0]) in {*stitched, None}]:  # None: unknown, no input known
-        raise checkpoint.NotVerified(f"CRITICAL: the fill of a stitched net shrank on {len(shrunk)} zone layer(s); refused",
+        raise checkpoint.NotVerified(f"CRITICAL: the fill of a stitched net, or of zones of several nets with one uuid, shrank on {len(shrunk)} zone layer(s); refused",
                                      [mm(name, f"fill area {k}", round(before["areas"].get(k, 0.0), 4), round(after["areas"].get(k, 0.0), 4)) for k in shrunk])
     if loose := [v for v in vias if v["uuid"] in after["dangling"]]:
         raise checkpoint.NotVerified(f"CRITICAL: {len(loose)} new via(s) dangle after the refill; refused",

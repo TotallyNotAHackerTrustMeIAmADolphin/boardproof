@@ -495,3 +495,13 @@ def test_the_tools_expose_no_seam() -> None:
     for name in ("propose_pad_stitching_vias", "confirm_pad_stitching_vias"):
         body = text.split(f"def {name}(")[1].split("mcp.add_tool")[0]
         assert "fill=" not in body and "drc=" not in body
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_a_shrunk_fill_is_seen_when_a_zone_of_another_net_has_the_same_uuid(tmp_path: Path, order: int) -> None:
+    other = pour("VCC", "B.Cu", (138, 92, 142, 96)).replace(uid("zoneVCCB.Cu"), uid("zoneGNDB.Cu")).replace("(hatch", "(priority 1) (hatch")
+    pcb = board(tmp_path, *[*BOTH, other][::order], smd("U1"))
+    found = propose(pcb, tmp_path)
+    done = psv.confirm_pad_stitching_vias(pcb, found["revision_token"], **_edit(_shrunk))
+    assert done["status"] != "stitched" and "shrank" in done["reason"], done
+    assert psv.confirm_pad_stitching_vias(pcb, found["revision_token"])["status"] == "stitched"

@@ -3,7 +3,9 @@
 A top-level ``(group "name" (uuid ..) (members uuid ..))`` names its members by uuid. Members are
 resolved against the top-level nodes' own uuids, read with ``raw_geometry.direct_uuid`` (``find``
 would also return a descendant's uuid). A member uuid that matches no top-level node is listed under
-``unresolved``, never dropped.
+``unresolved``, never dropped. Where several top-level nodes share a member uuid, ``resolve`` takes the last
+footprint or zone spelled like the member, while KiCad takes the last item of the file, whatever its kind and spelling (measured,
+10.0.9). So the choice is not certain, and ``list_groups`` names them all (issue 575).
 
 Reused: ``write_layer.load``, ``raw_geometry.reference_of`` and ``direct_uuid``, ``placement_anchor.is_locked``.
 """
@@ -13,7 +15,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from boardproof import placement_anchor, raw_geometry, write_layer
+from boardproof import drc_compare, placement_anchor, raw_geometry, write_layer
 
 
 def _top(root: Any, name: str) -> list[Any]:
@@ -64,6 +66,16 @@ def resolve(root: Any) -> list[dict]:
     return groups
 
 
+def _shared_members(root: Any, group: Any) -> list[dict]:
+    """The member uuids that several top-level nodes have, each with all of these nodes in file order."""
+    nodes: dict[str, list[str]] = {}
+    for node in root.children:
+        if not node.is_atom and (uid := raw_geometry.direct_uuid(node)):
+            label = f"{node.name} {raw_geometry.reference_of(node)}" if node.name == "footprint" else node.name
+            nodes.setdefault(drc_compare._as_one(uid), []).append(label)
+    return [{"uuid": u, "items": found} for u in _members(group) if len(found := nodes.get(drc_compare._as_one(u), [])) > 1]
+
+
 def list_groups(pcb_path: str | Path) -> dict:
     path = Path(pcb_path)
     if not path.is_file():
@@ -86,6 +98,7 @@ def list_groups(pcb_path: str | Path) -> dict:
                 "nested_groups": r["nested_groups"],
                 "other_members": r["other_members"],
                 "unresolved": r["unresolved"],
+                **({"shared_member_uuids": shared} if (shared := _shared_members(root, r["node"])) else {}),
             }
         )
     result = {"status": "ok", "group_count": len(groups), "groups": groups}

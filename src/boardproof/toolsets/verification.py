@@ -1272,7 +1272,8 @@ def build(mcp: MCPServer) -> list[str]:
         Per pair: status measured (min_mm is exact), at_least (nothing closer than at_least_mm, less KiCad's DRC epsilon; not a minimum) or incomplete with a
         reason. Incomplete, never a pass: KiCad's cap of 499 clearance violations still hit after re-runs (min_mm_upper_bound), a
         failed or timed-out run, a probe violation that does not parse, a clearance violation of any other rule between items that may be of the pair's two classes (an item whose class is not resolved counts; others are counted in unrelated_clearance_violations), a rules file KiCad did not load, a short on the board,
-        clearance exclusions or an ignored clearance or short severity in the project, or an unreadable project. Also: items (the two closest items: uuid, copper layer, position from the raw tokens),
+        clearance exclusions or an ignored clearance or short severity in the project, or an unreadable project. Also: items (the two closest items: uuid, copper layer, position from the raw tokens; with uuid_shared true several items have the uuid, so layer and position
+        are not known and KiCad's own words and position may be those of another one),
         rule_mm (the value report_clearance_coverage resolves for the pair), below_expected (min_mm < expect_mm; null when unknown).
         detail=true adds up to 50 closest rows. Zones are measured as saved (no refill). Creepage is not measured.
         """
@@ -1286,6 +1287,8 @@ def build(mcp: MCPServer) -> list[str]:
         uuids: tracks, arcs, vias, pads, zones or footprints (a footprint stands for its pads and zones); confirm_result: the dict a
         confirm tool returned, of which only string values under keys named "uuid", ending in "_uuid" or ending in "uuids" are read
         (not under keys starting "remov" or "delet"); a confirm_result naming none is an error, so pass uuids then. An unknown uuid is an error.
+        KiCad boards can hold items that share a uuid: naming it checks every item that has it, and in a row such an item carries
+        at_mm (its position) and items_with_uuid (how many copper items have the uuid).
         Each changed item is measured against all foreign copper (tracks with round caps, vias, pads by shape, the stored zone fill) and
         every hole, from the raw tokens. Required, in KiCad's order: a pad's or footprint's own clearance overrides everything (it can
         lower the class value, never below min_clearance, or min_hole_clearance next to a hole); else custom rules in file order (one
