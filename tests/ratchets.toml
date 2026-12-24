@@ -817,7 +817,7 @@ proof = [
 
 [writing_tool.place_footprints]
 self_check = "none"
-note = "placed/moved are in-memory lists."
+note = "placed/moved are in-memory lists. Only a call that flips a footprint (side, issue 563) is checked before os.replace: _flip_check compares every top-level node and footprint_flip.pad_mismatches the pads of each flipped footprint, proven by the test_place_footprints_self_check_fires_* tests in tests/test_footprint_flip.py."
 
 [writing_tool.align_footprints]
 self_check = "none"

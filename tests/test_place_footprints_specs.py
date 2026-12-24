@@ -14,7 +14,7 @@ from tests.test_placement_toolset import _build_and_get_fns
 from tests.two_sided_board import board, courtyard, fp, smd
 
 C = (-3.0, -3.0, 3.0, 3.0)
-KEYS = ["layer", "library_id", "reference", "rotation", "value", "x", "y"]
+KEYS = ["layer", "library_id", "reference", "rotation", "side", "value", "x", "y"]
 
 
 @pytest.fixture
@@ -48,14 +48,14 @@ def _refused(path: Path, specs: list, code: str, *words: str, tool: str = "place
 GOOD = {"reference": "R1", "x": 20.0, "y": 20.0}
 
 
-@pytest.mark.parametrize("key, value", [("side", "bottom"), ("Layer", "B.Cu"), ("angle", 90), ("locked", None)])
+@pytest.mark.parametrize("key, value", [("mounted", "bottom"), ("Layer", "B.Cu"), ("angle", 90), ("locked", None)])
 def test_an_unknown_key_is_refused_by_name_and_nothing_is_written(two, key, value):
     result = _refused(two, [GOOD, {"reference": "R2", "x": 40.0, "y": 40.0, key: value}], "invalid_spec", f"'{key}'", *KEYS)
     assert "specs[1]" in result["reason"] and result["errors_count"] == 1
 
 
 def test_every_bad_spec_is_listed(two):
-    result = _refused(two, [{**GOOD, "side": "bottom"}, GOOD | {"reference": "R2", "flip": True}], "invalid_spec", "'side'", "'flip'")
+    result = _refused(two, [{**GOOD, "side": "bottom"}, GOOD | {"reference": "R2", "flip": True}], "invalid_spec", "side 'bottom'", "'flip'")
     assert result["errors_count"] == 2
 
 
@@ -75,7 +75,7 @@ def test_a_reference_named_twice_is_refused(two):
 @pytest.mark.parametrize("ref, layer", [("R1", "B.Cu"), ("R2", "F.Cu")])
 def test_the_other_side_is_refused_for_an_existing_footprint(two, ref, layer):
     _refused(two, [{"reference": ref, "x": 20.0, "y": 20.0, "layer": layer}], "footprint_on_other_side",
-             ref, layer, "does not move a footprint to the other side")
+             ref, layer, "a layer alone does not move a footprint to the other side", "side")
 
 
 @pytest.mark.parametrize("ref, layer", [("R1", "F.Cu"), ("R2", "B.Cu"), ("R2", None)])

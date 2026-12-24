@@ -10,6 +10,7 @@ follows.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import math
 import os
@@ -20,7 +21,7 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import connector_pin_labels, output_detail, placement_anchor, raw_geometry, reference_text_placement, rule_files, write_layer
+from boardproof import _self_check, connector_pin_labels, footprint_flip, output_detail, placement_anchor, raw_geometry, reference_text_placement, rule_files, write_layer
 from boardproof.testpoint_placement import CHECK_SENTENCE as TESTPOINT_CHECK_SENTENCE
 from boardproof.group_edit import CREATE_GROUP_SENTENCE, MOVE_GROUP_SENTENCE
 from boardproof.group_lock import GROUP_LOCK_SENTENCE
@@ -806,13 +807,14 @@ class _SlotsUnreadable(Exception):
         self.code = code
 
 
-def _slot_conflicts(path: Path, specs: list[dict], locked: set[str]) -> list[dict]:
+def _slot_conflicts(path: Path, specs: list[dict], locked: set[str], flips: dict[str, _Flip]) -> list[dict]:
     """One problem per spec that moves an existing, unlocked footprint so that its courtyard (its
     rotated pad boxes where it has none) overlaps a slot or a rounded corner of the outline, and
     one (``footprint_unmeasurable``) per such footprint that has neither courtyard nor pad. Only
     the footprints the specs name are measured. Read from the raw tokens; a board without
     cut-outs is not read further. Coordinates are board-local, as in the spec. A footprint added
-    by ``library_id`` has no box before it is added and is not checked."""
+    by ``library_id`` has no box before it is added and is not checked. One of ``flips`` is measured as it
+    will be, flipped."""
     try:
         root = write_layer.load(path)
         cutouts = placement_anchor.cutout_boxes(root)
@@ -829,6 +831,9 @@ def _slot_conflicts(path: Path, specs: list[dict], locked: set[str]) -> list[dic
         raise _SlotsUnreadable("slots_unreadable", f"the slots of {path.name} cannot be read ({exc})") from exc
     by_ref: dict[str, list[placement_anchor.Part]] = {}
     problems = []
+    for i, node in enumerate(root.children):
+        if not node.is_atom and node.name == "footprint" and (flip := flips.get(raw_geometry.reference_of(node))) is not None:
+            root.children[i] = flip.node
     for ref in sorted(named):
         if ref in locked or raw_refs.count(ref) != 1:
             continue
@@ -855,7 +860,8 @@ def _slot_conflicts(path: Path, specs: list[dict], locked: set[str]) -> list[dic
     return problems
 
 
-_PLACE_KEYS = ("reference", "library_id", "x", "y", "rotation", "layer", "value")
+_PLACE_KEYS = ("reference", "library_id", "x", "y", "rotation", "layer", "side", "value")
+_SIDE_LAYER = {side: layer for layer, side in placement_anchor.SIDES.items()}
 
 
 def _footprint_file_name(library_id: str) -> str:
@@ -892,6 +898,13 @@ def _place_spec_problems(specs: Any, root: Any) -> list[dict]:
         if layer is not None and (not isinstance(layer, str) or layer not in placement_anchor.SIDES):
             bad("invalid_spec", f"has layer {layer!r}; a footprint is on 'F.Cu' or 'B.Cu'")
             continue
+        side = spec.get("side")
+        if side is not None and (not isinstance(side, str) or side not in _SIDE_LAYER):
+            bad("invalid_spec", f"has side {side!r}; a footprint goes to the 'front' or the 'back'")
+            continue
+        if side is not None and layer is not None and layer != _SIDE_LAYER[side]:
+            bad("invalid_spec", f"has side {side!r} and layer {layer!r}, which is the other side")
+            continue
         if no_text := [k for k in ("library_id", "value") if spec.get(k) is not None and not isinstance(spec[k], str)]:
             bad("invalid_spec", "; ".join(f"has {k} {spec[k]!r}, which is no text (write it in quotes)" for k in no_text))
             continue
@@ -906,15 +919,17 @@ def _place_spec_problems(specs: Any, root: Any) -> list[dict]:
         seen.add(ref)
         node = on_board.get(ref)
         if node is None:
-            if layer == "B.Cu":
-                bad("back_side_add_unsupported", f"adds {ref} on B.Cu: this tool adds a footprint on the front only (its pads, "
-                    "silkscreen and courtyard would stay on the front layers)")
+            if layer == "B.Cu" or side == "back":
+                bad("back_side_add_unsupported", f"adds {ref} on B.Cu: this tool adds a footprint on the front only; add it there, "
+                    "then flip it with a second call that gives side 'back'")
             continue
         own = node.find("layer")
         own_layer = own.values[0] if own is not None and own.values else None
-        if layer is not None and layer != own_layer:
-            bad("footprint_on_other_side", f"asks for layer {layer!r}, but {ref} is on {own_layer!r}: this tool does not move a "
-                "footprint to the other side")
+        if side is None and layer is not None and layer != own_layer:
+            bad("footprint_on_other_side", f"asks for layer {layer!r}, but {ref} is on {own_layer!r}: a layer alone does not move a "
+                "footprint to the other side; give side 'front' or 'back' to flip it")
+        if side is not None and own_layer not in placement_anchor.SIDES:
+            bad("footprint_side_unknown", f"asks for side {side!r}, but {ref} is on {own_layer!r}, which is no board side")
         own_id = str(node.children[0].value) if node.children and node.children[0].is_atom else ""
         if library_id:
             try:
@@ -933,6 +948,79 @@ def _place_spec_problems(specs: Any, root: Any) -> list[dict]:
                 bad("value_differs", f"gives value {value!r}, but {ref} on the board has {own_value!r}: this tool does not change the "
                     "value of an existing footprint")
     return problems
+
+
+@dataclasses.dataclass(frozen=True)
+class _Flip:
+    """One footprint that a place_footprints call moves to the other side."""
+
+    side: str
+    to: tuple[float, float]  # page millimetres
+    angle: float | None  # None: what the flip gives
+    node: Any  # a flipped copy, for the checks before anything changes
+
+
+def _plan_flips(specs: list[dict], root: Any, origin: list[float], locked: set[str]) -> tuple[dict[str, _Flip], list[dict]]:
+    """``({reference: flip}, problems)`` for the specs whose ``side`` is not the one the footprint is on (issue 563).
+    Each flip is made on a copy, so a token whose flip is not proven refuses the call before the first change."""
+    nodes: dict[str, list[Any]] = {}
+    for node in root.children:
+        if not node.is_atom and node.name == "footprint":
+            nodes.setdefault(raw_geometry.reference_of(node), []).append(node)
+    layers = footprint_flip.Layers.of(root)
+    flips: dict[str, _Flip] = {}
+    problems: list[dict] = []
+    for i, spec in enumerate(specs):
+        ref, side = spec.get("reference"), spec.get("side")
+        found = nodes.get(ref, []) if ref and side is not None else []
+        if not found or ref in locked:  # a locked footprint is refused by name in the call's own loop
+            continue
+
+        def bad(code: str, reason: str, spec: Any = spec, i: int = i, ref: str = ref) -> None:
+            problems.append({"spec": spec, "reference": ref, "code": code, "reason": f"specs[{i}] {reason}"})
+
+        if len(found) > 1:
+            bad("ambiguous_reference", f"asks for a side of {ref}, but {len(found)} footprints carry this reference")
+            continue
+        if found[0].find("layer").values[0] == _SIDE_LAYER[side]:
+            continue
+        x, y, rotation = spec.get("x"), spec.get("y"), spec.get("rotation")
+        if not _is_number(x) or not _is_number(y) or (rotation is not None and not _is_number(rotation)):
+            bad("invalid_spec", f"flips {ref} and needs numbers for x and y (and rotation, when given)")
+            continue
+        to = (_nm(float(x) + origin[0]), _nm(float(y) + origin[1]))
+        angle = None if rotation is None else float(rotation)
+        try:
+            flips[ref] = _Flip(side, to, angle, footprint_flip.flipped_copy(found[0], layers, to, angle))
+        except footprint_flip.FlipRefused as exc:
+            bad("flip_unsupported", f"cannot flip {ref}: it holds {exc}, and what KiCad's flip does to that is not proven here")
+        except Exception as exc:  # noqa: BLE001 - a footprint that cannot be read is not flipped
+            bad("flip_unsupported", f"cannot flip {ref}: it cannot be read ({type(exc).__name__}: {exc})")
+    return flips, problems
+
+
+def _flip_check(board: Any, source: Any, flips: dict[str, _Flip], changed: list[str], added: list[str]) -> Any:
+    """The self-check of a call that flips: on the temporary file every footprint the call did not name and every other
+    item equals ``source`` (the raw board before the call), the named ones are what was meant to be saved, and the pads
+    of each flipped one are where the original ones are seen from the other side."""
+    footprints = [c for c in board._sexp.children if not c.is_atom and c.name == "footprint"]
+    originals = [c for c in source.children if not c.is_atom and c.name == "footprint"]
+    index = {id(node): i for i, node in enumerate(footprints)}
+    after = [board.get_footprint(ref)._sexp_node for ref in changed]
+    removed = [originals[index[id(node)]] for node in after]
+    written = after + [board.get_footprint(ref)._sexp_node for ref in added]
+
+    def verify(temp: Path) -> None:
+        reloaded = write_layer.load(temp)
+        differences = _self_check.reload_differences(
+            source=source, removed=removed, written=written, memory=board._sexp, reloaded=reloaded)
+        wrong = differences["missing"] + differences["unexpected"]
+        for ref, flip in flips.items():
+            wrong += footprint_flip.pad_mismatches(source, reloaded, ref, flip.to, flip.angle)
+        if wrong:
+            raise placement_anchor.NotVerified("the written board does not hold the intended flip: " + "; ".join(wrong[:5]), wrong)
+
+    return verify
 
 
 def _is_number(value: Any) -> bool:
@@ -964,15 +1052,29 @@ def build(mcp: MCPServer) -> list[str]:
 
         Each spec: {"reference": str, "library_id": str (needed for a NEW
         footprint), "x": float, "y": float, "rotation": float (default 0 for a new
-        footprint, an existing one keeps its own), "layer": "F.Cu" | "B.Cu" (optional), "value": str (optional)}.
+        footprint, an existing one keeps its own), "layer": "F.Cu" | "B.Cu" (optional), "side": "front" | "back"
+        (optional), "value": str (optional)}.
+
+        side moves an existing footprint that is on the other side there as KiCad's own flip does (left to right about
+        its position, then to x, y): pads, graphics, texts, courtyard, paste, mask and adhesive layers, inner layers,
+        zones and rule areas inside it; the 3D model tokens stay as KiCad keeps them. With rotation it ends at that angle;
+        without, at 180 minus its old angle, as the flip gives it (the answer's flipped list holds each reference, side
+        and rotation). A footprint already on that side is only moved, so a repeated call does not flip back. A footprint
+        that holds a token whose flip is not proven (a text box, a dimension, a cached font outline, private layers and
+        others) refuses the whole call as flip_unsupported, naming it. A call that flips reads the board back before it replaces
+        the file: position, rotation, side and net of every flipped pad, and every other item unchanged; a mismatch is
+        write_not_verified and the board stays untouched. Tracks and vias do not move with the footprint.
+
         All specs are checked before the first change, and one of these refuses the whole call with
-        nothing written: an unknown key, a layer that is neither of the two, or a reference, library_id or value that is no text
+        nothing written: an unknown key, a layer or side that is neither of the two or that contradict each other, or a
+        reference, library_id or value that is no text
         such as the number 10 (invalid_spec), a
         reference named twice (duplicate_reference), and for an existing footprint a layer other than the one it is
-        on (footprint_on_other_side: this tool does not move a footprint to the other side), another library_id
+        on without a side (footprint_on_other_side: only side flips), a side when its own layer is neither F.Cu nor B.Cu
+        (footprint_side_unknown) or when several footprints carry the reference (ambiguous_reference), another library_id
         (library_id_differs) or another value (value_differs); its own layer, library_id and value are accepted, and
         an empty library_id counts as none given. A new
-        footprint goes on F.Cu only (back_side_add_unsupported). A
+        footprint goes on F.Cu only (back_side_add_unsupported: add it, then flip it with a second call). A
         reference that already exists on the board is moved (via
         update_footprint_position); one that doesn't and has a "library_id"
         is added (via add_footprint). Never call this once per footprint --
@@ -1004,15 +1106,19 @@ def build(mcp: MCPServer) -> list[str]:
         errors: list[dict] = []
         locked = _locked_references(path)
         before_root = _raw_or_none(path)
+        flips: dict[str, _Flip] = {}
         try:
-            refused = _place_spec_problems(specs, write_layer.load(path))
+            source = write_layer.load(path)
+            refused = _place_spec_problems(specs, source)
+            if not refused:
+                flips, refused = _plan_flips(specs, source, _outline_frame(path)[0]["origin_mm"], locked)
         except Exception as exc:  # noqa: BLE001 - specs that cannot be judged against the board are not carried out
             return {"status": "incomplete", "reason": f"the specs cannot be checked against the board: {exc}: nothing was written"}
         if refused:
             return {"status": "error", "code": refused[0]["code"], **output_detail.listing("errors", refused, True),
                     "reason": f"{len(refused)} problem(s), nothing was written: " + "; ".join(p["reason"] for p in refused[:5])}
         try:
-            in_slot = _slot_conflicts(path, specs, locked)
+            in_slot = _slot_conflicts(path, specs, locked, flips)
         except _SlotsUnreadable as exc:
             return {"status": "error", "code": exc.code, "reason": f"{exc}: nothing was moved"}
         if in_slot:
@@ -1033,7 +1139,11 @@ def build(mcp: MCPServer) -> list[str]:
                                "reason": f"{ref} is locked and was not moved; unlock it with lock_footprints (locked=false) first"})
                 continue
             try:
-                if existing is not None:
+                if ref in flips:
+                    flip = flips[ref]
+                    footprint_flip.flip(existing._sexp_node, footprint_flip.Layers.of(source), flip.to, flip.angle)
+                    moved.append(ref)
+                elif existing is not None:
                     _move_footprint(board, ref, x, y, rotation)
                     moved.append(ref)
                     if rotation is None:
@@ -1061,7 +1171,9 @@ def build(mcp: MCPServer) -> list[str]:
 
         if placed or moved:
             try:
-                write_layer.save_pcb(board, path)
+                write_layer.save_pcb(board, path, verify=_flip_check(board, source, flips, moved, placed) if flips else None)
+            except placement_anchor.NotVerified as exc:
+                return _not_verified(exc)
             except Exception as exc:  # noqa: BLE001
                 if (refusal := write_layer.as_lock_refusal(exc)) is not None:
                     return refusal
@@ -1077,6 +1189,9 @@ def build(mcp: MCPServer) -> list[str]:
             **collision,
             **output_detail.counted("placed", placed, full),
             **output_detail.counted("moved", moved, full),
+            **(output_detail.listing("flipped", [
+                {"reference": ref, "side": flip.side, "rotation": raw_geometry.at_of(flip.node, ref)[2]}
+                for ref, flip in flips.items()], full) if flips else {}),
             **output_detail.listing("errors", errors, True),
             **output_detail.counted("rotation_kept", rotation_kept, full),
             **({} if full else {"detail_note": "placed, moved and rotation_kept are counted only; " + output_detail.DETAIL_NOTE}),
@@ -2356,7 +2471,7 @@ def build(mcp: MCPServer) -> list[str]:
     mcp.add_tool(
         place_footprints,
         name="place_footprints",
-        description=("Place or move a batch of footprints on a board in one call (add new ones with a library_id, move existing ones by reference; spec keys: reference, library_id, x, y, rotation, layer, value; all specs are checked first, and an unknown key, a reference, library_id or value that is no text, a reference named twice, or a layer, library_id or value that differs from the existing footprint's own refuses the whole call by name, nothing written: this tool does not move a footprint to the other side, swap it or change its value, and it adds a new one on F.Cu only; a locked footprint is refused per spec; a move of an existing footprint whose courtyard would overlap a slot or a rounded corner of the outline refuses the whole call as in_cutout, nothing written; a footprint that already overlaps a cut-out is refused for any move whose new courtyard still overlaps one; also refused: outline_arcs_unreadable, slots_unreadable, footprint_unmeasurable; an outer loop of lines and arcs, or a gr_poly, that is neither a plain rectangle nor a rectangle with quarter-circle corner arcs is refused for the whole call, nothing written (outline_arcs_unreadable when it has any arc, such as a bite, a notch or a corner built from several arcs; outline_not_rectangular when it is lines only or a gr_poly, such as an L shape); circles, stadiums and well-formed slots are not refused; any other Edge.Cuts problem (a stray or open item, a slot that touches the outline or another slot, a duplicate outer loop, an item the tool cannot read) is refused as slots_unreadable; a board with no Edge.Cuts at all is not checked). The answer carries counts (placed_count, moved_count, rotation_kept_count) and every error; the optional detail=true adds the lists placed, moved and rotation_kept, which a partial or error answer always carries. " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count (collisions_truncated when more); detail=true lists every one, and a partial answer always does." + " " + _FRAME_RULE + " " + write_layer.LOCK_SENTENCE),
+        description=("Place or move a batch of footprints on a board in one call (add new ones with a library_id, move existing ones by reference; spec keys: reference, library_id, x, y, rotation, layer, side, value; side front or back flips an existing footprint that is on the other side as KiCad's own flip does, about its position and then to x, y: with rotation it ends at that angle, without at 180 minus its old one (the flipped list gives it), one already on that side is only moved, tracks and vias stay, a footprint with a token whose flip is not proven refuses the whole call as flip_unsupported, and the pads (position, rotation, side, net) are read back before the file is replaced, and a mismatch leaves the board untouched; all specs are checked first, and an unknown key, a reference, library_id or value that is no text, a reference named twice, or a layer (without side), library_id or value that differs from the existing footprint's own refuses the whole call by name, nothing written: this tool does not swap a footprint or change its value, and it adds a new one on F.Cu only (flip it with a second call); a locked footprint is refused per spec; a move of an existing footprint whose courtyard would overlap a slot or a rounded corner of the outline refuses the whole call as in_cutout, nothing written; a footprint that already overlaps a cut-out is refused for any move whose new courtyard still overlaps one; also refused: outline_arcs_unreadable, slots_unreadable, footprint_unmeasurable; an outer loop of lines and arcs, or a gr_poly, that is neither a plain rectangle nor a rectangle with quarter-circle corner arcs is refused for the whole call, nothing written (outline_arcs_unreadable when it has any arc, such as a bite, a notch or a corner built from several arcs; outline_not_rectangular when it is lines only or a gr_poly, such as an L shape); circles, stadiums and well-formed slots are not refused; any other Edge.Cuts problem (a stray or open item, a slot that touches the outline or another slot, a duplicate outer loop, an item the tool cannot read) is refused as slots_unreadable; a board with no Edge.Cuts at all is not checked). The answer carries counts (placed_count, moved_count, rotation_kept_count) and every error; the optional detail=true adds the lists placed, moved and rotation_kept, which a partial or error answer always carries. " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count (collisions_truncated when more); detail=true lists every one, and a partial answer always does." + " " + _FRAME_RULE + " " + write_layer.LOCK_SENTENCE),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
     mcp.add_tool(
