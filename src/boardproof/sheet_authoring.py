@@ -277,8 +277,8 @@ def _expected_verify(root: SExp):
     return verify
 
 
-def _save(root: SExp, path: Path) -> None:
-    write_layer.save(root, path, verify=_expected_verify(root))
+def _save(root: SExp, path: Path, sub_sheets: bool = True) -> None:
+    write_layer.save(root, path, verify=_expected_verify(root), **({} if sub_sheets else {"sub_sheets": False}))
 
 
 def _text(node: SExp, index: int = 0) -> str:

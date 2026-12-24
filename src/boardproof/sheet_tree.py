@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
+import unicodedata
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -52,6 +54,8 @@ class SheetTree:
     # the files as the walk read them: a caller that edits a file and wants the edit walks again.
     # Nothing is module-level; readers must not mutate the parsed nodes.
     parsed: dict[Path, Any] = dataclass_field(default_factory=dict, compare=False, repr=False)
+    # Of ``problems``, those of a sheet symbol with no file: (the problem, sheet name, the sheet that holds it, file name or "").
+    fileless: tuple[tuple[str, str, str, str], ...] = ()
 
     @property
     def project_dir(self) -> Path:
@@ -130,7 +134,7 @@ def parsed_sheet(tree: SheetTree, path: Path) -> Any:
     return tree.parsed[key]
 
 
-def walk(root: str | Path, parsed: dict[Path, Any] | None = None) -> SheetTree:
+def walk(root: str | Path, parsed: dict[Path, Any] | None = None, *, anywhere: bool = False) -> SheetTree:
     """Walk the sheet tree from ``root``. Never raises for a bad project: see ``problems``.
 
     Each use of a sheet is visited, so ``uses`` holds one ``(file, instance path)`` per sheet
@@ -140,7 +144,10 @@ def walk(root: str | Path, parsed: dict[Path, Any] | None = None) -> SheetTree:
     ``parsed`` is the call's memo (resolved path -> parsed ``kicad_sch``): a caller that makes
     several checks in one tool call passes one dict to all of them, and a file already in it is not
     parsed again. Omitted, the walk starts a fresh one. The memo lives as long as the call that made
-    it (it is returned as ``SheetTree.parsed``); a file edited meanwhile is not re-read."""
+    it (it is returned as ``SheetTree.parsed``); a file edited meanwhile is not re-read.
+
+    ``anywhere`` follows a sheet file outside the root's folder too, as KiCad does (issue 616): for a child sheet read as
+    its own root, whose folder is not the project's. Without it such a file is a problem."""
     memo: dict[Path, Any] = {} if parsed is None else parsed
     root = Path(root)
     project_dir = root.resolve().parent
@@ -148,6 +155,7 @@ def walk(root: str | Path, parsed: dict[Path, Any] | None = None) -> SheetTree:
     legacy: list[Path] = []
     problems: list[str] = []
     uses: list[tuple[Path, str]] = []
+    fileless: list[tuple[str, str, str, str]] = []
     parsed_files: dict[Path, Any] = {}  # None: missing or unparseable (already reported)
 
     def label(path: Path) -> str:
@@ -194,14 +202,18 @@ def walk(root: str | Path, parsed: dict[Path, Any] | None = None) -> SheetTree:
             if not name:
                 sheet_name = sheet_name_property(node) or "<unnamed>"
                 problems.append(f"sheet '{sheet_name}' in {label(sheet)} has no sheet file property")
+                if name is not None:  # the property is there and empty
+                    fileless.append((problems[-1], sheet_name, label(sheet), ""))
                 continue
             normalized = name.replace("\\", "/")
             target = sheet.parent / normalized
-            if normalized.startswith("/") or (len(normalized) > 1 and normalized[1] == ":") or not _inside(
+            if not anywhere and (normalized.startswith("/") or (len(normalized) > 1 and normalized[1] == ":") or not _inside(
                 target.resolve(), project_dir
-            ):
+            )):
                 problems.append(f"sheet file outside the project: {name} (in {label(sheet)})")
                 continue
+            if _no_file(target):
+                fileless.append((f"sheet file missing: {label(target)}", sheet_name_property(node) or "<unnamed>", label(sheet), name))
             visit(target, (*ancestors, key), prop_key == _LEGACY_FILE_KEY, f"{path}/{_uuid(node)}")
 
     visit(root, (), False, None)
@@ -224,7 +236,113 @@ def walk(root: str | Path, parsed: dict[Path, Any] | None = None) -> SheetTree:
         unreferenced=tuple(sorted(unreferenced)),
         uses=tuple(uses),
         parsed=memo,
+        fileless=tuple(dict.fromkeys(fileless)),
     )
+
+
+def _file_properties(sheet: Any) -> int:
+    """How many properties of a ``(sheet ...)`` node KiCad may take for its file name: it reads the key in any letter case, and
+    a private one too (measured, issue 616)."""
+    return sum(property_parts(p)[0].replace(" ", "").casefold() == "sheetfile" for p in sheet.find_children("property"))
+
+
+def _read_as_written(name: str) -> bool:
+    """Whether KiCad is known to open a sheet file under exactly this ``name`` (issue 616): letters of any script, inner blanks
+    and every ASCII punctuation mark were measured (``tests/test_census_whole.py``). Not known, so false: a name KiCad may
+    rewrite (a leading ``~``, a blank at an end, a variable or expression ``${..}``, ``$(..)``, ``@{..}``, on Windows
+    ``%..%``), one with a control character or a line separator, and one that does not end in a file name (``x.kicad_sch/``:
+    our lookup drops the ending, KiCad does not)."""
+    return (name.split("/")[-1] not in ("", ".", "..") and name == name.strip() and not name.startswith("~") and not re.search(r"[$@][{(]", name)
+            and not (os.name == "nt" and name.count("%") > 1)
+            and not any(unicodedata.category(c) in ("Cc", "Cs", "Zl", "Zp") for c in name))
+
+
+def _no_file(path: Path) -> bool:
+    """Whether nothing exists at ``path``; a file that cannot be looked at counts as there."""
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
+
+
+class SheetsNotWhole(ValueError):
+    """kicad-cli would leave out a sheet file below the sheet, or read another one than the tree names."""
+
+
+def copy_as_kicad_reads(sheet: Path, folder: Path, replacement: Path | None = None) -> tuple[Path, SheetTree]:
+    """Copy ``sheet`` and every sheet file below it into ``folder``, each where kicad-cli looks for it from the copy, with
+    ``replacement``'s text standing in for ``sheet``; returns the copy of ``sheet`` and its tree (issue 616).
+
+    KiCad reads a relative sheet file against the folder of the sheet that names it, as the path is spelled (a link is
+    not followed before ``..``), and an absolute one where it is. kicad-cli's netlist export leaves out a file it does not
+    find or cannot load, and still exits 0. So ``SheetsNotWhole`` is raised unless every sheet file the tree names was read
+    here under a name KiCad opens as it is written (``_read_as_written``), lies where the copy names it and is one KiCad loads (``write_layer.parse_check``). A sheet symbol with no file name, or
+    whose file does not exist, holds no part to lose: it is no refusal and is listed in the tree's ``fileless``."""
+    given, real = Path(os.path.abspath(sheet)), Path(sheet).resolve()
+    top = given if given.resolve() == real else real
+    tree = walk(top, {real: _parse(replacement)} if replacement is not None else None, anywhere=True)
+    without_file = {f[0] for f in tree.fileless}
+    if unread := [p for p in tree.problems if p not in without_file]:
+        raise SheetsNotWhole("; ".join(unread))
+    copied, in_place, reached = {top}, set(), {top.parent}
+    named: list[tuple[Path, str, Path]] = []
+    todo = [(top, True)]
+    while todo:
+        holder, moved = todo.pop()
+        for node in parsed_sheet(tree, holder).find_children("sheet"):
+            if sheet_file_property(node)[0] is None or _file_properties(node) != 1:
+                raise SheetsNotWhole(f"sheet '{sheet_name_property(node) or '<unnamed>'}' in {holder.name} does not name its file in one "
+                                     "Sheetfile property, so it is not known which file KiCad reads")
+            name = (sheet_file_property(node)[0] or "").replace("\\", "/")
+            if not name:
+                continue
+            if not _read_as_written(name):
+                raise SheetsNotWhole(f"sheet file {name!r} (in {holder.name}) has a leading ~, a blank or a / at an end, a variable "
+                                     "such as ${NAME} or a control character, so KiCad may look for another file; give the sheet a plain file name")
+            absolute = name.startswith("/") or Path(name).is_absolute()
+            target = Path(os.path.normpath(holder.parent / name))
+            if target.resolve() != (holder.parent / name).resolve():
+                raise SheetsNotWhole(f"sheet file {name} (in {holder.name}) leads through a folder link, and KiCad does not read '..' "
+                                     "there as the file system does")
+            moves = moved and not absolute
+            if moves:
+                named.append((holder, name, target))
+                climbed = holder.parent
+                for part in name.split("/"):
+                    climbed = climbed.parent if part == ".." else climbed / part
+                    if part == "..":
+                        reached.add(climbed)
+                reached.add(target.parent)
+            if _no_file(holder.parent / name):
+                if not _no_file(target):
+                    raise SheetsNotWhole(f"sheet file {name} (in {holder.name}) leads through a folder that does not exist, and KiCad "
+                                         f"reads {target.name} all the same")
+                continue
+            seen = copied if moves else in_place
+            if target not in seen:
+                seen.add(target)
+                todo.append((target, moves))
+    base = Path(os.path.commonpath([str(f) for f in reached]))
+    for source in copied:
+        copy = folder / source.relative_to(base)
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(replacement if replacement is not None and source == top else source, copy)
+    for holder, name, target in named:
+        if Path(os.path.normpath((folder / holder.relative_to(base)).parent / name)) != folder / target.relative_to(base):
+            raise SheetsNotWhole(f"sheet file {name} (in {holder.name}) climbs above the top folder")
+    for file in sorted({f.resolve() for f in (*copied, *in_place)} - {real}):
+        try:
+            # ``sch upgrade`` takes only a .kicad_sch file; the netlist export reads a child of any extension
+            shown = file if file.suffix == ".kicad_sch" else file.with_name(file.name + ".kicad_sch")
+            write_layer.parse_check(file, "sch", target=shown, sub_sheets=False)
+        except write_layer.WriteLayerError as exc:
+            if exc.code != "parse_check_failed":
+                raise
+            raise SheetsNotWhole(f"kicad-cli leaves out sheet {tree.rel(file)}: {exc}") from exc
+    return folder / top.relative_to(base), tree
 
 
 def _uuid(node: Any) -> str:

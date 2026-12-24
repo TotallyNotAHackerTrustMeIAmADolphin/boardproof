@@ -24,9 +24,7 @@ from __future__ import annotations
 
 import heapq
 import math
-import os
 import re
-import shutil
 import tempfile
 import time
 from dataclasses import dataclass
@@ -693,27 +691,6 @@ def new_wires(stubs: dict[int, Stub]) -> list[Wire]:
 _ROUNDED_MM = 0.0051  # kicad_tools rounds a coordinate to 0.01 mm
 
 
-def _copy_with_sub_sheets(sheet: Path, folder: Path) -> Path:
-    """Copy ``sheet`` and every sheet file below it into ``folder`` in their layout, one above the sheet's own folder included
-    (``sheet_tree.walk`` from the sheet leaves that out); returns the copy of ``sheet``."""
-    sheet = sheet.resolve()
-    files, todo = {sheet}, [sheet]
-    while todo:
-        source = todo.pop()
-        for node in write_layer.load(source).find_children("sheet"):
-            name = sheet_tree.sheet_file_property(node)[0]
-            target = (source.parent / name.replace("\\", "/")).resolve() if name else None
-            if target is not None and target.is_file() and target not in files:
-                files.add(target)
-                todo.append(target)
-    base = Path(os.path.commonpath([str(f.parent) for f in files]))
-    for source in files:
-        copy = folder / source.relative_to(base)
-        copy.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, copy)
-    return folder / sheet.relative_to(base)
-
-
 class SpecStubs:
     """The stubs of one ``add_labels`` call: ``draw`` puts them into the staged text's tree, ``problems`` proves the staged file.
     ``census(file)`` is kicad-cli's netlist of the sheet and those below it with ``file`` in the place of the sheet: ``exact_nets``
@@ -765,8 +742,8 @@ class SpecStubs:
         se._remove(root, drawn)
         with tempfile.TemporaryDirectory(prefix="boardproof-stub-control-") as tmp:
             try:
-                control = _copy_with_sub_sheets(self.source, Path(tmp) / "p")  # KiCad loads it with its sub-sheets only
-                sheet_authoring._save(root, control)
+                control = sheet_tree.copy_as_kicad_reads(self.source, Path(tmp) / "p")[0]  # KiCad loads it with its sub-sheets only
+                sheet_authoring._save(root, control, False)  # the copy and the census check the sheets below
             except (write_layer.WriteLayerError, OSError, ValueError) as exc:
                 return [f"the control sheet to compare with could not be built: {exc} (stub false puts the label on the pin)"]
             before = self.census(control)

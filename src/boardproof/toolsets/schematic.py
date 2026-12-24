@@ -422,6 +422,21 @@ def _refuse_carriage_returns(value: Any, where: str) -> dict | None:
     )
 
 
+def _root_sheet_hint(tree: Any) -> str:
+    """For a tree with a sheet file outside the folder of its root: what to call instead (issue 616). These tools take that
+    folder as the project's, which is wrong for a child sheet in a subfolder."""
+    from boardproof import sheet_authoring
+
+    if not any(p.startswith("sheet file outside the project: ") for p in tree.problems):
+        return ""
+    here = tree.root.resolve()
+    roots = [str(r) for r, _t in sheet_authoring.discover_projects(tree.root)["contains"] if Path(r).resolve() != here]
+    return (f". This tool takes the folder of the sheet it gets as the project folder, and {tree.root.name} is a child sheet: call it on "
+            f"the project's root sheet, {' or '.join(roots)}" if roots else
+            f". This tool takes the folder of the sheet it gets as the project folder: if {tree.root.name} is a child sheet, call it on the "
+            "project's root sheet")
+
+
 def _sheet_tree_refusal(tree: Any, *, kicad_tools_writes: bool) -> dict | None:
     """Why a tool must not run on the project ``tree`` describes (build ticket 26), or None.
 
@@ -431,7 +446,7 @@ def _sheet_tree_refusal(tree: Any, *, kicad_tools_writes: bool) -> dict | None:
     reached only through KiCad 6's ``Sheet file`` key, before anything is written."""
     if tree.problems:
         return _incomplete(
-            f"the sheet tree from {tree.root.name} is incomplete: " + "; ".join(tree.problems), **tree.report()
+            f"the sheet tree from {tree.root.name} is incomplete: " + "; ".join(tree.problems) + _root_sheet_hint(tree), **tree.report()
         )
     if kicad_tools_writes and tree.legacy_files:
         names = ", ".join(tree.rel(f) for f in tree.legacy_files)
@@ -780,12 +795,18 @@ class ConnectivityUnverifiable(SchematicWriteNotVerified):
     """The net change of an edit cannot be told (issue 567): the netlist cannot tell every pin apart."""
 
 
+class CensusNotWhole(SchematicWriteNotVerified):
+    """kicad-cli's netlist would leave out a sheet below the edited one, so the write cannot be checked (issue 616)."""
+
+
 def _not_verified_result(exc: SchematicWriteNotVerified) -> dict:
     """Decision 4 and 9: a failed self-check is ``ok: false`` with ``write_not_verified``."""
     from boardproof import _self_check
 
     if isinstance(exc, ConnectivityUnverifiable):
         return {"ok": False, "status": "incomplete", "code": "connectivity_unverifiable", "reason": str(exc)}
+    if isinstance(exc, CensusNotWhole):
+        return {"ok": False, "status": "incomplete", "code": "sheet_tree_incomplete", "reason": str(exc)}
     return {
         "ok": False,
         "status": "error",
@@ -820,26 +841,22 @@ def _kept_nodes(root: Any) -> Any:
 
 
 def _netlist_census(sheet: Path, replacement: Path | None = None) -> dict[str, Any]:
-    """kicad-cli's netlist of ``sheet`` read as the root, exported from scratch copies of the
-    sheets ``sheet_tree.walk`` reaches from it (the export writes a ``.kicad_prl`` beside the
-    root, build ticket 77), with ``replacement``'s text standing in for ``sheet``. Returns
-    ``components`` (count), ``refs`` (references, as a list) and ``nets`` (each net's
-    ``(ref, pin)`` nodes, unannotated ``?`` references left out)."""
-    import shutil
+    """kicad-cli's netlist of ``sheet`` read as the root, exported from scratch copies of it and
+    every sheet file below it (``sheet_tree.copy_as_kicad_reads``; the export writes a
+    ``.kicad_prl`` beside the root, build ticket 77), with ``replacement``'s text standing in for
+    ``sheet``. Raises ``CensusNotWhole`` when kicad-cli would leave one of them out. Returns
+    ``components`` (count), ``refs`` (references, as a list), ``nets`` (each net's
+    ``(ref, pin)`` nodes, unannotated ``?`` references left out) and ``tree`` (the tree it read)."""
     import tempfile
-
 
     from boardproof import kicad_cli, sheet_tree
 
-    sheet = sheet.resolve()
-    files = {f.resolve() for f in sheet_tree.walk(sheet).files} | {sheet}
-    base = Path(os.path.commonpath([str(f.parent) for f in files]))
     with tempfile.TemporaryDirectory(prefix="boardproof-sch-check-") as tmp:
-        for source in files:
-            copy = Path(tmp) / "p" / source.relative_to(base)
-            copy.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(replacement if replacement is not None and source == sheet else source, copy)
-        root = Path(tmp) / "p" / sheet.relative_to(base)
+        try:
+            root, tree = sheet_tree.copy_as_kicad_reads(sheet, Path(tmp) / "p", replacement)
+        except sheet_tree.SheetsNotWhole as exc:
+            raise CensusNotWhole(f"kicad-cli's netlist of {sheet.name} would not hold every sheet below it, so the change cannot be "
+                                 f"checked: {exc}; nothing was written", [], {}, None) from exc
         parsed = write_layer.load(kicad_cli.export_netlist(root, Path(tmp) / "check.net"))
     refs = [
         str(comp.find("ref").children[0].value)
@@ -862,7 +879,7 @@ def _netlist_census(sheet: Path, replacement: Path | None = None) -> dict[str, A
             named[str(net.find("name").children[0].value)] = frozenset(nodes)
     from boardproof import sheet_editing
 
-    return {"components": len(refs), "refs": refs, "nets": nets, "named_nets": named, "exact_nets": exact,
+    return {"tree": tree, "components": len(refs), "refs": refs, "nets": nets, "named_nets": named, "exact_nets": exact,
             "net_classes": sheet_editing.net_classes_of(parsed),
             "component_records": sheet_editing._components_of(parsed)}
 
@@ -905,12 +922,11 @@ def _told_apart(path: Path, written_root: Any, before: dict, after: dict) -> tup
     """``(sheet_editing.Told, whether it covers the project)`` for a builder write, or ``(None, False)`` when the two
     censuses of ``path`` tell every pin apart (issue 567). Else the project's netlists are read, because a sheet that a
     parent uses has its instance data at the parent's path. Raises ``ConnectivityUnverifiable``."""
-    from boardproof import sheet_authoring, sheet_editing, sheet_tree
+    from boardproof import sheet_authoring, sheet_editing
 
     here = path.resolve()
-    alone = sheet_tree.walk(here)
-    if not any(sheet_editing.doubtful_references(sheet_editing._records(tree), census["named_nets"], census["component_records"])
-               for tree, census in ((alone, before), (sheet_editing.with_sheets(alone, {here: written_root}), after))):
+    if not any(sheet_editing.doubtful_references(sheet_editing._records(census["tree"]), census["named_nets"], census["component_records"])
+               for census in (before, after)):
         return None, False
     try:
         tree, standalone = sheet_editing._tree_for(path, None)
@@ -930,7 +946,7 @@ def _told_apart(path: Path, written_root: Any, before: dict, after: dict) -> tup
 
 
 def _verify_schematic_write(path: Path, written: Path, added_refs: set[str], expected_fields: dict[str, dict[str, str]] | None = None,
-                            stub_check: Any = None, tell_nets: bool = False) -> dict:
+                            stub_check: Any = None, tell_nets: bool = False, notice: dict | None = None) -> dict:
     """The builder tools' self-check (decision 4, build ticket 38), on the temporary file
     ``written`` before it replaces ``path``; raises ``SchematicWriteNotVerified``.
 
@@ -948,7 +964,8 @@ def _verify_schematic_write(path: Path, written: Path, added_refs: set[str], exp
     Returns the net change of ``written`` against ``path`` (``sheet_editing.net_change`` of the two named netlists,
     GitHub issue 124): the checks above already read both, so the preview of a dry run and the ``nets`` of a real
     call cost no kicad-cli run of their own. ``tell_nets``: the caller reports that change, so where a reference is shared
-    or unannotated the nets of check 2 and the change are read with every pin told apart (``_told_apart``), or refused."""
+    or unannotated the nets of check 2 and the change are read with every pin told apart (``_told_apart``), or refused.
+    ``notice``, when given, receives ``sheets_without_file`` when a sheet symbol below has none (issue 616)."""
     from collections import Counter
 
     from boardproof import write_layer
@@ -973,6 +990,8 @@ def _verify_schematic_write(path: Path, written: Path, added_refs: set[str], exp
         )
 
     before, after = _netlist_census(path), _netlist_census(path, written)
+    if notice is not None and before["tree"].fileless:
+        notice["sheets_without_file"] = [{"sheet": sheet, "in": holder, "file": file} for _p, sheet, holder, file in before["tree"].fileless]
     new_refs = sorted(r for r in added_refs if not r.startswith("#") and r not in before["refs"])
     expected = before["components"] + len(new_refs)
     netlist_check = {
@@ -1552,6 +1571,7 @@ def _write_schematic_utf8(
     field_overrides: list[dict] | None = None, hide_power_references: bool = False, dry_run: bool = False,
     report: dict | None = None, label_justify: list[tuple[str, str, list[str], int]] | None = None,
     old_label_uuids: set[str] = frozenset(), stubs: label_stubs.SpecStubs | None = None, proven: dict[str, Any] | None = None,
+    notice: dict | None = None,
 ) -> dict | None:
     """Write a kicad_tools high-level ``Schematic`` to ``path`` as UTF-8.
 
@@ -1578,6 +1598,7 @@ def _write_schematic_utf8(
     temporary folder instead of beside the sheet, every check runs on it as for a real write, and ``path`` is never
     replaced, so no lock check is made (nothing is written). ``report``, when given, receives ``nets`` (the net
     change of the staged text against ``path``, ``sheet_editing.net_change``) and ``content`` (the staged text).
+    ``notice``, when given, receives what the caller adds to its answer (``_verify_schematic_write``).
     Returns the instance data of the re-attachment (``None`` without ``reattach``).
     """
     if not dry_run:
@@ -1632,7 +1653,8 @@ def _write_schematic_utf8(
         if tmp.read_text(encoding="utf-8") != content:
             raise OSError(f"read-back of the written schematic differs from its content; {path.name} left unchanged")
         nets = _verify_schematic_write(path, tmp, set(added_refs), expected_fields, **({"stub_check": stubs.problems} if stubs else {}),
-                                       **({"tell_nets": True} if report is not None else {}))
+                                       **({"tell_nets": True} if report is not None else {}),
+                                       **({"notice": notice} if notice is not None else {}))
         if deferred is not None:
             raise deferred
         if report is not None:
@@ -2040,6 +2062,11 @@ def build(mcp: MCPServer) -> list[str]:
         Parts that share a reference, or have none yet (R?), are told apart on scratch copies for nets (the sheet's project is
         read then); where that cannot be proven, the call is refused as connectivity_unverifiable, nothing written.
 
+        Refuses with sheet_tree_incomplete, nothing written, when kicad-cli's netlist would leave out a sheet file below
+        this sheet, wherever it lies (for example one KiCad cannot load, or a cycle). A sheet symbol whose file does not exist
+        or has no name is no refusal: it holds no part yet, and sheets_without_file lists it ({sheet, in, file}).
+        The refusal as unproven_instance_data above stays: in a project with such a sheet symbol, nothing is placed on a child sheet.
+
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
 
@@ -2113,7 +2140,7 @@ def build(mcp: MCPServer) -> list[str]:
             notice = {} if dry_run else _layout_notice(path)
             instance_data = _write_schematic_utf8(sch, path, added_refs=set(placed), reattach=True,
                                   mirrors=[spec.get("mirror", "") for spec in specs], old_uuids=before_uuids,
-                                  field_overrides=_library_field_overrides(specs), hide_power_references=True, dry_run=dry_run, report=stage, proven=proven)
+                                  field_overrides=_library_field_overrides(specs), hide_power_references=True, dry_run=dry_run, report=stage, proven=proven, notice=notice)
         except SchematicWriteNotVerified as exc:
             return _not_verified_result(exc)
         except kicad_cli.KicadCliError as exc:  # the netlist check runs before the file is replaced (issue 183)
@@ -2220,6 +2247,10 @@ def build(mcp: MCPServer) -> list[str]:
 
         Parts that share a reference, or have none yet (R?), are told apart on scratch copies for nets (the sheet's project is
         read then); where that cannot be proven, the call is refused as connectivity_unverifiable, nothing written.
+
+        Refuses with sheet_tree_incomplete, nothing written, when kicad-cli's netlist would leave out a sheet file below
+        this sheet, wherever it lies (for example one KiCad cannot load, or a cycle). A sheet symbol whose file does not exist
+        or has no name is no refusal: it holds no part yet, and sheets_without_file lists it ({sheet, in, file}).
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
@@ -2337,7 +2368,7 @@ def build(mcp: MCPServer) -> list[str]:
         if added:
             try:
                 notice = {} if dry_run else _layout_notice(path)
-                _write_schematic_utf8(sch, path, dry_run=dry_run, report=stage)
+                _write_schematic_utf8(sch, path, dry_run=dry_run, report=stage, notice=notice)
             except SchematicWriteNotVerified as exc:
                 return {**_not_verified_result(exc), "errors": errors}
             except kicad_cli.KicadCliError as exc:  # the netlist check runs before the file is replaced (issue 183)
@@ -2377,6 +2408,10 @@ def build(mcp: MCPServer) -> list[str]:
         component and every connection; otherwise the result is ok: false and lists
         each mismatch, and the sheet stays unchanged.
 
+        Refuses with sheet_tree_incomplete, nothing written, when kicad-cli's netlist would leave out a sheet file below
+        this sheet, wherever it lies (for example one KiCad cannot load, or a cycle). A sheet symbol whose file does not exist
+        or has no name is no refusal: it holds no part yet, and sheets_without_file lists it ({sheet, in, file}).
+
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
 
@@ -2394,7 +2429,7 @@ def build(mcp: MCPServer) -> list[str]:
             for x, y in points:
                 sch.add_junction(x, y)
             notice = _layout_notice(path)
-            _write_schematic_utf8(sch, path)
+            _write_schematic_utf8(sch, path, notice=notice)
         except SchematicWriteNotVerified as exc:
             return _not_verified_result(exc)
         except kicad_cli.KicadCliError as exc:  # the netlist check runs before the file is replaced (issue 183)
@@ -2456,6 +2491,11 @@ def build(mcp: MCPServer) -> list[str]:
 
         Parts that share a reference, or have none yet (R?), are told apart on scratch copies for nets (the sheet's project is
         read then); where that cannot be proven, the call is refused as connectivity_unverifiable, nothing written.
+
+        Refuses with sheet_tree_incomplete, nothing written, when kicad-cli's netlist would leave out a sheet file below
+        this sheet, wherever it lies (for example one KiCad cannot load, or a cycle). A sheet symbol whose file does not exist
+        or has no name is no refusal: it holds no part yet, and sheets_without_file lists it ({sheet, in, file}).
+        The refusal of a power spec as unproven_instance_data above stays for a project with such a sheet symbol.
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
@@ -2573,7 +2613,7 @@ def build(mcp: MCPServer) -> list[str]:
             notice = {} if dry_run else _layout_notice(path)
             instance_data = _write_schematic_utf8(sch, path, reattach=bool(power_ids), old_uuids=before_uuids,
                                                   hide_power_references=bool(power_ids), dry_run=dry_run, report=stage,
-                                                  label_justify=label_justify, old_label_uuids=before_labels, proven=proven,
+                                                  label_justify=label_justify, old_label_uuids=before_labels, proven=proven, notice=notice,
                                                   stubs=label_stubs.SpecStubs(
                                                       path, specs, stubs, lambda control: _netlist_census(path, control)) if stubs else None)
         except SchematicWriteNotVerified as exc:

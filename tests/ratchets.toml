@@ -596,11 +596,11 @@ code = '''shutil.copyfile(board, copy)'''
 note = "Issue 381: copies the board into a new TemporaryDirectory so kicad-cli's PDF export never runs in the project folder; the board is only read, never a target."
 
 [[commit]]
-file = "label_stubs.py"
-function = "_copy_with_sub_sheets"
+file = "sheet_tree.py"
+function = "copy_as_kicad_reads"
 kind = "shutil.copyfile"
-code = '''shutil.copyfile(source, copy)'''
-note = "Issue 523: copies the sheet and the sheet files below it into a TemporaryDirectory for the control sheet of add_labels' stub proof; the project is only read (sheet_authoring._copy_project leaves out a sheet above the sheet's own folder)."
+code = '''shutil.copyfile(replacement if replacement is not None and source == top else source, copy)'''
+note = "Issue 616: copies the edited sheet (or the builder's temporary sibling standing in for it) and every sheet file below it INTO a TemporaryDirectory, where kicad-cli exports the netlist of the self-check of add_symbols, add_wires, add_junctions and add_labels (build ticket 38) and where the control sheet of add_labels' stub proof is built (issue 523); the project is only read."
 
 [[commit]]
 file = "sheet_authoring.py"
@@ -770,13 +770,6 @@ kind = "shutil.copyfile"
 code = '''shutil.copyfile(source, copy)'''
 note = "Copies each sub-sheet a schematic loads INTO the parse check's scratch directory, to check it on its own."
 
-
-[[commit]]
-file = "toolsets/schematic.py"
-function = "_netlist_census"
-kind = "shutil.copyfile"
-code = '''shutil.copyfile(replacement if replacement is not None and source == sheet else source, copy)'''
-note = "Build ticket 38: copies the edited sheet (or the builder's temporary sibling standing in for it) and the sub-sheets it reaches INTO a TemporaryDirectory, so kicad-cli can export the netlist the self-check compares; never onto a project file."
 
 # --------------------------------------------------------------------------------------------
 # Writing tools (ticket 07's 28), by self-check class: none, return-value, reload-observe,
@@ -2324,6 +2317,41 @@ count = 1
 use = "stub"
 note = "An existing target holding the bytes b'old' so save_bytes' verify-before-replace is observed; the content is never parsed as KiCad (build ticket 71 test, owner ticket 90)."
 
+
+[[test_kicad_fault_call]]
+file = "test_census_whole.py"
+function = "test_kicad_opens_every_name_of_the_accepted_form_as_it_is_written"
+kind = "rewrite_bytes"
+code = '''_kicad_faults.rewrite_bytes(file, lambda _old, i=i: good.replace(b'"R1"', f'"R{100 + i}"'.encode()))'''
+note = "Issue 616: about 70 copies of one sheet that differ in the reference; a save would run kicad-cli once per copy, and the one netlist of the test proves that KiCad loads each."
+
+[[test_kicad_fault_call]]
+file = "test_census_whole.py"
+function = "test_kicad_opens_every_name_of_the_accepted_form_as_it_is_written"
+kind = "write_unchecked"
+code = '''_kicad_faults.write_unchecked(root, mid)'''
+note = "Issue 616: the parent of those copies; write_layer.save would load each child on its own first; the netlist of the test proves the load."
+
+[[test_kicad_fault_call]]
+file = "test_census_whole.py"
+function = "test_a_child_named_by_its_absolute_path_that_kicad_does_not_load_refuses_the_write"
+kind = "rewrite_bytes"
+code = '''_kicad_faults.rewrite_bytes(child, lambda b: b.replace(b'(paper', b'(foo 1) (paper', 1))'''
+note = "Issue 616: an unknown token in a child sheet named by its absolute path, which kicad-cli drops from the netlist with exit 0."
+
+[[test_kicad_fault_call]]
+file = "test_census_whole.py"
+function = "_name_child"
+kind = "write_unchecked"
+code = '''_kicad_faults.write_unchecked(root, sheet)'''
+note = "Issue 616: a sheet symbol whose file name the write layer refuses to save (no file there, an empty name, backslashes, a blank or a variable in the name), the input under test."
+
+[[test_kicad_fault_call]]
+file = "test_census_whole.py"
+function = "test_a_child_kicad_does_not_load_refuses_the_write"
+kind = "rewrite_bytes"
+code = '''_kicad_faults.rewrite_bytes(child, damage)'''
+note = "Issue 616: a child sheet that is cut off, empty, or holds an unknown token or a raw line break in a string, which kicad-cli drops from the netlist with exit 0; write_layer.save refuses to write it."
 
 [[test_kicad_fault_call]]
 file = "test_verify_board_project_form.py"

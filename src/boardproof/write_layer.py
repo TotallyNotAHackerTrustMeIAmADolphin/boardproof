@@ -869,11 +869,12 @@ def _sub_sheets(root: SExp) -> list[str]:
     return names
 
 
-def parse_check(written: str | Path, kind: str, *, target: str | Path | None = None) -> list[str]:
+def parse_check(written: str | Path, kind: str, *, target: str | Path | None = None, sub_sheets: bool = True) -> list[str]:
     """Check that KiCad loads ``written`` as a ``kind`` file, on a scratch copy (``kicad-cli
     upgrade`` rewrites in place). ``target`` is where the file will live (default: where it
     is); it names the copy and, for a schematic, the directory its sub-sheets are read from.
-    A schematic's sub-sheets are each checked on their own, recursively. Returns the names
+    A schematic's sub-sheets are each checked on their own, recursively, unless ``sub_sheets``
+    is false (the caller checks them itself). Returns the names
     of the files checked; raises ``WriteLayerError`` on the first that fails."""
     written = Path(written)
     target = Path(target) if target is not None else written
@@ -891,7 +892,7 @@ def parse_check(written: str | Path, kind: str, *, target: str | Path | None = N
         shutil.copyfile(written, copy)
         _upgrade(kind, copy, target)
         checked = [target.name]
-        if kind == "sch":
+        if kind == "sch" and sub_sheets:
             checked += _check_sub_sheets(written, target.parent, scratch, {target.resolve()})
         return checked
     finally:
@@ -946,10 +947,11 @@ def _write_temp(text: str, path: Path) -> Path:
 
 
 def save(
-    root: SExp, path: str | Path, *, verify: Callable[[Path], None] | None = None, legacy_board_layout: bool = False
+    root: SExp, path: str | Path, *, verify: Callable[[Path], None] | None = None, legacy_board_layout: bool = False,
+    sub_sheets: bool = True,
 ) -> Path:
     """Save the tree ``root`` to ``path``: serialise, write a temporary sibling (UTF-8), parse-
-    check it with ``kicad-cli`` (each sub-sheet of a schematic on its own), call
+    check it with ``kicad-cli`` (each sub-sheet of a schematic on its own, unless ``sub_sheets`` is false), call
     ``verify(temporary_path)`` if given (it raises to refuse), then ``os.replace`` it onto
     ``path``. A file that exists keeps its mode, and one the process cannot write raises
     ``ReadOnlyFileError`` before any write. On any failure ``path`` is untouched, the temporary
@@ -969,7 +971,7 @@ def save(
         )
     text = serialise(root, legacy_board_layout=True) if legacy_board_layout else _board_text(root)
     temp = _write_temp(text + "\n", path)
-    return _commit(temp, path, lambda: parse_check(temp, kind, target=path), verify)
+    return _commit(temp, path, lambda: parse_check(temp, kind, target=path, **({} if sub_sheets else {"sub_sheets": False})), verify)
 
 
 def drops_net_declarations(root: SExp) -> bool:
