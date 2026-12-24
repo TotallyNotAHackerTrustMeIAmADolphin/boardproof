@@ -23,6 +23,8 @@ from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests._fixture_copy import copy_fixture
 
+pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
+
 SExp = write_layer.SExp
 
 
@@ -81,6 +83,7 @@ def _files(proj: Path) -> dict[str, Path]:
     return {"root": proj / "demo.kicad_sch", "sensors": proj / "sensors.kicad_sch", "deep": proj / "sub" / "deep.kicad_sch"}
 
 
+@pytest.mark.installed_library_tables  # issue 623: a real run as a user's machine has it
 def test_the_erc_scope_is_the_project_with_root_sch_and_sheet_alone_without_a_project(proj, tmp_path):
     """Issue 393: a sheet checked alone does not present its ERC count as the project's."""
     with_root = _set(_files(proj)["deep"], [{"size": "A3"}], root_sch=str(_files(proj)["root"]), dry_run=True)

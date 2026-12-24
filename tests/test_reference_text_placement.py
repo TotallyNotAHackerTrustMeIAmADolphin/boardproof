@@ -19,6 +19,8 @@ from boardproof import checkpoint, drc_compare, kicad_cli, raw_geometry, silk_ov
 from boardproof import reference_text_placement as rtp
 from tests.test_silk_overlap import _board
 
+pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
+
 
 def _uid(tag: str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"issue-415/{tag}"))
@@ -217,6 +219,7 @@ def _board_text(tag: str, content: str, at: tuple) -> str:
             " (effects (font (size 1 1) (thickness 0.15))))")
 
 
+@pytest.mark.installed_library_tables  # issue 623: a real run as a user's machine has it
 def test_without_refs_every_named_text_moves_and_the_counts_are_kicads(tmp_path):
     """A Reference and a Value on pads and a board-level text beside them (which used to block
     the whole side); the counts equal two DRC runs made by this test, and the source stays as it was."""

@@ -25,6 +25,8 @@ from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests._fixture_copy import copy_fixture
 
+pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
+
 
 @pytest.fixture(autouse=True)
 def _need_kicad_cli():
@@ -132,6 +134,7 @@ def test_the_fixture_starts_with_pin_less_sheet_symbols_and_labels_in_the_child(
     assert _labels(root.parent / "mcu.kicad_sch") == {}
 
 
+@pytest.mark.installed_library_tables  # issue 623: a real run as a user's machine has it
 def test_need_a_two_bidirectional_pins_reuse_the_labels_the_child_already_has(root, tools, tmp_path):
     child = root.parent / "connectors.kicad_sch"
     child_before = _bytes(root.parent)["connectors.kicad_sch"]
@@ -283,6 +286,7 @@ def wired(root, tools) -> Path:
     return root
 
 
+@pytest.mark.installed_library_tables  # issue 623: a real run as a user's machine has it
 def test_removing_a_pin_with_a_wire_attached_is_a_connectivity_change(wired, tools):
     before = _bytes(wired.parent)
     result = tools["remove_sheet_pins"](str(wired), [{"sheet": "Connectors", "pins": ["PT_A"]}])
