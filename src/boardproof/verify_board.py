@@ -1003,7 +1003,8 @@ STORED_FILL_SCOPE = (
     "also gets one DRC run WITHOUT refill: an error or open item only that run shows is listed "
     "with stored_fill_only and makes the verdict FAIL. A zone's comparison can also be none (no "
     "fill stored), partial (fill stored on some intended layers only) or not_compared (refill "
-    "failed, zone lost or fill unreadable): matches or stale holds only where the comparison ran."
+    "failed, zone lost or fill unreadable): matches or stale holds only where the comparison ran. Since issue "
+    "600 a stored fill that KiCad reads larger than the file stores it is stale too (read_wider_mm)."
 )
 VERDICT_SCOPE = (
     "the board after kicad-cli refilled every zone in a scratch copy (DRC, unconnected items, "
@@ -1036,7 +1037,10 @@ def stored_fill_report(pcb_path: str | Path) -> dict[str, Any]:
     footprints are read too. Keepout rule
     areas are skipped. ``status`` per zone: ``present`` (fill copper on every intended
     layer), ``none`` (on no layer), ``partial`` (on some; ``missing_layers`` names the rest)
-    or ``undetermined`` (the intended layers or a fill's layer could not be read). A board
+    or ``undetermined`` (the intended layers or a fill's layer could not be read). A zone whose fill
+    KiCad reads larger than stored (issue 600) also has ``read_wider_mm``; one that may hold copper this report
+    does not read (another token than the known ones, or a zone outside the board and its footprints) is
+    ``undetermined`` and has ``unread`` (why) and ``stray``. A board
     that cannot be read is ``unreadable``. Only ``present`` and ``no_copper_zones`` are fine;
     nothing unknown is ever reported as fine."""
     try:
@@ -1052,6 +1056,31 @@ def _unreadable_stored_fill(exc: Exception) -> dict[str, Any]:
         "zones": [],
         "problems": [f"the stored fill could not be read ({type(exc).__name__}: {exc})"],
     }
+
+
+# Every token KiCad 10.0.9's parseZONE accepts, but for fill_segments: a legacy fill it turns into copper itself, in a
+# file of any version. The comparison reads filled_polygon only, so a zone with any other token is never confirmed.
+_READ_ZONE_TOKENS = frozenset({
+    "net", "net_name", "layer", "layers", "property", "tstamp", "uuid", "hatch", "priority", "connect_pads",
+    "min_thickness", "filled_areas_thickness", "fill", "placement", "keepout", "polygon", "filled_polygon", "name",
+    "attr", "locked",
+})
+
+
+def _stray_zones(root: Any, known: list[Any]) -> list[tuple[Any, str]]:
+    """``(zone, parent's name)`` of every zone node of the file that is not in ``known``: KiCad 10 still loads the
+    legacy ``(module ...)``, and no reader here looks into it (issue 600)."""
+    seen = {id(z) for z in known}
+    out, stack = [], [root]
+    while stack:
+        node = stack.pop()
+        for child in node.children:
+            if child.is_atom or child.name == "pts":
+                continue
+            if child.name == "zone" and id(child) not in seen:
+                out.append((child, node.name))
+            stack.append(child)
+    return out
 
 
 def _read_stored_fill(pcb_path: str | Path) -> dict[str, Any]:
@@ -1073,9 +1102,12 @@ def _read_stored_fill(pcb_path: str | Path) -> dict[str, Any]:
     for footprint in root.children:
         if footprint.name == "footprint":
             candidates.extend(c for c in footprint.children if c.name == "zone")
-    for zone in candidates:
+    outside = [(z, f"it lies in a ({parent} ...) node") for z, parent in _stray_zones(root, candidates)]
+    for zone, stray in [*((z, "") for z in candidates), *outside]:
         if zone.find("keepout") is not None:
             continue
+        unknown = sorted({c.name for c in zone.children if not c.is_atom} - _READ_ZONE_TOKENS)
+        unread = stray or (f"it holds ({unknown[0]} ...)" if unknown else "")
         intended = _zone_copper_layers(zone, board_copper)
         filled: list[str] = []
         unreadable_fill = False
@@ -1087,7 +1119,7 @@ def _read_stored_fill(pcb_path: str | Path) -> dict[str, Any]:
             elif pts is not None and len(pts.find_all("xy")) >= _MIN_FILL_POINTS:
                 filled.append(str(fp_layer.values[0]))
         missing = [layer for layer in intended if layer not in filled]
-        if not intended or unreadable_fill:
+        if not intended or unreadable_fill or unread:
             status = "undetermined"
         elif not missing:
             status = "present"
@@ -1110,6 +1142,13 @@ def _read_stored_fill(pcb_path: str | Path) -> dict[str, Any]:
                 "teardrop": any(a.find("teardrop") is not None for a in zone.find_all("attr")),
             }
         )
+        # Issue 600: decided here, on the node itself, so a zone without a uuid or with a shared one counts too.
+        wider = raw_geometry.fill_read_wider_mm(root, zone) if zone.find("filled_polygon") is not None else 0.0
+        if wider:
+            zones[-1]["read_wider_mm"] = wider
+        if unread:
+            zones[-1]["unread"] = unread
+            zones[-1]["stray"] = bool(stray)
     problems = [_stored_fill_problem(z) for z in zones if z["status"] != "present"]
     status = "no_copper_zones" if not zones else ("present" if not problems else "problems")
     return {"scope": STORED_FILL_SCOPE, "status": status, "zones": zones, "problems": problems}
@@ -1139,6 +1178,8 @@ def _stored_fill_problem(zone: dict[str, Any]) -> str:
     if zone["status"] == "partial":
         missing = ", ".join(zone["missing_layers"])
         return f"{label}: no stored fill on {missing} (stored on the other intended layers)"
+    if zone.get("unread"):
+        return f"{label}: {_unread_text(zone)}"
     return f"{label}: the stored fill could not be determined (intended layers: {layers}); not read as fine"
 
 
@@ -1353,6 +1394,30 @@ def _teardrop_nodes(root: Any) -> list[tuple[tuple | None, Any]]:
     return out
 
 
+REPAIR_BY_TOOL = "store a fresh fill with propose_zone_refill / confirm_zone_refill (routing toolset)"
+REPAIR_IN_KICAD = "refill and save the board in KiCad 10 (confirm_zone_refill cannot store a fill in this board)"
+
+
+def fill_repair(zones: list[dict[str, Any]]) -> str:
+    """What repairs the stored fill of a board with these ``zones`` (of its report): the tool only where it takes the
+    board, so not with a zone without a uuid, a uuid used twice or a zone this report does not read."""
+    uuids = [z["uuid"] for z in zones]
+    by_tool = all(uuids) and len(set(uuids)) == len(uuids) and not any(z.get("unread") for z in zones)
+    return REPAIR_BY_TOOL if by_tool else REPAIR_IN_KICAD
+
+
+def _unread_text(zone: dict[str, Any]) -> str:
+    return f"the zone may hold copper this check does not read ({zone['unread']}): {REPAIR_IN_KICAD}"
+
+
+def _read_wider_text(zone: dict[str, Any], repair: str) -> str:
+    """Issue 600: why the stored points say nothing about the copper, and what repairs the file."""
+    return (
+        f"KiCad reads this fill {zone['read_wider_mm']:g} mm larger on every side than the file stores it (a file older "
+        f"than version {raw_geometry.PLAIN_FILL_VERSION}, zone without ({raw_geometry.FILL_FORM} no)): {repair}"
+    )
+
+
 def _comparison_summary(status: str, reason: str | None = None) -> dict[str, Any]:
     # No zone list here: each zone of stored_fill["zones"] carries its own comparison (issue 391).
     return {
@@ -1380,7 +1445,10 @@ def stored_fill_comparison(
     summary kept as ``stored_fill["comparison"]``. ``status``: ``stale`` (some zone is),
     ``matches`` (every copper zone stored and equal), ``partly_compared`` (no stale zone, but
     some zone has no or a partial stored fill, or was not compared), ``no_copper_zones`` or
-    ``not_compared`` (no refill available or it failed; ``reason`` says why). Never raises."""
+    ``not_compared`` (no refill available or it failed; ``reason`` says why). A zone whose fill KiCad reads
+    larger than stored (``read_wider_mm``, issue 600) is ``stale`` even when its points equal the refill:
+    KiCad plots and checks more copper than the points show; an ``unread`` zone is never more than
+    ``not_compared``. Never raises."""
     zones = stored_fill.get("zones", [])
     if stored_fill.get("status") == "unreadable":
         return _comparison_summary("not_compared", "the stored fill could not be read")
@@ -1408,6 +1476,8 @@ def stored_fill_comparison(
         paired: dict[tuple, int] = {}
         legacy = _legacy_teardrops(stored_root)
         for zone in zones:
+            if zone.get("stray"):  # no node of its own among those compared here
+                continue
             node = stored_nodes.get(zone["uuid"])
             if node is None and zone.get("teardrop") and not zone["uuid"]:
                 key, node = next(stored_tears)
@@ -1452,6 +1522,14 @@ def stored_fill_comparison(
                 "missing_layers": [], "status": "undetermined", "teardrop": True, "comparison": "not_compared",
                 "differences": ["a teardrop in the refilled copy could not be read"],
             })
+        repair = fill_repair(zones)
+        for zone in zones:
+            if zone.get("read_wider_mm"):
+                zone["comparison"] = "stale"
+                zone["differences"] = [_read_wider_text(zone, repair), *zone["differences"]]
+            elif zone.get("unread"):
+                zone["comparison"] = "not_compared"
+                zone["differences"] = [_unread_text(zone)]
     except Exception as exc:  # noqa: BLE001 - fail closed: a failed refill is never "matches"
         for zone in zones:
             zone["comparison"] = "none" if not zone["filled_layers"] else "not_compared"
@@ -1474,6 +1552,8 @@ def _summarise(zones: list[dict[str, Any]]) -> dict[str, Any]:
 
 def _stale_finding(zone: dict[str, Any]) -> str:
     label = f"zone {zone['name'] or zone['uuid'] or '?'} (net {zone['net'] or '?'})"
+    if zone.get("read_wider_mm"):  # the points alone may equal the refill
+        return f"stored fill: {label} is stale: {'; '.join(zone['differences'])}"
     return (
         f"stored fill: {label} is stale: the stored fill differs from a fresh refill beyond "
         f"the tolerance ({'; '.join(zone['differences'])}); a reader that does not refill sees "

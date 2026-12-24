@@ -1006,7 +1006,7 @@ def _stale_fills(pcb_path: Path, uuids: set[str]) -> None:
            if z.get("uuid") in uuids and z.get("comparison") in ("stale", "not_compared")]
     if bad or summary["status"] == "not_compared":
         raise _Blocked("the island check reads the stored zone fill, which a refill did not confirm: "
-                       + ("; ".join(bad) or str(summary["reason"])) + ". Refill the zones and save the board first")
+                       + ("; ".join(bad) or str(summary["reason"])) + f". First {gate.fill_repair(report.get('zones', []))}")
 
 
 def _net_map(

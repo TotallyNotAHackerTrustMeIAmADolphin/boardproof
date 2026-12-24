@@ -3,7 +3,7 @@
 KiCad itself computes the fill: ``kicad-cli pcb drc --refill-zones --save-board`` on a scratch copy of
 the project (``verify_board.kicad_refill_in_place``). Only the ``filled_polygon`` nodes of each copper
 zone are then carried, by zone uuid, into a copy of the original through the write layer, so KiCad's
-save never rewrites anything else of the board. In a file older than ``_PLAIN_FILL_VERSION`` each copper
+save never rewrites anything else of the board. In a file older than ``raw_geometry.PLAIN_FILL_VERSION`` each copper
 zone also gets ``(filled_areas_thickness no)``, without which KiCad reads the fill too large (issue 572).
 
 Self-check before the revision is moved into place: the reloaded revision without its fill
@@ -26,7 +26,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import checkpoint, kicad_cli, rule_files, write_layer
+from boardproof import checkpoint, kicad_cli, raw_geometry, rule_files, write_layer
 from boardproof import verify_board as gate
 
 _clock = time.time  # replaced in tests
@@ -35,9 +35,7 @@ _DRIFT = "the board changed since the proposal was made: re-run propose_zone_ref
 _KEPT = "nothing was written and the revision_token is still valid"
 _MAX_COPY_BYTES = 512 * 1024 * 1024
 _OUTPUT_SUFFIX = "_refilled"
-_FILL_FORM = "filled_areas_thickness"
-# KiCad 10.0.9, pcb_io_kicad_sexpr_parser.cpp, parseZONE: isStrokedFill = m_requiredVersion < 20250210
-_PLAIN_FILL_VERSION = 20250210
+_FILL_FORM = raw_geometry.FILL_FORM
 
 
 def _is_yes(node: Any) -> bool:
@@ -109,6 +107,11 @@ def propose_zone_refill(pcb_path: str | Path, output_dir: str | Path | None = No
         return {"status": "nothing_to_do", "revision_token": None, "reason": "the board has no copper zone", "zones": []}
     if any(not z["uuid"] for z in zones):
         return {"status": "blocked", "revision_token": None, "reason": "a copper zone has no uuid", "zones": zones}
+    unread = [z for z in stored["zones"] if z.get("unread")]
+    if unread:
+        return {"status": "blocked", "revision_token": None, "zones": zones,
+                "reason": f"zone {unread[0]['uuid']} may hold copper this tool does not read ({unread[0]['unread']}): "
+                          "refill and save the board in KiCad 10"}
     dup = _duplicates([z["uuid"] for z in zones])
     if dup:
         return {"status": "blocked", "revision_token": None, "zones": zones,
@@ -127,12 +130,11 @@ def propose_zone_refill(pcb_path: str | Path, output_dir: str | Path | None = No
 
 
 def _mark_fill_form(root: Any) -> None:
-    """``(filled_areas_thickness no)`` on every copper zone of a file older than ``_PLAIN_FILL_VERSION``.
+    """``(filled_areas_thickness no)`` on every copper zone of a file in the older form (``raw_geometry.older_fill_form``).
     Without it KiCad takes the stored fill of such a file for one drawn with a stroke of
     ``min_thickness`` and widens it by half of that on load: that much closer to all other copper. The
-    fill stored here is always KiCad 10's, which has no stroke. A file without a version is an old one."""
-    version = next((c for c in root.children if not c.is_atom and c.name == "version"), None)
-    if version is not None and int(version.values[0]) >= _PLAIN_FILL_VERSION:
+    fill stored here is always KiCad 10's, which has no stroke."""
+    if not raw_geometry.older_fill_form(root):
         return
     for zone in gate._zone_nodes(root).values():
         zone.children[:] = [c for c in zone.children if c.is_atom or c.name != _FILL_FORM]
@@ -205,9 +207,9 @@ def _fill_points(pcb: Path) -> dict[str, list]:
 
 
 def _check_reading(pcb: Path) -> None:
-    """KiCad must read every stored fill exactly as stored (issue 572). ``stored_fill_comparison`` compares
-    the points in two files and cannot see that KiCad changes them on load; here KiCad loads and saves a
-    scratch copy without a refill, and the saved points are what it read."""
+    """KiCad must read every stored fill exactly as stored (issue 572). ``stored_fill_comparison`` knows the one
+    change on load that the form of the file shows (issue 600); here KiCad itself loads and saves a scratch
+    copy without a refill, and the saved points are what it read."""
     try:
         stored = _fill_points(pcb)
         with gate._graded_copy(pcb) as scratch:
@@ -237,6 +239,7 @@ def _verify(src: Path, pcb: Path, fill: Any) -> dict:
             "CRITICAL: something other than the zone fill changed",
             [checkpoint.mismatch(pcb.name, "board without filled_polygon", "equal to the original", "differs")],
         )
+    _check_reading(pcb)  # before the comparison: it names every zone KiCad reads differently, whatever the cause
     stored = gate.stored_fill_report(pcb)
     comparison = gate.stored_fill_comparison(pcb, stored, fill)  # sets each zone's own comparison
     if comparison["status"] != "matches":
@@ -250,7 +253,6 @@ def _verify(src: Path, pcb: Path, fill: Any) -> dict:
             f"{comparison.get('reason') or '; '.join(bad)})",
             [checkpoint.mismatch(pcb.name, "stored_fill.comparison", "matches", comparison["status"])],
         )
-    _check_reading(pcb)
     return {"stored_fill_comparison": "matches", "zones": {z["uuid"]: z["comparison"] for z in stored["zones"]}}
 
 

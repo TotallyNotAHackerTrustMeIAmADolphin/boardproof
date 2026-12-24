@@ -229,8 +229,8 @@ def _refill_board(path: Path) -> None:
 
 
 def _unconfirmed_fill(pcb_path: Path) -> dict[str, Any] | None:
-    """Issue 320: a refusal when the stored fill is stale or could not be compared (unknown refuses),
-    else None. Reuses verify_board's comparison (one refill of a scratch copy, as schematic_import's
+    """Issue 320: a refusal when the stored fill is stale (issue 600: also one KiCad would plot larger than
+    stored) or could not be compared (unknown refuses), else None. Reuses verify_board's comparison (one refill of a scratch copy, as schematic_import's
     _stale_fills); a board with no copper zone needs no refill."""
     from boardproof import verify_board as gate
 
@@ -244,12 +244,11 @@ def _unconfirmed_fill(pcb_path: Path) -> dict[str, Any] | None:
         for z in report.get("zones", []) if z.get("comparison") != "matches"
     ]
     cap = 5
-    named = "; ".join(f"zone {z['zone']} (net {z['net']}): {z['comparison']}" for z in zones[:cap])
+    named = "; ".join(f"zone {z['zone']} (net {z['net']}): " + ", ".join([z["comparison"], *z["differences"]]) for z in zones[:cap])
     if len(zones) > cap:
         named += f"; and {len(zones) - cap} more (see stale_zones)"
     parts = [f"the stored zone fill is {summary['status']}" + (f" ({summary['reason']})" if summary.get("reason") else ""),
-             (f"{named}. " if named else "") + "Gerbers would carry this fill. Refill the zones (routing "
-             "toolset: propose_zone_refill / confirm_zone_refill), then export again"]
+             (f"{named}. " if named else "") + f"Gerbers would carry this fill. First {gate.fill_repair(report.get('zones', []))}, then export again"]
     return {"status": "refused", "reason": ". ".join(parts), "stale_zones": zones}
 
 

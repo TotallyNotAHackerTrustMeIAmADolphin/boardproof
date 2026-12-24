@@ -23,8 +23,9 @@ def zone(*fills, net=(3, "GND"), layers=("F.Cu",), outline=(100, 50, 200, 120)) 
     lay = " ".join(f'"{name}"' for name in layers)
     body = " ".join(f'(filled_polygon (layer "{layer}") {pts})' for layer, pts in fills)
     return (f'(zone (net {net[0]}) (net_name "{net[1]}") (layers {lay}) (uuid "00000000-0000-4000-8000-{next(_N):012d}") '
-            f"(hatch edge 0.5) (connect_pads (clearance 0.2)) (min_thickness 0.25) (fill yes (thermal_gap 0.5) "
-            f"(thermal_bridge_width 0.5)) (polygon {rect(*outline)}) {body})")
+            f"(hatch edge 0.5) (connect_pads (clearance 0.2)) (min_thickness 0.25) "
+            "(filled_areas_thickness no) "  # as KiCad 6 to 9 write it: the fill is read as drawn here (issue 600)
+            f"(fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5)) (polygon {rect(*outline)}) {body})")
 
 
 def find(pcb: Path, **kw) -> dict:

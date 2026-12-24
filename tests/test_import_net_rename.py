@@ -146,7 +146,8 @@ def _copper_at(kind: str, centre: tuple[float, float], net_id: int, net: str):
         return _node("pts", _node("xy", x - d, y - d), _node("xy", x + d, y - d),
                      _node("xy", x + d, y + d), _node("xy", x - d, y + d))
     fill = write_layer.SExp.list("fill", write_layer.symbol("yes"))  # KiCad connects a zone only when filled
-    return _node("zone", _node("net", net_id), _node("net_name", net), _node("layer", "F.Cu"), uid, fill,
+    return _node("zone", _node("net", net_id), _node("net_name", net), _node("layer", "F.Cu"), uid,
+                 write_layer.SExp.list("filled_areas_thickness", write_layer.symbol("no")), fill,  # read as stored (issue 600)
                  _node("polygon", ring()), _node("filled_polygon", _node("layer", "F.Cu"), ring()))
 
 
@@ -184,6 +185,7 @@ def test_a_stale_stored_fill_that_anchors_the_zone_is_refused(rev: Path, tmp_pat
     assert result["status"] == "blocked", result
     assert "a refill did not confirm" in result["reason"] and "stale" in result["reason"], result
     assert "bbbbbbbb-0000-4000-8000-000000000347" in result["reason"], result
+    assert "confirm_zone_refill" in result["reason"], result  # names the repair (issue 600)
 
 
 def test_a_failed_refill_is_refused(rev: Path, tmp_path: Path, monkeypatch) -> None:

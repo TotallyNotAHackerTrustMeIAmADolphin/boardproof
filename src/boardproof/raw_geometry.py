@@ -825,6 +825,31 @@ def read_zones(board: Any) -> list[ZoneGeometry]:
     return zones
 
 
+# KiCad 10.0.9, pcb_io_kicad_sexpr_parser.cpp, parseZONE: isStrokedFill = m_requiredVersion < 20250210.
+# Measured on both sides of the limit with kicad-cli 10.0.9 (issues 572 and 600).
+PLAIN_FILL_VERSION = 20250210
+FILL_FORM = "filled_areas_thickness"
+_DEFAULT_MIN_THICKNESS_MM = 0.25  # what KiCad 10.0.9 takes for a zone without (min_thickness ...)
+
+
+def older_fill_form(root: Any) -> bool:
+    """Whether KiCad widens a stored zone fill of this file unless its zone says ``(filled_areas_thickness no)``.
+    A file without a version is an old one; one whose version is no number raises ``ValueError``."""
+    version = next((c for c in root.children if not c.is_atom and c.name == "version"), None)
+    return version is None or int(version.values[0]) < PLAIN_FILL_VERSION
+
+
+def fill_read_wider_mm(root: Any, zone: Any) -> float:
+    """How far KiCad moves the edge of ``zone``'s stored fill outwards when it loads the file: half of
+    ``min_thickness`` in the older form, 0 when it reads the fill as stored. One token with ``no`` is enough, in any
+    place of the zone. A version inside a footprint is not looked at: KiCad 10.0.9 takes the zones behind such a
+    footprint for the newer form, so this is then too strict (KiCad writes no such file)."""
+    if not older_fill_form(root) or any(str(v) == "no" for token in zone.find_all(FILL_FORM) for v in token.values):
+        return 0.0
+    widths = [num(t.values[0], "zone min_thickness") for t in zone.find_all("min_thickness")]
+    return max(0.0, widths[-1] if widths else _DEFAULT_MIN_THICKNESS_MM) / 2  # KiCad takes the last one
+
+
 def _is_int(value: Any) -> bool:
     return isinstance(value, int)  # the parser yields no bool
 

@@ -133,7 +133,9 @@ def build_server() -> MCPServer:
         fill stored in the file. stored_fill.comparison sums up, and each zone in stored_fill.zones
         carries, the comparison of the stored fill with a fresh refill (zone field comparison):
         a zone is matches, stale, none, partial or not_compared (within the tolerance it states,
-        with what it did not check). The summary is matches, stale, partly_compared when no zone is
+        with what it did not check). A zone is stale too when KiCad reads its stored fill larger than
+        stored (read_wider_mm; an older file form; its differences name the repair), and not_compared when it
+        may hold copper the gate does not read (unread; stale if it is also read larger). The summary is matches, stale, partly_compared when no zone is
         stale but some zone has no or a partial stored fill or was not compared, no_copper_zones
         when the board has none, or not_compared when the refill failed or did not run or the fill
         was unreadable. A zone whose

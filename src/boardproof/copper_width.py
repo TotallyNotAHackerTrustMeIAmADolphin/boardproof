@@ -644,9 +644,10 @@ def _confirmed_fills(src: Path, root: Any, table: dict[int, str], names: set[str
     for net in {raw_geometry.net_name(z, table) for z in zones}:
         mine = [z for z in bad if z.get("net") in (net, None, "", "?")]
         if summary["status"] in ("not_compared", "no_copper_zones") or mine:
-            why = "; ".join(f"zone {z.get('name') or z.get('uuid')}: {z.get('comparison')}" for z in mine[:5])
+            why = "; ".join(f"zone {z.get('name') or z.get('uuid')}: " + ", ".join([str(z.get("comparison")), *z.get("differences", [])])
+                            for z in mine[:5])
             reasons[net] = [f"the stored zone fill is not confirmed by a refill ({why or summary.get('reason') or summary['status']}); "
-                            "refill the zones (routing toolset: propose_zone_refill / confirm_zone_refill) and ask again"]
+                            f"{gate.fill_repair(report.get('zones', []))} and ask again"]
     both: dict = {}
     for key, items in stored.items():
         now = unary_union([p for _l, p in fresh.get(key, [])])

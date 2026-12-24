@@ -3605,9 +3605,11 @@ def build(mcp: MCPServer) -> list[str]:
             "Dry run of storing a fresh zone fill: lists every copper zone (uuid, name, net, intended_layers, "
             "stored_layers) whose fill the confirm would recompute with kicad-cli and store in a new board revision; "
             "writes nothing and returns a revision_token. A board without copper zones returns nothing_to_do, copper zones "
-            "sharing a uuid return blocked. " + rule_files.SENTENCE + " Use it "
+            "sharing a uuid, without one or in a legacy form (fill_segments, module) return blocked. " + rule_files.SENTENCE + " Use it "
             "before reading the stored fill (zone fill pieces, cut-off zone areas, ground copper paths) or exporting "
-            "for fabrication when verify_board's stored_fill.comparison is not matches."
+            "for fabrication when verify_board's stored_fill.comparison is not matches. In a file older than version "
+            "20250210 KiCad reads the fill of a zone without (filled_areas_thickness no) larger than stored; that is "
+            "stale too, and this pair repairs it."
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
