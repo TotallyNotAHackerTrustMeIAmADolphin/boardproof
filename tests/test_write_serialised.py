@@ -7,9 +7,11 @@ run in two threads through the same wrapper the server registers every tool with
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 from mcp.server.mcpserver import MCPServer
 
@@ -134,38 +136,47 @@ def _denial() -> PermissionError:
     return exc
 
 
+def _write_layer_os(monkeypatch, name: str, replace) -> None:
+    """The write layer sees an ``os`` of system ``name`` with this ``replace``; the process's own ``os`` keeps both
+    (pathlib picks its path class by ``os.name``). The retry exists on Windows only."""
+    monkeypatch.setattr(write_layer, "os", SimpleNamespace(**{**vars(os), "name": name, "replace": replace}))
+
+
 def test_replace_file_rides_out_two_sharing_denials(tmp_path: Path, monkeypatch) -> None:
     target, temp = tmp_path / "a.txt", tmp_path / "a.tmp"
     target.write_text("old")
     temp.write_text("new")
-    real, calls = write_layer.os.replace, []
+    calls = []
 
     def flaky(src, dst):
         calls.append(1)
         if len(calls) <= 2:
             raise _denial()
-        return real(src, dst)
+        return os.replace(src, dst)
 
-    monkeypatch.setattr(write_layer.os, "replace", flaky)
+    _write_layer_os(monkeypatch, "nt", flaky)
     write_layer.replace_file(temp, target)
     assert len(calls) == 3 and target.read_text() == "new"
 
 
-def test_replace_file_denial_past_the_budget_is_file_busy_and_untouched(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize(("system", "attempts"), [("nt", 3), ("posix", 1)])
+def test_replace_file_denial_past_the_budget_is_file_busy_and_untouched(tmp_path: Path, monkeypatch, system, attempts) -> None:
+    """On Windows the budget of 3 s allows three attempts by a clock that moves 1 s per look; elsewhere nothing is retried."""
     target, temp = tmp_path / "a.txt", tmp_path / "a.tmp"
     target.write_text("old")
     temp.write_text("new")
-    clock = iter(range(0, 10_000, 1))
+    clock, calls = iter(range(0, 10_000, 1)), []
     monkeypatch.setattr(write_layer.time, "monotonic", lambda: next(clock))
     monkeypatch.setattr(write_layer.time, "sleep", lambda _s: None)
 
     def denied(*_a):
+        calls.append(1)
         raise _denial()
 
-    monkeypatch.setattr(write_layer.os, "replace", denied)
+    _write_layer_os(monkeypatch, system, denied)
     with pytest.raises(write_layer.WriteLayerError) as caught:
         write_layer.replace_file(temp, target)
-    assert caught.value.code == "file_busy"
+    assert caught.value.code == "file_busy" and len(calls) == attempts
     assert target.read_text() == "old"
 
 

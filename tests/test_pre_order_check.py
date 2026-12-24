@@ -576,6 +576,24 @@ def test_every_file_beside_the_board_is_looked_at(tmp_path, stubbed):
     assert item["state"] == "warnings" and item["file_names_undecided"] == {"3": ["led-r3.step"]} and "led-r3.step" in item["reasons"][0]
 
 
+def test_a_sheet_outside_the_tree_counts_by_its_name_only(tmp_path, stubbed):
+    """The title block and the parts of a stray sheet do not enter the revision and BOM items; its name is judged like any other file's."""
+    pcb = _project(tmp_path)
+    for path in (pcb, pcb.with_suffix(".kicad_sch")):
+        _title(path, "1.4")
+    _silk(pcb, "v1.4")
+    clean = _run(pcb, tmp_path / "o1")["items"]
+    stray = pcb.parent / "orphan.kicad_sch"
+    shutil.copyfile(pcb.with_suffix(".kicad_sch"), stray)
+    _title(stray, "1.3")
+    found = _run(pcb, tmp_path / "o2")["items"]
+    assert found["revision_marking"] == clean["revision_marking"] and clean["revision_marking"]["state"] == "no_findings"
+    assert found["bom_fields"] == clean["bom_fields"]
+    stray.rename(pcb.parent / "orphan_v1.3.kicad_sch")
+    named = _run(pcb, tmp_path / "o3")["items"]["revision_marking"]
+    assert named["state"] == "warnings" and named["file_names_with_another_version"] == {"1.3": ["orphan_v1.3.kicad_sch"]}
+
+
 def test_a_schematic_with_another_revision_is_a_warning(tmp_path):
     pcb = _project(tmp_path)
     _title(pcb, "1.4")

@@ -738,6 +738,18 @@ _DIRECTORY_SCAN_ALLOWED = {
     ("gate_state.py", "_scan"): "stats project inputs to stale a verdict; never parses a sheet",
     ("parts_index_refresh.py", "_check_target"): "only tests whether a folder holds a project file name, to refuse it as a download target; never opens or parses a sheet",
 }
+# The same for one listing call only, as (its source text, the reason): a further call in the function that ``_scan_source``
+# counts as a listing is a hit. What is done with the result of the allowed call is not scanned; the named behaviour tests guard that.
+_LISTING_ALLOWED = {
+    ("project_rename.py", "_make_plan"): (
+        "folder.iterdir()",
+        "compares the names in the folder with the new file names (target_exists), which must see files outside the sheet tree; "
+        "the sheets come from sheet_tree.walk: test_rename_project.py, test_a_sheet_outside_the_tree_is_left_alone"),
+    ("pre_order_check.py", "run_pre_order_check"): (
+        "pcb.parent.iterdir()",
+        "looks for a version in the name of every file beside the board, whatever it is; the schematic's revision and parts are read "
+        "from the root: test_pre_order_check.py, test_a_sheet_outside_the_tree_counts_by_its_name_only"),
+}
 _LISTING_CALLS = {"iterdir", "scandir", "listdir"}
 _GLOB_CALLS = {"glob", "rglob", "iglob"}
 _BANNED_CALLS = {"build_hierarchy", "extract_bom", "extract_bom_hierarchical", "find_schematic", "iter_missing_footprint_symbols"}
@@ -751,9 +763,9 @@ def _strings(node) -> list[str]:
 
 
 def _scan_source(text: str, filename: str) -> list[str]:
-    """Banned kicad_tools tree walkers, and functions that list a directory (os.walk, iterdir,
+    """Banned kicad_tools tree walkers, and functions that list a directory (os.walk, Path.walk, iterdir,
     scandir, listdir, glob) and name ``kicad_sch`` (plain string, f-string part, or a module
-    constant holding it), unless allowed above with its reason."""
+    constant holding it), unless the function or its one listing call is allowed above with its reason."""
     import ast
 
     tree = ast.parse(text)
@@ -769,13 +781,14 @@ def _scan_source(text: str, filename: str) -> list[str]:
         return n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", "")
 
     def lists(n) -> bool:
-        """os.walk, iterdir, scandir, listdir, or a glob whose pattern is not a plain string
+        """os.walk, Path.walk, iterdir, scandir, listdir, or a glob whose pattern is not a plain string
         naming another file type (``glob("*.kicad_pro")`` selects no sheet)."""
         if not isinstance(n, ast.Call):
             return False
         name = called(n)
         if name == "walk":
-            return isinstance(n.func, ast.Attribute) and getattr(n.func.value, "id", "") == "os"
+            # os.walk or Path.walk; not sheet_tree.walk (the project's own sheet tree, which readers should use) nor ast.walk
+            return isinstance(n.func, ast.Attribute) and getattr(n.func.value, "id", "") not in ("sheet_tree", "ast")
         if name in _GLOB_CALLS:
             first = n.args[0] if n.args else None
             return not (isinstance(first, ast.Constant) and isinstance(first.value, str) and "kicad_sch" not in first.value)
@@ -788,11 +801,14 @@ def _scan_source(text: str, filename: str) -> list[str]:
         if isinstance(node, ast.ImportFrom) and any(a.name in _BANNED_CALLS for a in node.names):
             hits.append(f"{filename}:{node.lineno} import")
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            lists_a_directory = any(lists(n) for n in ast.walk(node))
+            listings = [ast.unparse(n) for n in ast.walk(node) if lists(n)]
+            allowed = _LISTING_ALLOWED.get((filename, node.name), ("", ""))[0]
+            if allowed in listings:
+                listings.remove(allowed)
             names_sch = any("kicad_sch" in s for s in _strings(node)) or any(
                 isinstance(n, ast.Name) and n.id in sch_constants for n in ast.walk(node)
             )
-            if lists_a_directory and names_sch and (filename, node.name) not in _DIRECTORY_SCAN_ALLOWED:
+            if listings and names_sch and (filename, node.name) not in _DIRECTORY_SCAN_ALLOWED:
                 hits.append(f"{filename}:{node.lineno} {node.name} lists a directory and names kicad_sch")
     return hits
 
@@ -819,6 +835,10 @@ def test_the_static_scan_catches_an_f_string_glob_and_a_walk_filter() -> None:
             "    return [f for _, _, fs in os.walk(d) for f in fs if f.endswith(SUFFIX)]",
             "def c(d):",
             "    return [p for p in d.iterdir() if p.suffix == '.kicad_sch']",
+            "def e(d):",
+            "    return [f for _, _, fs in d.walk() for f in fs if f.endswith('.kicad_sch')]",
+            "def g(d):",
+            "    return sheet_tree.walk(d / 'x.kicad_sch'), sheet_tree.walk(root=d / 'x.kicad_sch')",
         ]
     )
 
@@ -829,4 +849,16 @@ def test_the_static_scan_catches_an_f_string_glob_and_a_walk_filter() -> None:
         "a lists a directory and names kicad_sch",
         "b lists a directory and names kicad_sch",
         "c lists a directory and names kicad_sch",
+        "e lists a directory and names kicad_sch",
     ]
+
+
+@pytest.mark.parametrize(("filename", "function"), sorted(_LISTING_ALLOWED))
+def test_an_allowed_listing_call_excuses_no_second_listing(filename, function) -> None:
+    listing = _LISTING_ALLOWED[(filename, function)][0]
+    lines = [f"def {function}(folder, pcb):", f"    a = [p for p in {listing} if p.name == 'x.kicad_sch']"]
+
+    assert _scan_source("\n".join(lines), filename) == []
+    assert _scan_source("\n".join(lines), "other.py") != []
+    for second in ("folder.glob('*.kicad_sch')", "os.listdir(folder)", "folder.walk()", "folder.walk(False)", "Path.walk(folder)", listing):
+        assert _scan_source("\n".join([*lines, f"    b = {second}"]), filename) != [], second

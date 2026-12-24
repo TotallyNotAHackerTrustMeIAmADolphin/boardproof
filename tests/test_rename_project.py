@@ -263,6 +263,20 @@ def test_a_same_named_sheet_of_a_project_copy_is_not_shared(root, tools, canned)
     assert _propose(tools, root)["ok"] is True
 
 
+def test_a_sheet_outside_the_tree_is_left_alone(root, tools, canned):
+    """A stray sheet that carries the project's name is searched and reported as a mention, but it is no sheet of the project: never changed."""
+    stray = root.parent / "orphan.kicad_sch"
+    write_layer.save(write_layer.load(root.parent / "sub.kicad_sch"), stray)
+    before = stray.read_bytes()
+    assert "demo" in _blocks(stray)
+    found = _propose(tools, root)
+    assert found["ok"] is True and set(found["instance_blocks"]) == {"demo.kicad_sch", "sub.kicad_sch"}, found
+    assert [m["file"] for m in found["mentions"]["files"]] == ["orphan.kicad_sch"]
+    done = tools["confirm_rename_project"](str(root.parent), found["revision_token"])
+    assert done["ok"] is True and set(done["instance_blocks"]) == {"demo.kicad_sch", "sub.kicad_sch"}, done
+    assert stray.read_bytes() == before and set(_blocks(root.parent / "sub.kicad_sch")) == {"renamed"}
+
+
 def test_an_unreadable_schematic_that_names_a_sheet_is_refused(root, tools):
     stray = _second_project(root, "stray", "../sub.kicad_sch")
     faults.rewrite_bytes(stray, lambda data: data[:-5])
