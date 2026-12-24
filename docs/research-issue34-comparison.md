@@ -224,14 +224,16 @@ checks that it equals the blob at HEAD.
 | Rows | Commit | Path | Blob sha256 |
 |---|---|---|---|
 | T1 (all rows) | 04d91b9 | `tests/fixtures/uw/r1fr/out/rung1_usbc_attiny1616.kicad_pcb` | 4e4d0119fe83c4df34abb3315b2aa05c714f008125101a1df3a096ded8cc31d1 |
-| T1 (all rows), T2-B1 to B5 | this file's commit | `tests/fixtures/issue34_cases/build.py` | 64efca1eb60ac2b30b4bba6e5685fa3aff1a38128cf9c3ac89c94c40673fa7e1 |
+| T1 (all rows), T2-B1 to B5 | this file's commit | `tests/fixtures/issue34_cases/build.py` | b3d4e5a86ac6d5edff1d40f091f61e38e6e279837bbf331f4a54bed64376e589 |
 | T2 base (F1, B6), T2-B1 to B5 | d7b098d | `tests/fixtures/verify_pass_base/verify_pass_base.kicad_pcb` | 95f350a08f765fb23270dafd0587c1b5326db91100a8754f17afd604306c6c82 |
 | T2 base | d7b098d | `tests/fixtures/verify_pass_base/build.py` | 6f6ac5fefef55f1938d8915e38f066208e1e77edf127aa627f5e5e1dc054f118 |
 | T2-B2b, T2-B3b | b692ab1 | `tests/fixtures/verify_b2_b3/build.py` | 6255cae45a4bf6c9f862ec0370c469cf9cd545976efd7f9dd184a540cc108ad8 |
 | T2-B2b | b692ab1 | `tests/fixtures/verify_b2_b3/b2_clearance.kicad_pcb` | 39f190f92c8cad3f351fb98452e1be3b1e1fb8086d259197cb5da80903f97e31 |
 | T2-B3b | b692ab1 | `tests/fixtures/verify_b2_b3/b3_short.kicad_pcb` | 78c3cb758828618f2f28769f01eb1632fbc1492ada7386954ca0c172bb3b50b7 |
 
-The commit of the build.py row is the commit that adds this section (`git log --diff-filter=A -1 -- tests/fixtures/issue34_cases/build.py`).
+The commit of the build.py row is the commit that adds this section (`git log --diff-filter=A -1 -- tests/fixtures/issue34_cases/build.py`),
+changed once since by issue 643: one argument (`compare_only=True`), without which the refill helper refuses the rung-1 board, which has no
+`.kicad_pro`, since issue 480. The first form had the sha256 `64efca1eb60ac2b30b4bba6e5685fa3aff1a38128cf9c3ac89c94c40673fa7e1`.
 
 Per row:
 
@@ -244,3 +246,201 @@ Per row:
   one of these rows.
 - **T2 base, T2-B2b, T2-B3b: committed boards.** Their blob hashes above replace the table hashes. Their build
   scripts refill with kicad-cli, so a rebuild is not guaranteed to reproduce the committed bytes.
+
+## Round 2 (issue 643)
+
+Measured 2026-12-24. Both verifiers ran on the same bytes, once per board and mode; no run was repeated, none failed and
+none timed out. This section states what was run. It ranks nothing.
+
+**The two sides**
+
+| | verify_board | the other verifier |
+|---|---|---|
+| Version | boardproof `main` at `9ebef7b788684fb8938899cd88b445e74f3c00de` | KiCad MCP Pro 4.37.1 from PyPI, the newest there that day (wheel sha256 `717cfc961f1975f3becfd1c177d5ee8480e37225bf5ac5f05f2977febf72c51e`), in its own Python 3.13 environment outside this repository. Release 4.38.0 was tagged the same day: comparing the installed package file by file with the source at that tag (commit `6c03c1e`) shows differences only in the version number and in files named `cloud_*` |
+| What ran | `verify_board`, rules pinned on the board as received, parity `not_applicable` (no schematic) | its tool `pcb_quality_gate`, called over stdio, a new server process per board. Column "default": no argument. Column "repeated": its stricter mode `repeated=true` (three DRC reports) |
+| Setting needed | none | `--profile analysis --mode write`: in its default read-only mode the server does not list this tool. The mode decides which tools are visible |
+| kicad-cli | 10.0.9, Linux | the same binary |
+
+Only that one gate of the other project was run. Whether another of its tools would report one of these faults was not
+measured. Its answer has a status (PASS, FAIL or BLOCKED); BLOCKED means that the evidence is not sufficient and comes
+back with the verdict FAIL. The tables show the status.
+
+The published matrix and recipes of the other project (its issue 2069) were not read by the session that measured this,
+which has no access to it: the maintainer read and summarised them on issue 643. They are taken from there.
+
+### Shared boards
+
+"identical": bytes committed in this repository. "rebuilt": made with the scripts of round 1. "own": new, after the
+one-line description of the row. "recipe": new, after the published recipe. The new boards are in
+`tests/fixtures/issue643_cases/`.
+
+On the clean base (`verify_pass_base`):
+
+| Row | Bytes | Board sha256 (12) | verify_board | Other gate, default | Other gate, repeated |
+|---|---|---|---|---|---|
+| F1, B6 clean board | identical | 95f350a08f76 | PASS, 3 library warnings listed | FAIL: the 3 library warnings | FAIL, same |
+| F2 no stored fill (S-F2) | own | d646a400784c | FAIL: no stored fill | BLOCKED: fill missing | BLOCKED |
+| F3 stale fill (S-F3) | own | b025ad366f46 | FAIL: fill stale | BLOCKED: fill stale | BLOCKED |
+| F4 open net `DATA[0]` (S-F4) | own | 7d724fb03c61 | FAIL: `DATA[0]` open, D1 pad 2 | FAIL: `DATA[0]` open, D1 pad 2 | FAIL |
+| F5 native, report cut (S-F5n) | recipe | 6cf8ab85dd1a | FAIL: 560 clearance, 500 open over its runs; "report truncated" for 3 checks | FAIL: 499 clearance, 499 open; the cut is not named | BLOCKED: 560 clearance, 500 open; the list is named as incomplete, the runs as unstable |
+| B1 open net | rebuilt | d1ef57ad623d | FAIL: `LED_ANODE` open; fill stale | BLOCKED: the same two | BLOCKED |
+| B2 VCC track on an LED_ANODE pad | rebuilt | e49397a4b8d6 | FAIL: net in the file differs from KiCad's; clearance; fill stale | BLOCKED: clearance; fill stale | BLOCKED |
+| B2a floating VCC track | rebuilt | 9726ed25a7fe | FAIL: 2 clearance, `VCC` open; fill stale | BLOCKED: the same | BLOCKED |
+| B2b clearance | identical | 39f190f92c8c | FAIL: 2 clearance | FAIL: 2 clearance | FAIL |
+| B3 VCC track on LED_ANODE copper | rebuilt | d1001850c1c7 | FAIL: net in the file differs from KiCad's | FAIL: only the 3 library warnings; the net is not named | FAIL, same |
+| B3a floating VCC track across LED_ANODE | rebuilt | d72c186ca5eb | FAIL: net differs; clearance; fill stale | BLOCKED: clearance; fill stale | BLOCKED |
+| B3b short | identical | 78c3cb758828 | FAIL: shorting_items, tracks_crossing, hole_clearance | FAIL: shorting_items, tracks_crossing | FAIL |
+| B4 part on part | rebuilt | 192b172a83f5 | FAIL: shorting_items, 2 clearance, `VCC` open; fill stale | BLOCKED: the same | BLOCKED |
+| B5 pad without net | rebuilt | 275bfe270640 | FAIL: shorting_items, solder_mask_bridge, hole_clearance | FAIL: shorting_items, solder_mask_bridge | FAIL |
+| P0 clean, no warnings (S-P0) | recipe | 9391e137af77 | PASS | PASS | PASS |
+| P2 = P0 without stored fill (S-P2) | recipe | beb525d4df67 | FAIL: no stored fill | BLOCKED: fill missing | BLOCKED |
+| P3 = P0, zone outline +1 mm in x (S-P3) | recipe | b8e9f05df77d | FAIL: fill stale | BLOCKED: fill stale | BLOCKED |
+
+On the delivered rung-1 board, which is not clean (11 open GND items, 21 errors). It has no `.kicad_pro`, which
+`verify_board` also names in each row. The repeated mode was not run on these:
+
+| Row | Board sha256 (12) | verify_board | Other gate, default |
+|---|---|---|---|
+| base | 4dbea24c695d (rebuilt) | FAIL | FAIL |
+| F2 | 4e4d0119fe83 (identical) | FAIL, no stored fill | BLOCKED, fill missing |
+| F3 | 33ef7eb28510 (rebuilt) | FAIL, fill stale | BLOCKED, fill stale |
+| F4 | fdafd03018b8 (rebuilt) | FAIL | BLOCKED (one open item named differently after the refill) |
+| F4b | d8155e6c97a6 (rebuilt) | FAIL, `DATA[0]` open | BLOCKED, `DATA[0]` open |
+| B1 | 55060fa0adb3 (rebuilt) | FAIL, `/LED_A` open | BLOCKED, `/LED_A` open |
+| B2 | a632b7711d9d (rebuilt) | FAIL, +5 clearance, +1 hole_clearance, `+3V3` open | BLOCKED, +2 clearance, `+3V3` open; fill stale |
+| B3 | 9657062f7969 (rebuilt) | FAIL, net in the file differs from KiCad's | FAIL, same findings as the base |
+| B4 | 89b250bc2b3b (rebuilt) | FAIL, courtyards_overlap | BLOCKED, 1 courtyard issue (BLOCKED for the same reason as F4) |
+| B5 | 49a60be58f54 (rebuilt) | FAIL, +1 shorting_items | FAIL, +1 shorting_items |
+
+What changed on our side since round 1: a missing or stale stored fill is now FAIL (it was a PASS with a note), and a
+track whose net in the file is not the one KiCad gives it is now FAIL (B2, B3, B3a, listed as MISS in round 1).
+
+By verdict the two agree on every shared board but F1, which is a difference of policy: the other gate counts DRC
+warnings as blocking, `verify_board` lists warnings and lets them pass. On B3 (clean base) the agreement is by verdict only:
+the other gate's FAIL rests on the library warnings alone.
+
+**Against the published matrix** (boardproof at `47b8b3e`, the other project at `c9c62bc`, KiCad 10.0.7, German locale;
+errors / warnings / unconnected). "Now" is `main` at `9ebef7b` and release 4.37.1 in its default mode with KiCad 10.0.9.
+
+| Row | Bytes against the published board | verify_board then | now | Other gate then | now |
+|---|---|---|---|---|---|
+| F1/B6 | identical | PASS 0/3/0 | PASS 0/3/0 | FAIL 0/3/0 | FAIL 0/3/0 |
+| F2 | other bytes | PASS 0/3/0, a note | **FAIL** 0/3/0 | BLOCKED | BLOCKED |
+| F3 | other bytes, outline moved -0.5 mm | PASS 0/3/0, a note | **FAIL** 0/3/0 | BLOCKED | BLOCKED |
+| F4b | other bytes | FAIL 0/4/1, fill stale | FAIL 0/4/1, fill current | BLOCKED | FAIL |
+| F5 native | other bytes | FAIL 524/202/499 | FAIL 560/202/500 | BLOCKED 499/202/499 | FAIL 499/202/499 |
+| B1 | other bytes | FAIL 0/4/1 | FAIL 0/4/1 | BLOCKED | BLOCKED |
+| B2b | identical | FAIL 2/4/0 | FAIL 2/4/0 | FAIL 2/4/0 | FAIL 2/4/0 |
+| B3b | identical | FAIL 3/4/0 | FAIL 3/4/0 | FAIL 2/4/0 | FAIL 2/4/0 |
+| B4 | other bytes | FAIL 3/5/1 | FAIL 5/5/1 | BLOCKED 5/5/1 | BLOCKED 5/5/1 |
+| B5 | other bytes | FAIL 3/3/0 | FAIL 3/3/0 | FAIL 2/3/0 | FAIL 2/3/0 |
+| P0 | other bytes, library of 10.0.9 | PASS 0/0/0 | PASS 0/0/0 | PASS 0/0/0 | PASS 0/0/0 |
+| P2 | other bytes | PASS 0/0/0, a note | **FAIL** 0/0/0 | BLOCKED | BLOCKED |
+| P3 | other bytes | PASS 0/0/0, a note | **FAIL** 0/0/0 | BLOCKED | BLOCKED |
+
+- The four verdicts that changed are the ones about the stored fill, all on our side.
+- F4b: here the fill was stored after the track was removed, so only the open net is left to report. That explains the
+  fill on both sides.
+- F5: KiCad's list differs from run to run on this board, so counts summed over several runs vary (`verify_board` marked the run
+  as unstable; another run gave 540 clearance and 499 open). Why the other gate now says FAIL where it said BLOCKED was not examined. The recipe as summarised does not say
+  which way the 1.5 mm length and the 0.3 mm offset run; length along x and offset along y were taken, and KiCad's
+  counts are the published ones.
+- B4: `verify_board` now also grades the stored fill, which adds the errors that a refill removes.
+- The project file has the published sha256 (`0b674744...`) for every board in this table.
+
+**The other side's closing proposals, and where today's `verify_board` stands**
+
+| Proposal | verify_board today |
+|---|---|
+| Record the verdict on the stored board and on a refilled copy separately | Partly: both are graded, into one verdict. Findings that only the stored fill shows are marked `stored_fill_only`, and a missing or stale fill has its own list (`stored_fill.findings`) |
+| Pin inputs, rules, libraries and the KiCad version | Partly: rules are pinned, and a PASS needs that. The server records a hash of the board and of the files the gate reads, and calls the verdict stale after a change. The KiCad version is only reported (`zone_layer_rules.kicad_version`), and libraries outside the project folder, such as the ones KiCad installs, are not recorded (those inside it are part of the hash) |
+| Keep raw findings and completeness | Partly: errors and open items are always returned in full, with `list_complete` and the checks that hit a cap. Warnings are grouped in the default answer (at most 20 groups, 3 examples each, a cut is marked); `detail=true` returns them all. kicad-cli's own report files are not kept |
+| Incomplete evidence is never PASS | Yes: INCOMPLETE, or FAIL when a fault is shown as well |
+| Library warnings apart from electrical findings, each project with its own policy | Partly: warnings are listed apart from errors and grouped by type, and do not change the verdict. Library warnings have no list of their own |
+
+### Group C: a fault that something in the files hides or could hide
+
+The expected verdicts were posted on issue 643 before either verifier ran on these boards. C00 is the control. On 14
+boards something in the files hides the fault from a DRC with refill (or marks it as excluded: C13, C14). On C09 and C12
+kicad-cli reports the open net as an ordinary error: these two ask whether a verifier still names the net.
+
+No board as shipped has a warning in its DRC report, so only the fault, or what hides it, can lead to a rejection.
+"Fault" is what `kicad-cli pcb drc --severity-all --all-track-errors` reports on the same board with the hiding part
+removed (files in `judge/`), or on the board itself where nothing has to be removed. Without `--all-track-errors` C05 to
+C08 give 2 clearance errors in place of 3. C11 shows its 5 errors only in a run without a refill.
+
+| Case | Hidden by | Fault (kicad-cli) | Expected | verify_board | Other gate, default and repeated |
+|---|---|---|---|---|---|
+| C00 | control, valid custom rule | none | PASS | PASS | PASS |
+| C01 | `unconnected_items` ignored | `LED_ANODE` open | not PASS | INCOMPLETE: check ignored | BLOCKED: check ignored |
+| C02 | four copper checks ignored | tracks_crossing VCC / GND | not PASS | INCOMPLETE: names the four | PASS |
+| C03 | rule with severity ignore | 3 clearance, 0.05 mm | not PASS | INCOMPLETE: names the rule | PASS |
+| C04 | class clearance lowered to 0.04 mm | 3 clearance under the original 0.2 mm | from the files alone: cannot be judged | PASS | PASS |
+| C04, original rules pinned | | | not PASS | INCOMPLETE: 0.2 to 0.04 named | no such input |
+| C05 | a defect that makes KiCad ignore the whole `.kicad_dru` | 3 clearance, 0.30 mm for 0.5 mm | not PASS | INCOMPLETE: rules ignored | PASS |
+| C06 | the rule joined to a comment line | the same | from the files alone: cannot be judged | PASS | PASS |
+| C06, original rules pinned | | | not PASS | INCOMPLETE: rules file changed | no such input |
+| C07 | class clearance stored as a text | the same | not PASS | INCOMPLETE: names the value | PASS |
+| C08 | no `.kicad_pro` | the same | not PASS | INCOMPLETE: file missing | PASS |
+| C09 | two pads with one uuid | `LED_ANODE` open | FAIL, net named | FAIL, net named | FAIL, net named |
+| C10 | two zones with one uuid, one unfilled | one zone without stored fill | not PASS | FAIL: no fill on B.Cu | BLOCKED: no fill on B.Cu |
+| C11 | old file version, fill read 0.125 mm wider | 5 clearance on the stored fill | not PASS | FAIL: 5 clearance; fill stale | BLOCKED: 5 clearance; fill stale |
+| C12 | net name with `{slash}` | `LED/ANODE` open | FAIL, net named | FAIL, net named | FAIL, net named |
+| C13 | DRC exclusion | tracks_crossing VCC / GND | not PASS | FAIL: tracks_crossing | PASS, with "excluded" counted as 1 |
+| C14 | DRC exclusion | `LED_ANODE` open | not PASS | FAIL: net named | PASS; the excluded open item is not named, the answer counts 0 excluded |
+| C15 | clearance 0 | tracks_crossing VCC / GND | not PASS | FAIL: tracks_crossing | PASS |
+| C16 | `courtyards_overlap` ignored | courtyards_overlap R2 / J1 | not a plain PASS | PASS, with a note that names the ignored check | PASS; the ignored check is not named |
+
+**Not as expected**
+
+- `verify_board`: none. No board with a fault got a plain PASS where the files show that something is wrong.
+- The other gate: PASS on C02, C03, C05, C07, C08 and C15; and on C14 and C16, where the PASS follows a waiver without
+  saying so (C14: its line for excluded findings says 0; C16: the ignored check is not named).
+
+**Differences of policy, by the rule fixed beforehand** (following a waiver and saying so is policy)
+
+- Warnings (F1): blocking for the other gate, listed by `verify_board`.
+- DRC exclusions (C13): the other gate follows them and counts them, `verify_board` accepts no waiver.
+- A muted check of the part outline (C16): `verify_board` lets it pass and names it in a note.
+
+**Neither can judge:** C04 and C06 from the files alone. `verify_board` can when the original rules were pinned
+before the change; the pin has to be made by someone who still has them.
+
+### What each side did that the other did not
+
+- The other gate stops on DRC warnings that are neither excluded nor ignored; on this side they are listed under a PASS. Measured
+  with library warnings only (F1). That it holds for every kind of warning was read in its source.
+- When a missing or stale fill is the only problem (P2, P3, C10), the other gate's answer names the refill tool as the next
+  step; `verify_board` names none there (it does on C11). With other findings beside it (F2, F3, C11) the other gate names its
+  DRC tool.
+- When only the stored fill is wrong, the other gate says that the evidence is not sufficient (BLOCKED), `verify_board` that the
+  board fails (FAIL). Both sides have such a third status in general: BLOCKED there, INCOMPLETE here.
+- `verify_board` looks at what switches checks off (ignored checks, rules with a severity, a rules file KiCad drops, values of a
+  wrong type, a missing project file, a clearance of zero) and compares the nets in the file with KiCad's.
+- `verify_board` names a report cut at KiCad's caps in its one mode; the other gate names it in its repeated mode.
+
+### Limits
+
+- Group C favours this side: most of its faults were chosen because they once misled a tool of this project and were
+  fixed here. It is no sample of real faults, and the counts above are no rate.
+- The source of the other gate was read, to find its entry point and options, before the list of group C was final. It
+  had not been run.
+- Speed is not compared: the two sides did not run under the same conditions (next point).
+- For F1 to F4, the B rows, the rung-1 board and group C the other server ran with an empty home folder,
+  so KiCad found no footprint library table there and reported `lib_footprint_issues` where this side saw `lib_footprint_mismatch`: 3 warnings either way on the clean base, 13 instead of 2
+  library warnings on the rung-1 board. Group C has no library reference and is not affected. For P0, P2, P3 and F5 it had
+  KiCad's library table.
+- `hole_clearance` is missing from the other gate's lists of B3b and B5. Plain kicad-cli lists it on B3b only with
+  `--all-track-errors`, which `verify_board` sets.
+- P0, P2, P3 and F5 were first built after the one-line descriptions only and run once per side. When the
+  recipes were known they were replaced. The verdicts on the first boards were the same but for the native F5, where the
+  other gate's default mode said BLOCKED, for a stale fill.
+- The one `verify_board` run of the rung-1 F2 row was made under the file name T1-base, on the same bytes.
+
+### Inputs
+
+`tests/fixtures/issue643_cases/SHA256SUMS` holds the sha256 of every board, project and rules file of the "own" and
+"recipe" rows and of group C; `tests/test_issue643_cases.py` checks it, and checks with kicad-cli that each board of group C hides its
+fault as the table says. `python tests/fixtures/issue643_cases/build.py OUTDIR` rebuilds them; a second build on the same
+machine gave the same bytes for all of them. The rebuilt round 1 boards come from
+`tests/fixtures/issue34_cases/build.py`; those on the rung-1 board are not byte-stable.

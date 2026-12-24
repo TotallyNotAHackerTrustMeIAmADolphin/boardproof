@@ -158,7 +158,7 @@ def build(case: str, out: Path) -> Path:
     if case.startswith("T1"):
         shutil.copyfile(T1_SRC, pcb)
         if case != "T1-F2":
-            vb.kicad_refill_in_place(pcb, timeout=300)
+            vb.kicad_refill_in_place(pcb, timeout=300, compare_only=True)  # the rung-1 board has no .kicad_pro (issue 480)
             if T1[case]:
                 _write(T1[case], pcb, pcb)
         return pcb

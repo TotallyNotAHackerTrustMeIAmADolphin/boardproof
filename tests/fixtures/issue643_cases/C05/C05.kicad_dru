@@ -1,0 +1,3 @@
+(version 1)
+(rule "supply_gap" (condition "A.Type == 'Track' && B.Type == 'Track' && A.NetName == 'VCC' && B.NetName == 'GND'") (constraint clearance (min 0.5mm)))
+(rule "drill" (constraint hole_size (min 0.2mmm)))
