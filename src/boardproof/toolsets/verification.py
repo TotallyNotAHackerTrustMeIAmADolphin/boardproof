@@ -49,7 +49,6 @@ import dataclasses
 import enum
 import json
 import re
-import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -61,7 +60,6 @@ from mcp.server.mcpserver import Context, MCPServer
 from boardproof import board_rules, dru, write_layer
 from boardproof import passive_distance
 from boardproof import copper_edge, erc_groups, erc_sheets, kicad_cli, sense_pairs, sheet_tree, silk_overlap
-from boardproof.kicad_cli import ensure_kicad_cli_on_path
 from boardproof.manufacturing_profiles import (
     UnknownManufacturerError,
     UnsupportedConfigurationError,
@@ -237,13 +235,6 @@ def _to_jsonable(value: Any) -> Any:
     if isinstance(value, (str, int, float, bool)) or value is None:
         return value
     return str(value)
-
-
-def _read_raw_erc(path: Path) -> Any:
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001 - grouping is an extra; the flat list does not depend on it
-        return None
 
 
 def _erc_sheet_check(path: Path, raw: Any, listed: list[dict]) -> tuple[dict, dict | None]:
@@ -733,13 +724,10 @@ def build(mcp: MCPServer) -> list[str]:
         if not path.is_file():
             return _incomplete(f"file not found: {sch_path}")
         try:
-            ensure_kicad_cli_on_path()  # kicad_tools' run_erc shells out to kicad-cli internally
-            from kicad_tools.schema import Schematic
+            from kicad_tools.erc.report import parse_json_report
 
-            with tempfile.TemporaryDirectory(prefix="boardproof-erc-") as scratch:
-                raw_path = Path(scratch) / "erc.json"
-                report = write_layer.load_model(Schematic, path).run_erc(output_path=raw_path)
-                raw = _read_raw_erc(raw_path)
+            raw = kicad_cli.run_erc(path)
+            report = parse_json_report(json.dumps(raw))
         except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
             return _incomplete(f"ERC could not complete: {exc}")
         out = {"status": "complete", **_to_jsonable(report)}
