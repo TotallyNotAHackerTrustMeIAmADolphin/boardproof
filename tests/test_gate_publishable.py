@@ -325,6 +325,7 @@ def test_gate_reports_the_state_of_the_identity_guard(repo, tmp_path):
     hooks = repo / ".git" / "hooks"
     assert gate.hook_states(repo)[1].startswith("NOT INSTALLED (cp scripts/git-hooks/commit-msg ")
     (hooks / "commit-msg").write_bytes(source.read_bytes().replace(b"\n", b"\r\n"))  # CRLF copy is the same hook
+    (hooks / "commit-msg").chmod(0o755)  # git on Linux ignores a hook without it (issue 598)
     assert gate.hook_states(repo)[1] == "installed"
     (hooks / "commit-msg").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     assert gate.hook_states(repo)[1] == "DIFFERS from scripts/git-hooks/commit-msg"

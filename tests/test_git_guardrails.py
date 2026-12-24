@@ -287,7 +287,7 @@ ALLOWED_BASH = [
     "git push --no-thin origin main",
     "git config core.hooksPath",
     "git config --get core.hooksPath",
-    "cp scripts/git-hooks/pre-push \"$(git rev-parse --git-common-dir)/hooks/\"",
+    "cp scripts/git-hooks/pre-push \"$(git rev-parse --git-common-dir)/hooks/pre-push\"",
     "cp scripts/git-hooks/pre-push .git/hooks/pre-push",
     "cp scripts/git-hooks/commit-msg \"$(git rev-parse --git-common-dir)/hooks/commit-msg\"",
     "rm -f .git/index.lock",

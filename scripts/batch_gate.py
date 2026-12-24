@@ -1144,9 +1144,10 @@ def default_python(root: Path | None = None) -> str:
     raise StartError(f"no shared interpreter under {main_checkout}/.venv; pass --python")
 
 
-def hook_states(root: Path | None = None) -> tuple[str, str]:
+def hook_states(root: Path | None = None, *, windows: bool = os.name == "nt") -> tuple[str, str]:
     """(pre-push guard, identity guard) as installed in the common git dir, from one git call: each
-    is ``installed``, ``NOT INSTALLED (...)``, ``DIFFERS from ...`` or ``unknown``."""
+    is ``installed``, ``NOT INSTALLED (...)``, ``DIFFERS from ...`` or ``unknown``. Git ignores a hook
+    without the executable bit except on Windows, so there such a copy is not installed (issue 598)."""
     try:
         hooks = common_dir(root or ROOT) / "hooks"
     except (subprocess.SubprocessError, OSError):
@@ -1157,12 +1158,19 @@ def hook_states(root: Path | None = None) -> tuple[str, str]:
 
     def state(name: str, source: Path) -> str:
         hook = hooks / name
+        target = f'"$(git rev-parse --git-common-dir)/hooks/{name}"'
+        install = f"cp scripts/git-hooks/{name} {target}"
         if not hook.exists():
-            return f"NOT INSTALLED (cp scripts/git-hooks/{name} \"$(git rev-parse --git-common-dir)/hooks/{name}\")"
+            return f"NOT INSTALLED ({install})"
         try:
             same = norm(hook.read_bytes()) == norm(((root or ROOT) / source).read_bytes())
         except OSError:
             return "unknown"
+        if not windows and not os.access(hook, os.X_OK):
+            # cp keeps the mode of the file it overwrites, so the install command alone repairs nothing.
+            repair = f"chmod +x {target}" if same else f"{install} && chmod +x {target}"
+            person = "; the git guardrail refuses this chmod to an agent: a person runs it" if name == PRE_PUSH.name else ""
+            return f"NOT INSTALLED (not executable, so git ignores it; repair: {repair}{person})"
         return "installed" if same else f"DIFFERS from scripts/git-hooks/{name}"
 
     return state("pre-push", PRE_PUSH), state("commit-msg", COMMIT_MSG)

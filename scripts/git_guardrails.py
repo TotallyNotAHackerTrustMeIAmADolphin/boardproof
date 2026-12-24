@@ -30,8 +30,12 @@ Blocked:
   ``GIT_CONFIG_PARAMETERS``; ``git config`` reads the key after value options such as
   ``-f <file>``, ``--blob``, ``--type``, ``--default`` and ``--comment``), and removing, moving,
   writing or chmod-ing ``hooks/pre-push`` or the
-  ``.git/hooks`` directory (copying the reviewed ``scripts/git-hooks/pre-push`` in is the merge
-  step and stays allowed).
+  ``.git/hooks`` directory. Installing the reviewed guard is the merge step and stays allowed in
+  exactly one form (issue 598): ``cp scripts/git-hooks/pre-push <hooks>/pre-push`` without options,
+  where ``<hooks>`` is ``.git/hooks`` or ``"$(git rev-parse --git-common-dir)/hooks"``. The guard
+  does not evaluate the substitution, so any other one before ``/hooks/pre-push`` passes as well.
+  In a copy, the word before an option that may take a value counts as a possible destination too, so
+  the copy is refused when that word is a protected path.
 - deleting ``main`` locally, with ``main`` compared case-insensitively (a case-insensitive file
   system stores ``refs/heads/Main`` in the file of main): ``git branch -d/-D main``,
   ``git branch -m/-M/-c/-C`` that renames ``main`` away or overwrites it, ``git update-ref -d`` on
@@ -77,7 +81,10 @@ resolved; everything else is unresolved. Here-document bodies given to other com
 quotes a force push does not block the commit. Arithmetic (``let x=1<<2``, ``(( ... ))``) is not a
 here-document.
 
-Known limits: deliberate obfuscation (above); scripts and programs that run git or delete files
+Known limits: deliberate obfuscation (above); a protected file whose name is hidden in a
+substitution or variable (``$(git rev-parse --git-path hooks/pre-push)``; ``"$H/pre-push"`` is
+refused); a ``robocopy`` or ``xcopy`` destination behind options held in a variable, unless it stands
+right after the source; copy programs other than those of ``_COPY`` (``rsync``); scripts and programs that run git or delete files
 themselves (``python -c "os.remove(...)"``); other output piped into a shell; aliases and functions
 from other sessions or config files; ``git branch -m <new>`` renaming the current branch;
 commands that move ``main`` without deleting it (``git branch -f main``, ``git switch -C main``,
@@ -159,12 +166,15 @@ class Word(str):
     expansion, one that could not be resolved. ``opaque``: it holds something the guard does not
     evaluate (command substitution, ``${x:-y}``, ``$1``, brace expansion, a PowerShell expression).
     ``quoted``: some of it came from quotes. ``bare``: some of it is unquoted literal text.
+    ``listed``: it follows a comma of a PowerShell list, so it belongs to the word before it,
+    or it is a further value of an expanded variable or loop list.
     """
 
     var: bool = False
     opaque: bool = False
     quoted: bool = False
     bare: bool = False
+    listed: bool = False
 
     @property
     def unresolved(self) -> bool:
@@ -201,6 +211,7 @@ class _Tokens:
         self._skip_word = False  # the next word is a redirection target
         self._redirect_in = False  # ... of an input redirection
         self._capture_word = False  # the next word is a here-string body
+        self.after_comma = False  # the next word continues a PowerShell list
 
     def add(self, s: str, *, quoted: bool) -> None:
         self._tok = (self._tok or "") + s
@@ -222,6 +233,8 @@ class _Tokens:
                 self.segments[-1].redirects.append(_word(self._tok, **self._flags))
             else:
                 self.segments[-1].append(_word(self._tok, **self._flags))
+                self.segments[-1][-1].listed = self.after_comma
+            self.after_comma = False
             self._skip_word = self._capture_word = False
         self._tok = None
         self._flags = {"var": False, "opaque": False, "quoted": False, "bare": False}
@@ -490,6 +503,7 @@ def tokenize(text: str, shell: str = "bash") -> tuple[list[Seg], list[str]]:
             t.skip_next_word(redirect_in=redirect_in)
         elif c == "," and not bash:
             t.flush()  # PowerShell array: 'push','--force' are two arguments
+            t.after_comma = True
             i += 1
         elif c == "`" and bash:
             end = text.find("`", i + 1)
@@ -614,6 +628,13 @@ def _lookup(ctx: _Ctx, name: str) -> list[str] | None:
 
 def _expand(word: Word, ctx: _Ctx) -> list[Word]:
     """Expand simple variable references; anything else unresolved stays marked."""
+    out = _expanded(word, ctx)
+    for k, w in enumerate(out):
+        w.listed = word.listed or k > 0  # the values of a list variable are one list
+    return out
+
+
+def _expanded(word: Word, ctx: _Ctx) -> list[Word]:
     if word.opaque:
         return [_word(word, var=True, opaque=True, quoted=word.quoted, bare=word.bare)]
     if not word.var:
@@ -1292,8 +1313,16 @@ _WRITE = {"set-content", "sc", "add-content", "ac", "out-file", "clear-content",
 _COPY = {"cp", "copy", "copy-item", "cpi", "install", "ln", "xcopy", "robocopy"}
 _FILE_COMMANDS = _REMOVE_OR_MOVE | _WRITE | _COPY
 # The reviewed pre-push guard; copying it into the hooks directory is the merge step (fork P12).
-_HOOK_SOURCE = re.compile(r"(^|[\\/])scripts[\\/]+git-hooks[\\/]+pre-push$", re.I)
-
+_HOOK_SOURCE = "scripts/git-hooks/pre-push"
+_HOOK_INSTALL = f'cp {_HOOK_SOURCE} "$(git rev-parse --git-common-dir)/hooks/pre-push"'
+# Options of the copy commands that take no value (short letters, long names). Any other option may take
+# the next word as its value, so the word before it may be the destination (issue 598).
+_COPY_FLAGS: dict[str, tuple[str, set[str]]] = {
+    "cp": ("abdfHiLlnPpRrsTuvxZ", {"archive", "force", "interactive", "no-clobber", "recursive", "update", "verbose"}),
+    "install": ("bCcDdpsTvZ", {"compare", "directory", "preserve-timestamps", "strip", "verbose"}),
+    "ln": ("bdFfiLnPrsTv", {"force", "interactive", "no-dereference", "relative", "symbolic", "verbose"}),
+}
+_COPY_ITEM_SWITCHES = {"force", "recurse", "passthru", "container", "confirm", "whatif", "verbose", "debug"}
 
 def _join(cwd: str | None, path: Word) -> str | None:
     """``path`` as seen from the directory changes earlier in this command line (None: unknown)."""
@@ -1323,20 +1352,104 @@ def _protected_path(path: str) -> str | None:
     return None
 
 
+def _installs_reviewed_hook(base: str, rest: list[Word]) -> bool:
+    """True for the documented install command only (issue 598). With ``.git/hooks/pre-push`` source and
+    target belong to the same directory; which repository a substitution names is not checked."""
+    if base != "cp" or len(rest) != 2:
+        return False
+    source, target = rest
+    if source.unresolved or source != _HOOK_SOURCE:
+        return False
+    # The tokenizer drops the text of a substitution: "$(...)/hooks/pre-push" is opaque "/hooks/pre-push".
+    return target == ("/hooks/pre-push" if target.opaque else ".git/hooks/pre-push")
+
+
+def _copy_option(base: str, word: Word, shell: str) -> tuple[bool, Word | None, bool]:
+    """An option of a copy command: (it names the target directory, the value attached to it, the next
+    word may be its value)."""
+    def part(text: str) -> Word:
+        return _word(text, var=word.var, opaque=word.opaque, quoted=word.quoted, bare=word.bare)
+
+    if shell == "powershell" or base not in _COPY_FLAGS:
+        name, colon, value = word[1:].partition(":")
+        target = bool(name) and "destination".startswith(name.lower())
+        return target, part(value) if value else None, not colon and name.lower() not in _COPY_ITEM_SWITCHES
+    short, long = _COPY_FLAGS[base]
+    if word == "--":
+        return False, None, False
+    if word.startswith("--"):
+        name, eq, value = word[2:].partition("=")
+        return _abbrev(name, "target-directory"), part(value) if eq else None, not eq and name not in long
+    flags = word[1:].lstrip(short)  # what is left starts with an option that may take a value
+    attached = part(flags[1:]) if flags[1:] or word.unresolved else None
+    return flags.startswith("t"), attached, bool(flags) or word.unresolved
+
+
+def _copy_destinations(base: str, rest: list[Word], shell: str) -> tuple[list[Word], list[Word]]:
+    """The words a copy command writes to, and those it may write to because the guard cannot tell an
+    option's value from the destination."""
+    if not rest:
+        return [], []
+    # The last word that is no option was the destination before issue 598; it stays checked.
+    sure = [a for a in rest if a.unresolved or not (a.startswith("-") or (a.startswith("/") and len(a) == 2))][-1:]
+    if base in ("robocopy", "xcopy"):  # source, destination, then file names; options anywhere (/E, //E in Git Bash, /R:1; a dash is read as one too)
+        switches = [bool(re.match(r"(//?|-)[\w+-]+:" if a.unresolved else r"(//?|-)[\w+-]+(:|$)", a)) for a in rest]
+        paths = [k for k, switch in enumerate(switches) if not switch]
+        # A leading /tmp looks like an option too; then the second word may be the destination.
+        possible = rest[1:2] if switches[0] and re.fullmatch(r"/[a-z]{2,}", rest[0]) else []
+        if len(paths) > 1 and rest[paths[0]].unresolved:
+            possible = possible + rest[paths[1] + 1 : paths[1] + 2]  # $opts source destination
+        return [rest[k] for k in paths[1:2]] + sure, possible
+    options = [_copy_option(base, a, shell) if a.startswith("-") and len(a) > 1 else None for a in rest]
+    named = [value if value is not None else following
+             for option, following in zip(options, [*rest[1:], None], strict=True)
+             if option and option[0] for value in [option[1]]]
+    if any(w is not None for w in named):
+        return [w for w in named if w is not None] + sure, []  # every operand is a source
+    possible: list[Word] = []
+    for i in range(len(rest) - 1, -1, -1):
+        if options[i] is None:
+            possible.append(rest[i])
+            if rest[i].listed:
+                continue  # the list it belongs to may be an option's value
+            before = options[i - 1] if i else None
+            if before is None or not before[2]:
+                break  # not an option's value: this is the destination
+    return sure, possible
+
+
+def _write_reason(path: Word, ctx: _Ctx) -> str | None:
+    """The reason ``path``, as written in this command line, must not be removed, moved or written."""
+    joined = _join(ctx.cwd, path)
+    for candidate in {str(path), joined or ""}:
+        reason = _protected_path(candidate) if candidate else None
+        if reason:
+            return reason
+    if path.unresolved and re.search(r"(^|[\\/])hooks[\\/]*$", path):
+        return "the git hooks directory, which would switch the pre-push guard off"
+    if path.unresolved and re.search(r"(?<!git-hooks)[\\/]pre-push$", path):
+        return "a pre-push file in a folder the guard cannot resolve, which may be the installed guard"
+    return None
+
+
 def _check_file_command(base: str, rest: list[Word], ctx: _Ctx) -> str | None:
-    args = [a for a in rest if a.unresolved or not (a.startswith("-") or (a.startswith("/") and len(a) == 2))]
+    possible: list[Word] = []
     if base in _COPY:
-        if any(_HOOK_SOURCE.search(str(a).replace("\\", "/")) for a in args[:-1]):
-            return None  # installing the reviewed pre-push guard
-        args = args[-1:]  # only the destination is written
-    for a in args:
-        joined = _join(ctx.cwd, a)
-        for candidate in {str(a), joined or ""}:
-            reason = _protected_path(candidate) if candidate else None
-            if reason:
-                return f"{base} on {a}: {reason}"
-            if a.unresolved and re.search(r"(^|[\\/])hooks[\\/]*$", str(a)):
-                return f"{base} on {a}: the git hooks directory, which would switch the pre-push guard off"
+        if _installs_reviewed_hook(base, rest):
+            return None
+        args, possible = _copy_destinations(base, rest, ctx.shell)  # only the destination is written
+    else:
+        args = [a for a in rest if a.unresolved or not (a.startswith("-") or (a.startswith("/") and len(a) == 2))]
+    for k, a in enumerate(args + possible):
+        reason = _write_reason(a, ctx)
+        if reason and base in _COPY and any(w.replace("\\", "/").endswith(_HOOK_SOURCE) for w in rest):
+            return (f"{base} on {a}: a protected path, and not the documented command that installs the"
+                    f" reviewed pre-push guard, which is exactly: {_HOOK_INSTALL}")
+        if reason and k >= len(args):
+            return (f"{base} on {a}: a protected path that may be the destination; the guard cannot tell"
+                    f" it from an option or its value in this command")
+        if reason:
+            return f"{base} on {a}: {reason}"
     return None
 
 
@@ -1590,11 +1703,9 @@ def _check_segment(seg: Seg, ctx: _Ctx) -> str | None:
     if reason:
         return reason
     for target in seg.redirects:
-        joined = _join(ctx.cwd, target)
-        for candidate in {str(target), joined or ""}:
-            why = _protected_path(candidate) if candidate else None
-            if why:
-                return f"writing to {target}: {why}"
+        why = _write_reason(target, ctx)
+        if why:
+            return f"writing to {target}: {why}"
     if _record_assignment(seg, ctx):
         return None
     words = [v for w in seg for v in _expand(w, ctx)]
