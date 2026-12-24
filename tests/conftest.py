@@ -15,6 +15,7 @@ ticket 53, rule in ``tests/_krt.py``).
 
 ``empty_kicad_config``: an empty ``KICAD_CONFIG_HOME`` for one test, so that ``kicad-cli`` DRC and
 ERC skip the installed library tables (issue 623). Asked for by name, never for the whole suite.
+A test marked ``installed_library_tables`` keeps the machine's configuration.
 """
 
 from __future__ import annotations
@@ -49,6 +50,7 @@ os.environ["BOARDPROOF_USAGE_LOG"] = "off"
 
 def pytest_configure(config):
     config.addinivalue_line("markers", _krt.MARKER_HELP)
+    config.addinivalue_line("markers", "installed_library_tables: empty_kicad_config leaves this test the machine's KiCad configuration")
     _cli_replay.pytest_configure(config)
     config.addinivalue_line("markers", f"{_netlist_memo.MARKER}: the kicad-cli netlist export is never memoised in this test")
 
@@ -116,14 +118,17 @@ def _seams_lifted_for_rung_tests(request, monkeypatch):
 
 
 @pytest.fixture
-def empty_kicad_config(monkeypatch, tmp_path_factory) -> Path:
+def empty_kicad_config(request, monkeypatch, tmp_path_factory) -> Path | None:
     """An empty KiCad configuration folder, as ``KICAD_CONFIG_HOME``, for this test (issue 623).
 
     ``kicad-cli`` then reads no global library tables: DRC and ERC are several times faster, and
     their library checks are not those a user gets. Ask for it by name, only in tests that test
     nothing that needs a library: ``pytestmark = pytest.mark.usefixtures("empty_kicad_config")``.
-    Never autouse (``tests/test_empty_kicad_config.py``). Module-scoped fixtures do not see it.
+    Never autouse (``tests/test_empty_kicad_config.py``). Module-scoped fixtures do not see it. In a
+    test marked ``installed_library_tables`` it changes nothing and returns None.
     """
+    if request.node.get_closest_marker("installed_library_tables"):
+        return None
     home = tmp_path_factory.mktemp("empty-kicad-config")
     monkeypatch.setenv("KICAD_CONFIG_HOME", str(home))
     return home

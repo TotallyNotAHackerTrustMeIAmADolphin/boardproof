@@ -7,6 +7,8 @@ import ast
 import os
 from pathlib import Path
 
+import pytest
+
 NAME = "empty_kicad_config"
 
 
@@ -25,3 +27,15 @@ def test_only_the_fixture_in_conftest_touches_the_kicad_configuration():
              if isinstance(n, ast.Constant) and isinstance(n.value, str) and n not in inside and n not in docstrings
              and ("KICAD_CONFIG_HOME" in n.value or n.value == NAME)]
     assert not stray, f"conftest.py lines {stray} set or request the empty configuration outside the fixture"
+
+
+def test_an_unmarked_test_that_asks_gets_an_empty_folder(empty_kicad_config):
+    assert os.environ["KICAD_CONFIG_HOME"] == str(empty_kicad_config)
+    assert list(empty_kicad_config.iterdir()) == []
+
+
+@pytest.mark.installed_library_tables
+def test_a_marked_test_keeps_the_machines_configuration(request):
+    before = os.environ.get("KICAD_CONFIG_HOME")
+    assert request.getfixturevalue(NAME) is None
+    assert os.environ.get("KICAD_CONFIG_HOME") == before

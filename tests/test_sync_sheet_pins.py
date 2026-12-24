@@ -28,6 +28,8 @@ from boardproof import sheet_authoring, sheet_pins, write_layer
 from tests import test_sheet_pins as _base
 from tests.test_sheet_pins import _bytes, _labels, _pins
 
+pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
+
 # the fixtures of tests/test_sheet_pins.py, bound by name (an import of a fixture would redefine it in every parameter list)
 root = _base.root
 tools = _base.tools
@@ -181,6 +183,7 @@ def test_sync_pins_land_apart_on_the_edge(root, tools):
     assert len({(p[1], p[2]) for p in pins.values()}) == 2
 
 
+@pytest.mark.installed_library_tables  # issue 623: a real run as a user's machine has it
 def test_sync_keeps_the_netlist_and_the_erc_baseline(root, tools, tmp_path):
     from tests.test_sheet_pins import _erc_types
 

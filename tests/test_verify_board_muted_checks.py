@@ -21,6 +21,8 @@ from tests._fixture_copy import copy_fixture
 from tests._kicad_faults import rewrite_bytes
 from tests.test_verify_board import GOLDEN_PCB, _FakeDrc, _report, _write_board_dir
 
+pytestmark = pytest.mark.usefixtures("empty_kicad_config")  # issue 623
+
 FIXTURES = Path(__file__).parent / "fixtures"
 FOUR = ("shorting_items", "clearance", "tracks_crossing", "hole_clearance")
 real_kicad = pytest.mark.skipif(shutil.which("kicad-cli") is None, reason="kicad-cli not installed")
@@ -670,6 +672,7 @@ def test_a_report_of_the_extra_run_that_cannot_be_read_is_a_failed_run(tmp_path:
     assert found["loaded"] is None and "report" not in found and "not read as clean" in found["reason"]
 
 
+@pytest.mark.installed_library_tables  # issue 623: a real run as a user's machine has it
 @real_kicad
 def test_an_extra_run_that_fails_turns_a_pass_into_incomplete(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     board = _board(tmp_path, "verify_pass_base", dru="(version 1)\n(rule a (constraint clearance (min 0.2mm)))\n")
