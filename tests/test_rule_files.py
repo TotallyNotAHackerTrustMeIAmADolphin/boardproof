@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from kicad_tools.core.project_file import create_minimal_project
 
-from boardproof import kicad_cli, pour_step, rule_files, stitching_vias, via_fill_move, via_reduction, write_layer, zone_refill
+from boardproof import drc_limits, kicad_cli, pour_step, rule_files, stitching_vias, via_fill_move, via_reduction, write_layer, zone_refill
 from boardproof import verify_board as gate
 from boardproof.toolsets import routing
 from tests import _kicad_faults
@@ -542,7 +542,7 @@ def test_a_stored_fill_run_kicad_cli_fails_keeps_the_refilled_runs(tmp_path: Pat
 def test_a_truncated_stored_fill_report_is_named(tmp_path: Path) -> None:
     one = {**_STORED_ERROR, "type": "hole_clearance"}
     many = [{**one, "items": [{"description": "Zone [GND]", "pos": {"x": float(i), "y": 0.0}}]}
-            for i in range(gate._CAP_DEFAULT)]
+            for i in range(drc_limits.list_limit("hole_clearance"))]
     result = _grade_stored(tmp_path, {**_CLEAN, "violations": many})
     assert result["list_complete"] is False
     assert [r for r in result["incomplete_reasons"] if "hole_clearance" in r]

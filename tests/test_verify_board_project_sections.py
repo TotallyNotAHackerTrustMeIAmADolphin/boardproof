@@ -137,25 +137,30 @@ def test_the_settings_as_pinned_pass(tmp_path: Path, settings: dict) -> None:
 
 
 @pytest.mark.parametrize(
-    "settings, name",
+    "settings, name, wrong_type",
     [
-        ({"profiles": _profiles(500000)}, PROFILES),
-        ({"profiles": _profiles(), "named": "P"}, PROFILES),
-        ({"profiles": ABSENT, "named": 1}, PROFILES),
-        ({"rules": MASK, "meta": {"version": 1}}, "board.design_settings.meta.version"),
-        ({"rules": MASK, "meta": {"version": 2}}, "board.design_settings.meta.version"),
-        ({"rules": {**ZERO, "solder_mask_min_width": 0.1}, "meta": ABSENT}, "board.design_settings.meta.version"),
-        ({"rules": {"solder_mask_clearance": "0"}, "meta": {"version": 2}}, "board.design_settings.meta.version"),
+        ({"profiles": _profiles(500000)}, PROFILES, None),
+        ({"profiles": _profiles(), "named": "P"}, PROFILES, None),
+        ({"profiles": ABSENT, "named": 1}, PROFILES, "tuning_profile is a number"),
+        ({"rules": MASK, "meta": {"version": 1}}, "board.design_settings.meta.version", None),
+        ({"rules": MASK, "meta": {"version": 2}}, "board.design_settings.meta.version", None),
+        ({"rules": {**ZERO, "solder_mask_min_width": 0.1}, "meta": ABSENT}, "board.design_settings.meta.version", None),
+        ({"rules": {"solder_mask_clearance": "0"}, "meta": {"version": 2}}, "board.design_settings.meta.version",
+         "solder_mask_clearance is a text"),
     ],
 )
-def test_an_old_baseline_is_refused_where_the_setting_can_matter(tmp_path: Path, settings: dict, name: str) -> None:
+def test_an_old_baseline_is_refused_where_the_setting_can_matter(
+    tmp_path: Path, settings: dict, name: str, wrong_type: str | None
+) -> None:
     board, pinned = _pinned(tmp_path, **settings)
     _as_before_588(pinned)
 
     result = _grade(board, baseline_path=pinned)
 
     assert result["verdict"] == "INCOMPLETE"
-    reasons = result["incomplete_reasons"]
+    reasons = list(result["incomplete_reasons"])
+    if wrong_type is not None:  # its own reason, first (issue 576)
+        assert wrong_type in reasons.pop(0)
     assert len(reasons) == 1 and name in reasons[0] and "pin again with pin_rule_baseline" in reasons[0]
     assert result["rule_loosening"]["status"] == "unproven"
 

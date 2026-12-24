@@ -16,6 +16,8 @@ from __future__ import annotations
 import json
 import math
 import os
+from collections.abc import Iterator
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
@@ -65,6 +67,84 @@ def _read_project(project: Path) -> dict[str, Any] | None:
     return data if isinstance(data, dict) and not nul else None
 
 
+_NUMBER, _WHOLE, _TEXT, _FLAG = "a number", "a whole number", "a text", "true or false"
+_VERSION = {"version": _WHOLE}
+_NET_CLASS = {
+    "name": _TEXT, "tuning_profile": _TEXT, "priority": _WHOLE, "nets": [_TEXT],
+    **dict.fromkeys(("clearance", "track_width", "via_diameter", "via_drill", "microvia_diameter", "microvia_drill",
+                     "diff_pair_width", "diff_pair_gap", "diff_pair_via_gap", "bus_width", "wire_width", "line_style"), _NUMBER),
+}
+_PROFILE = {
+    "profile_name": _TEXT, "type": _WHOLE, "target_impedance": _NUMBER, "enable_time_domain_tuning": _FLAG,
+    "via_prop_delay": _NUMBER,
+    "via_overrides": [{**dict.fromkeys(("signal_layer_from", "signal_layer_to", "via_layer_from", "via_layer_to"), _TEXT),
+                       "delay": _NUMBER}],
+    "layer_entries": [{"signal_layer": _TEXT, "top_reference_layer": _TEXT, "bottom_reference_layer": _TEXT,
+                       "width": _NUMBER, "diff_pair_gap": _NUMBER, "delay": _NUMBER}],
+}
+_COMPONENT_CLASS = {
+    "component_class": _TEXT, "conditions_operator": _TEXT, "conditions": {"*": {"primary": _TEXT, "secondary": _TEXT}}}
+# The JSON types KiCad writes for the values verify_board reads (every project file of KiCad's install and of the tests
+# fits). A dict is an object with these keys (``*`` in a key: any text), a list a list of such items, a tuple one of these.
+# Not here, so not judged: colours, and any key this table does not name.
+_FORM: dict[str, Any] = {
+    "board": {"design_settings": {
+        "rules": {"min_*": _NUMBER, "max_*": _NUMBER, "solder_*": _NUMBER, "allow_*": _FLAG, "use_*": _FLAG},
+        "rule_severities": {"*": _TEXT},
+        "drc_exclusions": [(_TEXT, [_TEXT])],
+        "meta": _VERSION,
+    }},
+    "net_settings": {
+        "classes": [_NET_CLASS],
+        "netclass_patterns": [{"netclass": _TEXT, "pattern": _TEXT}],
+        "netclass_assignments": (None, {"*": (_TEXT, [_TEXT])}),
+        "meta": _VERSION,
+    },
+    "text_variables": {"*": _TEXT},
+    "component_class_settings": {
+        "assignments": [_COMPONENT_CLASS], "sheet_component_classes": {"enabled": _FLAG}, "meta": _VERSION},
+    "tuning_profiles": {"tuning_profiles_impedance_geometric": [_PROFILE], "meta": _VERSION},
+}
+_LISTED = 5
+
+
+def _type_of(value: Any) -> str:
+    names = {bool: _FLAG, int: _NUMBER, float: _NUMBER, str: _TEXT, list: "a list", dict: "an object"}
+    return "null" if value is None else names[type(value)]
+
+
+def _type_wanted(form: Any) -> str:
+    if isinstance(form, tuple):
+        return " or ".join(map(_type_wanted, form))
+    return "null" if form is None else form if isinstance(form, str) else "a list" if isinstance(form, list) else "an object"
+
+
+def _misfits(value: Any, form: Any, where: str) -> Iterator[str]:
+    """Each value below ``where`` whose type is not the one ``form`` (see ``_FORM``) asks for."""
+    if isinstance(form, tuple):  # judged by the alternative of its own type, if there is one
+        form = next((f for f in form if _type_wanted(f) == _type_of(value)), form)
+    found = _type_of(value)
+    if found != _type_wanted(form) and not (form == _WHOLE and type(value) is int):
+        yield f"{where} is {found}, not {_type_wanted(form)}"
+    elif isinstance(form, list):
+        for index, item in enumerate(value):
+            yield from _misfits(item, form[0], f"{where}[{index}]")
+    elif isinstance(form, dict):
+        for key, item in value.items():
+            if (name := next((k for k in form if fnmatchcase(key, k)), None)) is not None:
+                yield from _misfits(item, form[name], f"{where}.{key}" if where else key)
+
+
+def wrong_types(data: dict[str, Any]) -> str | None:
+    """The values verify_board reads from a project file that do not have the type KiCad writes, or None (issue 576).
+
+    KiCad says nothing about such a value and exits 0; what it was measured to do instead of using it is in
+    docs/ARCHITECTURE.md (known facts, issue 576)."""
+    found = list(_misfits(data, _FORM, ""))
+    more = f" and {len(found) - _LISTED} more" if len(found) > _LISTED else ""
+    return "; ".join(found[:_LISTED]) + more if found else None
+
+
 def _states_default_clearance(data: dict[str, Any]) -> bool:
     """Whether ``net_settings.classes`` is what KiCad writes, as far as the Default class needs it: every entry an
     object with a text name (KiCad can stop reading the list at one without), one of them Default, with a
@@ -77,52 +157,55 @@ def _states_default_clearance(data: dict[str, Any]) -> bool:
     return len(clearances) == 1 and type(clearances[0]) in (int, float) and 0 <= clearances[0] <= _MAX_CLEARANCE_MM
 
 
-def _project_problem(pcb: Path) -> str | None:
+def _project_problem(pcb: Path, every_value: bool = False) -> str | None:
     """Why it is not shown that KiCad reads net classes from the project file beside this very path, or None.
 
     None proves one thing: KiCad can parse the file and takes the Default net class with its clearance from it
     (read from KiCad's ``NET_SETTINGS`` and measured with kicad-cli 10.0.9). It does not check the other
     classes' values, the net assignments, the constraints or the severities. Only the form named here is
-    accepted, so a file KiCad could still read (one with comments, say) is refused too."""
+    accepted, so a file KiCad could still read (one with comments, say) is refused too. ``every_value`` also asks for
+    the right type of each value verify_board reads (``wrong_types``)."""
     project = pcb.with_suffix(".kicad_pro")
     if not project.is_file():
         return f"there is no {project.name} beside {pcb.name}"
     data = _read_project(project)
     if data is None:
         return f"{project.name} beside {pcb.name} is not a readable project file (one strict UTF-8 JSON object without NUL characters)"
+    if every_value and (wrong := wrong_types(data)):
+        return f"{project.name} beside {pcb.name} holds values of a type KiCad does not write there ({wrong})"
     if not _states_default_clearance(data):
         return f"{project.name} beside {pcb.name} states no Default net class with a clearance in a well-formed net_settings.classes"
     return None
 
 
-def _find(pcb_path: str | Path) -> tuple[Path, str] | None:
+def _find(pcb_path: str | Path, every_value: bool = False) -> tuple[Path, str] | None:
     """The board path whose project file has a problem, and the problem. A linked board is checked beside the
     path given (what KiCad's editor reads) and beside its target (what a resolved copy reads)."""
     given = Path(pcb_path)
-    if (what := _project_problem(given)) is not None:
+    if (what := _project_problem(given, every_value)) is not None:
         return given, what
     target = Path(os.path.realpath(given))
-    if target != Path(os.path.abspath(given)) and (what := _project_problem(target)) is not None:
+    if target != Path(os.path.abspath(given)) and (what := _project_problem(target, every_value)) is not None:
         return target, f"{what} in {target.parent}, where the given path links to"
     return None
 
 
-def problem(pcb_path: str | Path) -> str | None:
+def problem(pcb_path: str | Path, every_value: bool = False) -> str | None:
     """Why the board's own project file cannot be relied on (``_project_problem``), or None."""
-    bad = _find(pcb_path)
+    bad = _find(pcb_path, every_value)
     if bad is None:
         return None
     pcb, what = bad
     others = sorted(p.name for p in pcb.parent.glob("*") if p.suffix in (".kicad_pro", ".kicad_dru") and p.stem != pcb.stem)
     found = f" (rule files of another name in that folder, which KiCad does not read for this board: {', '.join(others)})" if others else ""
     if pcb.with_suffix(".kicad_pro").is_file():
-        return (f"{what}{found}, so KiCad is not shown to take the board's net classes from it and may use its default "
-                "net classes, constraints and rule severities")
+        return (f"{what}{found}, so KiCad is not shown to take all of the board's net classes, constraints and rule "
+                "severities from it and may use its defaults for them")
     return f"{what}{found}, so KiCad uses its default net classes, constraints and rule severities instead of the board's"
 
 
-def _hint(pcb_path: str | Path) -> str:
-    bad = _find(pcb_path)
+def _hint(pcb_path: str | Path, every_value: bool = False) -> str:
+    bad = _find(pcb_path, every_value)
     pcb = bad[0] if bad else Path(pcb_path)
     where = "beside the board" if pcb == Path(pcb_path) else f"in {pcb.parent}"
     unsaved = (" If the file is a new project's own and was never saved, saving the board once in KiCad writes its net classes."
@@ -143,11 +226,11 @@ def refusal(pcb_path: str | Path, action: str) -> dict[str, Any] | None:
             "hint": _hint(pcb)}
 
 
-def warning(pcb_path: str | Path) -> str | None:
+def warning(pcb_path: str | Path, every_value: bool = False) -> str | None:
     """The ``rules_warning`` sentence of a result about a board ``problem`` names, or None."""
     pcb = Path(pcb_path)
-    why = problem(pcb) if pcb.is_file() else None
+    why = problem(pcb, every_value) if pcb.is_file() else None
     if why is None:
         return None
     return (f"{why}. Rule-based findings here may be against those defaults, and saving this board from "
-            f"KiCad can write a default project file. {_hint(pcb)}")
+            f"KiCad can write a default project file. {_hint(pcb, every_value)}")

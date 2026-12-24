@@ -179,7 +179,9 @@ def test_an_old_baseline_is_refused_when_the_project_has_settings(tmp_path: Path
     result = _grade(board, **baseline)
 
     assert result["verdict"] == "INCOMPLETE"
-    reasons = result["incomplete_reasons"]
+    reasons = list(result["incomplete_reasons"])
+    if section is None:  # the wrong type has its own reason, first (issue 576)
+        assert f"{SECTION} is null" in reasons.pop(0)
     assert len(reasons) == 1 and SECTION in reasons[0] and "pin again with pin_rule_baseline" in reasons[0]
     assert result["rule_loosening"]["status"] == "unproven"
 

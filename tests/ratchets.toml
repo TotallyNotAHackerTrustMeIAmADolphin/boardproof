@@ -2326,6 +2326,13 @@ note = "An existing target holding the bytes b'old' so save_bytes' verify-before
 
 
 [[test_kicad_fault_call]]
+file = "test_verify_board_project_form.py"
+function = "test_a_file_that_is_not_json_or_not_utf8_is_incomplete_and_named"
+kind = "rewrite_bytes"
+code = '''rewrite_bytes(board.with_suffix('.kicad_pro'), lambda _good: data)'''
+note = "Issue 576: a project file that is empty, cut off, no JSON, Latin-1 or UTF-16, the unreadable input under test; save_project writes UTF-8 JSON only."
+
+[[test_kicad_fault_call]]
 file = "test_verify_board_muted_checks.py"
 function = "test_a_comment_line_in_the_board_file_is_not_certified"
 kind = "rewrite_bytes"

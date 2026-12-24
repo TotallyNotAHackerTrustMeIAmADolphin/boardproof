@@ -391,13 +391,15 @@ def test_a_variable_name_with_an_unprintable_character_never_passes(tmp_path: Pa
     assert _grade(board, baseline_path=pinned)["verdict"] == "INCOMPLETE"
 
 
-def test_a_variable_that_is_not_text_does_not_block_when_nothing_uses_a_variable(tmp_path: Path) -> None:
+def test_a_variable_that_is_not_text_blocks_only_for_its_type_when_nothing_uses_a_variable(tmp_path: Path) -> None:
     board, pinned = _pin_with(tmp_path, MAINS, {"CLR": "8mm"})
     _project(tmp_path, {"AA": None, "CLR": "8mm"})
 
     result = _grade(board, baseline_path=pinned)
 
-    assert result["verdict"] == "PASS", result["incomplete_reasons"]
+    assert result["verdict"] == "INCOMPLETE"  # PASS until issue 576
+    [reason] = result["incomplete_reasons"]
+    assert "text_variables.AA is null, not a text" in reason
 
 
 @pytest.mark.skipif(shutil.which("kicad-cli") is None, reason="kicad-cli not installed")
@@ -472,7 +474,13 @@ def test_a_deeply_nested_net_setting_is_incomplete_not_an_exception(tmp_path: Pa
 
 def test_an_unreadable_variable_that_became_a_boolean_never_passes_with_a_project_setting(tmp_path: Path) -> None:
     board, pinned = _pin_with(tmp_path, None, {"AC": "L", "AA": 1}, pattern="${AC}*")
-    assert _grade(board, baseline_path=pinned)["verdict"] == "PASS"
+
+    def reasons_beside_the_type() -> list[str]:  # the wrong type alone is INCOMPLETE since issue 576
+        result = _grade(board, baseline_path=pinned)
+        assert result["verdict"] == "INCOMPLETE"
+        return [r for r in result["incomplete_reasons"] if "text_variables.AA is " not in r]
+
+    assert reasons_beside_the_type() == []
     _project(tmp_path, {"AC": "L", "AA": True})
 
-    assert _grade(board, baseline_path=pinned)["verdict"] == "INCOMPLETE"
+    assert reasons_beside_the_type()

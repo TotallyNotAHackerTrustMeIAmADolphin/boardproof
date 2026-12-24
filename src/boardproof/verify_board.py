@@ -244,12 +244,15 @@ def _current_rules(pcb_path: Path, ignored_checks: list[str]) -> dict[str, Any]:
     project = pcb_path.with_suffix(".kicad_pro")
     if project.is_file():
         data = _project_json(project)
-        design = data.get("board", {}).get("design_settings", {})
-        rules["rule_severities"] = dict(sorted(design.get("rule_severities", {}).items()))
-        rules["drc_exclusions"] = sorted(map(str, design.get("drc_exclusions", [])))
-        rules["constraints"] = design.get("rules", {})
-        rules["net_settings"] = _strip_colors(data.get("net_settings", {}))
-        rules |= rule_loosening.project_sections(data)  # each can switch a rule off alone (issue 588)
+        try:
+            design = data.get("board", {}).get("design_settings", {})
+            rules["rule_severities"] = dict(sorted(design.get("rule_severities", {}).items()))
+            rules["drc_exclusions"] = sorted(map(str, design.get("drc_exclusions", [])))
+            rules["constraints"] = design.get("rules", {})
+            rules["net_settings"] = _strip_colors(data.get("net_settings", {}))
+            rules |= rule_loosening.project_sections(data)  # each can switch a rule off alone (issue 588)
+        except (AttributeError, TypeError) as exc:  # a wrong type a reader here cannot pass over: name it (issue 576)
+            raise ValueError(f"{project.name}: {rule_files.wrong_types(data) or exc}") from exc
     raw = _dru_raw(pcb_path)
     if raw is not None:
         rules["dru_sha256"] = rule_loosening._dru_sha(raw)  # the bytes: a line break can decide what is a comment (issue 550)
@@ -297,7 +300,7 @@ def pin_baseline_file(pcb_path: str | Path, *, drc: _Drc | None = None) -> dict:
     path = pcb_path.parent / BASELINE_DIR / f"{pcb_path.stem}.rule_baseline.json"
     path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps(snapshot, indent=1), encoding="utf-8")
-    warned = rule_files.warning(pcb_path)  # issue 480: the pinned rules may be KiCad's defaults
+    warned = rule_files.warning(pcb_path, every_value=True)  # issue 480: the pinned rules may be KiCad's defaults
     hidden = ("dru_text", *rule_loosening.STORED_RAW)
     out = {k: v for k, v in snapshot.items() if k not in hidden} | {"baseline_path": str(path)}
     return out | ({"rules_warning": warned} if warned else {})
@@ -1858,8 +1861,9 @@ def _verify_board(
     known_problems = len(schematic_problems)
     incomplete_reasons = list(schematic_problems)
     notes: list[str] = []  # informational: never a reason, never changes the verdict
-    # Issue 480: without a usable project file KiCad may grade against its defaults, so no PASS.
-    if pcb_path.is_file() and (why := rule_files.problem(pcb_path)):
+    # Issue 480: without a usable project file KiCad may grade against its defaults, so no PASS. KiCad says as little
+    # about a value of the wrong type, and a baseline pinned from the same file agrees with it (issue 576).
+    if pcb_path.is_file() and (why := rule_files.problem(pcb_path, every_value=True)):
         incomplete_reasons.append(f"{rule_files.CODE}: {why}")
     stored_fill = stored_fill_report(pcb_path)
     # Issue 480: KiCad's own readers (and the plotter) see the STORED fill, so it gets a DRC run too.
