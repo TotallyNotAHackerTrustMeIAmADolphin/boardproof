@@ -28,11 +28,11 @@ import fnmatch
 import shutil
 import tempfile
 import time
-from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from boardproof import board_rules, changed_copper, checkpoint, dru, kicad_cli, track_edit, write_layer
+from boardproof import board_rules, changed_copper, checkpoint, drc_compare, dru, kicad_cli, track_edit, write_layer
 from boardproof.placement_anchor import is_locked
 from boardproof.raw_geometry import RawGeometryError, net_name, net_table
 
@@ -110,8 +110,8 @@ def _check(pcb: Path, uuids: list[str]) -> dict:
 
 def _plan(src: Path, nets: list[str], target: int, step: int, work_parent: Path, drc: Any = None) -> dict:
     run = drc or kicad_cli.run_drc
-    base = _drc_keys(run, src)
-    flagged = {u for (_t, items) in base for u in items}
+    base = _planning(lambda: _errors(run, src))
+    flagged = _planning(lambda: _named([v["reported"] for v in base["violations"]]))
     root = write_layer.load(src)
     table = net_table(root)
     members = track_edit._members(root)
@@ -181,12 +181,12 @@ def _plan(src: Path, nets: list[str], target: int, step: int, work_parent: Path,
             if not widened:
                 break
             _set_widths(copy, width)
-            new = _drc_keys(run, copy) - base
+            new = _planning(lambda: drc_compare.new_findings(base, _errors(run, copy), copy.name))
             if not new:
                 break
-            hit = {u for (_t, items) in new for u in items} & widened
+            hit = _named(new) & widened
             if not hit:
-                raise _Refused(f"the widening adds DRC errors that name no widened segment: {sorted(new)[:5]}")
+                raise _Refused(f"the widening adds DRC errors that name no widened segment: {[(v['type'], sorted(map(str, _named([v])))) for v in new[:5]]}")
             for uid in hit:
                 width[uid] = max(width[uid] - step, chosen[uid]["current"])
         else:
@@ -248,24 +248,20 @@ def propose_track_widening(pcb_path: str | Path, nets: list[str], target_width_m
             "note": "creates a new board revision; the original is untouched. Call confirm_track_widening to apply. " + NOTE}
 
 
-def _error_keys(report: dict) -> Counter:
-    """Error-level violations keyed by (type, sorted item uuids); descriptions are localised and hold no width."""
-    keys: Counter = Counter()
-    for v in report.get("violations", []):
-        if v.get("severity") != "error":
-            continue
-        uuids = [i.get("uuid") for i in v.get("items", [])]
-        if not uuids or not all(isinstance(u, str) and u for u in uuids):
-            raise ValueError(f"a DRC error of type {v.get('type')} names an item without a uuid")
-        keys[(v.get("type"), tuple(sorted(uuids)))] += 1
-    return keys
+def _errors(run: Any, pcb: Path) -> dict:
+    """The error-level findings by their items' uuids, for ``drc_compare.new_findings``: the words hold a figure a widening changes."""
+    return drc_compare.judged_run(run(pcb), pcb, write_layer.load(pcb), by_uuid=True)
 
 
-def _drc_keys(run: Any, pcb: Path) -> Counter:
+def _planning(check: Callable[[], Any]) -> Any:
     try:
-        return _error_keys(run(pcb))
+        return check()
     except Exception as exc:  # noqa: BLE001 - no DRC is no proof
         raise _Refused(f"kicad-cli DRC could not be read: {exc}") from exc
+
+
+def _named(findings: list[dict]) -> set[str]:
+    return {i.get("uuid") for v in findings for i in v["items"]}
 
 
 def _write(src: Path, widen: dict[str, float], tmp: Path) -> dict:
@@ -285,17 +281,20 @@ def _verify(src: Path, drc: Any, tmp: Path, state: dict) -> dict:
                                      [checkpoint.mismatch(pcb.name, "check_changed_copper", "clean", found.get("summary") or found.get("reason"))])
     try:
         run = drc or kicad_cli.run_drc
-        before = _error_keys(run(src))
-        new = _error_keys(run(pcb)) - before
+        before = _errors(run, src)
+        new = drc_compare.new_findings(before, _errors(run, pcb), pcb.name)
+        flagged = _named([v["reported"] for v in before["violations"]])
+    except (checkpoint.NotVerified, checkpoint.Failed):
+        raise
     except Exception as exc:  # noqa: BLE001 - no DRC is no proof
         raise checkpoint.NotVerified(f"kicad-cli DRC could not run: {exc}", [checkpoint.mismatch(pcb.name, "kicad-cli DRC", "a report", str(exc))]) from exc
-    stale = set(uuids) & {u for (_t, items) in before for u in items}
+    stale = set(uuids) & flagged
     if stale:  # an existing error can grow under the same key: such a segment is never widened
         raise checkpoint.NotVerified("a planned segment is named in an error of the source DRC",
                                      [checkpoint.mismatch(pcb.name, u, "in no source DRC error", "named") for u in sorted(stale)])
     if new:
         raise checkpoint.NotVerified("the widened revision has error-level DRC violations the source has not",
-                                     [checkpoint.mismatch(pcb.name, f"{t}", "absent", list(items)) for (t, items) in new])
+                                     drc_compare.new_finding_mismatches(new, pcb.name))
     return {"segments_widened": len(uuids), "gate": "not_a_gate"}
 
 

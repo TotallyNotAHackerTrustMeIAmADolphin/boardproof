@@ -39,13 +39,12 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import board_groups, board_rules, changed_copper, checkpoint, edge_loops, kicad_cli, placement_anchor, raw_geometry, rule_files, write_layer
+from boardproof import board_groups, board_rules, changed_copper, checkpoint, drc_compare, edge_loops, kicad_cli, placement_anchor, raw_geometry, rule_files, write_layer
 from boardproof.alignment_offsets import _is_test_point
 from boardproof.copper_path_check import arc_points, node_layer, node_num, node_xy
 from boardproof.dangling_copper import net_of_uuids
-from boardproof.stitching_vias import _errors, _fill_areas, _read_via, _via_node
+from boardproof.stitching_vias import _fill_areas, _read_via, _via_node
 from boardproof.track_merge import pairs_per_net
-from boardproof.verify_board import _truncated_codes
 
 _clock = time.time  # replaced in tests
 _PENDING = checkpoint.Pending(clock=lambda: _clock())
@@ -742,18 +741,14 @@ def _own_findings_moved_along(report: dict, root: Any, moved: set[str]) -> dict:
                 return finding
             return finding | {"items": [i | {"pos": {"x": i["pos"]["x"] - m[1], "y": i["pos"]["y"] - m[2]}} for i, m in zip(finding["items"], mine, strict=True)]}
         except (KeyError, TypeError):
-            return finding  # not about a moved test point alone, or unreadable: _errors judges it as it is
+            return finding  # not about a moved test point alone, or unreadable: the comparison judges it as it is
     found = report.get("violations")
     return report | {"violations": [local(v) for v in found]} if isinstance(found, list) else report
 
 
 def _measure(pcb: Path, root: Any, drc: Any, moved: set[str]) -> dict:
     report = (drc or kicad_cli.run_drc)(pcb)
-    errors = _errors(_own_findings_moved_along(report, root, moved), pcb.name)
-    if cut := [c for c in _truncated_codes(report) if c == "unconnected_items" or any(k[0] == c for k in errors)]:
-        count = Counter([str(v.get("type")) for v in report["violations"]] + ["unconnected_items"] * len(report.get("unconnected_items") or []))
-        raise _Incomplete(f"KiCad's DRC stops listing {', '.join(f'{c} at {count[c]}' for c in cut)}, so a new finding of that kind could "
-                          "stay unseen and nothing can be proven: fix these findings first")
+    errors = drc_compare.judged_run(_own_findings_moved_along(report, root, moved), pcb, root)
     unconnected = pairs_per_net(report, net_of_uuids(root, raw_geometry.net_table(root)), pcb.name)
     return {"areas": _fill_areas(root), "errors": errors, "unconnected": unconnected,
             "open_uuids": {str(i.get("uuid")) for e in report["unconnected_items"] for i in e["items"]}}
@@ -811,7 +806,7 @@ def _write(src: Path, entry: dict, tmp: Path, fill: Any, drc: Any) -> dict:
 def _checked(name: str, what: str, run: Callable[[], Any]) -> Any:
     try:
         return run()
-    except checkpoint.NotVerified:
+    except (checkpoint.NotVerified, checkpoint.Failed):
         raise
     except Exception as exc:  # noqa: BLE001 - a check that cannot run proves nothing
         raise checkpoint.NotVerified(f"{what} could not run on the written copy: {exc}", [checkpoint.mismatch(name, what, "a result", str(exc))]) from exc
@@ -866,10 +861,10 @@ def _verify(tmp: Path, state: dict) -> dict:
         raise checkpoint.NotVerified(f"CRITICAL: {len(tight)} moved test point(s) do not fit where they stand; refused",
                                      [mm(name, ref, "clearance and courtyard free", "blocked") for ref in tight])
     after = _checked(name, "kicad-cli DRC", lambda: _measure(pcb, root, state["drc"], {m["uuid"] for m in moves}))
-    new = after["errors"] - before["errors"]
+    new = drc_compare.new_findings(before["errors"], after["errors"], name)
     if new:
-        raise checkpoint.NotVerified(f"CRITICAL: {sum(new.values())} new error-level DRC finding(s); refused. Leave the test points they name out of the next proposal",
-                                     [mm(name, f"DRC {k[0]}", "absent before", f"{k[1]} {list(k[2])}") for k in new])
+        raise checkpoint.NotVerified(f"CRITICAL: {len(new)} new error-level DRC finding(s); refused. Leave the test points they name out of the next proposal",
+                                     drc_compare.new_finding_mismatches(new, name))
     counts = {n: (len(before["unconnected"].get(n, [])) - before["isolated"][n], len(after["unconnected"].get(n, [])))
               for n in {*before["unconnected"], *after["unconnected"], *before["isolated"]}}
     rose = {n: c for n, c in sorted(counts.items()) if c[1] > c[0]}

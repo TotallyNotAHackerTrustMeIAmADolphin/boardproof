@@ -535,11 +535,21 @@ def _refused_at_confirm(pcb: Path, tmp_path: Path, **kw) -> dict:
 
 @pytest.mark.parametrize("report", [
     {"violations": [finding()]}, {"violations": None}, {"unconnected_items": None}, {"ignored_checks": [{"key": "clearance"}]},
-    {"violations": [finding("items_not_allowed", x=float(i)) for i in range(199)]},
 ])
 def test_confirm_keeps_nothing_when_the_stored_file_is_worse_or_not_checked(tmp_path: Path, report) -> None:
     drc, calls = fake(report)
     assert "rules_digest" not in str(_refused_at_confirm(board(tmp_path, *chain()), tmp_path, drc=drc)) and calls == [False]
+
+
+def test_confirm_is_incomplete_and_keeps_nothing_when_kicad_cut_a_list(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *chain())
+    token = propose(pcb, tmp_path, drc=fake({})[0])["revision_token"]
+    before = {p: p.read_bytes() for p in pcb.parent.iterdir()}
+    for severity in ("error", "warning"):
+        many = [finding("items_not_allowed", x=float(i)) | {"severity": severity} for i in range(199)]
+        done = js.confirm_jog_straightening(pcb, token, drc=fake({"violations": many})[0])
+        assert done["status"] == "incomplete" and "stops listing items_not_allowed at 199" in done["reason"], done
+        assert not (tmp_path / "out" / pcb.name).exists() and {p: p.read_bytes() for p in pcb.parent.iterdir()} == before
 
 
 def test_confirm_keeps_nothing_when_the_two_runs_used_other_rules(tmp_path: Path) -> None:

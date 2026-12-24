@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, edge_loops, kicad_cli, raw_geometry, rule_files, write_layer, zone_islands
+from boardproof import checkpoint, drc_compare, edge_loops, kicad_cli, raw_geometry, rule_files, write_layer, zone_islands
 from boardproof.copper_path_check import node_num, node_xy
 from boardproof.placement_anchor import is_locked
 from boardproof.stitching_vias import _measure
@@ -215,7 +215,7 @@ def _verify(tmp: Path, state: dict) -> dict:
     try:
         report = (state["drc"] or kicad_cli.run_drc)(pcb)
         after = _measure(pcb, lambda _p: report)
-    except checkpoint.NotVerified:
+    except (checkpoint.NotVerified, checkpoint.Failed):
         raise
     except Exception as exc:  # noqa: BLE001
         raise checkpoint.NotVerified(f"the check could not run on the written copy: {exc}", [mm(name, "kicad-cli DRC", "a report", str(exc))]) from exc
@@ -227,10 +227,10 @@ def _verify(tmp: Path, state: dict) -> dict:
         raise checkpoint.NotVerified(f"CRITICAL: {len(still)} moved via(s) still dangling after the refill; refused",
                                      [mm(name, f"via {u}", "connected (no via_dangling)", "via_dangling") for u in still])
     before = state["before"]
-    new = after["errors"] - before["errors"]
+    new = drc_compare.new_findings(before["errors"], after["errors"], name)
     if new:
-        raise checkpoint.NotVerified(f"CRITICAL: {sum(new.values())} new error-level DRC finding(s); refused",
-                                     [mm(name, f"DRC {k[0]}", "absent before", f"{k[1]} {list(k[2])}") for k in new])
+        raise checkpoint.NotVerified(f"CRITICAL: {len(new)} new error-level DRC finding(s); refused",
+                                     drc_compare.new_finding_mismatches(new, name))
     rose = sorted(n for n in after["unconnected"] if len(after["unconnected"][n]) > len(before["unconnected"].get(n, [])))
     if rose:
         raise checkpoint.NotVerified(f"CRITICAL: unconnected items rose on {len(rose)} net(s); refused",

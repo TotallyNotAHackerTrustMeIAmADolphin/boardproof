@@ -41,6 +41,7 @@ from typing import Any
 from boardproof import (
     board_rules,
     checkpoint,
+    drc_compare,
     dru,
     raw_geometry,
     track_bundles,
@@ -50,10 +51,8 @@ from boardproof import track_edit as te
 from boardproof.bundle_pitch import _unconnected
 from boardproof.changed_copper import _read_items, check_changed_copper
 from boardproof.dangling_copper import _drc
-from boardproof.drc_compare import compare_drc_results, rules_digest
 from boardproof.placement_anchor import is_locked
 from boardproof.track_jogs import DEFAULT_JOG_MAX_MM, ZERO_LENGTH_MM, find_track_jogs
-from boardproof.verify_board import _truncated_codes
 
 MAX_CORNER_SHIFT = 2.0  # times the offset: the neighbour meets the straight line at 30 degrees or more
 MAX_DRC_ROUNDS = 5  # each round takes at least one jog out of the batch
@@ -294,14 +293,10 @@ def _measure(pcb: Path, drc: Any) -> dict:
     if off:
         raise checkpoint.NotVerified(f"the project ignores DRC checks this change could break, so they did not run: {off}",
                                      [checkpoint.mismatch(pcb.name, "ignored checks", "none of these", off)])
-    cut = _truncated_codes(report)
-    if cut:
-        raise checkpoint.NotVerified(f"KiCad cut its list of {', '.join(cut)} at its limit, so a new finding may be missing",
-                                     [checkpoint.mismatch(pcb.name, "DRC lists", "below KiCad's limit per type", cut)])
-    run = {"status": "complete", "severity_all": True, "all_track_errors": True, "violations": report["violations"],
-           "unconnected_items": [],  # compared per net below: KiCad may name other ends of the same open pair
-           "design_rules": {"status": "complete", "project_file": pcb.with_suffix(".kicad_pro").name, "rules_digest": rules_digest(pcb, report)}}
-    return {"run": run, "unconnected": _unconnected(report, write_layer.load(pcb))}
+    # A new finding of any severity counts, so a cut list of any kind refuses. The unconnected pairs are compared per net below: KiCad
+    # may name other ends of the same open pair.
+    root = write_layer.load(pcb)
+    return {"run": drc_compare.judged_run(report, pcb, root, warnings=True), "unconnected": _unconnected(report, root)}
 
 
 def _copper_problems(pcb: Path, uuids: list[str]) -> tuple[list[dict], dict]:
@@ -320,12 +315,8 @@ def _copper_problems(pcb: Path, uuids: list[str]) -> tuple[list[dict], dict]:
 
 
 def _drc_problems(before: dict, after: dict) -> list[dict]:
-    compared = compare_drc_results(before["run"], after["run"])
-    if compared["incomplete_reasons"]:
-        raise checkpoint.NotVerified(f"the two DRC runs cannot be compared: {compared['incomplete_reasons']}",
-                                     [checkpoint.mismatch("DRC", "comparison", "complete", compared["incomplete_reasons"])])
     problems = [{"uuids": {str(i.get("uuid")) for i in v["items"]}, "nets": set(),
-                 "text": f"DRC finding the source does not list in this form: {v['type']} ({v['severity']}): {v['description']}"} for v in compared["new"]]
+                 "text": f"DRC finding the source does not list in this form: {v['type']} ({v['severity']}): {v['description']}"} for v in drc_compare.new_findings(before["run"], after["run"], "DRC")]
     a, b = before["unconnected"], after["unconnected"]
     return problems + [{"uuids": set(), "nets": {n}, "text": f"unconnected pairs on {n}: {a.get(n, 0)} before, {b.get(n, 0)} after"}
                        for n in sorted(set(a) | set(b)) if a.get(n, 0) != b.get(n, 0)]
@@ -475,7 +466,7 @@ def confirm_jog_straightening(pcb_path: str | Path, revision_token: str, *, drc:
             problems, summary = _copper_problems(pcb, sorted({u for u, _t, _p in entry["plan"]["moves"]}))
             after = _measure(pcb, drc)
             problems += _drc_problems(entry["before"], after)
-        except checkpoint.NotVerified:
+        except (checkpoint.NotVerified, checkpoint.Failed):
             raise
         except Exception as exc:  # noqa: BLE001 - a check that cannot run proves nothing
             raise checkpoint.NotVerified(f"CRITICAL: the clearance or DRC check could not run: {exc}",

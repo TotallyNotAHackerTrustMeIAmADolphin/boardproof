@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from kicad_tools.sexp import parse_string
 
-from boardproof import checkpoint, kicad_cli, write_layer, zone_outline_edit as zo, zone_refill
+from boardproof import checkpoint, drc_compare, kicad_cli, write_layer, zone_outline_edit as zo, zone_refill
 from boardproof import verify_board as gate
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -515,7 +515,7 @@ def _finding(severity: str, *uuids: str, x: float = 1) -> dict:
 def test_a_new_drc_error_is_refused_and_a_warning_is_not(tmp_path: Path) -> None:
     done = _tab_refused(tmp_path / "1", "1 new error-level DRC finding", drc=_second_report(
         lambda r: r | {"violations": [*r["violations"], _finding("error", A)]}))
-    assert done["mismatches"]["items"][0]["actual"] == [A]
+    assert [i["uuid"] for i in done["mismatches"]["items"][0]["actual"]["items"]] == [A]
     pcb = _two(tmp_path / "2")
     token = _proposed(pcb, tmp_path, {"uuid": A, "add_rect": TAB})
     done = zo.confirm_zone_outline_edits(pcb, token, fill=_fill_once, drc=_second_report(
@@ -523,13 +523,16 @@ def test_a_new_drc_error_is_refused_and_a_warning_is_not(tmp_path: Path) -> None
     assert done["status"] == "edited", done
 
 
-def test_an_error_of_an_edited_zone_keeps_its_identity_when_its_position_moves() -> None:
-    def errors(*findings):
-        return zo._errors({"violations": list(findings)}, {A: "GND"}, "b")
+def test_an_error_of_an_edited_zone_keeps_its_identity_when_its_position_moves(tmp_path: Path) -> None:
+    pcb = _two(tmp_path)
 
-    assert errors(_finding("error", A, x=1)) == errors(_finding("error", A, x=9))
-    assert errors(_finding("error", A), _finding("error", A)) - errors(_finding("error", A))  # a second one counts
-    assert errors(_finding("error", "made-up", x=1)) != errors(_finding("error", "made-up", x=9))
+    def new(before: list, after: list) -> list:
+        return drc_compare.new_findings(*(zo._measure(pcb, [], lambda _p, v=v: {"violations": v, "unconnected_items": []})["errors"]
+                                          for v in (before, after)), "b")
+
+    assert not new([_finding("error", A, x=1)], [_finding("error", A, x=9)])
+    assert len(new([_finding("error", A)], [_finding("error", A), _finding("error", A)])) == 1  # a second one counts
+    assert new([_finding("error", "made-up", x=1)], [_finding("error", "made-up", x=9)])
 
 
 @pytest.mark.parametrize("violations", [None, [{"type": "clearance", "items": []}], [{"type": "x", "severity": "error"}]])
@@ -572,13 +575,15 @@ def test_an_escaped_net_name_is_matched_to_the_text_kicad_prints(tmp_path: Path)
         zo._unconnected(report, root, {}, "b")
 
 
-def test_a_truncated_or_failed_drc_writes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_truncated_or_failed_drc_writes_nothing(tmp_path: Path) -> None:
     def crash(_report):
         raise kicad_cli.KicadCliError("crashed")
 
     _tab_refused(tmp_path / "1", "could not be measured", code=None, drc=_second_report(crash))
-    monkeypatch.setattr(gate, "_truncated_codes", lambda report: ["clearance"])
-    _tab_refused(tmp_path / "2", "stops listing clearance", code=None)
+    _tab_refused(tmp_path / "2", "stops listing clearance at 499", code=None,
+                 drc=_second_report(lambda r: r | {"violations": [_finding("error", A)] * 499}))
+    _tab_refused(tmp_path / "3", "stops listing unconnected_items at 499", code=None, drc=_second_report(
+        lambda r: r | {"unconnected_items": [{"items": [{"uuid": A, "description": "Zone"}]}] * 499}))
 
 
 def test_a_failed_refill_writes_nothing(tmp_path: Path) -> None:

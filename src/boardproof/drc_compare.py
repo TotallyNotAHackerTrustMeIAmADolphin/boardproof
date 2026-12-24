@@ -8,17 +8,197 @@ Matching is one to one. A finding whose key cannot be read counts as new, never 
 The two runs are comparable only when both carry the same ``rules_digest`` (see ``rules_digest``, which pcb_run_drc
 puts into its design_rules), the same severity_all and the same DRC mode ``all_track_errors`` (issue 369). A result that
 records no mode (one stored before #330) counts as unknown, never as first-error mode.
+
+A tool that judges its own write by a DRC before and after it takes the same comparison (issues 604 and 574): ``judged_run``
+turns each raw kicad-cli report into such a result and refuses a list KiCad cut at its limit, ``new_findings`` compares the two.
+The limits of KiCad's lists are in ``drc_limits``.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import re
+import secrets
 from collections import Counter
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
+from boardproof import checkpoint
+from boardproof.drc_limits import counts_of, list_limit
+
 SECTIONS = ("violations", "unconnected_items")
+
+# The measured distance in KiCad's words, English and German; with other words a changed figure makes the error new.
+_ACTUAL = re.compile(r"(\b(?:actual|tats\S*chlich)\s+)(-?\d+(?:[.,]\d+)?)(?=\s*mm\b)")
+# Errors that name a distance which is too small: more of it is better. Any other figure that changes makes the error new.
+_DISTANCES = frozenset({"clearance", "copper_edge_clearance", "hole_clearance", "hole_to_hole"})
+_RULE_GIVES_ERROR = re.compile(r"\(\s*severity\s+\"?(?:error|exclusion)\b", re.IGNORECASE)
+
+
+def refuse_cut_lists(report: dict, pcb: Path, *, kinds: Collection[str] | None = None, warnings: bool = False,
+                     exempt: Collection[str] = ()) -> None:
+    """Raise ``checkpoint.Failed`` (``incomplete``) when a list a before/after comparison relies on is at KiCad's limit: a new
+    finding could stay unlisted, and an old one could look new. ``kinds`` names the lists; None means every kind with an error-level
+    finding (any severity but ``warning``), and with ``warnings`` every kind. A kind of which only warnings are listed counts too,
+    unless the project proves that it has no errors (``_only_warnings``): the errors may be the ones left out. ``exempt`` kinds are proven by the caller in another way."""
+    found = [v for v in [*(report.get("violations") or []), *(report.get("schematic_parity") or [])] if isinstance(v, dict)]
+    counts = counts_of({"violations": found, "unconnected_items": report.get("unconnected_items") or []})
+    cut = {kind for kind, count in counts.items() if count >= list_limit(kind)} - set(exempt)
+    if kinds is not None:
+        cut &= set(kinds)
+    else:
+        cut -= {"unconnected_items"}
+        if not warnings:
+            listed = {v.get("type", "?") for v in found if v.get("severity") != "warning"}
+            cut = {kind for kind in cut if kind in listed or not _only_warnings(pcb, kind)}
+    if cut:
+        raise checkpoint.Failed(
+            "incomplete", f"KiCad's DRC stops listing {', '.join(f'{k} at {counts[k]}' for k in sorted(cut))}, so a new finding of that kind "
+            "could stay unseen and nothing can be proven: fix these findings first; nothing was written")
+
+
+def _only_warnings(pcb: Path, kind: str) -> bool:
+    """Whether no finding of ``kind`` can be an error on this project: its own severity (KiCad's default where the project states none)
+    is below error, and no rule gives error. A rule with a lower severity makes warnings of a kind whose other findings are errors."""
+    from boardproof import muted_checks  # imports the write layer and the rules parser
+
+    project, severity = Path(pcb).with_suffix(".kicad_pro"), None
+    if project.is_file():
+        try:
+            severity = json.loads(project.read_text(encoding="utf-8")).get("board", {}).get("design_settings", {}).get("rule_severities", {}).get(kind)
+        except (OSError, ValueError, AttributeError):
+            return False
+    return (severity or muted_checks.KICAD_DEFAULTS.get(kind)) in ("warning", "ignore") and not _a_rule_gives_error(pcb)
+
+
+def _a_rule_gives_error(pcb: Path) -> bool:
+    rules = Path(pcb).with_suffix(".kicad_dru")
+    try:
+        return rules.is_file() and bool(_RULE_GIVES_ERROR.search(rules.read_text(encoding="utf-8")))
+    except (OSError, UnicodeDecodeError):
+        return True  # not readable: it may
+
+
+def judged_run(report: dict, pcb: Path, root: Any, *, kinds: Collection[str] | None = None, warnings: bool = False, links: bool = False,
+               by_uuid: bool = False, moved: Collection[str] = (), exempt: Collection[str] = ()) -> dict:
+    """One raw kicad-cli report of ``pcb`` (parsed: ``root``; run with ``run_drc``'s defaults for severities and track errors) as a result
+    ``compare_drc_results`` takes, holding only the findings the caller judges; ``new_findings`` compares two of them.
+
+    Judged are the findings of ``kinds`` at any severity, or, when None, every finding that is not a warning, and with
+    ``warnings`` those too; with ``links`` the unconnected items too, one by one. A list among them that is missing or unreadable raises ``checkpoint.NotVerified``, one at KiCad's limit
+    ``checkpoint.Failed`` (``refuse_cut_lists``).
+
+    A finding is known by its words and places. With ``by_uuid`` an item whose uuid the board file stores is known by it
+    instead, and the finding's own description is left out: an edited item reports another position, and KiCad names the two
+    nets of one short in either order from run to run. The description stays for a finding that names an item of
+    ``moved``: its figures say how bad it is, and only one whose measured distance alone grew is still the old one (``_eased``). A finding without items
+    (``missing_footprint``) is known by its description.
+    A finding that names a uuid two items share is never an old one, in either form: the report looks an item up by its uuid,
+    so it gives the words and the place of the last item with it for all of them (measured, kicad-cli 10.0.9)."""
+    wanted = ("violations", *(("unconnected_items",) if links else ()))
+    for section in wanted:
+        if not isinstance(report.get(section), list):
+            raise checkpoint.NotVerified(f"CRITICAL: the {section} list of the DRC report is unreadable; refused",
+                                         [checkpoint.mismatch(Path(pcb).name, section, "a list", type(report.get(section)).__name__)])
+    refuse_cut_lists(report, pcb, kinds=kinds, warnings=warnings, exempt=exempt)
+    if links:
+        refuse_cut_lists(report, pcb, kinds=("unconnected_items",))
+
+    def judged(v: Any) -> bool:
+        if not isinstance(v, dict) or not isinstance(v.get("type"), str):
+            return True  # unreadable: the comparison says so
+        return v["type"] not in exempt and (warnings or v.get("severity") != "warning" if kinds is None else v["type"] in kinds)
+
+    stored, shared = _uuids(root)
+    known = [stored if by_uuid else None, shared, moved]
+    project = Path(pcb).with_suffix(".kicad_pro").is_file()
+    return {
+        "status": "complete", "severity_all": True, "all_track_errors": True,
+        "violations": [_known(v, *known) for v in report["violations"] if judged(v)],
+        "unconnected_items": [_known(v, *known) for v in report["unconnected_items"]] if links else [],
+        "design_rules": {"status": "complete", "project_file": Path(pcb).with_suffix(".kicad_pro").name if project else "none: KiCad's defaults",
+                         "rules_digest": rules_digest(pcb, report) if project else _digest_without_project(pcb, report)},
+    }
+
+
+def _uuids(root: Any) -> tuple[set[str], set[str]]:
+    """The uuids of a parsed board file that name one item each, and (in the form of ``_as_one``) those that two items share.
+    KiCad makes up a new one per run for an item without."""
+    found = [n.children[0].to_string().strip('"') for n in root.iter_all() if not n.is_atom and n.name in ("uuid", "tstamp") and n.values]
+    items = Counter(_as_one(u) for u in found)
+    shared = {u for u, n in items.items() if n > 1}
+    return {u for u in found if _as_one(u) not in shared}, shared
+
+
+def shared_uuid(root: Any, uid: str) -> bool:
+    return _as_one(uid) in _uuids(root)[1]
+
+
+def _as_one(uid: str) -> str:
+    """One form for the spellings KiCad reads as the same uuid: capitals, braces, no dashes, up to eight digits for the end of an
+    otherwise zero one."""
+    return uid.strip("{}").replace("-", "").lower().rjust(32, "0")
+
+
+def _digest_without_project(pcb: Path, report: dict) -> str:
+    rules = Path(pcb).with_suffix(".kicad_dru")
+    return hashlib.sha256((rules.read_bytes() if rules.is_file() else b"") + repr(report.get("ignored_checks")).encode()).hexdigest()
+
+
+def _known(entry: Any, stored: Collection[str] | None, shared: Collection[str], moved: Collection[str]) -> Any:
+    items = entry.get("items") if isinstance(entry, dict) else None
+    if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+        return entry
+    if any(_as_one(str(i.get("uuid"))) in shared for i in items):
+        told = {**entry, "description": f"{entry.get('description')} (two items of the board share a uuid it names, so it counts as new)"}
+        return {**entry, "description": secrets.token_hex(8), "reported": told}  # matches nothing
+    if not items:  # the comparison needs one: the words stand in for it
+        return {**entry, "reported": entry, "items": [{"description": "no item", "pos": {"x": 0.0, "y": 0.0}}]}
+    if stored is None:
+        return {**entry, "reported": entry}
+    touched = any(i.get("uuid") in moved for i in items)
+    return {**entry, "description": entry.get("description") if touched else "", "touched": touched, "reported": entry,
+            "items": [{"description": i["uuid"], "pos": {"x": 0.0, "y": 0.0}} if i.get("uuid") in stored else i for i in items]}
+
+
+def new_findings(before: dict, after: dict, name: str) -> list[dict]:
+    """The findings of ``after`` that ``before`` (two results of ``judged_run``) does not have, as kicad-cli reported them.
+    Raises ``checkpoint.NotVerified`` when the two runs cannot be compared, so an empty list is a proof."""
+    compared = compare_drc_results(before, after)
+    if compared["incomplete_reasons"]:
+        raise checkpoint.NotVerified(f"CRITICAL: the DRC before and after cannot be compared: {'; '.join(compared['incomplete_reasons'])}; refused",
+                                     [checkpoint.mismatch(name, "DRC comparison", "complete", r) for r in compared["incomplete_reasons"]])
+    gone, new = list(compared["resolved"]), []
+    for v in compared["new"]:
+        old = next((g for g in gone if _eased(g, v)), None)
+        if old is None:
+            new.append(v["reported"])
+        else:
+            gone.remove(old)
+    return new
+
+
+def _eased(old: dict, new: dict) -> bool:
+    """Whether ``new`` is ``old`` on a moved item, the same items and the same words, the required distance included, and only the
+    measured distance is larger."""
+    if not (old.get("touched") and new.get("touched") and new["type"] in _DISTANCES) or any(old[k] != new[k] for k in ("section", "type", "severity", "items")):
+        return False
+    before, after = _measured(old["description"]), _measured(new["description"])
+    return before is not None and after is not None and before[0] == after[0] and after[1] > before[1]
+
+
+def _measured(description: str) -> tuple[str, float] | None:
+    """The words without the measured distance, and that distance; None unless they name exactly one."""
+    found = _ACTUAL.findall(description)
+    return (_ACTUAL.sub(r"\1#", description), float(found[0][1].replace(",", "."))) if len(found) == 1 else None
+
+
+def new_finding_mismatches(new: list[dict], name: str) -> list[dict]:
+    """One ``checkpoint.mismatch`` per finding of ``new_findings``, with the words KiCad gave it."""
+    return [checkpoint.mismatch(name, f"DRC {v['type']}", "absent before", {"description": v["description"], "items": [
+        {k: i.get(k) for k in ("uuid", "description", "pos")} for i in v["items"]]}) for v in new]
 
 
 def rules_digest(pcb_path: Path, report: dict) -> str | None:

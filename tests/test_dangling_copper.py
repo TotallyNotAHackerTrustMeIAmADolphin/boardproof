@@ -366,3 +366,32 @@ def test_the_only_link_via_is_refused_with_two_stubs_on_its_net(tmp_path: Path) 
     done = dc.confirm_dangling_copper_removal(pcb, proposal["revision_token"])
     assert done.get("ok") is False and done["code"] == checkpoint.WRITE_NOT_VERIFIED, done
     assert not (tmp_path / "out").exists()
+
+
+def test_an_open_link_list_that_is_cut_or_missing_proves_nothing(board: Path, tmp_path: Path) -> None:
+    proposal = _propose(board, tmp_path)
+    real, before = dc.kicad_cli.run_drc, board.read_bytes()
+    link = {"type": "unconnected_items", "severity": "error", "description": "u", "items": [{"uuid": U.format(1), "description": "t", "pos": {"x": 1, "y": 1}}]}
+
+    def with_links(links):
+        def drc(path, *, refill_zones=False):
+            report = real(path, refill_zones=refill_zones)
+            if ".dangling-round-" not in str(path) and U.format(1) not in _uuids(Path(path)):  # the verify run only
+                report["unconnected_items"] = links
+            return report
+        return drc
+
+    done = dc.confirm_dangling_copper_removal(board, proposal["revision_token"], drc=with_links([link] * 499))
+    assert done["status"] == "incomplete" and "unconnected_items at 499" in done["reason"], done
+    done = dc.confirm_dangling_copper_removal(board, proposal["revision_token"], drc=with_links(None))
+    assert done["code"] == checkpoint.WRITE_NOT_VERIFIED and "unreadable" in done["reason"], done
+    assert board.read_bytes() == before and not (tmp_path / "out").exists()
+    many = [{"type": "track_dangling", "severity": "warning", "description": "d", "items": [{"uuid": f"n{i}", "description": "t", "pos": {"x": 1, "y": 1}}]} for i in range(199)]
+
+    def with_many(path, *, refill_zones=False):
+        report = real(path, refill_zones=refill_zones)
+        verify = ".dangling-round-" not in str(path) and U.format(1) not in _uuids(Path(path))
+        return report | {"violations": many} if verify else report
+
+    done = dc.confirm_dangling_copper_removal(board, proposal["revision_token"], drc=with_many)
+    assert done["status"] == "removed" and done["dangling_after"] == 199 and "track_dangling" in done["dangling_after_is_at_least"], done

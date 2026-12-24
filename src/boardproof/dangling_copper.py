@@ -25,7 +25,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, kicad_cli, write_layer
+from boardproof import checkpoint, drc_compare, kicad_cli, write_layer
+from boardproof.drc_limits import truncated_codes
 from boardproof.placement_anchor import is_locked
 from boardproof.raw_geometry import RawGeometryError, net_name, net_table
 
@@ -82,8 +83,10 @@ def _describe(node: Any, table: dict[int, str]) -> dict:
 
 
 def net_of_uuids(root: Any, table: dict[int, str]) -> dict[str, str]:
-    """uuid -> net name of every pad, track, via and zone in the tree (an unknown net form raises)."""
+    """uuid -> net name of every pad, track, via and zone in the tree (an unknown net form raises). A uuid that items
+    of two nets share is left out: it names no net."""
     found: dict[str, str] = {}
+    torn: set[str] = set()
     stack = list(root.children)
     while stack:
         node = stack.pop()
@@ -92,27 +95,23 @@ def net_of_uuids(root: Any, table: dict[int, str]) -> dict[str, str]:
         if node.name in ("pad", "segment", "arc", "via", "zone") and node.find("net") is not None:
             uid = _uuid(node)
             if uid:
-                found[uid] = net_name(node, table)
+                net = net_name(node, table)
+                if found.setdefault(uid, net) != net:
+                    torn.add(uid)
         stack.extend(node.children)
-    return found
+    return {uid: net for uid, net in found.items() if uid not in torn}
 
 
-def _unconnected_pairs(report: dict, nets: dict[str, str]) -> set[tuple]:
-    """Every unconnected pair of the report as ``(net, sorted endpoint uuids)``. A count per net would let a
-    pair that vanishes with a removed floating stub hide a pair the removal opens elsewhere on the same net."""
-    pairs: set[tuple] = set()
-    for entry in report.get("unconnected_items", []):
-        items = entry.get("items", [])
-        named = [nets[i["uuid"]] for i in items if i.get("uuid") in nets]
-        ends = tuple(sorted(str(i.get("uuid") or i.get("pos")) for i in items))
-        pairs.add((named[0] if named else "(unknown)", ends))
-    return pairs
+def _open_links(report: dict, pcb: Path, root: Any) -> dict:
+    """Every unconnected pair, one by one, for ``drc_compare.new_findings``. A count per net would let a pair that vanishes with a
+    removed floating stub hide a pair the removal opens elsewhere on the same net."""
+    return drc_compare.judged_run(report, pcb, root, kinds=(), links=True, by_uuid=True)
 
 
 def _plan(pcb: Path, drc: Any) -> dict:
     root = write_layer.load(pcb)  # a full parse; an unknown net form raises before KiCad is asked anything
     table = net_table(root)
-    nets = net_of_uuids(root, table)
+    net_of_uuids(root, table)
     copper: dict[str, Any] = {}
     for node in root.children:
         if not node.is_atom and node.name in _COPPER:
@@ -160,7 +159,7 @@ def _plan(pcb: Path, drc: Any) -> dict:
     return {
         "removable": removable,
         "kept": sorted(kept, key=lambda c: (c.get("net", ""), c["uuid"])),
-        "unconnected": _unconnected_pairs(report, nets),
+        "unconnected": _open_links(report, pcb, root),
         "dangling": len(seen),
         "refill": refill,
     }
@@ -286,7 +285,7 @@ def _verify(tmp: Path, state: dict) -> dict:
     try:
         fresh = write_layer.load(pcb)
         table = net_table(fresh)
-        nets = net_of_uuids(fresh, table)
+        net_of_uuids(fresh, table)  # an unknown net form raises here
     except Exception as exc:  # noqa: BLE001
         raise checkpoint.NotVerified(
             f"CRITICAL: file failed to re-parse: {exc}", [checkpoint.mismatch(name, "board", "a board that parses", str(exc))]
@@ -308,16 +307,21 @@ def _verify(tmp: Path, state: dict) -> dict:
             f"the connectivity check could not run on the written copy: {exc}",
             [checkpoint.mismatch(name, "kicad-cli DRC", "a report", str(exc))],
         ) from exc
-    after = _unconnected_pairs(report, nets)
-    opened = sorted(after - state["before"])
+    after = _open_links(report, pcb, fresh)
+    opened = drc_compare.new_findings(state["before"], after, name)
     if opened:
+        nets = net_of_uuids(fresh, table)
+        rows = [(next((nets[i["uuid"]] for i in v["items"] if i.get("uuid") in nets), "(unknown)"),
+                 [str(i.get("uuid") or i.get("pos")) for i in v["items"]]) for v in opened]
         raise checkpoint.NotVerified(
-            f"CRITICAL: {len(opened)} unconnected pair(s) are new after the removal (first: net {opened[0][0]}, "
-            f"{' and '.join(opened[0][1])}); refused, nothing is written (a pair KiCad now names differently is refused too)",
-            [checkpoint.mismatch(name, f"unconnected pair on {n}", "absent before", " / ".join(e)) for n, e in opened],
+            f"CRITICAL: {len(opened)} unconnected pair(s) are new after the removal (first: net {rows[0][0]}, "
+            f"{' and '.join(rows[0][1])}); refused, nothing is written (a pair KiCad now names differently is refused too)",
+            [checkpoint.mismatch(name, f"unconnected pair on {n}", "absent before", " / ".join(e)) for n, e in rows],
         )
     dangling = {i.get("uuid") for v in report.get("violations", []) if v.get("type") in _TYPES for i in v.get("items", [])}
-    return {"items_removed": len(state["gone"]), "dangling_after": len(dangling), "unconnected_after": len(after)}
+    cut = sorted(set(truncated_codes(report)) & set(_TYPES))
+    return {**({"dangling_after_is_at_least": f"KiCad stops listing {', '.join(cut)} at its limit"} if cut else {}),
+            "items_removed": len(state["gone"]), "dangling_after": len(dangling), "unconnected_after": len(after["unconnected_items"])}
 
 
 def confirm_dangling_copper_removal(pcb_path: str | Path, revision_token: str, *, drc: Any = None) -> dict:

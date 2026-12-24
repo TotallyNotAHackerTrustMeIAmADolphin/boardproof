@@ -193,3 +193,11 @@ def test_an_unconnected_pair_of_no_known_net_is_incomplete(board: Path, tmp_path
     proposal = bp.propose_bundle_pitch(board, _spec(0.6), tmp_path / "out", drc=drc)
     assert proposal["status"] == "incomplete" and proposal["revision_token"] is None, proposal
     assert board.read_bytes() == before
+
+
+def test_an_open_link_list_that_kicad_cut_is_incomplete(board: Path, tmp_path: Path) -> None:
+    def drc(pcb, refill_zones):
+        return kicad_cli.run_drc(pcb, refill_zones=refill_zones) | {"unconnected_items": [{"items": [{"uuid": U.format(3)}, {"uuid": U.format(13)}]}] * 499}
+
+    proposal = bp.propose_bundle_pitch(board, _spec(0.6), tmp_path / "out", drc=drc)
+    assert proposal["status"] == "incomplete" and "unconnected_items at 499" in proposal["reason"], proposal

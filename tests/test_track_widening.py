@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from kicad_tools.sexp import SExp
 
-from boardproof import board_rules, changed_copper, track_widening as tw, write_layer
+from boardproof import board_rules, changed_copper, checkpoint, drc_compare, track_widening as tw, write_layer
 from tests.test_track_merge import CLEAN, NET, U, _board, _seg
 
 OTHER = "VCC"
@@ -99,12 +99,17 @@ def _edge_seg(pcb: Path, gap: float) -> tuple[Path, float]:
     return _board(pcb, _seg(1, (cx, mid - 1), (cx, mid + 1))), x
 
 
-def test_error_keys_use_item_uuids_never_descriptions() -> None:
-    a = {"violations": [{"type": "t", "severity": "error", "items": [{"uuid": "u2", "description": "w 0.25"}, {"uuid": "u1"}]}]}
-    b = {"violations": [{"type": "t", "severity": "error", "items": [{"uuid": "u1", "description": "w 1.0"}, {"uuid": "u2"}]}]}
-    assert tw._error_keys(a) == tw._error_keys(b) and list(tw._error_keys(a)) == [("t", ("u1", "u2"))]
-    with pytest.raises(ValueError):
-        tw._error_keys({"violations": [{"type": "t", "severity": "error", "items": [{"description": "x"}]}]})
+def test_errors_are_known_by_item_uuids_never_descriptions(demo: Path) -> None:
+    pcb = _board(demo, _seg(1, (1, 1), (5, 1)), _seg(2, (1, 2), (5, 2)))
+
+    def errors(*items: dict) -> dict:
+        return tw._errors(lambda _p: {"violations": [{"type": "t", "severity": "error", "description": str(items), "items": list(items)}]}, pcb)
+
+    one, two = _item(U.format(1)), _item(U.format(2))
+    a, b = errors(two | {"description": "w 0.25"}, one), errors(one | {"description": "w 1.0"}, two)
+    assert drc_compare.new_findings(a, b, "b") == [] and drc_compare.new_findings(errors(one), a, "b")
+    with pytest.raises(checkpoint.NotVerified):
+        drc_compare.new_findings(a, errors({"uuid": U.format(1) + "x"}), "b")
 
 
 def test_a_segment_in_an_existing_edge_violation_is_never_widened(demo: Path, tmp_path: Path) -> None:
@@ -221,17 +226,21 @@ def test_self_check_fires_on_a_width_the_copper_check_rejects(demo: Path, tmp_pa
     assert done["code"] == "write_not_verified", done
 
 
+def _item(uid: str) -> dict:
+    return {"uuid": uid, "description": "x", "pos": {"x": 1, "y": 1}}
+
+
 def test_self_check_fires_on_a_new_drc_error(demo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     pcb = _board(demo, _seg(1, (1, 1), (5, 1)))
     found = _propose(pcb, tmp_path)
-    bad = {"violations": [{"type": "clearance", "severity": "error", "items": [{"uuid": U.format(1), "description": "x"}]}], "unconnected_items": []}
+    bad = {"violations": [{"type": "clearance", "severity": "error", "description": "c", "items": [{"uuid": U.format(1), "description": "x", "pos": {"x": 1, "y": 1}}]}], "unconnected_items": []}
 
     def drc(path, **_kw):
         return bad if "out" in str(path.parent.name) else CLEAN
 
     monkeypatch.setattr(tw.kicad_cli, "run_drc", drc)  # the default DRC path, with a new error on the copy
     done = tw.confirm_track_widening(pcb, found["revision_token"])
-    assert done["code"] == "write_not_verified", done
+    assert done["code"] == "write_not_verified" and "error-level DRC violations the source has not" in done["reason"], done
 
 
 def test_real_kicad_drc_accepts_the_widened_revision(demo: Path, tmp_path: Path) -> None:
@@ -245,13 +254,13 @@ def test_real_kicad_drc_accepts_the_widened_revision(demo: Path, tmp_path: Path)
 def test_the_confirm_refuses_a_segment_named_in_a_source_drc_error(demo: Path, tmp_path: Path) -> None:
     pcb = _board(demo, _seg(1, (1, 1), (5, 1)))
     found = _propose(pcb, tmp_path)
-    old = {"violations": [{"type": "copper_edge_clearance", "severity": "error", "items": [{"uuid": U.format(1)}, {"uuid": "edge"}]}]}
+    old = {"violations": [{"type": "copper_edge_clearance", "severity": "error", "description": "c", "items": [_item(U.format(1)), _item("edge")]}]}
     done = tw.confirm_track_widening(pcb, found["revision_token"], drc=lambda p: old)  # the same error before and after
-    assert done["code"] == "write_not_verified", done
+    assert done["code"] == "write_not_verified" and "named in an error of the source DRC" in done["reason"], done
 
 
 def test_a_new_drc_error_that_names_no_widened_segment_refuses_the_propose(demo: Path, tmp_path: Path) -> None:
     pcb = _board(demo, _seg(1, (1, 1), (5, 1)))
-    other = {"violations": [{"type": "clearance", "severity": "error", "items": [{"uuid": "a"}, {"uuid": "b"}]}]}
+    other = {"violations": [{"type": "clearance", "severity": "error", "description": "c", "items": [_item("a"), _item("b")]}]}
     found = _propose(pcb, tmp_path, drc=lambda p: other if p.parent.name == "p" else CLEAN)
     assert found["status"] == "refused" and "name no widened segment" in found["reason"], found

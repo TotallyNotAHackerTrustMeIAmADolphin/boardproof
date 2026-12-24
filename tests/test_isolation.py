@@ -610,10 +610,14 @@ def test_the_whole_file_compare_alone_catches_an_unrelated_node_lost(tmp_path, m
 # --------------------------------------------------------------------------- the DRC guard
 
 
+def _found(kind: str) -> dict:
+    return {"type": kind, "severity": "error", "description": kind, "items": [{"uuid": "t", "description": "Track", "pos": {"x": 1, "y": 2}}]}
+
+
 def _drc_that_grows(kind: str):
     def fake(path, **_k):
         grown = ".tmp-" in str(path)
-        return {"violations": [{"type": kind, "severity": "error", "items": []}] if grown else [], "unconnected_items": []}
+        return {"violations": [_found(kind)] if grown else [], "unconnected_items": []}
 
     return fake
 
@@ -624,7 +628,7 @@ def test_a_revision_that_adds_an_outline_or_keepout_error_is_not_produced(tmp_pa
     before = digest(tmp_path)
     proposal = propose(pcb, tmp_path, keepouts=[MAINS], slots=[SLOT])
     failed = isolation.confirm_keepouts_and_slots(pcb, proposal["revision_token"], drc=_drc_that_grows(kind))
-    assert failed["status"] == "error" and kind in failed["reason"] and failed["drc_growth"][kind] == {"before": 0, "after": 1}
+    assert failed["status"] == "error" and kind in failed["reason"] and failed["drc_growth"][kind] == {"before": 0, "after": 1, "new": 1}
     assert not (tmp_path / "out").exists() and digest(tmp_path) == before
     assert isolation.confirm_keepouts_and_slots(pcb, proposal["revision_token"], drc=lambda p, **_k: CLEAN)["status"] == "built"  # the token is kept
 
@@ -632,7 +636,7 @@ def test_a_revision_that_adds_an_outline_or_keepout_error_is_not_produced(tmp_pa
 def test_findings_the_source_already_had_do_not_block_the_revision(tmp_path):
     pcb = build(tmp_path)
     proposal = propose(pcb, tmp_path, slots=[SLOT])
-    old = {"violations": [{"type": "copper_edge_clearance", "severity": "error", "items": []}], "unconnected_items": []}
+    old = {"violations": [_found("copper_edge_clearance")], "unconnected_items": []}
     done = isolation.confirm_keepouts_and_slots(pcb, proposal["revision_token"], drc=lambda p, **_k: old)
     assert done["status"] == "built" and done["drc_watched"]["copper_edge_clearance"] == {"before": 1, "after": 1}
 

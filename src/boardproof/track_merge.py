@@ -31,7 +31,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, raw_geometry, write_layer
+from boardproof import checkpoint, drc_compare, raw_geometry, write_layer
 from boardproof.dangling_copper import _drc, net_of_uuids, _uuid
 from boardproof.placement_anchor import is_locked
 from boardproof.raw_geometry import RawGeometryError
@@ -248,13 +248,14 @@ def pairs_per_net(report: dict, nets: dict[str, str], name: str) -> dict[str, li
     removal is exact: every removed joint lies exactly on the merged line in integer nm and every removed
     duplicate matches its kept copy exactly in integer nm, so the copper outline is identical and the islands cannot change.
     (Within a looser tolerance it is not: KiCad joins tracks by copper overlap, so straightening a bend moves copper
-    and can cut one island off and join another at an equal count.) An unreadable list or a pair with no single known
-    net refuses."""
+    and can cut one island off and join another at an equal count.) An unreadable list, one at KiCad's limit or a pair with
+    no single known net refuses."""
     entries = report.get("unconnected_items")
     if not isinstance(entries, list) or not all(isinstance(e, dict) and isinstance(e.get("items"), list) for e in entries):
         raise checkpoint.NotVerified("CRITICAL: the unconnected list of the DRC report is unreadable; refused",
                                      [checkpoint.mismatch(name, "unconnected_items", "a list of entries with an items list",
                                                           type(entries).__name__)])
+    drc_compare.refuse_cut_lists(report, Path(name), kinds=("unconnected_items",))
     out: dict[str, list[str]] = {}
     for entry in entries:
         ids = [str(i.get("uuid") or i.get("pos")) for i in entry["items"] if isinstance(i, dict)]
@@ -264,6 +265,21 @@ def pairs_per_net(report: dict, nets: dict[str, str], name: str) -> dict[str, li
                                          [checkpoint.mismatch(name, "unconnected pair net", "one known net", " / ".join(ids) or repr(entry))])
         out.setdefault(named[0], []).append(" / ".join(sorted(ids)))
     return out
+
+
+def _dangling(report: dict, pcb: Path, root: Any, kept_as: dict[str, str]) -> dict:
+    """The ``track_dangling`` findings for ``drc_compare.new_findings``. A track that goes (``kept_as``) counts as the one that takes
+    its copper over, so a dangling end that stays is not new and another one is."""
+    def survivor(uid: Any) -> Any:
+        while uid in kept_as and not drc_compare.shared_uuid(root, uid):
+            uid = kept_as[uid]
+        return uid
+
+    found = report.get("violations")
+    if isinstance(found, list):
+        report = report | {"violations": [v | {"items": [i | {"uuid": survivor(i.get("uuid"))} for i in v["items"]]}
+                                          if isinstance(v, dict) and v.get("type") == "track_dangling" and isinstance(v.get("items"), list) else v for v in found]}
+    return drc_compare.judged_run(report, pcb, root, kinds=("track_dangling",), by_uuid=True)
 
 
 def _segment_ends(root: Any) -> set[tuple[str, str, Point]]:
@@ -320,7 +336,8 @@ def _write(src: Path, entry: dict, tmp: Path, drc: Any) -> dict:
     refill = any(n.name == "zone" for n in root.children if not n.is_atom)
     report = _drc(drc, tmp_pcb, refill)
     before = pairs_per_net(report, net_of_uuids(root, raw_geometry.net_table(root)), tmp_pcb.name)
-    dangling = sum(len(v.get("items", [])) for v in report.get("violations", []) if v.get("type") == "track_dangling")
+    kept_as = {d["uuid"]: d["kept"] for d in plan["duplicates"]} | {u: m["kept"] for m in plan["merges"] for u in m["removed"]}
+    dangling = _dangling(report, tmp_pcb, root, kept_as)
     ends_before = _segment_ends(root)
     _apply(root, plan)
     expected = [write_layer.serialise(n, compact=True) for n in root.children]
@@ -362,10 +379,10 @@ def _verify(tmp: Path, state: dict) -> dict:
         raise checkpoint.NotVerified(
             f"CRITICAL: unconnected pairs rose on {len(rose)} net(s) after the cleanup ({counts}); refused, nothing is written",
             [checkpoint.mismatch(name, f"unconnected pairs on {n}", len(before.get(n, [])), after[n]) for n in rose])
-    dangling = sum(len(v.get("items", [])) for v in report.get("violations", []) if v.get("type") == "track_dangling")
-    if dangling > state["dangling"]:
-        raise checkpoint.NotVerified(f"CRITICAL: dangling track ends rose from {state['dangling']} to {dangling}",
-                                     [checkpoint.mismatch(name, "track_dangling items", state["dangling"], dangling)])
+    new = drc_compare.new_findings(state["dangling"], _dangling(report, pcb, fresh, {}), name)
+    if new:
+        raise checkpoint.NotVerified(f"CRITICAL: {len(new)} track(s) dangle that did not before the cleanup",
+                                     drc_compare.new_finding_mismatches(new, name))
     plan = state["plan"]
     return {"duplicates_removed": len(plan["duplicates"]), "merges": len(plan["merges"]),
             "segments_removed": len(plan["duplicates"]) + sum(len(m["removed"]) for m in plan["merges"]),

@@ -17,7 +17,7 @@ from boardproof import write_layer
 from tests.test_footprint_library_diff import _n, _s, _sym, attr, board_fp, line, net, pad, point, setup, user_text, via_pad
 
 def NO_DRC(pcb, **kw) -> dict:  # noqa: N802 - a constant-like stub
-    return {}
+    return {"violations": [], "unconnected_items": []}
 
 
 def project(tmp_path: Path, angle: float = 0.0) -> tuple[Path, Path]:
@@ -410,3 +410,14 @@ def test_a_library_footprint_with_a_board_absolute_or_unknown_item_is_refused_an
     assert found["status"] != "proposed" or not found.get("updates"), found
     assert any(r["reference"] == "R1" and kind in r["reason"] for r in found["refused"]), found
     assert tree(board.parent) == before and not (tmp_path / "out").exists()
+
+
+def test_an_open_link_list_that_is_missing_or_cut_proves_nothing(tmp_path: Path) -> None:
+    board, libdir = project(tmp_path)
+    assert "unreadable" in _refused(board, libdir, tmp_path, lambda pcb, **kw: {"violations": []})["reason"]
+    found = propose(board, libdir, tmp_path)
+    links = [{"items": [{"description": "Pad 1 [GND] of R1"}]}] * 499
+    done = confirm(board, found, lambda pcb, **kw: {"violations": [], "unconnected_items": links})
+    assert done["status"] == "incomplete" and "unconnected_items at 499" in done["reason"] and not (tmp_path / "out").exists(), done
+    shown = confirm(board, found, lambda pcb, **kw: {"violations": [{"type": "silk_overlap"}] * 199, "unconnected_items": []})
+    assert shown["status"] == "updated" and shown["drc_lists_cut_by_kicad"] == ["silk_overlap"], shown

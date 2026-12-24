@@ -781,16 +781,18 @@ def _error_on_failure(fn):
 
 def _drc_counts(path: Path) -> dict:
     """One kicad-cli DRC run as counts, a measurement and not a verdict; a run that cannot happen says so."""
-    from boardproof import kicad_cli
+    from boardproof import drc_limits, kicad_cli
 
     try:
         kicad_cli.ensure_kicad_cli_on_path()
         report = kicad_cli.run_drc(path)
         violations = report.get("violations", [])
+        cut = sorted(drc_limits.truncated_codes(report))
         return {
             "violation_count": len(violations),
             "error_count": sum(1 for v in violations if str(v.get("severity", "")).lower() == "error"),
             "unconnected_count": len(report.get("unconnected_items", [])),
+            **({"at_least": f"KiCad stops listing {', '.join(cut)} at its limit, so the counts are lower bounds"} if cut else {}),
         }
     except Exception as exc:  # noqa: BLE001 - a missing measurement is reported, never replaced by zero
         return {"status": "incomplete", "reason": f"DRC could not run: {exc}"}

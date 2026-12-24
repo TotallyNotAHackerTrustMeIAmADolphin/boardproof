@@ -49,7 +49,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, kicad_cli, write_layer
+from boardproof import checkpoint, drc_compare, drc_limits, kicad_cli, write_layer
 from boardproof import footprint_library_diff as fld
 from boardproof.schematic_import import Resolver
 
@@ -379,9 +379,13 @@ def propose_library_footprint_update(
 # --- confirm ----------------------------------------------------------------------------------
 
 
-def _unconnected_per_net(report: dict) -> Counter:
+def _unconnected_per_net(report: dict, pcb: Path) -> Counter:
+    if not isinstance(report.get("unconnected_items"), list):
+        raise checkpoint.NotVerified("CRITICAL: the unconnected list of the DRC report is unreadable; refused",
+                                     [_bad(pcb, "unconnected_items", "a list", type(report.get("unconnected_items")).__name__)])
+    drc_compare.refuse_cut_lists(report, pcb, kinds=("unconnected_items",))
     out: Counter = Counter()
-    for entry in report.get("unconnected_items", []):
+    for entry in report["unconnected_items"]:
         names = [m.group(1) for item in entry.get("items", []) for m in [re.search(r"\[([^\]]*)\]", str(item.get("description", "")))] if m]
         out[names[0] if names else "(unknown)"] += 1
     return out
@@ -509,7 +513,7 @@ def _verify(tmp: Path, state: dict) -> dict:
         report = (state["drc"] or kicad_cli.run_drc)(pcb, refill_zones=False)
     except Exception as exc:  # noqa: BLE001
         raise checkpoint.NotVerified(f"the connectivity check could not run on the written copy: {exc}", [_bad(pcb, "kicad-cli DRC", "a report", str(exc))]) from exc
-    before_n, after_n = _unconnected_per_net(state["before_drc"]), _unconnected_per_net(report)
+    before_n, after_n = _unconnected_per_net(state["before_drc"], pcb), _unconnected_per_net(report, pcb)
     worse = sorted(n for n in after_n if after_n[n] > before_n.get(n, 0))
     if worse:
         raise checkpoint.NotVerified(
@@ -522,6 +526,7 @@ def _verify(tmp: Path, state: dict) -> dict:
         "drc_unconnected_after": sum(after_n.values()),
         "drc_violations_before": len(state["before_drc"].get("violations", [])),
         "drc_violations_after": len(report.get("violations", [])),
+        **({"drc_lists_cut_by_kicad": cut} if (cut := sorted({*drc_limits.truncated_codes(state["before_drc"]), *drc_limits.truncated_codes(report)})) else {}),
     }
 
 

@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from kicad_tools.sexp import parse_string
 
-from boardproof import board_rules, changed_copper, checkpoint, kicad_cli, placement_anchor, raw_geometry, write_layer
+from boardproof import board_rules, changed_copper, checkpoint, drc_compare, kicad_cli, placement_anchor, raw_geometry, write_layer
 from boardproof import testpoint_placement as tpp
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -467,12 +467,13 @@ def test_a_standing_error_of_the_testpoint_moves_along_and_a_new_one_does_not(tm
 
     r1 = next(raw_geometry.direct_uuid(n) for n in root.children if not n.is_atom and n.name == "footprint" and raw_geometry.reference_of(n) == "R1")
 
-    def errors(*items) -> dict:
+    def errors(*items) -> list:
         found = [{"type": "t", "severity": "error", "description": "d", "items": [{"uuid": u, "description": "i", "pos": {"x": px, "y": py}} for u, px, py in items]}]
-        return tpp._errors(tpp._own_findings_moved_along({"violations": found}, root, {uid("TP1"), r1}), "b")
-    assert list(errors((uid("TP1/p"), x, y)))[0][2] == (("i", 0.0, 0.0),)
-    assert list(errors((uid("TP1/p"), x, y), (r1, 1, 2)))[0][2] == (("i", 1.0, 2.0), ("i", round(x, 4), round(y, 4)))  # between two moved ones
-    assert list(errors((uid("TP1/p"), x, y), (uid("other"), 1, 2)))[0][2] == (("i", 1.0, 2.0), ("i", round(x, 4), round(y, 4)))
+        run = drc_compare.judged_run(tpp._own_findings_moved_along({"violations": found}, root, {uid("TP1"), r1}), pcb, root)
+        return sorted((i["description"], round(i["pos"]["x"], 4), round(i["pos"]["y"], 4)) for i in run["violations"][0]["items"])
+    assert errors((uid("TP1/p"), x, y)) == [("i", 0.0, 0.0)]
+    assert errors((uid("TP1/p"), x, y), (r1, 1, 2)) == [("i", 1.0, 2.0), ("i", round(x, 4), round(y, 4))]  # between two moved ones
+    assert errors((uid("TP1/p"), x, y), (uid("other"), 1, 2)) == [("i", 1.0, 2.0), ("i", round(x, 4), round(y, 4))]
 
 
 def test_pads_of_the_own_net_and_slots_block(tmp_path: Path) -> None:
@@ -926,15 +927,19 @@ def test_a_net_whose_count_does_not_fall_by_the_placed_testpoint_is_refused(writ
 @pytest.mark.parametrize(("kind", "count", "refused"), [("drill_out_of_range", 199, True), ("drill_out_of_range", 198, False), ("clearance", 199, False), ("clearance", 499, True)])
 def test_a_drc_list_that_kicad_cut_proves_nothing(written: dict, kind: str, count: int, refused: bool) -> None:
     found = [{"type": kind, "severity": "error", "description": "old", "items": [{"description": f"via {i}", "pos": {"x": i, "y": 2}}]} for i in range(count)]
-    known = written | {"before": written["before"] | {"errors": tpp._errors({"violations": [*written["report"]["violations"], *found]}, "b")}}
+    full = written["report"] | {"violations": [*written["report"]["violations"], *found]}
+    before = written["before"]["errors"] | {"violations": [v | {"reported": v} for v in full["violations"] if v["severity"] == "error"]}
+    known = written | {"before": written["before"] | {"errors": before}}
 
     def cut(report):
         return report | {"violations": [*(v for v in report["violations"] if v["type"] != kind), *found]}
     if refused:
-        assert f"stops listing {kind} at {count}" in _refusal(known, cut)
+        with pytest.raises(checkpoint.Failed, match=f"stops listing {kind} at {count}") as caught:
+            _checks(known, cut)
+        assert caught.value.status == "incomplete"
     else:
         assert _checks(known, cut)["placed"]
-    warnings = [f | {"severity": "warning"} for f in found]
+    warnings = [f | {"severity": "warning", "type": "silk_overlap"} for f in found]
     assert _checks(written, lambda r: r | {"violations": [*r["violations"], *warnings]})["placed"]
 
 

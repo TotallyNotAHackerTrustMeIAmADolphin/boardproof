@@ -23,13 +23,12 @@ from __future__ import annotations
 
 import time
 import uuid
-from collections import Counter
 from pathlib import Path
 from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import checkpoint, kicad_cli, raw_geometry, rule_files, write_layer, zone_islands
+from boardproof import checkpoint, drc_compare, kicad_cli, raw_geometry, rule_files, write_layer, zone_islands
 from boardproof.copper_path_check import node_layer, node_num, node_xy
 from boardproof.dangling_copper import net_of_uuids
 from boardproof.track_merge import pairs_per_net
@@ -104,28 +103,10 @@ def _fill_areas(root: Any) -> dict[str, float]:
     return out
 
 
-def _errors(report: dict, name: str) -> Counter:
-    """Error-level DRC findings as a multiset of (type, description, sorted item description and position)."""
-    found: Counter = Counter()
-    if not isinstance(report.get("violations"), list):
-        raise checkpoint.NotVerified("CRITICAL: the violations list of the DRC report is unreadable; refused",
-                                     [checkpoint.mismatch(name, "violations", "a list", type(report.get("violations")).__name__)])
-    for v in report["violations"]:
-        if not isinstance(v, dict) or v.get("severity") != "error":
-            continue
-        try:
-            items = tuple(sorted((str(i["description"]), round(float(i["pos"]["x"]), 4), round(float(i["pos"]["y"]), 4)) for i in v["items"]))
-        except (KeyError, TypeError, ValueError) as exc:
-            raise checkpoint.NotVerified("CRITICAL: a DRC finding is unreadable; refused",
-                                         [checkpoint.mismatch(name, "DRC finding", "type, description, items with pos", repr(v))]) from exc
-        found[(str(v.get("type")), str(v.get("description")), items)] += 1
-    return found
-
-
 def _measure(pcb: Path, drc: Any) -> dict:
     root = write_layer.load(pcb)
     report = (drc or kicad_cli.run_drc)(pcb)
-    return {"areas": _fill_areas(root), "errors": _errors(report, pcb.name),
+    return {"areas": _fill_areas(root), "errors": drc_compare.judged_run(report, pcb, root),
             "unconnected": pairs_per_net(report, net_of_uuids(root, raw_geometry.net_table(root)), pcb.name),
             "vias": sum(1 for n in root.children if not n.is_atom and n.name == "via")}
 
@@ -185,7 +166,7 @@ def _verify(tmp: Path, state: dict) -> dict:
         raise checkpoint.NotVerified(f"CRITICAL: {len(wrong)} via(s) do not read back as planned", wrong)
     try:
         after = _measure(pcb, state["drc"])
-    except checkpoint.NotVerified:
+    except (checkpoint.NotVerified, checkpoint.Failed):
         raise
     except Exception as exc:  # noqa: BLE001
         raise checkpoint.NotVerified(f"the check could not run on the written copy: {exc}", [mm(name, "kicad-cli DRC", "a report", str(exc))]) from exc
@@ -197,10 +178,10 @@ def _verify(tmp: Path, state: dict) -> dict:
               for k, a in sorted(before["areas"].items()) if after["areas"].get(k, 0.0) < a - _AREA_TOL_MM2]
     if shrunk:
         raise checkpoint.NotVerified(f"CRITICAL: the fill area of {len(shrunk)} zone layer(s) shrank; refused", shrunk)
-    new = after["errors"] - before["errors"]
+    new = drc_compare.new_findings(before["errors"], after["errors"], name)
     if new:
-        raise checkpoint.NotVerified(f"CRITICAL: {sum(new.values())} new error-level DRC finding(s); refused",
-                                     [mm(name, f"DRC {k[0]}", "absent before", f"{k[1]} {list(k[2])}") for k in new])
+        raise checkpoint.NotVerified(f"CRITICAL: {len(new)} new error-level DRC finding(s); refused",
+                                     drc_compare.new_finding_mismatches(new, name))
     rose = sorted(n for n in after["unconnected"] if len(after["unconnected"][n]) > len(before["unconnected"].get(n, [])))
     if rose:
         raise checkpoint.NotVerified(f"CRITICAL: unconnected items rose on {len(rose)} net(s); refused",

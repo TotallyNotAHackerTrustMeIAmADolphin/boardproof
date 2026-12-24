@@ -819,16 +819,10 @@ def _others(root: Any, touched: set[str]) -> list[str]:
     ]  # fmt: skip
 
 
-def _findings(report: dict) -> list[tuple[Any, dict]]:
-    """Each DRC finding with its key: section, type, severity and its items' uuids, which this module's copy keeps. Not the
-    description: KiCad names the two nets of one short in either order from run to run (measured, 10.0.9). A finding
-    without readable items is compared as its whole text."""
-    out = []
-    for section in drc_compare.SECTIONS:
-        for finding in report[section]:
-            uuids = [i.get("uuid") for i in finding.get("items") or []]
-            out.append(((section, finding.get("type"), finding.get("severity"), tuple(sorted(uuids))) if uuids and all(uuids) else repr(finding), finding))
-    return out
+def _findings(report: dict, pcb: Path, root: Any) -> dict:
+    """Every DRC finding of any severity, open links included, by its items' uuids, which this module's copy keeps, for
+    ``drc_compare.new_findings``. A list of any kind at KiCad's limit refuses, because a new warning counts here too."""
+    return drc_compare.judged_run(report, pcb, root, warnings=True, links=True, by_uuid=True)
 
 
 def _write(src: Path, entry: dict, tmp: Path, netlist_exporter: Any, drc: Any) -> dict:
@@ -838,7 +832,7 @@ def _write(src: Path, entry: dict, tmp: Path, netlist_exporter: Any, drc: Any) -
     plan = _plan(root, sch, entry["refs"], *entry["style"])
     if plan != entry["plan"]:
         raise checkpoint.Failed("error", _DRIFT, note="nothing was written; the proposal is stale and its revision_token is spent", stale=True)
-    before = (drc or kicad_cli.run_drc)(pcb)
+    before = _findings((drc or kicad_cli.run_drc)(pcb), pcb, root)
     touched = {row["uuid"] for row in (*plan["labels"], *plan["removed"])}
     others = _others(root, touched)
     _apply(root, plan, entry["style"])
@@ -870,19 +864,13 @@ def _verify(state: dict, entry: dict) -> dict:
     if _changes(again):
         moved = [r for r in again["labels"] if r["action"] != "kept"] + again["removed"]
         fail("a written pin label is not free or not right in the saved revision", "labels that would change again", [], moved)
-    known = Counter(k for k, _ in _findings(state["before"]))
-    new = []
-    for key, finding in _findings((state["drc"] or kicad_cli.run_drc)(pcb)):
-        if known[key] <= 0:
-            new.append(finding)
-        else:
-            known[key] -= 1
+    new = drc_compare.new_findings(state["before"], _findings((state["drc"] or kicad_cli.run_drc)(pcb), pcb, fresh), pcb.name)
     if new:
         raise checkpoint.NotVerified(
             f"KiCad's DRC reports {len(new)} finding(s) that the source board does not have (first: {new[0].get('description')})",
             [checkpoint.mismatch(pcb.name, f"DRC {f.get('type')}", "absent", {"severity": f.get("severity"), "items": f.get("items")}) for f in new],
         )
-    return {**plan, "drc_new_findings": 0, "drc_findings_before": len(_findings(state["before"]))}
+    return {**plan, "drc_new_findings": 0, "drc_findings_before": sum(len(state["before"][s]) for s in drc_compare.SECTIONS)}
 
 
 def confirm_connector_pin_labels(pcb_path: str | Path, revision_token: str, *, netlist_exporter: Any = None, drc: Any = None) -> dict:

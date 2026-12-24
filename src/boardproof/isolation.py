@@ -42,7 +42,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from boardproof import _self_check, board_outline, checkpoint, edge_loops, input_prep, raw_geometry, write_layer
+from boardproof import _self_check, board_outline, checkpoint, drc_compare, edge_loops, input_prep, raw_geometry, write_layer
 
 for _name in ("_fp_transform", "_courtyard_box", "_copper_layers", "_zone_ring", "_fp_reference", "_copy_project"):
     if not hasattr(board_outline, _name):  # private helpers reused on purpose
@@ -683,7 +683,8 @@ def _write(src: Path, tmp: Path, plan: dict) -> dict:
     return {"pcb": tmp_pcb, "root": root, "written": written}
 
 
-def _drc_counts(pcb: Path, drc: Any) -> tuple[Counter, dict | None]:
+def _drc_watched(pcb: Path, drc: Any) -> dict:
+    """The findings of the watched kinds, for ``drc_compare.new_findings``."""
     try:
         if drc is None:
             from boardproof.kicad_cli import run_drc
@@ -692,8 +693,8 @@ def _drc_counts(pcb: Path, drc: Any) -> tuple[Counter, dict | None]:
         else:
             report = drc(pcb)
     except Exception as exc:  # noqa: BLE001
-        return Counter(), {"status": "not_run", "reason": str(exc)}
-    return Counter(v.get("type") for v in report.get("violations", []) if v.get("type") in _WATCHED), None
+        raise checkpoint.Failed("incomplete", f"the revision could not be checked, so none was produced: kicad-cli DRC did not run ({exc})") from exc
+    return drc_compare.judged_run(report, pcb, write_layer.load(pcb), kinds=_WATCHED, by_uuid=True)
 
 
 def _verify(src: Path, state: dict, plan: dict, drc: Any) -> dict:
@@ -774,20 +775,15 @@ def _verify(src: Path, state: dict, plan: dict, drc: Any) -> dict:
     # kicad-cli: the change must not add outline or keepout errors
     watch = {}
     if plan["slots_add"] or plan["keepouts_add"]:
-        before, bad = _drc_counts(src, drc)
-        after, bad_after = _drc_counts(tmp_pcb, drc)
-        if bad or bad_after:
-            raise checkpoint.Failed(
-                "incomplete",
-                "the revision could not be checked, so none was produced: kicad-cli DRC did not run "
-                f"({(bad or bad_after or {}).get('reason')})",
-            )
-        grown = {t: {"before": before.get(t, 0), "after": after[t]} for t in _WATCHED if after.get(t, 0) > before.get(t, 0)}
+        runs = [_drc_watched(p, drc) for p in (src, tmp_pcb)]
+        before, after = (Counter(v["type"] for v in run["violations"]) for run in runs)
+        new = Counter(v["type"] for v in drc_compare.new_findings(*runs, name))
+        grown = {t: {"before": before[t], "after": after[t], "new": new[t]} for t in _WATCHED if new[t]}
         if grown:
             raise checkpoint.Failed(
                 "error",
                 "kicad-cli reports new violations on the revision, so none was produced: "
-                + ", ".join(f"{t} {v['before']} -> {v['after']}" for t, v in grown.items())
+                + ", ".join(f"{t} {v['before']} -> {v['after']} ({v['new']} new)" for t, v in grown.items())
                 + " (for copper_edge_clearance try a larger copper_margin_mm)",
                 drc_growth=grown,
             )

@@ -51,7 +51,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, kicad_cli, output_detail, raw_geometry, write_layer
+from boardproof import checkpoint, drc_compare, kicad_cli, output_detail, raw_geometry, write_layer
 from boardproof.board_view import OUTLINE_SHAPES, read_board_view
 from boardproof import verify_board as gate
 from boardproof.raw_geometry import RawGeometryError, net_name, net_node_name, net_table
@@ -2403,8 +2403,8 @@ def _drc_problem(
     unconnected: list[dict] | None = None,
 ) -> tuple[tuple[str, str, Any, Any] | None, list[dict]]:
     """The common check of issue 343, as ``(problem, excluded)``: kicad-cli DRC of the source and of the
-    revision, each with its zones refilled in memory (issue 432), shows no error-level violation that the source does not have (compared by type and
-    item uuids) and no net with more unconnected items than the source. The unconnected items are
+    revision, each with its zones refilled in memory (issue 432), shows no error-level violation that the source does not have (compared one by one by type and
+    item uuids, ``drc_compare``) and no net with more unconnected items than the source. The unconnected items are
     counted on copies of both boards (their stored fill, not refilled: the copies differ only at pads that
     have no net in either) whose pads of an added footprint (staged parts are unrouted) and
     the renetted pads passed in (those whose board net is not in ``net_map``; their copper stays on
@@ -2421,19 +2421,19 @@ def _drc_problem(
     before_root = _parse(src)
     labels = _pad_labels(fresh, renetted, added) | _pad_labels(before_root, renetted, set())
 
-    def errors(report: dict) -> Counter:
+    def errors(report: dict, pcb: Path, root: Any) -> dict:
         found = report["violations"] + (report["schematic_parity"] if parity else [])
-        return Counter((v["type"], frozenset(_item_uuids(v))) for v in found if v["severity"] == "error")
+        return drc_compare.judged_run(report | {"violations": found, "schematic_parity": []}, pcb, root, by_uuid=True)
 
     def run(p: Path) -> dict:
         # issue 432: refilled in memory, so a stored fill that still has the old pad outline is not a new violation
         return kicad_cli.run_drc(p, refill_zones=True, schematic_parity=parity, timeout=timeout)
 
     before, after = run(src), run(new)
-    grown = errors(after) - errors(before)
+    grown = drc_compare.new_findings(errors(before, src, before_root), errors(after, new, fresh), new.name)
     if grown:
-        kind, uuids = sorted(grown, key=lambda k: (k[0], sorted(k[1])))[0]
-        return (f"new error-level DRC violation {kind!r}", f"DRC {kind}", "absent", sorted(uuids)), []
+        kind, uuids = min((v["type"], sorted(set(_item_uuids(v)))) for v in grown)
+        return (f"new error-level DRC violation {kind!r}", f"DRC {kind}", "absent", uuids), []
 
     excluded: list[dict] = []
     if labels:  # issue 359: kicad-cli's edges form a spanning tree, so a new break can hide behind an edge to a new pad
@@ -2442,6 +2442,8 @@ def _drc_problem(
             plain1 = _drc_without_pads(new, set(labels), Path(d) / "after", timeout)
     else:
         plain0, plain1 = before, after
+    for report, board in ((after, new), (plain0, src), (plain1, new)):
+        drc_compare.refuse_cut_lists(report, board, kinds=("unconnected_items",))
 
     def per_net(report: dict, root: Any, record: bool, rename: dict[str, str], plain: bool = False) -> Counter:
         net_of = _uuid_nets(root)
@@ -2751,6 +2753,8 @@ def _verify_revision(tmp: Path, state: dict) -> dict:
                 timeout=state.get("timeout"),
                 cleared={c["net"] for c in state["plan"].get("conflicting_copper", [])}, unconnected=unconnected,
             )
+        except checkpoint.Failed:
+            raise  # a list KiCad cut: incomplete, with its own reason
         except Exception as exc:  # noqa: BLE001 - unreadable means refuse, never pass (P9)
             problem = (f"the DRC check could not be read: {exc}", "kicad-cli DRC", "a readable report", str(exc))
     if problem:

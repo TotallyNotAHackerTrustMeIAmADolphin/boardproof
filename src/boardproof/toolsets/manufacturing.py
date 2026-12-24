@@ -93,6 +93,7 @@ import os
 import shutil
 import subprocess
 import sys
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -764,10 +765,10 @@ def panelize_board(
         verification["drc"] = drc
         if drc.get("status") != "complete":
             warnings.append(f"DRC did not complete: {drc.get('reason')}")
-        elif drc["panel_violations"] > drc["source_violations"] * boards:
+        elif more := _more_than_inherited(drc, boards):
             warnings.append(
-                f"panel has {drc['panel_violations']} DRC violations, more than the "
-                f"{drc['source_violations'] * boards} inherited from the source board"
+                "panel has more DRC violations than it inherits from the source board: "
+                + ", ".join(f"{k} {n}, inherited {drc['source_by_type'].get(k, 0) * boards}" for k, n in sorted(more.items()))
             )
 
     sidecars = [
@@ -809,20 +810,31 @@ def _footprint_refs(pcb_path: Path) -> list[str]:
     return [fp.reference for fp in write_layer.load_pcb(pcb_path).footprints]
 
 
+def _more_than_inherited(drc: dict, boards: int) -> dict[str, int]:
+    """The violation types of which the panel has more than its copies of the source board account for. Per type, not one total; not finding
+    by finding, because the panel's items have new uuids, net names and places."""
+    return {k: n for k, n in drc["panel_by_type"].items() if n > drc["source_by_type"].get(k, 0) * boards}
+
+
 def _drc_pair(source: Path, panel: Path) -> dict[str, Any]:
     """Run the real kicad-cli DRC on both boards so a caller can tell
     panel-introduced violations apart from ones the source board already had.
     """
-    from boardproof import kicad_cli
+    from boardproof import drc_limits, kicad_cli
 
     try:
         src_report = kicad_cli.run_drc(source)
         panel_report = kicad_cli.run_drc(panel)
+        by_type = [Counter(str(v.get("type")) for v in r["violations"]) for r in (src_report, panel_report)]
+        cut = sorted({*drc_limits.truncated_codes(src_report), *drc_limits.truncated_codes(panel_report)})
     except Exception as exc:  # noqa: BLE001 -- evidence-gated, never raise out of a tool
         return {"status": "incomplete", "reason": str(exc)}
 
     return {
-        "status": "complete",
+        "status": "incomplete" if cut else "complete",
+        **({"reason": f"KiCad stops listing {', '.join(cut)} at its limit, so the panel cannot be compared with the source board"} if cut else {}),
+        "source_by_type": dict(by_type[0]),
+        "panel_by_type": dict(by_type[1]),
         "source_violations": len(src_report.get("violations", [])),
         "source_unconnected": len(src_report.get("unconnected_items", [])),
         "panel_violations": len(panel_report.get("violations", [])),

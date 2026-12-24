@@ -16,8 +16,8 @@ grid would leave it. ``short_pieces`` reports moved segments shorter than ``min_
 
 Proof, at propose on a scratch copy and again in the confirm self-check on the written copy before it is moved into
 place: ``check_changed_copper`` on the moved segments is complete with no violation and no ``rule_dependent`` row, and
-a kicad-cli DRC on the stored zone fill (never a refill) counts no more unconnected pairs on any net and no more
-error-level findings of any type than the source. Otherwise nothing is written. Test seam ``drc`` is a keyword of
+a kicad-cli DRC on the stored zone fill (never a refill) counts no more unconnected pairs on any net and
+no error-level finding that the source does not have (``drc_compare``, one by one). Otherwise nothing is written. Test seam ``drc`` is a keyword of
 the Python functions only. Not a routing or done claim: only ``verify_board`` gives one.
 """
 
@@ -30,7 +30,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, raw_geometry, write_layer
+from boardproof import checkpoint, drc_compare, raw_geometry, write_layer
 from boardproof import track_edit as te
 from boardproof.bundle_pitch import _unconnected
 from boardproof.changed_copper import check_changed_copper
@@ -153,23 +153,27 @@ def _plan(src: Path, nets: Any, max_miss: float, min_piece: float) -> dict:
             "incomplete_reasons": found.get("incomplete_reasons", [])}
 
 
-def _errors(report: dict) -> Counter:
-    violations = report.get("violations")
-    if not isinstance(violations, list):
-        raise checkpoint.NotVerified("CRITICAL: the violation list of the DRC report is unreadable; refused",
-                                     [checkpoint.mismatch("drc", "violations", "a list", type(violations).__name__)])
-    return Counter(str(v.get("type")) for v in violations if isinstance(v, dict) and v.get("severity") == "error")
-
-
-def _measure(pcb: Path, drc: Any) -> dict:
+def _measure(pcb: Path, drc: Any, moved: set[str]) -> dict:
+    """The unconnected pairs per net and the error-level findings. A finding is known by its items' uuids, one on a
+    moved segment also by its figures: they say how bad it is."""
     report = _drc(drc, pcb, False)  # the stored fill: a refill could hide what the stored copper does
-    return {"unconnected": _unconnected(report, write_layer.load(pcb)), "errors": dict(_errors(report))}
+    root = write_layer.load(pcb)
+    return {"unconnected": _unconnected(report, root),
+            "run": drc_compare.judged_run(report, pcb, root, by_uuid=True, moved=moved)}
+
+
+def _shown(measured: dict) -> dict:
+    return {"unconnected": measured["unconnected"], "errors": dict(Counter(v["type"] for v in measured["run"]["violations"]))}
+
+
+def _moved(plan: dict) -> set[str]:
+    return {u for u, _t, _p in plan["moves"]}
 
 
 def _proof_problems(after_pcb: Path, plan: dict, before: dict, drc: Any) -> tuple[list[dict], dict]:
     """Mismatches of the written copy against the source's DRC figures, and the figures shown."""
-    copper = check_changed_copper(after_pcb, uuids=sorted({u for u, _t, _p in plan["moves"]}))
-    after = _measure(after_pcb, drc)
+    copper = check_changed_copper(after_pcb, uuids=sorted(_moved(plan)))
+    after = _measure(after_pcb, drc, _moved(plan))
     name = after_pcb.name
     problems = []
     if copper.get("status") != "complete" or copper["summary"]["violations"] or copper["summary"]["rule_dependent"]:
@@ -178,11 +182,9 @@ def _proof_problems(after_pcb: Path, plan: dict, before: dict, drc: Any) -> tupl
     for net, count in after["unconnected"].items():
         if count > before["unconnected"].get(net, 0):
             problems.append(checkpoint.mismatch(name, f"unconnected pairs on {net}", before["unconnected"].get(net, 0), count))
-    for kind, count in after["errors"].items():
-        if count > before["errors"].get(kind, 0):
-            problems.append(checkpoint.mismatch(name, f"error-level DRC findings of type {kind}", before["errors"].get(kind, 0), count))
+    problems += drc_compare.new_finding_mismatches(drc_compare.new_findings(before["run"], after["run"], name), name)
     shown = {"clearance": {k: copper.get(k) for k in ("status", "summary", "violations", "rule_dependent", "incomplete_reasons", "reason")},
-             "drc_before": before, "drc_after": after,
+             "drc_before": _shown(before), "drc_after": _shown(after),
              "note": "kicad-cli DRC counts on the stored zone fill before and after the snap; not a verdict on the board and not verify_board."}
     return problems, shown
 
@@ -221,10 +223,12 @@ def _propose(src: Path, nets: Any, max_miss: Any, min_piece: Any, output_dir: An
     try:
         with tempfile.TemporaryDirectory(prefix="track_end_snaps_") as tmp:
             base = checkpoint.copy_project(src, Path(tmp) / "before", skip_suffixes=(".kicad_net",), max_bytes=te._MAX_COPY_BYTES)
-            before = _measure(base, drc)
+            before = _measure(base, drc, _moved(plan))
             problems, proof = _proof_problems(te._write(src, plan, Path(tmp) / "after")["pcb"], plan, before, drc)
     except checkpoint.NotVerified as exc:
         return {"status": "incomplete", "revision_token": None, "reason": f"{exc}", "mismatches": exc.mismatches, **shown}
+    except checkpoint.Failed as exc:
+        return {"status": exc.status, "revision_token": None, "reason": exc.reason, **shown}
     except Exception as exc:  # noqa: BLE001 - a check that cannot run proves nothing
         return {"status": "incomplete", "revision_token": None, "reason": f"the clearance or DRC check could not run: {exc}", **shown}
     if problems:
@@ -253,7 +257,7 @@ def confirm_track_end_snaps(pcb_path: str | Path, revision_token: str, *, drc: A
         fields = te._verify(tmp, state)
         try:
             problems, proof = _proof_problems(state["pcb"], entry["plan"], entry["before"], drc)
-        except checkpoint.NotVerified:
+        except (checkpoint.NotVerified, checkpoint.Failed):
             raise
         except Exception as exc:  # noqa: BLE001 - a check that cannot run proves nothing
             raise checkpoint.NotVerified(f"CRITICAL: the clearance or DRC check could not run: {exc}",

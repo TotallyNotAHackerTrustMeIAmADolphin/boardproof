@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from kicad_tools.sexp import parse_string
 
-from boardproof import kicad_cli, stitching_vias as sv, write_layer, zone_islands
+from boardproof import checkpoint, drc_compare, kicad_cli, stitching_vias as sv, write_layer, zone_islands
 from tests.test_zone_islands import island_board
 
 ZONE_B = "00000000-0000-4000-8000-0000000000e2"
@@ -127,10 +127,15 @@ def test_a_moved_drc_error_counts_as_new_and_a_warning_does_not(tmp_path: Path) 
     old = {"violations": [{"type": "clearance", "severity": "error", "description": "d", "items": item}]}
     moved = {"violations": [{"type": "clearance", "severity": "error", "description": "d", "items": [{"description": "via", "pos": {"x": 1, "y": 2.1}}]}]}
     warn = {"violations": [*old["violations"], {"type": "clearance", "severity": "warning", "description": "d", "items": item}]}
-    assert sv._errors(moved, "b") - sv._errors(old, "b")
-    assert not sv._errors(warn, "b") - sv._errors(old, "b")
-    with pytest.raises(Exception, match="unreadable"):
-        sv._errors({"violations": [{"severity": "error", "items": [{"description": "x"}]}]}, "b")
+    pcb = island_board(tmp_path)
+
+    def errors(report: dict) -> dict:
+        return sv._measure(pcb, lambda _p: report | {"unconnected_items": []})["errors"]
+
+    assert drc_compare.new_findings(errors(old), errors(moved), "b")
+    assert not drc_compare.new_findings(errors(old), errors(warn), "b")
+    with pytest.raises(checkpoint.NotVerified, match="unreadable"):
+        drc_compare.new_findings(errors(old), errors({"violations": [{"severity": "error", "items": [{"description": "x"}]}]}), "b")
 
 
 def test_more_unconnected_items_on_a_net_are_refused(tmp_path: Path) -> None:
@@ -158,10 +163,20 @@ def test_tools_are_registered_without_a_seam() -> None:
     assert "fill=" not in src.split("def confirm_stitching_vias")[1].split("mcp.add_tool")[0]
 
 
-def test_a_missing_violations_list_is_refused() -> None:
+def test_a_missing_violations_list_is_refused(tmp_path: Path) -> None:
+    pcb = island_board(tmp_path)
     for bad in ({}, {"violations": None}, {"violations": "x"}):
-        with pytest.raises(Exception, match="unreadable"):
-            sv._errors(bad, "b")
+        with pytest.raises(checkpoint.NotVerified, match="unreadable"):
+            sv._measure(pcb, lambda _p, bad=bad: bad | {"unconnected_items": []})
+
+
+def test_a_list_kicad_cut_is_refused_before_and_after(tmp_path: Path) -> None:
+    pcb, proposal, before = _propose(tmp_path)
+    many = [{"type": "drill_out_of_range", "severity": "error", "description": "d", "items": [{"description": f"via {i}", "pos": {"x": i, "y": 2}}]} for i in range(199)]
+    for drc in (lambda p: kicad_cli.run_drc(p) | {"violations": many}, _drc_with(lambda copy, r: r | {"violations": many})):
+        done = sv.confirm_stitching_vias(pcb, proposal["revision_token"], drc=drc)
+        assert done["status"] == "incomplete" and "drill_out_of_range at 199" in done["reason"], done
+        assert pcb.read_bytes() == before and not (tmp_path / "out").exists()
 
 
 def test_a_board_with_a_net_table_gets_the_numbered_net_token(tmp_path: Path) -> None:

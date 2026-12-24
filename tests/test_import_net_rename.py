@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from kicad_tools.schema import PCB
 
-from boardproof import raw_geometry, write_layer
+from boardproof import checkpoint, raw_geometry, write_layer
 from boardproof import schematic_import as si
 from tests._fixture_copy import copy_fixture
 from tests.test_schematic_import import (
@@ -431,3 +431,42 @@ def test_a_rename_to_a_new_net_gets_no_unconnected_allowance(monkeypatch) -> Non
     monkeypatch.setattr(si.kicad_cli, "run_drc", lambda path, **_kw: reports[str(path)])
     problem, _ = si._drc_problem(Path("src"), Path("new"), board("/NEW"), set(), set(), {"/OLD": "/NEW"})
     assert problem is not None and problem[1] == "DRC unconnected /NEW", problem
+
+
+def _judged(monkeypatch, before: dict, after: dict, **kw):
+    """``_drc_problem`` of an import that changes nothing, on hand-made reports; pads p1 to p3 are stored, others are not."""
+    from kicad_tools.sexp import parse_string
+
+    pads = "".join(f'(pad "{i}" smd rect (at {i} 0) (size 1 1) (layers "F.Cu") (net 1 "N") (uuid "p{i}"))' for i in (1, 2, 3))
+    root = parse_string(f'(kicad_pcb (version 20241229) (net 0 "") (net 1 "N") (footprint "x" (at 0 0) (property "Reference" "U1") {pads}))')
+    reports = {"src": before, "new": after}
+    monkeypatch.setattr(si, "_parse", lambda path: root)
+    monkeypatch.setattr(si.kicad_cli, "run_drc", lambda path, **_kw: {"violations": [], "unconnected_items": [], "schematic_parity": []} | reports[str(path)])
+    return si._drc_problem(Path("src"), Path("new"), root, set(), set(), {}, **kw)[0]
+
+
+def _error(*pads: str, kind: str = "clearance", severity: str = "error") -> dict:
+    return {"type": kind, "severity": severity, "description": "d", "items": [{"uuid": p, "description": p, "pos": {"x": 1, "y": 1}} for p in pads]}
+
+
+@pytest.mark.parametrize("part", ["violations", "schematic_parity"])
+def test_an_error_that_replaces_another_of_its_type_refuses_the_import(monkeypatch, part: str) -> None:
+    old, new = {part: [_error("p1", "p2")]}, {part: [_error("p1", "p3")]}
+    assert _judged(monkeypatch, old, new, parity=True)[1:] == ("DRC clearance", "absent", ["p1", "p3"])
+    assert _judged(monkeypatch, old, old, parity=True) is None
+
+
+@pytest.mark.parametrize("side", ["before", "after"])
+@pytest.mark.parametrize("cut", [{"violations": [_error("p1", kind="annular_width")] * 199}, {"unconnected_items": [_error("p1", "p2")] * 499},
+                                 {"schematic_parity": [_error("p1", kind="extra_footprint")] * 199}])
+def test_a_drc_list_kicad_cut_refuses_the_import(monkeypatch, cut: dict, side: str) -> None:
+    with pytest.raises(checkpoint.Failed, match=r"at (199|499)") as refused:
+        _judged(monkeypatch, *((cut, {}) if side == "before" else ({}, cut)), parity=True)
+    assert refused.value.status == "incomplete"
+
+
+def test_an_error_without_items_is_known_by_its_words(monkeypatch) -> None:
+    """KiCad writes missing_footprint with an empty list of items; a project may set it to error."""
+    c1, c2 = ({"schematic_parity": [{"type": "missing_footprint", "severity": "error", "description": f"Missing footprint {r}", "items": []}]} for r in ("C1", "C2"))
+    assert _judged(monkeypatch, c1, c1, parity=True) is None
+    assert _judged(monkeypatch, c1, c2, parity=True)[1:] == ("DRC missing_footprint", "absent", [])

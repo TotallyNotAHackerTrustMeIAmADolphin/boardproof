@@ -72,6 +72,7 @@ from typing import Any
 
 from boardproof import _self_check, input_prep, kicad_cli, kicad_lock, raw_geometry, rule_files, write_layer
 from boardproof import verify_board as gate
+from boardproof.drc_limits import truncated_codes
 from boardproof.report_nets import BoardNets
 from boardproof.routers import kicad_routing_tools as krt
 
@@ -1134,7 +1135,7 @@ def _connectivity(
         return report
 
     def plane_links(report: dict) -> set[tuple]:
-        if "unconnected_items" in gate._truncated_codes(report):
+        if "unconnected_items" in truncated_codes(report):
             raise ValueError(
                 f"kicad-cli stops listing unconnected items at {len(report['unconnected_items'])}: a missing "
                 "connection of the plane net may be left out"

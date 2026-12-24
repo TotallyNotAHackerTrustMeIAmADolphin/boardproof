@@ -29,17 +29,13 @@ from boardproof import (
     drc_labels, kicad_cli, kicad_lock, muted_checks, net_propagation, raw_geometry, rule_files, rule_loosening,
     schematic_parity, write_layer,
 )
+from boardproof.drc_limits import truncated_codes as _truncated_codes
 
 Parity = Literal["required", "not_applicable"]
 PARITY_MODES: tuple[str, ...] = get_args(Parity)
 
 # The gate always runs kicad-cli this many times (decision 14); a caller cannot lower it.
 GATE_RUNS = 3
-
-# KiCad stops reporting at these counts per violation code, silently
-# (drc_engine.cpp): a count exactly at the cap means "at least this many".
-_CAP_DEFAULT = 199
-_CAP_UNCONNECTED_AND_CLEARANCE = 499
 
 _MAX_COPY_BYTES = 300 * 1024 * 1024
 _SKIP_DIRS = {".git", "__pycache__", ".venv", "node_modules"}
@@ -171,24 +167,6 @@ def _union(per_run: list[dict[tuple, dict]]) -> dict[tuple, dict]:
     for found in per_run:
         merged.update(found)
     return merged
-
-
-def _truncated_codes(report: dict) -> list[str]:
-    counts: dict[str, int] = {}
-    for violation in [*report.get("violations", []), *report.get("schematic_parity", [])]:
-        code = violation.get("type", "?")
-        counts[code] = counts.get(code, 0) + 1
-    counts["unconnected_items"] = len(report.get("unconnected_items", []))
-    hit = []
-    for code, count in counts.items():
-        cap = (
-            _CAP_UNCONNECTED_AND_CLEARANCE
-            if code in ("clearance", "unconnected_items")
-            else _CAP_DEFAULT
-        )
-        if count == cap:
-            hit.append(code)
-    return hit
 
 
 # --- the rules the board is graded against ------------------------------------

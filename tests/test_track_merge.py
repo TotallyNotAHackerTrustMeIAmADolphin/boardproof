@@ -426,6 +426,18 @@ def test_more_dangling_tracks_are_caught(demo: Path, tmp_path: Path) -> None:
     assert done.get("code") == "write_not_verified" and "dangling" in done["reason"], done
 
 
+def test_a_track_that_dangles_instead_of_another_one_is_caught(demo: Path, tmp_path: Path) -> None:
+    """Issue 604: one dangling track before, one after, but not the same."""
+    pcb = _two(demo)
+    result = _propose(pcb, tmp_path)
+    before = pcb.read_bytes()
+    reports = [{"violations": [{"type": "track_dangling", "severity": "warning", "description": "d", "items": [{"uuid": u, "description": "Track", "pos": {"x": n, "y": 1}}]}],
+                "unconnected_items": []} for n, u in enumerate(("x", "y"))]
+    done = tm.confirm_track_cleanup(pcb, result["revision_token"], drc=lambda path, refill_zones=False: reports.pop(0))
+    assert done.get("code") == "write_not_verified" and "1 track(s) dangle that did not before" in done["reason"], done
+    assert pcb.read_bytes() == before and not (tmp_path / "out").exists()
+
+
 # --- the demo with the real kicad-cli DRC -----------------------------------------------------------------------
 
 def test_kicad_demo_pic_programmer_figures_and_a_merge_checked_against_the_raw_tokens(demo: Path, tmp_path: Path) -> None:

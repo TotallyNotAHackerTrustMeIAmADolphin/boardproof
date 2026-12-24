@@ -27,10 +27,10 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, dru, raw_geometry, write_layer
+from boardproof import checkpoint, drc_limits, dru, raw_geometry, write_layer
 
 RULE_NAME = "boardproof_measure"
-CLEARANCE_CAP = 499
+CLEARANCE_CAP = drc_limits.list_limit("clearance")
 MAX_PAIRS = 50
 MAX_RUNS = 4  # per pair: the first run plus at most three re-runs below a capped run's smallest value
 DETAIL_ROWS = 50

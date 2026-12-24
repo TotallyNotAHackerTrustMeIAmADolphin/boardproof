@@ -12,6 +12,7 @@ def scenario(h):
         board, libdir = project(tmp_path)
         found = flu.propose_library_footprint_update(board, "R1", output_dir=tmp_path / "out", footprint_dirs=[libdir])
         assert found["status"] == "proposed", found
-        return h.Scenario(board, lambda: flu.confirm_library_footprint_update(board, found["revision_token"], drc=lambda p, **k: {}))
+        clean = {"violations": [], "unconnected_items": []}
+        return h.Scenario(board, lambda: flu.confirm_library_footprint_update(board, found["revision_token"], drc=lambda p, **k: clean))
 
     return make

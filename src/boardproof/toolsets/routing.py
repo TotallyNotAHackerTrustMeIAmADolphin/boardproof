@@ -3456,7 +3456,7 @@ def build(mcp: MCPServer) -> list[str]:
             "lists find_track_end_misses' coverage gaps. Before a token is issued the snap is written to "
             "a scratch copy and refused unless check_changed_copper on the moved segments returns neither status error nor "
             "status incomplete, no violation and no rule_dependent row, and a kicad-cli DRC on the stored zone fill (no refill) counts no more unconnected "
-            "pairs on any net and no more error-level findings of any type than the board before. "
+            "pairs on any net than the board before and no error-level finding that it does not have (compared one by one). "
             + _track_edit.FRAME_SENTENCE
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
@@ -3467,8 +3467,8 @@ def build(mcp: MCPServer) -> list[str]:
             "Apply a propose_track_end_snaps proposal: writes a NEW board revision; reloaded from disk it is refused (ok "
             "false, nothing written) unless exactly the listed coordinates hold their targets and everything else is "
             "unchanged, check_changed_copper on the moved segments returns neither status error nor status incomplete, no violation and no rule_dependent row, and a kicad-cli DRC of the "
-            "stored file (stored zone fill) counts no more unconnected pairs on any net and no more error-level findings "
-            "of any type than the board at the proposal. A board changed since the proposal is refused. The "
+            "stored file (stored zone fill) counts no more unconnected pairs on any net than the board at the proposal and no "
+            "error-level finding that it did not have. A board changed since the proposal is refused. The "
             "revision_token is single use. This is not a routing or done claim: only a verify_board PASS on the new "
             "revision may be reported as routed or done. " + net_propagation.SENTENCE + " " + write_layer.LOCK_SENTENCE
         ),

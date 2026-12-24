@@ -17,7 +17,7 @@ from kicad_tools.sexp import parse_string
 from shapely.geometry import LineString, Point, box
 
 from boardproof import connector_pin_labels as cpl
-from boardproof import kicad_cli, raw_geometry, write_layer
+from boardproof import drc_compare, kicad_cli, raw_geometry, write_layer
 from tests import _kicad_faults as faults
 from tests import _kicad_oracle as oracle
 from tests.test_silk_overlap import FIXTURE, _uid
@@ -735,19 +735,27 @@ def test_the_self_check_fires_when_a_written_label_is_not_free(tmp_path, given, 
 def test_one_new_drc_finding_of_any_severity_refuses_the_write(tmp_path, given):
     pcb = _board(tmp_path, "b", [_header()])
     given(_sch())
-    old = {"type": "shorting_items", "severity": "warning", "description": "nets A and B", "items": [{"uuid": "1"}, {"uuid": "2"}]}
+    one, two, three = sorted(drc_compare._uuids(write_layer.load(pcb))[0])[:3]
+
+    def item(uid: str) -> dict:
+        return {"uuid": uid, "description": f"item {uid}", "pos": {"x": 1, "y": 2}}
+
+    old = {"type": "shorting_items", "severity": "warning", "description": "nets A and B", "items": [item(one), item(two)]}
     turned = {**old, "description": "nets B and A", "items": old["items"][::-1]}
-    other = {**old, "items": [{"uuid": "1"}, {"uuid": "3"}]}
-    for after in ([old, other], [old, old], [{**old, "severity": "error"}], [old, {"type": "odd"}], [old, {**old, "items": [{}]}]):
+    other = {**old, "items": [item(one), item(three)]}
+    for after in ([old, other], [old, old], [{**old, "severity": "error"}], [old, {**old, "items": [item("made up by KiCad")]}]):
         reports = [{"violations": [old], "unconnected_items": []}, {"violations": after, "unconnected_items": []}]
         done = _fails(pcb, "1 finding(s) that the source board does not have", drc=lambda path, reports=reports: reports.pop(0))
         assert done["mismatches"]["count"] == 1
-    bare = {"type": "odd", "items": []}
-    reports = [{"violations": [bare], "unconnected_items": []}, {"violations": [bare, bare], "unconnected_items": []}]
-    _fails(pcb, "1 finding(s)", drc=lambda path: reports.pop(0))
+    for unreadable in ({"type": "odd"}, {**old, "items": [{}]}):
+        both = {"violations": [unreadable], "unconnected_items": []}
+        _fails(pcb, "cannot be compared", drc=lambda path, both=both: both)
     # an unconnected item counts too, and the same finding told the other way round is not new
     reports = [{"violations": [old], "unconnected_items": []}, {"violations": [turned], "unconnected_items": [old]}]
     _fails(pcb, "1 finding(s)", drc=lambda path: reports.pop(0))
+    cut = {"violations": [{**old, "items": [item(f"n{i}")]} for i in range(199)], "unconnected_items": []}
+    done = cpl.confirm_connector_pin_labels(pcb, _propose(pcb)["revision_token"], drc=lambda path: cut)
+    assert done["status"] == "incomplete" and "shorting_items at 199" in done["reason"], done  # a new warning counts, so a cut warning list does
     same = [{"violations": [old], "unconnected_items": []}, {"violations": [turned], "unconnected_items": []}]
     assert cpl.confirm_connector_pin_labels(pcb, _propose(pcb)["revision_token"], drc=lambda path: same.pop(0))["status"] == "applied"
 

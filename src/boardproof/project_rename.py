@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, kicad_cli, sheet_authoring, sheet_tree, write_layer
+from boardproof import checkpoint, drc_compare, kicad_cli, sheet_authoring, sheet_tree, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError
 
 FILE_SUFFIXES = (".kicad_pro", ".kicad_prl", ".kicad_dru", ".kicad_pcb", ".kicad_sch")
@@ -478,7 +478,13 @@ def _prove(plan: _Plan, before: Path, after: Path) -> tuple[dict[str, Any], list
     has_board = plan.old + ".kicad_pcb" in plan.files
 
     def drc(folder: Path, name: str) -> dict:
-        return _report(kicad_cli.run_drc(folder / f"{name}.kicad_pcb", schematic_parity=True), folder)
+        report, board = kicad_cli.run_drc(folder / f"{name}.kicad_pcb", schematic_parity=True), folder / f"{name}.kicad_pcb"
+        try:
+            drc_compare.refuse_cut_lists(report, board)
+            drc_compare.refuse_cut_lists(report, board, kinds=("unconnected_items",))
+        except checkpoint.Failed as exc:
+            raise _refuse("drc_list_cut", exc.reason) from exc
+        return _report(report, folder)
 
     def look(side: tuple[Path, str]) -> tuple[list, dict, dict | None]:
         folder, name = side

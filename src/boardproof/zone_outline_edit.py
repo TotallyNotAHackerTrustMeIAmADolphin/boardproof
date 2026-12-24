@@ -32,7 +32,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import board_groups, checkpoint, edge_loops, kicad_cli, raw_geometry, rule_files, write_layer, zone_fill_pieces, zone_refill
+from boardproof import board_groups, checkpoint, drc_compare, edge_loops, kicad_cli, raw_geometry, rule_files, write_layer, zone_fill_pieces, zone_refill
 from boardproof import verify_board as gate
 from boardproof.copper_path_check import node_layer
 from boardproof.dangling_copper import net_of_uuids
@@ -389,23 +389,6 @@ def _fill_areas(root: Any) -> dict[tuple[str, str], float]:
     return out
 
 
-def _errors(report: dict, known: dict[str, str], name: str) -> Counter:
-    """Error-level findings by type and items. An item counts by its uuid, because an edited zone reports another
-    position; one whose uuid is not in the file (KiCad makes one up) counts by description and position."""
-    found: Counter = Counter()
-    try:
-        for v in report["violations"]:
-            if v["severity"] == "error":
-                items = tuple(sorted(
-                    i["uuid"] if i.get("uuid") in known else f"{i['description']} at {i['pos']['x']}, {i['pos']['y']}"
-                    for i in v["items"]))
-                found[(str(v["type"]), items)] += 1
-    except (KeyError, TypeError) as exc:
-        raise checkpoint.NotVerified("CRITICAL: the violations of the DRC report are unreadable; refused",
-                                     [checkpoint.mismatch(name, "violations", "type, severity and items", repr(exc))]) from exc
-    return found
-
-
 def _unconnected(report: dict, root: Any, known: dict[str, str], name: str) -> dict[str, int]:
     """Unconnected items per net. An item's net comes from its uuid, or, for a pad without a uuid in the file (KiCad
     makes one up per run), from KiCad's ``[net]`` text (``report_nets``). No single known net refuses."""
@@ -438,11 +421,10 @@ def _measure(pcb: Path, nets: list[str], drc: Any) -> dict:
     root = write_layer.load(pcb)
     report = (drc or kicad_cli.run_drc)(pcb)
     known = net_of_uuids(root, raw_geometry.net_table(root))
-    unconnected, errors = _unconnected(report, root, known, pcb.name), _errors(report, known, pcb.name)
-    cut = gate._truncated_codes(report)
-    if cut:
-        raise checkpoint.Failed("incomplete", f"kicad-cli stops listing {', '.join(cut)} at a fixed count, so new findings "
-                                              "cannot be told from old ones: nothing was written")
+    unconnected = _unconnected(report, root, known, pcb.name)
+    drc_compare.refuse_cut_lists(report, pcb, kinds=("unconnected_items",))
+    # An item counts by its uuid, because an edited zone reports another position.
+    errors = drc_compare.judged_run(report, pcb, root, by_uuid=True)
     return {"areas": _fill_areas(root), "errors": errors,
             "unconnected": unconnected, "islands": _islands(pcb, nets)}
 
@@ -507,10 +489,10 @@ def _verify(src: Path, plan: list[dict], state: dict, drc: Any) -> dict:
     except Exception as exc:  # noqa: BLE001
         raise checkpoint.Failed("incomplete", f"the revision could not be measured, so none was written: {exc}") from exc
     before = state["before"]
-    new = after["errors"] - before["errors"]
+    new = drc_compare.new_findings(before["errors"], after["errors"], pcb.name)
     if new:
-        raise checkpoint.NotVerified(f"CRITICAL: {sum(new.values())} new error-level DRC finding(s); refused",
-                                     [mm(pcb.name, f"DRC {kind}", "absent before", list(items)) for kind, items in new])
+        raise checkpoint.NotVerified(f"CRITICAL: {len(new)} new error-level DRC finding(s); refused",
+                                     drc_compare.new_finding_mismatches(new, pcb.name))
     return _report(plan, zones, before, after)
 
 

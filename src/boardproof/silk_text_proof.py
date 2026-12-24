@@ -5,7 +5,7 @@ its type, its severity and its items, each item named by the uuid the board file
 and position when the file stores none (KiCad then makes up a new uuid on every load). The position of an item with
 a stored uuid is left out, because a moved text has a new one.
 
-KiCad stops at 199 findings per type without saying so (``verify_board._truncated_codes``). ``of_texts``
+KiCad stops at 199 findings per type without saying so (``drc_limits.truncated_codes``). ``of_texts``
 still counts the silk findings of a given set of texts exactly: on a scratch copy it removes the silk graphics and
 hides the other texts that lie further from the given texts than any silk clearance of the project (``reach_mm``), which cannot pair with them, and halves
 the set while the report is still at the cap. A single text still at the cap raises ``Capped``.
@@ -19,12 +19,14 @@ import tempfile
 import uuid
 from collections import Counter
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from boardproof import checkpoint, dru, kicad_cli, raw_geometry, write_layer
 from boardproof import verify_board as gate
+from boardproof.drc_compare import judged_run, refuse_cut_lists
+from boardproof.drc_limits import truncated_codes
 
 SILK_CODES = ("silk_overlap", "silk_over_copper", "silk_edge_clearance")
 _REACH_MM = 2.0  # the least distance kept around a text; reach_mm widens it to the project's silk clearances
@@ -45,6 +47,7 @@ class Findings:
     counts: Counter  # (type, severity, (item, ...)) -> number of findings
     capped: tuple[str, ...]  # types whose list KiCad cut off
     ignored: tuple[str, ...]  # silk types the project's severities switch off
+    errors: dict | None = None  # every finding that is no warning, for ``drc_compare.new_findings``; only ``run`` fills it
 
     def per_code(self) -> dict[str, int]:
         totals = Counter({code: 0 for code in SILK_CODES})
@@ -111,6 +114,7 @@ def give_uuids(nodes: Iterable[Any]) -> set[str]:
 
 
 def stored_uuids(root: Any) -> set[str]:
+    """Every uuid the board file stores, a shared one too: ``repeated_uuids`` names those, and their texts are never moved."""
     return {str(n.values[0]) for n in root.iter_all() if not n.is_atom and n.name == "uuid" and n.values}
 
 
@@ -128,11 +132,17 @@ def read(report: dict, stored: set[str]) -> Findings:
         for v in report[section]:  # a report without the section is not a report: KeyError, never "no findings"
             counts[(str(v["type"]), str(v.get("severity", "")), tuple(sorted(_item(i, stored) for i in v["items"])))] += 1
     ignored = {str(c.get("key")) for c in report.get("ignored_checks", [])}
-    return Findings(counts, tuple(sorted(gate._truncated_codes(report))), tuple(c for c in SILK_CODES if c in ignored))
+    return Findings(counts, tuple(sorted(truncated_codes(report))), tuple(c for c in SILK_CODES if c in ignored))
 
 
 def run(pcb: Path, stored: set[str]) -> Findings:
-    return read(kicad_cli.run_drc(pcb), stored)
+    """One DRC run. A cut list of the unconnected items or of an error-level kind refuses (``checkpoint.Failed``); a cut silk list does
+    not, because ``of_texts`` completes it for the texts in question."""
+    report = kicad_cli.run_drc(pcb)
+    findings = read(report, stored)
+    refuse_cut_lists(report, pcb, kinds=("unconnected_items",))
+    cut_silk = set(findings.capped) & set(SILK_CODES)
+    return replace(findings, errors=judged_run(report, pcb, write_layer.load(pcb), by_uuid=True, exempt=cut_silk))
 
 
 def naming(findings: Findings, texts: Iterable[str], *, excluded: bool = True) -> Counter:

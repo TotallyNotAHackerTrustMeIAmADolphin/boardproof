@@ -764,3 +764,16 @@ def test_a_target_that_appears_after_the_proposal_is_refused(root, tools, canned
     result = tools["confirm_rename_project"](str(root.parent), found["revision_token"])
     assert result["ok"] is False and root.is_file()
     assert (root.parent / "renamed.kicad_prl").read_text(encoding="utf-8") == "{}"
+
+
+@pytest.mark.parametrize(("part", "count", "severity", "refused"), [
+    ("violations", 199, "error", True), ("schematic_parity", 199, "error", True), ("unconnected_items", 499, "error", True),
+    ("violations", 199, "warning", False), ("violations", 198, "error", False)])
+def test_a_drc_list_that_kicad_cut_is_no_proof(root, tools, canned, monkeypatch, part, count, severity, refused):
+    """Issue 574: equal lists that are cut at KiCad's limit do not show that the DRC is the same."""
+    real = kicad_cli.run_drc
+    monkeypatch.setattr(kicad_cli, "run_drc", lambda path, **kw: real(path, **kw) | {part: [{**FINDING, "type": "annular_width" if severity == "error" else "silk_overlap", "severity": severity}] * count})
+    if refused:
+        assert f"at {count}" in _refused(tools, root, "drc_list_cut")["reason"]
+    else:
+        assert _propose(tools, root)["ok"] is True

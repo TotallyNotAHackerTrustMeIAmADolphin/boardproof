@@ -15,7 +15,7 @@ import pytest
 from kicad_tools.sexp import parse_string
 from shapely.geometry import Polygon, box
 
-from boardproof import kicad_cli, raw_geometry, silk_overlap, silk_text_proof, write_layer
+from boardproof import checkpoint, drc_compare, kicad_cli, raw_geometry, silk_overlap, silk_text_proof, write_layer
 from boardproof import reference_text_placement as rtp
 from tests.test_silk_overlap import _board
 
@@ -345,7 +345,7 @@ def test_an_excluded_finding_does_not_make_its_text_a_target(tmp_path, monkeypat
 
     def excluded(*args):
         found = real(*args)
-        return silk_text_proof.Findings(Counter({(c, "exclusion", i): n for (c, _, i), n in found.counts.items()}), found.capped, found.ignored)
+        return silk_text_proof.Findings(Counter({(c, "exclusion", i): n for (c, _, i), n in found.counts.items()}), found.capped, found.ignored, found.errors)
 
     monkeypatch.setattr(silk_text_proof, "run", excluded)
     result = rtp.propose_reference_text_placement(pcb, output_dir=_out(tmp_path))
@@ -389,7 +389,10 @@ def test_the_self_check_fires_when_anything_else_moves(tmp_path, monkeypatch):
 
 
 def _fake(counts: dict, capped: tuple = ()) -> silk_text_proof.Findings:
-    return silk_text_proof.Findings(Counter(counts), capped, ())
+    listed = [{"type": kind, "severity": severity, "description": "", "items": [{"uuid": i, "description": i, "pos": {"x": 1, "y": 1}} for i in items]}
+              for (kind, severity, items), n in counts.items() for _ in range(n) if kind != "unconnected_items"]
+    errors = drc_compare.judged_run({"violations": listed}, Path("x.kicad_pcb"), parse_string("(kicad_pcb)"), exempt=capped)
+    return silk_text_proof.Findings(Counter(counts), capped, (), errors)
 
 
 def _judged(monkeypatch, before: dict, after: dict, capped: tuple = ()):
@@ -409,6 +412,28 @@ def test_the_comparison_counts_per_type_what_names_no_moved_text(monkeypatch):
     with pytest.raises(rtp._Refused, match="silk_overlap"):
         _judged(monkeypatch, {}, {("silk_overlap", "warning", ("p", "q")): 1})
     assert _judged(monkeypatch, {open_ab: 1}, {open_ab: 1, open_ac: 1}, ("unconnected_items",))[1] == {}
+
+
+def test_an_error_that_replaces_another_of_its_type_and_names_no_moved_text_refuses(monkeypatch):
+    old, new = ("clearance", "error", ("a", "b")), ("clearance", "error", ("a", "c"))
+    with pytest.raises(rtp._Refused, match="1 error.*clearance"):
+        _judged(monkeypatch, {old: 1}, {new: 1})
+    assert _judged(monkeypatch, {old: 1, new: 1}, {new: 1})[1] == {}
+
+
+def test_a_cut_list_of_errors_or_open_links_refuses_and_a_cut_silk_list_does_not(tmp_path, monkeypatch):
+    pcb = _board(tmp_path, "cut", [_fp("R9", (148, 92, 0))])
+
+    def listed(kind: str, count: int, severity: str = "error") -> list[dict]:
+        return [{"type": kind, "severity": severity, "description": "", "items": [{"uuid": f"n{i}", "description": "", "pos": {"x": i, "y": 1}}]} for i in range(count)]
+
+    report = {"violations": listed("silk_overlap", 199, "error"), "unconnected_items": []}
+    monkeypatch.setattr(silk_text_proof.kicad_cli, "run_drc", lambda _p: report)
+    assert silk_text_proof.run(pcb, set()).capped == ("silk_overlap",)
+    for change, name in (({"violations": listed("clearance", 499)}, "clearance at 499"), ({"unconnected_items": listed("unconnected_items", 499)}, "unconnected_items at 499")):
+        monkeypatch.setattr(silk_text_proof.kicad_cli, "run_drc", lambda _p, change=change: report | change)
+        with pytest.raises(checkpoint.Failed, match=name):
+            silk_text_proof.run(pcb, set())
 
 
 def test_a_finding_of_any_kind_on_a_moved_text_is_an_objection(monkeypatch):

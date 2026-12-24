@@ -36,7 +36,7 @@ from typing import Any
 from shapely import STRtree
 from shapely.geometry import LineString, Point, Polygon
 
-from boardproof import _self_check, checkpoint, copper_edge, footprint_silk, raw_geometry, silk_overlap, silk_text_proof, write_layer
+from boardproof import _self_check, checkpoint, copper_edge, drc_compare, footprint_silk, raw_geometry, silk_overlap, silk_text_proof, write_layer
 from boardproof import input_prep as ip
 from boardproof import verify_board as gate
 
@@ -619,9 +619,9 @@ def _judge(pcb: Path, moved: list[str], before: silk_text_proof.Findings, named:
     """(the DRC block, {moved text: finding types KiCad reports on it}) for the board with the moves applied.
 
     ``named`` are the silk findings of the texts before. Only the moved texts differ between the two boards, so a silk
-    finding that went away names one of them. Findings that name none are compared by their number per type, not one by
-    one: KiCad pairs unconnected items differently from run to run on the same file. More of a type than before
-    means the runs cannot be compared, which refuses."""
+    finding that went away names one of them. Findings that name none are compared one by one when they are no warnings
+    (``drc_compare``), and the rest by their number per type: KiCad pairs unconnected items differently from run to run on the
+    same file. A new one, or more of a type than before, means the runs cannot be compared, which refuses."""
     after = silk_text_proof.run(pcb, stored)
     mine = set(moved)
     now = silk_text_proof.of_texts(pcb, moved, after, _silk_items)
@@ -635,6 +635,14 @@ def _judge(pcb: Path, moved: list[str], before: silk_text_proof.Findings, named:
             if key[0] not in codes:
                 codes.append(key[0])
     cut_off = {*before.capped, *after.capped}
+    cut_silk = cut_off & set(silk_text_proof.SILK_CODES)
+    if before.errors is None or after.errors is None:
+        raise _Refused("the errors of the two DRC runs were not collected, so they cannot be compared")
+    errors = [{**f.errors, "violations": [v for v in f.errors["violations"] if v.get("type") not in cut_silk]} for f in (before, after)]
+    strange = [v for v in drc_compare.new_findings(*errors, pcb.name) if not mine & {i.get("uuid") for i in v["items"]}]
+    if strange:
+        raise _Refused(f"KiCad's DRC reports {len(strange)} error(s) after the move that it did not before and that name no moved text "
+                       f"(first: {strange[0]['type']}): the runs are not comparable")
     grown = {code: n for code, n in (_unrelated(after, mine) - _unrelated(before, mine)).items() if code not in cut_off}
     if grown:
         raise _Refused(f"KiCad's DRC reports more findings after the move that name no moved text ({grown}): the runs are not comparable")

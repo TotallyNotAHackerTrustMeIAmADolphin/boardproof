@@ -42,7 +42,6 @@ from boardproof import board_rules, changed_copper, checkpoint, drc_compare, kic
 from boardproof import testpoint_placement as tpp
 from boardproof.decoupling_check import classify_net
 from boardproof.stitching_vias import _AREA_TOL_MM2, _read_via, _via_node
-from boardproof.verify_board import _truncated_codes
 
 _clock = time.time  # replaced in tests
 _PENDING = checkpoint.Pending(clock=lambda: _clock())
@@ -442,7 +441,8 @@ def propose_pad_stitching_vias(
 
 
 def _board_state(pcb: Path, root: Any, drc: Any) -> dict:
-    """The figures the confirm compares, the error-level findings as ``drc_compare`` takes them, and the uuids in a ``via_dangling`` finding."""
+    """What the confirm compares (``testpoint_placement._measure``, with the errors as ``drc_compare.new_findings`` takes them) and the uuids
+    in a ``via_dangling`` finding."""
     report = (drc or kicad_cli.run_drc)(pcb)
     ignored = report.get("ignored_checks")
     if not isinstance(ignored, list):
@@ -450,11 +450,7 @@ def _board_state(pcb: Path, root: Any, drc: Any) -> dict:
     if off := sorted({str(c.get("key") if isinstance(c, dict) else c) for c in ignored} - _MAY_BE_IGNORED):
         raise tpp._Incomplete(f"the project ignores DRC checks a new via can break, or that this tool does not know, so they did not run: {', '.join(off)}. Set their severity to error or warning first")
     state = tpp._measure(pcb, root, lambda _pcb: report, set())
-    if "via_dangling" in _truncated_codes(report):
-        raise tpp._Incomplete("KiCad's DRC stops listing via_dangling at its limit, so a new via that dangles could stay unseen: remove the dangling vias first")
-    state["run"] = {"status": "complete", "severity_all": True, "all_track_errors": True, "unconnected_items": [],  # those are compared per net
-                    "violations": [v for v in report["violations"] if not isinstance(v, dict) or v.get("severity") == "error"],
-                    "design_rules": {"status": "complete", "project_file": pcb.with_suffix(".kicad_pro").name, "rules_digest": drc_compare.rules_digest(pcb, report)}}
+    drc_compare.refuse_cut_lists(report, pcb, kinds=("via_dangling",))  # a new via that dangles could stay unseen
     state["dangling"] = {str(i.get("uuid")) for v in report["violations"] if isinstance(v, dict) and v.get("type") == "via_dangling" for i in v.get("items") or []}
     return state
 
@@ -522,12 +518,9 @@ def _verify(tmp: Path, state: dict) -> dict:
     if loose := [v for v in vias if v["uuid"] in after["dangling"]]:
         raise checkpoint.NotVerified(f"CRITICAL: {len(loose)} new via(s) dangle after the refill; refused",
                                      [mm(name, f"via for {v['for_pad']}", "connected (no via_dangling)", "via_dangling") for v in loose])
-    compared = drc_compare.compare_drc_results(before["run"], after["run"])
-    if why := compared["incomplete_reasons"]:  # no input known: the copies share their rules and tpp._measure refuses unreadable findings
-        raise checkpoint.NotVerified(f"CRITICAL: the DRC before and after cannot be compared: {'; '.join(why)}; refused", [mm(name, "DRC comparison", "complete", r) for r in why])
-    if new := compared["new"]:
+    if new := drc_compare.new_findings(before["errors"], after["errors"], name):
         raise checkpoint.NotVerified(f"CRITICAL: {len(new)} new error-level DRC finding(s); refused. Leave the pads whose vias they name out with exclude_pads",
-                                     [mm(name, f"DRC {v['type']}", "absent before", {k: v[k] for k in ("description", "items")}) for v in new])
+                                     drc_compare.new_finding_mismatches(new, name))
     counts = {n: (len(before["unconnected"].get(n, [])), len(after["unconnected"].get(n, []))) for n in {*before["unconnected"], *after["unconnected"]}}
     if rose := {n: c for n, c in sorted(counts.items()) if c[1] > c[0]}:
         raise checkpoint.NotVerified(f"CRITICAL: unconnected items rose on {len(rose)} net(s); refused",
