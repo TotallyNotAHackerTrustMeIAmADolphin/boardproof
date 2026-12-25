@@ -3004,6 +3004,47 @@ def library_fields(entry: SExp) -> list[tuple[str, str, bool, tuple[float, float
     return out
 
 
+_PLACED_TEXTS = ("Reference", "Value")
+
+
+def _library_text_place(root: SExp, node: SExp, name: str) -> tuple[float, float, float, list[str]] | None:
+    """(x, y, angle, justify) of the field ``name`` of the placed symbol ``node`` as its embedded library symbol has it, the place
+    turned and mirrored with the symbol; None when the library symbol has no such field or no place for it. KiCad does the same
+    when it places a symbol (``SCH_SYMBOL::UpdateFields``; its later automatic field placement is not done here)."""
+    lib = _lib_symbol(root, node)
+    prop = _property(lib, name) if lib is not None else None
+    found = prop.find_children("at") if prop is not None else []
+    if not found or len(found[0].children) < 2:
+        return None
+    at = found[0]
+    x, y, rotation = _at(node)
+    dx, dy = place(at.get_float(0), at.get_float(1), rotation, _mirror(node))
+    return _r(x + dx), _r(y + dy), (at.get_float(2) or 0.0) if len(at.children) > 2 else 0.0, _raw_justify(prop)
+
+
+def place_library_texts(root: SExp, node: SExp) -> None:
+    """Put the Reference and Value texts of a symbol just placed where its library symbol has them (issue 721); a text the library
+    symbol does not place stays where it is."""
+    for name in _PLACED_TEXTS:
+        target, prop = _library_text_place(root, node, name), _property(node, name)
+        if target is None or prop is None:
+            continue
+        at = prop.find_children("at")[0]
+        for index, number in enumerate(target[:3]):
+            write_layer.set_number(at, index, number)
+        _set_justify(prop, target[3])
+
+
+def library_text_faults(root: SExp, node: SExp) -> list[str]:
+    """The texts of ``node`` that are not where ``place_library_texts`` puts them, one sentence each."""
+    wrong = []
+    for name in _PLACED_TEXTS:
+        target, prop = _library_text_place(root, node, name), _property(node, name)
+        if target is not None and prop is not None and (*_at(prop), _raw_justify(prop)) != target:
+            wrong.append(f"the {name} text is at {_at(prop)} {_raw_justify(prop)}, not at {target[:3]} {target[3]} as in the library symbol")
+    return wrong
+
+
 def take_library_fields(node: SExp, entry: SExp, skip: frozenset[str] = frozenset(), keep_filled: bool = False) -> dict[str, str]:
     """Copy every library field (Footprint, Datasheet, Description, LCSC and any custom one) from the embedded library
     symbol ``entry`` into the placed symbol ``node`` as KiCad does when it places a symbol (issue 162): the value and

@@ -1,16 +1,11 @@
-"""The value of the power symbols ``add_labels`` places, the place of its text and the net it gives (GitHub issue 701).
+"""The value of the power symbols ``add_labels`` places and the net it gives (GitHub issue 701).
 
-KiCad (source at tag 10.0.7):
+KiCad (source at tag 10.0.7): a power symbol names its net by its Value: ``SCH_PIN::GetDefaultNetName`` (``eeschema/sch_pin.cpp``)
+returns the symbol's value for a power input pin of a power symbol. A stronger driver of the same net (a global label,
+``CONNECTION_SUBGRAPH::PRIORITY`` in ``eeschema/connection_graph.h``) can still name it, so the net is read from kicad-cli's netlist and
+never predicted.
 
-- a power symbol names its net by its Value: ``SCH_PIN::GetDefaultNetName`` (``eeschema/sch_pin.cpp``) returns the symbol's value for a
-  power input pin of a power symbol. A stronger driver of the same net (a global label, ``CONNECTION_SUBGRAPH::PRIORITY`` in
-  ``eeschema/connection_graph.h``) can still name it, so the net is read from kicad-cli's netlist and never predicted;
-- a symbol placed from a library takes the place and the text attributes of each library field (``SCH_SYMBOL::UpdateFields``,
-  ``eeschema/sch_symbol.cpp``), and the file holds that place turned and mirrored with the symbol (``SCH_FIELD::GetPosition``,
-  ``eeschema/sch_field.cpp``). The editor may then move the text again (its automatic placement of fields); that is not done here.
-
-``kicad_tools`` writes the value 2.54 mm above the origin of every symbol: on the arrow of ``power:+5V`` (its library says 3.556 mm)
-and on the wire of ``power:GND`` (its library says 3.81 mm below).
+The place of the texts is ``sheet_editing.place_library_texts``, which ``add_symbols`` uses too.
 """
 
 from __future__ import annotations
@@ -43,11 +38,6 @@ def value_fault(value: str) -> str | None:
     return None
 
 
-def _at_of(prop: SExp | None) -> SExp | None:
-    found = prop.find_children("at") if prop is not None else []
-    return found[0] if found and len(found[0].children) >= 2 else None
-
-
 class PowerValues:
     """The power symbols of one ``add_labels`` call. ``wanted`` holds ``(index of the spec, lib_id, value or None)`` in spec order,
     None for the value the symbol has without one."""
@@ -65,44 +55,22 @@ class PowerValues:
                                       check="power_values")
         return nodes
 
-    @staticmethod
-    def _target(root: SExp, node: SExp) -> tuple[float, float, float, list[str]] | None:
-        """(x, y, angle, justify) of the value text on the sheet as the library symbol says; None when it does not say."""
-        lib = se._lib_symbol(root, node)
-        prop = se._property(lib, "Value") if lib is not None else None
-        at = _at_of(prop)
-        if at is None:
-            return None
-        x, y, rotation = se._at(node)
-        dx, dy = se.place(at.get_float(0), at.get_float(1), rotation, se._mirror(node))
-        return se._r(x + dx), se._r(y + dy), (at.get_float(2) or 0.0) if len(at.children) > 2 else 0.0, se._raw_justify(prop)
-
     def apply(self, root: SExp) -> None:
-        """Set the asked values and put every value text where its library symbol has it."""
+        """Set the asked values and put the texts where the library symbol has them."""
         for (_i, _lib_id, value), node in zip(self.wanted, self._nodes(root), strict=True):
-            prop = se._property(node, "Value")
             if value is not None:
-                write_layer.set_string(prop, 1, value)
-            target = self._target(root, node)
-            if target is None:
-                continue
-            x, y, angle, justify = target
-            at = _at_of(prop)
-            for index, number in enumerate((x, y, angle)):
-                write_layer.set_number(at, index, number)
-            se._set_justify(prop, justify)
+                write_layer.set_string(se._property(node, "Value"), 1, value)
+            se.place_library_texts(root, node)
 
     def check(self, content: str) -> None:
-        """Self-check of the text about to be written: every new symbol has the asked value, at the place its library symbol says."""
+        """Self-check of the text about to be written: every new symbol has the asked value, and its texts are where its library symbol has them."""
         root = write_layer.parse_string(content)
         wrong = []
         for (i, _lib_id, value), node in zip(self.wanted, self._nodes(root), strict=True):
             prop = se._property(node, "Value")
             if value is not None and prop.get_string(1) != value:
                 wrong.append(f"specs[{i}]: the value is {prop.get_string(1)!r}, not {value!r}")
-            target = self._target(root, node)
-            if target is not None and (*se._at(prop), se._raw_justify(prop)) != target:
-                wrong.append(f"specs[{i}]: the value text is at {se._at(prop)}, not at {target[:3]} as in the library symbol")
+            wrong += [f"specs[{i}]: {fault}" for fault in se.library_text_faults(root, node)]
         if wrong:
             raise SheetAuthoringError("write_not_verified", f"check power_values: {'; '.join(wrong[:5])}; nothing was written", check="power_values", problems=wrong[:se.MAX_LISTED])
 

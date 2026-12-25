@@ -1629,6 +1629,22 @@ def _hide_power_references(root: Any, old_uuids: set[str]) -> int:
     return done
 
 
+def _place_symbol_texts(content: str, old_uuids: set[str]) -> str:
+    """``content`` with the Reference and Value texts of each symbol this call added where its library symbol has them, checked
+    on the text that is returned."""
+    from boardproof import sheet_authoring, sheet_editing
+
+    node = write_layer.parse_string(content)
+    for symbol in _new_symbol_nodes(node, old_uuids):
+        sheet_editing.place_library_texts(node, symbol)
+    content = write_layer.serialise(node) + chr(10)
+    node = write_layer.parse_string(content)
+    if wrong := [f"{sheet_editing._ref(n)}: {fault}" for n in _new_symbol_nodes(node, old_uuids) for fault in sheet_editing.library_text_faults(node, n)]:
+        raise sheet_authoring.SheetAuthoringError("write_not_verified", f"check symbol_texts: {'; '.join(wrong[:5])}; nothing was written",
+                                                  check="symbol_texts", problems=wrong[:sheet_editing.MAX_LISTED])
+    return content
+
+
 def _write_schematic_utf8(
     sch: Any, path: Path, *, added_refs: set[str] = frozenset(), reattach: bool = False,
     mirrors: list[str] | None = None, old_uuids: set[str] = frozenset(),
@@ -1715,6 +1731,8 @@ def _write_schematic_utf8(
             report["position_flag_not_stated"] = left_out
         if _hide_power_references(node, set(old_uuids)) or stated:
             content = write_layer.serialise(node) + chr(10)
+    if field_overrides is not None:  # issue 721: add_symbols; power.apply does this for add_labels
+        content = _place_symbol_texts(content, set(old_uuids))
     if power is not None:
         node = write_layer.parse_string(content)
         power.apply(node)
@@ -2062,6 +2080,11 @@ def build(mcp: MCPServer) -> list[str]:
         (a visible #PWR text is clutter KiCad never draws, and a spec key for it would be one more thing to get wrong):
         add_symbols and add_labels always hide a # Reference, and set_properties shows one afterwards. Existing symbols
         are not touched.
+
+        The Reference and Value texts of each new symbol are put where its library symbol has them (place, angle and
+        justification, turned and mirrored with the symbol), for power symbols and all others; a text the library symbol
+        does not place stays above the origin. KiCad's automatic field placement, which may move the texts afterwards, is not
+        applied; set_property_positions moves them.
 
         In a sheet of file version 20260101 or later (KiCad 10) each new symbol states in_pos_files, as in KiCad: the library
         symbol's value, yes when that has none. A unit of a multi-unit part already placed in the project takes the value its placed
@@ -2572,7 +2595,8 @@ def build(mcp: MCPServer) -> list[str]:
         POWER (issue 701): the value of a power symbol names its net, not its lib_id. value sets it, e.g. {"kind": "power", "text":
         "power:+3.3VA", "value": "+3V3A", "x": 50.8, "y": 50.8}; without value it is the symbol's name in its library. A value that
         KiCad reads as another text (@{1+1}, {colon}) is refused. The value text goes where the library symbol has it (stock
-        symbols: 3.556 mm above the origin for most supplies, 3.81 mm below for GND), turned with the symbol; before issue 701 it was always 2.54 mm above.
+        symbols: 3.556 mm above the origin for most supplies, 3.81 mm below for GND), turned and mirrored with the symbol, as in add_symbols;
+        the hidden Reference text goes to its library place too.
         The result's `power` has one entry per lib_id, value and net: lib_id, value, specs (their indexes), nets (the net kicad-cli's netlist
         gives the symbol, one per use of the sheet; null when it is not known; empty for a symbol that names no net, such as PWR_FLAG), other_values
         ({value: count} of the same lib_id elsewhere in the project: check which one is meant), library_value (the library's own
