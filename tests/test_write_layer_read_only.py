@@ -236,6 +236,20 @@ def test_check_writable_alone_still_accepts_a_read_only_file(tmp_path, monkeypat
     write_layer.check_writable(target)
 
 
+@pytest.fixture
+def read_only_board(tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    board = src / "b.kicad_pcb"
+    write_layer.save(write_layer.parse_string(_EMPTY_BOARD), board)
+    write_layer.save_project({}, board.with_suffix(".kicad_pro"))
+    for file in src.iterdir():
+        os.chmod(file, 0o444)
+    yield board
+    for file in src.iterdir():
+        os.chmod(file, 0o644)
+
+
 def test_the_routing_trial_copy_of_a_read_only_board_takes_writes(read_only_board, tmp_path):
     from boardproof.toolsets import routing
 

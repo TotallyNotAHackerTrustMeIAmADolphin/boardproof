@@ -57,12 +57,31 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from boardproof.toolsets import routing as routing_toolset
+from boardproof.toolsets import verification as verification_toolset
+from mcp.server.mcpserver import MCPServer
 
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures" / "golden_attiny1616_board"
 SCH_PATH = FIXTURE_DIR / "golden_attiny1616_board.kicad_sch"
 PCB_PATH = FIXTURE_DIR / "golden_attiny1616_board.kicad_pcb"
 SPICE_PATH = FIXTURE_DIR / "golden_attiny1616_board.spice"
+
+
+def _tools_from(module):
+    mcp = MCPServer("test")
+    module.build(mcp)
+    return {t.name: t.fn for t in mcp._tool_manager.list_tools()}
+
+
+@pytest.fixture()
+def verification_tools():
+    return _tools_from(verification_toolset)
+
+
+@pytest.fixture()
+def routing_tools():
+    return _tools_from(routing_toolset)
 
 
 def test_fixture_files_exist():

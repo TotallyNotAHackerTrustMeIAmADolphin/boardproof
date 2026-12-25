@@ -9,6 +9,7 @@ a mutant of that board that turns exactly its verdict.
 
 from __future__ import annotations
 
+import importlib.util
 import math
 import shutil
 from pathlib import Path
@@ -19,7 +20,17 @@ from boardproof import decoupling_check as dc
 from boardproof import raw_geometry, write_layer
 
 ROOT = Path(__file__).resolve().parents[1]
+
+DRIVER = ROOT / "evals" / "rung1" / "build_rung1_layout.py"
 BOARD = ROOT / "evals" / "rung1" / "layout_run" / "07_poured" / "rung1_usbc_attiny1616.kicad_pcb"
+
+
+@pytest.fixture(scope="module")
+def drv():
+    spec = importlib.util.spec_from_file_location("build_rung1_layout_26", DRIVER)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
 
 
 def _ref(fp) -> str:

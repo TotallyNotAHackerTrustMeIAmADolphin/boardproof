@@ -27,6 +27,8 @@ import pytest
 from boardproof import rung_backends
 from boardproof.toolsets import routing as routing_toolset
 
+FIXTURE = Path(__file__).parent / "fixtures" / "simple_led.kicad_pcb"
+
 
 def _freerouting_available() -> bool:
     try:
@@ -38,6 +40,33 @@ def _freerouting_available() -> bool:
 
 needs_freerouting = pytest.mark.skipif(
     not _freerouting_available(), reason="FREEROUTING_JAR_PATH/java not available in this environment")
+
+
+def _files_with_bytes(root: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+@pytest.fixture(scope="module")
+def board_dir(tmp_path_factory) -> Path:
+    """A copy of ``FIXTURE``'s project: the export never runs on ``tests/fixtures/`` itself
+    (kicad-tools 0.24.0's exporter wrote a sidecar beside the board; build ticket 71)."""
+    proj = tmp_path_factory.mktemp("proj")
+    for sibling in FIXTURE.parent.glob(f"{FIXTURE.stem}.*"):
+        shutil.copy(sibling, proj / sibling.name)
+    return proj
+
+
+@pytest.fixture(scope="module")
+def board_dir_before(board_dir) -> dict[str, bytes]:
+    return _files_with_bytes(board_dir)
+
+
+@pytest.fixture(scope="module")
+def fixture_dsn(tmp_path_factory, board_dir, board_dir_before) -> Path:
+    """KiCad's DSN of the copied ``FIXTURE`` (build ticket 46), exported once before any test
+    redirects TEMP: KiCad's runner writes only inside the real temp directory."""
+    export = routing_toolset.export_dsn_with_kicad(board_dir / FIXTURE.name, tmp_path_factory.mktemp("kicad_dsn"))
+    return Path(export["dsn_path"])
 
 
 def _kicad_dsn(fixture_dsn: Path, dsn: Path) -> None:

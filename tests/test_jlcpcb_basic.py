@@ -18,6 +18,7 @@ from kicad_tools.sexp.parser import SExp, serialize_sexp
 
 from boardproof.sourcing import PartResult
 from boardproof.sourcing import jlcpcb_basic as jlc
+from tests._jlcpcb_library import real_library
 
 
 # --- fixtures --------------------------------------------------------------
@@ -585,6 +586,13 @@ def test_checkout_root_is_this_repository_and_matches_gitmodules():
     assert f"path = {jlc.SUBMODULE_RELATIVE_PATH}" in gitmodules
     assert "shallow = true" in gitmodules
     assert jlc.UPSTREAM_REPO_URL in gitmodules
+
+
+@pytest.fixture
+def real_submodule():
+    """The real library: BOARDPROOF_JLCPCB_LIBRARY if set, else the submodule; a skip becomes a failure
+    with BOARDPROOF_JLCPCB_LIBRARY_REQUIRED (tests/_jlcpcb_library.py)."""
+    return real_library()
 
 
 def test_vendored_index_is_what_the_pinned_submodule_builds(real_submodule):
