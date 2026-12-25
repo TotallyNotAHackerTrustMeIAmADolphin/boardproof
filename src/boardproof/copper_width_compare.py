@@ -6,15 +6,18 @@ board edges stand next to the narrowest place, and whether the other board has t
 
 P9: a path that one of the two boards does not settle is ``unknown`` and the answer ``incomplete``; it is never counted as
 within the tolerance. ``near`` only names neighbours: it is not a proof of the cause, and an item it cannot read is listed.
+
+``revision_widths`` is the same comparison in the answer of a tool that wrote a refilled revision (issue 666).
 """
 
 from __future__ import annotations
 
 import math
+import tempfile
 from pathlib import Path
 from typing import Any
 
-from boardproof import board_window, copper_width as cw, output_detail, raw_geometry, track_edit
+from boardproof import board_window, checkpoint, copper_width as cw, output_detail, raw_geometry, spec_check, track_edit
 
 DEFAULT_TOLERANCE_MM = 0.05
 NEAR_MM = 2.0  # an item counts as near when it is within this of the disc that just fits at the narrowest place
@@ -28,6 +31,17 @@ NOTE = ("Read-only; a narrower path is not an error by itself, and this is not D
         "parallel copper, via barrels and length are not compared (report_copper_resistance sees them). Only the narrowest place "
         "counts: copper lost where the path is still wider is not seen on any within_tolerance path. A frequent case is counted in "
         "narrowest_at_end_pad_count: the narrowest place is at an end pad (often a thermal spoke), or was not located.")
+
+
+WIDTH_PATHS_SENTENCE = (
+    "width_paths (optional, {nets, pads?} as compare_copper_width takes them) names power paths: after the write the answer's "
+    "copper_width is compare_copper_width of the source with a fresh kicad-cli fill against the new revision, and lists the paths that "
+    "are lost, narrower, wider, joined or unknown (not measured, never unchanged). A narrower path is information: the revision is "
+    "written all the same. copper_width with status error means nothing was compared; then ask compare_copper_width with "
+    "a copy of the source whose zones were refilled (with a stale stored fill it answers unknown). "
+    "It adds up to three kicad-cli zone refills and the measuring to the call, so it takes longer on a large board."
+)
+NOT_USED = "nothing was written and the revision_token was not used"
 
 
 def _line(points: list[tuple[float, float]]) -> Any:
@@ -307,3 +321,34 @@ def compare_copper_width(
                      "difference is off by at most that much either way"),
         "note": NOTE,
     }
+
+
+def width_paths_problem(width_paths: Any) -> str | None:
+    """Why the ``width_paths`` of a writing tool cannot be used, or None. Asked before anything is written."""
+    if width_paths is None:
+        return None
+    if not isinstance(width_paths, dict):
+        return "width_paths must be an object {nets, pads?}"
+    problem = spec_check.unknown(width_paths, ("nets", "pads")) or cw.arguments_problem(
+        width_paths.get("nets"), width_paths.get("pads"), cw.DEFAULT_RESOLUTION_MM, False)
+    return f"width_paths: {problem}" if problem else None
+
+
+def revision_widths(src: Path, token: str, revision: Path, width_paths: dict | None, fill: Any, *, max_bytes: int) -> dict:
+    """``{"copper_width": ...}`` for a revision that is already written and verified, ``{}`` when no paths were given.
+
+    Before is a scratch copy of ``src`` that ``fill`` refilled, so that a stale stored fill of the source does not count as
+    a change. ``token`` is the proposal's: a source that is no longer the one it was made for is not compared. Whatever fails
+    here is reported in ``copper_width`` and never as a failure of the write."""
+    if width_paths is None:
+        return {}
+    try:
+        with tempfile.TemporaryDirectory(prefix="boardproof-widths-") as scratch:
+            before = checkpoint.copy_project(src, Path(scratch) / "before", max_bytes=max_bytes)
+            if checkpoint.composite_hash(src)[0] != checkpoint.token_project_hash(token):
+                raise ValueError("the source board changed during the call")
+            fill(before)
+            found = compare_copper_width(before, revision, **width_paths)
+    except Exception as exc:  # noqa: BLE001 - the revision is written; its widths are then not known
+        found = cw._error(f"the widths were not compared: {exc}")
+    return {"copper_width": found}

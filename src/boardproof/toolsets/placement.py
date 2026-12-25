@@ -21,7 +21,7 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import _self_check, connector_pin_labels, footprint_flip, output_detail, placement_anchor, raw_geometry, reference_text_placement, rule_files, spec_check, write_layer
+from boardproof import _self_check, connector_pin_labels, copper_width_compare, footprint_flip, output_detail, placement_anchor, raw_geometry, reference_text_placement, rule_files, spec_check, write_layer
 from boardproof.testpoint_placement import CHECK_SENTENCE as TESTPOINT_CHECK_SENTENCE
 from boardproof.group_edit import CREATE_GROUP_SENTENCE, MOVE_GROUP_SENTENCE
 from boardproof.group_lock import GROUP_LOCK_SENTENCE
@@ -1780,10 +1780,10 @@ def build(mcp: MCPServer) -> list[str]:
 
         return testpoint_placement.propose_testpoint_placement(pcb_path, testpoints, nets, output_dir)
 
-    def confirm_testpoint_placement(pcb_path: str, revision_token: str) -> dict:
+    def confirm_testpoint_placement(pcb_path: str, revision_token: str, width_paths: dict | None = None) -> dict:
         from boardproof import testpoint_placement
 
-        return _named_revision(testpoint_placement.confirm_testpoint_placement(pcb_path, revision_token), pcb_path)
+        return _named_revision(testpoint_placement.confirm_testpoint_placement(pcb_path, revision_token, width_paths), pcb_path)
 
     def propose_create_group(pcb_path: str, name: str, members: list[str], output_dir: str | None = None) -> dict:
         from boardproof import group_edit
@@ -2677,7 +2677,7 @@ def build(mcp: MCPServer) -> list[str]:
         description=(
             "Apply a propose_testpoint_placement proposal: writes a NEW board revision (output_pcb) with the test points moved and their vias and "
             "tracks added; the original is untouched. " + TESTPOINT_CHECK_SENTENCE + " The answer lists placed, without_room, the change of each zone's "
-            "fill area and the unconnected items left per net. The revision_token is single use and is refused if the board changed since the "
+            "fill area and the unconnected items left per net. " + copper_width_compare.WIDTH_PATHS_SENTENCE + " The revision_token is single use and is refused if the board changed since the "
             "proposal. Only a verify_board PASS is a verdict on a board. " + rule_files.SENTENCE + " " + write_layer.LOCK_SENTENCE
         ),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},

@@ -604,4 +604,4 @@ def test_the_tools_expose_no_seam() -> None:
     mcp.add_tool = lambda fn, *a, **k: (seen.__setitem__(fn.__name__, fn), real(fn, *a, **k))[1]  # type: ignore[method-assign]
     routing.build(mcp)
     assert list(inspect.signature(seen["propose_zone_outline_edits"]).parameters) == ["pcb_path", "edits", "output_dir"]
-    assert list(inspect.signature(seen["confirm_zone_outline_edits"]).parameters) == ["pcb_path", "revision_token"]
+    assert list(inspect.signature(seen["confirm_zone_outline_edits"]).parameters) == ["pcb_path", "revision_token", "width_paths"]
