@@ -31,7 +31,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import board_groups, checkpoint, drc_compare, edge_loops, kicad_cli, net_groups, raw_geometry, rule_files, spec_check, write_layer, zone_fill_pieces, zone_refill
+from boardproof import board_groups, checkpoint, copper_width_compare, drc_compare, edge_loops, kicad_cli, net_groups, raw_geometry, rule_files, spec_check, write_layer, zone_fill_pieces, zone_refill
 from boardproof import verify_board as gate
 from boardproof.copper_path_check import node_layer
 from boardproof.dangling_copper import net_of_uuids
@@ -506,8 +506,11 @@ def _report(plan: list[dict], zones: dict[str, dict], before: dict, after: dict)
     }
 
 
-def confirm_zone_outline_edits(pcb_path: str | Path, revision_token: str, *, fill: Any = None, drc: Any = None) -> dict:
-    """Apply a proposal onto a new revision, refill, reload and verify before it is moved into place."""
+def confirm_zone_outline_edits(pcb_path: str | Path, revision_token: str, width_paths: dict | None = None, *, fill: Any = None, drc: Any = None) -> dict:
+    """Apply a proposal onto a new revision, refill, reload and verify before it is moved into place. ``width_paths``:
+    ``copper_width_compare.revision_widths``."""
+    if problem := copper_width_compare.width_paths_problem(width_paths):
+        return {"status": "error", "reason": problem, "note": copper_width_compare.NOT_USED}
     fill = fill or gate.kicad_refill_in_place
     src = Path(pcb_path)
     if refused := rule_files.refusal(src, _ACTION):
@@ -528,4 +531,5 @@ def confirm_zone_outline_edits(pcb_path: str | Path, revision_token: str, *, fil
         built["output_pcb"] = str(out_dir / src.name)
         built["note"] = ("before is the source with a fresh kicad-cli fill, after is the revision; unconnected items are counted "
                          "per net. This is not a routing or done claim: only verify_board produces one.")
+        built |= copper_width_compare.revision_widths(src, revision_token, out_dir / src.name, width_paths, fill, max_bytes=_MAX_COPY_BYTES)
     return built

@@ -999,7 +999,7 @@ def test_no_seam_is_reachable_from_the_tools() -> None:
     from boardproof.toolsets import placement
 
     source = inspect.getsource(placement)
-    assert "def confirm_testpoint_placement(pcb_path: str, revision_token: str) -> dict:" in source
+    assert "def confirm_testpoint_placement(pcb_path: str, revision_token: str, width_paths: dict | None = None) -> dict:" in source
 
 
 @pytest.mark.parametrize(("side", "width", "status"), [("F", 1.0, "proposed"), ("B", 14.0, "nothing_to_do")])

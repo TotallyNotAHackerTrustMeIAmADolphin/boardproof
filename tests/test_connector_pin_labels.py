@@ -68,8 +68,8 @@ def _sch(nets: list[str] | None = None, names: list[str] | None = None, ref: str
     }
 
 
-def _plan(pcb: Path, sch: dict | None = None, refs: list[str] | None = None, clearance: float = 0.15) -> dict:
-    return cpl._plan(write_layer.load(pcb), sch or _sch(), refs or ["J9"], clearance, 1.0, 0.15)
+def _plan(pcb: Path, sch: dict | None = None, refs: list[str] | None = None, clearance: float = 0.15, path: Path | None = None) -> dict:
+    return cpl._plan(write_layer.load(pcb), sch or _sch(), refs or ["J9"], clearance, 1.0, 0.15, path)
 
 
 def _out(pcb: Path, name: str = "out") -> Path:
@@ -458,14 +458,17 @@ def test_a_place_nearer_to_a_foreign_pad_is_no_place(tmp_path):
 
 @pytest.mark.parametrize("item", [
     '(gr_text "${TITLE}" (at 158 95) (layer "F.SilkS") (uuid "%s") (effects (font (size 1 1) (thickness 0.15))))',
+    '(gr_text_box "${CURRENT_DATE}" (start 156 94) (end 160 96) (margins 0 0 0 0) (layer "F.SilkS") (uuid "%s")'
+    ' (effects (font (size 1 1) (thickness 0.15))) (border no) (stroke (width 0.1) (type solid)))',
     '(gr_text "K" (at 158 95) (layer "F.SilkS" knockout) (uuid "%s") (effects (font (size 1 1) (thickness 0.15))))',
     '(gr_text "K" (at 158 95) (layer "F.SilkS") (uuid "%s") (effects (font (face "Arial") (size 1 1) (thickness 0.15))))',
     '(zone (net 0) (net_name "") (layer "F.Mask") (uuid "%s") (hatch edge 0.5) (connect_pads (clearance 0)) (min_thickness 0.25)'
     ' (fill (thermal_gap 0.5) (thermal_bridge_width 0.5)) (polygon (pts (xy 157 94) (xy 159 94) (xy 159 96))))',
-], ids=["variable", "knockout", "truetype", "mask zone"])
+], ids=["variable", "text box", "knockout", "truetype", "mask zone"])
 def test_an_item_that_cannot_be_measured_blocks_its_side_by_name(tmp_path, item):
     pcb = _board(tmp_path, "b", [_header(), item % _uid("odd")])
-    plan = _plan(pcb)
+    # without the board's path KiCad plots nothing; the tools give it, and then only the text box and the zone have no measure
+    plan = _plan(pcb, path=pcb if "gr_text " not in item else None)
     assert plan["labels"] == [] and len(plan["not_labelled"]) == 4
     assert "not fully measured" in plan["not_labelled"][0]["reason"] and _uid("odd") in plan["not_labelled"][0]["reason"]
 
@@ -724,8 +727,8 @@ def test_the_self_check_fires_when_a_written_label_is_not_free(tmp_path, given, 
     given(_sch())
     real, calls = cpl._Space.fits, []
 
-    def blind(self, label, key, extra=(), uuid=""):
-        return real(self, label, key, extra, uuid) if calls else self.board.contains(label)
+    def blind(self, label, key, extra=(), uuid="", olds=True):
+        return real(self, label, key, extra, uuid, olds) if calls else self.board.contains(label)
 
     real_save = write_layer.save
     monkeypatch.setattr(cpl._Space, "fits", blind)
@@ -822,8 +825,9 @@ def test_the_tools_answer_through_the_server(tmp_path, given):
 
 
 def test_the_reason_names_one_unmeasured_item_and_counts_the_rest(tmp_path):
-    odd = '(gr_text "${TITLE}" (at 158 95) (layer "F.SilkS") (uuid "%s") (effects (font (size 1 1) (thickness 0.15))))'
-    plan = _plan(_board(tmp_path, "b", [_header(), *(odd % _uid(f"odd{i}") for i in range(4))]))
+    odd = '(gr_text "${DRC_ERROR x}" (at 158 95) (layer "F.SilkS") (uuid "%s") (effects (font (size 1 1) (thickness 0.15))))'
+    pcb = _board(tmp_path, "b", [_header(), *(odd % _uid(f"odd{i}") for i in range(4))])
+    plan = _plan(pcb, path=pcb)
     assert plan["not_labelled"][0]["reason"].endswith("; and 3 more)")
 
 

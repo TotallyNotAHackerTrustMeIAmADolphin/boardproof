@@ -191,7 +191,7 @@ def _text_outline(node: Any, ref: str) -> tuple[list, float, float]:
     if len(node.values) < 2:
         raise ValueError(f"({node.name} ...) has no text")
     text = str(node.values[1]).replace("${REFERENCE}", ref)
-    if "${" in text:
+    if "${" in text or "@{" in text:  # KiCad draws the value of an expression, which can be longer than its text
         raise ValueError(f"text {text!r} holds a variable this check does not expand")
     effects = node.find("effects")
     font = effects.find("font") if effects is not None else None

@@ -344,7 +344,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, dangling_copper as _dangling_copper, jog_straightening as _jog_straightening, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_reduction as _via_reduction, write_layer, zone_outline_edit as _zone_outline_edit
+from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, copper_width_compare, dangling_copper as _dangling_copper, jog_straightening as _jog_straightening, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_reduction as _via_reduction, write_layer, zone_outline_edit as _zone_outline_edit
 from boardproof.routers import kicad_routing_tools as krt_backend
 from boardproof.toolsets import verification
 
@@ -3879,9 +3879,9 @@ def build(mcp: MCPServer) -> list[str]:
         """Dry run: check outline edits of existing copper zones and list the planned outlines."""
         return _zone_outline_edit.propose_zone_outline_edits(pcb_path, edits, output_dir)
 
-    def confirm_zone_outline_edits(pcb_path: str, revision_token: str) -> dict:
+    def confirm_zone_outline_edits(pcb_path: str, revision_token: str, width_paths: dict | None = None) -> dict:
         """Apply a propose_zone_outline_edits proposal onto a new board revision."""
-        return _revision_checked(_zone_outline_edit.confirm_zone_outline_edits(pcb_path, revision_token), pcb_path)
+        return _revision_checked(_zone_outline_edit.confirm_zone_outline_edits(pcb_path, revision_token, width_paths), pcb_path)
 
     mcp.add_tool(
         propose_zone_outline_edits,
@@ -3904,7 +3904,7 @@ def build(mcp: MCPServer) -> list[str]:
             "of the edited nets with no via and no through-hole pad; count null when they could not be counted) and "
             "unconnected_changed (nets whose number of unconnected items changed). More unconnected items do not refuse the "
             "edit, they add a warning. unconnected_opened names the nets where an item opened although the number did not rise, or where that "
-            "cannot be compared. A board changed since the proposal is refused. The revision_token is single use. "
+            "cannot be compared. " + copper_width_compare.WIDTH_PATHS_SENTENCE + " A board changed since the proposal is refused. The revision_token is single use. "
             "This is not a routing or done claim: only a verify_board PASS on the new revision may be reported as routed "
             "or done. " + net_propagation.SENTENCE + " " + write_layer.LOCK_SENTENCE
         ),

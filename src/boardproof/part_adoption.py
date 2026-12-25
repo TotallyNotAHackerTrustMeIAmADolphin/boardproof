@@ -972,6 +972,14 @@ def _render_check(
         tail_span_mm = _tail_span_mm(write_layer.load(footprint_file))
         with_board, thickness = _scratch_board(project, footprint_file, f".adopt_{lcsc}_with.kicad_pcb", with_model=True)
         bare_board, _ = _scratch_board(project, footprint_file, f".adopt_{lcsc}_without.kicad_pcb", with_model=False)
+        from boardproof import model_paths  # here: model_paths reaches toolsets.library, which imports this module
+
+        models = evidence["model_paths"] = model_paths.check_board(with_board)
+        if not models["all_resolved"]:  # kicad-cli may leave the model out or draw another file's shape, and exit 0
+            entries = [e for kind in ("may_be_replaced", "unresolved", "not_checked") for e in models.get(kind, [])]
+            check["detail"] = "side view not rendered, KiCad may not find the model: " + (
+                "; ".join(f"{e['path']!r}: {e['reason']}" for e in entries) or str(models.get("reason")))
+            return check, evidence
         for board, png, side in ((with_board, front, "front"), (bare_board, baseline, "front")):
             result = render(board, png, side)
             if result.get("status") != "ok":

@@ -39,7 +39,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import board_groups, board_rules, changed_copper, checkpoint, courtyard_area, drc_compare, edge_loops, kicad_cli, net_groups, placement_anchor, raw_geometry, rule_files, write_layer
+from boardproof import board_groups, board_rules, changed_copper, checkpoint, copper_width_compare, courtyard_area, drc_compare, edge_loops, kicad_cli, net_groups, placement_anchor, raw_geometry, rule_files, write_layer
 from boardproof.alignment_offsets import _is_test_point
 from boardproof.copper_path_check import node_layer, node_num, node_xy
 from boardproof.dangling_copper import net_of_uuids
@@ -842,9 +842,12 @@ def _verify(tmp: Path, state: dict) -> dict:
             "unconnected_after": {n: c[1] for n, c in sorted(counts.items()) if c[1]}}
 
 
-def confirm_testpoint_placement(pcb_path: str | Path, revision_token: str, *, fill: Any = None, drc: Any = None) -> dict:
-    """Apply a proposal onto a new revision, refill, reload and verify before it is moved into place."""
+def confirm_testpoint_placement(pcb_path: str | Path, revision_token: str, width_paths: dict | None = None, *, fill: Any = None, drc: Any = None) -> dict:
+    """Apply a proposal onto a new revision, refill, reload and verify before it is moved into place. ``width_paths``:
+    ``copper_width_compare.revision_widths``."""
     src = Path(pcb_path)
+    if problem := copper_width_compare.width_paths_problem(width_paths):
+        return _error(problem, note=copper_width_compare.NOT_USED)
     if refused := rule_files.refusal(src, "placing test points"):
         return refused
     entry, refused = _PENDING.claim(revision_token, src, drift_reason=_DRIFT)
@@ -860,4 +863,6 @@ def confirm_testpoint_placement(pcb_path: str | Path, revision_token: str, *, fi
         _PENDING.spend(revision_token)
         built["output_pcb"] = str(out_dir / src.name)
         built["note"] = "This is not a routing or done claim: only verify_board produces one."
+        built |= copper_width_compare.revision_widths(src, revision_token, out_dir / src.name, width_paths, fill or kicad_cli.refill_and_save,
+                                                      max_bytes=_MAX_COPY_BYTES)
     return built

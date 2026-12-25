@@ -186,7 +186,8 @@ class ProvenResolver:
             raise Unproven(f"the path variable {name} differs between the environment and KiCad's settings")
         if environment or configured:
             return str(environment or configured)
-        stock = {f"KICAD{self.major}_FOOTPRINT_DIR": "footprints", f"KICAD{self.major}_TEMPLATE_DIR": "template"}.get(name)
+        stock = {f"KICAD{self.major}_FOOTPRINT_DIR": "footprints", f"KICAD{self.major}_TEMPLATE_DIR": "template",
+                 f"KICAD{self.major}_3DMODEL_DIR": "3dmodels"}.get(name)
         if stock is None:
             raise Unproven(f"the path variable {name} is not set")
         cli = kicad_cli.find_kicad_cli().absolute()

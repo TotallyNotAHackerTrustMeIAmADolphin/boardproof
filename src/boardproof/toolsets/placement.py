@@ -21,7 +21,7 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import _self_check, connector_pin_labels, footprint_flip, output_detail, placement_anchor, raw_geometry, reference_text_placement, rule_files, spec_check, write_layer
+from boardproof import _self_check, connector_pin_labels, copper_width_compare, footprint_flip, output_detail, placement_anchor, raw_geometry, reference_text_placement, rule_files, spec_check, write_layer
 from boardproof.testpoint_placement import CHECK_SENTENCE as TESTPOINT_CHECK_SENTENCE
 from boardproof.group_edit import CREATE_GROUP_SENTENCE, MOVE_GROUP_SENTENCE
 from boardproof.group_lock import GROUP_LOCK_SENTENCE
@@ -1780,10 +1780,10 @@ def build(mcp: MCPServer) -> list[str]:
 
         return testpoint_placement.propose_testpoint_placement(pcb_path, testpoints, nets, output_dir)
 
-    def confirm_testpoint_placement(pcb_path: str, revision_token: str) -> dict:
+    def confirm_testpoint_placement(pcb_path: str, revision_token: str, width_paths: dict | None = None) -> dict:
         from boardproof import testpoint_placement
 
-        return _named_revision(testpoint_placement.confirm_testpoint_placement(pcb_path, revision_token), pcb_path)
+        return _named_revision(testpoint_placement.confirm_testpoint_placement(pcb_path, revision_token, width_paths), pcb_path)
 
     def propose_create_group(pcb_path: str, name: str, members: list[str], output_dir: str | None = None) -> dict:
         from boardproof import group_edit
@@ -2628,7 +2628,9 @@ def build(mcp: MCPServer) -> list[str]:
             "that KiCad's silk_overlap, silk_over_copper and silk_edge_clearance findings on it go away. Leave refs out for every "
             "visible footprint text such a finding names; give refs to look at only those footprints' Reference texts and move the "
             "ones closer than clearance_mm (default 0.15) to a mask opening, other silk or the board edge. Fields go to the nearest "
-            "free slot around their footprint; free text (a pin label, a polarity mark) is nudged by at most 0.5 mm. Only the position "
+            "free slot around their footprint; free text (a pin label, a polarity mark) is nudged by at most 0.5 mm. A board text whose "
+            "length can differ elsewhere (a date, a path, a TrueType face not proven installed here, on Windows every one) keeps its line across the board free of moves, "
+            "and a text in that line is in not_placed with that board text named; one that may have any size does so for its whole layer. Only the position "
             "changes: never the size, angle, layer or visibility, never a footprint, board-level text or copper. Runs KiCad's DRC "
             "on a scratch copy before and after (about 5 to 20 s a run) and gives up any position it objects to. Returns moved (old "
             "and new footprint-local (at x y); over_courtyard_of names a part the text now lies over), already_clear, not_placed with the reason (such a text stays where it is), "
@@ -2675,7 +2677,7 @@ def build(mcp: MCPServer) -> list[str]:
         description=(
             "Apply a propose_testpoint_placement proposal: writes a NEW board revision (output_pcb) with the test points moved and their vias and "
             "tracks added; the original is untouched. " + TESTPOINT_CHECK_SENTENCE + " The answer lists placed, without_room, the change of each zone's "
-            "fill area and the unconnected items left per net. The revision_token is single use and is refused if the board changed since the "
+            "fill area and the unconnected items left per net. " + copper_width_compare.WIDTH_PATHS_SENTENCE + " The revision_token is single use and is refused if the board changed since the "
             "proposal. Only a verify_board PASS is a verdict on a board. " + rule_files.SENTENCE + " " + write_layer.LOCK_SENTENCE
         ),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
@@ -2777,7 +2779,10 @@ def build(mcp: MCPServer) -> list[str]:
             "symbol link no footprint has any more. The last kind stays, listed, when a connector was refused or while it still "
             "stands right at the pads of a footprint outside this run (may_belong_to); a connector that got a new link and was "
             "moved away from its old labels can lose them in a run for others and needs its own run for new ones. A locked or grouped label is never "
-            "changed, but listed when it is wrong. While silk on a side cannot be measured, nothing is placed or moved there and "
+            "changed, but listed when it is wrong. A board text with a variable, a TrueType face, a knockout or a box counts as KiCad "
+            "plots it; when its length can differ elsewhere (a date, a path, a TrueType face not proven installed here, on Windows every one), nothing is placed in its line "
+            "across the board, a label there stays, unchecked, with the text named, and so does one whose pin would have room but for such a line or the other labels. "
+            "While other silk on a side cannot be measured, or a text that may have any size, nothing is placed or moved there and "
             "labels stay unchecked; only one that no pin uses any more or whose link is gone is still removed, and the labels of a "
             "connector that was turned to the other side go with it. No other text is touched. Positions are page coordinates in mm. "
             "Writes nothing; returns a revision_token for confirm_connector_pin_labels when something would change."

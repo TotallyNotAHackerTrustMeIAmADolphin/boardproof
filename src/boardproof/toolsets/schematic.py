@@ -5580,6 +5580,16 @@ def build(mcp: MCPServer) -> list[str]:
         Pin-on-pin count (issue 265): pin_on_pin {severity warning, count} per sheet and in totals, listed by find_overlaps with
         kinds ["pin_on_pin"]; a count above 0 makes no_findings false.
 
+        3D model paths (issue 648, whatever checks asks for, when a .kicad_pcb lies beside the root sheet under its name; without one there
+        is no model_paths): model_paths lists the (model ..) paths of the board that KiCad does not find, each path in one list with its
+        reason and footprints: may_be_replaced (a .wrl path for which kicad-cli may draw a STEP file of the same name: files, which says when
+        it is not known which one, state is unresolved or not_checked), unresolved (no file, the model is left out) and not_checked (it
+        cannot be told, for example a path variable nobody defines). replacement_search_gaps names what KiCad also searches for such STEP
+        files and this check did not (a folder it cannot tell, a linked folder): there may be more of them. all_resolved false comes with a warning: a 3D
+        picture of the board is not reliable, and kicad-cli pcb render does not say so. A 2D plot is not affected. Lists are cut to 20
+        without detail (never in a status incomplete answer). totals.model_paths_unresolved, model_paths_not_checked and model_paths_may_be_replaced count the paths; any above 0, or a board that cannot
+        be read, makes no_findings false and changes neither status, ok nor covered. Only the path is checked, not the content of the file.
+
         Refusals: file_not_found, root_not_found, parent_not_in_tree, invalid_spec (checks), and a root sheet
         that cannot be loaded at all (sheet_tree_incomplete). check_connectivity and sch_run_erc stay for a
         single sheet or file; sch_run_erc runs ERC on one file of the project.
