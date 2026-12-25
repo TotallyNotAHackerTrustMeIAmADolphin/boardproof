@@ -1,0 +1,4 @@
+tests/test_write_guard_tools.py
+tests/test_drc_before_after.py
+tests/test_kicad_lock.py
+tests/test_find_overlaps_label_on_pin.py

@@ -1,0 +1,4 @@
+tests/test_testpoint_placement.py
+tests/test_import_net_rename.py
+tests/test_copilot_toolset.py
+tests/test_krt_adapter_wiring.py

@@ -1,0 +1,8 @@
+tests/test_shared_footprints.py
+tests/test_gate_field.py
+tests/test_verify_board_component_classes.py
+tests/test_zone_refill_fill_form.py
+tests/test_board_rules_netclass_oracle.py
+tests/test_find_overlaps_turned.py
+tests/test_project_config.py
+tests/test_finder_output_cap.py

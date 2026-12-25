@@ -1,0 +1,16 @@
+tests/test_add_dry_run.py
+tests/test_assembly_variants.py
+tests/test_courtyard_hull_review.py
+tests/test_footprint_flip.py
+tests/test_import_zone_refill.py
+tests/test_move_nets_to_pins.py
+tests/test_pad_stitching_vias.py
+tests/test_placement_anchor_guards.py
+tests/test_rename.py
+tests/test_router_wrapper_hardening.py
+tests/test_schematic_import.py
+tests/test_set_title_block.py
+tests/test_sheet_orient.py
+tests/test_symbol_flag_parity.py
+tests/test_v10_board_checks.py
+tests/test_datasheet.py

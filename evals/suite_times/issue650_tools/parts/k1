@@ -1,0 +1,15 @@
+tests/test_add_labels_stub.py
+tests/test_assembly_variants_board.py
+tests/test_courtyard_rewrite.py
+tests/test_footprint_library_update.py
+tests/test_krt_decoupling_placement.py
+tests/test_move_region.py
+tests/test_pair_clearance_rules.py
+tests/test_project_root_sheet_instances.py
+tests/test_rename_project.py
+tests/test_routing_toolset_surfaces_router_facts.py
+tests/test_set_paper.py
+tests/test_sheet_align.py
+tests/test_sheet_pins.py
+tests/test_sync_sheet_pins.py
+tests/test_via_reduction.py

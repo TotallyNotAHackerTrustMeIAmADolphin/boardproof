@@ -1,0 +1,14 @@
+tests/test_add_text.py
+tests/test_board_outline.py
+tests/test_derive_symbols.py
+tests/test_import_pin_data.py
+tests/test_label_stubs_fix.py
+tests/test_orphan_footprints.py
+tests/test_pcb_editing.py
+tests/test_refresh_lib_symbols.py
+tests/test_replicate_group.py
+tests/test_rung2_batch.py
+tests/test_set_text.py
+tests/test_sheet_editing.py
+tests/test_silk_minimums.py
+tests/test_track_edit.py

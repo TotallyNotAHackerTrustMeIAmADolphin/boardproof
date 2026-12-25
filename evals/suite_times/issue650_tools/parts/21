@@ -1,0 +1,15 @@
+tests/test_pad_shape_readers.py
+tests/test_bom_guard_unit_takeover.py
+tests/test_utf8_mode.py
+tests/test_replicate_group.py
+tests/test_sheet_authoring.py
+tests/test_check_project.py
+tests/test_courtyard_rewrite.py
+tests/test_track_edit.py
+tests/test_object_keys.py
+tests/test_rule_files.py
+tests/test_bracket_stacks_netlist.py
+tests/test_board_outline.py
+tests/test_net_groups_random.py
+tests/test_track_jogs.py
+tests/test_neck_pad_box_arc_ticket438.py

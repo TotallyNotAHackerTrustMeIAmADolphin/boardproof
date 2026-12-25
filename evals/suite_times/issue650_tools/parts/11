@@ -1,0 +1,5 @@
+tests/test_pad_stitching_vias.py
+tests/test_stitching_vias.py
+tests/test_track_merge.py
+tests/test_board_rules.py
+tests/test_usage_log.py

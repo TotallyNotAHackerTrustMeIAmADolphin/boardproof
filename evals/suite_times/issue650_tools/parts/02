@@ -1,0 +1,4 @@
+tests/test_verify_board_parity_findings.py
+tests/test_check_symbol_fields.py
+tests/test_board_layout.py
+tests/test_docs_layout.py

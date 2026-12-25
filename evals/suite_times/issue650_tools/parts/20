@@ -1,0 +1,13 @@
+tests/test_output_gate_wording.py
+tests/test_rename_project.py
+tests/test_sheet_editing.py
+tests/test_set_symbol_flags.py
+tests/test_set_title_block.py
+tests/test_jog_straightening.py
+tests/test_bundle_pitch.py
+tests/test_verify_board_net_names.py
+tests/test_track_widening.py
+tests/test_supervisor.py
+tests/test_text_edit.py
+tests/test_footprint_gen.py
+tests/test_erc_sheets.py

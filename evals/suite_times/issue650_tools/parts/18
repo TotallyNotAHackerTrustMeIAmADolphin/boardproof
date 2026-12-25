@@ -1,0 +1,10 @@
+tests/test_sheet_style.py
+tests/test_refresh_lib_symbols.py
+tests/test_set_properties.py
+tests/test_sheet_symbols.py
+tests/test_pre_order_check.py
+tests/test_clearance_coverage.py
+tests/test_raw_geometry.py
+tests/test_orphan_footprints_review.py
+tests/test_check_connectivity_hidden_power.py
+tests/test_autonomy_run_policy.py

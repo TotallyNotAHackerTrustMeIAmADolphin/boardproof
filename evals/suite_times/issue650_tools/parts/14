@@ -1,0 +1,7 @@
+tests/test_isolation.py
+tests/test_write_layer.py
+tests/test_dangling_copper.py
+tests/test_run_tests.py
+tests/test_bom_lcsc_names.py
+tests/test_dru_reading.py
+tests/test_all_track_errors.py

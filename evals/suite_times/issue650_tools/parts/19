@@ -1,0 +1,12 @@
+tests/test_verify_board.py
+tests/test_part_adoption.py
+tests/test_output_detail_issue_608.py
+tests/test_reference_text_placement.py
+tests/test_no_connects.py
+tests/test_dangling_via_move.py
+tests/test_assembly_variants.py
+tests/test_sheet_orient.py
+tests/test_checkpoint.py
+tests/test_export_stale_fill.py
+tests/test_verify_board_zone_layer_rules.py
+tests/test_private_property.py

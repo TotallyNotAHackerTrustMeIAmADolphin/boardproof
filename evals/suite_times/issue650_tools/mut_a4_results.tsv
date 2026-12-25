@@ -1,0 +1,4 @@
+a4	passed	tests/test_rule_files.py::test_what_both_runs_show_is_not_marked_stored_only
+a4	failed	tests/test_rule_files.py::test_an_error_only_the_stored_fill_has_fails_the_board
+a4	passed	tests/test_open_links.py::test_a_graded_link_of_the_stored_fill_only_does_not_count
+a4	failed	tests/test_verify_board_parity_findings.py::test_an_error_of_the_stored_fill_is_not_blamed_on_the_name

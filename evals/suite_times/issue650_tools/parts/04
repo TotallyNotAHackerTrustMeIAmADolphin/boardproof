@@ -1,0 +1,4 @@
+tests/test_verify_board_muted_checks.py
+tests/test_verify_board_project_form.py
+tests/test_v10_board_checks.py
+tests/test_spec_check.py

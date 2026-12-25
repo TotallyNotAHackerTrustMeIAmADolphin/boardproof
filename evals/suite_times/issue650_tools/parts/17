@@ -1,0 +1,9 @@
+tests/test_replace_stacked_pins.py
+tests/test_sheet_tree_readers.py
+tests/test_sync_sheet_pins.py
+tests/test_move_region.py
+tests/test_check_connectivity_raw.py
+tests/test_set_paper.py
+tests/test_custom_pad_box.py
+tests/test_import_zone_refill.py
+tests/test_drc_compare.py
