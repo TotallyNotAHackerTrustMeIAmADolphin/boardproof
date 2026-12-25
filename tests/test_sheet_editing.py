@@ -165,6 +165,21 @@ def test_set_property_positions_corrupted_write_is_refused(sheet, monkeypatch):
     _corrupted_write_is_refused(sheet, monkeypatch, "set_property_positions", ([{"references": ["C1"], "properties": {"Value": {"angle": 90}}}],))
 
 
+def test_the_staged_check_fires_when_the_mutation_touches_more_than_it_selected(sheet, monkeypatch):
+    real = sheet_editing._remove
+
+    def greedy(parent, doomed):
+        extra = [c for c in parent.children if not c.is_atom and c.name == "wire"][:1]
+        real(parent, [*doomed, *extra])
+
+    monkeypatch.setattr(sheet_editing, "_remove", greedy)
+    before = _bytes(sheet)
+    result = sheet_editing.delete("junction", str(sheet), [{"region": [100, 75, 125, 85]}], None, remove_dangling=False,
+                                  allow_connectivity_change=True, dry_run=False)
+    assert result["ok"] is False and result["code"] == "write_not_verified" and "not selected" in result["reason"], result
+    assert _bytes(sheet) == before
+
+
 def test_get_symbol_pins_is_registered_read_only():
     mcp = MCPServer("test")
     schematic_toolset.build(mcp)

@@ -289,6 +289,32 @@ def test_the_reference_netlist_check_fires_when_only_the_property_is_renamed(roo
     assert F.snapshot(root) == before
 
 
+def test_the_component_check_fires_when_the_rename_also_changes_a_value(root, tools, monkeypatch):
+    """Mutant: no component comparison. The selected symbol's Value changes with its reference: the staged check and
+    the pins of every net stay equal, only the component table differs."""
+    real = write_layer.set_string
+    box: dict = {}
+    original = sheet_rename._session
+
+    def spy(tree):
+        box["session"] = original(tree)
+        return box["session"]
+
+    def also_the_value(node, index, value):
+        real(node, index, value)
+        if value == "R7" and getattr(node, "name", "") == "property":
+            symbol = next(c for c in box["session"].news[root.resolve()].children
+                          if not c.is_atom and c.name == "symbol" and sheet_editing._ref(c) == "R7")
+            real(sheet_editing._property(symbol, "Value"), 1, "99k")
+
+    monkeypatch.setattr(sheet_rename, "_session", spy)
+    monkeypatch.setattr(write_layer, "set_string", also_the_value)
+    before = F.snapshot(root)
+    result = tools["rename_ref"](str(root), [{"old": "R1", "new": "R7"}])
+    assert result["ok"] is False and result["code"] == "write_not_verified" and "components" in result["reason"], result
+    assert F.snapshot(root) == before
+
+
 def test_a_reference_corrupted_write_is_refused(root, tools, monkeypatch):
     real = write_layer.load
     before = F.snapshot(root)

@@ -133,6 +133,17 @@ def test_kicad_not_loading_the_written_file_fails_the_self_check(board: Path, tm
     assert not (tmp_path / "rev").exists()
 
 
+def test_wrong_value_on_disk_fails_the_reload_comparison(board: Path, tmp_path: Path, monkeypatch) -> None:
+    real = dru.with_pairs
+    monkeypatch.setattr(dru, "with_pairs", lambda text, pairs: real(text, {k: v / 2 for k, v in pairs.items()}))
+    before = digest(board.parent)
+    proposal = board_rules.propose_board_rules(board, pair_clearances=PAIR, output_dir=tmp_path / "rev")
+    result = board_rules.confirm_board_rules(board, proposal["revision_token"], parity="required", drc=probe_drc)
+    assert result["ok"] is False and result["code"] == "write_not_verified", result
+    assert result["mismatches"]["items"][0]["item"] == "pair Mains / Sense"
+    assert not (tmp_path / "rev").exists() and digest(board.parent) == before
+
+
 def test_changed_hand_written_text_fails_the_reload_comparison(board: Path, tmp_path: Path, monkeypatch) -> None:
     put_rules(board, HAND)
     real = dru.with_pairs

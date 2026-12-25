@@ -60,3 +60,12 @@ def test_self_check_fires_when_a_removed_segment_survives(board: Path, monkeypat
     monkeypatch.setattr(te, "_apply", lambda root, plan: None)  # nothing is removed
     result = te.confirm_track_edit(board, proposal["revision_token"])
     assert result["code"] == "write_not_verified", result
+
+
+def test_self_check_fires_when_a_trailing_removed_segment_survives(board: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _add(board, _seg(21, (30, 30), (31, 30)))  # the last top-level node: a dropped count check alone would miss it
+    window = {"net": NET, "layer": "F.Cu", "x_min": 29, "y_min": 29, "x_max": 32, "y_max": 31, "expected": 1}
+    proposal = te.propose_track_window_clear(board, [window])
+    monkeypatch.setattr(te, "_apply", lambda root, plan: None)
+    result = te.confirm_track_edit(board, proposal["revision_token"])
+    assert result["code"] == "write_not_verified", result

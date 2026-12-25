@@ -157,6 +157,21 @@ def test_the_move_self_check_fires(board: Path, tmp_path: Path, monkeypatch, cha
     _confirm_refused(group_edit.confirm_move_group, board, _propose_move(board, tmp_path), tmp_path)
 
 
+def test_a_pad_that_does_not_follow_is_caught_by_the_pad_check_alone(board: Path, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(group_edit, "_TOL", 1e9)  # silence the (at) comparison: only the pads can complain
+
+    def shove_pad(root):
+        pad = next(c for c in _fp(root, "R1").children if not c.is_atom and c.name == "pad")
+        write_layer.set_number(pad.find("at"), 0, 55.0)
+
+    _after_write(monkeypatch, shove_pad)
+    monkeypatch.setattr(group_edit, "_TOL", 2e-6)
+    # _without_at keeps the pad change visible too, so make the stripped check blind to it
+    monkeypatch.setattr(group_edit, "_without_at", lambda node: "same")
+    result = _confirm_refused(group_edit.confirm_move_group, board, _propose_move(board, tmp_path), tmp_path)
+    assert "pad positions" in str(result)
+
+
 # --- create_group ---------------------------------------------------------------------------------
 
 

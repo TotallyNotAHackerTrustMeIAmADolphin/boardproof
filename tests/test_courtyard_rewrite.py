@@ -96,6 +96,56 @@ def test_a_changed_node_outside_the_courtyards_is_caught(tmp_path: Path, monkeyp
     _confirm_refused(board, tmp_path)
 
 
+def _on_board(root) -> bool:
+    return root.name == "footprint" and root.get_string(0).startswith("project_parts:")
+
+
+def test_a_library_courtyard_written_too_small_is_caught_by_the_library_check_alone(tmp_path: Path, monkeypatch) -> None:
+    board = make_project(tmp_path)
+    real = fc.fix
+
+    def small(root, margin=0.25):
+        box = real(root, margin)
+        fc.apply_box(root, [box[0] + 1, box[1], box[2] - 1, box[3]])  # the copies still get the right box
+        return box
+
+    monkeypatch.setattr(fc, "fix", small)
+    _confirm_refused(board, tmp_path)
+
+
+def test_a_copy_courtyard_written_too_small_is_caught_by_the_copy_check_alone(tmp_path: Path, monkeypatch) -> None:
+    board = make_project(tmp_path)
+    real = fc.apply_box
+    monkeypatch.setattr(fc, "apply_box", lambda root, box: real(root, [box[0] + 1, box[1], box[2] - 1, box[3]] if _on_board(root) else box))
+    _confirm_refused(board, tmp_path)
+
+
+def test_a_top_level_node_changed_is_caught_by_the_node_comparison_alone(tmp_path: Path, monkeypatch) -> None:
+    board = make_project(tmp_path)
+    real = write_layer.save
+
+    def changing(root, path, *a, **k):
+        if str(path).endswith(".kicad_pcb"):
+            root.find("version").children[0] = write_layer.number(1)  # same node count, same footprints
+        return real(root, path, *a, **k)
+
+    monkeypatch.setattr(write_layer, "save", changing)
+    _confirm_refused(board, tmp_path)
+
+
+def test_a_dropped_last_node_is_caught_by_the_node_count_alone(tmp_path: Path, monkeypatch) -> None:
+    board = make_project(tmp_path)
+    real = write_layer.save
+
+    def dropping(root, path, *a, **k):
+        if str(path).endswith(".kicad_pcb"):
+            root.children[:] = root.children[:-1]  # every remaining index still lines up
+        return real(root, path, *a, **k)
+
+    monkeypatch.setattr(write_layer, "save", dropping)
+    _confirm_refused(board, tmp_path)
+
+
 def test_a_library_node_changed_outside_the_courtyard_is_caught_by_the_stripped_check_alone(tmp_path: Path, monkeypatch) -> None:
     board = make_project(tmp_path)
     real = fc.fix
