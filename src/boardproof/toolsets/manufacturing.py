@@ -1020,7 +1020,9 @@ def _fab_rule_tools(mcp: MCPServer) -> None:
             "rules in ONE managed block of the board's .kicad_dru, right after its (version N) line, each rule with "
             "a comment naming the profile field, source page and fetch date. Hand-written rules are kept byte for "
             "byte and, coming later, win for the items they match. " + _FAB_LIMITS + " Writes nothing; returns a "
-            "revision_token for confirm_fab_rules. " + rule_files.SENTENCE
+            "revision_token for confirm_fab_rules. " + rule_files.SENTENCE + " Incomplete, with the reason and no "
+            "token, when the .kicad_pro states a value KiCad is not shown to apply as written: what the board already "
+            "demands is then not known."
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )

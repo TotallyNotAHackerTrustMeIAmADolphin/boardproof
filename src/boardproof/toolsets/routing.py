@@ -2217,7 +2217,10 @@ def _propose_with_kicad_routing_tools(
             install_hints=availability.get("install_hints", []),
         )
 
-    floor_report = krt_backend.board_floor_overrides(path)
+    try:
+        floor_report = krt_backend.board_floor_overrides(path)
+    except krt_backend.KicadRoutingToolsError as exc:
+        return _incomplete(str(exc))
     floors = floor_report["floors"]
     clearance_mm = floors.get("clearance")
     attempts: list[dict] = []

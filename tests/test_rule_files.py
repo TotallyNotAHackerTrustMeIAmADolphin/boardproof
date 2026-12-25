@@ -499,7 +499,9 @@ def _project_files() -> list[Path]:
     roots = [Path(__file__).parents[1] / "tests", Path(__file__).parents[1] / "evals"]
     if os.environ.get("KICAD_DEMOS_DIR"):
         roots.append(Path(os.environ["KICAD_DEMOS_DIR"]))
-    return sorted(p for root in roots for p in root.rglob("*.kicad_pro"))
+    faulty = roots[0] / "fixtures" / "issue643_cases" / "C07" / "C07.kicad_pro"  # a class clearance that is a text, on purpose
+    assert faulty.is_file()
+    return sorted(p for root in roots for p in root.rglob("*.kicad_pro") if p != faulty)
 
 
 def test_no_project_file_of_the_demos_fixtures_or_evals_is_refused() -> None:

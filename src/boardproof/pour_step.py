@@ -1377,9 +1377,12 @@ def _run(
     with tempfile.TemporaryDirectory() as scratch_str:
         scratch = Path(scratch_str)
         try:
+            floors = krt.board_floor_overrides(src)["floors"]
+        except krt.KicadRoutingToolsError as exc:
+            return _result("incomplete", f"the plane script was not run: {exc}")
+        try:
             work_pcb = _scratch_copy(src, scratch / "work")
             cand_pcb = _scratch_copy(src, scratch / "candidate")
-            floors = krt.board_floor_overrides(src)["floors"]
             overrides = (
                 krt.write_fab_overrides(floors, scratch / "board_floor_overrides.txt") if floors else None
             )

@@ -20,7 +20,8 @@ Three real sources, all of which KiCad itself consults:
 
 Parsing note (ticket asked us to check before writing a parser): we write
 no parser. ``.kicad_pro`` is JSON and is loaded via
-``kicad_tools.core.project_file.load_project``; ``.kicad_dru`` is loaded via
+``boardproof.rule_files.load_applied``, which refuses a value KiCad does not apply
+as written (issue 652); ``.kicad_dru`` is loaded via
 ``kicad_tools.core.sexp_file.load_design_rules``, which returns a real
 ``SExp`` tree. Everything below is tree traversal, never text matching.
 
@@ -200,24 +201,22 @@ def find_rule_files(pcb_path: str | Path) -> tuple[Path | None, Path | None]:
     return (pro if pro.is_file() else None, dru if dru.is_file() else None)
 
 
-def read_project_rules(project_path: str | Path) -> tuple[dict[str, Any], list[dict], dict[str, Any]]:
+def read_project_rules(project_path: str | Path) -> tuple[dict[str, Any], list[dict], Any]:
     """Read ``design_settings.rules`` and ``net_settings.classes`` from a `.kicad_pro`.
 
-    Returns ``(raw_rules, netclasses, raw_defaults)``. Missing sections come
-    back empty — never fabricated (see the module docstring).
+    Returns ``(raw_rules, netclasses, raw_defaults)``; missing rules or defaults come back
+    empty, never fabricated. Raises ``BoardRulesError`` with the reason of
+    ``rule_files.load_applied`` for a file that is unreadable, states no net classes or
+    holds a value KiCad is not shown to apply as written (issue 652). ``raw_defaults`` is
+    passed on as it stands: KiCad's values for new items, which no rule here is read from.
     """
-    from kicad_tools.core.project_file import load_project
+    from boardproof import rule_files  # lazy: this package is imported without the write layer
 
-    data = load_project(Path(project_path))
-    if not isinstance(data, dict):
-        raise BoardRulesError(f"{project_path} did not parse to a JSON object")
-    design_settings = (data.get("board") or {}).get("design_settings") or {}
-    raw_rules = design_settings.get("rules") or {}
-    raw_defaults = design_settings.get("defaults") or {}
-    netclasses = (data.get("net_settings") or {}).get("classes") or []
-    if not isinstance(netclasses, list):
-        netclasses = []
-    return dict(raw_rules), [nc for nc in netclasses if isinstance(nc, dict)], dict(raw_defaults)
+    data, why = rule_files.load_applied(Path(project_path))
+    if data is None:
+        raise BoardRulesError(why)
+    design_settings = data.get("board", {}).get("design_settings", {})
+    return dict(design_settings.get("rules", {})), data["net_settings"]["classes"], design_settings.get("defaults") or {}
 
 
 # KiCad 10.0.7 PCB_LAYER_ID enum names (the names drc_rule_parser.cpp parseLayer matches against).
@@ -426,7 +425,9 @@ def read_board_design_rules(pcb_path: str | Path) -> dict:
     Returns a dict with ``status`` ``complete``/``partial``/``incomplete``:
     ``partial`` when the board exists but declares no rule sources at all
     (no ``.kicad_pro``, no ``.kicad_dru``), so a caller can never mistake
-    "nothing was configured" for "checked and fine".
+    "nothing was configured" for "checked and fine". ``incomplete``, with the reason and
+    without any rule, when ``read_project_rules`` refuses the ``.kicad_pro``: which rules KiCad
+    applies is then not known, and the custom rules alone are not the board's rules.
     """
     board = Path(pcb_path)
     if not board.is_file():
@@ -443,7 +444,8 @@ def read_board_design_rules(pcb_path: str | Path) -> dict:
         try:
             project_rules, netclasses, defaults = read_project_rules(project_path)
         except Exception as exc:  # noqa: BLE001 - evidence-gated: report, don't raise
-            warnings.append(f"could not read {project_path.name}: {exc}")
+            return {"status": "incomplete", "reason": str(exc), "pcb_path": str(board), "project_file": str(project_path),
+                    "custom_rules_file": str(dru_path) if dru_path else None, "warnings": [str(exc)]}
     if dru_path is not None:
         try:
             custom_rules = read_custom_rules(dru_path)

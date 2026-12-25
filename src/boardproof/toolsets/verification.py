@@ -315,7 +315,10 @@ def _silk_edge(path: Path) -> dict:
 
 def _at_silk_clearance(path: Path, check: Any, listed: str) -> dict:
     try:
-        raw = (read_board_design_rules(path) or {}).get("project_rules_raw") or {}
+        board = read_board_design_rules(path)
+        if board["status"] == "incomplete":
+            raise ValueError(board["reason"])
+        raw = board.get("project_rules_raw") or {}
         value = raw.get("min_silk_clearance")
         clearance = 0.0 if value is None else float(value)
     except Exception as exc:  # noqa: BLE001 - an unknown limit means no result, never clear
@@ -384,13 +387,16 @@ def _resolve_rules(
     """Resolve the rule values a geometry check should run with, with sources.
 
     Returns either ``{"error": ...}`` (unknown manufacturer / unsupported
-    configuration -- evidence-gated, never a silent fallback) or a dict with
+    configuration / board rules that are not known -- evidence-gated, never a silent fallback) or a dict with
     ``rules``, ``rules_applied``, ``board_design_rules`` and
     ``manufacturer_profile``.
     """
     board: dict = {}
     if use_board_rules:
         board = read_board_design_rules(pcb_path)
+        if board["status"] == "incomplete":
+            return {"error": f"the board's own rules are not known: {board['reason']}. use_board_rules=false checks "
+                             "against the given, fab and built-in values instead"}
 
     fab_floor = None
     profile_info = None
@@ -672,7 +678,9 @@ def build(mcp: MCPServer) -> list[str]:
         still count every finding, rule-dependent ones included.
 
         Set `use_board_rules=False` to check against fab/built-in values
-        only, ignoring what the design declares.
+        only, ignoring what the design declares. Without it the check is
+        `incomplete`, with the reason, when the `.kicad_pro` cannot be read or
+        states a value KiCad is not shown to apply as written.
 
         `config_id` picks the fab's rule set by name, as in
         `get_manufacturer_design_rules` (required for eurocircuits; without
@@ -1109,7 +1117,10 @@ def build(mcp: MCPServer) -> list[str]:
         across the three sources, matching KiCad's own behaviour; `0.0` or
         absent means unspecified, never "no limit". A board with no
         `.kicad_pro` and no `.kicad_dru` reports `partial`, so "nothing was
-        configured" can never be misread as "checked and fine".
+        configured" can never be misread as "checked and fine". A board whose
+        `.kicad_pro` cannot be read, has no net classes or states a value KiCad
+        is not shown to apply as written is `incomplete`: the reason names the
+        value, and no rule is listed.
         """
         if not pcb_paths:
             return _incomplete("no pcb_paths given")
@@ -1169,7 +1180,10 @@ def build(mcp: MCPServer) -> list[str]:
         figure silk to pad), `board_rule_ambiguous` (all three likewise) and `not_published_by_fab` (the fab
         publishes no such number) are distinct verdicts, and any unverified
         rule downgrades the board's overall result to `partial` with
-        `meets_fab_floor: null` rather than claiming a pass.
+        `meets_fab_floor: null` rather than claiming a pass. A board whose
+        `.kicad_pro` cannot be read, has no net classes or states a value KiCad
+        is not shown to apply as written is `incomplete` with the reason, and no
+        rule of it is compared.
 
         Meeting the fab floor compares rules only and says nothing about the
         board's copper: only a `verify_board` PASS may be reported as routed

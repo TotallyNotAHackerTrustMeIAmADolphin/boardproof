@@ -113,32 +113,35 @@ def _pack_pairs(path: Path, board: Any, ordered: list[str], floor: float) -> lis
     """Per neighbouring pair of ``ordered``: the clearance to pack at (the largest net-class
     clearance of their pad nets, the board minimum and unconditioned custom clearance rules, the
     caller's ``floor``), its source, and whether a conditioned or layer custom rule may change it
-    (``checked`` false, ``may_be_overridden_by``). Unreadable rules: every pair at the floor, not checked."""
+    (``checked`` false, ``may_be_overridden_by``). A project that is absent or not applied as written, or an unreadable
+    ``.kicad_dru``: every pair at the floor, not checked. Any other failure raises, so that nothing is moved on it."""
     from boardproof import board_rules
-    from boardproof.manufacturing_profiles.board_rules import _to_mm, read_board_design_rules
-    from boardproof.toolsets.verification import _footprint_nets, _may_touch
+    from boardproof.manufacturing_profiles.board_rules import _to_mm, find_rule_files, read_custom_rules
+    from boardproof.toolsets.verification import _footprint_nets, _key, _may_touch
 
-    rules = read_board_design_rules(path)
     data, why = rule_files.load_clearances(path.with_suffix(".kicad_pro"))
     nets = _footprint_nets(board, path)
-    fp_clear: dict[str, tuple[float, str]] = {}
-    try:
-        if data is None:
-            raise ValueError(why)
-        if rules.get("status") != "complete" or not nets:
-            raise ValueError(rules.get("warnings") or rules.get("reason") or "net classes unreadable")
-        for ref in ordered:
-            fp_clear[ref] = max(
-                ((v, f"netclass:{cls}") for ctx in nets[ref] for v, cls in [board_rules._net_value(data, ctx.name, "clearance")]
-                 if v is not None),
-                default=(0.0, "netclass:none"),
-            )
-    except Exception as exc:  # noqa: BLE001 - unknown rules fail closed: floor only, nothing checked
+    custom: list[dict] = []
+    if data is not None and (dru_path := find_rule_files(path)[1]):
+        try:
+            custom = read_custom_rules(dru_path)
+        except Exception as exc:  # noqa: BLE001 - whatever the parser raises, the rules are not known
+            data, why = None, str(exc)
+    if data is None:
         return [{"refs": [a, b], "class_pair": None, "clearance_mm": floor, "source": "caller_floor", "checked": False,
-                 "reason": f"board rules unreadable, packed at the caller value: {exc}"} for a, b in zip(ordered, ordered[1:], strict=False)]
-    custom = rules.get("custom_rules") or []
+                 "reason": f"board rules unreadable, packed at the caller value: {why}"} for a, b in zip(ordered, ordered[1:], strict=False)]
+    if not nets:
+        raise ValueError("the nets of the footprints' pads could not be resolved to net classes")
+    fp_clear = {
+        ref: max(
+            ((v, f"netclass:{cls}") for ctx in nets[_key(ref)] for v, cls in [board_rules._net_value(data, ctx.name, "clearance")]
+             if v is not None),
+            default=(0.0, "netclass:none"),
+        )
+        for ref in ordered
+    }
     board_min = max(
-        [_to_mm((rules.get("project_rules_raw") or {}).get("min_clearance")) or 0.0]
+        [_to_mm(data.get("board", {}).get("design_settings", {}).get("rules", {}).get("min_clearance")) or 0.0]
         + [r.get("min_mm") or 0.0 for r in custom
            if r.get("constraint_type") == "clearance" and not r.get("condition") and not r.get("layer")]
     )
@@ -1565,7 +1568,11 @@ def build(mcp: MCPServer) -> list[str]:
 
         ordered = sorted(refs, key=lambda r: (boxes[r][0][ai_min] + boxes[r][0][ai_max]) / 2)
 
-        pairs = _pack_pairs(path, board, ordered, min_clearance_mm)
+        try:
+            pairs = _pack_pairs(path, board, ordered, min_clearance_mm)
+        except Exception as exc:  # noqa: BLE001 - a clearance that is not known moves nothing
+            return {"status": "incomplete",
+                    "reason": f"the clearances to pack at could not be resolved ({type(exc).__name__}: {exc}): nothing was moved"}
         cursor = boxes[ordered[0]][0][ai_min]
         moved: list[dict] = []
         for i, ref in enumerate(ordered):
