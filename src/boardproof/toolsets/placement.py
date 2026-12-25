@@ -1810,6 +1810,16 @@ def build(mcp: MCPServer) -> list[str]:
     def confirm_connector_pin_labels(pcb_path: str, revision_token: str) -> dict:
         return _named_revision(connector_pin_labels.confirm_connector_pin_labels(pcb_path, revision_token), pcb_path)
 
+    def propose_board_texts(pcb_path: str, items: list[dict], output_dir: str | None = None) -> dict:
+        from boardproof import board_texts
+
+        return board_texts.propose_board_texts(pcb_path, items, output_dir)
+
+    def confirm_board_texts(pcb_path: str, revision_token: str) -> dict:
+        from boardproof import board_texts
+
+        return _named_revision(board_texts.confirm_board_texts(pcb_path, revision_token), pcb_path)
+
     def propose_testpoint_placement(pcb_path: str, testpoints: list[str] | None = None, nets: list[str] | None = None, output_dir: str | None = None) -> dict:
         from boardproof import testpoint_placement
 
@@ -2846,6 +2856,40 @@ def build(mcp: MCPServer) -> list[str]:
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
     )
     mcp.add_tool(
+        propose_board_texts,
+        name="propose_board_texts",
+        description=(
+            "Dry run: add, change, move or delete free texts of a board (gr_text), all in one call. items: a list of objects with an "
+            "action. add: text, x, y and layer, or like (the uuid of a board text whose layer, size, stroke, font, rotation, justification and "
+            "mirroring it takes; every key given wins). change: uuid and any of text, x, y and the style keys. move: uuid, x, y [, rotation_deg]. "
+            "delete: uuid. Style keys: layer (F.SilkS), height_mm (default 1.0), width_mm (follows height_mm), thickness_mm (default 0.15), "
+            "rotation_deg, justify (a list of left or right and top or bottom; [] is centred), mirrored (default: true on a back layer, false on a front "
+            "one; change and like keep the text's own while the side stays the same). like also takes a knockout (shown in after). x, y are page coordinates in mm of the text's anchor, not of its corner. A text variable such as ${TITLE} is written as it is. "
+            "One impossible item refuses the whole call, listed in problems: a text on a copper layer, one written to Edge.Cuts, a locked text, "
+            "deleting a member of a group, footprint texts, text boxes and dimensions. For the silkscreen of footprints use "
+            "propose_reference_text_placement. Each entry of texts has before, after, uuid, box (corners of the area KiCad plots) and covers: silkscreen, "
+            "mask_opening, pad, courtyard and board_edge under it on its side (on both sides for a layer without one); an object without a name has item "
+            "null; not_checked says what could not be told. Read both: KiCad's DRC does not report a text outside the board, over a courtyard or over a "
+            "pad without a mask opening. drc holds KiCad's findings of every severity: new, gone and on_these_texts name an edited text, others_new and "
+            "others_gone do not (KiCad can name another partner for the same fault after any edit), not_compared names a kind whose list KiCad cuts off, and the unconnected items, which are only counted, "
+            "ignored_by_the_project the checks that are switched off. Findings do not stop the proposal. Writes nothing; returns a revision_token for confirm_board_texts."
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        confirm_board_texts,
+        name="confirm_board_texts",
+        description=(
+            "Apply a propose_board_texts proposal onto a new board revision (output_pcb; the source stays untouched). Writes exactly the proposed "
+            "texts. The revision is checked before it is moved into place: every named text as proposed, every other item unchanged, KiCad reads "
+            "position, layer, size, rotation, justification, mirroring and words as proposed, and its DRC has no new finding on a named text that the "
+            "proposal did not show, nor more findings of a kind on other items than it showed; otherwise the result is ok false and nothing is "
+            "written. Kinds listed under not_compared are not judged. The revision_token is single use and is refused if the project changed since "
+            "the proposal. Only a verify_board PASS is a verdict on a board. " + write_layer.LOCK_SENTENCE
+        ),
+        annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    )
+    mcp.add_tool(
         propose_remove_graphic_items,
         name="propose_remove_graphic_items",
         description="Propose removing a batch of board-level graphic items (gr_rect/gr_poly/gr_line/gr_circle/gr_arc/zone) matching layer/net/shape/bbox filters. Returns a proposal + revision_token; does not modify the board. Call confirm_remove_graphic_items to apply.",
@@ -2873,6 +2917,8 @@ def build(mcp: MCPServer) -> list[str]:
         "confirm_reference_text_placement",
         "propose_connector_pin_labels",
         "confirm_connector_pin_labels",
+        "propose_board_texts",
+        "confirm_board_texts",
         "propose_testpoint_placement",
         "confirm_testpoint_placement",
         "move_reference_designators_to_layer",

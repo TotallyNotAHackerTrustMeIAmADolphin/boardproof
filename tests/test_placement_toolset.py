@@ -64,6 +64,8 @@ def test_build_registers_expected_tools():
         "confirm_reference_text_placement",
         "propose_connector_pin_labels",
         "confirm_connector_pin_labels",
+        "propose_board_texts",
+        "confirm_board_texts",
         "propose_testpoint_placement",
         "confirm_testpoint_placement",
         "align_footprints",

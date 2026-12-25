@@ -16,6 +16,12 @@
 "_pt" = { computed = 1 }
 "find_alignment_offsets" = { layer = 1, size = 1 }
 
+["board_texts.py"]
+"_Side._via" = { iter_all = 1 }
+"_index" = { iter_all = 1 }
+"_reach" = { iter_all = 1 }
+"_set_style" = { iter_all = 1 }
+
 ["board_outline.py"]
 "_courtyard_box" = { at = 1 }
 "_footprint_points" = { at = 1 }

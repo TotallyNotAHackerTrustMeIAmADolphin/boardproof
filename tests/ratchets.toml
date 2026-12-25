@@ -625,6 +625,20 @@ note = "kicad_tools CLI writer, in place; the sheets are copied outside the proj
 # commits by function only, and this list pins each call.
 
 [[commit]]
+file = "board_texts.py"
+function = "_as_read"
+kind = "shutil.copyfile"
+code = '''shutil.copyfile(pcb, copy)'''
+note = "Issue 694: copies the board INTO a TemporaryDirectory, where kicad-cli re-saves the copy, to read a text as KiCad reads it; the copy is thrown away and the board is only read."
+
+[[commit]]
+file = "board_texts.py"
+function = "_coverage"
+kind = "shutil.copyfile"
+code = '''shutil.copyfile(pcb.with_suffix('.kicad_pro'), file.with_suffix('.kicad_pro'))'''
+note = "Issue 694: copies the project file of one scratch copy beside another scratch board in the same TemporaryDirectory, so that KiCad's plot of it has the project's text variables."
+
+[[commit]]
 file = "reduced_tables.py"
 function = "_copy_settings"
 kind = "shutil.copytree"
