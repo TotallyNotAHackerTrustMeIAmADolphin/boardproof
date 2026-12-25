@@ -2676,7 +2676,7 @@ def build(mcp: MCPServer) -> list[str]:
         name="confirm_testpoint_placement",
         description=(
             "Apply a propose_testpoint_placement proposal: writes a NEW board revision (output_pcb) with the test points moved and their vias and "
-            "tracks added; the original is untouched. " + TESTPOINT_CHECK_SENTENCE + " The answer lists placed, without_room, the change of each zone's "
+            "tracks added; the original is untouched. " + TESTPOINT_CHECK_SENTENCE + " The answer lists placed, without_room (with those the confirm left out), the change of each zone's "
             "fill area and the unconnected items left per net. " + copper_width_compare.WIDTH_PATHS_SENTENCE + " The revision_token is single use and is refused if the board changed since the "
             "proposal. Only a verify_board PASS is a verdict on a board. " + rule_files.SENTENCE + " " + write_layer.LOCK_SENTENCE
         ),

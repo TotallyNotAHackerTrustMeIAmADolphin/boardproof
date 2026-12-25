@@ -23,6 +23,8 @@ A side is never changed (issue 563).
 
 Confirm copies the project into a new revision, refills the unchanged copy with kicad-cli as the baseline, moves the test
 points through the write layer, refills, reloads and refuses (``write_not_verified``) unless ``CHECK_SENTENCE`` holds.
+The search knows no silkscreen rule and not every other one, so a moved test point that a new error-level finding names is left
+out and the smaller batch is built and proven again from a fresh copy, with every check (issue 579).
 
 Test seams ``fill`` and ``drc`` are keywords of the Python functions only; the tool layer must not expose them.
 """
@@ -64,7 +66,9 @@ CHECK_SENTENCE = (
     "false, nothing written) unless: every test point, via and track reads back exactly as planned and nothing else "
     "but zone fill changed; each moved test point still fits by the same rules; there is no new error-level DRC finding; no "
     "unconnected item opened (" + net_groups.OPENED_CLAUSE + "), and each test point that touched no copper of its net before lowers its net's count by one; "
-    "and no unconnected item names a moved test point's pad, via or track."
+    "and no unconnected item names a moved test point's pad, via or track. A new error-level DRC finding (silkscreen, for example) that names a moved test point "
+    "does not refuse the others: that one stays where it was, is listed in without_room with the finding, and the smaller batch is built and checked again from "
+    "the start; so is one that no longer fits because another stayed. When none is left, when none of the new findings names a moved test point, or when those that do are on a uuid that two items of the board share, all is refused."
 )
 
 
@@ -282,6 +286,13 @@ class _Board:
 
         here = np.zeros((1, 2))
         return not self.copper_blocked(tp.item, here, own)[0][0] and not self.courtyard_blocked(tp, here)[0][0]
+
+    def via_fits(self, tp: _TestPoint, via: str, track: str) -> bool:
+        """Whether the via and the track of ``via_plan`` stand free by the rules they were planned with."""
+        import numpy as np
+
+        here, own = np.zeros((1, 2)), {tp.item.uuid, via, track}
+        return not self.copper_blocked(self.items[via], here, own)[0][0] and not self.copper_blocked(self.items[track], here, own, same_net=False)[0][0]
 
     # ---- candidate spots
 
@@ -736,6 +747,22 @@ def _isolated(board: _Board, moves: list[dict]) -> Counter:
     return out
 
 
+def _named_by(new: list[dict], root: Any, moves: list[dict]) -> dict[str, dict]:
+    """The moved test points to leave out because of ``new`` findings: uuid -> the row's ``reason`` and ``findings``. Of several that one
+    finding names, the last one goes. A uuid that two items share tells no test point, and its finding counts for none."""
+    nodes, owner = _footprints(root), {}
+    for i, m in enumerate(moves):
+        ids = [raw_geometry.direct_uuid(n) for n in nodes[m["uuid"]].iter_all() if not n.is_atom]
+        owner |= {drc_compare._as_one(u): i for u in (*ids, m.get("via_uuid"), m.get("track_uuid")) if u}
+    out: dict[str, dict] = {}
+    names = [(sorted({owner[u] for i in f["items"] if (u := drc_compare._as_one(str(i.get("uuid")))) in owner}), f) for f in new if not f.get("shared_uuid")]
+    for named, finding in sorted((n for n in names if n[0]), key=lambda n: len(n[0])):  # those that leave no choice first
+        uid = next((moves[i]["uuid"] for i in named if moves[i]["uuid"] in out), moves[named[-1]]["uuid"])
+        row = out.setdefault(uid, {"reason": "left out by the confirm, it stays where it was: at its new place KiCad's DRC has a new error that names it (see findings)", "findings": []})
+        row["findings"].append({"type": finding["type"], "description": finding["description"], "items": [i.get("description") for i in finding["items"]]})
+    return out
+
+
 def _write(src: Path, entry: dict, tmp: Path, fill: Any, drc: Any) -> dict:
     pcb = checkpoint.copy_project(src, tmp, outputs=(f"{src.parent.name}{_OUT_SUFFIX}",), skip_suffixes=(".kicad_net",), max_bytes=_MAX_COPY_BYTES)
     refill = fill or kicad_cli.refill_and_save
@@ -811,18 +838,24 @@ def _verify(tmp: Path, state: dict) -> dict:
             if tp is None:
                 raise _Incomplete(reason)
             pads[m["uuid"]] = tp.item.uuid
-            if not board.fits(tp, {tp.item.uuid}):
-                tight.append(m["reference"])
+            if not board.fits(tp, {tp.item.uuid}) or ("via" in m and not board.via_fits(tp, m["via_uuid"], m["track_uuid"])):
+                tight.append(m)
         return tight, pads
     tight, pads = _checked(name, "the fit check", refit)
     if tight:
+        why = "left out by the confirm, it stays where it was: its new place is no longer free, because another test point was left out and stays"
         raise checkpoint.NotVerified(f"CRITICAL: {len(tight)} moved test point(s) do not fit where they stand; refused",
-                                     [mm(name, ref, "clearance and courtyard free", "blocked") for ref in tight])
+                                     [mm(name, m["reference"], "clearance and courtyard free", "blocked") for m in tight],
+                                     leave_out={m["uuid"]: {"reason": why} for m in tight} if state["entry"].get("left_out") else {})
     after = _checked(name, "kicad-cli DRC", lambda: _measure(pcb, root, state["drc"], {m["uuid"] for m in moves}))
     new = drc_compare.new_findings(before["errors"], after["errors"], name)
     if new:
-        raise checkpoint.NotVerified(f"CRITICAL: {drc_compare.new_finding_reason(new)}; refused. Leave the test points they name out of the next proposal",
-                                     drc_compare.new_finding_mismatches(new, name))
+        leave_out = _checked(name, "the search for the test points they name", lambda: _named_by(new, root, moves))
+        who = ("They name every test point that was left to move" if leave_out else
+               "None of them names a moved test point" if not any(v.get("shared_uuid") for v in new) else
+               "With a shared uuid it cannot be told whom a finding is about, so nobody is left out for such a finding")
+        raise checkpoint.NotVerified(f"CRITICAL: {drc_compare.new_finding_reason(new)}; refused. {who}",
+                                     drc_compare.new_finding_mismatches(new, name), leave_out=leave_out)
     counts = {n: (len(before["unconnected"].get(n, [])) - before["isolated"][n], len(after["unconnected"].get(n, [])))
               for n in {*before["unconnected"], *after["unconnected"], *before["isolated"]}}
     rose = {n: c for n, c in sorted(counts.items()) if c[1] > c[0]}
@@ -837,7 +870,7 @@ def _verify(tmp: Path, state: dict) -> dict:
                                      [mm(name, ref, "in no unconnected item", "named") for ref in still])
     net_groups.refuse_opened(before["groups"], after["groups"], name)
     changed = {k: round(after["areas"].get(k, 0.0) - before["areas"].get(k, 0.0), 4) for k in sorted({*before["areas"], *after["areas"]})}
-    return {"placed": moves, "without_room": state["entry"]["without_room"], "refused": state["entry"]["refused"],
+    return {"placed": moves, "without_room": state["entry"]["without_room"] + state["entry"].get("left_out", []), "refused": state["entry"]["refused"],
             "fill_area_change_mm2": {k: v for k, v in changed.items() if v},
             "unconnected_after": {n: c[1] for n, c in sorted(counts.items()) if c[1]}}
 
@@ -850,15 +883,27 @@ def confirm_testpoint_placement(pcb_path: str | Path, revision_token: str, width
         return _error(problem, note=copper_width_compare.NOT_USED)
     if refused := rule_files.refusal(src, "placing test points"):
         return refused
-    entry, refused = _PENDING.claim(revision_token, src, drift_reason=_DRIFT)
-    if refused:
-        return refused
-    out_dir = Path(entry["out_dir"])
-    problem = checkpoint.output_dir_problem(src, out_dir, what="the test point placement")
-    if problem:
-        return _error(problem)
-    built = checkpoint.build_revision(out_dir, source_pcb=src, write=lambda tmp: _write(src, entry, tmp, fill, drc), verify=_verify,
-                                      success="placed", before_verified="the placement failed before a revision was verified", note=_KEPT)
+    left_out: list[dict] = []
+    while True:  # each round leaves out at least one test point
+        entry, refused = _PENDING.claim(revision_token, src, drift_reason=_DRIFT)  # every round, because each copies the source again
+        before = {"left_out_before": left_out} if left_out else {}
+        if refused:
+            return refused | before
+        out_dir = Path(entry["out_dir"])
+        problem = checkpoint.output_dir_problem(src, out_dir, what="the test point placement")
+        if problem:
+            return _error(problem, **before)
+        gone = {row["uuid"] for row in left_out}
+        batch = entry | {"moves": [m for m in entry["moves"] if m["uuid"] not in gone], "left_out": left_out}
+        built = checkpoint.build_revision(out_dir, source_pcb=src, write=lambda tmp, batch=batch: _write(src, batch, tmp, fill, drc), verify=_verify,
+                                          success="placed", before_verified="the placement failed before a revision was verified", note=_KEPT)
+        leave_out = built.pop("leave_out", None)
+        if not leave_out or len(leave_out) == len(batch["moves"]):
+            break
+        left_out = left_out + [{k: m[k] for k in ("reference", "which", "net", "uuid") if k in m} | leave_out[m["uuid"]]
+                               for m in batch["moves"] if m["uuid"] in leave_out]
+    if built["status"] != "placed":
+        built |= before
     if built["status"] == "placed":
         _PENDING.spend(revision_token)
         built["output_pcb"] = str(out_dir / src.name)
