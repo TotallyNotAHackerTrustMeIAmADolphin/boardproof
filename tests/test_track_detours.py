@@ -78,12 +78,14 @@ def test_a_via_links_layers_and_a_track_on_the_other_layer_alone_does_not(tmp_pa
 def test_a_zone_a_t_junction_or_an_unreadable_item_makes_it_incomplete(tmp_path: Path) -> None:
     zone = ('(zone (net 1) (net_name "VCC") (layer "F.Cu") (uuid "00000000-0000-4000-8000-000000090001") '
             '(polygon (pts (xy 100 100) (xy 110 100) (xy 110 110))))')
-    z = find(board(tmp_path / "z", *LOOP, zone))
+    # issue 538: a zone that stays away from the net's copper no longer blocks it, so this one is laid over the loop
+    z = find(board(tmp_path / "z", *LOOP, zone.replace("(xy 100 100) (xy 110 100) (xy 110 110)", "(xy 143 93) (xy 145 93) (xy 145 97)")))
     assert z["status"] == "incomplete" and z["detours"] == [] and "zone" in z["incomplete_reasons"][0]
     alone = find(board(tmp_path / "za", *DIRECT, zone.replace('(net 1) (net_name "VCC")', '(net 3) (net_name "GND")')))
     assert alone["status"] == "incomplete" and "GND" in alone["incomplete_reasons"][0]
+    # issue 538: a T junction on the centreline is split and the net is measured
     t = find(board(tmp_path / "t", *LOOP, seg(144, 95, 144, 100)))
-    assert t["status"] == "incomplete" and "interior" in t["incomplete_reasons"][0]
+    assert t["status"] == "findings" and t["detours"][0]["path_mm"] == pytest.approx(LOOP_LEN, abs=1e-4)
     bad = '(segment (start 1 1) (width 0.25) (layer "F.Cu") (net 1) (uuid "00000000-0000-4000-8000-000000090002"))'
     u = find(board(tmp_path / "u", *DIRECT, bad))
     assert u["status"] == "incomplete" and len(u["unreadable"]) == 1
@@ -128,12 +130,12 @@ def test_the_shortest_path_wins_over_the_first_one_found(tmp_path: Path) -> None
     assert d["path_mm"] == pytest.approx(8.77 + math.dist((141, 95), R1), abs=1e-4)
 
 
-def test_a_track_end_on_an_arc_interior_makes_it_incomplete(tmp_path: Path) -> None:
+def test_a_track_end_on_an_arc_interior_splits_the_arc(tmp_path: Path) -> None:
     # reviewer's repro: the arc's midpoint carries the start of a segment, a T junction on the arc
     parts = (seg(*J1, 141, 95), arc((141, 95), (144.25, 98.25), (147.5, 95)), seg(147.5, 95, *R1))
     assert find(board(tmp_path / "a", *parts))["status"] == "findings"
     report = find(board(tmp_path / "t", *parts, seg(144.25, 98.25, 144.25, 104)))
-    assert report["status"] == "incomplete" and "arc" in report["incomplete_reasons"][0]
+    assert report["status"] == "findings" and report["summary"]["coverage_complete"] is True  # issue 538: measured
     # the same circle on the side the arc does not cover, and a point off the circle, are no junction
     assert find(board(tmp_path / "o", *parts, seg(144.25, 91.75, 144.25, 80)))["status"] == "findings"
     assert find(board(tmp_path / "f", *parts, seg(144.25, 98.5, 144.25, 104)))["status"] == "findings"
@@ -155,3 +157,121 @@ def test_detours_are_capped_by_default_and_all_listed_with_detail(tmp_path: Path
     short, full = find(pcb), find(pcb, detail=True)
     assert short["detours"] == [] and short["detours_truncated"] is True and short["detours_count"] == 1
     assert len(full["detours"]) == 1 and full["detours_truncated"] is False and "lines" not in full
+
+
+def test_a_path_through_a_t_junction_has_the_exact_length_and_counts_a_split_track_once(tmp_path: Path) -> None:
+    [d] = find(board(tmp_path, seg(*J1, 141, 95), seg(141, 95, 150, 95), seg(147.5, 95, *R1)))["detours"]
+    assert d["path_mm"] == pytest.approx(LOOP_LEN, abs=1e-4) and d["pieces"] == 3
+    # two branches cut one track in three: still one piece
+    cut = (seg(*J1, 141, 95), seg(141, 95, 150, 95), seg(147.5, 95, *R1), seg(143, 95, 143, 99))
+    assert find(board(tmp_path / "two", *cut))["detours"][0]["pieces"] == 3
+
+
+def test_a_t_junction_on_an_arc_counts_the_arc_up_to_it(tmp_path: Path) -> None:
+    # half circle of radius 3.25 round (144.25, 95); the branch leaves at its middle
+    parts = (seg(*J1, 141, 95), arc((141, 95), (144.25, 98.25), (147.5, 95)), seg(144.25, 98.25, *R1))
+    [d] = find(board(tmp_path, *parts), max_ratio=1.0)["detours"]
+    assert d["path_mm"] == pytest.approx(8.77 + 3.25 * math.pi / 2 + math.dist((144.25, 98.25), R1), abs=1e-3)
+
+
+def test_a_via_or_a_pad_in_the_middle_of_a_track_joins_it(tmp_path: Path) -> None:
+    parts = (seg(*J1, 141, 95), seg(141, 95, 150, 95), seg(147.5, 95, 147.5, 90, layer="B.Cu"), seg(147.5, 90, *R1),
+             via(147.5, 95), via(147.5, 90))
+    [d] = find(board(tmp_path / "via", *parts))["detours"]
+    assert d["path_mm"] == pytest.approx(LOOP_LEN, abs=1e-4)
+    through = (seg(*J1, 141, 95), seg(141, 95, 147.5, 95), seg(147.5, 95, 147.5, 80))  # runs over R1.1
+    [d] = find(board(tmp_path / "pad", *through))["detours"]
+    assert d["pads"] == ["J1.1", "R1.1"] and d["path_mm"] == pytest.approx(LOOP_LEN, abs=1e-4)
+
+
+def test_a_free_end_that_touches_off_the_centreline_and_shortens_nothing_leaves_the_figure(tmp_path: Path) -> None:
+    report = find(board(tmp_path, *LOOP, seg(144, 95.1, 144, 100)))
+    assert report["status"] == "findings" and report["summary"]["coverage_complete"] is True, report
+
+
+def test_a_zone_that_does_not_reach_the_net_leaves_it_measured(tmp_path: Path) -> None:
+    zone = ('(zone (net 1) (net_name "VCC") (layer "F.Cu") (uuid "00000000-0000-4000-8000-000000090001") '
+            '(polygon (pts (xy 100 100) (xy 110 100) (xy 110 110))) (filled_polygon (layer "F.Cu") (pts (xy 101 101) (xy 109 101) (xy 109 109))))')
+    assert find(board(tmp_path / "far", *LOOP, zone))["status"] == "findings"
+    # the stored fill reaches the loop though the outline does not
+    stale = zone.replace("(xy 101 101) (xy 109 101) (xy 109 109)", "(xy 143 94) (xy 145 94) (xy 145 96)")
+    assert find(board(tmp_path / "fill", *LOOP, stale))["status"] == "incomplete"
+    other_layer = zone.replace('"F.Cu"', '"B.Cu"').replace("(xy 100 100) (xy 110 100) (xy 110 110)", "(xy 143.5 80) (xy 150 80) (xy 150 99)")  # clear of the through-hole J1
+    assert find(board(tmp_path / "back", *LOOP, other_layer))["status"] == "findings"
+
+
+def test_unmeasured_nets_are_grouped_by_reason_with_one_line_each(tmp_path: Path) -> None:
+    zone = ('(zone (net 3) (net_name "GND") (layer "F.Cu") (uuid "00000000-0000-4000-8000-000000090001") '
+            '(polygon (pts (xy 100 100) (xy 110 100) (xy 110 110))))')
+    report = find(board(tmp_path, *CONTACTS["two_tracks_crossing_without_a_joint"], zone))
+    groups = {g["reason"]: g for g in report["not_measured"]}
+    assert len(groups) == 2 and report["summary"]["nets_not_measured"] == report["summary"]["nets_measured_in_part"] == 1
+    assert sorted(g["lines"][0].split(":")[0] for g in groups.values()) == ["GND", "VCC"]
+
+
+# review 1: contact of the net's own copper that the graph does not join makes the net unmeasured
+CONTACTS = {
+    "a_track_beside_the_inside_of_an_arc": (seg(*J1, 141, 90), arc((141, 90), (144, 92), (147, 90)), seg(147, 90, 146, 87),
+                                            seg(146, 87, 146, 78), seg(146, 78, 147.5, 78), seg(147.5, 78, *R1),
+                                            seg(*R1, 147.5, 92.1), seg(147.5, 92.1, 142, 92.1)),
+    "a_pad_corner_clipped_within_the_pad_size": (seg(*J1, 141.4, 87.58), seg(141.4, 87.58, 142.3, 86.08),
+                                                 seg(142.3, 86.08, 144, 83.5), seg(144, 83.5, *R1)),
+    "a_track_crossing_a_pad_beside_its_centre": (*LOOP, seg(141.4, 87.58, 142.3, 86.08), seg(142.3, 86.08, *R1)),
+    "an_off_centre_overlap_at_shared_ends": (*LOOP, seg(*J1, 144, 86.23), seg(144, 86.23, 144, 85), seg(144, 86.33, 147.5, 86.33),
+                                             seg(147.5, 86.33, *R1), seg(144, 86.33, 144, 87)),
+    "two_tracks_crossing_without_a_joint": (*LOOP, seg(*J1, 141, 90), seg(141, 90, 146, 90), seg(144, 88, 144, 95),
+                                           seg(144, 88, *R1)),
+}
+
+
+@pytest.mark.parametrize("case", sorted(CONTACTS))
+def test_contact_that_no_joint_states_is_not_measured(tmp_path: Path, case: str) -> None:
+    report = find(board(tmp_path, *CONTACTS[case]))
+    assert report["status"] == "incomplete" and report["detours"] == [] and report["summary"]["coverage_complete"] is False, report
+
+
+def _zone_at(*points: tuple[float, float]) -> str:
+    pts = " ".join(f"(xy {x} {y})" for x, y in points)
+    return f'(zone (net 1) (net_name "VCC") (layer "F.Cu") (uuid "00000000-0000-4000-8000-000000090001") (polygon (pts {pts})))'
+
+
+def test_a_zone_that_reaches_only_a_pad_or_only_an_arc_bulge_blocks_the_net(tmp_path: Path) -> None:
+    pad_only = _zone_at((148.2, 83), (150, 83), (150, 85))  # reaches R1.1 by its pad alone
+    assert find(board(tmp_path / "pad", *LOOP, pad_only))["status"] == "incomplete"
+    parts = (seg(*J1, 141, 95), arc((141, 95), (144.25, 98.25), (147.5, 95)), seg(147.5, 95, *R1))
+    bulge = _zone_at((144, 99), (145, 99), (145, 100))  # beyond the ends of the arc, at its bulge
+    assert find(board(tmp_path / "arc", *parts, bulge))["status"] == "incomplete"
+
+
+def test_a_track_without_a_width_is_not_measured(tmp_path: Path) -> None:
+    bare = seg(144, 95, 144, 99).replace("(width 0.25) ", "")
+    report = find(board(tmp_path, *LOOP, bare))
+    assert report["status"] == "incomplete" and "width" in report["incomplete_reasons"][0]
+
+
+def test_a_via_ring_that_may_be_gone_in_mid_track_is_not_measured(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from boardproof import raw_geometry
+
+    monkeypatch.setattr(raw_geometry, "unsure_rings", lambda *_a: {"F.Cu"})
+    report = find(board(tmp_path, *LOOP, via(144, 95)))
+    assert report["status"] == "incomplete" and "passes the via" in report["incomplete_reasons"][0]
+
+
+def test_an_unproven_pad_beside_a_mid_track_is_not_measured(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from boardproof import raw_geometry
+
+    real = raw_geometry.pad_covers
+    ends = {J1, R1, (141, 95), (147.5, 95), (147.5, 80)}
+    monkeypatch.setattr(raw_geometry, "pad_covers", lambda pad, layer, q: real(pad, layer, q) if q in ends else None)
+    report = find(board(tmp_path, seg(*J1, 141, 95), seg(141, 95, 147.5, 95), seg(147.5, 95, 147.5, 80)))
+    assert report["status"] == "incomplete" and "beside a track" in report["incomplete_reasons"][0]
+
+
+def test_a_contact_leaves_out_only_the_connections_it_could_shorten(tmp_path: Path) -> None:
+    # R1.1 is reached twice from J1.1 by nothing but the loop; a hairpin far out on a branch shortens no pad connection
+    hairpin = (seg(144, 95, 144, 99), seg(144, 99, 148, 99), seg(148, 99, 148, 99.1), seg(148, 99.1, 144.5, 99.1))
+    report = find(board(tmp_path, *LOOP, *hairpin))
+    assert report["status"] == "findings" and report["summary"]["coverage_complete"] is True, report
+    crossed = find(board(tmp_path / "cross", *CONTACTS["two_tracks_crossing_without_a_joint"]))
+    assert crossed["summary"]["connections_not_measured_of_partly_measured_nets"] == 1
+    assert crossed["incomplete_reasons"][0].startswith("net not measured in full: VCC")

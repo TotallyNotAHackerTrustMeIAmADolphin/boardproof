@@ -480,14 +480,14 @@ def free_ends(pcb: Path, root: Any) -> dict:
 
 # check -> (tool with the full list, as text for full_list, the tool's list name, kind when its items carry none, worst-first figure)
 _FULL: dict[str, tuple[str, str, str, str]] = {
-    "bundle_spacing": ("report_track_bundles", "bundles", "uneven_pitch", "pitch_spread_mm"),
-    "stubs": ("find_redundant_copper", "findings", "", ""),
+    "bundle_spacing": ("report_track_bundles (detail=true)", "bundles", "uneven_pitch", "pitch_spread_mm"),
+    "stubs": ("find_redundant_copper (detail=true)", "findings", "", ""),
     "free_ends": ("pcb_run_drc (one check; only a verify_board PASS counts)", "findings", "", ""),
-    "jogs": ("find_track_jogs", "findings", "", ""),
+    "jogs": ("find_track_jogs (detail=true)", "findings", "", ""),
     "mini_diagonals": ("report_board_tidiness", "findings", "", ""),
-    "detours": ("find_track_detours", "detours", "detour", "excess_mm"),
-    "width_changes": ("find_track_width_changes", "findings", "width_change", ""),
-    "via_lines": ("find_alignment_offsets", "findings", "", ""),
+    "detours": ("find_track_detours (detail=true)", "detours", "detour", "excess_mm"),
+    "width_changes": ("find_track_width_changes (detail=true)", "findings", "width_change", ""),
+    "via_lines": ("find_alignment_offsets (detail=true)", "findings", "", ""),
     "part_rows": ("report_board_tidiness", "findings", "", ""),
     "part_pairs": ("report_board_tidiness", "findings", "", ""),
 }

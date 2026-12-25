@@ -1738,7 +1738,7 @@ def build(mcp: MCPServer) -> list[str]:
         bundle_neighbours (net, distance_mm); null with in_bundle_reason when none is found but an unreadable track or a
         foreign arc may hide one; else false. summary.jogs_in_bundle counts the true ones.
         Run time: under 1 s (pic_programmer), 5 to 10 s (coldfire, 214 jogs), 30 to 50 s (video demo, 1136 jogs). nets omitted: every net.
-        Size: counts come first (counts_by_kind, findings_count, over every finding); findings holds the first 50, findings_truncated says when some were cut, and detail=true lists every one. Each finding is listed once, with line: one tab-separated text line, sorted, with no uuid and no file order in it, so two stages diff.
+        Size: a summary by default, at most 12000 bytes: counts_by_kind and findings_count over every finding, then findings with the worst of each kind first (largest offset or angle off the grid), at most 10, fewer when the cap needs it; every shortened list x has x_left_out. detail=true lists every one, sorted by line. Each finding is listed once, with line: one tab-separated text line, sorted, with no uuid and no file order in it, so two stages diff.
 
         Honest limits: only the three-segment form is read (a step of two diagonals, or one with a via, pad or arc on a joint, is
         not); arcs are not analysed, they end a run and are counted in summary.arcs_not_checked; the offset is between the two
@@ -1747,9 +1747,10 @@ def build(mcp: MCPServer) -> list[str]:
         net that is not on the board: never none_found), nothing_checked (no segment of the named nets). Not a verdict on the board
         and not verify_board. Refusals: status error with a reason (file not found, bad parameter, unreadable board).
         """
-        from boardproof import track_jogs
+        from boardproof import finder_summary, track_jogs
 
-        return track_jogs.find_track_jogs(pcb_path, nets, jog_max_mm, angle_tol_deg, detail)
+        found = track_jogs.find_track_jogs(pcb_path, nets, jog_max_mm, angle_tol_deg, detail=True)
+        return finder_summary.view("find_track_jogs", found, detail)
 
     def find_track_width_changes(
         pcb_path: str,
@@ -1767,7 +1768,7 @@ def build(mcp: MCPServer) -> list[str]:
         that layer covers it (its layers and exact circle, oval, rect or roundrect outline, rotated); a pad of another shape there
         also cuts the joint and makes the result incomplete. Each finding has net, layer, joint (page frame
         mm), widths_mm and lengths_mm (both pieces, ordered from the outer end with the smaller coordinates) and offset_mm. nets omitted:
-        every net. Size: counts come first (findings_count, over every finding); findings holds the first 50, findings_truncated says when some were cut, and detail=true lists every one. Each finding is listed once, with line: one tab-separated text line, sorted, with no uuid and no file order in it, so two stages diff.
+        every net. Size: a summary by default, at most 12000 bytes: findings_count over every finding, then findings with the worst of each kind first (largest width step), at most 10, fewer when the cap needs it; every shortened list x has x_left_out. detail=true lists every one, sorted by line. Each finding is listed once, with line: one tab-separated text line, sorted, with no uuid and no file order in it, so two stages diff.
 
         all_joints=true adds the field all_joints and changes nothing else. changes: every other joint, via and pad where pieces of different width meet
         (counts_by_kind, changes_count, the first 50; detail: all), kind bend, branch (three or more ends, or an end on the body of another
@@ -1782,9 +1783,10 @@ def build(mcp: MCPServer) -> list[str]:
         named nets). Not a verdict on the board and not verify_board. Refusals: status error with a reason (file not found, bad
         parameter, unreadable board).
         """
-        from boardproof import track_width_changes
+        from boardproof import finder_summary, track_width_changes
 
-        return track_width_changes.find_track_width_changes(pcb_path, nets, straight_tol_mm, detail, all_joints)
+        found = track_width_changes.find_track_width_changes(pcb_path, nets, straight_tol_mm, True, all_joints)
+        return finder_summary.view("find_track_width_changes", found, detail)
 
     def report_critical_nets(
         pcb_path: str,
@@ -1838,7 +1840,7 @@ def build(mcp: MCPServer) -> list[str]:
         and pad tokens; pad positions use the footprint's raw (at) and rotation. A test point is a footprint with reference TP
         followed by a digit, or a library id naming TestPoint. Each finding has kind (neighbour or track), axis, offset_mm, item and
         other (labels with net and page-frame mm position) and item_at and other_at.
-        Size: counts come first (counts_by_kind, findings_count, over every finding); findings holds the first 50, findings_truncated says when some were cut, and detail=true lists every one. Each finding is listed once, with line: one tab-separated text line, sorted, with no uuid and no file order in it, so two stages diff.
+        Size: a summary by default, at most 12000 bytes: counts_by_kind and findings_count over every finding, then findings with the worst of each kind first (largest offset), at most 10, fewer when the cap needs it; every shortened list x has x_left_out. detail=true lists every one, sorted by line. Each finding is listed once, with line: one tab-separated text line, sorted, with no uuid and no file order in it, so two stages diff.
 
         Honest limits: other pads are not read; a via is not compared with a test point; diagonal segments and arcs are not axes.
         Status: findings (listed; read summary.coverage_complete), none_found (every via and test point was read and nothing
@@ -1846,9 +1848,10 @@ def build(mcp: MCPServer) -> list[str]:
         nothing_checked (no via and no test point). Not a verdict on the board and not verify_board. Refusals: status error with
         a reason (file not found, bad parameter, unreadable board).
         """
-        from boardproof import alignment_offsets
+        from boardproof import alignment_offsets, finder_summary
 
-        return alignment_offsets.find_alignment_offsets(pcb_path, tol_mm, floor_mm, neighbour_max_mm, detail)
+        found = alignment_offsets.find_alignment_offsets(pcb_path, tol_mm, floor_mm, neighbour_max_mm, detail=True)
+        return finder_summary.view("find_alignment_offsets", found, detail, takes_nets=False)
     def check_testpoint_distances(
         pcb_path: str,
         testpoints: list[str] | None = None,
@@ -1892,6 +1895,7 @@ def build(mcp: MCPServer) -> list[str]:
         parallel_tol_deg: float = 1.0,
         outlier_max_mm: float = 3.0,
         pitch_spread_tol_mm: float = 0.05,
+        detail: bool = False,
     ) -> dict:
         """Read-only batch report of track bundles: per copper layer, groups of parallel tracks of different nets laid close together, with their pitch, overlap and outliers, as sorted text lines for diffing two board stages.
 
@@ -1907,6 +1911,9 @@ def build(mcp: MCPServer) -> list[str]:
         of their nets from the project's net classes (at least the board minimum), or null when the widths differ or a width,
         the project, a net's clearance or a custom rules file would be needed: it is never guessed. lines is the
         same as one text line per bundle, per uneven_pitch and per outlier, tab separated, sorted, with no uuid and no file order in it.
+        Size: a summary by default, at most 12000 bytes: counts_by_kind (uneven_pitch True or False) and bundles_count over every bundle,
+        then bundles with uneven ones first, largest spread first, at most 10, fewer when the cap needs it; lines are left out
+        and every shortened list x (a bundle's members and outliers too) has x_left_out. detail=true returns every bundle, member and line.
 
         Honest limits: arcs are not analysed (summary.arcs_not_checked); the pitch is a centreline figure, not a copper gap; a
         bundle that bends is one bundle per straight direction; pads, vias and zones are not read. Status: findings (bundles
@@ -1915,9 +1922,10 @@ def build(mcp: MCPServer) -> list[str]:
         none_found), nothing_checked (no segment). Not a verdict on the board and not verify_board. Refusals: status error with a
         reason (file not found, bad parameter, unreadable board).
         """
-        from boardproof import track_bundles
+        from boardproof import finder_summary, track_bundles
 
-        return track_bundles.report_track_bundles(pcb_path, max_pitch_mm, parallel_tol_deg, outlier_max_mm, pitch_spread_tol_mm)
+        found = track_bundles.report_track_bundles(pcb_path, max_pitch_mm, parallel_tol_deg, outlier_max_mm, pitch_spread_tol_mm)
+        return finder_summary.view("report_track_bundles", found, detail, takes_nets=False)
 
     def find_zone_fill_pieces(pcb_path: str, nets: list[str] | None = None, detail: bool = False) -> dict:
         """Read-only batch report: per zone net and copper layer, every separate piece of the stored zone fill, with its area, vias, pads and an island flag.
@@ -1927,7 +1935,7 @@ def build(mcp: MCPServer) -> list[str]:
         they span), pads (pads of the net whose copper on that layer touches it), box (page frame mm) and island:
         no_via_no_pad, pads_no_via (pads but no via and no through-hole pad linking it to another layer) or null. totals give
         the area and piece count per net and layer, to compare two fills. nets omitted: every net with a zone.
-        Size: counts come first (counts_by_kind by island, pieces_count, over every piece); pieces holds the first 50, pieces_truncated says when some were cut, and detail=true lists every one. Each piece is listed once, with line: one tab-separated text line, sorted, with no uuid and no file order in it, so two stages diff.
+        Size: a summary by default, at most 12000 bytes: counts_by_kind by island and pieces_count over every piece, then pieces with the worst of each kind first (islands first, then the largest), at most 10, fewer when the cap needs it; every shortened list x has x_left_out. detail=true lists every one, sorted by line. Each piece is listed once, with line: one tab-separated text line, sorted, with no uuid and no file order in it, so two stages diff.
 
         Honest limits: tracks are not counted (a piece reached only by a track reads as no via and no pad); a pad counts where
         copper that is surely there touches. Status: listed (every zone of the nets was read and has a stored fill),
@@ -1935,9 +1943,10 @@ def build(mcp: MCPServer) -> list[str]:
         never listed), nothing_checked (no filled zone). Not a verdict on the board and not verify_board. Refusals: status
         error with a reason (file not found, bad parameter, unreadable board).
         """
-        from boardproof import zone_fill_pieces
+        from boardproof import finder_summary, zone_fill_pieces
 
-        return zone_fill_pieces.find_zone_fill_pieces(pcb_path, nets, detail)
+        found = zone_fill_pieces.find_zone_fill_pieces(pcb_path, nets, detail=True)
+        return finder_summary.view("find_zone_fill_pieces", found, detail)
 
     def report_copper_width(
         pcb_path: str,
@@ -2096,17 +2105,23 @@ def build(mcp: MCPServer) -> list[str]:
         1.5) and the excess is over min_excess_mm (default 2.0); the defaults are a coordinator proposal pending owner
         confirmation and are stated in parameters. Each detour has net, pads (REF.number), path_mm, pieces (segments and arcs on
         the path), straight_mm, ratio and excess_mm. nets omitted: every net.
-        Size: counts come first (detours_count, over every detour); detours holds the first 50, detours_truncated says when some were cut, and detail=true lists every one. Each detour is listed once, with line: one tab-separated text line, sorted, with no uuid and no file order in it, so two stages diff.
+        Size: a summary by default, at most 12000 bytes: detours_count over every detour, then detours with the worst of each kind first (largest excess), at most 10, fewer when the cap needs it; every shortened list x has x_left_out. detail=true lists every one, sorted by line. Each detour is listed once, with line: one tab-separated text line, sorted, with no uuid and no file order in it, so two stages diff.
 
-        Honest limits: a net with a zone, a track end on another track's interior (a T junction) or a pad whose outline at
-        a track end is not proven is not measured and is named in incomplete_reasons. Status: findings (read
+        T junctions: a track is split where a track end, a via or a pad of its net meets its centreline. A net is not measured when a zone
+        of it (outline or stored fill) reaches the box round any of its tracks, vias or pads, when a pad outline or via ring at a track is not proven, or a track has no width. not_measured groups
+        these nets by reason with one line per net. Where copper of a net (tracks, vias, pads) touches itself, a connection is left
+        out, counted per net, when the way through that place would shorten its listed figure by more than 0.5 mm or take it off the list,
+        or when only that place makes it (such places are looked for only at track ends, arc points, crossings, vias and near pads: where
+        tracks overlap elsewhere, as in a sharp bend, a figure can be over the copper way by more); incomplete_reasons names them per net with detail=true, per reason by default.
+        Honest limits: Status: findings (read
         summary.coverage_complete), none_found (every net measured, nothing over the thresholds), incomplete (an unreadable
         item, a net not measured or a named net that is not on the board: never none_found), nothing_checked (no
         connection). Not a verdict on the board and not verify_board. Refusals: status error with a reason.
         """
-        from boardproof import track_detours
+        from boardproof import finder_summary, track_detours
 
-        return track_detours.find_track_detours(pcb_path, nets, max_ratio, min_excess_mm, detail)
+        found = track_detours.find_track_detours(pcb_path, nets, max_ratio, min_excess_mm, detail=True)
+        return finder_summary.view("find_track_detours", found, detail)
 
     def find_redundant_copper(
         pcb_path: str,
@@ -2132,7 +2147,7 @@ def build(mcp: MCPServer) -> list[str]:
         three or more segment ends: node, node_ends, length_mm). The defaults are a
         coordinator proposal pending owner confirmation and are stated in parameters. Each finding has kind, net, layer,
         start, end and its figures. nets omitted: every net.
-        Size: counts come first (counts_by_kind, findings_count, over every finding); findings holds the first 50, findings_truncated says when some were cut, and detail=true lists every one. Each finding is listed once, with line: one tab-separated text line, sorted, with no uuid and no file order in it, so two stages diff. A listed piece is a candidate, not a proven removal. A fully_covered piece with ends_joined above 0 is
+        Size: a summary by default, at most 12000 bytes: counts_by_kind and findings_count over every finding, then findings with the worst of each kind first (longest overlap or piece), at most 10, fewer when the cap needs it; every shortened list x has x_left_out. detail=true lists every one, sorted by line. Each finding is listed once, with line: one tab-separated text line, sorted, with no uuid and no file order in it, so two stages diff. A listed piece is a candidate, not a proven removal. A fully_covered piece with ends_joined above 0 is
         a link: KiCad joins tracks by their end points, so it must not be removed without a pcb_run_drc and a
         verify_board PASS after the removal (only that PASS counts). Exact duplicates and collinear joints are merged
         by the routing toolset's merge (issue 304).
@@ -2142,9 +2157,10 @@ def build(mcp: MCPServer) -> list[str]:
         summary.coverage_complete), none_found, incomplete (never none_found), nothing_checked (no segment). Not a
         verdict on the board and not verify_board. Refusals: status error with a reason.
         """
-        from boardproof import redundant_copper
+        from boardproof import finder_summary, redundant_copper
 
-        return redundant_copper.find_redundant_copper(pcb_path, nets, max_exposed_mm2, min_overlap_mm, parallel_tol_deg, detail)
+        found = redundant_copper.find_redundant_copper(pcb_path, nets, max_exposed_mm2, min_overlap_mm, parallel_tol_deg, detail=True)
+        return finder_summary.view("find_redundant_copper", found, detail)
 
     def find_track_end_misses(
         pcb_path: str,
@@ -2165,16 +2181,17 @@ def build(mcp: MCPServer) -> list[str]:
         coordinator proposal pending owner confirmation and are stated in parameters. A miss under rounding_mm (0.001 mm)
         is counted in summary.rounding_misses and not listed: KiCad connects copper that touches, and such ends overlap.
         nets omitted: every net.
-        Size: counts come first (counts_by_kind, findings_count, over every finding); findings holds the first 50, findings_truncated says when some were cut, and detail=true lists every one. Each finding is listed once, with line: one tab-separated text line, sorted, with no uuid and no file order in it, so two stages diff. Nothing is written; a snap is not offered.
+        Size: a summary by default, at most 12000 bytes: counts_by_kind and findings_count over every finding, then findings with the worst of each kind first (largest miss or angle off the grid), at most 10, fewer when the cap needs it; every shortened list x has x_left_out. detail=true lists every one, sorted by line. Each finding is listed once, with line: one tab-separated text line, sorted, with no uuid and no file order in it, so two stages diff. Nothing is written; a snap is not offered.
 
         Honest limits: arcs are not analysed (an arc makes the result incomplete); an end near a segment's interior is not a
         miss here; targets of other nets are not read. Status: findings (read summary.coverage_complete), none_found, incomplete (an arc, an unreadable item, a pad
         near an end whose copper is not proven, or a named net that is not on the board: never none_found), nothing_checked.
         Not a verdict on the board and not verify_board. Refusals: status error with a reason.
         """
-        from boardproof import track_end_misses
+        from boardproof import finder_summary, track_end_misses
 
-        return track_end_misses.find_track_end_misses(pcb_path, nets, max_miss_mm, short_piece_mm, angle_tol_deg, detail)
+        found = track_end_misses.find_track_end_misses(pcb_path, nets, max_miss_mm, short_piece_mm, angle_tol_deg, detail=True)
+        return finder_summary.view("find_track_end_misses", found, detail)
 
     def report_board_tidiness(
         pcb_path: str,
@@ -2286,7 +2303,7 @@ def build(mcp: MCPServer) -> list[str]:
         two net classes' clearances; a pad under a local (clearance) on itself or its footprint gets no clearance finding,
         only shorts, and makes the result incomplete). Each finding: a and b (kind, net, uuid, raw-token position; a pad's ref), layer,
         gap_mm, required_mm. nets omitted: every net; named: findings where either side is on a named net.
-        Size: counts come first (counts_by_kind, findings_count); findings holds the first 50, findings_truncated says when some were cut, and detail=true lists every one. Each finding has line: one sorted tab-separated text line so two stages diff.
+        Size: a summary by default, at most 12000 bytes: counts_by_kind and findings_count over every finding, then findings with the worst of each kind first (smallest gap), at most 10, fewer when the cap needs it; every shortened list x has x_left_out. detail=true lists every one, sorted by line. Each finding has line: one sorted tab-separated text line so two stages diff.
         unconnected_estimate: pads of a net joined by touching tracks, arcs and vias, per net; zones are not read and
         nets with a zone are left out, and so are nets with a pad or via that does not say which layers it still joins
         (nets_with_unknown_rings_not_counted: counterbored, countersunk, or drilled to a layer the board lacks). A ring that a backdrill takes
@@ -2302,9 +2319,10 @@ def build(mcp: MCPServer) -> list[str]:
         the named nets' pads). This is not a DRC and not a verify_board verdict; only a
         verify_board PASS may call a board routed or done. Refusals: status error with a reason.
         """
-        from boardproof import copper_shorts
+        from boardproof import finder_summary, copper_shorts
 
-        return copper_shorts.find_copper_shorts(pcb_path, nets, detail)
+        found = copper_shorts.find_copper_shorts(pcb_path, nets, detail=True)
+        return finder_summary.view("find_copper_shorts", found, detail)
 
     def report_sense_pairs(
         pcb_path: str,

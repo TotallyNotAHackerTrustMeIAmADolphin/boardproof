@@ -410,7 +410,7 @@ def test_an_even_bundle_is_no_finding(tmp_path: Path) -> None:
     out = report(board(tmp_path, *[seg(200, 20 + n / 2, 220, 20 + n / 2, net=n) for n in (1, 2, 3)]), "bundle_spacing")
     row = out["checks"]["bundle_spacing"]
     assert (row["status"], row["count"], row["counts_by_kind"], row["first"]) == ("none_found", 0, {}, [])
-    assert row["full_list"] == "report_track_bundles"
+    assert row["full_list"] == "report_track_bundles (detail=true)"  # issue 538: the default answer is a summary
 
 
 def test_a_long_reason_is_cut(tmp_path: Path, monkeypatch) -> None:
