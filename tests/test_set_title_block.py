@@ -110,6 +110,24 @@ def _title_block_text(sch: Path) -> str:
 # --------------------------------------------------------------------------- measured encoding (issue 97)
 
 
+def test_a_line_break_is_stored_as_backslash_n_and_kicad_keeps_it_when_it_saves_the_sheet_itself(proj, tmp_path):
+    """Measured, kicad-cli 10.0.7: KiCad writes LF in a title block string as the two characters backslash and n.
+    The tool writes the same, never a raw line break; ``sch upgrade`` (KiCad's own writer) rewrites it unchanged."""
+    sch = _sheet_files(proj)["root"]
+    result = _set(sch, [{"comments": {"1": "line1\nline2"}}])
+    assert result["ok"] is True and result["written"] is True, result
+    block = _title_block_text(sch)
+    assert '(comment 1 "line1\\nline2")' in block      # backslash + n
+    assert "line1\r" not in block and "line1\n" not in block   # no raw break inside the string
+    assert _fields(sch)["comment1"] == "line1\nline2"
+    own = tmp_path / "own"
+    own.mkdir()
+    shutil.copy(sch, own / "x.kicad_sch")
+    done = subprocess.run([str(kicad_cli.find_kicad_cli()), "sch", "upgrade", "--force", str(own / "x.kicad_sch")], capture_output=True, text=True)
+    assert done.returncode == 0
+    assert '(comment 1 "line1\\nline2")' in _title_block_text(own / "x.kicad_sch")
+
+
 def test_the_drawing_sheet_prints_the_break_as_two_lines(proj, tmp_path):
     """Measured: the SVG export of the sheet holds the two lines as two text elements."""
     sch = _sheet_files(proj)["root"]
@@ -182,6 +200,14 @@ def test_a_sheet_without_a_title_block_gets_one_after_paper_in_kicads_field_orde
     assert [c.get_int(0) for c in block.children[-2:]] == [1, 2]
 
 
+def test_a_comment_added_between_existing_ones_lands_in_number_order(proj):
+    sch = _sheet_files(proj)["root"]
+    assert _set(sch, [{"comments": {"3": "three"}}])["written"] is True
+    assert _set(sch, [{"comments": {"1": "one", "2": "two"}}])["written"] is True
+    block = next(c for c in write_layer.load(sch).children if not c.is_atom and c.name == "title_block")
+    assert [c.get_int(0) for c in block.children if c.name == "comment"] == [1, 2, 3]
+
+
 def test_text_that_looks_like_a_number_is_written_as_a_string(proj):
     sch = _sheet_files(proj)["root"]
     assert _set(sch, [{"title": "007", "rev": "2", "date": "1e5", "comments": {"1": "-3.5"}}])["written"] is True
@@ -232,6 +258,14 @@ def test_a_sub_sheet_in_a_subfolder_finds_its_one_project_without_root_sch(proj)
     assert result["erc"]["scope"] == "project"
 
 
+def test_the_sheet_key_is_found_from_the_project_folder_and_from_the_sheet_path_folder(proj):
+    files = _sheet_files(proj)
+    assert _set(files["deep"], [{"sheet": "deep.kicad_sch", "title": "A"}], root_sch=str(files["root"]))["written"] is True
+    assert _fields(files["deep"]) == {"title": "A"}
+    assert _set(files["root"], [{"sheet": str(files["deep"]), "title": "B"}])["written"] is True      # absolute
+    assert _fields(files["deep"]) == {"title": "B"}
+
+
 # --------------------------------------------------------------------------- dry run and no-op
 
 
@@ -251,6 +285,14 @@ def test_asking_for_what_is_already_there_writes_nothing(proj):
     assert result["ok"] is True and result["written"] is False and result["count"] == 0, result
     assert sorted(result["sheets"][0]["unchanged"]) == ["date", "rev", "title"]
     assert _snapshot(proj) == again
+
+
+def test_a_text_set_twice_in_a_row_is_the_second_call_a_no_op(proj):
+    sch = _sheet_files(proj)["root"]
+    assert _set(sch, [{"comments": {"1": "a\nb"}}])["written"] is True
+    again = _snapshot(proj)
+    second = _set(sch, [{"comments": {"1": "a\nb"}}])
+    assert second["written"] is False and _snapshot(proj) == again
 
 
 # --------------------------------------------------------------------------- text classes
@@ -555,6 +597,19 @@ def test_an_undefined_text_variable_is_refused_as_unresolved_variable_and_nothin
     assert _snapshot(proj) == before
 
 
+def test_a_second_undefined_variable_is_named_even_when_one_was_there_before(proj):
+    sch = proj / "demo.kicad_sch"
+    assert _set(sch, [{"comments": {"1": "BAR"}}])["ok"] is True
+    root = write_layer.load(sch)
+    tb = next(c for c in root.children if not c.is_atom and c.name == "title_block")
+    write_layer.set_string(tb.find_children("comment")[0], 1, "${BAR}")
+    write_layer.save(root, sch)
+    before = _snapshot(proj)
+    result = _set(sch, [{"title": "${FOO}"}])
+    assert result["ok"] is False and result["hint"].startswith("unresolved_variable"), result
+    assert _snapshot(proj) == before
+
+
 def test_title_inside_a_title_block_field_is_refused_as_unresolved_variable(proj):
     """Measured with kicad-cli 10: ${TITLE} in a title block field is reported as unresolved_variable; nothing is written.
     (A variable defined in the .kicad_pro is refused by netlist_follows_edit: pinned below, issue 446.)"""
@@ -578,3 +633,95 @@ def test_a_variable_the_project_defines_is_refused_by_netlist_follows_edit(proj)
     got = _set(sch, [{"title": "${FOO}"}])
     assert got["ok"] is False and got["code"] == "write_not_verified" and got["check"] == "netlist_follows_edit", got
     assert _snapshot(proj) == before
+
+
+@pytest.fixture
+def twin_proj(proj) -> Path:
+    """``proj`` plus two sheet files of one basename, ``a/x.kicad_sch`` and ``b/x.kicad_sch``, and
+    ``sensors.kicad_sch`` used a second time (issue 183, former issue 179 point 2)."""
+    tools = _tools()
+    sch = proj / "demo.kicad_sch"
+    (proj / "a").mkdir()
+    (proj / "b").mkdir()
+    assert tools["create_sheets"](str(sch), [{"file": "a/x.kicad_sch"}, {"file": "b/x.kicad_sch"}])["status"] == "ok"
+    pins = [{"name": "SER", "direction": "input"}]
+    added = tools["add_sheet_symbols"](str(sch), [
+        {"file": "a/x.kicad_sch", "name": "XA", "x": 152.4, "y": 30.48, "pins": pins},
+        {"file": "b/x.kicad_sch", "name": "XB", "x": 152.4, "y": 76.2, "pins": pins}])
+    assert added["status"] == "ok", added
+    # The tools refuse a second use of one file, so the sheet node is copied through the write layer
+    # (the pattern of test_set_properties._reused_sheet).
+    def sensors(tree: SExp) -> SExp:
+        return next(c for c in tree.children if not c.is_atom and c.name == "sheet"
+                    and any(p.get_string(0) == "Sheetfile" and p.get_string(1) == "sensors.kicad_sch"
+                            for p in sheet_editing._kids(c, "property")))
+
+    root = write_layer.load(sch)
+    node = sensors(root)
+    twin_node = sensors(write_layer.load(sch))
+    twin_node.find_children("uuid")[0].children[0] = write_layer.string("33333333-3333-3333-3333-333333333333")
+    for prop in sheet_editing._kids(twin_node, "property"):
+        if prop.get_string(0) == "Sheetname":
+            write_layer.set_string(prop, 1, "Sensors2")
+    at = twin_node.find_children("at")[0]
+    write_layer.set_number(at, 0, 203.2)
+    root.children.insert(root.children.index(node) + 1, twin_node)
+    write_layer.save(root, sch)
+    return proj
+
+
+def test_same_basename_sheets_and_a_sheet_used_twice_are_written_and_confirmed(twin_proj):
+    sch = twin_proj / "demo.kicad_sch"
+    got = _set(sch, [{"sheet": "a/x.kicad_sch", "title": "Same"}, {"sheet": "b/x.kicad_sch", "title": "Other"},
+                     {"sheet": "sensors.kicad_sch", "title": "Twice"}])
+    assert got["ok"] is True, got
+    assert _fields(twin_proj / "b" / "x.kicad_sch")["title"] == "Other"
+
+
+def test_a_block_of_the_same_basename_file_never_confirms_another_files_edit(twin_proj, monkeypatch):
+    """b/x is set to the text a/x already holds; the netlist is doctored to lose one instance's block.
+    This proves the pairing check: an instance missing from the netlist refuses (matching by basename
+    found the text under x.kicad_sch and said confirmed)."""
+    sch = twin_proj / "demo.kicad_sch"
+    assert _set(sch, [{"sheet": "a/x.kicad_sch", "title": "Same"}])["ok"] is True
+    real = title_block._read_netlist
+    calls = []
+
+    def doctored(root):
+        nets, blocks = real(root)
+        calls.append(1)
+        if len(calls) == 2:  # the netlist of the result
+            hit = [i for i, b in enumerate(blocks) if b[-1].get("title") == "Same"]
+            assert len(hit) == 2, blocks
+            blocks = blocks[:hit[-1]] + blocks[hit[-1] + 1:]
+        return nets, blocks
+
+    monkeypatch.setattr(title_block, "_read_netlist", doctored)
+    before = _snapshot(twin_proj)
+    got = _set(sch, [{"sheet": "b/x.kicad_sch", "title": "Same"}])
+    assert got["ok"] is False and got["code"] == "write_not_verified" and got["check"] == "netlist_follows_edit", got
+    assert _snapshot(twin_proj) == before
+
+
+def test_b_x_showing_a_x_block_with_every_instance_present_refuses(twin_proj, monkeypatch):
+    """The result netlist keeps every instance, but b/x's instance carries the block a/x holds instead of
+    the asked one. Only matching by instance path catches it: a basename lookup finds a/x's block."""
+    sch = twin_proj / "demo.kicad_sch"
+    assert _set(sch, [{"sheet": "a/x.kicad_sch", "title": "Same"}])["ok"] is True
+    real = title_block._read_netlist
+    calls = []
+
+    def doctored(root):
+        nets, blocks = real(root)
+        calls.append(1)
+        if len(calls) == 2:  # the netlist of the result
+            hit = [i for i, b in enumerate(blocks) if b[-1].get("title") == "Other"]
+            assert len(hit) == 1, blocks
+            blocks = [(b[0], {"title": "Same"}) if i == hit[0] else b for i, b in enumerate(blocks)]
+        return nets, blocks
+
+    monkeypatch.setattr(title_block, "_read_netlist", doctored)
+    before = _snapshot(twin_proj)
+    got = _set(sch, [{"sheet": "b/x.kicad_sch", "title": "Other"}])
+    assert got["ok"] is False and got["code"] == "write_not_verified" and got["check"] == "netlist_follows_edit", got
+    assert _snapshot(twin_proj) == before

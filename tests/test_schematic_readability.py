@@ -312,3 +312,22 @@ def test_main_prints_the_baseline(tmp_path, capsys):
 
 
 # ----------------------------------------------------------------------------- KiCad's demos
+
+
+def demo_roots(demos: Path) -> list[Path]:
+    return sorted(p.with_suffix(".kicad_sch") for p in demos.rglob("*.kicad_pro")
+                  if p.with_suffix(".kicad_sch").is_file())
+
+
+def test_demo_sheets_baseline(kicad_demos_dir, capsys):
+    """The recorded baseline over KiCad's demo projects (a baseline, not a target): every sheet
+    reads without error, and the counts print. The ticket's Answer records the numbers."""
+    roots = demo_roots(kicad_demos_dir)
+    assert roots, "no demo project with a root sheet"
+    reports = [sr.check_project(root) for root in roots]
+    assert all(not r.problems for r in reports), [p for r in reports for p in r.problems]
+    summary = sr.summarise(reports)
+    with capsys.disabled():
+        print(f"\nreadability baseline: {summary}")
+    assert summary["sheets"] >= len(roots)
+    assert all(v.at_mm is not None and v.message for r in reports for s in r.sheets for v in s.violations)

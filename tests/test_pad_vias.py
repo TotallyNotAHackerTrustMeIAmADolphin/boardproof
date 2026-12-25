@@ -11,8 +11,10 @@ from pathlib import Path
 
 import pytest
 from kicad_tools.sexp import parse_string
+from mcp.client.client import Client
 
 from boardproof import gerber_openings, pad_vias, write_layer
+from boardproof.server import build_server
 from tests.test_copper_width import board, uid
 
 PASTED = '"F.Cu" "F.Mask" "F.Paste"'
@@ -339,6 +341,17 @@ def test_the_check_never_writes(tmp_path: Path) -> None:
     before = {p: p.read_bytes() for p in pcb.parent.rglob("*") if p.is_file()}
     check(pcb, detail=True)
     assert {p: p.read_bytes() for p in pcb.parent.rglob("*") if p.is_file()} == before
+
+
+@pytest.mark.asyncio
+async def test_the_tool_answers_through_the_server(tmp_path: Path) -> None:
+    pcb = board(tmp_path, part("U1", ep(), hole(0, 0)))
+    async with Client(build_server()) as client:
+        await client.call_tool("load_toolset", {"name": "verification"})
+        out = await client.call_tool("check_vias_in_pads", {"pcb_path": str(pcb), "detail": True})
+    report = json.loads(out.content[0].text)
+    assert report["status"] == "findings"
+    assert report["pads"][0]["hole_list"][0]["front"] == "open"
 
 
 # --- findings of the first review -----------------------------------------------------------------------------------

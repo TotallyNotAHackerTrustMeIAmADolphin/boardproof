@@ -89,6 +89,20 @@ def _others(path: Path, skip: set[str]) -> list[str]:
 # --------------------------------------------------------------------------- rename_net: scopes
 
 
+def test_a_root_local_label_is_renamed_everywhere_it_stands(root, tools):
+    sub_before = F.snapshot(root)["sub.kicad_sch"]
+    result = tools["rename_net"](str(root), [{"old": "/SDA", "new": "I2C_SDA"}])
+    assert result["ok"] is True and result["written"] is True, result
+    assert _texts(root, "label") == ["I2C_SDA", "I2C_SDA"]
+    # the sheet pin and the child's hierarchical label are wired to the renamed net and keep their own names
+    assert _pins(root) == ["CLK", "SDA"] and "SDA" in _texts(_sub(root), "hierarchical_label")
+    assert F.snapshot(root)["sub.kicad_sch"] == sub_before and result["files_changed"] == ["demo.kicad_sch"]
+    assert F.nets(root) == {"/I2C_SDA": ["R1.2", "R10.1"], "/Sub/CLK": ["R3.2"], "/Sub/LOC": ["R10.2"], "GL": ["R2.1", "R3.1"],
+                            "VCC": ["R1.1"], "unconnected-(R2-Pad2)": ["R2.2"]}
+    assert result["connectivity"]["changed"] is False and result["count"] == 2
+    assert {t["kind"] for t in result["renamed"][0]["targets"]} == {"label"}
+
+
 def test_a_hierarchical_net_renames_the_label_and_the_sheet_pins_together(root, tools):
     """Mutant: leave the sheet pins out (`_find_targets` without the pins) -> test_the_interface_check_fires..., this one."""
     result = tools["rename_net"](str(root), [{"old": "/Sub/CLK", "new": "SCL"}])

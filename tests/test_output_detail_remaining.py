@@ -168,3 +168,40 @@ def test_confirm_registered_text_names_detail() -> None:
 
 
 # --- the registered confirm_schematic_import, end to end on the rung-1 project (13 footprints) -------------------------
+
+
+def _registered_import(tmp_path: Path, **kw) -> dict:
+    from boardproof.kicad_cli import find_kicad_cli
+    from boardproof.server import build_server
+    from tests._fixture_copy import copy_fixture
+
+    try:
+        find_kicad_cli()
+    except Exception:  # noqa: BLE001
+        pytest.skip("kicad-cli not installed")
+    project = tmp_path / "proj"
+    copy_fixture(Path(__file__).resolve().parents[1] / "evals" / "rung1" / "project", project)
+    pcb = str(project / "rung1_usbc_attiny1616.kicad_pcb")
+    tools = {t.name: t.fn for t in build_server()._tool_manager.list_tools()}  # type: ignore[attr-defined]
+    proposal = tools["propose_schematic_import"](pcb, output_dir=str(tmp_path / "out"))
+    assert proposal["status"] == "proposed", proposal
+    return tools["confirm_schematic_import"](pcb, proposal["revision_token"], **kw)
+
+
+@pytest.mark.parametrize("limit,cut", [(14, False), (13, False), (12, True)])
+def test_registered_confirm_cut_boundary(tmp_path, monkeypatch, limit: int, cut: bool) -> None:
+    monkeypatch.setattr(output_detail, "LIMIT", limit)
+    out = _registered_import(tmp_path)
+    assert out["status"] == "imported", out
+    assert out["footprints_added_count"] == 13 and len(out["footprints_added"]) == min(13, limit)
+    assert out.get("footprints_added_truncated", False) is cut
+    assert len(out["nets"]) == min(out["net_count"], limit) and out["net_count"] > 12
+    assert "already_present" not in out and "already_present_count" in out
+
+
+def test_registered_confirm_detail_reaches_the_function(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(output_detail, "LIMIT", 5)
+    out = _registered_import(tmp_path, detail=True)
+    assert out["status"] == "imported", out
+    assert len(out["footprints_added"]) == 13 and len(out["nets"]) == out["net_count"] > 5
+    assert "footprints_added_truncated" not in out and "nets_truncated" not in out and "already_present" in out

@@ -77,6 +77,84 @@ def _mismatches(out: dict) -> dict[str, dict]:
     return found
 
 
+def test_a_symbol_on_a_sub_sheet_is_reported_on_that_sheet(tools, tmp_path):
+    root, _sub = _project(tmp_path, tools, 1)
+    raw_report = kicad_cli.run_erc(_copy(root, tmp_path))
+    # the measured defect: kicad-cli files both mismatches under the root sheet path
+    assert {e["path"]: sum(v["type"] == "lib_symbol_mismatch" for v in e["violations"]) for e in raw_report["sheets"]} == {"/": 2, "/Sub0/": 0}
+    out = tools["sch_run_erc"](str(root))
+    mismatches = _mismatches(out)
+    assert set(mismatches) == {"Symbol R1 [R]", "Symbol R2 [R]"}, mismatches
+    assert mismatches["Symbol R1 [R]"]["sheet"] == "/" and "sheet_status" not in mismatches["Symbol R1 [R]"]
+    r2 = mismatches["Symbol R2 [R]"]
+    assert r2["sheet"] == "/Sub0/" and r2["sheet_reported"] == "/" and r2["sheet_status"] == "remapped"
+    assert "sub.kicad_sch" in r2["sheet_note"]
+    assert out["sheet_check"]["status"] == "ok" and out["sheet_check"]["remapped"] >= 1
+
+
+def test_a_sheet_file_used_twice_lists_the_uses_and_picks_none(tools, tmp_path):
+    root, _sub = _project(tmp_path, tools, 2)
+    out = tools["sch_run_erc"](str(root))
+    r2 = _mismatches(out)["Symbol R2 [R]"]
+    assert r2["sheet_status"] == "ambiguous" and r2["sheet"] == "/" and "sheet_reported" not in r2
+    assert r2["sheet_candidates"] == ["/Sub0/", "/Sub1/"]
+    assert "sheet_status" not in _mismatches(out)["Symbol R1 [R]"]
+    assert out["sheet_check"]["ambiguous"] >= 1
+
+
+def test_the_groups_use_the_corrected_sheet(tools, tmp_path, monkeypatch):
+    root, _sub = _project(tmp_path, tools, 1)
+    # R2's mismatch is ungrouped in this project, so also check the sheets the tool hands to the grouping
+    seen = []
+    real = verification._erc_grouping
+    monkeypatch.setattr(verification, "_erc_grouping", lambda raw, listed, sheets=None: seen.append(sheets) or real(raw, listed, sheets))
+    out = tools["sch_run_erc"](str(root))
+    assert out["grouping"]["status"] == "ok"
+    sheets_in_groups = {s for g in out["groups"] for s in g["sheets"]}
+    listed = {v["sheet"] for v in out["violations"]}
+    assert sheets_in_groups <= listed
+    r2 = next(i for i, v in enumerate(out["violations"])
+              if v["type_str"] == "lib_symbol_mismatch" and v["items"][0] == "Symbol R2 [R]")
+    assert len(seen) == 1 and seen[0] is not None and seen[0][r2] == "/Sub0/", seen
+
+
+def test_no_sheet_use_is_unresolved_not_ambiguous(tools, tmp_path):
+    root, sub = _project(tmp_path, tools, 1)
+    tree = sheet_tree.walk(root)
+    r = erc_sheets._resolve_one({"items": [{"uuid": "u"}]}, "/", "/x", {"u": {sub.resolve()}}, {}, {}, tree)
+    assert r["status"] == "unresolved" and "used 0 times" not in r["note"]
+
+
+def test_check_project_files_the_finding_under_the_sheet_file_that_holds_it(tools, tmp_path):
+    root, _sub = _project(tmp_path, tools, 1)
+    res = tools_check(root)
+    by_file = {s["sheet"]: s["erc"]["violations"] for s in res["sheets"]}
+    names = {f: sorted(v["items"][0]["description"] for v in vs if v["type"] == "lib_symbol_mismatch") for f, vs in by_file.items()}
+    assert names["sub.kicad_sch"] == ["Symbol R2 [R]"], names
+    assert names[root.name] == ["Symbol R1 [R]"], names
+    moved = next(v for v in by_file["sub.kicad_sch"] if v["type"] == "lib_symbol_mismatch")
+    assert moved["sheet_path"] == "/Sub0/" and moved["sheet_reported"] == "/" and moved["sheet_status"] == "remapped"
+    assert res["erc_sheet_check"]["status"] == "ok"
+
+
+def test_check_project_with_a_shared_sheet_uses_the_file_and_says_ambiguous(tools, tmp_path):
+    root, _sub = _project(tmp_path, tools, 2)
+    res = tools_check(root)
+    by_file = {s["sheet"]: s["erc"]["violations"] for s in res["sheets"]}
+    in_sub = [v for v in by_file["sub.kicad_sch"] if v["type"] == "lib_symbol_mismatch"]
+    assert [v["sheet_status"] for v in in_sub] == ["ambiguous"] and in_sub[0]["sheet_path"] == "/"
+    assert not [v for v in by_file[root.name] if v["type"] == "lib_symbol_mismatch" and v["items"][0]["description"] == "Symbol R2 [R]"]
+
+
+def tools_check(root: Path) -> dict:
+    mcp = MCPServer("t")
+    schematic_toolset.build(mcp)
+    fn = {t.name: t.fn for t in mcp._tool_manager.list_tools()}["check_project"]  # type: ignore[attr-defined]
+    res = fn(str(root), checks=["erc"], detail=True)
+    assert res["status"] == "ok", res
+    return res
+
+
 def _copy(root: Path, tmp_path: Path) -> Path:
     """kicad-cli writes beside its input: the raw run happens on a copy of the folder."""
     dest = tmp_path / "rawcopy"
@@ -94,6 +172,26 @@ def _raw(tree, *findings):
         sheets[at]["violations"].append({"type": "lib_symbol_mismatch", "severity": "warning", "description": "d",
                                          "items": [{"description": "x", "uuid": uuid}] if uuid else []})
     return {"sheets": sheets}
+
+
+def test_unknown_and_missing_item_uuids_are_unresolved_and_keep_the_reported_sheet(tools, tmp_path):
+    root, sub = _project(tmp_path, tools, 1)
+    tree = sheet_tree.walk(root)
+    res = erc_sheets.resolve(tree, _raw(tree, ("00000000-0000-0000-0000-00000000dead", 0), (None, 0)))
+    statuses = [r["status"] for _s, _f, r in res["entries"]]
+    assert statuses == ["unresolved", "unresolved"]
+    assert all(r["sheet"] == "/" and r["file"] is None for _s, _f, r in res["entries"])
+    assert res["counts"]["unresolved"] == 2
+
+
+def test_a_finding_on_the_sheet_that_holds_its_item_is_left_alone(tools, tmp_path):
+    root, sub = _project(tmp_path, tools, 1)
+    tree = sheet_tree.walk(root)
+    r2 = next(n.get_string(0) for n in tree.parsed[sub.resolve()].find_all("uuid") if n.get_string(0))
+    root_uuid = next(c.get_string(0) for c in tree.parsed[root.resolve()].children if c.name == "uuid")
+    res = erc_sheets.resolve(tree, _raw(tree, (root_uuid, 0)))
+    assert [r for _s, _f, r in res["entries"]] == [None]
+    assert r2  # the sub-sheet has uuids to find
 
 
 def test_one_sheet_use_needs_no_check(tools, tmp_path):

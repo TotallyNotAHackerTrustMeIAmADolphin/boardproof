@@ -259,6 +259,41 @@ async def test_unreadable_min_silk_clearance_makes_silk_incomplete(tmp_path, mon
     assert silk["status"] == "incomplete" and "min_silk_clearance" in silk["reason"] and silk["overlaps"] == []
 
 
+@pytest.mark.asyncio
+async def test_severity_missing_project_is_said_not_assumed(tmp_path):
+    silk = (await _collisions(_board(tmp_path, "nopro", FRONT_CROSS)))["silk_overlaps"]
+    assert silk["kicad_severity"] is None and "no .kicad_pro" in silk["kicad_severity_note"]
+
+
+@pytest.mark.asyncio
+async def test_severity_unset_in_project_is_kicad_default(tmp_path):
+    pcb = _board(tmp_path, "pro", FRONT_CROSS)
+    shutil.copy(FIXTURE.with_suffix(".kicad_pro"), pcb.with_suffix(".kicad_pro"))
+    silk = (await _collisions(pcb))["silk_overlaps"]
+    assert silk["kicad_severity"] is None
+    assert silk["kicad_severity_note"] == ("silk_overlap is not set in the .kicad_pro's rule_severities: KiCad's "
+                                           "built-in default applies, which is warning in KiCad 10.0")
+
+
+@pytest.mark.asyncio
+async def test_severity_ignore_is_returned_on_stickhub(kicad_demo):
+    board = kicad_demo("stickhub") / "StickHub.kicad_pcb"
+    silk = (await _collisions(board))["silk_overlaps"]
+    assert silk["kicad_severity"] == "ignore" and silk["overlap_count"] > 0
+    assert _kicad_pairs(board) == set()
+
+
+@pytest.mark.asyncio
+async def test_pcb_check_collisions_reports_silk_overlaps(tmp_path):
+    pcb = _board(tmp_path, "tool", FRONT_CROSS)
+    server = MCPServer("test")
+    verification.build(server)
+    out = json.loads((await server.call_tool("pcb_check_collisions", {"pcb_path": str(pcb)})).content[0].text)
+    silk = out["silk_overlaps"]
+    assert _measured(silk) and silk["clearance_mm"] == 0.0
+    assert [o["footprints"] for o in silk["overlaps"]] == [["S1", "S2"]]
+
+
 def _all_pairs(shapes, clearance_mm):
     """The pre-issue-350 loop's pairs: every i < j, the test oracle for the spatial prefilter."""
     return [(i, j) for i in range(len(shapes)) for j in range(i + 1, len(shapes))]

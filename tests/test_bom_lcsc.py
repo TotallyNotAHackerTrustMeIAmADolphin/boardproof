@@ -123,6 +123,28 @@ def test_fit_is_match_mismatch_or_unknown_never_a_default_pass() -> None:
 # ---------------------------------------------------------------------------- the whole project in one call
 
 
+def test_the_whole_project_in_one_call_with_stage_and_fit_per_line(project, tools, monkeypatch) -> None:
+    _no_network(monkeypatch)
+    _set(tools, project, "R10", LCSC="C25804")  # Basic, R_0603 on R_0603: match
+    _set(tools, project, "R34", LCSC="C4172")  # Preferred, R_0603 on R_0603
+    _set(tools, project, "R20", LCSC="C2040", Footprint="Package_DFN_QFN:QFN-56-1EP_7x7mm_P0.4mm")  # Extended, package not compared
+    _set(tools, project, "R32", LCSC="C99999999")  # not in the index
+    result = bom_lcsc.check_bom(str(project))
+    assert result["ok"] is True and result["written"] is False and result["status"] == "ok", result
+    rows = _lines(result)
+    assert set(rows) == {"R1", "R10", "R20", "R32", "R33", "R34"} and result["line_count"] == 6 and result["placed_symbols"] == 9
+    assert result["skipped_counts"] == {"power": 1, "off_board": 1, "dnp": 1, "no_lib_id": 0}
+    assert (rows["R10"]["stage"], rows["R10"]["tier"], rows["R10"]["stage_source"]) == ("Basic", "basic", "local_index")
+    assert rows["R10"]["footprint_fit"]["fit"] == "match" and rows["R10"]["severity"] == "ok"
+    assert rows["R34"]["stage"] == "Preferred Extended"
+    assert rows["R20"]["stage"] == "Extended" and rows["R20"]["footprint_fit"]["fit"] == "unknown"
+    assert rows["R32"]["stage"] == "unknown" and rows["R32"]["tier"] is None and "not Extended" in rows["R32"]["stage_reason"]
+    assert rows["R32"]["footprint_fit"]["fit"] == "unknown" and rows["R32"]["footprint_fit"]["part_package_source"] is None
+    assert result["stage_summary"] == {"Basic": 1, "Preferred Extended": 1, "Extended": 1, "unknown": 3}
+    assert result["fit_summary"] == {"match": 2, "mismatch": 0, "unknown": 4}
+    assert result["has_errors"] is False and result["error_count"] == 0
+
+
 def test_a_part_of_one_package_on_a_footprint_of_another_is_an_error_line(project, tools) -> None:
     _set(tools, project, "R34", LCSC="C1525")  # the 0402 capacitor, placed on the 0603 footprint of the fixture
     result = bom_lcsc.check_bom(str(project))

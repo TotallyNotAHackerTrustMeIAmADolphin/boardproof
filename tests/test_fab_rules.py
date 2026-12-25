@@ -216,6 +216,36 @@ def test_a_hand_rule_named_like_a_managed_rule_never_matches(board: Path) -> Non
     assert {f["rule"]: f["status"] for f in check["rules"]}["boardproof_fab_via_hole"] == "unknown"
 
 
+@pytest.mark.parametrize(
+    ("later", "fires"),
+    [
+        ("", True),
+        (MAX_ONLY, True),
+        (f'(rule "quiet"\n\t{VIA}\n\t(constraint hole_size (min 0.4mm))\n\t(severity ignore)\n)\n', False),
+    ],
+)
+def test_kicad_keeps_or_drops_the_floor(tmp_path: Path, later: str, fires: bool) -> None:
+    """Measured with kicad-cli pcb drc on the b3 fixture (one via, drill 0.3mm) under a Via
+    hole_size floor of 0.4mm: the floor alone gives a drill_out_of_range error. A later max-only
+    rule KEEPS it (the error names rule "maxonly" with min 0.4mm: KiCad merges min, opt and max over the matching rules,
+    drc_engine.cpp applyConstraint), so its HasMin check still sees the earlier min. A later
+    (severity ignore) rule leaves no error. KiCad 10.0, measured 2026-12-08."""
+    from boardproof import kicad_cli
+
+    try:
+        kicad_cli.find_kicad_cli()
+    except Exception:  # noqa: BLE001
+        pytest.skip("kicad-cli not installed")
+    src = Path(__file__).parent / "fixtures" / "verify_b2_b3"
+    for f in src.glob("b3_short.*"):
+        (tmp_path / f.name).write_bytes(f.read_bytes())
+    floor = f'(rule "floor"\n\t{VIA}\n\t(constraint hole_size (min 0.4mm))\n)\n'
+    (tmp_path / "b3_short.kicad_dru").write_text("(version 1)\n" + floor + later, encoding="utf-8")
+    report = kicad_cli.run_drc(tmp_path / "b3_short.kicad_pcb", timeout=180)
+    errors = [v for v in report.get("violations", []) if v.get("type") == "drill_out_of_range" and v.get("severity") == "error"]
+    assert bool(errors) is fires, sorted({(v.get("type"), v.get("severity")) for v in report.get("violations", [])})
+
+
 @pytest.mark.parametrize("comment", ["# (version 9) is only a comment", "#(version 9)", "  # (version 9)"])
 def test_version_inside_a_comment_is_skipped(comment: str) -> None:
     text = comment + "\n(version 1)\n"

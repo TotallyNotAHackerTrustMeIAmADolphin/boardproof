@@ -127,6 +127,19 @@ def test_a_label_clear_of_its_part_is_not_reported(tmp_path):
     assert _count(tools, sch) == 0
 
 
+def test_a_label_at_the_pin_of_a_sheet_symbol_whose_text_runs_across_it_is_reported(tmp_path):
+    tools = _tools()
+    sch = _project(tmp_path)
+    assert tools["create_sheets"](str(sch), [{"file": "a.kicad_sch"}])["status"] == "ok"
+    assert tools["add_sheet_symbols"](str(sch), [{"file": "a.kicad_sch", "x": 101.6, "y": 101.6, "pins": [{"name": "X", "direction": "input"}], "name": "A"}])["status"] == "ok"
+    root = write_layer.load(sch)
+    pin = next(c for c in root.find_children("sheet")[0].children if not c.is_atom and c.name == "pin")
+    px, py = pin.find_children("at")[0].get_float(0), pin.find_children("at")[0].get_float(1)
+    _label(tools, sch, px, py, 180 if px > 102 else 0, "LONGNAMELONGNAME")
+    out = _find(tools, sch, LABEL)
+    assert out["found"] == 1 and out["findings"][0]["items"][1]["kind"] == "sheet"
+
+
 # --------------------------------------------------------------------------- text_hidden_behind_symbol
 
 
@@ -181,6 +194,16 @@ def test_a_part_s_own_texts_and_labels_are_not_hidden_behind_it(tmp_path):
     _part(tools, sch)
     assert tools["set_property_positions"](str(sch), [{"references": ["R1"], "properties": {"Value": {"at": [100.0, 100.0], "angle": 0}}}])["status"] == "ok"
     _label(tools, sch, 100.0, 100.0, 0, "MID")
+    assert _count(tools, sch, HIDDEN) == 0
+
+
+def test_a_text_clear_of_the_body_and_a_power_symbol_are_not_reported(tmp_path):
+    tools = _tools()
+    sch = _project(tmp_path)
+    _part(tools, sch)
+    assert tools["add_text"](str(sch), [{"x": 110.0, "y": 100.0, "text": "FAR"}], snap=False)["status"] == "ok"
+    assert tools["add_labels"](str(sch), [{"kind": "power", "x": 130.0, "y": 100.0, "text": "power:GND"}])["status"] == "ok"
+    assert tools["add_text"](str(sch), [{"x": 129.5, "y": 101.0, "text": "AB"}], snap=False)["status"] == "ok"
     assert _count(tools, sch, HIDDEN) == 0
 
 

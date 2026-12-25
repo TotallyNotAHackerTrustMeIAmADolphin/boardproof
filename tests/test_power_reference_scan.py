@@ -66,6 +66,44 @@ def test_a_sheet_the_root_does_not_reach_numbers_from_itself_only(tmp_path):
     assert _refs(orphan) == ["#PWR01"]
 
 
+def test_an_unreadable_child_refuses_instead_of_numbering_from_one_sheet(tmp_path):
+    tools = _tools()
+    root, sub = _tree(tmp_path, "u")
+    assert tools["add_symbols"](str(sub), [{"lib_id": "power:GND", "x": 50.8, "y": 50.8, "ref": "#PWR0603"}])["status"] == "ok"
+    sub.unlink()  # the child the root's sheet symbol names is gone: the tree does not read whole
+    before = root.read_bytes()
+    got = tools["add_labels"](str(root), _power())
+    assert got["status"] == "incomplete" and got["code"] == "unproven_instance_data", got
+    assert "sheet tree" in got["reason"] and "nothing was written" in got["reason"], got
+    assert root.read_bytes() == before
+
+
+def test_a_tree_file_that_fails_to_load_refuses(tmp_path, monkeypatch):
+    tools = _tools()
+    root, sub = _tree(tmp_path, "l")
+    real = write_layer.load
+
+    def flaky(p, *a, **k):
+        if Path(p).name == sub.name:
+            raise OSError("locked")
+        return real(p, *a, **k)
+
+    monkeypatch.setattr(write_layer, "load", flaky)
+    got = tools["add_labels"](str(root), _power())
+    assert got["status"] == "incomplete" and got["code"] == "unproven_instance_data", got
+    assert "nothing was written" in got["reason"], got
+
+
+def test_pwr_flag_gets_a_flg_reference_counted_apart_from_pwr(tmp_path):
+    tools = _tools()
+    root, sub = _tree(tmp_path, "f")
+    assert tools["add_labels"](str(sub), _power()[:1] + [
+        {"kind": "power", "text": "power:PWR_FLAG", "x": 76.2, "y": 50.8}])["status"] == "ok"
+    assert tools["add_symbols"](str(root), [{"lib_id": "power:PWR_FLAG", "x": 50.8, "y": 76.2, "ref": "#FLG0104"}])["status"] == "ok"
+    assert tools["add_labels"](str(sub), [{"kind": "power", "text": "power:PWR_FLAG", "x": 101.6, "y": 50.8}])["status"] == "ok"
+    assert _refs(sub) == ["#PWR01", "#FLG01", "#FLG0105"], _refs(sub)
+
+
 def test_the_root_sheet_names_its_project_in_the_instance_data(tmp_path):
     tools = _tools()
     root, _sub = _tree(tmp_path, "n", attach=False)
@@ -73,6 +111,29 @@ def test_the_root_sheet_names_its_project_in_the_instance_data(tmp_path):
     names = [pr.get_string(0) for s in write_layer.load(root).children if not s.is_atom and s.name == "symbol"
              for i in s.find_children("instances") for pr in i.find_children("project")]
     assert names == ["demo"], names
+
+
+def test_a_sub_sheet_with_its_own_project_file_is_numbered_from_the_parent_tree(tmp_path):
+    import shutil
+
+    tools = _tools()
+    root, sub = _tree(tmp_path, "own")
+    assert tools["add_symbols"](str(root), [{"lib_id": "power:GND", "x": 50.8, "y": 50.8, "ref": "#PWR0603"}])["status"] == "ok"
+    shutil.copy(root.with_suffix(".kicad_pro"), sub.with_suffix(".kicad_pro"))  # what KiCad leaves when a sub-sheet is opened alone
+    got = tools["add_labels"](str(sub), _power())
+    assert got["status"] == "ok", got
+    assert _refs(sub) == ["#PWR0604"], _refs(sub)
+
+
+def test_a_sub_sheet_with_its_own_project_file_does_not_repeat_a_root_reference(tmp_path):
+    import shutil
+
+    tools = _tools()
+    root, sub = _tree(tmp_path, "own2")
+    assert tools["add_symbols"](str(root), [{"lib_id": "power:GND", "x": 50.8, "y": 50.8, "ref": "#PWR01"}])["status"] == "ok"
+    shutil.copy(root.with_suffix(".kicad_pro"), sub.with_suffix(".kicad_pro"))
+    assert tools["add_labels"](str(sub), _power())["status"] == "ok"
+    assert _refs(sub) == ["#PWR02"], _refs(sub)
 
 
 def _scan_with(monkeypatch, tmp_path, found=None, raises=None):

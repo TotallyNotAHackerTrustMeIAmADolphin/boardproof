@@ -8,6 +8,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
 import urllib.error
 from pathlib import Path
 
@@ -217,6 +218,11 @@ class TestFetch:
             handler.redirect_request(None, None, 302, "Found", {}, "https://evil.example/x")
         with pytest.raises(urllib.error.URLError, match="redirect refused"):
             handler.redirect_request(None, None, 302, "Found", {}, "http://raw.githubusercontent.com/x")
+
+    @pytest.mark.network
+    @pytest.mark.skipif(os.environ.get("BOARDPROOF_NETWORK_TESTS") != "1", reason="live fetch; set BOARDPROOF_NETWORK_TESTS=1")
+    def test_live_default_url_parses(self):
+        assert chk.parse_csv(chk.fetch_csv(chk.DEFAULT_URL))
 
 
 class TestMain:

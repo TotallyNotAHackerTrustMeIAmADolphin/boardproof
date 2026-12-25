@@ -158,3 +158,4 @@ def test_a_stale_source_fill_is_refilled_too(rev: Path, tmp_path: Path) -> None:
     proposal, result = _swap(rev, tmp_path, replace_footprints=True)
     assert proposal["status"] == "proposed", proposal
     assert result["status"] == "imported", result
+

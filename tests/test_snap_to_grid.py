@@ -105,6 +105,11 @@ def _off_grid_points(sch: Path) -> list:
 # --------------------------------------------------------------------------- detect and move
 
 
+def test_the_template_is_off_the_grid_where_it_should_be(sheet):
+    assert sheet_editing._at(_symbol(sheet, "R1"))[:2] == (50.9, 50.75)
+    assert len(_off_grid_points(sheet)) == 8  # 2 pins, 2 wire ends, 2 labels (N1, FL), the junction, the marker
+
+
 def test_dry_run_lists_what_would_move_and_writes_nothing(sheet):
     before = _bytes(sheet)
     out = _snap(sheet, dry_run=True)
@@ -194,6 +199,15 @@ def test_a_symbol_whose_pins_cannot_all_reach_the_grid_stays_and_what_sits_on_it
     wire = next(e for e in out["would_move"] if e["kind"] == "wire")
     assert [50.9, 46.94] in wire["now"]  # the end on the pin that stays is where it was
     assert any(u["kind"] == "wire" for u in out["unsnappable"])
+
+
+def test_a_hierarchical_sheet_symbol_off_the_grid_is_listed_not_moved(tmp_path):
+    tools = _tools()
+    sch = Path(project_toolset._project_create(str(tmp_path / "h"), "h")["schematic_path"])
+    assert tools["create_sheets"](str(sch), [{"file": "a.kicad_sch"}])["status"] == "ok"
+    assert tools["add_sheet_symbols"](str(sch), [{"file": "a.kicad_sch", "x": 50.8, "y": 53.34, "pins": [{"name": "X", "direction": "input"}], "name": "A"}])["status"] == "ok"
+    out = tools["snap_to_grid"](str(sch), grid=5.08, dry_run=True)
+    assert out["ok"] is True and [u["kind"] for u in out["unsnappable"]] == ["sheet"] and out["unsnappable"][0]["name"] == "A"
 
 
 def test_a_wire_the_snap_would_shrink_to_a_point_is_refused(sheet):
@@ -343,6 +357,20 @@ def test_a_non_default_grid_moves_to_that_grid(sheet):
         for p in sheet_editing.pin_positions(root, sym):
             assert abs(p["x"] / 2.54 - round(p["x"] / 2.54)) * 2.54 <= 1e-3 and abs(p["y"] / 2.54 - round(p["y"] / 2.54)) * 2.54 <= 1e-3, p
     assert _nets(sheet) == before_nets
+
+
+def test_a_sheet_a_parent_uses_is_snapped_with_and_without_root_sch(tmp_path):
+    tools = _tools()
+    root_sch = Path(project_toolset._project_create(str(tmp_path / "h"), "h")["schematic_path"])
+    assert tools["create_sheets"](str(root_sch), [{"file": "a.kicad_sch"}])["status"] == "ok"
+    assert tools["add_sheet_symbols"](str(root_sch), [{"file": "a.kicad_sch", "x": 50.8, "y": 50.8, "pins": [{"name": "X", "direction": "input"}], "name": "A"}])["status"] == "ok"
+    child = root_sch.parent / "a.kicad_sch"
+    assert tools["add_symbols"](str(child), [{"lib_id": "Device:R", "x": 50.9, "y": 50.75, "ref": "R1", "value": "1k"}])["status"] == "ok"
+    out = tools["snap_to_grid"](str(child), dry_run=True)
+    assert out["ok"] is True and out["count"] == 1, out
+    out = tools["snap_to_grid"](str(child), root_sch=str(root_sch))
+    assert out["ok"] is True and out["written"] is True, out
+    assert sheet_editing._at(_symbol(child, "R1"))[:2] == (50.8, 50.8)
 
 
 def test_a_wire_that_already_ran_over_a_pin_and_moves_with_it_is_not_a_new_crossing(sheet):

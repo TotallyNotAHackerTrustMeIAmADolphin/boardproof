@@ -398,3 +398,37 @@ def test_freerouting_adapter_is_unavailable_without_kicads_python(stress_board, 
 
 
 # --- one real scored run, end to end ----------------------------------------------------------
+
+
+@needs_krt
+def test_one_real_scored_run_with_krt_and_the_real_gate(stress_board, tmp_path):
+    """Real router, real kicad-cli, real gate (3 DRC runs per attempt). Two planned
+    attempts instead of five, so the run is honestly labelled unofficial."""
+    from boardproof import verify_board
+
+    baseline = verify_board.snapshot_rules(stress_board)
+    plan = rung_runner.load_protocol()["backends"]["krt"]["plan"][:2]
+
+    def gate(board):
+        return verify_board.verify_board(
+            board, parity="not_applicable", parity_reason="fixture has no schematic", baseline=baseline
+        )
+
+    report = rung_runner.run_rung(
+        rung="fixture", backend_name="krt", board=stress_board,
+        rule_files=[stress_board.with_suffix(".kicad_pro")], plan=plan,
+        backend=rung_backends.krt_backend(), gate=gate, baseline=baseline,
+        tool_versions=rung_backends.tool_versions("krt"), runs_root=tmp_path / "runs",
+        attempt_timeout_s=180.0, invariants=rung_backends.board_invariants,
+    )
+
+    assert report["attempts_planned"] == 2 and report["attempts_run"] == 2
+    assert report["unofficial"] is True and report["autonomous_pass"] is False
+    for attempt in report["attempts"]:
+        assert attempt["router_wall_s"] > 0.5  # a real router run, not a stub
+        assert attempt["verify_wall_s"] > 0
+        assert attempt["gate"]["verdict"] in ("PASS", "FAIL", "INCOMPLETE")
+        assert attempt["invariant_violations"] == []
+        assert attempt["router_facts"]["exit_code"] in (0, 3)
+        assert attempt["status"] == attempt["gate"]["verdict"]  # only the gate's verdict decides
+    assert report["assisted"] is False, report["assisted_reasons"]

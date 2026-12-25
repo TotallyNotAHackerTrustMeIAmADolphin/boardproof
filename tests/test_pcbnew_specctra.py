@@ -674,10 +674,73 @@ def test_flags_read_a_missing_removed_copper_count_as_incomplete():
     assert routing_toolset._freerouting_flags({"import": clean, "removed_copper": "0"}) == ["ses_import_incomplete"]
 
 
+_GOOD_WITH_A_POLYGON = ("(net SIG1 (wire (path F.Cu 2500 100000 -100000 120000 -100000 120000 -120000)) "
+                        f"(via {_VIA} 120000 -120000) "
+                        "(wire (polygon F.Cu 0 140000 -140000 150000 -140000 150000 -150000 140000 -140000)))")
+
+
+@needs_kicad_python
+@pytest.mark.parametrize("tool", PROPOSE_TOOLS)
+def test_a_flagged_freerouting_proposal_is_refused_until_acknowledged(tool, stress_board, tmp_path, monkeypatch):
+    """Mutant B of review round 1 (``[]`` instead of the flags handed to ``_register_proposal``)
+    survived every test: the propose tools must carry the flags into the proposal, and
+    confirm_route must refuse it, token kept, until ``acknowledge_router_flags=True``."""
+    _fake_freerouting(monkeypatch, _session(_GOOD_WITH_A_POLYGON))
+    tools = _tools()
+    before = stress_board.read_bytes()
+
+    proposal = tools[tool](str(stress_board))
+
+    assert proposal["status"] == "pending_confirmation", proposal
+    assert proposal["router_flags"] == ["ses_import_incomplete"] and proposal["requires_acknowledgement"] is True
+    token = proposal["revision_token"]
+    refused = tools["confirm_route"](str(stress_board), token)
+    assert (refused["status"], refused["router_flags"]) == ("refused", ["ses_import_incomplete"]), refused
+    assert stress_board.read_bytes() == before and token in routing_toolset._PENDING_ROUTES
+
+    done = tools["confirm_route"](str(stress_board), token, acknowledge_router_flags=True)
+
+    assert done["status"] == "confirmed", done
+    assert done["router_flags_acknowledged"] == ["ses_import_incomplete"]
+    segments = top_nodes(write_layer.load(stress_board), "segment")
+    assert sorted((tuple(s.find("start").values), tuple(s.find("end").values)) for s in segments) == [
+        ((10.0, 10.0), (12.0, 10.0)), ((12.0, 10.0), (12.0, 12.0))]
+
+
 # --- arcs (review round 1, finding 6) ------------------------------------------------------------
 
 # A quarter arc from (10, 10) to (12, 12) about (10, 12) on the board; y negated in the session.
 _ARC = "(net SIG1 (wire (qarc F.Cu 2500 100000 -100000 120000 -120000 100000 -120000)))"
+
+
+@needs_kicad_python
+def test_arcs_are_not_applied_flagged_and_left_out_of_the_expected_copper(stress_board, tmp_path, monkeypatch):
+    """``_apply_specs`` writes segments and vias only. The routed copy's arcs are therefore
+    left out of ``expected_copper`` (so an acknowledged proposal applies, verified, instead of
+    ending in write_not_verified) and the proposal is flagged ``arcs_not_applied``: those
+    connections stay unrouted on the board."""
+    ses = tmp_path / "board.ses"
+    ses.write_text(_session(_GOOD, _ARC), encoding="utf-8")
+    imported = _import(stress_board, ses, tmp_path / "routed")
+    routed = write_layer.load(imported["routed_pcb"])
+    assert len(top_nodes(routed, "arc")) == 1, "KiCad's importer made no arc of the qarc"
+    assert imported["import"]["arcs_not_applied"] == 1
+    assert [key for key in imported["expected_copper"] if key[0] == "arc"] == []
+    assert routing_toolset._freerouting_flags(imported) == ["arcs_not_applied"]
+
+    _fake_freerouting(monkeypatch, _session(_GOOD, _ARC))
+    tools = _tools()
+    proposal = tools["propose_route_with_freerouting"](str(stress_board))
+    assert proposal["router_flags"] == ["arcs_not_applied"], proposal
+    refused = tools["confirm_route"](str(stress_board), proposal["revision_token"])
+    assert refused["status"] == "refused" and "arcs" in refused["reason"], refused
+
+    done = tools["confirm_route"](str(stress_board), proposal["revision_token"], acknowledge_router_flags=True)
+
+    assert done["status"] == "confirmed", done
+    board = write_layer.load(stress_board)
+    assert top_nodes(board, "arc") == [] and len(top_nodes(board, "segment")) == 2
+    assert len(top_nodes(board, "via")) == 1
 
 
 # --- the redundant-looking checks, each proven (review round 1, finding 7) ----------------------
@@ -935,3 +998,14 @@ def test_both_propose_tools_describe_the_changed_board_refusal(tool):
 
 def test_the_incomplete_import_meaning_covers_copper_kicad_added_beyond_the_session():
     assert "more copper than the session" in routing_toolset._FREEROUTING_FLAG_MEANINGS["ses_import_incomplete"]
+
+
+@needs_kicad_python
+def test_a_retry_refusal_points_at_the_attempts_import_report(stress_board, monkeypatch):
+    _fake_freerouting(monkeypatch, _session(_GOOD_WITH_A_POLYGON))
+    tools = _tools()
+    proposal = tools["propose_route_with_retry"](str(stress_board))
+    refused = tools["confirm_route"](str(stress_board), proposal["revision_token"])
+    assert refused["status"] == "refused", refused
+    assert "attempts[best_attempt - 1].ses_import" in refused["reason"], refused["reason"]
+    assert proposal["attempts"][proposal["best_attempt"] - 1]["ses_import"]["ignored_wire_shapes"] == 1

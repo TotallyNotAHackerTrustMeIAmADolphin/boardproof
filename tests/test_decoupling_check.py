@@ -10,6 +10,7 @@ a mutant of that board that turns exactly its verdict.
 from __future__ import annotations
 
 import importlib.util
+import json
 import math
 import shutil
 from pathlib import Path
@@ -338,6 +339,22 @@ def test_skill_readme_and_tool_state_what_is_checked_and_what_is_not() -> None:
 # --- KiCad's installed demo boards: every one reads, the counts add up (the baseline is in ARCHITECTURE) ------------
 
 
+def test_over_the_installed_demo_boards_every_board_reads_and_the_counts_add_up(kicad_demos_dir: Path) -> None:
+    boards = [b for b in sorted(kicad_demos_dir.rglob("*.kicad_pcb")) if "backup" not in str(b).lower()]
+    assert boards
+    tally = {"all_within": 0, "ok_flagged": 0, "nothing_checked": 0}
+    for board in boards:
+        report = dc.check_decoupling_placement(board)  # summary and total cover every row without detail
+        assert report["status"] in ("ok", "nothing_checked"), (board, report)
+        summary = report["summary"]
+        assert summary["checked"] == summary["flagged"] + summary["ok"] == report["capacitors"]["total"]
+        if report["status"] == "nothing_checked":
+            tally["nothing_checked"] += 1
+        else:
+            tally["all_within" if summary["all_checked_within_bound"] else "ok_flagged"] += 1
+    assert sum(tally.values()) == len(boards)
+
+
 def test_rule_a_capacitor_with_both_pads_on_one_net_is_skipped_and_named(tmp_path: Path) -> None:
     root = write_layer.load(BOARD)
     pad2 = next(p for p in _fp(root, "C3").children if p.name == "pad" and p.values and str(p.values[0]) == "2")
@@ -430,6 +447,7 @@ def test_a_net_only_a_capacitor_touches_is_not_listed_as_shared(tmp_path: Path) 
     write_layer.save(root, board)
     shared = check(board, use_name_patterns=False)["classification"]["unclassified_shared_nets"]
     assert "SIG_ONLY_C3" not in {n["net"] for n in shared}
+
 
 
 # --- review findings of d675cf5: nothing silent, no bare pass word --------------------------------------------------
@@ -675,6 +693,21 @@ async def test_tool_default_is_cut_and_detail_true_gives_every_pair() -> None:
 
 
 # --- issue 355: by default a summary and the worst rows (at most FINDINGS_CAP); detail=true keeps the full list ------
+
+
+def test_large_demo_default_is_summary_and_worst_rows_detail_is_the_full_list(kicad_demo) -> None:
+    board = next(kicad_demo("jetson-agx-thor-baseboard").rglob("*.kicad_pcb"))
+    default = dc.check_decoupling_placement(board)
+    full = dc.check_decoupling_placement(board, detail=True, limit=dc.MAX_LIMIT)
+    caps = default["capacitors"]
+    assert "items" not in caps and caps["total"] == full["capacitors"]["total"] > dc.FINDINGS_CAP
+    assert caps["listed_count"] == len(caps["worst"]) == dc.FINDINGS_CAP and caps["truncated"] is True
+    assert [r["capacitor"] for r in caps["worst"]] == [r["capacitor"] for r in full["capacitors"]["items"][: dc.FINDINGS_CAP]]
+    counts = default["summary"]["counts_by_status"]
+    assert sum(counts.values()) == caps["total"] and counts == full["summary"]["counts_by_status"]
+    items = full["capacitors"]["items"]
+    assert len(items) == caps["total"] and all(len(r["pairs"]) == r["pairs_total"] for r in items)
+    assert len(json.dumps(default)) < 60_000  # bounded: about 112,000 characters before issue 355
 
 
 def test_offset_or_limit_without_detail_is_refused() -> None:

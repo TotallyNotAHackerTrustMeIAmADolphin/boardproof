@@ -16,7 +16,6 @@ import pytest
 from boardproof import kicad_cli, sheet_block_move, sheet_editing as se, sheet_extents, sheet_overlaps, write_layer
 from tests import move_region_fixture as fx
 from tests._fixture_copy import copy_fixture
-from tests._table import pick
 
 SExp = write_layer.SExp
 REGION = fx.REGION
@@ -92,6 +91,26 @@ def _uuid_of(sch, kind, test) -> str:
 # --------------------------------------------------------------------------- the move
 
 
+def test_a_region_moves_as_one_unit_and_an_edge_wire_gets_a_right_angled_jog(tools, sch, tmp_path):
+    old, nets, erc = fx.nodes(sch), fx.nets(sch, tmp_path), kicad_cli.run_erc(sch)
+    result = _moved(tools, sch, -5.08, 10.16)
+    assert result["moved"] == {"junction": 1, "label": 2, "symbol": 3, "text": 1, "wire": 7}
+    assert fx.symbol_at(sch) == {"R1": (45.72, 60.96), "R2": (58.42, 60.96), "R3": (88.9, 62.23), "#PWR01": (45.72, 71.12), "#PWR02": (88.9, 71.12)}
+    assert fx.text_at(sch) == {"IN": (52.07, 49.53), "OUT": (63.5, 68.58), "block": (40.64, 45.72), "stays": (120.65, 35.56)}
+    (edge,) = result["edge_wires"]
+    path = [tuple(p) for p in edge["now"]]
+    assert path[0] == (58.42, 68.58) and path[-1] == (88.9, 58.42) and len(path) == 4 and len(edge["added"]) == 2
+    assert all(a[0] == b[0] or a[1] == b[1] for a, b in zip(path, path[1:], strict=False))
+    assert {_w(*a, *b) for a, b in zip(path, path[1:], strict=False)} <= fx.wires(sch)
+    assert _w(52.07, 53.34, 58.42, 53.34) in fx.wires(sch)  # an inner corner wire, on no pin
+    new = fx.nodes(sch)
+    for ref in ("R3", "#PWR02"):
+        uid = next(u for u, n in old.items() if n.name == "symbol" and se._ref(n) == ref)
+        assert write_layer.serialise(new[uid]) == write_layer.serialise(old[uid])
+    assert fx.nets(sch, tmp_path) == nets
+    assert len(kicad_cli.run_erc(sch)["sheets"][0]["violations"]) == len(erc["sheets"][0]["violations"])
+
+
 def test_property_texts_move_with_their_symbol(tools, sch, no_cli):
     def texts(node):
         return [se._at(p) for p in se._kids(node, "property")]
@@ -117,10 +136,30 @@ def test_a_move_along_the_edge_wire_only_changes_its_length(tools, sch, no_cli):
     assert len(fx.wires(sch)) == 9
 
 
+def test_an_edge_wire_that_would_shrink_to_a_point_is_refused(tools, sch):
+    assert tools["add_wires"](str(sch), [{"p1": [152.4, 50.8], "p2": [160.02, 50.8], "route": "direct", "snap": False}])["status"] == "ok"
+    region = {"x1": 150, "y1": 49, "x2": 155, "y2": 52}
+    _refused(tools, sch, "empty_block", 2.54, 0, region=region)  # one wire end alone is no block
+    assert tools["add_labels"](str(sch), [{"kind": "label", "x": 152.4, "y": 50.8, "text": "TIP", "snap": False}])["status"] == "ok"
+    assert _propose(tools, sch, 5.08, 0, region=region)["ok"] is True
+    assert "both ends" in _refused(tools, sch, "no_clear_path", 7.62, 0, region=region)["reason"]
+
+
 def test_refuse_mode_names_the_edge_wire(tools, sch):
     result = _refused(tools, sch, "crosses_region", 0, 10.16, edge_wires="refuse")
     assert [w["kind"] for w in result["crossing"]] == ["wire"]
     assert _propose(tools, sch, 0, 10.16, edge_wires="refuse", region={**REGION, "x2": 100, "y2": 80})["ok"] is True
+
+
+def test_a_list_takes_the_wiring_between_its_items_along(tools, sch, tmp_path):
+    nets = fx.nets(sch, tmp_path)
+    result = _moved(tools, sch, -2.54, 0, references=["R1", "R2", "#PWR01"])
+    assert result["moved"] == {"junction": 1, "label": 1, "symbol": 3, "wire": 6}
+    assert result["came_along_count"] == 8
+    assert fx.text_at(sch) == {"IN": (54.61, 39.37), "OUT": (68.58, 58.42), "block": (45.72, 35.56), "stays": (120.65, 35.56)}
+    (edge,) = result["edge_wires"]
+    assert edge["was"] == [[63.5, 54.61], [63.5, 58.42]] and edge["now"][0] == [60.96, 54.61] and edge["now"][-1] == [63.5, 58.42]
+    assert fx.nets(sch, tmp_path) == nets
 
 
 def test_a_label_on_a_named_pin_comes_along_when_the_wiring_goes_on_to_other_parts(tools, sch, no_cli):
@@ -166,6 +205,14 @@ def test_a_rail_that_passes_through_is_not_cut(tools, sch):
                                [se._set_wire_end(n, 1, 63.5, 43.18) for n in se._kids(root, "wire") if _w(50.8, 43.18, 57.15, 43.18) == frozenset(se._wire_ends(n))]])
     result = _refused(tools, sch, "would_disconnect", 0, -2.54, region={"x1": 53.34, "y1": 36.83, "x2": 60.96, "y2": 45.72})
     assert any("junction" in name for pair in result["contacts"]["lost"] for name in pair)
+
+
+def test_a_sheet_symbol_is_refused(tools, sch):
+    assert tools["create_sheets"](str(sch), [{"file": "child.kicad_sch"}])["status"] == "ok"
+    added = tools["add_sheet_symbols"](str(sch), [{"name": "child", "file": "child.kicad_sch", "x": 152.4, "y": 50.8, "height": 25.4, "pins": [{"name": "SER", "direction": "input"}]}])
+    assert added["ok"] is True, added
+    assert _refused(tools, sch, "unsupported_item", 0, 2.54, region={"x1": 140, "y1": 40, "x2": 200, "y2": 90})["unsupported"][0]["kind"] == "sheet"
+    _refused(tools, sch, "crosses_region", 0, 2.54, region={"x1": 160, "y1": 40, "x2": 200, "y2": 90})
 
 
 # --------------------------------------------------------------------------- the place
@@ -291,6 +338,17 @@ def _set_reference(root: SExp, old: str, new: str) -> None:
                 write_layer.set_string(entry.find_children("reference")[0], 0, new)
 
 
+@pytest.mark.parametrize("old, new", [("R3", "R1"), ("R3", "R?"), ("R2", "R1"), ("R1", "R?")])
+def test_shared_or_open_references_are_told_apart(tools, sch, monkeypatch, old, new):
+    """Issue 567: the block moves, and a pin that leaves its net is still seen (the contact check is off for that)."""
+    fx.edit(sch, lambda root: _set_reference(root, old, new))
+    assert _propose(tools, sch, 0, 2.54)["ok"] is True
+    _no_contact_check(monkeypatch)
+    uid = next(u for u, n in fx.nodes(sch).items() if n.name == "symbol" and se._same(se._at(n)[:2], (50.8, 50.8)))  # R1, as built
+    result = _refused(tools, sch, "connectivity_changed", 38.1, 3.81, uuids=[uid], edge_wires="drag")
+    assert "BPU" not in str(result), result
+
+
 def test_a_shared_reference_that_cannot_be_told_apart_is_refused(tools, sch):
     fx.edit(sch, lambda root: _set_reference(root, "R3", "R1"))
     fx.edit(sch, lambda root: write_layer.set_string(next(n for n in root.find_children("label") if n.get_string(0) == "IN"), 0, "${X}"))
@@ -411,6 +469,22 @@ def _demo(tmp_path, name) -> Path:
     return copy_fixture(DEMOS / name, tmp_path / name)
 
 
+def test_parallel_wires_of_a_connector_get_jogs_that_do_not_touch(tools, tmp_path):
+    sch = _demo(tmp_path, "interf_u") / "interf_u.kicad_sch"
+    nets = fx.nets(sch, tmp_path)
+    result = _moved(tools, sch, 1.27, 1.27, region={"x1": 170, "y1": 15, "x2": 210, "y2": 70})
+    assert len(result["edge_wires"]) > 10 and fx.nets(sch, tmp_path) == nets
+
+
+def test_one_unit_of_a_part_moves_and_its_other_units_stay(tools, tmp_path):
+    sch = _demo(tmp_path, "pic_programmer") / "pic_programmer.kicad_sch"
+    units = {u: se._at(n)[:2] for u, n in fx.nodes(sch).items() if n.name == "symbol" and se._ref(n) == "U2"}
+    result = _moved(tools, sch, 2.54, 2.54, region={"x1": 80, "y1": 66, "x2": 135, "y2": 93})
+    now = {u: se._at(n)[:2] for u, n in fx.nodes(sch).items() if u in units}
+    assert len(units) == 4 and sum(now[u] != units[u] for u in units) == 1
+    assert [s["reference"] for s in result["symbols"]].count("U2") == 1
+
+
 def test_a_sheet_used_twice_is_checked_in_its_project(tools, tmp_path):
     root = _demo(tmp_path, "complex_hierarchy") / "complex_hierarchy.kicad_sch"
     result = _propose(tools, root.parent / "ampli_ht.kicad_sch", 0, 2.54, region={"x1": 28, "y1": 45, "x2": 50, "y2": 62}, root_sch=str(root))
@@ -437,7 +511,7 @@ def test_a_rule_area_is_not_entered_or_left(tools, tmp_path):
 # --------------------------------------------------------------------------- the sheet tree and the library copy
 
 
-@pytest.mark.parametrize("root_is", ["missing"])
+@pytest.mark.parametrize("root_is", ["given", "found", "missing"])
 def test_a_sheet_in_a_subfolder_is_checked_in_its_project_or_refused(tools, tmp_path, root_is):
     root = _demo(tmp_path, "royalblue54L_feather")
     sheet = root / "sch" / "Debugger.kicad_sch"
@@ -450,6 +524,18 @@ def test_a_sheet_in_a_subfolder_is_checked_in_its_project_or_refused(tools, tmp_
         assert (result["ok"], result["code"]) == (False, "connectivity_unverifiable") and "pass root_sch" in result["reason"], result
     else:
         assert result["ok"] is True and "standalone_sheet" not in result and result["connectivity"]["nets_before"] > 50, result
+
+
+def test_a_reference_used_again_on_another_sheet_is_told_apart(tools, sch):
+    assert tools["create_sheets"](str(sch), [{"file": "child.kicad_sch"}])["status"] == "ok"
+    spec = {"file": "child.kicad_sch", "name": "child", "x": 152.4, "y": 50.8, "height": 25.4, "pins": [{"name": "SER", "direction": "input"}]}
+    assert tools["add_sheet_symbols"](str(sch), [spec])["status"] == "ok"
+    child = sch.parent / "child.kicad_sch"
+    assert tools["add_symbols"](str(child), [{"lib_id": "Device:R", "x": 101.6, "y": 101.6, "ref": "R8", "value": "1k"}])["status"] == "ok"
+    fx.edit(child, lambda root: _set_reference(root, "R8", "R1"))
+    assert _propose(tools, sch, 0, 2.54)["ok"] is True
+    child.unlink()  # a sheet of the tree that cannot be read
+    _refused(tools, sch, "sheet_tree_incomplete", 0, 2.54)
 
 
 def test_a_symbol_with_a_local_library_copy_moves(tools, sch, no_cli):
@@ -556,7 +642,7 @@ def _own_centre(root, node) -> tuple[float, float]:
 # --------------------------------------------------------------------------- landing on what stays
 
 
-@pytest.mark.parametrize("kind", pick([*MOVERS, "symbol"], 2, 6, 9, 15))
+@pytest.mark.parametrize("kind", [*MOVERS, "symbol"])
 def test_every_moved_kind_is_refused_on_every_promised_kind(tools, stage, no_cli, kind):
     root = write_layer.load(stage)
     nodes = {se._uuid(n): n for n in root.children if not n.is_atom and se._uuid(n)}

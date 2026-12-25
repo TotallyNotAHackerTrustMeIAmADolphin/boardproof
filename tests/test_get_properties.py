@@ -16,7 +16,7 @@ import pytest
 from boardproof import write_layer
 from tests import test_check_symbol_fields as _check
 from tests import test_sheet_pins as _base
-from tests.test_check_symbol_fields import _sym, _uuid
+from tests.test_check_symbol_fields import FULL, _sym, _uuid
 from tests.test_sheet_pins import _bytes
 from tests._fixture_copy import copy_fixture
 
@@ -45,6 +45,21 @@ def _rows(result: dict) -> dict[tuple[str, str], dict]:
 
 def _by_ref(result: dict) -> dict[str, dict]:
     return {ref: row for (_sheet, ref), row in _rows(result).items()}
+
+
+def test_every_symbol_of_the_hierarchy_in_one_call_with_the_default_properties(project, tools) -> None:
+    result = tools["get_properties"](str(project))
+    assert result["ok"] is True and result["written"] is False, result
+    assert result["properties_asked"] == ["Value", "Footprint", "Datasheet", "Description", "LCSC"]
+    assert result["selected_by"] == "all" and result["all_found"] is True
+    assert result["placed_symbols"] == result["returned"] == 9
+    assert {e["sheet"] for e in result["sheets"]} == {project.name, "connectors.kicad_sch", "mcu.kicad_sch"}
+    rows = _by_ref(result)
+    assert set(rows) == {"R1", "R10", "R20", "R30", "R31", "R32", "R33", "R34", "#PWR01"}
+    assert rows["R34"]["properties"] == {"Value": "1k", **FULL, "Description": rows["R34"]["properties"]["Description"]}
+    assert rows["R34"]["absent"] == [] and rows["R34"]["uuid"] == _uuid(project, "R34")
+    assert rows["R10"]["properties"]["LCSC"] == "C25804"
+    assert result["absent_count"] == sum(len(r["absent"]) for r in rows.values())
 
 
 def test_values_equal_the_raw_property_nodes(project, tools) -> None:

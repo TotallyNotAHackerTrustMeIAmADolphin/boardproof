@@ -282,3 +282,29 @@ def test_confirm_placement_optimization_unknown_token():
     tools = _build_and_get_fns(mcp)
     result = tools["confirm_placement_optimization"]("does-not-exist")
     assert result["status"] == "error"
+
+
+@pytest.mark.needs_krt
+def test_real_placer_propose_then_confirm_writes_exactly_the_proposed_poses(tmp_path):
+    """End to end with the real place_simple on a fixture copy (a few seconds)."""
+    from boardproof.routers import kicad_placer_tools as placer
+    from tests import _krt
+    from tests._fixture_copy import copy_fixture
+
+    _krt.require_placer()
+    work = tmp_path / "board"
+    copy_fixture(Path(__file__).parent / "fixtures" / "golden_attiny1616_board", work)
+    pcb = work / "golden_attiny1616_board.kicad_pcb"
+    tools = _build_and_get_fns(MCPServer("test"))
+    before = pcb.read_bytes()
+    proposal = tools["propose_placement_optimization"](str(pcb))
+    assert proposal["status"] == "pending_confirmation", proposal
+    assert pcb.read_bytes() == before  # propose never touches the source
+    ox, oy = proposal["origin_mm"]
+    assert tools["confirm_placement_optimization"](proposal["revision_token"])["status"] == "confirmed"
+    written, _ = placer._raw_poses(pcb)
+    for ref, pose in proposal["proposed_positions"].items():
+        x, y, a = written[ref]
+        assert (x - ox, y - oy) == pytest.approx((pose["x"], pose["y"]), abs=1e-3), ref
+        turn = (a - pose["rotation"]) % 360.0
+        assert min(turn, 360.0 - turn) < 1e-3, ref

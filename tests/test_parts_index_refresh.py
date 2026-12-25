@@ -682,6 +682,7 @@ def test_threading_lock_is_a_real_lock():
     assert isinstance(pr._LOCK, type(threading.Lock()))
 
 
+
 # ---------------------------------------------------------------- review round 1 (hostile or broken answers)
 
 def _patched(data: bytes, where: int, fmt: str, value: int) -> bytes:
@@ -909,3 +910,4 @@ def test_the_total_cap_boundary_in_the_plan(target):
 def test_a_padded_content_length_is_read(target):
     result = pr.run(str(target), dry_run=True, opener=_head_says(" 123 "))
     assert result["reason"] == "not_checked" and result["download"]["sizes_bytes"] == [123]
+

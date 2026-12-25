@@ -10,7 +10,8 @@ import pytest
 from kicad_tools.sexp import parse_string
 from mcp.client.client import Client
 
-from boardproof import raw_geometry, write_layer
+from boardproof import footprint_library_update as flu
+from boardproof import pad_vias, raw_geometry, write_layer
 from boardproof import thermal_via_pad as tv
 from boardproof.server import build_server
 from boardproof.toolsets.library import _register_one
@@ -82,6 +83,22 @@ def test_the_covered_layout_as_planned_and_as_plotted(tmp_path: Path) -> None:
     assert plot["mask_state"] == {"front": {"covered": 15}, "back": {"covered": 15}} and plot["under_paste"] == 0
     assert plot["smallest_gap_covered_hole_to_opening_mm"] == pytest.approx(0.15, abs=0.001)
     assert files(pcb.parent) == before
+
+
+@pytest.mark.parametrize("placed", ["100 80", "100 85 30"])
+def test_the_placed_copy_follows_with_the_library_update_and_the_check_agrees(tmp_path: Path, placed: str) -> None:
+    pcb = project(tmp_path, placed=placed)
+    result = written(pcb, tmp_path)
+    assert "U1" in result["note"]
+    new = Path(result["output_pcb"])
+    found = flu.propose_library_footprint_update(new, "U1", output_dir=tmp_path / "updated")
+    assert found["status"] == "proposed", found
+    updated = flu.confirm_library_footprint_update(new, found["revision_token"])
+    assert "output_pcb" in updated, updated
+    report = pad_vias.check_vias_in_pads(updated["output_pcb"])
+    assert report["status"] == "none_found", report
+    [row] = report["pads"]
+    assert row["holes"] == 15 and row["free_vias"] == 0 and row["mask_state"]["front"] == {"covered": 15}
 
 
 def test_the_open_layout_keeps_paste_off_the_holes(tmp_path: Path) -> None:

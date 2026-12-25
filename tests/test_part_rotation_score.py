@@ -456,6 +456,29 @@ def outlined(pcb: Path, item: str) -> Path:
 
 
 @pytest.mark.asyncio
+async def test_positions_through_the_server_are_board_local_like_place_footprints(tmp_path: Path) -> None:
+    rect = f'(gr_rect (start 50 40) (end 150 140) (stroke (width 0.1) (type default)) (fill no) (layer "Edge.Cuts") (uuid "{uid()}"))'
+    pcb = outlined(board(tmp_path, *turned_part()), rect)
+    move = {"reference": "J1", "x": 40, "y": 60}  # page (90, 100)
+    report = await _call(pcb, parts=["U1"], placements=[{"name": "left", "moves": [move]}])
+    assert report["origin_mm"] == [50, 40]
+    assert (part(report)["current"]["x"], part(report)["current"]["y"]) == (50, 60)
+    # W is now 8 mm from J1 at 0 degrees, the other three lines are 12 mm
+    assert poses(report, placement="left")[0]["length_mm"] == 8 + 3 * 12
+
+
+@pytest.mark.asyncio
+async def test_positions_need_an_outline_that_reads_exactly(tmp_path: Path) -> None:
+    curve = ('(gr_curve (pts (xy 50 40) (xy 60 30) (xy 70 30) (xy 80 40)) (stroke (width 0.1) (type default)) '
+             f'(layer "Edge.Cuts") (uuid "{uid()}"))')
+    pcb = outlined(board(tmp_path, *turned_part()), curve)
+    move = {"reference": "J1", "x": 40, "y": 60}
+    refused = await _call(pcb, parts=["U1"], placements=[{"name": "left", "moves": [move]}])
+    assert refused["status"] == "error" and "no known origin" in refused["reason"]
+    assert (await _call(pcb, parts=["U1"]))["status"] == "scored"
+
+
+@pytest.mark.asyncio
 async def test_the_tool_is_read_only_and_its_text_states_the_limits() -> None:
     from mcp.server.mcpserver import MCPServer
 

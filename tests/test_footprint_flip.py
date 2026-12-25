@@ -18,7 +18,6 @@ from boardproof import board_outline, footprint_flip, placement_anchor, raw_geom
 from tests import _kicad_oracle, flip_board, two_sided_board
 from tests.flip_board import children, differences, footprints, fp, pad
 from tests.test_placement_toolset import _build_and_get_fns
-from tests._table import pick
 
 SCRIPT = Path(__file__).with_name("_pcbnew_flip.py")
 USER = ('(39 "User.1" user)', '(41 "User.2" user)')
@@ -114,6 +113,21 @@ def test_the_tool_writes_what_kicads_flip_writes(every_token, tmp_path, kicad):
     before, after = (write_layer.load(p) for p in (every_token, path))
     rest = [[write_layer.serialise(c, compact=True) for c in root.children if c.is_atom or c.name != "footprint"] for root in (before, after)]
     assert rest[0] == rest[1]
+
+
+@pytest.mark.parametrize("angle", [0, 90, 180, -90, 270, 45, 33.3, 123.456])
+def test_a_requested_angle_and_place_follow_the_flip_as_in_kicad(every_token, tmp_path, kicad, angle):
+    path = tmp_path / "b.kicad_pcb"
+    shutil.copyfile(every_token, path)
+    ox, oy = _origin(path)
+    specs = [{**s, "x": round(s["x"] + 1.234567, 6), "y": s["y"] - 2.5, "rotation": angle} for s in _specs(path)]
+    result = _place(path, specs)
+    assert result["status"] == "ok" and result["rotation_kept_count"] == 0, result
+    ours = footprints(write_layer.load(path))
+    by_ref = {s["reference"]: s for s in specs}
+    jobs = {uuid: {"angle": angle, "to": [round((by_ref[raw_geometry.reference_of(n)][k] + o) * 1e6) for k, o in (("x", ox), ("y", oy))]}
+            for uuid, n in ours.items()}
+    assert _against(kicad(every_token, jobs)[1], ours, odd_angle=angle % 90 != 0) == []
 
 
 @pytest.mark.parametrize("demo", DEMOS.values(), ids=list(DEMOS))
@@ -365,7 +379,7 @@ UNPROVEN = {
 }
 
 
-@pytest.mark.parametrize("item, word", pick(UNPROVEN.values(), 26), ids=pick(list(UNPROVEN), 26))
+@pytest.mark.parametrize("item, word", UNPROVEN.values(), ids=list(UNPROVEN))
 def test_a_token_whose_flip_is_not_proven_refuses_the_footprint_by_name(two, item, word):
     """Put into the file as a tree: kicad-cli need not know the token, the refusal comes first."""
     root = write_layer.load(two)

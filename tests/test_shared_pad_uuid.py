@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from kicad_tools.sexp import parse_string
 
-from boardproof import board_groups, changed_copper, kicad_cli, measured_clearance, raw_geometry, track_widening, write_layer
+from boardproof import board_groups, changed_copper, kicad_cli, measured_clearance, raw_geometry, track_widening, verify_board, write_layer
 from boardproof import pad_stitching_vias as psv
 from boardproof import testpoint_placement as tpp
 from tests import test_shared_item_uuid as shared
@@ -39,6 +39,23 @@ def _hits(out: dict) -> list[dict]:
 
 
 # --- check_changed_copper --------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("near", range(4))
+def test_each_pad_with_the_named_uuid_is_checked(tmp_path: Path, near: int) -> None:
+    text, track = _beside(XS[near])
+    pcb = tps.board(tmp_path, _pads([ONE] * 4), text)
+    [hit] = _hits(out := changed_copper.check_changed_copper(pcb, uuids=[ONE]))
+    assert out["summary"]["changed_items"] == 4 and hit["other"]["uuid"] == track and hit["distance_mm"] == 0.05
+    assert hit["changed"] == {"uuid": ONE, "kind": "pad", "net": "OTHER", "owner": "J9 pad 1", "at_mm": [XS[near], 94.0], "items_with_uuid": 4}
+    assert "at_mm" not in hit["other"]
+    assert any(ONE in n and "4 items" in n for n in out["notes"]), out["notes"]
+    [back] = _hits(changed_copper.check_changed_copper(pcb, uuids=[track]))  # and from the other side
+    assert back["other"] == hit["changed"]
+    [same] = _hits(changed_copper.check_changed_copper(pcb, uuids=[tps.uid("J9")]))  # and through the footprint
+    assert same["changed"] == hit["changed"]
+    kicad = [v for v in kicad_cli.run_drc(pcb)["violations"] if v["type"] == "clearance"]
+    assert len(kicad) == 1 and {i["uuid"] for i in kicad[0]["items"]} == {ONE, track}
 
 
 def test_a_track_too_near_to_two_pads_of_one_uuid_gives_two_rows(tmp_path: Path) -> None:
@@ -95,6 +112,21 @@ def _pieces(boxes) -> str:
     return " ".join(f'(filled_polygon (layer "F.Cu") (pts (xy {a} {b}) (xy {c} {b}) (xy {c} {d}) (xy {a} {d})))' for a, b, c, d in boxes)
 
 
+@pytest.mark.parametrize("turn", [1, -1])
+def test_a_zone_is_judged_by_its_nearest_piece_of_fill(tmp_path: Path, turn: int) -> None:
+    """Several stored pieces on one layer: the nearest one decides, wherever it stands in the file."""
+    text, _track = _beside(XS[0])  # from x 139.55 to 139.75
+    pcb = tps.board(tmp_path, text)
+    root = write_layer.load(pcb)
+    near, clear, far = (139.8, 93, 141, 95), (138, 93, 139.3, 95), (138, 95.0, 141, 95.4)
+    root.append(parse_string(tps.pour("GND", "F.Cu", (137, 92, 142, 96))[:-1] + " " + _pieces([clear, near, far][::turn]) + ")"))
+    write_layer.save(root, pcb)
+    [hit] = _hits(changed_copper.check_changed_copper(pcb, uuids=[_track]))
+    assert hit["distance_mm"] == 0.05
+    kicad = [v for v in kicad_cli.run_drc(pcb, refill_zones=False)["violations"] if v["type"] == "clearance"]
+    assert any({i["uuid"] for i in v["items"]} == {_track, tps.uid("zoneGNDF.Cu")} for v in kicad), kicad
+
+
 @pytest.mark.parametrize(("demo", "file", "uid", "count"), [
     ("cm5_minima", "CM5_MINIMA_3", "a03bb02b-a47c-4d4c-b5e2-9bc62d891ced", 4),
     ("royalblue54L_feather", "RoyalBlue54L-Feather", "fe1a72c2-8d8d-4f75-b151-f851f05a1cfa", 2),
@@ -107,6 +139,20 @@ def test_the_demos_with_shared_pad_uuids_are_read(kicad_demos_dir: Path, demo: s
 
 
 # --- test points -----------------------------------------------------------------------------------------------------
+
+
+def test_a_test_point_keeps_clear_of_every_pad_with_a_shared_uuid(tmp_path: Path) -> None:
+    """The four pads sit beside the track of the net, so each hides a stretch of it."""
+    pcb = tps.board(tmp_path, tps.seg("SIG", (138, 94), (149.6, 94)), _pads([ONE] * 4, y=95.2), tps.tp("TP1", "SIG"))
+    found = tps.propose(pcb, tmp_path)
+    assert found["status"] == "proposed", found
+    x, _y = found["moves"][0]["to"]
+    assert min(abs(x - p) for p in XS) > 1.0, found["moves"]
+    done = tpp.confirm_testpoint_placement(pcb, found["revision_token"])
+    assert done["status"] == "placed", done
+    out = Path(done["output_pcb"])
+    assert list(tps.at(out, "TP1")) == found["moves"][0]["to"]
+    assert tps.at(out, "J9") == (XS[0], 95.2)
 
 
 def _only_refused(found: dict, why: str) -> None:
@@ -176,7 +222,18 @@ def test_pad_stitching_tells_vias_with_one_uuid_apart(tmp_path: Path, order: int
     assert near == {"J8.1": False, "J9.1": True}
 
 
-@pytest.mark.parametrize("other", ["segment"])
+def test_pad_stitching_leaves_out_only_the_pads_that_share_a_uuid(tmp_path: Path) -> None:
+    alone = tps.uid("alone")
+    pcb = tps.board(tmp_path, _pads([ONE] * 4, net="GND"), _pads([alone], ref="J8", net="GND", y=82.0, xs=XS[:1]), tps.pour("GND", "F.Cu"), tps.pour("GND", "B.Cu"))
+    found = psv.propose_pad_stitching_vias(pcb, nets=["GND"], pads=["J8", "J9"], max_path_mm=3, output_dir=tmp_path / "out")
+    assert found["status"] == "proposed" and [v["pad_uuid"] for v in found["vias"]] == [alone], found
+    assert [(r["uuid"], r["at"][0]) for r in found["without_via"]] == [(ONE, x) for x in XS], found
+    assert all("shares its uuid" in r["reason"] for r in found["without_via"])
+    done = psv.confirm_pad_stitching_vias(pcb, found["revision_token"])
+    assert done["status"] == "stitched", done
+
+
+@pytest.mark.parametrize("other", ["segment", "pad"])
 def test_a_segment_that_shares_its_uuid_is_not_widened(tmp_path: Path, other: str) -> None:
     [first], [second] = tps.seg("SIG", (138, 80), (150, 80)), tps.seg("SIG", (138, 82), (150, 82))
     own, beside = tps.uid("SIG(138, 80)(150, 80)F.Cu"), tps.uid("SIG(138, 82)(150, 82)F.Cu")
@@ -239,6 +296,37 @@ def test_the_gate_says_when_the_net_of_an_open_link_is_not_certain(tmp_path: Pat
         assert rows == [("TA", False)] * 3 and not any("not certain" in n for n in result["notes"]), rows
     else:
         assert rows == [(None, True)] * 2 and any("2 unconnected item(s)" in n and "not certain" in n for n in result["notes"]), result
+
+
+def test_the_gate_says_when_it_could_not_check_the_nets_of_open_links(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pcb = shared._pass_board(tmp_path)
+    root = write_layer.load(pcb)
+    root.append(parse_string(shared._pair("Q1", tps.uid("q1"), 139.7, tps.uid("a"), tps.uid("b"))))
+    write_layer.save(root, pcb)
+
+    def broken(*_a) -> None:
+        raise raw_geometry.RawGeometryError("no net form")
+    monkeypatch.setattr(verify_board, "_unclear_uuids", broken)
+    result = shared._verdict(pcb)
+    assert result["verdict"] == "FAIL" and [u["net_uncertain"] for u in result["unconnected"]] == [True], result["unconnected"]
+    assert any("no net form" in n for n in result["notes"]), result["notes"]
+
+
+@pytest.mark.parametrize("twin", ["pad", "text", "footprint"])
+@pytest.mark.parametrize("order", [1, -1])
+def test_the_gate_marks_a_link_whose_uuid_an_item_without_a_net_has_too(tmp_path: Path, twin: str, order: int) -> None:
+    ids = [tps.uid(n) for n in ("q1", "q2", "pad1", "pad2")]
+    first = shared._pair("Q1", ids[0], 139.7, *ids[2:])
+    second = {"pad": shared._pair("Q2", ids[1], 143.2, *ids[2:]).replace('(net "TN") ', ""),
+              "text": f'(gr_text "hello" (at 145 94) (layer "F.SilkS") (uuid "{ids[2]}") (effects (font (size 1 1) (thickness 0.15))))',
+              "footprint": shared._pair("Q2", ids[2], 143.2, tps.uid("x1"), tps.uid("x2")).replace('(net "TN") ', "")}[twin]
+    pcb = shared._pass_board(tmp_path)
+    root = write_layer.load(pcb)
+    for text in [first, second][::order]:
+        root.append(parse_string(text))
+    write_layer.save(root, pcb)
+    result = shared._verdict(pcb)
+    assert result["verdict"] == "FAIL" and [u.get("net_uncertain") for u in result["unconnected"]] == [True], result["unconnected"]
 
 
 # --- the package -----------------------------------------------------------------------------------------------------

@@ -12,6 +12,7 @@ import json
 import re
 from pathlib import Path
 
+import pytest
 from mcp.client.client import Client
 
 from boardproof.server import build_server
@@ -72,10 +73,41 @@ def _unknown(text: str, registered: set[str], params: frozenset[str] | set[str] 
     return {name for name in names if name not in registered and name not in params and name not in _NOT_TOOLS}
 
 
+@pytest.mark.asyncio
+async def test_every_backticked_tool_name_in_a_skill_is_registered() -> None:
+    registered, params = await _registry()
+    assert {"pcb_path", "compare_values"} <= params, "the schema allow-list came back empty"
+    offenders = {
+        str(path.relative_to(SKILLS)): sorted(unknown)
+        for path in sorted(SKILLS.glob("*/SKILL.md"))
+        if (unknown := _unknown(path.read_text(encoding="utf-8"), registered, params))
+    }
+    assert not offenders, offenders
+
+
+@pytest.mark.asyncio
+async def test_a_misspelled_pcb_tool_name_goes_red() -> None:
+    """Kills: the six re-added prefixes missing, or the allow-list swallowing tool-shaped typos."""
+    registered, params = await _registry()
+    assert "pcb_run_drc" in registered
+    text = "Call `pcb_run_drcc` with `pcb_path`; `pcb_run_drc` is fine."
+    assert _unknown(text, registered, params) == {"pcb_run_drcc"}
+
+
 def test_an_unregistered_tool_name_is_flagged() -> None:
     """Kills: a pattern that matches nothing (the guard above would pass vacuously)."""
     text = "Use `propose_track_end_snaps` then `confirm_track_edit`; `detail=true` and `jog` are not tools."
     assert _unknown(text, {"confirm_track_edit", "propose_x"}) == {"propose_track_end_snaps"}
+
+
+@pytest.mark.asyncio
+async def test_a_misspelled_tool_of_a_prefix_outside_the_old_list_goes_red() -> None:
+    """Kills: a hand-kept prefix list again (issue 501: sch_, delete_, snap_ ... were not checked)."""
+    registered, params = await _registry()
+    assert {"sch_run_erc", "delete_wires", "snap_to_grid"} <= registered
+    assert len({name.split("_", 1)[0] for name in registered}) > 18
+    text = "Run `sch_run_ercc`, `delete_wiress()` and `snap_to_gridd(...)`; `sch_run_erc()` is fine."
+    assert _unknown(text, registered, params) == {"sch_run_ercc", "delete_wiress", "snap_to_gridd"}
 
 
 def test_step_8_names_every_case_in_which_target_pitch_is_null() -> None:

@@ -62,6 +62,19 @@ def _first_part(sheet: Path, new_value: str) -> None:
     raise AssertionError("no part to edit")
 
 
+def test_a_schematic_import_parses_each_vme_wren_sheet_at_most_once(kicad_demo, tmp_path, monkeypatch) -> None:
+    project = kicad_demo("vme-wren")
+    sheets = len(sheet_tree.walk(project / "vme-wren.kicad_sch").files)
+    assert sheets > 30  # the case this guards: a 36-file hierarchy
+
+    with counted_sheet_parses(monkeypatch) as seen:
+        result = si.propose_schematic_import(project / "vme-wren.kicad_pcb", output_dir=tmp_path / "out")
+
+    assert result["status"] == "proposed", result.get("reason")
+    assert len(seen) <= sheets, f"{len(seen)} sheet parses for {sheets} sheet files"
+    assert len(seen) == len(set(seen)), "a sheet file was parsed twice"
+
+
 def test_the_annotation_check_parses_each_vme_wren_sheet_at_most_once(kicad_demo, monkeypatch) -> None:
     root = kicad_demo("vme-wren") / "vme-wren.kicad_sch"
     sheets = len(sheet_tree.walk(root).files)

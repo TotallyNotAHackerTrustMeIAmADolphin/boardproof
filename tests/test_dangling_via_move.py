@@ -34,6 +34,28 @@ def _at(pcb: Path) -> list[float]:
     return [float(v) for v in via.find("at").values[:2]]
 
 
+def test_a_locked_via_outside_the_fill_gets_a_proposal_and_is_moved_only_when_named(tmp_path: Path) -> None:
+    pcb = _outside(tmp_path)
+    before = pcb.read_bytes()
+    proposal = vm.propose_via_fill_moves(pcb, output_dir=tmp_path / "out")
+    assert proposal["status"] == "proposed", proposal
+    [move] = proposal["moves"]
+    assert move["uuid"] == VIA and move["net"] == "GND" and move["locked"] is True and move["at"] == [148.0, 78.3]
+    x, y = move["to"]
+    assert abs(x - 148) < 0.5 and 79 <= y < 81, move  # the pour outline starts at y 79
+    assert pcb.read_bytes() == before and not (tmp_path / "out").exists()
+    unnamed = vm.confirm_via_fill_moves(pcb, proposal["revision_token"])
+    assert unnamed["status"] == "error" and "move_locked" in unnamed["reason"], unnamed
+    done = vm.confirm_via_fill_moves(pcb, proposal["revision_token"], move_locked=[VIA])
+    assert done["status"] == "moved", done
+    assert pcb.read_bytes() == before
+    out = Path(done["output_pcb"])
+    assert _at(out) == [x, y]
+    again = vm.propose_via_fill_moves(out, output_dir=tmp_path / "out2")
+    assert again["status"] == "nothing_to_do" and again["moves"] == [], again
+    assert "not a routing or done claim" in done["note"]
+
+
 def test_a_via_with_no_legal_point_gets_none_with_its_reason(tmp_path: Path) -> None:
     """GND fill only left of x 146 on F.Cu and only right of x 151 on B.Cu: no point lies in both."""
     pcb = island_board(tmp_path, ring=None, front=False, extra=(_zone("F.Cu", 1, 137, 146), _zone("B.Cu", 2, 151, 160), _via(148.5, 88, False)))

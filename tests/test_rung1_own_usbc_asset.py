@@ -38,6 +38,7 @@ RUNG1 = ROOT / "evals" / "rung1"
 NAME = "rung1_usbc_attiny1616"
 PCB = f"{NAME}.kicad_pcb"
 STAGES = ["01_import", "02_outline", "03_placed", "04_rules", "07_poured"]
+PLACED_STAGES = ["03_placed", "04_rules", "07_poured"]
 TOLERANCE_MM = 0.001
 
 FOOTPRINT_NAME = "USB_C_Receptacle_Shouhan_TYPE-C-6P"

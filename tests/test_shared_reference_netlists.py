@@ -137,6 +137,20 @@ def _refused(case: Case, types: list[str], tool: str, *args, **kwargs) -> dict:
 # --------------------------------------------------------------------------- the pipeline of sheet_editing.run
 
 
+@pytest.mark.parametrize("tool, args, types", [
+    ("delete_wires", lambda c: ([{"uuids": [c.wire(50.8)]}],), ONE_PIN_LEAVES),
+    ("delete_labels", lambda c: ([{"uuids": [c.label(50.8)]}],), ONE_PIN_LEAVES),
+    ("move_labels", lambda c: ([{"uuids": [c.label(50.8)], "offset": [-12.7, 0]}],), ONE_PIN_LEAVES),
+    ("move_symbols", lambda c: ([{"uuids": [c.a], "offset": [12.7, 0]}],), ["merged", *ONE_PIN_LEAVES]),
+    ("align_items", lambda c: ([{"kind": "symbol", "uuids": [c.r5, c.a], "edge": "hcenter", "reference": 101.6}],), ["merged", "orphaned", "renamed", "split"]),
+    ("rotate_items", lambda c: ([{"uuids": [c.a], "by": 90}],), ONE_PIN_LEAVES),
+    ("mirror_items", lambda c: ([{"uuids": [c.a], "axis": "x"}],), ["merged", "split"]),
+])
+def test_one_of_two_namesakes_leaving_its_net_is_refused(case, tool, args, types):
+    kwargs = {} if tool.startswith("delete") else {"move_wires": False}
+    _refused(case, types, tool, *args(case), **kwargs)
+
+
 def test_a_deleted_power_symbol_takes_one_namesake_off_the_net(case):
     case.allowed("delete_labels", [{"uuids": [case.label(50.8)]}])
     power = _done(case("add_symbols", [{"lib_id": "power:VCC", "x": 50.8, "y": 40.64, "ref": "#PWR02", "value": "zV"}]))
@@ -147,6 +161,15 @@ def test_the_pins_of_a_deleted_namesake_are_not_counted(case):
     result = case("delete_symbols", [{"uuids": [case.a]}], allow_connectivity_change=True)
     assert result["ok"] is True, result
     assert _types(result) == ["orphaned"] and [c["pins"] for c in result["connectivity"]["changes"]["items"]] == [[f"{FORMS[case.form][1]}.1"]], result
+
+
+def test_a_deleted_junction_takes_one_namesake_off_the_net(case):
+    _done(case("add_wires", [{"p1": [45.72, 38.1], "p2": [55.88, 38.1], "route": "direct"}]))
+    _done(case("add_labels", [{"kind": "global", "x": 45.72, "y": 38.1, "text": "zV", "stub": False}]))
+    case.allowed("delete_labels", [{"uuids": [case.label(50.8)]}])
+    _done(case("add_wires", [{"p1": [50.8, 40.64], "p2": [50.8, 38.1], "route": "direct"}]))
+    _done(case("add_junctions", [[50.8, 38.1]]))
+    _refused(case, ONE_PIN_LEAVES, "delete_junctions", [{"points": [[50.8, 38.1]]}])
 
 
 def test_a_snap_that_tears_one_namesake_off_is_refused(case):
@@ -172,6 +195,19 @@ def test_the_net_changes_of_a_label_text_are_listed(case):
 def test_the_net_changes_of_a_replaced_namesake_are_listed(case):
     result = _refused(case, ["orphaned", "pin_moved", "split"], "replace_symbols", [{"uuid": case.a, "lib_id": "Device:R_Small"}])
     assert result["connectivity"]["changes"]["items"][0]["type"] == "pin_moved"
+
+
+def test_the_net_changes_of_a_refreshed_library_symbol_are_listed(case):
+    """The sheet's copy of Device:R has pin 1 one grid step too high, off the wire ends; the refresh moves it back."""
+    def raise_pin_1(root, _symbols) -> None:
+        entry = next(e for e in root.find_children("lib_symbols")[0].find_children("symbol") if e.get_string(0) == "Device:R")
+        pin = next(p for unit in entry.find_children("symbol") for p in unit.find_children("pin") if p.find_children("number")[0].get_string(0) == "1")
+        write_layer.set_number(pin.find_children("at")[0], 1, 5.08)
+
+    case.edit(raise_pin_1)
+    result = case("refresh_lib_symbols", ["Device:R"], allow_connectivity_change=True)
+    # the pins were open and come onto the wire ends: both parallel resistors join zV, R5 joins AAA
+    assert result["ok"] is True and _types(result) == ["merged", "renamed"], result
 
 
 def test_connect_pins_does_not_take_one_namesake_for_the_other(case):
@@ -203,6 +239,20 @@ def test_connect_pins_reports_a_merge_nobody_asked_for(shared):
 
 
 # --------------------------------------------------------------------------- the builder tools: the reported net change
+
+
+@pytest.mark.parametrize("tool, spec", [
+    ("add_wires", {"p1": [50.8, 46.99], "p2": [63.5, 46.99], "route": "direct"}),
+    ("add_labels", {"kind": "global", "x": 50.8, "y": 43.18, "text": "zz", "stub": False}),
+    ("add_symbols", {"lib_id": "power:VCC", "x": 50.8, "y": 40.64, "ref": "#PWR01", "value": "zz"}),
+])
+def test_the_builder_tools_report_an_open_pin_that_joins_a_net(case, tool, spec):
+    """The free wire and B are on zz, the pin 1 of A is open; the edit puts it on zz."""
+    case.allowed("set_text", [{"uuid": case.label(63.5), "text": "zz"}, {"uuid": case.label(76.2), "text": "zz"}])
+    case.allowed("delete_labels", [{"uuids": [case.label(50.8)]}])
+    result = _done(case(tool, [spec], dry_run=True))
+    assert result["nets"]["changed"] is True and len(result["nets"]["merged"]) == 1, result
+    assert result["nets"]["merged"][0]["now"] == "zz" and result["nets"]["split"] == [], result
 
 
 def test_the_first_unannotated_part_of_a_sheet_is_in_the_reported_nets(tmp_path, bases, tools):
@@ -283,6 +333,27 @@ def test_a_split_between_told_apart_pins_refuses_the_builder_write(shared, monke
 # --------------------------------------------------------------------------- one part with a pin number on two nets
 
 
+@pytest.mark.parametrize("lib_id, units", [("4xxx_IEEE:4081", (1, 2)), ("Video:TDA1950", (1,))])
+def test_a_part_that_draws_a_pin_number_twice_can_be_placed_and_wired(tmp_path, tools, lib_id, units):
+    """4081 draws 7 and 14 with every unit, TDA1950 has two pins 14: kicad-cli lists the number on two nets."""
+    sch = Path(project_toolset._project_create(str(tmp_path / "p"), "p")["schematic_path"])
+    case = Case(tools, sch, "own", ["", "", ""])
+    _done(case("add_symbols", [{"lib_id": lib_id, "x": 76.2 * i, "y": 101.6, "ref": "U1", "value": "x", "unit": i} for i in units]
+               + [{"lib_id": "Device:R", "x": x, "y": 25.4, "ref": ref, "value": "1k"} for x, ref in ((50.8, "R1"), (76.2, "R2"))]))
+    wired = _done(case("add_wires", [{"p1": [50.8, 21.59], "p2": [76.2, 21.59], "route": "direct"}]))
+    assert len(wired["nets"]["merged"]) == 1 and wired["nets"]["split"] == [], wired
+    joined = case("connect_pins", [{"from": "R1.2", "to": "R2.2"}])
+    assert joined["ok"] is True and joined["count"] == 1, joined
+    kept = case("set_properties", [{"reference": "R1", "set": {"LCSC": "C1"}}])
+    assert kept["ok"] is True and kept["connectivity"]["changed"] is False, kept
+    # a wire end on one of the two pins 14 is seen, and named by its number
+    pins = [p for s in case.nodes("symbol") if sheet_editing._ref(s) == "U1" for p in sheet_editing.pin_positions(write_layer.load(sch), s, with_hidden=True) if p["number"] == "14"]
+    assert len(pins) == 2
+    _done(case("add_labels", [{"kind": "global", "x": p["x"], "y": p["y"], "text": t, "stub": False} for p, t in zip(pins, ("VA", "VB"), strict=True)]))
+    result = case("set_text", [{"uuid": case.label(pins[1]["x"], pins[1]["y"]), "text": "VA"}], allow_connectivity_change=True)
+    assert result["ok"] is True and "merged" in _types(result) and "U1.14" in json.dumps(result), result
+
+
 # --------------------------------------------------------------------------- connect_pins and the instance data
 
 
@@ -295,6 +366,57 @@ def test_connect_pins_reads_the_instance_reference(tmp_path, bases, tools):
     own.edit(lambda _root, symbols: write_layer.set_string(sheet_editing._property(symbols[own.a], "Reference"), 1, "R5"))
     result = own("connect_pins", [{"from": {"uuid": own.a, "pin": "1"}, "to": "R6.1"}])
     assert result["already_connected"] == [] and result.get("written") is True, result
+
+
+@pytest.mark.parametrize("second, use", [("R40", "00000000-0000-4000-8000-000000000000"), ("R40", "ffffffff-ffff-4fff-bfff-ffffffffffff"),
+                                         ("R20", "00000000-0000-4000-8000-000000000000"), ("R20", "ffffffff-ffff-4fff-bfff-ffffffffffff")])
+def test_connect_pins_looks_at_every_use_of_the_sheet(tmp_path, bases, tools, with_child, second, use):
+    """R20.1 and R21.1 of the child are on S and T. The root joins the two only at the first use, which sorts last and first."""
+    own = Case(tools, copy_fixture(bases["own"], tmp_path / "p") / "p.kicad_sch", "own", bases["ids"])
+    _with_child(own, with_child)
+    child = own.sheet.parent / "child.kicad_sch"
+    _done(own("add_symbols", [{"lib_id": "Device:R", "x": 76.2, "y": 50.8, "ref": "R21", "value": "1k"}], sheet=child))
+    pin = own("add_sheet_pins", [{"sheet": "Child", "pins": [{"name": "T", "direction": "input", "side": "right"}]}])
+    assert pin["ok"] is True, pin
+    label = next(n for n in write_layer.load(child).find_children("hierarchical_label") if n.get_string(0) == "T")
+    own.edit(lambda root, _s: sheet_editing._set_at(next(n for n in root.find_children("hierarchical_label") if sheet_editing._uuid(n) == sheet_editing._uuid(label)), 76.2, 46.99), child)
+    _second_use(own, use)
+
+    def second_entries(_root, symbols) -> None:
+        for node in symbols.values():
+            project = node.find_children("instances")[0].find_children("project")[0]
+            spare = next(s for s in write_layer.load(child).find_children("symbol") if sheet_editing._uuid(s) == sheet_editing._uuid(node))
+            entry = spare.find_children("instances")[0].find_children("project")[0].find_children("path")[0]
+            write_layer.set_string(entry, 0, entry.get_string(0).rsplit("/", 1)[0] + "/" + use)
+            ref = entry.find_children("reference")[0]
+            write_layer.set_string(ref, 0, {"R20": second, "R21": "R41" if second == "R40" else "R21"}.get(ref.get_string(0), "#PWR09"))
+            project.children.append(entry)
+
+    own.edit(second_entries, child)
+    for x, y in (sheet_editing._at(p)[:2] for p in own.nodes("sheet")[0].find_children("pin")):
+        _done(own("add_labels", [{"kind": "global", "x": x, "y": y, "text": "J", "stub": False}]))
+    result = own("connect_pins", [{"from": "R20.1", "to": "R21.1"}], sheet=child, root_sch=str(own.sheet))
+    assert result["ok"] is False and result["code"] == "connectivity_changed" and _types(result) == ["named_nets_joined"], result
+
+
+def test_connect_pins_in_one_of_two_copies_of_a_sheet_file(tmp_path, tools):
+    """The copy holds the same uuids and references; only the pins of the edited file are asked for."""
+    sch = Path(project_toolset._project_create(str(tmp_path / "p"), "p")["schematic_path"])
+    case = Case(tools, sch, "shared", ["", "", ""])
+    a, b = sch.parent / "a.kicad_sch", sch.parent / "b.kicad_sch"
+    _done(case("create_sheets", [{"file": "a.kicad_sch"}]))
+    _done(case("add_symbols", [{"lib_id": "Device:R", "x": x, "y": 50.8, "ref": ref, "value": "1k"} for x, ref in ((50.8, "R1"), (76.2, "R2"))], sheet=a))
+    _done(case("add_sheet_symbols", [{"file": "a.kicad_sch", "name": "Child", "x": 177.8, "y": 50.8, "pins": [{"name": "P", "direction": "input"}]}]))
+    copy = write_layer.load(a)
+    for node in copy.find_children("symbol"):
+        entry = node.find_children("instances")[0].find_children("project")[0].find_children("path")[0]
+        write_layer.set_string(entry, 0, entry.get_string(0).rsplit("/", 1)[0] + "/11111111-1111-4111-8111-111111111111")
+    write_layer.save(copy, b)
+    _second_use(case)
+    case.edit(lambda root, _s: write_layer.set_string(
+        next(p for p in root.find_children("sheet")[1].find_children("property") if p.get_string(0) == "Sheetfile"), 1, "b.kicad_sch"))
+    result = case("connect_pins", [{"from": "R1.1", "to": "R2.1"}], sheet=a, root_sch=str(sch))
+    assert result["ok"] is True and result["written"] is True and len(result["nets"]["merged"]) == 1, result
 
 
 def test_a_connection_that_cannot_be_checked_is_refused_also_when_a_change_is_allowed(shared):
@@ -336,6 +458,49 @@ def _with_child(case: Case, with_child: tuple[Path, str]) -> None:
 
 def _sheet_pin(case: Case) -> tuple[float, float]:
     return sheet_editing._at(case.nodes("sheet")[0].find_children("pin")[0])[:2]
+
+
+def test_the_net_changes_of_a_removed_sheet_pin_are_listed(case, with_child):
+    _with_child(case, with_child)
+    x, y = _sheet_pin(case)
+    _done(case("add_wires", [{"p1": [x, y], "p2": [x - 7.62, y], "route": "direct"}]))
+    _done(case("add_labels", [{"kind": "global", "x": x - 7.62, "y": y, "text": "zV", "stub": False}]))
+    _refused(case, ["orphaned", "sheet_pin_detached", "split"], "remove_sheet_pins", [{"sheet": "Child", "pins": ["S"]}])
+    _refused(case, ["orphaned", "split", "wiring_split"], "move_sheet_symbols", [{"sheet": "Child", "offset": [0, 25.4]}], wire_mode="leave")
+
+
+def test_a_sheet_pin_moved_onto_the_middle_of_a_wire_is_refused(case, with_child):
+    """kicad-cli joins them, and nothing sits exactly on the pin before or after, so only the netlist shows it."""
+    _with_child(case, with_child)
+    x, y = _sheet_pin(case)
+    _done(case("add_wires", [{"p1": [x, y + 0.635], "p2": [x, y + 20.32], "route": "direct", "snap": False}]))
+    _done(case("add_labels", [{"kind": "global", "x": x, "y": y + 20.32, "text": "zV", "stub": False}]))
+    result = case("move_sheet_pins", [{"sheet": "Child", "pins": [{"name": "S", "offset": 3.81}]}])
+    assert result["ok"] is False and result["code"] == "connectivity_changed" and "merged" in _types(result), result
+
+
+def test_a_title_that_names_a_net_is_refused(case):
+    """A's label is ${TITLE}. With R5 a third namesake, both nets hold the pin before and after."""
+    if case.form != "own":
+        _rename(case.sheet, case.r5, FORMS[case.form][1])
+    _done(case("set_title_block", [{"title": "zV"}]))
+    case.allowed("set_text", [{"uuid": case.label(50.8), "text": "${TITLE}"}])
+    before = case.bytes()
+    result = case("set_title_block", [{"title": "AAA"}])
+    assert result["ok"] is False and "check netlist_unchanged" in result["reason"] and case.bytes() == before, result
+    same = case("set_title_block", [{"company": "x"}])
+    assert same["ok"] is True and same["written"] is True, same
+
+
+def test_a_title_in_a_power_symbol_that_names_a_net_is_refused(shared):
+    """As above, with a power symbol of the value ${TITLE} in the place of the label."""
+    _rename(shared.sheet, shared.r5, "R1")
+    _done(shared("set_title_block", [{"title": "zV"}]))
+    shared.allowed("delete_labels", [{"uuids": [shared.label(50.8)]}])
+    power = _done(shared("add_symbols", [{"lib_id": "power:VCC", "x": 50.8, "y": 40.64, "ref": "#PWR01", "value": "zV"}]))
+    shared.edit(lambda _root, symbols: write_layer.set_string(sheet_editing._property(symbols[power["symbols"][0]["uuid"]], "Value"), 1, "${TITLE}"))
+    result = shared("set_title_block", [{"title": "AAA"}])
+    assert result["ok"] is False and "check netlist_unchanged" in result["reason"], result
 
 
 def _second_use(case: Case, uid: str = "11111111-1111-4111-8111-111111111111") -> None:
@@ -411,6 +576,17 @@ def test_what_cannot_be_proven_is_refused(shared, tool):
     assert result["ok"] is False and result["status"] == "incomplete" and result["code"] == "connectivity_unverifiable", result
     assert "R1" in result["reason"] and "text variable" in result["reason"] and "nothing was written" in result["reason"], result
     assert shared.bytes() == before
+
+
+def test_sheet_pins_are_refused_when_nothing_can_be_proven(shared, with_child):
+    _with_child(shared, with_child)
+    _unprovable(shared)
+    before = shared.bytes()
+    new_pin = [{"sheet": "Child", "pins": [{"name": "T", "direction": "input", "side": "right"}]}]
+    result = shared("add_sheet_pins", new_pin)
+    assert result["code"] == "connectivity_unverifiable" and shared.bytes() == before, result
+    forced = shared("add_sheet_pins", new_pin, allow_connectivity_change=True)
+    assert forced["ok"] is True and _types(forced) == ["not_checked"], forced
 
 
 def test_an_allowed_edit_says_that_it_was_not_checked(shared):

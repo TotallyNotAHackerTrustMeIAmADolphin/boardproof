@@ -4,14 +4,17 @@ can be unreadable. An unread sheet is incomplete, never free of findings."""
 from __future__ import annotations
 
 import inspect
+import json
 import re
 import subprocess
 from pathlib import Path
 
 import pytest
 from kicad_tools.sexp import parse_string
+from mcp.client.client import Client
 
 from boardproof import kicad_cli, sheet_overlaps, sheet_style, sheet_tree, write_layer
+from boardproof.server import build_server
 from boardproof.toolsets import schematic as schematic_toolset
 from tests._style_fixture import Sheet, project
 
@@ -740,6 +743,20 @@ def test_the_list_is_cut_by_default_and_whole_with_detail_and_the_counts_are_ful
     short, full = check(sch, "text_size"), check(sch, "text_size", detail=True)
     assert len(short["findings"]) == 50 and short["findings_truncated"] is True and short["findings_count"] == 60 and short["counts"] == {"text_size": 60}
     assert "detail" in short["detail_note"] and len(full["findings"]) == 60 and full["findings_truncated"] is False
+
+
+@pytest.mark.anyio
+async def test_the_tool_answers_through_the_mcp_client_and_writes_nothing(tmp_path):
+    sheet = Sheet()
+    _divider(sheet, 50, grounds=(60, 62.54))
+    sch = sheet.save(project(tmp_path))
+    before = {p: p.read_bytes() for p in sch.parent.rglob("*") if p.is_file()}
+    async with Client(build_server()) as client:
+        await client.call_tool("load_toolset", {"name": "schematic"})
+        answer = await client.call_tool("check_schematic_style", {"sch_path": str(sch), "rules": ["ground_alignment"], "thresholds": {"ground_y_tolerance_mm": 1}})
+        out = json.loads(answer.content[0].text)
+    assert out["status"] == "ok" and out["counts"] == {"ground_alignment": 1} and out["findings"][0]["fix"]
+    assert {p: p.read_bytes() for p in sch.parent.rglob("*") if p.is_file()} == before
 
 
 def test_the_tool_text_names_every_rule_and_threshold():

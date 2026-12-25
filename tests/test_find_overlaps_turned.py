@@ -11,10 +11,11 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import kicad_cli, sheet_overlaps
+from boardproof import kicad_cli, sheet_overlaps, write_layer
 from boardproof import sheet_property_arrange as spa
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
+from tests.test_property_arrange import _TURNS, _rendered_texts
 
 
 @pytest.fixture(autouse=True)
@@ -65,6 +66,24 @@ def test_reference_and_value_drawn_on_top_of_each_other_on_a_turned_part_are_one
     assert tools["set_property_positions"](str(sch), [{"pattern": "*", "properties": {"Reference": same, "Value": same}}])["ok"]
     found = _text_text(tools, sch)
     assert len(found) == 1 and {i["property"] for i in found[0]["items"]} == {"Reference", "Value"}
+
+
+@pytest.mark.parametrize("lib_id", ["Device:R", "Device:LED"])
+def test_every_property_box_of_find_overlaps_agrees_with_the_svg_on_every_turn_and_mirror(tmp_path, tools, lib_id):
+    """Side and extent of each visible property box, with the stored justify words KiCad's own files carry (left, right, top,
+    bottom, none), against the text kicad-cli draws."""
+    sch = _sheet(tmp_path, tools, _TURNS, lib_id)
+    # give every text a different stored justify so each word and each turn is exercised, not only the arranged ones
+    for i in range(len(_TURNS)):
+        assert tools["set_property_positions"](str(sch), [{"references": [f"X{i}"], "properties": {
+            "Reference": {"offset": [6, -6], "justify": "left top"}, "Value": {"offset": [-6, 6], "justify": "right bottom"}}}])["ok"]
+    drawn = _rendered_texts(sch, tmp_path / "svg")
+    boxes = {t.text: t.box for t in sheet_overlaps._read(write_layer.load(sch))[1] if t.kind == "property"}
+    assert len(boxes) == 2 * len(_TURNS)
+    for text, box in boxes.items():
+        _rot, dx, dy, w = drawn[text]
+        slack = 0.3 + abs(w - (box[2] - box[0])) / 2  # the estimate is shorter than the stroke font: the side is what is checked
+        assert abs((box[0] + box[2]) / 2 - dx) < slack and abs((box[1] + box[3]) / 2 - dy) < slack, (lib_id, text, box, drawn[text])
 
 
 def test_one_shared_rule_not_a_second_copy():

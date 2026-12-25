@@ -370,6 +370,33 @@ def test_confirm_detects_count_drift_as_corruption(board_copy, monkeypatch):
     assert "possible corruption" in result["reason"]
 
 
+def test_real_drc_before_and_after_removal_file_stays_parseable(board_copy):
+    """Non-negotiable per archived backlog P3-10: run the REAL kicad-cli DRC
+    (via pcb_run_drc's underlying kicad_cli.run_drc, same call the
+    verification toolset uses) before and after removal, on the actual
+    fixture file, to prove removal doesn't corrupt the board -- not just
+    that our own re-parse succeeded."""
+    from boardproof import kicad_cli
+
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp)
+
+    before_report = kicad_cli.run_drc(Path(board_copy), severity_all=True)
+    assert before_report is not None  # real kicad-cli parsed the file fine
+
+    proposal = tools["propose_remove_graphic_items"](board_copy, [{"layer": "F.Cu", "net_name": "GND"}])
+    assert proposal["status"] == "pending_confirmation"
+    confirm = tools["confirm_remove_graphic_items"](board_copy, proposal["revision_token"])
+    assert confirm["status"] == "confirmed", confirm
+
+    after_report = kicad_cli.run_drc(Path(board_copy), severity_all=True)
+    assert after_report is not None  # real kicad-cli still parses the file fine after removal
+
+    # The removal's own wired-in post-check already ran kicad-cli too;
+    # cross-check it agrees with this independent call.
+    assert confirm["drc_after"]["violation_count"] == len(after_report.get("violations", []))
+
+
 def test_malformed_pcb_file_fails_to_parse_not_silently_accepted(tmp_path):
     """Explicit negative-path test for the 'malformed S-expression' failure
     mode archived backlog P3-10 calls out: if a .kicad_pcb file is genuinely

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from kicad_tools.sexp import parse_string
 
 from boardproof import footprint_proof, kicad_cli, write_layer
 from boardproof.ipc import discovery
@@ -347,6 +349,61 @@ def test_a_kicad_cli_that_is_a_link_to_another_installation_proves_no_stock_fold
 
 
 # every row and table shape the resolver accepts, so that the oracle below proves each one
+
+
+def _oracle_rows(project: Path) -> dict[str, str]:
+    lib = "${KIPRJMOD}/mine.pretty"
+
+    def q(nick: str, uri: str = lib, rest: str = '(options "") (descr "")') -> str:
+        return f'(lib (name "{nick}") (type "KiCad") (uri "{uri}") {rest})'
+
+    return {
+        "plain": q("plain"),
+        "nooptions": q("nooptions", rest='(descr "")'),
+        "nodescr": q("nodescr", rest='(options "")'),
+        "neither": q("neither", rest=""),
+        "filled": q("filled", rest='(options "a b") (descr "two\nlines \u00e4 (x) #y ;z")'),
+        "bare": f"(lib (name bare) (type KiCad) (uri {lib}) (options x) (descr y))",
+        "typefirst": f'(lib (type "KiCad") (name "typefirst") (uri "{lib}"))',
+        "urifirst": f'(lib (descr "") (uri "{lib}") (options "") (type "KiCad") (name "urifirst"))',
+        "hiddenlast": q("hiddenlast", rest="(hidden)"),
+        "hiddenfirst": f'(lib (hidden) (name "hiddenfirst") (type "KiCad") (uri "{lib}"))',
+        "tight": f'(lib (name "tight")(type "KiCad")(uri "{lib}")(options "")(descr ""))',
+        "with space": q("with space"),
+        "paren": q("paren", "$(KIPRJMOD)/mine.pretty"),
+        "slash": q("slash", lib + "/"),
+        "doubled": q("doubled", "${KIPRJMOD}//./mine.pretty"),
+        "up": q("up", "${KIPRJMOD}/../p/mine.pretty"),
+        "gone": q("gone", "${KIPRJMOD}/nowhere/../mine.pretty"),
+        "absolute": q("absolute", f"{project.as_posix()}/mine.pretty"),
+        "envvar": q("envvar", "${ENV_516}/mine.pretty"),
+        "setting": q("setting", "${SET_516}/mine.pretty"),
+    }
+
+
+@pytest.mark.parametrize("head, gap", [("(version 7)", " "), ("", ""), ('(version "7")', "\r\n\t"), ("(version x)", "\v\f")],
+                         ids=["plain", "no_version", "quoted_version", "word_version"])
+def test_every_shape_accepted_here_is_loaded_by_kicad(project, config_home, monkeypatch, head, gap):
+    """The oracle: kicad-cli's DRC says whether it has each library of a board's footprints."""
+    rows = _oracle_rows(project)
+    monkeypatch.setenv("ENV_516", str(project))
+    (config_home / "kicad_common.json").write_text(json.dumps({"environment": {"vars": {"SET_516": str(project)}}}), encoding="utf-8")
+    pad = '(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu"))'
+    write_layer.save(parse_string(f'(footprint "Part" (version 20240108) (generator "test") (layer "F.Cu") {pad})'),
+                     project / "mine.pretty" / "Part.kicad_mod")
+    _raw(project / "nested-table", _table_text(_entry("nested", "${KIPRJMOD}/mine.pretty")))
+    nicks = [*rows, "nested"]
+    footprints = "".join(f'(footprint "{nick}:Part" (layer "F.Cu") (at {100 + 5 * i} 100) {pad})' for i, nick in enumerate(nicks))
+    write_layer.save(parse_string('(kicad_pcb (version 20240108) (generator "test") (general (thickness 1.6)) (layers (0 "F.Cu" signal) '
+                                  f'(31 "B.Cu" signal)) {footprints})'), project / "b.kicad_pcb")
+    table = gap.join(["(fp_lib_table", head, *rows.values(), _entry("more", "${KIPRJMOD}/nested-table", "Table"), ")"])
+    _raw(project / "fp-lib-table", table)
+    kicad_cli._run(["pcb", "drc", "--format", "json", "--severity-all", "-o", str(project / "drc.json"), str(project / "b.kicad_pcb")])
+    unknown_to_kicad = [v["description"] for v in json.loads((project / "drc.json").read_text(encoding="utf-8"))["violations"]
+                        if v["type"] == "lib_footprint_issues"]
+    assert unknown_to_kicad == []
+    for nick in nicks:
+        assert _resolve(project, f"{nick}:Part").name == "Part.kicad_mod", nick
 
 
 def test_a_sheet_path_that_goes_up_from_a_link_is_unknown(project, tmp_path):

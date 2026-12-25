@@ -10,6 +10,7 @@ Fixtures are built through the write layer on tmp copies, never by text edits.
 
 from __future__ import annotations
 
+import difflib
 from pathlib import Path
 
 import pytest
@@ -86,6 +87,29 @@ def _raw(pad, key: str) -> str | None:
     return str(nodes[0].values[0]) if nodes else None
 
 
+def _assert_equals_netlist(pcb: Path, truth: dict) -> int:
+    refs = {r for r, _ in truth}
+    checked = 0
+    for ref, num, pad in _pads(pcb):
+        if ref not in refs:
+            continue
+        func, typ = truth.get((ref, num), ("", ""))
+        assert _raw(pad, "pinfunction") == (func or None), (ref, num)
+        assert _raw(pad, "pintype") == (typ or None), (ref, num)
+        names = [c.name for c in pad.children]
+        if func and "net" in names:  # KiCad's order: (net) (pinfunction) (pintype)
+            i = names.index("net")
+            assert names[i + 1] == "pinfunction" and (not typ or names[i + 2] == "pintype"), names
+        checked += 1
+    return checked
+
+
+def test_an_import_writes_pin_function_and_type_equal_to_the_netlist(proj: Path, imported: Path, tmp_path: Path) -> None:
+    truth = _netlist_pins(proj / f"{NAME}.kicad_sch", tmp_path)
+    assert any(f for f, _ in truth.values()) and any(t for _, t in truth.values())
+    assert _assert_equals_netlist(imported, truth) >= len(truth)
+
+
 def _set_child(pad: SExp, key: str, value: str | None) -> None:
     """Change the value in place, remove the token (None), or append it when absent."""
     old = [c for c in pad.children if c.name == key]
@@ -96,6 +120,36 @@ def _set_child(pad: SExp, key: str, value: str | None) -> None:
         pad.remove(c)
     if value is not None:
         pad.append(SExp.list(key, write_layer.string(value)))
+
+
+def test_a_reimport_repairs_wrong_pin_data_and_changes_only_those_tokens(proj: Path, imported: Path, tmp_path: Path) -> None:
+    truth = _netlist_pins(proj / f"{NAME}.kicad_sch", tmp_path)
+    root = write_layer.load(imported)
+    pads = [(si._reference_of(fp), str(p.values[0]), p) for fp in root.children if fp.name == "footprint"
+            for p in fp.children if p.name == "pad" and p.values]
+    with_func = [p for r, n, p in pads if truth.get((r, n), ("", ""))[0]]
+    _set_child(with_func[0], "pinfunction", "WRONG")  # a wrong value
+    _set_child(with_func[1], "pintype", None)  # a missing token
+    _set_child(with_func[2], "pinfunction", None)
+    nodeless = [p for r, n, p in pads if (r, n) not in truth]
+    assert nodeless, "the fixture needs a pad with no netlist node"
+    _set_child(nodeless[0], "pinfunction", "STALE")  # a pad with no node is cleared
+    _set_child(nodeless[0], "pintype", "passive")
+    write_layer.save(root, imported)
+
+    assert _import(imported, tmp_path / "second")["status"] == "imported"
+    out = tmp_path / "second" / f"{NAME}.kicad_pcb"
+    _assert_equals_netlist(out, truth)
+    before = imported.read_text(encoding="utf-8").splitlines()
+    after = out.read_text(encoding="utf-8").splitlines()
+    changed = [ln for ln in difflib.ndiff(before, after) if ln[:2] in ("- ", "+ ")]
+    assert changed, "nothing was repaired"
+    assert all("(pinfunction " in ln or "(pintype " in ln for ln in changed), changed
+
+
+def test_a_second_import_changes_nothing(imported: Path, tmp_path: Path) -> None:
+    assert _import(imported, tmp_path / "again")["status"] == "imported"
+    assert (tmp_path / "again" / f"{NAME}.kicad_pcb").read_bytes() == imported.read_bytes()
 
 
 # --- the common check of issue 343 -------------------------------------------------
@@ -113,6 +167,21 @@ def _confirm_with(monkeypatch, imported: Path, tmp_path: Path, drc) -> dict:
     return si.confirm_schematic_import(imported, proposal["revision_token"])
 
 
+def test_a_new_drc_error_refuses_the_confirm_and_writes_nothing(monkeypatch, imported: Path, tmp_path: Path) -> None:
+    real = kicad_cli.run_drc
+
+    def drc(n, path, *a, **k):
+        report = real(path, *a, **k)
+        if Path(path).resolve() != imported.resolve():  # the revision gets one more error
+            report["violations"].append({"type": "clearance", "severity": "error", "items": []})
+        return report
+
+    result = _confirm_with(monkeypatch, imported, tmp_path, drc)
+    assert result.get("code") == "write_not_verified", result
+    assert "clearance" in str(result)
+    assert not (tmp_path / "out" / f"{NAME}.kicad_pcb").exists()
+
+
 def test_a_net_with_more_unconnected_items_refuses_the_confirm(monkeypatch, imported: Path, tmp_path: Path) -> None:
     real = kicad_cli.run_drc
 
@@ -125,6 +194,15 @@ def test_a_net_with_more_unconnected_items_refuses_the_confirm(monkeypatch, impo
     result = _confirm_with(monkeypatch, imported, tmp_path, drc)
     assert result.get("code") == "write_not_verified", result
     assert "unconnected" in str(result)
+    assert not (tmp_path / "out" / f"{NAME}.kicad_pcb").exists()
+
+
+def test_an_unreadable_drc_refuses_the_confirm(monkeypatch, imported: Path, tmp_path: Path) -> None:
+    def drc(n, path, *a, **k):
+        raise RuntimeError("kicad-cli crashed")
+
+    result = _confirm_with(monkeypatch, imported, tmp_path, drc)
+    assert result["status"] != "imported", result
     assert not (tmp_path / "out" / f"{NAME}.kicad_pcb").exists()
 
 
@@ -246,3 +324,33 @@ def _drop_part_on(pcb: Path, net: str) -> str:
             write_layer.save(root, pcb)
             return si._reference_of(fp)
     raise AssertionError(f"no two-pad part on {net}")
+
+
+def test_a_re_added_part_lists_its_excluded_items_and_compares_the_rest(imported: Path, tmp_path: Path) -> None:
+    ref = _drop_part_on(imported, "GND")
+    result = _import(imported, tmp_path / "out")
+    assert result["status"] == "imported", result
+    excluded = result["drc_excluded"]
+    assert excluded["count"] >= 1
+    assert all(any(p.startswith(ref + ".") for p in row["pads"]) for row in excluded["items"]), excluded
+
+
+def test_an_extra_unconnected_item_on_a_net_of_an_added_part_still_refuses(monkeypatch, imported: Path, tmp_path: Path) -> None:
+    ref = _drop_part_on(imported, "GND")
+
+    def extra(path: Path, report: dict) -> None:
+        if path.parent.name == "before":  # issue 359: the source's copy with the new pads netless
+            return
+        nets = _uuid_net(path)
+        other = [
+            v for v in report["unconnected_items"]
+            if all(nets.get(str(i["uuid"]), ("", ""))[0] != ref for i in v["items"])
+            and {nets.get(str(i["uuid"]), ("", ""))[1] for i in v["items"]} == {"GND"}
+        ]
+        assert other, "no GND item between existing pads"
+        report["unconnected_items"].append(other[0])
+
+    _patched(monkeypatch, imported, on_revision=extra)
+    result = _import(imported, tmp_path / "out")
+    assert result.get("code") == "write_not_verified", result
+    assert "GND" in str(result)

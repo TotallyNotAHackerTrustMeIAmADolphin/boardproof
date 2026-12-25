@@ -425,6 +425,8 @@ def test_f1_non_pin_tables_on_the_next_page_still_let_the_first_table_stand(tmp_
 # ---- issue #46: limits of the next-page check (header depth, column order, id shapes, lookahead, rotation) ----
 
 
+
+
 def test_issue46_header_on_row_four_of_the_next_table_is_unverified(tmp_path):
     rows = [["Device", "", ""], ["Table 3", "", ""], ["", "", ""], ["Pin No.", "Name", "Function"], ["Q", "X", "x"]]
     cont = _grid(50, 760, [60, 100, 200], rows)

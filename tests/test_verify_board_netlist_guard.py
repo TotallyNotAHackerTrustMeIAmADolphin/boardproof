@@ -170,6 +170,7 @@ def _stage_rung2(kicad_demo, tmp_path: Path) -> Path:
     [
         ("complex_hierarchy", "complex_hierarchy.kicad_pcb"),  # one sheet used twice: 68 parts
         ("multichannel", "multichannel_mixer.kicad_pcb"),  # one sheet used four times
+        ("vme-wren", "vme-wren.kicad_pcb"),  # 36 sheet files, 73 sheet uses, 1507 parts
         ("royalblue54L_feather", "RoyalBlue54L-Feather.kicad_pcb"),  # DNP and on_board no
         ("ecc83", "ecc83-pp.kicad_pcb"),  # multi-unit tubes
     ],
@@ -441,6 +442,36 @@ def _set_dnp_on_unit(sheet: Path, ref: str, unit: str) -> None:
     )
     symbol.find("dnp").set_value(0, "yes")
     doc.save(sheet)
+
+
+@pytest.mark.parametrize(
+    "demo,board,sheet,ref,unit,netlist_dnp",
+    [
+        ("vme-wren", "vme-wren.kicad_pcb", "fpga-hd-banks.kicad_sch", "IC14", "1", False),
+        ("vme-wren", "vme-wren.kicad_pcb", "fpga-hp-banks.kicad_sch", "IC14", "7", True),
+        ("jetson-agx-thor-baseboard", "jetson-agx-thor-baseboard.kicad_pcb", "usb_dp.kicad_sch", "U30", "3", True),
+    ],
+)
+def test_a_multi_unit_part_spread_over_sheets_with_one_dnp_unit_still_passes(
+    kicad_demo, demo: str, board: str, sheet: str, ref: str, unit: str, netlist_dnp: bool
+) -> None:
+    """Delta review 2. With a part's units on several sheets, KiCad 10.0.7's netlist takes
+    neither the lowest unit's DNP flag nor any fixed one (measured: IC14 DNP on unit 1 only is
+    not DNP, on unit 7 only it is; U30 DNP on unit 3 only is DNP). The guard does not model
+    the pick: it accepts either state, still checks the part is listed, and notes the
+    disagreement."""
+    project = kicad_demo(demo)
+    _set_dnp_on_unit(project / sheet, ref, unit)
+    root = project / board.replace(".kicad_pcb", ".kicad_sch")
+    listed = next(c for c in sheet_tree.netlist_components(root) if c["ref"] == ref)
+    assert ("dnp" in listed["properties"]) is netlist_dnp
+
+    result = _clean_gate(project / board)
+
+    _assert_nothing_but_lowered_checks(result, demo)
+    assert any(
+        f"units of {ref} disagree on DNP" in n and f"DNP: unit {unit};" in n for n in result["notes"]
+    ), result["notes"]
 
 
 def test_a_part_whose_units_disagree_on_dnp_and_is_missing_from_the_netlist_is_incomplete(kicad_demo) -> None:

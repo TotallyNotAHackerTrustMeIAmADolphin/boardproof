@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import tempfile
+import threading
 from collections import Counter
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from boardproof import kicad_cli, label_stubs, pin_wiring, write_layer
 from tests import _label_stub_fixture as fx
 from tests._fixture_copy import copy_fixture
 from tests._label_stub_fixture import BOTTOM, RES, TOP
+from tests._refusal_table import RefusalTable
 
 tools = fx.tools
 _need_kicad_cli = fx._need_kicad_cli
@@ -80,9 +82,33 @@ def _fix(tools, sch: Path) -> dict:
 # ---- B1: buses
 
 
+def _bus_sheet(tmp_path, tools, name: str) -> Path:
+    root = fx.new_sheet(tmp_path)
+    assert tools["create_sheets"](str(root), [{"file": "child.kicad_sch"}])["status"] == "ok"
+    out = tools["add_sheet_symbols"](str(root), [{"file": "child.kicad_sch", "name": "Child", "x": 152.4, "y": 50.8, "width": 25.4, "height": 25.4,
+                                                  "pins": [{"name": name, "direction": "input"}]}])
+    assert out["status"] == "ok", out
+    return root
+
+
 def _sheet_pin(root: Path) -> tuple[float, float]:
     at = write_layer.load(root).find_children("sheet")[0].find_children("pin")[0].find_children("at")[0]
     return (at.get_float(0), at.get_float(1))
+
+
+@pytest.mark.parametrize("name", ["D[0..1]", "USB{DP DM}"])
+def test_a_label_on_a_bus_sheet_pin_gets_no_plain_wire(tmp_path, tools, name):
+    root = _bus_sheet(tmp_path, tools, name)
+    at = _sheet_pin(root)
+    before = root.read_bytes()
+    out = tools["add_labels"](str(root), [{"kind": "label", "text": name, "x": at[0], "y": at[1]}])
+    assert out["code"] == "stub_blocked" and "bus" in out["reason"] and root.read_bytes() == before, out
+    fx.on_pin(tools, root, (name, at))
+    errors = _erc_errors(root)
+    assert "bus_to_net_conflict" not in errors
+    assert tools["add_labels"](str(root), [{"kind": "label", "text": "PLAIN", "x": at[0], "y": at[1]}])["code"] == "stub_blocked"  # the pin is the bus
+    plan = tools["propose_label_stubs"](str(root))
+    assert plan["count"] == 0 and plan["ok"] is False and "bus" in plan["blocked"][0]["reasons"][0], plan
 
 
 @pytest.mark.parametrize("text,bus", [("D[0..1]", True), ("USB{DP DM}", True), ("{A B}", True), ("~{D}[1..0]", True), ("~{CS}{A B}", True), ("${X}", True),
@@ -157,6 +183,19 @@ def test_connect_pins_refuses_when_the_only_point_with_room_is_a_crossing(tmp_pa
     before = sch.read_bytes()
     out = tools["connect_pins"](str(sch), [{"from": "R1.2", "to": "R2.1", "net_label": "MID"}])
     assert out["code"] == "stub_blocked" and "crosses" in out["reason"] and sch.read_bytes() == before, out
+
+
+@pytest.mark.parametrize("line", ["wire", "bus"])
+def test_the_label_goes_between_two_crossing_lines(tmp_path, tools, line):
+    """Both grid points with room are crossings; the free stretch between them has none, but 1.905 mm to each pin in its middle."""
+    sch = fx.new_sheet(tmp_path)
+    fx.add(tools, sch, RES, {**RES, "ref": "R2", "y": round(BOTTOM[1] + 3.81 + 3.81, 2)})
+    _append(sch, *(_line(line, (91.44, y), (111.76, y)) for y in (55.88, 57.15)))
+    errors = _erc_errors(sch)
+    out = tools["connect_pins"](str(sch), [{"from": "R1.2", "to": "R2.1", "net_label": "MID"}])
+    assert out["ok"] is True, out
+    assert 55.88 < fx.labels(sch)["MID"][1] < 57.15 and fx.found(tools, sch) == [] and "bus_to_net_conflict" not in _erc_errors(sch) - errors
+    assert set(fx.netlist(sch)["/MID"]) == {("R1", "2"), ("R2", "1")}
 
 
 def test_a_label_spot_keeps_off_a_pin_that_hangs_on_a_junction():
@@ -289,7 +328,78 @@ def test_the_label_finds_the_room_between_the_grid_points(tmp_path, tools, gap, 
 # ---- B4: a sheet that uses one above its folder
 
 
+def test_a_child_that_uses_a_sheet_above_its_folder(tmp_path, tools):
+    root = fx.new_sheet(tmp_path)
+    (root.parent / "sub").mkdir()
+    child = root.parent / "sub" / "a.kicad_sch"
+    assert tools["create_sheets"](str(root), [{"file": f"sub/{n}.kicad_sch"} for n in ("a", "shared", "below")])["status"] == "ok"
+    for sheet, file in ((root, "sub/a.kicad_sch"), (child, "shared.kicad_sch"), (child.with_name("shared.kicad_sch"), "below.kicad_sch")):
+        out = tools["add_sheet_symbols"](str(sheet), [{"file": file, "name": "S", "x": 152.4, "y": 50.8, "width": 25.4, "height": 25.4,
+                                                       "pins": [{"name": "IO", "direction": "input"}]}], **({} if sheet == root else {"root_sch": str(root)}))
+        assert out["status"] == "ok", out
+    for name in ("shared.kicad_sch", "below.kicad_sch"):
+        child.with_name(name).rename(root.parent / name)  # add_sheet_symbols takes no file above the folder
+    tree = write_layer.load(child)
+    named = next(p for p in tree.find_children("sheet")[0].find_children("property") if p.get_string(0) == "Sheetfile")
+    write_layer.set_string(named, 1, "../shared.kicad_sch")
+    write_layer.save(tree, child)
+    fx.add(tools, child, RES)
+    out = tools["add_labels"](str(child), [{"kind": "label", "text": "SIG", "x": TOP[0], "y": TOP[1]}])
+    assert out["status"] == "ok" and len(out["stubs"]) == 1, out
+    assert any(n.endswith("/SIG") for n in fx.netlist(root))
+
+
 # ---- B5: the locks of the confirm
+
+
+def test_the_confirm_locks_its_sheet_and_the_sheets_below_only(tmp_path, tools, monkeypatch):
+    """Four cases on copies of one project (issue 618: it was built once per case)."""
+    (tmp_path / "built").mkdir()
+    built = fx.new_sheet(tmp_path / "built")
+    sheets = {n: built.parent / f"{n}.kicad_sch" for n in ("mid", "leaf", "below")}
+    assert tools["create_sheets"](str(built), [{"file": f.name} for f in sheets.values()])["status"] == "ok"
+    for parent, child in ((built, "mid"), (sheets["mid"], "leaf"), (sheets["leaf"], "below")):
+        out = tools["add_sheet_symbols"](str(parent), [{"file": sheets[child].name, "name": child, "x": 152.4, "y": 50.8, "width": 25.4, "height": 25.4,
+                                                        "pins": [{"name": "IO", "direction": "input"}]}],
+                                         **({} if parent == built else {"root_sch": str(built)}))
+        assert out["status"] == "ok", out
+    fx.add(tools, sheets["leaf"], RES)
+    fx.on_pin(tools, sheets["leaf"], ("SIG", TOP))
+    timeout = write_layer.LOCK_TIMEOUT_S
+    with RefusalTable(built.parent) as table:  # every case runs, and none touches the shared project
+        for held, waits in (("root", False), ("mid", False), ("leaf", True), ("below", True)):
+            with table.case(held):
+                copy_fixture(built.parent, tmp_path / held)
+                leaf = tmp_path / held / "leaf.kicad_sch"
+                monkeypatch.setattr(write_layer, "LOCK_TIMEOUT_S", timeout)
+                token = tools["propose_label_stubs"](str(leaf))["revision_token"]
+                before = leaf.read_bytes()
+                monkeypatch.setattr(write_layer, "LOCK_TIMEOUT_S", 0.3)
+                out = _confirm_while_held(leaf, token, tmp_path / held / (built.name if held == "root" else f"{held}.kicad_sch"))
+                if waits:
+                    assert out["code"] == "file_busy" and leaf.read_bytes() == before, (held, out)
+                else:
+                    assert out["ok"] is True and out["written"] is True, (held, out)
+
+
+def _confirm_while_held(leaf, token, held):
+    """The answer of the confirm on ``leaf`` while another thread holds the lock of the sheet ``held``."""
+    assert held.is_file()
+    taken, release = threading.Event(), threading.Event()
+
+    def holder() -> None:
+        with write_layer.path_lock([held]):
+            taken.set()
+            release.wait(60)
+
+    thread = threading.Thread(target=holder)
+    thread.start()
+    assert taken.wait(5)
+    try:
+        return label_stubs.confirm(str(leaf), token)
+    finally:
+        release.set()
+        thread.join(10)
 
 
 # ---- B7: bodies

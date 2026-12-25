@@ -95,6 +95,12 @@ def test_the_view_equals_a_full_parse_on_demo_boards(kicad_demos_dir: Path, demo
     assert view.fast
 
 
+def test_the_view_equals_a_full_parse_on_the_71_mb_vme_wren_board(kicad_demos_dir: Path) -> None:
+    view = _assert_same_as_full(kicad_demos_dir / "vme-wren" / "vme-wren.kicad_pcb")
+    assert view.fast
+    assert len(view.children) > 1000
+
+
 def test_the_view_reads_the_file_every_call_and_never_serves_a_stale_one(tmp_path: Path) -> None:
     import shutil
 

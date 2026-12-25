@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import kicad_cli, sheet_authoring, sheet_editing, write_layer
+from boardproof import kicad_cli, sheet_authoring, sheet_editing, sheet_tree, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests._fixture_copy import copy_fixture
@@ -99,6 +99,26 @@ def _is_hidden(sch: Path, ref: str, name: str) -> bool:
 
 
 # --------------------------------------------------------------------------- the acceptance test
+
+
+def test_lcsc_on_three_instances_in_one_call(sheet, tools, tmp_path):
+    nets, erc = _nets(sheet), _erc(sheet, tmp_path)
+    result = tools["set_properties"](str(sheet), [
+        {"reference": "R1", "set": {"LCSC": "C25744"}},
+        {"reference": "R2", "set": {"LCSC": "C21190"}},
+        {"reference": "C1", "set": {"LCSC": "C14663"}},
+    ])
+    assert result["ok"] is True and result["written"] is True and result["count"] == 3, result
+    for ref, lcsc in (("R1", "C25744"), ("R2", "C21190"), ("C1", "C14663")):
+        assert f'(property "LCSC" "{lcsc}"' in _props(sheet, ref)["LCSC"]
+        assert _is_hidden(sheet, ref, "LCSC")
+        # a new field sits at the symbol's own (at) and after the last existing property
+        prop, node = sheet_editing._property(_symbol(sheet, ref), "LCSC"), _symbol(sheet, ref)
+        assert sheet_editing._at(prop)[:2] == sheet_editing._at(node)[:2]
+        assert _names(sheet, ref)[-1] == "LCSC"
+    assert result["connectivity"]["changed"] is False
+    assert _nets(sheet) == nets
+    assert _erc(sheet, tmp_path) == erc
 
 
 # --------------------------------------------------------------------------- set, add, remove
@@ -398,6 +418,25 @@ def test_two_separate_symbols_with_one_unit_number_stay_ambiguous_next_to_a_mult
 # --------------------------------------------------------------------------- review follow-ups
 
 
+def test_root_sch_is_passed_through_to_the_netlist_comparison(tmp_path, tools):
+    made = project_toolset._project_create(str(tmp_path / "tree"), "tree")
+    root = Path(made["schematic_path"])
+    assert tools["create_sheets"](str(root), [{"file": "child.kicad_sch"}])["status"] == "ok"
+    child = root.parent / "child.kicad_sch"
+    assert tools["add_symbols"](str(child), [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R1", "value": "1k"},
+                                             {"lib_id": "power:GND", "x": 50.8, "y": 54.61, "ref": "#PWR01", "value": "GND"}])["status"] == "ok"
+    assert tools["add_sheet_symbols"](str(root), [{"file": "child.kicad_sch", "name": "Child", "x": 101.6, "y": 50.8,
+                                                   "pins": [{"name": "A", "direction": "input"}]}])["status"] == "ok"
+    other = project_toolset._project_create(str(tmp_path / "other"), "other")
+    wrong = tools["set_properties"](str(child), [{"reference": "#PWR01", "set": {"Value": "AGND"}}], root_sch=other["schematic_path"])
+    assert wrong["ok"] is False and wrong["code"] == "parent_not_in_tree", wrong
+    before = child.read_bytes()
+    result = tools["set_properties"](str(child), [{"reference": "#PWR01", "set": {"Value": "AGND"}}], root_sch=str(root))
+    assert result["ok"] is False and result["code"] == "connectivity_changed" and child.read_bytes() == before, result
+    ok = tools["set_properties"](str(child), [{"reference": "R1", "set": {"LCSC": "C1"}}], root_sch=str(root))
+    assert ok["ok"] is True and ok["connectivity"]["changed"] is False, ok
+
+
 def test_a_name_listed_twice_in_remove_is_removed_once(sheet, tools):
     assert tools["set_properties"](str(sheet), [{"reference": "R1", "set": {"LCSC": "C1"}}])["ok"] is True
     result = tools["set_properties"](str(sheet), [{"reference": "R1", "remove": ["LCSC", "LCSC"]}])
@@ -439,6 +478,27 @@ def _split_part(tmp_path: Path, tools: dict) -> tuple[Path, Path]:
     assert tools["add_sheet_symbols"](str(root), [{"file": "child.kicad_sch", "name": "Child", "x": 152.4, "y": 50.8,
                                                    "pins": [{"name": "A", "direction": "input"}]}])["status"] == "ok"
     return root, child
+
+
+def test_a_part_with_units_on_two_sheets_is_refused_from_either_side(tmp_path, tools):
+    root, child = _split_part(tmp_path, tools)
+    for target, kw in ((child, {"root_sch": str(root)}), (root, {}), (child, {})):
+        before = _bytes(root)
+        result = tools["set_properties"](str(target), [{"reference": "U1", "set": {"Value": "X"}}], **kw)
+        assert result["ok"] is False and result["code"] == "part_spans_sheets", (target.name, result)
+        assert "child.kicad_sch" in str(result) or "split.kicad_sch" in str(result)
+        assert result["other_units"] and {"sheet", "unit", "uuid"} <= set(result["other_units"][0])
+        assert _bytes(root) == before
+    uid = sheet_editing._uuid(_units(child, "U1")[0])
+    by_uuid = tools["set_properties"](str(child), [{"uuid": uid, "set": {"Value": "X"}}], root_sch=str(root))
+    assert by_uuid["code"] == "part_spans_sheets"  # a uuid does not make the other sheet's unit go away
+
+
+def test_a_part_wholly_on_one_sheet_still_works_with_a_root_sheet_given(tmp_path, tools):
+    root, child = _split_part(tmp_path, tools)
+    assert tools["add_symbols"](str(child), [{**LM324, "ref": "U2", "x": 101.6, "unit": 1}, {**LM324, "ref": "U2", "x": 152.4, "unit": 2}])["status"] == "ok"
+    result = tools["set_properties"](str(child), [{"reference": "U2", "set": {"LCSC": "C7950"}}], root_sch=str(root))
+    assert result["ok"] is True and result["count"] == 2, result
 
 
 def test_remove_looks_at_every_unit_not_only_the_first(two_units, tools):
@@ -500,8 +560,77 @@ def write_layer_lib_name(name: str):
 # --------------------------------------------------------------------------- delta review 3 (B1'': the root is not always beside the sheet)
 
 
+def _sub_project(tmp_path: Path, tools: dict, name: str = "deep") -> tuple[Path, Path]:
+    """LM324 U1: unit 1 on the root, unit 2 on sub/child.kicad_sch (a subfolder), the child attached."""
+    made = project_toolset._project_create(str(tmp_path / name), name)
+    root = Path(made["schematic_path"])
+    (root.parent / "sub").mkdir()
+    assert tools["create_sheets"](str(root), [{"file": "sub/child.kicad_sch"}])["status"] == "ok"
+    child = root.parent / "sub" / "child.kicad_sch"
+    assert tools["add_symbols"](str(child), [{**LM324, "x": 50.8, "unit": 2}])["status"] == "ok"
+    assert tools["add_symbols"](str(root), [{**LM324, "x": 50.8, "unit": 1}])["status"] == "ok"
+    assert tools["add_sheet_symbols"](str(root), [{"file": "sub/child.kicad_sch", "name": "Child", "x": 152.4, "y": 50.8,
+                                                   "pins": [{"name": "A", "direction": "input"}]}])["status"] == "ok"
+    return root, child
+
+
 def _all_bytes(folder: Path) -> dict:
     return {str(p.relative_to(folder)): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+
+def test_a_child_in_a_subfolder_finds_its_root_above_and_the_part_check_applies(tmp_path, tools):
+    root, child = _sub_project(tmp_path, tools)
+    before = _all_bytes(root.parent)
+    result = tools["set_properties"](str(child), [{"reference": "U1", "set": {"Value": "XVAL", "LCSC": "C999"}}])
+    assert result["ok"] is False and result["code"] == "part_spans_sheets", result
+    assert any(u["sheet"].endswith("deep.kicad_sch") for u in result["other_units"])
+    assert _all_bytes(root.parent) == before
+    # the same call with the root given is refused the same way, and a symbol that is alone on its sheet is edited
+    assert tools["set_properties"](str(child), [{"reference": "U1", "set": {"Value": "X"}}], root_sch=str(root))["code"] == "part_spans_sheets"
+    assert tools["add_symbols"](str(child), [{"lib_id": "Device:R", "x": 101.6, "y": 50.8, "ref": "R7", "value": "1k"}])["status"] == "ok"
+    ok = tools["set_properties"](str(child), [{"reference": "R7", "set": {"LCSC": "C1"}}])
+    assert ok["ok"] is True and "part_checked_standalone" not in ok, ok
+
+
+def test_find_root_uses_the_upward_search_for_the_other_editing_tools_too(tmp_path, tools):
+    root, child = _sub_project(tmp_path, tools)
+    assert sheet_authoring.find_root(child, None) == root
+
+
+def test_two_projects_in_a_folder_the_one_that_holds_the_sheet_is_the_root(tmp_path, tools):
+    root, child = _sub_project(tmp_path, tools)
+    other = project_toolset._project_create(str(tmp_path / "scratch"), "other")
+    shutil.copy(str(Path(other["schematic_path"]).with_suffix(".kicad_pro")), root.parent / "other.kicad_pro")
+    shutil.copy(other["schematic_path"], root.parent / "other.kicad_sch")
+    result = tools["set_properties"](str(child), [{"reference": "U1", "set": {"Value": "X"}}])
+    assert result["code"] == "part_spans_sheets", result
+
+
+def test_two_projects_that_both_hold_the_sheet_are_refused_naming_both(tmp_path, tools):
+    root, child = _sub_project(tmp_path, tools)
+    shutil.copy(str(root.with_suffix(".kicad_pro")), root.parent / "other.kicad_pro")
+    shutil.copy(root, root.parent / "other.kicad_sch")  # a second root sheet with the same sheet symbol: both trees hold the child
+    before = _all_bytes(root.parent)
+    result = tools["set_properties"](str(child), [{"reference": "U1", "set": {"Value": "X"}}])
+    assert result["ok"] is False and result["code"] == "root_not_found", result
+    assert "deep.kicad_sch" in str(result) and "other.kicad_sch" in str(result) and "root_sch" in result["reason"]
+    assert _all_bytes(root.parent) == before
+
+
+def test_a_project_that_cannot_be_read_whole_makes_the_check_refuse(tmp_path, tools):
+    root, child = _sub_project(tmp_path, tools)
+    other = project_toolset._project_create(str(tmp_path / "scratch"), "other")
+    shutil.copy(str(Path(other["schematic_path"]).with_suffix(".kicad_pro")), root.parent / "other.kicad_pro")
+    broken = root.parent / "other.kicad_sch"
+    shutil.copy(other["schematic_path"], broken)
+    assert tools["create_sheets"](str(broken), [{"file": "gone.kicad_sch"}])["status"] == "ok"
+    assert tools["add_sheet_symbols"](str(broken), [{"file": "gone.kicad_sch", "name": "Gone", "x": 152.4, "y": 50.8,
+                                                     "pins": [{"name": "A", "direction": "input"}]}])["status"] == "ok"
+    (root.parent / "gone.kicad_sch").unlink()  # the tree of other.kicad_sch no longer reads whole
+    before = _all_bytes(root.parent)
+    result = tools["set_properties"](str(child), [{"reference": "U1", "set": {"Value": "X"}}])
+    assert result["ok"] is False and result["code"] == "root_not_found" and "other.kicad_sch" in str(result), result
+    assert _all_bytes(root.parent) == before
 
 
 def test_a_sheet_with_no_project_anywhere_is_refused_unless_standalone_is_asked_for(tmp_path, two_units, tools):
@@ -532,6 +661,124 @@ def test_a_sheet_no_sheet_symbol_uses_yet_needs_the_opt_in_and_the_note_names_th
     assert result["ok"] is True and result["part_checked_standalone"] is True and "proj2.kicad_sch" in result["note"], result
 
 
+def _deep_project(tmp_path: Path, tools: dict, levels: int) -> tuple[Path, Path]:
+    """LM324 U1: unit 1 on the root, unit 2 on a child ``levels`` folders below it, the child attached."""
+    made = project_toolset._project_create(str(tmp_path / "far"), "far")
+    root = Path(made["schematic_path"])
+    rel = "/".join("abcdefghijklmnopqrstuvwxyz"[:levels]) + "/child.kicad_sch"
+    (root.parent / Path(rel).parent).mkdir(parents=True)
+    assert tools["create_sheets"](str(root), [{"file": rel}])["status"] == "ok"
+    child = root.parent / rel
+    assert tools["add_symbols"](str(child), [{**LM324, "x": 50.8, "unit": 2}])["status"] == "ok"
+    assert tools["add_symbols"](str(root), [{**LM324, "x": 50.8, "unit": 1}])["status"] == "ok"
+    assert tools["add_sheet_symbols"](str(root), [{"file": rel, "name": "Child", "x": 152.4, "y": 50.8,
+                                                   "pins": [{"name": "A", "direction": "input"}]}])["status"] == "ok"
+    return root, child
+
+
+def test_a_child_more_than_twelve_levels_below_its_project_is_refused_without_the_opt_in(tmp_path, tools):
+    root, child = _deep_project(tmp_path, tools, 14)
+    before = _all_bytes(root.parent)
+    refused = tools["set_properties"](str(child), [{"reference": "U1", "set": {"Value": "XVAL"}}])
+    assert refused["ok"] is False and refused["code"] == "root_not_found", refused
+    assert "12" in refused["reason"] and "standalone" in refused["reason"] and ".kicad_pro" in refused["reason"], refused
+    assert _all_bytes(root.parent) == before
+    assert tools["set_properties"](str(child), [{"reference": "U1", "set": {"Value": "XVAL"}}], root_sch=str(root))["code"] == "part_spans_sheets"
+    opted = tools["set_properties"](str(child), [{"reference": "U1", "set": {"Value": "XVAL"}}], standalone=True)
+    # issue 291: the lone child's instance paths match no sheet use of its own tree, so nothing can be read back: refused, not ok unchecked
+    assert opted["ok"] is False and opted["code"] == "write_not_verified" and "matches no sheet use" in opted["reason"], opted
+    assert _all_bytes(root.parent) == before
+
+
+def test_a_project_whose_kicad_pro_is_missing_is_not_provable_and_is_refused(tmp_path, tools):
+    root, child = _sub_project(tmp_path, tools)
+    root.with_suffix(".kicad_pro").unlink()  # KiCad still treats deep.kicad_sch as a project root
+    before = _all_bytes(root.parent)
+    refused = tools["set_properties"](str(child), [{"reference": "U1", "set": {"Value": "XVAL"}}])
+    assert refused["ok"] is False and refused["code"] == "root_not_found" and ".kicad_pro" in refused["reason"], refused
+    assert _all_bytes(root.parent) == before
+    assert tools["set_properties"](str(child), [{"reference": "U1", "set": {"Value": "X"}}], root_sch=str(root))["code"] == "part_spans_sheets"
+    opted = tools["set_properties"](str(child), [{"reference": "U1", "set": {"Value": "XVAL"}}], standalone=True)
+    assert opted["ok"] is False and opted["code"] == "write_not_verified" and "matches no sheet use" in opted["reason"], opted  # issue 291
+    assert _all_bytes(root.parent) == before
+
+
+def test_standalone_cannot_be_combined_with_a_root_sheet_and_must_be_a_boolean(tmp_path, tools):
+    root, child = _sub_project(tmp_path, tools)
+    before = _all_bytes(root.parent)
+    both = tools["set_properties"](str(child), [{"reference": "U1", "set": {"Value": "X"}}], root_sch=str(root), standalone=True)
+    assert both["code"] == "invalid_spec", both
+    wrong = tools["set_properties"](str(child), [{"reference": "U1", "set": {"Value": "X"}}], standalone="yes")
+    assert wrong["code"] == "invalid_spec", wrong
+    assert _all_bytes(root.parent) == before
+
+
+def test_the_opt_in_does_not_switch_off_the_check_when_one_project_holds_the_sheet(tmp_path, tools):
+    root, child = _sub_project(tmp_path, tools)
+    result = tools["set_properties"](str(child), [{"reference": "U1", "set": {"Value": "X"}}], standalone=True)
+    assert result["ok"] is False and result["code"] == "part_spans_sheets", result
+
+
+def test_the_project_is_looked_for_once_per_call_not_once_per_item(tmp_path, tools, monkeypatch):
+    root, child = _sub_project(tmp_path, tools)
+    assert tools["add_symbols"](str(child), [{"lib_id": "Device:R", "x": 101.6 + 12.7 * k, "y": 90.17, "ref": f"R{k + 1}", "value": "1k"} for k in range(6)])["status"] == "ok"
+    calls, loads = [], []
+    real_discover, real_load = sheet_authoring.discover_projects, write_layer.load
+
+    def discover(path):
+        calls.append(path)
+        return real_discover(path)
+
+    def load(path):
+        loads.append(Path(path).name)
+        return real_load(path)
+
+    monkeypatch.setattr(sheet_authoring, "discover_projects", discover)
+    monkeypatch.setattr(write_layer, "load", load)
+    one = tools["set_properties"](str(child), [{"reference": "R1", "set": {"LCSC": "C0"}}])
+    assert one["ok"] is True, one
+    discovered, read = len(calls), loads.count("deep.kicad_sch")
+    calls.clear(), loads.clear()
+    items = [{"reference": f"R{k + 1}", "set": {"LCSC": f"D{k}"}} for k in range(6)]
+    result = tools["set_properties"](str(child), items)
+    assert result["ok"] is True and result["count"] == 6, result
+    # six items cost what one item costs (the check once per call; the shared pipeline looks for the root once itself)
+    assert 1 <= discovered <= 2 and len(calls) == discovered, (discovered, calls)
+    # The equality is the pin: the other sheet is read as often for 6 items as for 1, not once per item.
+    # The absolute bound is what the 1-item call reads since issue 213: the sheet tree walk, the lock
+    # and the project check read through write_layer.load, which this test counts (before issue 213 the
+    # sheet walk read through kicad_tools' parse_file, which it does not); measured: 3.
+    assert loads.count("deep.kicad_sch") == read <= 3, (read, loads)
+
+
+def test_calibration_the_read_counter_tells_one_call_from_six_calls(tmp_path, tools, monkeypatch):
+    """A calibration of the counter used by the test above, not a guard of production code: six
+    one-item calls read the other sheet six times as often as one call, so the counter can tell a
+    per-item read from a per-call read. It does not exercise a mutated ``set_properties``."""
+    root, child = _sub_project(tmp_path, tools)
+    assert tools["add_symbols"](str(child), [{"lib_id": "Device:R", "x": 101.6 + 12.7 * k, "y": 90.17, "ref": f"R{k + 1}", "value": "1k"} for k in range(6)])["status"] == "ok"
+    loads: list[str] = []
+    real_load = write_layer.load
+
+    def load(path):
+        loads.append(Path(path).name)
+        return real_load(path)
+
+    monkeypatch.setattr(write_layer, "load", load)
+    assert tools["set_properties"](str(child), [{"reference": "R1", "set": {"LCSC": "C0"}}])["ok"] is True
+    one = loads.count("deep.kicad_sch")
+    loads.clear()
+    for k in range(6):
+        assert tools["set_properties"](str(child), [{"reference": f"R{k + 1}", "set": {"LCSC": f"E{k}"}}])["ok"] is True
+    assert loads.count("deep.kicad_sch") == 6 * one != one
+
+
+def test_the_part_spans_sheets_reason_names_the_duplicate_reference_case(tmp_path, tools):
+    root, child = _sub_project(tmp_path, tools)
+    result = tools["set_properties"](str(child), [{"reference": "U1", "set": {"Value": "X"}}], root_sch=str(root))
+    assert "duplicate reference" in result["reason"] and "fix_annotation" in result["reason"], result
+
+
 # --------------------------------------------------------------------------- delta review 5: the netlist has to follow the edit
 
 
@@ -541,6 +788,36 @@ def _set_reference_property(sheet_file: Path, uid: str, text: str) -> None:
     node = next(c for c in root.children if not c.is_atom and c.name == "symbol" and sheet_editing._uuid(c) == uid)
     write_layer.set_string(sheet_editing._property(node, "Reference"), 1, text)
     write_layer.save(root, sheet_file)
+
+
+def _no_clear_check(monkeypatch):
+    """Switch the clearer part_spans_sheets refusal off, so that only the netlist check stands in the way."""
+    monkeypatch.setattr(sheet_editing, "_check_part_on_one_sheet", lambda *a, **k: None)
+
+
+def test_a_property_text_that_differs_from_the_instance_reference_cannot_hide_the_other_unit(tmp_path, tools):
+    root, child = _split_part(tmp_path, tools)
+    _set_reference_property(child, sheet_editing._uuid(_units(child, "U1")[0]), "U9")
+    before = _all_bytes(root.parent)
+    first = tools["set_properties"](str(child), [{"reference": "U9", "set": {"Value": "STALE"}}], root_sch=str(root))
+    assert first["ok"] is False and first["code"] == "part_spans_sheets", first  # the instance reference U1 is also on the root
+    second = tools["set_properties"](str(root), [{"reference": "U1", "set": {"Value": "ROOTV"}}], root_sch=str(root))
+    assert second["ok"] is False and second["code"] == "part_spans_sheets", second
+    assert _all_bytes(root.parent) == before
+
+
+def test_the_netlist_check_refuses_when_the_clear_check_is_blind(tmp_path, tools, monkeypatch):
+    root, child = _split_part(tmp_path, tools)
+    _set_reference_property(child, sheet_editing._uuid(_units(child, "U1")[0]), "U9")
+    _no_clear_check(monkeypatch)
+    before = _all_bytes(root.parent)
+    stale = tools["set_properties"](str(child), [{"reference": "U9", "set": {"Value": "STALE"}}], root_sch=str(root))
+    assert stale["ok"] is True, stale  # the unit of the child is the one KiCad reads: the netlist follows
+    after_stale = _all_bytes(root.parent)
+    refused = tools["set_properties"](str(root), [{"reference": "U1", "set": {"Value": "ROOTV"}}], root_sch=str(root))
+    assert refused["ok"] is False and refused["code"] == "write_not_verified", refused
+    assert refused["check"] == "netlist_follows_edit" and "U1" in refused["reason"] and "ROOTV" in refused["reason"] and "STALE" in refused["reason"], refused
+    assert _all_bytes(root.parent) == after_stale and after_stale != before
 
 
 def _reused_sheet(tmp_path: Path, tools: dict) -> tuple[Path, Path]:
@@ -575,6 +852,20 @@ def _reused_sheet(tmp_path: Path, tools: dict) -> tuple[Path, Path]:
     return root, child
 
 
+def test_a_sheet_used_twice_cannot_hide_the_other_unit_of_its_second_use(tmp_path, tools, monkeypatch):
+    root, child = _reused_sheet(tmp_path, tools)
+    own = [(r["ref"], r["sheet"]) for r in sheet_tree.placed_instances(sheet_tree.walk(root)) if r["sheet"].endswith("child.kicad_sch")]
+    assert own == [("U1", "child.kicad_sch"), ("U2", "child.kicad_sch")], own
+    before = _all_bytes(root.parent)
+    refused = tools["set_properties"](str(root), [{"reference": "U2", "set": {"Value": "ROOTV"}}], root_sch=str(root))
+    assert refused["ok"] is False and refused["code"] == "part_spans_sheets", refused
+    assert _all_bytes(root.parent) == before
+    _no_clear_check(monkeypatch)
+    blind = tools["set_properties"](str(root), [{"reference": "U2", "set": {"Value": "ROOTV"}}], root_sch=str(root))
+    assert blind["ok"] is False and blind["code"] == "write_not_verified" and blind["check"] == "netlist_follows_edit", blind
+    assert _all_bytes(root.parent) == before
+
+
 def test_the_netlist_check_passes_for_dnp_units_empty_and_multiline_and_custom_fields(sheet, tools, tmp_path):
     assert tools["add_symbols"](str(sheet), [{"lib_id": "Device:R", "x": 127.0, "y": 50.8, "ref": "R9", "value": "1k", "dnp": True}])["status"] == "ok"
     result = tools["set_properties"](str(sheet), [
@@ -596,6 +887,22 @@ def test_the_netlist_check_leaves_power_symbols_out_and_names_a_component_that_i
     refused = tools["set_properties"](str(sheet), [{"reference": "R2", "set": {"LCSC": "C2"}}])
     assert refused["ok"] is False and refused["code"] == "write_not_verified" and "R2" in refused["reason"], refused
     assert _bytes(sheet) == before
+
+
+def test_standalone_does_not_bypass_a_unique_holder_even_when_another_project_is_unreadable(tmp_path, tools):
+    root, child = _sub_project(tmp_path, tools)
+    other = project_toolset._project_create(str(tmp_path / "scratch"), "other")
+    shutil.copy(str(Path(other["schematic_path"]).with_suffix(".kicad_pro")), root.parent / "other.kicad_pro")
+    broken = root.parent / "other.kicad_sch"
+    shutil.copy(other["schematic_path"], broken)
+    assert tools["create_sheets"](str(broken), [{"file": "gone.kicad_sch"}])["status"] == "ok"
+    assert tools["add_sheet_symbols"](str(broken), [{"file": "gone.kicad_sch", "name": "Gone", "x": 152.4, "y": 50.8,
+                                                     "pins": [{"name": "A", "direction": "input"}]}])["status"] == "ok"
+    (root.parent / "gone.kicad_sch").unlink()
+    result = tools["set_properties"](str(child), [{"reference": "U1", "set": {"Value": "X"}}], standalone=True)
+    assert result["ok"] is False and result["code"] == "part_spans_sheets", result
+    without = tools["set_properties"](str(child), [{"reference": "U1", "set": {"Value": "X"}}])
+    assert without["code"] == "root_not_found", without  # an unreadable project and no opt-in: still unprovable
 
 
 def test_a_symbol_with_a_lib_name_that_has_no_library_symbol_is_not_in_the_netlist_and_is_refused(sheet, tools):
@@ -948,6 +1255,17 @@ def test_a_kept_tilde_field_read_as_empty_from_the_literal_version_on_is_refused
 
 # --------------------------------------------------------------------------- issue 514 (a #FLG reference on two sheets)
 
+def test_a_power_flag_reference_on_two_sheets_does_not_refuse_the_batch(tmp_path, tools):
+    """#FLG01 on two sheets is no part split over sheets: the netlist has no component for a # reference, so the rest of the batch is applied."""
+    root, child = _split_part(tmp_path, tools)
+    flag = {"lib_id": "power:PWR_FLAG", "ref": "#FLG01", "value": "PWR_FLAG", "y": 101.6}
+    for target in (root, child):
+        assert tools["add_symbols"](str(target), [{**flag, "x": 101.6}])["status"] == "ok"
+    assert tools["add_symbols"](str(child), [{"lib_id": "Device:R", "x": 152.4, "y": 101.6, "ref": "R9", "value": "1k"}])["status"] == "ok"
+    result = tools["set_properties"](str(child), [{"reference": "R9", "set": {"LCSC": "C1"}}, {"reference": "#FLG01", "set": {"Footprint": "x"}}],
+                                     root_sch=str(root))
+    assert result["ok"] is True and result["count"] == 2, result
+
 
 # --------------------------------------------------------------------------- issue 514: a reference conflict skips its item only
 
@@ -994,6 +1312,19 @@ def test_an_ambiguous_reference_skips_its_item_and_the_rest_is_written(sheet, to
     assert result["written"] is True and result["count"] == 2 and [u["reference"] for u in result["updated"]] == ["R1", "R2"], result
     assert '"LCSC" "C1"' in _props(sheet, "R1")["LCSC"] and '"LCSC" "C3"' in _props(sheet, "R2")["LCSC"]
     assert _symbols(sheet, "C1") == twins
+
+
+def test_a_part_on_two_sheets_skips_its_item_and_the_rest_is_written(tmp_path, tools):
+    root, child = _split_part(tmp_path, tools)
+    assert tools["add_symbols"](str(child), [{"lib_id": "Device:R", "x": 152.4, "y": 101.6, "ref": "R9", "value": "1k"}])["status"] == "ok"
+    part, root_bytes = _symbols(child, "U1"), root.read_bytes()
+    uid = sheet_editing._uuid(_units(child, "U1")[0])
+    result = tools["set_properties"](str(child), [{"uuid": uid, "set": {"Value": "X"}}, {"reference": "R9", "set": {"LCSC": "C1"}}],
+                                     root_sch=str(root))
+    _is_partial(result, (0, {"uuid": uid}, "part_spans_sheets"))
+    assert result["written"] is True and result["count"] == 1, result
+    assert '"LCSC" "C1"' in _props(child, "R9")["LCSC"]
+    assert _symbols(child, "U1") == part and root.read_bytes() == root_bytes
 
 
 def test_a_shared_unannotated_reference_refuses_the_whole_call(sheet, tools):
@@ -1063,6 +1394,17 @@ def test_another_refusal_next_to_a_conflict_still_refuses_the_whole_call(sheet, 
     assert _bytes(sheet) == before
 
 
+def test_a_conflicting_part_selected_twice_still_refuses_the_whole_call(tmp_path, tools):
+    root, child = _split_part(tmp_path, tools)
+    assert tools["add_symbols"](str(child), [{"lib_id": "Device:R", "x": 152.4, "y": 101.6, "ref": "R9", "value": "1k"}])["status"] == "ok"
+    before = _all_bytes(root.parent)
+    result = tools["set_properties"](str(child), [
+        {"reference": "R9", "set": {"LCSC": "1"}}, {"reference": "U1", "set": {"A": "1"}}, {"reference": "U1", "set": {"B": "1"}}],
+        root_sch=str(root))
+    assert result["ok"] is False and result["code"] == "invalid_spec", result
+    assert _all_bytes(root.parent) == before
+
+
 def test_a_failed_netlist_check_or_a_net_change_next_to_a_conflict_writes_nothing(sheet, tools, monkeypatch):
     _add_twin(sheet)
     assert tools["add_symbols"](str(sheet), [{"lib_id": "power:GND", "x": 50.8, "y": 54.61, "ref": "#PWR01", "value": "GND"}])["status"] == "ok"
@@ -1083,6 +1425,37 @@ def test_the_usage_log_records_a_partial_result_as_partial(sheet, tools):
     result = tools["set_properties"](str(sheet), [{"reference": "R1", "set": {"LCSC": "C1"}}, {"reference": "C1", "set": {"LCSC": "C2"}}])
     for wrapped in (SimpleNamespace(structured_content=result), SimpleNamespace(content=[SimpleNamespace(text=json.dumps(result, indent=2))])):
         assert usage_log.outcome_of(wrapped) == "partial", result
+
+
+def test_a_duplicate_reference_across_sheets_skips_its_item_and_the_netlist_is_not_read_as_changed(tmp_path, tools):
+    """Two different resistors named R1 (the root and a child): the netlist lists (R1, pin) on two nets before and
+    after, which is no connectivity change, so the other item is written without allow_connectivity_change."""
+    root, child = _split_part(tmp_path, tools)
+    r = {"lib_id": "Device:R", "y": 101.6, "value": "1k"}
+    assert tools["add_symbols"](str(child), [{**r, "ref": "R1", "x": 101.6}, {**r, "ref": "R9", "x": 152.4}])["status"] == "ok"
+    placed = tools["add_symbols"](str(root), [{**r, "ref": "R7", "x": 101.6}])
+    _rename(root, placed["symbols"][0]["uuid"], "R1")
+    result = tools["set_properties"](str(child), [{"reference": "R1", "set": {"LCSC": "C1"}}, {"reference": "R9", "set": {"LCSC": "C9"}}],
+                                     root_sch=str(root))
+    _is_partial(result, (0, {"reference": "R1"}, "part_spans_sheets"))
+    assert result["written"] is True and result["connectivity"]["changed"] is False, result
+    assert "LCSC" in _names(child, "R9") and "LCSC" not in _names(child, "R1")
+
+
+def test_after_a_partial_write_the_netlist_and_erc_agree_with_the_result(two_units, tools, tmp_path):
+    """kicad-cli's read-back: the applied items (a resistor and every unit of an LM324) are in the netlist, the skipped one
+    is not, and ERC is as before."""
+    _add_twin(two_units)
+    nets, erc = _nets(two_units), _erc(two_units, tmp_path)
+    result = tools["set_properties"](str(two_units), [{"reference": "C1", "set": {"LCSC": "C2", "Value": "9u"}},
+                                                      {"reference": "R1", "set": {"LCSC": "C1"}}, {"reference": "U1", "set": {"LCSC": "C7950"}}])
+    _is_partial(result, (0, {"reference": "C1"}, "ambiguous_reference"))
+    assert result["count"] == 3, result
+    assert _netlist_comp(two_units, "R1", tmp_path)[1].get("LCSC") == "C1"
+    assert _netlist_comp(two_units, "U1", tmp_path)[1].get("LCSC") == "C7950"
+    value, fields = _netlist_comp(two_units, "C1", tmp_path)
+    assert value == "1u" and "LCSC" not in fields
+    assert _nets(two_units) == nets and _erc(two_units, tmp_path) == erc
 
 
 def test_a_partial_standalone_result_still_says_that_other_sheets_were_not_checked(sheet, tools, tmp_path):
@@ -1146,6 +1519,75 @@ def test_two_namesakes_that_swap_their_nets_are_a_connectivity_change(tmp_path, 
 
 
 # issue 514 review B1: what the renamed copies can prove, and what stays refused
+
+
+def test_a_shared_reference_across_separately_numbered_sheets_and_a_real_multi_unit_part(tmp_path, tools):
+    """R1 on the root and on the child (two parts), an LM324 U2 with two units: the move is seen, an unrelated edit is written."""
+    made = project_toolset._project_create(str(tmp_path / "two"), "two")
+    root = Path(made["schematic_path"])
+    assert tools["create_sheets"](str(root), [{"file": "child.kicad_sch"}])["status"] == "ok"
+    child = root.parent / "child.kicad_sch"
+    r = {"lib_id": "Device:R", "x": 50.8, "y": 50.8, "value": "1k"}
+    assert tools["add_symbols"](str(root), [{**r, "ref": "R1"}])["status"] == "ok"
+    placed = tools["add_symbols"](str(child), [{**r, "ref": "R7"}])
+    assert tools["add_symbols"](str(child), [{**LM324, "ref": "U2", "x": 101.6, "unit": 1}, {**LM324, "ref": "U2", "x": 152.4, "unit": 2}])["status"] == "ok"
+    for target, rail, ref in ((root, "VCC", "#PWR01"), (child, "VCC", "#PWR02")):
+        assert tools["add_symbols"](str(target), [{"lib_id": f"power:{rail}", "x": 50.8, "y": 46.99, "ref": ref, "value": rail}])["status"] == "ok"
+    assert tools["add_sheet_symbols"](str(root), [{"file": "child.kicad_sch", "name": "Child", "x": 203.2, "y": 50.8,
+                                                   "pins": [{"name": "A", "direction": "input"}]}])["status"] == "ok"
+    _rename(child, placed["symbols"][0]["uuid"], "R1")
+    before = _all_bytes(root.parent)
+    moved = tools["set_properties"](str(child), [{"reference": "#PWR02", "set": {"Value": "GND"}}], root_sch=str(root))
+    assert moved["ok"] is False and moved["code"] == "connectivity_changed" and _all_bytes(root.parent) == before, moved
+    ok = tools["set_properties"](str(child), [{"reference": "U2", "set": {"LCSC": "C7950"}}], root_sch=str(root))
+    assert ok["ok"] is True and ok["written"] is True and ok["count"] == 2 and ok["connectivity"]["changed"] is False, ok
+
+
+def test_a_shared_reference_on_a_sheet_used_twice(tmp_path, tools):
+    """child.kicad_sch is used twice (R1 and R2 there); the root has a resistor that is also R2: the lossy case, provable."""
+    made = project_toolset._project_create(str(tmp_path / "twice"), "twice")
+    root = Path(made["schematic_path"])
+    assert tools["create_sheets"](str(root), [{"file": "child.kicad_sch"}])["status"] == "ok"
+    child = root.parent / "child.kicad_sch"
+    assert tools["add_symbols"](str(child), [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R1", "value": "1k"},
+                                             {"lib_id": "power:VCC", "x": 50.8, "y": 46.99, "ref": "#PWR01", "value": "VCC"}])["status"] == "ok"
+    placed = tools["add_symbols"](str(root), [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R7", "value": "1k"}])
+    _rename(root, placed["symbols"][0]["uuid"], "R2")
+    assert tools["add_sheet_symbols"](str(root), [{"file": "child.kicad_sch", "name": "Child", "x": 152.4, "y": 50.8,
+                                                   "pins": [{"name": "A", "direction": "input"}]}])["status"] == "ok"
+    _use_twice(root, child, "R2")
+    before = _all_bytes(root.parent)
+    moved = tools["set_properties"](str(child), [{"reference": "#PWR01", "set": {"Value": "GND"}}], root_sch=str(root))
+    assert moved["ok"] is False and moved["code"] == "connectivity_changed" and _all_bytes(root.parent) == before, moved
+    ok = tools["set_properties"](str(root), [{"reference": "R2", "set": {"LCSC": "C1"}}], root_sch=str(root))
+    assert ok["ok"] is False and ok["code"] == "part_spans_sheets", ok  # R2 is on both sheets
+    ok = tools["set_properties"](str(child), [{"reference": "#PWR01", "set": {"LCSC": "x"}}], root_sch=str(root))
+    assert ok["ok"] is True and ok["connectivity"]["changed"] is False, ok
+
+
+def _use_twice(root: Path, child: Path, second_ref: str) -> None:
+    """A second sheet symbol for ``child``; its resistor's reference in that use is ``second_ref``."""
+    parent = write_layer.load(root)
+    sheet_node = next(c for c in parent.children if not c.is_atom and c.name == "sheet")
+    twin_sheet = next(c for c in write_layer.load(root).children if not c.is_atom and c.name == "sheet")
+    new_uuid = "44444444-4444-4444-4444-444444444444"
+    twin_sheet.find_children("uuid")[0].children[0] = write_layer.string(new_uuid)
+    for prop in sheet_editing._kids(twin_sheet, "property"):
+        if prop.get_string(0) == "Sheetname":
+            write_layer.set_string(prop, 1, "Child2")
+    at = twin_sheet.find_children("at")[0]
+    write_layer.set_number(at, 1, at.get_float(1) + 40)
+    parent.children.insert(parent.children.index(sheet_node) + 1, twin_sheet)
+    write_layer.save(parent, root)
+    tree = write_layer.load(child)
+    for symbol, clone in zip(tree.find_children("symbol"), write_layer.load(child).find_children("symbol"), strict=True):
+        project = symbol.find_children("instances")[0].find_children("project")[0]
+        second = clone.find_children("instances")[0].find_children("project")[0].find_children("path")[0]
+        write_layer.set_string(second, 0, f"{second.get_string(0).rsplit('/', 1)[0]}/{new_uuid}")
+        ref = second.find_children("reference")[0]
+        write_layer.set_string(ref, 0, "#PWR02" if ref.get_string(0).startswith("#") else second_ref)
+        project.children.append(second)
+    write_layer.save(tree, child)
 
 
 def _twin_sheet_with_an_extra_resistor(sheet: Path, tools: dict) -> list[dict]:
@@ -1393,6 +1835,53 @@ def _railed_pair(tmp_path: Path, tools: dict, bottoms: bool = True) -> tuple[Pat
     return sch, power, second
 
 
+def _hide(sch: Path, uid: str, kind: str, ref: str) -> None:
+    """kicad-cli reads the symbol ``uid`` as ``ref`` while the tree keeps reading its own reference."""
+    def stale(node, project):
+        path = project.find_children("path")[0]
+        write_layer.set_string(path, 0, "/deadbeef-0000-0000-0000-000000000000")
+        write_layer.set_string(path.find_children("reference")[0], 0, ref)
+
+    def doubled(node, project):
+        spare = write_layer.load(sch)
+        twin = next(c for c in spare.children if not c.is_atom and c.name == "symbol" and sheet_editing._uuid(c) == uid)
+        entry = twin.find_children("instances")[0].find_children("project")[0].find_children("path")[0]
+        write_layer.set_string(entry.find_children("reference")[0], 0, ref)
+        project.children.append(entry)
+
+    _instance_entry(sch, uid, stale if kind == "stale" else doubled)
+
+
+@pytest.mark.parametrize("kind, why", [("stale", "stale or unproven"), ("doubled", "no single instance reference")])
+@pytest.mark.parametrize("hidden", ["R1", "R?", "#R9"])
+def test_a_reference_only_kicad_reads_cannot_hide_a_move(tmp_path, tools, kind, why, hidden):
+    sch, power, second = _railed_pair(tmp_path, tools)
+    _hide(sch, second, kind, hidden)
+    before = _bytes(sch)
+    for rail in power[:1] if hidden == "R1" else power[1:]:  # R1: the other rail; R?, #R9: the hidden resistor's own
+        for dry_run in (True, False):
+            result = tools["set_properties"](str(sch), [{"uuid": rail, "set": {"Value": "AAA"}}], dry_run=dry_run)
+            assert result["ok"] is False and result["code"] == "connectivity_unverifiable", (dry_run, result)
+            assert why in result["reason"] and _bytes(sch) == before, result
+
+
+@pytest.mark.parametrize("kind", ["stale", "doubled"])
+def test_a_skipped_item_does_not_let_a_hidden_unannotated_move_through(tmp_path, tools, kind):
+    """The skipped part spans two sheets, so the tree shows no shared reference."""
+    root, _child = _split_part(tmp_path, tools)
+    placed = tools["add_symbols"](str(root), [{"lib_id": "Device:R", "x": 152.4 + 25.4 * i, "y": 101.6, "ref": ref, "value": "1k"}
+                                              for i, ref in enumerate(("R8", "R9"))])
+    power = tools["add_symbols"](str(root), [{"lib_id": f"power:{rail}", "x": 152.4 + 25.4 * i, "y": y, "ref": f"#PWR{n}", "value": rail}
+                                             for n, (i, y, rail) in enumerate([(0, 97.79, "VCC"), (1, 97.79, "VCC"),
+                                                                              (0, 105.41, "GND"), (1, 105.41, "GND")], 1)])
+    assert placed["status"] == "ok" and power["status"] == "ok", (placed, power)
+    _hide(root, placed["symbols"][1]["uuid"], kind, "R?")
+    before = _all_bytes(root.parent)
+    result = tools["set_properties"](str(root), [{"reference": "U1", "set": {"LCSC": "C1"}},
+                                                 {"uuid": power["symbols"][1]["uuid"], "set": {"Value": "AAA"}}])
+    assert result["ok"] is False and result["code"] == "connectivity_unverifiable" and _all_bytes(root.parent) == before, result
+
+
 def test_the_move_of_a_plainly_unannotated_pin_is_seen(tmp_path, tools):
     sch, power, second = _railed_pair(tmp_path, tools)
     _rename(sch, second, "R?")
@@ -1415,3 +1904,20 @@ def test_an_unproven_instance_path_is_not_given_a_name():
 
 
 # issue 514 delta review 3
+
+
+def test_a_sheet_excluded_from_the_board_does_not_stop_an_edit_elsewhere(tmp_path, tools):
+    made = project_toolset._project_create(str(tmp_path / "off"), "off")
+    root = Path(made["schematic_path"])
+    assert tools["create_sheets"](str(root), [{"file": "child.kicad_sch"}])["status"] == "ok"
+    child = root.parent / "child.kicad_sch"
+    r = {"lib_id": "Device:R", "x": 50.8, "y": 50.8, "value": "1k"}
+    assert tools["add_symbols"](str(root), [{**r, "ref": "R5"}])["status"] == "ok"
+    assert tools["add_symbols"](str(child), [{**r, "ref": "R1"}])["status"] == "ok"
+    assert tools["add_sheet_symbols"](str(root), [{"file": "child.kicad_sch", "name": "Child", "x": 152.4, "y": 50.8,
+                                                   "pins": [{"name": "A", "direction": "input"}]}])["status"] == "ok"
+    parsed = write_layer.load(root)
+    write_layer.set_symbol(parsed.find_children("sheet")[0].find_children("on_board")[0], 0, "no")
+    write_layer.save(parsed, root)
+    result = tools["set_properties"](str(root), [{"reference": "R5", "set": {"LCSC": "C1"}}])
+    assert result["ok"] is True and result["written"] is True, result

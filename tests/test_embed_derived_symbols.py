@@ -77,6 +77,17 @@ def test_add_symbols_embeds_a_derived_symbol_as_kicad_does(sheet, version):
     assert placed["Footprint"] == "base Footprint" and placed["Datasheet"] == "own Datasheet"  # the placed symbol takes them over
 
 
+def test_replace_symbols_embeds_a_derived_symbol_as_kicad_does(sheet):
+    symbols, want = _chains()
+    _library(sheet, *symbols)
+    names = [f"No{f}" for f in FIELDS] + ["Grandchild", *want]
+    assert _add(sheet, ["Part"] * len(names))["status"] == "ok"
+    out = _tools()["replace_symbols"](str(sheet), [{"reference": f"X{i}", "lib_id": f"parts:{n}"} for i, n in enumerate(names, start=1)])
+    assert out["ok"] is True and out["count"] == len(names), out
+    assert _mismatches(sheet) == 0
+    assert all(_netlist_pins(sheet, f"X{i}") == {"1", "2"} for i in (1, 7, len(names)))
+
+
 def test_add_labels_embeds_a_derived_power_symbol_as_kicad_does(sheet):
     def power(name: str, more: str) -> str:
         return (f'(symbol "{name}" {more} (property "Reference" "#PWR" (at 0 0 0) {FONT}) (property "Value" "{name}" (at 0 0 0) {FONT}) '
@@ -149,6 +160,31 @@ def test_a_derived_symbol_the_sheets_version_cannot_hold_is_refused(sheet):
     assert _bytes(sheet) == before
 
 
+def test_a_copy_in_the_sheet_that_still_extends_another_symbol_is_not_used_again(sheet):
+    """What add_symbols embedded over two levels before issue 607: KiCad gives such a part no pin."""
+    _library(sheet, *_family())
+    assert _add(sheet, ["Grandchild"])["status"] == "ok"
+    root = _root(sheet)
+    entry = next(e for e in _kids(_kids(root, "lib_symbols")[0], "symbol") if e.get_string(0) == "parts:Grandchild")
+    entry.children[:] = [c for c in entry.children if c.is_atom or c.name != "symbol"]
+    entry.children.insert(1, SExp.list("extends", write_layer.string("parts:Base")))
+    write_layer.save(root, sheet)
+    assert _netlist_pins(sheet, "X1") == set()
+    before = _bytes(sheet)
+    for out in (_add(sheet, ["Grandchild"], prefix="Y"), _replace(sheet, "Grandchild", allow_connectivity_change=True)):
+        assert out["ok"] is False and "the sheet's copy of parts:Grandchild still extends another symbol" in out["reason"], out
+    assert _bytes(sheet) == before
+    # the way out that the reason names
+    refresh = _tools()["refresh_lib_symbols"]
+    out = refresh(str(sheet), lib_ids=["parts:Grandchild"])
+    assert out["ok"] is False and out["code"] == "erc_changed" and _bytes(sheet) == before, out
+    out = refresh(str(sheet), lib_ids=["parts:Grandchild"], allow_connectivity_change=True)
+    assert out["ok"] is True and out["refreshed"][0]["differs"] == ["extends"], out
+    assert [p["pin"] for p in out["refreshed"][0]["symbols"][0]["pins_added"]] == ["1", "2"]
+    assert _add(sheet, ["Grandchild"], prefix="Y", y=152.4)["status"] == "ok"
+    assert _netlist_pins(sheet, "X1") == _netlist_pins(sheet, "Y1") == {"1", "2"} and _mismatches(sheet) == 0
+
+
 # --------------------------------------------------------------------------- the plain copy is missing: lib_name only
 
 
@@ -180,6 +216,35 @@ def test_an_installed_symbol_the_sheet_uses_only_through_lib_name_is_loaded_from
     write_layer.save(root, sheet)
     assert _tools()["add_symbols"](str(sheet), [{"lib_id": lib_id, "x": 101.6, "y": 127, "ref": "X2"}])["status"] == "ok"
     assert _netlist_pins(sheet, "X1") == _netlist_pins(sheet, "X2") == {"1", "2", "3", "4", "5"} and _mismatches(sheet) == 0
+
+
+def test_a_sheet_in_a_subfolder_and_a_name_that_ends_like_a_drawing_block(sheet):
+    tools = _tools()
+    (sheet.parent / "sub").mkdir()
+    assert tools["create_sheets"](str(sheet), [{"file": "sub/child.kicad_sch"}])["status"] == "ok"
+    placed = tools["add_sheet_symbols"](str(sheet), [{"file": "sub/child.kicad_sch", "name": "Child", "x": 101.6, "y": 101.6, "width": 25.4, "height": 25.4,
+                                                      "pins": [{"name": "IN", "direction": "input"}]}])
+    assert placed["status"] == "ok", placed
+    child = sheet.parent / "sub" / "child.kicad_sch"
+    _library(sheet, *_family(), _derived("Kid_3_4", "NoFootprint", "Footprint"))
+    for out in (_add(child, ["Grandchild", "Kid_3_4"], prefix="Y"), _add(sheet, ["Kid_3_4"])):
+        assert out["status"] == "ok", out
+    assert _replace(child, "Kid_3_4", ref="Y1")["ok"] is True
+    assert all(_netlist_pins(sheet, ref) == {"1", "2"} for ref in ("X1", "Y1", "Y2")) and _mismatches(sheet) == 0
+
+
+@pytest.mark.parametrize("name", ["Other", "NoMPN"])
+def test_a_symbol_whose_copy_no_placed_symbol_uses_can_be_placed_again(sheet, name):
+    """delete_symbols leaves the copy in the sheet, and kicad_tools knows only copies that a placed symbol uses."""
+    _library(sheet, *_family())
+    if name != "Other":
+        assert _add(sheet, [name], prefix="Z")["status"] == "ok"
+    refs = ["W1"] if name == "Other" else ["Z1"]
+    assert _tools()["delete_symbols"](str(sheet), [{"references": refs}])["ok"] is True
+    assert _embedded(sheet, f"parts:{name}")
+    out = _add(sheet, [name])
+    assert out["status"] == "ok", out
+    assert _netlist_pins(sheet, "X1") == {"1", "2"} and _mismatches(sheet) == 0
 
 
 def test_a_project_power_symbol_can_be_placed_a_second_time(sheet):
@@ -260,7 +325,31 @@ def test_a_copy_in_the_sheet_with_an_odd_extends_is_not_used(sheet):
     assert _bytes(sheet) == before
 
 
+def test_one_symbol_kicad_refuses_does_not_take_the_others_with_it(sheet, monkeypatch):
+    """They share one kicad-cli run; when it fails each is tried on its own."""
+    _library(sheet, *_family(), _family()[0].replace("Base", "Bad"), _derived("Kid", "Bad", "MPN"))
+    assert _add(sheet, ["NoMPN", "Kid"])["status"] == "ok"
+    bad = _family("0.9")[0].replace("Base", "Bad").replace("pin passive", "pin nonsense")
+    _unchecked_library(sheet, monkeypatch, *_family("0.9"), bad, _derived("Kid", "Bad", "MPN"))
+    out = _tools()["refresh_lib_symbols"](str(sheet), dry_run=True)
+    assert "parts:NoMPN" in [r["library_symbol"] for r in out["would_refresh"]], out
+    assert [u["library_symbol"] for u in out["undecided"]] == ["parts:Kid"]
+
+
 # --------------------------------------------------------------------------- the installed libraries
+
+
+@pytest.mark.parametrize("global_table", [True, False])
+def test_an_installed_symbol_over_two_levels_has_its_pins(sheet, monkeypatch, global_table):
+    """With a row in the user's global sym-lib-table, and without one (kicad_tools then hands over its registry's text)."""
+    table = sheet.parent / "global" / "sym-lib-table"
+    row = SExp.list("lib", *(SExp.list(k, write_layer.string(v)) for k, v in (("name", "Amplifier_Current"), ("type", "KiCad"), ("uri", "${KICAD10_SYMBOL_DIR}/Amplifier_Current.kicad_sym"))))
+    table.parent.mkdir()
+    write_layer.save_bytes(write_layer.serialise(SExp.list("sym_lib_table", row)).encode(), table, verify=lambda temp: None)
+    monkeypatch.setattr(symbol_libs, "_global_tables", lambda: [table] if global_table else [])
+    out = _tools()["add_symbols"](str(sheet), [{"lib_id": "Amplifier_Current:INA281A2", "x": 50.8, "y": 127, "ref": "X1"}])
+    assert out["status"] == "ok", out
+    assert _netlist_pins(sheet, "X1") == {"1", "2", "3", "4", "5"} and _mismatches(sheet) == 0
 
 
 @pytest.mark.parametrize("global_table", [True, False])
@@ -292,6 +381,24 @@ def test_a_plain_symbol_whose_name_ends_like_a_drawing_block_has_its_pins(sheet)
     assert _kids(_embedded(sheet, f"parts:{name}"), "symbol") and len(_netlist_pins(sheet, "J1")) == 40
     assert _replace(sheet, name, allow_connectivity_change=True)["ok"] is True
     assert _netlist_pins(sheet, "W1") == {"1", "2"} and _mismatches(sheet) == 0
+
+
+def test_a_power_label_and_a_refresh_with_such_a_name(sheet):
+    """Issue 609: the other two tools that embed a library symbol."""
+    pin = _pin("1", "RAIL", 0, 0, 90).replace("pin passive", "pin power_in")
+    rail = (f'(symbol "RAIL_3_3" (power) (in_bom yes) (on_board yes) (property "Reference" "#PWR" (at 0 0 0) {FONT}) '
+            f'(property "Value" "RAIL_3_3" (at 0 0 0) {FONT}) (symbol "RAIL_3_3_1_1" {pin}))')
+    plain = _part(P1, P2).replace("Part", "Plain_1_2")
+    _library(sheet, plain, rail)
+    assert _add(sheet, ["Plain_1_2"])["status"] == "ok"
+    out = _tools()["add_labels"](str(sheet), [{"kind": "power", "text": "parts:RAIL_3_3", "x": 101.6, "y": 46.99}])
+    assert out["status"] == "ok" and ("W1", "1") in sheet_editing.nets_from(sheet)["RAIL_3_3"], out
+    refresh = _tools()["refresh_lib_symbols"]
+    assert refresh(str(sheet))["count"] == 0 and _mismatches(sheet) == 0
+    _library(sheet, plain.replace("(length 1.27)", "(length 0.9)"), rail)
+    out = refresh(str(sheet))
+    assert out["ok"] is True and [r["library_symbol"] for r in out["refreshed"]] == ["parts:Plain_1_2"], out
+    assert _netlist_pins(sheet, "X1") == {"1", "2"} and _mismatches(sheet) == 0
 
 
 # --------------------------------------------------------------------------- the self-checks

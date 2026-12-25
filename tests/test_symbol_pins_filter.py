@@ -152,6 +152,18 @@ def test_the_filter_applies_before_the_cut(big, tools):
     assert got["symbols"] == [] and got["count"] == 0 and "symbols_truncated" not in got
 
 
+def test_a_symbol_without_its_library_symbol_is_reported_not_measured_never_as_unattached(sch, tools):
+    root = write_layer.load(sch)
+    table = next(c for c in root.children if not c.is_atom and c.name == "lib_symbols")
+    table.children[:] = [c for c in table.children if c.is_atom or c.get_string(0) != "Device:R"]
+    write_layer.save(root, sch)
+    got = tools["get_symbol_pins"](str(sch), ["R*"], with_connection=True)
+    assert sorted(m["reference"] for m in got["not_measured"]["symbols"]) == ["R1", "R2", "R3", "R4"]
+    assert got["symbols"] == []
+    c = tools["get_symbol_pins"](str(sch), ["R*"], with_connection=True, compact=True)
+    assert len(c["not_measured"]["symbols"]) == 4 and c["pins"] == []
+
+
 def test_an_unreadable_wire_makes_unattached_pins_not_measured(sch, tools):
     root = write_layer.load(sch)
     wire = next(c for c in root.children if not c.is_atom and c.name == "wire")
@@ -262,6 +274,14 @@ def test_two_pins_of_one_part_on_one_point_do_not_attach_each_other(tmp_path, to
     pts = {(p["x"], p["y"]) for p in tools["get_symbol_pins"](str(path), ["R1"])["symbols"][0]["pins"]}
     assert len(pts) == 1
     assert tools["get_symbol_pins"](str(path), ["*"], with_connection=True)["symbols"] == []
+
+
+def test_a_no_connect_marker_is_not_a_connection_so_the_pin_reads_unattached(sch, tools):
+    before = _attached(tools["get_symbol_pins"](str(sch), ["*"], with_connection=True))
+    done = tools["add_no_connects"](str(sch), [{"references": ["R2"], "pins": ["2"]}])
+    assert done["ok"] is True and done["count"] == 1, done
+    after = _attached(tools["get_symbol_pins"](str(sch), ["*"], with_connection=True))
+    assert ("R2", 1, "2") not in after and after == before
 
 
 def test_pins_total_and_the_new_kind_are_documented(sch, tools):

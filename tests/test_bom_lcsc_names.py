@@ -33,6 +33,19 @@ def _line(project, **kwargs) -> dict:
     return _lines(bom_lcsc.check_bom(str(project), references=["R10"], **kwargs))["R10"]
 
 
+@pytest.mark.parametrize("field", ["MPN", "Part", "Mfr. Part #", "Manufacturer_Part_Number", "Manufacturer Part Number", "mpn", "PART"])
+def test_a_name_field_of_another_part_is_an_error_line(project, tools, monkeypatch, field) -> None:
+    _no_network(monkeypatch)
+    _set(tools, project, "R10", LCSC="C96446", **{field: "CL10A475KO8NNNC"})
+    line = _line(project)
+    assert line["severity"] == "error" and _codes(line)["part_name_mismatch"] == "error", line
+    check = line["name_check"]
+    assert check["status"] == "mismatch" and check["catalogue_mpn"] == "CL10A106MA8NRNC" and check["catalogue_source"] == "local_index"
+    assert check["fields"] == {field: "CL10A475KO8NNNC"}
+    message = next(f["message"] for f in line["findings"] if f["code"] == "part_name_mismatch")
+    assert "CL10A475KO8NNNC" in message and "CL10A106MA8NRNC" in message and field in message
+
+
 @pytest.mark.parametrize("field,value", [
     ("MPN", "CL10A106MA8NRNC"), ("MPN", " cl10a106ma8nrnc "), ("Part", "CL10A106 MA8NRNC"), ("MPN", "CL10A106MA8NRNC (Samsung)"),
 ])
@@ -209,6 +222,18 @@ def test_the_own_lcsc_number_in_a_name_field_is_not_another_part(project, tools,
 
 
 # ---------------------------------------------------------------------------- review round 1
+
+
+@pytest.mark.parametrize("field", ["MPN", "Part"])
+@pytest.mark.parametrize("value", [
+    "LED 0603 Red", "0603 Resistor", "Resistor 10k", "10uF Capacitor", "NPN 40V 200mA", "Schottky 40V 1A", "Ferrite Bead 600R",
+    "Pin header 1x02 2.54mm", "2.54mm", "CAP0603", "USB-C 2.0", "Crystal 16MHz", "Schottky40V1A", "NPN-40V-200mA",
+])
+def test_a_description_is_never_an_error(project, tools, field, value) -> None:
+    _set(tools, project, "R10", LCSC="C96446", **{field: value})
+    line = _line(project)
+    assert line["severity"] != "error" and "part_name_mismatch" not in _codes(line), line
+    assert line["name_check"]["status"] in (("unknown",) if field == "MPN" else ("unknown", "not_judged"))
 
 
 @pytest.mark.parametrize("field", ["MPN", "Part"])

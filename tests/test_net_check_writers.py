@@ -20,7 +20,8 @@ from boardproof import (bundle_pitch, dangling_copper, net_propagation, pour_ste
                         track_widening, via_fill_move, via_reduction, write_layer)
 from boardproof.server import build_server
 from boardproof.toolsets import routing as routing_toolset
-from tests.test_net_propagation import _base, _first_segment, _stub_kicad
+from tests._fixture_copy import copy_fixture
+from tests.test_net_propagation import V1, _base, _first_segment, _stub_kicad
 
 assert bundle_pitch  # confirmed through confirm_track_edit (propose_bundle_pitch issues its token)
 
@@ -162,6 +163,20 @@ def test_an_unreadable_revision_is_incomplete(tmp_path):
     src = _base(tmp_path)
     result = net_propagation.with_net_check({"status": "edited"}, src, tmp_path / "missing.kicad_pcb")
     assert result["status"] == "incomplete" and "could not be checked" in result["reason"]
+
+
+def test_real_kicad_finds_v1_in_a_revision(tiny_tapeout, tmp_path):
+    out = tmp_path / "rev"
+    copy_fixture(tiny_tapeout.parent, out)
+    rev = out / tiny_tapeout.name
+    board = write_layer.load_pcb(rev)
+    # board-local mm, as add_traces passes them
+    board.add_trace(tuple(V1["start"]), tuple(V1["end"]), width=0.2, layer="F.Cu", net="VBUS")
+    write_layer.save_pcb(board, rev)
+    result = net_propagation.with_net_check({"status": "edited"}, tiny_tapeout, rev)
+    assert result["status"] == "incomplete", result
+    assert [(d["written_net"], d["kicad_net"], d["in_source"]) for d in result["net_differences"]] == [
+        ("VBUS", "HK_CSB", False)]  # the new track is not in the source
 
 
 # --- in_source: was the difference already in the source board? (issue 430) ---

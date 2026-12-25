@@ -88,6 +88,22 @@ def test_no_warning_when_every_pad_has_a_pin(sheet):
     assert _check(result)["status"] == "ok" and result["warnings"] == []
 
 
+@pytest.mark.parametrize("footprint, reason", [
+    ("", "no footprint"),
+    ("Package_SO:NoSuchPart", "NoSuchPart"),
+    ("nowhere:Part", "nowhere"),
+    ("JustAName", "no library nickname"),
+])
+def test_a_footprint_that_cannot_be_resolved_is_unknown_not_fine(sheet, footprint, reason):
+    if footprint:
+        _footprint(sheet, "R1", footprint)
+    result = _replace(sheet, [{"reference": "R1", "lib_id": "parts:Quad"}])
+    assert result["ok"] is True, result
+    check = _check(result)
+    assert check["status"] == "unknown" and reason in check["reason"], check
+    assert "pads_without_pin" not in check and result["warnings"] == [check]
+
+
 @pytest.mark.parametrize("content", [
     '(footprint "Part" (version 20240108) (pad "1" smd rect)',  # truncated
     "garbage",
@@ -306,6 +322,21 @@ def _swap_r1(sch: Path) -> dict:
     return _check(result)
 
 
+@pytest.mark.parametrize("table", [
+    _table_text(_entry("Resistor_SMD", "${NOT_SET_516}/Resistor_SMD.pretty")),
+    "garbage",
+    "(sym_lib_table (version 7))",
+    _table_text('(lib (name "Resistor_SMD") (type "KiCad") (options "") (descr ""))'),
+    _table_text(_entry("Resistor_SMD", "other.pretty")),
+], ids=["unset_variable", "garbage", "sym_lib_table", "no_uri", "relative_uri"])
+def test_a_project_table_that_is_not_fully_understood_is_unknown_not_ok(sheet, monkeypatch, table):
+    _other_r0603(sheet)
+    monkeypatch.chdir(sheet.parent)  # a relative uri must not be read from the current directory
+    _raw(sheet.parent / "fp-lib-table", table)
+    check = _swap_r1(sheet)
+    assert check["status"] == "unknown" and "pads_without_pin" not in check, check
+
+
 def test_a_nested_table_that_binds_the_nickname_is_the_one_compared(sheet):
     _other_r0603(sheet)
     _raw(sheet.parent / "nested-table", _table_text(_entry("Resistor_SMD", "${KIPRJMOD}/other.pretty")))
@@ -332,6 +363,13 @@ def test_every_record_has_uuid_reference_status_and_footprint(sheet):
     assert (check["uuid"], check["reference"], check["footprint"], check["status"]) == (uuid, None, None, "unknown"), check
 
 
+def test_an_ordinary_record_has_the_same_keys(sheet):
+    _footprint(sheet, "R1", R0603)
+    result = _replace(sheet, [{"reference": "R1", "lib_id": "Device:R_Small"}], allow_connectivity_change=True)
+    check = _check(result)
+    assert check["uuid"] == result["replaced"][0]["uuid"] and check["reference"] == "R1" and check["footprint"] == R0603, check
+
+
 def test_a_power_symbol_is_not_applicable(sheet):
     assert _tools()["add_symbols"](str(sheet), [{"lib_id": "power:GND", "x": 127, "y": 50.8, "ref": "#PWR01"}])["status"] == "ok"
     result = _replace(sheet, [{"reference": "#PWR01", "lib_id": "power:GNDD"}], allow_connectivity_change=True)
@@ -346,3 +384,22 @@ def test_a_sheet_that_no_project_holds_is_unknown(sheet):
     result = _replace(sheet, [{"reference": "R1", "lib_id": "Device:R_Small"}], allow_connectivity_change=True)
     assert result["ok"] is True and result["standalone_sheet"] is True, result
     assert _check(result)["status"] == "unknown" and "no project" in _check(result)["reason"], result
+
+
+@pytest.mark.parametrize("through_link", ["sheet", "root_sch", None])
+def test_a_project_opened_through_a_link_is_not_ok_where_kicad_would_read_the_links_parent(sheet, tmp_path, through_link):
+    """``${KIPRJMOD}/../libs``: KiCad takes the parent of the path the project is opened by (issue 516 delta 2)."""
+    for parent, pads in ((sheet.parent.parent, "12"), (tmp_path / "links", "123")):
+        lib = parent / "libs.pretty"
+        lib.mkdir(parents=True)
+        text = " ".join(_pad(n, "smd", '"F.Cu"', 2 * i) for i, n in enumerate(pads))
+        write_layer.save(parse_string(f'(footprint "Part" (version 20240108) (generator "test") (layer "F.Cu") {text})'),
+                         lib / "Part.kicad_mod")
+    _raw(sheet.parent / "fp-lib-table", _table_text(_entry("mine", "${KIPRJMOD}/../libs.pretty")))
+    _footprint(sheet, "R1", "mine:Part")
+    link = tmp_path / "links" / "proj"
+    link.symlink_to(sheet.parent)
+    result = _replace(link / sheet.name if through_link == "sheet" else sheet, [{"reference": "R1", "lib_id": "Device:R_Small"}],
+                      root_sch=str(link / sheet.name) if through_link == "root_sch" else None, allow_connectivity_change=True, dry_run=True)
+    assert result["ok"] is True, result
+    assert _check(result)["status"] == ("unknown" if through_link else "ok"), result

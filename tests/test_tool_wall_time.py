@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 from mcp.client.client import Client
+from mcp.server.mcpserver import Context
 
 from boardproof import kicad_cli
 from boardproof.server import build_server
@@ -70,6 +71,35 @@ async def test_a_missing_board_still_carries_the_wall_time(toolset: str, tool: s
     assert out["wall_time_s"] >= 0
     plan = out["progress"]["plan"]
     assert " MB board" not in plan and "board of unknown size" in plan, "no invented size for a missing file"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("toolset", "tool"), CASES)
+async def test_a_failing_notification_is_recorded_and_changes_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, toolset: str, tool: str
+) -> None:
+    for src in FIXTURES.glob("simple_led.*"):
+        shutil.copy(src, tmp_path / src.name)
+    monkeypatch.setattr(kicad_cli, "run_drc", lambda _board, **_kw: _report())
+
+    async def call() -> dict:
+        async with Client(build_server(), mode="auto") as client:
+            await client.call_tool("load_toolset", {"name": toolset})
+            result = await client.call_tool(tool, {"pcb_path": str(tmp_path / "simple_led.kicad_pcb")})
+        return result.structured_content or json.loads(result.content[0].text)
+
+    def strip(out: dict) -> dict:
+        return {k: v for k, v in out.items() if k not in ("wall_time_s", "progress", "revision_token")}
+
+    clean = await call()
+
+    async def boom(self, *_args, **_kwargs):
+        raise RuntimeError("no channel")
+
+    monkeypatch.setattr(Context, "report_progress", boom)
+    failed = await call()
+    assert failed["progress"]["callback_error"] == "RuntimeError: no channel"
+    assert strip(failed) == strip(clean)
 
 
 def test_pcb_run_drc_passes_its_arguments_through(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

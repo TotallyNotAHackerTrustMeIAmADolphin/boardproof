@@ -14,7 +14,6 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import placement_anchor, write_layer
 from tests.test_placement_toolset import _build_and_get_fns
 from tests.two_sided_board import board, courtyard, drc_pairs, fp, npth, pth, smd
-from tests._table import pick
 
 C = (-3.0, -3.0, 3.0, 3.0)
 BACK = (courtyard("B", C), smd(0, 2, side="B"))
@@ -65,8 +64,8 @@ def _report(path: str, moved: set[str]) -> dict:
     return placement_anchor.collision_report(root, root, moved)
 
 
-@pytest.mark.parametrize("name", pick(CASES, 15))
-@pytest.mark.parametrize("moved", ["B"])
+@pytest.mark.parametrize("name", CASES)
+@pytest.mark.parametrize("moved", ["A", "B"])
 def test_the_report_agrees_with_kicads_courtyard_rules(tmp_path, name, moved):
     a, b, rule = CASES[name]
     path = board(tmp_path / "b.kicad_pcb", a, b)

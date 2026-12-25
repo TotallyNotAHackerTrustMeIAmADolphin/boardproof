@@ -22,7 +22,6 @@ import pytest
 
 from boardproof import sheet_tree, write_layer
 from boardproof.toolsets import manufacturing
-from tests._table import pick
 from tests.test_import_duplicate_scan import (
     DELETED_SHEET,
     DIP14,
@@ -221,7 +220,7 @@ PROJECT_NAMES = {
 }
 
 
-@pytest.mark.parametrize("project", pick(PROJECT_NAMES.values(), 0), ids=pick(PROJECT_NAMES.keys(), 0))
+@pytest.mark.parametrize("project", PROJECT_NAMES.values(), ids=PROJECT_NAMES.keys())
 def test_a_second_entry_at_the_live_path_that_renames_a_unit_to_another_part_is_refused(
     kicad_demo, tmp_path: Path, project: str | None
 ) -> None:

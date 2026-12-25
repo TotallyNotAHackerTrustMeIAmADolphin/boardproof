@@ -6,6 +6,7 @@ hand-made footprint nodes whose pad places are chosen so each distance is a roun
 
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 
@@ -280,10 +281,36 @@ async def test_the_tool_is_read_only_and_its_text_states_the_limits() -> None:
         assert phrase in text, phrase
 
 
+@pytest.mark.asyncio
+async def test_a_call_through_the_server_returns_the_report(tmp_path: Path) -> None:
+    from mcp.client import Client
+
+    from boardproof.server import build_server
+
+    pcb = board(tmp_path, U1, two("R1", 130, 100, "FB", "GND"))
+    async with Client(build_server(), mode="auto") as client:
+        await client.call_tool("load_toolset", {"name": "verification"})
+        result = await client.call_tool("check_passive_distance", {"pcb_path": str(pcb)})
+    assert json.loads(result.content[0].text)["summary"]["over_threshold"] == 1
+
+
 def test_the_skill_names_the_tool_and_its_limit() -> None:
     skill = " ".join((FIXTURES.parents[1] / ".claude/skills/kicad-pcb/SKILL.md").read_text(encoding="utf-8").split())
     for phrase in ("check_passive_distance", "`not_measured`", "screening figure"):
         assert phrase in skill, phrase
+
+
+def test_over_the_installed_demo_boards_every_board_reads_and_every_passive_is_accounted_for(kicad_demos_dir: Path) -> None:
+    boards = [b for b in sorted(kicad_demos_dir.rglob("*.kicad_pcb")) if "backup" not in str(b).lower()]
+    assert boards
+    total = 0
+    for b in boards:
+        report = run(b, detail=True)
+        assert report["status"] != "error", (b.name, report)
+        accounted = len(report["passives"]) + report["not_measured"]["count"]
+        assert accounted == report["summary"]["passives_found"], b.name
+        total += accounted
+    assert total > 100
 
 
 # --- ends that disagree about the bound (review of a290cb3, BLOCKS 1) -----------------------------------------------
@@ -356,6 +383,26 @@ def test_parts_that_look_like_passives_are_named(tmp_path: Path) -> None:
     nodes = (U1, *[fp(ref, 140, 100 + i, pad("1", 0, 0, "FB")) for i, ref in enumerate(["R?", "RS1", "CP1", "LED1"])])
     report = run(board(tmp_path, *nodes, two("R1", 101, 100, "FB", "GND")))
     assert report["classification"]["parts_with_passive_like_references"] == ["CP1", "R?", "RS1"]
+
+
+@pytest.mark.asyncio
+async def test_every_parameter_reaches_the_check_through_the_server(tmp_path: Path) -> None:
+    from mcp.client import Client
+
+    from boardproof.server import build_server
+
+    pcb = board(tmp_path, U1, fp("J1", 129, 100, pad("1", 0, 0, "FB")), two("R1", 130, 100, "FB", "GND"),
+                two("C1", 103, 102, "+3V3", "GND"))
+    async with Client(build_server(), mode="auto") as client:
+        await client.call_tool("load_toolset", {"name": "verification"})
+        result = await client.call_tool("check_passive_distance", {
+            "pcb_path": str(pcb), "passives": ["R*"], "parts": ["U*"], "power_nets": ["NOPE"],
+            "use_name_patterns": False, "max_distance_mm": 31.0, "detail": True})
+    report = json.loads(result.content[0].text)
+    [row] = report["passives"]
+    assert (row["reference"], row["pin"], row["over_threshold"]) == ("R1", "U1.1", False) and "pads" in row
+    assert report["classification"]["unknown_power_nets"] == ["NOPE"] and report["threshold_mm"] == 31.0
+    assert report["classification"]["power_nets"] == []
 
 
 @pytest.mark.asyncio

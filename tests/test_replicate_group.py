@@ -269,6 +269,17 @@ def test_a_counted_label_that_exists_already_refuses(sheet, tools):
     assert _bytes(sheet) == before
 
 
+def test_a_counted_global_label_that_exists_on_another_sheet_refuses(hier, tools):
+    sub = hier.parent / "sub.kicad_sch"
+    assert tools["add_labels"](str(hier), [{"kind": "global", "x": 20.32, "y": 20.32, "text": "G2", "shape": "input", "snap": False, "stub": False}])["status"] == "ok"
+    assert tools["add_labels"](str(sub), [{"kind": "global", "x": 48.26, "y": 63.5, "text": "G1", "shape": "input", "snap": False, "stub": False}])["status"] == "ok"
+    assert tools["add_wires"](str(sub), [{"p1": [45.72, 63.5], "p2": [48.26, 63.5], "route": "direct", "snap": False}])["status"] == "ok"
+    before = _bytes(sub)
+    result = _run(tools, sub, copies=1, numbered_labels=["G1"], root_sch=str(hier))
+    assert result["ok"] is False and result["code"] == "label_exists" and result["would_be"] == "G2", result
+    assert _bytes(sub) == before
+
+
 # --------------------------------------------------------------------------- refusals
 
 

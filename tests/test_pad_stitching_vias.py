@@ -47,6 +47,52 @@ def files(folder: Path) -> dict[Path, bytes]:
     return {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
 
 
+def raw_vias(pcb: Path) -> list[tuple]:
+    out = []
+    for n in write_layer.load(pcb).children:
+        if not n.is_atom and n.name == "via":
+            x, y = (float(v) for v in n.find("at").values)
+            out.append((x, y, float(n.find("size").values[0]), float(n.find("drill").values[0]), [str(v) for v in n.find("layers").values],
+                        raw_geometry.net_name(n, raw_geometry.net_table(write_layer.load(pcb)))))
+    return out
+
+
+def test_a_pad_without_a_near_layer_change_gets_one_via_beside_it(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *BOTH, smd("U1"))
+    source = files(tmp_path)
+    found = propose(pcb, tmp_path)
+    assert found["status"] == "proposed", found
+    assert files(tmp_path) == source
+    [via] = found["vias"]
+    assert via["for_pad"] == "U1.1" and via["net"] == "GND" and via["on_fill_of"] == ["F.Cu", "B.Cu"]
+    gap = math.dist((via["x"], via["y"]), SPOT) - 0.5 - via["size"] / 2  # the pad is a disc of 1 mm
+    assert 0.19 < gap < 0.5  # beside the pad, never in it, and no farther than it has to be
+    done = psv.confirm_pad_stitching_vias(pcb, found["revision_token"])
+    assert done["status"] == "stitched", done
+    assert files(pcb.parent) == {p: b for p, b in source.items() if p.is_relative_to(pcb.parent)}
+    out = Path(done["output_pcb"])
+    assert raw_vias(out) == [(via["x"], via["y"], via["size"], via["drill"], ["F.Cu", "B.Cu"], "GND")]
+    [row] = done["pads_covered"]
+    assert row["pad"] == "U1.1" and row["path_mm"] < 1.0
+    assert "not a routing or done claim" in done["note"]
+    assert "unknown or expired" in psv.confirm_pad_stitching_vias(pcb, found["revision_token"])["reason"]  # single use
+    again = psv.propose_pad_stitching_vias(out, output_dir=tmp_path / "again")
+    assert again["status"] == "nothing_to_do" and again["revision_token"] is None
+    assert [r["pad"] for r in again["near_a_layer_change"]] == ["U1.1"]
+
+
+def test_the_path_is_measured_through_copper_not_through_air(tmp_path: Path) -> None:
+    """2 mm beside J1's plated pad, but a foreign track all round the pad makes the pour a piece of its own."""
+    ring = [(142.0, 85.0), (146.0, 85.0), (146.0, 92.0), (142.6, 92.0), (142.6, 85.0)]
+    near = board(tmp_path / "a", *BOTH, smd("U1", at=(144.3, 88.8)))
+    assert propose(near, tmp_path / "a")["status"] == "nothing_to_do"
+    cut = board(tmp_path / "b", *BOTH, smd("U1", at=(144.3, 88.8)), seg("OTHER", *ring[1:], (146.0, 85.0)))
+    found = propose(cut, tmp_path / "b")
+    assert found["status"] == "proposed" and [v["for_pad"] for v in found["vias"]] == ["U1.1"], found
+    [via] = found["vias"]
+    assert 142.6 < via["x"] < 146.0 and 85.0 < via["y"] < 92.0
+
+
 def test_the_limit_decides_what_is_near(tmp_path: Path) -> None:
     pcb = board(tmp_path, *BOTH, smd("U1"))
     far = propose(pcb, tmp_path, max_path_mm=15)
@@ -55,6 +101,15 @@ def test_the_limit_decides_what_is_near(tmp_path: Path) -> None:
     straight = min(math.dist(SPOT, (141, 88.8)), math.dist(SPOT, (154.7, 87.5)))
     assert straight - 2.5 < row["path_mm"] < straight * 1.1
     assert propose(pcb, tmp_path, max_path_mm=row["path_mm"] - 0.5)["status"] == "proposed"
+
+
+def test_pads_side_by_side_share_a_via(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *BOTH, smd("U1"), smd("U2", at=(149.5, 80.0)), smd("U10", at=(151.5, 80.0), layer="B"))
+    found = propose(pcb, tmp_path)
+    assert [v["for_pad"] for v in found["vias"]] == ["U1.1"], found
+    assert [(r["pad"], r["layer"]) for r in found["served_by_a_planned_via"]] == [("U2.1", "F.Cu"), ("U10.1", "B.Cu")]
+    done = psv.confirm_pad_stitching_vias(pcb, found["revision_token"])
+    assert done["status"] == "stitched" and {r["pad"] for r in done["pads_covered"]} == {"U1.1", "U2.1", "U10.1"}, done
 
 
 def test_a_pad_without_fill_on_its_own_layer_is_listed_not_dropped(tmp_path: Path) -> None:
@@ -83,12 +138,44 @@ def test_a_rule_area_that_forbids_vias_is_kept_free(tmp_path: Path) -> None:
     assert found["status"] == "incomplete" and "rule-area" in found["without_via"][0]["reason"], found
 
 
+def test_a_foreign_track_on_the_other_side_is_kept_clear(tmp_path: Path) -> None:
+    """Tracks under the pad on B.Cu: the via goes where the board's own clearance to them holds, and kicad-cli agrees."""
+    lanes = [seg("OTHER", (140, y), (156, y), layer="B.Cu") for y in (79.2, 80.8)]
+    pcb = board(tmp_path, *BOTH, smd("U1"), *lanes)
+    found = propose(pcb, tmp_path)
+    [via] = found["vias"]
+    assert min(abs(via["y"] - y) for y in (79.2, 80.8)) >= 0.125 + via["size"] / 2 + 0.2 - 1e-6
+    done = psv.confirm_pad_stitching_vias(pcb, found["revision_token"])
+    assert done["status"] == "stitched", done
+
+
 def test_a_dangling_via_is_no_layer_change(tmp_path: Path) -> None:
     lone = f'(via (at 149 80) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 3) (uuid "{uid("lone")}"))'
     pcb = board(tmp_path, pour("GND", "F.Cu"), smd("U1"), lone, seg("GND", (138, 95), (142, 95), layer="B.Cu"))
     assert propose(pcb, tmp_path)["without_via"], "a via that meets nothing on B.Cu leads nowhere"
     joined = board(tmp_path / "b", pour("GND", "F.Cu"), smd("U1"), lone, seg("GND", (149, 80), (154.7, 87.5), layer="B.Cu"))
     assert propose(joined, tmp_path / "b")["status"] == "nothing_to_do"
+
+
+@pytest.mark.parametrize("turn", [0, 45])
+def test_the_way_does_not_jump_a_slot_in_its_own_copper(tmp_path: Path, turn: int) -> None:
+    """A hairpin track whose legs are 0.06 mm apart: the way runs round its end, about 7 mm, also where the legs lie at 45 degrees."""
+    def at(x, y):
+        return tuple(round(v, 6) for v in raw_geometry.place((144.0, 80.0), turn, (x, y)))
+    end = at(1.5, 0.5)  # its ring overlaps the second leg only
+    via = f'(via (at {end[0]} {end[1]}) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 3) (uuid "{uid("end")}"))'
+    pcb = board(tmp_path, seg("GND", at(0, 0), at(4.5, 0), at(4.5, 0.31), at(1.5, 0.31)), via, seg("GND", end, (154.7, 87.5), layer="B.Cu"), smd("U1", at=at(0, 0)))
+    assert propose(pcb, tmp_path)["without_via"]
+    [row] = propose(pcb, tmp_path, max_path_mm=9)["near_a_layer_change"]
+    assert 6.4 < row["path_mm"] < 7.6
+
+
+def test_a_gap_finer_than_the_grid_is_still_a_gap(tmp_path: Path) -> None:
+    """Two tracks of the net whose ends are 0.04 mm apart: grid points on both sides are neighbours, the copper is not joined."""
+    for gap, status in ((0.04, "incomplete"), (-0.04, "nothing_to_do")):
+        pcb = board(tmp_path / status, seg("GND", SPOT, (149.0, 80.0)), seg("GND", (149.25 + gap, 80.0), (154.7, 87.5)),
+                    seg("GND", (154.7, 87.5), (158, 87.5), layer="B.Cu"), smd("U1"))
+        assert propose(pcb, tmp_path / status, max_path_mm=12)["status"] == status
 
 
 @pytest.mark.parametrize(("tokens", "outer", "inner"), [
@@ -133,6 +220,24 @@ def test_an_old_stored_fill_does_not_decide(tmp_path: Path) -> None:
         zone.append(parse_string(f'(filled_polygon (layer "{layer}") (pts (xy 137 78.5) (xy 160 78.5) (xy 160 96.5) (xy 137 96.5)))'))
     write_layer.save(root, pcb)
     assert [v["for_pad"] for v in propose(pcb, tmp_path)["vias"]] == ["U1.1"]
+
+
+def test_an_inner_plane_of_another_net_may_lose_the_antipad(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *BOTH, smd("U1"), pour("VCC", "In1.Cu"), four_layers=True)
+    found = propose(pcb, tmp_path)
+    [via] = found["vias"]
+    assert via["on_fill_of"] == ["F.Cu", "B.Cu"]
+    done = psv.confirm_pad_stitching_vias(pcb, found["revision_token"])
+    assert done["status"] == "stitched", done
+    [lost] = [r for r in done["fill_area_change"] if r["change_mm2"] < 0]
+    assert (lost["net"], lost["layer"], lost["zone"]) == ("VCC", "In1.Cu", uid("zoneVCCIn1.Cu")) and -2 < lost["change_mm2"]
+
+
+def test_only_ground_named_nets_unless_nets_says_otherwise(tmp_path: Path) -> None:
+    pcb = board(tmp_path, pour("SIG", "F.Cu"), pour("SIG", "B.Cu"), smd("U1", "SIG"))
+    assert propose(pcb, tmp_path)["status"] == "nothing_checked"
+    assert propose(pcb, tmp_path, nets=["SIG"])["vias"][0]["net"] == "SIG"
+    assert propose(pcb, tmp_path, nets=["NOPE"])["not_found"] == ["NOPE"]
 
 
 def test_pads_and_exclude_pads_choose(tmp_path: Path) -> None:
@@ -361,6 +466,16 @@ def test_a_drc_that_proves_nothing_writes_nothing(proposed: tuple, seam: dict, r
     done = psv.confirm_pad_stitching_vias(pcb, found["revision_token"], **seam)
     assert done["status"] == "incomplete" and reason in done["reason"], done
     assert not Path(found["output_pcb"]).parent.exists()
+
+
+def test_a_via_on_a_copper_graphic_is_refused_with_the_cause(tmp_path: Path) -> None:
+    line = f'(gr_line (start 140 81.5) (end 156 81.5) (stroke (width 3) (type solid)) (layer "In1.Cu") (uuid "{uid("line")}"))'
+    walls = [keepout(box, "vias", "B.Cu") for box in ((140, 78, 156, 80.2),)]
+    pcb = board(tmp_path, *BOTH, smd("U1"), line, *walls, four_layers=True)
+    found = propose(pcb, tmp_path)
+    assert any("copper graphic" in n for n in found["not_measured"])
+    done = psv.confirm_pad_stitching_vias(pcb, found["revision_token"])
+    assert done["ok"] is False and "copper graphic" in done["reason"], done
 
 
 def test_a_changed_board_is_refused(tmp_path: Path) -> None:

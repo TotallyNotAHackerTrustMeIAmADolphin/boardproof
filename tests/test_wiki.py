@@ -61,6 +61,14 @@ def named_toolsets(text: str) -> list[str]:
     return names
 
 
+@pytest.mark.asyncio
+async def test_every_named_toolset_is_registered():
+    known = {name.removeprefix("toolset:") for name in await _descriptions() if name.startswith("toolset:")}
+    unknown = [f"{p.name}: {n}" for p in PAGES for n in named_toolsets(p.read_text(encoding="utf-8"))
+               if n not in known]
+    assert unknown == []
+
+
 def test_the_toolsets_loaded_at_start_match_the_server():
     from boardproof.server import STARTER_TOOLSETS
 

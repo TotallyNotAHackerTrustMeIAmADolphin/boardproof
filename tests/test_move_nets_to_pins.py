@@ -116,7 +116,31 @@ def board(_board_template, tmp_path) -> Path:
     return tmp_path / "proj" / _board_template.name
 
 
+def test_the_fixture_is_what_the_tests_assume(board, tmp_path):
+    nets = _nets(board)
+    assert nets["/A"] == {("J2", "1"), ("R1", "1")} and nets["/B"] == {("J2", "3"), ("R1", "2")} and nets["/C"] == {("J2", "2")}
+    assert len(_markers(board)) == 5 and _erc(board, tmp_path)["pin_not_connected"] == 0
+
+
 # --------------------------------------------------------------------------- moves
+
+
+def test_nets_move_with_stub_label_and_marker(board, tools, tmp_path):
+    pins, erc = _pins(board, tools, "J2"), _erc(board, tmp_path)
+    uuids = {t: sorted(se._uuid(n) for n in _nodes(board, t)) for t in ("wire", "label", "no_connect")}
+    result = tools["move_nets_to_pins"](str(board), _j2(A="5", B="7"))
+    assert result["ok"] is True and result["written"] is True and result["count"] == 2, result
+    nets = _nets(board)
+    assert nets["/A"] == {("J2", "5"), ("R1", "1")} and nets["/B"] == {("J2", "7"), ("R1", "2")} and nets["/C"] == {("J2", "2")}
+    assert _markers(board) == sorted(pins[n] for n in ("1", "3", "4", "6", "8"))
+    assert {t: sorted(se._uuid(n) for n in _nodes(board, t)) for t in uuids} == uuids  # moved, not redrawn
+    assert _erc(board, tmp_path) == erc
+    assert [e["marker"] for e in result["freed_pins"]] == ["moved", "moved"]
+    assert result["connectivity"]["changes"]["items"] == [
+        {"type": "moved", "net": "/A", "from": "J2.1", "to": "J2.5"}, {"type": "moved", "net": "/B", "from": "J2.3", "to": "J2.7"}]
+    ends = [se._wire_ends(w) for w in _nodes(board, "wire")]
+    x, y = pins["5"]
+    assert [(x, y), (x - 5.08, y)] in ends
 
 
 def test_a_swap_and_a_ring_need_no_spare_pin(board, tools, tmp_path, no_erc):
@@ -140,7 +164,7 @@ def test_a_stub_turns_when_the_new_pin_faces_the_other_way(board, tools, no_erc)
     assert _nets(board)["/A"] == {("J2", "4"), ("R1", "1")}
 
 
-@pytest.mark.parametrize("rotation,mirror", [(0, "")])
+@pytest.mark.parametrize("rotation,mirror", [(0, ""), (90, ""), (180, ""), (270, ""), (90, "x"), (0, "y")])
 def test_turned_labels_are_stored_as_kicad_stores_them(tmp_path, tools, no_erc, rotation, mirror):
     """The 4-sided part: one global label goes round all sides, on a part in every orientation. The label must read away from
     the pin, with the justification KiCad pairs with its angle (0 and 90 left, 180 and 270 right: measured on the demos)."""
@@ -185,6 +209,16 @@ def test_the_field_text_of_a_label_turns_with_it(board, tools, no_erc):
     nx, ny = _pins(board, tools, "J2")["4"]
     (now,) = [f for n in _nodes(board, "label") for f in se._kids(n, "property")]
     assert se._at(now) == (pytest.approx(nx + 7.62), pytest.approx(ny), 0) and se._raw_justify(now) == ["left"]
+
+
+def test_a_freed_pin_without_a_marker_gets_one(board, tools, tmp_path):
+    pins = _pins(board, tools, "J2")
+    _ok(tools["delete_no_connects"](str(board), [{"references": ["J2"], "pins": ["5"]}]))
+    assert _erc(board, tmp_path)["pin_not_connected"] == 1
+    result = tools["move_nets_to_pins"](str(board), _j2(A="5"))
+    assert result["ok"] is True and result["freed_pins"][0]["marker"] == "added", result
+    assert _markers(board) == sorted(pins[n] for n in ("1", "4", "6", "7", "8"))
+    assert _erc(board, tmp_path)["pin_not_connected"] == 0
 
 
 def test_a_chain_moves_the_marker_of_its_end_to_its_start(board, tools):
@@ -235,6 +269,21 @@ def test_alternate_functions_of_the_new_pin_are_listed(tmp_path, tools, no_erc):
     to = result["moved"][0]["to_pin"]
     assert to["name"] == "PB3" and to["selected_alternate"] is None
     assert {"SPI1_SCK"} <= {a["name"] for a in to["alternate_functions"]} and all(a["type"] for a in to["alternate_functions"])
+
+
+def test_an_erc_type_that_grows_is_reported(tmp_path, tools):
+    """An output driven onto a power output pin is a pin type conflict: the move stands, erc_grown says so."""
+    sch = Path(project_toolset._project_create(str(tmp_path / "proj"), "erc")["schematic_path"])
+    _ok(tools["add_symbols"](str(sch), [
+        {"lib_id": "Regulator_Linear:AMS1117-3.3", "x": 101.6, "y": 63.5, "ref": "U1", "value": "REG"},
+        {"lib_id": "Regulator_Linear:AMS1117-3.3", "x": 101.6, "y": 101.6, "ref": "U2", "value": "REG"}]))
+    for ref, pin in (("U1", "3"), ("U2", "2")):
+        _label(sch, tools, *_pins(sch, tools, ref)[pin], "N")
+    before = _erc(sch, tmp_path)
+    result = tools["move_nets_to_pins"](str(sch), [{"reference": "U1", "nets": {"N": "2"}}])
+    assert result["ok"] is True, result
+    grown = {k: n - before[k] for k, n in _erc(sch, tmp_path).items() if n > before[k]}
+    assert grown and result["erc_grown"] == grown
 
 
 # --------------------------------------------------------------------------- refusals
@@ -490,6 +539,48 @@ def test_the_netlist_alone_refuses_a_stub_that_is_not_joined(board, tools, monke
     assert _refused(board, tools, _j2(C="5"), "stub_not_joined")["net"].startswith("unconnected-(")
 
 
+@pytest.mark.parametrize("what", ["wire_end", "label_on_pin", "label_on_wire", "label_on_slanted_wire", "label_on_vertical_wire", "label_past_the_wire_end"])
+@pytest.mark.parametrize("units", [0, 1, 2, 3])
+def test_a_stub_moves_only_when_it_is_clearly_joined(board, tools, no_erc, what, units):
+    """D3 and E1, joints 0 to 3 of KiCad's units (0.0001 mm) off: what is accepted is joined in kicad-cli's netlist. A wire end or a
+    label on a pin must be on it; a label may be one unit off a wire. What KiCad may still join beyond that is refused."""
+    x, y = _pins(board, tools, "J2")["8"]
+    _ok(tools["delete_no_connects"](str(board), [{"references": ["J2"], "pins": ["8"]}]))
+    off = units * 1e-4
+    start, end, at = (x, y), (x + 5.08, y), (x + 2.54, y)
+    if what == "wire_end":
+        start = (x, y + off)
+    elif what == "label_on_pin":
+        at = (x, y + off)
+    elif what == "label_on_wire":
+        at = (x + 2.54, y + off)
+    elif what == "label_on_vertical_wire":
+        end, at = (x, y + 1.27), (x + off, y + 0.635)
+    elif what == "label_past_the_wire_end":
+        at = (x + 5.08 + off, y)
+    else:
+        end, at = (x + 5.08, y + 2.54), (x + 2.54, y + 1.27 + off)
+
+    def draw(root):
+        if what != "label_on_pin":
+            root.children.append(SExp.list("wire", _pts(start, end), sheet_authoring._uuid()))
+        root.children.append(_label_at("DH", *at))
+
+    _edit(board, draw)
+    joined = ("J2", "8") in _nets(board).get("/DH", ())
+    clear = units == 0 or (units == 1 and what not in ("wire_end", "label_on_pin"))
+    assert joined or not clear
+    exact = net_moves.Stub(se.Sheet(write_layer.load(board)), (x, y), net_moves.EXACT)
+    assert [n.get_string(0) for n in exact.labels] == (["DH"] if clear else [])  # the rule itself, without the netlist check behind it
+    before = _bytes(board)
+    result = tools["move_nets_to_pins"](str(board), _j2(DH="6"))
+    if clear:
+        assert result["ok"] is True, result
+        assert _nets(board)["/DH"] == {("J2", "6")}
+    else:
+        assert result["ok"] is False and result["code"] == "stub_not_joined" and _bytes(board) == before, result
+
+
 def test_every_label_the_rule_accepts_is_joined_in_kicad(tmp_path, tools):
     """E1: 160 random wires (steep, shallow, very short) with a label 0 to 3 units beside them, in one netlist of kicad-cli."""
     import math
@@ -618,6 +709,22 @@ def _text_of_c(text: str):
     return lambda root: write_layer.set_string(next(n for n in se._kids(root, "label") if n.get_string(0) == "C"), 0, text)
 
 
+BUSES = ["{A B}", "D[0..3]", "G{A B}", "X_{slash}{A B}", "X~{slash}{A B}", "X^{slash}{A B}"]
+
+
+@pytest.mark.parametrize("text", BUSES)
+def test_a_bus_label_beside_another_label_is_refused(board, tools, text):
+    """J1: KiCad reads the text as a bus and does not tie the pin to it when a second label is there; which texts it reads so
+    is taken from its netlist, never from the text."""
+    pins = _pins(board, tools, "J2")
+    _ok(tools["delete_no_connects"](str(board), [{"references": ["J2"], "pins": ["4"]}]))
+    _edit(board, lambda root: root.children.extend([_label_at(text, *pins["2"]), _label_at(text, *pins["4"])]))
+    assert not any({("J2", "2"), ("J2", "4")} <= nodes for nodes in _nets(board).values())
+    for pin in ("2", "6"):
+        assert _refused(board, tools, _j2(**{text: {"pin": pin, "from_pin": "2"}}), "stub_not_joined")["labels"] == [text]
+    assert _refused(board, tools, _j2(C="6"), "stub_not_joined")["labels"] == [text]
+
+
 def test_the_reason_names_the_bus_label_beside_the_asked_one(board, tools):
     """The label that is not tied is the plain one here; the bus is its neighbour."""
     _edit(board, lambda root: (_text_of_c("D[0..3]")(root), root.children.append(_label_at("zz", *_pins(board, tools, "J2")["2"]))))
@@ -631,6 +738,19 @@ def test_how_kicad_names_a_net_with_a_bus_label_on_it(board, tools, twin, name):
     x, y = _pins(board, tools, "J2")["2"]
     _edit(board, lambda root: root.children.extend([_label_at("{X Y}", x, y)] + ([_label_at("{X Y}", x + 25.4, y)] if twin else [])))
     assert _nets(board)[name] == {("J2", "2")}
+
+
+@pytest.mark.parametrize("text,name", [("X{comma}Y", "/X,Y"), ("X{brace}Y", "/X{Y"), ("X{dollar}Y", "/X$Y"), ("unconnected-(foo)", "/unconnected-(foo)"),
+                                       ("unconnected-(a/b)", "/unconnected-(a{slash}b)"), ("D[0..3]", "/D[0..3]"), ("X{A}", "/X{A}"), ("~{RST}", "/~{RST}")])
+def test_a_label_alone_on_its_pin_moves_whatever_its_text(board, tools, no_erc, text, name):
+    """J2, J3: escaped characters, a text like an automatic name, and a bus label that KiCad does tie to the pin."""
+    _edit(board, _text_of_c(text))
+    assert _nets(board)[name] == {("J2", "2")}
+    result = tools["move_nets_to_pins"](str(board), _j2(**{text: "2"}))
+    assert result["ok"] is True and result["already_there"] == [{"reference": "J2", "net": name, "pin": "2"}], result
+    result = tools["move_nets_to_pins"](str(board), _j2(**{text: "6"}))
+    assert result["ok"] is True and result["written"] is True, result
+    assert _nets(board)[name] == {("J2", "6")}
 
 
 @pytest.mark.parametrize("asked", ["C", "0", "/0"])
@@ -702,6 +822,24 @@ def test_a_label_that_looks_like_an_automatic_name_moves(board, tools, no_erc):
     result = tools["move_nets_to_pins"](str(board), [{"reference": "J2", "nets": {"Net-(Q1-G)": "6"}}])
     assert result["ok"] is True, result
     assert _nets(board)["/Net-(Q1-G)"] == {("J2", "6")}
+
+
+def _ignore_open_pins(board: Path) -> None:
+    import json
+
+    pro = board.with_suffix(".kicad_pro")
+    data = json.loads(pro.read_text(encoding="utf-8"))
+    data.setdefault("erc", {}).setdefault("rule_severities", {})["pin_not_connected"] = "ignore"
+    write_layer.save_project(data, pro)
+
+
+def test_the_flag_never_says_checked_when_erc_did_not_check(board, tools):
+    """D1: a marked new pin in a project that ignores the check, and a call that moves nothing and runs no ERC."""
+    assert tools["move_nets_to_pins"](str(board), _j2(A="5"), dry_run=True)["erc_open_pins_checked"] is True
+    _ignore_open_pins(board)
+    result = tools["move_nets_to_pins"](str(board), _j2(A="5"), dry_run=True)
+    assert result["ok"] is True and result["erc_open_pins_checked"] is False, result
+    assert "erc_open_pins_checked" not in tools["move_nets_to_pins"](str(board), _j2(A="1"))
 
 
 def test_a_project_file_that_does_not_read_is_not_taken_for_a_checked_one(tmp_path):
@@ -785,6 +923,17 @@ def test_alternates_of_another_body_style_or_unit_are_not_listed(board, tools, s
     assert net_moves.alternates(root, node, "7")[0] == []
 
 
+def test_one_placed_unit_moves_and_a_pin_of_another_unit_is_named(board, tools):
+    """B4: the part has pin 5, on unit 2, which is not placed; the reason must say so."""
+    _ok(tools["add_symbols"](str(board), [{"lib_id": "Amplifier_Operational:LM324", "x": 152.4, "y": 63.5, "ref": "U1", "value": "LM324", "unit": 1}]))
+    _label(board, tools, *_unit_pin(board, "U1", 1, "3"), "INP")
+    reason = _refused(board, tools, [{"reference": "U1", "nets": {"INP": "5"}}], "not_found")["reason"]
+    assert "unit 1" in reason and "unit 2" in reason and "has no pin" not in reason
+    result = tools["move_nets_to_pins"](str(board), [{"reference": "U1", "nets": {"INP": "2"}}])
+    assert result["ok"] is True, result
+    assert _nets(board)["/INP"] == {("U1", "2")}
+
+
 def test_a_part_placed_only_as_its_second_unit_moves(board, tools, no_erc):
     """The test part of the scratch copy has one unit, whatever the unit of the part it takes its instances from."""
     _ok(tools["add_symbols"](str(board), [{"lib_id": "Amplifier_Operational:LM324", "x": 152.4, "y": 63.5, "ref": "U1", "value": "LM324", "unit": 2}]))
@@ -817,6 +966,20 @@ def test_instance_data_that_proves_no_reference_is_refused(board, tools, how):
     _refused(board, tools, _j2(A="5"), "reference_unproven")
 
 
+@pytest.mark.parametrize("cause", ["free_pin", "ignored"])
+def test_an_open_pin_that_erc_does_not_report_can_be_taken(board, tools, tmp_path, cause):
+    """F2: ERC never reports a pin of the type free, and no open pin at all when the project ignores the check."""
+    _ok(tools["delete_no_connects"](str(board), [{"references": ["J2"], "pins": ["5"]}]))
+    if cause == "free_pin":
+        _alternate(board, "5", "FREE", "free", select=True)
+    else:
+        _ignore_open_pins(board)
+    assert _erc(board, tmp_path)["pin_not_connected"] == 0
+    result = tools["move_nets_to_pins"](str(board), _j2(A="5"))
+    assert result["ok"] is True and result["erc_open_pins_checked"] is (cause == "free_pin"), result
+    assert _nets(board)["/A"] == {("J2", "5"), ("R1", "1")}
+
+
 def test_the_tool_text_sends_nobody_to_find_overlaps_for_crossing_wires(tools):
     text = " ".join(tools["move_nets_to_pins"].__doc__.split())
     assert "Wires that cross without joining are not refused and not reported" in text
@@ -842,6 +1005,14 @@ def _child_template(tmp_path_factory) -> Path:
 def child(_child_template, tmp_path) -> tuple[Path, Path]:
     copy_fixture(_child_template.parent, tmp_path / "proj")
     return tmp_path / "proj" / _child_template.name, tmp_path / "proj" / "child.kicad_sch"
+
+
+def test_a_hierarchical_label_on_a_child_sheet_moves(child, tools):
+    root, sheet = child
+    net = next(n for n, nodes in _nets(root).items() if ("J2", "1") in nodes)
+    result = tools["move_nets_to_pins"](str(sheet), [{"reference": "J2", "nets": {"SIG": "4"}}])
+    assert result["ok"] is True and result["moved"][0]["net"] == net, result
+    assert _nets(root)[net] == {("J2", "4")}
 
 
 def test_a_sheet_used_twice_is_refused(child, tools):

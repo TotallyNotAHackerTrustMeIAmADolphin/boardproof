@@ -16,6 +16,7 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import kicad_cli, sheet_editing, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
+from tests.test_label_justify import TURNS
 from tests.test_property_arrange import _rendered_texts
 from tests._refusal_table import RefusalTable
 
@@ -101,6 +102,39 @@ def test_add_labels_and_add_text_still_refuse_center(tmp_path, tools, words):
 
 
 # --------------------------------------------------------------------------- as_drawn
+
+
+def test_as_drawn_puts_each_side_where_it_is_drawn_on_every_turn_and_mirror(tmp_path, tools):
+    """Reference "left bottom" and Value "right top", each 8 mm from the symbol: drawn, the Reference runs right of its anchor and
+    lies above it, the Value runs left of its anchor and lies below it, on all 12 turns and mirrors, whatever is stored."""
+    sch = Path(project_toolset._project_create(str(tmp_path / "p"), "demo")["schematic_path"])
+    specs = [{"lib_id": "Device:R", "x": 30.0 + 30.0 * i, "y": 60.0, "ref": f"X{i}", "value": f"VAL{i}"} for i in range(len(TURNS))]
+    assert tools["add_symbols"](str(sch), specs)["status"] == "ok"
+    stored = {}
+    for i, (by, axis) in enumerate(TURNS):
+        if by:
+            assert tools["rotate_items"](str(sch), [{"references": [f"X{i}"], "by": by}])["ok"]
+        if axis:
+            assert tools["mirror_items"](str(sch), [{"references": [f"X{i}"], "axis": axis}])["ok"]
+        angle = 90 if by in (90, 270) else 0
+        r = tools["set_property_positions"](str(sch), [{"references": [f"X{i}"], "properties": {
+            "Reference": {"offset": [0, -8], "angle": angle, "justify": "left bottom", "as_drawn": True},
+            "Value": {"offset": [0, 8], "angle": angle, "justify": "right top", "as_drawn": True}}}])
+        assert r["ok"], (by, axis, r)
+        stored[(by, axis)] = (_justify(sch, f"X{i}", "Reference"), _justify(sch, f"X{i}", "Value"))
+    drawn = _rendered_texts(sch, tmp_path / "svg")
+    for i, (by, axis) in enumerate(TURNS):
+        ax = 30.0 + 30.0 * i
+        rot, cx, cy, _w = drawn[f"X{i}"]
+        assert not rot and cx > ax and cy < 52.0, (by, axis, "Reference", cx - ax, cy)
+        rot, cx, cy, _w = drawn[f"VAL{i}"]
+        assert not rot and cx < ax and cy > 68.0, (by, axis, "Value", cx - ax, cy)
+    # the stored words are not the drawn ones everywhere (otherwise the option would do nothing)
+    assert stored[(0, None)] == ("left bottom", "right top")
+    assert stored[(90, None)] == ("right top", "left bottom")
+    assert stored[(0, "y")] == ("right bottom", "left top")
+    assert stored[(0, "x")] == ("left top", "right bottom")
+    assert stored[(180, "y")] == ("left top", "right bottom")  # 180 then y is the mirror about x
 
 
 def test_without_as_drawn_the_words_are_stored_as_given(tmp_path, tools):
@@ -240,6 +274,33 @@ def test_as_drawn_with_nothing_to_flip_does_not_ask_for_an_upright_angle(tmp_pat
         r = _set(tools, sch, {"angle": 90, "justify": words, "as_drawn": True})
         assert r["ok"], (words, r)
     assert _justify(sch) == "mirror"
+
+
+# measured with kicad-cli sch export svg: the (rotate_items by, mirror_items axis) whose stored top and bottom are drawn swapped
+VERTICAL_SWAPPED = {(0, "x"), (90, None), (90, "y"), (180, None), (180, "y"), (270, "x")}
+
+
+def test_the_stored_top_and_bottom_of_a_property_against_the_drawing(tmp_path, tools):
+    sch = Path(project_toolset._project_create(str(tmp_path / "p"), "demo")["schematic_path"])
+    specs = [{"lib_id": "Device:R", "x": 30.0 + 30.0 * i, "y": 60.0, "ref": f"X{i}", "value": f"VAL{i}"} for i in range(len(TURNS))]
+    assert tools["add_symbols"](str(sch), specs)["status"] == "ok"
+    for i, (by, axis) in enumerate(TURNS):
+        if by:
+            assert tools["rotate_items"](str(sch), [{"references": [f"X{i}"], "by": by}])["ok"]
+        if axis:
+            assert tools["mirror_items"](str(sch), [{"references": [f"X{i}"], "axis": axis}])["ok"]
+        angle = 90 if by in (90, 270) else 0
+        assert tools["set_property_positions"](str(sch), [{"references": [f"X{i}"], "properties": {
+            "Reference": {"offset": [0, -8], "angle": angle, "justify": "top"}, "Value": {"offset": [0, 8], "angle": angle, "justify": "bottom"}}}])["ok"]
+    drawn = _rendered_texts(sch, tmp_path / "svg")
+    swapped = set()
+    for i, key in enumerate(TURNS):
+        top_runs_below = drawn[f"X{i}"][2] > 52.0  # stored "top" is the text hanging below its anchor when drawn as stored
+        bottom_runs_above = drawn[f"VAL{i}"][2] < 68.0
+        assert top_runs_below == bottom_runs_above, key
+        if not top_runs_below:
+            swapped.add(key)
+    assert swapped == VERTICAL_SWAPPED
 
 
 def test_the_tool_text_states_the_vertical_rule_and_as_drawn_without_the_old_overclaim():

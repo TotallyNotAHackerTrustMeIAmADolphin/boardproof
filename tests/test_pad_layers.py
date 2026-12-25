@@ -19,7 +19,6 @@ from tests import test_connector_pin_labels as labels
 from tests import test_courtyard_pad_forms as forms
 from tests import test_custom_pad_box as box
 from tests.test_placement_hull_padstack import CUSTOM, FIB, WIDE_BACK, _inner
-from tests._table import pick
 
 INNER = (["4", "'In1.Cu", "signal", "'PWR"], ["6", "'In2.Cu", "signal"])  # In1.Cu has the user name PWR
 STACK = {2: ["F.Cu", "B.Cu"], 4: ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]}
@@ -193,7 +192,7 @@ def test_a_path_is_drawn_through_every_layer_a_plated_pad_is_flashed_on(boards) 
 SIDES = {"front": "F", "back": "B"}
 
 
-@pytest.mark.parametrize("side", pick(SIDES, 1))
+@pytest.mark.parametrize("side", SIDES)
 def test_silk_and_labels_keep_clear_of_the_pad_on_each_side_it_is_on(boards, side: str) -> None:
     """Copper or a mask opening of that side, whatever the name it is written with."""
     copper, silk = f"{SIDES[side]}.Cu", f"{SIDES[side]}.SilkS"

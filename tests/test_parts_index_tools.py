@@ -236,6 +236,7 @@ def test_descriptions_and_skill_name_the_new_result_fields():
 # ---------------------------------------------------------------- refresh_parts_index (issue 200)
 
 
+
 @pytest.mark.asyncio
 async def test_refresh_parts_index_is_registered_as_a_destructive_open_world_tool(mcp):
     ann = (await _tool(mcp, "refresh_parts_index")).annotations

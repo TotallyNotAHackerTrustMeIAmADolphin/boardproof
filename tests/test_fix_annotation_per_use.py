@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import kicad_cli, sheet_authoring
+from boardproof import kicad_cli, sheet_authoring, sheet_tree, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 
@@ -58,8 +58,71 @@ def reused(tmp_path) -> tuple[Path, Path]:
     return root, sub
 
 
+def _refs_by_path(tree) -> dict[str, list[tuple[str, str, str]]]:
+    out: dict[str, list] = {}
+    for rec in sheet_tree.placed_instances(tree):
+        out.setdefault(rec["path"], []).append((rec["uuid"], rec["unit"], rec["ref"]))
+    return out
+
+
 def _sheet_bytes(root: Path) -> dict[str, bytes]:
     return {p.name: p.read_bytes() for p in root.parent.glob("*.kicad_sch")}
+
+
+def _netlist_refs(root: Path) -> list[str]:
+    return sorted(c["ref"] for c in sheet_tree.netlist_components(root))
+
+
+def test_before_both_uses_carry_the_same_references(reused) -> None:
+    root, _sub = reused
+    refs = _netlist_refs(root)
+    assert refs.count("R1") == 2 and refs.count("R2") == 2
+
+
+def test_fix_annotation_gives_each_use_distinct_references_confirmed_by_the_netlist(reused) -> None:
+    root, _sub = reused
+    tree = sheet_tree.walk(root)
+    before = _refs_by_path(tree)
+
+    result = _tools()["fix_annotation"](str(root))
+
+    assert result["status"] == "ok", result
+    assert _netlist_refs(root) == ["R1", "R2", "R3", "R4", "U1", "U2"]  # 3 parts x 2 uses, each once
+    after = _refs_by_path(sheet_tree.walk(root))
+    first, later = [p for _f, p in tree.uses if p in before]
+    assert sorted(after[first]) == sorted(before[first])  # the first use keeps its references
+    kept = {uuid: ref for uuid, _unit, ref in after[first]}
+    moved = {(uuid, unit): ref for uuid, unit, ref in after[later]}
+    assert {kept[u]: r for (u, _n), r in moved.items()} == {"R1": "R3", "R2": "R4", "U1": "U2"}
+    assert sorted(n for (u, n) in moved if kept[u] == "U1") == ["1", "2"]  # both units of U1 follow
+    assert result["per_use"]["count"] == 4
+
+
+def test_a_second_run_writes_nothing(reused) -> None:
+    root, _sub = reused
+    assert _tools()["fix_annotation"](str(root))["status"] == "ok"
+    snapshot = _sheet_bytes(root)
+
+    again = _tools()["fix_annotation"](str(root))
+
+    assert again["status"] == "ok", again
+    assert again["per_use"]["count"] == 0
+    assert _sheet_bytes(root) == snapshot
+
+
+def test_a_use_without_an_instance_entry_is_refused_and_nothing_is_written(reused) -> None:
+    root, sub = reused
+    tree = write_layer.load(sub)
+    symbol = next(c for c in tree.children if not c.is_atom and c.name == "symbol")
+    project = symbol.find_children("instances")[0].find_children("project")[0]
+    project.children.remove(project.find_children("path")[1])  # one use loses its entry
+    write_layer.save(tree, sub)
+    snapshot = _sheet_bytes(root)
+
+    result = _tools()["fix_annotation"](str(root))
+
+    assert result["status"] == "incomplete" and result["error"] == "instance_data_unproven", result
+    assert _sheet_bytes(root) == snapshot
 
 
 def test_the_same_reference_written_at_every_path_is_refused_by_the_netlist_check(reused, monkeypatch) -> None:
@@ -79,6 +142,35 @@ def test_the_same_reference_written_at_every_path_is_refused_by_the_netlist_chec
 
     assert result["status"] == "incomplete" and result["error"] == "write_not_verified", result
     assert _sheet_bytes(root) == snapshot
+
+
+def _give_r2_the_reference_r1(sub: Path) -> None:
+    """R2 (2k) takes the reference R1 in its Reference property and every instance entry: two different parts
+    now share R1 on the reused sheet. Through the write layer."""
+    tree = write_layer.load(sub)
+    for symbol in [c for c in tree.children if not c.is_atom and c.name == "symbol"]:
+        prop = next(p for p in symbol.find_children("property") if p.get_string(0) == "Reference")
+        if prop.get_string(1) != "R2":
+            continue
+        write_layer.set_string(prop, 1, "R1")
+        for ref in [r for i in symbol.find_children("instances") for pr in i.find_children("project")
+                    for p in pr.find_children("path") for r in p.find_children("reference")]:
+            write_layer.set_string(ref, 0, "R1")
+    write_layer.save(tree, sub)
+
+
+def test_two_different_parts_sharing_a_reference_are_not_renumbered_into_one(reused) -> None:
+    """Review B1: R1 1k and R2 2k both named R1 must not both become one new reference at the later use."""
+    root, sub = reused
+    _give_r2_the_reference_r1(sub)
+
+    result = _tools()["fix_annotation"](str(root))
+
+    after = _refs_by_path(sheet_tree.walk(root))
+    later = [p for _f, p in sheet_tree.walk(root).uses if p in after][1]
+    assert sorted(r for _u, _n, r in after[later] if r.startswith("R")) == ["R1", "R1"]  # left as they were
+    assert result["status"] == "incomplete" and result["code"] == "annotation_left", result
+    assert ("R1", "duplicate") in [(i["reference"], i["kind"]) for i in result["annotation_left"]]
 
 
 def test_a_plan_that_merges_two_parts_is_refused_by_the_post_write_check(reused, monkeypatch) -> None:
@@ -130,3 +222,47 @@ def test_units_of_one_part_share_the_new_reference_and_two_parts_are_left() -> N
     assert schematic_toolset._per_use_plan(same_unit, {"R1"}) == {}
     other_lib = [_rec("s", p, "r1", "R1") for p in ("/a", "/b")] + [_rec("s", p, "c1", "R1", "2", "Device:C") for p in ("/a", "/b")]
     assert schematic_toolset._per_use_plan(other_lib, {"R1"}) == {}
+
+
+def test_two_entries_at_the_later_use_are_refused_not_guessed(reused) -> None:
+    """kicad-cli takes the last entry at a path whatever its project, so a second entry at the use is unproven."""
+    import copy
+
+    root, sub = reused
+    tree = write_layer.load(sub)
+    symbol = next(c for c in tree.children if not c.is_atom and c.name == "symbol")
+    instances = symbol.find_children("instances")[0]
+    extra = copy.deepcopy(instances.find_children("project")[0])
+    write_layer.set_string(extra, 0, "other")
+    instances.children.append(extra)
+    write_layer.save(tree, sub)
+    snapshot = _sheet_bytes(root)
+
+    result = _tools()["fix_annotation"](str(root))
+
+    assert result["status"] == "incomplete" and result["code"] == "instance_data_unproven", result
+    assert _sheet_bytes(root) == snapshot
+
+
+def test_an_unrelated_duplicate_of_a_kept_reference_does_not_stop_the_per_use_step(reused) -> None:
+    """Review F2: R2 also on the root (another part). The sheet's later use is still renumbered; the root R2 and
+    the first use's R2 stay a duplicate, reported under annotation_left, not refused as write_not_verified."""
+    root, _sub = reused
+    placed = _tools()["add_symbols"](str(root), [{"lib_id": "Device:R", "x": 25.4, "y": 152.4, "ref": "R9", "value": "9k"}])
+    assert placed["status"] == "ok", placed
+    tree = write_layer.load(root)  # add_symbols refuses a duplicate, so R9 becomes R2 through the write layer
+    for symbol in [c for c in tree.children if not c.is_atom and c.name == "symbol"]:
+        prop = next((p for p in symbol.find_children("property") if p.get_string(0) == "Reference"), None)
+        if prop is None or prop.get_string(1) != "R9":
+            continue
+        write_layer.set_string(prop, 1, "R2")
+        for ref in [r for i in symbol.find_children("instances") for pr in i.find_children("project")
+                    for p in pr.find_children("path") for r in p.find_children("reference")]:
+            write_layer.set_string(ref, 0, "R2")
+    write_layer.save(tree, root)
+
+    result = _tools()["fix_annotation"](str(root))
+
+    assert result["status"] == "incomplete" and result["code"] == "annotation_left", result
+    assert result["per_use"]["count"] == 4
+    assert [(i["reference"], i["kind"]) for i in result["annotation_left"]] == [("R2", "duplicate")]

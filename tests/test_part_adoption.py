@@ -996,6 +996,7 @@ def test_a_kicad_cli_crash_on_the_scratch_board_is_reported_as_a_crash_not_a_bad
     assert "does not parse" not in detail
 
 
+
 # ------------------------------------------------- through-hole parts (issue 116)
 #
 # A pin tail may be as deep as the part needs (0.3 mm of a radial capacitor to 8 mm of a vertical

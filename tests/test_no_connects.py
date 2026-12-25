@@ -85,11 +85,26 @@ def test_add_unconnected_leaves_no_pin_not_connected_and_changes_no_net(board, t
     assert _nets(board) == before_nets
 
 
+def test_add_with_no_selector_marks_every_open_pin_of_the_sheet_but_no_power_pin(board, tools, tmp_path):
+    result = tools["add_no_connects"](str(board))
+    assert result["ok"] is True and result["count"] == 6, result
+    assert {e["reference"] for e in result["added"]} == {"J1"}
+    assert _erc(board, tmp_path) == 0
+
+
 def test_dry_run_writes_nothing_and_reports_would_add(board, tools):
     before = _bytes(board)
     result = tools["add_no_connects"](str(board), [{"references": ["J1"], "pins": ["3", "4"]}], dry_run=True)
     assert result["ok"] is True and result["written"] is False and len(result["would_add"]) == 2, result
     assert _bytes(board) == before
+
+
+def test_explicit_pins_mark_only_those(board, tools, tmp_path):
+    result = tools["add_no_connects"](str(board), [{"references": ["J*"], "pins": ["3", "8"]}])
+    assert result["ok"] is True and result["count"] == 2, result
+    pins = _pin_points(board, tools, "J1")
+    assert _markers(board) == sorted([pins["3"], pins["8"]])
+    assert _erc(board, tmp_path) == 4
 
 
 def test_a_second_call_skips_existing_markers_and_writes_nothing(board, tools):
@@ -108,6 +123,54 @@ def test_a_wired_pin_is_refused_as_pin_connected_and_nothing_is_written(board, t
     assert result["ok"] is False and result["code"] == "pin_connected", result
     assert any(p.startswith("J1.1") for p in result["pins"])
     assert _bytes(board) == before
+
+
+def test_a_pin_with_only_a_label_is_connected(board, tools):
+    pins = _pin_points(board, tools, "J1")
+    assert tools["add_labels"](str(board), [{"kind": "label", "x": pins["4"][0], "y": pins["4"][1], "text": "LBL", "snap": False}])["status"] == "ok"
+    before = _bytes(board)
+    result = tools["add_no_connects"](str(board), [{"references": ["J1"], "pins": ["4"]}])
+    assert result["ok"] is False and result["code"] == "pin_connected", result
+    assert _bytes(board) == before
+    unconnected = tools["add_no_connects"](str(board), [{"references": ["J1"]}])
+    assert unconnected["ok"] is True and unconnected["count"] == 5 and unconnected["connected_pins_left_alone"] >= 1, unconnected
+
+
+def test_a_wire_that_passes_over_a_pin_does_not_connect_it(board, tools, tmp_path):
+    pins = _pin_points(board, tools, "J1")
+    x, y = pins["5"]
+    assert tools["add_wires"](str(board), [{"p1": [x - 5.08, y], "p2": [x + 5.08, y], "route": "direct", "snap": False}])["status"] == "ok"
+    result = tools["add_no_connects"](str(board), [{"references": ["J1"], "pins": ["5"]}])
+    assert result["ok"] is True and result["count"] == 1, result
+    assert result["connectivity"]["changed"] is False
+
+
+def test_a_floating_power_symbol_is_not_marked_and_not_nameable(board, tools, tmp_path):
+    assert tools["add_symbols"](str(board), [{"lib_id": "power:GND", "x": 127, "y": 76.2, "ref": "#PWR01", "value": "GND"}])["status"] == "ok"
+    result = tools["add_no_connects"](str(board))
+    assert result["ok"] is True and result["count"] == 6 and {e["reference"] for e in result["added"]} == {"J1"}, result
+    assert _erc(board, tmp_path) == 1  # the floating power symbol is a wiring error, not an open pin
+    before = _bytes(board)
+    named = tools["add_no_connects"](str(board), [{"references": ["#PWR01"], "pins": ["1"]}])
+    assert named["ok"] is False and named["code"] == "power_symbol_pin", named
+    assert _bytes(board) == before
+
+
+def test_hidden_pin_is_left_out_of_unconnected_and_refused_when_named(tmp_path, tools):
+    made = project_toolset._project_create(str(tmp_path / "hid"), "hid")
+    sch = Path(made["schematic_path"])
+    assert tools["add_symbols"](str(sch), [{"lib_id": "74xx:74ALVC164245", "x": 100.0, "y": 100.0, "ref": "U2", "value": "x"}])["status"] == "ok"
+    pins = tools["get_symbol_pins"](str(sch), ["U2"])["symbols"][0]["pins"]
+    hidden = {p["number"] for p in pins if p["type"] == "passive"}
+    assert "10" in hidden
+    result = tools["add_no_connects"](str(sch), [{"references": ["U2"]}], dry_run=True)
+    assert result["ok"] is True, result
+    marked = {e["pin"] for e in result["would_add"]}
+    assert "10" not in marked and "15" not in marked and "1" in marked
+    before = _bytes(sch)
+    named = tools["add_no_connects"](str(sch), [{"references": ["U2"], "pins": ["10"]}])
+    assert named["ok"] is False and named["code"] == "pin_hidden", named
+    assert _bytes(sch) == before
 
 
 _MISSING = [
@@ -136,6 +199,20 @@ def test_bad_selectors_are_invalid_spec(board, tools):
             with table.case(selectors):
                 result = tools["add_no_connects"](str(board), selectors)
                 assert result["ok"] is False and result["code"] == "invalid_spec", (selectors, result)
+
+
+def test_rotated_and_mirrored_connectors_get_markers_on_their_pins(tmp_path, tools):
+    made = project_toolset._project_create(str(tmp_path / "rot"), "rot")
+    sch = Path(made["schematic_path"])
+    assert tools["add_symbols"](str(sch), [
+        {"lib_id": "Connector_Generic:Conn_01x04", "x": 50.8, "y": 50.8, "ref": "J1", "value": "c", "rotation": 90},
+        {"lib_id": "Connector_Generic:Conn_01x04", "x": 101.6, "y": 50.8, "ref": "J2", "value": "c", "rotation": 270},
+        {"lib_id": "Connector_Generic:Conn_01x04", "x": 152.4, "y": 50.8, "ref": "J3", "value": "c", "rotation": 180},
+    ])["status"] == "ok"
+    assert _erc(sch, tmp_path) == 12
+    result = tools["add_no_connects"](str(sch), [{"references": ["J*"]}])
+    assert result["ok"] is True and result["count"] == 12, result
+    assert _erc(sch, tmp_path) == 0
 
 
 def test_the_erc_self_check_fires_on_a_marker_that_misses_its_pin(board, tools, monkeypatch):
@@ -211,6 +288,24 @@ def test_delete_by_reference_and_pin_restores_the_errors(board, tools, tmp_path)
     assert result["connectivity"]["changed"] is False
 
 
+def test_delete_by_uuid_point_and_region(board, tools, tmp_path):
+    _marked(board, tools)
+    nodes = _nodes(board, "no_connect")
+    first = sheet_editing._uuid(nodes[0])
+    second_at = sheet_editing._at(nodes[1])[:2]
+    third_at = sheet_editing._at(nodes[2])[:2]
+    result = tools["delete_no_connects"](str(board), [
+        {"uuids": [first]}, {"points": [list(second_at)]},
+        {"region": [third_at[0] - 0.1, third_at[1] - 0.1, third_at[0] + 0.1, third_at[1] + 0.1]},
+    ])
+    assert result["ok"] is True and result["count"] == 3, result
+    assert len(_markers(board)) == 3
+    assert _erc(board, tmp_path) == 3
+    everything = tools["delete_no_connects"](str(board), [{"region": [0, 0, 400, 400]}])
+    assert everything["count"] == 3
+    assert _erc(board, tmp_path) == 6
+
+
 def test_delete_dry_run_writes_nothing(board, tools):
     _marked(board, tools)
     before = _bytes(board)
@@ -237,6 +332,14 @@ def test_delete_refuses_a_selector_that_finds_nothing_and_writes_nothing(board, 
             with table.case(selectors):
                 result = tools["delete_no_connects"](str(board), selectors)
                 assert result["ok"] is False and result["code"] in ("not_found", "selector_matched_nothing"), (selectors, result)
+
+
+def test_delete_requires_references_and_pins_together(board, tools):
+    _marked(board, tools)
+    before = _bytes(board)
+    result = tools["delete_no_connects"](str(board), [{"references": ["J1"]}])
+    assert result["ok"] is False and result["code"] == "invalid_spec", result
+    assert _bytes(board) == before
 
 
 def test_delete_no_connects_corrupted_write_is_refused(board, tools, monkeypatch):
@@ -293,6 +396,15 @@ def test_an_unannotated_reference_is_refused_as_pin_not_in_netlist(tmp_path, too
     assert _bytes(sch) == before
 
 
+def test_delete_refuses_a_batch_when_one_listed_pin_has_no_marker(board, tools):
+    assert tools["add_no_connects"](str(board), [{"references": ["J1"], "pins": ["3"]}])["ok"] is True
+    before = _bytes(board)
+    result = tools["delete_no_connects"](str(board), [{"references": ["J1"], "pins": ["3", "4"]}])
+    assert result["ok"] is False and result["code"] == "not_found", result
+    assert any("pin J1.4" in m or "J1.4" in m for m in result["not_found"]), result
+    assert _bytes(board) == before
+
+
 # ------------------------------------------------------------------ review fixes
 
 
@@ -322,6 +434,67 @@ def test_the_erc_self_check_fires_when_a_violation_type_grows_although_the_drop_
     assert result["erc_grown"] == {"label_dangling": 1}, result
     monkeypatch.undo()
     assert _bytes(board) == before
+
+
+def test_a_uuid_selector_marks_exactly_the_pins_of_that_symbol(board, tools):
+    """B2: the uuids selector, with the pin list."""
+    j1 = [se_uuid for se_uuid in (sheet_editing._uuid(n) for n in _nodes(board, "symbol") if sheet_editing._ref(n) == "J1")]
+    assert len(j1) == 1
+    pins = _pin_points(board, tools, "J1")
+    result = tools["add_no_connects"](str(board), [{"uuids": j1, "pins": ["3"]}])
+    assert result["ok"] is True and result["count"] == 1 and result["added"][0]["pin"] == "3", result
+    assert _markers(board) == [pins["3"]]
+
+
+def _slb(tmp_path, tools) -> Path:
+    made = project_toolset._project_create(str(tmp_path / "slb"), "slb")
+    sch = Path(made["schematic_path"])
+    assert tools["add_symbols"](str(sch), [{"lib_id": "Interface:SLB9660xT", "x": 100.0, "y": 100.0, "ref": "U1", "value": "x"}])["status"] == "ok"
+    return sch
+
+
+def test_a_named_visible_no_connect_type_pin_gets_a_marker_without_an_erc_drop(tmp_path, tools):
+    """B3: KiCad does not report a pin of the type no_connect, so the marker drops nothing (expected_drop 0)."""
+    sch = _slb(tmp_path, tools)
+    before_erc = _erc(sch, tmp_path)
+    result = tools["add_no_connects"](str(sch), [{"references": ["U1"], "pins": ["9"]}])
+    assert result["ok"] is True and result["count"] == 1, result
+    assert result["added"][0]["type"] == "no_connect" and len(_markers(sch)) == 1
+    assert _erc(sch, tmp_path) == before_erc  # measured: no change
+    # in the default mode the no_connect-type pins are left out, so nothing is added for them
+    again = tools["add_no_connects"](str(sch), [{"references": ["U1"]}], dry_run=True)
+    assert "9" not in {e["pin"] for e in again["would_add"]}, again
+
+
+def test_a_hidden_pin_is_not_skipped_in_the_default_path_when_its_net_is_open(board, tools, tmp_path, monkeypatch):
+    """B4: hidden pins tied by name sit in a shared net and are not open; an isolated one with an open net is marked."""
+    real = sheet_editing.pin_positions
+
+    def stub(root, symbol, **kw):
+        pins = real(root, symbol, **kw)
+        for p in pins:
+            if p["number"] == "3":
+                p["hidden"] = True
+        return pins
+
+    monkeypatch.setattr(sheet_editing, "pin_positions", stub)
+    dry = tools["add_no_connects"](str(board), [{"references": ["J1"]}], dry_run=True)
+    assert dry["ok"] is True and "3" in {e["pin"] for e in dry["would_add"]}, dry
+    named = tools["add_no_connects"](str(board), [{"references": ["J1"], "pins": ["3"]}], dry_run=True)
+    assert named["ok"] is False and named["code"] == "pin_hidden", named
+
+
+def test_marking_input_and_power_in_pins_reports_the_other_erc_types_it_silences(tmp_path, tools):
+    """F1: the entries keep their pin type and the report counts the pins whose pin_not_driven / power_pin_not_driven went too."""
+    sch = _slb(tmp_path, tools)
+    before_driven = _erc(sch, tmp_path, "pin_not_driven")
+    result = tools["add_no_connects"](str(sch), [{"references": ["U1"], "pins": ["5", "7"]}])
+    assert result["ok"] is True and result["count"] == 2, result
+    assert {e["pin"]: e["type"] for e in result["added"]} == {"5": "power_in", "7": "input"}
+    assert result["silenced_other_erc"]["count"] == 2 and sorted(result["silenced_other_erc"]["pins"]) == ["U1.5 (power_in)", "U1.7 (input)"]
+    assert _erc(sch, tmp_path, "pin_not_driven") < before_driven  # the text is true: it did silence one
+    plain = tools["add_no_connects"](str(sch), [{"references": ["U1"], "pins": ["9"]}])
+    assert plain["silenced_other_erc"]["count"] == 0, plain
 
 
 def test_two_pins_on_one_point_get_one_marker_and_both_entries_carry_its_uuid(board, tools, monkeypatch):

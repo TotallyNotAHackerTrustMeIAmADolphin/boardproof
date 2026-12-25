@@ -6,6 +6,7 @@ facts are read from the saved file's ``(at ...)``, ``(font (size ...))`` and tex
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -81,6 +82,23 @@ def _raw(node: SExp) -> dict:
 # --------------------------------------------------------------------------- creating
 
 
+def test_texts_created_in_one_call_have_the_asked_position_rotation_and_size(sheet, tools):
+    nets = _nets(sheet)
+    result = tools["add_text"](str(sheet), [
+        {"x": 25.4, "y": 30.48, "text": "U501.24 VDD"},
+        {"x": 101.6, "y": 76.2, "text": "side", "rotation": 90, "size": 2, "justify": "left bottom"},
+    ])
+    assert result["ok"] is True and result["written"] is True and result["count"] == 2, result
+    first, second = _texts(sheet)
+    assert _raw(first) == {"text": "U501.24 VDD", "at": [25.4, 30.48, 0], "size": [1.27, 1.27], "justify": [], "uuid": result["added"][0]["uuid"]}
+    assert _raw(second) == {"text": "side", "at": [101.6, 76.2, 90], "size": [2, 2], "justify": ["left", "bottom"], "uuid": result["added"][1]["uuid"]}
+    assert result["added"][1]["rotation"] == 90 and result["added"][1]["size"] == 2
+    assert _nets(sheet) == nets  # a free text changes no net
+    assert result["connectivity"]["changed"] is False
+    # a KiCad 10 sheet gets the node as KiCad writes it
+    assert [c.name for c in first.children if not c.is_atom] == ["exclude_from_sim", "at", "effects", "uuid"]
+
+
 def test_the_new_texts_are_in_a_kicad_cli_render_and_nothing_else_changed(sheet, tools, tmp_path):
     before = _others(sheet, set())
     result = tools["add_text"](str(sheet), [{"x": 25.4, "y": 30.48, "text": "RENDERPROBE"}])
@@ -92,11 +110,33 @@ def test_the_new_texts_are_in_a_kicad_cli_render_and_nothing_else_changed(sheet,
     assert "RENDERPROBE" in svg, "the text is not in kicad-cli's render"
 
 
+def test_kicad_cli_keeps_the_written_angles(sheet, tools, tmp_path):
+    """Why only 0 and 90 are accepted: kicad-cli reads them back as written (it reads 180 and 270 as 0 and 90)."""
+    tools["add_text"](str(sheet), [{"x": 25.4, "y": 30.48, "text": "A0"}, {"x": 25.4, "y": 40.64, "text": "A90", "rotation": 90}])
+    copy = tmp_path / "copy.kicad_sch"
+    shutil.copy(sheet, copy)
+    kicad_cli.upgrade_schematic(copy)
+    angles = {n.get_string(0): _raw(n)["at"] for n in _texts(copy)}
+    assert angles == {"A0": [25.4, 30.48, 0], "A90": [25.4, 40.64, 90]}
+
+
 def test_the_text_goes_in_front_of_the_trailing_nodes(sheet, tools):
     tools["add_text"](str(sheet), [{"x": 25.4, "y": 30.48, "text": "T"}])
     names = [c.name for c in write_layer.load(sheet).children if not c.is_atom]
     tail = [k for k, n in enumerate(names) if n in ("sheet_instances", "embedded_fonts")]
     assert names.index("text") < min(tail)
+
+
+def test_snap_rounds_to_the_grid_by_default_and_not_when_off(sheet, tools):
+    result = tools["add_text"](str(sheet), [{"x": 25.0, "y": 30.0, "text": "A"}])
+    assert result["ok"] is True, result
+    assert result["added"][0]["at"] == [25.4, 30.48] and result["added"][0]["snapped"] == [25.4, 30.48] and result["added"][0]["asked"] == [25.0, 30.0]
+    assert _raw(_texts(sheet)[0])["at"][:2] == [25.4, 30.48]
+    result = tools["add_text"](str(sheet), [{"x": 25.0, "y": 30.0, "text": "B"}], snap=False)
+    assert result["added"][0]["at"] == [25.0, 30.0] and result["added"][0]["snapped"] is None
+    assert _raw(_texts(sheet)[1])["at"][:2] == [25.0, 30.0]
+    result = tools["add_text"](str(sheet), [{"x": 11.0, "y": 11.0, "text": "C"}], grid=2.54)
+    assert result["added"][0]["at"] == [10.16, 10.16]
 
 
 def test_a_dry_run_writes_nothing_and_lists_what_would_be_added(sheet, tools):
@@ -360,6 +400,23 @@ def test_an_undefined_text_variable_is_refused_as_unresolved_variable_and_nothin
     result = tools["add_text"](str(sheet), [{"text": "${FOO}", "x": 25.4, "y": 25.4}])
     assert result["ok"] is False and result["code"] == "write_not_verified" and result["check"] == "erc_unchanged", result
     assert result["hint"].startswith("unresolved_variable"), result
+    assert _bytes(sheet) == before
+
+
+def _plant_unresolved(sheet: Path, tools) -> None:
+    """A text already holding ${BAR}: written through add_text as BAR, then its string set via the write layer."""
+    uuid = tools["add_text"](str(sheet), [{"text": "BAR", "x": 25.4, "y": 38.1}])["added"][0]["uuid"]
+    root = write_layer.load(sheet)
+    node = next(c for c in root.children if not c.is_atom and c.name == "text" and sheet_editing._uuid(c) == uuid)
+    write_layer.set_string(node, 0, "${BAR}")
+    write_layer.save(root, sheet)
+
+
+def test_a_second_undefined_variable_is_named_even_when_one_was_there_before(sheet, tools):
+    _plant_unresolved(sheet, tools)
+    before = _bytes(sheet)
+    result = tools["add_text"](str(sheet), [{"text": "${FOO}", "x": 25.4, "y": 25.4}])
+    assert result["ok"] is False and result["hint"].startswith("unresolved_variable"), result
     assert _bytes(sheet) == before
 
 

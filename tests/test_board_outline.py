@@ -1317,6 +1317,8 @@ def test_reload_self_check_compares_the_written_nodes_not_only_their_summary(
 
 # --- review round (ticket 31): the whole file, exact text, numbers as written -------------------
 
+_NOT_INTENDED = "CRITICAL: the reloaded revision is not the intended write"
+
 
 def _move_c1(root):
     shift_xy(next(f for f in top_nodes(root, "footprint") if footprint_reference(f) == "C1"), "at", dx=5.0)

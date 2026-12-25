@@ -1,5 +1,0 @@
-tests/test_write_layer_read_only.py
-tests/test_verify_board_zone_layers.py
-tests/test_dru.py
-tests/test_unknown_arguments.py
-tests/test_placement_measurements.py

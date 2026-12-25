@@ -421,6 +421,27 @@ def test_slots_are_not_touched_on_a_board_whose_outline_is_not_understood(tmp_pa
 # --------------------------------------------------------------------------- removal
 
 
+def test_a_slot_and_a_keepout_are_removed_by_id_and_name_and_a_name_can_be_reused(tmp_path):
+    first = apply(build(tmp_path), tmp_path, keepouts=[MAINS], slots=[SLOT, SQUARE])
+    assert first["status"] == "built"
+    rev1 = Path(first["output_pcb"])
+    listing = isolation.propose_keepouts_and_slots(rev1)
+    ids = {s["box"][0]: s["id"] for s in listing["existing_slots"]["items"]}
+    second = isolation.propose_keepouts_and_slots(
+        rev1, remove_slots=[ids[139.25]], remove_keepouts=["MAINS"], keepouts=[{**MAINS, "layers": ["B.Cu"]}], output_dir=tmp_path / "out2"
+    )
+    assert second["status"] == "proposed", second
+    assert second["slots_after"] == 1 and second["keepouts_after"] == 1
+    done = isolation.confirm_keepouts_and_slots(rev1, second["revision_token"])
+    assert done["status"] == "built", done
+    root = write_layer.load(Path(done["output_pcb"]))
+    outline = edge_loops.classify(root)
+    assert [s.box for s in outline.slots] == [(168.5, 100.0, 169.5, 110.0)]
+    (zone,) = [z for z in top_nodes(root, "zone") if z.find("keepout") is not None]
+    assert [str(v) for v in zone.find("layers").values] == ["B.Cu"]
+    assert not any(n.find("uuid") is not None and str(n.find("uuid").values[0]) == ids[139.25] for n in root.children if not n.is_atom)
+
+
 def test_removing_a_name_that_two_keepouts_share_is_refused(tmp_path):
     twin = isolation._keepout_node(isolation._norm_keepout(MAINS, ["F.Cu", "B.Cu"])[0])
     other = isolation._keepout_node({**isolation._norm_keepout(MAINS, ["F.Cu", "B.Cu"])[0], "uuid": str(uuid.uuid4())})

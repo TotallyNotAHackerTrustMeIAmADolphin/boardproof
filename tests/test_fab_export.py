@@ -352,6 +352,18 @@ async def test_a_boolean_rotation_is_refused_through_the_mcp_surface(tmp_path, a
     assert not out.exists()
 
 
+@pytest.mark.asyncio
+async def test_an_integer_rotation_is_accepted_through_the_mcp_surface(tmp_path):
+    server = MCPServer("test")
+    mf.build(server)
+    pcb = _project(tmp_path)
+    async with Client(server, mode="auto") as client:
+        result = await client.call_tool("export_manufacturing_package", {
+            "pcb_path": str(pcb), "output_dir": str(tmp_path / "out"), "rotation_corrections": {"LED_*": 90}})
+    assert not result.is_error, result
+    assert float(_rows(str(tmp_path / "out" / "cpl_jlcpcb.csv"))["D1"]["Rotation"]) == 90
+
+
 def test_without_a_bom_the_cpl_report_says_schematic_dnp_is_unknown(tmp_path):
     pcb = _project(tmp_path)
     pcb.with_suffix(".kicad_sch").unlink()

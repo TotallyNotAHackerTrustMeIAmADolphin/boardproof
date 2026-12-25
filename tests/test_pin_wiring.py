@@ -195,6 +195,11 @@ def test_mutation_without_the_connectivity_guard_the_join_is_written(tmp_path, t
     assert where[("R1", "2")] == where[("R2", "2")]
 
 
+def _blocked(tmp_path, tools):
+    """R1.2 (50.8, 54.61) and R2.1 (50.8, 71.12 - 3.81 = 67.31) are aligned; R3's pin 1 at (50.8, 62.23) sits between them."""
+    return _project(tmp_path, tools, [_r("R1", 50.8, 50.8), _r("R3", 50.8, 66.04, 0), _r("R2", 50.8, 71.12)])
+
+
 def test_a_pin_in_the_way_is_named_and_the_call_is_refused(tmp_path, tools):
     sch = _project(tmp_path, tools, [_r("R1", 50.8, 50.8), _r("R2", 50.8, 87.63), _r("R3", 50.8, 69.85)])
     # R1.2 at (50.8, 54.61) to R2.1 at (50.8, 83.82): R3 stands between with pins at 66.04 and 73.66 on the same line
@@ -529,6 +534,21 @@ def test_the_default_snap_keeps_a_wire_end_on_an_off_grid_label_junction_or_wire
     assert result["snapped"] and all(s["point"] == "p2" for s in result["snapped"]), result["snapped"]
     again = tools["add_labels"](str(sch), [{"kind": "label", "x": 110.3, "y": 60.1, "text": "J"}])
     assert again["snapped"] == [] and again["landed_on_pin"] == [], again
+
+
+def test_connector_points_include_sheet_pins_and_every_other_kind_of_connector(tmp_path, tools):
+    sch = _project(tmp_path, tools, [_r("R9", 60.0, 120.0)])
+    assert tools["create_sheets"](str(sch), [{"file": "sub.kicad_sch"}])["status"] == "ok"
+    made = tools["add_sheet_symbols"](str(sch), [{"file": "sub.kicad_sch", "x": 152.4, "y": 50.8, "pins": [{"name": "IN", "direction": "input"}]}])
+    assert made["status"] == "ok", made
+    assert tools["add_labels"](str(sch), [{"kind": "no_connect", "x": 20.3, "y": 20.3, "snap": False}])["status"] == "ok"
+    root = write_layer.load(sch)
+    sheet_pin = next(sheet_editing._at(p)[:2] for s in sheet_editing._kids(root, "sheet") for p in sheet_editing._kids(s, "pin"))
+    points = pin_wiring.connector_points(root)
+    assert sheet_pin in [tuple(p) for p in points] and (20.3, 20.3) in points and (60.0, 116.19) in points
+    near = (sheet_pin[0] + 0.004, sheet_pin[1] - 0.004)
+    assert pin_wiring.land(near, points, 1.27, True) == (sheet_pin, "pin")
+    assert pin_wiring.land(near, points, 1.27, False) == (near, "unchanged")
 
 
 def _u_pair(tmp_path, tools):

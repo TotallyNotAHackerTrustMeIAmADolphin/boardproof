@@ -81,6 +81,20 @@ def _files(proj: Path) -> dict[str, Path]:
     return {"root": proj / "demo.kicad_sch", "sensors": proj / "sensors.kicad_sch", "deep": proj / "sub" / "deep.kicad_sch"}
 
 
+def test_the_erc_scope_is_the_project_with_root_sch_and_sheet_alone_without_a_project(proj, tmp_path):
+    """Issue 393: a sheet checked alone does not present its ERC count as the project's."""
+    with_root = _set(_files(proj)["deep"], [{"size": "A3"}], root_sch=str(_files(proj)["root"]), dry_run=True)
+    assert with_root["ok"] is True and with_root["erc"]["scope"] == "project", with_root
+    alone = tmp_path / "alone"
+    alone.mkdir()
+    shutil.copy(_files(proj)["sensors"], alone / "sensors.kicad_sch")
+    result = _set(alone / "sensors.kicad_sch", [{"size": "A3"}], dry_run=True)
+    assert result["ok"] is True and result["standalone_sheet"] is True, result
+    assert result["erc"]["scope"] == "sheet_alone" and "root_sch" in result["erc"]["note"]
+    found = _set(_files(proj)["deep"], [{"size": "A3"}], dry_run=True)  # discovery finds the one project
+    assert found["ok"] is True and found["erc"]["scope"] == "project", found
+
+
 def _snapshot(proj: Path) -> dict:
     return {str(p.relative_to(proj)): p.read_bytes() for p in proj.rglob("*") if p.is_file()}
 
@@ -141,6 +155,24 @@ def _blank(tmp_path: Path, name: str) -> Path:
 
 
 # --------------------------------------------------------------------------- measured paper facts (kicad-cli 10.0.7)
+
+
+@pytest.mark.parametrize("size, portrait, page", [
+    ("A5", False, (210.0, 148.0)), ("A4", False, (297.0, 210.0)), ("A3", False, (420.0, 297.0)), ("A2", False, (594.0, 420.0)),
+    ("A1", False, (841.0, 594.0)), ("A0", False, (1189.0, 841.0)), ("A", False, (279.4, 215.9)), ("B", False, (431.8, 279.4)),
+    ("C", False, (558.8, 431.8)), ("D", False, (863.6, 558.8)), ("E", False, (1117.6, 863.6)), ("USLetter", False, (279.4, 215.9)),
+    ("USLegal", False, (355.6, 215.9)), ("USLedger", False, (431.8, 279.4)), ("A4", True, (210.0, 297.0)), ("USLegal", True, (215.9, 355.6)),
+])
+def test_every_named_size_has_the_page_kicad_draws_and_the_token_kicad_writes(proj, tmp_path, size, portrait, page):
+    """Measured: the SVG export has these page sizes (to a mil), and the token is (paper "NAME") or (paper "NAME" portrait)."""
+    sch = _files(proj)["root"]
+    result = _set(sch, [{"size": size, "portrait": portrait}])
+    assert result["ok"] is True and result["written"] is not (size == "A4" and not portrait), result     # the sheet is A4 already
+    assert _raw_paper(sch) == (f'(paper "{size}" portrait)' if portrait else f'(paper "{size}")')
+    got = _svg_page(sch, tmp_path)
+    assert got == pytest.approx(page, abs=0.05)
+    assert result["sheets"][0]["page_mm_to"] == pytest.approx(list(page))
+    assert _upgrade_ok(sch, tmp_path)
 
 
 def test_a_user_size_is_width_then_height_and_kicad_rounds_it_to_a_mil(proj, tmp_path):
@@ -222,6 +254,24 @@ def test_the_demo_sheets_of_kicad_use_exactly_these_forms():
 # --------------------------------------------------------------------------- the tool
 
 
+def test_one_call_changes_the_paper_of_several_sheets_and_nothing_else(proj, tmp_path):
+    files = _files(proj)
+    before_nets = _nets(proj)
+    others = {k: {c for c in map(lambda n: write_layer.serialise(n, compact=True), write_layer.load(f).children) if not c.startswith("(paper")} for k, f in files.items()}
+    assert [_raw_paper(f) for f in files.values()] == ['(paper "A4")'] * 3
+    result = _set(files["root"], [{"size": "A3"}, {"sheet": "sensors.kicad_sch", "size": "A4", "portrait": True}, {"sheet": "sub/deep.kicad_sch", "size": "User", "width": 150, "height": 100}])
+    assert result["ok"] is True and result["written"] is True and result["count"] == 3, result
+    assert [s["sheet"] for s in result["sheets"]] == ["demo.kicad_sch", "sensors.kicad_sch", "sub/deep.kicad_sch"]
+    assert [s["paper_from"] for s in result["sheets"]] == ['(paper "A4")'] * 3
+    assert [s["paper_to"] for s in result["sheets"]] == ['(paper "A3")', '(paper "A4" portrait)', '(paper "User" 150 100)']
+    assert [_raw_paper(f) for f in files.values()] == ['(paper "A3")', '(paper "A4" portrait)', '(paper "User" 150 100)']
+    for k, f in files.items():
+        assert {c for c in map(lambda n: write_layer.serialise(n, compact=True), write_layer.load(f).children) if not c.startswith("(paper")} == others[k]
+        assert _upgrade_ok(f, tmp_path)
+    assert _nets(proj) == before_nets and result["connectivity"] == {"nets_before": len(before_nets), "nets_after": len(before_nets), "changed": False}
+    assert _svg_page(files["root"], tmp_path) == pytest.approx((420.0, 297.0), abs=0.05)
+
+
 def test_the_paper_node_keeps_its_place_among_the_sheets_children(proj):
     sch = _files(proj)["root"]
     order = [c.name for c in write_layer.load(sch).children if not c.is_atom]
@@ -297,11 +347,44 @@ def wide(proj) -> Path:
     return sch
 
 
+def test_a_sheet_that_does_not_fit_is_reported_with_the_objects_outside_and_a_warning(wide):
+    before = wide.read_bytes()
+    result = _set(wide, [{"size": "A5"}], dry_run=True)
+    assert result["ok"] is True and result["written"] is False, result
+    fit = result["sheets"][0]["fit"]
+    assert fit["outside_page"]["count"] == 3 and fit["outside_page"]["by_kind"] == {"junction": 1, "text": 1, "wire": 1}, fit
+    kinds = {e["kind"]: e for e in fit["outside_page"]["listed"]}
+    assert kinds["wire"]["x1"] == 215.9 and kinds["wire"]["x2"] == 289.56 and kinds["wire"]["y1"] == 100.33
+    assert kinds["text"]["label"] == "far note" and (kinds["text"]["x1"], kinds["text"]["y1"]) == (250.19, 120.65)
+    assert kinds["junction"]["x1"] == 228.6 and kinds["wire"]["uuid"] and kinds["wire"]["measured"] == "points"
+    assert fit["extents"]["x2"] == 289.56 and fit["extents"]["x1"] < 60 and fit["outside_old_page_count"] == 0
+    assert [w["code"] for w in result["warnings"]] == ["outside_page"] and result["warnings"][0]["count"] == 3 and result["warnings"][0]["sheet"] == "demo.kicad_sch"
+    assert result["not_measured"] and any("text" in n for n in result["not_measured"])
+    assert wide.read_bytes() == before
+
+
+def test_the_same_objects_fit_a_bigger_paper_and_the_edge_counts_as_inside(wide, proj):
+    for size in ("A4", "A3"):
+        result = _set(wide, [{"size": size}], dry_run=True)
+        assert result["sheets"][0]["fit"]["outside_page"]["count"] == 0 and result["warnings"] == [], size
+    edge = _set(wide, [{"size": "User", "width": 289.56, "height": 150}], dry_run=True)       # the wire ends exactly on the edge
+    assert edge["sheets"][0]["fit"]["outside_page"]["count"] == 0
+    short = _set(wide, [{"size": "User", "width": 289.5, "height": 150}], dry_run=True)
+    assert short["sheets"][0]["fit"]["outside_page"]["count"] == 1
+    low = _set(wide, [{"size": "User", "width": 297, "height": 120.6}], dry_run=True)
+    assert low["sheets"][0]["fit"]["outside_page"]["by_kind"] == {"text": 1}
+
+
 def test_a_page_too_short_reports_the_objects_below_it_not_only_right_of_it(proj):
     result = _set(_files(proj)["root"], [{"size": "User", "width": 297, "height": 45}], dry_run=True)
     fit = result["sheets"][0]["fit"]
     assert {e["kind"] for e in fit["outside_page"]["listed"]} == {"symbol"} or fit["outside_page"]["count"] >= 2      # the resistors reach y 54.61
     assert fit["outside_page"]["count"] >= 2
+
+
+def test_portrait_is_what_changes_the_fit(wide):
+    assert _set(wide, [{"size": "A4", "portrait": False}], dry_run=True)["sheets"][0]["fit"]["outside_page"]["count"] == 0
+    assert _set(wide, [{"size": "A4", "portrait": True}], dry_run=True)["sheets"][0]["fit"]["outside_page"]["count"] == 3
 
 
 def test_the_outside_list_is_capped_at_50_with_the_total_count(proj):
@@ -311,6 +394,19 @@ def test_the_outside_list_is_capped_at_50_with_the_total_count(proj):
     fit = _set(sch, [{"size": "A5"}], dry_run=True)["sheets"][0]["fit"]
     assert fit["outside_page"]["count"] == sum(1 for p in points if p[0] > 210) and fit["outside_page"]["count"] > 50
     assert len(fit["outside_page"]["listed"]) == 50 and fit["outside_page"]["truncated"] is True
+
+
+def test_the_report_names_what_was_already_outside_the_old_page(wide):
+    assert _set(wide, [{"size": "A5"}])["written"] is True          # written although objects are outside: a warning, not a refusal
+    result = _set(wide, [{"size": "A5"}, ], dry_run=True)
+    assert result["sheets"][0]["action"] == "unchanged"
+    assert result["sheets"][0]["fit"]["outside_old_page_count"] == 3 == result["sheets"][0]["fit"]["outside_page"]["count"]
+
+
+def test_an_object_outside_the_new_page_does_not_stop_the_write(wide):
+    result = _set(wide, [{"size": "A5"}])
+    assert result["ok"] is True and result["written"] is True and result["warnings"][0]["code"] == "outside_page", result
+    assert _raw_paper(wide) == '(paper "A5")'
 
 
 def test_an_object_that_cannot_be_measured_refuses_the_call(proj, monkeypatch):
@@ -527,6 +623,22 @@ def test_the_erc_check_fires_when_the_violation_counts_differ(proj, monkeypatch)
     result = _set(_files(proj)["root"], [{"size": "A3"}])
     assert result["ok"] is False and result["code"] == "write_not_verified" and result["check"] == "erc_unchanged", result
     assert _snapshot(proj) == before
+
+
+def test_a_failed_second_write_leaves_the_first_sheet_with_its_old_paper(proj, monkeypatch):
+    files = _files(proj)
+    real = write_layer.save
+
+    def failing(root, path, **kw):
+        if Path(path).resolve() == files["sensors"].resolve() and kw.get("verify") is not None:
+            raise write_layer.WriteLayerError("parse_check_failed", "forced for the test")
+        return real(root, path, **kw)
+
+    monkeypatch.setattr(write_layer, "save", failing)
+    result = _set(files["root"], [{"size": "A3"}, {"sheet": "sensors.kicad_sch", "size": "A2"}])
+    monkeypatch.undo()
+    assert result["ok"] is False, result
+    assert _raw_paper(files["root"]) == '(paper "A4")' and _raw_paper(files["sensors"]) == '(paper "A4")'
 
 
 def test_a_failed_reload_after_the_writes_restores_every_sheet(proj, monkeypatch):

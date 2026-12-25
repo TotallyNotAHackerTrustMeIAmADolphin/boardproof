@@ -15,6 +15,7 @@ files are written only through the tools under test (CLAUDE.md hard rule 1).
 from __future__ import annotations
 
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -128,6 +129,27 @@ def _netlist(root: Path) -> tuple[int, int]:
     return comps, nets
 
 
+def _census(project: Path, root: str) -> dict:
+    """Raw-token counts over every sheet of ``project`` (top-level classes, ``Description``
+    fields at any depth, each sheet's version) and the root's kicad-cli netlist counts."""
+    counts: Counter = Counter()
+    versions = []
+    for sheet in sorted(project.glob("*.kicad_sch")):
+        tree = wl.load(sheet)
+        versions.append(str(tree.find("version").children[0].value))
+        counts.update(c.name for c in tree.children if not c.is_atom)
+        stack = list(tree.children)
+        while stack:
+            node = stack.pop()
+            if node.is_atom:
+                continue
+            if node.name == "property" and str(node.children[0].value) == "Description":
+                counts["Description"] += 1
+            stack.extend(node.children)
+    counts["components"], counts["nets"] = _netlist(project / root)
+    return {**counts, "version": tuple(versions)}
+
+
 def _on_board_tokens(sheet, kind: str) -> list:
     """The ``(on_board ...)`` nodes at any depth of the sheet's top-level ``kind`` nodes (``symbol`` or ``sheet``)."""
     found, stack = [], [c for c in sheet.children if not c.is_atom and c.name == kind]
@@ -166,6 +188,21 @@ def _placed_references(project: Path) -> set[str]:
     return {ref for ref in found if not ref.startswith("#")}
 
 
+def _top_level_nodes(project: Path) -> Counter:
+    """Every top-level node of every sheet as compact text, except ``lib_symbols`` (whose
+    children are counted one by one) and ``paper`` (``auto_size_paper`` may enlarge it)."""
+    nodes: Counter = Counter()
+    for sheet in sorted(project.glob("*.kicad_sch")):
+        for child in wl.load(sheet).children:
+            if child.is_atom or child.name == "paper":
+                continue
+            if child.name == "lib_symbols":
+                nodes.update(f"{sheet.name} lib " + wl.serialise(s, compact=True) for s in child.children if not s.is_atom)
+            else:
+                nodes[f"{sheet.name} " + wl.serialise(child, compact=True)] += 1
+    return nodes
+
+
 def _reference_nodes(node, out: list) -> list:
     """Every ``(reference R)`` and ``(property "Reference" R)`` inside ``node``."""
     for child in node.children:
@@ -175,6 +212,28 @@ def _reference_nodes(node, out: list) -> list:
             out.append(child)
         _reference_nodes(child, out)
     return out
+
+
+def _duplicate_power_reference(tools: dict, sheet: Path) -> None:
+    """Give ``fix_annotation`` something to repair: two ``power:GND`` symbols added through
+    ``add_labels``, the second given the first's reference through the write layer."""
+    assert tools["add_labels"](str(sheet), [
+        {"kind": "power", "text": "power:GND", "x": 12.7, "y": 12.7},
+        {"kind": "power", "text": "power:GND", "x": 25.4, "y": 12.7},
+    ])["status"] == "ok"
+    root = wl.load(sheet)
+    first, second = [
+        c for c in root.children
+        if not c.is_atom and c.name == "symbol" and c.find("lib_id") is not None
+        and str(c.find("lib_id").children[0].value) == "power:GND"
+    ][-2:]
+    def value_at(node) -> int:  # (property "Reference" R ...) or (reference R)
+        return 1 if node.name == "property" else 0
+
+    reference = str(next(n.children[value_at(n)].value for n in _reference_nodes(first, [])))
+    for node in _reference_nodes(second, []):
+        wl.set_string(node, value_at(node), reference)
+    wl.save(root, sheet)
 
 
 def _call(tool: str, tools: dict, sheet: Path, demo: str) -> dict:
@@ -198,6 +257,49 @@ def test_parts_off_the_board_are_put_back_before_they_are_counted(demo: str, kin
     _set_on_board(project, "yes")
 
     assert _netlist(root)[0] == len(_placed_references(project)) == placed
+
+
+def _embeds(sheet: Path, lib_id: str) -> bool:
+    return any(str(s.children[0].value) == lib_id for s in wl.load(sheet).find("lib_symbols").children if not s.is_atom)
+
+
+@pytest.mark.filterwarnings("ignore:Label 'T38'")
+@pytest.mark.parametrize("demo", sorted(DEMOS))
+@pytest.mark.parametrize("tool", sorted(ADDED))
+def test_writing_tool_keeps_every_count_but_its_own_addition(tool: str, demo: str, sch_tools: dict, kicad_demo) -> None:
+    project = kicad_demo(demo)
+    root = DEMOS[demo]["root"]
+    _set_on_board(project, "yes")  # changes nothing in today's demos; keeps the count below exact for a later one
+    before = _census(project, root)
+    assert before["components"] == len(_placed_references(project)) > 0 and before["nets"] > 0
+    for name in DEMOS[demo]["carries"]:
+        assert before.get(name, 0) > 0, f"the demo no longer carries {name}: this test would prove nothing about it"
+    if tool == "fix_annotation":  # the demos are annotated: give it one reference to repair
+        _duplicate_power_reference(sch_tools, project / root)
+        before = _census(project, root)
+    added = dict(ADDED[tool])
+    if tool == "add_symbols" and _embeds(project / root, HARMLESS[tool][0]["lib_id"]):
+        added["Description"] -= 1
+    before_nodes = _top_level_nodes(project)
+
+    result = _call(tool, sch_tools, project / root, demo)
+
+    assert result["status"] == "ok", result  # also interf_u: its project-library GND holds #PWR01, the run keeps clear of it (issue 184)
+    after = _census(project, root)
+    for name in ("components", "nets", "Description", *CONTENT, "wire", "junction", "label", "symbol"):
+        assert after.get(name, 0) == before.get(name, 0) + added.get(name, 0), name
+    assert after["version"] == before["version"]
+    lost = before_nodes - _top_level_nodes(project)
+    if tool == "assign_footprints":  # the one symbol whose Footprint it set
+        assert len(lost) == 1 and " (symbol " in next(iter(lost)), [text[:160] for text in lost]
+    elif tool == "fix_annotation":  # the two power symbols it was given: their references and
+        # references: interf_u loses one text (its first GND already has the right project name, issue 183), and
+        # complex_hierarchy two (fix_annotation renumbers both duplicates, whatever the project name)
+        assert result["changed"] is True
+        assert sum(lost.values()) == {"complex_hierarchy": 2, "interf_u": 1}[demo], [text[:160] for text in lost]
+        assert all(' (symbol (lib_id "power:GND")' in text for text in lost), [text[:160] for text in lost]
+    else:
+        assert not lost, [text[:160] for text in lost]
 
 
 # --------------------------------------------------------------------------- self-check

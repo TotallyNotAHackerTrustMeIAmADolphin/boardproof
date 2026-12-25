@@ -1,8 +1,0 @@
-tests/test_verify_board_netlist_guard.py
-tests/test_pad_copper_readers.py
-tests/test_zone_refill_teardrops.py
-tests/test_courtyard_pad_forms.py
-tests/test_pack_board_clearance.py
-tests/test_derive_symbols.py
-tests/test_write_guard.py
-tests/test_dsn_class_class.py

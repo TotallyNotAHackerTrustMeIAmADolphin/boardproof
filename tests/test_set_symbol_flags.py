@@ -15,13 +15,19 @@ import pytest
 from mcp.server.mcpserver import MCPServer
 
 from boardproof import kicad_cli, kicad_lock, sheet_editing, sheet_flags, write_layer
+from tests import _kicad_faults as faults
 from boardproof.sheet_authoring import SheetAuthoringError
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests.test_set_properties import (
     LM324,
+    _all_bytes,
     _bytes,
+    _erc,
+    _nets,
+    _reused_sheet,
     _root,
+    _split_part,
     _symbol,
     _units,
 )
@@ -97,6 +103,23 @@ def _set(tools, sch, items, **kw):
 
 
 # --------------------------------------------------------------------------- the acceptance case
+
+
+def test_in_bom_and_dnp_on_two_symbols_in_one_call(sheet, tools, tmp_path):
+    nets, erc, before_lines = _nets(sheet), _erc(sheet, tmp_path), _lines(sheet)
+    assert _netlist(sheet, tmp_path)["R1"] == [] and _netlist(sheet, tmp_path)["R2"] == []
+    result = _set(tools, sheet, [{"reference": "R1", "in_bom": False}, {"reference": "R2", "dnp": True, "in_bom": False}])
+    assert result["ok"] is True and result["written"] is True and result["count"] == 2, result
+    assert result["updated"][0]["flags"] == {"in_bom": {"previous": True, "value": False, "action": "changed"}}
+    assert result["updated"][1]["flags"]["dnp"] == {"previous": False, "value": True, "action": "changed"}
+    assert _flags(sheet, "R1")[0] == {"in_bom": "(in_bom no)", "dnp": "(dnp no)", "on_board": "(on_board yes)"}
+    assert _flags(sheet, "R2")[0] == {"in_bom": "(in_bom no)", "dnp": "(dnp yes)", "on_board": "(on_board yes)"}
+    assert _flags(sheet, "C1")[0] == {"in_bom": "(in_bom yes)", "dnp": "(dnp no)", "on_board": "(on_board yes)"}
+    # kicad-cli: the netlist shows the flags, and nothing else changed
+    assert _netlist(sheet, tmp_path) == {"R1": ["exclude_from_bom"], "R2": ["dnp", "exclude_from_bom"], "C1": []}
+    assert result["connectivity"]["changed"] is False and _nets(sheet) == nets and _erc(sheet, tmp_path) == erc
+    changed = [(a, b) for a, b in zip(before_lines, _lines(sheet), strict=True) if a != b]
+    assert len(changed) == 3 and all("in_bom" in a or "dnp" in a for a, _b in changed), changed  # R1 in_bom, R2 in_bom and dnp
 
 
 def test_selection_by_uuid_and_a_second_call_reports_the_previous_values(sheet, tools):
@@ -300,6 +323,42 @@ def test_a_reference_shared_by_two_separate_symbols_is_ambiguous(two_units, tool
 # --------------------------------------------------------------------------- the tree (checklist 2, 13)
 
 
+def test_a_part_with_units_on_two_sheets_is_refused_from_either_side(tmp_path, tools):
+    root, child = _split_part(tmp_path, tools)
+    for target, kw in ((child, {"root_sch": str(root)}), (root, {}), (child, {})):
+        before = _all_bytes(root.parent)
+        result = _set(tools, target, [{"reference": "U1", "dnp": True}], **kw)
+        assert result["ok"] is False and result["code"] == "part_spans_sheets", (target.name, result)
+        assert _all_bytes(root.parent) == before
+
+
+def test_a_sheet_used_twice_cannot_hide_the_other_unit_of_its_second_use(tmp_path, tools):
+    root, child = _reused_sheet(tmp_path, tools)
+    before = _all_bytes(root.parent)
+    result = _set(tools, child, [{"reference": "U1", "dnp": True}], root_sch=str(root))
+    assert result["ok"] is False and result["code"] == "part_spans_sheets", result
+    assert _all_bytes(root.parent) == before
+
+
+def test_a_child_in_a_subfolder_finds_its_root_with_and_without_root_sch_and_the_netlist_follows(tmp_path, tools):
+    made = project_toolset._project_create(str(tmp_path / "deep"), "deep")
+    root = Path(made["schematic_path"])
+    (root.parent / "sub").mkdir()
+    assert tools["create_sheets"](str(root), [{"file": "sub/child.kicad_sch"}])["status"] == "ok"
+    child = root.parent / "sub" / "child.kicad_sch"
+    assert tools["add_symbols"](str(child), [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R7", "value": "1k"}])["status"] == "ok"
+    assert tools["add_sheet_symbols"](str(root), [{"file": "sub/child.kicad_sch", "name": "Child", "x": 152.4, "y": 50.8,
+                                                   "pins": [{"name": "A", "direction": "input"}]}])["status"] == "ok"
+    for kw in ({}, {"root_sch": str(root)}):
+        assert _set(tools, child, [{"reference": "R7", "dnp": True}], **kw)["ok"] is True
+        assert _set(tools, child, [{"reference": "R7", "dnp": False}], **kw)["ok"] is True
+    assert _set(tools, child, [{"reference": "R7", "dnp": True}], root_sch=str(root))["written"] is True
+    # the netlist reference of a child sheet's symbol is the instance reference; it carries the flag
+    out = kicad_cli.export_netlist(root, tmp_path / "deep.net")
+    comps = {c["ref"]: c["properties"] for c in sheet_editing._components_of(write_layer.load(out))}
+    assert comps["R7"] == ["dnp"], comps
+
+
 def test_a_sheet_no_project_holds_is_refused_unless_standalone(tmp_path, tools):
     lone = tmp_path / "lone" / "x.kicad_sch"
     lone.parent.mkdir()
@@ -313,6 +372,16 @@ def test_a_sheet_no_project_holds_is_refused_unless_standalone(tmp_path, tools):
     assert lone.read_bytes() == before
     ok = _set(tools, lone, [{"reference": "R1", "dnp": True}], standalone=True)
     assert ok["ok"] is True and ok["part_checked_standalone"] is True, ok
+
+
+def test_a_broken_child_sheet_file_refuses_and_never_falls_back_to_one_sheet(tmp_path, tools):
+    root, child = _split_part(tmp_path, tools)
+    assert tools["add_symbols"](str(root), [{"lib_id": "Device:R", "x": 50.8, "y": 120.0, "ref": "R5", "value": "1k"}])["status"] == "ok"
+    faults.rewrite_bytes(child, lambda data: data[:30])
+    before = _all_bytes(root.parent)
+    result = _set(tools, root, [{"reference": "R5", "dnp": True}])
+    assert result["ok"] is False, result
+    assert _all_bytes(root.parent) == before
 
 
 # --------------------------------------------------------------------------- hidden pins, lib_name (checklist 3, 4)

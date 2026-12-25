@@ -120,6 +120,23 @@ def test_a_dragged_wire_over_a_no_connect_marker_is_refused(sheet, tools):
     assert _bytes(sheet) == before
 
 
+def test_a_stub_over_a_sheet_pin_is_refused(sheet, tools):
+    """A sheet symbol whose left border is x 101.6 has a sheet pin between 46.99 and 49.53; the stub of C1 pin 1 runs over it."""
+    from boardproof import write_layer
+
+    assert tools["create_sheets"](str(sheet), [{"file": "sub.kicad_sch"}])["status"] == "ok"
+    placed = tools["add_sheet_symbols"](str(sheet), [{"file": "sub.kicad_sch", "name": "Sub", "x": 101.6, "y": 45.72, "width": 30.48, "height": 20.32,
+                                                     "pins": [{"name": "SIG", "direction": "passive"}]}])
+    assert placed["status"] == "ok", placed
+    node = next(c for c in write_layer.load(sheet).children if not c.is_atom and c.name == "sheet")
+    px, py, _a = sheet_editing._at(next(iter(node.find_children("pin"))))
+    assert abs(px - 101.6) < 1e-6 and 46.99 < py < 49.53, (px, py)
+    _wired_c1(sheet, tools)
+    before = _bytes(sheet)
+    _refused_at(_move(sheet, "C1", [0, 2.54], mode="stub"), [round(px, 2), round(py, 2)])
+    assert _bytes(sheet) == before
+
+
 def test_the_stub_excuse_is_narrow_a_pin_on_a_wire_that_shares_an_end_with_another_pins_stub_is_refused(sheet, tools):
     """C2 pin 1 (127, 46.99) has a wire W to (112.0, 46.99) and a stub going down 2.54. C1 (unwired) moves along x so its pin 1
     lands at (115.57, 46.99), on the body of W: W shares an end with C2's stub, which must not excuse C1's pin."""

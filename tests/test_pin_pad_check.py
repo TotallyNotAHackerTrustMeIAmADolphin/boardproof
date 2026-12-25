@@ -99,6 +99,27 @@ def test_unreadable_input_is_an_error(tmp_path):
     assert pin_pad_check.check(str(tmp_path / "none.kicad_sch"), str(FIXTURES / "simple_led.kicad_pcb"))["status"] == "error"
 
 
+def test_a_missing_sub_sheet_makes_the_result_incomplete(tmp_path):
+    from mcp.server.mcpserver import MCPServer
+
+    from boardproof.toolsets import schematic as schematic_toolset
+
+    for name in ("simple_led.kicad_sch", "simple_led.kicad_pcb", "simple_led.kicad_pro"):
+        shutil.copy(FIXTURES / name, tmp_path / name)
+    mcp = MCPServer("test")
+    schematic_toolset.build(mcp)
+    tools = {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+    sch = tmp_path / "simple_led.kicad_sch"
+    assert tools["create_sheets"](str(sch), [{"file": "child.kicad_sch"}])["status"] == "ok"
+    assert tools["add_sheet_symbols"](str(sch), [{"file": "child.kicad_sch", "name": "Child", "x": 152.4, "y": 38.1,
+                                                  "width": 25.4, "height": 25.4,
+                                                  "pins": [{"name": "SIG", "direction": "input", "side": "left"}]}])["status"] == "ok"
+    (tmp_path / "child.kicad_sch").unlink()
+    out = pin_pad_check.check(str(sch), str(tmp_path / "simple_led.kicad_pcb"))
+    assert out["status"] == "incomplete", {k: out[k] for k in ("sheets", "sheet_problems")}
+    assert out["sheet_problems"]
+
+
 def _copy_simple_led(tmp_path):
     for name in ("simple_led.kicad_sch", "simple_led.kicad_pcb", "simple_led.kicad_pro"):
         shutil.copy(FIXTURES / name, tmp_path / name)

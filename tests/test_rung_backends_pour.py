@@ -10,8 +10,9 @@ from pathlib import Path
 import pytest
 
 from boardproof import write_layer
-from boardproof import rung_backends
+from boardproof import rung_backends, rung_runner
 
+from test_rung_backends import KRT_BASELINE, needs_krt  # noqa: F401
 from tests._fixture_copy import copy_fixture
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -79,3 +80,23 @@ def test_a_keepout_never_counts_as_a_pour(tmp_path):
     write_layer.save_pcb(pcb, board)
     assert rung_backends.input_refusal(board) is None
     assert rung_backends.pour_zones(board) == []
+
+
+@needs_krt
+def test_real_router_and_real_gate_on_an_outline_only_pour_leave_no_violation(tmp_path):
+    """The measured evidence for the allowance: route the outline-only GND pour board with
+    KRT 0.22.0 and grade it with the real gate (which refills the zone): no shorts, no
+    clearance errors, nothing unconnected."""
+    from boardproof import verify_board
+
+    board = _zone_board(tmp_path, "real", strip_fill=True)
+    baseline = verify_board.snapshot_rules(board)
+    (tmp_path / "a").mkdir()
+    # issue 56 part B: the fill is stored after the router, as make_backend does (protocol 9)
+    outcome = rung_backends.with_stored_fill(rung_backends.krt_backend())(board, dict(KRT_BASELINE), 120.0, tmp_path / "a" / "router.log")
+    assert outcome["status"] == "ok", outcome
+    graded = verify_board.verify_board(
+        board, parity="not_applicable", parity_reason="fixture has no schematic", baseline=baseline)
+    assert graded["violations"] == []
+    assert graded["unconnected"] == []
+    assert graded["verdict"] == "PASS"

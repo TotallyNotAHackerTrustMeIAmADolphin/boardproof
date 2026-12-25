@@ -1,6 +1,0 @@
-tests/test_zone_outline_edit.py
-tests/test_shared_item_uuid.py
-tests/test_verify_board_rules_text.py
-tests/test_footprint_flip.py
-tests/test_freerouting_sandbox.py
-tests/test_gate_sentence.py

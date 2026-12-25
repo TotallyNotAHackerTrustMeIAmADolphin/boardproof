@@ -274,6 +274,41 @@ def _rendered_texts(sch: Path, out: Path) -> dict[str, tuple[list[str], float, f
     return found
 
 
+@pytest.mark.parametrize("lib_id", ["Device:R", "Device:LED"])
+def test_the_moved_texts_are_drawn_upright_on_every_turn_and_mirror(tmp_path, tools, lib_id):
+    made = project_toolset._project_create(str(tmp_path / "turn"), "demo")
+    sch = Path(made["schematic_path"])
+    specs = [{"lib_id": lib_id, "x": 30.0 + 30.0 * i, "y": 60.0, "ref": f"X{i}", "value": f"VAL{i}"} for i in range(len(_TURNS))]
+    assert tools["add_symbols"](str(sch), specs)["status"] == "ok"
+    for i, (_name, by, axis) in enumerate(_TURNS):
+        if by:
+            assert tools["rotate_items"](str(sch), [{"references": [f"X{i}"], "by": by}])["ok"]
+        if axis:
+            assert tools["mirror_items"](str(sch), [{"references": [f"X{i}"], "axis": axis}])["ok"]
+    result = tools["set_property_positions"](str(sch), arrange={}, detail=True)
+    assert result["ok"], result
+    drawn = _rendered_texts(sch, tmp_path / "svg")
+    orientation = {e["reference"]: e["orientation"] for e in result["updated"]}
+    for i, (name, _by, _axis) in enumerate(_TURNS):
+        sx, sy = 30.0 + 30.0 * i, 60.0
+        ref, val = drawn[f"X{i}"], drawn[f"VAL{i}"]
+        where = (lib_id, name)
+        assert ref[0] == [] and val[0] == [], (where, "not upright", ref[0], val[0])
+        if orientation[f"X{i}"] == "vertical":  # the drawn Reference ends left of the body, the Value starts right of it
+            assert ref[1] + ref[3] / 2 < sx - 1.0 and val[1] - val[3] / 2 > sx + 1.0, (where, ref, val)
+        else:  # the drawn Reference lies wholly above the body, the Value wholly below it
+            assert ref[2] + 0.635 < sy - 1.0 and val[2] - 0.635 > sy + 1.0, (where, ref, val)
+    # the overlap figure uses the drawn orientation: the estimated box centres sit where kicad-cli drew the texts
+    from boardproof import sheet_overlaps
+
+    for t in sheet_overlaps._read(write_layer.load(sch))[1]:
+        if t.kind == "property" and t.text in drawn:
+            box = t.box  # find_overlaps' own box, the drawn one (issue 223)
+            _rot, dx, dy, w = drawn[t.text]
+            slack = 0.3 + abs(w - (box[2] - box[0])) / 2  # the estimate is shorter than the stroke font: only the side is checked
+            assert abs((box[0] + box[2]) / 2 - dx) < slack and abs((box[1] + box[3]) / 2 - dy) < slack, (lib_id, t.text, box, drawn[t.text])
+
+
 def test_the_schematic_skill_names_the_arrange_mode_in_items_9_and_10():
     skill = Path(__file__).resolve().parents[1] / ".claude" / "skills" / "kicad-schematic" / "SKILL.md"
     lines = skill.read_text(encoding="utf-8").splitlines()

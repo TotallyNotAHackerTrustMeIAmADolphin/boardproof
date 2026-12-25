@@ -122,6 +122,20 @@ def test_a_foreign_runs_root_makes_the_batch_unofficial(board, tmp_path, monkeyp
     assert not any("runs root" in r for r in _reasons(_measure(board, tmp_path)))
 
 
+def test_a_batch_in_the_default_runs_root_is_official_and_any_other_root_is_not(board, tmp_path, monkeypatch):
+    """The repo-default root is the local, git-ignored ``runs/`` folder (the committed history file
+    carries the earlier protocols): a batch run into it is judged official on this point, a batch run
+    into any other root, a sibling or a path that only looks like it, is unofficial."""
+    default = tmp_path / "repo" / "runs"
+    monkeypatch.setattr(autonomy_run, "DEFAULT_RUNS_ROOT", default)
+    assert not any("runs root" in r for r in _reasons(_measure(board, tmp_path, runs_root=default)))
+    assert not any("runs root" in r for r in _reasons(
+        _measure(board, tmp_path, runs_root=tmp_path / "repo" / "x" / ".." / "runs")))
+    for other in (tmp_path / "repo" / "runs2", tmp_path / "repo" / ".scratch" / "pivot-ladder" / "runs",
+                  tmp_path / "elsewhere" / "runs"):
+        assert any("runs root" in r for r in _reasons(_measure(board, tmp_path, runs_root=other))), other
+
+
 def test_a_rung_without_a_pinned_fixture_is_unofficial(board, tmp_path):
     rungs = rung_runner.load_protocol()["rungs"]
     assert rungs["2"]["board_sha256"] == (  # protocol 5 (build ticket 67)

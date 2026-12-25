@@ -121,6 +121,20 @@ def test_a_segment_in_an_existing_edge_violation_is_never_widened(demo: Path, tm
     assert [(r["uuid"], r["reason"]) for r in found["kept"]] == [(U.format(1), "existing_drc_violation")]
 
 
+@pytest.mark.parametrize("room, target, step", [(0.1, 1.0, 0.05), (0.3, 2.0, 0.1)], ids=["reviewer_repro", "far"])
+def test_the_propose_steps_down_under_kicad_drc_near_the_edge(demo: Path, tmp_path: Path, room, target, step) -> None:
+    need = _edge_clearance(demo)
+    pcb, x = _edge_seg(demo, need + room)  # the reviewer's repro: copper 0.1 mm from the edge, widened towards 1.0 mm
+    found = _propose(pcb, tmp_path, target=target, step_mm=step, real_drc=True)
+    assert found["status"] == "proposed", found
+    width = found["widened"][0]["to_width_mm"]
+    assert 0.25 < width < target, found
+    done = tw.confirm_track_widening(pcb, found["revision_token"])
+    assert done["status"] == "widened", done
+    raw = _raw(Path(done["output_pcb"]), 1)
+    assert abs(raw["start"][0] - x) - raw["width"][0] / 2 >= need - 1e-9  # edge gap from the raw tokens
+
+
 def test_free_space_widens_to_the_target_and_the_revision_holds_it(demo: Path, tmp_path: Path) -> None:
     pcb = _board(demo, _seg(1, (1, 1), (5, 1)))
     before = _digest(pcb.parent)

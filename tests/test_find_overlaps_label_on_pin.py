@@ -6,7 +6,7 @@ import pytest
 
 from boardproof import sheet_overlaps
 from tests import _label_stub_fixture as fx
-from tests._label_stub_fixture import RES, TOP
+from tests._label_stub_fixture import BOTTOM, RES, TOP
 
 tools = fx.tools
 _need_kicad_cli = fx._need_kicad_cli
@@ -89,6 +89,44 @@ def test_the_pin_of_a_turned_and_mirrored_transistor(tmp_path, tools, by, axis, 
     fx.on_pin(tools, sch, ("BASE", base))
     assert "/BASE" in fx.netlist(sch), "the hand arithmetic of this test misses the pin"
     assert [h["pin"] for h in fx.found(tools, sch)] == [list(base)]
+
+
+def test_a_sheet_pin_counts_and_check_project_carries_the_counts_only(tmp_path, tools):
+    sch = fx.new_sheet(tmp_path)
+    child = sch.parent / "child.kicad_sch"
+    assert tools["create_sheets"](str(sch), [{"file": "child.kicad_sch"}])["status"] == "ok"
+    fx.add(tools, child, RES)
+    fx.on_pin(tools, child, ("IO", TOP, "hier"), ("OTHER", BOTTOM))
+    assert tools["add_sheet_symbols"](str(sch), [{"file": "child.kicad_sch", "name": "Child", "x": 101.6, "y": 50.8, "width": 25.4, "height": 25.4,
+                                                  "pins": [{"name": "IO", "direction": "input"}]}])["status"] == "ok"
+    pin = write_pin(sch)
+    fx.on_pin(tools, sch, ("SIG", pin))
+    hits = fx.found(tools, sch)
+    assert sorted((h["sheet"], h["items"][1]["kind"]) for h in hits) == [("child.kicad_sch", "symbol")] * 2 + [("demo.kicad_sch", "sheet")]
+    res = tools["check_project"](str(sch))
+    assert res["totals"]["label_on_pin"] == 3 and res["no_findings"] is False
+    assert {s["sheet"]: s["label_on_pin"] for s in res["sheets"]} == {
+        "demo.kicad_sch": {"severity": "warning", "count": 1}, "child.kicad_sch": {"severity": "warning", "count": 2}}
+
+
+def write_pin(sch) -> tuple[float, float]:
+    from boardproof import write_layer
+
+    at = write_layer.load(sch).find_children("sheet")[0].find_children("pin")[0].find_children("at")[0]
+    return at.get_float(0), at.get_float(1)
+
+
+@pytest.mark.parametrize("length", [0.0, 2.54])
+def test_the_count_alone_decides_no_findings_of_a_full_check_project(tmp_path, tools, length):
+    sch = fx.new_sheet(tmp_path)
+    fx.add(tools, sch, RES, {**RES, "ref": "R2", "x": 127.0})
+    for i, (x, y) in enumerate([TOP, (127.0, 46.99), BOTTOM, (127.0, 54.61)]):
+        end = (x, round(y + (length if y > 50 else -length), 2))
+        if length:
+            fx.wire(tools, sch, (x, y), end)
+        fx.on_pin(tools, sch, ("TOP" if i < 2 else "BOT", end))
+    res = tools["check_project"](str(sch))
+    assert res["no_findings"] is bool(length) and res["totals"]["label_on_pin"] == (0 if length else 4), res
 
 
 def test_the_kind_is_in_the_list_of_kinds():

@@ -200,6 +200,13 @@ def test_the_old_library_symbol_is_dropped_only_when_no_other_symbol_uses_it(she
     assert _named_nets(sheet)["/NETA"] == frozenset({("R1", "1"), ("R2", "1")})
 
 
+def test_a_standard_library_symbol_is_read_from_kicads_folder(sheet):
+    result = _replace(sheet, [{"reference": "R1", "lib_id": "Device:R_US"}])
+    assert result["ok"] is True and result["replaced"][0]["library_symbol"] == "added", result
+    assert "Device:R_US" in _lib_names(sheet)
+    assert _named_nets(sheet)["/NETA"] == frozenset({("R1", "1"), ("R2", "1")})
+
+
 def test_dry_run_writes_nothing_and_says_what_it_would_do(sheet):
     before = _bytes(sheet)
     result = _replace(sheet, [{"reference": "R1", "lib_id": "parts:J8"}], dry_run=True)
@@ -531,6 +538,7 @@ def test_two_symbols_replaced_in_one_call(sheet):
 # ---- _attached: one case per kind of thing that can sit on a pin point
 
 _OLD_PIN2 = (130.0, 103.81)  # R3 (Device:R) at (130, 100): pin 1 (130, 96.19), pin 2 (130, 103.81)
+_NEW_PIN3 = (135.08, 100.0)  # parts:Quad pin 3 at library (5.08, 0)
 
 
 def _place_r3(sheet):
@@ -543,6 +551,16 @@ def _no_connect(sheet, point):
     uid = write_layer.SExp.list("uuid", write_layer.string("0b1c2d3e-0000-4000-8000-000000000001"))
     root.children.append(write_layer.SExp.list("no_connect", at, uid))
     write_layer.save(root, sheet)
+
+
+def _sheet_pin_point(sheet):
+    tools = _tools()
+    assert tools["create_sheets"](str(sheet), [{"file": "child.kicad_sch"}])["status"] == "ok"
+    spec = {"file": "child.kicad_sch", "name": "Child", "x": 160.02, "y": 120.65, "height": 25.4, "pins": [{"name": "SIG", "direction": "input"}]}
+    assert tools["add_sheet_symbols"](str(sheet), [spec])["status"] == "ok"
+    sheet_node = next(c for c in _root(sheet).children if not c.is_atom and c.name == "sheet")
+    at = sheet_node.find_children("pin")[0].find_children("at")[0]
+    return (at.get_float(0), at.get_float(1))
 
 
 def _decorate(sheet, kind, point):
@@ -584,6 +602,23 @@ def test_an_unmapped_old_pin_with_another_symbols_pin_on_it_is_pin_unmapped(shee
     assert _tools()["add_symbols"](str(sheet), [{"lib_id": "Device:R", "x": 130, "y": 107.62, "ref": "R4", "value": "1k"}])["status"] == "ok"
     result = _replace(sheet, [{"reference": "R3", "lib_id": "parts:OnlyOne"}])
     assert result["code"] == "pin_unmapped" and "pin R4.1" in result["unmapped"][0]["attached"], result
+
+
+@pytest.mark.parametrize("kind", ["label", "junction", "wire_first_end", "wire_last_end", "no_connect", "other_pin", "sheet_pin"])
+def test_a_new_pin_landing_on_anything_is_new_pin_attached(sheet, kind):
+    _place_r3(sheet)
+    if kind == "sheet_pin":
+        point = _sheet_pin_point(sheet)
+        # move R3 so that its Quad pin 3 (library 5.08, 0) lies on the sheet pin
+        assert _tools()["move_symbols"](str(sheet), [{"references": ["R3"], "to": [point[0] - 5.08, point[1]]}], snap=False)["ok"] is True
+    else:
+        _decorate(sheet, kind, _NEW_PIN3)
+    before = _bytes(sheet)
+    result = _replace(sheet, [{"reference": "R3", "lib_id": "parts:Quad"}])
+    assert result["ok"] is False and result["code"] == "connectivity_changed", (kind, result)
+    landed = [c for c in result["connectivity"]["changes"]["items"] if c["type"] == "new_pin_attached"]
+    assert [c["pin"] for c in landed] == ["3"], (kind, result["connectivity"])
+    assert _bytes(sheet) == before
 
 
 @pytest.mark.parametrize("renamed", ['"Odd_A"', '"Odd_1"', '"Other_1_1"'])

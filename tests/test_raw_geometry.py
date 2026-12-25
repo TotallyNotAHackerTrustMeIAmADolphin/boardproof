@@ -15,7 +15,6 @@ from collections import Counter
 import pytest
 
 from boardproof import raw_geometry
-from tests._table import pick
 from tests import _kicad_oracle as oracle
 
 TOL_MM = 0.01
@@ -84,7 +83,7 @@ def _unique_by_reference(footprints):
     return {fp.reference: fp for fp in footprints if fp.reference and counts[fp.reference] == 1}
 
 
-@pytest.mark.parametrize("name", pick(sorted(oracle.POSITION_BOARDS), 2))
+@pytest.mark.parametrize("name", sorted(oracle.POSITION_BOARDS))
 def test_footprint_position_and_angle_match_the_kicad_cli_position_file(demo_board, name):
     board = demo_board(name)
     footprints = raw_geometry.read_footprints(board.root())
@@ -111,13 +110,34 @@ def test_footprint_position_and_angle_match_the_kicad_cli_position_file(demo_boa
     assert compared > 0
 
 
+@pytest.mark.parametrize("name", sorted(oracle.POSITION_BOARDS))
+def test_origins_match_pcbnew_and_the_drill_origin_position_file(demo_board, name):
+    board = demo_board(name)
+    origins = raw_geometry.read_origins(board.root())
+    kicad = board.pcbnew()
+    assert origins.aux_axis_mm == pytest.approx(tuple(map(oracle.nm_to_mm, kicad["aux_origin"])), abs=1e-6)
+    assert origins.grid_mm == pytest.approx(tuple(map(oracle.nm_to_mm, kicad["grid_origin"])), abs=1e-6)
+    # kicad-cli's drill-origin position file is the page position minus the aux origin (y up).
+    by_ref = _unique_by_reference(raw_geometry.read_footprints(board.root()))
+    ax, ay = origins.aux_axis_mm
+    misses = []
+    for row in board.positions(drill_origin=True):
+        fp = by_ref.get(row["Ref"])
+        if fp is None:
+            continue
+        expected = (fp.at_mm[0] - ax, -(fp.at_mm[1] - ay))
+        if math.dist(expected, (float(row["PosX"]), float(row["PosY"]))) > TOL_MM:
+            misses.append((row["Ref"], expected, row["PosX"], row["PosY"]))
+    assert not misses, misses[:10]
+
+
 def test_the_position_boards_cover_a_non_zero_aux_origin(demo_board):
     with_aux = [n for n in sorted(oracle.POSITION_BOARDS)
                 if raw_geometry.read_origins(demo_board(n).root()).aux_axis_mm != (0.0, 0.0)]
     assert {"pic_programmer", "vme-wren"} <= set(with_aux), with_aux
 
 
-@pytest.mark.parametrize("name", pick(sorted(oracle.POSITION_BOARDS), 1))
+@pytest.mark.parametrize("name", sorted(oracle.POSITION_BOARDS))
 def test_pad_positions_match_the_kicad_cli_ipc_d_356_export(demo_board, name):
     board = demo_board(name)
     ax, ay = raw_geometry.read_origins(board.root()).aux_axis_mm
@@ -140,7 +160,7 @@ def test_pad_positions_match_the_kicad_cli_ipc_d_356_export(demo_board, name):
 PAD_BOARDS = sorted({*oracle.POSITION_BOARDS, PADSTACK_BOARD})
 
 
-@pytest.mark.parametrize("name", pick(PAD_BOARDS, 2))
+@pytest.mark.parametrize("name", PAD_BOARDS)
 def test_pad_position_angle_and_size_match_pcbnew(demo_board, name):
     board = demo_board(name)
     kicad = {fp["uuid"]: fp for fp in board.pcbnew()["footprints"]}
@@ -170,6 +190,19 @@ def test_pad_position_angle_and_size_match_pcbnew(demo_board, name):
     assert not misses, f"{len(misses)} of {compared} pads differ from pcbnew: {misses[:5]}"
 
 
+def test_the_position_boards_cover_rotated_and_back_side_footprints(demo_board):
+    angles, back_pads, rotated_pads = set(), 0, 0
+    for name in sorted(oracle.POSITION_BOARDS):
+        for fp in raw_geometry.read_footprints(demo_board(name).root()):
+            angles.add(fp.angle_deg % 360)
+            if fp.side == "back":
+                back_pads += len(fp.pads)
+            if fp.angle_deg % 90:
+                rotated_pads += len(fp.pads)
+    assert {0, 90, 180, 270, 45, 135, 225, 315} <= angles, sorted(angles)
+    assert back_pads > 1000 and rotated_pads > 10, (back_pads, rotated_pads)
+
+
 ZONE_BOARDS = sorted({*oracle.POSITION_BOARDS, "cm5_minima", "royalblue54L_feather", PADSTACK_BOARD})
 
 
@@ -196,7 +229,7 @@ def _layers_agree(raw_layers, kicad_layers):
     return set(raw_layers) == set(kicad_layers)
 
 
-@pytest.mark.parametrize("name", pick(ZONE_BOARDS, 5))
+@pytest.mark.parametrize("name", ZONE_BOARDS)
 def test_zone_outlines_match_pcbnew(demo_board, name):
     board = demo_board(name)
     kicad = {z["uuid"]: z for z in board.pcbnew()["zones"]}
@@ -222,6 +255,12 @@ def test_zone_outlines_match_pcbnew(demo_board, name):
         if problems:
             misses.append((zone.uuid, problems[:3]))
     assert not misses, f"{len(misses)} of {len(zones)} zones differ from pcbnew: {misses[:5]}"
+
+
+def test_the_zone_boards_cover_arcs_and_footprint_zones(demo_board):
+    zones = raw_geometry.read_zones(demo_board("royalblue54L_feather").root())
+    assert sum(1 for z in zones if any(isinstance(i, raw_geometry.Arc) for i in z.outline.items)) >= 2
+    assert sum(1 for z in zones if z.footprint_uuid) == 2
 
 
 _PCBNEW_SHAPES = {0: "line", 1: "rect", 2: "arc", 3: "circle", 4: "poly", 5: "curve"}
@@ -277,7 +316,7 @@ def _kicad_box(kicad_shapes):
         min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)))
 
 
-@pytest.mark.parametrize("name", pick(sorted(oracle.ALL_BOARDS), 3))
+@pytest.mark.parametrize("name", sorted(oracle.ALL_BOARDS))
 def test_board_outline_matches_pcbnew_item_by_item_and_in_extent(demo_board, name):
     board = demo_board(name)
     shapes = board.pcbnew()["edge_shapes"]
@@ -463,7 +502,7 @@ def _undetermined(pad):
     return (pad.kind == "np_thru_hole" and pad.stack_mode != "normal") or pad.remove_unused_layers
 
 
-@pytest.mark.parametrize("name", pick(PAD_BOARDS, 2))
+@pytest.mark.parametrize("name", PAD_BOARDS)
 def test_pad_copper_on_every_copper_layer_matches_pcbnew(demo_board, name):
     """Every board copper layer of every pad: where KiCad flashes copper, copper_on gives its
     shape and size (or, for an undetermined pad, refuses); where the pad is not on the layer,

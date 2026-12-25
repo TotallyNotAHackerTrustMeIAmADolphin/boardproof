@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver import MCPServer
 
+from boardproof import write_layer
 from boardproof.toolsets import verification
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -79,6 +80,26 @@ def test_build_registers_expected_tools(mcp: MCPServer) -> None:
 
 
 @pytest.mark.asyncio
+async def test_pcb_run_drc_returns_structured_violations(mcp: MCPServer) -> None:
+    # Real kicad-cli DRC (archived backlog P1-14) -- the simple_led fixture is
+    # unrouted, so it has real DRC findings (unconnected items) that the
+    # old placement-only checker could never have caught.
+    out = await _call(mcp, "pcb_run_drc", pcb_path=str(PCB_FIXTURE))
+    assert out["status"] == "complete"
+    assert out["violation_count"] == len(out["violations"])
+    assert out["violations"], "fixture board is expected to have at least one DRC finding"
+    violation = out["violations"][0]
+    assert {"type", "severity", "description", "items"} <= violation.keys()
+    assert out["unconnected_count"] == len(out["unconnected_items"])
+    assert out["unconnected_items"], "unrouted fixture board is expected to have unconnected items"
+    # issue 311: compare_drc_results needs these to tell whether two runs are comparable
+    assert out["severity_all"] is True
+    assert out["all_track_errors"] is True
+    digest = out["design_rules"]["rules_digest"]
+    assert isinstance(digest, str) and len(digest) == 64
+
+
+@pytest.mark.asyncio
 async def test_pcb_run_drc_missing_file_is_incomplete_not_an_exception(mcp: MCPServer) -> None:
     out = await _call(mcp, "pcb_run_drc", pcb_path=str(FIXTURES / "nope.kicad_pcb"))
     assert out["status"] == "incomplete"
@@ -105,6 +126,14 @@ async def test_pcb_check_placement_missing_file_is_incomplete_not_an_exception(m
 
 
 @pytest.mark.asyncio
+async def test_sch_run_erc_returns_structured_report(mcp: MCPServer) -> None:
+    out = await _call(mcp, "sch_run_erc", sch_path=str(SCH_FIXTURE))
+    assert out["status"] == "complete"
+    assert "violations" in out
+    assert isinstance(out["violations"], list)
+
+
+@pytest.mark.asyncio
 async def test_pcb_check_collisions_filters_to_collision_types(mcp: MCPServer) -> None:
     out = await _call(mcp, "pcb_check_collisions", pcb_path=str(PCB_FIXTURE))
     assert out["status"] == "complete"
@@ -121,6 +150,35 @@ async def test_pcb_check_collisions_filters_to_collision_types(mcp: MCPServer) -
     }
     for c in out["collisions"]:
         assert c["type"] in allowed
+
+
+@pytest.mark.asyncio
+async def test_pcb_check_collisions_detects_a_real_overlap(mcp: MCPServer, tmp_path: Path) -> None:
+    # Fixed 2026-09-02 per archived backlog P1-15 (independent review): the only
+    # prior fixture had zero collisions, so this tool's core "did two things
+    # overlap" behavior had never actually been exercised by a passing
+    # assertion. Build a real board with two footprints placed on top of
+    # each other and confirm a real, non-zero, correctly-shaped result.
+    from kicad_tools.schema import PCB
+
+    from boardproof.sourcing.footprint_gen import generate_footprint
+
+    fp_path = tmp_path / "R_0402.kicad_mod"
+    gen = generate_footprint("chip", fp_path, size="0402", name="R_0402_1005Metric")
+    assert gen["status"] == "ok", gen
+
+    board = PCB.create(width=50, height=50)
+    board.add_footprint_from_file(str(fp_path), "R1", 10.0, 10.0)
+    board.add_footprint_from_file(str(fp_path), "R2", 10.05, 10.0)  # 0.05mm away -- guaranteed overlap
+    overlap_pcb = tmp_path / "overlap.kicad_pcb"
+    write_layer.save_pcb(board, overlap_pcb)
+
+    out = await _call(mcp, "pcb_check_collisions", pcb_path=str(overlap_pcb))
+    assert out["status"] == "complete"
+    assert out["collision_count"] > 0
+    assert out["collision_count"] == len(out["collisions"])
+    types_found = {c["type"] for c in out["collisions"]}
+    assert types_found & {"pad_clearance", "courtyard_overlap"}
 
 
 @pytest.mark.asyncio
@@ -233,6 +291,33 @@ async def test_unknown_manufacturer_is_incomplete_and_names_what_exists(mcp: MCP
         out = await _call(mcp, tool, manufacturer="acme-pcb", **kwargs)
         assert out["status"] == "incomplete", tool
         assert "jlcpcb" in out["reason"], tool
+
+
+@pytest.mark.asyncio
+async def test_pcb_run_drc_reports_what_it_checked_against(mcp: MCPServer) -> None:
+    out = await _call(mcp, "pcb_run_drc", pcb_path=str(PCB_FIXTURE))
+    assert out["status"] == "complete"
+    assert out["design_rules"]["effective_rules"]["clearance_mm"]["value_mm"] == 0.2
+    assert "capability floor" in out["rule_precedence"]
+    assert "manufacturability" not in out
+
+
+@pytest.mark.asyncio
+async def test_pcb_run_drc_manufacturer_adds_a_floor_audit_without_changing_drc(
+    mcp: MCPServer,
+) -> None:
+    plain = await _call(mcp, "pcb_run_drc", pcb_path=str(PCB_FIXTURE))
+    with_mfr = await _call(mcp, "pcb_run_drc", pcb_path=str(PCB_FIXTURE), manufacturer="jlc")
+    # The DRC result itself must be identical -- the profile is an audit, not
+    # a rule override (overriding would mean rewriting the board's .kicad_pro).
+    assert with_mfr["violation_count"] == plain["violation_count"]
+    assert with_mfr["unconnected_count"] == plain["unconnected_count"]
+    audit = with_mfr["manufacturability"]
+    assert audit["manufacturer"] == "jlcpcb"
+    assert audit["fab_config_id"] == "2layer_1oz"
+    # unverified rules must not read as a pass
+    assert audit["meets_fab_floor"] is None
+    assert audit["status"] == "partial"
 
 
 @pytest.mark.asyncio

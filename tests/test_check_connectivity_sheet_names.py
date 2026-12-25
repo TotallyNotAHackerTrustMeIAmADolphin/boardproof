@@ -50,6 +50,16 @@ def project(tmp_path_factory, tools) -> Path:
     return root
 
 
+def test_same_base_name_sheets_are_named_by_relative_path(project, tools, tmp_path) -> None:
+    copy = tmp_path / "proj"
+    copy_fixture(project.parent, copy)
+    got = tools["check_connectivity"](str(copy / project.name))
+    assert got["status"] == "ok", got
+    sheets = {(p["reference"], p["pin_number"]): p["sheet"] for p in got["unconnected_pins"]}
+    assert sheets[("R1", "1")] == sheets[("R1", "2")] == "a/power.kicad_sch"
+    assert sheets[("R2", "1")] == sheets[("R2", "2")] == "b/power.kicad_sch"
+
+
 def test_check_project_attributes_each_finding_to_its_own_sheet(project, tmp_path) -> None:
     copy = tmp_path / "proj"
     copy_fixture(project.parent, copy)

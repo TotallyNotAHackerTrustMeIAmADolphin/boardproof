@@ -66,4 +66,4 @@ def test_the_tool_text_says_what_is_refused_and_what_stays_put() -> None:
 
     found = asyncio.run(texts())
     for text in found.values():
-        assert "Position, orientation" in text and "back side" in text and "no unconnected item may have opened" in text
+        assert "Position, orientation" in text and "back side" in text and "no net may have more unconnected" in text

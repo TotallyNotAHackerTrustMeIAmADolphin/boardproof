@@ -70,6 +70,19 @@ def _confirm(root, spec):
     return av.confirm_assembly_variants(str(root), found["revision_token"])
 
 
+def test_pos_per_variant_leaves_out_its_dnp_parts_and_the_default_is_unchanged(root, tmp_path):
+    before = _pos(root, tmp_path, None)
+    done = _confirm(root, SPEC)
+    assert done["ok"] is True, done
+    assert root.with_suffix(".kicad_pcb").name in done["written_files"]
+    assert _refs(_pos(root, tmp_path, "FabA")) == {"R1", "R10"}
+    assert _refs(_pos(root, tmp_path, "FabB")) == {"R1", "R3"}
+    assert _pos(root, tmp_path, None) == before
+    board = write_layer.load(root.with_suffix(".kicad_pcb"))
+    names = [v.find("name").get_string(0) for v in board.find("variants").find_children("variant")]
+    assert names == ["FabA", "FabB"]
+
+
 def test_a_reference_without_a_footprint_is_a_finding_not_a_silent_pass(root):
     done = _confirm(root, [{"name": "FabA", "symbols": [{"reference": "R2", "dnp": True}]}])
     assert done["ok"] is True and done["status"] == "differs", done

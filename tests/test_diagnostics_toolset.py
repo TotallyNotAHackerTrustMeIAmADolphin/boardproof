@@ -401,6 +401,29 @@ def test_stale_svg_and_png_are_reported_not_listed_and_the_pdf_is_named(tmp_path
     assert result["pdf"] == str(tmp_path / "simple_led.pdf")
 
 
+def test_hierarchical_tree_gives_one_png_per_sheet(tmp_path):
+    """Issue 185 (former 85, item 3): a three-sheet tree gives as many PNGs as SVGs."""
+    from boardproof import sheet_authoring
+    from boardproof.toolsets import project as project_toolset
+
+    root = Path(project_toolset._project_create(str(tmp_path / "proj"), "demo")["schematic_path"])
+    assert sheet_authoring.create_sheets(str(root), [{"file": "a.kicad_sch"}, {"file": "b.kicad_sch"}])["status"] == "ok"
+    pin = [{"name": "A", "direction": "input"}]
+    for name, y in (("a.kicad_sch", 50.8), ("b.kicad_sch", 101.6)):
+        assert sheet_authoring.add_sheet_symbols(
+            str(root), [{"file": name, "name": name[0].upper(), "x": 101.6, "y": y, "pins": pin}])["status"] == "ok"
+    result = _schematic_fn()(str(root), str(tmp_path / "out"), png_dpi=50)
+    assert result["status"] == "ok"
+    assert len(result["images"]) == 3
+    assert len(result["png_images"]) == len(result["images"])
+    # Issue 453 item 1: each PNG page is named by the page number of its sheet instance in the root.
+    assert [(s["png"], s["sheet"], s["file"], s["page"]) for s in result["png_sheets"]] == [
+        (result["png_images"][0], "/", root.name, "1"),
+        (result["png_images"][1], "A", "a.kicad_sch", "2"),
+        (result["png_images"][2], "B", "b.kicad_sch", "3"),
+    ]
+
+
 def test_a_rerun_into_the_same_dir_lists_the_rewritten_svgs_not_stale(tmp_path):
     """Issue 185 review: a file this run rewrote is listed even though it existed before."""
     import os
@@ -438,3 +461,40 @@ def test_png_sheets_single_sheet_and_count_mismatch_is_unknown(tmp_path, monkeyp
     assert res["status"] == "ok"
     assert "png_sheets" not in res
     assert res["png_sheets_unknown"] == "2 sheets in the root, 1 PNG pages"
+
+
+def _pages_root(tmp_path, root_page, child_pages):
+    """A root with sheets in file order a, b, c whose pages are rewritten through the write layer."""
+    from boardproof import sheet_authoring, write_layer
+    from boardproof.toolsets import project as project_toolset
+
+    root = Path(project_toolset._project_create(str(tmp_path / "proj"), "demo")["schematic_path"])
+    names = [f"{c}.kicad_sch" for c in "abc"[: len(child_pages)]]
+    assert sheet_authoring.create_sheets(str(root), [{"file": n} for n in names])["status"] == "ok"
+    pin = [{"name": "A", "direction": "input"}]
+    for i, n in enumerate(names):
+        assert sheet_authoring.add_sheet_symbols(
+            str(root), [{"file": n, "name": n[0].upper(), "x": 101.6, "y": 50.8 * (i + 1), "pins": pin}])["status"] == "ok"
+    tree = write_layer.load(root)
+    for si in tree.find_children("sheet_instances"):
+        for p in si.find_children("path"):
+            p.find_children("page")[0].children[0].value = root_page
+    for sheet, page in zip(tree.find_children("sheet"), child_pages, strict=True):
+        for inst in sheet.find_children("instances"):
+            for proj in inst.find_children("project"):
+                for p in proj.find_children("path"):
+                    p.find_children("page")[0].children[0].value = page
+    write_layer.save(tree, root)
+    return root
+
+
+def test_sheet_pages_root_first_then_children_by_page_number(tmp_path):
+    """Issue 453 review: KiCad plots the root first (SortByHierarchicalPageNumbers), whatever its number."""
+    root = _pages_root(tmp_path, "3", ["2", "1"])
+    pages = diagnostics_toolset._sheet_pages(root)
+    assert [(e["sheet"], e["page"]) for e in pages] == [("/", "3"), ("B", "1"), ("A", "2")]
+
+
+def test_sheet_pages_unicode_digit_and_leading_zero_duplicate_are_unknown(tmp_path):
+    assert isinstance(diagnostics_toolset._sheet_pages(_pages_root(tmp_path / "u", "1", ["\u00b2"])), str)
+    assert isinstance(diagnostics_toolset._sheet_pages(_pages_root(tmp_path / "z", "1", ["01"])), str)

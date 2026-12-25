@@ -470,6 +470,24 @@ def test_an_exporter_that_writes_no_netlist_file_is_refused(kicad_demo, tmp_path
     assert "netlist file could not be read" in result["reason"], result["reason"]
 
 
+def test_units_of_one_part_on_several_sheets_match_the_netlist(kicad_demo, tmp_path: Path) -> None:
+    """kicad-cli's netlist lists, for a part, only the uuids of its units on the component's
+    own sheet use (vme-wren's IC14: 20 units over nine sheet uses, three listed). The per-uuid
+    comparison checks the other units pin by pin through the netlist's nodes, and every one
+    passes: the import is proposed, so it got past ``_check_schematic`` and the rest of the
+    plan. A first cut of build ticket 68 refused this demo. The jetson-agx-thor-baseboard demo
+    (U30 and J1 over several sheets) is not proposed whatever this check says: its board's
+    unconnected nets carry ``_1``/``_2`` suffixes the net reconciliation refuses. Its other-sheet
+    units are covered by ``test_a_unit_on_another_sheet_is_checked_pin_by_pin``, whose exact
+    list of problems shows that all but the edited ones pass (build ticket 83)."""
+    project = kicad_demo("vme-wren")
+
+    result = si.propose_schematic_import(project / "vme-wren.kicad_pcb", output_dir=tmp_path / "out")
+
+    assert result["status"] == "proposed", result.get("reason")
+    assert result["revision_token"], result
+
+
 # --- build ticket 83: units on other sheets are checked through the netlist's net nodes ----
 
 JETSON = "jetson-agx-thor-baseboard"

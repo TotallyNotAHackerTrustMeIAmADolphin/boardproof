@@ -70,6 +70,38 @@ def _sheet(res: dict, name: str) -> dict:
     return next(s for s in res["sheets"] if s["sheet"] == name)
 
 
+def test_result_is_grouped_per_sheet_and_equals_the_reference_engines(result, reference) -> None:
+    assert result["status"] == "ok" and result["ok"] is True and result["covered"] is True and result["written"] is False, result
+    assert [s["sheet"] for s in result["sheets"]] == ["demo.kicad_sch", "connectors.kicad_sch", "mcu.kicad_sch", "clean.kicad_sch"]
+    by_path = {"demo.kicad_sch": "/", "connectors.kicad_sch": "/Connectors/", "mcu.kicad_sch": "/MCU/", "clean.kicad_sch": "/Clean/"}
+    ref_erc = {e["path"]: e["violations"] for e in reference["erc"]["sheets"]}
+    # issue 460: kicad-cli files the findings of checks that name no sheet (here the library findings of the symbols of the
+    # sub-sheets) under "/"; check_project lists them under the sheet file that holds the item, `sheet_reported` keeping kicad-cli's
+    moved = [v for e in result["sheets"] for v in e["erc"]["violations"] if "sheet_reported" in v]
+    assert moved and all(v["sheet_status"] == "remapped" and v["sheet_reported"] == "/" for v in moved)
+    for entry in result["sheets"]:
+        path = by_path[entry["sheet"]]
+        expected = ref_erc[path]
+        kept = [v for v in entry["erc"]["violations"] if "sheet_reported" not in v]
+        left = [v for v in moved if v["sheet_reported"] == path]
+        assert entry["erc"]["reported"] is True
+        assert Counter((v["type"], v["severity"]) for v in kept + left) == Counter((v["type"], v["severity"]) for v in expected)
+        assert {v["sheet_path"] for v in entry["erc"]["violations"]} <= {path}
+    # kicad-cli lists nothing under "/Clean/"; the one finding of that sheet is a remapped one (measured: a symbol library finding)
+    clean = _sheet(result, "clean.kicad_sch")["erc"]
+    assert clean["count"] > 0
+    assert [v["sheet_status"] for v in clean["violations"]] == ["remapped"] * clean["count"]
+    assert not ref_erc["/Clean/"]
+    assert {s["sheet"] for s in result["sheets"] if s["erc"]["count"]} >= {"demo.kicad_sch", "mcu.kicad_sch"}
+    conn = reference["connectivity"]
+    pins = {(p["reference"], p["pin_number"]): ("" if s["sheet"] == "demo.kicad_sch" else s["sheet"]) for s in result["sheets"] for p in s["connectivity"]["unconnected_pins"]}
+    assert pins == {(p["reference"], p["pin_number"]): p["sheet"] for p in conn["unconnected_pins"]}
+    assert {p for p in pins} == {("R1", "1"), ("R1", "2"), ("R20", "1"), ("R20", "2")}
+    assert _sheet(result, "mcu.kicad_sch")["connectivity"]["unconnected_count"] == 2
+    assert _sheet(result, "demo.kicad_sch")["connectivity"]["unconnected_count"] == 2
+    assert _sheet(result, "connectors.kicad_sch")["connectivity"]["unconnected_count"] == 0
+
+
 def test_totals_are_the_sums_and_nothing_is_called_clean_with_findings(result, reference) -> None:
     totals = result["totals"]
     all_erc = [v for e in reference["erc"]["sheets"] for v in e["violations"]]

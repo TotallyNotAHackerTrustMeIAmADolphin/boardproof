@@ -6,11 +6,14 @@ through the write layer. The fixture's outline is the rectangle 136..161 x 77.5.
 
 from __future__ import annotations
 
+import json
 
 import pytest
 from kicad_tools.sexp import parse_string
+from mcp.server.mcpserver import MCPServer
 
 from boardproof import kicad_cli, silk_overlap, write_layer
+from boardproof.toolsets import verification
 from tests.test_silk_overlap import _board, _fp, _line, _uid
 
 # E1's line runs along y=85 from x 158 to 163: it crosses the right edge at x=161.
@@ -84,6 +87,16 @@ def test_unknown_silk_shape_is_listed_not_cleared(tmp_path):
 
 def test_unreadable_board_is_incomplete(tmp_path):
     assert silk_overlap.find_edge_clearance(tmp_path / "nope.kicad_pcb", 0.0)["status"] == "incomplete"
+
+
+@pytest.mark.asyncio
+async def test_pcb_check_collisions_reports_silk_edge(tmp_path):
+    pcb = _board(tmp_path, "tool", CROSS)
+    server = MCPServer("test")
+    verification.build(server)
+    out = json.loads((await server.call_tool("pcb_check_collisions", {"pcb_path": str(pcb)})).content[0].text)
+    edge = out["silk_edge"]
+    assert edge["clearance_mm"] == 0.0 and [f["footprint"] for f in edge["findings"]] == ["E1"]
 
 
 def test_edge_end_float_drift_still_closes(tmp_path):

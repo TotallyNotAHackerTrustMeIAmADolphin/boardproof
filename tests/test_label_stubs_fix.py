@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 
 import pytest
@@ -25,6 +26,24 @@ def _both(tools, sch: Path, *args, **kwargs) -> tuple[dict, dict]:
     done = tools["confirm_label_stubs"](str(sch), plan["revision_token"], **({"root_sch": kwargs["root_sch"]} if "root_sch" in kwargs else {}))
     assert done["written"] is True, done
     return plan, done
+
+
+def test_eighty_labels_in_one_call_with_the_same_netlist(tmp_path, tools):
+    """The case of the report: 40 parts with a label of one of the three kinds on every pin."""
+    sch = fx.new_sheet(tmp_path)
+    assert tools["set_paper"](str(sch), [{"size": "A2"}])["ok"] is True
+    parts = [{**RES, "ref": f"R{i + 1}", "x": round(50.8 + 12.7 * (i % 20), 2), "y": 50.8 + 38.1 * (i // 20)} for i in range(40)]
+    fx.add(tools, sch, *parts)
+    kinds = ("label", "global", "hier")
+    fx.on_pin(tools, sch, *[(f"N{(i + side) % 40}", (p["x"], round(p["y"] + (3.81 if side else -3.81), 2)), kinds[((i + side) % 40) % 3])
+                            for i, p in enumerate(parts) for side in (0, 1)])
+    nets = fx.netlist(sch)
+    assert len(fx.found(tools, sch)) == 80 and sum(len(v) for v in nets.values()) == 80
+    plan, done = _both(tools, sch)
+    assert plan["status"] == done["status"] == "ok" and plan["all_moved"] is done["all_moved"] is True
+    assert plan["count"] == done["count"] == done["wires_added"] == 80 and done["blocked"] == []
+    assert fx.netlist(sch) == nets and fx.found(tools, sch) == []
+    assert {round(b[1] - a[1], 2) for a, b in fx.wires(sch)} == {2.54}
 
 
 def test_the_moved_label_keeps_uuid_angle_and_justify_and_a_global_label_takes_its_texts_along(tmp_path, tools):
@@ -156,6 +175,72 @@ def tree(tmp_path, tools) -> tuple[Path, Path]:
     pin = write_layer.load(root).find_children("sheet")[0].find_children("pin")[0].find_children("at")[0]
     fx.on_pin(tools, root, ("BUS", TOP), ("BUS", (pin.get_float(0), pin.get_float(1))))
     return root, child
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_a_child_sheet_in_a_subfolder_and_the_sheet_pin_of_its_parent(tree, tools, named):
+    """Checklist 2 and 9: the project's netlist decides, with and without root_sch."""
+    root, child = tree
+    nets = fx.netlist(root)
+    assert any(set(v) == {("R1", "1"), ("R2", "1")} for v in nets.values()), nets  # joined through the sheet pin
+    _both(tools, root)
+    assert fx.netlist(root) == nets
+    extra = {"root_sch": str(root)} if named else {}
+    plan = tools["propose_label_stubs"](str(child), **extra)
+    if not plan["ok"]:  # a child whose folder has no project file: the root cannot be found without its name
+        assert not named and plan["written"] is False
+        return
+    done = tools["confirm_label_stubs"](str(child), plan["revision_token"], **extra)
+    assert done["ok"] is True and done["count"] == 2, done
+    assert fx.netlist(root) == nets and fx.found(tools, root) == []
+
+
+@pytest.mark.parametrize("side,way", [("left", (-1, 0)), ("right", (1, 0)), ("top", (0, -1)), ("bottom", (0, 1))])
+def test_a_label_on_a_sheet_pin_leaves_the_sheet_symbol_on_its_own_side(tmp_path, tools, side, way):
+    root = fx.new_sheet(tmp_path)
+    assert tools["create_sheets"](str(root), [{"file": "child.kicad_sch"}])["status"] == "ok"
+    assert tools["add_sheet_symbols"](str(root), [{"file": "child.kicad_sch", "name": "Child", "x": 101.6, "y": 50.8, "width": 25.4, "height": 25.4,
+                                                   "pins": [{"name": "IO", "direction": "input", "side": side}]}])["status"] == "ok"
+    at = write_layer.load(root).find_children("sheet")[0].find_children("pin")[0].find_children("at")[0]
+    pin = (at.get_float(0), at.get_float(1))
+    edge = {"left": pin[0] == 101.6, "right": pin[0] == 127.0, "top": pin[1] == 50.8, "bottom": pin[1] == 76.2}
+    assert edge[side], "the pin is not on the edge this test names"
+    fx.on_pin(tools, root, ("SIG", pin))
+    _plan, done = _both(tools, root)
+    assert done["ok"] is True and fx.labels(root)["SIG"] == (round(pin[0] + 2.54 * way[0], 2), round(pin[1] + 2.54 * way[1], 2))
+
+
+def test_a_sheet_used_twice_is_compared_in_both_uses(tmp_path, tools):
+    """The netlist knows the part of each use by its per-use reference, not by the sheet's own Reference property."""
+    root = fx.new_sheet(tmp_path)
+    assert tools["create_sheets"](str(root), [{"file": "child.kicad_sch"}])["status"] == "ok"
+    child = root.parent / "child.kicad_sch"
+    spec = {"file": "child.kicad_sch", "y": 50.8, "width": 25.4, "height": 25.4, "pins": [{"name": "IO", "direction": "input"}]}
+    assert tools["add_sheet_symbols"](str(root), [{**spec, "name": "One", "x": 101.6}])["status"] == "ok"
+    from boardproof import sheet_authoring
+
+    tree = write_layer.load(root)
+    twin = copy.deepcopy(tree.find_children("sheet")[0])
+    for node in [twin, *twin.find_children("pin")]:  # a second use, as KiCad's copy and paste makes one
+        node.find_children("uuid")[0].children[:] = sheet_authoring._uuid().children
+        at = node.find_children("at")[0]
+        write_layer.set_number(at, 0, at.get_float(0) + 50.8)
+    write_layer.set_string(next(p for p in twin.find_children("property") if p.get_string(0) == "Sheetname"), 1, "Two")
+    tree.children.insert(tree.children.index(tree.find_children("sheet")[0]) + 1, twin)
+    write_layer.save(tree, root)
+    fx.add(tools, child, RES)
+    tree = write_layer.load(child)
+    uses = [u for p in tree.find_children("symbol")[0].find_children("instances")[0].find_children("project") for u in p.find_children("path")]
+    assert len(uses) == 2
+    for use, ref in zip(uses, ("R11", "R12"), strict=True):  # as KiCad annotates the two uses; the Reference property stays R1
+        write_layer.set_string(use.find_children("reference")[0], 0, ref)
+    write_layer.save(tree, child)
+    fx.on_pin(tools, child, ("IO", TOP, "hier"), ("LOCAL", BOTTOM))
+    nets = fx.netlist(root)
+    assert {("R11", "2"), ("R12", "2")} <= {n for v in nets.values() for n in v} and not any(n[0] == "R1" for v in nets.values() for n in v)
+    assert sum("LOCAL" in n for n in nets) == 2, nets
+    _plan, done = _both(tools, child, root_sch=str(root))
+    assert done["count"] == 2 and fx.netlist(root) == nets
 
 
 @pytest.mark.parametrize("points", [((91.44, 45.72), (111.76, 45.72)), ((101.6, 44.45), (101.6, 30.48)), ((101.6, 45.72), (111.76, 45.72))])
@@ -313,6 +398,15 @@ def test_an_unannotated_part_is_blocked_because_the_netlist_cannot_show_it(tmp_p
     assert out["ok"] is False and out["blocked_count"] == 1 and "does not list" in out["blocked"][0]["reasons"][0] and sch.read_bytes() == before
 
 
+def test_an_unreadable_child_sheet_refuses(tree, tools):
+    """Checklist 13."""
+    root, child = tree
+    child.write_bytes(child.read_bytes()[:200])
+    before = root.read_bytes()
+    out = tools["propose_label_stubs"](str(root))
+    assert out["ok"] is False and out["code"] == "sheet_tree_incomplete" and root.read_bytes() == before, out
+
+
 # ---- the token and the checks (checklist 5, 6, 7)
 
 
@@ -334,6 +428,13 @@ def test_a_changed_sheet_is_drift_and_a_token_works_once(tmp_path, tools):
     before = sch.read_bytes()
     again = tools["confirm_label_stubs"](str(sch), token)
     assert again["ok"] is False and "unknown or expired" in again["reason"] and sch.read_bytes() == before, again
+
+
+def test_a_changed_other_sheet_of_the_project_is_drift(tree, tools):
+    root, child = tree
+    token = tools["propose_label_stubs"](str(child), root_sch=str(root))["revision_token"]
+    fx.add(tools, root, {**RES, "ref": "R9", "x": 50.8})
+    assert tools["confirm_label_stubs"](str(child), token, str(root))["code"] == "drift_detected"
 
 
 def test_an_unknown_token_and_a_missing_file_are_refused(tmp_path, tools):

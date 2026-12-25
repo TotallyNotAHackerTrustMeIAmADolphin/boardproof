@@ -1,4 +1,0 @@
-tests/test_open_links.py
-tests/test_rung1_layout.py
-tests/test_fix_annotation_scope.py
-tests/test_skill_tool_names.py

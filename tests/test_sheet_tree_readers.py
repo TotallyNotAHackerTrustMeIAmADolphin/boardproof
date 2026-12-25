@@ -9,6 +9,7 @@ output is compared with it as a set of references or nets, never as a count.
 """
 from __future__ import annotations
 
+import csv
 import hashlib
 from pathlib import Path
 
@@ -136,6 +137,25 @@ def test_a_sub_sheet_in_a_subdirectory_resolves_against_its_parent_sheet(tmp_pat
 
 
 # --- the readers ----------------------------------------------------------------------------
+
+
+def test_bom_matches_the_oracle_and_reads_no_stray(project, oracle, tmp_path) -> None:
+    """Reproduced 2026-10-20: kicad_tools' build_hierarchy resolved ampli_ht.kicad_sch in the
+    working directory first, so the BOM listed C7201... from the stray copy; it gave both uses
+    of the sheet the first use's references, so the 29 parts of the second use (C301...) were
+    missing; and it listed the project library's power symbols and PWR_FLAGs (#U0101...)."""
+    from boardproof.toolsets import manufacturing
+
+    result = manufacturing.export_manufacturing_package(project.pcb, tmp_path / "mfg")
+
+    assert result["status"] == "ok", result
+    with open(result["bom"], newline="", encoding="utf-8") as fh:
+        designators = {
+            ref.strip() for row in csv.DictReader(fh) for ref in row["Designator"].split(",") if ref.strip()
+        }
+    assert designators == oracle.bom_refs
+    assert not {r for r in designators if STRAY_REF.search(r)}
+    assert result["unreferenced_sheets"] == project.unreferenced
 
 
 def test_bom_is_refused_when_a_sub_sheet_is_missing(project, tmp_path) -> None:
@@ -444,6 +464,17 @@ def _export(project_dir_pcb: Path, out: Path, **kw) -> dict:
     return manufacturing.export_manufacturing_package(project_dir_pcb, out, **kw)
 
 
+def _bom_rows(result: dict) -> dict[str, str]:
+    """Designator -> LCSC column of the BOM file."""
+    rows: dict[str, str] = {}
+    with open(result["bom"], newline="", encoding="utf-8") as fh:
+        for row in csv.DictReader(fh):
+            for ref in row["Designator"].split(","):
+                if ref.strip():
+                    rows[ref.strip()] = row["LCSC Part #"]
+    return rows
+
+
 @pytest.fixture
 def plain(kicad_demo, tmp_path):
     return build_stray_project(kicad_demo, tmp_path)
@@ -471,6 +502,18 @@ def test_bom_refuses_an_unannotated_part(plain, tmp_path) -> None:
     assert any("C?" in e and "annotated" in e for e in result["errors"]), result["errors"]
 
 
+def test_a_refused_bom_leaves_no_bom_file_from_an_earlier_run(plain, tmp_path) -> None:
+    out = tmp_path / "mfg"
+    first = _export(plain.pcb, out)
+    assert first["status"] == "ok" and Path(first["bom"]).is_file(), first
+
+    (plain.dir / "ampli_ht.kicad_sch").unlink()
+    second = _export(plain.pcb, out)
+
+    assert second["bom"] is None
+    assert not list(out.glob("bom_*.csv")), "the previous run's BOM is still there"
+
+
 def test_missing_root_says_how_to_pass_schematic_path(plain, tmp_path) -> None:
     plain.root.rename(plain.root.with_name("renamed.kicad_sch"))
 
@@ -480,7 +523,7 @@ def test_missing_root_says_how_to_pass_schematic_path(plain, tmp_path) -> None:
     assert any("schematic_path" in e and "<board>.kicad_sch" in e for e in result["errors"]), result["errors"]
 
 
-@pytest.mark.parametrize("mode", ["netlist-has-an-unplaced-part"])
+@pytest.mark.parametrize("mode", ["netlist-lacks-a-placed-part", "netlist-has-an-unplaced-part", "netlist-lists-a-part-twice"])
 def test_bom_refuses_a_netlist_that_disagrees_with_the_sheets(plain, tmp_path, monkeypatch, mode) -> None:
     """kicad-cli drops an unreadable sub-sheet with exit 0: the BOM is only built when its
     netlist and the placed instances agree, both ways."""
@@ -499,6 +542,26 @@ def test_bom_refuses_a_netlist_that_disagrees_with_the_sheets(plain, tmp_path, m
     assert result["bom"] is None, result
     needle = {"netlist-lacks-a-placed-part": "C101", "netlist-has-an-unplaced-part": "X999"}.get(mode, "more than once")
     assert any(needle in e for e in result["errors"]), result["errors"]
+
+
+@pytest.mark.parametrize(
+    "demo,root",
+    [("cm5_minima", "CM5_MINIMA_3"), ("royalblue54L_feather", "RoyalBlue54L-Feather")],
+)
+def test_bom_of_a_real_board_matches_the_oracle_with_dnp_exclusions_and_lcsc(kicad_demo, tmp_path, demo, root) -> None:
+    """cm5_minima: (on_board no) symbols, exclude_from_bom parts, "LCSC" and "LCSC Part"
+    fields. RoyalBlue54L-Feather: DNP-only and exclude_from_bom-only parts, sheets in sch/."""
+    project = kicad_demo(demo)
+    sch = project / f"{root}.kicad_sch"
+    oracle = oracle_netlist(sch, tmp_path / "oracle")
+
+    result = _export(project / f"{root}.kicad_pcb", tmp_path / "mfg")
+
+    assert result["status"] == "ok", result
+    rows = _bom_rows(result)
+    assert set(rows) == oracle.bom_refs
+    assert {ref: col for ref, col in rows.items() if col} == {r: v for r, v in oracle.lcsc.items() if r in oracle.bom_refs}
+    assert oracle.lcsc, "the demo should carry LCSC fields"
 
 
 def test_a_multi_unit_part_is_not_a_duplicate(kicad_demo) -> None:

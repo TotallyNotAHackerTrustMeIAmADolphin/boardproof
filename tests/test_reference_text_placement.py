@@ -38,6 +38,26 @@ def _fp(ref: str, at: tuple, text_at: tuple = (0, 0), size: float = 1.0, locked:
     )
 
 
+def _ref_text(pcb: Path, ref: str):
+    root = write_layer.load(pcb)
+    for fp in (c for c in root.children if not c.is_atom and c.name == "footprint"):
+        if raw_geometry.reference_of(fp) == ref:
+            node = next(c for c in fp.children if not c.is_atom and c.name == "property" and str(c.values[0]) == "Reference")
+            return fp, node
+    raise AssertionError(ref)
+
+
+def _outline(pcb: Path, ref: str) -> Polygon:
+    """What KiCad draws for a two-character 1 mm reference ("R9"), placed from the raw (at) tokens: the box pcbnew
+    10.0.9 returns for the text (PCB_TEXT.GetEffectiveTextShape().BBox() without stroke), plus half the stroke."""
+    fp, node = _ref_text(pcb, ref)
+    x, y, a = raw_geometry.at_of(fp, ref)
+    tx, ty, angle = raw_geometry.at_of(node, ref)
+    anchor = raw_geometry.place((x, y), a, (tx, ty))
+    corners = [(-0.849, -0.6), (0.849, -0.6), (0.849, 0.6), (-0.849, 0.6)]
+    return Polygon([raw_geometry.place(anchor, angle, p) for p in corners]).buffer(0.075)
+
+
 def _pads(pcb: Path) -> list[Polygon]:
     out = []
     for fp in raw_geometry.read_footprints(write_layer.load(pcb)):
@@ -56,6 +76,27 @@ def _apply(pcb: Path, refs: list[str], tmp_path: Path) -> tuple[dict, dict]:
     proposed = rtp.propose_reference_text_placement(pcb, refs, output_dir=_out(tmp_path))
     assert proposed["status"] == "proposed", proposed
     return proposed, rtp.confirm_reference_text_placement(pcb, proposed["revision_token"])
+
+
+def test_text_on_its_pads_moves_clear_of_pads_and_silk_inside_the_edge(tmp_path):
+    pcb = _board(tmp_path, "b", [_fp("R9", (148, 92, 0)), _fp("R8", (148, 89.5, 0), text_at=(0, 2.5))])
+    proposed, done = _apply(pcb, ["R9"], tmp_path)
+    assert done["status"] == "applied", done
+    assert [m["reference"] for m in proposed["moved"]] == ["R9"]
+    out = Path(done["output_pcb"])
+    text = _outline(out, "R9")
+    assert all(text.distance(p) >= 0.15 - 1e-9 for p in _pads(out))
+    assert text.distance(_outline(out, "R8")) >= 0.15 - 1e-9
+    assert box(136, 77.5, 161, 97.5).contains(text)
+    assert raw_geometry.at_of(_ref_text(pcb, "R9")[1], "R9")[:2] == (0.0, 0.0)
+
+
+def test_rotated_footprint_keeps_text_angle_and_clears_pads(tmp_path):
+    pcb = _board(tmp_path, "r", [_fp("R9", (148, 87, 90))])
+    _, done = _apply(pcb, ["R9"], tmp_path)
+    out = Path(done["output_pcb"])
+    assert raw_geometry.at_of(_ref_text(out, "R9")[1], "R9")[2] == 90.0
+    assert all(_outline(out, "R9").distance(p) >= 0.15 - 1e-9 for p in _pads(out))
 
 
 def test_text_with_no_free_position_is_reported_not_moved(tmp_path):
@@ -119,6 +160,18 @@ def _silk_hits(board: Path, *uuids: str) -> list[str]:
                   if v["type"] in codes and (not uuids or any(i.get("uuid") in uuids for i in v["items"])))
 
 
+def test_a_text_leaves_a_mask_opening_that_is_no_pad(tmp_path):
+    """Issue 520: an fp_rect on F.Mask is an obstacle like a pad; before, it blocked every text of its side."""
+    mask = ('(fp_rect (start -3 -3) (end 3 3) (stroke (width 0.1) (type solid)) (fill yes) (layer "F.Mask")'
+            f' (uuid "{_uid("mask")}"))')
+    pcb = _board(tmp_path, "m", [_fp("R9", (148, 90, 0))[:-1] + mask + ")"])
+    assert _silk_hits(pcb, _uid("R9/ref"))
+    _, done = _apply(pcb, ["R9"], tmp_path)
+    out = Path(done["output_pcb"])
+    assert _outline(out, "R9").distance(box(145, 87, 151, 93)) >= 0.15
+    assert _silk_hits(out, _uid("R9/ref")) == []
+
+
 def test_a_zone_on_both_masks_is_an_obstacle(tmp_path):
     """Kills: dropping the F&B.Mask name (a zone that opens both masks right above the part)."""
     zone = (f'(zone (net 0) (net_name "") (layers "F&B.Mask") (uuid "{_uid("zone")}") (hatch edge 0.5)'
@@ -157,6 +210,57 @@ def _text(kind: str, tag: str, content: str, at: tuple, more: str = "", layer: s
 
 def _with(fp: str, *extra: str) -> str:
     return fp[:-1] + "".join(extra) + ")"
+
+
+def _board_text(tag: str, content: str, at: tuple) -> str:
+    return (f'(gr_text "{content}" (at {at[0]} {at[1]} 0) (layer "F.SilkS") (uuid "{_uid(tag)}")'
+            " (effects (font (size 1 1) (thickness 0.15))))")
+
+
+def test_without_refs_every_named_text_moves_and_the_counts_are_kicads(tmp_path):
+    """A Reference and a Value on pads and a board-level text beside them (which used to block
+    the whole side); the counts equal two DRC runs made by this test, and the source stays as it was."""
+    pcb = _board(tmp_path, "all", [
+        _fp("R9", (148, 92, 0)),
+        _with(_fp("R8", (142, 94.5, 0), text_at=(0, -2)), _text("Value", "R8/val", "10k", (0, 0))),
+        _fp("R7", (155, 92, 0), text_at=(0, -2)),
+        _board_text("note", "REV A", (148, 94.5)),
+    ])
+    source = pcb.read_bytes()
+    before = _silk_hits(pcb)
+    proposed = rtp.propose_reference_text_placement(pcb, output_dir=_out(tmp_path))
+    assert proposed["status"] == "proposed", proposed
+    assert {(m["reference"], m["text"]) for m in proposed["moved"]} == {("R9", "Reference"), ("R8", "Value")}
+    done = rtp.confirm_reference_text_placement(pcb, proposed["revision_token"])
+    assert done["status"] == "applied", done
+    after = _silk_hits(Path(done["output_pcb"]))
+    assert before and after == []
+    for drc in (proposed["drc"], done["drc"]):
+        assert sum(drc["before"].values()) == sum(drc["removed"].values()) == len(before)
+        assert sum(drc["after"].values()) == drc["new"] == 0 and drc["cut_off_at_kicads_cap"] == []
+    assert pcb.read_bytes() == source
+
+
+def test_only_the_position_tokens_change(tmp_path):
+    pcb = _board(tmp_path, "tok", [_fp("R9", (148, 92, 37))])
+    _, done = _apply(pcb, ["R9"], tmp_path)
+    old, new = write_layer.load(pcb), write_layer.load(Path(done["output_pcb"]))
+    at = _ref_text(Path(done["output_pcb"]), "R9")[1].find_child("at").values
+    node = next(c for f in old.children if f.name == "footprint" for c in f.children if raw_geometry.direct_uuid(c) == _uid("R9/ref"))
+    assert at[:2] != node.find_child("at").values[:2] and at[2] == node.find_child("at").values[2]
+    write_layer.set_number(node.find_child("at"), 0, at[0])
+    write_layer.set_number(node.find_child("at"), 1, at[1])
+    assert write_layer.serialise(old) == write_layer.serialise(new)
+
+
+def test_a_turned_part_on_the_back_is_cleared_in_kicads_eyes(tmp_path):
+    back = _fp("R9", (148, 87, 30)).replace("F.", "B.").replace("(thickness 0.15))", "(thickness 0.15)) (justify mirror)")
+    pcb = _board(tmp_path, "back", [back])
+    assert _silk_hits(pcb, _uid("R9/ref"))
+    proposed = rtp.propose_reference_text_placement(pcb, output_dir=_out(tmp_path))
+    assert proposed["moved"][0]["layer"] == "B.SilkS"
+    done = rtp.confirm_reference_text_placement(pcb, proposed["revision_token"])
+    assert _silk_hits(Path(done["output_pcb"])) == []
 
 
 def test_free_text_is_nudged_or_reported_but_never_carried_away(tmp_path):
@@ -215,6 +319,24 @@ def _lattice(ref: str, vertical: bool) -> str:
         f'(fp_line (start {a} {b}) (end {c} {d}) (stroke (width 0.1) (type solid)) (layer "F.SilkS") (uuid "{_uid(f"{ref}{i}")}"))'
         for i in range(15) for a, b, c, d in [((i * 0.4, 0, i * 0.4, 6) if vertical else (0, i * 0.4, 6, i * 0.4))])
     return (f'(footprint "T:{ref}" (layer "F.Cu") (uuid "{_uid(ref)}") (at 138 79 0) {_text("Reference", ref + "/ref", ref, (0, 0), layer="F.Fab")}{lines})')
+
+
+def test_the_removed_count_is_exact_above_kicads_cap(tmp_path):
+    """225 crossings of two lattices fill KiCad's 199-entry list and push the overlap of R7's and R8's texts out of it;
+    the tool finds, clears and counts it all the same. The expected counts come from the board without the lattices."""
+    parts = [_fp("R9", (148, 92, 0)), _fp("R8", (155, 92, 0), text_at=(0, -2)), _fp("R7", (155, 95.5, 0), text_at=(0, -5.2))]
+    texts = [_uid(f"R{n}/ref") for n in (7, 8, 9)]
+    (tmp_path / "exact").mkdir()
+    (tmp_path / "cap").mkdir()
+    exact = Counter(_silk_hits(_board(tmp_path / "exact", "exact", parts), *texts))
+    pcb = _board(tmp_path / "cap", "cap", [_lattice("L1", True), _lattice("L2", False), *parts])
+    assert exact["silk_overlap"] == 1 and "silk_overlap" not in _silk_hits(pcb, *texts), "the cap must hide the overlap"
+    result = rtp.propose_reference_text_placement(pcb, output_dir=_out(tmp_path))
+    assert result["drc"]["cut_off_at_kicads_cap"] == ["silk_overlap"]
+    assert result["drc"]["before"]["silk_overlap"] == result["drc"]["after"]["silk_overlap"] == 199
+    assert +Counter(result["drc"]["removed"]) == exact and result["not_placed"] == []
+    done = rtp.confirm_reference_text_placement(pcb, result["revision_token"])
+    assert +Counter(done["drc"]["removed"]) == exact
 
 
 def test_an_excluded_finding_does_not_make_its_text_a_target(tmp_path, monkeypatch):
@@ -385,6 +507,19 @@ def _propose(pcb: Path, tmp_path: Path, refs: list[str] | None = None, **more) -
     return rtp.propose_reference_text_placement(pcb, refs, output_dir=_out(tmp_path), **more)
 
 
+@pytest.mark.parametrize("token", ["", '(tstamp "{0}")'])
+def test_a_text_without_a_uuid_is_reported_never_dropped(tmp_path, token):
+    """KiCad gives such a text a uuid of its own on load, so its findings cannot be matched to it by uuid."""
+    uid = _uid("R9/ref")
+    pcb = _board(tmp_path, "nouuid", [_fp("R9", (148, 92, 0)).replace(f'(uuid "{uid}")', token.format(uid))])
+    for refs in (None, ["R9"]):
+        result = _propose(pcb, tmp_path, refs)
+        assert result["status"] == "nothing_to_do" and result["drc"]["before"]["silk_over_copper"] == 2
+        assert [(n["reference"], n["text"]) for n in result["not_placed"]] == [("R9", "Reference")]
+        assert "no uuid" in result["not_placed"][0]["reason"]
+        assert sum(result["drc"]["without_footprint_text"].values()) == 0
+
+
 def test_every_text_with_a_shared_uuid_is_reported(tmp_path):
     shared = _uid("R9/ref")
     pcb = _board(tmp_path, "dup", [_fp("R9", (148, 92, 0)), _fp("R8", (155, 92, 0)).replace(_uid("R8/ref"), shared)])
@@ -432,6 +567,19 @@ def test_a_far_silk_line_is_seen_at_the_cap(tmp_path, monkeypatch):
     assert all(_uid("L10") not in k for k in kept)
 
 
+def _silk_box(at: tuple) -> str:
+    return (f'(gr_text_box "X" (start {at[0]} {at[1]}) (end {at[2]} {at[3]}) (margins 0.1 0.1 0.1 0.1) (layer "F.SilkS") (uuid "{_uid("tb")}")'
+            ' (effects (font (size 1 1) (thickness 0.15))) (border yes) (stroke (width 0.15) (type solid)))')
+
+
+def test_a_text_kicad_names_is_not_called_clear(tmp_path):
+    """Kills: `solved` in _solve. The text box is not measured, so R9's text looks free where it stands."""
+    pcb = _board(tmp_path, "named", [_fp("R9", (148, 92, 0), text_at=(0, -2.5)), _silk_box((146, 88.3, 150, 90.5))])
+    assert _silk_hits(pcb, _uid("R9/ref"))
+    result = _propose(pcb, tmp_path)
+    assert result["already_clear"] == [] and [m["reference"] for m in result["moved"]] == ["R9"]
+
+
 def test_a_named_text_that_cannot_be_measured_is_reported(tmp_path):
     turned = _text("user", "ftb", "K", (-1, 0)).replace("(font ", '(font (face "Arial") ')
     pcb = _board(tmp_path, "ftb", [_with(_fp("R9", (148, 92, 0), text_at=(0, -2.5)), turned)])
@@ -450,10 +598,33 @@ def test_an_unmeasured_text_is_reported_when_kicads_list_is_cut_off(tmp_path, mo
     assert [n["uuid"] for n in result["not_placed"]] == [_uid("tt")] and "cut off" in result["not_placed"][0]["reason"]
 
 
+def test_findings_without_footprint_text_are_counted_apart(tmp_path):
+    graphic = '(fp_line (start -1 0) (end -0.6 0) (stroke (width 0.12) (type solid)) (layer "F.SilkS") (uuid "{0}"))'.format(_uid("gl"))
+    pcb = _board(tmp_path, "apart", [_with(_fp("R9", (148, 92, 0)), graphic)])
+    result = _propose(pcb, tmp_path)
+    only = len(_silk_hits(pcb)) - len(_silk_hits(pcb, _uid("R9/ref")))
+    assert only >= 1 and sum(result["drc"]["without_footprint_text"].values()) == only
+
+
 def test_a_knockout_text_is_reported(tmp_path):
     pcb = _board(tmp_path, "ko", [_fp("R9", (148, 92, 0)).replace('(layer "F.SilkS")', '(layer "F.SilkS" knockout)')])
     result = _propose(pcb, tmp_path)
     assert result["moved"] == [] and "knockout" in result["not_placed"][0]["reason"]
+
+
+def test_the_result_names_the_part_a_text_now_lies_over(tmp_path):
+    """Fields and free text alike: a neighbour's courtyard starts right of the label's pad, and one covers the board."""
+    def yard(x0, x1):
+        return (f'(footprint "T:U1" (layer "F.Cu") (uuid "{_uid("U1")}") (at 148 90 0) {_text("Reference", "U1/ref", "U1", (0, 0), layer="F.Fab")}'
+                f' (fp_rect (start {x0} -12) (end {x1} 12) (stroke (width 0.05) (type solid)) (fill no) (layer "F.CrtYd") (uuid "{_uid("y")}")))')
+
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    label = _board(tmp_path / "a", "label", [_with(_fp("R9", (148, 90, 0), text_at=(0, -2)), _text("user", "near", "K", (1.75, 0))), yard(2.6, 9)])
+    result = _propose(label, tmp_path, clearance_mm=0.05)
+    assert [(m["uuid"], m.get("over_courtyard_of")) for m in result["moved"]] == [(_uid("near"), ["U1"])]
+    field = _board(tmp_path / "b", "field", [_fp("R9", (148, 90, 0)), yard(-12, 12)])
+    assert [m.get("over_courtyard_of") for m in _propose(field, tmp_path)["moved"]] == [["U1"]]
 
 
 def test_silk_on_both_sides_at_once_is_an_obstacle(tmp_path):
@@ -505,6 +676,18 @@ def test_a_finding_at_a_texts_position_that_names_no_text_is_counted_apart(tmp_p
     assert [(n["reference"], n["uuid"]) for n in result["not_placed"]] == [("R9", "")]
 
 
+@pytest.mark.parametrize("layers", ['"*.SilkS"', '"F.SilkS" "B.SilkS"', '"F&B.Mask"'])
+def test_a_rule_area_is_no_silk_and_no_mask_opening(tmp_path, layers):
+    """A rule area draws nothing: KiCad reports no silk finding on a text over it."""
+    area = (f'(zone (net 0) (net_name "") (layers {layers}) (uuid "{_uid("area")}") (hatch edge 0.5) (connect_pads (clearance 0))'
+            ' (min_thickness 0.25) (keepout (tracks not_allowed) (vias not_allowed) (pads allowed) (copperpour not_allowed) (footprints allowed))'
+            ' (fill (thermal_gap 0.5) (thermal_bridge_width 0.5)) (polygon (pts (xy 136.5 78) (xy 160.5 78) (xy 160.5 97) (xy 136.5 97))))')
+    pcb = _board(tmp_path, "area", [_fp("R9", (148, 92, 0)), area])
+    _, done = _apply(pcb, None, tmp_path)
+    assert done["status"] == "applied" and [m["reference"] for m in done["moved"]] == ["R9"]
+    assert _silk_hits(Path(done["output_pcb"]), _uid("R9/ref")) == []
+
+
 def test_every_unmeasurable_text_with_a_shared_uuid_is_reported(tmp_path):
     shared = _uid("R9/ref")
     parts = [_fp("R9", (148, 92, 0)), _fp("R8", (155, 92, 0)).replace(_uid("R8/ref"), shared)]
@@ -513,7 +696,50 @@ def test_every_unmeasurable_text_with_a_shared_uuid_is_reported(tmp_path):
     assert sum(result["drc"]["without_footprint_text"].values()) == 0
 
 
+_ODD_UUIDS = [str.upper, lambda u: u.replace("-", ""), lambda u: "{" + u + "}", lambda _: "R9-ref", lambda _: "5A1B2C3D"]
+
+
+@pytest.mark.parametrize("form", _ODD_UUIDS, ids=["upper", "undashed", "braces", "invalid", "timestamp"])
+def test_a_text_whose_uuid_kicad_reads_differently_is_reported(tmp_path, form):
+    """KiCad reports such a uuid in another form or makes up a new one, so no finding can be matched to the text by it."""
+    own = form(_uid("R9/ref"))
+    line = f'(fp_line (start -0.5 0) (end 0.5 0) (stroke (width 0.12) (type solid)) (layer "F.SilkS") (uuid "{_uid("thru")}"))'
+    fp = _with(_fp("R9", (148, 92, 0)), line).replace(_uid("R9/ref"), own)
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    pcb = _board(tmp_path / "a", "odd", [fp, _silk_box((146, 88.3, 150, 90.5))])
+    for refs in (None, ["R9"]):
+        result = _propose(pcb, tmp_path, refs)
+        assert result["status"] == "nothing_to_do" and result["already_clear"] == [], result
+        assert [(n["reference"], n["uuid"]) for n in result["not_placed"]] == [("R9", own)]
+        assert "form KiCad reports" in result["not_placed"][0]["reason"]
+    total = len(_silk_hits(pcb))
+    named = sum(any("Reference field" in i["description"] for i in v["items"]) for v in kicad_cli.run_drc(pcb)["violations"] if v["type"].startswith("silk_"))
+    assert named >= 2 and sum(result["drc"]["without_footprint_text"].values()) == total - named
+    face = _propose(_board(tmp_path / "b", "oddface", [_fp("R9", (148, 92, 0)).replace(_uid("R9/ref"), own).replace("(font ", _FACE)]), tmp_path)
+    assert [(n["reference"], n["uuid"]) for n in face["not_placed"]] == [("R9", own)]
+    assert sum(face["drc"]["without_footprint_text"].values()) == 0
+
+
 _BOX = (146, 88.3, 150, 90.5)
+
+
+@pytest.mark.parametrize("second", ['(tstamp "{0}")', '(uuid "{0}")', '(uuid "")', '(uuid "urn:uuid:{1}")', '(uuid "{{{1}")', '(uuid "{1}")'],
+                         ids=["tstamp", "uuid", "empty", "urn", "brace", "same"])
+def test_a_text_with_two_id_tokens_is_reported(tmp_path, second):
+    """KiCad takes the last one, and makes up a new uuid when it cannot read that, so its findings need not name the first."""
+    own = f'(uuid "{_uid("R9/ref")}")'
+    both = own + second.format(_uid("second"), _uid("R9/ref"))
+    line = f'(fp_line (start -0.5 0) (end 0.5 0) (stroke (width 0.12) (type solid)) (layer "F.SilkS") (uuid "{_uid("thru")}"))'
+    boards = {"pads": [_fp("R9", (148, 92, 0))], "over": [_fp("R9", (148, 92, 0), text_at=(0, -2.5)), _silk_box(_BOX)],
+              "line": [_with(_fp("R9", (148, 92, 0)), line), _silk_box(_BOX)]}
+    for name, items in boards.items():
+        (tmp_path / name).mkdir()
+        result = _propose(_board(tmp_path / name, name, [i.replace(own, both) for i in items]), tmp_path, None if name == "pads" else ["R9"])
+        assert result["status"] == "nothing_to_do" and result["already_clear"] == [], (name, result)
+        assert [n["reference"] for n in result["not_placed"]] == ["R9"] and "not stored as one uuid" in result["not_placed"][0]["reason"]
+        if name == "pads":
+            assert sum(result["drc"]["without_footprint_text"].values()) == 0
 
 
 def test_an_empty_uuid_before_the_real_one_is_not_called_missing(tmp_path):
@@ -522,7 +748,33 @@ def test_an_empty_uuid_before_the_real_one_is_not_called_missing(tmp_path):
     assert result["moved"] == [] and ["not stored as one uuid" in n["reason"] for n in result["not_placed"]] == [True]
 
 
-@pytest.mark.parametrize(("node", "shared"), [("(tstamp 5E102030)", "00000000-0000-0000-0000-00005e102030")])
+@pytest.mark.parametrize("form", ["urn:uuid:{0}", "{{{0}", "{0}}}", "{1}", "{2}"], ids=["urn", "open", "close", "dash", "underscore"])
+def test_a_uuid_only_python_reads_is_none_to_kicad(tmp_path, form):
+    """KiCad makes up a new uuid for such a text, so the text that stores the plain form shares it with nobody."""
+    uid = _uid("R9/ref")
+    odd = form.format(uid, uid.replace("-", "", 1), uid.replace("-", "_"))
+    pcb = _board(tmp_path, "py", [_fp("R9", (148, 92, 0)), _fp("R8", (155, 92, 0)).replace(_uid("R8/ref"), odd)])
+    named = {i["uuid"] for v in kicad_cli.run_drc(pcb)["violations"] for i in v["items"] if i["description"].startswith("Reference field of R8")}
+    assert named and uid not in named
+    result = _propose(pcb, tmp_path)
+    assert [m["reference"] for m in result["moved"]] == ["R9"] and [n["reference"] for n in result["not_placed"]] == ["R8"]
+
+
+@pytest.mark.parametrize(("token", "read"), [
+    ('(uuid "{0}")', "{1}"), ('(tstamp "{0}")', "{1}"), ('(uuid "5A1B2C3D")', "00000000-0000-0000-0000-00005a1b2c3d"),
+    ('(uuid "{{{0}}}")', "{1}"), ('(uuid "{2}")', "{1}"), ('(uuid "{{{2}}}")', "{1}"),
+    ("(tstamp 5E102030)", "00000000-0000-0000-0000-00005e102030"), ('(tstamp "5A1B")', "00000000-0000-0000-0000-000000005a1b"), ('(uuid "x") (tstamp "{0}")', "{1}")])
+def test_the_scratch_uuid_is_the_one_kicad_reads(tmp_path, token, read):
+    uid = _uid("R9/ref")
+    pcb = _board(tmp_path, "read", [_fp("R9", (148, 92, 0)).replace(f'(uuid "{uid}")', token.format(uid.upper(), uid, uid.replace("-", "")))])
+    want = read.format("", uid)
+    assert want in {i["uuid"] for v in kicad_cli.run_drc(pcb)["violations"] for i in v["items"]}
+    assert silk_text_proof.give_uuids([_ref_text(pcb, "R9")[1]]) == {want}
+
+
+@pytest.mark.parametrize(("node", "shared"), [('(uuid "{0}")', _uid("R9/ref")), ('(tstamp "{0}")', _uid("R9/ref")),
+                                              ('(uuid "5A1B2C3D")', "00000000-0000-0000-0000-00005a1b2c3d"),
+                                              ("(tstamp 5E102030)", "00000000-0000-0000-0000-00005e102030")])
 def test_two_texts_kicad_gives_the_same_uuid_are_both_reported(tmp_path, node, shared):
     """The file spells the uuid in two ways; KiCad reads both as one, so a finding naming it names no single text."""
     other = _fp("R8", (155, 92, 0)).replace(f'(uuid "{_uid("R8/ref")}")', node.format(shared.upper()))

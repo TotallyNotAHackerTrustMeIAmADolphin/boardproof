@@ -130,6 +130,19 @@ def _wire(sch: Path, ends: list[tuple[float, float]]):
 # --------------------------------------------------------------------------- the facts, read from the raw file
 
 
+def test_the_library_pins_of_device_r_are_where_the_expected_positions_assume(sheet):
+    """Raw (at ...) of the library pins: pin 1 at (0, 3.81) pointing down (angle 270), pin 2 at (0, -3.81) (angle 90).
+    Library Y is up, so pin 1 is the top pin of an upright part; every expectation below rests on this."""
+    root = _root(sheet)
+    lib = next(e for t in root.children if not t.is_atom and t.name == "lib_symbols" for e in t.children
+               if not e.is_atom and e.name == "symbol" and e.get_string(0) == "Device:R")
+    pins = {p.find_children("number")[0].get_string(0): p.find_children("at")[0]
+            for sub in lib.children if not sub.is_atom and sub.name == "symbol" for p in sub.children if not p.is_atom and p.name == "pin"}
+    assert (pins["1"].get_float(0), pins["1"].get_float(1)) == (0.0, 3.81)
+    assert (pins["2"].get_float(0), pins["2"].get_float(1)) == (0.0, -3.81)
+    assert _pins(sheet, "R1") == {"1": (50.8, 46.99), "2": (50.8, 54.61)}
+
+
 # --------------------------------------------------------------------------- rotate
 
 

@@ -188,6 +188,11 @@ def test_add_symbols_one_symbol(sheet, tools) -> None:
     assert second <= 100, second
 
 
+def test_add_text_one_text(sheet, tools) -> None:
+    n = _run(sheet, lambda: tools["add_text"](str(sheet), [{"x": 12.7, "y": 12.7, "text": "note"}]))
+    assert n <= 15, n
+
+
 def test_set_text_one_text(sheet, tools) -> None:
     uid = _uuids(sheet, "text")[0]
     n = _run(sheet, lambda: tools["set_text"](str(sheet), [{"uuid": uid, "text": "changed"}], allow_connectivity_change=True))
@@ -210,6 +215,12 @@ def test_delete_junctions_one_junction(sheet, tools) -> None:
     uid = _uuids(sheet, "junction")[0]
     n = _run(sheet, lambda: tools["delete_junctions"](str(sheet), [{"uuids": [uid]}], allow_connectivity_change=True))
     assert n <= 10, n
+
+
+def test_delete_text_one_text(sheet, tools) -> None:
+    uid = _uuids(sheet, "text")[0]
+    n = _run(sheet, lambda: tools["delete_text"](str(sheet), [{"uuids": [uid]}]))
+    assert n <= 15, n
 
 
 def test_the_peers_sequence_keeps_every_step_small(sheet, tools) -> None:
@@ -242,6 +253,21 @@ def _writes(tools: dict, path: Path) -> dict:
             str(path), [{"lib_id": "Device:R", "x": 150, "y": 100, "ref": "R99", "value": "1k"}]),
         "add_text": lambda: tools["add_text"](str(path), [{"x": 12.7, "y": 12.7, "text": "note"}]),
     }
+
+
+@pytest.mark.parametrize("name", ["add_labels", "add_wires", "add_junctions", "add_symbols", "add_text"])
+def test_the_first_write_of_a_sheet_in_another_layout_says_so_and_the_second_does_not(tmp_path, tools, name) -> None:
+    dest = tmp_path / "sch.kicad_sch"
+    shutil.copy(FIXTURE, dest)
+    expected = wl.layout_normalisation(dest)
+    assert expected > 0, "the fixture must be in a layout other than KiCad's, or this proves nothing"
+    first = _writes(tools, dest)[name]()
+    assert first["status"] == "ok", first
+    assert first["layout_normalised"] is True
+    assert first["normalised_lines"] == expected
+    assert wl.layout_normalisation(dest) == 0
+    second = tools["add_labels"](str(dest), [{"kind": "label", "text": "OTHER_NET", "x": 230, "y": 110}])
+    assert "layout_normalised" not in second and "normalised_lines" not in second
 
 
 def test_a_kicad_saved_sheet_gets_no_notice(sheet, tools) -> None:

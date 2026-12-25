@@ -115,6 +115,25 @@ def _nets(sch: Path) -> dict:
 # --------------------------------------------------------------------------- the peer's case
 
 
+def test_eight_notes_below_the_page_come_back_with_one_call(sheet, tools, tmp_path):
+    before = _raw(sheet)
+    assert [before[f"N{i}"][2] for i in range(8)] == [225.0 + 4 * i for i in range(8)]       # raw (at) before: y 225..253
+    nets = _nets(sheet)
+    others = _others(sheet, {before[f"N{i}"][4] for i in range(8)})
+    result = tools["move_text"](str(sheet), [{"pattern": "N?", "region": [0, 220, 297, 260], "offset": [0, -150]}], snap=False)
+    assert result["ok"] is True and result["written"] is True and result["count"] == 8, result
+    after = _raw(sheet)
+    for i in range(8):
+        assert after[f"N{i}"][1:3] == (20.0, 75.0 + 4 * i) and after[f"N{i}"][4] == before[f"N{i}"][4]       # raw (at) after: y 75..103
+    assert after["BOX"] == before["BOX"] and after["KEEP"] == before["KEEP"]       # the region pattern picked only the notes
+    assert result["outside_page_after"] == [] and result["page_mm"] == [297.0, 210.0]
+    assert _others(sheet, {before[f"N{i}"][4] for i in range(8)}) == others          # every other node is byte-equal
+    assert _nets(sheet) == nets and result["connectivity"]["changed"] is False
+    kicad_cli.export_svg(sheet, tmp_path / "svg")                                    # KiCad loads and draws the result
+    svg = next((tmp_path / "svg").glob("*.svg")).read_text(encoding="utf-8")
+    assert "N7" in svg
+
+
 def test_region_alone_moves_the_whole_band_including_the_text_box(sheet, tools):
     result = tools["move_text"](str(sheet), [{"region": [0, 220, 297, 260], "offset": [10, -150]}], snap=False)
     assert result["ok"] is True and result["count"] == 9, result
@@ -134,6 +153,14 @@ def test_a_text_box_keeps_its_size_and_its_other_children(sheet, tools):
 
 
 # --------------------------------------------------------------------------- selectors, to, offset, snap, rotation
+
+
+def test_to_snaps_by_default_and_not_when_off(sheet, tools):
+    result = tools["move_text"](str(sheet), [{"texts": ["KEEP"], "to": [30.0, 31.5]}])
+    assert result["moved"][0]["asked"] == [30.0, 31.5] and result["moved"][0]["snapped"] == [30.48, 31.75]
+    assert _raw(sheet)["KEEP"][1:3] == (30.48, 31.75)
+    assert tools["move_text"](str(sheet), [{"texts": ["KEEP"], "to": [30.0, 31.5]}], snap=False)["moved"][0]["snapped"] is None
+    assert _raw(sheet)["KEEP"][1:3] == (30.0, 31.5)
 
 
 def test_selector_keys_texts_uuids_pattern_and_kind(sheet, tools):
@@ -157,6 +184,15 @@ def test_texts_is_an_exact_match_not_a_substring(sheet, tools):
     assert _bytes(sheet) == before
 
 
+def test_texts_picks_only_the_exact_text_when_a_longer_one_contains_it(sheet, tools):
+    assert tools["add_text"](str(sheet), [{"x": 60.0, "y": 100.0, "text": "N10"}], snap=False)["ok"] is True
+    before = _raw(sheet)
+    moved = tools["move_text"](str(sheet), [{"texts": ["N1"], "offset": [1.27, 0]}], snap=False)
+    assert moved["count"] == 1 and moved["moved"][0]["text"] == "N1", moved
+    gone = tools["delete_text"](str(sheet), [{"texts": ["N1"]}])
+    assert gone["count"] == 1 and "N10" in _raw(sheet) and _raw(sheet)["N10"] == before["N10"] and "N1" not in _raw(sheet)
+
+
 def test_pattern_is_case_sensitive(sheet, tools):
     before = _bytes(sheet)
     for pattern in ("keep", "n?", "n[0-1]"):
@@ -173,6 +209,24 @@ def test_a_boolean_rotation_is_refused(sheet, tools, flag):
     result = tools["move_text"](str(sheet), [{"texts": ["KEEP"], "offset": [1, 0], "rotation": flag}])
     assert result["code"] == "invalid_spec" and "rotation" in result["reason"], result
     assert _bytes(sheet) == before
+
+
+def test_rotation_alone_turns_where_it_is_and_is_not_snapped(sheet, tools):
+    tools["move_text"](str(sheet), [{"texts": ["KEEP"], "to": [30.0, 31.0]}], snap=False)
+    result = tools["move_text"](str(sheet), [{"texts": ["KEEP"], "rotation": 90}])
+    assert result["ok"] is True and result["moved"][0]["rotation_from"] == 0 and result["moved"][0]["rotation"] == 90
+    assert _raw(sheet)["KEEP"][1:4] == (30.0, 31.0, 90)
+
+
+def test_a_text_keeps_only_0_and_90_a_text_box_keeps_all_four(sheet, tools):
+    before = _bytes(sheet)
+    for angle in (180, 270):
+        refused = tools["move_text"](str(sheet), [{"texts": ["KEEP"], "rotation": angle}])
+        assert refused["ok"] is False and refused["code"] == "invalid_spec" and "180 as 0" in refused["reason"], refused
+    assert _bytes(sheet) == before
+    for angle in (90, 180, 270, 0):
+        assert tools["move_text"](str(sheet), [{"uuids": [BOX_UUID], "rotation": angle}])["ok"] is True
+        assert _raw(sheet)["BOX"][3] == angle
 
 
 def test_kicad_cli_keeps_the_angle_the_tool_wrote(sheet, tools, tmp_path):

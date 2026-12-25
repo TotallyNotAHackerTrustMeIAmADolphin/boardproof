@@ -75,6 +75,17 @@ def _uuids(pcb: Path) -> set[str]:
             if not n.is_atom and n.name in ("segment", "arc", "via") and n.find("uuid") is not None}
 
 
+def test_without_the_opt_in_the_crossing_track_refuses_the_swap(rev: Path, tmp_path: Path) -> None:
+    _add_copper(rev)
+    _edit_sch(rev.parent, _set_footprint("R1", R1206))
+    proposal, result = _swap(rev, tmp_path, replace_footprints=True)
+    assert proposal["status"] == "proposed" and "conflicting_copper" not in proposal, proposal
+    # Issue 432: KiCad loads the GND track under the new /CC1 pad as /CC1; the net check names it before the DRC compare.
+    assert result["status"] != "imported" and "takes another net in KiCad" in result["reason"], result
+    assert "aaaaaaaa-0431-4000-8000-000000000001" in result["reason"], result
+    assert not (tmp_path / "out2" / rev.name).exists()
+
+
 def test_the_opt_in_lists_and_removes_the_copper_on_old_and_new_pads(rev: Path, tmp_path: Path) -> None:
     _add_copper(rev)
     _edit_sch(rev.parent, _set_footprint("R1", R1206))
@@ -99,6 +110,34 @@ def test_locked_copper_refuses_the_proposal_and_is_named(rev: Path, tmp_path: Pa
     _edit_sch(rev.parent, _set_footprint("R1", R1206))
     proposal, _ = _swap(rev, tmp_path, replace_footprints=True, remove_conflicting_copper=True)
     assert proposal["status"] == "blocked" and CROSS in proposal["reason"] and "locked" in proposal["reason"], proposal
+
+
+def test_group_member_copper_refuses_the_proposal(rev: Path, tmp_path: Path) -> None:
+    _add_copper(rev)
+    root = write_layer.load(rev)
+    root.children.append(_node("group", write_layer.SExp.quoted_atom("g"), _node("uuid", write_layer.string("aaaaaaaa-0431-4000-8000-0000000000ff")),
+                               _node("members", write_layer.string(STUB))))
+    write_layer.save(root, rev)
+    _edit_sch(rev.parent, _set_footprint("R1", R1206))
+    proposal, _ = _swap(rev, tmp_path, replace_footprints=True, remove_conflicting_copper=True)
+    assert proposal["status"] == "blocked" and STUB in proposal["reason"] and "group" in proposal["reason"], proposal
+
+
+def test_the_opt_in_needs_replace_footprints(rev: Path, tmp_path: Path) -> None:
+    proposal = si.propose_schematic_import(rev, output_dir=tmp_path / "o", remove_conflicting_copper=True)
+    assert proposal["status"] == "error" and "replace_footprints" in proposal["reason"]
+
+
+def test_a_removal_that_is_not_written_is_refused(rev: Path, tmp_path: Path, monkeypatch) -> None:
+    _add_copper(rev)
+    _edit_sch(rev.parent, _set_footprint("R1", R1206))
+    proposal = si.propose_schematic_import(rev, output_dir=tmp_path / "out2", replace_footprints=True,
+                                           remove_conflicting_copper=True)
+    monkeypatch.setattr(si, "_drop_copper", lambda root, gone: None)
+    monkeypatch.setattr(si, "_drc_problem", lambda *a, **k: (None, []))  # only the removal self-check may refuse
+    result = si.confirm_schematic_import(rev, proposal["revision_token"])
+    assert result["status"] != "imported" and not (tmp_path / "out2" / rev.name).exists(), result
+    assert "conflicting copper planned for removal is still on the board" in result["reason"], result
 
 
 # --- review of 431 at 3571e90: geometry, unit level ------------------------------------------------

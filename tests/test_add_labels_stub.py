@@ -181,6 +181,23 @@ def test_a_pin_on_a_half_grid_of_three_decimals_is_met_exactly(tmp_path, tools):
     assert fx.wires(sch) == [[(TOP[0], 43.815), (TOP[0], 46.355)]] and "/SIG" in fx.netlist(sch)
 
 
+@pytest.mark.parametrize("folder", ["", "sub/"])
+def test_a_sheet_with_children_and_the_child_itself(tmp_path, tools, folder):
+    """The control of the proof is a copy of the sheet; KiCad loads it only with its sub-sheets beside it."""
+    root = fx.new_sheet(tmp_path)
+    child = root.parent / folder / "child.kicad_sch"
+    child.parent.mkdir(exist_ok=True)
+    assert tools["create_sheets"](str(root), [{"file": f"{folder}child.kicad_sch"}])["status"] == "ok"
+    assert tools["add_sheet_symbols"](str(root), [{"file": f"{folder}child.kicad_sch", "name": "Child", "x": 152.4, "y": 50.8, "width": 25.4, "height": 25.4,
+                                                   "pins": [{"name": "IO", "direction": "input"}]}])["status"] == "ok"
+    fx.add(tools, root, RES)
+    fx.add(tools, child, R2)
+    for sheet, at in ((root, TOP), (child, (127.0, 46.99))):
+        out = tools["add_labels"](str(sheet), [_label("A/B", at, "global")])
+        assert out["status"] == "ok" and len(out["stubs"]) == 1, out
+    assert {("R1", "1"), ("R2", "1")} in [set(v) for v in fx.netlist(root).values()] and fx.found(tools, root) == []
+
+
 def test_a_control_that_cannot_be_built_is_not_verified(tmp_path, tools, monkeypatch):
     sch = fx.new_sheet(tmp_path)
     fx.add(tools, sch, RES)

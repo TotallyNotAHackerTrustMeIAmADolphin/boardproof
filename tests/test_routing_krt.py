@@ -861,3 +861,24 @@ class TestRealKicadRoutingTools:
         original_rules = json.loads(GOLDEN_PCB.with_suffix(".kicad_pro").read_text(encoding="utf-8"))["board"]["design_settings"]["rules"]
         applied_rules = json.loads(pcb.with_suffix(".kicad_pro").read_text(encoding="utf-8"))["board"]["design_settings"]["rules"]
         assert applied_rules == original_rules
+
+    def test_fab_policy_is_graded_for_manufacturability(self, tmp_path):
+        pcb = _golden_copy(tmp_path)
+        tools = _tools()
+        result = tools["propose_route_with_retry"](str(pcb), max_attempts=1, backend="kicad_routing_tools", escalation="fab")
+        assert result["status"] == "pending_confirmation", result
+        assert result["clearance_policy"]["hard_floor_pinned"] is False
+        assert result["best_attempt_drc_summary"]["short_count"] == 0
+        manufacturability = result["manufacturability"]
+        assert manufacturability["status"] in ("complete", "partial"), manufacturability
+        # KRT's fab policy relaxes the board's floors; the delivered overlay must show it.
+        assert manufacturability["delivered_overlay_mm"]["clearance_mm"] < 0.2
+        assert manufacturability["meets_fab_floor"] is not True
+        assert "manufacturability" in result["warning"]
+        categories = {c["category"] for c in result["best_attempt_diagnosis"]["categories"]}
+        assert "router_relaxed_board_rules" in categories
+        print(
+            f"KRT fab-policy real result: {result['best_attempt_drc_summary']['violation_count']} violations / "
+            f"{result['best_attempt_drc_summary']['unconnected_count']} unconnected against the ORIGINAL rules; "
+            f"meets_fab_floor={manufacturability['meets_fab_floor']}"
+        )

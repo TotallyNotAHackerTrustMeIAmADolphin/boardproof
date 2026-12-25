@@ -38,6 +38,13 @@ def _fresh(tmp_path, name="p") -> Path:
     return Path(project_toolset._project_create(str(tmp_path / name), "demo")["schematic_path"])
 
 
+def _ref_prop(sch: Path, ref: str):
+    for s in write_layer.load(sch).children:
+        if not s.is_atom and s.name == "symbol" and sheet_editing._ref(s) == ref:
+            return sheet_editing._property(s, "Reference")
+    raise AssertionError(ref)
+
+
 def _ref_props(sch: Path) -> dict[str, bool]:
     out = {}
     for s in write_layer.load(sch).children:

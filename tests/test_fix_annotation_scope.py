@@ -128,3 +128,4 @@ def test_a_library_that_lost_the_predicate_is_refused_not_run_unpinned(sch_tools
     assert result["status"] != "ok"
     assert result["error"] == "fix_annotation_unpinnable"
     assert _sheet_bytes(project) == before
+

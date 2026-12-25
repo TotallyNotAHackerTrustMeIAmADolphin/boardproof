@@ -6,10 +6,14 @@ appended through the write layer.
 
 from __future__ import annotations
 
+import json
 
+import pytest
 from kicad_tools.sexp import parse_string
+from mcp.server.mcpserver import MCPServer
 
 from boardproof import copper_edge, kicad_cli, write_layer
+from boardproof.toolsets import verification
 from tests.test_silk_overlap import _board, _uid
 
 
@@ -164,6 +168,15 @@ def test_copper_a_few_um_past_the_edge_is_found(tmp_path):
     track = f'(segment (start 150 85) (end 160.88 85) (width 0.25) (layer "F.Cu") (net 0) (uuid "{_uid("t4")}"))'
     [f] = copper_edge.find_copper_outside_edge(_with(tmp_path, "fewum", [track]))["findings"]
     assert f["item"] == _uid("t4")
+
+
+@pytest.mark.asyncio
+async def test_pcb_check_collisions_reports_copper_edge(tmp_path):
+    pcb = _with(tmp_path, "tool", [TRACK])
+    server = MCPServer("test")
+    verification.build(server)
+    out = json.loads((await server.call_tool("pcb_check_collisions", {"pcb_path": str(pcb)})).content[0].text)
+    assert _uid("t1") in [f["item"] for f in out["copper_edge"]["findings"]]
 
 
 def test_unreadable_board_is_incomplete(tmp_path):

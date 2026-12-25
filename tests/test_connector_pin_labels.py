@@ -158,6 +158,48 @@ def test_a_pin_without_a_useful_name_gets_no_text_and_a_reason(pin, net, reason)
 # --- against KiCad's own projects --------------------------------------------------------------------
 
 
+def _raw_netlist(sch: Path, out: Path) -> dict[tuple[str, str], tuple[str, str]]:
+    """(reference, pad) -> (net, pinfunction) read by this test from kicad-cli's file."""
+    root = write_layer.load(kicad_cli.export_netlist(sch, out))
+    pins = {}
+    for net in root.find("nets").find_all("net"):
+        for node in net.find_all("node"):
+            fn = node.find("pinfunction")
+            pins[str(node.find("ref").values[0]), str(node.find("pin").values[0])] = (str(net.find("name").values[0]), str(fn.values[0]) if fn else "")
+    return pins
+
+
+def test_demo_labels_match_the_netlist_pass_drc_and_a_second_run_changes_nothing(kicad_demo, tmp_path):
+    project = kicad_demo("complex_hierarchy")
+    pcb = project / "complex_hierarchy.kicad_pcb"
+    before = pcb.read_bytes()
+    proposed = cpl.propose_connector_pin_labels(pcb, ["P*"], output_dir=tmp_path / "one")
+    assert proposed["status"] == "proposed" and pcb.read_bytes() == before, proposed
+    assert not proposed["refused"]
+    pins = _raw_netlist(pcb.with_suffix(".kicad_sch"), tmp_path / "n.net")
+    assert {row["source"] for row in proposed["labels"]} == {"pin_name", "net_name"}
+    for row in proposed["labels"]:
+        net, function = pins[row["reference"], row["pad"]]
+        assert row["net"] == net
+        assert row["text"] == (function.removesuffix(f"_{row['pad']}") if row["source"] == "pin_name" else net.rsplit("/", 1)[-1])
+    assert len(proposed["labels"]) >= 6
+    # every pin of every connector is accounted for exactly once
+    told = [(r["reference"], r["pad"]) for r in proposed["labels"] + proposed["not_labelled"]]
+    assert sorted(told) == sorted(k for k in pins if k[0].startswith("P"))
+
+    done = cpl.confirm_connector_pin_labels(pcb, proposed["revision_token"])
+    assert done["status"] == "applied" and done["drc_new_findings"] == 0, done
+    assert pcb.read_bytes() == before
+    out = Path(done["output_pcb"])
+    pads = {(f.reference, p.number): Point(p.at_mm).buffer(min(p.size_mm) / 2) for f in raw_geometry.read_footprints(write_layer.load(out)) for p in f.pads}
+    for row in done["labels"]:  # the nearest pad, measured here from the raw tokens
+        at = Point(row["at"][:2])
+        assert min(pads, key=lambda k: pads[k].distance(at)) == (row["reference"], row["pad"])
+    again = cpl.propose_connector_pin_labels(out, ["P*"], output_dir=tmp_path / "two")
+    assert again["status"] == "nothing_to_do" and again["revision_token"] is None
+    assert {r["action"] for r in again["labels"]} == {"kept"} and len(again["labels"]) == len(done["labels"])
+
+
 def test_two_swapped_pad_nets_refuse_the_connector_by_name(kicad_demo, tmp_path):
     """The board says pin 1 is the net of pin 2: a label from order or position would be wrong."""
     pcb = kicad_demo("complex_hierarchy") / "complex_hierarchy.kicad_pcb"
@@ -485,6 +527,35 @@ def test_text_is_never_below_the_silkscreen_minimums(tmp_path, given):
 
 
 FOREIGN = f'(gr_text "VBUS" (at 140 95) (layer "F.SilkS") (uuid "{_uid("foreign")}") (effects (font (size 1 1) (thickness 0.15))))'
+
+
+@pytest.mark.parametrize("side", ["front", "back"])
+def test_write_then_rename_then_drop_touches_only_its_own_labels(tmp_path, given, side):
+    pcb = _board(tmp_path, "b", [_header(side=side), FOREIGN])
+    given(_sch())
+    done, one = _apply(pcb)
+    own = {raw_geometry.direct_uuid(t): t for t in _texts(one)}
+    foreign = own.pop(_uid("foreign"))
+    assert {str(t.values[0]) for t in own.values()} == {"VBUS", "D+", "D-", "GND"}
+    assert all((t.find("effects").find("justify") is not None) == (side == "back") for t in own.values())
+    assert done["drc_new_findings"] == 0
+
+    names = ["Pin_1", "Pin_2", "Pin_3", "Pin_4"]
+    renamed = ["VBUS", "/usb/D+", "/usb/D-", "GND"]
+    given(_sch(renamed, [names[0], "DATA+", names[2], names[3]]), one.parent)
+    _edit(one, lambda root: write_layer.set_string(_pad(root, "2").find("pinfunction"), 0, "DATA+"))
+    done, two = _apply(one, "two")
+    assert {r["pad"]: r["action"] for r in done["labels"]} == {"1": "kept", "2": "updated", "3": "kept", "4": "kept"}
+    assert next(r for r in done["labels"] if r["pad"] == "2")["before"]["text"] == "D+"
+    after = {raw_geometry.direct_uuid(t): t for t in _texts(two)}
+    assert set(after) == {*own, _uid("foreign")}
+
+    given(_sch(renamed, ["Pin_1", "DATA+", "MountPin", "Pin_4"]), two.parent)
+    _edit(two, lambda root: write_layer.set_string(_pad(root, "3").find("pinfunction"), 0, "MountPin"))
+    done, three = _apply(two, "three")
+    assert [r["text"] for r in done["removed"]] == ["D-"]
+    last = {raw_geometry.direct_uuid(t): write_layer.serialise(t, compact=True) for t in _texts(three)}
+    assert len(last) == 4 and last[_uid("foreign")] == write_layer.serialise(foreign, compact=True)
 
 
 def _written(tmp_path, change=None) -> Path:

@@ -16,7 +16,8 @@ import pytest
 from kicad_tools.sexp import parse_string
 
 from boardproof import jog_straightening as js
-from boardproof import track_edit, track_jogs, write_layer
+from boardproof import kicad_cli, track_edit, track_jogs, write_layer
+from boardproof.track_bundles import report_track_bundles
 from tests.test_orphan_footprints import _cli
 from tests.test_track_end_snaps import _ends, board
 from tests.test_track_jogs import arc, seg, via
@@ -89,10 +90,54 @@ def finding(kind="clearance", x=1.0, uuid="u", severity="error") -> dict:
 # --- the change ---------------------------------------------------------------------------------
 
 
+def test_a_jog_goes_and_the_corner_moves_along_the_track_before_it(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *chain(parts=(V, S1, S2, S3)))
+    source = pcb.read_bytes()
+    old = _ends(pcb)
+    found = propose(pcb, tmp_path)
+    assert found["status"] == "proposed" and found["not_straightened"] == [], found
+    [row] = found["straightened"]
+    assert row["corner"] == [140.0, 83.5] and row["offset_mm"] == 0.5 and len(row["removed"]) == 2
+    assert not (tmp_path / "out").exists()
+    done = js.confirm_jog_straightening(pcb, found["revision_token"])
+    assert done["status"] == "straightened", done
+    out = Path(done["output_pcb"])
+    assert lines(out) == [((140.0, 78.5), (140.0, 83.5)), ((140.0, 83.5), (150.0, 83.5))]
+    assert pcb.read_bytes() == source  # a new revision; the source stays
+    assert set(_ends(out)) == set(old) - set(row["removed"])  # the uuids stay
+    assert track_jogs.find_track_jogs(out)["summary"]["jog"] == 0
+    assert "routed" not in json.dumps({k: v for k, v in done.items() if k != "note"}).lower()
+
+
+def test_the_mirrored_corner_is_used_when_the_first_one_cannot_move(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *chain(parts=(S1, S2, S3, W)))  # S1 starts on a via, which is not moved
+    found = propose(pcb, tmp_path)
+    assert found["status"] == "proposed", found
+    done = js.confirm_jog_straightening(pcb, found["revision_token"])
+    assert done["status"] == "straightened", done
+    assert lines(Path(done["output_pcb"])) == [((140.0, 83.0), (150.0, 83.0)), ((150.0, 78.5), (150.0, 83.0))]
+
+
+def test_a_diagonal_neighbour_is_shortened_or_extended_on_its_own_line(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *chain(parts=((137, 80, 140, 83), S1, S2, S3)))
+    done = js.confirm_jog_straightening(pcb, propose(pcb, tmp_path)["revision_token"])
+    assert lines(Path(done["output_pcb"])) == [((137.0, 80.0), (140.5, 83.5)), ((140.5, 83.5), (150.0, 83.5))], done
+
+
 def test_several_jogs_go_in_one_batch_and_nets_limits_it(tmp_path: Path) -> None:
     pcb = board(tmp_path, *chain(), *chain(net=3, dy=LOWER))
     assert len(propose(pcb, tmp_path, drc=fake({})[0])["straightened"]) == 2
     assert [r["net"] for r in propose(pcb, tmp_path, nets=["GND"], drc=fake({})[0])["straightened"]] == ["GND"]
+
+
+def test_a_second_jog_that_shares_a_track_waits_for_the_next_run(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *chain(parts=(V, S1, S2, S3, (150, 83.5, 150.4, 83.9), (150.4, 83.9, 155, 83.9))))
+    found = propose(pcb, tmp_path)
+    assert len(found["straightened"]) == 1 and len(found["not_straightened"]) == 1, found
+    assert "shares a track" in found["not_straightened"][0]["reason"]
+    out = Path(js.confirm_jog_straightening(pcb, found["revision_token"])["output_pcb"])
+    again = js.propose_jog_straightening(out, output_dir=tmp_path / "out2", drc=fake({})[0])
+    assert len(again["straightened"]) == 1 and again["not_straightened"] == [], again
 
 
 # --- what is left alone -------------------------------------------------------------------------
@@ -159,6 +204,14 @@ def test_the_line_the_finder_measured_as_the_better_one_is_tried_first(tmp_path:
 
 # GND beside the third track's line only, where neither S1 nor S3 runs next to it
 BESIDE_THIRD = (seg(140.5, 84.4, 144.8, 84.4, net=3), via(140.5, 84.4, net=3), via(144.8, 84.4, net=3))
+
+
+def test_the_line_laid_never_makes_a_new_bundle(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *chain(), *BESIDE_THIRD)
+    row = next(f for f in track_jogs.find_track_jogs(pcb)["findings"] if f["kind"] == "jog")
+    assert row["straight_piece"]["on_line_of"] == "first" and report_track_bundles(pcb)["bundles"] == []
+    done = js.confirm_jog_straightening(pcb, propose(pcb, tmp_path)["revision_token"])
+    assert done["status"] == "straightened" and report_track_bundles(done["output_pcb"])["bundles"] == [], done
 
 
 def test_a_jog_whose_only_possible_line_makes_a_bundle_is_left_alone(tmp_path: Path) -> None:
@@ -287,6 +340,13 @@ def test_a_corner_past_the_far_end_of_the_third_track_is_left_alone(tmp_path: Pa
     assert "other end" in reason_of(board(tmp_path, *chain(parts=(*SHORT, (141, 83.9, 141.2, 83.9)))), tmp_path)
 
 
+def test_a_branch_on_the_first_track_leaves_the_mirrored_form_which_keeps_that_track(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *chain(), seg(142.5, 83, 142.5, 80), via(142.5, 80))
+    done = js.confirm_jog_straightening(pcb, propose(pcb, tmp_path)["revision_token"])
+    assert done["status"] == "straightened" and done["drc_before"]["unconnected"] == done["drc_after"]["unconnected"], done
+    assert ((140.0, 83.0), (150.0, 83.0)) in lines(Path(done["output_pcb"]))
+
+
 def test_a_branch_on_the_part_a_shortened_track_gives_up_is_left_alone(tmp_path: Path) -> None:
     # V comes from below, so the corner moves back along it from (140, 91) to (140, 91.5); W is missing, so no mirror
     parts = ((140, 96, 140, 91), (140, 91, 145, 91), (145, 91, 145.5, 91.5), (145.5, 91.5, 150, 91.5))
@@ -334,6 +394,16 @@ def test_a_blocked_straight_piece_is_listed_with_its_blocker_and_distance(tmp_pa
     pcb = board(tmp_path, *chain(parts=(V, S1, S2, S3)), via(142.5, 83.9, net=3), via(147.5, 82.6, net=3))
     reason = reason_of(pcb, tmp_path)
     assert "blocked" in reason and "GND" in reason and "mm" in reason
+
+
+def test_a_jog_the_copper_check_names_is_taken_out_and_the_other_stays(tmp_path: Path) -> None:
+    # V comes from the right, so the new corner lies left of the piece straight_piece measures, near the via
+    pcb = board(tmp_path, *chain(parts=((143, 80, 140, 83), S1, S2, S3)), via(138.9, 83.5, net=3), *chain(net=3, dy=LOWER))
+    found = propose(pcb, tmp_path)
+    assert [r["net"] for r in found["straightened"]] == ["GND"], found
+    [row] = found["not_straightened"]
+    assert row["net"] == "VCC" and "GND" in row["reason"] and "required" in row["reason"]
+    assert js.confirm_jog_straightening(pcb, found["revision_token"])["status"] == "straightened"
 
 
 def test_a_track_keepout_is_found_by_the_real_drc_and_only_that_jog_is_left_alone(tmp_path: Path) -> None:
@@ -561,3 +631,12 @@ def test_confirm_refuses_a_changed_board_and_a_spent_token(tmp_path: Path) -> No
 def test_bad_parameters_are_an_error(tmp_path: Path, kw) -> None:
     found = propose(board(tmp_path, *chain()), tmp_path, **kw)
     assert found["status"] == "error" and found["revision_token"] is None, found
+
+
+def test_the_new_board_has_no_finding_the_old_one_lacks_by_an_own_drc_run(tmp_path: Path) -> None:
+    """Independent of the tool's own comparison: kicad-cli on the source and on the kept revision."""
+    pcb = board(tmp_path, *chain(), *chain(net=3, dy=LOWER))
+    done = js.confirm_jog_straightening(pcb, propose(pcb, tmp_path)["revision_token"])
+    a, b = kicad_cli.run_drc(pcb), kicad_cli.run_drc(Path(done["output_pcb"]))
+    assert len(b["unconnected_items"]) == len(a["unconnected_items"])
+    assert sorted(v["type"] for v in b["violations"]) == sorted(v["type"] for v in a["violations"])

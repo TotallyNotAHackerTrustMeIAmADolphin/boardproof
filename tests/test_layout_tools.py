@@ -201,6 +201,61 @@ async def test_dry_run_writes_nothing_and_carries_the_gate(case: str, tmp_path: 
     assert not Path(out["output_pcb"]).exists()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", list(CASES))
+async def test_confirm_stales_source_and_output_and_refuses_a_replay(
+    case: str, tmp_path: Path
+) -> None:
+    board, propose, args, confirm, extra, done = CASES[case](tmp_path)
+    async with Client(build_server(), mode="auto") as client:
+        graded = await _call(
+            client, "verify_board", pcb_path=str(board), parity="not_applicable",
+            parity_reason="test", baseline={},
+        )
+        assert graded["verdict"] == "PASS"
+        proposal = await _call(client, propose, pcb_path=str(board), **args)
+        assert proposal["gate"]["verdict"] == "PASS" and proposal["gate"]["stale"] is False
+        confirm_args = dict(pcb_path=str(board), revision_token=proposal["revision_token"], **extra)
+        out = await _call(client, confirm, **confirm_args)
+        replay = await _call(client, confirm, **confirm_args)
+
+    assert out["status"] == done, out
+    prepared = Path(out["output_pcb"])
+    assert prepared.is_file() and prepared != board
+    assert out["pcb_path"] == out["output_pcb"] and out["source_pcb"] == str(board)
+    assert set(out["gates"]) == {str(board), str(prepared)}
+    # the earlier PASS on the source is void even though the source bytes are unchanged
+    assert out["gates"][str(board)]["stale"] is True
+    assert out["gates"][str(prepared)]["stale"] is True
+    assert out["gates"][str(prepared)]["verdict"] == "NOT_RUN"
+    assert replay["status"] == "error"
+    assert "revision_token" in replay["reason"]
+
+
+@pytest.mark.asyncio
+async def test_rules_confirm_voids_the_sources_verdict_and_reports_the_new_baseline(
+    tmp_path: Path,
+) -> None:
+    board, propose, args, confirm, extra, _ = _rules_case(tmp_path)
+    async with Client(build_server(), mode="auto") as client:
+        baseline = await _call(client, "pin_rule_baseline", pcb_path=str(board))
+        await _call(
+            client, "verify_board", pcb_path=str(board), parity="not_applicable",
+            parity_reason="test", baseline=baseline,
+        )
+        proposal = await _call(client, propose, pcb_path=str(board), **args)
+        out = await _call(
+            client, confirm, pcb_path=str(board), revision_token=proposal["revision_token"], **extra
+        )
+        source_now = await _call(client, "propose_board_rules", pcb_path=str(board), **args)
+
+    assert out["baseline_changed"] is True
+    assert out["baseline"] != baseline  # a new pin for the revision; the old one is void
+    assert out["gates"][str(board)]["verdict"] == "PASS"  # recorded earlier ...
+    assert out["gates"][str(board)]["stale"] is True  # ... and void now
+    assert source_now["gate"]["stale"] is True
+
+
 def _calls_in(source: str) -> list[ast.Call]:
     return [n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.Call)]
 

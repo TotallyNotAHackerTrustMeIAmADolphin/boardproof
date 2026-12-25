@@ -16,6 +16,7 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import kicad_cli, sheet_editing, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
+from tests.test_property_arrange import _rendered_texts
 from tests._refusal_table import RefusalTable
 
 
@@ -203,6 +204,40 @@ def _doc(name: str) -> str:
 # --------------------------------------------------------------------------- set_property_positions, proven against kicad-cli
 
 TURNS = [(by, axis) for by in (0, 90, 180, 270) for axis in (None, "x", "y")]
+
+
+def test_the_stored_justify_of_a_property_on_a_turned_symbol_against_the_drawing(tmp_path, tools):
+    """A Reference stored "left" and a Value stored "right", each 10 mm beside the symbol, with the stored angle the tool's rule
+    gives (90 on a symbol turned 90 or 270): kicad-cli draws which side of the anchor the text runs to?"""
+    sch = _sheet(tmp_path)
+    specs = [{"lib_id": "Device:R", "x": 30.0 + 30.0 * i, "y": 60.0, "ref": f"X{i}", "value": f"VAL{i}"} for i in range(len(TURNS))]
+    assert tools["add_symbols"](str(sch), specs)["status"] == "ok"
+    for i, (by, axis) in enumerate(TURNS):
+        if by:
+            assert tools["rotate_items"](str(sch), [{"references": [f"X{i}"], "by": by}])["ok"]
+        if axis:
+            assert tools["mirror_items"](str(sch), [{"references": [f"X{i}"], "axis": axis}])["ok"]
+        angle = 90 if by in (90, 270) else 0
+        change = {"offset": [0, -8], "angle": angle}
+        r = tools["set_property_positions"](str(sch), [{"references": [f"X{i}"], "properties": {
+            "Reference": {**change, "justify": "left"}, "Value": {"offset": [0, 8], "angle": angle, "justify": "right"}}}])
+        assert r["ok"], r
+    drawn = _rendered_texts(sch, tmp_path / "svg")
+    measured = {}
+    for i, (by, axis) in enumerate(TURNS):
+        ax = 30.0 + 30.0 * i
+        for text, stored in ((f"X{i}", "left"), (f"VAL{i}", "right")):
+            rot, cx, cy, width = drawn[text]
+            runs = "right" if cx > ax else "left"  # centre of the drawn text against its anchor column (angle 0 drawn)
+            assert not rot, (by, axis, "drawn turned")
+            natural = "right" if stored == "left" else "left"  # "left" = the text starts at the anchor and runs right
+            assert measured.setdefault((by, axis), runs != natural) == (runs != natural), (by, axis)  # Reference and Value agree
+    # measured with kicad-cli 10.0.7: the turns and mirrors (rotate_items by, mirror_items axis) whose stored left and right are swapped
+    assert {k for k, swapped in measured.items() if swapped} == SWAPPED
+    assert len(measured) == 12
+
+
+SWAPPED = {(90, None), (90, "x"), (180, None), (180, "x"), (0, "y"), (270, "y")}
 
 
 def test_the_tool_texts_say_which_turns_swap_the_stored_justify():

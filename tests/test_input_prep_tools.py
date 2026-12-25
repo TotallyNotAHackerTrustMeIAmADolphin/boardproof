@@ -112,6 +112,59 @@ async def test_descriptions_say_once_before_the_pin_and_point_to_the_gate() -> N
 
 
 @pytest.mark.asyncio
+async def test_dry_run_writes_nothing_and_carries_the_gate(board: Path, tmp_path: Path) -> None:
+    before = _digest(tmp_path)
+    async with Client(build_server(), mode="auto") as client:
+        out = await _call(client, "propose_input_preparation", pcb_path=str(board))
+
+    assert out["status"] == "proposed"
+    assert [m["text"] for m in out["moves"]] == ["NOTE-TOP", "NOTE-BOT"]
+    assert out["gate"]["verdict"] == "NOT_RUN" and out["gate"]["stale"] is True
+    assert _digest(tmp_path) == before
+    assert not Path(out["output_pcb"]).exists()
+
+
+@pytest.mark.asyncio
+async def test_confirm_builds_the_revision_and_stales_source_and_output(board: Path) -> None:
+    async with Client(build_server(), mode="auto") as client:
+        graded = await _call(
+            client, "verify_board", pcb_path=str(board), parity="required", baseline={}
+        )
+        assert graded["verdict"] == "PASS"
+        proposal = await _call(client, "propose_input_preparation", pcb_path=str(board))
+        assert proposal["gate"]["verdict"] == "PASS" and proposal["gate"]["stale"] is False
+
+        out = await _call(
+            client, "confirm_input_preparation", pcb_path=str(board),
+            revision_token=proposal["revision_token"], parity="required",
+        )
+
+    assert out["status"] == "prepared"
+    prepared = Path(out["output_pcb"])
+    assert prepared.is_file() and prepared != board
+    gates = out["gates"]
+    assert set(gates) == {str(board), str(prepared)}
+    assert gates[str(board)]["stale"] is True  # the mutation mark outlives an unchanged source file
+    assert gates[str(prepared)]["stale"] is True
+    assert gates[str(prepared)]["verdict"] == "NOT_RUN"  # input_floor is not a recorded verdict
+
+
+@pytest.mark.asyncio
+async def test_a_replayed_token_is_refused(board: Path) -> None:
+    async with Client(build_server(), mode="auto") as client:
+        proposal = await _call(client, "propose_input_preparation", pcb_path=str(board))
+        args = dict(
+            pcb_path=str(board), revision_token=proposal["revision_token"], parity="required"
+        )
+        first = await _call(client, "confirm_input_preparation", **args)
+        second = await _call(client, "confirm_input_preparation", **args)
+
+    assert first["status"] == "prepared"
+    assert second["status"] == "error"
+    assert "revision_token" in second["reason"]
+
+
+@pytest.mark.asyncio
 async def test_unhandled_copper_text_is_listed_and_floor_is_not_clean(tmp_path: Path) -> None:
     pcb = _build_board(tmp_path / "proj", [("NOTE-TOP", "F.Cu"), ("INNER", "In1.Cu")])
     async with Client(build_server(), mode="auto") as client:
@@ -124,3 +177,71 @@ async def test_unhandled_copper_text_is_listed_and_floor_is_not_clean(tmp_path: 
     assert [u.get("text") for u in proposal["unhandled"]] == ["INNER"]
     assert [u.get("text") for u in out["unhandled"]] == ["INNER"]
     assert out["input_floor"]["router_text_check_ok"] is False
+
+
+@pytest.mark.asyncio
+async def test_input_floor_carries_no_verdict_and_says_it_is_not_certified(board: Path) -> None:
+    async with Client(build_server(), mode="auto") as client:
+        proposal = await _call(client, "propose_input_preparation", pcb_path=str(board))
+        out = await _call(
+            client, "confirm_input_preparation", pcb_path=str(board),
+            revision_token=proposal["revision_token"], parity="required",
+        )
+
+    floor = out["input_floor"]
+    assert "verdict" not in floor
+    assert floor["grading_status"] == "PASS"  # the gate's own answer on the floor, not a verdict
+    assert floor["certified"] is False
+
+
+@pytest.mark.asyncio
+async def test_parity_and_reason_reach_the_graded_call(board: Path, fake_gate: list[dict]) -> None:
+    async with Client(build_server(), mode="auto") as client:
+        proposal = await _call(client, "propose_input_preparation", pcb_path=str(board))
+        out = await _call(
+            client, "confirm_input_preparation", pcb_path=str(board),
+            revision_token=proposal["revision_token"],
+            parity="not_applicable", parity_reason="imported board, no schematic",
+        )
+
+    assert out["status"] == "prepared"
+    assert len(fake_gate) == 1
+    assert fake_gate[0]["parity"] == "not_applicable"
+    assert fake_gate[0]["parity_reason"] == "imported board, no schematic"
+    assert fake_gate[0]["pcb_path"] == out["output_pcb"]
+
+
+@pytest.mark.asyncio
+async def test_explicit_output_dir_is_used_by_propose_and_confirm(board: Path, tmp_path: Path) -> None:
+    target = tmp_path / "my_chosen_dir"
+    async with Client(build_server(), mode="auto") as client:
+        proposal = await _call(
+            client, "propose_input_preparation", pcb_path=str(board), output_dir=str(target)
+        )
+        assert Path(proposal["output_pcb"]) == target / board.name
+        assert not target.exists()
+        out = await _call(
+            client, "confirm_input_preparation", pcb_path=str(board),
+            revision_token=proposal["revision_token"], parity="required",
+        )
+
+    assert Path(out["output_pcb"]) == target / board.name
+    assert (target / board.name).is_file()
+
+
+@pytest.mark.asyncio
+async def test_confirm_names_source_and_prepared_board_and_says_which_is_pcb_path(
+    board: Path,
+) -> None:
+    async with Client(build_server(), mode="auto") as client:
+        proposal = await _call(client, "propose_input_preparation", pcb_path=str(board))
+        out = await _call(
+            client, "confirm_input_preparation", pcb_path=str(board),
+            revision_token=proposal["revision_token"], parity="required",
+        )
+        tools = {t.name: t.description for t in (await client.list_tools()).tools}
+
+    assert out["source_pcb"] == str(board)
+    assert out["pcb_path"] == out["output_pcb"] != out["source_pcb"]
+    assert "output_pcb" in tools["confirm_input_preparation"]
+    assert "pcb_path in the result is the prepared board" in tools["confirm_input_preparation"]

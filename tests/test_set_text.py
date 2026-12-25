@@ -295,9 +295,66 @@ def hier(tmp_path, tools):
     return root, root.parent / "sensors.kicad_sch"
 
 
+def test_a_hierarchical_label_rename_warns_about_the_parents_pin_and_leaves_it(hier, tools):
+    root, child = hier
+    root_before = root.read_bytes()
+    result = tools["set_text"](str(child), [{"kind": "hier", "old_text": "SER", "text": "SDA"}],
+                               allow_connectivity_change=True, root_sch=str(root))
+    assert result["ok"] is True and result["written"] is True, result
+    assert [w["code"] for w in result["warnings"]] == ["pin_name_mismatch"], result
+    warning = result["warnings"][0]
+    assert warning["pin"] == "SER" and warning["label"] == "SDA" and warning["sheet_name"] == "Sensors"
+    assert _nodes(child, "hierarchical_label")[0].get_string(0) == "SDA"
+    assert root.read_bytes() == root_before  # the sheet pin was not touched
+
+
+def test_a_hierarchical_label_rename_to_the_pins_name_is_no_mismatch(hier, tools):
+    root, child = hier
+    assert tools["set_text"](str(child), [{"kind": "hier", "old_text": "SER", "text": "SDA"}],
+                             allow_connectivity_change=True, root_sch=str(root))["written"] is True
+    back = tools["set_text"](str(child), [{"kind": "hier", "old_text": "SDA", "text": "SER"}],
+                             allow_connectivity_change=True, root_sch=str(root))
+    assert back["ok"] is True and "warnings" not in back, back
+
+
 def _rename(tools, root, child, uid_or_old, new, kind="hier"):
     item = {"uuid": uid_or_old, "text": new} if "-" in uid_or_old else {"kind": kind, "old_text": uid_or_old, "text": new}
     return tools["set_text"](str(child), [item], allow_connectivity_change=True, root_sch=str(root))
+
+
+def test_no_warning_while_the_child_keeps_another_hierarchical_label_of_the_old_name(hier, tools):
+    root, child = hier
+    tree = write_layer.load(child)
+    first = next(c for c in tree.children if not c.is_atom and c.name == "hierarchical_label")
+    twin = copy.deepcopy(first)
+    twin.find_children("uuid")[0].children[0] = write_layer.string("99999999-8888-7777-6666-555555555555")
+    twin.find_children("at")[0].children[2] = write_layer.number(10)
+    tree.children.append(twin)
+    write_layer.save(tree, child)
+    result = _rename(tools, root, child, sheet_editing._uuid(first), "SDA")
+    assert result["ok"] is True and "warnings" not in result, result
+
+
+def test_no_warning_when_the_new_name_is_a_pin_the_parent_already_has(hier, tools):
+    root, child = hier
+    assert tools["add_sheet_pins"](str(root), [{"sheet": "Sensors", "pins": [{"name": "OE_N", "direction": "output"}]}])["ok"] is True
+    result = _rename(tools, root, child, "SER", "OE_N")
+    assert result["ok"] is True and "warnings" not in result, result
+
+
+def test_no_warning_when_the_parent_has_no_pin_of_the_old_name(hier, tools):
+    root, child = hier
+    assert tools["remove_sheet_pins"](str(root), [{"sheet": "Sensors", "pins": ["SER"]}])["ok"] is True
+    result = _rename(tools, root, child, "SER", "SDA")
+    assert result["ok"] is True and "warnings" not in result, result
+
+
+def test_renaming_a_local_label_that_shares_a_pins_name_gives_no_warning(hier, tools):
+    root, child = hier
+    assert _rename(tools, root, child, "SER", "SDA")["warnings"]  # the hierarchical label is gone from the old name
+    assert tools["add_labels"](str(child), [{"kind": "label", "x": 25.4, "y": 25.4, "text": "SER"}])["status"] == "ok"
+    result = _rename(tools, root, child, "SER", "ZZ", kind="label")
+    assert result["ok"] is True and "warnings" not in result, result
 
 
 # --------------------------------------------------------------------------- self-checks

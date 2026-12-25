@@ -51,8 +51,8 @@ def _origin(path: str) -> tuple[float, float]:
     return placement_anchor.outline_rect(write_layer.load(Path(path)))[0].origin
 
 
-@pytest.mark.parametrize("ref", [""])
-@pytest.mark.parametrize("uuids", [(1, 2, 3)])
+@pytest.mark.parametrize("ref", ["R1", ""])
+@pytest.mark.parametrize("uuids", [(1, 2, 3), (7, 7, 7)])
 def test_an_overlap_of_two_namesakes_says_which_two_as_kicad_does(tmp_path, ref, uuids):
     path = _with_uuids(board(tmp_path / "b.kicad_pcb", _chip(ref, 130), _chip(ref, 170), _chip(ref, 132, 31)), *map(_uuid, uuids))
     report = _report(path, ref)

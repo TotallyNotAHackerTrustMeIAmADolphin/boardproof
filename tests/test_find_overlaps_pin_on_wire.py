@@ -149,6 +149,28 @@ def test_check_project_carries_only_the_pin_on_wire_count(tmp_path, tools):
     assert res["no_findings"] is False
 
 
+def _quiet_project(tools: dict, sch: Path, on_rail: bool) -> None:
+    """A part whose pins carry no ERC or connectivity finding: the bottom pin has a no-connect marker and the top pin sits on a wire
+    (with a junction, so it is connected) whose ends carry no-connect markers; the control has the wire start at the pin instead."""
+    _place(tools, sch, [{**CAP, "x": 101.6, "y": 50.8}])  # on the 1.27 mm grid, so ERC has no off-grid warning
+    pin = (101.6, 46.99)  # the raw (at 101.6 50.8) less the library pin offset 3.81
+    left = [91.44, pin[1]] if on_rail else list(pin)
+    _wires(tools, sch, [(left, [111.76, pin[1]])])
+    marks = [{"kind": "no_connect", "x": x, "y": y, "snap": False} for x, y in ((pin[0], 54.61), tuple(left), (111.76, pin[1]))]
+    assert tools["add_labels"](str(sch), marks)["status"] == "ok"
+    if on_rail:
+        assert tools["add_junctions"](str(sch), [list(pin)])["status"] == "ok"
+
+
+@pytest.mark.parametrize("on_rail", [False, True])
+def test_pin_on_wire_alone_decides_no_findings_of_a_full_check_project(tmp_path, tools, on_rail):
+    sch = _sheet(tmp_path)
+    _quiet_project(tools, sch, on_rail)
+    res = tools["check_project"](str(sch))  # every check, so no_findings can be true
+    assert res["totals"]["pin_on_wire"] == int(on_rail), res
+    assert res["no_findings"] is (not on_rail), res
+
+
 def _raw_at(sch: Path) -> list[float]:
     root = write_layer.load(sch)
     node = next(s for s in root.children if not s.is_atom and s.name == "symbol" and sheet_editing._ref(s) == "C1")
@@ -162,6 +184,23 @@ def _turned(tools: dict, sch: Path, by: int | None, axis: str | None) -> None:
         assert tools["rotate_items"](str(sch), [{"references": ["C1"], "by": by}])["ok"]
     if axis:
         assert tools["mirror_items"](str(sch), [{"references": ["C1"], "axis": axis}])["ok"]
+
+
+@pytest.mark.parametrize("by,axis,expected", [(90, None, [(96.19, 50.0), (103.81, 50.0)]), (270, None, [(96.19, 50.0), (103.81, 50.0)]),
+                                              (None, "x", [(100.0, 46.19), (100.0, 53.81)]), (None, "y", [(100.0, 46.19), (100.0, 53.81)]),
+                                              (90, "x", [(96.19, 50.0), (103.81, 50.0)])])
+def test_pin_on_wire_on_a_turned_and_a_mirrored_part_lands_on_each_raw_pin(tmp_path, tools, by, axis, expected):
+    """The pins of Device:C are the raw library points (0, +-3.81): after any turn or mirror about the raw (at 100 50) they are the
+    two points checked here by plain arithmetic, not by sheet_editing.pin_positions. A rail through each of them is one finding at that pin."""
+    for pin in expected:
+        sch = _sheet(tmp_path / f"{pin[0]}_{pin[1]}")
+        _turned(tools, sch, by, axis)
+        assert _raw_at(sch)[:2] == [100.0, 50.0]
+        horizontal = expected[0][1] == expected[1][1]  # the pins lie side by side, so the rail through one is vertical
+        rail = ([pin[0], pin[1] - 10.0], [pin[0], pin[1] + 10.0]) if horizontal else ([pin[0] - 10.0, pin[1]], [pin[0] + 10.0, pin[1]])
+        _wires(tools, sch, [rail])
+        found = _kind(tools, sch, "pin_on_wire")
+        assert [f["pin"] for f in found] == [pytest.approx(list(pin))]
 
 
 def test_a_rail_split_at_the_pin_is_pin_on_wire(tmp_path, tools):

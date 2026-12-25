@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import threading
 import types
 from collections import Counter
 from pathlib import Path
@@ -84,6 +85,22 @@ def _unlink(root: Path, tools: dict) -> None:
 # --------------------------------------------------------------------------- move and resize
 
 
+def test_two_sheets_moved_together_take_their_wiring_along(root, tools):
+    before_nets, before = nets(root), snapshot(root)
+    result = tools["move_sheet_symbols"](str(root), [{"sheet": "A", "offset": [0, 25.4]}, {"sheet": "B", "offset": [0, 25.4]}])
+    assert result["ok"] is True and result["written"] is True, result
+    assert _raw(root, "A") == {"at": (101.6, 76.2), "size": (30.48, 25.4), "pins": {"IN": (101.6, 81.28), "OUT": (132.08, 81.28)},
+                               "texts": {"Sheetname": (101.6, 75.4884), "Sheetfile": (101.6, 102.1884)}}
+    # A.OUT to B.IN and the stub of LOOSE moved whole; the wire to R1 keeps the end on R1
+    assert _wires(root) == {((132.08, 81.28), (177.8, 81.28)), ((182.88, 101.6), (182.88, 109.22)), (F.R1_PIN, (101.6, 81.28))}
+    assert _labels(root) == {"LINK": (152.4, 81.28), "LS": (182.88, 109.22)}
+    assert len(result["wiring"]["moved_whole"]) == 4 and len(result["wiring"]["slanted"]) == 1
+    assert {"kind": "label", "text": "LS", "at": [182.88, 109.22]}.items() <= next(e for e in result["wiring"]["moved_whole"] if e.get("text") == "LS").items()
+    assert nets(root) == before_nets and result["connectivity"]["changed"] is False
+    after = snapshot(root)
+    assert {n for n in after if after[n] != before[n]} == {root.name}
+
+
 def test_a_new_size_moves_the_pins_and_texts_of_the_right_and_bottom_edge(root, tools):
     before_nets = nets(root)
     result = tools["move_sheet_symbols"](str(root), [{"sheet": "B", "to": [177.8, 50.8], "width": 50.8, "height": 38.1}, {"sheet": "A", "width": 20.32}])
@@ -93,6 +110,29 @@ def test_a_new_size_moves_the_pins_and_texts_of_the_right_and_bottom_edge(root, 
     assert _raw(root, "A")["pins"] == {"IN": F.A_IN, "OUT": (121.92, 55.88)}
     assert ((121.92, 55.88), F.B_IN) in _wires(root) and ((182.88, 88.9), (182.88, 96.52)) in _wires(root)
     assert nets(root) == before_nets
+
+
+def test_positions_and_edges_are_snapped_and_the_result_says_so(root, tools):
+    _unlink(root, tools)
+    result = tools["move_sheet_symbols"](str(root), [{"sheet": "B", "to": [180, 60], "width": 40}], dry_run=True)
+    row = result["would_move"][0]
+    assert row["at"] == [180.34, 59.69] and row["size"] == [39.37, 25.4], result
+    assert row["snapped_from"] == {"at": [180.0, 60.0], "size": [40.0, 25.4]}
+    exact = tools["move_sheet_symbols"](str(root), [{"sheet": "B", "to": [177.8, 76.2]}], dry_run=True)
+    assert "snapped_from" not in exact["would_move"][0]
+
+
+def test_pins_on_the_grid_stay_on_it_under_a_corner_that_is_not(root, tools):
+    """An imported symbol: its corner is off the grid, its pins are on it. Mutant: always snap the corner."""
+    def lift(node):
+        sheet = next(s for s in se._kids(node, "sheet") if sheet_tree.sheet_name_property(s) == "B")
+        se._set_at(sheet, 177.8, 50.3)
+        write_layer.set_number(sheet.find_children("size")[0], 1, 25.9)
+    _unlink(root, tools)
+    _save(root, lift)
+    result = tools["move_sheet_symbols"](str(root), [{"sheet": "B", "to": [177.8, 76.2]}])
+    assert result["ok"] is True, result
+    assert _raw(root, "B")["at"] == (177.8, 75.7) and _raw(root, "B")["pins"] == {"IN": (177.8, 81.28), "LOOSE": (182.88, 101.6)}
 
 
 def test_the_texts_go_where_asked_and_kicad_no_longer_places_them(root, tools):
@@ -199,6 +239,42 @@ def test_a_bad_request_is_refused_and_writes_nothing(root, tools, moves, more, c
     _refused(tools["move_sheet_symbols"](str(root), moves, **more), code, before, root)
 
 
+def test_what_sits_on_a_pin_follows_it_and_symbol_pins_of_every_kind_stay(root, tools):
+    """Multi-unit part, power symbol, no-connect marker and a symbol placed under a lib_name (checklist items 1, 3, 4, 8)."""
+    _unlink(root, tools)
+    F.ok(tools["add_symbols"](str(root), [
+        {"lib_id": "Amplifier_Operational:LM324", "x": 63.5, "y": 101.6, "ref": "U1", "value": "LM324", "unit": 1},
+        {"lib_id": "Amplifier_Operational:LM324", "x": 101.6, "y": 101.6, "ref": "U1", "value": "LM324", "unit": 2},
+        {"lib_id": "power:GND", "x": 152.4, "y": 55.88, "ref": "#PWR01", "value": "GND"}]))
+
+    def under_lib_name(node):
+        table = se._kids(node, "lib_symbols")[0]
+        entry = copy.deepcopy(next(e for e in se._kids(table, "symbol") if e.get_string(0) == "Device:R"))
+        write_layer.set_string(entry, 0, "R_1")
+        for unit in se._kids(entry, "symbol"):
+            write_layer.set_string(unit, 0, unit.get_string(0).replace("R_", "R_1_", 1))
+        table.append(entry)
+        r1 = next(s for s in se._kids(node, "symbol") if se._ref(s) == "R1")
+        r1.children.insert(0, write_layer.SExp.list("lib_name", write_layer.string("R_1")))
+    _save(root, under_lib_name)
+    unit2 = next(s for s in children(root, "symbol") if se._ref(s) == "U1" and se._unit_of(s) == 2)
+    out = next(p for p in se.pin_positions(write_layer.load(root), unit2) if p["number"] == "7")
+    F.ok(tools["add_wires"](str(root), [F.wire(F.A_OUT, (152.4, 55.88)), F.wire(F.B_LOOSE, (out["x"], out["y"]))]))
+    F.ok(tools["add_labels"](str(root), [F.label("TAP", F.A_OUT, stub=False)]))
+    assert _labels(root)["TAP"] == F.A_OUT  # on the pin itself: a stub would put it where the move ends
+    _save(root, lambda node: node.children.insert(-1, write_layer.SExp.list(
+        "no_connect", sheet_authoring._n("at", sheet_authoring._num(F.B_IN[0]), sheet_authoring._num(F.B_IN[1])), sheet_authoring._uuid())))
+    before_nets = nets(root)
+    assert "R10.2" in before_nets["GND"] and any("U1.7" in v for v in before_nets.values())
+    result = tools["move_sheet_symbols"](str(root), [{"sheet": "B", "offset": [2.54, 0]}, {"sheet": "A", "offset": [2.54, 0]}])
+    assert result["ok"] is True, result
+    assert nets(root) == before_nets
+    assert [se._at(n)[:2] for n in children(root, "no_connect")] == [(180.34, 55.88)]
+    assert _labels(root)["TAP"] == (134.62, 55.88)  # on a pin whose wire keeps its other end
+    # the wires to R1, GND and U1 keep their end on the symbol
+    assert {F.R1_PIN, (152.4, 55.88), (out["x"], out["y"])} <= {p for w in _wires(root) for p in w}
+
+
 # --------------------------------------------------------------------------- the guards
 
 
@@ -255,6 +331,17 @@ def test_a_corrupted_write_is_refused_and_leaves_the_sheet_alone(root, monkeypat
     assert _refused(result, "write_not_verified", before, root)["check"] == "reload_equals_serialised"
 
 
+@pytest.mark.parametrize(("tool", "items"), [("move_sheet_symbols", [{"sheet": "B", "offset": [2.54, 0]}]), ("rename_sheet", [{"sheet": "B", "new": "Z"}])])
+def test_an_unreadable_tree_or_an_unknown_root_is_refused(root, tools, tool, items):
+    root.with_suffix(".kicad_pro").unlink()
+    before = snapshot(root)
+    _refused(tools[tool](str(root), items), "root_not_found", before, root)
+    assert tools[tool](str(root), items, root_sch=str(root), dry_run=True)["ok"] is True
+    (root.parent / "a.kicad_sch").unlink()
+    before = snapshot(root)
+    _refused(tools[tool](str(root), items, root_sch=str(root)), "sheet_tree_incomplete", before, root)
+
+
 # --------------------------------------------------------------------------- a parent below the root, in a subfolder, used twice
 
 
@@ -288,6 +375,41 @@ def nested_template(template, tmp_path_factory) -> Path:
 def nested(nested_template, tmp_path) -> tuple[Path, Path]:
     root = copy_of(nested_template, tmp_path / "n")
     return root, root.parent / "sub" / "mid.kicad_sch"
+
+
+@pytest.mark.parametrize("given", [True, False])
+def test_a_rename_below_the_root_reports_every_use_of_its_parent(nested, tools, given):
+    root, mid = nested
+    result = tools["rename_sheet"](str(mid), [{"sheet": "Leaf", "new": "Blatt"}], **({"root_sch": str(root)} if given else {}))
+    assert result["ok"] is True and result["written"] is True, result
+    assert result["paths"] == [{"path": "/Mid/Leaf/", "now": "/Mid/Blatt/"}, {"path": "/Mid2/Leaf/", "now": "/Mid2/Blatt/"}]
+    # both uses hold R50, so its pins alone do not say which net is which
+    assert {(r["net"], r["now"]) for r in result["nets_renamed"] if "LOC" in r["net"]} == {
+        ("/Mid/Leaf/LOC", "/Mid/Blatt/LOC"), ("/Mid2/Leaf/LOC", "/Mid2/Blatt/LOC")}
+    assert not [n for n in nets(root) if "Leaf" in n] and "/Mid/Blatt/LOC" in nets(root)
+
+
+@pytest.mark.parametrize(("tool", "items"), [("move_sheet_symbols", [{"sheet": "Leaf", "offset": [2.54, 0]}]), ("rename_sheet", [{"sheet": "Leaf", "new": "Blatt"}])])
+def test_a_call_on_a_child_does_not_wait_for_the_root(nested, monkeypatch, tool, items):
+    from tests.test_sheet_pins import _wrapped
+
+    root, mid = nested
+    monkeypatch.setattr(write_layer, "LOCK_TIMEOUT_S", 0.3)
+    taken, release = threading.Event(), threading.Event()
+
+    def holder() -> None:
+        with write_layer.path_lock([root]):
+            taken.set()
+            release.wait(60)
+    thread = threading.Thread(target=holder)
+    thread.start()
+    assert taken.wait(5)
+    try:
+        result = _wrapped()[tool](str(mid), items)
+    finally:
+        release.set()
+        thread.join(10)
+    assert result["ok"] is True and result["written"] is True, result
 
 
 # --------------------------------------------------------------------------- rename_sheet
@@ -462,6 +584,21 @@ def bus(root, tools) -> Path:
     return root
 
 
+def test_an_elbow_on_a_bus_is_a_bus_and_the_other_bus_keeps_its_identity(bus, tools):
+    before_nets = nets(bus)
+    result = tools["move_sheet_symbols"](str(bus), [{"sheet": "A", "offset": [-5.08, -25.4]}], wire_mode="elbow")
+    assert result["ok"] is True and result["connectivity"]["changed"] is False, result
+    assert {tuple(se._wire_ends(b)) for b in children(bus, "bus")} == {
+        ((127.0, 66.04), (177.8, 66.04)), ((127.0, 66.04), (127.0, 40.64)), ((25.4, 152.4), (50.8, 152.4))}
+    assert nets(bus) == before_nets
+
+
+def test_a_bus_left_behind_is_a_connectivity_change(bus, tools):
+    before = snapshot(bus)
+    result = _refused(tools["move_sheet_symbols"](str(bus), [{"sheet": "B", "offset": [25.4, 0]}], wire_mode="leave"), "connectivity_changed", before, bus)
+    assert "bus" in json.dumps(result["connectivity"]["changes"])
+
+
 # --------------------------------------------------------------------------- the other findings of review 1 on a move
 
 
@@ -570,6 +707,39 @@ def test_two_sheet_symbols_with_one_uuid_are_refused(root, spell):
 # --------------------------------------------------------------------------- the other findings of review 1 on a rename
 
 
+def test_a_class_assigned_to_the_new_name_is_a_warning_and_a_swap_of_classes_is_refused(root, tools):
+    _project(root, netclass_assignments={"/Z/LOC": ["Slow"]})
+    result = tools["rename_sheet"](str(root), [{"sheet": "A", "new": "Z"}], dry_run=True)
+    assert result["ok"] is True and result["warnings"][0]["code"] == "net_rule_gained", result
+    assert result["warnings"][0]["rules"] == [{"rule": "netclass_assignment", "netclass": "Slow", "net": "/A/LOC", "now": "/Z/LOC"}]
+    _project(root, netclass_assignments={"/A/LOC": ["Fast"], "/B/LOC": ["Slow"]})
+    before, swap = snapshot(root), [{"sheet": "A", "new": "B"}, {"sheet": "B", "new": "A"}]
+    result = _refused(tools["rename_sheet"](str(root), swap), "net_rule_orphaned", before, root)
+    assert result["orphaned_rules"] == [{"rule": "netclass_assignment", "netclass": "Fast", "net": "/A/LOC", "now": "/B/LOC"}]
+    _project(root, netclass_assignments={"/A/LOC": ["Fast"], "/B/LOC": ["Fast"]})
+    assert tools["rename_sheet"](str(root), swap, dry_run=True)["warnings"] == []
+
+
+@pytest.mark.parametrize("old", ["I/O", "I{slash}O"])
+def test_an_old_name_with_a_slash_is_a_path_change_also_without_annotated_pins(root, tools, old):
+    def change(node):
+        sheet = next(s for s in se._kids(node, "sheet") if sheet_tree.sheet_name_property(s) == "A")
+        write_layer.set_string(next(p for p in se._kids(sheet, "property") if p.get_string(0) == "Sheetname"), 1, old)
+    _save(root, change)
+
+    def unannotate(node):
+        r11 = next(s for s in se._kids(node, "symbol") if se._ref(s) == "R11")
+        write_layer.set_string(se._property(r11, "Reference"), 1, "R?")
+        for ref in r11.find_all("reference"):
+            write_layer.set_string(ref, 0, "R?")
+    _save(root.parent / "a.kicad_sch", unannotate)
+    assert "/I{slash}O/LOC" in nets(root)
+    result = tools["rename_sheet"](str(root), [{"sheet": old, "new": "IO"}])
+    assert result["ok"] is True and result["paths"] == [{"path": "/I/O/", "now": "/IO/"}], result
+    assert {(r["net"], r["now"], r["cause"]) for r in result["nets_renamed"]} == {
+        ("/I{slash}O/IN", "/IO/IN", "path"), ("/I{slash}O/LOC", "/IO/LOC", "path")}
+
+
 def test_each_half_of_the_sheet_list_check_fires(root, tools, monkeypatch):
     """Mutants: do not compare the renamed sheet, do not compare the others, accept a sheet that is not listed."""
     real = sheet_symbols._listed
@@ -617,6 +787,27 @@ def test_nets_of_two_sheets_with_one_name_are_told_apart_by_their_pins_only():
     assert sheet_symbols._net_names({"/A/X": pins}, {"/Q/X": pins}, paths) == [{"net": "/A/X", "now": "/Q/X", "pins": ["R1.1"], "cause": "path"}]
     with pytest.raises(sheet_authoring.SheetAuthoringError, match="cannot be told apart"):
         sheet_symbols._net_names({"/A/X": empty}, {"/A/X": empty, "/Q/X": empty}, paths)
+
+
+@pytest.mark.parametrize(("old", "shown"), [("${V}", "Vee"), ("A@{1+1}", "A2")])
+def test_an_old_name_kicad_evaluates_is_read_from_kicad(root, tools, old, shown):
+    pro = root.with_suffix(".kicad_pro")
+    data = json.loads(pro.read_text(encoding="utf-8"))
+    data["text_variables"] = {"V": "Vee"}
+    write_layer.save_project(data, pro)
+    _save(root, lambda node: _set_name(node, "A", old))
+    assert f"/{shown}/IN" in nets(root)
+    result = tools["rename_sheet"](str(root), [{"sheet": old, "new": "IO"}])
+    assert result["ok"] is True and result["paths"] == [{"path": f"/{shown}/", "now": "/IO/"}], result
+    assert {(r["net"], r["now"], r["cause"]) for r in result["nets_renamed"]} == {(f"/{shown}/IN", "/IO/IN", "path"), (f"/{shown}/LOC", "/IO/LOC", "path")}
+
+
+def test_a_sheet_below_a_name_with_a_slash_can_be_renamed(nested, tools):
+    root, mid = nested
+    _save(root, lambda node: _set_name(node, "Mid", "M{slash}1"))
+    result = tools["rename_sheet"](str(mid), [{"sheet": "Leaf", "new": "Blatt"}])
+    assert result["ok"] is True and {"path": "/M/1/Leaf/", "now": "/M/1/Blatt/"} in result["paths"], result
+    assert {"/M{slash}1/Blatt/LOC", "/Mid2/Blatt/LOC"} <= {r["now"] for r in result["nets_renamed"] if r["cause"] == "path"}
 
 
 @pytest.mark.parametrize("content", [
@@ -667,6 +858,28 @@ def test_landing_on_a_junction_with_a_bus_entry_is_a_change_that_can_be_allowed(
     _refused(tools["move_sheet_symbols"](str(root), moves), "connectivity_changed", before, root)
     result = tools["move_sheet_symbols"](str(root), moves, allow_connectivity_change=True)
     assert result["ok"] is True and result["written"] is True and result["connectivity"]["changed"] is True, result
+
+
+def test_a_sheet_in_a_copied_file_keeps_its_name(root, tools):
+    """The copy mid2 holds the sheet symbol Leaf with the uuid of the one in mid."""
+    mid, leaf = root.parent / "mid.kicad_sch", root.parent / "leaf.kicad_sch"
+    F.ok(tools["create_sheets"](str(root), [{"file": mid.name}, {"file": leaf.name}]))
+    pins = [{"name": "P", "direction": "input"}]
+    F.ok(tools["add_sheet_symbols"](str(root), [{"file": mid.name, "name": "Mid", "x": 25.4, "y": 127.0, "pins": pins}]))
+    F.ok(tools["add_sheet_symbols"](str(mid), [{"file": leaf.name, "name": "Leaf", "x": 50.8, "y": 50.8, "pins": pins}], root_sch=str(root)))
+    write_layer.save(write_layer.load(mid), root.parent / "mid2.kicad_sch")
+
+    def second(node):
+        source = next(s for s in se._kids(node, "sheet") if sheet_tree.sheet_name_property(s) == "Mid")
+        other = copy.deepcopy(source)
+        for prop in se._kids(other, "property"):
+            write_layer.set_string(prop, 1, {"Sheetname": "Mid2", "Sheetfile": "mid2.kicad_sch"}.get(prop.get_string(0), prop.get_string(1)))
+        write_layer.set_string(other.find_children("uuid")[0], 0, TWIN)
+        se._set_at(other, 76.2, 127.0)
+        node.children.insert(node.children.index(source) + 1, other)
+    _save(root, second)
+    result = tools["rename_sheet"](str(mid), [{"sheet": "Leaf", "new": "Blatt"}])
+    assert result["ok"] is True and result["paths"] == [{"path": "/Mid/Leaf/", "now": "/Mid/Blatt/"}], result
 
 
 def test_a_uuid_in_upper_case_is_the_one_kicad_lists_in_lower_case(root, tools):

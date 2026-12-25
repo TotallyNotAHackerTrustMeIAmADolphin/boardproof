@@ -9,14 +9,16 @@ through the write layer's tree API on a ``tmp_path`` copy; geometry is read off 
 from __future__ import annotations
 
 import dataclasses
+import json
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
 from kicad_tools.sexp import SExp, parse_string
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import edge_loops, placement_anchor, raw_geometry, write_layer
+from boardproof import edge_loops, kicad_cli, placement_anchor, raw_geometry, write_layer
 from boardproof.toolsets import placement as placement_toolset
 from tests.test_placement_rounded_outline import BOX, _golden, _line, _replace_outline
 
@@ -139,6 +141,43 @@ def test_the_free_ends_are_computed_once_however_many_chains_are_open(tmp_path, 
     strays = [_line((130 + i, 90), (130 + i, 91)) for i in range(5)]
     problems = _open_chain_problems(tmp_path, "many", _rect() + strays)
     assert len(problems) == 5 and len(calls) == 1
+
+
+def _drc_has_invalid_outline(pcb: Path) -> bool:
+    out = pcb.with_suffix(".drc.json")
+    subprocess.run([str(kicad_cli.find_kicad_cli()), "pcb", "drc", "--format", "json", "-o", str(out), str(pcb)],
+                   capture_output=True, timeout=180, check=False)
+    return any(v["type"] == "invalid_outline" for v in json.loads(out.read_text(encoding="utf-8"))["violations"])
+
+
+@pytest.mark.parametrize("gap,dy,expected", [(5e-4, 0, False), (9.9e-3, 0, False), (1.01e-2, 0, True), (5e-2, 0, True),
+                                             (7e-3, 7e-3, False), (8e-3, 8e-3, True)])
+def test_kicad_closes_a_corner_gap_up_to_0_01_mm_and_reports_invalid_outline_above(tmp_path, gap, dy, expected):
+    """Measured with kicad-cli 10.0.7 on 2026-11-24: 1e-4 to 9.9e-3 mm along x no invalid_outline, 1.01e-2 mm and up yes;
+    a diagonal gap is judged by its Euclidean length: (7e-3, 7e-3) = 9.9e-3 mm closes, (8e-3, 8e-3) = 1.13e-2 mm does not."""
+    try:
+        kicad_cli.find_kicad_cli()
+    except Exception:  # noqa: BLE001
+        pytest.skip("kicad-cli not found")
+    pcb = _board(tmp_path, "drc", _rect(gap, dy))
+    assert _drc_has_invalid_outline(pcb) is expected
+    # the tool stays stricter than KiCad: every gap above SNAP is refused, however KiCad rates it
+    assert edge_loops.classify(write_layer.load(pcb)).outer is None
+
+
+def test_the_vme_wren_gap_is_refused_with_its_size(kicad_demo, tools):
+    pcb = next(kicad_demo("vme-wren").glob("vme-wren.kicad_pcb"))
+    root = write_layer.load(pcb)
+    problems = edge_loops.classify(root).problems
+    if not problems:
+        pytest.skip("this vme-wren has a closed Edge.Cuts outline within SNAP")
+    ref = raw_geometry.read_footprints(root)[0].reference
+    before = pcb.read_bytes()
+    result = tools["place_footprints"](str(pcb), [{"reference": ref, "x": 10.0, "y": 5.0}])
+    assert result["status"] == "error" and result["code"] == "slots_unreadable", result
+    assert re.search(r"nearest free end is [0-9.e-]+ mm from another free end", result["reason"]), result["reason"]
+    assert "KiCad reports invalid_outline" not in result["reason"]
+    assert pcb.read_bytes() == before
 
 
 # ---- 2. the guards of cutout_boxes, called directly ----------------------------------------------------

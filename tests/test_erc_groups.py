@@ -22,10 +22,12 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import erc_groups, sheet_authoring
+from boardproof import erc_groups, kicad_cli, sheet_authoring
 from boardproof.toolsets import project as project_toolset
+from boardproof.toolsets import schematic as schematic_toolset
 from boardproof.toolsets import verification
 
+from tests.test_verification_toolset import SCH_FIXTURE
 
 
 def _finding(ftype, sheet, *items, severity="warning", description=None):
@@ -310,6 +312,18 @@ def test_unavailable_counts_every_finding_as_ungrouped():
 # ---------------------------------------------------------------------------- one real run
 
 
+@pytest.fixture
+def real_tools():
+    try:
+        kicad_cli.find_kicad_cli()
+    except Exception:  # noqa: BLE001
+        pytest.skip("kicad-cli not installed")
+    mcp = MCPServer("t")
+    schematic_toolset.build(mcp)
+    verification.build(mcp)
+    return {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+
+
 def _scenario(tmp_path: Path, tools) -> Path:
     root = Path(project_toolset._project_create(str(tmp_path / "proj"), "demo")["schematic_path"])
     assert sheet_authoring.create_sheets(str(root), [{"file": "sub.kicad_sch"}])["status"] == "ok"
@@ -339,6 +353,42 @@ def _scenario(tmp_path: Path, tools) -> Path:
     )
     assert attached["status"] == "ok", attached
     return root
+
+
+def test_real_run_groups_what_kicad_reports_and_keeps_the_list(real_tools, tmp_path):
+    root = _scenario(tmp_path, real_tools)
+    out = real_tools["sch_run_erc"](str(root))
+    assert out["status"] == "complete"
+    violations = out["violations"]
+    g = out["grouping"]
+    assert g["status"] == "ok", g
+    assert "groups" not in g and set(g) == {"status", "rules", "grouped_count", "ungrouped_count", "ungrouped_indexes"}
+    # counts equal
+    assert sum(x["count"] for x in out["groups"]) + g["ungrouped_count"] == len(violations) > 0
+    assert g["grouped_count"] + g["ungrouped_count"] == len(violations)
+    by_rule = {x["rule"]: x for x in out["groups"]}
+    # the peer's case: one label text on two sheets (KiCad 10.0.7 reports both findings under sheet "/"; the tool puts the sub-sheet's on "/Sub/")
+    only = by_rule["same_label_text"]
+    # issue 460: the sub-sheet's label is filed under "/" by kicad-cli but the groups use the sheet that holds it
+    assert only["key"] == "isolated_pin_label:ONLY" and only["sheets"] == ["/", "/Sub/"]
+    assert [violations[i]["type_str"] for i in only["violation_indexes"]] == ["isolated_pin_label"] * 2
+    # one wire with two labels: the shared uuid links the net-name finding and the label findings
+    item = by_rule["same_item"]
+    assert "multiple_net_names" in item["types"] and "isolated_pin_label" in item["types"]
+    # a symbol with both pins open
+    pins = by_rule["same_symbol_pins"]
+    assert pins["key"] == "/:R6" and pins["count"] == 2
+    assert all(violations[i]["type_str"] == "pin_not_connected" for i in pins["violation_indexes"])
+    # the ungrouped list is what is left, nothing is dropped
+    assert all(0 <= i < len(violations) for i in g["ungrouped_indexes"])
+
+
+def test_the_flat_fields_are_the_same_as_before(real_tools):
+    out = real_tools["sch_run_erc"](str(SCH_FIXTURE))
+    from kicad_tools.schema import Schematic
+
+    plain = verification._to_jsonable(Schematic.load(SCH_FIXTURE).run_erc())
+    assert {k: v for k, v in out.items() if k not in ("status", "groups", "grouping", "sheet_check")} == plain
 
 
 # ---------------------------------------------------------------------------- guards on the text

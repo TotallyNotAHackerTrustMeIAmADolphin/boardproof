@@ -13,6 +13,7 @@ Fixtures are built through the tools; the second use of a sheet file goes throug
 
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 
 import pytest
@@ -78,6 +79,30 @@ def _bytes(folder: Path) -> dict[str, bytes]:
     return {p.name: p.read_bytes() for p in sorted(folder.glob("*.kicad_sch"))}
 
 
+def _use_child_twice(root: Path, child: Path, second_ref: str) -> None:
+    """The child sheet used a second time; its symbol carries ``second_ref`` in that use."""
+    tree = write_layer.load(root)
+    sheet = tree.find_children("sheet")[0]
+    twin = copy.deepcopy(sheet)
+    write_layer.set_string(twin.find_children("uuid")[0], 0, "11111111-2222-4333-8444-555555555555")
+    for prop in twin.find_children("property"):
+        if prop.get_string(0) == "Sheetname":
+            write_layer.set_string(prop, 1, "Twin")
+    for at in twin.find_children("at"):
+        write_layer.set_number(at, 1, 160.02)
+    tree.children.insert(tree.children.index(sheet) + 1, twin)
+    twin_path = "/" + tree.find_children("uuid")[0].get_string(0) + "/11111111-2222-4333-8444-555555555555"
+    write_layer.save(tree, root)
+    ctree = write_layer.load(child)
+    sym = next(c for c in ctree.find_children("symbol") if c.find("lib_id") is not None)
+    project_node = sym.find_children("instances")[0].find_children("project")[0]
+    second = copy.deepcopy(project_node.find_children("path")[0])
+    write_layer.set_string(second, 0, twin_path)
+    write_layer.set_string(second.find_children("reference")[0], 0, second_ref)
+    project_node.children.append(second)
+    write_layer.save(ctree, child)
+
+
 def _left(result: dict) -> list[tuple[str, str]]:
     return sorted((e["reference"], e["kind"]) for e in result.get("annotation_left", []))
 
@@ -119,6 +144,33 @@ def test_the_same_unit_twice_is_left_and_reported(tools, tmp_path) -> None:
     sch = _root(tmp_path)
     _place(tools, sch, (LM324, "U1", 76.2, 50.8, {"unit": 1}), (LM324, "U1", 76.2, 88.9, {"unit": 1}))
     _refused_and_untouched(tools, sch, [("U1", "duplicate")])
+
+
+def _twice_used(tools, tmp_path, second_ref: str) -> Path:
+    root = _root(tmp_path)
+    assert tools["create_sheets"](str(root), [{"file": "child.kicad_sch"}])["status"] == "ok"
+    child = root.parent / "child.kicad_sch"
+    _place(tools, child, ("Device:R", "R20", 50.8, 50.8, {}))
+    placed = tools["add_sheet_symbols"](str(root), [{"file": "child.kicad_sch", "name": "Child", "x": 101.6, "y": 50.8,
+                                                      "pins": [{"name": "X", "direction": "input"}]}])
+    assert placed["status"] == "ok", placed
+    _use_child_twice(root, child, second_ref)
+    return root
+
+
+def test_a_sheet_file_used_twice_with_the_same_reference_gets_one_reference_per_use(tools, tmp_path) -> None:
+    """Issue 183 (former issue 88 item 4): the later use is renumbered, so nothing is left."""
+    root = _twice_used(tools, tmp_path, "R20")
+    result = tools["fix_annotation"](str(root))
+    assert result["status"] == "ok" and "annotation_left" not in result, result
+    assert result["references_after"] == ["R1", "R20"] and result["per_use"]["count"] == 1, result
+
+
+def test_a_sheet_file_used_twice_with_another_reference_per_use_is_clean(tools, tmp_path) -> None:
+    root = _twice_used(tools, tmp_path, "R21")
+    assert not (_erc_types(root) & ANNOTATION_ERC_TYPES)
+    result = tools["fix_annotation"](str(root))
+    assert result["status"] == "ok" and result["changed"] is False and "annotation_left" not in result, result
 
 
 def test_a_duplicated_power_reference_is_repaired_and_nothing_is_left(tools, tmp_path) -> None:
@@ -166,3 +218,17 @@ def test_a_failing_post_check_is_incomplete_not_ok(tools, tmp_path, monkeypatch)
     monkeypatch.setattr(sheet_tree, "walk", walk)
     result = tools["fix_annotation"](str(sch))
     assert len(calls) == 3 and result["status"] == "incomplete" and "boom" in result["reason"], result
+
+
+def test_a_reused_sheet_symbol_without_an_entry_for_one_use_is_refused(tools, tmp_path) -> None:
+    """Use 2 has no (instances) entry, so its reference falls back to the symbol's own Reference text (R20),
+    the same as use 1's: the per-use step cannot write that use and refuses (issue 183), never calls it annotated."""
+    root = _twice_used(tools, tmp_path, "R21")
+    child = root.parent / "child.kicad_sch"
+    ctree = write_layer.load(child)
+    sym = next(c for c in ctree.find_children("symbol") if c.find("lib_id") is not None)
+    project_node = sym.find_children("instances")[0].find_children("project")[0]
+    project_node.children.remove(project_node.find_children("path")[1])
+    write_layer.save(ctree, child)
+    result = tools["fix_annotation"](str(root))
+    assert result["status"] == "incomplete" and result["code"] == "instance_data_unproven", result

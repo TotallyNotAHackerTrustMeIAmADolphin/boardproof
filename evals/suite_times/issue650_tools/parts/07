@@ -1,5 +1,0 @@
-tests/test_verify_board_applied_values.py
-tests/test_sheet_pins.py
-tests/test_copper_path_check.py
-tests/test_sourcing_skill_wording.py
-tests/test_self_check.py

@@ -265,6 +265,40 @@ def test_pads_and_pins_that_do_not_match_are_warned(project, footprint, status):
 # --------------------------------------------------------------------------- refusals
 
 
+@pytest.mark.parametrize("spec, code", [
+    (_spec("src:Two", {"9": ["3"]}), "pin_not_found"),
+    (_spec("src:Twice", {"1": ["3"]}), "unsupported_symbol"),
+    (_spec("src:Two", {"1": ["2"]}), "pin_number_taken"),
+    (_spec("src:Hidden", {"2": ["3"]}), "unsupported_pin"),
+    (_spec("src:Nc", {"2": ["3"]}), "unsupported_pin"),
+    (_spec("src:Free", {"2": ["3"]}), "unsupported_pin"),
+    (_spec("src:Range", {"1": ["3"]}), "unsupported_symbol"),
+    (_spec("src:NoBomGrandchild", {"1": ["3"]}), "unsupported_symbol"),
+    (_spec("74xx:74LS00", {"1": ["15"]}), "unsupported_symbol"),
+    (_spec("power:GND", {"1": ["2"]}), "unsupported_symbol"),
+    (_spec("src:Absent", {"1": ["3"]}), "symbol_not_found"),
+    (_spec("nolib:Two", {"1": ["3"]}), "lib_unresolved"),
+    (_spec("Two", {"1": ["3"]}), "invalid_spec"),
+    (_spec("src:Two", {}), "invalid_spec"),
+    (_spec("src:Two", {"1": []}), "invalid_spec"),
+    (_spec("src:Two", {"1": "3"}), "invalid_spec"),
+    (_spec("src:Two", {"1": [3]}), "invalid_spec"),
+    (_spec("src:Two", {"1": ["3-\n"]}), "invalid_spec"),
+    (_spec("src:Two", {"1": ["[3-5]"]}), "invalid_spec"),
+    (_spec("src:Two", {"1": ["3"], "2": ["3"]}), "invalid_spec"),
+    (_spec("src:Two", {"1": ["3"]}, "a:b"), "invalid_spec"),
+    (_spec("src:Two", {"1": ["3"]}, "a\n"), "invalid_spec"),
+    (_spec("src:Two", {"1": ["3"]}, footprint="NoColon"), "invalid_spec"),
+    ({"lib_id": "src:Two", "name": "New"}, "invalid_spec"),
+    (_spec("src:Two", {"1": ["3"]}, pins={}), "invalid_spec"),
+])
+def test_a_refused_symbol_refuses_the_whole_call_and_writes_nothing(project, spec, code):
+    before = _files(project)
+    result = _derive(project, _spec("src:Two", {"1": ["3"]}, "Good"), spec)
+    assert (result["ok"], result["code"]) == (False, code), result
+    assert _files(project) == before
+
+
 def test_a_flag_that_is_not_the_default_is_kept_over_one_level_of_extends(project):
     assert _derive(project, _spec("src:NoBomChild", {"1": ["3"]}))["ok"] is True
     assert _node(_library(project), "New").find("in_bom").get_string(0) == "no"

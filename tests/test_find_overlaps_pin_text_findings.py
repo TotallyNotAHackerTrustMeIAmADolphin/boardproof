@@ -12,6 +12,7 @@ import pytest
 
 from boardproof import sheet_editing as se
 from boardproof import sheet_overlaps, write_layer
+from kicad_tools.sexp import SExp
 from boardproof import kicad_cli
 from tests.test_find_overlaps_pin_text import _export, _overlap, _project, _svg_texts, _tools
 
@@ -129,6 +130,30 @@ def test_a_property_text_over_a_pin_number_is_reported_too(tmp_path):
     assert tools["set_property_positions"](str(sch), [{"references": ["U1"], "properties": {"Reference": {"at": [93.65, 101.5], "angle": 0}}}])["status"] == "ok"
     kinds = {(f["items"][0].get("property"), f["items"][1]["what"]) for f in _kinds(tools, sch, ["text_over_pin_text"])["findings"]}
     assert ("Reference", "number") in kinds
+
+
+def test_hidden_pin_numbers_hidden_pin_names_and_hidden_pins_are_not_obstacles(tmp_path):
+    # Device:R hides its numbers in the library: a label running along its pin covers nothing
+    tools, sch = _fixture(tmp_path, "Device:R")
+    assert tools["add_labels"](str(sch), [{"kind": "label", "x": 100.0, "y": 103.81, "text": "LONGNAME", "rotation": 90, "snap": False, "stub": False}])["status"] == "ok"
+    assert _kinds(tools, sch, ["text_over_pin_text"])["found"] == 0
+    # the connector hides its names: a text over the place where a name would be is not a finding
+    tools, sch = _fixture(tmp_path / "c", "Connector_Generic:Conn_01x04")
+    assert tools["add_text"](str(sch), [{"x": 100.0, "y": 97.0, "text": "NOTES"}], snap=False)["status"] == "ok"
+    assert [f for f in _kinds(tools, sch, ["text_over_pin_text"])["findings"] if f["items"][1]["what"] == "name"] == []
+    # a library pin that carries (hide yes) draws no text (set on the parsed tree, in memory only)
+    tools, sch = _fixture(tmp_path / "d")
+    assert tools["add_labels"](str(sch), [{"kind": "label", "x": 92.38, "y": 102.54, "text": "S_ADC", "rotation": 0, "snap": False, "stub": False}])["status"] == "ok"
+    root = write_layer.load(sch)
+    found, _ = sheet_overlaps._findings("demo.kicad_sch", root, 10.0, False)
+    assert [f for f in found if f["kind"] == "text_over_pin_text"]
+    lib = se._lib_symbol(root, _symbol(root, "U1"))
+    for sub in se._kids(lib, "symbol"):
+        for pin in se._kids(sub, "pin"):
+            if pin.find_children("number")[0].get_string(0) in ("2", "6"):
+                pin.children.append(SExp.list("hide", write_layer.symbol("yes")))
+    found, _ = sheet_overlaps._findings("demo.kicad_sch", root, 10.0, False)
+    assert [f for f in found if f["kind"] == "text_over_pin_text"] == []
 
 
 def test_the_names_of_a_symbol_whose_pin_name_offset_is_zero_are_skipped_as_the_tool_text_says(tmp_path):

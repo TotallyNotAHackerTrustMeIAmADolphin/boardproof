@@ -53,6 +53,20 @@ def _confirm(root, spec):
     return av.confirm_assembly_variants(str(root), found["revision_token"])
 
 
+def test_a_variant_shows_its_overrides_and_dnp_in_kicad_cli_and_the_default_is_unchanged(root, tmp_path):
+    before = _bom(root, tmp_path, None)
+    done = _confirm(root, SPEC)
+    assert done["ok"] is True, done
+    a = _bom(root, tmp_path, "FabA")
+    assert (a["R1"]["LCSC"], a["R1"]["Value"], a["R3"]["DNP"].strip() != "") == ("C2222", "22k", True)
+    assert a["R10"]["DNP"].strip() == ""
+    b = _bom(root, tmp_path, "FabB")
+    assert b["R10"]["DNP"].strip() != "" and b["R1"]["LCSC"] == "C1000" and b["R3"]["DNP"].strip() == ""
+    assert _bom(root, tmp_path, None) == before
+    pro = json.loads(root.with_suffix(".kicad_pro").read_text(encoding="utf-8"))
+    assert pro["schematic"]["variants"] == [{"name": "FabA", "description": "first fab"}, {"name": "FabB"}]
+
+
 def test_the_netlist_of_a_variant_carries_the_override(root, tmp_path):
     assert _confirm(root, SPEC)["ok"] is True
     out = tmp_path / "n.net"
@@ -171,6 +185,28 @@ def test_a_sheet_used_twice_changes_only_the_addressed_instance(kicad_demo, tmp_
     a = _bom(root, tmp_path, "FabA")
     assert a["C201"]["DNP"].strip() and a["C301"] == before["C301"]
     assert _bom(root, tmp_path, None) == before
+
+
+def test_a_sheet_in_a_subfolder_is_covered_with_and_without_root_sch(tmp_path):
+    from boardproof import sheet_authoring
+    from boardproof.toolsets import project as project_toolset
+
+    root = Path(project_toolset._project_create(str(tmp_path / "proj"), "demo")["schematic_path"])
+    (root.parent / "sub").mkdir()
+    assert sheet_authoring.create_sheets(str(root), [{"file": "sub/a.kicad_sch"}])["status"] == "ok"
+    placed = sheet_authoring.add_sheet_symbols(str(root), [{"file": "sub/a.kicad_sch", "name": "A", "x": 101.6, "y": 50.8,
+                                                           "pins": [{"name": "P", "direction": "input"}]}])
+    assert placed["status"] == "ok", placed
+    sub = root.parent / "sub" / "a.kicad_sch"
+    t = rename_fixture.tools()
+    assert t["add_symbols"](str(sub), [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R5", "value": "1k"}])["status"] == "ok"
+    spec = [{"name": "FabA", "symbols": [{"reference": "R5", "fields": {"Value": "2k2"}}]}]
+    assert av.propose_assembly_variants(str(sub), spec, root_sch=str(root))["ok"] is True
+    found = av.propose_assembly_variants(str(sub), spec)
+    assert found["ok"] is True, found
+    assert av.confirm_assembly_variants(str(sub), found["revision_token"])["ok"] is True
+    assert _bom(root, tmp_path, "FabA")["R5"]["Value"] == "2k2"
+    assert _bom(root, tmp_path, None)["R5"]["Value"] == "1k"
 
 
 def test_the_staged_check_refuses_a_change_to_a_symbol_not_addressed(root, monkeypatch):
@@ -315,3 +351,4 @@ def test_confirming_the_same_spec_twice_writes_no_sheet(root):
     assert again["ok"] is True, again
     assert again["written_files"] == [root.with_suffix(".kicad_pro").name], again["written_files"]
     assert {k: v for k, v in rename_fixture.snapshot(root).items() if k.endswith(".kicad_sch")} == sheets
+

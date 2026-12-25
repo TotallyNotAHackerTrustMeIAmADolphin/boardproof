@@ -12,6 +12,8 @@ change on disk after a proposal goes through ``tests/_kicad_faults.drift``.
 from __future__ import annotations
 
 import hashlib
+import json
+import re
 import shutil
 from pathlib import Path
 
@@ -94,6 +96,10 @@ def _footprints(pcb_path: Path) -> dict[str, dict]:
     return out
 
 
+def _expected_nets() -> dict[str, list[str]]:
+    return json.loads((RUNG1 / "nets.json").read_text(encoding="utf-8"))
+
+
 def _outline_bbox(pcb_path: Path) -> tuple[float, float, float, float]:
     from kicad_tools.sexp import parse_file
 
@@ -164,6 +170,46 @@ def _import(pcb: Path, out: Path, **kw) -> dict:
     return si.confirm_schematic_import(pcb, proposal["revision_token"])
 
 
+def test_confirm_places_all_13_footprints_and_every_expected_net(pcb: Path, project: Path, tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    result = _import(pcb, out)
+    assert result["status"] == "imported", result
+    new_pcb = out / pcb.name
+    assert result["output_pcb"] == str(new_pcb)
+
+    fps = _footprints(new_pcb)  # fresh parse from disk, raw nodes
+    assert sorted(fps) == ["C1", "C2", "C3", "D1", "D2", "F1", "J1", "J2", "R1", "R2", "R3", "U1", "U2"]
+    assert fps["J1"]["name"] == "Rung1_USBC:USB_C_Receptacle_Shouhan_TYPE-C-6P"
+    assert {p for p in fps["J1"]["pads"]} >= {"A5", "B5", "A9", "B9", "A12", "B12", "7"}
+
+    # nets.json is kicad-cli's netlist; the only difference is the sheet-path "/" on local labels.
+    expected = _expected_nets()
+    found: dict[str, set[str]] = {}
+    for ref, fp in fps.items():
+        for number, nets in fp["pads"].items():
+            assert len(nets) == 1, f"{ref}.{number} carries several nets {nets}"
+            (net,) = nets
+            if net:
+                found.setdefault(net.lstrip("/"), set()).add(f"{ref}.{number}")
+    assert {k: sorted(v) for k, v in found.items()} == {k: sorted(v) for k, v in expected.items()}
+    assert not any("PWR_FLAG" in n or re.match(r"Net-\(", n) for n in found)
+    # local labels keep KiCad's own sheet-path spelling
+    assert fps["R1"]["pads"]["1"] == {"/CC1"}
+
+
+def test_staged_positions_in_the_file_match_the_plan(pcb: Path, tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    proposal = si.propose_schematic_import(pcb, output_dir=out)
+    result = si.confirm_schematic_import(pcb, proposal["revision_token"])
+    assert result["status"] == "imported", result
+    fps = _footprints(out / pcb.name)
+    x0, y0, x1, y1 = _outline_bbox(pcb)
+    for planned in proposal["footprints"]:
+        assert fps[planned["reference"]]["at"] == pytest.approx(planned["staging_at"], abs=1e-6)
+        assert fps[planned["reference"]]["at"][0] > x1
+    assert _outline_bbox(out / pcb.name) == (x0, y0, x1, y1)  # outline untouched
+
+
 def test_source_untouched_and_result_is_a_new_revision(pcb: Path, project: Path, tmp_path: Path) -> None:
     before = _tree_digest(project)
     out = tmp_path / "out"
@@ -174,6 +220,15 @@ def test_source_untouched_and_result_is_a_new_revision(pcb: Path, project: Path,
     assert sorted(p.name for p in tmp_path.iterdir()) == ["out", "proj"]  # no temp dir left behind
 
 
+def test_second_import_into_the_result_adds_nothing(pcb: Path, tmp_path: Path) -> None:
+    first = _import(pcb, tmp_path / "out")
+    assert first["status"] == "imported"
+    again = si.propose_schematic_import(tmp_path / "out" / pcb.name, output_dir=tmp_path / "out2")
+    assert again["status"] == "proposed"
+    assert again["footprints"] == []
+    assert again["already_present_count"] == 13 and "already_present" not in again
+
+
 # --- slice 3: failure, cleanup, checkpoint -------------------------------------------
 
 _J1_MOD = Path("lib") / "Rung1_USBC" / "Rung1_USBC.pretty" / "USB_C_Receptacle_Shouhan_TYPE-C-6P.kicad_mod"
@@ -181,6 +236,43 @@ _J1_MOD = Path("lib") / "Rung1_USBC" / "Rung1_USBC.pretty" / "USB_C_Receptacle_S
 
 def _stray(tmp_path: Path) -> list[str]:
     return sorted(p.name for p in tmp_path.iterdir() if p.name not in ("proj",))
+
+
+def test_unresolved_at_confirm_fails_whole_import_names_part_and_writes_nothing(
+    pcb: Path, tmp_path: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch
+) -> None:
+    # Build ticket 22: the token carries the composite project hash, so a library file INSIDE the
+    # project tree that changes is drift (next test). The re-plan at confirm still catches a
+    # library OUTSIDE the tree, here one a global fp-lib-table points at.
+    from boardproof.schematic_import import _installed_footprint_dirs
+
+    lib = tmp_path / "globallib" / "Resistor_SMD.pretty"
+    copy_fixture(_installed_footprint_dirs()[0] / "Resistor_SMD.pretty", lib)
+    appdata = tmp_path / "appdata"
+    (appdata / "kicad" / "10.0").mkdir(parents=True)
+    table = _node("fp_lib_table", _node("version", 7), _node(
+        "lib", _node("name", "Resistor_SMD"), _node("type", "KiCad"), _node("uri", lib.as_posix()),
+        _node("options", ""), _node("descr", ""),
+    ))
+    (appdata / "kicad" / "10.0" / "fp-lib-table").write_text(write_layer.serialise(table) + "\n", encoding="utf-8")
+    monkeypatch.setenv("APPDATA", str(appdata))
+    out = tmp_path / "out"
+    proposal = si.propose_schematic_import(pcb, output_dir=out)
+    assert proposal["status"] == "proposed"
+    r1 = next(f for f in proposal["footprints"] if f["reference"] == "R1")
+    assert r1["source"] == "global"
+    users = sorted(f["reference"] for f in proposal["footprints"] if f["library_id"] == r1["library_id"])
+    mod = lib / f"{r1['library_id'].split(':', 1)[1]}.kicad_mod"
+    aside = tmp_path_factory.mktemp("aside") / mod.name  # outside tmp_path: _stray stays exact
+    shutil.move(mod, aside)  # the library changes between propose and confirm
+    result = si.confirm_schematic_import(pcb, proposal["revision_token"])
+    assert result["status"] == "error"
+    assert "R1" in result["reason"] and r1["library_id"] in result["reason"]
+    assert sorted(u["reference"] for u in result["unresolved"]) == users
+    # no out dir, no temp dir: the other parts were not written either
+    assert _stray(tmp_path) == ["appdata", "globallib"]
+    shutil.move(aside, mod)  # token stays usable once the library is fixed
+    assert si.confirm_schematic_import(pcb, proposal["revision_token"])["status"] == "imported"
 
 
 def test_a_library_inside_the_project_that_changes_is_drift_and_spends_the_token(
@@ -236,6 +328,13 @@ def test_exporter_failure_is_incomplete_not_a_silent_fallback(pcb: Path, tmp_pat
     assert "revision_token" not in result
 
 
+def test_token_is_single_use(pcb: Path, tmp_path: Path) -> None:
+    proposal = si.propose_schematic_import(pcb, output_dir=tmp_path / "out")
+    assert si.confirm_schematic_import(pcb, proposal["revision_token"])["status"] == "imported"
+    again = si.confirm_schematic_import(pcb, proposal["revision_token"])
+    assert again["status"] == "error"
+
+
 def test_source_drift_after_proposal_is_rejected(pcb: Path, project: Path, tmp_path: Path) -> None:
     proposal = si.propose_schematic_import(pcb, output_dir=tmp_path / "out")
     sch = project / f"{NAME}.kicad_sch"
@@ -272,6 +371,22 @@ def test_output_dir_must_be_a_new_revision(pcb: Path, project: Path, tmp_path: P
     busy.mkdir()
     (busy / "x").write_text("x")
     assert si.propose_schematic_import(pcb, output_dir=busy)["status"] == "error"
+
+
+def test_failed_save_leaves_nothing_and_token_stays_usable(pcb: Path, tmp_path: Path, monkeypatch) -> None:
+    real = write_layer.save_pcb
+
+    def boom(pcb, path=None):
+        raise OSError("disk full")
+
+    out = tmp_path / "deep" / "er" / "out"
+    proposal = si.propose_schematic_import(pcb, output_dir=out)
+    monkeypatch.setattr(write_layer, "save_pcb", boom)
+    result = si.confirm_schematic_import(pcb, proposal["revision_token"])
+    assert result["status"] == "incomplete" and "disk full" in result["reason"]
+    assert _stray(tmp_path) == []  # created parents removed too
+    monkeypatch.setattr(write_layer, "save_pcb", real)
+    assert si.confirm_schematic_import(pcb, proposal["revision_token"])["status"] == "imported"
 
 
 def test_a_wrong_net_in_the_saved_file_is_caught_after_reload_and_cleaned(
@@ -384,6 +499,28 @@ def _rename_ref(old: str, new: str):
     return edit
 
 
+def _symbol_uuids(sch_path: Path) -> dict[str, str]:
+    """ref -> symbol uuid, from the raw schematic (independent of the netlist)."""
+    out: dict[str, str] = {}
+    for sym in _parse_sch(sch_path).children:
+        if sym.name != "symbol":
+            continue
+        ref = next(
+            (str(p.values[1]) for p in sym.children if p.name == "property" and str(p.values[0]) == "Reference"),
+            None,
+        )
+        uuid = sym.find("uuid")
+        if ref and uuid is not None:
+            out[ref] = str(uuid.values[0])
+    return out
+
+
+def _parse_sch(path: Path):
+    from kicad_tools.sexp import parse_file
+
+    return parse_file(str(path))
+
+
 def _schematic(sheet_uuid: str, *items: SExp, generator: str = "eeschema", version: int = 20231120) -> SExp:
     """A schematic with no symbols: header, empty lib_symbols, ``items``, sheet instances."""
     return _node(
@@ -439,6 +576,50 @@ def test_duplicate_references_block_and_name_both_symbols(pcb: Path, project: Pa
     assert "R1 unit 1 value '5.1k'" in result["reason"]
 
 
+def test_footprints_carry_the_symbol_path_sheetname_and_sheetfile(pcb: Path, tmp_path: Path) -> None:
+    from kicad_tools.sexp import parse_file
+
+    out = tmp_path / "out"
+    assert _import(pcb, out)["status"] == "imported"
+    uuids = _symbol_uuids(pcb.with_suffix(".kicad_sch"))
+    assert len(uuids) >= 13
+    seen = 0
+    for fp in parse_file(str(out / pcb.name)).children:
+        if fp.name != "footprint":
+            continue
+        ref = next(str(p.values[1]) for p in fp.children if p.name == "fp_text" and str(p.values[0]) == "reference") \
+            if fp.find("path") is None else None
+        path = fp.find("path")
+        assert path is not None, f"footprint {ref or fp.values[0]} has no (path ...)"
+        sym = str(path.values[0])
+        assert sym.startswith("/") and sym.count("/") == 1
+        assert sym[1:] in uuids.values()
+        assert str(fp.find("sheetfile").values[0]) == f"{NAME}.kicad_sch"
+        assert fp.find("sheetname") is not None
+        seen += 1
+    assert seen == 13
+
+
+def test_dnp_symbol_sets_the_dnp_attribute_only_on_that_footprint(pcb: Path, project: Path, tmp_path: Path) -> None:
+    def dnp(root: SExp) -> None:
+        flag = _symbol_with_ref(root, "R3").find("dnp")
+        assert _value(flag) == "no"
+        write_layer.set_symbol(flag, 0, "yes")
+
+    _edit_sch(project, dnp)
+    out = tmp_path / "out"
+    assert _import(pcb, out)["status"] == "imported"
+    from kicad_tools.sexp import parse_file
+
+    flagged = []
+    for fp in parse_file(str(out / pcb.name)).children:
+        attr = fp.find("attr") if fp.name == "footprint" else None
+        if attr is not None and "dnp" in [str(v) for v in attr.values]:
+            ref = next(str(p.values[1]) for p in fp.children if p.name in ("fp_text", "property"))
+            flagged.append(ref)
+    assert flagged == ["R3"]
+
+
 def test_slow_exporter_becomes_blocked_with_a_reason(pcb: Path, tmp_path: Path, monkeypatch) -> None:
     import time
 
@@ -464,6 +645,21 @@ def test_kicad_cli_subprocess_timeout_is_blocked(pcb: Path, tmp_path: Path, monk
     monkeypatch.setattr(si.subprocess, "run", hang)
     result = si.propose_schematic_import(pcb, output_dir=tmp_path / "out")
     assert result["status"] == "blocked" and "timed out" in result["reason"]
+
+
+def test_later_import_never_lands_on_an_existing_footprint(pcb: Path, tmp_path: Path) -> None:
+    first = tmp_path / "out"
+    assert _import(pcb, first)["status"] == "imported"
+    rev = first / pcb.name
+    _edit_sch(first, _rename_ref("R3", "R9"))  # R3 -> R9: one new reference, R3 now an orphan
+    existing = [fp["at"] for fp in _footprints(rev).values()]
+    proposal = si.propose_schematic_import(rev, output_dir=tmp_path / "out2")
+    assert proposal["status"] == "proposed", proposal
+    assert [f["reference"] for f in proposal["footprints"]] == ["R9"]
+    (x, y) = proposal["footprints"][0]["staging_at"]
+    assert all(abs(x - ex) >= 7.5 or abs(y - ey) >= 7.5 for ex, ey in existing)
+    assert proposal["staging"]["cells_skipped"] > 0
+    assert proposal["orphans"] == ["R3"]
 
 
 def test_changed_library_between_propose_and_confirm_is_refused(pcb: Path, project: Path, tmp_path: Path) -> None:
@@ -520,6 +716,22 @@ def test_a_wrong_raw_position_in_the_saved_file_is_caught(pcb: Path, tmp_path: P
     assert _stray(tmp_path) == []
 
 
+def test_keyboard_interrupt_leaves_nothing_behind_and_token_usable(pcb: Path, tmp_path: Path, monkeypatch) -> None:
+    real = write_layer.save_pcb
+    out = tmp_path / "new" / "parent" / "out"
+    proposal = si.propose_schematic_import(pcb, output_dir=out)
+
+    def interrupt(pcb, path=None):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(write_layer, "save_pcb", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        si.confirm_schematic_import(pcb, proposal["revision_token"])
+    assert _stray(tmp_path) == []
+    monkeypatch.setattr(write_layer, "save_pcb", real)
+    assert si.confirm_schematic_import(pcb, proposal["revision_token"])["status"] == "imported"
+
+
 # --- slice 5: delta review (copper, net table, rounding, temp dirs, project instances, reuse) ----
 
 
@@ -551,6 +763,43 @@ def _first_revision(pcb: Path, tmp_path: Path, name: str = "out") -> Path:
     out = tmp_path / name
     assert _import(pcb, out)["status"] == "imported"
     return out
+
+
+def test_reimport_contract_with_a_real_changed_schematic(pcb: Path, tmp_path: Path) -> None:
+    first = _first_revision(pcb, tmp_path)
+    rev = first / pcb.name
+    before = _footprints(rev)
+
+    def change(root: SExp) -> None:
+        _swap_labels("UPDI", "LED_CTL")(root)  # real renet: pads of two nets trade nets
+        _rename_ref("R3", "R9")(root)  # R3 gone from the schematic, R9 new
+        fields = [
+            n for n in _walk(root)
+            if n.name == "property" and _value(n) == "Footprint" and _value(n, 1) == "Capacitor_SMD:C_0805_2012Metric"
+        ]
+        assert fields, "no 0805 capacitor footprint field to change"
+        for n in fields:
+            write_layer.set_string(n, 1, "Capacitor_SMD:C_1206_3216Metric")
+
+    _edit_sch(first, change)
+    proposal = si.propose_schematic_import(rev, output_dir=tmp_path / "out2")
+    assert proposal["status"] == "proposed", proposal
+    assert [f["reference"] for f in proposal["footprints"]] == ["R9"]
+    assert proposal["orphans"] == ["R3"]
+    assert [m["reference"] for m in proposal["footprint_mismatches"]] == ["C1"]
+    assert {(r["reference"], r["pad"], r["board_net"], r["schematic_net"]) for r in proposal["renetted"]} == {
+        ("J2", "2", "/UPDI", "/LED_CTL"),
+        ("U1", "19", "/UPDI", "/LED_CTL"),
+        ("U1", "8", "/LED_CTL", "/UPDI"),
+    }
+    result = si.confirm_schematic_import(rev, proposal["revision_token"])
+    assert result["status"] == "imported", result
+    after = _footprints(tmp_path / "out2" / pcb.name)
+    assert after["J2"]["pads"]["2"] == {"/LED_CTL"} and after["U1"]["pads"]["8"] == {"/UPDI"}
+    assert after["R9"]["pads"]["1"] == {"/UPDI"}  # a new part takes the schematic's net
+    for ref, was in before.items():  # existing lib id and position never change; orphans stay
+        assert after[ref]["name"] == was["name"] and after[ref]["at"] == was["at"]
+    assert "R3" in after and after["C1"]["name"] == before["C1"]["name"]
 
 
 def _declare_a_foreign_net(root) -> None:
@@ -590,6 +839,65 @@ def test_board_content_the_import_did_not_plan_is_caught_after_reload(pcb: Path,
         assert failed["status"] == "error" and named in failed["reason"], failed
         assert not (tmp_path / "again").exists()
     assert si.confirm_schematic_import(pcb, proposal["revision_token"])["status"] == "imported"
+
+
+def test_renet_on_a_board_with_copper_on_the_nets_is_blocked(pcb: Path, tmp_path: Path) -> None:
+    from kicad_tools.schema import PCB
+
+    first = _first_revision(pcb, tmp_path)
+    rev = first / pcb.name
+    board = PCB.load(rev)
+    board.add_trace((10.0, 10.0), (20.0, 10.0), width=0.2, layer="F.Cu", net="/UPDI")
+    write_layer.save_pcb(board, rev)
+    _edit_sch(first, _swap_labels("UPDI", "LED_CTL"))
+    result = si.propose_schematic_import(rev, output_dir=tmp_path / "out2")
+    assert result["status"] == "blocked" and result["revision_token"] is None, result
+    assert "segment" in result["reason"] and "(/UPDI)" in result["reason"]
+    assert "J2.2" in result["reason"] and "U1.19" in result["reason"]
+    assert not (tmp_path / "out2").exists()
+
+
+def test_renet_without_copper_on_those_nets_is_allowed_even_with_other_copper(pcb: Path, tmp_path: Path) -> None:
+    from kicad_tools.schema import PCB
+
+    first = _first_revision(pcb, tmp_path)
+    rev = first / pcb.name
+    board = PCB.load(rev)
+    board.add_trace((10.0, 10.0), (20.0, 10.0), width=0.2, layer="F.Cu", net="GND")
+    write_layer.save_pcb(board, rev)
+    _edit_sch(first, _swap_labels("UPDI", "LED_CTL"))
+    assert si.propose_schematic_import(rev, output_dir=tmp_path / "out2")["status"] == "proposed"
+
+
+def test_renamed_net_without_copper_is_proposed(pcb: Path, tmp_path: Path) -> None:
+    # issue 347: the pads move and the old declaration goes (was: blocked)
+    first = _first_revision(pcb, tmp_path)
+    _edit_sch(first, _rename_label("UPDI", "UPDI_NEW"))
+    result = si.propose_schematic_import(first / pcb.name, output_dir=tmp_path / "out2")
+    assert result["status"] == "proposed" and result["stale_nets_removed"] == ["/UPDI"], result
+
+
+def test_staging_survives_outline_coordinates_with_many_decimals(pcb: Path, tmp_path: Path) -> None:
+    board = write_layer.load(pcb)  # test setup: an outline corner with a long fractional part
+    board.append(_node(
+        "gr_line", _node("start", 170.1234567, 100.7654321), _node("end", 190.12345678, 140.5),
+        _node("stroke", _node("width", 0.1), _node("type", write_layer.symbol("default"))),
+        _node("layer", "Edge.Cuts"), _node("uuid", "bbbbbbbb-0000-4000-8000-000000000001"),
+    ))
+    write_layer.save(board, pcb)
+    assert _outline_bbox(pcb)[2] == 190.12345678  # the long fraction is on disk, not rounded
+    proposal = si.propose_schematic_import(pcb, output_dir=tmp_path / "out")
+    assert proposal["status"] == "proposed", proposal
+    for f in proposal["footprints"]:
+        assert all(round(v, 3) == v for v in f["staging_at"])
+    assert si.confirm_schematic_import(pcb, proposal["revision_token"])["status"] == "imported"
+
+
+def test_declared_origin_with_many_decimals_is_rounded_and_survives(pcb: Path, tmp_path: Path) -> None:
+    proposal = si.propose_schematic_import(pcb, output_dir=tmp_path / "out", staging_origin=(200.123456789, 50.987654321))
+    assert proposal["staging"]["origin"] == [200.123, 50.988]
+    result = si.confirm_schematic_import(pcb, proposal["revision_token"])
+    assert result["status"] == "imported", result
 
 
 def test_timeout_paths_leave_no_temp_dirs(pcb: Path, tmp_path: Path, monkeypatch) -> None:
@@ -677,6 +985,56 @@ def test_annotation_gate_contract_is_pinned(project: Path) -> None:
     assert problems and all(isinstance(p, str) for p in problems) and any("R?" in p or "?" in p for p in problems)
 
 
+def test_reused_sheet_gives_each_instance_its_own_path(project: Path, tmp_path: Path) -> None:
+    from kicad_tools.sexp import parse_file
+
+    root_uuid = "11111111-1111-4111-8111-111111111111"
+    sh_a = "22222222-2222-4222-8222-222222222222"
+    sh_b = "33333333-3333-4333-8333-333333333333"
+    sub = write_layer.load(project / f"{NAME}.kicad_sch")
+    own_root = f"/{_value(sub.find('uuid'))}"  # the schematic's own root uuid (new at every rebuild of the rung-1 project)
+    paths = [
+        (project_node, path)
+        for project_node in _walk(sub) if project_node.name == "project"
+        for path in project_node.children
+        if path.name == "path" and _value(path) == own_root and path.find("reference") is not None
+    ]
+    assert len(paths) >= 13
+    for project_node, path in paths:  # each symbol gets one instance per sheet: ref and ref+100
+        ref, unit = _value(path.find("reference")), _value(path.find("unit"))
+        other = re.sub(r"(\d+)$", lambda k: str(int(k.group(1)) + 100), ref)
+        write_layer.set_string(path, 0, f"/{root_uuid}/{sh_a}")
+        second = _node("path", f"/{root_uuid}/{sh_b}", _node("reference", other), _node("unit", unit))
+        project_node.children.insert(next(i for i, c in enumerate(project_node.children) if c is path) + 1, second)
+    write_layer.save(sub, project / "power.kicad_sch")
+
+    def sheet(x: float, u: str, n: str, pg: str) -> SExp:
+        here = _node("instances", _node("project", "root", _node("path", f"/{root_uuid}", _node("page", pg))))
+        return _sheet(x, 50, 30, 20, u, n, "power.kicad_sch", here)
+
+    root = _schematic(root_uuid, sheet(50, sh_a, "PowerA", "2"), sheet(100, sh_b, "PowerB", "3"))
+    write_layer.save(root, project / "root.kicad_sch")  # parse-checks power.kicad_sch with it
+    shutil.copy(project / f"{NAME}.kicad_pcb", project / "root.kicad_pcb")
+    root_pcb = project / "root.kicad_pcb"
+    out = tmp_path / "out"
+    result = _import(root_pcb, out)
+    assert result["status"] == "imported", result
+    symbol_uuid = _symbol_uuids(project / "power.kicad_sch")
+    got: dict[str, str] = {}
+    for fp in parse_file(str(out / "root.kicad_pcb")).children:
+        if fp.name != "footprint":
+            continue
+        ref = si._reference_of(fp)
+        got[ref] = str(fp.find("path").values[0])
+    assert len(got) == 26
+    for ref, uuid in symbol_uuid.items():
+        if ref.startswith("#"):
+            continue
+        other = re.sub(r"(\d+)$", lambda k: str(int(k.group(1)) + 100), ref)
+        assert got[ref] == f"/{sh_a}/{uuid}", (ref, got[ref])
+        assert got[other] == f"/{sh_b}/{uuid}", (other, got[other])
+
+
 def test_pcb_changed_between_propose_and_confirm_is_refused(pcb: Path, tmp_path: Path) -> None:
     proposal = si.propose_schematic_import(pcb, output_dir=tmp_path / "out")
     faults.drift(pcb)  # test setup: the board moves on after the proposal
@@ -733,6 +1091,26 @@ def _kicad10_revision(pcb: Path, tmp_path: Path) -> Path:
     return rev
 
 
+def test_kicad10_pad_nets_without_a_number_are_read_not_renetted(pcb: Path, tmp_path: Path) -> None:
+    rev = _kicad10_revision(pcb, tmp_path)
+    proposal = si.propose_schematic_import(rev, output_dir=tmp_path / "out2")
+    assert proposal["status"] == "proposed", proposal
+    assert proposal["renetted"] == []
+
+
+def test_kicad10_form_still_reports_a_real_renet(pcb: Path, tmp_path: Path) -> None:
+    rev = _kicad10_revision(pcb, tmp_path)
+    _edit_sch(rev.parent, _swap_labels("UPDI", "LED_CTL"))
+    proposal = si.propose_schematic_import(rev, output_dir=tmp_path / "out2")
+    assert proposal["status"] == "proposed", proposal
+    assert {(r["reference"], r["pad"], r["board_net"], r["schematic_net"]) for r in proposal["renetted"]} == {
+        ("J2", "2", "/UPDI", "/LED_CTL"),
+        ("U1", "19", "/UPDI", "/LED_CTL"),
+        ("U1", "8", "/LED_CTL", "/UPDI"),
+        ("R3", "1", "/LED_CTL", "/UPDI"),
+    }
+
+
 def _bytes(path: Path) -> bytes:
     return path.read_bytes()
 
@@ -767,6 +1145,44 @@ def test_kicad10_net_that_only_orphans_keep_is_blocked_at_propose_not_at_confirm
     assert _bytes(rev) == before and not (tmp_path / "out2").exists()
 
 
+def test_kicad10_copper_on_a_renetted_net_is_still_blocked(pcb: Path, tmp_path: Path) -> None:
+    from kicad_tools.schema import PCB
+
+    first = _first_revision(pcb, tmp_path)
+    rev = first / pcb.name
+    board = PCB.load(rev)
+    board.add_trace((10.0, 10.0), (20.0, 10.0), width=0.2, layer="F.Cu", net="/UPDI")
+    write_layer.save_pcb(board, rev)
+    _save_in_kicad10_form(rev)
+    _edit_sch(first, _swap_labels("UPDI", "LED_CTL"))
+    result = si.propose_schematic_import(rev, output_dir=tmp_path / "out2")
+    assert result["status"] == "blocked" and "segment" in result["reason"] and "(/UPDI)" in result["reason"], result
+
+
+@pytest.mark.parametrize("values", [(1, 2), ("GND", "VCC"), (1, "GND", "x")])
+def test_a_pad_net_in_an_unknown_form_refuses_and_writes_nothing(pcb: Path, tmp_path: Path, monkeypatch, values) -> None:
+    # KiCad cannot load such a file (the write layer's parse check refuses to save it), so the tree
+    # the planner reads is altered in memory; the file on disk is never touched.
+    rev = _kicad10_revision(pcb, tmp_path)
+    real = si.read_board_view
+
+    def altered(path, *a, **kw):
+        root = real(path, *a, **kw)
+        pad = next(p for fp in root.children if fp.name == "footprint" for p in fp.children
+                   if p.name == "pad" and p.find("net") is not None)
+        pad.find("net").children[:] = [
+            write_layer.string(v) if isinstance(v, str) else write_layer.number(v) for v in values
+        ]
+        return root
+
+    monkeypatch.setattr(si, "read_board_view", altered)
+    before = _bytes(rev)
+    proposal = si.propose_schematic_import(rev, output_dir=tmp_path / "out2")
+    assert proposal["status"] == "blocked" and proposal["revision_token"] is None, proposal
+    assert "net names on the board cannot be read" in proposal["reason"]
+    assert _bytes(rev) == before and not (tmp_path / "out2").exists()
+
+
 def _tree(*items):
     from kicad_tools.sexp import SExp
 
@@ -791,6 +1207,19 @@ def test_dangling_net_reference_ignores_a_name_form_and_still_finds_an_undeclare
     assert si._dangling_net_reference(_tree(declared, seg(write_layer.string("GND")))) is None
     assert si._dangling_net_reference(_tree(declared, seg(write_layer.number(2)))) is None
     assert "refers to net 9" in si._dangling_net_reference(_tree(declared, seg(write_layer.number(9))))
+
+
+def test_kicad10_confirm_leaves_one_net_form_and_no_net_table(pcb: Path, tmp_path: Path) -> None:
+    # issue 239: the numbered table and (net N "name") that kicad_tools adds are not kept on a board with none
+    rev = _kicad10_revision(pcb, tmp_path)
+    _edit_sch(rev.parent, _swap_labels("UPDI", "LED_CTL"))
+    proposal = si.propose_schematic_import(rev, output_dir=tmp_path / "out2")
+    assert si.confirm_schematic_import(rev, proposal["revision_token"])["status"] == "imported"
+    root = write_layer.load(tmp_path / "out2" / pcb.name)
+    assert [n for n in root.children if n.name == "net"] == []
+    nets = [p.find("net") for fp in root.children if fp.name == "footprint" for p in fp.children
+            if p.name == "pad" and p.find("net") is not None]
+    assert nets and all(len(n.values) == 1 and isinstance(n.values[0], str) for n in nets)
 
 
 def test_outline_bbox_reads_a_gr_curve_written_with_pts():

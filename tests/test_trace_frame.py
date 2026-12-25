@@ -33,6 +33,18 @@ def tiny_tapeout(kicad_demo):
     return next(kicad_demo("tiny_tapeout").glob("*.kicad_pcb"))
 
 
+def test_add_traces_writes_local_plus_outline_corner_without_float_artefacts(tiny_tapeout):
+    before = _raw_segments(tiny_tapeout.read_text(encoding="utf-8"))
+    result = _tools()["add_traces"].fn(
+        str(tiny_tapeout),
+        [{"start": [68.5, 116.4], "end": [70.1, 116.4], "width_mm": 0.2, "layer": "F.Cu"}],
+    )
+    assert result["status"] == "complete", result
+    assert result["origin_mm"] == [56.5, 53.5]
+    new = [s for s in _raw_segments(tiny_tapeout.read_text(encoding="utf-8")) if s not in before]
+    assert new == [("125", "169.9", "126.6", "169.9")]
+
+
 def test_add_traces_description_states_the_frame():
     text = " ".join(_tools()["add_traces"].description.split())
     assert "top-left corner of the bounding box of the top-level Edge.Cuts gr_* items" in text

@@ -8,19 +8,23 @@ net-tie bridge (a real short).
 from __future__ import annotations
 
 import copy
+import json
 from pathlib import Path
 
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import drc_labels, raw_geometry, write_layer
+from boardproof import drc_labels, kicad_cli, raw_geometry, write_layer
 from boardproof import verify_board as vb
 from boardproof.toolsets import verification
 
 GOLDEN_PCB = Path(__file__).parent / "fixtures" / "golden_attiny1616_board" / "golden_attiny1616_board.kicad_pcb"
 
+# openair-max raw uuids (measured)
+F2_PAD = "f1034552-2f2d-4a93-a4b4-9d97dd8a96c8"
 F2_BRIDGE = "fdca4e8a-82df-4d5d-ba4e-19180cc76257"
 Q1_PAD9 = "3bb1ac73-1987-4a66-a577-9a27a910f050"
+Q2_PAD9 = "816c9a34-190e-4e96-af50-a6c8f5dff536"
 NT1_BRIDGE = "877201f1-55e4-4a11-abba-5c45fd2dde30"
 
 
@@ -105,6 +109,43 @@ def mcp() -> MCPServer:
     return server
 
 
+@pytest.mark.asyncio
+async def test_openair_max_labels_and_no_finding_removed(kicad_demo, mcp) -> None:
+    board = kicad_demo("openair-max") / "One-Air-Max.kicad_pcb"
+    raw = kicad_cli.run_drc(board)["violations"]
+    result = await mcp.call_tool("pcb_run_drc", {"pcb_path": str(board)})
+    out = json.loads(result.content[0].text)
+    assert out["labels_error"] is None
+    assert out["violation_count"] == len(out["violations"]) == len(raw)
+    # two kicad-cli runs: the same findings, not always in the same order
+    def bag(fs):
+        return sorted(json.dumps({k: v for k, v in f.items() if k != "labels"}, sort_keys=True) for f in fs)
+
+    assert bag(out["violations"]) == bag(raw)
+
+    def uuids(f):
+        return {i["uuid"] for i in f["items"]}
+
+    f2 = [f for f in out["violations"] if F2_BRIDGE in uuids(f) and f["type"] == "clearance"]
+    assert len(f2) == 2 and all("undeclared_bridge" in _names(f) for f in f2)
+    pad9 = [f for f in out["violations"] if {Q1_PAD9, Q2_PAD9} & uuids(f) and f["type"] == "clearance"]
+    assert len(pad9) == 8 and all("netless_pad" in _names(f) for f in pad9)
+    assert not any(lab["label"] == "unknown" for f in out["violations"] for lab in f["labels"])
+
+
+@pytest.mark.asyncio
+async def test_label_never_comes_from_description_text(kicad_demo) -> None:
+    """(d): same uuids, swapped or nonsense texts give the same labels; texts naming a net tie give none."""
+    board = kicad_demo("openair-max") / "One-Air-Max.kicad_pcb"
+    real = _finding(F2_PAD, F2_BRIDGE)
+    fake_texts = _finding(F2_PAD, F2_BRIDGE, description="net tie <no net> shorting_items",
+                          items=["Polygon [<no net>] von NT1", "Pad 9 [<no net>] von Q1"])
+    lying = _finding("aaaa", "bbbb", description="Freiraum", items=["Pad 9 [<no net>] von Q1", "Abschnitt von F2"])
+    out, _ = drc_labels.label_findings(board, [real, fake_texts, lying])
+    assert out[0]["labels"] == out[1]["labels"] == [{"label": "undeclared_bridge", "footprint": "F2"}]
+    assert _names(out[2]) == ["unknown", "unknown"]
+
+
 # --- (a) tiny_tapeout NT1 -------------------------------------------------------------------
 
 
@@ -122,6 +163,26 @@ def _tiny_tapeout_with_track(kicad_demo, net: str) -> Path:
             ends.append((round(float(s[0]), 4), round(float(s[1]), 4), round(float(e[0]), 4), round(float(e[1]), 4)))
     assert (66.9, 116.4, 67.5, 116.4) in ends, ends
     return board
+
+
+def _drc_all_track_errors(board: Path) -> dict:
+    # Without --all-track-errors KiCad reports only the first error of the track and hides this short (S8).
+    return kicad_cli._run_report(["pcb", "drc"], board, severity_all=True, report_name="drc327.json",
+                                 extra_args=("--all-track-errors",), ok_exit_codes=(0,))
+
+
+def test_tiny_tapeout_vbus_on_nt1_bridge_is_foreign_net(kicad_demo) -> None:
+    board = _tiny_tapeout_with_track(kicad_demo, "VBUS")
+    raw = _drc_all_track_errors(board)["violations"]
+    out, error = drc_labels.label_findings(board, raw)
+    assert error is None
+    assert len(out) == len(raw)
+    assert [{k: v for k, v in f.items() if k != "labels"} for f in out] == raw
+    shorts = [f for f in out if f["type"] == "shorting_items" and NT1_BRIDGE in {i["uuid"] for i in f["items"]}]
+    assert len(shorts) == 1
+    assert {"label": "net_tie_bridge", "net_tie": "foreign_net", "footprint": "NT1", "net": "VBUS"} in shorts[0]["labels"]
+    errors = sum(1 for f in raw if f["severity"] == "error")
+    assert errors == sum(1 for f in out if f["severity"] == "error")
 
 
 def test_tiny_tapeout_tied_net_on_nt1_bridge(kicad_demo) -> None:

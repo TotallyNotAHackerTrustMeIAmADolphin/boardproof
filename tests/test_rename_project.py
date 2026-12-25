@@ -16,6 +16,7 @@ import pytest
 from boardproof import kicad_cli, project_rename, write_layer
 from tests import _kicad_faults as faults
 from tests import rename_fixture
+from tests._fixture_copy import copy_fixture
 
 RULES = b'(version 1)\n(rule "wide"\n  (condition "A.NetClass == \'HV\'")\n  (constraint clearance (min 0.5mm)))\n'
 
@@ -85,6 +86,70 @@ def _second_project(root: Path, name: str, sheet: str) -> Path:
 
 
 # --------------------------------------------------------------------------- the rename
+
+
+def test_the_small_project_is_renamed_as_a_whole(root, tools):
+    folder = root.parent
+    (folder / "build.py").write_text("board = 'demo.kicad_pcb'\nname = 'other'\n", encoding="utf-8")
+    (folder / "demo-bom.csv").write_text("R1\n", encoding="utf-8")
+    (folder / "photo.bin").write_bytes(b"demo\0")
+    before = _tree(folder)
+    os.chmod(folder / "demo.kicad_dru", 0o600)
+    nets = rename_fixture.nets(root)
+    before_prl = (folder / "demo.kicad_prl").read_bytes()
+    assert before_prl == before["demo.kicad_prl"]
+
+    found = _propose(tools, root)
+    assert found["ok"] is True and found["written"] is False, found
+    assert {k: v for k, v in _tree(folder).items()} == before  # the proposal writes nothing
+    assert found["instance_blocks"]["demo.kicad_sch"] > 0 and found["instance_blocks"]["sub.kicad_sch"] == 2
+    assert found["mentions"] == {"count": 1, "files": [{"file": "build.py", "count": 1, "lines": [1]}]}
+    assert found["files_with_the_name"]["files"] == ["demo-bom.csv"]
+    assert found["not_searched"]["files"] == ["photo.bin"]
+    assert {k: v["same"] for k, v in found["proof"].items()} == {"netlist": True, "erc": True, "drc": True}
+
+    done = tools["confirm_rename_project"](str(folder), found["revision_token"])
+    assert done["ok"] is True and done["written"] is True, done
+    assert Path(done["project_path"]) == folder / "renamed.kicad_pro"
+    after = _tree(folder)
+    assert set(after) == {n.replace("demo.kicad", "renamed.kicad") for n in before}  # no old name, no holding folder
+    assert after["renamed.kicad_dru"] == RULES
+    if os.name != "nt":
+        assert (folder / "renamed.kicad_dru").stat().st_mode & 0o777 == 0o600
+    assert after["build.py"] == before["build.py"] and after["demo-bom.csv"] == before["demo-bom.csv"]
+    for sheet in ("renamed.kicad_sch", "sub.kicad_sch"):
+        assert set(_blocks(folder / sheet)) == {"renamed"}
+    prl = json.loads(after["renamed.kicad_prl"])
+    assert prl["meta"]["filename"] == "renamed.kicad_prl"
+    assert [f["name"] for f in prl["project"]["files"]] == ["renamed.kicad_sch", "demo.txt"]
+    assert rename_fixture.nets(folder / "renamed.kicad_sch") == nets
+    again = tools["confirm_rename_project"](str(folder), found["revision_token"])
+    assert again["ok"] is False and _tree(folder) == after  # the token is spent
+
+
+def test_a_kicad_written_project_with_a_board(kicad_demos_dir, tmp_path, tools):
+    folder = tmp_path / "amp"
+    copy_fixture(kicad_demos_dir / "complex_hierarchy", folder)
+    old = "complex_hierarchy"
+    parity = kicad_cli.run_drc(folder / f"{old}.kicad_pcb", schematic_parity=True)["schematic_parity"]
+    for made in folder.glob("*.kicad_prl"):
+        made.unlink()
+    library = (folder / f"{old}.kicad_sym").read_bytes()
+    found = tools["propose_rename_project"](str(folder / f"{old}.kicad_pro"), "amp_v2")
+    assert found["ok"] is True, found
+    assert found["board_sheet_names"] == 10 and found["proof"]["netlist"]["components"] > 0
+    assert found["project_file_keys"][f"{old}.kicad_pro"] == [
+        "meta.filename", "schematic.top_level_sheets.0.filename", "schematic.top_level_sheets.0.name", "sheets.0.1"]
+    assert f"{old}.kicad_sym" in found["files_with_the_name"]["files"]
+    # the .kicad_pro keeps no mention; the sheets keep their library names
+    assert sorted(k["file"] for k in found["kept_in_project_files"]) == ["amp_v2.kicad_sch", "ampli_ht.kicad_sch"]
+    done = tools["confirm_rename_project"](str(folder / f"{old}.kicad_pro"), found["revision_token"])
+    assert done["ok"] is True, done
+    assert (folder / f"{old}.kicad_sym").read_bytes() == library  # a library is not the project's own file
+    board = write_layer.load(folder / "amp_v2.kicad_pcb")
+    names = [n.get_string(i) for n, i in project_rename._sheet_file_atoms(board)]
+    assert names.count("amp_v2.kicad_sch") == 10 and f"{old}.kicad_sch" not in names
+    assert kicad_cli.run_drc(folder / "amp_v2.kicad_pcb", schematic_parity=True)["schematic_parity"] == parity
 
 
 def test_a_version_in_the_name_is_dropped(root, tools, canned):

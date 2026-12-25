@@ -1164,6 +1164,25 @@ def test_an_import_that_outlives_its_scope_is_refused():
         ("lazy", "forbidden: an import into the global or nonlocal j")]
 
 
+@pytest.mark.parametrize("name", sorted(_MUTANTS))
+def test_the_evals_ratchet_kills_the_reviews_mutants(name):
+    """That the unmutated tree has no problem is the test below (issue 618: it was scanned again per mutant)."""
+    file, anchor, inserted = _MUTANTS[name]
+    sources = _evals_sources()
+    text = sources[file]
+    if isinstance(anchor, tuple):
+        assert text.count(anchor[1]) == 1, anchor
+        text = text.replace(anchor[1], inserted)
+    elif anchor is None:
+        text = text + "\n" + inserted
+    else:
+        assert text.count(anchor) == 1
+        body = text.index(anchor) + len(anchor)
+        doc_end = text.index('"""', text.index('"""', body) + 3) + 4  # after the docstring
+        text = text[:doc_end] + inserted + text[doc_end:]
+    assert _evals_problems(_evals_sites({**sources, file: text})), f"{name} survived"
+
+
 def test_evals_write_kicad_files_only_through_the_write_layer():
     problems = _evals_problems(_evals_sites(_evals_sources()))
     assert not problems, "\n".join(problems)

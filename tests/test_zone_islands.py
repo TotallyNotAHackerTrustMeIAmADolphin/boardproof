@@ -14,7 +14,6 @@ import pytest
 from kicad_tools.sexp import parse_string
 
 from boardproof import kicad_cli, write_layer, zone_islands
-from tests._table import pick
 
 FIXTURES = Path(__file__).parent / "fixtures"
 _SEG = '(segment (start {x1} {y1}) (end {x2} {y2}) (width 0.4) (layer "B.Cu") (net 1) (uuid "00000000-0000-4000-8000-{n:012d}"))'
@@ -219,7 +218,7 @@ TEXT_CASES = {
 }
 
 
-@pytest.mark.parametrize("case", pick(sorted(TEXT_CASES), 2))
+@pytest.mark.parametrize("case", sorted(TEXT_CASES))
 def test_the_text_box_covers_what_kicad_clears_around_a_copper_text(tmp_path: Path, case: str) -> None:
     report = find(island_board(tmp_path, ring=None, extra=(TEXT_CASES[case],)), nets=["GND"])
     assert report["status"] == "none_found", (case, [a["area_mm2"] for a in report["areas"]])

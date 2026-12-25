@@ -34,6 +34,7 @@ def _sheet(tmp_path) -> Path:
     return Path(made["schematic_path"])
 
 
+
 def _field_at(sch, ref: str, name: str) -> list[float]:
     prop = sheet_editing._property(_node(sch, ref), name)
     return [round(c.value, 4) for c in prop.find_children("at")[0].children]
