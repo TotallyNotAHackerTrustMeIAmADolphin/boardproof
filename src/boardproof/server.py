@@ -569,7 +569,7 @@ def _register_layout_tools(mcp: MCPServer) -> None:
             "b (order of a and b irrelevant; a = b is allowed): each becomes a rule in a managed block at the end of the "
             "board's .kicad_dru (created when missing, hand-written rules are never touched). A rule REPLACES the class "
             "clearance and the board minimum for the pairs it matches, so a value below what the classes demand is a "
-            "loosening. remove_pair_clearances: [{a, b}] drops managed pairs. KiCad silently ignores a whole rules file "
+            "loosening. remove_pair_clearances: [{a, b}] drops managed pairs. testpoint_probe_mm (0.5 suggested) writes one rule at the head of the same file: a pad of a test point (reference TP<digit> or a library id naming TestPoint, as check_testpoint_distances finds them) keeps at least this distance to pads of other nets or without a net, pads without copper (NPTH, mask only) included, so DRC and verify_board check it from then on. It replaces no class clearance or board minimum, and it does not hold vias, tracks, zones or pads of the same net away. 0 removes it; that or a smaller value is a loosening. testpoint_probe in the answer names the rule and the test points found. KiCad silently ignores a whole rules file "
             "that has one defect: the confirm runs kicad-cli on the written file and refuses (the source stays untouched) "
             "when it is not loaded. report_clearance_coverage (verification toolset) lists the rule that applies to every "
             "net pair. Freerouting does not read the .kicad_dru itself (measured with Freerouting 2.5.0: the routing "
@@ -595,6 +595,7 @@ def _register_layout_tools(mcp: MCPServer) -> None:
         netclasses: list[dict] | None = None,
         pair_clearances: list[dict] | None = None,
         remove_pair_clearances: list[dict] | None = None,
+        testpoint_probe_mm: float | None = None,
         allow_loosen: bool = False,
         allow_incoherent: bool = False,
         output_dir: str | None = None,
@@ -611,6 +612,7 @@ def _register_layout_tools(mcp: MCPServer) -> None:
             netclasses=netclasses,
             pair_clearances=pair_clearances,
             remove_pair_clearances=remove_pair_clearances,
+            testpoint_probe_mm=testpoint_probe_mm,
             allow_loosen=allow_loosen,
             allow_incoherent=allow_incoherent,
             output_dir=output_dir,
@@ -619,10 +621,10 @@ def _register_layout_tools(mcp: MCPServer) -> None:
     @mcp.tool(
         annotations=_DESTRUCTIVE,
         description=(
-            "Apply a propose_board_rules proposal: writes a NEW project revision with the rules (pair clearances in the "
-            ".kicad_dru included), verified by a fresh reload, then pins the rule baseline of that revision and grades "
+            "Apply a propose_board_rules proposal: writes a NEW project revision with the rules (pair clearances and the "
+            "test point rule in the .kicad_dru included), verified by a fresh reload, then pins the rule baseline of that revision and grades "
             "it (the `grading` field is not a verdict). Any rule change makes every earlier "
-            "baseline pin and verdict void: use the returned `baseline` and re-run verify_board "
+            "baseline pin and verdict void (verify_board gives no PASS against an older pin): use the returned `baseline` or pin again, and re-run verify_board "
             "on output_pcb. The revision_token is single use. parity: \"required\" or "
             "\"not_applicable\" (give parity_reason), passed to the gate unchanged. "
             + _LAYOUT_ORDER

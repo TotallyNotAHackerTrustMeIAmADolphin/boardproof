@@ -5,7 +5,8 @@ Reads both states with the project's rules-file reader (``dru.parse``, the rule 
 rule refuses less where it applies and its check is reported (a lower min, a higher max of a kind whose max KiCad was seen to check, a lower severity), False
 when they prove that it does not (no lower min and no higher max, a raised severity, an opt change), None when the
 direction is not known. A rule REPLACES the class clearance and the board minimum, and the last matching rule wins,
-so a removed, added or reordered rule and a changed condition or layer can go either way; so can a min that was
+so a removed, added or reordered rule and a changed condition or layer can go either way (one added rule cannot, the
+managed test point rule: ``testpoint_rule.only_adds``); so can a min that was
 dropped or newly set, because a rule without one leaves the class clearance in force (measured, kicad-cli 10.0.9).
 None too: a severity set on a rule that had none (the project's may be the same), a value of a rule that is ignored
 before and after, every change of a rule that also
@@ -21,7 +22,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from boardproof import dru
+from boardproof import dru, testpoint_rule
 
 LISTED = 50
 # Constraint kinds where a higher min (a lower max) refuses more.
@@ -156,7 +157,8 @@ def diff_rules(old_text: str | None, new_text: str | None, *, detail: bool = Fal
             changes.append(_change(key[0], "rule_removed", None, old=rule.text))
         else:
             changes.extend(_rule_changes(key[0], rule, new[key]))
-    changes.extend(_change(k[0], "rule_added", None, new=r.text) for k, r in new.items() if k not in old)
+    adds = False if testpoint_rule.only_adds(old_text, new_text) else None  # then the managed rule is the only one added
+    changes.extend(_change(k[0], "rule_added", adds, new=r.text) for k, r in new.items() if k not in old)
     old_order = [k for k in old if k in new]
     new_order = [k for k in new if k in old]
     changes.extend(

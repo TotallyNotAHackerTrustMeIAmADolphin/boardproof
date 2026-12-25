@@ -32,7 +32,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from boardproof import board_rules, changed_copper, checkpoint, drc_compare, dru, kicad_cli, rule_files, track_edit, write_layer
+from boardproof import board_rules, changed_copper, checkpoint, drc_compare, dru, kicad_cli, rule_files, testpoint_rule, track_edit, write_layer
 from boardproof.placement_anchor import is_locked
 from boardproof.raw_geometry import RawGeometryError, net_name, net_table
 
@@ -86,7 +86,7 @@ def _rule_blocks(src: Path) -> tuple[list[Any], dict]:
     rules, _version, problems = dru.parse(text)
     if problems:
         raise _Refused(f"the .kicad_dru is not readable as KiCad loads it: {problems}")
-    return [r for r in rules if any(c.kind in ("track_width", *_TWO_ITEM_UNSURE) for c in r.constraints)], data
+    return [r for r in rules if any(c.kind in ("track_width", *_TWO_ITEM_UNSURE) for c in r.constraints) and not testpoint_rule.is_own(r)], data  # that one holds pads only
 
 
 def _unsure_rules(rules: list[Any], data: dict, net: str) -> list[str]:

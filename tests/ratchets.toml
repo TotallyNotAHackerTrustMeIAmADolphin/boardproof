@@ -1241,6 +1241,7 @@ proof = [
     "tests/test_board_rules.py::test_readback_mismatch_is_a_critical_failure_and_leaves_nothing",
     "tests/test_board_rules.py::test_unintended_change_anywhere_in_net_settings_fails_the_readback",
     "tests/test_board_rules.py::test_unrelated_top_level_change_also_fails",
+    "tests/test_testpoint_rule.py::test_a_corrupted_write_is_not_verified_and_leaves_nothing",
 ]
 note = "Checkpoint module; requires fresh == updated everywhere."
 

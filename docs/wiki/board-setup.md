@@ -56,7 +56,8 @@ order only, not from a dependency in code.
 - `confirm_keepouts_and_slots`: re-plans the proposal, then a fresh reload that compares the
   whole file and requires one closed Edge.Cuts outline, and kicad-cli DRC, which must report no
   new outline, board-edge or keepout error; otherwise no revision.
-- `confirm_board_rules`: a fresh reload of the rules; when pair clearances are written, kicad-cli
+- `confirm_board_rules`: a fresh reload of the rules; when pair clearances or the test point
+  rule are written, kicad-cli
   must load the written .kicad_dru or the confirm refuses. It then pins the rule baseline of the
   revision and grades it; that grading is not a verdict. Use the returned baseline.
 - `confirm_input_preparation`: moves copper-layer text to silkscreen on a prepared copy, verifies

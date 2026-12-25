@@ -44,7 +44,7 @@ from typing import Any
 
 from kicad_tools.core import project_file as _pf
 
-from boardproof import checkpoint, dru, kicad_cli, raw_geometry, rule_files, spec_check, write_layer
+from boardproof import alignment_offsets, checkpoint, dru, kicad_cli, raw_geometry, rule_files, spec_check, testpoint_rule, write_layer
 from boardproof import verify_board as gate
 
 # request argument -> key under board.design_settings.rules
@@ -878,6 +878,52 @@ def _pair_plan(
     }
 
 
+def _rules_plan(src: Path, data: dict, new: dict, set_pairs: dict, remove: set, wanted: dict, probe_mm: float | None) -> dict:
+    """``_pair_plan`` plus what ``testpoint_probe_mm`` does to the same file (0 removes the rule, None leaves it)."""
+    plan = _pair_plan(src, data, new, set_pairs, remove, wanted)
+    if "error" in plan or probe_mm is None:
+        return plan
+    text = _rules_text(src)[0]
+    base = text if plan["text"] is None else plan["text"]
+    try:
+        after = testpoint_rule.with_distance(base, probe_mm)
+    except ValueError as exc:
+        return {"error": f"{exc}: this tool will not write there; correct the rules file in KiCad's own editor"}
+    block = testpoint_rule.read(text)
+    before = block.mm if block else None
+    if before != (probe_mm or None):
+        change = {"where": "testpoint_probe", "key": testpoint_rule.KIND, "before": before, "after": probe_mm or None}
+        plan["changes"].append(change)
+        if before is not None and probe_mm < before:
+            plan["loosened"].append({"kind": "testpoint_probe", **change, "before_source": "test point rule"})
+    if probe_mm and (later := testpoint_rule.later_rules(base or "")):
+        plan["warnings"].append(
+            f"other rule(s) {later} of the same type ({testpoint_rule.KIND}, also named mechanical_clearance) come after the test point rule: the last matching rule wins, "
+            "so they win where they match, also with a smaller distance"
+        )
+    return {**plan, "text": None if after == text else after, "probe_before": before}
+
+
+def _probe_report(src: Path, plan: dict, probe_mm: float) -> dict:
+    """What the caller is told about the test point rule: the rule, and the test points on the board it holds for."""
+    root = write_layer.load(src)
+    found = [raw_geometry.reference_of(c) for c in root.children
+             if not c.is_atom and c.name == "footprint" and alignment_offsets.basis_as_test_point(c)]
+    if probe_mm and not found:
+        plan["warnings"].append("the board has no test point (reference TP<digit> or a library id naming TestPoint): the rule holds nothing apart yet")
+    return {
+        "rules_file": plan["rules_file"],
+        "before_mm": plan["probe_before"],
+        "after_mm": probe_mm or None,
+        "rule": testpoint_rule.NAME,
+        "constraint": testpoint_rule.KIND,
+        "condition": testpoint_rule.CONDITION,
+        "testpoints_found": len(found),
+        "pin_again": "the rules file changes: verify_board gives no PASS against a baseline pinned before; use the "
+        "baseline confirm_board_rules returns, or run pin_rule_baseline on the new revision",
+    }
+
+
 def _hand_minimum(rules: list, a: str, b: str) -> tuple[float, list[str]]:
     """``(largest minimum of the hand-written clearance rules that match nets of classes a and b, names of the
     rules that might match but cannot be evaluated)``. A condition naming a net, an item type, a layer or a
@@ -903,9 +949,22 @@ def _pair_list(pairs: dict[tuple[str, str], float]) -> list[dict]:
     return [{"a": a, "b": b, "clearance_mm": v, "rule": dru.pair_name(a, b)} for (a, b), v in sorted(pairs.items())]
 
 
-def _dru_check(out_pcb: Path, source_text: str | None, target: dict, drc: Any) -> dict:
+def _without_probe(name: str, source_text: str | None, written: str, probe_mm: float) -> tuple[str | None, str]:
+    """Both texts without the test point rule, once the written one is proven to hold it at ``probe_mm`` (0: not at all)."""
+    block = testpoint_rule.read(written)
+    found = block.problem or block.mm if block else None
+    if found != (probe_mm or None):
+        raise checkpoint.NotVerified(
+            f"CRITICAL: the reloaded {name} does not carry the requested test point rule",
+            [checkpoint.mismatch(name, testpoint_rule.NAME, probe_mm or None, found)],
+        )
+    return source_text and testpoint_rule.without(source_text), testpoint_rule.without(written)
+
+
+def _dru_check(out_pcb: Path, source_text: str | None, target: dict, drc: Any, probe_mm: float | None = None) -> dict:
     """The self-check of a written rules file (read-back, then KiCad itself); raises
-    ``checkpoint.NotVerified``. Returns ``{"loaded": True | None, "reason": ...}``."""
+    ``checkpoint.NotVerified``. Returns ``{"loaded": True | None, "reason": ...}``. ``probe_mm``: the requested
+    distance of the test point rule (0: removed), None when the request does not name it."""
     dru_path = out_pcb.with_suffix(dru.DRU_SUFFIX)
     name = dru_path.name
     try:
@@ -915,6 +974,9 @@ def _dru_check(out_pcb: Path, source_text: str | None, target: dict, drc: Any) -
             f"CRITICAL: the written {name} cannot be read back: {exc}",
             [checkpoint.mismatch(name, "rules file", "readable UTF-8 text", str(exc))],
         ) from exc
+    whole = written
+    if probe_mm is not None:
+        source_text, written = _without_probe(name, source_text, written, probe_mm)
     block = dru.split_block(written) if dru.BLOCK_BEGIN in written or dru.BLOCK_END in written else None
     clean = block is not None and not block[3]
     found = block[2] if clean else {}
@@ -934,10 +996,10 @@ def _dru_check(out_pcb: Path, source_text: str | None, target: dict, drc: Any) -
             f"CRITICAL: the text of {name} outside the managed block changed",
             [checkpoint.mismatch(name, "hand-written rules", "unchanged", "differs after reload")],
         )
-    if not target:
-        return {"loaded": None, "reason": "no pair rule is left in the file"}
-    _rules, _version, problems = dru.parse(written)
-    result = dru.load_probe(out_pcb, written, drc or kicad_cli.run_drc, max_bytes=gate._MAX_COPY_BYTES)
+    if not target and not probe_mm:
+        return {"loaded": None, "reason": "no pair rule is left in the file" if probe_mm is None else "no managed pair or test point rule is left in the file"}
+    _rules, _version, problems = dru.parse(whole)
+    result = dru.load_probe(out_pcb, whole, drc or kicad_cli.run_drc, max_bytes=gate._MAX_COPY_BYTES)
     if result["loaded"] is False:
         raise checkpoint.NotVerified(
             f"CRITICAL: kicad-cli does not load the written {name}: its rules would not be checked"
@@ -1001,7 +1063,7 @@ def _normalise_request(
             {"name": name, "values": values, "nets": list(dict.fromkeys(nets)), "priority": priority}
         )
     if not wanted and not classes and not has_pairs:
-        return {}, [], "nothing requested: give at least one constraint, net class or pair clearance"
+        return {}, [], "nothing requested: give at least one constraint, net class, pair clearance or testpoint_probe_mm"
     return wanted, classes, None
 
 
@@ -1238,6 +1300,7 @@ def propose_board_rules(
     netclasses: list[dict] | None = None,
     pair_clearances: list[dict] | None = None,
     remove_pair_clearances: list[dict] | None = None,
+    testpoint_probe_mm: float | None = None,
     allow_loosen: bool = False,
     allow_incoherent: bool = False,
     output_dir: str | Path | None = None,
@@ -1253,6 +1316,10 @@ def propose_board_rules(
     such a rule REPLACE the class clearance and the board minimum for the pairs it matches
     (measured), so a value below what the classes already demand is a loosening, refused unless
     ``allow_loosen``. ``report_clearance_coverage`` lists which rule applies to every net pair.
+
+    ``testpoint_probe_mm`` writes the one rule of ``testpoint_rule``: the smallest distance between a test point's
+    pads and pads of other nets, beside the class clearance and the board minimum. 0 removes it; a removal or a
+    smaller distance than the rule has is a loosening.
 
     Board-wide minimums (``board.design_settings.rules``): ``min_clearance``,
     ``min_track_width``, ``via_diameter`` (-> ``min_via_diameter``),
@@ -1289,7 +1356,11 @@ def propose_board_rules(
     pair_set, pair_remove, pair_problem = _normalise_pairs(pair_clearances, remove_pair_clearances)
     if pair_problem:
         return {"status": "error", "reason": pair_problem}
-    wanted, classes, problem = _normalise_request(constraints, netclasses, has_pairs=bool(pair_set or pair_remove))
+    probe_mm = testpoint_probe_mm
+    if probe_mm is not None and not (_is_number(probe_mm) and probe_mm == 0) and not (_valid_mm(probe_mm) and dru.representable(float(probe_mm))):
+        return {"status": "error", "reason": f"testpoint_probe_mm must be 0 (removes the rule) or a finite number of millimetres in (0, {_MAX_MM:g}] with at most four decimals, got {probe_mm!r}"}
+    probe_mm = None if probe_mm is None else float(probe_mm)
+    wanted, classes, problem = _normalise_request(constraints, netclasses, has_pairs=bool(pair_set or pair_remove) or probe_mm is not None)
     if problem:
         return {"status": "error", "reason": problem}
     data, why = rule_files.load_applied(project)
@@ -1337,11 +1408,12 @@ def propose_board_rules(
     if unproven := rule_files.not_applied(new):  # the project as it is passed above: only the request brings this
         return {"status": "error", "reason": f"with the request KiCad is not shown to apply {project.name} as written ({unproven}): nothing was proposed"}
     changes, loosened = _plan(data, new, wanted, classes, known)
-    pair_plan = _pair_plan(src, data, new, pair_set, pair_remove, wanted)
+    pair_plan = _rules_plan(src, data, new, pair_set, pair_remove, wanted, probe_mm)
     if "error" in pair_plan:
         return {"status": "error", **{k: v for k, v in pair_plan.items() if k != "error"}, "reason": pair_plan["error"]}
     changes += pair_plan["changes"]
     loosened += pair_plan["loosened"]
+    probe_report = None if probe_mm is None else _probe_report(src, pair_plan, probe_mm)
     old_incoherent, old_moot = _coherence(data)
     now_incoherent, now_moot = _coherence(new)
     incoherent = _new_findings(old_incoherent, now_incoherent)
@@ -1376,6 +1448,8 @@ def propose_board_rules(
             "before": _pair_list(pair_plan["current"]),
             "after": _pair_list(pair_plan["target"]),
         }
+    if probe_report:
+        common["testpoint_probe"] = probe_report
     if not changes:
         return {"status": "nothing_to_do", **common}
     blocked = []
@@ -1410,6 +1484,7 @@ def propose_board_rules(
                 "classes": classes,
                 "pairs": sorted((a, b, v) for (a, b), v in pair_set.items()),
                 "remove_pairs": sorted(pair_remove),
+                "probe_mm": probe_mm,
             },
         )
     except checkpoint.Refused as exc:
@@ -1474,10 +1549,11 @@ def _write(src: Path, tmp: Path, wanted: dict, classes: list[dict], pairs: dict 
     _write_project(tmp_pro, updated)
     state: dict[str, Any] = {"pcb": tmp_pcb, "pro": tmp_pro, "updated": updated, "pairs": None}
     if pairs is not None:
-        plan = _pair_plan(src, original, updated, pairs["set"], pairs["remove"], wanted)
+        plan = _rules_plan(src, original, updated, pairs["set"], pairs["remove"], wanted, pairs["probe_mm"])
         if "error" in plan:
             raise checkpoint.Failed("error", plan["error"])
-        state["pairs"] = {"target": plan["target"], "source_text": _rules_text(src)[0], "changed": plan["text"] is not None}
+        state["pairs"] = {"target": plan["target"], "source_text": _rules_text(src)[0], "changed": plan["text"] is not None,
+                          "probe_mm": pairs["probe_mm"]}
         if plan["text"] is not None:
             write_layer.save_bytes(
                 plan["text"].encode("utf-8"),
@@ -1531,10 +1607,12 @@ def _verify(src: Path, state: dict, wanted: dict, classes: list[dict], drc: Any 
     extra: dict[str, Any] = {}
     if state.get("pairs") is not None:
         pairs = state["pairs"]
-        probe = _dru_check(tmp_pcb, pairs["source_text"], pairs["target"], drc)
+        probe = _dru_check(tmp_pcb, pairs["source_text"], pairs["target"], drc, pairs["probe_mm"])
         extra["rules_file_loaded_by_kicad"] = probe["loaded"]
         extra["rules_file_probe"] = probe["reason"]
         extra["pair_clearances_written"] = _pair_list(pairs["target"])
+        if pairs["probe_mm"] is not None:
+            extra["testpoint_probe_written_mm"] = pairs["probe_mm"] or None
     return {"readback": readback, **extra}
 
 
@@ -1576,7 +1654,8 @@ def confirm_board_rules(
 
     pair_set = {(a, b): v for a, b, v in entry.get("pairs", [])}
     pair_remove = {tuple(k) for k in entry.get("remove_pairs", [])}
-    pairs = {"set": pair_set, "remove": pair_remove} if (pair_set or pair_remove) else None
+    probe_mm = entry.get("probe_mm")
+    pairs = {"set": pair_set, "remove": pair_remove, "probe_mm": probe_mm} if (pair_set or pair_remove or probe_mm is not None) else None
     built = _build_revision(src, out_dir, entry["wanted"], entry["classes"], pairs, drc)
     if built["status"] != "built":
         return built
@@ -1587,7 +1666,7 @@ def confirm_board_rules(
     new = _apply_request(data, entry["wanted"], entry["classes"])
     changes, loosened = _plan(data, new, entry["wanted"], entry["classes"], _board_net_names(src))
     if pairs is not None:
-        recomputed = _pair_plan(src, data, new, pair_set, pair_remove, entry["wanted"])
+        recomputed = _rules_plan(src, data, new, pair_set, pair_remove, entry["wanted"], probe_mm)
         changes += recomputed.get("changes", [])
         loosened += recomputed.get("loosened", [])
     dru_name, dru_rules = _custom_rules(src)
@@ -1599,7 +1678,7 @@ def confirm_board_rules(
         "changes": changes,
         "loosened": loosened,
         "readback": built["readback"],
-        **{k: built[k] for k in ("rules_file_loaded_by_kicad", "rules_file_probe", "pair_clearances_written") if k in built},
+        **{k: built[k] for k in ("rules_file_loaded_by_kicad", "rules_file_probe", "pair_clearances_written", "testpoint_probe_written_mm") if k in built},
         "custom_rules_file": dru_name,
         "custom_rules": dru_rules,
         "warnings": _custom_rule_warnings(dru_name, dru_rules, entry["wanted"])
@@ -1607,7 +1686,7 @@ def confirm_board_rules(
             [
                 "kicad-cli could not confirm that KiCad loads the written rules file: "
                 + str(built.get("rules_file_probe"))
-                + ". The pair rules are written and read back, but whether KiCad enforces them is NOT proven; check "
+                + ". The rules are written and read back, but whether KiCad enforces them is NOT proven; check "
                 "report_clearance_coverage once the board has a track, via or hole"
             ]
             if pairs is not None and built.get("rules_file_loaded_by_kicad") is None
