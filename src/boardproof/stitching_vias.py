@@ -13,8 +13,8 @@ Self-check (any failure: ``ok: false``, ``write_not_verified``, nothing moved in
   tokens and must equal the plan; the board has exactly the planned number of vias more;
 - no zone's fill area (per zone uuid and layer, shoelace over the stored ``filled_polygon`` rings) shrank;
 - no new error-level DRC finding (matched by type, description and the items' descriptions and positions);
-- no net has more unconnected items than before. KiCad's ratsnest line ends vary between runs (measured, issue 294),
-  so items are compared by net name and count, never by item.
+- no unconnected item opened. KiCad's ratsnest line ends vary between runs (measured, issue 294), so the joined copper of
+  each net is compared (``net_groups``), never the lines.
 
 Test seams ``fill`` and ``drc`` are keywords of the Python functions only; the tool layer must not expose them.
 """
@@ -28,10 +28,10 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import checkpoint, drc_compare, kicad_cli, raw_geometry, rule_files, write_layer, zone_islands
+from boardproof import checkpoint, drc_compare, kicad_cli, net_groups, raw_geometry, rule_files, write_layer, zone_islands
 from boardproof.copper_path_check import node_layer, node_num, node_xy
 from boardproof.dangling_copper import net_of_uuids
-from boardproof.track_merge import pairs_per_net
+from boardproof.net_groups import pairs_per_net
 
 _clock = time.time  # replaced in tests
 _PENDING = checkpoint.Pending(clock=lambda: _clock())
@@ -45,8 +45,8 @@ CHECK_SENTENCE = (
     "The confirm refills the unchanged copy with kicad-cli as the baseline, adds the vias, refills again, reloads and "
     "refuses (ok false, nothing written) unless: every new via reads back exactly as planned from "
     "its raw at, size, drill, layers and net tokens; no zone's fill area on any layer shrank; there is no new "
-    "error-level DRC finding (matched by type, description, item descriptions and item positions); and no net has more unconnected "
-    "items than before (counted per net name, because KiCad's ratsnest line ends vary between runs)."
+    "error-level DRC finding (matched by type, description, item descriptions and item positions); and no unconnected "
+    "item opened (" + net_groups.OPENED_CLAUSE + "). The joined copper is compared, not KiCad's ratsnest lines: their ends vary between runs."
 )
 
 
@@ -106,8 +106,9 @@ def _fill_areas(root: Any) -> dict[str, float]:
 def _measure(pcb: Path, drc: Any) -> dict:
     root = write_layer.load(pcb)
     report = (drc or kicad_cli.run_drc)(pcb)
+    unconnected = pairs_per_net(report, net_of_uuids(root, raw_geometry.net_table(root)), pcb.name)
     return {"areas": _fill_areas(root), "errors": drc_compare.judged_run(report, pcb, root),
-            "unconnected": pairs_per_net(report, net_of_uuids(root, raw_geometry.net_table(root)), pcb.name),
+            "unconnected": unconnected, "groups": net_groups.groups_of(root, {n: len(p) for n, p in unconnected.items()}),
             "vias": sum(1 for n in root.children if not n.is_atom and n.name == "via")}
 
 
@@ -180,12 +181,9 @@ def _verify(tmp: Path, state: dict) -> dict:
         raise checkpoint.NotVerified(f"CRITICAL: the fill area of {len(shrunk)} zone layer(s) shrank; refused", shrunk)
     new = drc_compare.new_findings(before["errors"], after["errors"], name)
     if new:
-        raise checkpoint.NotVerified(f"CRITICAL: {len(new)} new error-level DRC finding(s); refused",
+        raise checkpoint.NotVerified(f"CRITICAL: {drc_compare.new_finding_reason(new)}; refused",
                                      drc_compare.new_finding_mismatches(new, name))
-    rose = sorted(n for n in after["unconnected"] if len(after["unconnected"][n]) > len(before["unconnected"].get(n, [])))
-    if rose:
-        raise checkpoint.NotVerified(f"CRITICAL: unconnected items rose on {len(rose)} net(s); refused",
-                                     [mm(name, f"unconnected on {n}", len(before["unconnected"].get(n, [])), len(after["unconnected"][n])) for n in rose])
+    net_groups.refuse_opened(before["groups"], after["groups"], name)
     gained = {k: round(after["areas"].get(k, 0.0) - a, 4) for k, a in sorted(before["areas"].items()) if after["areas"].get(k, 0.0) > a + _AREA_TOL_MM2}
     return {"vias_added": [{k: v[k] for k in ("uuid", "x", "y", "net", "area_layer")} for v in state["planned"]],
             "fill_area_gained_mm2": gained,
@@ -209,6 +207,6 @@ def confirm_stitching_vias(pcb_path: str | Path, revision_token: str, *, fill: A
     if built["status"] == "stitched":
         _PENDING.spend(revision_token)
         built["output_pcb"] = str(out_dir / src.name)
-        built["verified"] = "reloaded from disk after a kicad-cli refill: vias exact, no fill area shrank, no new DRC error, no net with more unconnected items"
+        built["verified"] = "reloaded from disk after a kicad-cli refill: vias exact, no fill area shrank, no new DRC error, no new unconnected item"
         built["note"] = "This is not a routing or done claim: only verify_board produces one."
     return built

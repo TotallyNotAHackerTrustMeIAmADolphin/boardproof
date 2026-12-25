@@ -313,7 +313,7 @@ def _verify(tmp: Path, state: dict) -> dict:
         rows = [(next((nets[i["uuid"]] for i in v["items"] if i.get("uuid") in nets), "(unknown)"),
                  [str(i.get("uuid") or i.get("pos")) for i in v["items"]]) for v in opened]
         raise checkpoint.NotVerified(
-            f"CRITICAL: {len(opened)} unconnected pair(s) are new after the removal (first: net {rows[0][0]}, "
+            f"CRITICAL: {drc_compare.new_finding_reason(opened, 'unconnected pair(s) are new after the removal')} (first: net {rows[0][0]}, "
             f"{' and '.join(rows[0][1])}); refused, nothing is written (a pair KiCad now names differently is refused too)",
             [checkpoint.mismatch(name, f"unconnected pair on {n}", "absent before", " / ".join(e)) for n, e in rows],
         )

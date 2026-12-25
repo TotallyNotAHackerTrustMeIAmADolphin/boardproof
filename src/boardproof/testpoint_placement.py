@@ -39,12 +39,12 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import board_groups, board_rules, changed_copper, checkpoint, courtyard_area, drc_compare, edge_loops, kicad_cli, placement_anchor, raw_geometry, rule_files, write_layer
+from boardproof import board_groups, board_rules, changed_copper, checkpoint, courtyard_area, drc_compare, edge_loops, kicad_cli, net_groups, placement_anchor, raw_geometry, rule_files, write_layer
 from boardproof.alignment_offsets import _is_test_point
 from boardproof.copper_path_check import node_layer, node_num, node_xy
 from boardproof.dangling_copper import net_of_uuids
 from boardproof.stitching_vias import _fill_areas, _read_via, _via_node
-from boardproof.track_merge import pairs_per_net
+from boardproof.net_groups import pairs_per_net
 
 _clock = time.time  # replaced in tests
 _PENDING = checkpoint.Pending(clock=lambda: _clock())
@@ -62,8 +62,8 @@ _KICAD_DEFAULTS = {"min_hole_clearance": 0.25, "min_hole_to_hole": 0.25, "min_co
 CHECK_SENTENCE = (
     "The confirm refills the unchanged copy with kicad-cli as the baseline, moves the test points, refills again, reloads and refuses (ok "
     "false, nothing written) unless: every test point, via and track reads back exactly as planned and nothing else "
-    "but zone fill changed; each moved test point still fits by the same rules; there is no new error-level DRC finding; no net has "
-    "more unconnected items than before, and each test point that touched no copper of its net before lowers its net's count by one; "
+    "but zone fill changed; each moved test point still fits by the same rules; there is no new error-level DRC finding; no "
+    "unconnected item opened (" + net_groups.OPENED_CLAUSE + "), and each test point that touched no copper of its net before lowers its net's count by one; "
     "and no unconnected item names a moved test point's pad, via or track."
 )
 
@@ -700,6 +700,7 @@ def _measure(pcb: Path, root: Any, drc: Any, moved: set[str]) -> dict:
     errors = drc_compare.judged_run(_own_findings_moved_along(report, root, moved), pcb, root)
     unconnected = pairs_per_net(report, net_of_uuids(root, raw_geometry.net_table(root)), pcb.name)
     return {"areas": _fill_areas(root), "errors": errors, "unconnected": unconnected,
+            "groups": net_groups.groups_of(root, {n: len(p) for n, p in unconnected.items()}),
             "open_uuids": {str(i.get("uuid")) for e in report["unconnected_items"] for i in e["items"]}}
 
 
@@ -812,7 +813,7 @@ def _verify(tmp: Path, state: dict) -> dict:
     after = _checked(name, "kicad-cli DRC", lambda: _measure(pcb, root, state["drc"], {m["uuid"] for m in moves}))
     new = drc_compare.new_findings(before["errors"], after["errors"], name)
     if new:
-        raise checkpoint.NotVerified(f"CRITICAL: {len(new)} new error-level DRC finding(s); refused. Leave the test points they name out of the next proposal",
+        raise checkpoint.NotVerified(f"CRITICAL: {drc_compare.new_finding_reason(new)}; refused. Leave the test points they name out of the next proposal",
                                      drc_compare.new_finding_mismatches(new, name))
     counts = {n: (len(before["unconnected"].get(n, [])) - before["isolated"][n], len(after["unconnected"].get(n, [])))
               for n in {*before["unconnected"], *after["unconnected"], *before["isolated"]}}
@@ -826,6 +827,7 @@ def _verify(tmp: Path, state: dict) -> dict:
         raise checkpoint.NotVerified(f"CRITICAL: an unconnected item names {len(still)} moved test point(s), so their connection is not proven; refused. "
                                      "Finish the routing of these nets first or leave these test points out",
                                      [mm(name, ref, "in no unconnected item", "named") for ref in still])
+    net_groups.refuse_opened(before["groups"], after["groups"], name)
     changed = {k: round(after["areas"].get(k, 0.0) - before["areas"].get(k, 0.0), 4) for k in sorted({*before["areas"], *after["areas"]})}
     return {"placed": moves, "without_room": state["entry"]["without_room"], "refused": state["entry"]["refused"],
             "fill_area_change_mm2": {k: v for k, v in changed.items() if v},

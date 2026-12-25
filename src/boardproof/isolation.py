@@ -790,13 +790,14 @@ def _verify(src: Path, state: dict, plan: dict, drc: Any) -> dict:
     if plan["slots_add"] or plan["keepouts_add"]:
         runs = [_drc_watched(p, drc) for p in (src, tmp_pcb)]
         before, after = (Counter(v["type"] for v in run["violations"]) for run in runs)
-        new = Counter(v["type"] for v in drc_compare.new_findings(*runs, name))
-        grown = {t: {"before": before[t], "after": after[t], "new": new[t]} for t in _WATCHED if new[t]}
+        found = drc_compare.new_findings(*runs, name)
+        new, shared = (Counter(v["type"] for v in found if bool(v.get("shared_uuid")) is on) for on in (False, True))
+        grown = {t: {"before": before[t], "after": after[t], "new": new[t], **({"on_a_shared_uuid": shared[t]} if shared[t] else {})} for t in _WATCHED if new[t] or shared[t]}
         if grown:
             raise checkpoint.Failed(
                 "error",
-                "kicad-cli reports new violations on the revision, so none was produced: "
-                + ", ".join(f"{t} {v['before']} -> {v['after']} ({v['new']} new)" for t, v in grown.items())
+                f"kicad-cli reports {drc_compare.new_finding_reason(found, 'new violation(s)')} on the revision, so none was produced: "
+                + ", ".join(f"{t} {v['before']} -> {v['after']}" + (f" ({v['new']} new)" if v["new"] else "") for t, v in grown.items())
                 + " (for copper_edge_clearance try a larger copper_margin_mm)",
                 drc_growth=grown,
             )

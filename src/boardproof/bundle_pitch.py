@@ -12,9 +12,9 @@ so a bend stays joined. A via or an arc of the net at a member end, or a locked 
 Proof before a token is issued: the plan is written to a scratch copy of the project, and
 * ``check_changed_copper`` on the moved uuids must be ``complete`` with no violation and no ``rule_dependent`` row
   (it reads the stored zone fill, so a stale fill near a moved track refuses rather than passes);
-* a kicad-cli DRC of the copy before and after must not count more unconnected pairs on any net (see ``_unconnected``).
-  A contact at a moved end other than a segment end, via or arc (an end on a pad, another track's T-junction on a
-  member's middle) is protected only by this per-net proof.
+* a kicad-cli DRC of the copy before and after must show no unconnected pair that opened (``net_groups``); one that closes does not
+  make up for it. A contact at a moved end other than a segment end, via or arc (an end on a pad, another track's T-junction on a
+  member's middle) is protected only by this proof.
 Otherwise the call is refused and nothing is written. Test seam ``drc`` is a keyword of the Python function only.
 """
 
@@ -25,12 +25,11 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, raw_geometry, track_bundles, write_layer
+from boardproof import checkpoint, net_groups, raw_geometry, track_bundles, write_layer
 from boardproof import track_edit as te
 from boardproof.changed_copper import check_changed_copper
-from boardproof.dangling_copper import _drc, net_of_uuids
+from boardproof.dangling_copper import _drc
 from boardproof.placement_anchor import is_locked
-from boardproof.track_merge import pairs_per_net
 
 MAX_PITCH_MM = track_bundles.MAX_DISTANCE_MM
 
@@ -127,23 +126,16 @@ def _plan(root: Any, report: dict, specs: list[dict]) -> dict:
 
 
 def _prove(src: Path, plan: dict, drc: Any) -> dict:
-    """Write the plan to scratch copies and return the clearance check and the unconnected pairs per net before and after."""
+    """Write the plan to scratch copies and return the clearance check the unconnected pairs per net before and after, and the ones that opened."""
     with tempfile.TemporaryDirectory(prefix="bundle_pitch_") as tmp:
         base = checkpoint.copy_project(src, Path(tmp) / "before", skip_suffixes=(".kicad_net",), max_bytes=te._MAX_COPY_BYTES)
         root = write_layer.load(base)
         refill = any(n.name == "zone" for n in root.children if not n.is_atom)
-        before = _unconnected(_drc(drc, base, refill), root)
+        before = net_groups.open_links(_drc(drc, base, refill), base, root, refill)
         after_pcb = te._write(src, plan, Path(tmp) / "after")["pcb"]
         copper = check_changed_copper(after_pcb, uuids=sorted({u for u, _t, _p in plan["moves"]}))
-        after = _unconnected(_drc(drc, after_pcb, refill), write_layer.load(after_pcb))
-    return {"copper": copper, "unconnected_before": before, "unconnected_after": after}
-
-
-def _unconnected(report: dict, root: Any) -> dict[str, int]:
-    """KiCad's unconnected pairs counted per net, so a break on one net cannot hide behind a heal on another
-    (review of issue 379). A pair with no single known net refuses (``pairs_per_net``)."""
-    pairs = pairs_per_net(report, net_of_uuids(root, raw_geometry.net_table(root)), "bundle pitch")
-    return {net: len(p) for net, p in sorted(pairs.items())}
+        after = net_groups.open_links(_drc(drc, after_pcb, refill), after_pcb, write_layer.load(after_pcb), refill)
+    return {"copper": copper, "unconnected_before": net_groups.counts(before), "unconnected_after": net_groups.counts(after), "opened": net_groups.opened(before, after)}
 
 
 def propose_bundle_pitch(pcb_path: str | Path, bundles: list[dict], output_dir: str | Path | None = None, *, drc: Any = None) -> dict:
@@ -183,10 +175,10 @@ def _propose(src: Path, bundles: Any, output_dir: str | Path | None, drc: Any) -
     if copper.get("status") != "complete" or copper["summary"]["violations"] or copper["summary"]["rule_dependent"]:
         return {"status": "refused", "revision_token": None, **shown,
                 "reason": "a moved track would come closer than its clearance to other copper or a hole, or that is not proven (see clearance); nothing was written"}
-    risen = sorted(n for n, c in proof["unconnected_after"].items() if c > proof["unconnected_before"].get(n, 0))
-    if risen:
+    if proof["opened"]:
         return {"status": "refused", "revision_token": None, **shown,
-                "reason": f"the kicad-cli DRC count of unconnected pairs would rise on {', '.join(risen)} (a moved end left a pad or a T-junction?); nothing was written"}
+                "reason": "the kicad-cli DRC would list an unconnected pair that is new, or not proven old (a moved end left a pad or a T-junction?): "
+                          + "; ".join(f"net {o['net']}: {o['text']}" for o in proof["opened"]) + "; nothing was written"}
     try:
         token = te._PENDING.issue(src, {"out_dir": str(out_dir), "plan": plan})
     except checkpoint.Refused as exc:

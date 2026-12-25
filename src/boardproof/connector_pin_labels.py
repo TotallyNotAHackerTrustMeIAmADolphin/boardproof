@@ -851,7 +851,7 @@ def _verify(state: dict, entry: dict) -> dict:
     new = drc_compare.new_findings(state["before"], _findings((state["drc"] or kicad_cli.run_drc)(pcb), pcb, fresh), pcb.name)
     if new:
         raise checkpoint.NotVerified(
-            f"KiCad's DRC reports {len(new)} finding(s) that the source board does not have (first: {new[0].get('description')})",
+            f"KiCad's DRC reports {drc_compare.new_finding_reason(new, 'finding(s) that the source board does not have')} (first: {new[0].get('description')})",
             [checkpoint.mismatch(pcb.name, f"DRC {f.get('type')}", "absent", {"severity": f.get("severity"), "items": f.get("items")}) for f in new],
         )
     return {**plan, "drc_new_findings": 0, "drc_findings_before": sum(len(state["before"][s]) for s in drc_compare.SECTIONS)}

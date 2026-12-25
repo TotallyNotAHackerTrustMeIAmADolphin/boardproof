@@ -330,11 +330,12 @@ def test_a_pair_that_only_moves_from_a_removed_piece_to_its_survivor_is_not_new(
         gone, kept = result["merges"][0]["removed"][0], result["merges"][0]["kept"]
     else:
         gone, kept = result["duplicates"][0]["uuid"], result["duplicates"][0]["kept"]
+    others = [{"items": [{"uuid": U.format(1)}, {"uuid": U.format(3)}]}]  # the two islands of this board and the demo's own copper
     calls = []
 
     def drc(path, refill_zones=False):
         calls.append(path)
-        return {"violations": [], "unconnected_items": [{"items": [{"uuid": gone if len(calls) == 1 else kept}, {"uuid": "pad-x"}]}]}
+        return {"violations": [], "unconnected_items": [{"items": [{"uuid": gone if len(calls) == 1 else kept}, {"uuid": "pad-x"}]}, *others]}
 
     done = tm.confirm_track_cleanup(pcb, result["revision_token"], drc=drc)
     assert done["status"] == "cleaned", done

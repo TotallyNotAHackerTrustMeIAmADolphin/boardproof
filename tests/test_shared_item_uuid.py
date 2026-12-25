@@ -17,7 +17,7 @@ from boardproof import verify_board as gate
 from boardproof import zone_refill as zr
 from boardproof.report_nets import BoardNets
 from boardproof.toolsets import manufacturing as mf
-from boardproof.track_merge import pairs_per_net
+from boardproof.net_groups import pairs_per_net
 from tests import test_testpoint_placement as tps
 from tests._fixture_copy import copy_fixture
 from tests.test_zone_outline_edit import VCC, A, B, _board, _zone

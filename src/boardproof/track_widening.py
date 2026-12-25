@@ -296,7 +296,7 @@ def _verify(src: Path, drc: Any, tmp: Path, state: dict) -> dict:
         raise checkpoint.NotVerified("a planned segment is named in an error of the source DRC",
                                      [checkpoint.mismatch(pcb.name, u, "in no source DRC error", "named") for u in sorted(stale)])
     if new:
-        raise checkpoint.NotVerified("the widened revision has error-level DRC violations the source has not",
+        raise checkpoint.NotVerified(f"the widened revision has {drc_compare.new_finding_reason(new, 'error-level DRC violations the source has not')}",
                                      drc_compare.new_finding_mismatches(new, pcb.name))
     return {"segments_widened": len(uuids), "gate": "not_a_gate"}
 

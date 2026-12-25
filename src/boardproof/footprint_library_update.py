@@ -33,8 +33,8 @@ not on ``_LIB_KNOWN`` (issue 375: a board stores those board-absolute), is refus
 The new revision is built through ``checkpoint.build_revision`` (temporary sibling plus rename, source untouched). The
 self-check reloads the saved board and demands: every other top-level node unchanged; per edited footprint the other
 children unchanged, the diff module finds no remaining difference in the applied classes, every pad number has the
-nets it had, no repeated pad or graphic uuid; and a fresh ``kicad-cli pcb drc`` shows no net with more unconnected items
-than the source had. Test seams ``_clock``, ``drc`` and ``footprint_dirs`` are for tests; the tool layer exposes none.
+nets it had, no repeated pad or graphic uuid; and a fresh ``kicad-cli pcb drc`` shows no unconnected item that
+opened (``net_groups``; one that closed does not make up for it). Test seams ``_clock``, ``drc`` and ``footprint_dirs`` are for tests; the tool layer exposes none.
 """
 
 from __future__ import annotations
@@ -42,15 +42,15 @@ from __future__ import annotations
 import copy
 import hashlib
 import math
-import re
 import time
 import uuid
 from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, drc_compare, drc_limits, kicad_cli, write_layer
+from boardproof import checkpoint, drc_compare, drc_limits, kicad_cli, net_groups, raw_geometry, write_layer
 from boardproof import footprint_library_diff as fld
+from boardproof.dangling_copper import net_of_uuids
 from boardproof.schematic_import import Resolver
 
 _clock = time.time  # replaced in tests
@@ -75,7 +75,7 @@ UPDATE_SENTENCE = (
     "footprint has a zone, dimension, image or an item kind not on a known list (a board stores those board-absolute) is "
     "refused and listed. "
     "The confirm reloads the new board, re-compares each edited footprint with its library file, checks nets by pad number, "
-    "that nothing else changed, and runs kicad-cli DRC on it: no net may have more unconnected items than before."
+    "that nothing else changed, and runs kicad-cli DRC on it: no unconnected item may have opened (" + net_groups.OPENED_CLAUSE + ")."
 )
 
 
@@ -379,16 +379,13 @@ def propose_library_footprint_update(
 # --- confirm ----------------------------------------------------------------------------------
 
 
-def _unconnected_per_net(report: dict, pcb: Path) -> Counter:
+def _open_links(report: dict, pcb: Path, root: Any) -> dict[str, net_groups.NetGroups]:
     if not isinstance(report.get("unconnected_items"), list):
         raise checkpoint.NotVerified("CRITICAL: the unconnected list of the DRC report is unreadable; refused",
                                      [_bad(pcb, "unconnected_items", "a list", type(report.get("unconnected_items")).__name__)])
     drc_compare.refuse_cut_lists(report, pcb, kinds=("unconnected_items",))
-    out: Counter = Counter()
-    for entry in report["unconnected_items"]:
-        names = [m.group(1) for item in entry.get("items", []) for m in [re.search(r"\[([^\]]*)\]", str(item.get("description", "")))] if m]
-        out[names[0] if names else "(unknown)"] += 1
-    return out
+    known = net_of_uuids(root, raw_geometry.net_table(root))
+    return net_groups.groups_of(root, net_groups.links_per_net(report, root, known, pcb.name))
 
 
 def _other_children(fp: Any, classes: list[str]) -> list[str]:
@@ -436,6 +433,7 @@ def _write(src: Path, entry: dict, tmp: Path, drc: Any) -> dict:
         raise checkpoint.Failed("error", _DRIFT, note="nothing was written; the proposal is stale and its revision_token is spent", stale=True)
     before_drc = (drc or kicad_cli.run_drc)(pcb, refill_zones=False)
     board = write_layer.load(pcb)
+    before_root = write_layer.load(pcb)  # ``board`` is edited below
     before_board = [write_layer.serialise(n, compact=True) for n in board.children]
     resolver, cache = Resolver(pcb.parent, entry["dirs"]), {}
     items = []
@@ -451,7 +449,7 @@ def _write(src: Path, entry: dict, tmp: Path, drc: Any) -> dict:
             raise checkpoint.Failed("error", _DRIFT, note="nothing was written; the proposal is stale and its revision_token is spent", stale=True)
         items.append(item)
     write_layer.save(board, pcb)
-    return {"pcb": pcb, "items": items, "before_board": before_board, "before_drc": before_drc, "drc": drc}
+    return {"pcb": pcb, "items": items, "before_board": before_board, "before_drc": before_drc, "before_root": before_root, "drc": drc}
 
 
 def _bad(pcb: Path, what: str, expected: Any, actual: Any) -> dict:
@@ -513,17 +511,12 @@ def _verify(tmp: Path, state: dict) -> dict:
         report = (state["drc"] or kicad_cli.run_drc)(pcb, refill_zones=False)
     except Exception as exc:  # noqa: BLE001
         raise checkpoint.NotVerified(f"the connectivity check could not run on the written copy: {exc}", [_bad(pcb, "kicad-cli DRC", "a report", str(exc))]) from exc
-    before_n, after_n = _unconnected_per_net(state["before_drc"], pcb), _unconnected_per_net(report, pcb)
-    worse = sorted(n for n in after_n if after_n[n] > before_n.get(n, 0))
-    if worse:
-        raise checkpoint.NotVerified(
-            f"CRITICAL: {len(worse)} net(s) have more unconnected items after the update (first: {worse[0]}); refused, nothing is written",
-            [_bad(pcb, f"unconnected items on {n}", before_n.get(n, 0), after_n[n]) for n in worse],
-        )
+    before_n, after_n = _open_links(state["before_drc"], pcb, state["before_root"]), _open_links(report, pcb, fresh)
+    net_groups.refuse_opened(before_n, after_n, pcb.name)
     return {
         "footprints_updated": sorted(i["reference"] for i in state["items"]),
-        "drc_unconnected_before": sum(before_n.values()),
-        "drc_unconnected_after": sum(after_n.values()),
+        "drc_unconnected_before": sum(g.links for g in before_n.values()),
+        "drc_unconnected_after": sum(g.links for g in after_n.values()),
         "drc_violations_before": len(state["before_drc"].get("violations", [])),
         "drc_violations_after": len(report.get("violations", [])),
         **({"drc_lists_cut_by_kicad": cut} if (cut := sorted({*drc_limits.truncated_codes(state["before_drc"]), *drc_limits.truncated_codes(report)})) else {}),
@@ -552,6 +545,6 @@ def confirm_library_footprint_update(pcb_path: str | Path, revision_token: str, 
         _PENDING.spend(revision_token)
     if built["status"] == "updated":
         built["output_pcb"] = str(out_dir / src.name)
-        built["verified"] = "reloaded from disk: each edited footprint matches its library file in the applied classes, nets by pad number unchanged, nothing else changed, DRC unconnected items per net not increased"
+        built["verified"] = "reloaded from disk: each edited footprint matches its library file in the applied classes, nets by pad number unchanged, nothing else changed, no new DRC unconnected item"
         built["note"] = "This is not a routing or done claim: only verify_board produces one. New pads or vias can add DRC violations (see drc_violations_after): run verify_board."
     return built

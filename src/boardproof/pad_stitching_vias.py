@@ -38,7 +38,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import board_rules, changed_copper, checkpoint, drc_compare, kicad_cli, raw_geometry, rule_files, write_layer
+from boardproof import board_rules, changed_copper, checkpoint, drc_compare, kicad_cli, net_groups, raw_geometry, rule_files, write_layer
 from boardproof import testpoint_placement as tpp
 from boardproof.decoupling_check import classify_net
 from boardproof.stitching_vias import _AREA_TOL_MM2, _read_via, _via_node
@@ -74,8 +74,8 @@ CHECK_SENTENCE = (
     "The confirm refills the unchanged copy with kicad-cli as the baseline, adds the vias, refills again, reloads and refuses (ok false, "
     "nothing written) unless: every via reads back exactly from its raw at, size, drill, layers and net tokens; nothing else but zone fill "
     "changed; every pad the plan covers now has a layer change within max_path_mm; no fill of a stitched net shrank; no new via is in a "
-    "via_dangling finding; there is no new error-level DRC finding (compared one by one; new warnings are not compared); and no net has more "
-    "unconnected items than before. It also refuses when the project ignores a DRC check a new via can break or this tool does not know, but for connection_width, "
+    "via_dangling finding; there is no new error-level DRC finding (compared one by one; new warnings are not compared); and no "
+    "unconnected item opened (" + net_groups.OPENED_CLAUSE + "). It also refuses when the project ignores a DRC check a new via can break or this tool does not know, but for connection_width, "
     "copper_sliver, isolated_copper, silk_over_copper and track_not_centered_on_via, and when KiCad cut a list it relies on at its limit."
 )
 
@@ -526,16 +526,13 @@ def _verify(tmp: Path, state: dict) -> dict:
         raise checkpoint.NotVerified(f"CRITICAL: {len(loose)} new via(s) dangle after the refill; refused",
                                      [mm(name, f"via for {v['for_pad']}", "connected (no via_dangling)", "via_dangling") for v in loose])
     if new := drc_compare.new_findings(before["errors"], after["errors"], name):
-        raise checkpoint.NotVerified(f"CRITICAL: {len(new)} new error-level DRC finding(s); refused. Leave the pads whose vias they name out with exclude_pads",
+        raise checkpoint.NotVerified(f"CRITICAL: {drc_compare.new_finding_reason(new)}; refused. Leave the pads whose vias they name out with exclude_pads",
                                      drc_compare.new_finding_mismatches(new, name))
-    counts = {n: (len(before["unconnected"].get(n, [])), len(after["unconnected"].get(n, []))) for n in {*before["unconnected"], *after["unconnected"]}}
-    if rose := {n: c for n, c in sorted(counts.items()) if c[1] > c[0]}:
-        raise checkpoint.NotVerified(f"CRITICAL: unconnected items rose on {len(rose)} net(s); refused",
-                                     [mm(name, f"unconnected on {n}", f"at most {c[0]}", c[1]) for n, c in rose.items()])
+    net_groups.refuse_opened(before["groups"], after["groups"], name)
     return {"vias_added": vias, "pads_covered": [c | {"path_mm": round(reached[c["uuid"]], 2)} for c in entry["covered"]], "without_via": entry["without_via"],
             "fill_area_change": [{"net": zone_net.get(k.split(" ")[0]), "layer": k.split(" ")[1], "zone": k.split(" ")[0], "change_mm2": round(d, 4)}
                                  for k, d in change.items() if round(d, 4)],
-            "unconnected_after": {n: c[1] for n, c in sorted(counts.items()) if c[1]}}
+            "unconnected_after": {n: len(p) for n, p in sorted(after["unconnected"].items()) if p}}
 
 
 def confirm_pad_stitching_vias(pcb_path: str | Path, revision_token: str, *, fill: Any = None, drc: Any = None) -> dict:

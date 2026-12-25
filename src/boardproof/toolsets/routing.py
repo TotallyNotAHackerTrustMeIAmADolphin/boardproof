@@ -343,7 +343,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, dangling_copper as _dangling_copper, jog_straightening as _jog_straightening, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_widening as _track_widening, via_fill_move as _via_fill_move, via_reduction as _via_reduction, write_layer, zone_outline_edit as _zone_outline_edit
+from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, dangling_copper as _dangling_copper, jog_straightening as _jog_straightening, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_widening as _track_widening, via_fill_move as _via_fill_move, via_reduction as _via_reduction, write_layer, zone_outline_edit as _zone_outline_edit
 from boardproof.routers import kicad_routing_tools as krt_backend
 from boardproof.toolsets import verification
 
@@ -3297,8 +3297,8 @@ def build(mcp: MCPServer) -> list[str]:
             "locked one named in move_locked, at its proposed point, refilled with kicad-cli; reloaded from disk it refuses "
             "(ok false, nothing written) unless every moved via reads back at its point and inside its net's stored fill "
             "on every zone layer it spans, kicad-cli DRC reports no via_dangling for any moved via (a moved via that "
-            "touches copper on only one layer is refused too), there is no new error-level DRC finding and no net has "
-            "more unconnected items. "
+            "touches copper on only one layer is refused too), there is no new error-level DRC finding and no "
+            "unconnected item opened (" + _net_groups.OPENED_CLAUSE + "). "
             "The revision_token is single use. This is not a routing or done claim: only a verify_board PASS on the new "
             "revision may be reported as routed or done. " + net_propagation.SENTENCE + " " + write_layer.LOCK_SENTENCE
         ),
@@ -3409,8 +3409,8 @@ def build(mcp: MCPServer) -> list[str]:
             "locked, an end would move twice or a segment would get zero length. Before a token is issued the edit is "
             "written to a scratch copy and refused unless check_changed_copper on the moved tracks returns neither status error nor status incomplete, no "
             "violation and no rule_dependent row (it reads the stored zone fill) and a kicad-cli DRC before and after "
-            "counts no more unconnected pairs on any net. A contact at a moved end other than a segment end, via or arc (an end "
-            "on a pad, a T-junction on a member's middle) is protected only by that per-net DRC proof. moved lists every end "
+            "shows no unconnected pair that opened (" + _net_groups.OPENED_CLAUSE + "). A contact at a moved end other than a segment end, via or arc (an end "
+            "on a pad, a T-junction on a member's middle) is protected only by that DRC proof. moved lists every end "
             "with from and to. "
             + _track_edit.FRAME_SENTENCE
         ),
@@ -3455,8 +3455,8 @@ def build(mcp: MCPServer) -> list[str]:
             "than min_piece_mm (default 0.06) afterwards; snapped lists each cluster with its target; incomplete_reasons "
             "lists find_track_end_misses' coverage gaps. Before a token is issued the snap is written to "
             "a scratch copy and refused unless check_changed_copper on the moved segments returns neither status error nor "
-            "status incomplete, no violation and no rule_dependent row, and a kicad-cli DRC on the stored zone fill (no refill) counts no more unconnected "
-            "pairs on any net than the board before and no error-level finding that it does not have (compared one by one). "
+            "status incomplete, no violation and no rule_dependent row, and a kicad-cli DRC on the stored zone fill (no refill) shows no unconnected "
+            "pair that opened (" + _net_groups.OPENED_CLAUSE + ") and no error-level finding that the board before does not have (compared one by one). "
             + _track_edit.FRAME_SENTENCE
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
@@ -3467,8 +3467,8 @@ def build(mcp: MCPServer) -> list[str]:
             "Apply a propose_track_end_snaps proposal: writes a NEW board revision; reloaded from disk it is refused (ok "
             "false, nothing written) unless exactly the listed coordinates hold their targets and everything else is "
             "unchanged, check_changed_copper on the moved segments returns neither status error nor status incomplete, no violation and no rule_dependent row, and a kicad-cli DRC of the "
-            "stored file (stored zone fill) counts no more unconnected pairs on any net than the board at the proposal and no "
-            "error-level finding that it did not have. A board changed since the proposal is refused. The "
+            "stored file (stored zone fill) shows no unconnected pair that opened since the proposal (" + _net_groups.OPENED_CLAUSE + ") and no "
+            "error-level finding that the board did not have then. A board changed since the proposal is refused. The "
             "revision_token is single use. This is not a routing or done claim: only a verify_board PASS on the new "
             "revision may be reported as routed or done. " + net_propagation.SENTENCE + " " + write_layer.LOCK_SENTENCE
         ),
@@ -3506,7 +3506,7 @@ def build(mcp: MCPServer) -> list[str]:
             "Before a token is issued the change is written to a scratch copy and must pass check_changed_copper on "
             "the changed tracks (neither status error nor status incomplete, no violation, no rule_dependent row) and a kicad-cli DRC on the stored zone "
             "fill (no refill): no finding of any severity that the board before does not list in the same form, and the "
-            "same number of unconnected pairs on every net. Best before zones are drawn: the fill is not redone, so a stored fill of another "
+            "same number of unconnected pairs on every net, none of them new (" + _net_groups.OPENED_CLAUSE + "). Best before zones are drawn: the fill is not redone, so a stored fill of another "
             "net blocks a jog inside it, and a zone with no stored fill gives incomplete. "
             "Status incomplete means a check could not run, a track could not be read, the project ignores a DRC check this change could affect, or KiCad "
             "cut a list of findings at its limit. "
@@ -3522,7 +3522,7 @@ def build(mcp: MCPServer) -> list[str]:
             "the listed coordinates hold their targets and everything else is unchanged, check_changed_copper on the "
             "changed tracks returns neither status error nor status incomplete, no violation and no rule_dependent row, and a kicad-cli DRC of the stored file "
             "(stored zone fill) shows no finding of any severity that the board at the proposal did not list in the same "
-            "form and the same number of unconnected pairs on every net. A check that could not run keeps nothing. A board "
+            "form and the same number of unconnected pairs on every net, none of them new (" + _net_groups.OPENED_CLAUSE + "). A check that could not run keeps nothing. A board "
             "changed since the proposal is refused. The revision_token is single use. This is not a routing or done claim: "
             "only a verify_board PASS on the new revision may be reported as routed or done. "
             + net_propagation.SENTENCE + " " + write_layer.LOCK_SENTENCE
@@ -3556,7 +3556,7 @@ def build(mcp: MCPServer) -> list[str]:
             "Apply a propose_track_cleanup proposal: writes a NEW board revision, reloaded from disk and compared with "
             "the planned tree (exactly the listed tracks gone, the kept tracks with their new ends, every other node "
             "unchanged, no track end that was not one before), then checked with a kicad-cli DRC run before and after "
-            "(no net with more unconnected pairs, no more dangling tracks); a mismatch returns ok false and writes nothing. A board "
+            "(no unconnected pair that opened: " + _net_groups.OPENED_CLAUSE + "; no more dangling tracks); a mismatch returns ok false and writes nothing. A board "
             "changed since the proposal is refused. The revision_token is single use. This is not a routing or done "
             "claim: only a verify_board PASS on the new revision may be reported as routed or done. "
             + net_propagation.SENTENCE + " " + write_layer.LOCK_SENTENCE
@@ -3755,7 +3755,8 @@ def build(mcp: MCPServer) -> list[str]:
             "freshly refilled) and after: fill_area_mm2 per edited zone and layer, other_zones_changed, islands (fill pieces "
             "of the edited nets with no via and no through-hole pad; count null when they could not be counted) and "
             "unconnected_changed (nets whose number of unconnected items changed). More unconnected items do not refuse the "
-            "edit, they add a warning. A board changed since the proposal is refused. The revision_token is single use. "
+            "edit, they add a warning. unconnected_opened names the nets where an item opened although the number did not rise, or where that "
+            "cannot be compared. A board changed since the proposal is refused. The revision_token is single use. "
             "This is not a routing or done claim: only a verify_board PASS on the new revision may be reported as routed "
             "or done. " + net_propagation.SENTENCE + " " + write_layer.LOCK_SENTENCE
         ),

@@ -208,8 +208,8 @@ def test_custom_pad_counts_by_anchor_and_primitives_together() -> None:
 
 def test_shared_helpers_are_public():
     """Issue 385: board_window and track_merge reuse these helpers by their public names."""
-    from boardproof import dangling_copper, track_edit, track_merge
+    from boardproof import dangling_copper, net_groups, track_edit
 
-    for module, name in ((track_merge, "pairs_per_net"), (dangling_copper, "net_of_uuids"), (track_edit, "xy"), (track_edit, "uuid"), (track_edit, "layer"), (track_edit, "frame")):
+    for module, name in ((net_groups, "pairs_per_net"), (dangling_copper, "net_of_uuids"), (track_edit, "xy"), (track_edit, "uuid"), (track_edit, "layer"), (track_edit, "frame")):
         assert callable(getattr(module, name)), name
         assert not hasattr(module, "_" + name), name

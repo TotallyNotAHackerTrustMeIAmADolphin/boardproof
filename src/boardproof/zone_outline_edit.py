@@ -25,19 +25,18 @@ from __future__ import annotations
 import secrets
 import tempfile
 import time
-from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import board_groups, checkpoint, drc_compare, edge_loops, kicad_cli, raw_geometry, rule_files, write_layer, zone_fill_pieces, zone_refill
+from boardproof import board_groups, checkpoint, drc_compare, edge_loops, kicad_cli, net_groups, raw_geometry, rule_files, write_layer, zone_fill_pieces, zone_refill
 from boardproof import verify_board as gate
 from boardproof.copper_path_check import node_layer
 from boardproof.dangling_copper import net_of_uuids
+from boardproof.net_groups import links_per_net
 from boardproof.placement_anchor import is_locked
-from boardproof.report_nets import BoardNets
 
 _clock = time.time  # replaced in tests
 _PENDING = checkpoint.Pending(clock=lambda: _clock())
@@ -389,23 +388,6 @@ def _fill_areas(root: Any) -> dict[tuple[str, str], float]:
     return out
 
 
-def _unconnected(report: dict, root: Any, known: dict[str, str], name: str) -> dict[str, int]:
-    """Unconnected items per net. An item's net comes from its uuid, or, for a pad without a uuid in the file (KiCad
-    makes one up per run), from KiCad's ``[net]`` text (``report_nets``). No single known net refuses."""
-    nets = BoardNets.of_board(root, known)
-    counts: Counter = Counter()
-    try:
-        for entry in report["unconnected_items"]:
-            net = nets.of_entry(entry)
-            if net is None:
-                raise ValueError(f"an unconnected item has no single known net: {entry['items']!r}")
-            counts[net] += 1
-    except (KeyError, TypeError, AttributeError, ValueError) as exc:
-        raise checkpoint.NotVerified("CRITICAL: the unconnected items of the DRC report are unreadable; refused",
-                                     [checkpoint.mismatch(name, "unconnected_items", "entries of one known net each", repr(exc))]) from exc
-    return dict(counts)
-
-
 def _islands(pcb: Path, nets: list[str]) -> dict:
     """Fill pieces of the edited nets that no via and no through-hole pad links to another layer."""
     if not nets:
@@ -421,12 +403,12 @@ def _measure(pcb: Path, nets: list[str], drc: Any) -> dict:
     root = write_layer.load(pcb)
     report = (drc or kicad_cli.run_drc)(pcb)
     known = net_of_uuids(root, raw_geometry.net_table(root))
-    unconnected = _unconnected(report, root, known, pcb.name)
+    unconnected = links_per_net(report, root, known, pcb.name)
     drc_compare.refuse_cut_lists(report, pcb, kinds=("unconnected_items",))
     # An item counts by its uuid, because an edited zone reports another position.
     errors = drc_compare.judged_run(report, pcb, root, by_uuid=True)
     return {"areas": _fill_areas(root), "errors": errors,
-            "unconnected": unconnected, "islands": _islands(pcb, nets)}
+            "unconnected": unconnected, "groups": net_groups.groups_of(root, unconnected), "islands": _islands(pcb, nets)}
 
 
 def _write(src: Path, plan: list[dict], tmp: Path, fill: Any, drc: Any) -> dict:
@@ -491,7 +473,7 @@ def _verify(src: Path, plan: list[dict], state: dict, drc: Any) -> dict:
     before = state["before"]
     new = drc_compare.new_findings(before["errors"], after["errors"], pcb.name)
     if new:
-        raise checkpoint.NotVerified(f"CRITICAL: {len(new)} new error-level DRC finding(s); refused",
+        raise checkpoint.NotVerified(f"CRITICAL: {drc_compare.new_finding_reason(new)}; refused",
                                      drc_compare.new_finding_mismatches(new, pcb.name))
     return _report(plan, zones, before, after)
 
@@ -510,6 +492,7 @@ def _report(plan: list[dict], zones: dict[str, dict], before: dict, after: dict)
               for n in sorted(set(before["unconnected"]) | set(after["unconnected"]))}
     changed = {n: c for n, c in counts.items() if c["before"] != c["after"]}
     rose = [n for n, c in changed.items() if c["after"] > c["before"]]
+    opened = [{"net": o["net"], "link": o["text"]} for o in net_groups.opened(before["groups"], after["groups"]) if o["net"] not in rose]
     return {
         "zones": [{k: p[k] for k in ("uuid", "name", "net", "layers", "outline_after", "outline_area_mm2")}
                   | {"fill_area_mm2": {la: change(p["uuid"], la) for la in p["layers"]}} for p in plan],
@@ -518,6 +501,8 @@ def _report(plan: list[dict], zones: dict[str, dict], before: dict, after: dict)
         "unconnected_changed": changed,
         "unconnected_total": {"before": sum(before["unconnected"].values()), "after": sum(after["unconnected"].values())},
         **({"warning": f"unconnected items rose on {', '.join(rose)}: the edit separates copper that the zone joined"} if rose else {}),
+        **({"unconnected_opened": {"nets": sorted({o["net"] for o in opened}), "items": opened[:_LISTED], "note":
+                                   "the number of open links did not rise there because others closed; an entry that says cannot be compared is not proven either way"}} if opened else {}),
     }
 
 

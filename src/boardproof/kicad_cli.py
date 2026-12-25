@@ -284,6 +284,14 @@ def refill_and_save(
         )
 
 
+def resave(pcb_path: str | Path, timeout: float | None = None) -> None:
+    """``kicad-cli pcb upgrade --force``: loads the board and SAVES it in place, without a refill or a DRC, as KiCad read it: its own tokens,
+    and the net it gives each item. Call it on a scratch copy that is thrown away only (``net_groups``)."""
+    proc = _run(["pcb", "upgrade", "--force", str(pcb_path)], timeout)
+    if proc.returncode != 0:
+        raise KicadCliError(f"kicad-cli pcb upgrade exited {proc.returncode}:\nstdout: {proc.stdout}\nstderr: {proc.stderr}")
+
+
 def run_erc(sch_path: str | Path, *, severity_all: bool = True) -> dict:
     """Run ``kicad-cli sch erc --format json`` and return the parsed report."""
     return _run_report(["sch", "erc"], sch_path, severity_all=severity_all, report_name="erc_report.json")

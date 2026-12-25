@@ -634,7 +634,7 @@ def _judge(pcb: Path, moved: list[str], before: silk_text_proof.Findings, named:
     errors = [{**f.errors, "violations": [v for v in f.errors["violations"] if v.get("type") not in cut_silk]} for f in (before, after)]
     strange = [v for v in drc_compare.new_findings(*errors, pcb.name) if not mine & {i.get("uuid") for i in v["items"]}]
     if strange:
-        raise _Refused(f"KiCad's DRC reports {len(strange)} error(s) after the move that it did not before and that name no moved text "
+        raise _Refused(f"KiCad's DRC reports {drc_compare.new_finding_reason(strange, 'error(s) after the move that it did not before')}, and they name no moved text "
                        f"(first: {strange[0]['type']}): the runs are not comparable")
     grown = {code: n for code, n in (_unrelated(after, mine) - _unrelated(before, mine)).items() if code not in cut_off}
     if grown:

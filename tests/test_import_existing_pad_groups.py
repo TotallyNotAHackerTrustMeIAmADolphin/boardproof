@@ -31,8 +31,9 @@ def imported(tmp_path: Path) -> Path:
 SEG_UUID = "00000000-0000-4000-8000-000000000359"
 
 
-def _link_two_gnd_pads(pcb: Path, skip: str) -> None:
-    """Add (through the write layer) one F.Cu track between two existing GND pads not of ``skip``."""
+def _link_two_gnd_pads(pcb: Path, skip: str, short: bool = False) -> None:
+    """Add (through the write layer) one F.Cu track between two existing GND pads not of ``skip``: the two next to each other in one
+    column of J1, or with ``short`` the first two, C2 and C3, between which lies a pad of +3V3."""
     root = write_layer.load(pcb)
     nets = _uuid_net(pcb)
     ends = []
@@ -44,7 +45,7 @@ def _link_two_gnd_pads(pcb: Path, skip: str) -> None:
                 ends.append(raw_geometry.place(pad.at_mm, pad.angle_deg, pad.offset_mm))
     assert len(ends) >= 2, ends
     number = {name: num for num, name in raw_geometry.net_table(root).items()}["GND"]
-    (a, b) = ends[:2]
+    a, b = ends[:2] if short else min(((p, q) for i, p in enumerate(ends) for q in ends[i + 1:] if p[0] == q[0]), key=lambda pair: abs(pair[0][1] - pair[1][1]))
     root.children.append(parse_string(
         f'(segment (start {a[0]} {a[1]}) (end {b[0]} {b[1]}) (width 0.25) (layer "F.Cu") (net {number}) (uuid "{SEG_UUID}"))'
     ))
@@ -102,3 +103,17 @@ def test_the_same_import_without_the_break_passes(monkeypatch, imported: Path, t
     result = _import(imported, tmp_path / "out")
     assert result["status"] == "imported", result
     assert result["drc_excluded"]["count"] >= 1
+
+
+def test_an_import_beside_a_short_is_refused_with_the_contact(imported: Path, tmp_path: Path) -> None:
+    """Issue 610: which net KiCad gives the copper of a short is not relied on, so its open links cannot be compared. The short is named."""
+    ref = _drop_part_on(imported, "GND")
+    _link_two_gnd_pads(imported, ref, short=True)
+    assert "shorting_items" in {v["type"] for v in kicad_cli.run_drc(imported)["violations"]}
+    result = _import(imported, tmp_path / "out")
+    assert result["code"] == "write_not_verified" and "may touch C3 pad 1" in result["reason"] and "clear that contact" in result["reason"], result
+
+
+def test_the_linked_pads_of_the_other_tests_are_no_short(imported: Path) -> None:
+    _link_two_gnd_pads(imported, "")
+    assert not [v for v in kicad_cli.run_drc(imported)["violations"] if SEG_UUID in str(v["items"]) and v["severity"] == "error"]

@@ -1634,6 +1634,15 @@ def gate_parse(pcb: Path):
     return parse_file(str(pcb))
 
 
+def test_a_link_that_opened_off_the_planes_rejects_the_pour(board, tmp_path, monkeypatch):
+    sides = []
+    monkeypatch.setattr(pour_step, "_opened_links", lambda boards, nets, planes: sides.append(boards) or [{"net": "VCC", "text": "SENTINEL"}])
+    result = confirm_fake(board, tmp_path, router=make_fake_router(FULL))
+    assert result["status"] == "rejected" and "net VCC: SENTINEL" in result["reason"], result
+    [[before, after]] = sides
+    assert before[0] == board and after[0] != board
+
+
 def test_a_kicad10_board_pours_and_the_added_net_table_is_named_not_hidden(board, tmp_path):
     """PCB.load adds a net table to a board without one: tolerated by name, nothing else is."""
     to_kicad10_nets(board)

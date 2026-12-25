@@ -16,7 +16,7 @@ fill on a layer the via spans makes the via ``incomplete`` (P9), never ``nothing
 Confirm: copies the project, refills the unchanged copy (baseline: kicad-cli DRC), sets each via's raw ``(at)`` through
 the write layer, refills, reloads and refuses (nothing written) unless every moved via reads back at its planned
 point, its centre lies inside the same-net stored fill on every zone layer it spans, no new error-level DRC finding
-appears and no net has more unconnected items than before.
+appears and no unconnected item opened (``net_groups``).
 
 Test seams ``fill`` and ``drc`` are keywords of the Python functions only; the tool layer must not expose them.
 """
@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, drc_compare, edge_loops, kicad_cli, raw_geometry, rule_files, write_layer, zone_islands
+from boardproof import checkpoint, drc_compare, edge_loops, kicad_cli, net_groups, raw_geometry, rule_files, write_layer, zone_islands
 from boardproof.copper_path_check import node_num, node_xy
 from boardproof.placement_anchor import is_locked
 from boardproof.stitching_vias import _measure
@@ -229,12 +229,9 @@ def _verify(tmp: Path, state: dict) -> dict:
     before = state["before"]
     new = drc_compare.new_findings(before["errors"], after["errors"], name)
     if new:
-        raise checkpoint.NotVerified(f"CRITICAL: {len(new)} new error-level DRC finding(s); refused",
+        raise checkpoint.NotVerified(f"CRITICAL: {drc_compare.new_finding_reason(new)}; refused",
                                      drc_compare.new_finding_mismatches(new, name))
-    rose = sorted(n for n in after["unconnected"] if len(after["unconnected"][n]) > len(before["unconnected"].get(n, [])))
-    if rose:
-        raise checkpoint.NotVerified(f"CRITICAL: unconnected items rose on {len(rose)} net(s); refused",
-                                     [mm(name, f"unconnected on {n}", len(before["unconnected"].get(n, [])), len(after["unconnected"][n])) for n in rose])
+    net_groups.refuse_opened(before["groups"], after["groups"], name)
     return {"vias_moved": [{k: m[k] for k in ("uuid", "net", "at", "to")} for m in state["moves"]],
             "unconnected_after": sum(len(v) for v in after["unconnected"].values())}
 
@@ -265,6 +262,6 @@ def confirm_via_fill_moves(pcb_path: str | Path, revision_token: str, move_locke
     if built["status"] == "moved":
         _PENDING.spend(revision_token)
         built["output_pcb"] = str(out_dir / src.name)
-        built["verified"] = "reloaded from disk after a kicad-cli refill: each via at its planned point and inside its net's fill, no new DRC error, no net with more unconnected items"
+        built["verified"] = "reloaded from disk after a kicad-cli refill: each via at its planned point and inside its net's fill, no new DRC error, no new unconnected item"
         built["note"] = "This is not a routing or done claim: only verify_board produces one."
     return built

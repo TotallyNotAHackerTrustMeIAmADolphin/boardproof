@@ -13,7 +13,7 @@ Per net, in the order given, on a scratch copy of the board as improved so far:
 4. The candidate is the board so far with only this net's copper replaced by the router's (the
    locks never reach it). It is kept only if this net's via count dropped, ``find_copper_shorts``
    on the candidate is ``none_found`` and ``verify_board`` on it is complete and no worse than on
-   the board so far (no net with more unconnected items, no violation absent before by type, items and
+   the board so far (no new unconnected item, ``net_groups``, no violation absent before by type, items and
    positions, no new net difference).
    A router run that reports a size below the requested one is rejected.
 
@@ -36,7 +36,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import checkpoint, copper_shorts, rule_files, write_layer
+from boardproof import checkpoint, copper_shorts, net_groups, rule_files, write_layer
 from boardproof import verify_board as gate
 from boardproof.placement_anchor import is_locked
 from boardproof.raw_geometry import RawGeometryError, net_name, net_table
@@ -57,7 +57,7 @@ VIA_REDUCTION_SENTENCE = (
     "other net's tracks and vias are locked, with KICAD_RIP_PREEXISTING and KICAD_FINALIZE_RIP pinned off. Every other "
     "net's copper in the router output must be unchanged token for token, or the whole proposal is refused. A net's "
     "new copper is kept only if its via count dropped, find_copper_shorts on the result is none_found, and verify_board "
-    "on it is complete with no net gaining unconnected items, no violation that was not there before (same type, items "
+    "on it is complete with no new unconnected item (one that closes does not make up for it), no violation that was not there before (same type, items "
     "and positions; a violation that only moved counts as new) and no new net difference; a run delivering a "
     "size below the requested one is rejected. Kept nets accumulate, so later nets see the improved board. Skipped: "
     "nets not on the board, zone-owning nets, nets without a via, nets with locked or grouped copper."
@@ -149,6 +149,14 @@ def _worse(before: dict, after: dict) -> list[str]:
     return reasons
 
 
+def _opened(before: tuple[dict, Path, Any], after: tuple[dict, Path, Any]) -> list[str]:
+    """The open links that are new although no net has more of them (issue 610); each side is ``(verify_board result, path, parsed board)``."""
+    try:
+        return [f"net {o['net']}: {o['text']}" for o in net_groups.opened(*(net_groups.graded_links(*side) for side in (before, after)))]
+    except (checkpoint.NotVerified, RawGeometryError) as exc:
+        return [f"the open links cannot be compared: {exc}"]
+
+
 def _grade(pcb: Path, grade_args: dict) -> dict:
     return gate.verify_board(pcb, **grade_args)
 
@@ -237,7 +245,7 @@ def _plan(src: Path, nets: list[str], via_cost: int, grade_args: dict, router: A
                 reason = f"find_copper_shorts on the result is {shorts['status']}, not none_found"
             else:
                 graded = _grade(candidate, grade_args)
-                worse = _worse(baseline, graded)
+                worse = _worse(baseline, graded) or _opened((baseline, current, root), (graded, candidate, cand_root))
                 if worse:
                     reason = "verify_board got worse: " + "; ".join(worse)
                 else:

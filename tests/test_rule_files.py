@@ -307,6 +307,7 @@ def test_the_comparison_only_refills_are_the_frozen_list() -> None:
     found = sorted((name, *site) for name, tree in _sources().items() for site in _compare_only_sites(tree))
     assert found == [
         ("copper_width.py", "_refill_board", "True"),
+        ("net_groups.py", "groups_of", "True"),
         ("net_propagation.py", "check_written", "True"),
         ("net_propagation.py", "source_differences", "True"),
         ("schematic_import.py", "_refill_board", "True"),
