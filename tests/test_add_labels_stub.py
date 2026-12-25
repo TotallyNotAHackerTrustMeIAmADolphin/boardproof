@@ -5,6 +5,8 @@ from __future__ import annotations
 from boardproof.toolsets import schematic as schematic_toolset
 from tests import _label_stub_fixture as fx
 from tests._label_stub_fixture import RES, TOP
+from tests import _kicad_faults
+from boardproof import write_layer
 
 tools = fx.tools
 
@@ -18,6 +20,19 @@ def test_a_point_another_spec_of_the_call_takes_is_not_free(tmp_path, tools):
     fx.add(tools, sch, RES)
     out = tools["add_labels"](str(sch), [_label("SIG", TOP), _label("OTHER", (TOP[0], 45.72))])
     assert out["code"] == "stub_blocked" and "specs[1]" in str(out["blocked"]), out
+
+
+def _broken(monkeypatch, change) -> None:
+    """Change the staged sheet after it is written and before it is checked."""
+    real = schematic_toolset._verify_schematic_write
+
+    def corrupted(path, written, *args, **kwargs):
+        root = write_layer.load(written)
+        change(root)
+        _kicad_faults.write_unchecked(root, written)
+        return real(path, written, *args, **kwargs)
+
+    monkeypatch.setattr(schematic_toolset, "_verify_schematic_write", corrupted)
 
 
 # ---- the proof: each check goes red when the staged sheet is not what the plan says

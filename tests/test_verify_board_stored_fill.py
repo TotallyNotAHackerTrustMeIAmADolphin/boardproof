@@ -459,8 +459,7 @@ def _two_layer(stored: str) -> str:
 def _graded_zone(monkeypatch, stored: str, fresh: str) -> tuple[list, list]:
     report = _report_for(monkeypatch, f"(kicad_pcb {_BOARD_LAYERS} {_two_layer(stored)})")
     zone = report["zones"][0]
-    zone.update(gate.compare_zone_fill(parse_string(_two_layer(stored)), parse_string(_two_layer(fresh)),
-                                       zone["intended_layers"]))
+    zone.update(gate.compare_zone_fill(parse_string(_two_layer(stored)), parse_string(_two_layer(fresh))))
     return gate._stored_fill_verdict(report)
 
 

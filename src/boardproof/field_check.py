@@ -26,11 +26,13 @@ with no ``lib_id``). ``placed_symbols`` is ``checked`` plus every skipped symbol
 
 from __future__ import annotations
 
+import json
+from collections import Counter
 from pathlib import Path
 from collections.abc import Iterator
 from typing import Any, NamedTuple
 
-from boardproof import connectivity_check, sheet_authoring, sheet_editing, sheet_tree
+from boardproof import connectivity_check, output_detail, sheet_authoring, sheet_editing, sheet_tree
 from boardproof.sheet_authoring import SheetAuthoringError
 
 DEFAULT_FIELDS = ("Footprint", "LCSC", "Datasheet")
@@ -174,11 +176,14 @@ def _alias_variants(used: list[tuple[str, dict[str, str]]]) -> list[dict[str, An
     return found
 
 
-def check_symbol_fields(sch_path: str, required_fields: Any = None, root_sch: str | None = None, include: Any = None) -> dict[str, Any]:
+def check_symbol_fields(sch_path: str, required_fields: Any = None, root_sch: str | None = None, include: Any = None,
+                        detail: bool = False) -> dict[str, Any]:
     """Read-only: every placed symbol of the project with a gap in ``required_fields``, per sheet file.
 
     ``include`` (issue 166 item 3): ``dnp`` and ``off_board`` symbols are checked too and carry ``flags``. A dnp symbol is in the netlist, an off_board symbol is not in the netlist
-    (kicad-cli leaves out parts marked off board), so an off_board symbol is checked on request only."""
+    (kicad-cli leaves out parts marked off board), so an off_board symbol is checked on request only.
+
+    Without ``detail`` the rows that are no finding (``folded``, and ``skipped`` except ``no_lib_id``) are given as counts (issue 608)."""
     try:
         required = _fields(required_fields)
         included = _include(include)
@@ -188,7 +193,9 @@ def check_symbol_fields(sch_path: str, required_fields: Any = None, root_sch: st
         placed = 0
         library_only: list[dict[str, Any]] = []
         used: list[tuple[str, dict[str, str]]] = []
+        per_sheet: dict[str, Counter] = {}  # per sheet: how many symbol nodes, with a gap or not, carry each reference
         for rel, rows in _walk(tree):
+            per_sheet[rel] = Counter(sym.refs[0] for sym in rows)
             version = _file_version(rows[0].parsed) if rows else None
             entry: dict[str, Any] = {"sheet": rel, "file_version": version, "checked": 0, "symbols_with_gaps": 0, "symbols": [], "folded": []}
             units: dict[tuple[str, str], set[str]] = {}
@@ -244,7 +251,7 @@ def check_symbol_fields(sch_path: str, required_fields: Any = None, root_sch: st
         with_gaps = sum(e["symbols_with_gaps"] for e in sheets)
         for rows in skipped.values():
             rows.sort(key=lambda s: (s["sheet"], s["reference"], s["unit"], s["uuid"]))
-        return {
+        result = {
             "status": "ok", "ok": True, "written": False, "root": tree.rel(root_file), "required_fields": required,
             "placed_symbols": placed, "checked": checked, "symbols_with_gaps": with_gaps, "no_gaps": with_gaps == 0,
             "folded_count": sum(len(e["folded"]) for e in sheets), "multi_unit_note": _MULTI_UNIT_NOTE, "included": sorted(included),
@@ -253,11 +260,54 @@ def check_symbol_fields(sch_path: str, required_fields: Any = None, root_sch: st
             "alias_variants": _alias_variants(used),
             "library_only_fields": library_only, "library_only_fields_count": len(library_only),
             "skipped": skipped, "skipped_counts": {reason: len(rows) for reason, rows in skipped.items()},
-            "skipped_note": "power symbols, off-board symbols and DNP symbols are not checked; each is listed under skipped by its first matching reason (power, off_board, dnp), and a symbol node with no lib_id is listed under no_lib_id",
+            "skipped_note": "power symbols, off-board symbols and DNP symbols are not checked; each is counted in skipped_counts by its first matching reason (power, off_board, dnp), detail=true lists them under skipped, and a symbol node with no lib_id is always listed under skipped, no_lib_id",
             **{k: v for k, v in tree.report().items() if k != "sheets"},
         }
+        return result if detail else _sum_up(result, per_sheet)
     except SheetAuthoringError as exc:
         return sheet_authoring.refusal(exc)
+
+
+def _grouped(symbols: list[dict[str, Any]], seen: Counter) -> list[dict[str, Any]]:
+    """The gaps of one sheet's symbol rows as one row per finding that differs only in the symbol (field, problem, value and
+    whatever else the gap and the symbol's ``flags`` say), with every reference. A symbol whose reference another symbol of
+    the sheet has too (``seen`` counts them all, also those without a gap), or that has ``use_references``, is named with what
+    tells it apart."""
+    rows: dict[str, dict[str, Any]] = {}
+    for symbol in symbols:
+        name: Any = symbol["reference"]
+        if seen[name] > 1 or "use_references" in symbol:
+            name = {k: symbol[k] for k in ("reference", "uuid", "unit", "use_references") if k in symbol}
+        for gap in symbol["gaps"]:
+            shared = {**gap, **({"flags": symbol["flags"]} if "flags" in symbol else {})}
+            row = rows.setdefault(json.dumps(shared, sort_keys=True), {**shared, "count": 0, "references": []})
+            row["count"] += 1
+            row["references"].append(name)
+    return list(rows.values())
+
+
+def _sum_up(result: dict[str, Any], per_sheet: dict[str, Counter]) -> dict[str, Any]:
+    """``result`` with the findings grouped per sheet (``findings`` in the place of ``symbols``, none dropped) and the rows
+    that are no finding replaced by counts; a ``no_lib_id`` node stays listed."""
+    by_field: dict[str, int] = {}
+    for entry in result["sheets"]:
+        entry["findings"] = _grouped(entry.pop("symbols"), per_sheet[entry["sheet"]])
+        for row in entry.pop("folded"):
+            by_field[row["field"]] = by_field.get(row["field"], 0) + 1
+    result["folded_by_field"] = by_field
+    skipped = result["skipped"]
+    cut = {"folded": sum(by_field.values()), "skipped": sum(len(rows) for why, rows in skipped.items() if why != "no_lib_id")}
+    result["skipped"] = {"no_lib_id": skipped["no_lib_id"]}
+    notes = []
+    if result["gap_count"]:
+        notes.append(f"{result['gap_count']} findings are grouped (findings, with count and references); detail=true gives a row per symbol with "
+                     "uuid, unit and lib_id")
+    if any(cut.values()):
+        result["rows_summed_up"] = cut
+        notes.append(f"{cut['folded']} folded rows and {cut['skipped']} skipped rows are given as counts only (folded_by_field, skipped_counts)")
+    if notes:
+        result["detail_note"] = "; ".join(notes) + "; every finding is listed; pass detail=true for every row"
+    return result
 
 
 DEFAULT_READ = ("Value", "Footprint", "Datasheet", "Description", "LCSC")
@@ -282,7 +332,8 @@ def _names(value: Any, what: str, *, allow_none: bool = True) -> list[str] | Non
     return names
 
 
-def get_properties(sch_path: str, references: Any = None, uuids: Any = None, properties: Any = None, root_sch: str | None = None) -> dict[str, Any]:
+def get_properties(sch_path: str, references: Any = None, uuids: Any = None, properties: Any = None, root_sch: str | None = None,
+                   detail: bool = False) -> dict[str, Any]:
     """Read-only: the requested properties of the selected (default: all) placed symbols of the project, per sheet file (issue 122)."""
     try:
         refs_wanted = _names(references, "references")
@@ -338,7 +389,18 @@ def get_properties(sch_path: str, references: Any = None, uuids: Any = None, pro
             entry["symbols"].sort(key=lambda s: (s["reference"], s["unit"], s["uuid"]))
             sheets.append(entry)
         not_found = {"references": sorted(want_refs - found_refs), "uuids": sorted(u for u in (uuids_wanted or ()) if u.lower() not in found_uuids)}
+        cut: dict[str, Any] = {}
+        if not detail and returned > output_detail.LIMIT:
+            room = output_detail.LIMIT
+            for entry in sheets:
+                entry["symbols_count"] = len(entry["symbols"])
+                entry["symbols"] = entry["symbols"][:room]
+                room -= len(entry["symbols"])
+            cut = {"symbols_truncated": True, "symbols_listed": output_detail.LIMIT,
+                   "detail_note": f"{output_detail.LIMIT} of {returned} symbols are listed (symbols_count per sheet); pass detail=true for every symbol, "
+                                  "or select with references or uuids"}
         return {
+            **cut,
             "status": "ok", "ok": True, "written": False, "root": tree.rel(root_file), "properties_asked": asked,
             "placed_symbols": placed, "returned": returned, "absent_count": absent_total,
             "selected_by": "references and uuids" if refs_wanted is not None and uuids_wanted is not None else

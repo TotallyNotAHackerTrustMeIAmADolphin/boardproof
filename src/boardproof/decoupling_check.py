@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import math
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -50,8 +51,9 @@ NOT_CHECKED = [
     "which capacitor serves which pin beyond the nearest, datasheet placement rules.",
     "Supply nets are found by name (or named by the caller), supply pins are any pad of a U<digits> footprint on such a "
     "net: the board file has no pin type. Check classification.unclassified_shared_nets for nets that were skipped.",
-    "Only rect pads are measured exactly; roundrect, oval, circle and custom pads are measured by their bounding rectangle (pad_boxes: bounding), which "
-    "can read a smaller gap than the copper has.",
+    "Rect, trapezoid and custom pads are measured by their copper (pad_boxes: exact); roundrect, oval and circle pads, and a shape that is not "
+    "drawn exactly, by the bounding rectangle of their copper (pad_boxes: bounding), which can read a smaller gap than the copper has. Where the "
+    "exact outline of a chamfer or curve would decide, or copper is not measured, the row is incomplete.",
 ]
 
 
@@ -77,8 +79,12 @@ def _cross(o, a, b) -> float:
 
 
 def point_in_polygon(p, poly) -> bool:
-    signs = [_cross(poly[i], poly[(i + 1) % 4], p) for i in range(4)]
-    return all(s >= -1e-12 for s in signs) or all(s <= 1e-12 for s in signs)
+    """Whether ``p`` is inside the polygon; a point on its edge can count either way (its distance is 0)."""
+    inside = False
+    for a, b in zip(poly, [*poly[1:], poly[0]], strict=True):
+        if (a[1] > p[1]) != (b[1] > p[1]) and p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]:
+            inside = not inside
+    return inside
 
 
 def _segments_cross(a, b, c, d) -> bool:
@@ -97,22 +103,69 @@ def _closest_on_segment(p, a, b) -> tuple[float, float]:
 
 
 def rect_gap(a: list[tuple[float, float]], b: list[tuple[float, float]]) -> tuple[float, float, float]:
-    """(distance, |dx|, |dy|) between the closest points of two convex quadrilaterals; zero when they touch or overlap."""
-    if any(point_in_polygon(p, b) for p in a) or any(point_in_polygon(p, a) for p in b):
+    """(distance, |dx|, |dy|) between the closest points of two polygons; zero when they touch or overlap."""
+    return _piece_gap(raw_geometry.Piece(tuple(a), 0.0, True), raw_geometry.Piece(tuple(b), 0.0, True))
+
+
+def _sides(piece: raw_geometry.Piece) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+    pts = piece.points
+    return list(zip(pts, pts[1:] + pts[:1], strict=True)) if piece.filled else list(zip(pts, pts[1:], strict=False)) or [(pts[0], pts[0])]
+
+
+def _piece_gap(a: raw_geometry.Piece, b: raw_geometry.Piece) -> tuple[float, float, float]:
+    """``rect_gap`` for two pieces of copper."""
+    if (b.filled and any(point_in_polygon(p, b.points) for p in a.points)) or (a.filled and any(point_in_polygon(p, a.points) for p in b.points)):
         return 0.0, 0.0, 0.0
-    for i in range(4):
-        for j in range(4):
-            if _segments_cross(a[i], a[(i + 1) % 4], b[j], b[(j + 1) % 4]):
-                return 0.0, 0.0, 0.0
+    sides_a, sides_b = _sides(a), _sides(b)
+    if any(_segments_cross(*s, *t) for s in sides_a for t in sides_b):
+        return 0.0, 0.0, 0.0
     best = (math.inf, 0.0, 0.0)
-    for poly, other in ((a, b), (b, a)):
-        for p in poly:
-            for j in range(4):
-                q = _closest_on_segment(p, other[j], other[(j + 1) % 4])
+    for points, sides in ((a.points, sides_b), (b.points, sides_a)):
+        for p in points:
+            for side in sides:
+                q = _closest_on_segment(p, *side)
                 d = math.hypot(p[0] - q[0], p[1] - q[1])
                 if d < best[0] - 1e-12:
                     best = (d, abs(p[0] - q[0]), abs(p[1] - q[1]))
-    return best
+    d = best[0] - a.radius - b.radius
+    return (0.0, 0.0, 0.0) if d <= 0 else (d, best[1] * d / best[0], best[2] * d / best[0])
+
+
+@dataclass(frozen=True)
+class PadOutline:
+    """A pad's copper on one outer layer for a gap: ``hold`` covers all of it (the gap reads no larger than it is), ``sure``
+    lies inside it (no smaller). ``label``: "exact", or "bounding" where ``hold`` is a box round the copper."""
+
+    hold: tuple[raw_geometry.Piece, ...]
+    sure: tuple[raw_geometry.Piece, ...]
+    label: str
+
+
+def pad_outlines(pad: raw_geometry.PadGeometry, owner: str = "") -> dict[str, PadOutline]:
+    """The pad on each outer copper layer it is on (one on inner layers only: under "F.Cu"), at that layer's own offset. A
+    circle, oval or roundrect is held by its bounding rectangle, the measure of the rung-1 rule; a trapezoid and a custom pad
+    are drawn. Raises ``RawGeometryError`` for copper that is not measured."""
+    out = {}
+    for layer in [name for name in ("F.Cu", "B.Cu") if pad.may_be_on(name)] or ["F.Cu"]:
+        entry = pad._entry(layer, f"{owner} pad {pad.number}")
+        drawing = raw_geometry.pad_drawing(pad, entry, owner)
+        if entry.shape in ("trapezoid", "custom"):
+            out[layer] = PadOutline(drawing.hold, drawing.sure, "exact" if drawing.exact else "bounding")
+            continue
+        box = rect(raw_geometry.place(pad.at_mm, pad.angle_deg, entry.offset_mm), entry.extent_mm, pad.angle_deg)
+        held = (raw_geometry.Piece(tuple(box), 0.0, True),)
+        plain = entry.shape in ("circle", "oval", "roundrect") and not entry.chamfered
+        out[layer] = PadOutline(held, held if plain or drawing.exact else drawing.sure, "exact" if entry.shape == "rect" and drawing.exact else "bounding")
+    return out
+
+
+def outline_gap(a: dict[str, PadOutline], b: dict[str, PadOutline]) -> tuple[tuple[float, float, float], float, str]:
+    """``(smallest gap as in rect_gap, the gap that is surely not exceeded, label)`` of two pads: on the layers both are on,
+    else between the layers each is on."""
+    pairs = [(a[k], b[k]) for k in a if k in b] or [(x, y) for x in a.values() for y in b.values()]
+    low = min(_piece_gap(p, q) for x, y in pairs for p in x.hold for q in y.hold)
+    high = min((_piece_gap(p, q)[0] for x, y in pairs for p in x.sure for q in y.sure), default=math.inf)
+    return low, high, "exact" if all(o.label == "exact" for pair in pairs for o in pair) else "bounding"
 
 
 def octilinear_length(dx: float, dy: float) -> float:
@@ -267,6 +320,16 @@ def check_decoupling_placement(
         if v["capacitors"] and v["ics"]
     ]
 
+    outlines: dict[int, dict[str, PadOutline] | str] = {}  # id(pad) -> its copper, or why it is not measured
+
+    def outline(p: raw_geometry.PadGeometry, owner: str) -> dict[str, PadOutline] | str:
+        if id(p) not in outlines:
+            try:
+                outlines[id(p)] = pad_outlines(p, owner)
+            except raw_geometry.RawGeometryError as exc:
+                outlines[id(p)] = str(exc)
+        return outlines[id(p)]
+
     rows: list[dict] = []
     for ref in cap_refs:
         fp, pads = by_ref[ref]
@@ -278,13 +341,18 @@ def check_decoupling_placement(
             skipped.append({"reference": ref, "reason": "both_pads_on_one_net", "net": next(iter(nets))})
             continue
         for cpad, net in supply:  # each supply pad and its net is judged on its own
-            cbox = rect(cpad.at_mm, cpad.size_mm, cpad.angle_deg)
+            cbox = outline(cpad, ref)
             pairs = []
+            sure_gaps: dict[int, float] = {}  # id(pair) -> the gap its copper surely does not exceed
+            unmeasured: list[str] = []
             for ic_ref, ic_fp, ipad, function in ic_pins.get(net, []):
-                gap, dx, dy = rect_gap(cbox, rect(ipad.at_mm, ipad.size_mm, ipad.angle_deg))
+                ibox = outline(ipad, ic_ref)
+                if isinstance(cbox, str) or isinstance(ibox, str):
+                    unmeasured.append(cbox if isinstance(cbox, str) else ibox)
+                    continue
+                (gap, dx, dy), sure_gap, label = outline_gap(cbox, ibox)
                 gap = round(gap, 4)  # the figure shown is the figure compared with the bound
                 both_sides = cpad.kind == "thru_hole" or ipad.kind == "thru_hole"
-                bounding = cpad.shape != "rect" or ipad.shape != "rect"
                 pairs.append({
                     "net": net,
                     "ic": ic_ref,
@@ -299,8 +367,13 @@ def check_decoupling_placement(
                     "capacitor_side": fp.side,
                     "ic_side": ic_fp.side,
                     "over_threshold": gap > max_pad_gap_mm,
-                    "pad_boxes": "bounding" if bounding else "exact",
+                    "pad_boxes": label,
                 })
+                sure_gaps[id(pairs[-1])] = round(sure_gap, 4) if math.isfinite(sure_gap) else math.inf
+            if unmeasured:
+                skipped.append({"reference": ref, "reason": "pad_copper_not_measured", "net": net, "details": sorted(set(unmeasured))})
+                if not pairs:
+                    continue
             if not pairs:
                 skipped.append({"reference": ref, "reason": "no_supply_pin_on_net", "nets": [net]})
                 continue
@@ -313,6 +386,10 @@ def check_decoupling_placement(
             if nearest["gap_mm"] > max_pad_gap_mm:
                 reasons.append("too_far")
             status = "different_side" if not same else "too_far" if reasons else "ok"
+            if status == "ok" and all(sure_gaps[id(p)] > max_pad_gap_mm for p in same):
+                status, reasons = "incomplete", ["pad_outline_not_exact"]
+            elif status != "ok" and unmeasured:  # the pin that is not measured can be the near one
+                status, reasons = "incomplete", [*reasons, "pad_copper_not_measured"]
             rows.append({
                 "capacitor": ref,
                 "supply_pad": cpad.number,
@@ -336,6 +413,8 @@ def check_decoupling_placement(
         gaps.append("skipped")
     if unclassified:
         gaps.append("unclassified_shared_nets")
+    if any(r["status"] == "incomplete" for r in rows):
+        gaps.append("incomplete_rows")
     if excluded:
         gaps.append("excluded_footprints_on_supply_nets")
     page = rows[offset: offset + limit] if detail else rows[:FINDINGS_CAP]
@@ -344,11 +423,11 @@ def check_decoupling_placement(
     return {
         "status": "ok" if rows else "nothing_checked",
         "threshold_mm": max_pad_gap_mm,
-        "measure": "gap between the capacitor's supply pad edge and the IC supply pad edge, raw pad (at)/(size)/angle",
+        "measure": "gap between the capacitor's supply pad edge and the IC supply pad edge, raw pad tokens",
         "verdict_is_layout_quality": False,
         "summary": {
             "checked": len(rows),
-            "counts_by_status": {st: sum(1 for r in rows if r["status"] == st) for st in ("too_far", "different_side", "ok")},
+            "counts_by_status": {st: sum(1 for r in rows if r["status"] == st) for st in ("too_far", "different_side", "incomplete", "ok")},
             "flagged": flagged,
             "ok": len(rows) - flagged,
             "skipped": len(skipped),

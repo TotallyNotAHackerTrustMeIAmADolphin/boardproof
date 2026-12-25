@@ -43,7 +43,10 @@ class Unread(str):
     """A problem of ``parse`` that does not mean that KiCad drops the file: the rule's structure is read, but one
     of its values, words or conditions is not one this module knows. A plain problem is a defect KiCad drops the
     whole file for, as measured, unless an ``Obscured`` one stands beside it: then the text was not split into
-    words as KiCad splits it, and the plain ones can be a consequence of that."""
+    words as KiCad splits it, and the plain ones can be a consequence of that. ``in_condition``: only the text of a
+    condition is not read; the rule, its values and its layer are."""
+
+    in_condition = False
 
 
 class Obscured(Unread):
@@ -364,7 +367,9 @@ def _rule_shape_problems(rule: list[Any]) -> list[str]:
         elif head == "layer" and not _known_layer(args[0]):
             found.append(Unread(f"rule {name}: a layer that is not known: {render(part)[:60]}"))
         elif head == "condition" and (why := condition_problem(args[0])) is not None:
-            found.append(Unread(f"rule {name}: a condition that is not read ({why}): {render(part)[:80]}"))
+            unread = Unread(f"rule {name}: a condition that is not read ({why}): {render(part)[:80]}")
+            unread.in_condition = True
+            found.append(unread)
         if head == "layer":
             seen.add(head)
     return found

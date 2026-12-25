@@ -232,8 +232,8 @@ def test_area_alone_decides_when_the_outline_does_not_move() -> None:
 
     square = "(xy 0 0) (xy 10 0) (xy 10 10) (xy 0 10)"
     notched = "(xy 0 0) (xy 10 0) (xy 10 10) (xy 5 10) (xy 5 5) (xy 4 5) (xy 4 10) (xy 0 10)"
-    same = gate.compare_zone_fill(zone(square), zone(square), ["F.Cu"])
-    smaller = gate.compare_zone_fill(zone(notched), zone(square), ["F.Cu"])
+    same = gate.compare_zone_fill(zone(square), zone(square))
+    smaller = gate.compare_zone_fill(zone(notched), zone(square))
     assert same["comparison"] == "matches"
     assert smaller["comparison"] == "stale"
     assert any("area" in d for d in smaller["differences"])
@@ -244,7 +244,7 @@ def test_a_different_polygon_count_is_stale() -> None:
 
     one = '(zone (uuid "u") (filled_polygon (layer "F.Cu") (pts (xy 0 0) (xy 4 0) (xy 4 4))))'
     two = one[:-1] + ' (filled_polygon (layer "F.Cu") (pts (xy 0 0) (xy 0.001 0) (xy 0 0.001))))'
-    result = gate.compare_zone_fill(parse_string(two), parse_string(one), ["F.Cu"])
+    result = gate.compare_zone_fill(parse_string(two), parse_string(one))
     assert result["comparison"] == "stale"
 
 
@@ -313,13 +313,13 @@ SQUARE = "(xy 0 0) (xy 10 0) (xy 10 10) (xy 0 10)"
 def test_f1_a_zone_filled_on_one_of_two_layers_is_partial_never_matches() -> None:
     """Partial only when the refill has fill on the layer the file left empty (issue 56 review)."""
     zone = _z(_fp(SQUARE))
-    result = gate.compare_zone_fill(zone, _z(_fp(SQUARE) + " " + _fp(SQUARE, "B.Cu")), ["F.Cu", "B.Cu"])
+    result = gate.compare_zone_fill(zone, _z(_fp(SQUARE) + " " + _fp(SQUARE, "B.Cu")))
     assert result["comparison"] == "partial"
 
 
 def test_f1_a_side_the_refill_leaves_empty_too_matches() -> None:
     """Issue 56 review: one side of a two-layer zone fully blocked is empty in KiCad's refill too."""
-    result = gate.compare_zone_fill(_z(_fp(SQUARE)), _z(_fp(SQUARE)), ["F.Cu", "B.Cu"])
+    result = gate.compare_zone_fill(_z(_fp(SQUARE)), _z(_fp(SQUARE)))
     assert result["comparison"] == "matches"
 
 
@@ -374,8 +374,8 @@ def test_f2_a_refill_that_drops_a_stored_layer_is_stale(tmp_path: Path) -> None:
 )
 def test_f3_an_unreadable_fill_is_not_compared(bad: str) -> None:
     good = _z(_fp(SQUARE))
-    assert gate.compare_zone_fill(_z(bad), good, ["F.Cu"])["comparison"] == "not_compared"
-    assert gate.compare_zone_fill(good, _z(bad), ["F.Cu"])["comparison"] == "not_compared"
+    assert gate.compare_zone_fill(_z(bad), good)["comparison"] == "not_compared"
+    assert gate.compare_zone_fill(good, _z(bad))["comparison"] == "not_compared"
 
 
 def test_f3_an_unreadable_stored_fill_is_not_compared() -> None:
@@ -427,9 +427,9 @@ def test_f5_a_few_mm2_on_a_large_pour_is_stale_and_refill_noise_is_not() -> None
     """100 x 100 mm pour (10000 mm2): 1% would be 100 mm2. A clearance strip of 3 mm2 is stale."""
     fresh = _z(_fp(_square(100)))
     lost_strip = "(xy 0 0) (xy 100 0) (xy 100 99.97) (xy 0 99.97)"
-    assert gate.compare_zone_fill(_z(_fp(lost_strip)), fresh, ["F.Cu"])["comparison"] == "stale"
+    assert gate.compare_zone_fill(_z(_fp(lost_strip)), fresh)["comparison"] == "stale"
     noisy = "(xy 0.01 0) (xy 100.01 0) (xy 100.01 100) (xy 0.01 100)"
-    assert gate.compare_zone_fill(_z(_fp(noisy)), fresh, ["F.Cu"])["comparison"] == "matches"
+    assert gate.compare_zone_fill(_z(_fp(noisy)), fresh)["comparison"] == "matches"
 
 
 def test_f5_the_output_states_the_area_cap() -> None:

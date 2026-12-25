@@ -18,12 +18,13 @@ from typing import Any
 
 from boardproof import decoupling_check as dc
 from boardproof import output_detail, raw_geometry, write_layer
-from boardproof.copper_path_check import ellipse, node_layer, node_num, pad_polygon, node_xy, _zones
+from boardproof.changed_copper import pieces_area
+from boardproof.copper_path_check import ellipse, node_layer, node_num, node_xy, _zones
 
 NOT_CHECKED = [
     "The fill is the stored one (filled_polygon): the figures are as of the last fill; a fill older than the last board change is not detected here.",
     "Tracks are not counted: a piece reached only by a track of its net is listed with no via and no pad.",
-    "Pads are drawn as their bounding rectangle or ellipse; a zone inside a footprint is not read and makes the result incomplete.",
+    "A pad counts where the copper that is surely there touches the piece; one that is only known by a box (an odd chamfer, a curve) and may touch makes the result incomplete. A zone inside a footprint is not read and makes the result incomplete.",
     "Not DRC, not a verdict on the board and not verify_board.",
 ]
 
@@ -101,7 +102,8 @@ def find_zone_fill_pieces(pcb_path: str | Path, nets: list[str] | None = None, d
             vias.append((net, copper[lo: hi + 1], Polygon(ellipse(node_xy(node, "at"), (node_num(node, "size"),) * 2, 0.0))))
         except Exception as exc:  # noqa: BLE001
             unreadable.append(f"via: {exc}")
-    pads: list[tuple[str, str, bool, Any]] = []  # net, layer, through-hole, copper
+    pads: list[tuple[str, str, bool, Any, Any, str]] = []  # net, layer, through-hole, copper surely there, all copper, name
+
     for fp, pnets in zip(footprints, pad_nets, strict=True):
         for pad, net in zip(fp.pads, pnets, strict=True):
             if pad.kind == "np_thru_hole" or not net:
@@ -115,7 +117,8 @@ def find_zone_fill_pieces(pcb_path: str | Path, nets: list[str] | None = None, d
                 if layer not in on or (net, layer) not in polys:
                     continue  # not on this layer, or no fill there to touch
                 try:
-                    pads.append((net, layer, pad.kind == "thru_hole", Polygon(pad_polygon(pad, layer))))
+                    drawing = raw_geometry.pad_drawing(pad, pad.copper_on(layer), fp.reference)
+                    pads.append((net, layer, pad.kind == "thru_hole", pieces_area(drawing.sure), pieces_area(drawing.hold, hold=True), f"{fp.reference or 'footprint'} pad {pad.number}"))
                 except raw_geometry.RawGeometryError as exc:  # on the layer, but its copper there is unknown
                     unreadable.append(f"{fp.reference or 'footprint'} {exc}")
     inner = sorted({z.footprint_reference or "?" for z in raw_geometry.read_zones(root)
@@ -123,6 +126,7 @@ def find_zone_fill_pieces(pcb_path: str | Path, nets: list[str] | None = None, d
     if inner:
         reasons.append(f"zones inside footprints are not read: {inner}")
 
+    unclear: set[str] = set()
     unknown = sorted(set(nets or []) - {n for n, _l in polys} - zone_nets)
     if unknown:
         reasons.append(f"net(s) with no zone on the board: {unknown}")
@@ -137,7 +141,13 @@ def find_zone_fill_pieces(pcb_path: str | Path, nets: list[str] | None = None, d
         totals.append({"net": net, "layer": layer, "area_mm2": round(sum(g.area for g in parts), 4), "pieces": len(parts)})
         for g in parts:
             nv = sum(1 for vn, on, disc in vias if vn == net and layer in on and disc.intersects(g))
-            hits = [tht for pn, pl, tht, shape in pads if pn == net and pl == layer and shape.intersects(g)]
+            hits = []
+            for pn, pl, tht, sure, hold, name in pads:
+                if pn == net and pl == layer and hold.intersects(g):
+                    if sure.intersects(g):
+                        hits.append(tht)
+                    else:
+                        unclear.add(f"{name} on {layer}")
             island = "no_via_no_pad" if not nv and not hits else ("pads_no_via" if not nv and not any(hits) else None)
             x0, y0, x1, y1 = g.bounds
             area = round(g.area, 4)
@@ -146,6 +156,8 @@ def find_zone_fill_pieces(pcb_path: str | Path, nets: list[str] | None = None, d
             pieces.append({"net": net, "layer": layer, "area_mm2": area, "vias": nv, "pads": len(hits), "island": island,
                            "box": [round(v, 4) for v in (x0, y0, x1, y1)], "line": line})
     pieces.sort(key=lambda p: p["line"])
+    if unclear:
+        reasons.append(f"pads whose exact outline is not known may touch a piece: {sorted(unclear)}")
 
     status = ("incomplete" if reasons else "nothing_checked") if not pieces else ("incomplete" if reasons else "listed")
     return {

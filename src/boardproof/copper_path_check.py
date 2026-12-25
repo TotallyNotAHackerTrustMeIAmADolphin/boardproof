@@ -42,8 +42,8 @@ NOT_CHECKED = [
     "and its refilled copy are the check for that); a zone with no stored fill makes the affected rows incomplete.",
     "Not a verdict on layout quality, not DRC and not verify_board. The thresholds (max_detour_ratio, min_excess_mm) are defaults "
     "of this tool, not a datasheet or fab rule; the figures path_mm and straight_mm are what to read.",
-    "Pads are drawn as their bounding rectangle or ellipse (a custom pad by its size, not its primitives); zones inside a "
-    "footprint and copper graphics (gr_poly on a copper layer) are not drawn.",
+    "Pads are drawn as the copper that is surely there; a pad with more (an odd chamfer, a curve, a rounded rectangle primitive) or with copper "
+    "that is not measured makes a bad path of its net incomplete. Zones inside a footprint and copper graphics (gr_poly on a copper layer) are not drawn.",
     "Ground nets are found by name (or named in ground_nets); an IC is a U<digits> footprint and a capacitor a C<digits> one "
     "unless ics and capacitors name them.",
 ]
@@ -96,11 +96,57 @@ def ellipse(centre: tuple[float, float], size: tuple[float, float], angle_deg: f
     ]
 
 
-def pad_polygon(pad: raw_geometry.PadGeometry, layer: str) -> list[tuple[float, float]]:
-    copper = pad.copper_on(layer)  # raises RawGeometryError where the file puts no copper on the layer
-    if copper.shape in ("circle", "oval"):
-        return ellipse(pad.at_mm, copper.size_mm, pad.angle_deg)
-    return dc.rect(pad.at_mm, copper.size_mm, pad.angle_deg)
+def piece_items(piece: raw_geometry.Piece, hold: bool = False) -> list[tuple]:
+    """A piece of copper as things to draw: ("poly", points) and ("line", points, width). A round edge is drawn by chords
+    inside it, with ``hold`` outside it."""
+    points, r = piece.points, piece.radius
+    if r <= 0:
+        return [("poly", list(points))] if piece.filled else []
+    if len(points) < 3 or (piece.filled and len(points) == 4 and _is_rectangle(points)):
+        return [("poly", _grown(points, r / math.cos(math.pi / _ROUND) if hold else r))]
+    ends = [("poly", _grown((p,), r)) for p in (points[0], points[-1])]
+    return [*([("poly", list(points))] if piece.filled else []), *ends, ("line", [*points, *(points[:1] if piece.filled else ())], 2 * r)]
+
+
+_ROUND = 24  # chords round a circle
+
+
+def _is_rectangle(p: tuple[tuple[float, float], ...]) -> bool:
+    (ax, ay), (bx, by), (cx, cy), (dx, dy) = p
+    return math.hypot(ax + cx - bx - dx, ay + cy - by - dy) < 1e-6 and abs((bx - ax) * (cx - bx) + (by - ay) * (cy - by)) < 1e-6
+
+
+def _grown(points: tuple[tuple[float, float], ...], r: float) -> list[tuple[float, float]]:
+    """The convex hull of a circle of radius ``r`` round each point, its corners on the normals of the first side."""
+    turn = math.atan2(points[1][1] - points[0][1], points[1][0] - points[0][0]) if len(points) > 1 else 0.0
+    around = sorted({(x + r * math.cos(turn + 2 * math.pi * k / _ROUND), y + r * math.sin(turn + 2 * math.pi * k / _ROUND))
+                     for x, y in points for k in range(_ROUND)})
+    hull: list[tuple[float, float]] = []
+    for part in (around, around[::-1]):
+        start = len(hull)
+        for p in part:
+            while len(hull) - start > 1 and dc._cross(hull[-2], hull[-1], p) <= 0:
+                hull.pop()
+            hull.append(p)
+        hull.pop()
+    return hull
+
+
+def pad_items(pad: raw_geometry.PadGeometry, layer: str, owner: str = "") -> tuple[list[tuple], list[tuple], bool]:
+    """``(copper that is surely there, copper that holds all of it, whether both are the same)`` of a pad on ``layer``, as
+    ``piece_items``. Raises ``RawGeometryError`` where the file puts no copper on the layer (``copper_on``) and
+    ``UnmeasuredCopper`` for copper that is not measured."""
+    drawing = raw_geometry.pad_drawing(pad, pad.copper_on(layer), owner)
+    return ([i for p in drawing.sure for i in piece_items(p)], [i for p in drawing.hold for i in piece_items(p, True)], drawing.exact)
+
+
+def draw_items(draw: Any, items: list[tuple], px: Any, grid: float) -> None:
+    """Draw ("poly", points) and ("line", points, width) on a Pillow image; ``px`` turns mm points into cells."""
+    for s in items:
+        if s[0] == "poly":
+            draw.polygon(px(s[1]), fill=1)
+        else:
+            draw.line(px(s[1]), fill=1, width=max(1, round(s[2] / grid)), joint="curve")
 
 
 class _NetGraph:
@@ -138,17 +184,24 @@ def _build_net(net: str, root: Any, table: dict[int, str], layers: list[str], pa
     g = _NetGraph()
     shapes: dict[str, list] = {name: [] for name in layers}  # per layer: ("poly", pts) | ("line", pts, width)
     links: list[tuple[list[str], list[tuple[float, float]]]] = []  # vias only: a pad joins its own layers through its node
-    pad_shapes: list[tuple[tuple[int, int], str, list[tuple[float, float]]]] = []
+    pad_shapes: list[tuple[tuple[int, int], str, list[tuple]]] = []
     for pad_key, pad in pads:
         placed = False
         on: list[str] = []
         for layer in layers:
             try:
-                poly = pad_polygon(pad, layer)
+                items, _hold, exact = pad_items(pad, layer)
+            except raw_geometry.UnmeasuredCopper as exc:
+                g.reasons.append(f"footprint {pad_key[0]}: {exc}")
+                continue
             except raw_geometry.RawGeometryError:
                 continue
-            shapes[layer].append(("poly", poly))
-            pad_shapes.append((pad_key, layer, poly))
+            if not exact:
+                g.reasons.append(f"pad {pad.number} of footprint {pad_key[0]} has copper on {layer} that is not drawn")
+            if not items:
+                continue
+            shapes[layer] += items
+            pad_shapes.append((pad_key, layer, items))
             on.append(layer)
             placed = True
         if not placed:
@@ -217,12 +270,7 @@ def _build_net(net: str, root: Any, table: dict[int, str], layers: list[str], pa
     masks = []
     for layer in layers:
         img = Image.new("1", (w, h), 0)
-        draw = ImageDraw.Draw(img)
-        for s in shapes[layer]:
-            if s[0] == "poly":
-                draw.polygon(px(s[1]), fill=1)
-            else:
-                draw.line(px(s[1]), fill=1, width=max(1, round(s[2] / grid)), joint="curve")
+        draw_items(ImageDraw.Draw(img), shapes[layer], px, grid)
         masks.append(np.asarray(img, dtype=bool))
     mask = np.stack(masks)
     idx = np.full(mask.shape, -1, dtype=np.int32)
@@ -239,20 +287,21 @@ def _build_net(net: str, root: Any, table: dict[int, str], layers: list[str], pa
         b_all.append(b[both])
         w_all.append(np.full(int(both.sum()), step))
 
-    def window(poly: list[tuple[float, float]]) -> tuple[Any, Any]:
-        """Cell rows and columns under ``poly`` (a small image of its own box, then placed back)."""
-        p = px(poly)
-        c0, r0 = max(0, int(min(q[0] for q in p)) - 1), max(0, int(min(q[1] for q in p)) - 1)
-        c1, r1 = min(w, int(max(q[0] for q in p)) + 2), min(h, int(max(q[1] for q in p)) + 2)
+    def window(items: list[tuple]) -> tuple[Any, Any]:
+        """Cell rows and columns under ``items`` (a small image of their own box, then placed back)."""
+        p = px([q for s in items for q in s[1]])
+        wide = max((s[2] / grid for s in items if s[0] == "line"), default=0.0) / 2
+        c0, r0 = max(0, int(min(q[0] for q in p) - wide) - 1), max(0, int(min(q[1] for q in p) - wide) - 1)
+        c1, r1 = min(w, int(max(q[0] for q in p) + wide) + 2), min(h, int(max(q[1] for q in p) + wide) + 2)
         if c1 <= c0 or r1 <= r0:
             return np.array([], dtype=int), np.array([], dtype=int)
         img = Image.new("1", (c1 - c0, r1 - r0), 0)
-        ImageDraw.Draw(img).polygon([(x - c0, y - r0) for x, y in p], fill=1)
+        draw_items(ImageDraw.Draw(img), items, lambda pts: [(x - c0, y - r0) for x, y in px(pts)], grid)
         rr, cc = np.nonzero(np.asarray(img, dtype=bool))
         return rr + r0, cc + c0
 
     for on, poly in links:
-        rr, cc = window(poly)
+        rr, cc = window([("poly", poly)])
         for l1, l2 in zip(on, on[1:], strict=False):
             i1, i2 = idx[layers.index(l1)][rr, cc], idx[layers.index(l2)][rr, cc]
             ok = (i1 >= 0) & (i2 >= 0)
@@ -260,8 +309,8 @@ def _build_net(net: str, root: Any, table: dict[int, str], layers: list[str], pa
             b_all.append(i2[ok])
             w_all.append(np.full(int(ok.sum()), _EPS))
     virtual = n
-    for key, layer, poly in pad_shapes:
-        rr, cc = window(poly)
+    for key, layer, items in pad_shapes:
+        rr, cc = window(items)
         cells = idx[layers.index(layer)][rr, cc]
         cells = cells[cells >= 0]
         if key not in g.pad_node:
@@ -282,26 +331,36 @@ def _zones(root: Any) -> list[tuple[Any, raw_geometry.ZoneGeometry]]:
     return list(zip(nodes, raw_geometry.read_zones(root)[: len(nodes)], strict=True))
 
 
-def _judge(path: float, gap: float, ratio: float, excess: float) -> str:
+def _judge(path: float, gap: float | None, ratio: float, excess: float) -> str:
+    if gap is None:  # copper of a pad is not measured
+        return "incomplete"
     if math.isinf(path):
         return "no_copper_path"
     return "long_path" if path - gap > excess and path > ratio * gap else "ok"
 
 
+def _gap(a: Any, b: Any) -> float | None:
+    """The straight gap between two pads, never larger than the one of their copper; None when copper is not measured."""
+    try:
+        return dc.outline_gap(dc.pad_outlines(a), dc.pad_outlines(b))[0][0]
+    except raw_geometry.RawGeometryError:
+        return None
+
+
 def _pair(a: Any, b: Any, path: float, ratio: float, excess: float) -> dict:
-    gap, _dx, _dy = dc.rect_gap(dc.rect(a.at_mm, a.size_mm, a.angle_deg), dc.rect(b.at_mm, b.size_mm, b.angle_deg))
+    gap = _gap(a, b)
     return {
         "pad_a": a.number,
         "pad_b": b.number,
         "path_mm": None if math.isinf(path) else round(path, 3),
-        "straight_mm": round(gap, 3),
+        "straight_mm": None if gap is None else round(gap, 3),
         "centre_distance_mm": round(math.hypot(a.at_mm[0] - b.at_mm[0], a.at_mm[1] - b.at_mm[1]), 3),
-        "excess_mm": None if math.isinf(path) else round(path - gap, 3),
+        "excess_mm": None if math.isinf(path) or gap is None else round(path - gap, 3),
         "status": _judge(path, gap, ratio, excess),
     }
 
 
-_ORDER = {"ok": 0, "long_path": 1, "no_copper_path": 2}
+_ORDER = {"ok": 0, "incomplete": 1, "long_path": 2, "no_copper_path": 3}
 
 
 def _excess(pair: dict) -> float:
@@ -319,7 +378,7 @@ def _row_status(pairs: list[dict], graph: _NetGraph | None) -> tuple[str, list[s
         return "incomplete", ["the net could not be put on the grid"] + (graph.reasons if graph else [])
     if worst != "ok" and graph.reasons:
         return "incomplete", list(graph.reasons)
-    return worst, []
+    return worst, ["the copper of a pad is not measured, so its straight gap is not known"] if worst == "incomplete" else []
 
 
 def check_ground_copper_paths(
@@ -456,17 +515,24 @@ def check_ground_copper_paths(
                 skipped.append({"reference": fp.reference, "reason": "no_supply_pad_on_capacitor", "net": gnet})
                 continue
             sp, snet = supply[0]
-            best = None
+            best, unmeasured = None, False
             for ic_fp, ic_pads in ic_list:
                 near = [ip for ip, n in ic_pads if n == snet]
                 if near:
-                    gap = min(dc.rect_gap(dc.rect(sp.at_mm, sp.size_mm, sp.angle_deg), dc.rect(ip.at_mm, ip.size_mm, ip.angle_deg))[0] for ip in near)
+                    gaps_near = [_gap(sp, ip) for ip in near]
+                    if None in gaps_near:
+                        unmeasured = True
+                        continue
+                    gap = min(gaps_near)
                     if best is None or gap < best[0]:
                         best = (gap, ic_fp, ic_pads)
+            if unmeasured:  # which IC is the nearest is not known
+                skipped.append({"reference": fp.reference, "reason": "supply_pad_copper_not_measured", "net": snet})
+                continue
             if best is None:
                 skipped.append({"reference": fp.reference, "reason": "no_ic_on_supply_net", "net": snet})
                 continue
-            _gap, ic_fp, ic_pads = best
+            _nearest, ic_fp, ic_pads = best
             targets = [ip for ip, n in ic_pads if n == gnet]
             if not targets:
                 skipped.append({"reference": fp.reference, "reason": "ic_has_no_pad_on_capacitor_ground_net", "ic": ic_fp.reference, "net": gnet})

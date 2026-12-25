@@ -286,8 +286,8 @@ def test_footprint_in_a_rounded_corner_cut_is_reported_outside(
 
 
 def _raw_footprint_points(pcb: Path, ref: str) -> list[tuple[float, float]]:
-    """The footprint's origin and the bounding-square corners of its pads (half the larger
-    ``size`` side, as the module documents), read straight from the raw ``(at)`` and ``(size)``
+    """The footprint's origin and the corners of its pads' rectangles (half of each ``size``
+    side), read straight from the raw ``(at)`` and ``(size)``
     nodes, never from kicad_tools' position properties (CLAUDE.md hard rule 2). Only unrotated
     footprints and pads are supported, which is all the corner tests below need."""
     for fp in _root(pcb).children:
@@ -303,9 +303,9 @@ def _raw_footprint_points(pcb: Path, ref: str) -> list[tuple[float, float]]:
         for pad in (c for c in fp.children if c.name == "pad"):
             pad_at, size = pad.find("at"), pad.find("size")
             assert [float(v) for v in pad_at.values[2:]] in ([], [0.0]), f"{ref} pad is rotated"
-            half = max(float(size.values[0]), float(size.values[1])) / 2
+            half_x, half_y = float(size.values[0]) / 2, float(size.values[1]) / 2
             px, py = ox + float(pad_at.values[0]), oy + float(pad_at.values[1])
-            points += [(px + sx * half, py + sy * half) for sx in (-1, 1) for sy in (-1, 1)]
+            points += [(px + sx * half_x, py + sy * half_y) for sx in (-1, 1) for sy in (-1, 1)]
         return points
     raise AssertionError(f"{ref} not in board")
 
@@ -336,7 +336,7 @@ def test_footprint_in_a_corner_cut_smaller_than_3_mm_is_reported_outside(
     """Build ticket 84: after ticket 72 the mutant ``if corner <= 2.9: return True`` in
     ``_inside`` still passed, as no footprint sat in a corner cut under 3 mm at margin 0.
     C1's top-left pad corner, from its raw (at 133.5 93), pad (at -0.48 0) and (size 0.56 0.62),
-    is (132.71, 92.69). The outline is placed so that this point sits a tenth of the corner
+    is (132.74, 92.69). The outline is placed so that this point sits a tenth of the corner
     radius inside both the top and the left edge (0.1 mm for the 1 mm corner): it then lies
     sqrt(2) * 0.9 = 1.273 radii from the arc centre, 0.273 radii past the arc (0.27 mm at 1 mm;
     0.27 um at 1 um, still about 270 times _EPS), while the sharp-cornered rectangle holds it. A
@@ -345,7 +345,7 @@ def test_footprint_in_a_corner_cut_smaller_than_3_mm_is_reported_outside(
     must also match the literals worked out by hand."""
     points = _raw_footprint_points(board, "C1")
     corner_point = (min(p[0] for p in points), min(p[1] for p in points))
-    assert corner_point == pytest.approx((132.71, 92.69), abs=1e-9)
+    assert corner_point == pytest.approx((132.74, 92.69), abs=1e-9)
     inset = corner / 10
     x0, y0 = corner_point[0] - inset, corner_point[1] - inset
     assert all(p[0] > x0 and p[1] > y0 for p in points)  # the sharp rectangle holds every point

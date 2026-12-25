@@ -17,8 +17,11 @@ nothing was left uncompared.
 
 from __future__ import annotations
 
+import json
 import math
+import os
 import re
+import shutil
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -492,6 +495,38 @@ def compare(
 # --------------------------------------------------------------------------- entry point
 
 
+def _refuse_further_top_sheets(project: Path, root_file: Path) -> None:
+    """kicad-cli can load other sheets ``.kicad_pro`` lists as top-level sheets, which the copy does not hold, and leaves a
+    missing one out with exit 0: refuse when the list names a file other than ``root_file``, or cannot be read."""
+    from boardproof.sheet_authoring import SheetAuthoringError
+
+    if not project.is_file():
+        return
+    try:
+        tops = (json.loads(project.read_bytes()).get("schematic") or {}).get("top_level_sheets") or []
+        names = [entry["filename"] for entry in tops]
+        if "" in names:
+            raise ValueError("a top-level sheet without a file name")
+        named = [os.path.normpath(os.path.join(os.path.abspath(project.parent), name)) for name in names]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise SheetAuthoringError(
+            "sheet_tree_incomplete", f"the project file {project.name} cannot be read, so its top-level sheets are not known ({type(exc).__name__})") from None
+    if further := sorted({Path(n).name for n in named if n != os.path.abspath(root_file)}):
+        raise SheetAuthoringError(
+            "sheet_tree_incomplete",
+            f"the project file lists top-level sheets other than {root_file.name}: {', '.join(further)}; kicad-cli may load them, so they are not compared")
+
+
+def _replace_folder(value: Any, old: Path, new: Path) -> Any:
+    """``value`` (nested dicts and strings) with the folder ``old``, as spelled or resolved, written as ``new``."""
+    if isinstance(value, dict):
+        return {k: _replace_folder(v, old, new) for k, v in value.items()}
+    if isinstance(value, str):
+        for spelled in sorted({str(old), str(old.resolve()), old.as_posix(), old.resolve().as_posix()}, key=len, reverse=True):
+            value = value.replace(spelled, str(new))
+    return value
+
+
 def compare_spice_netlist(
     sch_path: str, spice_netlist: str, root_sch: str | None = None, mapping: Any = None, compare_values: bool = False,
 ) -> dict[str, Any]:
@@ -527,11 +562,25 @@ def compare_spice_netlist(
                 "sheet_tree_incomplete", "the project's sheet tree does not load whole, so the netlist cannot stand for it: " + "; ".join(tree.problems),
                 **tree.report())
         with tempfile.TemporaryDirectory(prefix="boardproof-spice-compare-") as tmp:
+            project = root_file.with_suffix(".kicad_pro")
             try:
-                out = kicad_cli.export_netlist(root_file, Path(tmp) / "netlist.net")
+                # kicad-cli writes a .kicad_prl beside the sheet it loads, so it gets a copy, never the project (issue 662)
+                _refuse_further_top_sheets(project, root_file)
+                copy, _ = sheet_tree.copy_as_kicad_reads(root_file, Path(tmp) / "p")
+                if project.is_file():
+                    shutil.copyfile(project, copy.with_suffix(".kicad_pro"))
+            except sheet_tree.SheetsNotWhole as exc:
+                raise SheetAuthoringError("sheet_tree_incomplete", f"kicad-cli's netlist would not hold every sheet, so it cannot stand for the project: {exc}") from None
+            except (kicad_cli.KicadCliError, write_layer.WriteLayerError, OSError) as exc:
+                raise SpiceCompareError("netlist_failed", f"the project could not be copied or checked for the netlist export: {exc}") from None
+            try:
+                out = kicad_cli.export_netlist(copy, Path(tmp) / "netlist.net")
             except kicad_cli.KicadCliError as exc:
                 raise SpiceCompareError("netlist_failed", f"kicad-cli could not export the netlist: {exc}") from None
-            kicad = read_kicad_netlist(out)
+            # ${FILEPATH} in a text is resolved to the copy: put the project's own folder back
+            copied_to = Path(tmp) / "p"
+            project_folder = Path(os.path.abspath(root_file)).parents[len(copy.relative_to(copied_to).parts) - 1]
+            kicad = _replace_folder(read_kicad_netlist(out), copied_to, project_folder)
         problems = sheet_tree.netlist_disagreement(tree, kicad["parts"])
         if problems:
             raise SpiceCompareError("netlist_not_trustworthy", "kicad-cli's netlist cannot stand for the tree: " + "; ".join(problems))

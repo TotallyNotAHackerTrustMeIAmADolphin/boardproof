@@ -440,6 +440,31 @@ def load_applied(project: Path) -> tuple[dict[str, Any], None] | tuple[None, str
     return (None, str(why)) if data is None else (data, None)
 
 
+def load_custom(dru_path: Path, unread_conditions: bool = False) -> tuple[list[tuple[Any, Any]], str | None]:
+    """``([(rule, constraint)], why)`` of a ``.kicad_dru``, all of it as ``dru.parse`` reads it, and why the file is not
+    read in full (any problem ``dru.parse`` names), or None. No file is no rules. A value that is not read is
+    None in its constraint, never a guess, so only a caller that says "not checked" may use rules that come with a ``why``.
+    ``unread_conditions``: a condition that is not read (``dru.condition_problem``) is no ``why`` when it is one
+    quoted string without an escape or a variable, the last of its rule, on a rule with a constraint; the caller then treats its
+    rule as one that may or may not apply, and says that KiCad ignores the whole file if it cannot read the condition."""
+    from boardproof import dru  # not at the top: it imports the write layer, which imports this module
+
+    if not os.path.lexists(dru_path):
+        return [], None
+    if not dru_path.is_file():  # a folder or a dangling link of that name is there, and unreadable
+        return [], f"{dru_path.name} is not a file that can be read"
+    try:
+        rules, _version, problems = dru.parse(dru_path.read_bytes().decode("utf-8"))  # bytes: a lone CR is no line end for KiCad
+        ours = [p for p in problems if isinstance(p, dru.Unread) and p.in_condition]
+        # only when the caller can see each of them on a rule it gets: not an earlier condition of two, nor a rule without a constraint
+        if unread_conditions and len(ours) == sum(dru.condition_problem(r.condition or "") is not None for r in rules if r.constraints):
+            problems = [p for p in problems if p not in ours]
+    except Exception as exc:  # noqa: BLE001 - whatever is raised, the rules are not known
+        return [], f"{dru_path.name} cannot be read: {exc}"
+    return ([(r, c) for r in rules for c in r.constraints],
+            f"{dru_path.name} is not read in full: {'; '.join(map(str, problems))}" if problems else None)
+
+
 def _states_default_clearance(data: dict[str, Any]) -> bool:
     """Whether ``net_settings.classes`` is what KiCad writes, as far as the Default class needs it: every entry an
     object with a text name (KiCad can stop reading the list at one without), one of them Default, with a

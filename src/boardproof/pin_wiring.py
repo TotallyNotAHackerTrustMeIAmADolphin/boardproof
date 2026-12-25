@@ -615,7 +615,7 @@ def connect_pins(path: str, connections: list[dict], root_sch: str | None, *, sn
 
         def nets_of(ep: dict[str, Any]) -> list[str | None]:
             """The net of the endpoint's pin, one per use of the sheet where the symbols were told apart by use."""
-            return [net_of.get((ref, ep["number"])) for ref in told.refs(ep["symbol"])]
+            return [se.pin_net(net_of, ref, ep["number"]) for ref in told.refs(ep["symbol"])]
 
         for i, item, start, end, text in parsed:
             where = f"connections[{i}]"
@@ -625,7 +625,7 @@ def connect_pins(path: str, connections: list[dict], root_sch: str | None, *, sn
                 if None in nets or not nets:
                     raise SheetAuthoringError(
                         "pin_not_in_netlist", f"{where}: pin {ep['id']} is not in kicad-cli's netlist of the project (a symbol that is not on the board, or a sheet used "
-                        "more than once, whose per-use references differ from the sheet's own Reference property); the connection could not be checked, so it was not drawn")
+                        "more than once, whose per-use references differ from the sheet's own Reference property, or a stack in brackets whose numbers are not all on one net); the connection could not be checked, so it was not drawn")
             record: dict[str, Any] = {"index": i, "from": _describe(start), "to": _describe(end)}
             by_call = find(a_pin) == find(b_pin)
             if by_call or a_nets == b_nets:
@@ -745,8 +745,9 @@ def _compare(sheet: se.Sheet, pairs: list[tuple[tuple[SExp, str], tuple[SExp, st
     asked for, and two differently named nets joined (even when asked for). ``pairs``: (symbol, pin number) each."""
     def compare(before: dict[str, frozenset], after: dict[str, frozenset], _removed: set[str]) -> list[dict]:
         net_of = {node: name for name, nodes in before.items() for node in nodes}
-        made = [((a, a_pin), (b, b_pin)) for (a_node, a_pin), (b_node, b_pin) in pairs
-                for a, b in zip(sheet.told.refs(a_node), sheet.told.refs(b_node), strict=True)]
+        made = [(a_end, b_end) for (a_node, a_pin), (b_node, b_pin) in pairs
+                for a, b in zip(sheet.told.refs(a_node), sheet.told.refs(b_node), strict=True)
+                for a_end in sorted(se.pin_nodes(a, a_pin)) for b_end in sorted(se.pin_nodes(b, b_pin))]
         _check_made(made, after)
         parent: dict[str, str] = {}
 

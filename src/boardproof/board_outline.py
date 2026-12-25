@@ -273,39 +273,23 @@ def _inside(rect: dict, corner: float, x: float, y: float, margin: float = 0.0) 
     return math.hypot(dx, dy) <= max(corner - margin, 0.0) + _EPS
 
 
-def _footprint_points(fp: Any) -> list[tuple[float, float]]:
-    """The footprint origin plus the bounding-square corners of every pad, in file coordinates."""
-    at = fp.find("at")
-    if at is None or len(at.values) < 2:
+def _footprint_points(fp: Any, rings: list[list[tuple[float, float]]] | None = None) -> list[tuple[float, float]]:
+    """The footprint origin plus the corners of the turned rectangle round every pad's copper (``rings``, else read by
+    ``_pad_boxes``), in file coordinates."""
+    if fp.find("at") is None:
         return []
-    ox, oy = float(at.values[0]), float(at.values[1])
-    angle = math.radians(float(at.values[2])) if len(at.values) > 2 and _is_number(at.values[2]) else 0.0
-    cos, sin = math.cos(angle), math.sin(angle)
-    points = [(ox, oy)]
-    for pad in fp.children:
-        if pad.name != "pad":
-            continue
-        local = _xy(pad, "at")
-        size = pad.find("size")
-        if local is None or size is None or not size.values:
-            continue
-        half = max(float(v) for v in size.values[:2]) / 2
-        # KiCad's y axis points down: positive angles rotate counter-clockwise on screen.
-        px = ox + local[0] * cos + local[1] * sin
-        py = oy - local[0] * sin + local[1] * cos
-        points += [(px + sx * half, py + sy * half) for sx in (-1, 1) for sy in (-1, 1)]
-    return points
+    return [raw_geometry.at_of(fp, "a footprint")[:2], *(p for ring in (_pad_boxes(fp) if rings is None else rings) for p in ring)]
 
 
-def _outside_footprints(root: Any, rect: dict, corner: float, skip: set[str]) -> list[dict]:
+def _outside_footprints(root: Any, rect: dict, corner: float, skip: set[str], geometry: list[dict] | None = None) -> list[dict]:
+    """``geometry``: ``_footprint_geometry`` of the same board, so that no pad is read twice."""
     outside: list[dict] = []
-    for fp in root.children:
-        if fp.name != "footprint":
-            continue
+    footprints = [fp for fp in root.children if fp.name == "footprint"]
+    for fp, known in zip(footprints, geometry or [None] * len(footprints), strict=True):
         ref = _fp_reference(fp)
         if ref in skip:
             continue
-        points = _footprint_points(fp)
+        points = _footprint_points(fp, known["pads"] if known else None)
         bad = [p for p in points if not _inside(rect, corner, p[0], p[1])]
         if bad:
             outside.append(
@@ -553,21 +537,19 @@ def _courtyard_box(fp: Any) -> tuple[float, float, float, float] | None:
     return min(xs), min(ys), max(xs), max(ys)
 
 
-def _pad_boxes(fp: Any) -> list[tuple[float, float, float, float]]:
+def _pad_boxes(fp: Any) -> list[list[tuple[float, float]]]:
+    """The turned rectangle that holds all copper of each pad, on every layer (``raw_geometry.pad_ring``). Raises
+    ``RawGeometryError``, naming the pad, for copper that is not measured: it could lie anywhere."""
     if fp.find("at") is None:
         return []
-    to_abs = _fp_transform(fp)
-    boxes = []
-    for pad in fp.children:
-        if pad.name != "pad":
-            continue
-        local, size = _xy(pad, "at"), pad.find("size")
-        if local is None or size is None or not size.values:
-            continue
-        half = max(float(v) for v in size.values[:2]) / 2
-        cx, cy = to_abs(*local)
-        boxes.append((cx - half, cy - half, cx + half, cy + half))
-    return boxes
+    owner = f"footprint {_fp_reference(fp) or '?'}"
+    x, y, angle = raw_geometry.at_of(fp, owner)
+    pads = [raw_geometry.read_pad(pad, (x, y), angle, owner, None) for pad in fp.children if pad.name == "pad"]
+    return [raw_geometry.pad_ring(pad, owner) for pad in pads]
+
+
+def _touches_ring(p: tuple[float, float], ring: list[tuple[float, float]], reach: float) -> bool:
+    return _point_in_ring(p, ring) or any(_point_segment(p, a, b) <= reach for a, b in zip(ring, ring[1:] + ring[:1], strict=True))
 
 
 def _zone_ring(node: Any) -> list[tuple[float, float]]:
@@ -628,7 +610,7 @@ def _overlaps(root: Any, holes: list[dict], geometry: list[dict] | None = None) 
 
         for fp in geometry:
             via = None
-            if any(_point_rect(c, box) <= vr for box in fp["pads"]):
+            if any(_touches_ring(c, ring, vr) for ring in fp["pads"]):
                 via = "pad"
             elif fp["courtyard"] is not None and _point_rect(c, fp["courtyard"]) <= vr:
                 via = "courtyard"
@@ -644,10 +626,7 @@ def _overlaps(root: Any, holes: list[dict], geometry: list[dict] | None = None) 
                 ring = _zone_ring(node)
                 if not ring:
                     continue
-                touches = _point_in_ring(c, ring) or any(
-                    _point_segment(c, ring[i], ring[(i + 1) % len(ring)]) <= vr for i in range(len(ring))
-                )
-                if not touches:
+                if not _touches_ring(c, ring, vr):
                     continue
                 name = node.find("name")
                 label = str(name.values[0]) if name is not None and name.values else ""
@@ -833,15 +812,18 @@ def _plan(
         if node.name in _EDGE_KINDS and _layer(node) == _EDGE_LAYER:
             replaced[node.name] += 1
     hole_refs = {h["reference"] for h in holes}
-    outside = _outside_footprints(root, absolute, corner, hole_refs)
     geometry = None
-    if holes:
-        if cache is not None:
-            if "geometry" not in cache:
-                cache["geometry"] = _footprint_geometry(root)
-            geometry = cache["geometry"]
-        else:
-            geometry = _footprint_geometry(root)
+    try:
+        if holes:
+            if cache is not None:
+                if "geometry" not in cache:
+                    cache["geometry"] = _footprint_geometry(root)
+                geometry = cache["geometry"]
+            else:
+                geometry = _footprint_geometry(root)
+        outside = _outside_footprints(root, absolute, corner, hole_refs, geometry)
+    except raw_geometry.RawGeometryError as exc:
+        return None, {"status": "incomplete", "reason": f"where the pads reach is not known: {exc}", "revision_token": None}
     overlaps, zone_overlaps = _overlaps(root, holes, geometry)
     if overlaps and not allow_overlap:
         names = sorted({o["hole"] for o in overlaps})

@@ -323,11 +323,13 @@ def _lib_tools() -> dict:
 
 
 def _junction(link: Path, target: Path) -> None:
+    import os
     import subprocess
     import sys
 
     if sys.platform != "win32":
-        pytest.skip("a junction is a Windows reparse point")
+        os.symlink(target, link, target_is_directory=True)  # the POSIX form of a folder link
+        return
     done = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True, text=True, encoding="utf-8", errors="replace")
     if done.returncode != 0 or not link.exists():
         pytest.skip(f"cannot create a junction here: {done.stderr or done.stdout}")

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from boardproof import write_layer
+from boardproof import field_check, write_layer
 from tests import test_check_symbol_fields as _check
 from tests import test_sheet_pins as _base
 from tests._fixture_copy import copy_fixture
@@ -49,6 +49,20 @@ def _names_everywhere(project: Path) -> list[str]:
             for entry in table.find_children("symbol"):
                 names += [p.get_string(0) for p in entry.find_children("property")]
     return names
+
+
+def test_readers_report_an_alias_group_once_with_who_uses_which_name(project, tools) -> None:
+    _set(tools, project, "mcu.kicad_sch", "R20", {"LCSC Part": "C1"})
+    for result in (tools["check_symbol_fields"](str(project), detail=True), tools["get_properties"](str(project))):
+        assert result["ok"] is True, result
+        groups = result["alias_variants"]
+        assert [g["group"] for g in groups] == [list(field_check.LCSC_ALIASES)]
+        assert groups[0]["names"]["LCSC Part"] == ["R20"]
+        assert "R10" in groups[0]["names"]["LCSC"]
+
+
+def _sheet_bytes(project: Path) -> dict[str, bytes]:
+    return {f.name: f.read_bytes() for f in project.parent.glob("*.kicad_sch")}
 
 
 def test_rename_refuses_a_part_with_both_names_and_different_values(project, tools) -> None:

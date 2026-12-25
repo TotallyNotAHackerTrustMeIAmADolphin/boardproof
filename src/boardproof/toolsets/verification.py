@@ -67,6 +67,7 @@ from boardproof.manufacturing_profiles import (
     get_profile,
     list_profiles,
     read_board_design_rules,
+    read_board_project_rules,
     resolve_check_rules,
 )
 
@@ -172,7 +173,8 @@ def _check_board_rules(board: dict) -> dict:
     default_clear = (default[0].get("clearance") if default else None) or 0.0
     not_applied = [
         {"source": "board_custom_rule", "name": r.get("name"), "kind": r.get("constraint_type"),
-         "value_mm": r.get("min_mm"), "reason": "condition or layer limits it; not checked board-wide"}
+         "value_mm": r.get("min_mm"), **{k: r[k] for k in ("condition", "condition_not_read") if r.get(k)},
+         "reason": "condition or layer limits it; not checked board-wide"}
         for r in board.get("custom_rules") or [] if r.get("condition") or r.get("layer")
     ] + [
         {"source": "board_netclass", "name": nc.get("name"), "kind": "clearance",
@@ -315,7 +317,7 @@ def _silk_edge(path: Path) -> dict:
 
 def _at_silk_clearance(path: Path, check: Any, listed: str) -> dict:
     try:
-        board = read_board_design_rules(path)
+        board = read_board_project_rules(path)
         if board["status"] == "incomplete":
             raise ValueError(board["reason"])
         raw = board.get("project_rules_raw") or {}
@@ -396,7 +398,8 @@ def _resolve_rules(
         board = read_board_design_rules(pcb_path)
         if board["status"] == "incomplete":
             return {"error": f"the board's own rules are not known: {board['reason']}. use_board_rules=false checks "
-                             "against the given, fab and built-in values instead"}
+                             "against the given, fab and built-in values instead; the board's own minimums, net classes and "
+                             "custom rules are then not checked"}
 
     fab_floor = None
     profile_info = None
@@ -606,6 +609,9 @@ def build(mcp: MCPServer) -> list[str]:
                 ".kicad_pro / .kicad_dru -- see design_rules for what those are"
             ),
             "design_rules": design_rules,
+            **({"design_rules_not_known": f"{board['reason']}. The findings are KiCad's own and all listed; which rules it "
+                                          "applied is not known, so a rule may be missing from this run"}
+               if board["status"] == "incomplete" else {}),
             "rule_precedence": _PRECEDENCE_NOTE,
             "not_the_gate": (
                 "This is a single DRC run and is not the acceptance gate. "
@@ -680,7 +686,10 @@ def build(mcp: MCPServer) -> list[str]:
         Set `use_board_rules=False` to check against fab/built-in values
         only, ignoring what the design declares. Without it the check is
         `incomplete`, with the reason, when the `.kicad_pro` cannot be read or
-        states a value KiCad is not shown to apply as written.
+        states a value KiCad is not shown to apply as written, or a value or
+        the structure of the `.kicad_dru` is not read. A rule with
+        `condition_not_read` stops nothing: it is in `not_applied`, and
+        `design_rules` is `partial`.
 
         `config_id` picks the fab's rule set by name, as in
         `get_manufacturer_design_rules` (required for eurocircuits; without
@@ -1117,10 +1126,12 @@ def build(mcp: MCPServer) -> list[str]:
         across the three sources, matching KiCad's own behaviour; `0.0` or
         absent means unspecified, never "no limit". A board with no
         `.kicad_pro` and no `.kicad_dru` reports `partial`, so "nothing was
-        configured" can never be misread as "checked and fine". A board whose
+        configured" can never be misread as "checked and fine"; so does one
+        with a custom rule whose condition is not read (`condition_not_read`). A board whose
         `.kicad_pro` cannot be read, has no net classes or states a value KiCad
-        is not shown to apply as written is `incomplete`: the reason names the
-        value, and no rule is listed.
+        is not shown to apply as written, or a value or the structure of whose
+        `.kicad_dru` is not read, is `incomplete`: the reason names the file and
+        what is wrong, and no rule is listed.
         """
         if not pcb_paths:
             return _incomplete("no pcb_paths given")
@@ -1182,8 +1193,11 @@ def build(mcp: MCPServer) -> list[str]:
         rule downgrades the board's overall result to `partial` with
         `meets_fab_floor: null` rather than claiming a pass. A board whose
         `.kicad_pro` cannot be read, has no net classes or states a value KiCad
-        is not shown to apply as written is `incomplete` with the reason, and no
-        rule of it is compared.
+        is not shown to apply as written, or a value or the structure of whose
+        `.kicad_dru` is not read, is `incomplete` with the reason, and no rule of
+        it is compared. With a custom rule that `pcb_get_design_rules` lists
+        with `condition_not_read`, `board_rules_status` is `partial` and
+        `meets_fab_floor` never true.
 
         Meeting the fab floor compares rules only and says nothing about the
         board's copper: only a `verify_board` PASS may be reported as routed
@@ -1367,10 +1381,11 @@ def build(mcp: MCPServer) -> list[str]:
         lower the class value, never below min_clearance, or min_hole_clearance next to a hole); else custom rules in file order (one
         whose condition holds replaces earlier values, one that may hold adds a candidate); else the larger net-class clearance of the
         two nets, never below min_clearance, and min_hole_clearance for copper to a hole. Below every candidate is a violation,
-        between them rule_dependent (never clear).
+        between them rule_dependent (never clear), and so is a too small distance to a pad that is known only by a box round its copper
+        (an odd chamfer, a curve, a rounded rectangle primitive): the true distance can be larger.
         Status incomplete (never a pass) when the .kicad_pro or the rules file is unreadable, the .kicad_pro holds a value KiCad is not
         shown to apply as written (reason names it, nothing is measured), a net class cannot be resolved, a zone has no stored fill on a copper layer,
-        or copper graphics are present (not checked).
+        copper graphics are present (not checked), or the copper of a pad on the board is not measured (reason names it, nothing is measured).
         Not checked: hole-to-hole, edge, courtyard, silk, creepage, net ties; KiCad's DRC epsilon is not applied (it can flag a hair more).
         """
         from boardproof import changed_copper
@@ -1420,8 +1435,10 @@ def build(mcp: MCPServer) -> list[str]:
 
         What this is NOT: not a verdict on layout quality (verdict_is_layout_quality is always false), not verify_board, not a
         route, inductance, via or return-path check, not a datasheet rule, and it does not know how many capacitors a pin needs.
-        Only a rect pad is measured exactly (pad_boxes: exact); roundrect, oval, circle and custom pads are measured by their
-        bounding rectangle (pad_boxes: bounding), which can read a smaller gap than the copper has.
+        Only rect, trapezoid and custom pads are measured exactly (pad_boxes: exact), roundrect, oval and circle pads by the bounding
+        rectangle of their copper (pad_boxes: bounding), which can read a smaller gap than the copper has. Row status incomplete: an odd
+        chamfer or a curve whose outline is not known would decide (pad_outline_not_exact), or the copper of a pad is not measured and no
+        other pin is near enough (pad_copper_not_measured, also in skipped).
         Size: by default capacitors lists no items, only worst: the first 50 rows, worst first (listed_count, truncated),
         each with nearest but no pairs list (pairs_total counts them; pairs_cut says so); summary.counts_by_status counts every row.
         detail=true lists every row as items, paged by offset and limit (refused without detail), each with every pair. Statuses, summary and counts are the
@@ -1577,8 +1594,8 @@ def build(mcp: MCPServer) -> list[str]:
         nearest); the IC's split between its own pads stays in the IC row. The top-level status is findings when any row is not ok
         (not a pass word), nothing_checked when there is no row, else ok: read the rows.
 
-        Honest limits: the figures are approximate (octile grid steps read up to about 8 percent long on a diagonal; pads are
-        drawn as bounding rectangles or ellipses); the stored fill is read as it is in the file, a stale fill is not detected
+        Honest limits: the figures are approximate (octile grid steps read up to about 8 percent long on a diagonal; a pad is
+        drawn as the copper that is surely there, and one with more or unmeasured copper turns a bad path incomplete); the stored fill is read as it is in the file, a stale fill is not detected
         here (verify_board's stored_fill and refilled copy are the check for that, so refill and verify first); not a verdict on layout
         quality (verdict_is_layout_quality is always false), not DRC and not verify_board. summary has no pass word:
         all_checked_paths_ok is true only when something was checked and every row is ok; coverage_complete is false whenever
@@ -1817,9 +1834,9 @@ def build(mcp: MCPServer) -> list[str]:
         the area and piece count per net and layer, to compare two fills. nets omitted: every net with a zone.
         Size: counts come first (counts_by_kind by island, pieces_count, over every piece); pieces holds the first 50, pieces_truncated says when some were cut, and detail=true lists every one. Each piece is listed once, with line: one tab-separated text line, sorted, with no uuid and no file order in it, so two stages diff.
 
-        Honest limits: tracks are not counted (a piece reached only by a track reads as no via and no pad); pads are drawn as
-        their bounding rectangle or ellipse. Status: listed (every zone of the nets was read and has a stored fill),
-        incomplete (a zone with no stored fill on a layer, an unreadable polygon, via or pad, a named net with no zone, or a zone inside a footprint (not read):
+        Honest limits: tracks are not counted (a piece reached only by a track reads as no via and no pad); a pad counts where
+        copper that is surely there touches. Status: listed (every zone of the nets was read and has a stored fill),
+        incomplete (a zone with no stored fill on a layer, an unreadable polygon, via or pad, a pad whose outline is not known and may touch, a named net with no zone, or a zone inside a footprint (not read):
         never listed), nothing_checked (no filled zone). Not a verdict on the board and not verify_board. Refusals: status
         error with a reason (file not found, bad parameter, unreadable board).
         """

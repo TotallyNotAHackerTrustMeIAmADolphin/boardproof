@@ -39,7 +39,7 @@ _PENDING = checkpoint.Pending(clock=lambda: _clock())
 _DRIFT = "drift_detected: the project changed since the proposal; propose again"
 _KEPT = "nothing was written and the revision_token is still valid"
 _MAX_COPY_BYTES = 512 * 1024 * 1024
-_FLAGGED = ("too_far", "different_side")
+_FLAGGED = ("too_far", "different_side", "incomplete")  # incomplete: not shown to be near, so never clean
 
 
 def _placer_problem() -> str | None:
@@ -129,9 +129,11 @@ def propose_decoupling_placement(
         targets = sorted(set(capacitors))
     else:
         targets = sorted(r for r, rs in rows.items() if any(x["status"] in _FLAGGED for x in rs))
-    skipped = [s for s in before["skipped"] if s.get("reference") in targets or s.get("reason") == "empty_reference"]
+    skipped = [s for s in before["skipped"] if s.get("reference") in targets or s.get("reason") in ("empty_reference", "pad_copper_not_measured")]
     if skipped:
         return _error("parse_gap", "the decoupling check skipped a target capacitor", skipped=skipped)
+    if undecided := [r for r in targets if any(x["status"] == "incomplete" for x in rows.get(r, []))]:
+        return _error("parse_gap", f"the decoupling check could not decide {undecided}: the copper or outline of a pad is not known")
     if missing := [r for r in targets if r not in rows]:
         return _error("parse_gap", f"{missing} have no supply pad the decoupling check could judge")
     if bad := [r for r in targets if r in not_measured or r not in parts]:

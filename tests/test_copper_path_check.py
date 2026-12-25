@@ -9,10 +9,11 @@ pour is one polygon (whole), two polygons joined only by a long track (split), t
 
 from __future__ import annotations
 
-import pytest
+import json
 import shutil
 from pathlib import Path
 
+import pytest
 from kicad_tools.sexp import parse_string
 
 from boardproof import copper_path_check as cp
@@ -52,7 +53,6 @@ def _zone(fills: list[tuple], layer: str = "B.Cu", net: tuple = (3, "GND"), n: i
 
 WHOLE = [(105, 95, 135, 105)]
 SPLIT = [(105, 95, 119, 105), (121, 95, 135, 105)]
-
 ISLAND = (105, 80, 119, 90)  # a pour island with no copper to the rest
 
 
@@ -98,6 +98,9 @@ def check(pcb: Path, **kw) -> dict:
     return cp.check_ground_copper_paths(pcb, **kw)
 
 
+# --- the ground pads of one IC ---------------------------------------------------------------------------------------
+
+
 def test_a_split_pour_joined_by_a_long_track_is_a_long_path_dozens_of_mm_over_the_gap(tmp_path: Path) -> None:
     row = ic_row(check(build(tmp_path, SPLIT, detour=True)))
     assert row["status"] == "long_path"
@@ -112,14 +115,14 @@ def test_a_split_pour_with_nothing_between_is_no_copper_path(tmp_path: Path) -> 
     assert report["summary"]["no_copper_path"] >= 1 and report["summary"]["all_checked_paths_ok"] is False
 
 
-# --- the ground pads of one IC ---------------------------------------------------------------------------------------
-
-
 def test_a_zone_with_no_stored_fill_makes_a_missing_path_incomplete_never_ok(tmp_path: Path) -> None:
     report = check(build(tmp_path, None))
     row = ic_row(report)
     assert row["status"] == "incomplete" and any("no stored fill" in r for r in row["reasons"])
     assert report["nets"][0]["unfilled_zones"]
+
+
+# --- the capacitor ground pad to its IC ------------------------------------------------------------------------------
 
 
 def test_a_capacitor_on_the_ic_pour_reaches_the_nearest_ic_ground_pad(tmp_path: Path) -> None:
@@ -173,10 +176,18 @@ def test_arc_points_follow_the_arc_on_the_side_of_the_mid_point() -> None:
     assert min(y for _x, y in pts) < -0.99 and max(y for _x, y in pts) < 1e-9
     assert cp.arc_points((0, 0), (1, 1), (2, 2)) == [(0, 0), (2, 2)]
 
-_SEG_NET1 = '(segment (start 118 97) (end 122 97) (width 0.4) (layer "B.Cu") (net 1) (uuid "00000000-0000-4000-8000-000000000030"))'
 
+# --- review of 48de88b: duplicate pad numbers, the guards, the capacitor row, coverage -------------------------------
+
+_SEG_NET1 = '(segment (start 118 97) (end 122 97) (width 0.4) (layer "B.Cu") (net 1) (uuid "00000000-0000-4000-8000-000000000030"))'
 _ARC = ('(arc (start 112 100.3) (mid 120 92.3) (end 128 100.3) (width 0.4) (layer "B.Cu") (net 3) '
         '(uuid "00000000-0000-4000-8000-000000000031"))')
+_DUPLICATE = _U1.replace('(pad "2" smd', '(pad "1" smd')
+
+
+def sub(tmp_path: Path, name: str) -> Path:
+    (tmp_path / name).mkdir()
+    return tmp_path / name
 
 
 def test_the_capacitor_row_is_judged_by_its_own_path_not_the_ics_split(tmp_path: Path) -> None:
@@ -190,9 +201,6 @@ def test_the_capacitor_row_is_judged_by_its_own_path_not_the_ics_split(tmp_path:
 
 def test_a_track_of_another_net_does_not_bridge_a_split(tmp_path: Path) -> None:
     assert ic_row(check(build(tmp_path, SPLIT, extra=(_SEG_NET1,))))["status"] == "no_copper_path"
-
-
-# --- review of 48de88b: duplicate pad numbers, the guards, the capacitor row, coverage -------------------------------
 
 
 def test_a_zone_of_another_net_does_not_bridge_a_split(tmp_path: Path) -> None:
@@ -210,6 +218,25 @@ def test_a_through_via_links_the_inner_layers_it_spans(tmp_path: Path) -> None:
     assert row["status"] == "ok" and row["worst"]["path_mm"] < 21.0
 
 
+def test_a_pad_rotated_by_footprint_and_pad_angle_is_drawn_turned(tmp_path: Path) -> None:
+    """Cross-checked against the raw (at) tokens: footprint (at 120 100 90), pad (at -10 0 90) size 3 x 1 sits at (120, 110) and
+    stands upright (1 wide, 3 tall)."""
+    from boardproof import raw_geometry
+
+    u1 = _U1.replace("(at 120 100 0)", "(at 120 100 90)").replace(
+        '(pad "1" smd rect (at -10 0 0) (size 1.5 1.5)', '(pad "1" smd rect (at -10 0 90) (size 3 1)')
+    root = write_layer.load(build(tmp_path, WHOLE, u1=u1))
+    raw_fp = next(n for n in root.children if n.name == "footprint" and n.find("at").values == [120, 100, 90])
+    raw_pad = next(c for c in raw_fp.children if c.name == "pad" and c.values[0] == "1")
+    assert [float(v) for v in raw_pad.find("at").values] == [-10.0, 0.0, 90.0]
+    pad = next(p for f in raw_geometry.read_footprints(root) if f.reference == "U1" for p in f.pads if p.number == "1")
+    assert pad.at_mm == pytest.approx((120.0, 110.0))
+    [(_kind, points)], _hold, exact = cp.pad_items(pad, "F.Cu")
+    assert exact
+    xs, ys = zip(*points, strict=True)
+    assert (min(xs), max(xs)) == pytest.approx((119.5, 120.5)) and (min(ys), max(ys)) == pytest.approx((108.5, 111.5))
+
+
 def test_more_ground_pads_than_the_full_pair_limit_measure_the_first_pad_and_say_so(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(cp, "FULL_PAIRS_UP_TO", 1)
     report = check(build(tmp_path, WHOLE))
@@ -223,6 +250,9 @@ def test_an_unnumbered_ground_pad_is_listed_as_skipped_and_breaks_coverage(tmp_p
     report = check(build(tmp_path, WHOLE, u1=_U1.rstrip()[:-1] + extra_pad + ")"))
     assert {"reference": "U1", "reason": "unnumbered_pad_on_ground_net", "nets": ["GND"]} in report["skipped"]
     assert "skipped" in report["summary"]["coverage_gaps"] and report["summary"]["coverage_complete"] is False
+
+
+# --- the tool: registration, annotations, wording ---------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -242,7 +272,18 @@ async def test_the_tool_is_read_only_and_carries_the_pinned_wording() -> None:
         assert phrase in text, phrase
 
 
-# --- the tool: registration, annotations, wording ---------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_a_call_through_the_server_returns_the_report(tmp_path: Path) -> None:
+    from mcp.client import Client
+
+    from boardproof.server import build_server
+
+    pcb = build(tmp_path, SPLIT, detour=True)
+    async with Client(build_server(), mode="auto") as client:
+        await client.call_tool("load_toolset", {"name": "verification"})
+        result = await client.call_tool("check_ground_copper_paths", {"pcb_path": str(pcb)})
+    report = json.loads(result.content[0].text)
+    assert ic_row(report)["status"] == "long_path"
 
 
 def test_skill_and_architecture_name_the_check() -> None:

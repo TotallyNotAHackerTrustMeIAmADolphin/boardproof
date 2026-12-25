@@ -126,7 +126,7 @@ def _bytes(sch: Path) -> dict:
 
 
 def _replace(sch: Path, replacements: list[dict], **kwargs) -> dict:
-    return _tools()["replace_symbols"](str(sch), replacements, **kwargs)
+    return _tools()["replace_symbols"](str(sch), replacements, **{"detail": True, **kwargs})
 
 
 # --------------------------------------------------------------------------- connectivity

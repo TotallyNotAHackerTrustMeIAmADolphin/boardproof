@@ -15,7 +15,7 @@ import pytest
 from kicad_tools.sexp import parse_string
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import kicad_cli, sheet_editing, write_layer
+from boardproof import kicad_cli, sheet_authoring, sheet_editing, write_layer
 from boardproof.toolsets import library as library_toolset
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
@@ -77,12 +77,37 @@ def _node(sch: Path, ref: str):
     raise AssertionError(ref)
 
 
+def _props(sch: Path, ref: str) -> dict[str, tuple[str, bool]]:
+    return {p.get_string(0): (p.get_string(1), sheet_editing._hidden(p)) for p in sheet_editing._kids(_node(sch, ref), "property")}
+
+
+def _netlist_fields(sch: Path, ref: str) -> dict:
+    tree = sheet_authoring._require_tree(sheet_authoring.find_root(sch, None))
+    records: dict = {}
+    sheet_editing.read_nets(tree, sch, None, capture=records)
+    comps = records["components"]
+    return next(c for c in comps if c["ref"] == ref)
+
+
 def _spec(ref="D1", lib="parts:Full", **extra) -> dict:
     return {"lib_id": lib, "x": 50.8, "y": 50.8, "ref": ref, **extra}
 
 
 def _bytes(sch: Path) -> dict:
     return {p.name: p.read_bytes() for p in sch.parent.iterdir() if p.is_file()}
+
+
+_BAD_MAPS = [
+    ({"properties": {"Reference": "X1"}}, "Reference"),
+    ({"properties": {"Value": "X"}}, "Value"),
+    ({"properties": {"uuid": "x"}}, "uuid"),
+    ({"properties": {"": "x"}}, "property name"),
+    ({"properties": {" LCSC": "x"}}, "white space"),
+    ({"properties": {"LCSC": 5}}, "string"),
+    ({"properties": {"LCSC": {"value": "x", "hidden": "yes"}}}, "hidden"),
+    ({"properties": ["LCSC"]}, "object"),
+    ({"properties": {"Footprint": "A:B"}, "footprint": "C:D"}, "twice"),
+]
 
 
 def test_the_field_check_fires_on_a_corrupted_write(sheet, monkeypatch):
@@ -141,6 +166,42 @@ def test_the_schematic_skill_names_the_field_copy():
     assert "takes over every field of the library symbol" in skill and "`properties` map" in skill and "`library_fields: true`" in skill
 
 
+# ---------------------------------------------------------------- replace_symbols (same gap)
+
+
+def _placed_r(sheet) -> None:
+    assert _tools()["add_symbols"](str(sheet), [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "D1", "value": "keep"}])["status"] == "ok"
+    assert _tools()["set_properties"](str(sheet), [{"reference": "D1", "set": {"Footprint": "Mine:Assigned"}}])["status"] == "ok"
+
+
+def test_replace_symbols_keeps_the_field_texts_by_default(sheet):
+    _placed_r(sheet)
+    result = _tools()["replace_symbols"](str(sheet), [{"reference": "D1", "lib_id": "parts:Full"}], detail=True)
+    assert result.get("ok") is True, result
+    props = _props(sheet, "D1")
+    assert props["Footprint"][0] == "Mine:Assigned" and "LCSC" not in props and props["Value"][0] == "keep"
+    assert result["replaced"][0]["library_fields_taken"] == {}
+
+
+def test_replace_symbols_with_library_fields_adopts_every_field_and_the_netlist_shows_it(sheet):
+    _placed_r(sheet)
+    result = _tools()["replace_symbols"](str(sheet), [{"reference": "D1", "lib_id": "parts:Full", "library_fields": True}], detail=True)
+    assert result.get("ok") is True, result
+    props = _props(sheet, "D1")
+    assert props["Footprint"] == ("Diode_SMD:D_SOD-123", True) and props["LCSC"] == ("C8598", True) and props["MPN"] == ("SS14", False)
+    assert props["Value"][0] == "keep" and props["Reference"][0] == "D1"  # Reference and Value are never taken
+    assert result["replaced"][0]["library_fields_taken"]["LCSC"] == "C8598"
+    assert _netlist_fields(sheet, "D1")["fields"]["LCSC"] == "C8598"
+
+
+def test_replace_symbols_library_fields_dry_run_writes_nothing(sheet):
+    _placed_r(sheet)
+    before = _bytes(sheet)
+    result = _tools()["replace_symbols"](str(sheet), [{"reference": "D1", "lib_id": "parts:Full", "library_fields": True}], dry_run=True, detail=True)
+    assert result.get("ok") is True and result["would_replace"][0]["library_fields_taken"]["LCSC"] == "C8598", result
+    assert _bytes(sheet) == before
+
+
 # ---------------------------------------------------------------- per placement, not per reference (review of issue 162)
 
 
@@ -156,3 +217,8 @@ def test_two_unannotated_specs_each_keep_their_own_property_overrides(sheet):
         {"lib_id": "Device:R", "x": 76.2, "y": 50.8, "ref": "R?", "properties": {"LCSC": "C2"}}])
     assert result["status"] == "ok", result
     assert [p["LCSC"] for p in _by_ref_in_order(sheet, "R?")] == ["C1", "C2"]
+
+
+# ---------------------------------------------------------------- review round 2
+
+

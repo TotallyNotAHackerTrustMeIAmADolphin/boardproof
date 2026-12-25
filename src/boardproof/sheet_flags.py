@@ -14,6 +14,8 @@ offered (refused as ``invalid_spec``).
 
 from __future__ import annotations
 
+from collections import Counter
+
 from typing import Any
 
 from kicad_tools.sexp import SExp
@@ -118,10 +120,12 @@ def _netlist_follows(expected: list[dict], records: dict[str, list[dict]]):
 
 
 def set_symbol_flags(path: str, items: list[dict], root_sch: str | None, *, allow_connectivity_change: bool, dry_run: bool,
-                     standalone: bool = False) -> dict[str, Any]:
+                     standalone: bool = False, detail: bool = True) -> dict[str, Any]:
     """Set in_bom, dnp and on_board of placed symbols (GitHub issue 273)."""
 
     def mutate(sheet: se.Sheet, root: SExp) -> se.Outcome:
+        if not isinstance(detail, bool):
+            raise SheetAuthoringError("invalid_spec", "detail must be true or false")
         checked = _check_items(items)
         if not isinstance(standalone, bool):
             raise SheetAuthoringError("invalid_spec", "standalone must be true or false")
@@ -189,4 +193,7 @@ def set_symbol_flags(path: str, items: list[dict], root_sch: str | None, *, allo
     result = se.run(path, root_sch, mutate, allow_connectivity_change=allow_connectivity_change, dry_run=dry_run)
     if result.get("ok") and dry_run:
         result["would_update"] = result.pop("updated")
+    if result.get("ok") and not detail:
+        se._short_echo(result, ("would_update" if dry_run else "updated", "by_action", lambda rows: Counter(
+            v["action"] for row in rows for v in row["flags"].values())))
     return result

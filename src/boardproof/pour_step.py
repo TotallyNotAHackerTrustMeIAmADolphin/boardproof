@@ -231,7 +231,9 @@ def _pad_records(root: Any, copper: list[str]) -> list[dict]:
     """Every footprint pad of the board from raw nodes: reference, number, net,
     copper layers, size and WORLD position (footprint ``(at x y rot)`` applied to the
     pad's local ``(at x y)`` with KiCad's rotation convention). One record per pad,
-    keyed by position in the file, so two pads with one number never merge."""
+    keyed by position in the file, so two pads with one number never merge. ``at`` is the point
+    kicad-cli reports; the copper is within ``reach`` of ``copper_at`` on every layer (``inf``: not
+    measured, ``unmeasured`` says why)."""
     table = _net_table(root)
     records: list[dict] = []
     footprints = [c for c in root.children if c.name == "footprint"]
@@ -259,10 +261,21 @@ def _pad_records(root: Any, copper: list[str]) -> list[dict]:
                     if size is not None and len(size.values) >= 2
                     else (0.0, 0.0),
                     "at": (fx + px * c + py * s, fy - px * s + py * c),
+                    **_pad_copper(pad, (fx, fy), rot, ref, (fx + px * c + py * s, fy - px * s + py * c)),
                     "uuid": str(uuid.values[0]) if uuid is not None and uuid.values else "",
                 }
             )
     return records
+
+
+def _pad_copper(pad: Any, fp_at: tuple[float, float], angle: float, ref: str, at: tuple[float, float]) -> dict:
+    """``copper_at``, ``reach`` and ``unmeasured`` of ``_pad_records``: the circle that holds all copper the pad may have."""
+    try:
+        geometry = raw_geometry.read_pad(pad, fp_at, angle, ref, None)
+        raw_geometry.layer_boxes(geometry, ref)  # raises, naming the layer that is not measured
+        return {"copper_at": raw_geometry.front_centre(geometry), "reach": raw_geometry.pad_reach(geometry), "unmeasured": ""}
+    except raw_geometry.RawGeometryError as exc:
+        return {"copper_at": at, "reach": math.inf, "unmeasured": str(exc)}
 
 
 # --- propose ------------------------------------------------------------------------
@@ -618,7 +631,7 @@ def _assess(
     for net, entry in entries:
         if net in plane_layers:
             continue
-        key = (entry["net"], _descriptions(entry))  # report against report: both as printed
+        key = (entry["net"], _descriptions(entry))  # gate against gate: the net as in the file, the texts as printed
         known_open[key] -= 1
         if known_open[key] < 0:
             reasons.append(
@@ -852,9 +865,9 @@ def _fill_findings(
             if pad["net"] != info["net"]:
                 continue
             if layer not in pad["layers"]:
-                if not (info["polygon"] and _inside(pad["at"], info["polygon"])):
+                if not (info["polygon"] and _inside(pad["copper_at"], info["polygon"])):
                     unreachable.append(_pad_report(pad, "waits for a via but lies outside the zone outline"))
-                elif not any(_inside(pad["at"], ring) for ring in rings):
+                elif not any(_inside(pad["copper_at"], ring) for ring in rings):
                     unreachable.append(
                         _pad_report(pad, "waits for a via but there is no fill copper under the pad")
                     )
@@ -873,9 +886,8 @@ def _fill_findings(
                     _pad_report(pad, "thermal relief with thermal_bridge_width 0 has no spokes: not connected")
                 )
                 continue
-            radius = max(pad["size"]) / 2.0
             covered = any(
-                _inside(pad["at"], ring) or _distance_to_ring(pad["at"], ring) <= radius + reach + 0.1
+                _inside(pad["copper_at"], ring) or _distance_to_ring(pad["copper_at"], ring) <= pad["reach"] + reach + 0.1
                 for ring in rings
             )
             if not covered:
@@ -1068,7 +1080,7 @@ def _variant(
     attached: set[int] = set()
     if keep_attached_copper and kept_recs:
         seeds = [
-            {"net": r["net"], "poly": [r["at"]], "radius": math.hypot(*r["size"]) / 2.0, "layers": r["layers"]}
+            {"net": r["net"], "poly": [r["copper_at"]], "radius": r["reach"], "layers": r["layers"]}
             for r in kept_recs
         ]
         attached = _attached_copper(items, seeds)
@@ -1125,9 +1137,11 @@ def _connectivity(
     plane_nets = set(plane_layers)
     out: dict[str, Any] = {"checked": True, "isolated": [], "incomplete": None, "runs": 0,
                            "positions_verified": False, "proven": []}
-    avoid = [
-        (p["at"], max(p["size"]) / 2.0 + 0.8) for p in pads if p["net"] in plane_nets
-    ]
+    if unmeasured := [p["unmeasured"] for p in pads if p["net"] in plane_nets and p["unmeasured"]]:
+        out["incomplete"] = "the copper of a pad of the plane net is not known: " + "; ".join(unmeasured)
+        return out
+    # an anchor on a pad's copper would join the pad to the zone and prove a connection that is not there
+    avoid = [(p["copper_at"], p["reach"] + 0.8) for p in pads if p["net"] in plane_nets]
     anchors = {}
     for net in plane_nets:
         point = _anchor_point(rings.get(net, []), avoid)

@@ -412,16 +412,23 @@ def test_the_scan_deadline_stays_well_below_the_hook_timeout():
 
 # Fix round 2, finding C: find does not descend into a junction (MSYS reports it as a symlink), so
 # the scan does not follow one either.
-@pytest.mark.skipif(sys.platform != "win32", reason="directory junctions exist on Windows only")
-def test_the_scan_does_not_follow_a_junction(tmp_path):
-    import _winapi
+def _folder_link(target: Path, link: Path) -> None:
+    """A junction on Windows, a symlink elsewhere."""
+    if sys.platform == "win32":
+        import _winapi
 
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        os.symlink(target, link, target_is_directory=True)
+
+
+def test_the_scan_does_not_follow_a_junction(tmp_path):
     other = tmp_path / "other"
     (other / "repo" / ".git").mkdir(parents=True)
     start = tmp_path / "start"
     start.mkdir()
-    _winapi.CreateJunction(str(other), str(start / "link"))
-    assert os.path.isjunction(start / "link")
+    _folder_link(other, start / "link")
+    assert os.path.islink(start / "link") or os.path.isjunction(start / "link")  # isjunction: 3.12, Windows
     assert guard.check_command(_find_all(start), "bash") is None
     assert guard.check_command(_find_all(other), "bash")
     # with -L (or -follow) find enters the junction, and so does the scan

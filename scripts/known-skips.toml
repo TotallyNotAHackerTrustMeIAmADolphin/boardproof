@@ -90,3 +90,69 @@ file = "tests/test_ipc_kicad11.py"
 reason = "live write tests edit the open board"
 max = 3
 why = "issue #597: the live writes edit the open board, so they run only when BOARDPROOF_LIVE_WRITE_TESTS=1 is set for a KiCad on a scratch copy"
+
+[[skip]]
+file = "tests/test_batch_gate.py"
+reason = "an open file blocks its removal only on Windows"
+max = 1
+why = "issue #661: the test holds a log open to make its removal fail; Linux removes an open file, and the removal that fails is tested on every platform with a raising os.remove"
+
+[[skip]]
+file = "tests/test_check_publishable.py"
+reason = "junctions are a Windows feature"
+max = 2
+why = "issue #661: real NTFS junctions made with mklink /J; Linux has none, and symlinks are reported as [symlink] by their own test"
+
+[[skip]]
+file = "tests/test_cli_replay.py"
+reason = "the native form differs from the slash form only on Windows"
+max = 1
+why = "issue #661: it pins backslash output; on Linux the native and the slash form are the same"
+
+[[skip]]
+file = "tests/test_freerouting_sandbox.py"
+reason = "the window is measured per process id with PowerShell"
+max = 1
+why = "issue #661: it measures a Windows main window title of the Java process; the --gui.enabled=false argument behind it is tested on every platform"
+
+[[skip]]
+file = "tests/test_git_guardrails.py"
+reason = "junctions are a Windows feature"
+max = 1
+why = "issue #661: the fallback for a Python without os.path.isjunction reads Windows reparse tags on a real junction"
+
+[[skip]]
+file = "tests/test_kicad_lock.py"
+reason = "8.3 short names exist only on Windows"
+max = 1
+why = "issue #661: 8.3 short names are a Windows file system feature"
+
+[[skip]]
+file = "tests/test_kicad_tools_facts.py"
+reason = "line endings differ by platform only on Windows"
+max = 1
+why = "issue #661: it records that PCB.save writes LF where KiCad writes CRLF; on Linux both write LF"
+
+[[skip]]
+file = "tests/test_library_toolset.py"
+reason = "POSIX os.replace ignores the target file's mode"
+max = 1
+why = "issue #661: the Windows read-only attribute; the POSIX modes have their own test"
+
+[[skip]]
+file = "tests/test_write_layer.py"
+reason = "a held handle blocks a move or delete on Windows only"
+max = 2
+why = "issue #661: Linux moves and deletes a file that is held open"
+
+[[skip]]
+file = "tests/test_write_layer.py"
+reason = "the fsync failure is Windows-only"
+max = 1
+why = "issue #661: a fact about kicad_tools' PCB.save on Windows"
+
+[[skip]]
+file = "tests/test_write_layer.py"
+reason = "the retry covers Windows sharing denials only"
+max = 9
+why = "issue #661: write_layer._retry_sharing_denial raises at once unless os.name is nt"

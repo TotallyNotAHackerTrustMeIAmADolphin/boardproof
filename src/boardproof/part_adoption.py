@@ -65,7 +65,7 @@ from typing import Any
 from kicad_tools.schema import PCB
 from kicad_tools.sexp import SExp
 
-from boardproof import checkpoint, sheet_tree, spec_check, write_layer
+from boardproof import checkpoint, raw_geometry, sheet_tree, spec_check, write_layer
 from boardproof import footprint_courtyard as courtyard
 from boardproof import verify_board as gate
 from boardproof.toolsets import library as lib
@@ -304,7 +304,8 @@ def _tail_intervals_mm(footprint: SExp) -> list[tuple[float, float]] | None:
     """The X ranges, relative to the footprint origin, covered by its plated through-hole pads (merged
     where they overlap), from the raw ``(at x y [angle])`` and ``(size w h)``; ``None`` when the
     footprint has no ``thru_hole`` pad (``np_thru_hole`` mounting holes carry no pin). A pad turned
-    by ``angle`` covers ``|w cos| + |h sin|``. X is the front view's horizontal axis."""
+    by ``angle`` covers ``|w cos| + |h sin|``. X is the front view's horizontal axis. The pin stands in the hole at ``(at)``, so
+    the drill offset and other copper of the pad do not count here on purpose."""
     spans: list[tuple[float, float]] = []
     for pad in _children(footprint, "pad"):
         if _pad_number_and_type(pad)[1] != "thru_hole":
@@ -348,18 +349,11 @@ def _model_uri(footprint: SExp) -> str | None:
 
 
 def _pad_extent(footprint: SExp) -> tuple[float, float]:
-    """Largest ``|x|`` and ``|y|`` reach of the pads from the footprint origin, from the raw
-    ``(at x y)`` and ``(size w h)`` of each pad (a pad's rotation is ignored: the larger of its
-    two sizes is used as its radius, which only over-estimates)."""
-    reach_x = reach_y = 0.0
-    for pad in _children(footprint, "pad"):
-        at, size = _floats(pad.find("at")), _floats(pad.find("size"))
-        if not at or len(at) < 2 or not size:
-            continue
-        radius = max(size) / 2
-        reach_x = max(reach_x, abs(at[0]) + radius)
-        reach_y = max(reach_y, abs(at[1]) + radius)
-    return reach_x, reach_y
+    """Largest ``|x|`` and ``|y|`` reach of the pads' copper from the footprint origin (``raw_geometry.pad_ring``: drill offset,
+    primitives, trapezoid and every layer included). Raises ``RawGeometryError`` for copper that is not measured."""
+    corners = [p for pad in _children(footprint, "pad")
+               for p in raw_geometry.pad_ring(raw_geometry.read_pad(pad, (0.0, 0.0), 0.0, "the footprint", None))]
+    return max((abs(x) for x, _y in corners), default=0.0), max((abs(y) for _x, y in corners), default=0.0)
 
 
 # ---------------------------------------------------------------------------- planning
@@ -993,6 +987,9 @@ def _render_check(
         except _Unreadable as exc:
             check["detail"] = f"the render cannot be measured: {exc}"
             return check, evidence
+    except raw_geometry.RawGeometryError as exc:
+        check["detail"] = f"side view not rendered: how far the footprint reaches is not known: {exc}"
+        return check, evidence
     except Exception as exc:  # noqa: BLE001  (a check that cannot run says so)
         check["detail"] = (
             f"side view could not be rendered: the scratch board for the render could not be made "

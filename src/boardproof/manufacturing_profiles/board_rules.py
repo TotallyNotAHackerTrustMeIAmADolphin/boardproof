@@ -18,12 +18,11 @@ Three real sources, all of which KiCad itself consults:
    restrictive** of built-in and custom rules, which is the resolution this
    module reproduces.
 
-Parsing note (ticket asked us to check before writing a parser): we write
-no parser. ``.kicad_pro`` is JSON and is loaded via
+This module holds no parser. ``.kicad_pro`` is loaded via
 ``boardproof.rule_files.load_applied``, which refuses a value KiCad does not apply
-as written (issue 652); ``.kicad_dru`` is loaded via
-``kicad_tools.core.sexp_file.load_design_rules``, which returns a real
-``SExp`` tree. Everything below is tree traversal, never text matching.
+as written (issue 652); ``.kicad_dru`` via ``rule_files.load_custom``, whose reader is
+``boardproof.dru.parse``: it takes lengths in mm, mil and in as KiCad does and names what
+it does not read (issue 660).
 
 Deliberate non-use of an available helper: ``kicad_tools.core.project_file``
 also exposes ``get_netclass_definitions()``/``get_net_settings()``, but both
@@ -38,6 +37,7 @@ declares no netclasses" stays visible as an empty list.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -300,54 +300,31 @@ def zero_project_rules(project_rules: dict[str, Any], netclasses: list[dict] = (
 
 
 def read_custom_rules(dru_path: str | Path) -> list[dict]:
-    """Parse a ``.kicad_dru`` into structured rules via ``kicad_tools``' S-expression API.
+    """One row per constraint of a ``.kicad_dru``, with the values ``dru.parse`` reads (``rule_files.load_custom``).
 
-    No hand-rolled text parsing: ``load_design_rules`` returns a real
-    ``SExp`` tree and everything here is tree traversal.
+    Raises ``BoardRulesError`` with the file and the reason when a value or the structure of it is not read (issue 660).
+    A condition that is not read is no reason to in the cases ``load_custom`` names: its rows say why in ``condition_not_read``.
     """
-    from kicad_tools.core.sexp_file import load_design_rules
-    from kicad_tools.sexp import SExp
+    from boardproof import dru, rule_files  # lazy: this package is imported without the write layer
 
-    tree = load_design_rules(Path(dru_path))
-    rules: list[dict] = []
-    for child in tree.values:
-        if not isinstance(child, SExp) or child.tag != "rule":
-            continue
-        name = str(child.values[0]) if child.values and isinstance(child.values[0], str) else None
-        condition = child.find_child("condition")
-        layer = child.find_child("layer")
-        for sub in child.values:
-            if not isinstance(sub, SExp) or sub.tag != "constraint":
-                continue
-            ctype = (
-                str(sub.values[0])
-                if sub.values and not isinstance(sub.values[0], SExp)
-                else None
-            )
-            bounds: dict[str, float | None] = {}
-            for bound in sub.values:
-                if isinstance(bound, SExp) and bound.tag in ("min", "max", "opt") and bound.values:
-                    bounds[bound.tag] = _to_mm(bound.values[0])
-            rules.append(
-                {
-                    "name": name,
-                    "constraint_type": ctype,
-                    "min_mm": bounds.get("min"),
-                    "max_mm": bounds.get("max"),
-                    "opt_mm": bounds.get("opt"),
-                    "condition": (
-                        str(condition.values[0]) if condition and condition.values else None
-                    ),
-                    "layer": str(layer.values[0]) if layer and layer.values else None,
-                    # the rows this rule applies to, the same list effective_rules uses (issue 326)
-                    "canonical_rule": _dru_canonical(
-                        ctype,
-                        str(condition.values[0]) if condition and condition.values else None,
-                        str(layer.values[0]) if layer and layer.values else None,
-                    ),
-                }
-            )
-    return rules
+    custom, why = rule_files.load_custom(Path(dru_path), unread_conditions=True)
+    if why is not None:
+        raise BoardRulesError(why)
+    return [
+        {
+            "name": rule.name,
+            "constraint_type": constraint.kind,
+            "min_mm": constraint.min_mm,
+            "max_mm": constraint.max_mm,
+            "opt_mm": constraint.opt_mm,
+            "condition": rule.condition,
+            "layer": rule.layer,
+            # the rows this rule applies to, the same list effective_rules uses (issue 326)
+            "canonical_rule": _dru_canonical(constraint.kind, rule.condition, rule.layer),
+            **({"condition_not_read": unread} if (unread := dru.condition_problem(rule.condition or "")) else {}),
+        }
+        for rule, constraint in custom
+    ]
 
 
 def _netclass_contributions(netclasses: list[dict]) -> dict[str, tuple[float, str]]:
@@ -419,63 +396,33 @@ def resolve_effective_rules(
     return resolved
 
 
-def read_board_design_rules(pcb_path: str | Path) -> dict:
-    """Read a board's own effective design rules from its project files.
+_NO_PROJECT = "no sibling .kicad_pro: netclasses and built-in constraints are unknown"
 
-    Returns a dict with ``status`` ``complete``/``partial``/``incomplete``:
-    ``partial`` when the board exists but declares no rule sources at all
-    (no ``.kicad_pro``, no ``.kicad_dru``), so a caller can never mistake
-    "nothing was configured" for "checked and fine". ``incomplete``, with the reason and
-    without any rule, when ``read_project_rules`` refuses the ``.kicad_pro``: which rules KiCad
-    applies is then not known, and the custom rules alone are not the board's rules.
+
+def read_board_project_rules(pcb_path: str | Path) -> dict:
+    """The ``.kicad_pro`` part of ``read_board_design_rules``, for a caller that uses no custom rule: a ``.kicad_dru``
+    is not opened and says nothing here, so there is no ``effective_rules`` either.
+
+    ``status`` is ``complete``, ``partial`` without a ``.kicad_pro``, or ``incomplete`` with the reason and without any
+    rule when ``read_project_rules`` refuses the file.
     """
     board = Path(pcb_path)
     if not board.is_file():
         return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
-
-    project_path, dru_path = find_rule_files(board)
-    warnings: list[str] = []
+    project_path, _dru = find_rule_files(board)
     project_rules: dict[str, Any] = {}
     netclasses: list[dict] = []
     defaults: dict[str, Any] = {}
-    custom_rules: list[dict] = []
-
     if project_path is not None:
         try:
             project_rules, netclasses, defaults = read_project_rules(project_path)
         except Exception as exc:  # noqa: BLE001 - evidence-gated: report, don't raise
             return {"status": "incomplete", "reason": str(exc), "pcb_path": str(board), "project_file": str(project_path),
-                    "custom_rules_file": str(dru_path) if dru_path else None, "warnings": [str(exc)]}
-    if dru_path is not None:
-        try:
-            custom_rules = read_custom_rules(dru_path)
-        except Exception as exc:  # noqa: BLE001 - evidence-gated: report, don't raise
-            warnings.append(f"could not read {dru_path.name}: {exc}")
-
-    effective = resolve_effective_rules(project_rules, netclasses, custom_rules)
-
-    # A missing `.kicad_dru` is normal -- most boards have no custom rules --
-    # but a missing `.kicad_pro` means the netclasses and built-in constraints
-    # are genuinely unknown, which must never read as "checked and fine".
-    if project_path is None:
-        warnings.append(
-            "board declares no design-rule sources (no sibling .kicad_pro); netclasses "
-            "and built-in constraints are unknown"
-            if dru_path is None
-            else "no sibling .kicad_pro: netclasses and built-in constraints are unknown "
-            "(only the .kicad_dru custom rules could be read)"
-        )
-        status = "partial"
-    elif warnings:
-        status = "partial"
-    else:
-        status = "complete"
-
+                    "warnings": [str(exc)]}
     result = {
-        "status": status,
+        "status": "complete" if project_path else "partial",
         "pcb_path": str(board),
         "project_file": str(project_path) if project_path else None,
-        "custom_rules_file": str(dru_path) if dru_path else None,
         "netclass_count": len(netclasses),
         "netclasses": [
             {
@@ -492,19 +439,74 @@ def read_board_design_rules(pcb_path: str | Path) -> dict:
         ],
         "project_rules_raw": project_rules,
         "project_defaults_raw": defaults,
+        "zero_rules": zero_project_rules(project_rules, netclasses),
+        "warnings": [] if project_path else [_NO_PROJECT],
+    }
+    if project_path is None:
+        result["reason"] = _NO_PROJECT
+    return result
+
+
+def read_board_design_rules(pcb_path: str | Path) -> dict:
+    """Read a board's own effective design rules from its project files.
+
+    Returns a dict with ``status`` ``complete``/``partial``/``incomplete``:
+    ``partial`` when the board has no ``.kicad_pro``, so a caller can never mistake
+    "nothing was configured" for "checked and fine", and when the condition of a custom rule is
+    not read: KiCad then may ignore the whole ``.kicad_dru``. ``incomplete``, with the reason and
+    without any rule, when ``read_project_rules`` refuses the ``.kicad_pro`` or
+    ``read_custom_rules`` the ``.kicad_dru`` (issue 660): which rules KiCad applies is then
+    not known, and one file's rules alone are not the board's rules.
+    """
+    project = read_board_project_rules(pcb_path)
+    if "pcb_path" not in project:  # no such board
+        return project
+    board = Path(pcb_path)
+    dru_path = board.with_suffix(".kicad_dru")
+    dru_name = str(dru_path) if os.path.lexists(dru_path) else None  # a folder or a dangling link is there, and unreadable
+    if project["status"] == "incomplete":
+        return {**project, "custom_rules_file": dru_name}
+    try:
+        custom_rules = read_custom_rules(dru_path)
+    except Exception as exc:  # noqa: BLE001 - evidence-gated: report, don't raise
+        return {"status": "incomplete", "reason": str(exc), "pcb_path": str(board), "project_file": project["project_file"],
+                "custom_rules_file": dru_name, "warnings": [str(exc)]}
+
+    # The project's own classes, not the canonical copies in `project`: the reader below takes KiCad's keys.
+    netclasses = [
+        {"name": nc["name"], **{key: nc[canonical] for key, canonical in _NETCLASS_KEYS.items() if canonical in nc}}
+        for nc in project["netclasses"]
+    ]
+    effective = resolve_effective_rules(project["project_rules_raw"], netclasses, custom_rules)
+    result = {
+        **project,
+        "custom_rules_file": dru_name,
         "custom_rule_count": len(custom_rules),
         "custom_rules": custom_rules,
         "effective_rules": {name: r.to_dict() for name, r in effective.items()},
-        "zero_rules": zero_project_rules(project_rules, netclasses),
         "resolution": (
             "most-restrictive-wins across board_project_rules, board_netclass:* "
             "(tightest netclass) and board_custom_rule:*; 0.0 or absent means "
             "unspecified, not 'no limit'"
         ),
-        "warnings": warnings,
     }
-    if status != "complete":
-        result["reason"] = "; ".join(warnings)
+    # A missing `.kicad_dru` is normal -- most boards have no custom rules --
+    # but a missing `.kicad_pro` means the netclasses and built-in constraints
+    # are genuinely unknown, which must never read as "checked and fine".
+    if project["project_file"] is None:
+        result["reason"] = (
+            "board declares no design-rule sources (no sibling .kicad_pro); netclasses "
+            "and built-in constraints are unknown"
+            if dru_name is None
+            else f"{_NO_PROJECT} (only the .kicad_dru custom rules could be read)"
+        )
+        result["warnings"] = [result["reason"]]
+    unread = {f"{rule['name']!r} ({rule['condition_not_read']})": None for rule in custom_rules if "condition_not_read" in rule}
+    if unread:  # measured: an unknown function or property in one condition makes KiCad drop every rule of the file
+        result["warnings"] = [*result["warnings"], (
+            f"{dru_path.name}: the condition of {', '.join(unread)} is not read, so where that rule applies is not known, "
+            "and if KiCad cannot read it either it ignores every rule of the file")]
+        result |= {"status": "partial", "reason": "; ".join(result["warnings"])}
     return result
 
 
@@ -514,6 +516,7 @@ __all__ = [
     "ResolvedRule",
     "find_rule_files",
     "read_board_design_rules",
+    "read_board_project_rules",
     "read_custom_rules",
     "read_project_rules",
     "resolve_effective_rules",

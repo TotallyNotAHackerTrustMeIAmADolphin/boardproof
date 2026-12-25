@@ -15,6 +15,9 @@ from boardproof import kicad_cli, sheet_editing, sheet_overlaps, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 
+EVERYTHING = [{"region": [0, 0, 297, 210]}]
+
+
 @pytest.fixture(autouse=True)
 def _need_kicad_cli():
     try:
@@ -32,6 +35,13 @@ def tools() -> dict:
 
 def _project(tmp_path: Path) -> Path:
     return Path(project_toolset._project_create(str(tmp_path / "proj"), "demo")["schematic_path"])
+
+
+def _parts_sheet(tmp_path: Path, tools: dict, n: int) -> Path:
+    sch = _project(tmp_path)
+    specs = [{"lib_id": "Device:R", "x": 25.4 + 12.7 * (i % 15), "y": 50.8 + 25.4 * (i // 15), "ref": f"R{i + 1}", "value": "1k"} for i in range(n)]
+    assert tools["add_symbols"](str(sch), specs)["status"] == "ok"
+    return sch
 
 
 def _wires(sch: Path) -> list:
@@ -53,6 +63,16 @@ def test_the_places_of_a_cut_list_are_shared_between_the_kinds_and_the_order_sta
     assert [f["n"] for f in shown if f["kind"] == "pin_on_wire"] == list(range(46))
     assert sheet_overlaps._shared_out(many, len(many)) == many and sheet_overlaps._shared_out([], 5) == []
     assert len(sheet_overlaps._shared_out(many, len(many) - 1)) == len(many) - 1
+
+
+@pytest.fixture(scope="module")
+def video(kicad_demos_dir) -> str:
+    return str(kicad_demos_dir / "video" / "video.kicad_sch")
+
+
+@pytest.fixture(scope="module")
+def video_full(tools, video) -> dict:
+    return tools["find_overlaps"](video, detail=True)
 
 
 def test_find_overlaps_never_cuts_what_was_not_read(tools, tmp_path, monkeypatch) -> None:
@@ -91,6 +111,14 @@ def test_delete_wires_cuts_the_dangling_wires_it_removed_and_counts_them_per_kin
 
 
 # --------------------------------------------------------------------------- set_properties
+
+
+def test_delete_symbols_is_cut_like_delete_wires(tmp_path, tools) -> None:  # issue 608
+    sch = _parts_sheet(tmp_path, tools, 21)
+    out = tools["delete_symbols"](str(sch), EVERYTHING, dry_run=True)
+    assert len(out["would_delete"]) == 20 and out["would_delete_count"] == 21 and "detail=true" in out["detail_note"]
+    full = tools["delete_symbols"](str(sch), EVERYTHING, dry_run=True, detail=True)
+    assert len(full["would_delete"]) == 21 and "detail_note" not in full
 
 
 def test_the_tool_texts_name_detail_and_the_cut(tools) -> None:

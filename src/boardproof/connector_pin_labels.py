@@ -46,7 +46,7 @@ from shapely.geometry import LineString, Point, Polygon, box
 from boardproof import checkpoint, copper_edge, drc_compare, footprint_silk, kicad_cli, raw_geometry, silk_minimums, silk_overlap, write_layer
 from boardproof import schematic_import as si
 from boardproof import verify_board as gate
-from boardproof.manufacturing_profiles.board_rules import read_board_design_rules
+from boardproof.manufacturing_profiles.board_rules import read_board_project_rules
 
 DEFAULT_CLEARANCE_MM = 0.15
 _MAX_GAP_MM = 8.0  # a label farther than this from its pad no longer reads as that pad's label
@@ -692,7 +692,7 @@ def _style(pcb: Path, clearance: Any, height: Any, thickness: Any) -> tuple[floa
     for name, value in (("clearance_mm", clearance), ("text_height_mm", height), ("text_thickness_mm", thickness)):
         if value is not None and not _number(value):
             raise ValueError(f"{name} must be a positive number, got {value!r}")
-    rules = read_board_design_rules(pcb)
+    rules = read_board_project_rules(pcb)
     raw = rules.get("project_rules_raw") or {}
     if rules["status"] == "incomplete":
         raise _Refused(f"the board's text minimums cannot be read: {rules['reason']}")
