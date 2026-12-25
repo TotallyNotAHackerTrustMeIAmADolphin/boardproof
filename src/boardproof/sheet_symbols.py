@@ -8,10 +8,11 @@ tools on the parent sheet:
   their distance along the edge; a pin on the right or bottom edge follows that edge when the size changes. Wiring that
   ends only on pins moved by one and the same step (a stub with its label) moves whole; of any other wiring only the
   ends on the moved pins follow (``wire_mode``).
-- ``rename_sheet``: the Sheetname, with the nets whose name changes as kicad-cli lists them before and after.
+- ``rename_sheet``: the Sheetname, with the nets whose name changes as kicad-cli lists them before and after, and the
+  sheet's name in the list of the project file (``sheet_list``, issue 701).
 
 Both run on ``sheet_editing.run`` (scratch copy, kicad-cli netlist before and after, staged check of every node the
-call did not select, verified write). Only the parent sheet is written and locked, so a call never waits for a file
+call did not select, verified write). Of the sheets only the parent is written and locked, so a call never waits for a sheet
 above its own parent (the rule in ``sheet_pins._run``). On top of the netlist comparison, which sees only nets with
 symbol pins:
 
@@ -39,7 +40,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import kicad_cli, pin_wiring, sheet_authoring, sheet_editing as se, sheet_pins, sheet_rename, sheet_tree, write_layer
+from boardproof import kicad_cli, pin_wiring, sheet_authoring, sheet_editing as se, sheet_list, sheet_pins, sheet_rename, sheet_tree, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError
 
 GRID = sheet_authoring.GRID
@@ -599,7 +600,7 @@ def _rule_warnings(tree: sheet_tree.SheetTree, rows: list[dict], names: list[str
     orphaned = found["net_rule_orphaned"]
     if orphaned and not allow:
         raise SheetAuthoringError(
-            "net_rule_orphaned", f"the project file has {len(orphaned)} net-class rule(s) that match a net only under its old name: {orphaned[0]}; this tool does not edit the "
+            "net_rule_orphaned", f"the project file has {len(orphaned)} net-class rule(s) that match a net only under its old name: {orphaned[0]}; this tool does not edit the net rules of the "
             "project file. Change the rule first, or repeat with allow_orphaned_net_rules true. Nothing was written", orphaned_rules=orphaned[:MAX_LISTED])
     notes = {"net_rule_orphaned": "these rules no longer match; fix them in KiCad's board setup",
              "net_rule_gained": "these rules match the new net name, so the net joins their class; check that this is meant",
@@ -611,8 +612,59 @@ def _rule_warnings(tree: sheet_tree.SheetTree, rows: list[dict], names: list[str
     return out
 
 
+def _write_list(change: sheet_list.Change, parent: Path, original: bytes | None) -> dict[str, Any] | None:
+    """Write the project file after the sheet. When that fails the sheet gets its own bytes back (``original``; None when the call
+    did not write the sheet), and the refusal is returned."""
+    try:
+        sheet_list.save_names(change)
+        return None
+    except BaseException as failure:
+        try:
+            # Hard rule 1 holds: these are the bytes this call read from the sheet under its path_lock, put back unchanged.
+            if original is not None:
+                write_layer.save_bytes(original, parent, verify=lambda temp: write_layer.same_bytes(temp, original))
+        except Exception as second:  # noqa: BLE001 - reported, never swallowed
+            if not isinstance(failure, Exception):
+                raise failure from second
+            return sheet_authoring.refusal(SheetAuthoringError(
+                "write_not_verified", f"{change.pro.name} could not be written ({failure}) and {parent.name} could NOT be restored ({second}): the sheet has the new names, the "
+                "project file the old ones", restore_failed=[parent.name], written=True))
+        if not isinstance(failure, Exception):
+            raise
+        if (locked := write_layer.as_lock_refusal(failure)) is not None:
+            return {**locked, "written": False}
+        return sheet_authoring.refusal(SheetAuthoringError(
+            "write_not_verified", f"{change.pro.name} could not be written ({failure}); {parent.name} is as it was, so nothing changed", written=False))
+
+
 def rename_sheet(parent_sch: str, renames: Any, root_sch: str | None = None, *, allow_orphaned_net_rules: bool = False,
                  dry_run: bool = False) -> dict[str, Any]:
+    parent = Path(parent_sch)
+    try:  # the project file is read, changed and written under its lock, taken before anything is written
+        tree, _alone = se._tree_for(parent, root_sch)
+        locks = [parent.resolve(), tree.root.resolve().with_suffix(".kicad_pro")]
+    except Exception:  # noqa: BLE001 - the call below meets the same fault and refuses with its reason
+        locks = [parent.resolve()]
+    try:
+        with write_layer.path_lock(locks):
+            return _rename_sheet(parent_sch, renames, root_sch, allow_orphaned_net_rules, dry_run)
+    except write_layer.WriteLayerError as exc:
+        if (busy := write_layer.as_lock_refusal(exc)) is None:
+            raise
+        return busy
+
+
+def _rename_sheet(parent_sch: str, renames: Any, root_sch: str | None, allow_orphaned_net_rules: bool, dry_run: bool) -> dict[str, Any]:
+    listed: list[sheet_list.Change] = []
+    original: list[bytes] = []
+
+    def plan_list(sheet: se.Sheet, rows: list[dict]) -> None:
+        change = sheet_list.plan(sheet.tree, Path(parent_sch).resolve(), {row["uuid"]: row["new"] for row in rows})
+        if change.data is not None and not dry_run:  # before anything is written
+            write_layer.check_writable(change.pro)
+            write_layer.check_not_read_only(change.pro)
+        listed.append(change)
+
     def mutate(sheet: se.Sheet, root: SExp) -> se.Outcome:
         if not isinstance(allow_orphaned_net_rules, bool):
             raise SheetAuthoringError("invalid_spec", "allow_orphaned_net_rules must be true or false")
@@ -639,7 +691,9 @@ def rename_sheet(parent_sch: str, renames: Any, root_sch: str | None = None, *, 
                           "warnings": warnings, "erc_new_violations": erc}
         if not outcome.changed:
             outcome.no_change, outcome.check_nets = True, False
-            outcome.report["note"] = "every sheet symbol already has the asked name; nothing to write"
+            plan_list(sheet, rows)
+            outcome.report["note"] = "every sheet symbol already has the asked name; " + (
+                "nothing to write" if listed[0].data is None else "only the list in the project file holds another one")
             return outcome
         _check_kept(old, root, outcome.changed, _without_name, "name")
         parent = Path(parent_sch).resolve()
@@ -659,13 +713,23 @@ def rename_sheet(parent_sch: str, renames: Any, root_sch: str | None = None, *, 
             warnings.extend(_rule_warnings(sheet.tree, nets, [r["old"] for r in rows if not r.get("unchanged")], allow_orphaned_net_rules))
             erc.update(_new_violations(sheet, root))
             _refuse_violations(erc)
+            plan_list(sheet, rows)
+            original.append(parent.read_bytes())
             return []
 
         outcome.compare = compare
         return outcome
 
     result = se.run(parent_sch, root_sch, mutate, allow_connectivity_change=False, dry_run=dry_run)
+    if result.get("ok") and not dry_run and listed[0].data is not None:
+        if (failed := _write_list(listed[0], Path(parent_sch).resolve(), original[0] if result["written"] else None)) is not None:
+            return failed
+        result["written"] = True
     if result.get("ok"):
+        if listed:
+            result["project_file"] = dict(listed[0].report)
+            if dry_run and listed[0].data is not None:
+                result["project_file"]["sheet_list"] = "would_update"
         result["nets_renamed_count"] = len(result["nets_renamed"])
         result["nets_renamed_truncated"] = len(result["nets_renamed"]) > MAX_LISTED
         result["nets_renamed"] = result["nets_renamed"][:MAX_LISTED]

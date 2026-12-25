@@ -34,7 +34,7 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import connectivity_check, label_stubs, output_detail, outside_changes, pin_wiring, spec_check, symbol_libs, write_layer
+from boardproof import connectivity_check, label_stubs, output_detail, outside_changes, pin_wiring, power_values, spec_check, symbol_libs, write_layer
 from boardproof.kicad_cli import ensure_kicad_cli_on_path, find_kicad_cli
 from boardproof import kicad_cli
 
@@ -1288,7 +1288,7 @@ _LABEL_SHAPE = {
     "kind": spec_check.need(spec_check.one_of("label", "global", "hier", "power", "no_connect")),
     "x": spec_check.need(spec_check.number), "y": spec_check.need(spec_check.number), "text": spec_check.may(spec_check.string),
     "rotation": spec_check.may(spec_check.number), "snap": spec_check.may(spec_check.flag),
-    "shape": spec_check.may(spec_check.one_of("input", "output", "bidirectional", "tri_state", "passive")),
+    "shape": spec_check.may(spec_check.one_of("input", "output", "bidirectional", "tri_state", "passive")), "value": spec_check.may(spec_check.string),
     "justify": spec_check.may(spec_check.anything), "stub": spec_check.may(spec_check.anything),  # checked below, by kind
 }
 
@@ -1307,6 +1307,10 @@ def _label_kind_faults(spec: Mapping) -> list[str]:
         found.append(".text must not be empty")
     if "shape" in spec and kind not in ("global", "hier"):
         found.append(".shape is for kind global or hier only")
+    if "value" in spec and kind != "power":
+        found.append(".value is for kind power only")
+    elif isinstance(spec.get("value"), str) and (fault := power_values.value_fault(spec["value"])) is not None:
+        found.append(f".value {fault}")
     return found
 
 
@@ -1631,7 +1635,7 @@ def _write_schematic_utf8(
     field_overrides: list[dict] | None = None, hide_power_references: bool = False, dry_run: bool = False,
     report: dict | None = None, label_justify: list[tuple[str, str, list[str], int]] | None = None,
     old_label_uuids: set[str] = frozenset(), stubs: label_stubs.SpecStubs | None = None, proven: dict[str, Any] | None = None,
-    notice: dict | None = None,
+    notice: dict | None = None, power: Any = None,
 ) -> dict | None:
     """Write a kicad_tools high-level ``Schematic`` to ``path`` as UTF-8.
 
@@ -1659,6 +1663,7 @@ def _write_schematic_utf8(
     replaced, so no lock check is made (nothing is written). ``report``, when given, receives ``nets`` (the net
     change of the staged text against ``path``, ``sheet_editing.net_change``) and ``content`` (the staged text).
     ``notice``, when given, receives what the caller adds to its answer (``_verify_schematic_write``).
+    ``power`` (``power_values.PowerValues``, issue 701) sets the values of the new power symbols and says their nets.
     Returns the instance data of the re-attachment (``None`` without ``reattach``).
     """
     if not dry_run:
@@ -1710,6 +1715,11 @@ def _write_schematic_utf8(
             report["position_flag_not_stated"] = left_out
         if _hide_power_references(node, set(old_uuids)) or stated:
             content = write_layer.serialise(node) + chr(10)
+    if power is not None:
+        node = write_layer.parse_string(content)
+        power.apply(node)
+        content = write_layer.serialise(node) + chr(10)
+        power.check(content)
     if proven:  # GitHub issue 607: the copy of a symbol that extends another is the one proven to be KiCad's
         symbol_libs.check_embedded(write_layer.parse_string(content), proven)
     if "\r" in content:  # backstop: the tools refuse \r in their input before this
@@ -1726,6 +1736,8 @@ def _write_schematic_utf8(
                                        **({"notice": notice} if notice is not None else {}))
         if deferred is not None:
             raise deferred
+        if power is not None:
+            power.tell(content)
         if report is not None:
             report["nets"], report["content"] = nets if "scope" in nets else {**nets, **_net_scope(path)}, content
         if not dry_run:
@@ -2546,7 +2558,7 @@ def build(mcp: MCPServer) -> list[str]:
         and its result carries `instance_data` {reattached, reason, note} as add_symbols' does; labels, no-connects
         and the other kinds hold no instance data and do not depend on the tree; kind no_connect puts a marker at the
         given point and looks up no pin: a marker off a pin silences nothing, and add_no_connects, which picks pins from
-        the netlist and compares ERC before and after, is the path that looks at pins), rotation (does nothing on a no_connect),
+        the netlist and compares ERC before and after, is the path that looks at pins), value (power only, optional -- see POWER), rotation (does nothing on a no_connect),
         shape (global/hier label direction), justify (label, global and hier only: one or more of the words left, right, top, bottom, mirror, such as "right bottom",
         never both left and right or both top and bottom, never empty; written, its words in KiCad order (left or right, then top or bottom, then mirror: "bottom right" is stored as "right bottom"), into the raw (justify ..) of
         the label and read back from the text before the write, a mismatch refuses the call and writes nothing; without justify the
@@ -2556,6 +2568,15 @@ def build(mcp: MCPServer) -> list[str]:
         (with a close match), a missing required key, a value of the wrong type (a text for a number; stub and justify are
         checked after the rest, and only the first fault there is named), shape on
         another kind, text on a no_connect.
+
+        POWER (issue 701): the value of a power symbol names its net, not its lib_id. value sets it, e.g. {"kind": "power", "text":
+        "power:+3.3VA", "value": "+3V3A", "x": 50.8, "y": 50.8}; without value it is the symbol's name in its library. A value that
+        KiCad reads as another text (@{1+1}, {colon}) is refused. The value text goes where the library symbol has it (stock
+        symbols: 3.556 mm above the origin for most supplies, 3.81 mm below for GND), turned with the symbol; before issue 701 it was always 2.54 mm above.
+        The result's `power` has one entry per lib_id, value and net: lib_id, value, specs (their indexes), nets (the net kicad-cli's netlist
+        gives the symbol, one per use of the sheet; null when it is not known; empty for a symbol that names no net, such as PWR_FLAG), other_values
+        ({value: count} of the same lib_id elsewhere in the project: check which one is meant), library_value (the library's own
+        value when it differs and you gave none), note, and scope "sheet" when no whole project was read.
 
         STUB (issue 523): a net label never sits directly on a pin. A label that lands on a visible pin of a part or of a sheet
         symbol goes 2.54 mm outward along the pin's axis (1.27 mm when that is not free) and a wire joins it to the pin; a pin that
@@ -2709,7 +2730,9 @@ def build(mcp: MCPServer) -> list[str]:
             # does not depend on the project's sheet tree
             stage: dict = {}
             notice = {} if dry_run else _layout_notice(path)
-            instance_data = _write_schematic_utf8(sch, path, reattach=bool(power_ids), old_uuids=before_uuids,
+            power = power_values.PowerValues(
+                path, before_uuids, [(i, s["text"], s.get("value")) for i, s in enumerate(specs) if s["kind"] == "power"]) if power_ids else None
+            instance_data = _write_schematic_utf8(sch, path, reattach=bool(power_ids), old_uuids=before_uuids, power=power,
                                                   hide_power_references=bool(power_ids), dry_run=dry_run, report=stage,
                                                   label_justify=label_justify, old_label_uuids=before_labels, proven=proven, notice=notice,
                                                   stubs=label_stubs.SpecStubs(
@@ -2736,6 +2759,7 @@ def build(mcp: MCPServer) -> list[str]:
             return _incomplete(f"could not add labels: {exc}")
         result = {"status": "ok", "placed": placed, "count": len(placed), "grid": grid, "snapped": snapped, "landed_on_pin": landed,
                   "stubs": [{"spec": i, **stubs[i].report()} for i in sorted(stubs)], "instance_data": instance_data, "nets": stage["nets"], "written": not dry_run, **notice,
+                  **({"power": power.report} if power is not None else {}),
                   **({"private_fields_left_out": left_out} if left_out else {})}
         return _as_dry_run(result, {"placed": "would_place"}) if dry_run else result
 
@@ -3193,7 +3217,12 @@ def build(mcp: MCPServer) -> list[str]:
         name changes with it: a local net of a sheet is named by the sheet path, so /Old/SDA becomes /New/SDA.
 
         renames: a list of {sheet, new} or {uuid, new}: sheet is the current name (a uuid also matches), new the new one.
-        Two names can be swapped in one call. The sheet file keeps its name and only the parent sheet is written.
+        Two names can be swapped in one call. The sheet file keeps its name; the parent sheet is written, and the project file's
+        list of sheet names, which KiCad itself writes anew only at its next save of the schematic. project_file says what became of that list:
+        sheet_list updated (entries: how many), already_current, no_project_file, or not_updated with the reason (a sheet the list does not hold, or a project file of another root sheet, for example). A sheet that has the asked name
+        already is put right in the list too. other_project_files names project files of other root sheets that hold this sheet too, or may (their
+        sheets do not read whole); their lists are not changed. Nothing
+        else in the project file changes. When it cannot be written, the sheet gets its old content back and the call is not ok.
         Refused: a name another sheet symbol on this sheet has, compared without regard to case as KiCad does
         (sheet_name_taken), and a name with a slash, a text variable, a line break or outer spaces (invalid_spec). A name that
         KiCad shows differently than typed (an escape word such as {colon}, an expression) is refused too (write_not_verified).
@@ -3203,7 +3232,7 @@ def build(mcp: MCPServer) -> list[str]:
         in the name changed. cause other_driver: KiCad now takes the net's name from another of its labels or sheets, which can
         also happen to a net named after a sheet you did not rename. At most 50 nets are listed (nets_renamed_count, nets_renamed_truncated).
 
-        The project file, the custom rules and the board are not changed. A net-class pattern that matches a net only
+        The net rules of the project file, the custom rules and the board are not changed. A net-class pattern that matches a net only
         under its old name, or a class assigned only to its old name, is refused (net_rule_orphaned) unless
         allow_orphaned_net_rules is true; then it is a warning. Other warnings: net_rule_gained, net_rule_uncertain, rules_file_mentions_sheet. The board keeps its
         old net names until it is updated from the schematic.

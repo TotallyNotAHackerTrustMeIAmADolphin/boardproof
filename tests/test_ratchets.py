@@ -208,6 +208,9 @@ SAVE_BYTES_CALLERS = frozenset(
         # issue 183: rename_property the same way; verify is write_layer.same_bytes
         # (tests/test_rename_property.py::test_a_failed_rename_restores_a_kicad_written_sheet_byte_for_byte)
         ("property_rename.py", "_write"),
+        # issue 701: rename_sheet puts back the parent sheet's own bytes, read under the same path_lock, when the project file cannot be
+        # written after it; verify is write_layer.same_bytes (tests/test_sheet_list.py::test_a_failed_project_file_write_restores_the_sheet)
+        ("sheet_symbols.py", "_write_list"),
         # issue 557: the project's own .kicad_dru under its new name, byte for byte; verify is write_layer.same_bytes
         # (tests/test_rename_project.py::test_a_failure_at_any_step_puts_every_original_back[digests])
         ("project_rename.py", "_apply"),
@@ -215,7 +218,7 @@ SAVE_BYTES_CALLERS = frozenset(
 )
 FIX_SAVE_BYTES = (
     "write_layer.save_bytes is for fp-lib-table, sym-lib-table, a .kicad_dru rules file and the restore of a .kicad_sch "
-    "sheet's own bytes read by the same call (sheet_rename._run and property_rename._write, issue 183) only and has no parse check of "
+    "sheet's own bytes read by the same call (sheet_rename._run and property_rename._write, issue 183; sheet_symbols._write_list, issue 701) only and has no parse check of "
     "its own: a new caller needs its own reload-and-compare verify, a self-check proof test with a "
     "corrupted write, and a reviewed entry in SAVE_BYTES_CALLERS in tests/test_ratchets.py. A "
     "KiCad design file goes through write_layer.save (decision 1)."
