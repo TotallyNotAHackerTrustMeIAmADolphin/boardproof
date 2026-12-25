@@ -407,8 +407,8 @@ class _Net:
     def bottleneck(self, stretch: tuple, k: int, resolution: float) -> dict:
         """A spot on one way between the two anchors of ``stretch`` (layer, piece index, anchor, anchor), a part of the
         chosen way whose own width is k * resolution, where no disc ``_SPOT_STEPS`` resolutions wider fits nearby. The way is a chain of
-        touching bits of the piece: where a wider disc fits nearby, and the narrow stretches between them. A neck with no
-        such stretch is not placed. (One step wider would leave gaps too small to stand apart.)"""
+        touching bits of the piece: where a wider disc fits nearby, and the narrow stretches between them. Without such a
+        stretch the neck is at an anchor that no wider disc reaches (a pad's rim in a wide lane); else it is not placed. (One step wider would leave gaps too small to stand apart.)"""
         import shapely
         from shapely.ops import unary_union
 
@@ -417,12 +417,14 @@ class _Net:
         piece = self.pieces(layer, width)[index]
         wide = self.pieces(layer, over)
         touched, reached = self.touching(layer, over)
-        sides, between = [], []
+        sides, between, necks = [], [], []
         for key in (one, two):
             region, label = self.anchor(key, layer, width)
             mine = {i for i in range(len(wide)) if key[1] in (touched if key[0] == "junction" else reached).get(i, [])}
             sides.append(unary_union([region, *(wide[i] for i in mine)]))
             between.append(label)
+            if not mine:  # no wider disc reaches this end of the way, so the copper round it is the neck
+                necks.extend(_polygons(region.intersection(piece)))
         near_wide = unary_union([g.buffer(3 * resolution) for g in wide])
         nodes = _polygons(piece.intersection(near_wide))  # touching bits of the piece: first those a wider disc is near,
         first_narrow = len(nodes)
@@ -444,7 +446,7 @@ class _Net:
                     previous[other] = node
                     queue.append(other)
         narrow = [n for n in way if n >= first_narrow]
-        point = nodes[narrow[len(narrow) // 2]].representative_point() if narrow else None
+        point = nodes[narrow[len(narrow) // 2]].representative_point() if narrow else necks[0].representative_point() if necks else None
         spot: dict = {"x_mm": None, "y_mm": None, "layer": layer, "between": between, "on": []}
         if point is None:
             return {**spot, "note": "not located: it is on this layer between the two named items"}
@@ -657,6 +659,55 @@ def _confirmed_fills(src: Path, root: Any, table: dict[int, str], names: set[str
     return both, reasons
 
 
+def arguments_problem(nets: Any, pads: Any, resolution_mm: Any, detail: Any) -> str | None:
+    """Why the arguments that the width tools share cannot be used, or None."""
+    if not isinstance(nets, list) or not nets or not all(isinstance(n, str) and n for n in nets):
+        return "nets must be a non-empty list of net names"
+    if pads is not None and (not isinstance(pads, list) or not all(isinstance(p, str) for p in pads) or len(set(pads)) < 2):
+        return 'pads must be a list of at least two different "REF.number" strings, or omitted'
+    if isinstance(resolution_mm, bool) or not isinstance(resolution_mm, (int, float)) \
+            or not MIN_RESOLUTION_MM <= resolution_mm <= MAX_RESOLUTION_MM:
+        return f"resolution_mm must be a number in [{MIN_RESOLUTION_MM}, {MAX_RESOLUTION_MM}]"
+    if not isinstance(detail, bool):
+        return "detail must be true or false"
+    return None
+
+
+def read_board(src: Path, names: list[str]) -> tuple[Any, dict[str, _Net]]:
+    """The board's tree and every named net drawn, with the reasons that forbid a width in its ``reasons``. Raises for a
+    board that cannot be read."""
+    root = write_layer.load(src)
+    table = raw_geometry.net_table(root)
+    board = raw_geometry.board_copper_layers(root)
+    if not board:
+        raise raw_geometry.RawGeometryError("the board has no (layers ...) table, so its copper layers are unknown")
+    fills, unconfirmed = _confirmed_fills(src, root, table, set(names))
+    read = _read_nets(root, table, [name for name, _user in board], names, fills)
+    for name, why in unconfirmed.items():
+        read[name].reasons.extend(why)
+    return root, read
+
+
+def measure_pairs(read: dict[str, _Net], jobs: list[tuple[str, str, str]], resolution_mm: float) -> tuple[list[dict], list[str]]:
+    """One row per (net, pad, pad) of ``jobs``, and why single pairs were not settled. What forbids a whole net is in its
+    ``reasons``, also when it is found here."""
+    paths: list[dict] = []
+    reasons: list[str] = []
+    for name, a, b in jobs:
+        net = read[name]
+        row: dict = {"net": name, "pads": [a, b], "status": "incomplete", "width_mm": None, "per_layer": {},
+                     "single_layer": {}, "bottleneck": None, "via_transitions": []}
+        if not net.reasons:
+            try:
+                row = {"net": name, **net.path(a, b, resolution_mm)}
+            except _Unsettled as exc:
+                reasons.append(f"{name}: {a} to {b}: {exc}")
+            except Exception as exc:  # noqa: BLE001 - a geometry failure is never a width
+                net.reasons.append(f"the copper could not be measured: {exc}")
+        paths.append(row)
+    return paths, reasons
+
+
 def report_copper_width(
     pcb_path: str | Path,
     nets: list[str],
@@ -667,25 +718,11 @@ def report_copper_width(
     src = Path(pcb_path)
     if not src.is_file():
         return _error(f"file not found: {pcb_path}")
-    if not isinstance(nets, list) or not nets or not all(isinstance(n, str) and n for n in nets):
-        return _error("nets must be a non-empty list of net names")
-    if pads is not None and (not isinstance(pads, list) or not all(isinstance(p, str) for p in pads) or len(set(pads)) < 2):
-        return _error('pads must be a list of at least two different "REF.number" strings, or omitted')
-    if isinstance(resolution_mm, bool) or not isinstance(resolution_mm, (int, float)) \
-            or not MIN_RESOLUTION_MM <= resolution_mm <= MAX_RESOLUTION_MM:
-        return _error(f"resolution_mm must be a number in [{MIN_RESOLUTION_MM}, {MAX_RESOLUTION_MM}]")
-    if not isinstance(detail, bool):
-        return _error("detail must be true or false")
+    if problem := arguments_problem(nets, pads, resolution_mm, detail):
+        return _error(problem)
     names = list(dict.fromkeys(nets))
     try:
-        root = write_layer.load(src)
-        table = raw_geometry.net_table(root)
-        board = raw_geometry.board_copper_layers(root)
-        if not board:
-            return _error("the board has no (layers ...) table, so its copper layers are unknown")
-        layers = [name for name, _user in board]
-        fills, unconfirmed = _confirmed_fills(src, root, table, set(names))
-        read = _read_nets(root, table, layers, names, fills)
+        _root, read = read_board(src, names)
     except Exception as exc:  # noqa: BLE001 - the message names the file or token
         return _error(f"could not read the board: {exc}")
 
@@ -694,7 +731,6 @@ def report_copper_width(
     unnamed: list[str] = []  # nets holding none of the named pads: not asked about
     for name in names:
         net = read[name]
-        net.reasons.extend(unconfirmed.get(name, []))
         chosen = sorted(net.terminals) if pads is None else sorted(set(pads) & set(net.terminals))
         if pads is not None and not chosen and net.terminals:
             unnamed.append(name)
@@ -709,19 +745,8 @@ def report_copper_width(
     if len(jobs) > MAX_PAIRS:
         return _error(f"{len(jobs)} pad pairs, over the cap of {MAX_PAIRS}: name the pads to compare in pads")
 
-    paths: list[dict] = []
-    for name, a, b in jobs:
-        net = read[name]
-        row: dict = {"net": name, "pads": [a, b], "status": "incomplete", "width_mm": None, "per_layer": {},
-                     "single_layer": {}, "bottleneck": None, "via_transitions": []}
-        if not net.reasons:
-            try:
-                row = {"net": name, **net.path(a, b, resolution_mm)}
-            except _Unsettled as exc:
-                reasons.append(f"{name}: {a} to {b}: {exc}")
-            except Exception as exc:  # noqa: BLE001 - a geometry failure is never a width
-                net.reasons.append(f"the copper could not be measured: {exc}")
-        paths.append(row)
+    paths, unsettled = measure_pairs(read, jobs, resolution_mm)
+    reasons.extend(unsettled)
     for name in names:
         if name not in unnamed:
             reasons.extend(f"{name}: {r}" for r in dict.fromkeys(read[name].reasons))

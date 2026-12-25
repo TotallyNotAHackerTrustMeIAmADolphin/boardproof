@@ -521,6 +521,22 @@ count = 1
 path = "cross-checked"
 note = "Issue 522: raw_geometry.Arc.end, the raw (end ...) token of a contour arc (rule area or courtyard polygon), fed to arc_points; not a kicad_tools property."
 
+[[convenience_read]]
+file = "copper_width_compare.py"
+function = "_ring"
+kind = "start"
+count = 1
+path = "cross-checked"
+note = "Issue 636: raw_geometry.Arc.start, the raw (start ...) token of a contour arc (zone, rule area or board edge polygon), fed to board_window._arc_points; not a kicad_tools property."
+
+[[convenience_read]]
+file = "copper_width_compare.py"
+function = "_ring"
+kind = "end"
+count = 1
+path = "cross-checked"
+note = "Issue 636: raw_geometry.Arc.end, the raw (end ...) token of a contour arc (zone, rule area or board edge polygon), fed to board_window._arc_points; not a kicad_tools property."
+
 # --------------------------------------------------------------------------------------------
 # High-level saves: <x>.save(...), <x>.write(...) on anything but a file or buffer handle,
 # save_project, and kicad_tools' CLI writers run_set_footprint / run_fix_annotation. Decision 1:
@@ -3555,6 +3571,16 @@ note = "issue 530: a read-only or private test-local project file (.kicad_dru or
 
 [read_only_tool_writes.report_copper_width]
 reason = "Issue 537: refills a scratch copy of the project (verify_board.stored_fill_comparison, kicad-cli --save-board on the copy) to confirm the stored zone fill before measuring it; the board's own files are never written (tests/test_copper_width.py::test_the_stored_fill_is_measured_when_a_refill_confirms_it compares the source bytes)."
+reaches = [
+    "kicad_cli.py | refill_and_save | shutil.copyfile",
+    "kicad_cli.py | refill_and_save | --save-board",
+    "reduced_tables.py | _copy_settings | shutil.copytree",
+    "reduced_tables.py | prepare | write_bytes",
+    "verify_board.py | _copy_project | shutil.copytree",
+]
+
+[read_only_tool_writes.compare_copper_width]
+reason = "Issue 636: measures two boards with copper_width.read_board, which refills a scratch copy of each project (verify_board.stored_fill_comparison, kicad-cli --save-board on the copy); the boards' own files are never written (tests/test_copper_width_compare.py::test_a_new_zone_that_takes_copper_is_named compares the bytes of both)."
 reaches = [
     "kicad_cli.py | refill_and_save | shutil.copyfile",
     "kicad_cli.py | refill_and_save | --save-board",

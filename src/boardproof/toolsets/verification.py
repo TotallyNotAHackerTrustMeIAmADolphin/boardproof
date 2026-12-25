@@ -1881,6 +1881,52 @@ def build(mcp: MCPServer) -> list[str]:
 
         return copper_width.report_copper_width(pcb_path, nets, pads, resolution_mm, detail)
 
+    def compare_copper_width(
+        before_pcb_path: str,
+        after_pcb_path: str,
+        nets: list[str],
+        pads: list[str] | None = None,
+        tolerance_mm: float = 0.05,
+        resolution_mm: float = 0.005,
+        detail: bool = False,
+    ) -> dict:
+        """Read-only batch report: which paths between pads got narrower copper from one state of a board to another, where, and what stands there now.
+
+        For a change that breaks no rule and can still take copper from a power path: a moved part or test point, a new or
+        edited zone. Both boards are measured as report_copper_width does it (its limits hold here
+        too); nets and pads are its arguments: every pair of the pads of each net, or of the pads named as "REF.number",
+        at most 100 pairs. Pads are matched by that name. before_pcb_path is a copy kept from before the change, with its
+        .kicad_pro and .kicad_dru beside it, because a net with a zone needs one kicad-cli refill of a scratch copy per
+        board. Nothing is saved.
+        Per path: change, before_mm, after_mm, difference_mm. change is narrower or wider (by more than tolerance_mm),
+        lost (joined before, no drawn copper joins the pads now), joined (the reverse), unknown (one side is not measured:
+        not_measured_on; never counted as unchanged), within_tolerance, or no_path (on both boards).
+        place is the narrowest spot of the path on the board named in place_of: after, or before for a lost path (the
+        break itself is not located); on lists the net's own copper there. The way can have moved: place need not be where
+        copper was taken. near lists what lies within 2 mm of the disc that just fits there on the after board: pads, vias,
+        tracks, zones, rule areas without copper fill and board edges with net and distance_mm from the spot (of the
+        path's own net only drilled holes; copper graphics are not listed). same_before is false when the before board
+        does not have that item at that distance: look at those first. If all are true, no listed item explains the loss:
+        the net's own copper there can have shrunk, or a wider way elsewhere was lost. x_mm and y_mm are null and near is
+        empty (near_count null) when the spot is not located. The fill of other nets' zones is the stored one, not confirmed by a refill.
+        Only the narrowest place is compared: copper lost where the path is still wider is never seen. For example, a pad joined to its
+        zone by thermal spokes is often that place itself and hides a loss in the zone behind it: narrowest_at_end_pad_count
+        counts the within_tolerance paths whose narrowest place lies within 1 mm of an end pad or is not located (detail=true marks them).
+        For those name other pads of the net, with a solid connection.
+        Size: counts_by_kind counts every path; paths holds the changed and unknown ones (first 50) with 5 near items each,
+        detail=true every path and item. tolerance_mm must be at least resolution_mm. near_not_read names items that could not be read for near.
+
+        Status: measured, incomplete (at least one path or net is unknown; read incomplete_reasons), nothing_checked. A
+        narrower path is not an error by itself: not DRC, not a verdict on the board and not verify_board. Parallel copper, via
+        barrels and length are not compared; report_copper_resistance on each board shows them. Refusals: status error with
+        a reason (file not found, the same file twice, bad parameter, a pad on neither board, more than 100 pairs,
+        unreadable board).
+        """
+        from boardproof import copper_width_compare
+
+        return copper_width_compare.compare_copper_width(
+            before_pcb_path, after_pcb_path, nets, pads, tolerance_mm, resolution_mm, detail)
+
     def report_copper_resistance(
         pcb_path: str,
         paths: list[dict],
@@ -2257,6 +2303,7 @@ def build(mcp: MCPServer) -> list[str]:
         report_track_bundles,
         find_zone_fill_pieces,
         report_copper_width,
+        compare_copper_width,
         report_copper_resistance,
         find_track_detours,
         find_redundant_copper,
