@@ -13,7 +13,7 @@ the close match, and leave every file as it was.
 What the guard does not see, because it makes one call per tool: the tool's other keys, a second object parameter of
 the same tool (``slots`` beside ``keepouts``), an object nested in the first one (``pins`` of a sheet symbol, ``rect`` of
 a keepout), another kind of the same list, and several unknown keys at once (``tests/test_spec_check.py`` has those for
-the shared check). Nor an unknown argument beside the parameters, which the SDK drops (issue 645). ``ELSEWHERE``
+the shared check). An unknown argument beside the parameters is ``tests/test_unknown_arguments.py`` (issue 645). ``ELSEWHERE``
 below has single cases of these. The examples still hold these objects, so that ``FREE`` is whole and a wider run needs only another selection in ``JUDGED``.
 """
 

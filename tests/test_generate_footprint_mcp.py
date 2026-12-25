@@ -20,6 +20,7 @@ from kicad_tools.library import generators as kt_generators
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from boardproof import argument_hints
 from boardproof import write_layer as wl
 from boardproof.kicad_cli import find_kicad_cli
 from boardproof.sourcing.footprint_gen import list_package_types as inner_package_types
@@ -51,6 +52,7 @@ BREAKS = {"lf": "\n", "cr": "\r", "crlf": "\r\n"}
 @pytest.fixture
 def mcp() -> MCPServer:
     server = MCPServer("test")
+    argument_hints.install(server)  # as build_server does: it refuses unknown arguments
     sourcing_toolset.build(server)
     return server
 
@@ -103,8 +105,8 @@ async def test_the_descriptions_say_how_to_call_it(mcp: MCPServer) -> None:
     assert "list_package_types" in description
     assert "Every generator parameter goes inside params" in description
     assert "A name inside params that is unknown" in description
-    # The SDK drops a top-level argument the schema does not name; the tool refuses it
-    # (fix round 2), and the description says so.
+    # A top-level argument the schema does not name is refused (by the server, issue 645),
+    # and the description says so.
     assert "outside params" in description and "refused" in description
     assert "ignored" not in description
     listing = (await _tool(mcp, "list_package_types")).description
@@ -379,13 +381,13 @@ async def test_kicad_loads_one_generated_footprint_per_package_type(mcp: MCPServ
 async def test_a_top_level_generator_parameter_is_refused_by_name_and_nothing_is_written(
     mcp: MCPServer, tmp_path: Path, extra: str
 ) -> None:
-    """Fix round 2: the SDK's argument model ignores extras, so a caller's top-level
-    ``prefix`` used to vanish and the call returned ok."""
+    """The SDK's argument model ignores extras, so a caller's top-level ``prefix`` used to vanish
+    and the call returned ok; the server refuses it (issue 645) and says that it belongs inside params."""
     out = tmp_path / "fp.pretty" / "R.kicad_mod"
     arguments = {"package_type": "chip", "output_path": str(out), "params": {"size": "0603"}, extra: "X"}
     with pytest.raises(ToolError, match=extra) as caught:
         await mcp.call_tool("generate_footprint", arguments)
-    assert "params" in str(caught.value)
+    assert ("it belongs inside 'params'" in str(caught.value)) == (extra != "pad_with")
     assert not out.exists() and not out.parent.exists()
 
 

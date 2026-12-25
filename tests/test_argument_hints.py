@@ -2,7 +2,7 @@
 
 The MCP layer validates the arguments before the tool body runs and answers with pydantic's raw
 text. One wrapper in ``build_server`` (``argument_hints.install``) rewrites that answer; what is
-accepted does not change. The example is built from each tool's own input schema, so no list can go
+accepted does not change, except that an unknown argument is refused (``tests/test_unknown_arguments.py``). The example is built from each tool's own input schema, so no list can go
 stale; the registry-wide test builds the example's arguments and runs them through the tool's own
 validation.
 """
@@ -120,7 +120,7 @@ def test_accepted_inputs_are_unchanged():
     ok = _call(server, "toy", {"sch_path": "a", "count": 2, "ratio": 1})
     assert not ok.is_error and json.loads(_text(ok))["count"] == 2
     extra = _call(server, "toy", {"sch_path": "a", "count": 2, "ratio": 1, "bogus": 1})
-    assert not extra.is_error  # an unknown argument beside the parameters is dropped by the SDK; issue 645 changes that
+    assert extra.is_error and "unknown argument 'bogus'" in _text(extra)  # dropped by the library until issue 645
     assert json.loads(_text(_call(server, "toy", {"sch_path": "a", "count": "3", "ratio": 1})))["count"] == 3
 
 

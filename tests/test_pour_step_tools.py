@@ -169,17 +169,12 @@ async def test_the_server_forwards_no_seam_even_when_a_caller_supplies_one(
         proposal = await _call(
             client, "propose_pour_step", pcb_path=str(board), pours={"GND": "B.Cu"}
         )
-        try:
-            await _call(
-                client, "confirm_pour_step", pcb_path=str(board),
-                revision_token=proposal["revision_token"], baseline=baseline,
-                drc="evil", router="evil", fill="evil", connectivity_check=False, **CONFIRM,
-            )
-        except Exception:  # noqa: BLE001  (a schema error is also a refusal)
-            pass
+        arguments = {"pcb_path": str(board), "revision_token": proposal["revision_token"], "baseline": baseline, **CONFIRM}
+        seams = {"drc": "evil", "router": "evil", "fill": "evil", "connectivity_check": False}
+        result = await client.call_tool("confirm_pour_step", {**arguments, **seams})
 
-    for kwargs in forwarded:
-        assert set(kwargs) <= {"parity", "parity_reason", "baseline"}
+    assert result.is_error and all(f"'{name}'" in result.content[0].text for name in seams)  # refused by name (issue 645)
+    assert forwarded == []
 
 
 def test_the_source_scan_guard_has_a_real_call_to_scan_and_passes() -> None:

@@ -12,6 +12,7 @@ import pytest
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from boardproof import argument_hints
 from boardproof.sourcing import parts_index as pi
 from boardproof.sourcing import parts_index_refresh as pir
 from boardproof.toolsets import sourcing as sourcing_toolset
@@ -25,6 +26,7 @@ SKILL = " ".join((REPO / ".claude" / "skills" / "kicad-sourcing" / "SKILL.md").r
 @pytest.fixture
 def mcp() -> MCPServer:
     server = MCPServer("test")
+    argument_hints.install(server)  # as build_server does: it refuses unknown arguments
     sourcing_toolset.build(server)
     return server
 

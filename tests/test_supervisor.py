@@ -314,10 +314,14 @@ def test_without_a_change_the_lines_are_the_workers_own(connect):
     for client in (direct, supervised):
         client.line = client.answer_line(client.start("tools/list"))
         client.echo = client.answer_line(client.start("tools/call", {"name": "load_toolset", "arguments": {"name": "Gerät 電"}}))
+        client.refusal = client.answer_line(client.start("tools/call", {"name": "load_toolset", "arguments": {"name": "project", "nmae": "x"}}))
         client.proc.stdin.close()
         assert client.proc.wait(60) == 0
     assert supervised.line == direct.line
     assert supervised.echo == direct.echo
+    assert supervised.refusal == direct.refusal  # an unknown argument (issue 645)
+    refused = json.loads(direct.refusal)["result"]
+    assert refused["isError"] is True and "unknown argument 'nmae' (did you mean 'name'?)" in refused["content"][0]["text"]
     assert "Gerät 電" in json.loads(direct.echo)["result"]["content"][0]["text"]
 
 

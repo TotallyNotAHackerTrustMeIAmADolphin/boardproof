@@ -140,12 +140,13 @@ def did_you_mean(name: Any, known: Iterable[str]) -> str:
     return f" (did you mean {match!r}?)" if match is not None else ""
 
 
-def _named(given: Any, known: Iterable[str]) -> str:
-    known = set(known)
+def _named(given: Any, known: Iterable[str], noun: str = "key", inside: Mapping[str, str] | None = None) -> str:
+    known, inside = set(known), inside or {}
     extra = sorted(str(k) for k in set(given) - known) if isinstance(given, (Mapping, set, frozenset)) else []
     if not extra:
         return ""
-    return f"unknown key{'s' if len(extra) > 1 else ''} " + ", ".join(f"{k!r}{did_you_mean(k, known)}" for k in extra)
+    return f"unknown {noun}{'s' if len(extra) > 1 else ''} " + ", ".join(
+        f"{k!r}" + (f" (it belongs inside {inside[k]!r})" if k in inside else did_you_mean(k, known)) for k in extra)
 
 
 def unknown(given: Any, known: Iterable[str]) -> str:
@@ -153,6 +154,16 @@ def unknown(given: Any, known: Iterable[str]) -> str:
     known = set(known)
     named = _named(given, known)
     return f"{named}; the keys are {sorted(known)}" if named else ""
+
+
+def unknown_arguments(given: Any, known: Iterable[str], inside: Mapping[str, str]) -> str:
+    """The same for the arguments of a call (issue 645). ``inside``: a key of an object argument -> that argument, for
+    a key that was sent beside the object it belongs in."""
+    known = set(known)
+    named = _named(given, known, "argument", inside)
+    if not named:
+        return ""
+    return f"{named}; the arguments are {sorted(known)}" if known else f"{named}; the tool takes no arguments"
 
 
 def hint(given: Any, known: Iterable[str]) -> str:
