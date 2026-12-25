@@ -33,11 +33,11 @@ def shape(node: Any) -> Any:
 
 def _trimmed(footprint: Any) -> Any:
     """A footprint as the view keeps it (stated here, not imported): its head, ``at``, ``attr`` (issue 428), ``fp_text``,
-    ``pad``, ``sheetname`` and ``sheetfile`` (issue 700: the import compares them) and the ``Reference`` property."""
+    ``pad``, ``path``, ``sheetname`` and ``sheetfile`` (issues 700 and 711: the import compares them) and the ``Reference`` property."""
     name, values, kids = shape(footprint)
     keep = []
     for child, kid in zip(footprint.children, kids, strict=True):
-        if child.name is None or child.name in ("at", "attr", "fp_text", "pad", "sheetname", "sheetfile"):
+        if child.name is None or child.name in ("at", "attr", "fp_text", "pad", "path", "sheetname", "sheetfile"):
             keep.append(kid)
         elif child.name == "property" and (not child.values or child.values[0] == "Reference"):
             keep.append(kid)

@@ -111,13 +111,17 @@ FIELDS_SENTENCE = (
     "is the base footprint gets the base fields, and one with another footprint (variant_held) gets no "
     "fields and is not replaced (its pad nets and pin data are still updated)."
 )
-# Issue 700: written on every import, as KiCad's update does.
+# Issues 700 and 711: written on every import, as KiCad's update does.
 SHEETS_SENTENCE = (
-    "The confirm also sets the sheet name (the sheet path, / for the root) and sheet file of every footprint that has a symbol, "
+    "The confirm also sets the sheet name (the sheet path, / for the root), sheet file and path (the link to the symbol: the uuids "
+    "of its sheets and of the symbol) of every footprint that has a symbol, matched by reference, "
     "without an option, as KiCad's Update PCB from Schematic does: sheet_changes_count says how many values differ on footprints "
     "already on the board (above 0: the board is not up to date), sheet_changes gives each field, old value (board) and new value "
-    "(schematic) with the count of footprints (the first 20 rows; detail=true gives every row and the references), and "
-    "sheet_values_cleared always names reference, field and old value where the netlist has none, which the confirm removes."
+    "(schematic) with the count of footprints (the first 20 rows, all path values in one row with their count only; detail=true "
+    "gives every row and the references), "
+    "sheet_values_cleared always names reference, field and old value where the netlist has none, which the confirm removes, and "
+    "sheet_values_kept the values that differ on a further footprint of the same reference, which KiCad does not update and the "
+    "confirm does not write."
 )
 STALE_NETS_SENTENCE = (
     "Orphaned nets (declared on the board, used by no pad, track, arc, via or zone, and absent from "
@@ -127,8 +131,8 @@ STALE_NETS_SENTENCE = (
 )
 SWAP_SENTENCE = (
     "replace_footprints=true (default false: mismatches are only listed) swaps each footprint_mismatches entry for the "
-    "schematic's library footprint, listed in footprints_replaced: same raw position, orientation, side, reference, uuid, "
-    "path and fields; pads, fp_ graphics and texts, attributes, settings and 3D models from the library; pad nets from "
+    "schematic's library footprint, listed in footprints_replaced: same raw position, orientation, side, reference, uuid "
+    "and fields (the path follows the netlist, as on every footprint); pads, fp_ graphics and texts, attributes, settings and 3D models from the library; pad nets from "
     "the kicad-cli netlist. copper_under_new_pads lists every top-level track, arc and via on another net than the new pad it touches or may touch, "
     "with both nets. touches true: KiCad would give the copper the pad's net or report a short, so the confirm refuses the swap "
     "unless that copper is moved first or remove_conflicting_copper=true removes it. touches null: the distance to the pad is not measured; "
@@ -241,6 +245,18 @@ def _call_with_timeout(fn: Callable[[], Any]) -> Any:
     return box["value"]
 
 
+def _variant_footprints(comp: Any) -> list[str]:
+    """The Footprint field of each design variant of a netlist component that has one, by the variant's name without case, the
+    order in which KiCad goes through them."""
+    def name(node: Any) -> str:
+        return next((str(n.values[0]) for n in node.find_children("name") if n.values), "")
+
+    variants = [v for vs in comp.find_children("variants") for v in vs.find_children("variant")]
+    fields = [f for v in sorted(variants, key=lambda v: name(v).lower())
+              for block in v.find_children("fields") for f in block.find_children("field") if name(f) == "Footprint"]
+    return [str(a.value) for f in fields for a in f.children if a.is_atom and str(a.value)]
+
+
 def _netlist_components(tree: Any) -> list[dict]:
     """Raw component records of an exported kicadsexpr netlist (symbol uuid, sheet path, sheet properties)."""
     comps = tree.find("components")
@@ -279,6 +295,7 @@ def _netlist_components(tree: Any) -> list[dict]:
                 "sheet_tstamps": first(sheetpath, "tstamps") if sheetpath is not None else "",
                 "sheetname": props.get("Sheetname", ""),
                 "sheetfile": props.get("Sheetfile", ""),
+                "footprints": [first(comp, "footprint"), *_variant_footprints(comp)],
                 **{flag: flag in flags for flag in _SYNCED_FLAGS},
                 "fields": fields,
                 # KiCad 10 overlays a variant's fields (firstAssociatedVariant); not modelled here
@@ -1324,9 +1341,6 @@ def _plan_board(
             "dnp": bool(m and m["dnp"]),
         }
         if m and m["tstamps"]:
-            # KiCad matches PCB footprints to symbols by this path: sheet-path uuids + symbol uuid.
-            sheet = m["sheet_tstamps"] or "/"
-            spec["path"] = (sheet if sheet.endswith("/") else sheet + "/") + m["tstamps"]
             spec.update(_sheet_link(m))
         footprints.append(spec)
         if f not in library_flags:
@@ -1373,9 +1387,9 @@ def _plan_board(
             "variants": m.get("variants", False), "value": components[r].value if r in components else None}
         for r, m in meta.items()
     }
-    sheet_links = {r: _sheet_link(m) for r, m in meta.items()}  # kicad-cli lists no symbol that is excluded from the board
+    sheet_links = {r: {**_sheet_link(m), "footprints": m["footprints"]} for r, m in meta.items()}  # kicad-cli lists no symbol that is excluded from the board
     legacy = _sheet_as_property(root)  # rare: the view drops the properties, so such a board is read whole
-    sheet_changes = _sheet_changes(write_layer.load(pcb_path) if legacy else root, sheet_links)
+    sheet_changes, sheet_kept = _sheet_changes(write_layer.load(pcb_path) if legacy else root, sheet_links)
     fab_text = _fab_text_defaults(pcb_path)
     net_map, leaving = _net_map(pcb_path, pads, pin_net, present, renetted)
     removable, blocked_stale = _stale_net_evidence(pcb_path, stale, leaving) if stale else ({}, {})
@@ -1431,6 +1445,7 @@ def _plan_board(
         "symbol_fields": symbol_fields,
         "sheet_links": sheet_links,
         "sheet_changes": sheet_changes,
+        "sheet_kept": sheet_kept,
         "fab_text": fab_text,
         "unreferenced_sheets": list(tree.unreferenced),  # from the walk of this call, not a second one
     }
@@ -1756,19 +1771,25 @@ def _swap_listing(plan: dict) -> dict:
 def _change_listing(plan: dict, detail: bool) -> dict:
     """What the import changes on footprints besides pads and nets (issue 493): the flags always in full, the
     fields (only with ``update_fields``) cut to the first 20 without ``detail``; the sheet names and files (issue 700)
-    one row per old and new value with its count, the references with ``detail``; a value the netlist lacks, which the
-    confirm clears, always with its reference."""
+    one row per old and new value with its count, the references with ``detail``; the paths (issue 711), which are all
+    different, in one first row with their count, one row each with ``detail``; a value the netlist lacks, which the
+    confirm clears, and a value that differs and is not written always with their reference."""
     changes = plan.get("sheet_changes", [])
     groups: dict[tuple, list[str]] = {}
     for c in changes:
         groups.setdefault((c["field"], c["board"], c["schematic"]), []).append(c["reference"])
     rows = [{"field": f, "board": b, "schematic": s, "count": len(refs), **({"references": refs} if detail else {})}
-            for (f, b, s), refs in groups.items()]
+            for (f, b, s), refs in groups.items() if detail or f != "path"]
+    paths = sum(c["field"] == "path" for c in changes)
+    if paths and not detail:
+        rows.insert(0, {"field": "path", "count": paths})
     out: dict[str, Any] = output_detail.listing("sheet_changes", rows, detail)
     out["sheet_changes_count"] = len(changes)  # the values, not the rows
     cleared = [c for c in changes if c["schematic"] is None]
     if cleared:
         out.update(output_detail.listing("sheet_values_cleared", cleared, True))
+    if plan.get("sheet_kept"):
+        out.update(output_detail.listing("sheet_values_kept", plan["sheet_kept"], True))
     if "flag_differences" in plan:
         out.update(output_detail.listing("flag_differences", plan["flag_differences"], True))
     if "field_changes" in plan:
@@ -1922,15 +1943,52 @@ def _set_quoted_child(fp: Any, name: str, value: str) -> None:
     fp.append(SExp.list(name, SExp.quoted_atom(value)))
 
 
-_SHEET_KEYS = ("sheetname", "sheetfile")
+_SHEET_KEYS = ("sheetname", "sheetfile", "path")
 _SHEET_PROPERTIES = {"Sheetname": "sheetname", "Sheet name": "sheetname", "Sheetfile": "sheetfile", "Sheet file": "sheetfile"}
 
 
 def _sheet_link(record: dict) -> dict[str, str]:
-    """The sheet name and file KiCad 10.0.9 gives the footprint of a netlist component (board_netlist_updater.cpp:659-711,
-    ``updateFootprintParameters``): the name is the sheet's path in the netlist (``(sheetpath (names "/power/"))``, ``/`` for
-    the root) and the Sheetname property only when that is empty; the file is the Sheetfile property."""
-    return {"sheetname": record["sheet_names"] or record["sheetname"], "sheetfile": record["sheetfile"]}
+    """The sheet name, sheet file and path KiCad 10.0.9 gives the footprint of a netlist component (board_netlist_updater.cpp:
+    481-507 and 659-711, ``updateFootprintParameters``): the name is the sheet's path in the netlist (``(sheetpath (names
+    "/power/"))``, ``/`` for the root) and the Sheetname property only when that is empty; the file is the Sheetfile property;
+    the path is the uuids of the sheets and the first symbol uuid of the component, whichever unit that is."""
+    ids = [i for i in f"{record['sheet_tstamps']}/{record['tstamps']}".split("/") if i]
+    return {"sheetname": record["sheet_names"] or record["sheetname"], "sheetfile": record["sheetfile"],
+            "path": "".join(f"/{i}" for i in ids)}
+
+
+def _same_value(key: str, have: str, want: str) -> bool:
+    """Whether KiCad reads both as the same value: a path is a list of ids there, not a text (``sheet_tree.path_key``)."""
+    return have == want or (key == "path" and path_key(have) is not None and path_key(have) == path_key(want))
+
+
+def _is_footprint(have: str, wanted: str) -> bool:
+    """KiCad's ``fpidsEquivalent``: a wanted id without a library name is compared by the footprint's name only."""
+    return have == wanted or (":" not in wanted and have.rpartition(":")[2] == wanted)
+
+
+def _linked(root: Any, links: dict[str, dict]) -> list[tuple[Any, str, bool]]:
+    """``(footprint, reference, chosen)`` of every footprint whose reference has a symbol, in file order. ``chosen`` is KiCad's
+    choice (``UpdateNetlist``, matching by reference): of several footprints with one reference it updates the first with the
+    component's footprint, or else the first that no variant names, and for each further footprint id of its variants the first
+    with it that is not taken yet, no other. The reference is compared with case, as in the whole import; KiCad ignores case."""
+    rows = [(fp, _reference_of(fp)) for fp in root.children if fp.name == "footprint"]
+    held: dict[str, list[Any]] = {}
+    for fp, ref in rows:
+        if ref in links:
+            held.setdefault(ref, []).append(fp)
+    chosen: set[int] = set()
+    for ref, fps in held.items():
+        base, *variants = links[ref].get("footprints") or [""]
+        names = {id(fp): str(fp.values[0]) if fp.values else "" for fp in fps}
+        found = [fp for fp in fps if _is_footprint(names[id(fp)], base)] or [
+            fp for fp in fps if not any(_is_footprint(names[id(fp)], v) for v in variants)]
+        chosen |= {id(fp) for fp in (found if base else fps)[:1]}
+        for variant in dict.fromkeys(variants):
+            if _is_footprint(variant, base) or _is_footprint(base, variant):
+                continue  # the component's own footprint in another form
+            chosen |= {id(fp) for fp in [f for f in fps if id(f) not in chosen and _is_footprint(names[id(f)], variant)][:1]}
+    return [(fp, ref, id(fp) in chosen) for fp, ref in rows if ref in links]
 
 
 def _sheet_as_property(root: Any) -> bool:
@@ -1941,7 +1999,7 @@ def _sheet_as_property(root: Any) -> bool:
 
 
 def _sheet_values(fp: Any, legacy: bool) -> dict[str, str]:
-    """The sheet name and file KiCad reads from a footprint: its direct children only (a rule area in it has a
+    """The sheet name, sheet file and path KiCad reads from a footprint: its direct children only (a rule area in it has a
     ``(sheetname)`` of its own), the last one of a kind; '' when it has none."""
     out = dict.fromkeys(_SHEET_KEYS, "")
     for c in fp.children:
@@ -1954,34 +2012,36 @@ def _sheet_values(fp: Any, legacy: bool) -> dict[str, str]:
     return out
 
 
-def _sheet_changes(root: Any, links: dict[str, dict[str, str]]) -> list[dict]:
-    """Every sheet name and file on the board that differs from the netlist's. null: absent on the board, or absent in the
+def _sheet_changes(root: Any, links: dict[str, dict]) -> tuple[list[dict], list[dict]]:
+    """Every sheet name, sheet file and path on the board that differs from the netlist's, as ``(to write, kept)``: kept are
+    those on a further footprint of the same reference, see ``_linked``. null: absent on the board, or absent in the
     netlist, where the confirm removes it from the footprint, as KiCad does. A footprint without a symbol has no row."""
     legacy = _sheet_as_property(root)
-    rows = []
-    for fp in root.children:
-        ref = _reference_of(fp) if fp.name == "footprint" else None
-        if ref in links:
-            have = _sheet_values(fp, legacy)
-            rows += [{"reference": ref, "field": k, "board": have[k] or None, "schematic": links[ref][k] or None}
-                     for k in _SHEET_KEYS if have[k] != links[ref][k]]
-    return sorted(rows, key=lambda r: (_natural_key(r["reference"]), _SHEET_KEYS.index(r["field"])))
+    rows: tuple[list[dict], list[dict]] = ([], [])
+    for fp, ref, chosen in _linked(root, links):
+        have = _sheet_values(fp, legacy)
+        rows[not chosen].extend({"reference": ref, "field": k, "board": have[k] or None, "schematic": links[ref][k] or None}
+                                for k in _SHEET_KEYS if not _same_value(k, have[k], links[ref][k]))
+    for part in rows:
+        part.sort(key=lambda r: (_natural_key(r["reference"]), _SHEET_KEYS.index(r["field"])))
+    return rows
 
 
-def _sync_sheets(root: Any, links: dict[str, dict[str, str]]) -> None:
-    """Write the sheet name and file of every footprint that has a symbol. KiCad does so on each update, without an option
-    and for parts with design variants too."""
+def _sync_sheets(root: Any, links: dict[str, dict]) -> None:
+    """Write the sheet name, sheet file and path of every footprint that has a symbol. KiCad does so on each update, without
+    an option and for parts with design variants too."""
     from kicad_tools.sexp import SExp
 
-    legacy = _sheet_as_property(root)
-    for fp in root.children:
-        ref = _reference_of(fp) if fp.name == "footprint" else None
-        if ref not in links:
+    old_board = _sheet_as_property(root)
+    for fp, ref, chosen in _linked(root, links):
+        if not chosen:
             continue
-        have = _sheet_values(fp, legacy)
-        for key, value in links[ref].items():
-            if have[key] == value:
+        have = _sheet_values(fp, old_board)
+        for key in _SHEET_KEYS:
+            value = links[ref][key]
+            if _same_value(key, have[key], value):
                 continue
+            legacy = old_board and key != "path"  # no property ever held the path
             old = [c for c in fp.children if not c.is_atom and c.name == key]
             if len(old) == 1 and old[0].values and value and not legacy:
                 write_layer.set_string(old[0], 0, value)
@@ -1993,7 +2053,7 @@ def _sync_sheets(root: Any, links: dict[str, dict[str, str]]) -> None:
 
 
 def _sheet_snapshot(root: Any) -> list[tuple[str, dict[str, str], list[str]]]:
-    """``(reference, sheet name and file, every (placement ...) of its rule areas)`` per footprint, in file order."""
+    """``(reference, sheet name, file and path, every (placement ...) of its rule areas)`` per footprint, in file order."""
     legacy = _sheet_as_property(root)
     return [
         (_reference_of(fp), _sheet_values(fp, legacy),
@@ -2004,17 +2064,20 @@ def _sheet_snapshot(root: Any) -> list[tuple[str, dict[str, str], list[str]]]:
 
 
 def _sheets_problem(fresh: Any, plan: dict, before: list) -> tuple[str, str, Any, Any] | None:
-    """The first footprint whose raw sheet name or file is not the netlist's (without a symbol: not the one it had), or
-    whose rule areas changed. ``before`` is the snapshot after a swap, which may bring other rule areas."""
+    """The first footprint whose raw sheet name, sheet file or path is not the netlist's (without a symbol, or not chosen by
+    ``_linked``: not the one it had), or whose rule areas changed. ``before`` is the snapshot after a swap, which may bring
+    other rule areas."""
     links = plan["sheet_links"]
-    after = _sheet_snapshot(fresh)
-    for i, (ref, got, areas) in enumerate(after):
+    chosen = {id(fp) for fp, _ref, yes in _linked(fresh, links) if yes}
+    footprints = [fp for fp in fresh.children if fp.name == "footprint"]
+    for i, (fp, (ref, got, areas)) in enumerate(zip(footprints, _sheet_snapshot(fresh), strict=True)):
         was = before[i] if i < len(before) else None  # the new footprints follow the ones already there
         if was is not None and was[0] != ref:
             return f"footprint {i + 1} is {ref!r}, it was {was[0]!r}", f"footprint:{was[0]}", was[0], ref
-        want = links.get(ref, was[1] if was is not None else got)
+        linked = id(fp) in chosen
+        want = links[ref] if linked else was[1] if was is not None else got
         for key in _SHEET_KEYS:
-            if got[key] != want[key]:
+            if not (_same_value(key, got[key], want[key]) if linked else got[key] == want[key]):
                 return (
                     f"{ref}: raw ({key} ...) is {got[key]!r}, expected {want[key]!r}",
                     f"footprint:{ref} ({key} ...)", want[key], got[key],
@@ -2877,7 +2940,8 @@ def _dangling_net_reference(fresh: Any) -> str | None:
 # as behaviour: position, orientation, side, locked state, the footprint uuid, path, sheetname, sheetfile,
 # component class and the fields; the matched pads keep their uuid. Everything else (pads, graphics, zones,
 # attributes but the per-instance flags, 3D models, clearance settings, descr, tags) comes from the library.
-# Pad nets then come from the netlist (assign_nets_from_netlist), never copied by pad number.
+# Pad nets then come from the netlist (assign_nets_from_netlist), never copied by pad number; path, sheetname and sheetfile
+# of a part with a symbol are then set from the netlist too (_sync_sheets).
 _SWAP_KEEP = ("layer", "uuid", "at", "locked", "placed", "path", "sheetname", "sheetfile", "component_classes", "property", "units")
 _SWAP_LIB_SKIP = ("version", "generator", "generator_version", "layer", "uuid", "at", "locked", "placed", "property", "tedit", "group")
 
@@ -2988,7 +3052,7 @@ def _swap_all(pcb: Path, swaps: list[dict], gone: set[str] | None = None) -> dic
 
 
 def _swap_problem(fresh: Any, kept: dict, gone: set[str] | None = None) -> tuple[str, str, Any, Any] | None:
-    """Each swapped footprint, read raw: its kept tokens (at, layer, uuid, path, locked; the sheet ones only without a symbol, see ``_sheets_problem``) unchanged
+    """Each swapped footprint, read raw: its kept tokens (at, layer, uuid, locked; the sheet ones and the path only without a symbol, see ``_sheets_problem``) unchanged
     and the library's pad numbers; no copper planned for removal is left (issue 431)."""
     left = sorted(raw_geometry.direct_uuid(n) for n in fresh.children
                   if not n.is_atom and n.name in _COPPER_ITEMS and raw_geometry.direct_uuid(n) in (gone or set()))
@@ -3136,7 +3200,7 @@ def confirm_schematic_import(
         "verified": (
             "reloaded from disk: footprint set, raw positions, every pad net, pinfunction and pintype equal the "
             "kicad-cli netlist; the synced footprints' Value, field values, dnp, exclude_from_bom and (where the sheets state it) exclude_from_pos_files equal the netlist, "
-            "their other properties changed only in value; the sheet name and file of every footprint with a symbol equal the netlist, "
+            "their other properties changed only in value; the sheet name, sheet file and path of every footprint with a symbol equal the netlist (but those in sheet_values_kept), "
             "the others and the rule areas are unchanged; kicad-cli DRC before and after: no new error, no new unconnected item"
         ),
         "note": (

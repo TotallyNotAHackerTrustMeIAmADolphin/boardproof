@@ -1,7 +1,7 @@
 """GitHub issue 348: the opt-in footprint swap of the schematic import (``replace_footprints``).
 
 A symbol whose Footprint field names another library id than the board has gets the new library
-footprint at the old raw (at ...) and side; reference, uuid, path and fields stay; pad nets come
+footprint at the old raw (at ...) and side; reference, uuid and fields stay; pad nets come
 from the kicad-cli netlist. Built on the rung-1 project (R1 is an R_0603 on the board)."""
 
 from __future__ import annotations
@@ -247,7 +247,7 @@ def test_a_drc_report_without_schematic_parity_refuses_the_swap(rev: Path, tmp_p
 
 
 # the keys main's plan hash had before issue 348 (c06a972): without the opt-in nothing may be added
-# sheet_links (issue 700): the sheet name and file are written on every import, without an option
+# sheet_links (issues 700 and 711): the sheet name, file and path are written on every import, without an option
 MAIN_HASH_KEYS = {"sheet_links", "netlist", "footprints", "unresolved", "stale_nets", "net_map", "symbol_fields", "fab_text",
                   "project_libs", "global_libs"}
 
