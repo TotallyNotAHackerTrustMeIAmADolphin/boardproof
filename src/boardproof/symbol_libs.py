@@ -264,6 +264,21 @@ def require_whole_copy(entry: Any, lib_id: str) -> None:
             f"Repair the copy first: refresh_lib_symbols with lib_ids [{lib_id!r}] and allow_connectivity_change true, because its parts gain their pins", lib_id=lib_id)
 
 
+def _library_version(file: Path) -> int | None:
+    """The file version of a symbol library from its first words, where KiCad writes it (a large library takes seconds to parse); None
+    where it does not stand there: ``symbol_version.reads_otherwise`` then takes the library for the oldest, and the copy is proven."""
+    with file.open(encoding="utf-8") as text:
+        found = re.match(r"\s*\(kicad_symbol_lib\s*\(version\s+(\d+)\s*\)", text.read(400))
+    return int(found[1]) if found else None
+
+
+def needs_proof(node: Any, file: Path | None, version: int | None) -> bool:
+    """Whether the library symbol ``node`` from ``file`` may read otherwise in a sheet of file ``version`` (``symbol_version.reads_otherwise``)."""
+    from boardproof import symbol_version
+
+    return symbol_version.reads_otherwise(node, _library_version(file) if file is not None else None, version)
+
+
 def load_sheet_model(path: Path) -> Any:
     """kicad_tools' ``Schematic`` of a sheet, whose symbol cache holds only what the sheet embeds. For a placed symbol that uses a
     copy of another name (``lib_name``) kicad_tools caches what it finds for the ``lib_id`` in the installed libraries, or an
@@ -279,7 +294,8 @@ def load_sheet_model(path: Path) -> Any:
 def seed_symbol_defs(sch: Any, sheet: Path, resolution: SymbolLibResolution, lib_ids: Iterable[str], left_out: dict[str, list[str]] | None = None) -> dict[str, Any]:
     """Load each library symbol the sheet lacks into ``sch``'s symbol cache, so add_symbol uses it: a project-table symbol from
     its file, and a symbol that extends another as the copy proven for this sheet (``lib_refresh.embeddable``). A symbol with
-    tokens the sheet's file version does not know is changed or refused (``symbol_version.fit``). The proven and the changed copies
+    tokens the sheet's file version does not know is changed or refused (``symbol_version.fit``); one that KiCad may read
+    otherwise in the sheet than in its older library is the copy proven for this sheet too (``needs_proof``). The proven and the changed copies
     are returned by ``lib_id``, for ``check_embedded``. Raises kicad_tools' own symbol errors (library file named) for a missing
     symbol and refuses a symbol whose copy is not proven. ``left_out`` receives the private fields a changed copy lacks, by ``lib_id``."""
     from kicad_tools.schematic.models.symbol import SymbolDef
@@ -315,6 +331,10 @@ def seed_symbol_defs(sch: Any, sheet: Path, resolution: SymbolLibResolution, lib
         nodes = embeddable_nodes(definition)
         if len(nodes) != 1:
             raise SheetAuthoringError("library_symbol_unproven", f"{lib_id} gives {len(nodes)} symbols to embed, not one; nothing was written", lib_id=lib_id)
+        file = path or next((d / f"{nick}.kicad_sym" for d in kicad_symbol_dirs() if (d / f"{nick}.kicad_sym").is_file()), None)
+        if needs_proof(nodes[0], file, version):
+            derived.append(lib_id)
+            continue
         node = symbol_version.fit(nodes[0], version, lib_id)
         if node is not nodes[0]:
             fitted[lib_id] = node

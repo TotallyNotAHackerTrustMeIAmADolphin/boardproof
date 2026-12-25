@@ -507,7 +507,7 @@ def test_both_tools_are_registered_mutating_and_the_text_an_llm_reads_is_pinned(
         assert write_layer.LOCK_SENTENCE in text
         assert "ok: false" in text and "nothing written" in text
     create = " ".join(tools["create_sheets"].description.split())
-    for phrase in ("version 20260306", "awaiting_reference", "sheet_tree_incomplete", "sheet_exists", "sheet_outside_project",
+    for phrase in ("of the root sheet's file version", "awaiting_reference", "sheet_tree_incomplete", "sheet_exists", "sheet_outside_project",
                    "unreferenced until add_sheet_symbols"):
         assert phrase in create, phrase
     insert = " ".join(tools["add_sheet_symbols"].description.split())

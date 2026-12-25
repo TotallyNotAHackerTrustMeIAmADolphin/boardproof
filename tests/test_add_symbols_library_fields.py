@@ -426,8 +426,11 @@ def _sheet_version(sch: Path) -> int:
 
 def _assert_tilde_assumption(sheet: Path) -> None:
     """A lone "~" in a file older than 20250318 is read as empty (KiCad 10 source research). The tests that expect the netlist to show a
-    library "~" as empty rely on both the library file (20231120) and the sheet project_create writes (also 20231120, read from its
-    header) being older than that."""
+    library "~" as empty rely on both the library file (20231120) and the sheet being older than that; project_create writes a newer one
+    (issue 679), so the sheet gets the older version here."""
+    root = write_layer.load(sheet)
+    write_layer.set_number(root.find_children("version")[0], 0, 20231120)
+    write_layer.save(root, sheet)
     assert int(parse_string(_LIB).find_children("version")[0].get_float(0)) < 20250318
     assert _sheet_version(sheet) < 20250318
 

@@ -66,6 +66,12 @@ def _version(sch: Path, version: int) -> None:
     write_layer.save(root, sch)
 
 
+def _older(sch: Path, version: int) -> None:
+    """The sheet as one of an older ``version`` (project_create writes the newest, issue 679), its Device:R as that version reads it."""
+    _version(sch, version)
+    assert _refresh(sch, lib_ids=["Device:R"])["ok"] is True
+
+
 def _variant(sch: Path, symbol: str, ref: str = "U1", name: str = "Part_1") -> None:
     """``ref`` uses the copy ``name`` of its lib_id through ``lib_name``, as KiCad writes it."""
     root = _root(sch)
@@ -120,7 +126,7 @@ def test_hidden_pin_numbers_and_names_are_a_change_and_the_sheet_follows(sheet, 
 
 
 def test_the_two_spellings_of_the_same_visibility_are_no_change(sheet):
-    _version(sheet, 20250114)
+    _older(sheet, 20250114)
     _embed(sheet, SHOWN.replace("(pin_names (offset 0))", "(pin_numbers (hide yes)) (pin_names (offset 0) (hide yes))"))
     _set_library(_project(sheet), SHOWN.replace("(pin_names (offset 0))", "(pin_numbers hide) (pin_names (offset 0) hide)"), OTHER, DUAL)
     before = _bytes(sheet)
@@ -269,7 +275,7 @@ def test_a_demo_whose_library_leaves_the_second_body_style_to_kicad_is_left_alon
 
 
 def test_a_symbol_with_two_body_styles_is_refreshed_with_the_token_the_newer_sheet_needs(sheet):
-    """The library (20241209) has no body_styles token, the sheet is of the newest version: KiCad's form carries it."""
+    """The library (20241209) has no body_styles token, the sheet is of the newest version: the copy gets it."""
     def two_styles(length: str) -> str:
         one = SHOWN.replace("(length 1.27)", f"(length {length})")
         body = one[one.index('(symbol "Part_1_1"'):-1]
@@ -280,7 +286,7 @@ def test_a_symbol_with_two_body_styles_is_refreshed_with_the_token_the_newer_she
     assert _refresh(sheet, lib_ids=["parts:Part"])["written"] is True
     _set_versioned_library(sheet, 20241209, two_styles("0.9"), OTHER, DUAL)
     out = _refresh(sheet, lib_ids=["parts:Part"])
-    assert out["ok"] is True and out["written"] is True and out["refreshed"][0]["form"] == "kicad", out
+    assert out["ok"] is True and out["written"] is True and out["refreshed"][0]["form"] == "library", out
     assert out["refreshed"][0]["differs"] == [f"pin {n} (unit 1 style {k})" for n in "12" for k in "12"]
     assert _text(_kids(_embedded(sheet, "parts:Part"), "body_styles")[0]) == "(body_styles demorgan)"
     assert _refresh(sheet, lib_ids=["parts:Part"])["unchanged"] == ["parts:Part"]
@@ -300,6 +306,7 @@ def test_an_old_librarys_overbar_is_not_equal_to_the_same_text_in_a_newer_sheet(
 
 def test_a_symbol_the_sheets_version_cannot_hold_is_undecided_and_the_others_are_refreshed(sheet):
     """A pin named "~" in a new library: the older sheet reads any spelling of it as no name."""
+    _older(sheet, 20231120)
     named = _part(_pin("1", "~", 0, 3.81, 270), P2).replace(HEAD, "(pin_names (offset 0))")
     _set_versioned_library(sheet, 20251024, named, OTHER.replace("(length 1.27)", "(length 0.9)"), DUAL)
     part = _text(_embedded(sheet, "parts:Part"))
@@ -655,6 +662,7 @@ def test_replace_symbols_still_refuses_a_symbol_that_uses_the_plain_copy_and_nam
 def test_the_tool_texts_name_what_is_compared_and_the_new_results():
     tools = _tools()
     doc = " ".join(tools["refresh_lib_symbols"].__doc__.split())
-    for phrase in ("visibility of pin numbers and names", "undecided", "not_drawn_differences", "embedded_as", "differs", "lib_name", "shared_library_symbol", "alternates_lost"):
+    for phrase in ("visibility of pin numbers and names", "undecided", "not_drawn_differences", "embedded_as", "differs", "lib_name", "shared_library_symbol", "alternates_lost",
+                   "form: library, with body styles and empty texts written out"):
         assert phrase in doc, phrase
     assert "same_lib_id" in tools["replace_symbols"].__doc__

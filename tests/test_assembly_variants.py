@@ -289,22 +289,63 @@ def test_a_reset_to_the_base_values_keeps_a_node_that_still_holds_in_bom(root):
     assert node is not None and [c.name for c in node.children if not c.is_atom] == ["name", "in_bom"]
 
 
-def test_in_bom_on_this_file_version_as_kicad_cli_reads_it(root, tmp_path):
-    """F3: the parser flips in_bom only from file version 20260306; record what kicad-cli 10 does on the fixture's version."""
-    version = W.load(root).find_children("version")[0].get_string(0)
+@pytest.mark.parametrize(("version", "listed"), [(20231120, True), (20260306, False)])
+def test_in_bom_no_of_a_variant_as_kicad_cli_reads_it_in_each_file_version(root, tmp_path, version, listed):
+    """F3, measured: below 20260306 the parser reads a variant's (in_bom no) as "excluded from BOM: no" (sch_io_kicad_sexpr_parser.cpp,
+    T_in_bom), the inverse of the token name. The tool keeps the child as written, does not change the version, and proves its edit in both."""
+    tree = W.load(root)
+    W.set_number(tree.find_children("version")[0], 0, version)
+    W.save(tree, root)
     assert _confirm(root, SPEC)["ok"] is True
     _add_in_bom_no(root)
-    assert _confirm(root, [{"name": "FabA", "symbols": [{"reference": "R1", "fields": {"LCSC": "C5555"}}]}])["ok"] is True
+    done = _confirm(root, [{"name": "FabA", "symbols": [{"reference": "R1", "fields": {"LCSC": "C5555"}}]}])
+    assert done["ok"] is True, done
     assert _variant_node(root, "R1", "FabA").find_children("in_bom")
-    in_bom_list = "R1" in _bom(root, tmp_path, "FabA")
-    print(f"file version {version}: R1 with (in_bom no) in FabA is {'listed' if in_bom_list else 'left out'} by kicad-cli's BOM")
-    assert in_bom_list is IN_BOM_NO_LISTED
+    assert W.load(root).find_children("version")[0].get_int(0) == version
+    assert ("R1" in _bom(root, tmp_path, "FabA")) is listed
 
 
-# Observed with kicad-cli 10.0.7 on the fixture (file version 20231120): R1 is LISTED. Below 20260306 the parser
-# reads (in_bom no) as "excluded from BOM: no" (sch_io_kicad_sexpr_parser.cpp, T_in_bom), the inverse of the token name.
-# The tool keeps the child as written and does not bump the version.
-IN_BOM_NO_LISTED = True
+def test_a_part_kept_out_of_the_bom_is_read_back_from_the_netlist(root):
+    assert rename_fixture.tools()["set_symbol_flags"](str(root), [{"reference": "R1", "in_bom": False}])["ok"] is True
+    done = _confirm(root, SPEC)
+    assert done["ok"] is True, done
+
+    def mismatches(**asked):
+        return av._read_back_bom(root, [{"name": "FabA", "symbols": [{"reference": "R1", "fields": {}, **asked}]}])
+
+    assert mismatches(fields={"LCSC": "C2222", "Value": "22k", "Description": "Resistor"}, dnp=False) == []
+    assert mismatches(fields={"LCSC": "C1000"}) == [{"variant": "FabA", "reference": "R1", "field": "LCSC", "expected": "C1000", "read": "C2222"}]
+    assert [m["dnp_expected"] for m in mismatches(dnp=True)] == [True]
+    assert av._read_back_bom(root, [{"name": "FabA", "symbols": [{"reference": "R99", "fields": {}}]}])[0]["problem"] == "not in the kicad-cli BOM"
+
+
+def test_a_field_named_like_a_flag_is_not_the_flag(root):
+    """KiCad's netlist writes both as a property of the part; only the flag has no value."""
+    t = rename_fixture.tools()
+    assert t["set_properties"](str(root), [{"reference": "R1", "set": {"dnp": ""}}])["status"] == "ok"
+    assert t["set_symbol_flags"](str(root), [{"reference": "R1", "in_bom": False}])["ok"] is True
+    edit = {"reference": "R1", "dnp": False, "fields": {"LCSC": "C2222"}}
+    done = _confirm(root, [{"name": "FabA", "symbols": [edit]}])
+    assert done["ok"] is True, done
+    wrong = av._read_back_bom(root, [{"name": "FabA", "symbols": [{**edit, "dnp": True}]}])
+    assert [m["dnp_expected"] for m in wrong] == [True]
+
+
+def test_what_the_netlist_says_of_parts_out_of_the_bom(tmp_path, monkeypatch):
+    out = '(property (name "exclude_from_bom"))'
+    comps = {
+        "R1": out,  # the variant changes nothing
+        "R2": out + '(property (name "dnp")) (variants (variant (name "V") (property (name "dnp") (value "0"))))',
+        "R3": '(property (name "exclude_from_bom") (value "")) (property (name "dnp"))',  # a field of that name, so in the BOM
+        "R4": '(variants (variant (name "V") (property (name "exclude_from_bom") (value "1")) (fields (field (name "Value") "2k"))))',
+        "R5": out + '(variants (variant (name "V") (property (name "exclude_from_bom") (value "0"))))',
+    }
+    parts = "".join(f'(comp (ref "{ref}") (value "1k") {text})' for ref, text in [*comps.items(), ("R6", out), ("R6", out)])
+    netlist = W.parse_string(f'(export (variants (variant (name "V"))) (components {parts}))')
+    monkeypatch.setattr(av.kicad_cli, "export_netlist", lambda *_a: None)
+    monkeypatch.setattr(av.write_layer, "load", lambda _path: netlist)
+    assert av._left_out_of_bom(tmp_path / "p", tmp_path) == {
+        ("V", "R1"): {"Value": "1k", "DNP": ""}, ("V", "R2"): {"Value": "1k", "DNP": ""}, ("V", "R4"): {"Value": "2k", "DNP": ""}}
 
 
 def test_a_sub_sheet_edit_after_the_proposal_is_drift(root):

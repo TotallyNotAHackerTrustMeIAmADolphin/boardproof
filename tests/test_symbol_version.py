@@ -118,7 +118,11 @@ def test_refresh_excuses_only_the_mismatch_of_parts_without_private_fields_and_o
 
 @pytest.fixture
 def sheet(tmp_path: Path) -> Path:
-    return Path(project_toolset._project_create(str(tmp_path / "proj"), "demo")["schematic_path"])
+    sch = Path(project_toolset._project_create(str(tmp_path / "proj"), "demo")["schematic_path"])
+    root = write_layer.load(sch)
+    write_layer.set_number(root.find_children("version")[0], 0, KICAD8)  # project_create writes the newest one (issue 679)
+    write_layer.save(root, sch)
+    return sch
 
 
 def _spec(lib_id: str, ref: str, x: float = 50.8) -> dict:

@@ -154,6 +154,9 @@ def test_a_derived_symbol_the_sheets_version_cannot_hold_is_refused(sheet):
     """A pin named "~" in a new library: the older sheet reads any spelling of it as no name."""
     root = _family()[0].replace('(name "A"', '(name "~"')
     _library(sheet, root, _derived("Kid", "Base", "MPN"), version=NEW)
+    older = _root(sheet)
+    write_layer.set_number(older.find_children("version")[0], 0, OLD)
+    write_layer.save(older, sheet)
     before = _bytes(sheet)
     for out in (_add(sheet, ["Kid"]), _replace(sheet, "Kid")):
         assert out["ok"] is False and "cannot hold" in out["reason"], out

@@ -248,6 +248,7 @@ def test_a_two_unit_part_is_checked_per_placed_unit(project, tools) -> None:
 def test_a_tilde_datasheet_on_a_placed_symbol_is_reported_as_a_placeholder(project, tools) -> None:
     tree, node = _sym(project, "R34")
     write_layer.set_string(next(p for p in node.find_children("property") if p.get_string(0) == "Datasheet"), 1, "~")
+    write_layer.set_number(tree.find_children("version")[0], 0, 20231120)  # KiCad 8, where ~ is an empty field
     write_layer.save(tree, project)
     gaps = next(s for e in tools["check_symbol_fields"](str(project), detail=True)["sheets"] for s in e["symbols"] if s["reference"] == "R34")["gaps"]
     assert gaps == [{"field": "Datasheet", "problem": "placeholder", "value": "~", "meaning": OLD_MEANING}]
@@ -369,7 +370,7 @@ def _set_tilde(project: Path, version: int | None = None) -> None:
 
 
 def test_the_sheet_entry_states_the_file_version_and_the_placeholder_meaning_follows_it(project, tools) -> None:
-    _set_tilde(project)
+    _set_tilde(project, 20231120)
     first = tools["check_symbol_fields"](str(project), detail=True)
     assert next(e for e in first["sheets"] if e["sheet"] == project.name)["file_version"] == 20231120
     _set_tilde(project, 20260306)
@@ -497,7 +498,7 @@ def test_an_unparsable_version_is_an_unknown_version_not_a_crash(project) -> Non
     from boardproof import field_check, sheet_editing
 
     tree = write_layer.load(project)
-    assert sheet_editing._root_version(tree) == field_check._file_version(tree) == 20231120
+    assert sheet_editing._root_version(tree) == field_check._file_version(tree) == 20260306
     write_layer.set_string(tree.find_children("version")[0], 0, "abc")
     assert sheet_editing._root_version(tree) is None and field_check._file_version(tree) is None
     tree.find_children("version")[0].children.clear()

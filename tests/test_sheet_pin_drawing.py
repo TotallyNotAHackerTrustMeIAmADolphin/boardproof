@@ -109,6 +109,9 @@ def _version(sch: Path) -> int:
 
 def test_the_pins_the_tools_write_are_drawn_like_kicads_own_on_every_side(tmp_path):
     root = Path(project_toolset._project_create(str(tmp_path / "p"), "demo")["schematic_path"])
+    old = write_layer.load(root)
+    write_layer.set_number(old.find_children("version")[0], 0, 20231120)
+    write_layer.save(old, root)
     assert sheet_authoring.create_sheets(str(root), [{"file": "child.kicad_sch"}])["status"] == "ok"
     asked = {f"{side}_{direction}": (side, direction, 7.62 * (i + 1))
              for side in DRAWN for i, direction in enumerate(sheet_authoring.PIN_DIRECTIONS)}
@@ -116,7 +119,7 @@ def test_the_pins_the_tools_write_are_drawn_like_kicads_own_on_every_side(tmp_pa
         "file": "child.kicad_sch", "name": "Child", "x": 101.6, "y": 50.8, "width": 50.8, "height": 50.8,
         "pins": [{"name": n, "side": s, "direction": d, "offset": o} for n, (s, d, o) in asked.items()]}])
     assert result["status"] == "ok", result
-    assert (_version(root), _version(root.parent / "child.kicad_sch")) == (20231120, 20260306)  # the mixed-format tree
+    assert (_version(root), _version(root.parent / "child.kicad_sch")) == (20231120, 20231120)  # the child follows its root (issue 679)
 
     texts = _texts(root, tmp_path / "svg")
     edge = {"left": lambda o: (101.6, 50.8 + o), "right": lambda o: (152.4, 50.8 + o),

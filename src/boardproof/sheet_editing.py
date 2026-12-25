@@ -2174,7 +2174,8 @@ def _load_library_entry(sheet_path: Path, lib_id: str, embed_in: SExp | None = N
     project's tables first, then KiCad's own folder), the same source ``add_symbols`` seeds from.
     A symbol that extends another is flattened (issue 607); a caller that embeds it gives the sheet's root as ``embed_in``:
     the copy then holds only what the sheet's file version knows (``symbol_version.fit``), and that of a symbol that extends another is
-    proven to read in that sheet as KiCad reads the library symbol; else it is refused.
+    proven to read in that sheet as KiCad reads the library symbol; else it is refused. So is that of a symbol which KiCad may read
+    otherwise there than in its older library (``symbol_libs.needs_proof``).
     ``left_out`` receives the private fields the copy lacks."""
     from kicad_tools.schematic.models.symbol import SymbolDef
 
@@ -2209,6 +2210,10 @@ def _load_library_entry(sheet_path: Path, lib_id: str, embed_in: SExp | None = N
         if nodes:
             for node in nodes:
                 _require_unit_block_names(node, lib_id)
+            if embed_in is not None and any(symbol_libs.needs_proof(node, folder / f"{nick}.kicad_sym", _root_version(embed_in)) for node in nodes):
+                from boardproof import lib_refresh
+
+                return [lib_refresh.embeddable(sheet_path, [lib_id], _root_version(embed_in), left_out)[lib_id]]
             if embed_in is not None:
                 from boardproof import symbol_version
 
@@ -2693,7 +2698,7 @@ def replace_symbols(path: str, replacements: Any, root_sch: str | None, *, allow
             if spec.get("library_fields"):  # issue 162: adopt every field of the new library symbol (never Reference or Value)
                 before = _field_values(node)
                 fields_taken = take_library_fields(node, entry, keep_filled=True)
-                taken_expected.append({"uuid": uid, "set": {n: ("" if v == "~" else v) for n, v in fields_taken.items()}, "remove": [],
+                taken_expected.append({"uuid": uid, "set": dict(fields_taken), "remove": [],
                                        "keep": {n: v for n, v in before.items() if n not in fields_taken}})
 
             fields_kept = {n: v for n, (v, _private) in _field_values(node).items() if n not in fields_taken and v.strip() not in ("", "~")}

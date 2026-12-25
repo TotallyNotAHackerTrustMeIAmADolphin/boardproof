@@ -958,7 +958,7 @@ def _verify_schematic_write(path: Path, written: Path, added_refs: set[str], exp
        references are not components); every net before lies within one net after (a new
        wire may join two nets; nothing may split one or lose a pin).
     3. Fields (issue 162, ``expected_fields``: reference -> field name -> value): the netlist component of each
-       new reference carries those fields (``~`` and an empty text count as equal).
+       new reference carries those fields (``~`` counts as empty in a sheet below file version 20250318, as in KiCad).
     4. Stubs (issue 523, ``stub_check``: (written, its census) -> problems): the nets with add_labels' default stubs
        are those with the labels on the pins.
 
@@ -1010,17 +1010,18 @@ def _verify_schematic_write(path: Path, written: Path, added_refs: set[str], exp
             "expected": f"{expected} components (added: {', '.join(new_refs) or 'none'})",
             "actual": f"{after['components']} components" + (f"; not found: {', '.join(absent)}" if absent else ""),
         })
+    from boardproof import sheet_editing
+
+    version = sheet_editing._root_version(written_root)
     for ref, wanted in (expected_fields or {}).items():
         comps = [c for c in after.get("component_records", []) if c["ref"] == ref]
         if ref in before["refs"] or len(comps) != 1:  # a duplicate reference: the netlist keeps one of the two, not ours to guess
             continue  # also: absent (off-board symbol, count already checked above) or not unique
         for name, value in wanted.items():
             got = comps[0]["fields"].get(name)
-            if "${" in value or (got or "") == (value if value != "~" else ""):
+            if "${" in value or (got or "") == value or sheet_editing._empty_tilde(name, value, got, version):
                 continue
-            from boardproof import sheet_editing
-
-            cause = sheet_editing._cause(name, value, got)  # the same cause classes as set_properties
+            cause = sheet_editing._cause(name, value, got, version)  # the same cause classes as set_properties
             mismatches.append({"file": path.name, "check": "netlist_follows_fields", "expected": f"{ref} field {name} = {value!r}",
                                "actual": ("no such field" if got is None else repr(got))
                                + ("" if cause == "elsewhere" else f" (likely cause: {sheet_editing._CAUSES[cause]})")})
@@ -1046,8 +1047,6 @@ def _verify_schematic_write(path: Path, written: Path, added_refs: set[str], exp
             write_check,
             netlist_check,
         )
-    from boardproof import sheet_editing
-
     if stub_check is not None and (unproven := stub_check(written, after)):
         raise SchematicWriteNotVerified(
             f"write_not_verified: check stubs_keep_the_nets on {path.name}: " + "; ".join(unproven[:5]),
@@ -1419,6 +1418,19 @@ def _library_field_overrides(specs: list[dict]) -> list[dict]:
     return out
 
 
+def _empty_placeholders(root: Any, old_uuids: set[str]) -> bool:
+    """kicad_tools gives every symbol it places the Datasheet ``~``, an empty field below file version 20250318 and a text from it
+    on (issue 679): there this one field of a symbol this call placed becomes empty. The library's Datasheet and that of the spec's properties come after this."""
+    from boardproof import sheet_authoring, sheet_editing, symbol_version
+
+    if sheet_authoring.file_version(root) < symbol_version.TILDE_IS_TEXT:
+        return False
+    found = [p for n in _new_symbol_nodes(root, old_uuids) for p in sheet_editing._kids(n, "property") if p.get_string(0) == "Datasheet" and p.get_string(1) == "~"]
+    for prop in found:
+        write_layer.set_string(prop, 1, "")
+    return bool(found)
+
+
 def _apply_library_fields(root: Any, overrides: list[dict], old_uuids: set[str]) -> dict[str, dict[str, str]]:
     """Give each symbol this call added every field of its embedded library symbol, as KiCad does (issue 162), then the
     spec's own overrides. Returns ref -> {field name: value} of every field the netlist should carry (Reference and Value
@@ -1676,6 +1688,10 @@ def _write_schematic_utf8(
         _apply_label_justify(node, label_justify, set(old_label_uuids))
         content = write_layer.serialise(node) + chr(10)
         _check_label_justify(content, label_justify, set(old_label_uuids))
+    if hide_power_references:  # only add_symbols and the power symbols of add_labels place symbols
+        node = write_layer.parse_string(content)
+        if _empty_placeholders(node, set(old_uuids)):
+            content = write_layer.serialise(node) + chr(10)
     expected_fields: dict[str, dict[str, str]] | None = None
     deferred: Exception | None = None
     if field_overrides is not None:  # GitHub issue 162: take over every field of the library symbol, as KiCad does
@@ -2039,7 +2055,7 @@ def build(mcp: MCPServer) -> list[str]:
         symbol's value, yes when that has none. A unit of a multi-unit part already placed in the project takes the value its placed
         units state; where they differ, state nothing or cannot be read (no one readable project holds the sheet), it states nothing
         and position_flag_not_stated lists the reference (the key is absent otherwise). An older
-        sheet (project_create writes one) cannot hold it, so there the symbol states nothing; set_symbol_flags sets it and says how
+        sheet cannot hold it, so there the symbol states nothing; set_symbol_flags sets it and says how
         to upgrade the sheet.
 
         A sheet older than version 20260101 gets the library symbol as that version can read it: tokens it does not know are written in
@@ -2949,8 +2965,9 @@ def build(mcp: MCPServer) -> list[str]:
 
         root_sch: the project's root sheet. Each spec: file (required; a path relative to the root
         sheet's folder, forward slashes, ending in .kicad_sch, inside the project), title (optional).
-        The new file is a blank sheet in the format KiCad 10 writes (version 20260306), so add_symbols,
-        add_wires and add_labels can work on it. It is unreferenced until add_sheet_symbols points a
+        The new file is a blank sheet of the root sheet's file version (file_version in the result): an older KiCad
+        leaves out a sheet newer than itself without an error. add_symbols, add_wires and add_labels can
+        work on it, except below version 20231120 (KiCad 7 and older), where they refuse every sheet. It is unreferenced until add_sheet_symbols points a
         sheet symbol at it: the result lists it under awaiting_reference. Refuses (ok: false, a code,
         nothing written) when the sheet tree of the project is incomplete (a missing, unparseable or
         cyclic sheet: sheet_tree_incomplete), when a file already exists (sheet_exists) or lies
@@ -2999,6 +3016,8 @@ def build(mcp: MCPServer) -> list[str]:
         Otherwise the result is ok: false with code write_not_verified and nothing is changed.
         Other refusals (ok: false, a code, nothing written): sheet_tree_incomplete,
         sheet_file_missing, sheet_already_referenced, parent_not_in_tree, invalid_spec.
+        The sheet symbol holds only what KiCad of the parent's file version reads; needs_kicad in the
+        result names the one exception (a parent of KiCad 6, which KiCad 6 cannot open afterwards).
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
@@ -4582,7 +4601,7 @@ def build(mcp: MCPServer) -> list[str]:
         places a symbol of a lib_id the sheet already embeds with the OLD copy, and KiCad's ERC reports a
         lib_symbol_mismatch warning for each placed symbol whose copy differs from the library. This tool replaces
         the embedded copy of each stale symbol by the library's current symbol, the one add_symbols would embed now (the
-        form of the library file, or KiCad's current form (form: kicad) where KiCad would not read that text in this sheet as it reads the library; a symbol that extends another is embedded flattened). It changes no other node: placed symbols, their pin lists, wires, labels and instance data keep their bytes.
+        text of the library file (form: library, with body styles and empty texts written out where KiCad reads them only in a file as old as the library), or KiCad's current form (form: kicad) where KiCad would not read that text in this sheet as it reads the library; a symbol that extends another is embedded flattened). It changes no other node: placed symbols, their pin lists, wires, labels and instance data keep their bytes.
 
         lib_ids: a list of Library:Symbol names to refresh, each read from the project's symbol library table or
         KiCad's own folder; omit it for every library symbol the sheet embeds (a symbol whose library cannot be
@@ -5289,7 +5308,7 @@ def build(mcp: MCPServer) -> list[str]:
         """Apply variants from propose_assembly_variants: the same sch_path and its revision_token. Refused when a
         sheet or the .kicad_pro changed since the proposal (drift_detected; propose again) or a file is open in
         KiCad. Each changed sheet is staged and checked first, then the sheets and the project file are saved with a
-        reload compare, and kicad-cli sch export bom --variant is read for each variant: when an override or DNP
+        reload compare, and kicad-cli sch export bom --variant is read for each variant (the netlist for a part kept out of the BOM): when an override or DNP
         does not show, every file is restored and the call is refused (write_not_verified). When a .kicad_pcb sits
         beside the root sheet, the board gets the same variants (its variant list and each footprint's variant DNP and
         fields) and kicad-cli pcb export pos --variant --exclude-dnp is read for each variant: a DNP footprint must be

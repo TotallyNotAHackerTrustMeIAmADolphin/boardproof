@@ -39,6 +39,9 @@ JUMPERS = 20250425  # the parser got them while the version stayed 20250318
 BODY_STYLES = 20250827
 CORNER_RADIUS = 20250829
 STACKED_PINS = 20250901
+TILDE_IS_TEXT = 20250318  # below it KiCad reads ``~`` as an empty field value, pin name or pin number
+OVERBAR = 20210606  # below it KiCad reads ``~X~`` as an overbar
+ARCS = 20230122  # below it KiCad may turn the ends of an arc around
 POS_FILES = 20260101
 
 _TYPES = "input|output|bidirectional|tri_state|passive|unspecified|power_in|power_out|open_collector|open_emitter|unconnected|no_connect|free"
@@ -107,6 +110,13 @@ def _pattern(atoms: str) -> str:
 def _atom(node: SExp) -> str:
     text = write_layer.serialise(node, compact=True).strip()
     return '"' if text.startswith('"') else "#" if re.fullmatch(r"[-+]?[0-9.]+(e[-+]?[0-9]+)?", text, re.IGNORECASE) else text
+
+
+def _copy(node: SExp) -> SExp:
+    """A copy of the tree: ``copy.deepcopy`` took 18 s for the 460 symbols of KiCad's largest demo, this about 4 s."""
+    out = copy.copy(node)
+    out.children = [_copy(c) for c in node.children]
+    return out
 
 
 def _kids(node: SExp, name: str) -> list[SExp]:
@@ -262,6 +272,47 @@ class _Fit:
             effects[-1].children.append(SExp.list("hide", write_layer.symbol("yes")))
 
 
+def reads_otherwise(symbol: SExp, library_version: int | None, version: int | None) -> bool:
+    """Whether KiCad may read the text of the library ``symbol`` otherwise in a sheet of ``version`` than in its older library (issue 679).
+    These are all the places where the symbol parser of KiCad 10.0.9 asks for the file's version (sch_io_kicad_sexpr_parser.cpp lines
+    644, 776, 1108, 1362, 1705-1747): ``~`` (an overbar, or an empty field, pin name or pin number), a second body style that is only drawn, an arc.
+    It answers yes too often, never too seldom; ``lib_refresh.embeddable`` then proves the copy. A library of unknown version counts as the oldest."""
+    def between(limit: int) -> bool:
+        return version is not None and (library_version or 0) < limit <= version
+
+    text = write_layer.serialise(symbol, compact=True)
+    return ((between(OVERBAR) or between(TILDE_IS_TEXT)) and "~" in text
+            or between(ARCS) and "(arc" in text
+            or between(BODY_STYLES) and any((u.get_string(0) or "").rsplit("_", 1)[-1] == "2" for u in _kids(symbol, "symbol")))
+
+
+def _tildes(symbol: SExp) -> list[tuple[SExp, int]]:
+    """The fields, pin names and pin numbers of a library symbol whose text is ``~``, each with the index of that atom."""
+    places = [(field, 2 if is_private(field) else 1) for field in _kids(symbol, "property")]
+    for unit in (symbol, *_kids(symbol, "symbol")):
+        places += [(node, 0) for pin in _kids(unit, "pin") for word in ("name", "number") for node in _kids(pin, word)]
+    return [(node, i) for node, i in places if len(node.children) > i and node.children[i].is_atom and node.children[i].value == "~"]
+
+
+def said_outright(symbol: SExp, as_read: SExp, version: int | None) -> SExp:
+    """The text ``symbol`` of a library for a newer sheet of ``version``, with what KiCad took from the library's age written down: the body
+    styles that ``as_read`` (the symbol as KiCad reads it in its library, in KiCad's form) declares, and an empty text for ``~`` where
+    ``as_read`` has none. KiCad's own form is not always such a text: it turns hidden texts into fields and renames them at the next read.
+    Whether the result reads as in the library is for the caller to prove (``lib_refresh._judge``)."""
+    if version is None:
+        return symbol
+    styles = _kids(as_read, "body_styles") if version >= BODY_STYLES and not _kids(symbol, "body_styles") else []
+    empty = version >= TILDE_IS_TEXT and _tildes(symbol) and not _tildes(as_read)
+    if not styles and not empty:
+        return symbol
+    out = _copy(symbol)
+    for node, i in _tildes(out) if empty else []:
+        write_layer.set_string(node, i, "")
+    first_unit = next((i for i, c in enumerate(out.children) if not c.is_atom and c.name in ("property", "symbol")), len(out.children))
+    out.children[first_unit:first_unit] = [_copy(s) for s in styles]
+    return out
+
+
 def is_private(field: SExp) -> bool:
     return len(_words(field)) > 2 and _words(field)[0] == "private"
 
@@ -302,7 +353,7 @@ def holds(symbol: SExp, version: int | None) -> bool:
         return False
     if version < OLDEST or version >= POS_FILES:
         return True
-    out = copy.deepcopy(symbol)
+    out = _copy(symbol)
     try:
         _Fit(out, version, symbol.get_string(0) or "").run()
     except SheetAuthoringError as exc:

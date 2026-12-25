@@ -2,8 +2,8 @@
 
 Two batch operations for the schematic toolset, kept out of ``toolsets/schematic.py``:
 
-- ``create_sheets``: new empty ``.kicad_sch`` files inside an existing project, in the format
-  KiCad 10 writes (``version 20260306``, measured: ``kicad-cli sch upgrade`` of a blank sheet).
+- ``create_sheets``: new empty ``.kicad_sch`` files inside an existing project, in the file version of
+  its root sheet (issue 679): an older KiCad leaves out a sheet of a newer version without an error.
   A new sheet is unreferenced until a sheet symbol points at it, so the result says so and the
   sheet-tree walk's other findings (a missing, unparseable or cyclic sheet) refuse the call.
 - ``add_sheet_symbols``: one ``(sheet ...)`` node per spec in a parent sheet, referencing a
@@ -36,6 +36,10 @@ from kicad_tools.sexp import SExp
 from boardproof import _self_check, kicad_cli, sheet_tree, spec_check, write_layer
 
 SCHEMATIC_VERSION = 20260306  # what KiCad 10.0 writes; measured with `kicad-cli sch upgrade`
+# the first schematic file version whose KiCad reads the token (its parsers at 6.0.11, 7.0.11, 8.0.9 and 9.0.0, and sch_file_versions.h)
+SHEET_INSTANCES_SINCE = 20221110  # (instances ..) in a sheet symbol
+VERSION_8 = 20231120  # (generator_version ..) in the file, (fields_autoplaced yes) instead of (fields_autoplaced)
+SHEET_FLAGS_SINCE = 20240602  # (exclude_from_sim ..), (in_bom ..), (on_board ..) and (dnp ..) in a sheet symbol
 GENERATOR = "eeschema"
 GENERATOR_VERSION = "10.0"
 GRID = 1.27  # KiCad's default connection grid, in mm
@@ -120,13 +124,18 @@ def _uuid() -> SExp:
     return _n("uuid", _s(str(uuid.uuid4())))
 
 
-def empty_sheet(title: str | None = None) -> SExp:
-    """A blank schematic root as KiCad 10 writes one (``kicad-cli sch upgrade`` of a blank sheet)."""
+def file_version(root: SExp) -> int:
+    """The file version of a sheet that ``write_layer.load`` read (it refuses a file without exactly one number there)."""
+    return int(root.find_children("version")[0].get_float(0))
+
+
+def empty_sheet(title: str | None = None, version: int = SCHEMATIC_VERSION) -> SExp:
+    """A blank schematic root of file ``version``, by default as KiCad 10 writes one (``kicad-cli sch upgrade`` of a blank sheet)."""
     root = _n(
         "kicad_sch",
-        _n("version", _num(SCHEMATIC_VERSION)),
+        _n("version", _num(version)),
         _n("generator", _s(GENERATOR)),
-        _n("generator_version", _s(GENERATOR_VERSION)),
+        *([_n("generator_version", _s(GENERATOR_VERSION))] if version >= VERSION_8 else []),
         _uuid(),
         _n("paper", _s("A4")),
     )
@@ -337,11 +346,12 @@ def _create_sheets(root: Path, specs: list[dict]) -> dict[str, Any]:
         if any(target == other for other, _ in targets):
             raise SheetAuthoringError("invalid_spec", f"specs[{i}].file {spec['file']!r} is listed twice")
         targets.append((target, title))
+    version = file_version(sheet_tree.parsed_sheet(tree, root))
     write_layer.check_writable(root, *(t for t, _ in targets))
     created: list[Path] = []
     try:
         for target, title in targets:
-            _save(empty_sheet(title or target.stem), target)
+            _save(empty_sheet(title or target.stem, version), target)
             created.append(target)
         after = sheet_tree.walk(root)
         if after.problems:
@@ -354,6 +364,7 @@ def _create_sheets(root: Path, specs: list[dict]) -> dict[str, Any]:
         "status": "ok",
         "created": [tree.rel(t) for t, _ in targets],
         "count": len(targets),
+        "file_version": version,
         "awaiting_reference": [tree.rel(t) for t, _ in targets],
         "next": "add_sheet_symbols references each created sheet from a parent sheet; until then the sheet is unreferenced",
         **after.report(),
@@ -451,20 +462,19 @@ def _pin_position(plan: dict, pin: dict) -> tuple[float, float]:
 _JUSTIFY = {"left": "left", "right": "right", "top": "right", "bottom": "left"}
 
 
-def sheet_node(plan: dict, rel_file: str, project: str, instance_pages: list[tuple[str, str]]) -> SExp:
-    """The ``(sheet ...)`` node for ``plan``, as KiCad writes one (tokens known since KiCad 8, so
-    a parent still in the KiCad 8 format reads it)."""
+def sheet_node(plan: dict, rel_file: str, project: str, instance_pages: list[tuple[str, str]], version: int = SCHEMATIC_VERSION) -> SExp:
+    """The ``(sheet ...)`` node for ``plan`` in a parent sheet of file ``version``, as KiCad writes one, without what the KiCad of
+    that version does not read (its parser stops there): the four flags, which hold their defaults, and the ``yes`` of
+    ``fields_autoplaced``. ``instances`` is written always: ``_add_sheet_symbols`` says what that means below ``SHEET_INSTANCES_SINCE``."""
     x, y = plan["x"], plan["y"]
     font = _n("font", _n("size", _num(1.27), _num(1.27)))
     node = _n(
         "sheet",
         _n("at", _num(x), _num(y)),
         _n("size", _num(plan["width"]), _num(plan["height"])),
-        _n("exclude_from_sim", _y("no")),
-        _n("in_bom", _y("yes")),
-        _n("on_board", _y("yes")),
-        _n("dnp", _y("no")),
-        _n("fields_autoplaced", _y("yes")),
+        *([_n("exclude_from_sim", _y("no")), _n("in_bom", _y("yes")), _n("on_board", _y("yes")), _n("dnp", _y("no"))]
+          if version >= SHEET_FLAGS_SINCE else []),
+        _n("fields_autoplaced", *([_y("yes")] if version >= VERSION_8 else [])),
         _n("stroke", _n("width", _num(0.1524)), _n("type", _y("solid"))),
         _n("fill", _n("color", _num(0), _num(0), _num(0), _num(0.0))),
         _uuid(),
@@ -691,6 +701,7 @@ def _add_sheet_symbols(parent: Path, specs: list[dict], root_sch: str | None, un
     unreferenced = {(tree.project_dir / rel).resolve() for rel in tree.unreferenced}
     seen_files: set[Path] = set()
     parent_root = write_layer.load(parent_key)
+    version = file_version(parent_root)
     existing_names = {sheet_tree.sheet_name_property(s) for s in parent_root.find_children("sheet")}
     for i, plan in enumerate(plans):
         rel = tree.rel(plan["file"])
@@ -741,7 +752,7 @@ def _add_sheet_symbols(parent: Path, specs: list[dict], root_sch: str | None, un
             "labels_added": added, "labels_reused": reused,
             "pin_positions": {p["name"]: list(_pin_position(plan, p)) for p in plan["pins"]},
         })
-        node = sheet_node(plan, _sheet_file_text(plan["file"], parent_key.parent), project, [(path, str(page)) for path in uses])
+        node = sheet_node(plan, _sheet_file_text(plan["file"], parent_key.parent), project, [(path, str(page)) for path in uses], version)
         page += 1
         sheet_uuid = _text(node.find_children("uuid")[0])
         rewritten[plan["file"]] = rewrite_child_instances(child, project, [f"{path}/{sheet_uuid}" for path in uses])
@@ -799,4 +810,6 @@ def _add_sheet_symbols(parent: Path, specs: list[dict], root_sch: str | None, un
     after = sheet_tree.walk(root)
     whole = not after.problems and not any(tree.rel(p["file"]) in after.unreferenced for p in plans)
     return {"status": "ok", "ok": True, "inserted": report, "count": len(plans),
+            **({"needs_kicad": f"KiCad 7: a sheet symbol states its page in (instances ..), known from file version {SHEET_INSTANCES_SINCE} on, "
+                f"so KiCad 6 no longer opens {parent.name} (file version {version})"} if version < SHEET_INSTANCES_SINCE else {}),
             "verified": {"sheet_tree_whole": whole, **proof}, **after.report()}

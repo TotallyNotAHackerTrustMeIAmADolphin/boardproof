@@ -22,7 +22,8 @@ a difference there is listed. A copy that cannot be compared is listed as ``unde
 The text of the files is never compared: a sheet KiCad wrote embeds copies in KiCad's newer format (``in_pos_files``,
 ``duplicate_pin_numbers_are_jumpers``, ``show_name``, an empty pin name), the library file of the pic_programmer
 demo is older, and the two differ as text while KiCad sees no mismatch (measured). The copy this tool writes has
-the form of the library file, like the one ``add_symbols`` writes, if KiCad reads it in this sheet as it reads the library;
+the text of the library file, like the one ``add_symbols`` writes, with body styles and empty texts written out
+(``symbol_version.said_outright``), if KiCad reads it in this sheet as it reads the library;
 else KiCad's current form of the symbol, if that holds for it; else nothing is written for it and it is ``undecided``. Nothing else is touched: placed symbols, their instance data, wires and labels keep their bytes. It runs on the pipeline of
 every sheet writer (``sheet_editing.run``: lock check, staged check, kicad-cli netlist and ERC of scratch
 copies before and after, write layer with reload verify, ``dry_run``).
@@ -394,7 +395,7 @@ class _Judged:
     pins_differ: bool
     library: SExp                 # the library symbol in KiCad's form
     entry: SExp | None = None     # what to embed: proven to read in this sheet as the library symbol does in its file
-    form: str = ""                # "library": the text of the library file, "kicad": KiCad's current spelling of it
+    form: str = ""                # "library": the text of the library file (``symbol_version.said_outright``), "kicad": KiCad's current spelling of it
     why_not: str = ""             # why there is no such entry
 
 
@@ -409,7 +410,7 @@ def _judge(old_entries: dict[str, SExp], loaded: dict[str, SExp], library: dict[
     not_held: dict[str, str] = {}  # what the sheet's file version cannot hold (issue 673)
     for name in names:
         try:
-            candidates[name] = symbol_version.fit(candidates[name], sheet_version, loaded[name].get_string(0) or name)
+            candidates[name] = symbol_version.fit(symbol_version.said_outright(candidates[name], library[name], sheet_version), sheet_version, loaded[name].get_string(0) or name)
         except SheetAuthoringError as exc:
             not_held[name] = str(exc).replace("; nothing was written", "")
     forms = _in_kicads_form([*(old_entries[n] for n in names), *candidates.values()], sheet_version)
@@ -444,16 +445,17 @@ def _judge(old_entries: dict[str, SExp], loaded: dict[str, SExp], library: dict[
     for name, form in zip(spelled, _in_kicads_form(list(spelled.values()), sheet_version) if spelled else [], strict=True):
         odd = form if isinstance(form, str) else ", ".join(_differences(form, library[name])[0][:5])
         if odd:
-            out[name].why_not = f"a sheet of file version {sheet_version} cannot hold the library's symbol as KiCad reads it there: {odd}"
+            out[name].why_not = f"a sheet of file version {sheet_version} cannot hold the copies this tool can make of the library's symbol as KiCad reads it there: {odd}"
         else:
             out[name].entry, out[name].form = spelled[name], "kicad"
     return out
 
 
 def embeddable(sheet_file: Path, lib_ids: Iterable[str], sheet_version: int | None, left_out: dict[str, list[str]] | None = None) -> dict[str, SExp]:
-    """Per ``lib_id`` whose library symbol extends another the stand-alone copy to embed in a sheet of ``sheet_version``, proven: KiCad
+    """Per ``lib_id`` whose library symbol extends another, or may read otherwise in the sheet than in its older library
+    (``symbol_version.reads_otherwise``), the stand-alone copy to embed in a sheet of ``sheet_version``, proven: KiCad
     reads it there as it reads the library symbol with everything it extends (pins, units, body styles, graphics, fields). It is the
-    text of the library file, flattened, or KiCad's current form of it (``_judge``), as the sheet's file version can hold it
+    text of the library file, flattened and with body styles and empty texts written out (``symbol_version.said_outright``), or KiCad's current form of it (``_judge``), as the sheet's file version can hold it
     (``symbol_version.fit``; ``left_out`` receives the private fields it lacks then). Anything not proven refuses the call."""
     ids = list(dict.fromkeys(lib_ids))
     files = {i: _library_file(sheet_file, i) for i in ids}
@@ -461,6 +463,7 @@ def embeddable(sheet_file: Path, lib_ids: Iterable[str], sheet_version: int | No
         raise SheetAuthoringError("lib_unresolved", f"the library file of {[i for i, f in files.items() if f is None]} cannot be found; nothing was written")
     roots = {file: write_layer.load(file) for file in dict.fromkeys(files.values())}
     texts = {i: flattened_text(roots[file], i) for i, file in files.items()}
+    raw = {i: next(s for s in se._kids(roots[file], "symbol") if s.get_string(0) == i.split(":", 1)[1]) for i, file in files.items()}
     for lib_id, text in texts.items():  # refused under its own code
         symbol_version.fit(text, sheet_version, lib_id)
         if left_out is not None and (names := symbol_version.private_fields_left_out(text, sheet_version)):
@@ -473,7 +476,8 @@ def embeddable(sheet_file: Path, lib_ids: Iterable[str], sheet_version: int | No
         if isinstance(verdict, str) or verdict.entry is None:
             why = verdict if isinstance(verdict, str) else verdict.why_not
             raise SheetAuthoringError(
-                "library_symbol_unproven", f"{lib_id} extends another symbol, and the copy a sheet needs cannot be made of it as KiCad does: {why}; nothing was written", lib_id=lib_id)
+                "library_symbol_unproven", f"{lib_id} {'extends another symbol' if symbol_libs.parent_of(raw[lib_id]) else 'is from a library of an older file version than the sheet'}, "
+                f"and the copy a sheet needs cannot be made of it as KiCad does: {why}; nothing was written", lib_id=lib_id)
         out[lib_id] = verdict.entry
     return out
 

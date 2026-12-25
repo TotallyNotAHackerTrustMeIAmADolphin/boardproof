@@ -14,7 +14,7 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import write_layer
+from boardproof import sheet_authoring, write_layer
 
 
 def _set_root_sheet_instance_path(root: Any) -> None:
@@ -35,6 +35,11 @@ def _set_root_sheet_instance_path(root: Any) -> None:
     write_layer.set_string(paths[0], 0, "/")
 
 
+NEEDS_KICAD = (
+    f"KiCad 10: the schematic is of its file version {sheet_authoring.SCHEMATIC_VERSION}, which KiCad 9 and older do not open"
+)
+
+
 def _project_create(
     directory: str,
     name: str,
@@ -44,6 +49,9 @@ def _project_create(
     overwrite: bool = False,
 ) -> dict[str, Any]:
     """Scaffold a new KiCad project: a .kicad_pro, a blank schematic, and a blank PCB.
+
+    The schematic is of KiCad 10's file version (issue 679): KiCad 9 and older do not open it, and
+    `needs_kicad` in the answer says so. create_sheets gives a new sheet the version of its root.
 
     Refuses to touch an existing project at the same path unless `overwrite`
     is explicitly True -- see archived backlog P1-13: this used to silently
@@ -97,6 +105,8 @@ def _project_create(
     schematic = Schematic(title=name, project_name=name)
     root = write_layer.parse_string(schematic.to_sexp())
     _set_root_sheet_instance_path(root)
+    # kicad_tools states 20231120 (KiCad 8); nothing it writes into a blank sheet reads otherwise in the newest version
+    write_layer.set_number(root.find_children("version")[0], 0, sheet_authoring.SCHEMATIC_VERSION)
 
     project_data = create_minimal_project(name)
     write_layer.save_project(project_data, project_path)
@@ -111,11 +121,55 @@ def _project_create(
         "project_path": str(project_path),
         "schematic_path": str(schematic_path),
         "pcb_path": str(pcb_path),
+        "needs_kicad": NEEDS_KICAD,
     }
 
 
+MAX_SYMBOLS_NAMED = 5
+
+
+def _version_findings(tree: Any) -> dict[str, Any]:
+    """The sheets of ``tree`` whose file version is not the root's, and those that hold a copy of a library symbol which their version
+    is known not to hold (``symbol_version.holds``; a sheet below 20231120 is not judged). Only what there is to name."""
+    from boardproof import symbol_version
+
+    versions = {file: sheet_authoring.file_version(tree.parsed[file]) for file in tree.files if file in tree.parsed}
+    root = versions.get(tree.root.resolve())
+    out: dict[str, Any] = {}
+    if other := [{"sheet": tree.rel(f), "file_version": v} for f, v in versions.items() if root is not None and v != root]:
+        out["sheets_of_other_version"] = {
+            "root_file_version": root, "sheets": other,
+            "note": "KiCad 10 reads them all. A KiCad that is too old for a sheet leaves that sheet and its parts out of the netlist without an error, "
+                    "so a sheet newer than the root is lost there. kicad-cli sch upgrade <root sheet> rewrites every sheet of the tree in the version of that KiCad "
+                    "(an older KiCad cannot open the project afterwards).",
+        }
+    held = []
+    judged: dict[tuple[int, str], bool] = {}  # sheets repeat their symbols
+
+    def holds(entry: Any, version: int) -> bool:
+        key = (version, write_layer.serialise(entry, compact=True))
+        if key not in judged:
+            judged[key] = symbol_version.holds(entry, version)
+        return judged[key]
+
+    for file, version in versions.items():
+        names = [entry.get_string(0) or "" for table in tree.parsed[file].find_children("lib_symbols") for entry in table.find_children("symbol")
+                 if not holds(entry, version)]
+        if names:
+            more = [f"... and {len(names) - MAX_SYMBOLS_NAMED} more"] if len(names) > MAX_SYMBOLS_NAMED else []
+            held.append({"sheet": tree.rel(file), "file_version": version, "symbols": [*names[:MAX_SYMBOLS_NAMED], *more]})
+    if held:
+        out["sheets_with_newer_symbols"] = {
+            "sheets": held,
+            "note": "These copies of library symbols are written with tokens newer than their sheet's file version, so a KiCad of that version does not "
+                    "open the sheet or reads the symbol otherwise. refresh_lib_symbols on the sheet writes them as that version reads them, or says why it cannot.",
+        }
+    return out
+
+
 def _project_open(path: str) -> dict[str, Any]:
-    """Open an existing KiCad project and summarize its schematic and PCB.
+    """Open an existing KiCad project and summarize its schematic and PCB. ``_version_findings`` names the sheets of another file
+    version than the root's and those with newer library symbols, only when there are any.
 
     Args:
         path: Path to a directory containing a .kicad_pro, or the .kicad_pro
@@ -162,6 +216,7 @@ def _project_open(path: str) -> dict[str, Any]:
         result["symbol_count"] = len(placed)
         result["references"] = sorted({ref for ref, _ in placed if not ref.startswith("#")})
         result.update(tree.report())
+        result.update(_version_findings(tree))
         if tree.problems:  # a sheet the walk could not read: the summary is not the project's
             result["status"] = "incomplete"
             result["reason"] = "the sheet tree is incomplete: " + "; ".join(tree.problems)
@@ -185,7 +240,8 @@ def build(mcp: MCPServer) -> list[str]:
         _project_create,
         name="project_create",
         description=(
-            "Scaffold a new KiCad project: .kicad_pro, blank .kicad_sch, blank .kicad_pcb."
+            "Scaffold a new KiCad project: .kicad_pro, blank .kicad_sch, blank .kicad_pcb. "
+            "The schematic needs KiCad 10 (needs_kicad in the answer)."
             + " " + write_layer.LOCK_SENTENCE + " " + PROJECT_CREATE_LOCK_NOTE
         ),
         annotations={
@@ -209,7 +265,8 @@ def build(mcp: MCPServer) -> list[str]:
     mcp.add_tool(
         _project_open,
         name="project_open",
-        description="Open an existing KiCad project and summarize its schematic/PCB contents.",
+        description="Open an existing KiCad project and summarize its schematic/PCB contents. Names the sheets whose file version is not the root's "
+                    "(sheets_of_other_version) and those that hold library symbols newer than their file version (sheets_with_newer_symbols), if there are any.",
         annotations={
             "readOnlyHint": True,
             "destructiveHint": False,
