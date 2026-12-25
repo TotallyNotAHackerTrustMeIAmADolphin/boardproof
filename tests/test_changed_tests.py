@@ -307,6 +307,117 @@ def test_a_test_without_a_time_costs_the_average_of_its_function_or_file_or_of_a
     assert list(ct.cost(seconds, ids).values()) == [1.0, 2.0, 4.0, 4.0]
 
 
+# --------------------------------------------------------------------------- the tests that read the files (issue 716)
+
+
+def _listed() -> list[str]:
+    return [f"tests/{name}" for _, names in ct.SCANS for name in names]
+
+
+@pytest.fixture(scope="module")
+def scan_ids():
+    """One id for every listed test, a whole file as each test function it holds."""
+    ids = []
+    for selector in _listed():
+        file, _, name = selector.partition("::")
+        found = re.findall(r"^(?:async )?def (test_\w+)", (ROOT / file).read_text(encoding="utf-8"), re.M)
+        assert name in found if name else found, f"{selector} is listed in SCANS and does not exist"
+        ids += [selector] if name else [f"{file}::{f}" for f in found]
+    return list(dict.fromkeys(ids))
+
+
+# The five failures that the ticket's own tests did not show, and then one change for each rule of SCANS.
+@pytest.mark.parametrize("changed,expected", [
+    ("src/boardproof/outside_changes.py", "test_ratchets.py::test_tools_that_may_not_write_reach_only_their_frozen_sites"),
+    ("docs/wiki/protect-board-files.md", "test_wiki.py::test_every_backticked_tool_name_is_registered"),
+    ("tests/test_cloud_setup.py", "test_kicad_demos.py::test_no_test_reaches_a_path_in_a_home_directory"),
+    ("src/boardproof/toolsets/placement.py", "test_object_keys.py::test_every_tool_that_takes_an_object_has_an_example"),
+    ("src/boardproof/sheet_current.py", "test_usage_log.py::test_every_status_word_the_source_assigns_is_on_the_list"),
+    ("src/boardproof/toolsets/verification.py", "test_description_gate_wording.py::test_no_description_claims_a_board_is_complete_or_ready"),
+    ("src/boardproof/server.py", "test_argument_hints.py"),
+    ("tests/tool_cases/add_text.py", "test_object_keys.py::test_every_tool_that_takes_an_object_has_an_example"),
+    (".claude/skills/kicad-pcb/SKILL.md", "test_skill_tool_names.py"),
+    ("evals/run.py", "test_rung2_batch.py::test_evals_write_kicad_files_only_through_the_write_layer"),
+    ("docs/dispatch/dispatching.md", "test_workflow_docs.py"),
+    ("CLAUDE.md", "test_workflow_docs.py"),
+    ("scripts/git-hooks/pre-push", "test_hook_install.py::test_every_hook_is_stored_executable_in_the_index"),
+    (".gitattributes", "test_repo_state.py::test_every_no_text_pattern_of_this_repository_is_covered"),
+    ("third_party/new.txt", "test_docs_layout.py::test_no_tracked_file_names_an_old_top_level_path"),
+    # tool text is also built from constants of modules outside toolsets/
+    ("src/boardproof/zone_corners.py", "test_description_gate_wording.py::test_no_description_claims_a_board_is_complete_or_ready"),
+    # one row for each further group
+    ("src/boardproof/silk.py", "test_ratchets.py::test_commits_are_the_frozen_list"),
+    ("src/boardproof/silk.py", "test_write_guard.py"),
+    ("src/boardproof/silk.py", "test_subprocess_decoding.py::test_every_subprocess_call_in_src_names_its_decoding"),
+    ("README.md", "test_docs_tool_counts.py"),
+    ("tests/test_x.py", "test_hermetic_git.py::test_no_test_runs_a_bare_subprocess_git_call"),
+    ("evals/run.py", "test_project_types_design_rules.py::test_the_project_files_of_the_repository_are_read_as_written"),
+    ("tests/fixtures/issue643_cases/C01/a.txt", "test_issue643_cases.py::test_every_input_has_its_recorded_bytes"),
+    (".claude/settings.json", "test_session_settings.py"),
+    ("docs/ARCHITECTURE.md", "test_find_overlaps_pin_text_findings.py::test_the_wording_of_tool_text_skill_and_architecture_is_pinned"),
+])
+def test_a_changed_file_takes_the_tests_that_read_its_folder(changed, expected, scan_ids):
+    taken = ct.scans({changed}, scan_ids)
+    assert any(t == f"tests/{expected}" or t.startswith(f"tests/{expected}::") for t in taken), taken
+
+
+def test_what_failed_before_comes_first_in_the_list(scan_ids):
+    taken = [ct.function_of(t) for t in ct.scans({"src/boardproof/x.py", "tests/test_x.py", "docs/wiki/a.md"}, scan_ids)]
+    first_other = min(n for n, t in enumerate(taken) if t.startswith("tests/test_argument_hints.py"))
+    for known in ("test_kicad_demos.py::test_no_test_reaches_a_path_in_a_home_directory", "test_wiki.py::test_every_backticked_tool_name_is_registered",
+                  "test_object_keys.py::test_every_tool_that_takes_an_object_has_an_example",
+                  "test_usage_log.py::test_every_status_word_the_source_assigns_is_on_the_list",
+                  "test_description_gate_wording.py::test_no_description_claims_a_board_is_complete_or_ready",
+                  "test_ratchets.py::test_tools_that_may_not_write_reach_only_their_frozen_sites"):
+        assert taken.index(f"tests/{known}") < first_other, known
+
+
+def test_a_change_of_a_script_takes_no_scan_of_the_sources_or_the_tools(scan_ids):
+    files = {t.partition("::")[0] for t in ct.scans({"scripts/issues.py"}, scan_ids)}
+    assert files and not files & {"tests/test_ratchets.py", "tests/test_wiki.py", "tests/test_object_keys.py"}
+
+
+def test_the_listed_tests_are_taken_before_the_ranked_ones_while_they_fit_and_their_time_is_counted():
+    seconds = {"s.py::a": 8.0, "s.py::big": 40.0, "s.py::b": 4.0, "r.py::r": 1.0}
+    out = ct.order({"r.py::r": {"x": 1.0}}, set(), {}, seconds, 18.0, scans=["s.py::a", "s.py::big", "s.py::b"])
+    assert out.chosen[:2] == ["s.py::a", "s.py::b"] and "s.py::big" not in out.chosen, "in list order, each if it still fits"
+    assert out.why["s.py::a"] == out.why["s.py::b"] == "always"
+    assert out.wall <= 18 and out.wall == pytest.approx(ct.estimate(len(out.chosen), 1 + ("r.py::r" in out.chosen), out.seconds, 8.0))
+    alone = ct.order({}, set(), {}, seconds, 18.0, scans=["s.py::a"])
+    assert alone.chosen == ["s.py::a"], "also when nothing else reaches the change"
+
+
+def _choose_with_scans(repo, monkeypatch, limit):
+    (repo / ct.SECONDS).parent.mkdir(parents=True, exist_ok=True)
+    (repo / ct.SECONDS).write_text("file,test,seconds,part,result\n" + "".join(
+        f"tests/{t},1,ran\n" for t in ("test_a.py,test_one,0.1", "test_a.py,test_two,20",
+                                       "test_spy.py,test_spy[1],16", "test_spy.py,test_spy[2],16")), encoding="utf-8")
+    monkeypatch.setattr(ct, "SCANS", ((("src/",), ("test_a.py", "test_spy.py")),))
+    commit(repo)
+    table = reach.Table(git(repo, "rev-parse", "HEAD"), {t: set() for t in IDS})
+    (repo / "evals/suite_times/reach.json.xz").write_bytes(reach.dump(table))
+    (repo / C).write_text("def used(x):\n    return -x\n", encoding="utf-8")
+    ids = [*IDS[:2], "tests/test_spy.py::test_spy[1]", "tests/test_spy.py::test_spy[2]"]
+    return ct.choose(repo, ct.Tree(repo, "HEAD"), ct.Tree(repo), [C], ids, limit)
+
+
+def test_a_listed_test_counts_for_more_than_its_recorded_seconds(repo, monkeypatch):
+    monkeypatch.setattr(ct, "SCAN_FACTOR", 200.0)
+    out = _choose_with_scans(repo, monkeypatch, 10.0)  # 0.1 s recorded would fit, 20 s do not
+    assert IDS[0] in out.unfit and IDS[0] not in out.chosen
+    assert "test_a.py::test_one (1 test, 0 s)" in "\n".join(ct.report(out)), "named with its recorded seconds"
+
+
+def test_a_listed_test_that_is_left_out_is_named(repo, monkeypatch):
+    out = _choose_with_scans(repo, monkeypatch, 10.0)
+    assert out.chosen[0] == IDS[0] and out.why[IDS[0]] == "always", "as a listed test, not by the ranked choice"
+    assert out.seconds == pytest.approx(0.1), "the recorded seconds, without the factor"
+    text = "\n".join(ct.report(out))
+    # two cases of 16 s are one test of 32 s: too slow to be taken always
+    assert "always: not taken, over 30 s summed: tests/test_spy.py::test_spy (2 tests, 32 s)" in text, text
+    assert "always: not taken, no time within the limit: tests/test_a.py::test_two (1 test, 20 s)" in text, text
+
+
 # --------------------------------------------------------------------------- run_tests.py --changed
 
 
@@ -422,3 +533,50 @@ def test_a_table_of_a_commit_that_this_clone_does_not_hold_rules_nothing_out(run
     choice = ct.choose(runnable, ct.Tree(runnable, "HEAD"), ct.Tree(runnable), ["docs/A.md"], IDS, 60, other)
     assert "which this clone does not hold: its age is unknown" in choice.notes[0]
     assert {t for t, why in choice.why.items() if why == "may reach"} == set(IDS) and choice.no_sign == []
+
+
+@pytest.mark.parametrize("table", ["usable", "none"])
+def test_changed_runs_the_listed_tests_of_a_changed_folder(runnable, table):
+    # Issue 716: with a table and without one; the test calls nothing of the change.
+    (runnable / "tests/test_wiki.py").write_text("def test_every_backticked_tool_name_is_registered(): pass\n", encoding="utf-8")
+    commit(runnable)
+    git(runnable, "update-ref", "refs/remotes/origin/main", "HEAD")
+    if table == "none":
+        (runnable / "evals/suite_times/reach.json.xz").write_bytes(b"half a table")
+    (runnable / "docs/wiki").mkdir(parents=True)
+    (runnable / "docs/wiki/page.md").write_text("`no_tool`\n", encoding="utf-8")
+    rc, out = run(runnable, "--changed")
+    assert rc == 0 and "1 passed" in out, out
+
+
+@pytest.mark.parametrize("table", ["usable", "none"])
+def test_changed_names_a_listed_test_that_is_too_slow_and_does_not_run_it(runnable, table):
+    (runnable / "tests/test_wiki.py").write_text("def test_every_backticked_tool_name_is_registered(): raise AssertionError\n", encoding="utf-8")
+    with (runnable / ct.SECONDS).open("a", encoding="utf-8") as f:
+        f.write("tests/test_wiki.py,test_every_backticked_tool_name_is_registered,100,1,ran\n")
+    commit(runnable)
+    git(runnable, "update-ref", "refs/remotes/origin/main", "HEAD")
+    if table == "none":
+        (runnable / "evals/suite_times/reach.json.xz").write_bytes(b"half a table")
+    (runnable / "docs/wiki").mkdir(parents=True)
+    (runnable / "docs/wiki/page.md").write_text("`no_tool`\n", encoding="utf-8")
+    rc, out = run(runnable, "--changed", "--limit", "60")
+    assert "always: not taken, over 30 s summed: tests/test_wiki.py::test_every_backticked_tool_name_is_registered" in out, out
+    assert rc == 76 and "failed" not in out, out
+    if table == "usable":
+        names = Path(re.search(r"not run, by name: (\S+)", out)[1]).read_text(encoding="utf-8")
+        assert "(no time or too slow): 1\ntests/test_wiki.py::" in names
+
+
+def test_without_a_table_the_slow_note_names_no_changed_file_and_says_when_it_cannot_tell(runnable):
+    (runnable / "evals/suite_times/reach.json.xz").write_bytes(b"half a table")
+    with (runnable / ct.SECONDS).open("a", encoding="utf-8") as f:
+        f.write("tests/test_wiki.py,test_every_backticked_tool_name_is_registered,100,1,ran\n")
+    (runnable / "tests/test_wiki.py").write_text("def test_every_backticked_tool_name_is_registered(): pass\n", encoding="utf-8")
+    (runnable / "docs/wiki").mkdir(parents=True)
+    (runnable / "docs/wiki/page.md").write_text("`no_tool`\n", encoding="utf-8")
+    rc, out = run(runnable, "--changed")  # the slow test is triggered and its own file is changed: it runs whole
+    assert rc == 0 and "1 passed" in out and "always: not taken" not in out, out
+    (runnable / ct.SECONDS).unlink()
+    rc, out = run(runnable, "--changed")
+    assert "the recorded seconds are not readable, so no slow test is told apart" in out, out

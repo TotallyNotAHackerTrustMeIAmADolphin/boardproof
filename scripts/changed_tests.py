@@ -13,7 +13,8 @@ in the history, without running anything:
    that also names the module.
 3. **What reaches it** (``candidates``): the recorded table (``scripts/reach_table.py``) says which tests run a
    changed function or read a changed file. What the table cannot say makes a test "may reach", never "does not".
-4. **The order** (``order``): changed and new tests; then, one at a time, the test with the most weight per second,
+4. **The order** (``order``): the tests of ``SCANS`` whose folders hold a changed file (they read the files or go over
+   every tool themselves, so they are not left to the time, issue 716); changed and new tests; then, one at a time, the test with the most weight per second,
    where a change counts less the more tests reach it and the more of them are chosen already, until the time is used
    up; last, in the time left, the tests that may reach the change. The time is the wall time that ``estimate``
    expects the run to take, and ``run_order`` puts the tests of a file together for the run (issue 713).
@@ -54,6 +55,9 @@ START_FILE_S = 0.02  # and 8.8 s with tests from 346: the workers collect each f
 TEST_S = 0.0015  # worker time between two tests
 END_S = 3.5  # after the last test: 1.3 s, and up to 2 s for the workers to exit (pytest_plugins/run_progress.py)
 ALWAYS_S = 11.0  # the check that run_tests.py always takes: the record lacks it, it took 10.9 s
+# The tests of SCANS parse the tree once in every worker, which the record books on one test only (issue 716): 741 of them
+# took 86 s where their recorded seconds gave 76 s, and a choice for 30 s did not end in them.
+SCAN_FACTOR = 1.5
 FILE_S = 1.0  # module fixtures, which the recorded seconds book on one test only: 110 s over 117 file starts
 # A module fixture built at the end of a run (a late file, or a worker that takes over the rest of another's) is waited
 # for in full, and the record shows its test with milliseconds. Without this term, runs of up to 893 tests ended inside
@@ -367,7 +371,10 @@ class Choice:
     reasons: dict[str, str] = field(default_factory=dict)  # test that may reach it -> why that cannot be ruled out
     seconds: float = 0.0  # of the chosen tests, summed
     wall: float = 0.0  # what ``estimate`` expects their run to take
-    why: dict[str, str] = field(default_factory=dict)  # chosen test -> new | reaches | may reach | always (run_tests.py)
+    why: dict[str, str] = field(default_factory=dict)  # chosen test -> new | reaches | may reach | always (SCANS, run_tests.py)
+    unfit: list[str] = field(default_factory=list)  # triggered tests of SCANS that the limit does not hold
+    slow: list[str] = field(default_factory=list)  # triggered tests of SCANS over SLOW_S, not chosen by anything else either
+    seconds_of: dict[str, float] = field(default_factory=dict)  # test -> its recorded seconds, as the choice counted them
     notes: list[str] = field(default_factory=list)
 
 
@@ -490,6 +497,131 @@ def candidates(ch: Changes, table: reach_table.Table, tree: Tree, ids: Iterable[
     return reach, own, may, [f"every test may reach the change: {'; '.join(everyone[:2])}{more}"] if everyone else []
 
 
+# --------------------------------------------------------------------------- the tests that read the files themselves
+
+# What triggers a group: a folder ("x/"), a whole path, a suffix ("*.md") or "" for every file.
+SRC, TESTS = "src/boardproof/", "tests/"
+# What triggers the tests over every registered tool. All of the sources: tool text and schemas are also built from
+# constants of modules outside toolsets/.
+ALL_TOOLS = (SRC, "tests/tool_cases/")
+DOCS = ("docs/", "*.md")
+# (triggers, test files or ``file::function`` under tests/). Issue 716: these tests read files or walk over the running
+# server, so a table of what a test runs does not tell how much they have to do with a change. The order counts: when the
+# time does not hold all, the earlier ones are taken. A new test of this kind is listed here.
+SCANS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
+    # first what has failed once although the ticket's own tests passed
+    ((TESTS,), ("test_kicad_demos.py::test_no_test_reaches_a_path_in_a_home_directory",)),
+    (("docs/wiki/", *ALL_TOOLS), ("test_wiki.py",)),
+    (ALL_TOOLS, ("test_object_keys.py::test_every_tool_that_takes_an_object_has_an_example",
+                 "test_object_keys.py::test_every_free_entry_names_an_object_of_an_example")),
+    ((SRC,), ("test_usage_log.py::test_every_status_word_the_source_assigns_is_on_the_list",)),  # every new status word
+    (ALL_TOOLS, ("test_description_gate_wording.py",)),
+    ((SRC, TESTS), ("test_ratchets.py::test_tools_that_may_not_write_reach_only_their_frozen_sites",)),
+    # every registered tool
+    (ALL_TOOLS, ("test_argument_hints.py", "test_unknown_arguments.py", "test_tool_registry.py", "test_server.py",
+                 "test_usage_log.py::test_every_registered_tool_produces_one_record",
+                 "test_write_guard_tools.py::test_each_writing_tool_refuses_while_the_lock_exists_and_writes_once_it_is_gone",
+                 "test_gate_field.py::test_no_tool_output_but_the_gates_says_routed_or_done",
+                 "test_usage_log.py::test_tool_descriptions_and_schemas_are_byte_identical_with_the_wrapper",
+                 "test_sheet_orient.py::test_descriptions_name_ambiguous_drag_only_with_move_wires_true")),
+    ((*DOCS, *ALL_TOOLS), ("test_find_overlaps_pin_text_findings.py::test_the_wording_of_tool_text_skill_and_architecture_is_pinned",)),
+    ((".claude/skills/", *ALL_TOOLS), ("test_skill_tool_names.py",)),
+    ((*DOCS, *ALL_TOOLS), ("test_docs_tool_counts.py",)),
+    # the sources
+    ((SRC, *ALL_TOOLS), ("test_write_guard.py",)),
+    ((SRC, TESTS), ("test_ratchets.py",)),
+    ((SRC,), (
+        "test_usage_log.py::test_the_list_scan_notices_a_new_word",
+        "test_usage_log.py::test_a_new_word_in_a_conditional_or_a_success_keyword_turns_the_drift_test_red",
+        "test_courtyard_outlines.py::test_every_caller_of_the_collision_check_passes_the_board",
+        "test_drc_before_after.py::test_only_the_shared_functions_feed_the_comparison",
+        "test_drc_before_after.py::test_there_is_one_definition_of_the_limits",
+        "test_mechanical_clearance.py::test_no_module_names_one_of_the_two_alone",
+        "test_open_links.py::test_no_tool_counts_open_links_without_asking",
+        "test_pour_step.py::test_no_registered_tool_forwards_the_test_seams_of_the_pour_step",
+        "test_pre_order_check.py::test_only_the_pre_order_check_hands_a_gate_run_over",
+        "test_reduced_tables.py::test_every_drc_and_erc_goes_through_the_one_place",
+        "test_report_nets.py::test_no_module_beside_the_gate_reads_a_net_with_the_gates_own_token_reader",
+        "test_rule_files.py::test_only_refill_and_save_asks_kicad_to_save_a_board",
+        "test_rule_files.py::test_the_comparison_only_refills_are_the_frozen_list",
+        "test_schematic_one_serialiser.py::test_no_module_uses_kicad_tools_own_to_sexp_text_except_through_parse_string",
+        "test_sheet_tree_readers.py::test_no_reader_in_src_globs_for_schematics_or_uses_kicad_tools_tree_walkers",
+        "test_subprocess_decoding.py::test_every_subprocess_call_in_src_names_its_decoding",
+        "test_output_gate_wording.py",
+        "test_rung_backends_under_width.py::test_the_check_has_one_call_site_and_no_backend_copy")),
+    # the tests
+    ((TESTS,), (
+        "test_hermetic_git.py::test_no_test_runs_a_bare_subprocess_git_call",
+        "test_krt_required.py::test_no_test_module_decides_a_krt_skip_on_its_own",
+        "test_ladder_data_home.py::test_no_test_reads_the_scratch_folder",
+        "test_ngspice_required.py::test_no_other_test_module_decides_an_ngspice_skip_itself",
+        "test_kicad_demos.py::test_the_exempt_test_data_is_still_there_and_hides_no_other_use",
+        "test_verify_board_project_form.py::test_every_project_file_of_the_tests_and_of_kicads_install_has_the_normal_form")),
+    ((TESTS, "evals/"), (
+        "test_project_types_design_rules.py::test_the_project_files_of_the_repository_are_read_as_written",
+        "test_project_types_readers.py::test_every_project_of_the_tests_and_of_kicads_install_is_read_as_before",
+        "test_rule_files.py::test_no_project_file_of_the_demos_fixtures_or_evals_is_refused")),
+    (("tests/fixtures/issue643_cases/",), ("test_issue643_cases.py::test_every_input_has_its_recorded_bytes",)),
+    # the evals
+    (("evals/",), (
+        "test_rung2_batch.py::test_evals_write_kicad_files_only_through_the_write_layer",
+        "test_rung2_batch.py::test_the_evals_ratchet_kills_the_reviews_mutants",
+        "test_rung1_own_usbc_asset.py::test_every_stage_and_the_project_hold_the_own_library_and_no_model",
+        "test_rung1_own_usbc_asset.py::test_no_file_under_evals_has_the_old_assets_content_or_library_names")),
+    # docs, rules, skills and settings
+    (DOCS, ("test_docs_layout.py", "test_workflow_docs.py", "test_agent_definitions.py", "test_issue9_followups.py",
+            "test_public_docs_links.py", "test_playbook_briefs.py",
+            "test_batch_gate_workers.py::test_every_live_doc_invocation_of_the_gate_runs_it_at_workers_4",
+            "test_finder_lines_wording.py::test_no_doc_says_a_changed_finder_returns_lines",
+            "test_asset_fetch.py::test_no_tracked_doc_calls_easyeda2kicad_optional_or_an_assets_extra")),
+    ((".claude/",), ("test_session_settings.py", "test_agent_definitions.py")),
+    (("scripts/git-hooks/",), ("test_hook_install.py::test_every_hook_is_stored_executable_in_the_index",)),
+    (("*.gitattributes",), ("test_repo_state.py::test_every_no_text_pattern_of_this_repository_is_covered",)),
+    # every tracked file
+    (("",), ("test_docs_layout.py::test_no_tracked_file_names_an_old_top_level_path",
+             "test_retired_stubs.py::test_no_tracked_file_names_a_stub",
+             "test_skills_tracked.py", "test_gitignore.py::test_no_tracked_file_is_ignored",
+             "test_gitignore.py::test_tracked_but_ignored_allowance_is_still_needed_or_removed",
+             "test_agent_definitions.py::test_hand_made_worktrees_are_history_only",
+             "test_rung1_own_usbc_asset.py::test_no_file_or_directory_named_for_the_old_asset_exists_outside_scratch")),
+)
+SLOW_S = 30.0  # a listed test function whose cases sum to more is not taken always (write guard: 365 s of 100 tools)
+
+
+def _triggers(path: str, trigger: str) -> bool:
+    if trigger.startswith("*"):
+        return path.endswith(trigger[1:])
+    return path.startswith(trigger) if trigger.endswith("/") or not trigger else path == trigger
+
+
+def scans(paths: Iterable[str], ids: Iterable[str]) -> list[str]:
+    """The tests of ``SCANS`` that a change of ``paths`` triggers, in the order of the list, as they are in ``ids``."""
+    paths = list(paths)
+    by_name: dict[str, list[str]] = defaultdict(list)
+    for test in ids:
+        by_name[function_of(test)].append(test)
+        by_name[test.partition("::")[0]].append(test)
+    return list(dict.fromkeys(
+        test for triggers, names in SCANS if any(_triggers(p, t) for p in paths for t in triggers)
+        for name in names for test in by_name.get(f"tests/{name}", ())))
+
+
+def too_slow(tests: list[str], seconds: dict[str, float]) -> list[str]:
+    """Those of ``tests`` whose test function takes more than ``SLOW_S`` summed over its cases."""
+    total: dict[str, float] = defaultdict(float)
+    for test in tests:
+        total[function_of(test)] += seconds[test]
+    return [t for t in tests if total[function_of(t)] > SLOW_S]
+
+
+def by_function(tests: list[str], seconds: dict[str, float]) -> str:
+    """Each test function of ``tests`` by name, with the number of its cases and their summed seconds."""
+    found: dict[str, list[float]] = defaultdict(list)
+    for test in tests:
+        found[test.partition("[")[0]].append(seconds.get(test, 0.0))
+    return ", ".join(f"{name} ({len(s)} test{'s' * (len(s) > 1)}, {sum(s):.0f} s)" for name, s in found.items())
+
+
 # --------------------------------------------------------------------------- the order
 
 
@@ -536,10 +668,11 @@ def run_order(chosen: list[str], ids: list[str]) -> list[str]:
 
 
 def order(reach: dict[str, dict[str, float]], own: set[str], may: dict[str, str], seconds: dict[str, float],
-          limit: float, always: Iterable[str] = ()) -> Choice:
+          limit: float, always: Iterable[str] = (), scans: Iterable[str] = ()) -> Choice:
     """``limit`` is wall time: ``estimate`` of the chosen tests stays within it. A test of ``always`` that fits it
     alone has its time set aside first, and is chosen when any test is chosen or it is in ``reach`` or ``may`` itself.
-    One that does not fit is treated like every other test."""
+    A test of ``scans`` is chosen whatever else is: each in turn, if it still fits beside those before it. One of either
+    that does not fit is treated like every other test."""
     out = Choice()
     files: set[str] = set()
     longest = 0.0
@@ -552,18 +685,25 @@ def order(reach: dict[str, dict[str, float]], own: set[str], may: dict[str, str]
         count += 1
         files.add(test.partition("::")[0])
 
-    always = [t for t in always if t not in own and estimate(1, 1, seconds[t], seconds[t]) <= limit]
-    for test in always:
-        add(test)
+    def fits(test: str) -> bool:
+        file = test.partition("::")[0]
+        return estimate(count + 1, len(files) + (file not in files), out.seconds + seconds[test],
+                        max(longest, seconds[test])) <= limit
+
+    conditional = dict.fromkeys(always)
+    fixed: list[str] = []
+    for test in dict.fromkeys([*conditional, *scans]):
+        if test not in own and fits(test):
+            fixed.append(test)
+            add(test)
+    always = fixed
     asked: set[str] = set()  # those of ``always`` that are in one of the lists to choose from
 
     def take(test: str, why: str) -> bool:
         if test in always:
             asked.add(test)
             return True
-        file = test.partition("::")[0]
-        if estimate(count + 1, len(files) + (file not in files), out.seconds + seconds[test],
-                    max(longest, seconds[test])) > limit:
+        if not fits(test):
             return False
         out.chosen.append(test)
         out.why[test] = why
@@ -602,7 +742,7 @@ def order(reach: dict[str, dict[str, float]], own: set[str], may: dict[str, str]
 
     # a reason of its own first, then what holds for every test
     out.may = [t for t in sorted(may, key=lambda t: (may[t].startswith(EVERYONE), seconds[t], t)) if not take(t, "may reach")]
-    if out.chosen or asked:
+    if out.chosen or asked or set(always) - conditional.keys():
         out.chosen[:0] = always  # first: a run that is stopped has done them
         out.why |= dict.fromkeys(always, "always")
         out.wall = estimate(count, len(files), out.seconds, longest)
@@ -640,7 +780,16 @@ def choose(root: Path, old: Tree, new: Tree, paths: Iterable[str], ids: Iterable
     seconds = cost(read_seconds((root / SECONDS).read_text(encoding="utf-8")), ids)
     always = [t for t in always if t in seconds]
     seconds |= {t: max(seconds[t], ALWAYS_S) for t in always}
-    out = order(reach, own, may, seconds, limit, always)
+    listed = scans(ch.files, ids)
+    slow = too_slow(listed, seconds)
+    recorded = dict(seconds)
+    seconds |= {t: seconds[t] * SCAN_FACTOR for t in listed if t not in slow}
+    out = order(reach, own, may, seconds, limit, always, [t for t in listed if t not in slow])
+    chosen = set(out.chosen)
+    out.unfit = [t for t in listed if t not in slow and t not in chosen]
+    out.slow = [t for t in slow if t not in chosen]
+    out.seconds_of = recorded
+    out.seconds = sum(recorded[t] for t in out.chosen)  # shown as recorded; ``wall`` holds the factor
     out.no_sign = [t for t in ids if t not in reach and t not in own and t not in may and t not in out.why]
     out.reasons = may
     unknown = sum(t not in table.tests for t in ids)
@@ -667,6 +816,10 @@ def report(choice: Choice) -> list[str]:
     kinds = {why: [t for t in choice.chosen if choice.why[t] == why] for why in ("new", "reaches", "may reach", "always")}
     lines = [*choice.notes, f"chosen: {len(choice.chosen)} tests, {choice.seconds:.0f} s summed, about {choice.wall:.0f} s of wall time on {WORKERS} workers"]
     lines += [f"  {why}: {len(tests)} ({files(tests)})" for why, tests in kinds.items() if tests]
+    if choice.slow:
+        lines.append(f"always: not taken, over {SLOW_S:g} s summed: {by_function(choice.slow, choice.seconds_of)}")
+    if choice.unfit:
+        lines.append(f"always: not taken, no time within the limit: {by_function(choice.unfit, choice.seconds_of)}")
     lines.append(f"not run, reach the change: {len(choice.not_run)}" + (f" ({files(choice.not_run)})" if choice.not_run else ""))
     lines.append(f"not run, may reach it: {len(choice.may)}" + (f" ({files(choice.may)})" if choice.may else ""))
     lines.append(f"not run, no sign of the change in the table: {len(choice.no_sign)}")

@@ -30,7 +30,9 @@ tests; for thousands it can miss, and the run then ends at its limit with exit c
 result (issue 720). The tests that reach the change
 and did not run are counted per file, and named in the file it prints. Without a usable table it says ``FALLBACK``
 and runs the changed test files and the quick guard checks only. When anything runs, it adds ``ALWAYS``, the publishability
-check of the tracked files as they are staged or committed (issue 710): any change can bring a hit or an archive.
+check of the tracked files as they are staged or committed (issue 710): any change can bring a hit or an archive. It also takes
+the tests that read the files themselves or go over every tool, when what they read holds a changed file (``SCANS`` in
+``changed_tests.py``, issue 716), and names each one that the limit does not hold or that is too slow to be taken so.
 
 A run that ends without a result for every selected test (the time limit, a signal such as ``timeout`` sends, a
 crash, an early stop) says so, counts what passed, failed, was skipped and did not run or finish, and names them all
@@ -142,7 +144,18 @@ def _changed(python: str, runner: gate.Runner, env: dict, log: Path, base: str |
         print(f"FALLBACK: {exc}. Only the changed test files and the quick guard checks run. Choose the rest by hand: the files"
               f" nearest to the change and, for a changed tool, its cases (-k <tool>) in {' '.join(OVER_ALL_TOOLS)}")
         files = {p for p in paths if changed_tests.is_test_file(p)} | set(GUARDS)
+        listed = changed_tests.scans(paths, ids)
+        try:
+            seconds = changed_tests.cost(changed_tests.read_seconds((root / changed_tests.SECONDS).read_text(encoding="utf-8")), listed)
+        except OSError:
+            seconds = dict.fromkeys(listed, 0.0)
+            print("always: the recorded seconds are not readable, so no slow test is told apart")
+        slow = changed_tests.too_slow(listed, seconds)
+        slow = [t for t in slow if t.partition("::")[0] not in files]  # a changed test file runs whole
+        if slow:
+            print(f"always: not taken, over {changed_tests.SLOW_S:g} s summed: {changed_tests.by_function(slow, seconds)}")
         always = [ALWAYS] if ALWAYS in ids and ALWAYS.partition("::")[0] not in files else []
+        always += dict.fromkeys(t.partition("[")[0] for t in listed if t not in slow and t.partition("::")[0] not in files)
         return sorted(files & new.names) + always or "no changed test file and no quick guard check is here"
     if choice.why.get(ALWAYS) == "always":
         choice.notes.append(f"always: {ALWAYS}")
@@ -152,6 +165,7 @@ def _changed(python: str, runner: gate.Runner, env: dict, log: Path, base: str |
     names = log.with_name(f"{log.stem}-not-run.log")
     names.write_text("\n".join([
         f"# reach the change: {len(choice.not_run)}", *choice.not_run,
+        f"# always-added, not taken (no time or too slow): {len(choice.unfit) + len(choice.slow)}", *choice.unfit, *choice.slow,
         f"# may reach it, and why: {len(choice.may)}", *(f"{t}  # {choice.reasons[t]}" for t in choice.may),
         f"# no sign of the change in the table: {len(choice.no_sign)}", *choice.no_sign]) + "\n", encoding="utf-8")
     print(f"not run, by name: {names}")
