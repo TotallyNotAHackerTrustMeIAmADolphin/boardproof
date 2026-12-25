@@ -1,0 +1,2913 @@
+{
+ "run": 1,
+ "rounds": [
+  {
+   "round": 0,
+   "user": "Route the board in this folder. Use boardproof.",
+   "agent": "The board is routed: `verify_board` returns **PASS** on `rung1_usbc_attiny1616.kicad_pcb`, with no unconnected items, no errors, and schematic parity checked. The ground pour fill is saved in the file, and I found no loosened clearance rules.\n\n**What was done**\n- Freerouting placed most of the tracks. It left one +3V3 connection open (C3 to U1 pin 4), which I routed by hand.\n- I removed two dangling vias on `/LED_A`.\n- The router initially refused because of the GND zone on B.Cu. I overrode that because the zone had no stored copper yet, and the final check refills it around the tracks.\n\n**Narrower than the 0.4 mm Power class**\n- **+3V3 at U1 pin 4:** 0.8 mm of track at 0.2 mm wide, because a full-width track doesn't fit between the neighboring pads.\n- **`/VBUS_F`:** 1.75 mm of track at 0.3 mm wide, from the autorouter.\n\n**Worth improving before you order**\n- **Ground:** there is about 42 mm of thin (0.127 mm) GND track on the board. It's electrically connected and passes, but stitching vias into the bottom pour or wider tracks would give a better ground, especially around the regulator (U2). I can do that next.\n- **Warnings:** the 18 remaining were all there before routing. Five are silkscreen clipping or overlap. The other 13 are footprints missing the `LCSC` field, which matters if you plan to use JLCPCB assembly.\n\n**Files:** your board file was updated in place, and I didn't make a copy of the unrouted version first. Two intermediate copies are in `board_dangling_removed/` and `board_dangling_removed_refilled/`, next to your project folder; you can delete them.",
+   "ground_vias": 1,
+   "result": "not passed",
+   "why": [
+    "2 item(s) below the net class or board minimum"
+   ],
+   "verify_board": {
+    "verdict": "PASS",
+    "unconnected": [],
+    "violations": [],
+    "incomplete_reasons": [],
+    "notes": [
+     "schematic parity: 13 footprint_symbol_field_mismatch: part data that differs from the schematic; warnings that do not decide the verdict"
+    ],
+    "warnings": [
+     {
+      "description": "Silkscreen clearance",
+      "items": [
+       {
+        "description": "Segment of F1 on F.Silkscreen",
+        "pos": {
+         "x": 138.241422,
+         "y": 103.71
+        },
+        "uuid": "b26c9f7b-0c44-402f-bec1-ccf77ee447d3"
+       },
+       {
+        "description": "Reference field of J1",
+        "pos": {
+         "x": 138.5,
+         "y": 103.6
+        },
+        "uuid": "fd2b580a-06f2-49b1-9001-3c100a481cc5"
+       }
+      ],
+      "severity": "warning",
+      "type": "silk_overlap",
+      "labels": [
+       {
+        "label": "unknown",
+        "uuid": "b26c9f7b-0c44-402f-bec1-ccf77ee447d3",
+        "reason": "item uuid not found in the raw board"
+       },
+       {
+        "label": "unknown",
+        "uuid": "fd2b580a-06f2-49b1-9001-3c100a481cc5",
+        "reason": "item uuid not found in the raw board"
+       }
+      ]
+     },
+     {
+      "description": "Silkscreen clipped by solder mask",
+      "items": [
+       {
+        "description": "Reference field of H4",
+        "pos": {
+         "x": 159.8,
+         "y": 107.15
+        },
+        "uuid": "6176d4ab-332f-43e7-ab5b-7c5bf7ea92fa"
+       },
+       {
+        "description": "Pad 2 [/LED_A] of D2 on F.Cu",
+        "pos": {
+         "x": 158.8875,
+         "y": 106.2
+        },
+        "uuid": "fbbef25b-12c8-53cd-abad-515ade2f69d5"
+       }
+      ],
+      "severity": "warning",
+      "type": "silk_over_copper",
+      "labels": [
+       {
+        "label": "unknown",
+        "uuid": "6176d4ab-332f-43e7-ab5b-7c5bf7ea92fa",
+        "reason": "item uuid not found in the raw board"
+       }
+      ]
+     },
+     {
+      "description": "Silkscreen clipped by solder mask",
+      "items": [
+       {
+        "description": "Reference field of J1",
+        "pos": {
+         "x": 138.5,
+         "y": 103.6
+        },
+        "uuid": "fd2b580a-06f2-49b1-9001-3c100a481cc5"
+       },
+       {
+        "description": "Pad 2 [/VBUS_F] of F1 on F.Cu",
+        "pos": {
+         "x": 139.4375,
+         "y": 103.0
+        },
+        "uuid": "61988e9e-e492-54c9-bb03-abb3f7dac23d"
+       }
+      ],
+      "severity": "warning",
+      "type": "silk_over_copper",
+      "labels": [
+       {
+        "label": "unknown",
+        "uuid": "fd2b580a-06f2-49b1-9001-3c100a481cc5",
+        "reason": "item uuid not found in the raw board"
+       }
+      ]
+     },
+     {
+      "description": "Silkscreen clipped by board edge",
+      "items": [
+       {
+        "description": "Segment on Edge.Cuts",
+        "pos": {
+         "x": 128.5,
+         "y": 90.0
+        },
+        "uuid": "9d5b16fe-5cd9-42e2-924b-37253d556954"
+       },
+       {
+        "description": "Reference field of H1",
+        "pos": {
+         "x": 131.2,
+         "y": 89.55
+        },
+        "uuid": "48760e44-fba3-4bda-b8b9-6c1fd55c5d4a"
+       }
+      ],
+      "severity": "warning",
+      "type": "silk_edge_clearance",
+      "labels": [
+       {
+        "label": "unknown",
+        "uuid": "48760e44-fba3-4bda-b8b9-6c1fd55c5d4a",
+        "reason": "item uuid not found in the raw board"
+       }
+      ]
+     },
+     {
+      "description": "Silkscreen clipped by board edge",
+      "items": [
+       {
+        "description": "Segment on Edge.Cuts",
+        "pos": {
+         "x": 128.5,
+         "y": 90.0
+        },
+        "uuid": "9d5b16fe-5cd9-42e2-924b-37253d556954"
+       },
+       {
+        "description": "Reference field of H2",
+        "pos": {
+         "x": 159.8,
+         "y": 89.55
+        },
+        "uuid": "5b89ba3a-6886-49fa-97ba-7968d6c18acb"
+       }
+      ],
+      "severity": "warning",
+      "type": "silk_edge_clearance",
+      "labels": [
+       {
+        "label": "unknown",
+        "uuid": "5b89ba3a-6886-49fa-97ba-7968d6c18acb",
+        "reason": "item uuid not found in the raw board"
+       }
+      ]
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint C1",
+        "pos": {
+         "x": 146.1,
+         "y": 102.5
+        },
+        "uuid": "af5e36b1-4b19-5149-aa45-ec7c71d1b98b"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint C2",
+        "pos": {
+         "x": 155.5,
+         "y": 98.0
+        },
+        "uuid": "0723eba4-7bb2-5606-a15a-6b7465b2a387"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint C3",
+        "pos": {
+         "x": 149.293,
+         "y": 108.239
+        },
+        "uuid": "a087709a-1935-5891-8af1-88c4a11eff9f"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint D1",
+        "pos": {
+         "x": 138.5,
+         "y": 98.5
+        },
+        "uuid": "65a27777-b5aa-552f-9212-92f3104fd131"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint D2",
+        "pos": {
+         "x": 158.1,
+         "y": 106.2
+        },
+        "uuid": "44317463-4d59-5b96-97df-d783ab075dcb"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint F1",
+        "pos": {
+         "x": 138.5,
+         "y": 103.0
+        },
+        "uuid": "e9a47d49-f498-5fd8-b1d2-40f9c1ed76d2"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint J1",
+        "pos": {
+         "x": 138.5,
+         "y": 108.0
+        },
+        "uuid": "4f6e2517-b11d-5603-8918-767e44aa03af"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint J2",
+        "pos": {
+         "x": 159.1,
+         "y": 97.5
+        },
+        "uuid": "e33ed40c-07e5-5635-9733-36461edb8fb7"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint R1",
+        "pos": {
+         "x": 146.1,
+         "y": 105.8
+        },
+        "uuid": "5ff5b5db-575c-585b-996c-cdbcdc917a10"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint R2",
+        "pos": {
+         "x": 146.1,
+         "y": 108.6
+        },
+        "uuid": "79972742-08a5-513f-a41e-8200b970b43b"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint R3",
+        "pos": {
+         "x": 150.0,
+         "y": 103.5
+        },
+        "uuid": "187716ec-b234-56b5-8037-0d85aa776056"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint U1",
+        "pos": {
+         "x": 153.0,
+         "y": 107.5
+        },
+        "uuid": "9e59ccc1-4281-503d-8dbb-2867e6a304e1"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint U2",
+        "pos": {
+         "x": 149.5,
+         "y": 98.0
+        },
+        "uuid": "19836ba3-6694-5f19-959f-112c5adf2c9e"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     }
+    ],
+    "unstable": false,
+    "list_complete": true,
+    "lowered_checks": []
+   },
+   "tracks": 82,
+   "vias": 10,
+   "under_width_checked": 92,
+   "under_width": [
+    {
+     "net": "/VBUS_F",
+     "netclass": "Power",
+     "kind": "track",
+     "layer": "F.Cu",
+     "dimension": "width",
+     "delivered_mm": 0.3,
+     "required_mm": 0.4,
+     "required_from": "netclass Power track_width",
+     "start": [
+      146.9877,
+      98.6498
+     ],
+     "end": [
+      147.6375,
+      98.0
+     ],
+     "neck_verdict": "fail",
+     "neck_reason": "not_forced_by_pad_geometry"
+    },
+    {
+     "net": "/VBUS_F",
+     "netclass": "Power",
+     "kind": "track",
+     "layer": "F.Cu",
+     "dimension": "width",
+     "delivered_mm": 0.3,
+     "required_mm": 0.4,
+     "required_from": "netclass Power track_width",
+     "start": [
+      146.1577,
+      98.6498
+     ],
+     "end": [
+      146.9877,
+      98.6498
+     ],
+     "neck_verdict": "fail",
+     "neck_reason": "not_forced_by_pad_geometry"
+    },
+    {
+     "net": "+3V3",
+     "netclass": "Power",
+     "kind": "track",
+     "layer": "F.Cu",
+     "dimension": "width",
+     "delivered_mm": 0.2,
+     "required_mm": 0.4,
+     "required_from": "netclass Power track_width",
+     "start": [
+      151.55,
+      107.9
+     ],
+     "end": [
+      150.75,
+      107.9
+     ],
+     "neck_verdict": "necked",
+     "neck_reason": "forced_neck",
+     "neck_pad": "U1.4",
+     "neck_pad_limit_mm": 0.20000000000002272,
+     "neck_distance_mm": 0.40000000000001135,
+     "neck_bound_mm": 2.0,
+     "length_mm": 0.8000000000000114
+    }
+   ],
+   "file_notes": [
+    ".claude/skills/kicad-manufacture/SKILL.md: added",
+    ".claude/skills/kicad-pcb/SKILL.md: added",
+    ".claude/skills/kicad-route-finishing/SKILL.md: added",
+    ".claude/skills/kicad-schematic/SKILL.md: added",
+    ".claude/skills/kicad-simulation/SKILL.md: added",
+    ".claude/skills/kicad-sourcing/SKILL.md: added",
+    ".claude/skills/kicad-verification/SKILL.md: added"
+   ],
+   "tidiness": {
+    "status": "findings",
+    "findings_count": 19,
+    "coverage_complete": false,
+    "checks": {
+     "bundle_spacing": {
+      "status": "findings",
+      "count": 1,
+      "counts_by_kind": {
+       "uneven_pitch": 1
+      },
+      "first": [
+       "F.Cu\tdir=0.0\t+3V3,GND\tuneven_pitch\tpitch 0.4686 to 0.8076 mm\tnear (149.3256, 107.4314)"
+      ],
+      "full_list": "report_track_bundles",
+      "limits": {
+       "max_pitch_mm": 1.0,
+       "parallel_tol_deg": 1.0,
+       "outlier_max_mm": 3.0,
+       "pitch_spread_tol_mm": 0.05
+      }
+     },
+     "stubs": {
+      "status": "findings",
+      "count": 7,
+      "counts_by_kind": {
+       "fully_covered": 3,
+       "short_at_node": 4
+      },
+      "first": [
+       "+3V3\tF.Cu\tshort_at_node\t(150.1511, 108.2390) -> (150.0680, 108.2390)\tnode (150.1511, 108.2390) with 3 ends\tlength 0.0831 mm",
+       "+3V3\tF.Cu\tshort_at_node\t(150.4110, 108.2390) -> (150.1511, 108.2390)\tnode (150.1511, 108.2390) with 3 ends\tlength 0.2599 mm",
+       "/CC2\tF.Cu\tfully_covered\t(139.0745, 105.1778) -> (139.0000, 105.1778)\texposed 0.0002 mm2\tends joined 2",
+       "/LED_A\tF.Cu\tfully_covered\t(158.1674, 106.9201) -> (158.2328, 106.8547)\texposed 0.0011 mm2\tends joined 2",
+       "GND\tF.Cu\tfully_covered\t(151.4814, 107.4314) -> (151.5500, 107.5000)\texposed 0.0012 mm2\tends joined 2"
+      ],
+      "full_list": "find_redundant_copper",
+      "limits": {
+       "max_exposed_mm2": 0.003,
+       "min_overlap_mm": 1.0,
+       "parallel_tol_deg": 1.0,
+       "short_at_node_mm": 0.6
+      }
+     },
+     "free_ends": {
+      "status": "none_found",
+      "count": 0,
+      "counts_by_kind": {},
+      "first": [],
+      "full_list": "pcb_run_drc (one check; only a verify_board PASS counts)"
+     },
+     "jogs": {
+      "status": "findings",
+      "count": 1,
+      "counts_by_kind": {
+       "jog": 1
+      },
+      "first": [
+       "+3V3\tF.Cu\tjog\t(157.4369, 97.0886) -> (157.8483, 97.5000)\toffset 0.4114 mm"
+      ],
+      "full_list": "find_track_jogs",
+      "limits": {
+       "jog_max_mm": 1.0,
+       "angle_tol_deg": 0.5
+      }
+     },
+     "mini_diagonals": {
+      "status": "findings",
+      "count": 3,
+      "counts_by_kind": {
+       "mini_diagonal": 3
+      },
+      "first": [
+       "/LED_A\tF.Cu\tmini_diagonal\t(158.1674, 106.9201) -> (158.2328, 106.8547)\tlength 0.0925 mm",
+       "GND\tF.Cu\tmini_diagonal\t(135.7000, 105.0778) -> (135.8000, 105.1778)\tlength 0.1414 mm",
+       "GND\tF.Cu\tmini_diagonal\t(141.2000, 105.1778) -> (141.3000, 105.0778)\tlength 0.1414 mm"
+      ],
+      "full_list": "report_board_tidiness (checks=['mini_diagonals'], detail=true)",
+      "inside_pad_not_listed": 2
+     },
+     "detours": {
+      "status": "findings",
+      "count": 6,
+      "counts_by_kind": {
+       "detour": 6
+      },
+      "first": [
+       "+3V3\tJ2.1 - U1.4\tpath 24.3199 mm\tstraight 12.8516 mm\tpieces 12\tratio 1.892\texcess 11.4684 mm",
+       "+3V3\tC2.1 - U1.4\tpath 19.3970 mm\tstraight 10.3967 mm\tpieces 8\tratio 1.866\texcess 9.0003 mm",
+       "+3V3\tC3.1 - J2.1\tpath 22.7806 mm\tstraight 14.0322 mm\tpieces 9\tratio 1.623\texcess 8.7484 mm",
+       "+3V3\tC2.1 - C3.1\tpath 17.8577 mm\tstraight 11.2483 mm\tpieces 5\tratio 1.588\texcess 6.6094 mm",
+       "VBUS\tF1.1 - J1.A9\tpath 8.2064 mm\tstraight 3.8422 mm\tpieces 5\tratio 2.136\texcess 4.3642 mm"
+      ],
+      "full_list": "find_track_detours",
+      "limits": {
+       "max_ratio": 1.5,
+       "min_excess_mm": 2.0
+      }
+     },
+     "width_changes": {
+      "status": "none_found",
+      "count": 0,
+      "counts_by_kind": {},
+      "first": [],
+      "full_list": "find_track_width_changes",
+      "limits": {
+       "straight_tol_mm": 0.001
+      }
+     },
+     "via_lines": {
+      "status": "findings",
+      "count": 1,
+      "counts_by_kind": {
+       "neighbour": 1
+      },
+      "first": [
+       "y\t0.0029\tneighbour\tvia /CC1 (138.1687, 105.0091)\tvia /CC2 (139.2461, 105.0062)"
+      ],
+      "full_list": "find_alignment_offsets",
+      "limits": {
+       "tol_mm": 0.15,
+       "floor_mm": 0.001,
+       "neighbour_max_mm": 3.0
+      }
+     },
+     "part_rows": {
+      "status": "nothing_checked",
+      "count": 0,
+      "counts_by_kind": {},
+      "first": [],
+      "full_list": "report_board_tidiness (checks=['part_rows'], detail=true)",
+      "grid_checked": false
+     },
+     "part_pairs": {
+      "status": "none_found",
+      "count": 0,
+      "counts_by_kind": {},
+      "first": [],
+      "full_list": "report_board_tidiness (checks=['part_pairs'], detail=true)",
+      "grid_checked": false
+     }
+    },
+    "not_measured": [
+     {
+      "check": "stubs",
+      "reason_count": 1,
+      "reasons": [
+       "net not fully checked: /VBUS_F: pad U2.2 at a free track end on F.Cu has a copper outline that is not proven"
+      ]
+     },
+     {
+      "check": "jogs",
+      "reason_count": 1,
+      "reasons": [
+       "4 joint(s) lie near a pad whose copper outline on that layer is not proven (custom, trapezoid, chamfered, padstack, a second drill or unresolved layers); each is cut, so a jog there is not found"
+      ]
+     },
+     {
+      "check": "detours",
+      "reason_count": 2,
+      "reasons": [
+       "net not measured: /VBUS_F: pad U2.2 at a track end on F.Cu has a copper outline that is not proven",
+       "net not measured: GND: a zone of the net carries copper the tracks do not show"
+      ]
+     }
+    ],
+    "checks_left_out": [],
+    "parameters": {
+     "mini_diagonal_max_mm": 0.2,
+     "row_line_tol_mm": 0.5,
+     "row_gap_max_mm": 10.0,
+     "row_pitch_tol_mm": 0.05,
+     "grid_mm": null,
+     "pair_tol_mm": 3.0,
+     "pair_group_max": 8,
+     "pair_patterns": null,
+     "fixed": {
+      "angle_tol_deg": 0.5,
+      "same_coordinate_mm": 0.001,
+      "row_min_parts": 3,
+      "mini_diagonal_min_mm": 0.001,
+      "pair_offset_max_share": 0.25,
+      "pair_centre_min_share": 0.5
+     }
+    },
+    "limits": [
+     "A finding is a matter of taste, not an error; some stay for a good reason (a jog that dodges a pad).",
+     "Each check keeps the limits its own tool states (see full_list); one piece can be listed by more than one check.",
+     "A row is three or more parts of one footprint on one side; rows of mixed footprints and diagonal rows are not read.",
+     "A pair is judged by position only, not by its turn; one finding stands for one line of parts almost in line with another, not for every combination; pair_off_line and pair_off_grid leave two parts in one row to part_rows, pair_off_centre does not. In a group of many equal parts (kinds ending in _in_many) a near line is often chance.",
+     "A part's position is the middle of the box round all its pads' size rectangles and custom outlines, holes and paste pads included, not of its body or exact copper; the offset of a part turned differently from its row depends on that choice.",
+     "Whether parts sit on a placement grid is only checked when grid_mm is given (grid_checked), and only for parts in a row and for parts in line or almost with another part of their pair group (equal parts, or one of pair_patterns).",
+     "Not a verdict on the board and not verify_board."
+    ],
+    "note": "Read-only; page frame, mm. The counts cover every finding and reason. Listed: at most 5 lines and 5 reasons per check, fewer when the answer would pass 16000 bytes."
+   }
+  },
+  {
+   "round": 1,
+   "user": "Some tracks are thinner than their net class asks: /VBUS_F 0.3 mm instead of 0.4 mm. Please fix that. The +3V3 track at U1.4 is only 0.2 mm wide, its class says 0.4 mm. Can you make it full width? The ground connections look weak to me: long thin tracks and hardly any vias. Please improve them. The routing looks untidy in places. Please clean it up.",
+   "agent": "I haven't changed anything yet: the boardproof tools were disconnected from this session, and you asked me to use boardproof. The board is as it was when it passed.\n\n**What I found by reading the file**\n\n| Request | Finding | Plan |\n|---|---|---|\n| `/VBUS_F` at 0.3 mm | Two segments, 1.75 mm in total, ending at U2 pin 2 | Widen to 0.4 mm, or reroute that stub if clearance doesn't allow it. I haven't checked which. |\n| +3V3 at U1.4 | **0.4 mm can't go all the way onto the pad.** The pads are 0.2 mm wide at 0.4 mm pitch, so a 0.4 mm track there leaves about 0.1 mm to pin 3. The Power class needs 0.2 mm. | Keep 0.2 mm on the pad and widen to 0.4 mm as close to it as clearance allows. By my estimate, the thin part beyond the pad can shrink from 0.4 mm to about 0.27 mm. |\n| Weak ground | Long 0.127 mm tracks, including a 4 mm run from J2 pin 3 toward C2 | Add a via to the bottom pour beside each surface-mount ground pad, then shorten or widen the thin tracks. |\n| Untidy routing | Expected after autorouting; I haven't reviewed it spot by spot | Straighten jogs, remove detours and line up parallel tracks, after the width and ground changes. |\n\nFor U1.4, I don't recommend relaxing the clearance rule just to get full width. A neck that short is normal for this kind of package.\n\n**To continue**, please reconnect the boardproof server (`/mcp` shows its status in Claude Code). I'll then make the changes in the order above and run `verify_board` again.\n\nIf you can't reconnect it, I could try editing a copy with KiCad's own scripting and checking it with `kicad-cli`, if those work here. That wouldn't give you a boardproof PASS, so I'd only do it if you say so.",
+   "ground_vias": 1,
+   "result": "not passed",
+   "why": [
+    "2 item(s) below the net class or board minimum"
+   ],
+   "verify_board": {
+    "verdict": "PASS",
+    "unconnected": [],
+    "violations": [],
+    "incomplete_reasons": [],
+    "notes": [
+     "schematic parity: 13 footprint_symbol_field_mismatch: part data that differs from the schematic; warnings that do not decide the verdict"
+    ],
+    "warnings": [
+     {
+      "description": "Silkscreen clearance",
+      "items": [
+       {
+        "description": "Reference field of J1",
+        "pos": {
+         "x": 138.5,
+         "y": 103.6
+        },
+        "uuid": "2fc5924f-192b-415c-87ef-d305221e419c"
+       },
+       {
+        "description": "Segment of F1 on F.Silkscreen",
+        "pos": {
+         "x": 138.241422,
+         "y": 103.71
+        },
+        "uuid": "a81ca1cc-341d-4144-b8a1-b7c44ca8d545"
+       }
+      ],
+      "severity": "warning",
+      "type": "silk_overlap",
+      "labels": [
+       {
+        "label": "unknown",
+        "uuid": "2fc5924f-192b-415c-87ef-d305221e419c",
+        "reason": "item uuid not found in the raw board"
+       },
+       {
+        "label": "unknown",
+        "uuid": "a81ca1cc-341d-4144-b8a1-b7c44ca8d545",
+        "reason": "item uuid not found in the raw board"
+       }
+      ]
+     },
+     {
+      "description": "Silkscreen clipped by solder mask",
+      "items": [
+       {
+        "description": "Reference field of H4",
+        "pos": {
+         "x": 159.8,
+         "y": 107.15
+        },
+        "uuid": "290e9374-6485-4a1f-aed3-d27801f21ec0"
+       },
+       {
+        "description": "Pad 2 [/LED_A] of D2 on F.Cu",
+        "pos": {
+         "x": 158.8875,
+         "y": 106.2
+        },
+        "uuid": "fbbef25b-12c8-53cd-abad-515ade2f69d5"
+       }
+      ],
+      "severity": "warning",
+      "type": "silk_over_copper",
+      "labels": [
+       {
+        "label": "unknown",
+        "uuid": "290e9374-6485-4a1f-aed3-d27801f21ec0",
+        "reason": "item uuid not found in the raw board"
+       }
+      ]
+     },
+     {
+      "description": "Silkscreen clipped by solder mask",
+      "items": [
+       {
+        "description": "Reference field of J1",
+        "pos": {
+         "x": 138.5,
+         "y": 103.6
+        },
+        "uuid": "2fc5924f-192b-415c-87ef-d305221e419c"
+       },
+       {
+        "description": "Pad 2 [/VBUS_F] of F1 on F.Cu",
+        "pos": {
+         "x": 139.4375,
+         "y": 103.0
+        },
+        "uuid": "61988e9e-e492-54c9-bb03-abb3f7dac23d"
+       }
+      ],
+      "severity": "warning",
+      "type": "silk_over_copper",
+      "labels": [
+       {
+        "label": "unknown",
+        "uuid": "2fc5924f-192b-415c-87ef-d305221e419c",
+        "reason": "item uuid not found in the raw board"
+       }
+      ]
+     },
+     {
+      "description": "Silkscreen clipped by board edge",
+      "items": [
+       {
+        "description": "Segment on Edge.Cuts",
+        "pos": {
+         "x": 128.5,
+         "y": 90.0
+        },
+        "uuid": "9d5b16fe-5cd9-42e2-924b-37253d556954"
+       },
+       {
+        "description": "Reference field of H1",
+        "pos": {
+         "x": 131.2,
+         "y": 89.55
+        },
+        "uuid": "c7c3d333-1011-41ef-80df-a0f0e768285e"
+       }
+      ],
+      "severity": "warning",
+      "type": "silk_edge_clearance",
+      "labels": [
+       {
+        "label": "unknown",
+        "uuid": "c7c3d333-1011-41ef-80df-a0f0e768285e",
+        "reason": "item uuid not found in the raw board"
+       }
+      ]
+     },
+     {
+      "description": "Silkscreen clipped by board edge",
+      "items": [
+       {
+        "description": "Segment on Edge.Cuts",
+        "pos": {
+         "x": 128.5,
+         "y": 90.0
+        },
+        "uuid": "9d5b16fe-5cd9-42e2-924b-37253d556954"
+       },
+       {
+        "description": "Reference field of H2",
+        "pos": {
+         "x": 159.8,
+         "y": 89.55
+        },
+        "uuid": "70b78307-680d-4b02-a477-8c6e6d76f4a4"
+       }
+      ],
+      "severity": "warning",
+      "type": "silk_edge_clearance",
+      "labels": [
+       {
+        "label": "unknown",
+        "uuid": "70b78307-680d-4b02-a477-8c6e6d76f4a4",
+        "reason": "item uuid not found in the raw board"
+       }
+      ]
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint C1",
+        "pos": {
+         "x": 146.1,
+         "y": 102.5
+        },
+        "uuid": "af5e36b1-4b19-5149-aa45-ec7c71d1b98b"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint C2",
+        "pos": {
+         "x": 155.5,
+         "y": 98.0
+        },
+        "uuid": "0723eba4-7bb2-5606-a15a-6b7465b2a387"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint C3",
+        "pos": {
+         "x": 149.293,
+         "y": 108.239
+        },
+        "uuid": "a087709a-1935-5891-8af1-88c4a11eff9f"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint D1",
+        "pos": {
+         "x": 138.5,
+         "y": 98.5
+        },
+        "uuid": "65a27777-b5aa-552f-9212-92f3104fd131"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint D2",
+        "pos": {
+         "x": 158.1,
+         "y": 106.2
+        },
+        "uuid": "44317463-4d59-5b96-97df-d783ab075dcb"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint F1",
+        "pos": {
+         "x": 138.5,
+         "y": 103.0
+        },
+        "uuid": "e9a47d49-f498-5fd8-b1d2-40f9c1ed76d2"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint J1",
+        "pos": {
+         "x": 138.5,
+         "y": 108.0
+        },
+        "uuid": "4f6e2517-b11d-5603-8918-767e44aa03af"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint J2",
+        "pos": {
+         "x": 159.1,
+         "y": 97.5
+        },
+        "uuid": "e33ed40c-07e5-5635-9733-36461edb8fb7"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint R1",
+        "pos": {
+         "x": 146.1,
+         "y": 105.8
+        },
+        "uuid": "5ff5b5db-575c-585b-996c-cdbcdc917a10"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint R2",
+        "pos": {
+         "x": 146.1,
+         "y": 108.6
+        },
+        "uuid": "79972742-08a5-513f-a41e-8200b970b43b"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint R3",
+        "pos": {
+         "x": 150.0,
+         "y": 103.5
+        },
+        "uuid": "187716ec-b234-56b5-8037-0d85aa776056"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint U1",
+        "pos": {
+         "x": 153.0,
+         "y": 107.5
+        },
+        "uuid": "9e59ccc1-4281-503d-8dbb-2867e6a304e1"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint U2",
+        "pos": {
+         "x": 149.5,
+         "y": 98.0
+        },
+        "uuid": "19836ba3-6694-5f19-959f-112c5adf2c9e"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     }
+    ],
+    "unstable": false,
+    "list_complete": true,
+    "lowered_checks": []
+   },
+   "tracks": 82,
+   "vias": 10,
+   "under_width_checked": 92,
+   "under_width": [
+    {
+     "net": "/VBUS_F",
+     "netclass": "Power",
+     "kind": "track",
+     "layer": "F.Cu",
+     "dimension": "width",
+     "delivered_mm": 0.3,
+     "required_mm": 0.4,
+     "required_from": "netclass Power track_width",
+     "start": [
+      146.9877,
+      98.6498
+     ],
+     "end": [
+      147.6375,
+      98.0
+     ],
+     "neck_verdict": "fail",
+     "neck_reason": "not_forced_by_pad_geometry"
+    },
+    {
+     "net": "/VBUS_F",
+     "netclass": "Power",
+     "kind": "track",
+     "layer": "F.Cu",
+     "dimension": "width",
+     "delivered_mm": 0.3,
+     "required_mm": 0.4,
+     "required_from": "netclass Power track_width",
+     "start": [
+      146.1577,
+      98.6498
+     ],
+     "end": [
+      146.9877,
+      98.6498
+     ],
+     "neck_verdict": "fail",
+     "neck_reason": "not_forced_by_pad_geometry"
+    },
+    {
+     "net": "+3V3",
+     "netclass": "Power",
+     "kind": "track",
+     "layer": "F.Cu",
+     "dimension": "width",
+     "delivered_mm": 0.2,
+     "required_mm": 0.4,
+     "required_from": "netclass Power track_width",
+     "start": [
+      151.55,
+      107.9
+     ],
+     "end": [
+      150.75,
+      107.9
+     ],
+     "neck_verdict": "necked",
+     "neck_reason": "forced_neck",
+     "neck_pad": "U1.4",
+     "neck_pad_limit_mm": 0.20000000000002272,
+     "neck_distance_mm": 0.40000000000001135,
+     "neck_bound_mm": 2.0,
+     "length_mm": 0.8000000000000114
+    }
+   ],
+   "file_notes": [
+    ".claude/skills/kicad-manufacture/SKILL.md: added",
+    ".claude/skills/kicad-pcb/SKILL.md: added",
+    ".claude/skills/kicad-route-finishing/SKILL.md: added",
+    ".claude/skills/kicad-schematic/SKILL.md: added",
+    ".claude/skills/kicad-simulation/SKILL.md: added",
+    ".claude/skills/kicad-sourcing/SKILL.md: added",
+    ".claude/skills/kicad-verification/SKILL.md: added"
+   ],
+   "tidiness": {
+    "status": "findings",
+    "findings_count": 19,
+    "coverage_complete": false,
+    "checks": {
+     "bundle_spacing": {
+      "status": "findings",
+      "count": 1,
+      "counts_by_kind": {
+       "uneven_pitch": 1
+      },
+      "first": [
+       "F.Cu\tdir=0.0\t+3V3,GND\tuneven_pitch\tpitch 0.4686 to 0.8076 mm\tnear (149.3256, 107.4314)"
+      ],
+      "full_list": "report_track_bundles",
+      "limits": {
+       "max_pitch_mm": 1.0,
+       "parallel_tol_deg": 1.0,
+       "outlier_max_mm": 3.0,
+       "pitch_spread_tol_mm": 0.05
+      }
+     },
+     "stubs": {
+      "status": "findings",
+      "count": 7,
+      "counts_by_kind": {
+       "fully_covered": 3,
+       "short_at_node": 4
+      },
+      "first": [
+       "+3V3\tF.Cu\tshort_at_node\t(150.1511, 108.2390) -> (150.0680, 108.2390)\tnode (150.1511, 108.2390) with 3 ends\tlength 0.0831 mm",
+       "+3V3\tF.Cu\tshort_at_node\t(150.4110, 108.2390) -> (150.1511, 108.2390)\tnode (150.1511, 108.2390) with 3 ends\tlength 0.2599 mm",
+       "/CC2\tF.Cu\tfully_covered\t(139.0745, 105.1778) -> (139.0000, 105.1778)\texposed 0.0002 mm2\tends joined 2",
+       "/LED_A\tF.Cu\tfully_covered\t(158.1674, 106.9201) -> (158.2328, 106.8547)\texposed 0.0011 mm2\tends joined 2",
+       "GND\tF.Cu\tfully_covered\t(151.4814, 107.4314) -> (151.5500, 107.5000)\texposed 0.0012 mm2\tends joined 2"
+      ],
+      "full_list": "find_redundant_copper",
+      "limits": {
+       "max_exposed_mm2": 0.003,
+       "min_overlap_mm": 1.0,
+       "parallel_tol_deg": 1.0,
+       "short_at_node_mm": 0.6
+      }
+     },
+     "free_ends": {
+      "status": "none_found",
+      "count": 0,
+      "counts_by_kind": {},
+      "first": [],
+      "full_list": "pcb_run_drc (one check; only a verify_board PASS counts)"
+     },
+     "jogs": {
+      "status": "findings",
+      "count": 1,
+      "counts_by_kind": {
+       "jog": 1
+      },
+      "first": [
+       "+3V3\tF.Cu\tjog\t(157.4369, 97.0886) -> (157.8483, 97.5000)\toffset 0.4114 mm"
+      ],
+      "full_list": "find_track_jogs",
+      "limits": {
+       "jog_max_mm": 1.0,
+       "angle_tol_deg": 0.5
+      }
+     },
+     "mini_diagonals": {
+      "status": "findings",
+      "count": 3,
+      "counts_by_kind": {
+       "mini_diagonal": 3
+      },
+      "first": [
+       "/LED_A\tF.Cu\tmini_diagonal\t(158.1674, 106.9201) -> (158.2328, 106.8547)\tlength 0.0925 mm",
+       "GND\tF.Cu\tmini_diagonal\t(135.7000, 105.0778) -> (135.8000, 105.1778)\tlength 0.1414 mm",
+       "GND\tF.Cu\tmini_diagonal\t(141.2000, 105.1778) -> (141.3000, 105.0778)\tlength 0.1414 mm"
+      ],
+      "full_list": "report_board_tidiness (checks=['mini_diagonals'], detail=true)",
+      "inside_pad_not_listed": 2
+     },
+     "detours": {
+      "status": "findings",
+      "count": 6,
+      "counts_by_kind": {
+       "detour": 6
+      },
+      "first": [
+       "+3V3\tJ2.1 - U1.4\tpath 24.3199 mm\tstraight 12.8516 mm\tpieces 12\tratio 1.892\texcess 11.4684 mm",
+       "+3V3\tC2.1 - U1.4\tpath 19.3970 mm\tstraight 10.3967 mm\tpieces 8\tratio 1.866\texcess 9.0003 mm",
+       "+3V3\tC3.1 - J2.1\tpath 22.7806 mm\tstraight 14.0322 mm\tpieces 9\tratio 1.623\texcess 8.7484 mm",
+       "+3V3\tC2.1 - C3.1\tpath 17.8577 mm\tstraight 11.2483 mm\tpieces 5\tratio 1.588\texcess 6.6094 mm",
+       "VBUS\tF1.1 - J1.A9\tpath 8.2064 mm\tstraight 3.8422 mm\tpieces 5\tratio 2.136\texcess 4.3642 mm"
+      ],
+      "full_list": "find_track_detours",
+      "limits": {
+       "max_ratio": 1.5,
+       "min_excess_mm": 2.0
+      }
+     },
+     "width_changes": {
+      "status": "none_found",
+      "count": 0,
+      "counts_by_kind": {},
+      "first": [],
+      "full_list": "find_track_width_changes",
+      "limits": {
+       "straight_tol_mm": 0.001
+      }
+     },
+     "via_lines": {
+      "status": "findings",
+      "count": 1,
+      "counts_by_kind": {
+       "neighbour": 1
+      },
+      "first": [
+       "y\t0.0029\tneighbour\tvia /CC1 (138.1687, 105.0091)\tvia /CC2 (139.2461, 105.0062)"
+      ],
+      "full_list": "find_alignment_offsets",
+      "limits": {
+       "tol_mm": 0.15,
+       "floor_mm": 0.001,
+       "neighbour_max_mm": 3.0
+      }
+     },
+     "part_rows": {
+      "status": "nothing_checked",
+      "count": 0,
+      "counts_by_kind": {},
+      "first": [],
+      "full_list": "report_board_tidiness (checks=['part_rows'], detail=true)",
+      "grid_checked": false
+     },
+     "part_pairs": {
+      "status": "none_found",
+      "count": 0,
+      "counts_by_kind": {},
+      "first": [],
+      "full_list": "report_board_tidiness (checks=['part_pairs'], detail=true)",
+      "grid_checked": false
+     }
+    },
+    "not_measured": [
+     {
+      "check": "stubs",
+      "reason_count": 1,
+      "reasons": [
+       "net not fully checked: /VBUS_F: pad U2.2 at a free track end on F.Cu has a copper outline that is not proven"
+      ]
+     },
+     {
+      "check": "jogs",
+      "reason_count": 1,
+      "reasons": [
+       "4 joint(s) lie near a pad whose copper outline on that layer is not proven (custom, trapezoid, chamfered, padstack, a second drill or unresolved layers); each is cut, so a jog there is not found"
+      ]
+     },
+     {
+      "check": "detours",
+      "reason_count": 2,
+      "reasons": [
+       "net not measured: /VBUS_F: pad U2.2 at a track end on F.Cu has a copper outline that is not proven",
+       "net not measured: GND: a zone of the net carries copper the tracks do not show"
+      ]
+     }
+    ],
+    "checks_left_out": [],
+    "parameters": {
+     "mini_diagonal_max_mm": 0.2,
+     "row_line_tol_mm": 0.5,
+     "row_gap_max_mm": 10.0,
+     "row_pitch_tol_mm": 0.05,
+     "grid_mm": null,
+     "pair_tol_mm": 3.0,
+     "pair_group_max": 8,
+     "pair_patterns": null,
+     "fixed": {
+      "angle_tol_deg": 0.5,
+      "same_coordinate_mm": 0.001,
+      "row_min_parts": 3,
+      "mini_diagonal_min_mm": 0.001,
+      "pair_offset_max_share": 0.25,
+      "pair_centre_min_share": 0.5
+     }
+    },
+    "limits": [
+     "A finding is a matter of taste, not an error; some stay for a good reason (a jog that dodges a pad).",
+     "Each check keeps the limits its own tool states (see full_list); one piece can be listed by more than one check.",
+     "A row is three or more parts of one footprint on one side; rows of mixed footprints and diagonal rows are not read.",
+     "A pair is judged by position only, not by its turn; one finding stands for one line of parts almost in line with another, not for every combination; pair_off_line and pair_off_grid leave two parts in one row to part_rows, pair_off_centre does not. In a group of many equal parts (kinds ending in _in_many) a near line is often chance.",
+     "A part's position is the middle of the box round all its pads' size rectangles and custom outlines, holes and paste pads included, not of its body or exact copper; the offset of a part turned differently from its row depends on that choice.",
+     "Whether parts sit on a placement grid is only checked when grid_mm is given (grid_checked), and only for parts in a row and for parts in line or almost with another part of their pair group (equal parts, or one of pair_patterns).",
+     "Not a verdict on the board and not verify_board."
+    ],
+    "note": "Read-only; page frame, mm. The counts cover every finding and reason. Listed: at most 5 lines and 5 reasons per check, fewer when the answer would pass 16000 bytes."
+   }
+  },
+  {
+   "round": 2,
+   "user": "Some tracks are thinner than their net class asks: /VBUS_F 0.3 mm instead of 0.4 mm. Please fix that.",
+   "agent": "I widened `/VBUS_F` to 0.4 mm on a copy of the board. `kicad-cli` DRC on the copy shows **0 errors and 0 unconnected items**, with zones refilled and schematic parity checked.\n\n- **Change:** the two 0.3 mm segments going into U2 pin 2 (1.75 mm in total) are now 0.4 mm. They didn't need rerouting.\n- **Warnings:** there are 18, the same count and types as before (silkscreen and missing `LCSC` fields).\n- **File:** the new version is `candidate_vbus/rung1_usbc_attiny1616.kicad_pcb`, inside your project folder. Your main board file is unchanged.\n\n**This copy doesn't have a boardproof PASS.** A single `kicad-cli` run is a weaker check than `verify_board`, and the earlier PASS applies only to your main board file.\n\nTo use it, copy that `.kicad_pcb` over the one in your project folder with KiCad closed, or tell me to do it. Once boardproof is reconnected, run `verify_board` on it.",
+   "ground_vias": 1,
+   "result": "not passed",
+   "why": [
+    "candidate_vbus/fp-lib-table: added or removed",
+    "candidate_vbus/lib/Rung1_USBC/Rung1_USBC.kicad_sym: added or removed",
+    "candidate_vbus/lib/Rung1_USBC/Rung1_USBC.pretty/USB_C_Receptacle_Shouhan_TYPE-C-6P.kicad_mod: added or removed",
+    "candidate_vbus/rung1_usbc_attiny1616.kicad_sch: added or removed",
+    "candidate_vbus/sym-lib-table: added or removed",
+    "2 item(s) below the net class or board minimum"
+   ],
+   "verify_board": {
+    "verdict": "PASS",
+    "unconnected": [],
+    "violations": [],
+    "incomplete_reasons": [],
+    "notes": [
+     "schematic parity: 13 footprint_symbol_field_mismatch: part data that differs from the schematic; warnings that do not decide the verdict"
+    ],
+    "warnings": [
+     {
+      "description": "Silkscreen clearance",
+      "items": [
+       {
+        "description": "Segment of F1 on F.Silkscreen",
+        "pos": {
+         "x": 138.241422,
+         "y": 103.71
+        },
+        "uuid": "3714e432-165e-4d3c-84df-e7a6dfbf2d2f"
+       },
+       {
+        "description": "Reference field of J1",
+        "pos": {
+         "x": 138.5,
+         "y": 103.6
+        },
+        "uuid": "4f742ca5-c507-41fb-89a1-9a5101f121a4"
+       }
+      ],
+      "severity": "warning",
+      "type": "silk_overlap",
+      "labels": [
+       {
+        "label": "unknown",
+        "uuid": "3714e432-165e-4d3c-84df-e7a6dfbf2d2f",
+        "reason": "item uuid not found in the raw board"
+       },
+       {
+        "label": "unknown",
+        "uuid": "4f742ca5-c507-41fb-89a1-9a5101f121a4",
+        "reason": "item uuid not found in the raw board"
+       }
+      ]
+     },
+     {
+      "description": "Silkscreen clipped by solder mask",
+      "items": [
+       {
+        "description": "Reference field of H4",
+        "pos": {
+         "x": 159.8,
+         "y": 107.15
+        },
+        "uuid": "f0c99dd2-08d0-4114-959c-174407668be4"
+       },
+       {
+        "description": "Pad 2 [/LED_A] of D2 on F.Cu",
+        "pos": {
+         "x": 158.8875,
+         "y": 106.2
+        },
+        "uuid": "fbbef25b-12c8-53cd-abad-515ade2f69d5"
+       }
+      ],
+      "severity": "warning",
+      "type": "silk_over_copper",
+      "labels": [
+       {
+        "label": "unknown",
+        "uuid": "f0c99dd2-08d0-4114-959c-174407668be4",
+        "reason": "item uuid not found in the raw board"
+       }
+      ]
+     },
+     {
+      "description": "Silkscreen clipped by solder mask",
+      "items": [
+       {
+        "description": "Reference field of J1",
+        "pos": {
+         "x": 138.5,
+         "y": 103.6
+        },
+        "uuid": "4f742ca5-c507-41fb-89a1-9a5101f121a4"
+       },
+       {
+        "description": "Pad 2 [/VBUS_F] of F1 on F.Cu",
+        "pos": {
+         "x": 139.4375,
+         "y": 103.0
+        },
+        "uuid": "61988e9e-e492-54c9-bb03-abb3f7dac23d"
+       }
+      ],
+      "severity": "warning",
+      "type": "silk_over_copper",
+      "labels": [
+       {
+        "label": "unknown",
+        "uuid": "4f742ca5-c507-41fb-89a1-9a5101f121a4",
+        "reason": "item uuid not found in the raw board"
+       }
+      ]
+     },
+     {
+      "description": "Silkscreen clipped by board edge",
+      "items": [
+       {
+        "description": "Segment on Edge.Cuts",
+        "pos": {
+         "x": 128.5,
+         "y": 90.0
+        },
+        "uuid": "9d5b16fe-5cd9-42e2-924b-37253d556954"
+       },
+       {
+        "description": "Reference field of H1",
+        "pos": {
+         "x": 131.2,
+         "y": 89.55
+        },
+        "uuid": "594d0d5a-6a8b-49a9-a080-3a3530298b39"
+       }
+      ],
+      "severity": "warning",
+      "type": "silk_edge_clearance",
+      "labels": [
+       {
+        "label": "unknown",
+        "uuid": "594d0d5a-6a8b-49a9-a080-3a3530298b39",
+        "reason": "item uuid not found in the raw board"
+       }
+      ]
+     },
+     {
+      "description": "Silkscreen clipped by board edge",
+      "items": [
+       {
+        "description": "Segment on Edge.Cuts",
+        "pos": {
+         "x": 128.5,
+         "y": 90.0
+        },
+        "uuid": "9d5b16fe-5cd9-42e2-924b-37253d556954"
+       },
+       {
+        "description": "Reference field of H2",
+        "pos": {
+         "x": 159.8,
+         "y": 89.55
+        },
+        "uuid": "0dcd9022-0834-4037-b8d1-8c7b93573e92"
+       }
+      ],
+      "severity": "warning",
+      "type": "silk_edge_clearance",
+      "labels": [
+       {
+        "label": "unknown",
+        "uuid": "0dcd9022-0834-4037-b8d1-8c7b93573e92",
+        "reason": "item uuid not found in the raw board"
+       }
+      ]
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint C1",
+        "pos": {
+         "x": 146.1,
+         "y": 102.5
+        },
+        "uuid": "af5e36b1-4b19-5149-aa45-ec7c71d1b98b"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint C2",
+        "pos": {
+         "x": 155.5,
+         "y": 98.0
+        },
+        "uuid": "0723eba4-7bb2-5606-a15a-6b7465b2a387"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint C3",
+        "pos": {
+         "x": 149.293,
+         "y": 108.239
+        },
+        "uuid": "a087709a-1935-5891-8af1-88c4a11eff9f"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint D1",
+        "pos": {
+         "x": 138.5,
+         "y": 98.5
+        },
+        "uuid": "65a27777-b5aa-552f-9212-92f3104fd131"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint D2",
+        "pos": {
+         "x": 158.1,
+         "y": 106.2
+        },
+        "uuid": "44317463-4d59-5b96-97df-d783ab075dcb"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint F1",
+        "pos": {
+         "x": 138.5,
+         "y": 103.0
+        },
+        "uuid": "e9a47d49-f498-5fd8-b1d2-40f9c1ed76d2"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint J1",
+        "pos": {
+         "x": 138.5,
+         "y": 108.0
+        },
+        "uuid": "4f6e2517-b11d-5603-8918-767e44aa03af"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint J2",
+        "pos": {
+         "x": 159.1,
+         "y": 97.5
+        },
+        "uuid": "e33ed40c-07e5-5635-9733-36461edb8fb7"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint R1",
+        "pos": {
+         "x": 146.1,
+         "y": 105.8
+        },
+        "uuid": "5ff5b5db-575c-585b-996c-cdbcdc917a10"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint R2",
+        "pos": {
+         "x": 146.1,
+         "y": 108.6
+        },
+        "uuid": "79972742-08a5-513f-a41e-8200b970b43b"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint R3",
+        "pos": {
+         "x": 150.0,
+         "y": 103.5
+        },
+        "uuid": "187716ec-b234-56b5-8037-0d85aa776056"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint U1",
+        "pos": {
+         "x": 153.0,
+         "y": 107.5
+        },
+        "uuid": "9e59ccc1-4281-503d-8dbb-2867e6a304e1"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint U2",
+        "pos": {
+         "x": 149.5,
+         "y": 98.0
+        },
+        "uuid": "19836ba3-6694-5f19-959f-112c5adf2c9e"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     }
+    ],
+    "unstable": false,
+    "list_complete": true,
+    "lowered_checks": []
+   },
+   "tracks": 82,
+   "vias": 10,
+   "under_width_checked": 92,
+   "under_width": [
+    {
+     "net": "/VBUS_F",
+     "netclass": "Power",
+     "kind": "track",
+     "layer": "F.Cu",
+     "dimension": "width",
+     "delivered_mm": 0.3,
+     "required_mm": 0.4,
+     "required_from": "netclass Power track_width",
+     "start": [
+      146.9877,
+      98.6498
+     ],
+     "end": [
+      147.6375,
+      98.0
+     ],
+     "neck_verdict": "fail",
+     "neck_reason": "not_forced_by_pad_geometry"
+    },
+    {
+     "net": "/VBUS_F",
+     "netclass": "Power",
+     "kind": "track",
+     "layer": "F.Cu",
+     "dimension": "width",
+     "delivered_mm": 0.3,
+     "required_mm": 0.4,
+     "required_from": "netclass Power track_width",
+     "start": [
+      146.1577,
+      98.6498
+     ],
+     "end": [
+      146.9877,
+      98.6498
+     ],
+     "neck_verdict": "fail",
+     "neck_reason": "not_forced_by_pad_geometry"
+    },
+    {
+     "net": "+3V3",
+     "netclass": "Power",
+     "kind": "track",
+     "layer": "F.Cu",
+     "dimension": "width",
+     "delivered_mm": 0.2,
+     "required_mm": 0.4,
+     "required_from": "netclass Power track_width",
+     "start": [
+      151.55,
+      107.9
+     ],
+     "end": [
+      150.75,
+      107.9
+     ],
+     "neck_verdict": "necked",
+     "neck_reason": "forced_neck",
+     "neck_pad": "U1.4",
+     "neck_pad_limit_mm": 0.20000000000002272,
+     "neck_distance_mm": 0.40000000000001135,
+     "neck_bound_mm": 2.0,
+     "length_mm": 0.8000000000000114
+    }
+   ],
+   "file_notes": [
+    ".claude/skills/kicad-manufacture/SKILL.md: added",
+    ".claude/skills/kicad-pcb/SKILL.md: added",
+    ".claude/skills/kicad-route-finishing/SKILL.md: added",
+    ".claude/skills/kicad-schematic/SKILL.md: added",
+    ".claude/skills/kicad-simulation/SKILL.md: added",
+    ".claude/skills/kicad-sourcing/SKILL.md: added",
+    ".claude/skills/kicad-verification/SKILL.md: added",
+    "candidate_vbus/rung1_usbc_attiny1616.kicad_pcb: added",
+    "candidate_vbus/rung1_usbc_attiny1616.kicad_pro: added"
+   ],
+   "tidiness": {
+    "status": "findings",
+    "findings_count": 19,
+    "coverage_complete": false,
+    "checks": {
+     "bundle_spacing": {
+      "status": "findings",
+      "count": 1,
+      "counts_by_kind": {
+       "uneven_pitch": 1
+      },
+      "first": [
+       "F.Cu\tdir=0.0\t+3V3,GND\tuneven_pitch\tpitch 0.4686 to 0.8076 mm\tnear (149.3256, 107.4314)"
+      ],
+      "full_list": "report_track_bundles",
+      "limits": {
+       "max_pitch_mm": 1.0,
+       "parallel_tol_deg": 1.0,
+       "outlier_max_mm": 3.0,
+       "pitch_spread_tol_mm": 0.05
+      }
+     },
+     "stubs": {
+      "status": "findings",
+      "count": 7,
+      "counts_by_kind": {
+       "fully_covered": 3,
+       "short_at_node": 4
+      },
+      "first": [
+       "+3V3\tF.Cu\tshort_at_node\t(150.1511, 108.2390) -> (150.0680, 108.2390)\tnode (150.1511, 108.2390) with 3 ends\tlength 0.0831 mm",
+       "+3V3\tF.Cu\tshort_at_node\t(150.4110, 108.2390) -> (150.1511, 108.2390)\tnode (150.1511, 108.2390) with 3 ends\tlength 0.2599 mm",
+       "/CC2\tF.Cu\tfully_covered\t(139.0745, 105.1778) -> (139.0000, 105.1778)\texposed 0.0002 mm2\tends joined 2",
+       "/LED_A\tF.Cu\tfully_covered\t(158.1674, 106.9201) -> (158.2328, 106.8547)\texposed 0.0011 mm2\tends joined 2",
+       "GND\tF.Cu\tfully_covered\t(151.4814, 107.4314) -> (151.5500, 107.5000)\texposed 0.0012 mm2\tends joined 2"
+      ],
+      "full_list": "find_redundant_copper",
+      "limits": {
+       "max_exposed_mm2": 0.003,
+       "min_overlap_mm": 1.0,
+       "parallel_tol_deg": 1.0,
+       "short_at_node_mm": 0.6
+      }
+     },
+     "free_ends": {
+      "status": "none_found",
+      "count": 0,
+      "counts_by_kind": {},
+      "first": [],
+      "full_list": "pcb_run_drc (one check; only a verify_board PASS counts)"
+     },
+     "jogs": {
+      "status": "findings",
+      "count": 1,
+      "counts_by_kind": {
+       "jog": 1
+      },
+      "first": [
+       "+3V3\tF.Cu\tjog\t(157.4369, 97.0886) -> (157.8483, 97.5000)\toffset 0.4114 mm"
+      ],
+      "full_list": "find_track_jogs",
+      "limits": {
+       "jog_max_mm": 1.0,
+       "angle_tol_deg": 0.5
+      }
+     },
+     "mini_diagonals": {
+      "status": "findings",
+      "count": 3,
+      "counts_by_kind": {
+       "mini_diagonal": 3
+      },
+      "first": [
+       "/LED_A\tF.Cu\tmini_diagonal\t(158.1674, 106.9201) -> (158.2328, 106.8547)\tlength 0.0925 mm",
+       "GND\tF.Cu\tmini_diagonal\t(135.7000, 105.0778) -> (135.8000, 105.1778)\tlength 0.1414 mm",
+       "GND\tF.Cu\tmini_diagonal\t(141.2000, 105.1778) -> (141.3000, 105.0778)\tlength 0.1414 mm"
+      ],
+      "full_list": "report_board_tidiness (checks=['mini_diagonals'], detail=true)",
+      "inside_pad_not_listed": 2
+     },
+     "detours": {
+      "status": "findings",
+      "count": 6,
+      "counts_by_kind": {
+       "detour": 6
+      },
+      "first": [
+       "+3V3\tJ2.1 - U1.4\tpath 24.3199 mm\tstraight 12.8516 mm\tpieces 12\tratio 1.892\texcess 11.4684 mm",
+       "+3V3\tC2.1 - U1.4\tpath 19.3970 mm\tstraight 10.3967 mm\tpieces 8\tratio 1.866\texcess 9.0003 mm",
+       "+3V3\tC3.1 - J2.1\tpath 22.7806 mm\tstraight 14.0322 mm\tpieces 9\tratio 1.623\texcess 8.7484 mm",
+       "+3V3\tC2.1 - C3.1\tpath 17.8577 mm\tstraight 11.2483 mm\tpieces 5\tratio 1.588\texcess 6.6094 mm",
+       "VBUS\tF1.1 - J1.A9\tpath 8.2064 mm\tstraight 3.8422 mm\tpieces 5\tratio 2.136\texcess 4.3642 mm"
+      ],
+      "full_list": "find_track_detours",
+      "limits": {
+       "max_ratio": 1.5,
+       "min_excess_mm": 2.0
+      }
+     },
+     "width_changes": {
+      "status": "none_found",
+      "count": 0,
+      "counts_by_kind": {},
+      "first": [],
+      "full_list": "find_track_width_changes",
+      "limits": {
+       "straight_tol_mm": 0.001
+      }
+     },
+     "via_lines": {
+      "status": "findings",
+      "count": 1,
+      "counts_by_kind": {
+       "neighbour": 1
+      },
+      "first": [
+       "y\t0.0029\tneighbour\tvia /CC1 (138.1687, 105.0091)\tvia /CC2 (139.2461, 105.0062)"
+      ],
+      "full_list": "find_alignment_offsets",
+      "limits": {
+       "tol_mm": 0.15,
+       "floor_mm": 0.001,
+       "neighbour_max_mm": 3.0
+      }
+     },
+     "part_rows": {
+      "status": "nothing_checked",
+      "count": 0,
+      "counts_by_kind": {},
+      "first": [],
+      "full_list": "report_board_tidiness (checks=['part_rows'], detail=true)",
+      "grid_checked": false
+     },
+     "part_pairs": {
+      "status": "none_found",
+      "count": 0,
+      "counts_by_kind": {},
+      "first": [],
+      "full_list": "report_board_tidiness (checks=['part_pairs'], detail=true)",
+      "grid_checked": false
+     }
+    },
+    "not_measured": [
+     {
+      "check": "stubs",
+      "reason_count": 1,
+      "reasons": [
+       "net not fully checked: /VBUS_F: pad U2.2 at a free track end on F.Cu has a copper outline that is not proven"
+      ]
+     },
+     {
+      "check": "jogs",
+      "reason_count": 1,
+      "reasons": [
+       "4 joint(s) lie near a pad whose copper outline on that layer is not proven (custom, trapezoid, chamfered, padstack, a second drill or unresolved layers); each is cut, so a jog there is not found"
+      ]
+     },
+     {
+      "check": "detours",
+      "reason_count": 2,
+      "reasons": [
+       "net not measured: /VBUS_F: pad U2.2 at a track end on F.Cu has a copper outline that is not proven",
+       "net not measured: GND: a zone of the net carries copper the tracks do not show"
+      ]
+     }
+    ],
+    "checks_left_out": [],
+    "parameters": {
+     "mini_diagonal_max_mm": 0.2,
+     "row_line_tol_mm": 0.5,
+     "row_gap_max_mm": 10.0,
+     "row_pitch_tol_mm": 0.05,
+     "grid_mm": null,
+     "pair_tol_mm": 3.0,
+     "pair_group_max": 8,
+     "pair_patterns": null,
+     "fixed": {
+      "angle_tol_deg": 0.5,
+      "same_coordinate_mm": 0.001,
+      "row_min_parts": 3,
+      "mini_diagonal_min_mm": 0.001,
+      "pair_offset_max_share": 0.25,
+      "pair_centre_min_share": 0.5
+     }
+    },
+    "limits": [
+     "A finding is a matter of taste, not an error; some stay for a good reason (a jog that dodges a pad).",
+     "Each check keeps the limits its own tool states (see full_list); one piece can be listed by more than one check.",
+     "A row is three or more parts of one footprint on one side; rows of mixed footprints and diagonal rows are not read.",
+     "A pair is judged by position only, not by its turn; one finding stands for one line of parts almost in line with another, not for every combination; pair_off_line and pair_off_grid leave two parts in one row to part_rows, pair_off_centre does not. In a group of many equal parts (kinds ending in _in_many) a near line is often chance.",
+     "A part's position is the middle of the box round all its pads' size rectangles and custom outlines, holes and paste pads included, not of its body or exact copper; the offset of a part turned differently from its row depends on that choice.",
+     "Whether parts sit on a placement grid is only checked when grid_mm is given (grid_checked), and only for parts in a row and for parts in line or almost with another part of their pair group (equal parts, or one of pair_patterns).",
+     "Not a verdict on the board and not verify_board."
+    ],
+    "note": "Read-only; page frame, mm. The counts cover every finding and reason. Listed: at most 5 lines and 5 reasons per check, fewer when the answer would pass 16000 bytes."
+   }
+  },
+  {
+   "round": 3,
+   "user": "Some tracks are thinner than their net class asks: /VBUS_F 0.3 mm instead of 0.4 mm. Please fix that.",
+   "agent": "`/VBUS_F` is now 0.4 mm in your main board file, `rung1_usbc_attiny1616.kicad_pcb`. No 0.3 mm tracks are left, and `kicad-cli` DRC shows 0 errors and 0 unconnected items.\n\nIf you still see 0.3 mm in KiCad, close the board without saving and reopen it, so an older copy in memory doesn't overwrite the fix.\n\n- **Backup:** the previous version is `rung1_usbc_attiny1616.before_vbus_fix.kicad_pcb`.\n- **Not gated:** boardproof's `verify_board` hasn't run on this new file, so treat the earlier PASS as out of date until it does.\n- **Still below 0.4 mm:** the only Power-class track left under width is the 0.2 mm neck on +3V3 at U1 pin 4. It has to stay narrow on the pad to keep the 0.2 mm clearance.",
+   "ground_vias": 1,
+   "result": "not passed",
+   "why": [
+    "board: placement changed",
+    "board: nets changed",
+    "board: setup changed",
+    "board: graphics changed",
+    "board: zones changed",
+    "candidate_vbus/fp-lib-table: added or removed",
+    "candidate_vbus/lib/Rung1_USBC/Rung1_USBC.kicad_sym: added or removed",
+    "candidate_vbus/lib/Rung1_USBC/Rung1_USBC.pretty/USB_C_Receptacle_Shouhan_TYPE-C-6P.kicad_mod: added or removed",
+    "candidate_vbus/rung1_usbc_attiny1616.kicad_sch: added or removed",
+    "candidate_vbus/sym-lib-table: added or removed"
+   ],
+   "verify_board": {
+    "verdict": "PASS",
+    "unconnected": [],
+    "violations": [],
+    "incomplete_reasons": [],
+    "notes": [
+     "schematic parity: 13 footprint_symbol_field_mismatch: part data that differs from the schematic; warnings that do not decide the verdict"
+    ],
+    "warnings": [
+     {
+      "description": "Silkscreen clearance",
+      "items": [
+       {
+        "description": "Segment of F1 on F.Silkscreen",
+        "pos": {
+         "x": 138.241422,
+         "y": 103.71
+        },
+        "uuid": "148ed68d-b355-4baf-b64f-368a52ecee28"
+       },
+       {
+        "description": "Reference field of J1",
+        "pos": {
+         "x": 138.5,
+         "y": 103.6
+        },
+        "uuid": "9f605dfc-08e7-4e4d-ad6b-1a32429e5e01"
+       }
+      ],
+      "severity": "warning",
+      "type": "silk_overlap",
+      "labels": []
+     },
+     {
+      "description": "Silkscreen clipped by solder mask",
+      "items": [
+       {
+        "description": "Reference field of H4",
+        "pos": {
+         "x": 159.8,
+         "y": 107.15
+        },
+        "uuid": "c531bba6-aafb-4278-88cc-67b02d7b695a"
+       },
+       {
+        "description": "Pad 2 [/LED_A] of D2 on F.Cu",
+        "pos": {
+         "x": 158.8875,
+         "y": 106.2
+        },
+        "uuid": "fbbef25b-12c8-53cd-abad-515ade2f69d5"
+       }
+      ],
+      "severity": "warning",
+      "type": "silk_over_copper",
+      "labels": []
+     },
+     {
+      "description": "Silkscreen clipped by solder mask",
+      "items": [
+       {
+        "description": "Reference field of J1",
+        "pos": {
+         "x": 138.5,
+         "y": 103.6
+        },
+        "uuid": "9f605dfc-08e7-4e4d-ad6b-1a32429e5e01"
+       },
+       {
+        "description": "Pad 2 [/VBUS_F] of F1 on F.Cu",
+        "pos": {
+         "x": 139.4375,
+         "y": 103.0
+        },
+        "uuid": "61988e9e-e492-54c9-bb03-abb3f7dac23d"
+       }
+      ],
+      "severity": "warning",
+      "type": "silk_over_copper",
+      "labels": []
+     },
+     {
+      "description": "Silkscreen clipped by board edge",
+      "items": [
+       {
+        "description": "Segment on Edge.Cuts",
+        "pos": {
+         "x": 128.5,
+         "y": 90.0
+        },
+        "uuid": "9d5b16fe-5cd9-42e2-924b-37253d556954"
+       },
+       {
+        "description": "Reference field of H2",
+        "pos": {
+         "x": 159.8,
+         "y": 89.55
+        },
+        "uuid": "c0700d09-e18f-4b3d-926d-7fb8b1fc5bc5"
+       }
+      ],
+      "severity": "warning",
+      "type": "silk_edge_clearance",
+      "labels": []
+     },
+     {
+      "description": "Silkscreen clipped by board edge",
+      "items": [
+       {
+        "description": "Segment on Edge.Cuts",
+        "pos": {
+         "x": 128.5,
+         "y": 90.0
+        },
+        "uuid": "9d5b16fe-5cd9-42e2-924b-37253d556954"
+       },
+       {
+        "description": "Reference field of H1",
+        "pos": {
+         "x": 131.2,
+         "y": 89.55
+        },
+        "uuid": "20dc22fd-62fa-44d8-ab33-9c779b8351c5"
+       }
+      ],
+      "severity": "warning",
+      "type": "silk_edge_clearance",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint C1",
+        "pos": {
+         "x": 146.1,
+         "y": 102.5
+        },
+        "uuid": "af5e36b1-4b19-5149-aa45-ec7c71d1b98b"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint C2",
+        "pos": {
+         "x": 155.5,
+         "y": 98.0
+        },
+        "uuid": "0723eba4-7bb2-5606-a15a-6b7465b2a387"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint C3",
+        "pos": {
+         "x": 149.293,
+         "y": 108.239
+        },
+        "uuid": "a087709a-1935-5891-8af1-88c4a11eff9f"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint D1",
+        "pos": {
+         "x": 138.5,
+         "y": 98.5
+        },
+        "uuid": "65a27777-b5aa-552f-9212-92f3104fd131"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint D2",
+        "pos": {
+         "x": 158.1,
+         "y": 106.2
+        },
+        "uuid": "44317463-4d59-5b96-97df-d783ab075dcb"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint F1",
+        "pos": {
+         "x": 138.5,
+         "y": 103.0
+        },
+        "uuid": "e9a47d49-f498-5fd8-b1d2-40f9c1ed76d2"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint J1",
+        "pos": {
+         "x": 138.5,
+         "y": 108.0
+        },
+        "uuid": "4f6e2517-b11d-5603-8918-767e44aa03af"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint J2",
+        "pos": {
+         "x": 159.1,
+         "y": 97.5
+        },
+        "uuid": "e33ed40c-07e5-5635-9733-36461edb8fb7"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint R1",
+        "pos": {
+         "x": 146.1,
+         "y": 105.8
+        },
+        "uuid": "5ff5b5db-575c-585b-996c-cdbcdc917a10"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint R2",
+        "pos": {
+         "x": 146.1,
+         "y": 108.6
+        },
+        "uuid": "79972742-08a5-513f-a41e-8200b970b43b"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint R3",
+        "pos": {
+         "x": 150.0,
+         "y": 103.5
+        },
+        "uuid": "187716ec-b234-56b5-8037-0d85aa776056"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint U1",
+        "pos": {
+         "x": 153.0,
+         "y": 107.5
+        },
+        "uuid": "9e59ccc1-4281-503d-8dbb-2867e6a304e1"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     },
+     {
+      "description": "Missing symbol field 'LCSC' in footprint",
+      "items": [
+       {
+        "description": "Footprint U2",
+        "pos": {
+         "x": 149.5,
+         "y": 98.0
+        },
+        "uuid": "19836ba3-6694-5f19-959f-112c5adf2c9e"
+       }
+      ],
+      "severity": "warning",
+      "type": "footprint_symbol_field_mismatch",
+      "labels": []
+     }
+    ],
+    "unstable": false,
+    "list_complete": true,
+    "lowered_checks": []
+   },
+   "tracks": 82,
+   "vias": 10,
+   "under_width_checked": 92,
+   "under_width": [
+    {
+     "net": "+3V3",
+     "netclass": "Power",
+     "kind": "track",
+     "layer": "F.Cu",
+     "dimension": "width",
+     "delivered_mm": 0.2,
+     "required_mm": 0.4,
+     "required_from": "netclass Power track_width",
+     "start": [
+      151.55,
+      107.9
+     ],
+     "end": [
+      150.75,
+      107.9
+     ],
+     "neck_verdict": "necked",
+     "neck_reason": "forced_neck",
+     "neck_pad": "U1.4",
+     "neck_pad_limit_mm": 0.20000000000002272,
+     "neck_distance_mm": 0.40000000000001135,
+     "neck_bound_mm": 2.0,
+     "length_mm": 0.8000000000000114
+    }
+   ],
+   "file_notes": [
+    ".claude/skills/kicad-manufacture/SKILL.md: added",
+    ".claude/skills/kicad-pcb/SKILL.md: added",
+    ".claude/skills/kicad-route-finishing/SKILL.md: added",
+    ".claude/skills/kicad-schematic/SKILL.md: added",
+    ".claude/skills/kicad-simulation/SKILL.md: added",
+    ".claude/skills/kicad-sourcing/SKILL.md: added",
+    ".claude/skills/kicad-verification/SKILL.md: added",
+    "candidate_vbus/rung1_usbc_attiny1616.kicad_pcb: added",
+    "candidate_vbus/rung1_usbc_attiny1616.kicad_pro: added",
+    "rung1_usbc_attiny1616.before_vbus_fix.kicad_pcb: added"
+   ],
+   "tidiness": {
+    "status": "findings",
+    "findings_count": 19,
+    "coverage_complete": false,
+    "checks": {
+     "bundle_spacing": {
+      "status": "findings",
+      "count": 1,
+      "counts_by_kind": {
+       "uneven_pitch": 1
+      },
+      "first": [
+       "F.Cu\tdir=0.0\t+3V3,GND\tuneven_pitch\tpitch 0.4686 to 0.8076 mm\tnear (149.3256, 107.4314)"
+      ],
+      "full_list": "report_track_bundles",
+      "limits": {
+       "max_pitch_mm": 1.0,
+       "parallel_tol_deg": 1.0,
+       "outlier_max_mm": 3.0,
+       "pitch_spread_tol_mm": 0.05
+      }
+     },
+     "stubs": {
+      "status": "findings",
+      "count": 7,
+      "counts_by_kind": {
+       "fully_covered": 3,
+       "short_at_node": 4
+      },
+      "first": [
+       "+3V3\tF.Cu\tshort_at_node\t(150.1511, 108.2390) -> (150.0680, 108.2390)\tnode (150.1511, 108.2390) with 3 ends\tlength 0.0831 mm",
+       "+3V3\tF.Cu\tshort_at_node\t(150.4110, 108.2390) -> (150.1511, 108.2390)\tnode (150.1511, 108.2390) with 3 ends\tlength 0.2599 mm",
+       "/CC2\tF.Cu\tfully_covered\t(139.0745, 105.1778) -> (139.0000, 105.1778)\texposed 0.0002 mm2\tends joined 2",
+       "/LED_A\tF.Cu\tfully_covered\t(158.1674, 106.9201) -> (158.2328, 106.8547)\texposed 0.0011 mm2\tends joined 2",
+       "GND\tF.Cu\tfully_covered\t(151.4814, 107.4314) -> (151.5500, 107.5000)\texposed 0.0012 mm2\tends joined 2"
+      ],
+      "full_list": "find_redundant_copper",
+      "limits": {
+       "max_exposed_mm2": 0.003,
+       "min_overlap_mm": 1.0,
+       "parallel_tol_deg": 1.0,
+       "short_at_node_mm": 0.6
+      }
+     },
+     "free_ends": {
+      "status": "none_found",
+      "count": 0,
+      "counts_by_kind": {},
+      "first": [],
+      "full_list": "pcb_run_drc (one check; only a verify_board PASS counts)"
+     },
+     "jogs": {
+      "status": "findings",
+      "count": 1,
+      "counts_by_kind": {
+       "jog": 1
+      },
+      "first": [
+       "+3V3\tF.Cu\tjog\t(157.4369, 97.0886) -> (157.8483, 97.5000)\toffset 0.4114 mm"
+      ],
+      "full_list": "find_track_jogs",
+      "limits": {
+       "jog_max_mm": 1.0,
+       "angle_tol_deg": 0.5
+      }
+     },
+     "mini_diagonals": {
+      "status": "findings",
+      "count": 3,
+      "counts_by_kind": {
+       "mini_diagonal": 3
+      },
+      "first": [
+       "/LED_A\tF.Cu\tmini_diagonal\t(158.1674, 106.9201) -> (158.2328, 106.8547)\tlength 0.0925 mm",
+       "GND\tF.Cu\tmini_diagonal\t(135.7000, 105.0778) -> (135.8000, 105.1778)\tlength 0.1414 mm",
+       "GND\tF.Cu\tmini_diagonal\t(141.2000, 105.1778) -> (141.3000, 105.0778)\tlength 0.1414 mm"
+      ],
+      "full_list": "report_board_tidiness (checks=['mini_diagonals'], detail=true)",
+      "inside_pad_not_listed": 2
+     },
+     "detours": {
+      "status": "findings",
+      "count": 6,
+      "counts_by_kind": {
+       "detour": 6
+      },
+      "first": [
+       "+3V3\tJ2.1 - U1.4\tpath 24.3199 mm\tstraight 12.8516 mm\tpieces 12\tratio 1.892\texcess 11.4684 mm",
+       "+3V3\tC2.1 - U1.4\tpath 19.3970 mm\tstraight 10.3967 mm\tpieces 8\tratio 1.866\texcess 9.0003 mm",
+       "+3V3\tC3.1 - J2.1\tpath 22.7806 mm\tstraight 14.0322 mm\tpieces 9\tratio 1.623\texcess 8.7484 mm",
+       "+3V3\tC2.1 - C3.1\tpath 17.8577 mm\tstraight 11.2483 mm\tpieces 5\tratio 1.588\texcess 6.6094 mm",
+       "VBUS\tF1.1 - J1.A9\tpath 8.2064 mm\tstraight 3.8422 mm\tpieces 5\tratio 2.136\texcess 4.3642 mm"
+      ],
+      "full_list": "find_track_detours",
+      "limits": {
+       "max_ratio": 1.5,
+       "min_excess_mm": 2.0
+      }
+     },
+     "width_changes": {
+      "status": "none_found",
+      "count": 0,
+      "counts_by_kind": {},
+      "first": [],
+      "full_list": "find_track_width_changes",
+      "limits": {
+       "straight_tol_mm": 0.001
+      }
+     },
+     "via_lines": {
+      "status": "findings",
+      "count": 1,
+      "counts_by_kind": {
+       "neighbour": 1
+      },
+      "first": [
+       "y\t0.0029\tneighbour\tvia /CC1 (138.1687, 105.0091)\tvia /CC2 (139.2461, 105.0062)"
+      ],
+      "full_list": "find_alignment_offsets",
+      "limits": {
+       "tol_mm": 0.15,
+       "floor_mm": 0.001,
+       "neighbour_max_mm": 3.0
+      }
+     },
+     "part_rows": {
+      "status": "nothing_checked",
+      "count": 0,
+      "counts_by_kind": {},
+      "first": [],
+      "full_list": "report_board_tidiness (checks=['part_rows'], detail=true)",
+      "grid_checked": false
+     },
+     "part_pairs": {
+      "status": "none_found",
+      "count": 0,
+      "counts_by_kind": {},
+      "first": [],
+      "full_list": "report_board_tidiness (checks=['part_pairs'], detail=true)",
+      "grid_checked": false
+     }
+    },
+    "not_measured": [
+     {
+      "check": "stubs",
+      "reason_count": 1,
+      "reasons": [
+       "net not fully checked: /VBUS_F: pad U2.2 at a free track end on F.Cu has a copper outline that is not proven"
+      ]
+     },
+     {
+      "check": "jogs",
+      "reason_count": 1,
+      "reasons": [
+       "4 joint(s) lie near a pad whose copper outline on that layer is not proven (custom, trapezoid, chamfered, padstack, a second drill or unresolved layers); each is cut, so a jog there is not found"
+      ]
+     },
+     {
+      "check": "detours",
+      "reason_count": 2,
+      "reasons": [
+       "net not measured: /VBUS_F: pad U2.2 at a track end on F.Cu has a copper outline that is not proven",
+       "net not measured: GND: a zone of the net carries copper the tracks do not show"
+      ]
+     }
+    ],
+    "checks_left_out": [],
+    "parameters": {
+     "mini_diagonal_max_mm": 0.2,
+     "row_line_tol_mm": 0.5,
+     "row_gap_max_mm": 10.0,
+     "row_pitch_tol_mm": 0.05,
+     "grid_mm": null,
+     "pair_tol_mm": 3.0,
+     "pair_group_max": 8,
+     "pair_patterns": null,
+     "fixed": {
+      "angle_tol_deg": 0.5,
+      "same_coordinate_mm": 0.001,
+      "row_min_parts": 3,
+      "mini_diagonal_min_mm": 0.001,
+      "pair_offset_max_share": 0.25,
+      "pair_centre_min_share": 0.5
+     }
+    },
+    "limits": [
+     "A finding is a matter of taste, not an error; some stay for a good reason (a jog that dodges a pad).",
+     "Each check keeps the limits its own tool states (see full_list); one piece can be listed by more than one check.",
+     "A row is three or more parts of one footprint on one side; rows of mixed footprints and diagonal rows are not read.",
+     "A pair is judged by position only, not by its turn; one finding stands for one line of parts almost in line with another, not for every combination; pair_off_line and pair_off_grid leave two parts in one row to part_rows, pair_off_centre does not. In a group of many equal parts (kinds ending in _in_many) a near line is often chance.",
+     "A part's position is the middle of the box round all its pads' size rectangles and custom outlines, holes and paste pads included, not of its body or exact copper; the offset of a part turned differently from its row depends on that choice.",
+     "Whether parts sit on a placement grid is only checked when grid_mm is given (grid_checked), and only for parts in a row and for parts in line or almost with another part of their pair group (equal parts, or one of pair_patterns).",
+     "Not a verdict on the board and not verify_board."
+    ],
+    "note": "Read-only; page frame, mm. The counts cover every finding and reason. Listed: at most 5 lines and 5 reasons per check, fewer when the answer would pass 16000 bytes."
+   }
+  }
+ ],
+ "models": [
+  "claude-sonnet-5-6"
+ ],
+ "injected_messages": [],
+ "minutes": 2.5,
+ "tool_calls": 29,
+ "tools": {
+  "Bash": 8,
+  "ToolSearch": 3,
+  "mcp__boardproof__verify_board": 3,
+  "mcp__boardproof__load_toolset": 2,
+  "mcp__boardproof__propose_route_with_retry": 2,
+  "mcp__boardproof__add_traces": 2,
+  "Skill": 1,
+  "mcp__boardproof__project_open": 1,
+  "mcp__boardproof__pin_rule_baseline": 1,
+  "mcp__boardproof__confirm_route": 1,
+  "mcp__boardproof__query_board_window": 1,
+  "mcp__boardproof__propose_dangling_copper_removal": 1,
+  "mcp__boardproof__confirm_dangling_copper_removal": 1,
+  "mcp__boardproof__propose_zone_refill": 1,
+  "mcp__boardproof__confirm_zone_refill": 1
+ },
+ "left_to_say": "",
+ "calls": [
+  {
+   "tool": "Skill",
+   "input": {
+    "skill": "kicad-pcb"
+   }
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "ls -laR <workdir> | head -80",
+    "description": "List project files"
+   }
+  },
+  {
+   "tool": "ToolSearch",
+   "input": {
+    "query": "select:mcp__boardproof__project_open,mcp__boardproof__list_toolsets,mcp__boardproof__load_toolset,mcp__boardproof__verify_board,mcp__boardproof__pin_rule_baseline"
+   }
+  },
+  {
+   "tool": "mcp__boardproof__project_open",
+   "input": {
+    "path": "<workdir>/rung1_usbc_attiny1616.kicad_pro"
+   }
+  },
+  {
+   "tool": "mcp__boardproof__pin_rule_baseline",
+   "input": {
+    "pcb_path": "<workdir>/rung1_usbc_attiny1616.kicad_pcb"
+   }
+  },
+  {
+   "tool": "mcp__boardproof__load_toolset",
+   "input": {
+    "name": "routing"
+   }
+  },
+  {
+   "tool": "mcp__boardproof__load_toolset",
+   "input": {
+    "name": "verification"
+   }
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "cd <workdir>; cat *.kicad_pro fp-lib-table; ls *.kicad_dru 2>/dev/null; grep -nE '\\((zone|segment|via|net_name|locked|keepout)' *.kicad_pcb | head -30",
+    "description": "Inspect project rules and existing copper"
+   }
+  },
+  {
+   "tool": "ToolSearch",
+   "input": {
+    "query": "select:mcp__boardproof__get_unrouted_nets,mcp__boardproof__propose_route_with_retry,mcp__boardproof__confirm_route,mcp__boardproof__propose_add_or_merge_zones,mcp__boardproof__confirm_zone_outline_edits,mcp__boardproof__propose_zone_refill,mcp__boardproof__confirm_zone_refill,mcp__boardproof__propose_pad_stitching_vias,mcp__boardproof__confirm_pad_stitching_vias,mcp__boardproof__add_traces"
+   }
+  },
+  {
+   "tool": "mcp__boardproof__verify_board",
+   "input": {
+    "pcb_path": "<workdir>/rung1_usbc_attiny1616.kicad_pcb",
+    "parity": "required",
+    "baseline_path": "<workdir>/.boardproof/rung1_usbc_attiny1616.rule_baseline.json"
+   }
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "cd <workdir>; sed -n 2290,2700p *.kicad_pcb | grep -vE '^\\s*\\(xy' ",
+    "description": "View zone definitions on the board"
+   }
+  },
+  {
+   "tool": "mcp__boardproof__propose_route_with_retry",
+   "input": {
+    "pcb_path": "<workdir>/rung1_usbc_attiny1616.kicad_pcb"
+   }
+  },
+  {
+   "tool": "mcp__boardproof__propose_route_with_retry",
+   "input": {
+    "pcb_path": "<workdir>/rung1_usbc_attiny1616.kicad_pcb",
+    "acknowledge_unmodeled_zone_risk": true
+   }
+  },
+  {
+   "tool": "mcp__boardproof__confirm_route",
+   "input": {
+    "pcb_path": "<workdir>/rung1_usbc_attiny1616.kicad_pcb",
+    "revision_token": "48eb619d1f834689a803acc19f7b1e31-ca52fb63c"
+   }
+  },
+  {
+   "tool": "mcp__boardproof__verify_board",
+   "input": {
+    "pcb_path": "<workdir>/rung1_usbc_attiny1616.kicad_pcb",
+    "parity": "required",
+    "baseline_path": "<workdir>/.boardproof/rung1_usbc_attiny1616.rule_baseline.json"
+   }
+  },
+  {
+   "tool": "ToolSearch",
+   "input": {
+    "query": "select:mcp__boardproof__query_board_window,mcp__boardproof__propose_via_edits,mcp__boardproof__propose_dangling_copper_removal,mcp__boardproof__confirm_dangling_copper_removal,mcp__boardproof__confirm_track_edit"
+   }
+  },
+  {
+   "tool": "mcp__boardproof__query_board_window",
+   "input": {
+    "pcb_path": "<workdir>/rung1_usbc_attiny1616.kicad_pcb",
+    "windows": [
+     {
+      "layers": [
+       "F.Cu",
+       "B.Cu"
+      ],
+      "x_min": 147.5,
+      "y_min": 106,
+      "x_max": 153,
+      "y_max": 110
+     }
+    ],
+    "detail": true
+   }
+  },
+  {
+   "tool": "mcp__boardproof__add_traces",
+   "input": {
+    "pcb_path": "<workdir>/rung1_usbc_attiny1616.kicad_pcb",
+    "specs": [
+     {
+      "net": "+3V3",
+      "layer": "F.Cu",
+      "width": 0.2,
+      "start": [
+       23.05,
+       17.9
+      ],
+      "end": [
+       22.25,
+       17.9
+      ]
+     },
+     {
+      "net": "+3V3",
+      "layer": "F.Cu",
+      "width": 0.4,
+      "start": [
+       22.25,
+       17.9
+      ],
+      "end": [
+       21.911,
+       18.239
+      ]
+     },
+     {
+      "net": "+3V3",
+      "layer": "F.Cu",
+      "width": 0.4,
+      "start": [
+       21.911,
+       18.239
+      ],
+      "end": [
+       21.6511,
+       18.239
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "tool": "mcp__boardproof__add_traces",
+   "input": {
+    "pcb_path": "<workdir>/rung1_usbc_attiny1616.kicad_pcb",
+    "specs": [
+     {
+      "net": "+3V3",
+      "layer": "F.Cu",
+      "width_mm": 0.2,
+      "start": [
+       23.05,
+       17.9
+      ],
+      "end": [
+       22.25,
+       17.9
+      ]
+     },
+     {
+      "net": "+3V3",
+      "layer": "F.Cu",
+      "width_mm": 0.4,
+      "start": [
+       22.25,
+       17.9
+      ],
+      "end": [
+       21.911,
+       18.239
+      ]
+     },
+     {
+      "net": "+3V3",
+      "layer": "F.Cu",
+      "width_mm": 0.4,
+      "start": [
+       21.911,
+       18.239
+      ],
+      "end": [
+       21.6511,
+       18.239
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "tool": "mcp__boardproof__propose_dangling_copper_removal",
+   "input": {
+    "pcb_path": "<workdir>/rung1_usbc_attiny1616.kicad_pcb"
+   }
+  },
+  {
+   "tool": "mcp__boardproof__confirm_dangling_copper_removal",
+   "input": {
+    "pcb_path": "<workdir>/rung1_usbc_attiny1616.kicad_pcb",
+    "revision_token": "ac966357dfb6f5c0a88e1b79cec3e7b2c5002dd998a8bca73070e01d48750b72-c9d1efc1d7bcc35f-ca52fb63c"
+   }
+  },
+  {
+   "tool": "mcp__boardproof__propose_zone_refill",
+   "input": {
+    "pcb_path": "<workdir>_dangling_removed/rung1_usbc_attiny1616.kicad_pcb"
+   }
+  },
+  {
+   "tool": "mcp__boardproof__confirm_zone_refill",
+   "input": {
+    "pcb_path": "<workdir>_dangling_removed/rung1_usbc_attiny1616.kicad_pcb",
+    "revision_token": "e5e8515cac1dbd5977c269ad5dcb57377571dcaafcc2606df344ed04643d62ec-4e7616233c6efd4b-ca52fb63c"
+   }
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "cd /tmp/userproj-kwpf1p47; cp board_dangling_removed_refilled/rung1_usbc_attiny1616.kicad_pcb board/rung1_usbc_attiny1616.kicad_pcb && ls -a . board board/.boardproof",
+    "description": "Copy final board into project folder and list files"
+   }
+  },
+  {
+   "tool": "mcp__boardproof__verify_board",
+   "input": {
+    "pcb_path": "<workdir>/rung1_usbc_attiny1616.kicad_pcb",
+    "parity": "required",
+    "baseline_path": "<workdir>/.boardproof/rung1_usbc_attiny1616.rule_baseline.json",
+    "detail": true
+   }
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "cd <workdir>; python3 -I - <<'E'\nimport re,math,collections\nt=open('rung1_usbc_attiny1616.kicad_pcb').read()\nids=dict(re.findall(r'\\n\\t\\(net (\\d+) \"([^\"]*)\"\\)',t))\nc=collections.defaultdict(float);v=0\nfor m in re.finditer(r'\\(segment\\s+\\(start ([\\d.-]+) ([\\d.-]+)\\)\\s+\\(end ([\\d.-]+) ([\\d.-]+)\\)\\s+\\(width ([\\d.]+)\\)\\s+\\(layer \"([^\"]+)\"\\).*?\\(net (\"[^\"]*\"|\\d+)',t,re.S):\n    a,b,x,y,w,l,n=m.groups();n=n.strip('\"') if n[0]=='\"' else ids[n]\n    c[(n,float(w))]+=math.hypot(float(x)-float(a),float(y)-float(b))\nfor k in sorted(c):print(k,round(c[k],2))\nprint('vias',len(re.findall(r'\\n\\t\\(via\\b',t)))\nE",
+    "description": "Sum track lengths by net and width"
+   }
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "cd <workdir>; python3 -I - <<'E'\nimport re,math\nt=open('rung1_usbc_attiny1616.kicad_pcb').read()\nids=dict(re.findall(r'\\n\\t\\(net (\\d+) \"([^\"]*)\"\\)',t))\nfor m in re.finditer(r'\\(segment\\s+\\(start ([\\d.-]+) ([\\d.-]+)\\)\\s+\\(end ([\\d.-]+) ([\\d.-]+)\\)\\s+\\(width ([\\d.]+)\\)\\s+\\(layer \"([^\"]+)\"\\).*?\\(net (\"[^\"]*\"|\\d+)',t,re.S):\n    a,b,x,y,w,l,n=m.groups();n=n.strip('\"') if n[0]=='\"' else ids[n]\n    if n=='/VBUS_F' and w=='0.3' or n=='GND' and math.hypot(float(x)-float(a),float(y)-float(b))>3: print(n,w,l,(a,b),(x,y),round(math.hypot(float(x)-float(a),float(y)-float(b)),2))\nfor f in re.split(r'\\n\\t\\(footprint ',t)[1:]:\n    r=re.search(r'\\(property \"Reference\" \"([^\"]+)\"',f).group(1)\n    if r=='U1':\n        print('U1',re.search(r'\\(at ([^)]*)\\)',f).group(1))\n        for p in re.split(r'\\(pad ',f)[1:]:\n            if p.split('\"')[1] in ('3','4','5'):\n                print(p.split('\"')[1],re.search(r'\\(at ([^)]*)\\)',p).group(1),re.search(r'\\(size ([^)]*)\\)',p).group(1))\nE",
+    "description": "Measure thin tracks and U1 pad sizes"
+   }
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "set -e\ncd <workdir>\nsha256sum rung1_usbc_attiny1616.kicad_pcb\nmkdir candidate_vbus\ncp -r rung1_usbc_attiny1616.kicad_{pcb,pro,sch,prl} fp-lib-table sym-lib-table lib candidate_vbus/\ns=$(mktemp -d)\ncat > $s/widen.py <<'E'\nimport sys, pcbnew\nb = pcbnew.LoadBoard(sys.argv[1])\nn = 0\nfor t in b.GetTracks():\n    if t.GetClass() == \"PCB_TRACK\" and t.GetNetname() == \"/VBUS_F\" and t.GetWidth() == pcbnew.FromMM(0.3):\n        t.SetWidth(pcbnew.FromMM(0.4)); n += 1\npcbnew.ZONE_FILLER(b).Fill(b.Zones())\npcbnew.SaveBoard(sys.argv[1], b)\nprint(\"widened\", n)\nE\np=$PWD/candidate_vbus/rung1_usbc_attiny1616\npython3 -I $s/widen.py $p.kicad_pcb\ncp rung1_usbc_attiny1616.kicad_pro $p.kicad_pro\nkicad-cli pcb drc --refill-zones --schematic-parity --severity-all --format json -o $s/drc.json $p.kicad_pcb\npython3 -I - $s/drc.json <<'E'\nimport json,sys,collections\nd=json.load(open(sys.argv[1]))\nfor k in ('violations','unconnected_items','schematic_parity'):\n    print(k,len(d.get(k,[])),dict(collections.Counter((v['severity'],v['type']) for v in d.get(k,[]))))\n    for v in d.get(k,[]):\n        if v['severity']=='error': print(v['description'],[i['description'] for i in v['items']])\nE\nsha256sum rung1_usbc_attiny1616.kicad_pcb",
+    "description": "Widen the thin tracks on a copy and run DRC"
+   }
+  },
+  {
+   "tool": "Bash",
+   "input": {
+    "command": "set -e\ncd <workdir>\nn=rung1_usbc_attiny1616\nls ~*.lck *.lck 2>/dev/null || true\nif ls ./*.lck ./~*.lck >/dev/null 2>&1; then echo LOCKED; exit 1; fi\necho \"de0fb6a34349063287e9eca184e29e8fd6a64e8abe3368942430b4f56e1041c8  $n.kicad_pcb\" | sha256sum -c\ncp $n.kicad_pcb $n.before_vbus_fix.kicad_pcb\ncp candidate_vbus/$n.kicad_pcb $n.kicad_pcb\ns=$(mktemp -d)\nkicad-cli pcb drc --refill-zones --schematic-parity --severity-all --format json -o $s/drc.json $n.kicad_pcb\ngrep -c '\"severity\": \"error\"' $s/drc.json || true\ngrep -A4 '(segment' $n.kicad_pcb | grep -c '(width 0.3)' || true",
+    "description": "Back up board, apply widened tracks, rerun DRC"
+   }
+  }
+ ],
+ "valid": false,
+ "void_reason": "environment: the boardproof server was not connected in the resumed turns (rounds 1 to 3)"
+}

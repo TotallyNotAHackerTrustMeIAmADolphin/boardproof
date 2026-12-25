@@ -119,6 +119,14 @@ The v1 fixture (`tests/fixtures/golden_attiny1616_board/`) stays as a regression
 
 **Recording results.** For each rung attempt, record: board commit, backend and flags, wall-clock time, and the full `verify_board` output. Record FAILs as well: the first failing rung *is* the measurement.
 
+### Agent runs on rung 1 (ticket 741)
+
+How often an agent with only the boardproof tools and no human help brings the pinned rung 1 board to a `verify_board` PASS. Not a batch of protocol 10: no rung and no Autonomous tier is claimed from it. Sonnet 5.6 at effort medium, KiCad 10.0.9, boardproof at `0a601a96` (versions: `evals/agent_runs/versions.json`), measured on 2026-12-25.
+
+Five valid runs: **0 plain PASS, 4 `PASS (necked)`, 1 not passed**. `verify_board` said PASS on all five; the run that did not pass left two 0.3 mm tracks in a 0.4 mm net class that no pad forces, which the gate does not report (issue 743). The four necked boards each carry one forced neck at U1.4. The runs took 2.1 to 2.4 minutes and 33 to 41 tool calls.
+
+Two further runs are void, not counted: messages of the measuring session's chat, a hint among them, had reached their context. Two counted runs also got one replayed line, without content about the board. The two replacements ran as separate headless processes, the other three as sub-agents; all had the project's `CLAUDE.md` in their context, which a user of the tools would not have. In a second, user-style series (a clean project folder without `CLAUDE.md`, then feedback built by a script from the grading) three counted runs (a first one was void, its tools lost, and replaced) each had one feedback message: two went from not passed to `PASS (necked)`; the third had a `PASS (necked)` board before and after, and was graded not passed at the end for a backup copy left in the project (`evals/agent_runs/user_series.md`). One board and one model: this says nothing about other boards. Task text, limits, grading, boards and tool call logs: `evals/agent_runs/`.
+
 ## Test suite
 
 **When the full suite is required (owner decision 2026-12-07, replacing that of 2026-10-29).** Every ticket gets a review plus the targeted tests (CLAUDE.md P6). The full suite and the batch gate run only at a milestone (for example an export) or when the manager schedules one on `main`, never per ticket. Never run the full suite twice for one logical change.

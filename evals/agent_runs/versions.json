@@ -1,0 +1,14 @@
+{
+ "note": "What the boardproof server of the attempts runs. Asked for by the manager; taken on 2026-12-25 just after attempt 1 had started, not before it. The server process started at 21:59 UTC, before the first attempt, and was not restarted. The package versions were read with the server's interpreter.",
+ "checkout_commit": "0a601a96dc8b34228f4e4f0ac091617559f7b38f",
+ "checkout_note": "main; the later commits of branch ticket-741 change nothing under src/, scripts/ or pyproject.toml",
+ "boardproof_file": "<repo>/src/boardproof/__init__.py",
+ "boardproof": "0.1.0",
+ "python": "3.13.18",
+ "kicad_cli": "10.0.9",
+ "pcbnew": "10.0.9",
+ "kicad_tools": "0.25.1",
+ "mcp": "2.4.1",
+ "kicad_routing_tools": "v0.23.8 (c64c0db25e6cf23afa6769ee05665c7ea22b3ff2), grid router 0.23.7",
+ "freerouting": "2.5.0 (jar sha256 f6f51bb02245e8e717f9359bd260cc9c5c0b1bc0acc8b7cb2cd5b8ffeb5de3c7)"
+}
