@@ -417,12 +417,11 @@ def check_ground_copper_paths(
         table = raw_geometry.net_table(root)
         nodes = [c for c in root.children if c.name == "footprint"]
         pad_nets = [[dc.pad_net(n, table) for n in node.children if n.name == "pad"] for node in nodes]
-        board_copper = raw_geometry.board_copper_layers(root)
+        layers = raw_geometry.copper_stack(root)
     except Exception as exc:  # noqa: BLE001 - the message names the file or token
         return _error(f"could not read the board: {exc}")
-    if not board_copper:
+    if not layers:
         return _error("the board has no (layers ...) table, so its copper layers are unknown")
-    layers = [name for name, _user in board_copper]
     caller_ground, caller_power = set(ground_nets or []), set(power_nets or [])
 
     def kind(net: str) -> str:

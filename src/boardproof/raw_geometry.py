@@ -361,6 +361,41 @@ def board_copper_layers(root: Any) -> tuple[tuple[str, str], ...] | None:
     return tuple(rows)
 
 
+_INNER_NAMES = frozenset(f"In{n}.Cu" for n in range(1, 31))  # KiCad's own spelling: it reads In01.Cu as In1.Cu
+
+
+def copper_stack(root: Any) -> list[str]:
+    """The names of the board's copper layers, in file order; empty without a table. Raises unless the table is one that KiCad
+    reads by these names: a reader that goes by the names otherwise misses the copper of a row.
+
+    KiCad goes by the place of the row, not by its number (measured with ``pcbnew`` 10.0.9, issue 658): the first copper row
+    is F.Cu, the last B.Cu, the i-th inner one In<i>.Cu unless its own name is an inner layer's. It also takes a copper name
+    that stands after the copper rows, whatever its type; such a table, and a second one, is refused."""
+    tables = _children(root, "layers")
+    if not tables:
+        return []
+    way_out = ("run kicad-cli pcb upgrade --force on a copy, which can bring back the usual names, and use the copy only if KiCad opens it; "
+               "otherwise correct the table in the program that wrote it")
+    if len(tables) > 1:
+        raise RawGeometryError(f"the board has {len(tables)} layer tables, so its copper layers are not known: {way_out}")
+    rows = [[str(v) for v in row.values] for row in tables[0].children if not row.is_atom]
+    count = next((i for i, row in enumerate(rows) if len(row) < 2 or row[1] not in ("signal", "power", "mixed", "jumper")), len(rows))
+    names = [row[0] for row in rows[:count]]
+    late = [row[0] for row in rows[count:] if row and row[0].endswith(".Cu")]
+    if late:
+        raise RawGeometryError(f"the layer table lists {late} after or not as copper rows, so the copper layers are not known: {way_out}")
+    if len(names) < 2:
+        raise RawGeometryError("the layer table has fewer than two copper rows, so the copper layers are not known")
+    for i, name in enumerate(names):
+        meant = "F.Cu" if i == 0 else "B.Cu" if i == len(names) - 1 else name if name in _INNER_NAMES else None
+        if name != meant:
+            taken = f"takes for {meant}" if meant else f"takes for an inner layer (In{i}.Cu, if it does not know the name)"
+            raise RawGeometryError(f"the layer table calls a copper layer {name!r} that KiCad {taken}, so what lies on it cannot be read by name: {way_out}")
+    if len(set(names)) != len(names):
+        raise RawGeometryError(f"the layer table names a copper layer twice: {names}: {way_out}")
+    return names
+
+
 def _yes_no(pad: Any, name: str, what: str) -> bool:
     """A pad flag such as ``(remove_unused_layers yes)``: absent is no, a bare token is yes
     (KiCad's parser reads it so)."""

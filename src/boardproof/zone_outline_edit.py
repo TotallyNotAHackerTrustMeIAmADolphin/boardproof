@@ -123,7 +123,7 @@ def _in_locked_groups(root: Any) -> set[str]:
 def _read_zones(root: Any) -> list[dict]:
     """Every copper zone, footprint zones included, from raw tokens. Raises when one cannot be read."""
     table = raw_geometry.net_table(root)
-    copper = [name for name, _user in raw_geometry.board_copper_layers(root) or ()]
+    copper = raw_geometry.copper_stack(root)
     if not copper:
         raise raw_geometry.RawGeometryError("the board has no (layers ...) table, so its copper layers are unknown")
     nodes = [c for c in root.children if not c.is_atom and c.name == "zone"]

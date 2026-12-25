@@ -318,6 +318,7 @@ def propose_pour_step(
         return {**refused, "revision_token": None}
     try:
         root = input_prep._parse(src)
+        raw_geometry.copper_stack(root)  # raises where the names of the table are not KiCad's
         copper = krt.board_pour_info(src)["copper_layers"]
         nets = _net_names(root)
         table = _net_table(root)

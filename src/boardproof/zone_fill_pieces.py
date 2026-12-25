@@ -46,16 +46,15 @@ def find_zone_fill_pieces(pcb_path: str | Path, nets: list[str] | None = None, d
     try:
         root = write_layer.load(src)
         table = raw_geometry.net_table(root)
-        board_copper = raw_geometry.board_copper_layers(root)
+        copper = raw_geometry.copper_stack(root)
         zones = _zones(root)
         footprints = raw_geometry.read_footprints(root)
         nodes = [c for c in root.children if not c.is_atom and c.name == "footprint"]
         pad_nets = [[dc.pad_net(n, table) for n in node.children if not n.is_atom and n.name == "pad"] for node in nodes]
     except Exception as exc:  # noqa: BLE001 - the message names the file or token
         return _error(f"could not read the board: {exc}")
-    if not board_copper:
+    if not copper:
         return _error("the board has no (layers ...) table, so its copper layers are unknown")
-    copper = [name for name, _user in board_copper]
 
     unreadable: list[str] = []
     reasons: list[str] = []

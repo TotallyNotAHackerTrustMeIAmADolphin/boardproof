@@ -187,10 +187,9 @@ def _read_items(root: Any, notes: list[str]) -> tuple[dict[str, _Item], dict[str
     from shapely.geometry import LineString, Point, Polygon
 
     table = raw_geometry.net_table(root)
-    copper = raw_geometry.board_copper_layers(root)
+    copper, layers = raw_geometry.board_copper_layers(root), raw_geometry.copper_stack(root)
     if copper is None:
         raise raw_geometry.RawGeometryError("the board has no (layers ...) table")
-    layers = [name for name, _ in copper]
     everything: list[_Item] = []
 
     def add(item: _Item) -> None:

@@ -859,6 +859,14 @@ def _copper_on_nets(root: Any, names: set[str]) -> list[str]:
     return [_item_text(n, name) for n, name in _copper_items(root, names)]
 
 
+def _copper_stack(root: Any) -> list[str]:
+    """``raw_geometry.copper_stack``, with a table that cannot be read by name as the reason of the refusal."""
+    try:
+        return raw_geometry.copper_stack(root)
+    except raw_geometry.RawGeometryError as exc:
+        raise _Blocked(str(exc)) from exc
+
+
 def _islands(full: Any, items: list[tuple[Any, str]], pads: list[Any]) -> list[str]:
     """``_item_text`` of every item in ``items`` (one net's top-level copper) that no chain of
     touching copper links to one of ``pads`` (that net's ``PadGeometry``), from raw tokens.
@@ -878,7 +886,7 @@ def _islands(full: Any, items: list[tuple[Any, str]], pads: list[Any]) -> list[s
 
     # By node: zones may share a uuid (issue 606). read_zones lists the board's own zones first, in file order.
     zones = {id(n): z for n, z in zip([c for c in full.children if c.name == "zone"], raw_geometry.read_zones(full), strict=False)}
-    stack = [name for name, _ in raw_geometry.board_copper_layers(full) or ()]
+    stack = _copper_stack(full)
 
     def span(layers: tuple[str, ...]) -> tuple[str, ...]:
         idx = [stack.index(lay) for lay in layers if lay in stack]
@@ -1298,6 +1306,8 @@ def _plan_board(
     board_only = {_reference_of(n) for n in root.children if n.name == "footprint" and _is_board_only(n)}
     orphans = sorted(present - set(components) - board_only, key=_natural_key)
     swaps = _swap_plan(pcb_path, mismatches, resolver, nodes, replace_locked, pads, align) if replace_footprints else []
+    if swaps:
+        _copper_stack(_parse(pcb_path))  # which copper meets the new pads is asked by layer name, here and in the confirm
     renetted = []
     for (ref, pad), board_nets in sorted(pads.items(), key=lambda kv: (_natural_key(kv[0][0]), kv[0][1])):
         if ref not in components or ref not in present:
