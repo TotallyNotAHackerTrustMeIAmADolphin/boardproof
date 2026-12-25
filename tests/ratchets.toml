@@ -618,6 +618,13 @@ code = '''shutil.copyfile(replacement if replacement is not None and source == t
 note = "Issue 616: copies the edited sheet (or the builder's temporary sibling standing in for it) and every sheet file below it INTO a TemporaryDirectory, where kicad-cli exports the netlist of the self-check of add_symbols, add_wires, add_junctions and add_labels (build ticket 38) and where the control sheet of add_labels' stub proof is built (issue 523); the project is only read."
 
 [[commit]]
+file = "spice_compare.py"
+function = "compare_spice_netlist"
+kind = "shutil.copyfile"
+code = '''shutil.copyfile(project, copy.with_suffix('.kicad_pro'))'''
+note = "Issue 662: copies the project file INTO the TemporaryDirectory that holds the sheet copies for kicad-cli's netlist export; the project is only read."
+
+[[commit]]
 file = "sheet_authoring.py"
 function = "_copy_project"
 kind = "shutil.copyfile"

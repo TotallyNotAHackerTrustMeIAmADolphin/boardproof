@@ -17,7 +17,8 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import kicad_cli, spice_compare
+from boardproof import kicad_cli, sheet_authoring, sheet_tree, spice_compare, write_layer
+from tests._fixture_copy import copy_fixture
 from boardproof.toolsets import simulation as simulation_toolset
 from boardproof.toolsets import verification
 from tests import test_simulation_toolset as _simulation_tests
@@ -304,6 +305,9 @@ def test_tool_end_to_end_is_read_only(led, tmp_path):
     folder = led["sch"].parent
     net = tmp_path / "led.net"
     net.write_text(LTSPICE_LED, encoding="utf-8")
+    # kicad-cli writes a .kicad_prl beside what it loads, and the fixture's own export left one: without this
+    # removal the snapshot cannot see the tool doing the same (issue 662)
+    (folder / "simple_led.kicad_prl").unlink(missing_ok=True)
     before = snapshot(folder)
     r = call({"sch_path": str(led["sch"]), "spice_netlist": str(net), "mapping": MAPPING})
     assert r["status"] == "ok" and r["topology_matches"] is True, r
@@ -312,6 +316,115 @@ def test_tool_end_to_end_is_read_only(led, tmp_path):
     r2 = call({"sch_path": str(led["sch"]), "spice_netlist": str(mutated), "mapping": MAPPING})
     assert r2["topology_matches"] is False and r2["mismatched_parts"] == ["R1"]
     assert snapshot(folder) == before
+
+
+def test_the_netlist_is_exported_from_a_copy_that_has_the_project_file(led, tmp_path, monkeypatch):
+    folder = led["sch"].parent
+    net = tmp_path / "led.net"
+    net.write_text(LTSPICE_LED, encoding="utf-8")
+    seen = []
+    real = kicad_cli.export_netlist
+
+    def export(root, out, *args):
+        seen.append((Path(root), Path(root).with_suffix(".kicad_pro").read_bytes()))
+        return real(root, out, *args)
+
+    monkeypatch.setattr(kicad_cli, "export_netlist", export)
+    assert call({"sch_path": str(led["sch"]), "spice_netlist": str(net), "mapping": MAPPING})["status"] == "ok"
+    (root, project), = seen
+    assert folder not in root.parents and root.name == led["sch"].name
+    assert project == (folder / "simple_led.kicad_pro").read_bytes()  # its text variables are read from there
+
+
+def set_r1_value(source: Path, target: Path, text: str) -> None:
+    sheet = write_layer.load(source)
+    (value,) = [p for symbol in sheet.find_children("symbol")
+                if any(str(q.values[:2]) == str(["Reference", "R1"]) for q in symbol.find_children("property"))
+                for p in symbol.find_children("property") if p.values[0] == "Value"]
+    write_layer.set_string(value, 1, text)
+    write_layer.save(sheet, target)
+
+
+def test_a_value_that_names_the_file_path_shows_the_project_not_the_copy(tmp_path):
+    for suffix in (".kicad_sch", ".kicad_pro"):
+        shutil.copyfile(FIXTURES / f"simple_led{suffix}", tmp_path / f"simple_led{suffix}")
+    sch = tmp_path / "simple_led.kicad_sch"
+    set_r1_value(sch, sch, "${FILEPATH}")
+    net = tmp_path / "x.net"
+    net.write_text(LTSPICE_LED, encoding="utf-8")
+    r = call({"sch_path": str(sch), "spice_netlist": str(net), "mapping": MAPPING, "compare_values": True})
+    assert str(sch) in str(r) and "boardproof-spice-compare" not in str(r), r
+
+
+@pytest.mark.parametrize("tops", [[{"filename": "simple_led.kicad_sch"}, {"filename": "second.kicad_sch"}], [{}], [{"filename": ""}], None])
+def test_a_further_top_level_sheet_is_refused_and_named(led, tmp_path, tops):
+    sch = tmp_path / "simple_led.kicad_sch"
+    shutil.copyfile(led["sch"], sch)
+    write_layer.save_project({"schematic": {"top_level_sheets": tops}}, sch.with_suffix(".kicad_pro"))
+    net = tmp_path / "x.net"
+    net.write_text(LTSPICE_LED, encoding="utf-8")
+    r = call({"sch_path": str(sch), "spice_netlist": str(net), "mapping": MAPPING})
+    if tops is None:  # no list at all: nothing further to load
+        assert r["status"] == "ok", r
+        return
+    assert r["ok"] is False and r["code"] == "sheet_tree_incomplete", r
+    want = "other than simple_led.kicad_sch: second.kicad_sch" if len(tops) > 1 else "cannot be read"
+    assert want in r["reason"] and "has further" not in r["reason"], r
+
+
+@pytest.mark.parametrize("error", [OSError("disk full"), write_layer.WriteLayerError("kicad_cli_unavailable", "disk full")])
+def test_a_copy_that_fails_says_so_and_not_that_the_export_did(led, tmp_path, monkeypatch, error):
+    net = tmp_path / "x.net"
+    net.write_text(LTSPICE_LED, encoding="utf-8")
+
+    def fail(*args):
+        raise error
+
+    monkeypatch.setattr(sheet_tree, "copy_as_kicad_reads", fail)
+    r = call({"sch_path": str(led["sch"]), "spice_netlist": str(net)})
+    assert r["ok"] is False and r["code"] == "netlist_failed", r
+    assert "could not be copied" in r["reason"] and "disk full" in r["reason"]
+
+
+def test_the_copy_gives_the_netlist_of_the_original_with_a_sub_sheet_and_a_text_variable(tmp_path, monkeypatch):
+    from kicad_tools.schematic.models.schematic import Schematic
+
+    folder = tmp_path / "project"
+    (folder / "blocks").mkdir(parents=True)
+    root, child = folder / "top.kicad_sch", folder / "blocks" / "sub.kicad_sch"
+    Schematic("top").write(root)
+    set_r1_value(FIXTURES / "simple_led.kicad_sch", child, "${RVAL}")
+    write_layer.save_project({"meta": {"filename": "top.kicad_pro", "version": 3}, "text_variables": {"RVAL": "4k7"}},
+                             root.with_suffix(".kicad_pro"))
+    spec = {"file": "blocks/sub.kicad_sch", "name": "Sub", "x": 50.8, "y": 50.8, "pins": [{"name": "SER", "direction": "input"}]}
+    made = sheet_authoring.add_sheet_symbols(str(root), [spec])
+    assert made["status"] == "ok", made
+    original = tmp_path / "original"
+    copy_fixture(folder, original)
+    want = spice_compare.read_kicad_netlist(kicad_cli.export_netlist(original / "top.kicad_sch", tmp_path / "want.net"))
+    for made in folder.rglob("*.kicad_prl"):
+        made.unlink()
+    got, real = [], spice_compare.read_kicad_netlist
+    monkeypatch.setattr(spice_compare, "read_kicad_netlist", lambda path: got.append(real(path)) or got[-1])
+    net = tmp_path / "led.net"
+    net.write_text(LTSPICE_LED, encoding="utf-8")
+    before = snapshot(folder)
+    r = call({"sch_path": str(root), "spice_netlist": str(net), "mapping": MAPPING})
+    assert r["status"] == "ok", r
+    assert got == [want] and "4k7" in str(want) and set(want["parts"]) == {"D1", "J1", "R1"}
+    assert snapshot(folder) == before
+
+
+def test_a_sheet_the_copy_cannot_hold_is_refused(led, tmp_path, monkeypatch):
+    net = tmp_path / "led.net"
+    net.write_text(LTSPICE_LED, encoding="utf-8")
+
+    def refuse(*args):
+        raise sheet_tree.SheetsNotWhole("kicad-cli leaves out sheet x")
+
+    monkeypatch.setattr(sheet_tree, "copy_as_kicad_reads", refuse)
+    r = call({"sch_path": str(led["sch"]), "spice_netlist": str(net)})
+    assert r["ok"] is False and r["code"] == "sheet_tree_incomplete" and "leaves out sheet x" in str(r)
 
 
 def test_tool_refusals(led, tmp_path):
@@ -372,8 +485,6 @@ def test_simulation_skill_names_the_tool_and_its_limits():
 
 
 def test_a_broken_sheet_tree_and_a_missing_root_are_refused(tmp_path):
-    from boardproof import sheet_authoring
-
     for suffix in (".kicad_sch", ".kicad_pro"):
         shutil.copyfile(FIXTURES / f"simple_led{suffix}", tmp_path / f"simple_led{suffix}")
     sch = tmp_path / "simple_led.kicad_sch"

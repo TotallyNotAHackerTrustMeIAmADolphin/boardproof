@@ -716,6 +716,8 @@ Source: v2.8.2 (`cbb59a6`, 2026-10-01), read in a read-only clone (`paradigm-rev
 - **What changes between two exports of one board** (measured, `kicad-cli` 10.0.9, `verify_pass_base`, two exports 11 s apart): only `TF.CreationDate`, the date in the line `G04 Created by KiCad`, the date in the drill file's `; DRILL file` line and `CreationDate` in the job file. The project id (`TF.ProjectId,<name>,<guid>,<revision>`) carries the title block revision, so the comparison drops its name and GUID and keeps the revision.
 - The exports of `kicad-cli` 10.0.9 left every file of that project byte for byte as it was, the `.kicad_prl` included.
 
+- Every `kicad-cli` 10.0.9 command tried that loads a schematic or board (netlist, ERC, DRC, the sheet and board exports, render, upgrade) writes `<name>.kicad_prl` beside its input when none is there (issue 662). A read-only tool must therefore run it on a copy (those that do not yet are issue 664), and a test of "nothing was written" must remove the `.kicad_prl` its own set-up left before it takes the snapshot. The line above about exports leaving a project unchanged holds for a project that already has one.
+
 ### Renaming a project (issue 557)
 
 - What carries a project's name (KiCad-written demos and the rung-1 project, kicad-cli 10.0.9): the five files `<name>.kicad_pro`, `.kicad_prl`, `.kicad_dru`, `.kicad_pcb` and `.kicad_sch`; `(instances (project "<name>" ...))` in symbols and in sheet symbols of every sheet; `(sheetfile "<name>.kicad_sch")` on each board footprint of the root sheet; in `.kicad_pro` `meta.filename`, `schematic.top_level_sheets[].filename` and `.name`, and the first entry of `sheets`; in `.kicad_prl` `meta.filename`. `pcbnew.last_paths` names export files, not project files.
