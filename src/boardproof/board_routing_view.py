@@ -13,6 +13,9 @@ layer, in either order; a ``(padstack ...)`` has a size per layer, and an inner 
 Nothing is left out silently: an item that cannot be read makes the result ``incomplete`` and is listed with its reason, and so
 does a token that KiCad 10's parser does not take on the board, in a footprint, a track, an arc or a via (not looked for inside a
 pad, a zone or a via's padstack); pours, copper graphics and texts are counted.
+With ``tile_mm`` (issue 690) the whole board is drawn in overlapping tiles of one size: ``_tiles`` lays them from edge to edge of the
+board box and its margin, the answer lists every tile with its region, and one that could not be drawn or written is named.
+
 A token is read as a direct child only: a ``(backdrill ...)`` has ``(size)`` and ``(layers)`` of its own. The strip under each picture says that the pours are not shown.
 """
 
@@ -33,7 +36,7 @@ from boardproof import copper_path_check as cp
 from boardproof import output_detail, write_layer
 from boardproof import raw_geometry as rg
 from boardproof.board_region import _refuse, read_regions
-from boardproof.render_region import MAX_PIXELS, png_size
+from boardproof.render_region import DPI_MIN, MAX_PIXELS, png_size
 from boardproof.schematic_readability import _ESCAPES
 
 Point = tuple[float, float]
@@ -58,6 +61,10 @@ _STRIP_MIN_PX = 480  # a narrow picture gets a grey field beside it, so that the
 _FONT_PX = 12
 _LABEL_TRIES = 8  # longest pieces of a net tried for its name
 _MASK_PIXELS = 4_000_000
+DPI_DEFAULT = 300
+AUTO_LONG_SIDE_PX = 2000  # dpi "auto": the longer side of a region, between DPI_DEFAULT and DPI_MAX
+DEFAULT_TILE_OVERLAP_MM = 2.0
+MAX_TILE_PICTURES = 200
 
 
 @dataclasses.dataclass
@@ -586,12 +593,68 @@ def _file_name(stem: str, box: Box, shown: Iterable[str], every: bool, net_names
     return f"{stem}-routing-{'all' if every else '+'.join(shown)}-{'-'.join(f'{round(v, 4)}' for v in box)}-{dpi}dpi{'' if net_names else '-no-names'}.png"
 
 
+def _auto_dpi(box: Box) -> int:
+    longest = max(box[2] - box[0], box[3] - box[1])
+    return max(DPI_DEFAULT, min(DPI_MAX, int(AUTO_LONG_SIDE_PX * 25.4 / longest)))
+
+
+def _tile_size(tile_mm: Any, overlap: Any) -> tuple[float, float] | str:
+    """The width and height of a tile, or why the two values are refused."""
+    def number(v: Any) -> bool:
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+    size = tile_mm if isinstance(tile_mm, (list, tuple)) else [tile_mm, tile_mm]
+    if len(size) != 2 or not all(number(v) and v >= 1 for v in size):
+        return f"tile_mm must be a number of millimetres from 1, or [width, height]; got {tile_mm!r}"
+    if not number(overlap) or not 0 <= overlap < min(size):
+        return f"tile_overlap_mm must be a number from 0 and below the tile's smaller side; got {overlap!r}"
+    return float(size[0]), float(size[1])
+
+
+def _spread(low: float, high: float, size: float, overlap: float) -> tuple[int, float]:
+    """How many tiles of ``size`` reach from ``low`` to ``high`` with at least ``overlap``, and the step from one to the next."""
+    span = high - low
+    if size >= span - 1e-6:  # float noise in the box of the board
+        return 1, 0.0
+    count = max(2, math.ceil((span - overlap) / (size - overlap) - 1e-9))
+    return count, (span - size) / (count - 1)
+
+
+def _tiles(cover: Box, size: tuple[float, float], overlap: float) -> tuple[list[tuple[str, Box]], dict[str, Any]] | int:
+    """The tiles over ``cover``, row by row from the top left, and their figures; the number of tiles when it is above the limit."""
+    (columns, step_x), (rows, step_y) = _spread(cover[0], cover[2], size[0], overlap), _spread(cover[1], cover[3], size[1], overlap)
+    if columns * rows > MAX_TILE_PICTURES:
+        return columns * rows
+
+    def edges(low: float, high: float, count: int, step: float, length: float) -> list[tuple[float, float]]:
+        return [(low if k == 0 else round(low + k * step, 4), high if k == count - 1 else round(low + k * step + length, 4)) for k in range(count)]
+
+    across, down = edges(cover[0], cover[2], columns, step_x, size[0]), edges(cover[1], cover[3], rows, step_y, size[1])
+    tiles = [(f"r{r}c{c}", (x0, y0, x1, y1)) for r, (y0, y1) in enumerate(down, 1) for c, (x0, x1) in enumerate(across, 1)]
+    return tiles, {"count": len(tiles), "rows": rows, "columns": columns, "tile_mm": [round(across[0][1] - across[0][0], 4), round(down[0][1] - down[0][0], 4)],
+                   "overlap_mm": [round(size[0] - step_x, 4) if columns > 1 else None, round(size[1] - step_y, 4) if rows > 1 else None],
+                   "covers_mm": list(cover)}
+
+
 def render_board_routing(pcb_path: str, output_dir: str, regions: Any = None, layers: Any = None, one_picture_per_layer: bool = False,
-                         net_names: bool = True, dpi: Any = 300, detail: bool = False) -> dict[str, Any]:
-    """Read-only for the board: its routing without the pours, one PNG per region (and per layer when asked)."""
+                         net_names: bool = True, dpi: Any = None, detail: bool = False, tile_mm: Any = None,
+                         tile_overlap_mm: Any = None) -> dict[str, Any]:
+    """Read-only for the board: its routing without the pours, one PNG per region or tile (and per layer when asked)."""
+    tiled = tile_mm is not None
+    if tiled and regions is not None:
+        return _refuse("invalid_spec", "give regions or tile_mm, not both: tiles always cover the whole board")
+    if not tiled and tile_overlap_mm is not None:
+        return _refuse("invalid_spec", "tile_overlap_mm needs tile_mm")
+    if isinstance(dpi, str) and dpi != "auto":
+        return _refuse("invalid_spec", f'dpi must be an integer from {DPI_MIN} to {DPI_MAX} or "auto"; got {dpi!r}')
+    auto = dpi == "auto" or (dpi is None and tiled)
+    dpi = DPI_DEFAULT if auto or dpi is None else dpi  # the lowest that auto takes, so the limits below hold for it
     boxes = read_regions([[0, 0, 1, 1]] if regions is None else regions, dpi, DPI_MAX)
     if isinstance(boxes, dict):
         return boxes
+    size = _tile_size(tile_mm, overlap := DEFAULT_TILE_OVERLAP_MM if tile_overlap_mm is None else tile_overlap_mm) if tiled else None
+    if isinstance(size, str):
+        return _refuse("invalid_spec", size)
     path = Path(pcb_path)
     if not path.is_file() or path.suffix != ".kicad_pcb":
         return _refuse("file_not_found", f"board not found: {path}")
@@ -604,39 +667,78 @@ def render_board_routing(pcb_path: str, output_dir: str, regions: Any = None, la
     if board.box is None:
         return _refuse("nothing_to_draw", "the board has no outline, track, via or pad that could be read", not_read=board.not_read)
     whole = board.box
+    chosen = [name for name in board.layers if layers is None or name in layers]
+    sheets = [[name] for name in chosen] if one_picture_per_layer else [chosen]
+    margin = (whole[0] - _MARGIN_MM, whole[1] - _MARGIN_MM, whole[2] + _MARGIN_MM, whole[3] + _MARGIN_MM)
+    names: list[str] = []
+    tiles: dict[str, Any] = {}
+    if size is not None:
+        laid = _tiles(margin, size, overlap)
+        many = laid if isinstance(laid, int) else len(laid[0])
+        if many * len(sheets) > MAX_TILE_PICTURES:
+            return _refuse("too_many_tiles", f"{many} tiles of {len(sheets)} picture(s) each are more than {MAX_TILE_PICTURES} pictures: take a larger tile_mm, "
+                           "a smaller tile_overlap_mm or fewer layers", board_box_mm=list(whole))
+        names, boxes, tiles = [name for name, _ in laid[0]], [box for _, box in laid[0]], laid[1]  # type: ignore[index]
+    elif regions is None:
+        boxes = [margin]
     if regions is None:
-        boxes = [(whole[0] - _MARGIN_MM, whole[1] - _MARGIN_MM, whole[2] + _MARGIN_MM, whole[3] + _MARGIN_MM)]
-        pixels = (boxes[0][2] - boxes[0][0]) * (boxes[0][3] - boxes[0][1]) * (dpi / 25.4) ** 2
+        pixels = max((b[2] - b[0]) * (b[3] - b[1]) for b in boxes) * (dpi / 25.4) ** 2
         if pixels > MAX_PIXELS:
-            return _refuse("region_too_large", f"the whole board would be about {pixels / 1e6:.0f} million pixels at {dpi} dpi; the limit is "
-                          f"{MAX_PIXELS // 10**6} million: give regions or a lower dpi", board_box_mm=list(whole))
+            return _refuse("region_too_large", f"{'a tile' if tiled else 'the whole board'} would be about {pixels / 1e6:.0f} million pixels at {dpi} dpi; the limit is "
+                          f"{MAX_PIXELS // 10**6} million: give {'smaller tiles' if tiled else 'regions'} or a lower dpi", board_box_mm=list(whole))
     for k, box in enumerate(boxes):
         if box[0] >= whole[2] or box[2] <= whole[0] or box[1] >= whole[3] or box[3] <= whole[1]:
             return _refuse("region_outside_board", f"region {k} {list(box)} mm does not touch the board {list(whole)} mm", board_box_mm=list(whole))
-    chosen = [name for name in board.layers if layers is None or name in layers]
     colours = {name: _colour(name) for name in board.layers}
     images: list[dict[str, Any]] = []
+    not_drawn: list[dict[str, Any]] = []
     out_dir = Path(output_dir)
-    for box in boxes:
-        for shown in [[name] for name in chosen] if one_picture_per_layer else [chosen]:
-            data, info = _picture(board, box, shown, dpi, net_names, colours, detail)
-            target = out_dir / _file_name(path.stem, box, shown, shown == board.layers, net_names, dpi)
+    if auto and tiled:  # one for all: the tiles have one size, up to the rounding of their edges
+        auto, dpi = False, min(_auto_dpi(box) for box in boxes)
+    for k, box in enumerate(boxes):
+        at = _auto_dpi(box) if auto else dpi
+        for shown in sheets:
+            target = out_dir / _file_name(path.stem, box, shown, shown == board.layers, net_names, at)
+            try:
+                data, info = _picture(board, box, shown, at, net_names, colours, detail)
+            except Exception as exc:  # noqa: BLE001 -- a tile that fails is named, the others are drawn
+                if not tiled:
+                    raise
+                not_drawn.append({"tile": names[k], "region_mm": list(box), "layers": shown, "reason": f"not drawn: {type(exc).__name__}: {exc}"})
+                continue
             try:
                 out_dir.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(data)
             except OSError as exc:
-                return _refuse("output_dir_unusable", f"the PNG could not be written to {out_dir}: {exc}", images=images)
+                if not tiled:
+                    return _refuse("output_dir_unusable", f"the PNG could not be written to {out_dir}: {exc}", images=images)
+                not_drawn.append({"tile": names[k], "region_mm": list(box), "layers": shown, "reason": f"not written: {exc}"})
+                continue
             width, height = png_size(data)
-            images.append({"png": str(target), "width_px": width, "height_px": height, **info})
+            image = {"png": str(target), "width_px": width, "height_px": height, **info, **({"dpi": at} if auto else {})}
+            if tiled and not detail:
+                image = {key: image[key] for key in ("png", "region_mm", "drawn", "names_without_room_count", *(["layers"] if one_picture_per_layer else []))}
+            images.append({"tile": names[k], **image} if tiled else image)
     loose = [c for c in board.copper if c.maybe]
     kinds = Counter(kind for kind, _ in board.graphics)
     result: dict[str, Any] = {
-        "status": "ok", "ok": True, "authoritative": False, "pours_shown": False, "images": images, "dpi": dpi, "board_box_mm": list(whole),
+        "status": "ok", "ok": True, "authoritative": False, "pours_shown": False, "images": images, "dpi": "auto" if auto else dpi, "board_box_mm": list(whole),
         "layer_colours": {name: "#{:02x}{:02x}{:02x}".format(*colours[name]) for name in chosen},
         "not_drawn_on_board": {"zones": len(board.zones), "copper_graphics": dict(sorted(kinds.items()))},
         "not_read": board.not_read, **output_detail.listing("pads_drawn_as_box", board.boxed, detail),
         "rings_drawn_as_outline": len(loose), "outline_problems": board.outline_problems, "note": NOTE}
+    if tiled:
+        missing = {row["tile"] for row in not_drawn}
+        result["tiles"] = {**tiles, "drawn": len(names) - len(missing), "pictures": len(images), "not_drawn": not_drawn}
+    elif not auto and any(image["names_without_room_count"] for image in images) and any(_auto_dpi(box) > dpi for box in boxes):
+        result["dpi_hint"] = 'net names found no room: dpi="auto" follows the size of the region'
+    problems = []
+    if not_drawn:
+        result |= {"status": "incomplete", "ok": False, "code": "tiles_not_drawn"}
+        problems.append(f"{len(not_drawn)} picture(s) of {len(missing)} tile(s) are missing: see tiles.not_drawn")
     if board.not_read:
-        result |= {"status": "incomplete", "ok": False, "code": "items_not_read",
-                   "reason": f"{len(board.not_read)} item(s) of the board could not be read and are missing in the pictures: see not_read"}
+        result |= {"status": "incomplete", "ok": False, "code": "items_not_read"}
+        problems.append(f"{len(board.not_read)} item(s) of the board could not be read and are missing in the pictures: see not_read")
+    if problems:
+        result["reason"] = "; ".join(problems)
     return result

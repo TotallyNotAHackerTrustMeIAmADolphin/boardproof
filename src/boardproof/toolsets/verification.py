@@ -1745,6 +1745,7 @@ def build(mcp: MCPServer) -> list[str]:
         nets: list[str] | None = None,
         straight_tol_mm: float = 0.001,
         detail: bool = False,
+        all_joints: bool = False,
     ) -> dict:
         """Read-only batch check: per net and layer, every joint on a straight run where the track width changes, as a sorted text list for diffing two board stages.
 
@@ -1757,7 +1758,13 @@ def build(mcp: MCPServer) -> list[str]:
         mm), widths_mm and lengths_mm (both pieces, ordered from the outer end with the smaller coordinates) and offset_mm. nets omitted:
         every net. Size: counts come first (findings_count, over every finding); findings holds the first 50, findings_truncated says when some were cut, and detail=true lists every one. Each finding is listed once, with line: one tab-separated text line, sorted, with no uuid and no file order in it, so two stages diff.
 
-        Honest limits: arcs are not analysed, an arc end cuts a joint and arcs are counted in summary.arcs_not_checked; whether a
+        all_joints=true adds the field all_joints and changes nothing else. changes: every other joint, via and pad where pieces of different width meet
+        (counts_by_kind, changes_count, the first 50; detail: all), kind bend, branch (three or more ends, or an end on the body of another
+        piece), via, pad (every piece of the net on that via or pad, whatever its layer), arc (a joint with an arc end), doubled (one piece on top of the other) or straight (one findings leaves out); each with net,
+        layers, at, widths_mm, line. nets: per net the segments, arcs and length_mm_by_width (arcs included, doubled pieces counted twice), most widths
+        first (20; detail: all). Pieces that cross without an end there are not listed. not_read, incomplete_reasons and not_counted say what is missing there. status and summary do not speak of it.
+
+        Honest limits of findings: arcs are not analysed, an arc end cuts a joint and arcs are counted in summary.arcs_not_checked; whether a
         width is allowed is not judged. Status: findings (listed; read summary.coverage_complete, and incomplete_reasons when it is
         false), none_found (every segment was read, no arc, nothing found), incomplete (an unreadable track item, a layer the board
         lacks, an arc beside no finding, or a net that is not on the board: never none_found), nothing_checked (no segment of the
@@ -1766,7 +1773,7 @@ def build(mcp: MCPServer) -> list[str]:
         """
         from boardproof import track_width_changes
 
-        return track_width_changes.find_track_width_changes(pcb_path, nets, straight_tol_mm, detail)
+        return track_width_changes.find_track_width_changes(pcb_path, nets, straight_tol_mm, detail, all_joints)
 
     def report_critical_nets(
         pcb_path: str,
@@ -2149,6 +2156,8 @@ def build(mcp: MCPServer) -> list[str]:
         pair_tol_mm: float = 3.0,
         pair_group_max: int = 8,
         pair_patterns: list[str] | None = None,
+        net_counts: bool = False,
+        short_step_max_mm: float = 1.0,
     ) -> dict:
         """Read-only esthetic summary of a board in one call: counts and first lines of everything that looks untidy, and by name what could not be measured.
 
@@ -2177,6 +2186,13 @@ def build(mcp: MCPServer) -> list[str]:
         and reason of mini_diagonals, part_rows and part_pairs, without that cap; for the other checks call the tool in full_list. detours and bundle_spacing
         list the worst first, part_pairs the smallest group and in it the largest offset first, the others by text. Run time: 5 s (370 segments) to 80 s (7900 segments); free_ends and jogs take most of it.
 
+        net_counts=true adds the field net_counts, to compare a board before and after: in total and per net segments, arcs, vias, bends (two segments of one layer
+        meet and turn by more than 0.5 degrees, on a via or pad too), bends_90_or_less (the angle between the two pieces; 180 is straight on), short_steps
+        (segments shorter than short_step_max_mm, default 1.0, with a bend at both ends), branches (three or more ends, or an end on the body of another
+        piece: no bend), arc_joints (joints with an arc end: no bend), doubled_ends (two segments leave a common end in one direction, within 0.5 degrees: one lies on the other, no bend) and zero_length (at most 0.0001 mm), with the places of the sharp bends and short steps. Shortened to fit the size cap (the _count
+        fields are whole); detail=true lists every net and place. status, findings_count and coverage_complete speak of the checks, not of net_counts, which
+        has its own status (listed, incomplete with not_read, nothing_checked, not_measured). checks=[] with net_counts=true gives the counts alone, in seconds.
+
         Status: findings (read not_measured too), none_found (every check ran, read everything and found nothing), incomplete
         (nothing found, but a check failed, read only a part or was left out: never none_found), nothing_checked. A finding is a matter of taste, not an error.
         Rows of mixed footprints are not read, nor how the two parts of a pair are turned. Not a verdict on the board and not verify_board. Refusals:
@@ -2187,7 +2203,8 @@ def build(mcp: MCPServer) -> list[str]:
         return board_tidiness.report_board_tidiness(
             pcb_path, checks=checks, mini_diagonal_max_mm=mini_diagonal_max_mm, row_line_tol_mm=row_line_tol_mm,
             row_gap_max_mm=row_gap_max_mm, row_pitch_tol_mm=row_pitch_tol_mm, grid_mm=grid_mm, detail=detail,
-            pair_tol_mm=pair_tol_mm, pair_group_max=pair_group_max, pair_patterns=pair_patterns
+            pair_tol_mm=pair_tol_mm, pair_group_max=pair_group_max, pair_patterns=pair_patterns,
+            net_counts=net_counts, short_step_max_mm=short_step_max_mm
         )
 
     def report_mirror_pairs(

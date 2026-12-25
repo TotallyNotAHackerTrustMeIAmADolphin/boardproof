@@ -234,6 +234,7 @@ def test_results_carry_the_page_frame_and_the_add_traces_origin(board: Path) -> 
     assert refused["origin_mm"] == origin
     result = te.confirm_track_edit(board, proposal["revision_token"])
     assert (result["frame"], result["origin_mm"]) == ("page", origin), result
+    assert "render_board_routing" in result["look"] and "look" not in proposal  # issue 690
 
 
 def test_window_clear_reports_left_dangling_and_drc_agrees(board: Path) -> None:

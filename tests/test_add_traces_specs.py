@@ -87,6 +87,8 @@ def test_the_answer_counts_what_the_file_holds(pcb):
     assert result["tracks"] == [{"width_mm": 0.3, "layer": "F.Cu", "count": 1}, {"width_mm": 0.4, "layer": "B.Cu", "count": 2}]
     assert sorted(_tracks(pcb)) == [(0.3, "F.Cu"), (0.4, "B.Cu"), (0.4, "B.Cu")]
     assert result["defaults_used"] == {} and result["without_net"] == 0 and result["duplicates_skipped"] == []
+    assert "diagnostics" in result["look"] and "render_board_routing" in result["look"]  # issue 690: found too late
+    assert "look" not in _add(pcb, [GOOD])  # a duplicate: nothing was written
 
 
 def test_a_default_that_was_used_is_named(pcb):

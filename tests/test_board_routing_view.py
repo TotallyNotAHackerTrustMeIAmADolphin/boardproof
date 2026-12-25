@@ -340,3 +340,106 @@ def test_a_name_is_shown_as_kicad_shows_it_and_pictures_without_names_have_their
     board = str(_save(tmp_path / "s.kicad_pcb"))
     named, plain = (tool(board, str(tmp_path), net_names=n, dpi=50)["images"][0]["png"] for n in (True, False))
     assert named != plain
+
+
+# --- tiles and the resolution (issue 690) ---
+
+
+def _covered(boxes, x: float, y: float) -> bool:
+    return any(b[0] <= x <= b[2] and b[1] <= y <= b[3] for b in boxes)
+
+
+def test_the_tiles_cover_the_whole_board_and_each_is_listed(tool, tmp_path) -> None:
+    board = _save(tmp_path / "t.kicad_pcb", _track((38, 28), (55, 28), "OUT"))  # copper beyond the outline is part of the board
+    before = board.read_bytes()
+    result = tool(str(board), str(tmp_path / "out"), tile_mm=[20, 12], tile_overlap_mm=3, dpi=100)
+    tiles, images = result["tiles"], result["images"]
+    assert (result["status"], result["board_box_mm"], tiles["covers_mm"]) == ("ok", [0, 0, 55.5, 30], [-1, -1, 56.5, 31])
+    assert (tiles["columns"], tiles["rows"], tiles["count"], tiles["drawn"], tiles["pictures"], tiles["not_drawn"]) == (4, 4, 16, 16, 16, [])
+    assert tiles["tile_mm"] == [20, 12] and tiles["overlap_mm"][0] == pytest.approx(7.5) and tiles["overlap_mm"][1] == pytest.approx(16 / 3, abs=1e-3)
+    boxes = [i["region_mm"] for i in images]
+    assert [i["tile"] for i in images[:5]] == ["r1c1", "r1c2", "r1c3", "r1c4", "r2c1"] and len({i["png"] for i in images}) == 16
+    assert boxes[0][:2] == [-1, -1] and boxes[-1][2:] == [56.5, 31]
+    assert all(_covered(boxes, -1 + 57.5 * i / 200, -1 + 32 * k / 100) for i in range(201) for k in range(101))
+    assert all(Path(i["png"]).is_file() and set(i) == {"tile", "png", "region_mm", "drawn", "names_without_room_count"} for i in images)
+    assert board.read_bytes() == before
+
+
+def test_one_tile_is_enough_for_a_small_board_and_layers_multiply_the_pictures(tool, tmp_path) -> None:
+    result = tool(str(_save(tmp_path / "s.kicad_pcb")), str(tmp_path / "out"), tile_mm=100, one_picture_per_layer=True, layers=["F.Cu", "B.Cu"], net_names=False)
+    assert result["tiles"]["count"] == 1 and result["tiles"]["overlap_mm"] == [None, None] and result["tiles"]["tile_mm"] == [42, 32]
+    assert [i["layers"] for i in result["images"]] == [["F.Cu"], ["B.Cu"]] and result["tiles"]["pictures"] == 2
+    assert result["dpi"] == int(2000 * 25.4 / 42)
+
+
+@pytest.mark.parametrize("fails", ["draw", "write"])
+def test_a_tile_that_is_missing_is_named_and_the_others_are_drawn(tool, tmp_path, monkeypatch, fails) -> None:
+    from boardproof import board_routing_view as view
+
+    board, out, real = _save(tmp_path / "m.kicad_pcb"), tmp_path / "out", view._picture
+
+    def picture(board, box, *more):
+        if box[0] > 0:
+            raise MemoryError("too big")
+        return real(board, box, *more)
+
+    if fails == "draw":
+        monkeypatch.setattr(view, "_picture", picture)
+    else:
+        name = view._file_name("m", (19.0, -1.0, 41.0, 31.0), ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"], True, True, 100)
+        (out / name).mkdir(parents=True)  # a folder stands where the picture goes
+    result = tool(str(board), str(out), tile_mm=[22, 40], dpi=100)
+    [missing] = result["tiles"]["not_drawn"]
+    assert (result["status"], result["ok"], result["code"]) == ("incomplete", False, "tiles_not_drawn") and "1 tile(s)" in result["reason"]
+    assert missing["tile"] == "r1c2" and missing["region_mm"] == [19, -1, 41, 31] and missing["reason"]
+    assert [i["tile"] for i in result["images"]] == ["r1c1"] and result["tiles"]["drawn"] == 1 and result["tiles"]["count"] == 2
+
+
+def test_tiles_that_cannot_be_laid_are_refused(tool, tmp_path) -> None:
+    board, out = str(_save(tmp_path / "r.kicad_pcb")), tmp_path / "out"
+    for given in ({"tile_mm": 0.5}, {"tile_mm": [10]}, {"tile_mm": True}, {"tile_mm": 10, "tile_overlap_mm": 10}, {"tile_mm": 10, "tile_overlap_mm": -1},
+                  {"tile_overlap_mm": 2}, {"tile_mm": 10, "regions": [[0, 0, 5, 5]]}):
+        assert tool(board, str(out), **given)["code"] == "invalid_spec", given
+    assert tool(board, str(out), tile_mm=1, tile_overlap_mm=0.99)["code"] == "too_many_tiles"
+    big = tmp_path / "big.kicad_pcb"
+    write_layer.save(box._board(edge=(0, 0, 200, 200)), big)
+    assert tool(str(big), str(out), tile_mm=100, dpi=2400)["code"] == "region_too_large"
+    assert not out.exists()
+
+
+def test_auto_follows_the_size_of_the_region_and_the_default_stays(tool, tmp_path) -> None:
+    board = str(_save(tmp_path / "d.kicad_pcb"))
+    plain = tool(board, str(tmp_path / "a"), regions=[[0, 0, 36, 30]])
+    assert plain["dpi"] == 300 and plain["images"][0]["region_px"] == [425, 354] and "tiles" not in plain and "dpi" not in plain["images"][0]
+    auto = tool(board, str(tmp_path / "b"), regions=[[0, 0, 36, 30], [4, 4, 8, 6]], dpi="auto", net_names=False)
+    assert auto["dpi"] == "auto" and [i["dpi"] for i in auto["images"]] == [1411, 2400]
+    assert auto["images"][0]["region_px"][0] == pytest.approx(2000, abs=2)
+    tight = tool(board, str(tmp_path / "c"), regions=[[4, 4, 8, 6]])  # 47 x 24 px: no room for a name
+    assert tight["images"][0]["names_without_room_count"] and "auto" in tight["dpi_hint"] and "dpi_hint" not in auto
+
+
+def test_a_tile_of_the_size_of_the_board_is_one_tile_despite_float_noise() -> None:
+    from boardproof.board_routing_view import _spread
+
+    for low, high in ((90.3, 138.655), (0.1, 0.7), (101.6 - 1, 149.955 - 1.6), (-1.0, 2000.0)):
+        for size in (high - low, round(high - low, 4), high - low - 1e-13, high - low - 1e-7):
+            assert _spread(low, high, size, 0.05) == (1, 0.0), (low, high, size)
+    assert _spread(0, 2000, 1999.999998, 2)[0] == 2
+
+
+@pytest.mark.asyncio
+async def test_dpi_takes_a_number_as_text_as_before_and_auto(tmp_path) -> None:
+    mcp = MCPServer("t")
+    diagnostics.build(mcp)
+    board = str(_save(tmp_path / "n.kicad_pcb"))
+    for dpi, width in (("300", 118), (300, 118), ("auto", 945)):  # 10 mm at the highest, 2400
+        out = tmp_path / str(dpi)
+        await mcp.call_tool("render_board_routing", {"pcb_path": board, "output_dir": str(out), "regions": [[0, 0, 10, 10]], "dpi": dpi, "net_names": False})
+        [png] = out.glob("*.png")
+        with Image.open(png) as picture:
+            assert abs(max(480, width) - picture.width) <= 1, dpi
+
+
+def test_a_wrong_dpi_is_refused_with_both_forms(tool, tmp_path) -> None:
+    refused = tool(str(_save(tmp_path / "x.kicad_pcb")), str(tmp_path / "out"), dpi="fine")
+    assert refused["code"] == "invalid_spec" and '"auto"' in refused["reason"]

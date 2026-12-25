@@ -12,6 +12,7 @@ authoritative: false field.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
 from mcp.server.mcpserver import MCPServer
 
@@ -313,18 +314,20 @@ def build(mcp: MCPServer) -> list[str]:
 
     def render_board_routing(
         pcb_path: str, output_dir: str, regions: list[list[float]] | None = None, layers: list[str] | None = None,
-        one_picture_per_layer: bool = False, net_names: bool = True, dpi: int = 300, detail: bool = False,
+        one_picture_per_layer: bool = False, net_names: bool = True, dpi: int | Literal["auto"] | None = None, detail: bool = False,
+        tile_mm: float | list[float] | None = None, tile_overlap_mm: float | None = None,
     ) -> dict:
         """Render the routing of a board without its pours as PNGs: half transparent tracks, a dot at each track end, net names.
 
         regions: a list of [x1, y1, x2, y2] in the board's own millimetres, each touching the board; none: the whole board.
-        layers: copper layer names; none: all. one_picture_per_layer: a PNG per layer instead of all in one. dpi: 50-2400. detail: the lists in full.
+        layers: copper layer names; none: all. one_picture_per_layer: a PNG per layer instead of all in one. dpi: 50-2400 or "auto". detail: the lists in full.
+        tile_mm: a number or [width, height]: draw the whole board in tiles; tile_overlap_mm: at least this much overlap.
 
         NOT a correctness check -- see pcb_run_drc and verify_board for that.
         """
         from boardproof import board_routing_view
 
-        return board_routing_view.render_board_routing(pcb_path, output_dir, regions, layers, one_picture_per_layer, net_names, dpi, detail)
+        return board_routing_view.render_board_routing(pcb_path, output_dir, regions, layers, one_picture_per_layer, net_names, dpi, detail, tile_mm, tile_overlap_mm)
 
     mcp.add_tool(
         render_board_routing,
@@ -338,7 +341,13 @@ def build(mcp: MCPServer) -> list[str]:
             "missing connection, because a pour may close it; the strip under each picture says that the pours are not shown. For the whole board or for "
             "regions [x1, y1, x2, y2] in the board's own millimetres (the numbers of the .kicad_pcb file: x to the right, y "
             "downwards); all copper layers or those in layers; all in one picture, or one_picture_per_layer. The region "
-            "starts at the top left pixel, region_px gives its size. dpi is 50-2400 (default 300); a picture of more than about 30 million pixels is refused. "
+            "starts at the top left pixel, region_px gives its size. dpi is 50-2400 (default 300) or \"auto\", which "
+            "follows the size of each region (longer side about 2000 pixels, 300 to 2400 dpi): take it for a small region, where 300 leaves no room for net names. "
+            "A picture of more than about 30 million pixels is refused. "
+            "tile_mm (a number or [width, height], from 1) draws the whole board in tiles of one size instead of regions, each overlapping the next by at least "
+            "tile_overlap_mm (default 2), at dpi \"auto\" unless given. They cover covers_mm: board_box_mm (outline, tracks, vias and pads that could be read) and 1 mm round it. "
+            "tiles gives count, rows, columns and tile_mm; images has one short entry per picture (all its fields with detail=true) with its tile (r1c1 is the top left) and region_mm: open every one. A tile "
+            "that could not be drawn or written is in tiles.not_drawn and the result is incomplete. More than 200 pictures are refused. "
             "Not drawn but counted: zones, and graphics and texts on copper. Not shown: backdrills. An item that cannot be read "
             "is listed in not_read, and the result is then incomplete, with the pictures; pads_drawn_as_box have a form that is only "
             "known by its box; a ring KiCad may leave off (remove_unused_layers) is only outlined; names_without_room lists the "

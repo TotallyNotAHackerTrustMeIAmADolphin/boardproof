@@ -2653,7 +2653,8 @@ def build(mcp: MCPServer) -> list[str]:
         are named and the rest counted.
         The answer lists tracks (count per width_mm and layer), defaults_used (which default was
         taken, by how many specs and which), without_net (tracks written without a net) and
-        duplicates_skipped (specs that are already on the board, not written again).
+        duplicates_skipped (specs that are already on the board, not written again); look names the
+        tool that draws the tracks.
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
@@ -2717,9 +2718,9 @@ def build(mcp: MCPServer) -> list[str]:
             check = net_propagation.check_written(path, written)
             if not check["ok"]:
                 return _incomplete(check["reason"], added=added, errors=errors,
-                                   net_differences=check["net_differences"], **report, **frame)
+                                   net_differences=check["net_differences"], **report, **frame, look=_track_edit.LOOK_NOTE)
 
-        return {"status": "complete", "added": added, "errors": errors, **report, **frame}
+        return {"status": "complete", "added": added, "errors": errors, **report, **frame, **({"look": _track_edit.LOOK_NOTE} if added else {})}
 
     def get_unrouted_nets(pcb_path: str) -> dict:
         """Report every net that still needs routing, via the board's real

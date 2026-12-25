@@ -30,6 +30,9 @@ almost on the middle of the board outline's box; each part only with its best pa
 ``grid_mm``: a part in line or almost with another one, in no row, whose raw (at) is off the grid. In a group of more than ``pair_group_max``
 parts (not a pattern's) the kinds end in ``_in_many``: there a near line is often chance.
 
+``net_counts`` (issue 690, only when asked): per net the pieces, bends, bends of 90 degrees or less, short steps between two bends and
+branches, from ``track_joints``. A field of its own and no check: status, findings_count and coverage_complete do not speak of it.
+
 P9: a check that raised, refused or read only a part is named with its reason and never counts as tidy; a check left out
 by the caller makes the result ``incomplete`` when nothing was found. Not a verdict on the board and not ``verify_board``.
 """
@@ -54,6 +57,7 @@ from boardproof import (
     track_bundles,
     track_detours,
     track_jogs,
+    track_joints,
     track_width_changes,
     write_layer,
 )
@@ -77,6 +81,7 @@ ROW_MIN_PARTS = 3
 SHOWN = 5  # lines and reasons listed per check in the summary
 TEXT_MAX = 240  # characters of one listed line or reason
 SIZE_CAP_BYTES = 16_000  # of the summary as indented JSON (detail=false)
+NET_COUNTS_RESERVE_BYTES = 5_000  # of the cap, kept for net_counts when it is asked for
 
 LIMITS = [
     "A finding is a matter of taste, not an error; some stay for a good reason (a jog that dodges a pad).",
@@ -532,6 +537,18 @@ def _size(result: dict) -> int:
     return len(json.dumps(result, indent=2, ensure_ascii=True).encode())
 
 
+def _counts_shown(counts: dict, limits: dict[str, int] | None, places: int) -> dict:
+    """``net_counts`` with the first items of each list (``places`` where ``limits`` does not name it; ``limits`` None: all) and how many there are."""
+    out = dict(counts)
+    for name in ("nets", "bends_90_or_less", "short_steps", "not_read"):
+        if name in out:
+            items = out.pop(name)
+            rows = len(items) if limits is None else limits.get(name, places)
+            out |= {f"{name}_count": len(items), f"{name}_truncated": len(items) > rows,
+                    name: [i if limits is None or not isinstance(i, str) else _cut(i) for i in items[:rows]]}
+    return out
+
+
 def report_board_tidiness(
     pcb_path: str | Path,
     checks: list[str] | None = None,
@@ -544,12 +561,18 @@ def report_board_tidiness(
     pair_tol_mm: float = DEFAULT_PAIR_TOL_MM,
     pair_group_max: int = DEFAULT_PAIR_GROUP_MAX,
     pair_patterns: list[str] | None = None,
+    net_counts: bool = False,
+    short_step_max_mm: float = track_joints.DEFAULT_SHORT_STEP_MAX_MM,
 ) -> dict:
     src = Path(pcb_path)
     if not src.is_file():
         return _error(f"file not found: {pcb_path}")
-    if checks is not None and (not isinstance(checks, list) or not checks or not all(isinstance(c, str) and c in CHECKS for c in checks)):
-        return _error(f"checks must be a non-empty list out of {list(CHECKS)}, or omitted for every check")
+    if not isinstance(net_counts, bool):
+        return _error("net_counts must be true or false")
+    if not _valid_number(short_step_max_mm, 0.0, 50.0, low_open=True):
+        return _error("short_step_max_mm must be a finite number above 0 and at most 50")
+    if checks is not None and (not isinstance(checks, list) or not (checks or net_counts) or not all(isinstance(c, str) and c in CHECKS for c in checks)):
+        return _error(f"checks must be a non-empty list out of {list(CHECKS)}, or omitted for every check; [] only with net_counts")
     if not _valid_number(mini_diagonal_max_mm, 0.0, 5.0, low_open=True):
         return _error("mini_diagonal_max_mm must be a finite number above 0 and at most 5")
     if not _valid_number(row_line_tol_mm, FLOOR_MM, 5.0, low_open=True):
@@ -595,6 +618,12 @@ def report_board_tidiness(
             done[check] = _digest(check, run[check]())
         except Exception as exc:  # noqa: BLE001 - one check that fails is named, the others still count
             done[check] = {"status": "not_measured", "items": [], "reasons": [f"{type(exc).__name__}: {exc}"]}
+    counts: dict[str, Any] | None = None
+    if net_counts:
+        try:
+            counts = track_joints.net_counts(root, short_step_max_mm)
+        except Exception as exc:  # noqa: BLE001 - named, the checks still count
+            counts = {"status": "not_measured", "reason": f"{type(exc).__name__}: {exc}"}
     try:
         after = hashlib.sha256(src.read_bytes()).hexdigest()
     except OSError as exc:
@@ -652,9 +681,16 @@ def report_board_tidiness(
                 f"Listed: at most 5 lines and 5 reasons per check, fewer when the answer would pass {SIZE_CAP_BYTES} bytes."),
         }
 
+    cap = SIZE_CAP_BYTES - (NET_COUNTS_RESERVE_BYTES if counts else 0)
     result = build(SHOWN, SHOWN)
     for shown, why, width in ((3, 5, TEXT_MAX), (2, 3, TEXT_MAX), (1, 2, TEXT_MAX), (0, 1, TEXT_MAX), (0, 1, 60)):  # a reason always stays
-        if detail or _size(result) <= SIZE_CAP_BYTES:
+        if detail or _size(result) <= cap:
             break
         result = build(shown, why, width)
-    return result
+    if counts is None:
+        return result
+    for nets, places in ((15, 3), (8, 2), (3, 1), (0, 0)):
+        shown_counts = _counts_shown(counts, None if detail else {"nets": nets, "not_read": 3}, places)
+        if detail or _size({**result, "net_counts": shown_counts}) <= SIZE_CAP_BYTES:
+            break
+    return {**result, "net_counts": shown_counts}

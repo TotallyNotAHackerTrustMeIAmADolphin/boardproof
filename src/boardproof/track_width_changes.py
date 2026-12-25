@@ -11,6 +11,8 @@ Routers leave such pieces of odd width; DRC does not report them.
 
 The joint, pad and via rules are those of ``track_jogs`` (issue 297), whose readers this module reuses. Arcs are not
 analysed: an arc end cuts a joint and a board with an arc and no finding is ``incomplete``, never ``none_found``.
+With ``all_joints`` the answer has one more field, ``all_joints`` (``track_joints.width_changes``, issue 690): the width changes at bends,
+branches, vias, pads and arc ends, and the length per width of each net. Nothing else in the answer changes with it.
 P9: an unreadable item, a layer the board lacks or a named net that is not on the board makes the result incomplete.
 """
 
@@ -52,10 +54,13 @@ def find_track_width_changes(
     nets: list[str] | None = None,
     straight_tol_mm: float = DEFAULT_STRAIGHT_TOL_MM,
     detail: bool = False,
+    all_joints: bool = False,
 ) -> dict:
     src = Path(pcb_path)
     if not src.is_file():
         return _error(f"file not found: {pcb_path}")
+    if not isinstance(all_joints, bool):
+        return _error("all_joints must be true or false")
     if not _valid_number(straight_tol_mm, 0.0, MAX_STRAIGHT_TOL_MM, low_open=True):
         return _error(f"straight_tol_mm must be a finite number above 0 and at most {MAX_STRAIGHT_TOL_MM}")
     if nets is not None and (not isinstance(nets, list) or not nets or not all(isinstance(n, str) for n in nets)):
@@ -182,4 +187,11 @@ def find_track_width_changes(
     }
     if status == "findings" and reasons:
         result["status_note"] = "findings are listed; the coverage is incomplete (see incomplete_reasons)"
+    if all_joints:
+        from boardproof import track_joints
+
+        try:
+            result["all_joints"] = track_joints.width_changes(root, nets, findings, detail)
+        except Exception as exc:  # noqa: BLE001 - the message names the item; the findings above stand
+            result["all_joints"] = {"status": "not_measured", "reason": f"{type(exc).__name__}: {exc}"}
     return result

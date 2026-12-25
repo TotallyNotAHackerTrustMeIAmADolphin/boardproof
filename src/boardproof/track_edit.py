@@ -42,6 +42,10 @@ REFILL_NOTE = ("The zone fill stored in the new revision is the one from before 
                "run propose_zone_refill on the new revision next.")
 
 
+LOOK_NOTE = ("To look at the tracks: load_toolset diagnostics, then render_board_routing draws them without the pours (whole board, regions or tiles). "
+             "A picture is no check.")
+
+
 def frame(pcb: Path) -> dict:
     """``frame`` and the board-local origin add_traces would apply, from the helper add_traces uses."""
     from boardproof.toolsets import placement  # lazy: the toolset imports this module
@@ -405,6 +409,7 @@ def _confirm(src: Path, revision_token: str) -> dict:
     if built["status"] == "edited":
         _PENDING.spend(revision_token)
         built["output_pcb"] = str(out_dir / src.name)
+        built["look"] = LOOK_NOTE
         built["note"] = "This is not a routing or done claim: only verify_board produces one."
         if entry["plan"].get("widths"):
             built["refill_needed"] = entry["plan"]["refill_needed"]

@@ -20,7 +20,7 @@ from boardproof.toolsets import verification
 
 
 NAMES = ("pcb_path", "checks", "mini_diagonal_max_mm", "row_line_tol_mm", "row_gap_max_mm", "row_pitch_tol_mm", "grid_mm", "detail",
-         "pair_tol_mm", "pair_group_max", "pair_patterns")
+         "pair_tol_mm", "pair_group_max", "pair_patterns", "net_counts", "short_step_max_mm")
 
 
 def part(ref, x, y, angle=0, lib="R:R0603", side="F.Cu", pads=((-0.8, 0), (0.8, 0))) -> str:
@@ -116,7 +116,7 @@ def test_each_wrapped_check_states_the_limits_of_its_tool(tmp_path: Path) -> Non
 async def test_the_tool_hands_on_every_argument(tmp_path: Path, monkeypatch) -> None:
     seen = {}
     monkeypatch.setattr(bt, "report_board_tidiness", lambda *a, **k: seen.update(zip(NAMES, a, strict=False)) or seen.update(k) or {"status": "x"})
-    given = dict(zip(NAMES, ("b.kicad_pcb", ["jogs"], 0.3, 0.4, 9.0, 0.1, 0.5, True, 2.0, 5, ["J*"]), strict=True))
+    given = dict(zip(NAMES, ("b.kicad_pcb", ["jogs"], 0.3, 0.4, 9.0, 0.1, 0.5, True, 2.0, 5, ["J*"], True, 0.7), strict=True))
     mcp = MCPServer("t")
     verification.build(mcp)
     await mcp.call_tool("report_board_tidiness", given)
