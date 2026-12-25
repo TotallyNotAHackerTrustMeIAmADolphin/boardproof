@@ -1,0 +1,4 @@
+[writing_tool.confirm_library_model_paths]
+self_check = "reload-verify"
+note = "Issue 719: reloads each saved footprint in the temporary revision, demands that every node other than the models is unchanged, that of the models only the planned paths differ (or an added one has no offset or rotation and scale 1), that KiCad's own re-save reads the same models and that a new path resolves in the revision, before the revision is moved into place."
+proof = ["tests/test_library_model_paths.py::test_a_write_that_is_not_the_plan_is_caught"]

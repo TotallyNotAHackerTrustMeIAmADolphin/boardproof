@@ -389,11 +389,19 @@ def _check_tree(wanted: list[str], root_file: Path, scratch_root: Path, tree: An
             totals["model_paths_unresolved"] = models["unresolved_count"]
             totals["model_paths_not_checked"] = models["not_checked_count"]
             totals["model_paths_may_be_replaced"] = models["may_be_replaced_count"]
+    # issue 719: the model paths of the project's own footprint libraries, next to those of the board
+    from boardproof import library_model_paths
+
+    libraries = library_model_paths.check_libraries(root_file.parent, board, detail or not complete)
+    if libraries is not None:
+        totals["library_model_paths_unresolved"] = libraries["unresolved_count"]
+        totals["library_model_paths_not_checked"] = libraries["not_checked_count"]
     unattributed_count = sum(len(v) for v in unattributed.values())
     has_findings = bool(
         totals.get("unconnected_pins") or totals.get("connection_issues") or totals.get("missing_from_netlist") or totals.get("erc_violations")
         or page_total or page_unchecked or totals.get("pin_on_wire") or totals.get("short_stub_to_power") or totals.get("pin_on_pin")
-        or totals.get("label_on_pin") or (models is not None and not models["all_resolved"]))
+        or totals.get("label_on_pin") or (models is not None and not models["all_resolved"])
+        or (libraries is not None and not libraries["all_resolved"]))
     reasons = []
     if tree.problems:
         reasons.append("sheets that cannot be loaded: " + "; ".join(tree.problems))
@@ -414,6 +422,7 @@ def _check_tree(wanted: list[str], root_file: Path, scratch_root: Path, tree: An
         **({"reason": "; ".join(reasons)} if reasons else {}),
         "totals": totals, "no_findings": complete and len(wanted) == len(CHECKS) and not has_findings and not unattributed_count,
         "sheets": list(sheets.values()), **({"model_paths": models} if models is not None else {}),
+        **({"library_model_paths": libraries} if libraries is not None else {}),
         **({"erc_sheet_check": erc_sheet_check} if erc_sheet_check is not None else {}),
         **({"detail_note": "no_connect_pins are counted only, error violations are never cut; " + output_detail.DETAIL_NOTE} if cut else {}),
         "connectivity_unattributed": unattributed, "erc_unmapped": erc_unmapped, "erc_unreported_paths": erc_unreported,

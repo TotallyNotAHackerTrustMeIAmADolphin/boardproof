@@ -5691,6 +5691,11 @@ def build(mcp: MCPServer) -> list[str]:
         picture of the board is not reliable, and kicad-cli pcb render does not say so. A 2D plot is not affected. Lists are cut to 20
         without detail (never in a status incomplete answer). totals.model_paths_unresolved, model_paths_not_checked and model_paths_may_be_replaced count the paths; any above 0, or a board that cannot
         be read, makes no_findings false and changes neither status, ok nor covered. Only the path is checked, not the content of the file.
+        library_model_paths (issue 719, when the project has a footprint library) checks the same way the models of every footprint in the
+        .pretty libraries of the project (not those in *-backups, version control,
+        cache or virtualenv folders), per library and footprint: unresolved and not_checked. libraries_not_checked names what was
+        not read (a library outside the folder, a table that cannot be read); all_resolved false makes no_findings false.
+        totals.library_model_paths_unresolved and library_model_paths_not_checked count them. propose_library_model_paths changes one.
 
         Refusals: file_not_found, root_not_found, parent_not_in_tree, invalid_spec (checks), and a root sheet
         that cannot be loaded at all (sheet_tree_incomplete). check_connectivity and sch_run_erc stay for a

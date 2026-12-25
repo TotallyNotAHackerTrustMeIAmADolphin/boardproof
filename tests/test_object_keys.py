@@ -90,6 +90,7 @@ EXAMPLES: dict[str, list[dict[str, Any]]] = {
     "propose_remove_graphic_items": [{"pcb_path": PCB, "filters": [{"layer": "Edge.Cuts", "shape": "gr_line"}]}],
     "propose_thermal_via_pads": [{"pcb_path": PCB, "pads": [{"footprint": "X", "pad": "1", "drill_mm": 0.2, "diameter_mm": 0.45, "pitch_mm": 1.0}]}],
     "propose_library_pad_sizes": [{"pcb_path": PCB, "pads": [{"footprint": "X", "pad": "1", "size_mm": [1, 2], "drill_mm": 0.5, "at_mm": [0, 0]}]}],
+    "propose_library_model_paths": [{"pcb_path": PCB, "models": [{"footprint": "X", "path": "a.step", "model": "b.step", "index": 1, "remove": False}]}],
     "propose_adopt_parts": [{"pcb_path": PCB, "license": "CC0", "parts": [{"lcsc_id": "C1", "symbol_path": HERE, "footprint_dir": HERE, "model_3d_dir": HERE}]}],
     "propose_pour_step": [{"pcb_path": PCB, "pours": {"GND": "B.Cu"}}],
     "confirm_pour_step": [{"pcb_path": PCB, "revision_token": "x", "parity": "required", "baseline": {}}],

@@ -79,6 +79,10 @@ SIZES_SENTENCE = (
     "shape, layers and every other property stay, and so do all other pads, graphics and the copies placed on a board. Take the change to the "
     "board with propose_library_footprint_update on the new revision."
 )
+MODELS_SENTENCE = (
+    "Only the path of the named (model) entry changes, or a whole entry is added or removed; offset, scale, rotation, visibility, every other "
+    "model and every other node stay, and no board is changed."
+)
 REMOVAL_SENTENCE = (
     "An entry is removed only when every sheet, board and library entry of the project was read and none names it; letter case, other nicknames "
     "of the library, variants, embedded symbols and further boards in the folder count. A file that cannot be read keeps every entry. A 3D "
@@ -1121,6 +1125,20 @@ def build(mcp: MCPServer) -> list[str]:
         output = result.get("output_pcb")
         return {**result, "pcb_path": output, "source_pcb": pcb_path} if isinstance(output, str) else result
 
+    def propose_library_model_paths(
+        pcb_path: str, models: list[dict], library_name: str = "project_parts", library_dir: str = "lib", output_dir: str | None = None
+    ) -> dict:
+        from boardproof import library_model_paths
+
+        return library_model_paths.propose_library_model_paths(pcb_path, models, library_name, library_dir, output_dir)
+
+    def confirm_library_model_paths(pcb_path: str, revision_token: str) -> dict:
+        from boardproof import library_model_paths
+
+        result = library_model_paths.confirm_library_model_paths(pcb_path, revision_token)
+        output = result.get("output_pcb")
+        return {**result, "pcb_path": output, "source_pcb": pcb_path} if isinstance(output, str) else result
+
     def propose_library_removal(
         pcb_path: str, symbols: list[str] | None = None, footprints: list[str] | None = None, library_name: str = "project_parts",
         library_dir: str = "lib", output_dir: str | None = None, detail: bool = False,
@@ -1323,7 +1341,8 @@ def build(mcp: MCPServer) -> list[str]:
             "default all three) for the footprints whose reference matches references (comma-separated patterns, default every "
             "footprint), the differences compare_footprints_to_library reports. Per footprint it lists the pads and graphic items "
             "that would be added, replaced and removed; refused lists what is not applied, with the reason. Writes nothing; returns "
-            "a revision_token for confirm_library_footprint_update. " + UPDATE_SENTENCE
+            "a revision_token for confirm_library_footprint_update. model_path_warnings names placed footprints whose 3D model path resolves while "
+            "the library footprint's other path does not or was not checked: tell the user. " + UPDATE_SENTENCE
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
@@ -1396,6 +1415,34 @@ def build(mcp: MCPServer) -> list[str]:
             + " Before the revision is moved into place each footprint is reloaded: only the planned numbers may differ and KiCad must read the "
             "pads as planned, else the result is ok false and nothing is written. The revision_token is single use and is refused if the project "
             "or a footprint changed since the proposal. " + write_layer.LOCK_SENTENCE
+        ),
+        annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        propose_library_model_paths,
+        name="propose_library_model_paths",
+        description=(
+            "Dry run: set, correct or remove the 3D model path of named footprints in the project's own library "
+            "(library_dir/library_name.pretty below the board's folder, library_dir . for that folder itself). models: a list of "
+            "{footprint, path or remove: true, model?, index?}. path is a model file that is already in the project folder (relative to it, "
+            "with ${KIPRJMOD}/ or absolute) and is written ${KIPRJMOD}/...; a footprint without a model gets one with no offset or rotation "
+            "and scale 1. A footprint with several models needs model (the path it has now) or index (1 for the first). " + MODELS_SENTENCE
+            + " Returns per model the old and new path, each with resolves (true, false, or null when it could not be checked, with the "
+            "reason), and placed_copies per board in the folder, comparing only the (model) entries: differ_now (equal to the library before, "
+            "not after), differed_before_too, equal_after, not_compared. Refused and listed with the reason: a path that does not resolve, "
+            "leaves the project folder or goes through a link, a model that is not named clearly. Only the path is checked, not the content "
+            "of the file. It does not add a model file to the project. Writes nothing; returns a revision_token for confirm_library_model_paths."
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        confirm_library_model_paths,
+        name="confirm_library_model_paths",
+        description=(
+            "Apply a propose_library_model_paths proposal onto a new project revision (output_pcb; the source stays untouched). " + MODELS_SENTENCE
+            + " Before the revision is moved into place each footprint is reloaded: only the planned models may differ, KiCad must read them "
+            "as planned and a new path must resolve in the revision, else the result is ok false and nothing is written. The revision_token is "
+            "single use and is refused if the project, a footprint or a model file that a new path names changed since the proposal. " + write_layer.LOCK_SENTENCE
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
@@ -1553,4 +1600,4 @@ def build(mcp: MCPServer) -> list[str]:
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
-    return ["derive_symbols", "register_library_asset", "check_project_portability", "validate_klc", "check_footprint_silk", "compare_footprints_to_library", "check_symbol_flag_parity", "list_adopted_courtyard_errors", "list_board_courtyard_errors", "propose_courtyard_rewrite", "confirm_courtyard_rewrite", "propose_board_courtyard_rewrite", "confirm_board_courtyard_rewrite", "propose_silk_trim", "confirm_silk_trim", "propose_library_footprint_update", "confirm_library_footprint_update", "propose_thermal_via_pads", "confirm_thermal_via_pads", "propose_library_pad_sizes", "confirm_library_pad_sizes", "propose_library_removal", "confirm_library_removal", "propose_adopt_parts", "confirm_adopt_parts"]
+    return ["derive_symbols", "register_library_asset", "check_project_portability", "validate_klc", "check_footprint_silk", "compare_footprints_to_library", "check_symbol_flag_parity", "list_adopted_courtyard_errors", "list_board_courtyard_errors", "propose_courtyard_rewrite", "confirm_courtyard_rewrite", "propose_board_courtyard_rewrite", "confirm_board_courtyard_rewrite", "propose_silk_trim", "confirm_silk_trim", "propose_library_footprint_update", "confirm_library_footprint_update", "propose_thermal_via_pads", "confirm_thermal_via_pads", "propose_library_pad_sizes", "confirm_library_pad_sizes", "propose_library_model_paths", "confirm_library_model_paths", "propose_library_removal", "confirm_library_removal", "propose_adopt_parts", "confirm_adopt_parts"]

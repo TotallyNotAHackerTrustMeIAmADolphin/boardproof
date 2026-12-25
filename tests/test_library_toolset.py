@@ -34,7 +34,7 @@ def test_build_registers_expected_tools():
     mcp = MCPServer("test")
     names = library_toolset.build(mcp)
     assert set(names) == {
-        "derive_symbols", "register_library_asset", "check_project_portability", "validate_klc", "check_footprint_silk", "compare_footprints_to_library", "check_symbol_flag_parity", "list_adopted_courtyard_errors", "list_board_courtyard_errors", "propose_courtyard_rewrite", "confirm_courtyard_rewrite", "propose_board_courtyard_rewrite", "confirm_board_courtyard_rewrite", "propose_silk_trim", "confirm_silk_trim", "propose_library_footprint_update", "confirm_library_footprint_update", "propose_thermal_via_pads", "confirm_thermal_via_pads", "propose_library_pad_sizes", "confirm_library_pad_sizes", "propose_library_removal", "confirm_library_removal", "propose_adopt_parts", "confirm_adopt_parts",
+        "derive_symbols", "register_library_asset", "check_project_portability", "validate_klc", "check_footprint_silk", "compare_footprints_to_library", "check_symbol_flag_parity", "list_adopted_courtyard_errors", "list_board_courtyard_errors", "propose_courtyard_rewrite", "confirm_courtyard_rewrite", "propose_board_courtyard_rewrite", "confirm_board_courtyard_rewrite", "propose_silk_trim", "confirm_silk_trim", "propose_library_footprint_update", "confirm_library_footprint_update", "propose_thermal_via_pads", "confirm_thermal_via_pads", "propose_library_pad_sizes", "confirm_library_pad_sizes", "propose_library_model_paths", "confirm_library_model_paths", "propose_library_removal", "confirm_library_removal", "propose_adopt_parts", "confirm_adopt_parts",
     }
 
 

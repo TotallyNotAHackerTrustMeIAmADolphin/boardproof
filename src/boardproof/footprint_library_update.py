@@ -323,7 +323,11 @@ def _plan(pcb: Path, references: str, classes: list[str], dirs: list[str] | None
         refused += [{"reference": ref, "class": c, "reason": r} for c, r in no.items()]
         if done:
             updates.append({"reference": ref, "index": slots[0], "library_id": row["library_id"], "classes": sorted(done), "changes": done})
-    return {"updates": updates, "refused": refused, "identical": report["identical_count"]}
+    from boardproof import library_model_paths  # here: model_paths reaches toolsets.library, which reaches this module
+
+    warnings = library_model_paths.update_warnings(pcb, board, report["footprints"], lambda lib_id: _load_library(resolver, cache, lib_id))
+    return {"updates": updates, "refused": refused, "identical": report["identical_count"],
+            **({"model_path_warnings": warnings} if warnings else {})}
 
 
 def _digest(plan: dict) -> str:

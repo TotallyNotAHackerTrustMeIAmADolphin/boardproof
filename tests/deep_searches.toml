@@ -168,6 +168,11 @@
 ["jog_straightening.py"]
 "_width" = { width = 1 }
 
+# issue 719: resolver.find is model_paths._Models.find; model.find takes one of the direct children offset, scale, rotate, opacity
+["library_model_paths.py"]
+"_number_list" = { computed = 1 }
+"_state" = { computed = 1 }
+
 # issue 696: resolver.find is model_paths._Models.find, no search of a node
 ["library_removal.py"]
 "_model_file" = { computed = 1 }

@@ -82,6 +82,7 @@ The server (`server.py`) starts with a small set of tools and keeps the rest in 
   - `derive_symbols` (a library symbol copied into a project library with extra hidden pins stacked on its visible ones, so that every pad of the footprint gets a net; issue 515);
   - `propose_thermal_via_pads` / `confirm_thermal_via_pads` (thermal vias in an exposed pad of a library footprint, plotted by KiCad before the revision lands; issue 467);
   - `propose_library_pad_sizes` / `confirm_library_pad_sizes` (size and drill of named pads of a library footprint, with the annular ring, the pad distance and the placed copies that then differ; issue 696);
+  - `propose_library_model_paths` / `confirm_library_model_paths` (set, correct or remove the 3D model path of a library footprint; `check_project` names the paths that do not resolve, `library_model_paths`; issue 719);
   - `propose_library_removal` / `confirm_library_removal` (symbols, footprints and their 3D models that no file of the project names, taken out of a project library; issue 696).
 - `schematic`: symbols, wiring, labels, footprint assignment and connectivity, including:
   - `check_schematic_style` (read-only: the house-style findings of every sheet of a project, with what could not be measured; issue 505),

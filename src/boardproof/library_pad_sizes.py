@@ -23,6 +23,7 @@ import copy
 import hashlib
 import math
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -276,7 +277,10 @@ def _plan_footprint(base: Path, project: Path, specs: list[dict]) -> dict:
 # --- the placed copies --------------------------------------------------------------------------
 
 
-def _copies(project: Path, boards: list[tuple[str, Any]], nicks: library_names.Nicknames, one: dict) -> list[dict]:
+def _copies(
+    project: Path, boards: list[tuple[str, Any]], nicks: library_names.Nicknames, one: dict,
+    differs: Callable[[Any, Any], Any] = fld.compare_footprint,
+) -> list[dict]:
     """Per board the copies of this footprint, by whether they equal the library file before and after the change."""
     out = []
     for board, root in boards:
@@ -291,7 +295,7 @@ def _copies(project: Path, boards: list[tuple[str, Any]], nicks: library_names.N
             try:
                 if not sep or nicks.state(nick, project / board) != library_names.THIS:
                     raise ValueError(f"it is {node.get_string(0)!r}, and whether that is this library is not known")
-                before, after = bool(fld.compare_footprint(one["old"], node)), bool(fld.compare_footprint(one["new"], node))
+                before, after = bool(differs(one["old"], node)), bool(differs(one["new"], node))
             except Exception as exc:  # noqa: BLE001 - listed, never counted as equal
                 row["not_compared"].append({"reference": who, "reason": str(exc)})
                 continue
@@ -305,14 +309,8 @@ def _library(project: Path, library_name: str, library_dir: str) -> Path:
     return project / Path(*library_dir.replace("\\", "/").split("/")) / f"{library_name}.pretty"
 
 
-def _plan(src: Path, specs: list[dict], library_name: str, library_dir: str) -> dict:
-    """Read-only. ``trees`` holds the changed footprints; the rest is the report."""
-    project = src.parent
-    base = _library(project, library_name, library_dir)
-    if not base.is_dir():
-        raise _Refuse(f"{base.name} is not a folder below the board")
-    if problem := library_names.own_file_problem(project, base):
-        raise _Refuse(f"the library {base.name} is not changed: {problem}")
+def _project_boards(project: Path, base: Path) -> tuple[list[tuple[str, Any]], list[dict], library_names.Nicknames]:
+    """The boards below the project folder, what of it could not be read, and what each nickname means for ``base``."""
     folder = library_names.walk(project)
     nicks = library_names.Nicknames(project, folder, "fp", base)
     boards, unread = [], list(folder.unread)
@@ -322,6 +320,18 @@ def _plan(src: Path, specs: list[dict], library_name: str, library_dir: str) -> 
                 boards.append((library_names.shown(file, project), write_layer.load(file)))
             except Exception as exc:  # noqa: BLE001
                 unread.append({"file": library_names.shown(file, project), "reason": f"the board cannot be read: {exc}"})
+    return boards, unread, nicks
+
+
+def _plan(src: Path, specs: list[dict], library_name: str, library_dir: str) -> dict:
+    """Read-only. ``trees`` holds the changed footprints; the rest is the report."""
+    project = src.parent
+    base = _library(project, library_name, library_dir)
+    if not base.is_dir():
+        raise _Refuse(f"{base.name} is not a folder below the board")
+    if problem := library_names.own_file_problem(project, base):
+        raise _Refuse(f"the library {base.name} is not changed: {problem}")
+    boards, unread, nicks = _project_boards(project, base)
     trees, pads, refused, copies = {}, [], [], {}
     for name in dict.fromkeys(s["footprint"] for s in specs):
         one = _plan_footprint(base, project, [s for s in specs if s["footprint"] == name])
