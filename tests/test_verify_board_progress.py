@@ -178,14 +178,15 @@ async def test_pin_rule_baseline_description_states_its_one_drc_run() -> None:
     async with Client(build_server(), mode="auto") as client:
         tools = {t.name: t for t in (await client.list_tools()).tools}
     text = " ".join(tools["pin_rule_baseline"].description.split())
-    assert "Duration: one kicad-cli DRC run without zone refill" in text
-    assert "65 to 105 s on the 88.7 MB jetson demo (105 s under load)" in text
+    # Issue 642: the run has the flags of the gate's runs, because the pin also stores the warnings.
+    assert "Duration: one kicad-cli DRC run as verify_board makes it, with zone refill and, with a schematic beside the board, parity" in text
+    assert "(a second one without them if that run fails)" in text
+    assert "12 s on a 5.8 MB board with 8 sheets, 232 s on a 70 MB board with 37 sheets (26 s of it the sheet checks)" in text
     # Issue 394: measured figures only; the slow 233-footprint board has no measured cause.
     assert "seconds on a small board" not in text
     assert "grows with the board file size" not in text
-    assert "about 2 s on boards up to 2 MB (8 to 272 footprints), 5 to 7 s at 2.5 to 4.7 MB" in text
-    assert "one 233-footprint, 6-zone board was reported at over 2 minutes, cause not measured" in text
-    assert "Footprint count alone does not predict it. No progress notification." in text
+    assert "Measured: 0.4 to 8 s on boards up to 2.7 MB" in text
+    assert "No progress notification." in text
 
 
 def test_snapshot_rules_runs_exactly_one_drc_without_refill(tmp_path) -> None:

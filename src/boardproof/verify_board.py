@@ -316,6 +316,10 @@ def snapshot_rules(pcb_path: str | Path, *, drc: _Drc | None = None) -> dict:
     with _graded_copy(pcb_path) as board:
         # No refill: ignored_checks is a rule setting a zone fill cannot change (issue 323).
         report = run_drc(board, refill_zones=False, schematic_parity=False)
+    return _snapshot(pcb_path, report)
+
+
+def _snapshot(pcb_path: Path, report: dict) -> dict:
     # dru_text is kept beside the pinned keys, never compared: it only lets a mismatch list the rule changes (issue 357).
     # dru_raw: the same file without newline translation, for the loosening comparison (issue 481).
     snapshot = {**_current_rules(pcb_path, _ignored_keys(report)), "dru_text": _dru_text(pcb_path),
@@ -328,16 +332,19 @@ BASELINE_DIR = ".boardproof"  # next to the board, owned by boardproof, never re
 
 def rules_digest(rules: dict) -> str:
     """sha256 of the pinned keys (``dru_text`` and the digest itself left out), canonical JSON."""
-    beside = ("dru_text", "rules_digest", "baseline_path", "raw_digest", *rule_loosening.STORED_RAW)
+    beside = ("dru_text", "rules_digest", "baseline_path", "raw_digest", "known_warnings", *rule_loosening.STORED_RAW)
     pinned = {k: v for k, v in rules.items() if k not in beside}
     return hashlib.sha256(json.dumps(pinned, sort_keys=True).encode("utf-8")).hexdigest()
 
 
 def pin_baseline_file(pcb_path: str | Path, *, drc: _Drc | None = None) -> dict:
     """Pin the rules and write them, with the .kicad_dru text, to ``.boardproof/<board>.rule_baseline.json``
-    beside the board. Returns the path and the digests, never the rules text (issue 363)."""
+    beside the board. Returns the path and the digests, never the rules text (issue 363). The file also holds the board's
+    warnings (``known_warnings``, issue 642), of which the answer gives the number."""
+    from boardproof import known_warnings  # drc_compare imports checkpoint, which imports this module
+
     pcb_path = Path(pcb_path)
-    snapshot = snapshot_rules(pcb_path, drc=drc)
+    snapshot = _snapshot_with_warnings(pcb_path, drc)
     snapshot["rules_digest"] = rules_digest(snapshot)
     path = pcb_path.parent / BASELINE_DIR / f"{pcb_path.stem}.rule_baseline.json"
     path.parent.mkdir(exist_ok=True)
@@ -345,7 +352,54 @@ def pin_baseline_file(pcb_path: str | Path, *, drc: _Drc | None = None) -> dict:
     warned = rule_files.warning(pcb_path, every_value=True)  # issue 480: the pinned rules may be KiCad's defaults
     hidden = ("dru_text", *rule_loosening.STORED_RAW)
     out = {k: v for k, v in snapshot.items() if k not in hidden} | {"baseline_path": str(path)}
+    out[known_warnings.KEY] = known_warnings.without_entries(snapshot[known_warnings.KEY])
     return out | ({"rules_warning": warned} if warned else {})
+
+
+def _snapshot_with_warnings(pcb_path: Path, drc: _Drc | None) -> dict:
+    """``snapshot_rules`` from one run with the flags of the gate's runs, so that its warnings are those the gate would list. When
+    that run or its warnings cannot be read, the rules are pinned all the same and the file says why it holds no warnings."""
+    from boardproof import known_warnings
+
+    problems: list[str] = []
+    try:
+        with _graded_copy(pcb_path) as board:
+            sheet = board.with_suffix(".kicad_sch")
+            report = (drc or kicad_cli.run_drc)(board, refill_zones=True, schematic_parity=sheet.is_file())
+            if sheet.is_file():
+                problems = _parity_doubts(sheet)
+    except (kicad_cli.KicadCliError, OSError, ValueError) as exc:
+        return {**snapshot_rules(pcb_path, drc=drc), known_warnings.KEY: known_warnings.not_read(f"{type(exc).__name__}: {exc}")}
+    snapshot = _snapshot(pcb_path, report)
+    try:
+        state = known_warnings.pinned(list(_classify(report)[1].values()), _cut_warnings(_truncated_codes(report)),
+                                      lambda: write_layer.load(pcb_path), _run_of(pcb_path, report, problems))
+    except Exception as exc:  # noqa: BLE001 - the pin of the rules does not depend on the warnings
+        state = known_warnings.not_read(f"{type(exc).__name__}: {exc}")
+    return {**snapshot, known_warnings.KEY: state}
+
+
+def _parity_doubts(sheet: Path) -> list[str]:
+    """The gate's own checks of the sheet tree, for the pin. ``sheet`` is on a scratch copy: the load check rewrites sub-sheets."""
+    try:
+        return [*_annotation_problems(sheet), *_netlist_count_problems(sheet)]
+    except Exception as exc:  # noqa: BLE001 - not checked is not proven, and the pin of the rules goes on
+        return [f"{type(exc).__name__}: {exc}"]
+
+
+def _run_of(pcb_path: Path, report: dict, schematic_problems: list[str]) -> dict:
+    """What decides which warnings a run can show, for ``known_warnings``. Parity is ``proven`` only when the checks of the sheet
+    tree found nothing: kicad-cli reports no parity finding, with exit code 0, for a schematic it cannot read."""
+    if not pcb_path.with_suffix(".kicad_sch").is_file():
+        parity = "no_schematic"
+    else:
+        parity = "proven" if not schematic_problems and isinstance(report.get("schematic_parity"), list) else "unproven"
+    return {"parity": parity, "kicad_version": report.get("kicad_version")}
+
+
+def _cut_warnings(truncated: list[str]) -> list[str]:
+    """The cut kinds a warning can be of; a finding of a copper check is always an error (``_severity_class``)."""
+    return [code for code in truncated if code != "unconnected_items" and code not in muted_checks.COPPER_CHECKS]
 
 
 def load_baseline_file(path: str | Path) -> tuple[dict | None, str | None]:
@@ -1757,6 +1811,8 @@ def _incomplete_result(
     notes: list[str] | None = None,
     stored_fill: dict | None = None,
 ) -> dict:
+    from boardproof import known_warnings
+
     return {
         "verdict": "INCOMPLETE",
         "unconnected": [],
@@ -1765,6 +1821,7 @@ def _incomplete_result(
         "net_propagation_checked": False,
         "nets_assigned_by_kicad": [],
         "warnings": [],
+        "warnings_since_pin": known_warnings.not_compared("the board was not graded"),
         "unstable": False,
         "warnings_unstable": False,
         "runs": 0,
@@ -1780,17 +1837,11 @@ def _incomplete_result(
 
 EXAMPLES_PER_GROUP = 3
 MAX_GROUPS = 20
+MAX_NEW_LISTED = 20  # new warnings listed one by one in the short answer; more are grouped as the others are
 
 
-def shape_for_display(result: dict[str, Any], *, detail: bool) -> dict[str, Any]:
-    """The answer a client reads (issue 276): verdict, reasons and notes first; warnings grouped
-    by type and description unless ``detail``. Only the display of warnings is cut: the verdict was
-    decided on the complete lists, and errors and unconnected are never shortened here."""
-    head = {k: result[k] for k in ("verdict", "incomplete_reasons", "notes", "lowered_checks") if k in result}
-    rest = {k: v for k, v in result.items() if k not in head and k != "warnings"}
-    warnings = result.get("warnings", [])
-    if detail:
-        return {**head, "warnings": warnings, "warnings_total": len(warnings), "warnings_cut": False, **rest}
+def _grouped(warnings: list[dict]) -> tuple[list[dict], int, bool]:
+    """``(groups shown, groups left out, anything cut)`` of the warnings by type and description, largest first."""
     groups: dict[tuple, dict] = {}
     for warning in warnings:
         key = (warning.get("type"), warning.get("description"))
@@ -1799,11 +1850,32 @@ def shape_for_display(result: dict[str, Any], *, detail: bool) -> dict[str, Any]
         if len(group["examples"]) < EXAMPLES_PER_GROUP:
             group["examples"].append(warning)
     ordered = sorted(groups.values(), key=lambda g: -g["count"])  # stable: ties keep first-seen order
-    shown, left_out = ordered[:MAX_GROUPS], len(ordered) - MAX_GROUPS
-    cut = left_out > 0 or any(g["count"] > len(g["examples"]) for g in shown)
-    out = {**head, "warnings_grouped": shown, "warnings_total": len(warnings), "warnings_cut": cut}
+    shown, left_out = ordered[:MAX_GROUPS], max(0, len(ordered) - MAX_GROUPS)
+    return shown, left_out, left_out > 0 or any(g["count"] > len(g["examples"]) for g in shown)
+
+
+def shape_for_display(result: dict[str, Any], *, detail: bool) -> dict[str, Any]:
+    """The answer a client reads (issue 276): verdict, reasons and notes first; then what is said about new warnings and the
+    new ones apart (issue 642); the others grouped by type and description unless ``detail``. Only the display of warnings is
+    cut: the verdict was decided on the complete lists, and errors and unconnected are never shortened here."""
+    head = {k: result[k] for k in ("verdict", "incomplete_reasons", "notes", "lowered_checks", "warnings_since_pin") if k in result}
+    rest = {k: v for k, v in result.items() if k not in head and k != "warnings"}
+    warnings = result.get("warnings", [])
+    if detail:
+        return {**head, "warnings": warnings, "warnings_total": len(warnings), "warnings_cut": False, **rest}
+    new = [w for w in warnings if w.get("new_since_pin")]
+    shown, left_out, cut = _grouped([w for w in warnings if not w.get("new_since_pin")])
+    out = dict(head)
+    new_left_out = 0
+    if len(new) > MAX_NEW_LISTED:
+        out["warnings_new_grouped"], new_left_out, new_cut = _grouped(new)
+        cut = cut or new_cut
+    elif new:
+        out["warnings_new"] = new
+    out |= {"warnings_grouped": shown, "warnings_total": len(warnings), "warnings_cut": cut}
     if cut:
-        more = f"{left_out} more group(s) left out; " if left_out > 0 else ""
+        more = f"{new_left_out} more group(s) of new warnings left out; " if new_left_out else ""
+        more += f"{left_out} more group(s) left out; " if left_out else ""
         out["warnings_note"] = (
             f"warnings are grouped by type and description (largest first, at most {MAX_GROUPS} groups, "
             f"{EXAMPLES_PER_GROUP} examples each); {more}call again with detail=true for every warning. "
@@ -1951,6 +2023,24 @@ class _Progress:
         if len(runs) == 1 and planned > 1:
             line += f"; about {seconds * (planned - 1):.0f} s remaining if the others take as long"
         self._tell(line)
+
+
+def _warnings_since_pin(
+    baseline: dict | None, problem: str | None, warnings: list[dict], labelled: list[dict], truncated: list[str],
+    load: Callable[[], Any], changed: list[str], unproven: bool, run: dict,
+) -> tuple[list[dict], dict]:
+    """Issue 642: ``labelled`` (one per entry of ``warnings``) with those that are new since the pin first and marked, and what was
+    compared. Order and marks only: no warning is left out, whatever fails here."""
+    from boardproof import known_warnings
+
+    if baseline is None:
+        return labelled, known_warnings.not_compared(problem or "no baseline was passed")
+    try:
+        new, summary = known_warnings.compare(baseline, warnings, _cut_warnings(truncated), load, changed=changed, unproven=unproven, run=run)
+    except Exception as exc:  # noqa: BLE001 - said as not compared, never as none new
+        return labelled, known_warnings.not_compared(f"the comparison failed: {type(exc).__name__}: {exc}")
+    marked = [{**labelled[n], "new_since_pin": True, **({"new_because": why} if why else {})} for n, why in sorted(new.items())]
+    return [*marked, *(w for n, w in enumerate(labelled) if n not in new)], summary
 
 
 def _load_or_error(path: Path) -> Any:
@@ -2177,6 +2267,8 @@ def _verify_board(
     notes.extend(muted_notes)
     rule_changes = None
     loosening = None
+    changed: list[str] = []
+    unproven = False  # whether the rules are not proven to be the pinned ones
     if baseline_problem is not None:
         incomplete_reasons.append(baseline_problem)
     elif baseline is None:
@@ -2192,8 +2284,10 @@ def _verify_board(
                              and (key in baseline or key not in rule_loosening.PROJECT_SECTIONS))
         except RecursionError:  # fail closed: a project nested too deep to compare
             changed = []
+            unproven = True
             incomplete_reasons.append("the pinned rules could not be compared: the project settings are nested too deep")
         text_reasons, neutral = _rules_text(baseline, current, pcb_path)
+        unproven = unproven or bool(text_reasons)
         incomplete_reasons.extend(text_reasons)
         if neutral:  # issue 556: comments and blanks only, proven on the raw texts
             changed = [key for key in changed if key not in ("dru_sha256", "dru_severity_clauses")]
@@ -2220,6 +2314,10 @@ def _verify_board(
         verdict = "INCOMPLETE"
     else:
         verdict = "PASS"
+    # After the verdict, and never an input of it (issue 642).
+    labelled_warnings, since_pin = _warnings_since_pin(
+        baseline, baseline_problem, list(warnings.values()), labelled_warnings, truncated, load, changed, unproven,
+        _run_of(pcb_path, reports[0], schematic_problems))
     return {
         "verdict": verdict,
         "unconnected": [
@@ -2235,6 +2333,7 @@ def _verify_board(
         # Informational: copper the file puts on no net and KiCad on one (no claim, never a reason).
         "nets_assigned_by_kicad": nets_assigned_by_kicad,
         "warnings": labelled_warnings,
+        "warnings_since_pin": since_pin,
         "labels_error": labels_error,
         "unstable": unstable,
         "warnings_unstable": warnings_unstable,

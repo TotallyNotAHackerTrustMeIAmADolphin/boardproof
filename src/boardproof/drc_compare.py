@@ -123,6 +123,23 @@ def judged_run(report: dict, pcb: Path, root: Any, *, kinds: Collection[str] | N
     }
 
 
+def told_apart(findings: list[dict], root: Any) -> list[dict]:
+    """Findings of the board ``root`` as ``compare_drc_results`` tells them apart, by words and places (issue 642): one on a uuid
+    that two items share matches nothing, one without items is known by its words. ``reported`` holds KiCad's own entry."""
+    shared = _uuids(root)[1]
+    return [_known(v, None, shared, ()) for v in findings]
+
+
+def compare_graded(before: list[dict], after: list[dict], *, same_rules: bool) -> dict:
+    """``compare_drc_results`` for two lists of ``told_apart`` from the gate's own kind of run (all severities, all track errors,
+    zones refilled). Whether the rules are the same is the gate's finding, not read again here."""
+    def run(entries: list[dict], rules: str) -> dict:
+        return {"status": "complete", "severity_all": True, "all_track_errors": True, "violations": entries, "unconnected_items": [],
+                "design_rules": {"status": "complete", "project_file": "the graded board's", "rules_digest": rules}}
+
+    return compare_drc_results(run(before, "pinned"), run(after, "pinned" if same_rules else "changed"))
+
+
 def _uuids(root: Any) -> tuple[set[str], set[str]]:
     """The uuids of a parsed board file that name one item each, and (in the form of ``_as_one``) those that two items share.
     KiCad makes up a new one per run for an item without."""
