@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from boardproof import kicad_cli, schematic_diff
+from boardproof import kicad_cli, schematic_diff, sheet_editing
 from tests import rename_fixture as F
 from tests._hermetic_git import apply_hermetic_env, run_git
 from tests._fixture_copy import copy_fixture
@@ -456,6 +456,30 @@ def test_two_equal_copies_are_identical(history) -> None:
     assert same["totals"]["nets"] == {"added": 0, "removed": 0, "renamed": 0, "members_changed": 0}
 
 
+def test_a_net_only_change_is_not_identical(history, tmp_path) -> None:
+    """Mutant: identical judged on the symbols alone. Only a net is renamed; no symbol differs."""
+    _, _, one_copy = history
+    work = F.copy_of(one_copy, tmp_path / "netonly")
+    assert F.tools()["rename_net"](str(work), [{"old": "/Sub/LOC", "new": "LOCX"}])["status"] == "ok"
+    out = schematic_diff.diff_schematic(str(one_copy), str(work))
+    assert out["ok"] is True and out["sheets"] == [] and out["totals"]["symbols"]["sheets_changed"] == 0
+    assert [(n["before"], n["after"]) for n in out["nets"]["renamed"]] == [("/Sub/LOC", "/Sub/LOCX")]
+    assert out["nets"]["by_sheet_path"] == {"/Sub/": {"added": 0, "removed": 0, "renamed": 1, "members_changed": 0}}
+    assert out["no_symbol_or_net_differences"] is False
+
+
+def test_a_text_and_a_dangling_wire_are_not_seen_and_the_result_says_so(history, tmp_path) -> None:
+    """Mutant: the flag read as 'identical'. A note and a wire that joins nothing change neither list; the result must not claim the sheets are the same."""
+    _, _, one_copy = history
+    work = F.copy_of(one_copy, tmp_path / "unseen")
+    t = F.tools()
+    assert t["add_text"](str(work), [{"x": 150.0, "y": 150.0, "text": "a note"}])["status"] == "ok"
+    assert t["add_wires"](str(work), [{"p1": [150.0, 170.0], "p2": [170.0, 170.0], "route": "direct", "snap": False}])["status"] == "ok"
+    out = schematic_diff.diff_schematic(str(one_copy), str(work))
+    assert out["ok"] is True and out["no_symbol_or_net_differences"] is True and "identical" not in out
+    assert any("texts" in x for x in out["not_compared"]) and any("wires" in x for x in out["not_compared"])
+
+
 def test_a_sheet_that_is_missing_at_a_revision_is_reported_and_nothing_is_compared(history) -> None:
     """Mutant: comparing a partial tree. Revision three has no sub.kicad_sch, so the root's sheet symbol points at nothing."""
     root, revs, _ = history
@@ -505,6 +529,20 @@ def test_the_working_tree_and_the_netlist_scratch_leave_nothing_behind(history) 
     schematic_diff.diff_schematic(str(one_copy), str(root))
     assert {p: p.read_bytes() for p in root.parent.rglob("*") if p.is_file() and ".git" not in p.parts} == snap
     assert sorted(p.name for p in one_copy.parent.iterdir()) == files
+
+
+def test_the_raw_position_of_a_moved_symbol_is_read_from_the_at_node(history, tmp_path) -> None:
+    """The from and to of a move are the raw (at ..) of the symbol node, not a convenience property: move R4 by a known offset through the tool."""
+    root, revs, _ = history
+    work = F.copy_of(root, tmp_path / "moved")
+    assert F.tools()["move_symbols"](str(work), [{"references": ["R4"], "offset": [2.54, 5.08]}])["status"] == "ok"
+    out = schematic_diff.diff_schematic(str(root), str(work), limit=10)
+    (entry,) = out["sheets"]
+    (move,) = entry["moved"]
+    assert move["reference"] == "R4" and move["from"] == [127.0, 127.0] and move["to"] == [129.54, 132.08]
+    assert move["distance_mm"] == pytest.approx(5.6803, abs=1e-3) and out["totals"]["symbols"]["largest_move_mm"] == move["distance_mm"]
+    raw = [sheet_editing._at(s) for s in F.children(work, "symbol") if sheet_editing._property(s, "Reference").get_string(1) == "R4"]
+    assert raw == [(129.54, 132.08, 0.0)] or raw[0][:2] == (129.54, 132.08)
 
 
 def test_the_tool_is_registered_read_only_and_not_a_seam(_cli) -> None:

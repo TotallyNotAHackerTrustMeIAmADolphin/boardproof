@@ -6,21 +6,72 @@ decides on (locked_skipped, not_measured, refusals, the existing-connectivity li
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
+from mcp.server.mcpserver import MCPServer
 
-from boardproof import schematic_import
+from boardproof import output_detail, schematic_import, write_layer
+from boardproof.sourcing.footprint_gen import generate_footprint
+from boardproof.toolsets import placement as placement_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 
-from mcp.server.mcpserver import MCPServer
-from boardproof import output_detail
-from boardproof.toolsets import placement as placement_toolset
-
 BOUNDARY = [(0, False), (20, False), (21, True)]
+N = 150
+
+
+@pytest.fixture
+def chip(tmp_path) -> Path:
+    result = generate_footprint("chip", str(tmp_path / "0402.kicad_mod"), size="0402")
+    assert result["status"] == "ok", result
+    return Path(result["path"])
+
+
+@pytest.fixture
+def big_board(tmp_path, chip) -> str:
+    from kicad_tools.schema import PCB
+
+    board = PCB.create(width=300.0, height=300.0)
+    for i in range(N):
+        board.add_footprint_from_file(chip, f"R{i + 1}", 10.0 + (i % 15) * 15.0, 10.0 + (i // 15) * 15.0)
+    (tmp_path / "proj").mkdir()
+    path = tmp_path / "proj" / "big.kicad_pcb"
+    write_layer.save_pcb(board, path)
+    return str(path)
+
+
+@pytest.fixture
+def tools() -> dict:
+    mcp = MCPServer("test")
+    placement_toolset.build(mcp)
+    return {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
 
 
 def _refs(n: int) -> list[str]:
     return [f"R{i + 1}" for i in range(n)]
+
+
+def test_zero_moved_has_a_count(big_board, tools) -> None:
+    tools["lock_footprints"](big_board, _refs(3))
+    out = tools["align_footprints"](big_board, _refs(3), axis="x", edge="min")
+    assert out["moved"] == [] and out["moved_count"] == 0 and out["locked_skipped"] == _refs(3)
+
+
+def test_locked_skipped_is_never_cut(big_board, tools) -> None:
+    tools["lock_footprints"](big_board, _refs(30)[1:])
+    out = tools["snap_footprints_to_grid"](big_board, _refs(30), grid_mm=0.5)
+    assert out["locked_skipped"] == _refs(30)[1:] and len(out["locked_skipped"]) == 29
+
+
+def test_edge_default_cut_and_detail(big_board, tools) -> None:
+    specs = [{"reference": r, "edge": "top", "offset_mm": 1.0, "along_mm": 10.0 + 11.0 * i} for i, r in enumerate(_refs(25))]
+    out = tools["place_footprints_at_edge"](big_board, specs)
+    if out["status"] == "error" and out.get("code") == "no_outline":
+        pytest.skip("fixture has no outline")
+    assert out["status"] == "ok", out
+    assert len(out["moved"]) == 20 and out["moved_count"] == 25 and out["moved_truncated"] is True
+    full = tools["place_footprints_at_edge"](big_board, specs, detail=True)
+    assert len(full["moved"]) == 25 and "moved_truncated" not in full
 
 
 def test_registered_text_names_detail() -> None:
@@ -100,3 +151,6 @@ def test_confirm_registered_text_names_detail() -> None:
     assert tool.parameters["properties"]["detail"]["default"] is False
     assert "detail=true" in tool.description and "always full" in tool.description
     assert output_detail.LIMIT == 20
+
+
+# --- the registered confirm_schematic_import, end to end on the rung-1 project (13 footprints) -------------------------

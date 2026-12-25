@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-
 from boardproof import footprint_library_diff as fld
 from boardproof import footprint_library_update as flu
 from boardproof import write_layer

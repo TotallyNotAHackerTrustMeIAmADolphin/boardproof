@@ -12,10 +12,9 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import kicad_cli, sheet_authoring, sheet_editing
+from boardproof import kicad_cli, sheet_authoring, sheet_editing, sheet_overlaps, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
-from boardproof import sheet_overlaps
 
 
 @pytest.fixture(autouse=True)
@@ -83,6 +82,11 @@ def _of(result: dict, kind: str) -> list[dict]:
 
 def _refs(finding: dict) -> set[str]:
     return {i.get("reference") or i.get("text") or i.get("name") or i["kind"] for i in finding["items"]}
+
+
+def _node(sheet: Path, tag: str, ref: str):
+    root = write_layer.load(sheet)
+    return next(s for s in root.children if not s.is_atom and s.name == tag and sheet_editing._ref(s) == ref)
 
 
 # --------------------------------------------------------------------------- symbols
@@ -162,7 +166,8 @@ def test_the_result_is_counted_whole_and_nothing_is_written(sheet, result):
     assert result["found"] == sum(result["counts"].values()) and result["truncated"] is False
 
 
-@pytest.mark.parametrize("args", [{"kinds": ["nope"]}])
+@pytest.mark.parametrize("args", [{"kinds": []}, {"kinds": ["nope"]}, {"kinds": ["text_text", "text_text"]}, {"kinds": "text_text"},
+                                  {"max_findings": 0}, {"max_findings": True}, {"max_findings": 5001}])
 def test_bad_arguments_are_refused(sheet, args):
     out = _tools()["find_overlaps"](str(sheet), **args)
     assert out["ok"] is False and out["code"] == "invalid_spec"

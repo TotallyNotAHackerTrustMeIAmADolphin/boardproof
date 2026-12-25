@@ -14,14 +14,20 @@ from typing import Any
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import footprint_flip, placement_anchor, raw_geometry, write_layer
-from tests._table import pick
-from tests import _kicad_oracle, flip_board
+from boardproof import board_outline, footprint_flip, placement_anchor, raw_geometry, write_layer
+from tests import _kicad_oracle, flip_board, two_sided_board
 from tests.flip_board import children, differences, footprints, fp, pad
 from tests.test_placement_toolset import _build_and_get_fns
+from tests._table import pick
 
 SCRIPT = Path(__file__).with_name("_pcbnew_flip.py")
 USER = ('(39 "User.1" user)', '(41 "User.2" user)')
+DEMOS = {
+    "smd, through-hole and offset drills": "stickhub/StickHub.kicad_pcb",
+    "custom pads and embedded models": "royalblue54L_feather/RoyalBlue54L-Feather.kicad_pcb",
+    "through-hole": "ecc83/ecc83-pp.kicad_pcb",
+    "footprints on both sides at many angles": "openair-max/One-Air-Max.kicad_pcb",
+}
 
 
 @pytest.fixture(scope="module")
@@ -119,9 +125,83 @@ def test_a_board_in_the_format_of_kicad_7_flips_as_in_kicad(tmp_path, kicad):
     assert [d for d in _against(theirs, ours) if not _is_a_field_kicad_adds(d)] == []
 
 
+def test_a_zone_on_the_back_and_on_a_layer_the_board_lacks_flips_to_the_front(tmp_path, kicad):
+    """KiCad misreads the stored form itself (as In5.Cu), so what counts here is what it reads after the flip."""
+    path = flip_board.board(tmp_path / "b.kicad_pcb", fp("R1", 60, 60, 0, ZONE.format("", "").replace('(layer "F.Cu")', '(layers "B.Cu" "In5.Cu")')), user=USER)
+    assert _place(path, [FLIP])["flipped_count"] == 1
+    assert _zone_layers(kicad(path, {})[0]) == [["F.Cu"]]
+
+
+def test_a_library_part_with_an_inner_keepout_flips_on_two_layers(tmp_path, kicad):
+    path = flip_board.board(tmp_path / "b.kicad_pcb", copper=2, user=USER)
+    name = "Atmel_ATSAMR21G18-MR210UA_NoRFPads.kicad_mod"
+    source = next(f for d in board_outline._footprint_dirs() if d.is_dir() for f in sorted(d.glob(f"*.pretty/{name}")))
+    spec = {"reference": "A1", "x": 60.0, "y": 60.0}
+    assert _place(path, [{**spec, "library_id": str(source)}])["placed_count"] == 1
+    theirs = _zone_layers(kicad(path, None)[1])
+    assert _place(path, [{**spec, "side": "back"}])["flipped_count"] == 1
+    assert _zone_layers(kicad(path, {})[0]) == theirs != []
+
+
+def _zone_layers(path: Path) -> list[list[str]]:
+    (footprint,) = children(write_layer.load(path), "footprint")
+    return sorted(sorted(c.values) for z in children(footprint, "zone") for c in z.children if not c.is_atom and c.name in ("layer", "layers"))
+
+
+@pytest.mark.parametrize("angle", [33.3, 123.456, -0.1])
+def test_angles_are_written_without_float_noise(every_token, angle):
+    root = write_layer.load(every_token)
+    for node in children(root, "footprint"):
+        out = footprint_flip.flipped_copy(node, footprint_flip.Layers.of(root), None, angle)
+        for item in [out, *out.children]:
+            for at in children(item, "at") if not item.is_atom else []:
+                assert all(round(v, 9) == v for v in at.values), (raw_geometry.reference_of(node), at.values)
+
+
 def _is_a_field_kicad_adds(difference: str) -> bool:
     """KiCad gives a footprint without a Datasheet or Description field one with a new uuid each time it loads it."""
     return ': (property "Datasheet" ' in difference or ': (property "Description" ' in difference
+
+
+def _seen(node: Any, out: dict[str, set[str]]) -> dict[str, set[str]]:
+    for child in node.children:
+        if not child.is_atom:
+            out.setdefault(node.name, set()).add(child.name)
+            _seen(child, out)
+    return out
+
+
+def test_every_token_the_flip_accepts_is_in_a_comparison_with_kicad(kicad_demos_dir, tmp_path):
+    """A token added to a table without a board that proves it turns this red."""
+    boards = [flip_board.board(tmp_path / "a.kicad_pcb", *flip_board.every_token(), user=USER),
+              flip_board.board(tmp_path / "b.kicad_pcb", *flip_board.legacy(), version=20221018),
+              _kicad_oracle.copy_board(kicad_demos_dir, DEMOS["custom pads and embedded models"], tmp_path / "demo")]
+    seen: dict[str, set[str]] = {}
+    for path in boards:
+        for node in footprints(write_layer.load(path)).values():
+            _seen(node, seen)
+    graphics = [n for n in seen if n.startswith(("fp_", "gr_")) and n != "fp_text"]
+    assert {n.removeprefix("fp_").removeprefix("gr_") for n in graphics} == footprint_flip.GRAPHICS
+    tables = {"FOOTPRINT": ["footprint"], "MODEL": ["model"], "PAD": ["pad"], "GRAPHIC": graphics, "TEXT": ["fp_text", "property"],
+              "FONT": ["font"], "ZONE": ["zone"], "FILL": ["fill"], "POINT": ["point"], "STACK": ["layer"],
+              "DRILLED_LAYERS": ["backdrill", "tertiary_drill"], "POST_MACHINING": ["front_post_machining", "back_post_machining"],
+              "FILLED": ["filled_polygon"]}
+    assert {n.removesuffix("_KEEPS") for n in vars(footprint_flip) if n.endswith("_KEEPS")} == set(tables)
+    for table, names in tables.items():
+        tokens = set().union(*(seen[n] for n in names))
+        assert getattr(footprint_flip, f"{table}_KEEPS") <= tokens, table
+
+
+# --------------------------------------------------------------------------- twice
+
+
+def _twice(path: Path) -> None:
+    there, back = _specs(path), _specs(path)
+    for spec in back:
+        spec["side"] = {"front": "back", "back": "front"}[spec["side"]]
+    for specs in (there, back):
+        result = _place(path, specs)
+        assert result["status"] == "ok" and result["flipped_count"] == len(specs), result
 
 
 # --------------------------------------------------------------------------- what is refused
@@ -224,6 +304,41 @@ def test_a_token_whose_flip_is_not_proven_refuses_the_footprint_by_name(two, ite
         footprint_flip.flipped_copy(footprint, footprint_flip.Layers.of(root))
 
 
+def test_a_footprint_on_an_inner_layer_is_not_flipped(two):
+    root = write_layer.load(two)
+    footprint = children(root, "footprint")[0]
+    write_layer.set_string(children(footprint, "layer")[0], 0, "In1.Cu")
+    with pytest.raises(footprint_flip.FlipRefused, match="In1.Cu"):
+        footprint_flip.flipped_copy(footprint, footprint_flip.Layers.of(root))
+
+
+def test_the_tool_refuses_the_whole_call_for_an_unproven_token_and_names_the_footprint(two):
+    root = write_layer.load(two)
+    children(root, "footprint")[0].children.append(write_layer.parse_string('(private_layers "F.SilkS")'))
+    write_layer.save(root, two)
+    result = _refused(two, [{"reference": "R2", "x": 10.0, "y": 10.0}, FLIP], "flip_unsupported", "specs[1]", "R1", "private_layers")
+    assert result["errors"][0]["reference"] == "R1"
+
+
+def test_a_user_layer_that_kicad_pairs_is_refused_and_a_plain_one_stays(two):
+    line = f'(fp_line (start 0 0) (end 1 1) {flip_board.STROKE} (layer "User.1") (uuid "{flip_board.ident("u")}"))'
+    for kinds, refused in ((("front", "back"), True), (("user", "back"), True), (("user", "user"), False)):
+        path = flip_board.board(two.with_name("user.kicad_pcb"), fp("R1", 60, 60, 0, line),
+                                user=tuple(f'({39 + 2 * i} "User.{i + 1}" {kind})' for i, kind in enumerate(kinds)))
+        if refused:
+            _refused(path, [FLIP], "flip_unsupported", "R1", "User.1")
+        else:
+            assert _place(path, [FLIP])["flipped_count"] == 1
+
+
+def test_a_locked_footprint_is_refused_by_name_and_the_others_flip(two):
+    result = _place(two, [{**FLIP, "reference": "R3"}, FLIP])
+    assert result["status"] == "partial" and result["flipped"] == [{"reference": "R1", "side": "back", "rotation": 150.0}]
+    assert [e["code"] for e in result["errors"]] == ["locked_footprint"] and "R3" in result["errors"][0]["reason"]
+    sides = {g.reference: g.side for g in raw_geometry.read_footprints(write_layer.load(two))}
+    assert sides == {"R1": "back", "R2": "back", "R3": "front"}
+
+
 @pytest.mark.parametrize("more, words", [
     ({"x": None}, ["R1", "x and y"]),
 ])
@@ -231,7 +346,42 @@ def test_a_side_that_makes_no_sense_is_refused(two, more, words):
     _refused(two, [{**FLIP, **more}], "invalid_spec", "specs[0]", *words)
 
 
+def test_a_layer_without_a_side_names_the_way_to_flip(two):
+    _refused(two, [{"reference": "R1", "x": 1.0, "y": 1.0, "layer": "B.Cu"}], "footprint_on_other_side", "R1", "side")
+    assert _place(two, [{**FLIP, "layer": "B.Cu"}])["flipped_count"] == 1
+
+
+def test_a_new_footprint_with_the_back_side_is_refused(two):
+    _refused(two, [{**FLIP, "reference": "R9", "library_id": "Resistor_SMD:R_0603_1608Metric"}], "back_side_add_unsupported", "R9", "second call")
+
+
+def test_a_reference_that_two_footprints_share_is_not_flipped(tmp_path):
+    chip = pad("1", "smd", "rect", "0 0", "1 1", '"F.Cu"')
+    path = flip_board.board(tmp_path / "b.kicad_pcb", fp("R1", 60, 60, 0, chip), fp("R1", 90, 60, 0, chip).replace(flip_board.ident("R1"), flip_board.ident("other")))
+    _refused(path, [FLIP], "ambiguous_reference", "R1", "2 footprints")
+
+
+def test_a_footprint_on_no_board_side_is_not_flipped(tmp_path):
+    path = Path(two_sided_board.board(tmp_path / "b.kicad_pcb", two_sided_board.fp("R1", "F", 130, 100, two_sided_board.smd(0, 0), layer="In1.Cu")))
+    _refused(path, [FLIP], "footprint_side_unknown", "R1", "In1.Cu")
+
+
 # --------------------------------------------------------------------------- the rest of the call
+
+
+def test_the_side_it_is_on_is_a_plain_move_so_a_repeated_call_does_not_flip_back(two):
+    first = _place(two, [FLIP])
+    saved = two.read_bytes()
+    second = _place(two, [FLIP])
+    assert first["flipped_count"] == 1 and "flipped_count" not in second and second["rotation_kept_count"] == 1, second
+    assert two.read_bytes() == saved
+
+
+def test_one_call_can_add_move_and_flip(two):
+    result = _place(two, [FLIP, {"reference": "R2", "x": 80.0, "y": 20.0},
+                          {"reference": "R9", "library_id": "Resistor_SMD:R_0603_1608Metric", "x": 20.0, "y": 90.0}], detail=True)
+    assert result["status"] == "ok" and result["placed"] == ["R9"] and result["moved"] == ["R1", "R2"], result
+    assert [f["reference"] for f in result["flipped"]] == ["R1"] and result["rotation_kept"] == ["R2"]
 
 
 def test_kicad_cli_places_the_flipped_footprint_on_the_bottom(two, tmp_path):
@@ -241,7 +391,7 @@ def test_kicad_cli_places_the_flipped_footprint_on_the_bottom(two, tmp_path):
     assert row["Side"] == "bottom" and (float(row["PosX"]), float(row["PosY"])) == pytest.approx((40 + ox, -(40 + oy)))
 
 
-@pytest.mark.parametrize("stored, refused", [(180, True)])
+@pytest.mark.parametrize("stored, refused", [(180, True), (0, False)])
 def test_the_cut_out_check_measures_the_flipped_courtyard(two, stored, refused):
     """R1's courtyard reaches 8 mm to one side: right of its position at angle 0, left at 180. Without a rotation the
     flip gives 180 minus the stored angle, and a mirrored part then lies on the other side of its position."""

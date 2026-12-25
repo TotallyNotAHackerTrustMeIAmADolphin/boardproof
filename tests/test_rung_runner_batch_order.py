@@ -14,17 +14,14 @@ by their position in the whole shared index, and cut at the REPORTED batch's fir
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
 from boardproof import rung_runner
 
-from test_rung_runner import make_run, project  # noqa: F401
-from test_rung_runner import PASS
-from test_rung_runner import fail_result
-from datetime import timezone
+from test_rung_runner import PASS, fail_result, make_run, project  # noqa: F401
 
 T = datetime(2026, 10, 20, 12, 0, tzinfo=UTC)
 DIRTY = lambda: {"commit": "abc", "dirty": True}  # noqa: E731
@@ -65,6 +62,9 @@ def _orphan(project, tmp_path, monkeypatch, runs, when, **kw):  # noqa: F811
     monkeypatch.setattr(rung_runner, "_append_line", real_append)
     (manifest,) = set((runs / "2" / "krt").glob("*/manifest.json")) - before
     return str(manifest.parent)
+
+
+# --- reproduction: a backward clock step between two official batches ---------------------------
 
 
 def test_a_backward_clock_step_does_not_report_the_later_passing_batch(project, tmp_path):  # noqa: F811
@@ -114,6 +114,9 @@ def test_a_later_unofficial_batch_with_an_earlier_stamp_does_not_displace_the_of
     assert len(result["unofficial_batches"]) == 1
 
 
+# --- orphans: no index line, ordered only when strictly later ------------------------------------
+
+
 def test_an_orphan_strictly_later_than_the_first_indexed_official_batch_is_listed_beside_it(
         project, tmp_path, monkeypatch):  # noqa: F811
     runs = tmp_path / "runs"
@@ -157,9 +160,6 @@ def test_an_orphan_written_before_the_first_indexed_batch_is_reported(
     assert result["reported_chosen_by"] == "orphan_not_orderable"
 
 
-# --- orphans: no index line, ordered only when strictly later ------------------------------------
-
-
 def test_an_unofficial_orphan_never_takes_the_slot(project, tmp_path, monkeypatch):  # noqa: F811
     runs = tmp_path / "runs"
     first, _ = make_run(project, tmp_path, runs_root=runs, now=lambda: T)
@@ -197,6 +197,9 @@ def test_an_unparsable_orphan_stamp_is_not_orderable(project, tmp_path, monkeypa
     assert first["run_dir"] in [b["run_dir"] for b in result["other_batches"]]
 
 
+# --- refusal order, gap 1: numbered by position in the WHOLE shared index ----------------------------
+
+
 def test_refusals_are_numbered_by_their_position_in_the_shared_index(project, tmp_path):  # noqa: F811
     # Four freerouting refusals and a freerouting batch come first, then the krt batch, then
     # one krt refusal. Numbering refusals among themselves (krt: 0; all backends: 4) would put
@@ -221,6 +224,9 @@ def test_refusals_are_numbered_by_their_position_in_the_shared_index(project, tm
     assert fr["refusals_before_first_scored_batch"] == 4
 
 
+# --- refusal order, gap 2: the cut is the REPORTED batch's first line, not the first of any ---------
+
+
 def test_a_refusal_after_an_unofficial_batch_and_before_the_official_one_counts(project, tmp_path):  # noqa: F811
     runs = tmp_path / "runs"
     make_run(project, tmp_path, runs_root=runs, repo_state=DIRTY)
@@ -233,6 +239,9 @@ def test_a_refusal_after_an_unofficial_batch_and_before_the_official_one_counts(
     assert result["refusals_ordered_by"] == "index_position"
     assert result["refusals_before_first_scored_batch"] == 1
     assert "1 refusal(s) before the first scored batch" in result["summary"]
+
+
+# --- fix round 1 (review of a08353b) ---------------------------------------------------------------
 
 
 def test_the_orphan_anchor_is_the_first_indexed_official_batch_not_an_unofficial_one(
@@ -334,9 +343,6 @@ def test_a_naive_orphan_stamp_is_not_orderable(project, tmp_path, monkeypatch): 
     result = rung_runner.rung_result(runs, 2, "krt")
     assert result["reported"]["run_dir"] == orphan
     assert result["reported_chosen_by"] == "orphan_not_orderable"
-
-
-# --- fix round 1 (review of a08353b) ---------------------------------------------------------------
 
 
 def test_an_unreadable_anchor_date_reports_the_orphan_and_says_why(project, tmp_path, monkeypatch):  # noqa: F811

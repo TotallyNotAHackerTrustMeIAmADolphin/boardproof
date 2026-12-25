@@ -64,7 +64,6 @@ def _pin_outcome(output: str, env: dict) -> BaseException | None:
 
 
 _NAMED = {_ngspice.PATH_VAR: "/opt/ngspice/bin/ngspice"}
-
 _STRICT = {_ngspice.REQUIRED_FLAG: "1"}
 
 

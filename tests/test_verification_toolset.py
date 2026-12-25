@@ -17,6 +17,7 @@ from boardproof.toolsets import verification
 
 FIXTURES = Path(__file__).parent / "fixtures"
 PCB_FIXTURE = FIXTURES / "simple_led.kicad_pcb"
+SCH_FIXTURE = FIXTURES / "simple_led.kicad_sch"
 
 
 @pytest.fixture
@@ -144,6 +145,11 @@ async def test_pcb_check_collisions_missing_file_is_incomplete(mcp: MCPServer) -
     assert out["status"] == "incomplete"
 
 
+# ---------------------------------------------------------------------------
+# Design-rule provenance (archived backlog P1-18 + P1-21)
+# ---------------------------------------------------------------------------
+
+
 @pytest.mark.asyncio
 async def test_pcb_check_placement_reports_the_source_of_every_rule(mcp: MCPServer) -> None:
     # P1-18: a "clean" result used to be clean against hardcoded literals.
@@ -214,11 +220,6 @@ async def test_use_board_rules_false_ignores_the_design(mcp: MCPServer) -> None:
         "source": "manufacturer_profile:jlcpcb",
     }
     assert out["design_rules"] is None
-
-
-# ---------------------------------------------------------------------------
-# Design-rule provenance (archived backlog P1-18 + P1-21)
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio

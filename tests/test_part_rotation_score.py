@@ -7,13 +7,15 @@ KiCad's own ``pcbnew``, the tree with scipy and the crossing test with shapely.
 
 from __future__ import annotations
 
-import random
-import math
 import itertools
+import json
+import math
+import random
 from pathlib import Path
 
 import numpy as np
 import pytest
+from kicad_tools.sexp import parse_string
 
 from boardproof import part_rotation_score as prs
 from boardproof import raw_geometry, write_layer
@@ -49,6 +51,9 @@ def turned_part(angle: float = 0, **kw) -> list[str]:
             angle=angle, **kw)
     return [u1, *(fp(f"J{i}", x, y, pad("1", 0, 0, net))
                   for i, (net, x, y) in enumerate((("W", 110, 100), ("E", 90, 100), ("N", 100, 110), ("S", 100, 90)), 1))]
+
+
+# --- the score -------------------------------------------------------------------------------------------------------
 
 
 def test_the_part_that_stands_the_wrong_way_round_scores_best_turned_by_180(tmp_path: Path) -> None:
@@ -137,6 +142,14 @@ def test_a_move_of_the_scored_part_sets_its_place_and_a_moved_part_turns(tmp_pat
 
 
 @pytest.mark.parametrize(("placements", "text"), [
+    ([], "1 to 50"),
+    ([{"name": "a"}], "placements[0]"),
+    ([{"name": "as_is", "moves": [{"reference": "J1", "x": 1, "y": 1}]}], "used once"),
+    ([{"name": "a", "moves": []}], "non-empty list"),
+    ([{"name": "a", "moves": [{"reference": "J1", "x": 1}]}], "a move is"),
+    ([{"name": "a", "moves": [{"reference": "J99", "x": 1, "y": 1}]}], "names 0 footprints"),
+    ([{"name": "a", "moves": [{"reference": "J1", "x": 1, "y": 1}, {"reference": "J1", "x": 2, "y": 1}]}], "moved twice"),
+    ([{"name": "a", "moves": [{"reference": "J1", "x": float("nan"), "y": 1}]}], "finite"),
     ([{"name": "a", "moves": [{"reference": "J1", "x": 1, "y": 1, "rotation": None}]}], "finite"),
 ])
 def test_a_placement_that_cannot_be_applied_is_an_error(tmp_path: Path, placements: list, text: str) -> None:
@@ -176,6 +189,31 @@ def test_a_zone_joins_only_the_pads_inside_its_outline_in_that_pose(tmp_path: Pa
     assert by_angle[0]["connections"] == 3 and by_angle[180]["connections"] == 2
 
 
+def test_a_hole_a_second_area_and_a_rule_area_do_not_join(tmp_path: Path) -> None:
+    hole = "(polygon (pts (xy 101 99) (xy 103 99) (xy 103 101) (xy 101 101)))"
+    keepout = "(keepout (tracks not_allowed) (vias not_allowed) (pads allowed) (copperpour allowed) (footprints allowed))"
+    for name, zones in (("hole", [zone("GND", 80, 80, 120, 120, hole=hole)]),
+                        ("two", [zone("GND", 85, 90, 95, 110), zone("GND", 101, 90, 110, 110)])):
+        assert part(run(board(tmp_path, *powered(*zones), name=name), parts=["U1"]))["current"]["connections"] == 3, name
+    for net in ("", "GND"):
+        report = run(board(tmp_path, *powered(zone(net, 80, 80, 120, 120, keepout=keepout)), name=f"rule{net}"), parts=["U1"])
+        assert report["nets"]["joined_by_zone"] == []
+        assert report["nets"]["left_out_as_plane"] == [{"net": "GND", "reason": "ground_name_without_zone"}]
+
+
+def test_a_teardrop_is_no_plane_and_a_zone_that_joins_little_is_shown(tmp_path: Path) -> None:
+    drop = zone("GND", 101, 99, 103, 101, keepout="(attr (teardrop (type padvia)))")
+    nets = run(board(tmp_path, *powered(drop), name="drop"), parts=["U1"])["nets"]
+    assert nets["left_out_as_plane"] == [{"net": "GND", "reason": "ground_name_without_zone"}]
+    # a zone around one pad joins nothing: GND is counted, and named as counted
+    nets = run(board(tmp_path, *powered(zone("GND", 101, 99, 103, 101)), name="small"), parts=["U1"])["nets"]
+    assert nets["left_out_as_plane"] == nets["joined_by_zone"] == [] and nets["supply_nets_counted"] == ["+3V3", "GND"]
+    # a zone around two of three pads leaves one connection, and says so
+    third = fp("J2", 130, 100, pad("1", 0, 0, "GND"))
+    nets = run(board(tmp_path, *powered(zone("GND", 80, 80, 120, 120), third), name="part"), parts=["U1"])["nets"]
+    assert nets["joined_by_zone"] == [{"net": "GND", "pads": 3, "connections_left": 1}]
+
+
 def test_an_arc_in_the_zone_outline_is_followed(tmp_path: Path) -> None:
     # a circle of radius 12 around (95, 100) made of two arcs holds both ground pads; its chord polygon would not
     pts = "(arc (start 83 100) (mid 95 88) (end 107 100)) (arc (start 107 100) (mid 95 112) (end 83 100))"
@@ -203,6 +241,12 @@ def test_one_unknown_name_alone_makes_the_status_incomplete(tmp_path: Path) -> N
         assert (report["status"], report["coverage_gaps"]) == ("incomplete", ["unknown_names"])
 
 
+def test_a_move_of_a_reference_two_footprints_share_is_refused(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *turned_part(), fp("J1", 120, 120, pad("1", 0, 0, "W")))
+    report = run(pcb, parts=["U1"], placements=[{"name": "a", "moves": [{"reference": "J1", "x": 1, "y": 1}]}])
+    assert report["status"] == "error" and "names 2 footprints" in report["reason"]
+
+
 def test_no_many_pin_part_is_incomplete_and_the_default_is_16_connected_pads(tmp_path: Path) -> None:
     def big(n: int) -> list[str]:
         pads = [pad(str(i), i, 0, f"N{i}") for i in range(n)]
@@ -213,8 +257,8 @@ def test_no_many_pin_part_is_incomplete_and_the_default_is_16_connected_pads(tmp
 
 
 @pytest.mark.parametrize("bad", [
-    {"plane_nets": [1]},
-    {"rotations": [True]},
+    {"parts": []}, {"parts": "U1"}, {"plane_nets": [1]}, {"rotations": []}, {"rotations": [float("inf")]},
+    {"rotations": [True]}, {"rotations": list(range(37))}, {"detail": 1},
 ])
 def test_bad_arguments_are_an_error(tmp_path: Path, bad: dict) -> None:
     assert run(board(tmp_path, *turned_part()), **bad)["status"] == "error"
@@ -226,6 +270,18 @@ def test_an_unreadable_board_and_one_too_far_out_are_errors(tmp_path: Path) -> N
     assert run(broken)["status"] == run(tmp_path / "none.kicad_pcb")["status"] == "error"
     far = run(board(tmp_path, fp("U1", 1100, 0, pad("1", 0, 0, "A")), fp("J1", 0, 0, pad("1", 0, 0, "A"))), parts=["U1"])
     assert far["status"] == "error" and "1050 mm" in far["reason"]
+
+
+def test_every_net_left_out_or_counted_is_named_also_when_it_is_on_no_scored_part(tmp_path: Path) -> None:
+    def fenced(net: str, **kw) -> dict:
+        fence = [fp("J8", 105, 90, pad("1", 0, 0, net)), fp("J9", 105, 110, pad("1", 0, 0, net))]
+        return run(board(tmp_path, *turned_part(), *fence, name=f"{net}{len(kw)}"), parts=["U1"], **kw)
+
+    for report, reason in ((fenced("AGND"), "ground_name_without_zone"), (fenced("X", plane_nets=["X"]), "plane_nets")):
+        assert poses(report)[180]["crossings"] == 0
+        assert [n["reason"] for n in report["nets"]["left_out_as_plane"]] == [reason]
+    rail = fenced("+5V")
+    assert poses(rail)[180]["crossings"] == 1 and rail["nets"]["supply_nets_counted"] == ["+5V"]
 
 
 def test_the_net_lists_cover_the_board_also_when_no_part_is_chosen(tmp_path: Path) -> None:
@@ -277,6 +333,9 @@ def test_the_part_row_counts_pads_names_single_pad_nets_and_measures_the_anchor(
     assert row["anchor_off_centre_mm"] == 5
 
 
+# --- the pieces, against independent implementations ------------------------------------------------------------------
+
+
 def test_the_crossing_test_agrees_with_shapely_touch_and_overlap_included() -> None:
     from shapely.geometry import LineString
 
@@ -322,9 +381,6 @@ def test_crossings_of_many_connections_are_all_counted() -> None:
     assert len(lines) > 2 * prs._CHUNK and prs._crossings(own, other) == (inside, outside)
 
 
-# --- the pieces, against independent implementations ------------------------------------------------------------------
-
-
 def test_two_pads_on_one_spot_cross_nothing() -> None:
     dot, line = np.array([[5, 0, 5, 0]]), np.array([[0, 0, 10, 0]])
     assert prs._crossings([dot, line], []) == (0, 0) and prs._crossings([line], [dot]) == (0, 0)
@@ -351,6 +407,24 @@ def test_pad_centres_per_rotation_equal_kicads_own(kicad_demos_dir: Path, tmp_pa
         assert sides == 3  # both board sides
 
 
+def test_a_drill_offset_turns_with_the_pad(tmp_path: Path) -> None:
+    offset = '(pad "1" thru_hole rect (at 2 0 30) (size 2 1) (drill 0.5 (offset 1 0)) (layers "*.Cu") (net "A") (uuid "%s"))' % uid()
+    pcb = board(tmp_path, fp("U1", 100, 100, offset, angle=30), fp("J1", 110, 100, pad("1", 0, 0, "A")))
+    kicad = oracle._run_pcbnew_script(oracle.kicad_python(), REPO / "tests/_pcbnew_rotate.py", [pcb, 120], tmp_path)
+    u1 = next(f for f in raw_geometry.read_footprints(write_layer.load(pcb)) if f.reference == "U1")
+    x, y = prs.centre(u1.pads[0], u1, u1.at_mm, 120)
+    assert (x * 1e6, y * 1e6) == pytest.approx(kicad["120"][u1.uuid][u1.pads[0].uuid], abs=2)
+    assert math.dist((x, y), (100, 100)) == pytest.approx(3)  # 2 mm out plus the 1 mm offset, both turned
+
+
+def test_the_current_pose_equals_the_board_as_stored(kicad_demos_dir: Path, tmp_path: Path) -> None:
+    pcb = oracle.copy_board(kicad_demos_dir, oracle.POSITION_BOARDS["video"], tmp_path / "b")
+    for footprint in raw_geometry.read_footprints(write_layer.load(pcb)):
+        for p in footprint.pads:
+            assert prs.centre(p, footprint, footprint.at_mm, footprint.angle_deg) == pytest.approx(
+                raw_geometry.place(p.at_mm, p.angle_deg, p.offset_mm), abs=1e-9)
+
+
 # --- the tool --------------------------------------------------------------------------------------------------------
 
 
@@ -359,6 +433,26 @@ def test_the_score_never_writes(tmp_path: Path) -> None:
     before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in pcb.parent.iterdir()}
     assert run(pcb, parts=["U1"], detail=True)["status"] == "scored"
     assert {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in pcb.parent.iterdir()} == before
+
+
+async def _call(pcb: Path, **arguments) -> dict:
+    from mcp.client import Client
+
+    from boardproof.server import build_server
+
+    async with Client(build_server(), mode="auto") as client:
+        await client.call_tool("load_toolset", {"name": "placement"})
+        result = await client.call_tool("score_part_rotations", {"pcb_path": str(pcb), **arguments})
+    return json.loads(result.content[0].text)
+
+
+def outlined(pcb: Path, item: str) -> Path:
+    root = write_layer.load(pcb)
+    for child in [c for c in root.children if (c.name or "").startswith("gr_")]:
+        root.remove(child)
+    root.append(parse_string(item))
+    write_layer.save(root, pcb)
+    return pcb
 
 
 @pytest.mark.asyncio

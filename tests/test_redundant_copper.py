@@ -6,12 +6,12 @@ GND net 3) with hand-written track nodes added through the write layer.
 
 from __future__ import annotations
 
-import os
 import math
+import os
 from pathlib import Path
 
 import pytest
-from tests.test_track_jogs import _N, arc, board
+from tests.test_track_jogs import _N, arc, board, via
 
 from kicad_tools.sexp import parse_string
 
@@ -39,6 +39,49 @@ def test_a_plain_connection_is_none_found(tmp_path: Path) -> None:
     assert report["summary"]["pieces_checked"] == 1 and report["summary"]["coverage_complete"] is True
 
 
+def test_a_stub_inside_its_pad_with_a_free_end_off_centre_is_a_dead_end(tmp_path: Path) -> None:
+    report = find(board(tmp_path, seg(*R1, *J1), seg(*J1, 141.5, 86.23)))
+    assert report["status"] == "findings", report
+    # the stub's far end (141.5, 86.23) also lies 0.056 mm off the long piece's body
+    assert kinds(report) == ["dead_end_in_pad", "t_end"]
+    [f] = [x for x in report["findings"] if x["kind"] == "dead_end_in_pad"]
+    assert f["kind"] == "dead_end_in_pad" and f["net"] == "VCC" and f["layer"] == "F.Cu" and f["pad"] == "J1.1"
+    assert f["free_end"] == [141.5, 86.23]
+    assert all("uuid" not in x["line"] for x in report["findings"])
+
+
+def test_no_dead_end_when_the_free_end_is_at_the_pad_centre_or_the_piece_leaves_the_pad(tmp_path: Path) -> None:
+    # a link that carries a neighbour's end to the pad centre stays (issue 301, trap)
+    assert find(board(tmp_path / "c", seg(*R1, 141.3, 86.23), seg(141.3, 86.23, *J1)))["status"] == "none_found"
+    # a track that enters the pad and stops off centre is the connection itself
+    assert find(board(tmp_path / "e", seg(*R1, 141.3, 86.23)))["status"] == "none_found"
+
+
+def test_an_end_held_by_a_via_or_another_track_is_not_free(tmp_path: Path) -> None:
+    assert find(board(tmp_path / "v", seg(*R1, *J1), seg(*J1, 141.5, 86.23), via(141.5, 86.23)))["status"] == "none_found"
+    report = find(board(tmp_path / "t", seg(*R1, *J1), seg(*J1, 141.5, 86.23), seg(141.5, 86.23, 141.5, 80)))
+    assert report["status"] == "none_found", report
+
+
+def test_a_piece_under_a_wider_piece_or_a_chain_is_fully_covered(tmp_path: Path) -> None:
+    report = find(board(tmp_path / "w", seg(143, 80, 146, 80), seg(142, 80, 147, 80, width=0.5)))
+    assert kinds(report) == ["fully_covered", "t_end", "t_end"], report  # the covered piece's ends lie on the wide body
+    f = [x for x in report["findings"] if x["kind"] == "fully_covered"][0]
+    assert f["start"] == [143.0, 80.0] and f["end"] == [146.0, 80.0] and f["exposed_mm2"] < 0.003
+    assert f["ends_joined"] == 2 and "\tends joined 2" in f["line"]
+    [hang] = find(board(tmp_path / "h", seg(147, 80, 147.1, 80), seg(142, 80, 147, 80, width=0.5)))["findings"]
+    assert hang["ends_joined"] == 1
+    chain = find(board(tmp_path / "c", seg(143, 80, 146, 80), seg(142, 80, 144.5, 80, width=0.5),
+                       seg(144.5, 80, 147, 80, width=0.5)))
+    assert kinds(chain) == ["fully_covered", "t_end", "t_end"]
+
+
+def test_copper_of_another_net_or_layer_does_not_cover(tmp_path: Path) -> None:
+    assert find(board(tmp_path / "n", seg(143, 80, 146, 80), seg(142, 80, 147, 80, width=0.5, net=3)))["status"] == "none_found"
+    assert find(board(tmp_path / "l", seg(143, 80, 146, 80),
+                      seg(142, 80, 147, 80, width=0.5, layer="B.Cu")))["status"] == "none_found"
+
+
 def test_the_exposed_area_limit_is_a_parameter(tmp_path: Path) -> None:
     # the narrow piece sticks out 0.1 mm beyond the wide one's round end: exposed about 0.02 mm2
     pcb = board(tmp_path, seg(143, 80, 147.35, 80), seg(142, 80, 147, 80, width=0.5))
@@ -51,6 +94,47 @@ def test_same_net_parallel_pieces_that_overlap_are_listed_with_overlap_and_gap(t
     assert kinds(report) == ["parallel_overlap", "t_end", "t_end"], report
     f = [x for x in report["findings"] if x["kind"] == "parallel_overlap"][0]
     assert f["overlap_mm"] == pytest.approx(5.0, abs=1e-4) and f["spacing_mm"] == pytest.approx(0.1, abs=1e-4)
+
+
+def test_parallel_pieces_apart_short_overlap_or_other_net_are_not_listed(tmp_path: Path) -> None:
+    assert find(board(tmp_path / "a", seg(142, 90, 148, 90), seg(143, 90.3, 150, 90.3)))["status"] == "none_found"
+    assert find(board(tmp_path / "n", seg(142, 90, 148, 90), seg(143, 90.1, 150, 90.1, net=3)))["status"] == "none_found"
+    # the overlapping ends lie on each other's bodies: two t_end findings, no parallel_overlap
+    assert kinds(find(board(tmp_path / "s", seg(142, 90, 148, 90), seg(147.8, 90.1, 150, 90.1)))) == ["t_end", "t_end"]
+    pcb = board(tmp_path / "p", seg(142, 90, 148, 90), seg(143, 90.1, 150, 90.1))
+    assert kinds(find(pcb, min_overlap_mm=5.5)) == ["t_end", "t_end"]
+    # 2 degrees apart: over the default 1.0 tolerance, listed at 3.0
+    tilt = board(tmp_path / "d", seg(142, 90, 148, 90), seg(143, 90.05, 146, 90.1548))
+    assert kinds(find(tilt)) == ["t_end"]
+    assert kinds(find(tilt, parallel_tol_deg=3.0)) == ["parallel_overlap", "t_end"]
+    # a corner (90 degrees) shares copper at the joint but is not parallel
+    assert find(board(tmp_path / "c", seg(142, 90, 148, 90), seg(148, 90, 148, 95)))["status"] == "none_found"
+
+
+def test_an_end_on_the_body_of_another_piece_with_no_node_is_a_t_end(tmp_path: Path) -> None:
+    # abzweig.py port (issue 491): the vertical piece ends 0.1 mm beside the centreline of the 0.25 wide horizontal one
+    report = find(board(tmp_path, seg(142, 80, 148, 80), seg(144, 80.1, 144, 85)))
+    assert kinds(report) == ["t_end"], report
+    f = report["findings"][0]
+    assert f["end"] == [144.0, 85.0] and f["start"] == [144.0, 80.1] and f["t_end"] == [144.0, 80.1]
+    assert f["piece_mm"] == pytest.approx(4.9) and f["to_hit_end_mm"] == pytest.approx(2.0)
+    assert f["cross_mm"] == pytest.approx(0.1) and f["pad"] == "" and "\tt_end\t" in f["line"]
+    assert report["summary"]["t_end"] == 1 and report["counts_by_kind"]["t_end"] == 1
+    # exactly on the centreline is still a T without a node
+    assert kinds(find(board(tmp_path / "c", seg(142, 80, 148, 80), seg(144, 80, 144, 85)))) == ["t_end"]
+
+
+def test_no_t_end_with_a_node_a_via_a_wider_gap_another_net_or_layer(tmp_path: Path) -> None:
+    body, stub = seg(142, 80, 148, 80), seg(144, 80.1, 144, 85)
+    # a third piece ends there: a node of three ends
+    assert find(board(tmp_path / "n", body, stub, seg(144, 80.1, 143, 79)))["status"] == "none_found"
+    assert find(board(tmp_path / "v", body, stub, via(144, 80.1)))["status"] == "none_found"
+    assert find(board(tmp_path / "g", body, seg(144, 80.2, 144, 85)))["status"] == "none_found"  # 0.2 off, body half width 0.125
+    assert find(board(tmp_path / "o", body, seg(144, 80.1, 144, 85, net=3)))["status"] == "none_found"
+    assert find(board(tmp_path / "l", body, seg(144, 80.1, 144, 85, layer="B.Cu")))["status"] == "none_found"
+    # neither end is on the other piece's body: the stub's end (148.05, 80) is beyond the body's end (fraction above 1), the
+    # body's end (148, 80) is at fraction 0 of the stub
+    assert find(board(tmp_path / "e", body, seg(148.05, 80, 148.05, 85)))["status"] == "none_found"
 
 
 def test_a_t_end_inside_a_pad_names_the_pad(tmp_path: Path) -> None:
@@ -95,6 +179,18 @@ def test_a_t_end_at_a_pad_whose_outline_is_not_proven_makes_it_incomplete(tmp_pa
     report = find(pcb)
     assert report["summary"]["coverage_complete"] is False and "R1.1" in " ".join(report["incomplete_reasons"]), report
     assert report["status"] == "findings" and kinds(report) == ["t_end"], report
+
+
+def test_a_short_piece_at_a_node_of_three_or_more_ends_is_listed(tmp_path: Path) -> None:
+    node = (145, 80)
+    report = find(board(tmp_path, seg(140, 80, *node), seg(*node, 145, 85), seg(*node, 145.2, 80.2)))
+    assert kinds(report) == ["short_at_node"], report
+    [f] = report["findings"]
+    assert f["node"] == [145.0, 80.0] and f["node_ends"] == 3 and f["length_mm"] == pytest.approx(0.2828, abs=1e-4)
+    assert report["summary"]["short_at_node"] == 1 and "\tshort_at_node\t" in f["line"]
+    # two ends only is not a node
+    assert find(board(tmp_path / "t", seg(140, 80, *node), seg(*node, 145.2, 80.2)))["status"] == "none_found"
+    assert report["parameters"]["short_at_node_mm"] == 0.6
 
 
 def test_the_short_piece_limit_is_strict(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

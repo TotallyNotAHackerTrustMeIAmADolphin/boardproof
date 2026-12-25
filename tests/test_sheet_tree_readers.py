@@ -16,7 +16,7 @@ import pytest
 from mcp.server.mcpserver import MCPServer
 
 from boardproof import sheet_tree
-from tests._sheet_tree_fixture import build_stray_project, oracle_netlist
+from tests._sheet_tree_fixture import build_stray_project, oracle_netlist, strayify
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 
@@ -40,6 +40,10 @@ def _hashes(paths) -> dict[Path, str]:
     return {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
 
 
+def _backups(directory: Path) -> list[str]:
+    return sorted(p.name for p in directory.rglob("*") if "_backup_" in p.name and p.name != "ampli_ht_backup_20261019_120000.kicad_sch")
+
+
 @pytest.fixture(params=[False, True], ids=["Sheetfile", "legacy-Sheet-file"])
 def project(request, kicad_demo, tmp_path, monkeypatch):
     """The stray project, with the working directory set to the one holding a stray copy."""
@@ -54,6 +58,20 @@ def oracle(project, tmp_path):
 
 
 # --- the walk itself ------------------------------------------------------------------------
+
+
+def test_walk_reaches_the_live_sheets_only_and_lists_every_stray(project) -> None:
+    tree = sheet_tree.walk(project.root)
+
+    assert [tree.rel(f) for f in tree.files] == ["complex_hierarchy.kicad_sch", "ampli_ht.kicad_sch"]
+    assert tree.problems == ()
+    assert list(tree.unreferenced) == project.unreferenced
+    assert set(project.unreferenced) == {
+        ".history/ampli_ht.kicad_sch",
+        ".history/complex_hierarchy.kicad_sch",
+        "ampli_ht_backup_20261019_120000.kicad_sch",
+        "orphan.kicad_sch",
+    }
 
 
 def test_walk_never_parses_an_unreferenced_sheet(project, monkeypatch) -> None:
@@ -72,6 +90,14 @@ def test_walk_never_parses_an_unreferenced_sheet(project, monkeypatch) -> None:
     assert not {p.resolve() for p in project.strays} & set(parsed)
 
 
+def test_legacy_sheet_file_key_is_followed_and_marked(project) -> None:
+    tree = sheet_tree.walk(project.root)
+    legacy = [tree.rel(f) for f in tree.legacy_files]
+    uses_legacy = "Sheet file" in project.root.read_text(encoding="utf-8")
+
+    assert legacy == (["ampli_ht.kicad_sch"] if uses_legacy else [])
+
+
 def test_placed_references_match_the_oracle(project, oracle) -> None:
     refs = {ref for ref, _ in sheet_tree.placed_references(sheet_tree.walk(project.root)) if not ref.startswith("#")}
 
@@ -84,6 +110,29 @@ def test_a_missing_sub_sheet_is_a_problem_never_a_silent_drop(project) -> None:
     tree = sheet_tree.walk(project.root)
 
     assert tree.problems == ("sheet file missing: ampli_ht.kicad_sch",)
+
+
+def test_a_sub_sheet_in_a_subdirectory_resolves_against_its_parent_sheet(tmp_path, kicad_demo) -> None:
+    """KiCad resolves a sheet file relative to the sheet that holds it; a same-named copy
+    beside the root (or in the working directory) must never stand in for it."""
+    from kicad_tools.sexp import Document
+
+    proj = build_stray_project(kicad_demo, tmp_path)
+    sub_dir = proj.dir / "sub"
+    sub_dir.mkdir()
+    (proj.dir / "ampli_ht.kicad_sch").rename(sub_dir / "ampli_ht.kicad_sch")
+    strayify(sub_dir / "ampli_ht.kicad_sch", proj.dir / "ampli_ht.kicad_sch", mode="9")
+    doc = Document.load(proj.root)
+    for sheet in doc.root.find_children("sheet"):
+        for prop in sheet.find_children("property"):
+            if prop.get_string(0) == "Sheetfile":
+                prop.set_value(1, "sub/ampli_ht.kicad_sch")
+    doc.save(proj.root)
+
+    tree = sheet_tree.walk(proj.root)
+
+    assert [tree.rel(f) for f in tree.files] == ["complex_hierarchy.kicad_sch", "sub/ampli_ht.kicad_sch"]
+    assert "ampli_ht.kicad_sch" in tree.unreferenced
 
 
 # --- the readers ----------------------------------------------------------------------------
@@ -122,6 +171,26 @@ def test_schematic_import_duplicate_scan_reads_every_live_sheet(project, oracle)
     assert refs == oracle.refs
 
 
+def test_the_gates_annotation_walk_reads_no_stray(project) -> None:
+    """The stray .history copies hold ``R?`` references: reading one would be a problem."""
+    from boardproof import verify_board
+
+    assert verify_board._annotation_problems(project.root) == []
+
+
+def test_check_connectivity_is_the_same_for_both_sheet_file_spellings(kicad_demo, tmp_path) -> None:
+    from boardproof.toolsets import schematic
+
+    check = _tools(schematic)["check_connectivity"]
+    plain = build_stray_project(kicad_demo, tmp_path / "a")
+    legacy = build_stray_project(kicad_demo, tmp_path / "b", legacy=True)
+
+    def pins(result):
+        return sorted((r["reference"], r["pin_number"], r["sheet"]) for r in result["unconnected_pins"])
+
+    assert pins(check(str(plain.root))) == pins(check(str(legacy.root)))
+
+
 def _uses_legacy_keys(project) -> bool:
     return "Sheet file" in project.root.read_text(encoding="utf-8")
 
@@ -132,6 +201,21 @@ def _assert_refused_for_legacy_keys(project, result, before) -> None:
     assert result["status"] == "incomplete", result
     assert "Sheet file" in result["reason"] and "ampli_ht.kicad_sch" in result["reason"]
     assert _hashes([*project.strays, project.root, project.dir / "ampli_ht.kicad_sch"]) == before
+    assert result["unreferenced_sheets"] == project.unreferenced
+
+
+def test_fix_annotation_reports_every_live_reference(project, oracle) -> None:
+    from boardproof.toolsets import schematic
+
+    before = _hashes([*project.strays, project.root, project.dir / "ampli_ht.kicad_sch"])
+    result = _tools(schematic)["fix_annotation"](str(project.root))
+
+    if _uses_legacy_keys(project):
+        return _assert_refused_for_legacy_keys(project, result, before)
+    assert result["status"] == "ok", result
+    for key in ("references_before", "references_after"):
+        assert {r for r in result[key] if not r.startswith("#")} == oracle.refs, key
+    assert _hashes(project.strays) == {p: before[p] for p in project.strays}
     assert result["unreferenced_sheets"] == project.unreferenced
 
 
@@ -160,6 +244,27 @@ def test_assign_footprints_verifies_against_the_oracle(project, tmp_path) -> Non
     assert result["unreferenced_sheets"] == project.unreferenced
 
 
+def test_schematic_tools_leave_no_backup_in_the_project(project) -> None:
+    from boardproof.toolsets import schematic
+
+    tools = _tools(schematic)
+    both = {"C201": "Capacitor_SMD:C_0805_2012Metric", "C301": "Capacitor_SMD:C_0805_2012Metric"}
+    tools["assign_footprints"](str(project.root), both)
+    tools["fix_annotation"](str(project.root))
+
+    assert _backups(project.dir) == []
+
+
+def test_project_open_lists_the_live_references(project, oracle) -> None:
+    from boardproof.toolsets import project as project_toolset
+
+    opened = project_toolset._project_open(str(project.dir))
+
+    assert set(opened["references"]) == oracle.refs
+    assert opened["sheets"] == ["complex_hierarchy.kicad_sch", "ampli_ht.kicad_sch"]
+    assert opened["unreferenced_sheets"] == project.unreferenced
+
+
 def test_erc_is_unaffected_by_the_strays(project, kicad_demo, tmp_path) -> None:
     from boardproof.toolsets import verification
     from tests._sheet_tree_fixture import use_legacy_sheet_keys
@@ -184,6 +289,55 @@ def test_file_schematic_state_names_the_sheet_file_for_both_spellings(project) -
 
     rows = state["sheets"]["items"] if isinstance(state["sheets"], dict) else state["sheets"]
     assert [r["filename"] for r in rows] == ["ampli_ht.kicad_sch", "ampli_ht.kicad_sch"]
+
+
+# --- fail closed ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("tool", ["check_connectivity", "fix_annotation", "assign_footprints"])
+def test_schematic_tools_refuse_a_tree_with_a_missing_sheet(project, tool) -> None:
+    """kicad_tools' walk skips a missing sub-sheet without a word; the tools say so instead."""
+    from boardproof.toolsets import schematic
+
+    (project.dir / "ampli_ht.kicad_sch").unlink()
+    before = _hashes([project.root, *project.strays])
+    args = (str(project.root), {"C101": "Capacitor_SMD:C_0805_2012Metric"}) if tool == "assign_footprints" else (str(project.root),)
+
+    result = _tools(schematic)[tool](*args)
+
+    assert result["status"] == "incomplete", result
+    assert "sheet file missing: ampli_ht.kicad_sch" in result["reason"]
+    assert _hashes([project.root, *project.strays]) == before
+
+
+def test_check_connectivity_refuses_when_kicad_tools_reads_a_stray(project, monkeypatch) -> None:
+    from kicad_tools.cli import sch_set_footprint
+
+    from boardproof.toolsets import schematic
+
+    stray = project.dir / "orphan.kicad_sch"
+    real = sch_set_footprint._collect_schematic_files
+    monkeypatch.setattr(sch_set_footprint, "_collect_schematic_files", lambda root: [*real(root), stray])
+
+    result = _tools(schematic)["check_connectivity"](str(project.root))
+
+    assert result["status"] == "incomplete", result
+    assert "orphan.kicad_sch" in result["reason"]
+
+
+def test_backups_go_outside_the_project_and_hold_every_sheet(kicad_demo, tmp_path) -> None:
+    from boardproof.toolsets import schematic
+
+    proj = build_stray_project(kicad_demo, tmp_path)
+    before = _hashes([proj.root, proj.dir / "ampli_ht.kicad_sch"])
+    both = {"C201": "Capacitor_SMD:C_0805_2012Metric", "C301": "Capacitor_SMD:C_0805_2012Metric"}
+    result = _tools(schematic)["assign_footprints"](str(proj.root), both)
+
+    backup = Path(result["backup_dir"])
+    assert proj.dir.resolve() not in backup.resolve().parents
+    copies = {backup / "complex_hierarchy.kicad_sch": proj.root, backup / "ampli_ht.kicad_sch": proj.dir / "ampli_ht.kicad_sch"}
+    assert {orig: hashlib.sha256(copy.read_bytes()).hexdigest() for copy, orig in copies.items()} == before
+    assert _backups(proj.dir) == []
 
 
 # --- the walk's own edge cases, on sheets built through kicad_tools' S-expression API -------
@@ -295,8 +449,71 @@ def test_bom_refuses_a_netlist_that_disagrees_with_the_sheets(plain, tmp_path, m
     assert any(needle in e for e in result["errors"]), result["errors"]
 
 
-@pytest.mark.parametrize("tool", ["fix_annotation"])
-@pytest.mark.parametrize("where", ["."])
+def test_a_multi_unit_part_is_not_a_duplicate(kicad_demo) -> None:
+    """sonde xilinx: U1 and U2 have four units each, each unit with its own rescued lib id."""
+    project = kicad_demo("sonde xilinx")
+    root = project / "sonde xilinx.kicad_sch"
+    tree = sheet_tree.walk(root)
+    refs = [c["ref"] for c in sheet_tree.netlist_components(root)]
+
+    assert sheet_tree.netlist_disagreement(tree, refs) == []
+
+
+def test_assign_footprints_reports_a_reference_it_could_not_assign(plain) -> None:
+    from boardproof.toolsets import schematic
+
+    result = _tools(schematic)["assign_footprints"](
+        str(plain.root), {"C101": "Capacitor_SMD:C_0805_2012Metric", "C999": "Capacitor_SMD:C_0805_2012Metric"}
+    )
+
+    assert result["status"] == "partial", result
+    assert result["assigned"] == {"C101": "Capacitor_SMD:C_0805_2012Metric"}
+    assert result["not_assigned"] == ["C999"]
+
+
+def test_assign_footprints_keeps_backup_dir_when_the_read_back_fails(plain, monkeypatch) -> None:
+    from boardproof.toolsets import schematic
+
+    before = plain.root.read_bytes()
+    calls = []
+    real = sheet_tree.netlist_components
+
+    def broken_after_the_write(root):
+        # the first call is build ticket 25's netlist before the write (fix round 2)
+        calls.append(1)
+        if len(calls) > 1:
+            raise RuntimeError("netlist export failed")
+        return real(root)
+
+    monkeypatch.setattr(sheet_tree, "netlist_components", broken_after_the_write)
+    result = _tools(schematic)["assign_footprints"](str(plain.root), {"C101": "Capacitor_SMD:C_0805_2012Metric"})
+
+    assert result["status"] == "incomplete", result
+    assert (Path(result["backup_dir"]) / plain.root.name).read_bytes() == before
+    assert plain.root.read_bytes() != before  # the write happened: the backup is the way back
+
+
+def test_fix_annotation_keeps_backup_dir_when_the_read_back_fails(plain, monkeypatch) -> None:
+    from boardproof.toolsets import schematic
+
+    calls = []
+    real = sheet_tree.placed_references
+
+    def second_call_fails(*args, **kwargs):
+        calls.append(1)
+        if len(calls) > 1:
+            raise RuntimeError("read-back failed")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(sheet_tree, "placed_references", second_call_fails)
+    result = _tools(schematic)["fix_annotation"](str(plain.root))
+
+    assert result["status"] == "incomplete", result
+    assert (Path(result["backup_dir"]) / "ampli_ht.kicad_sch").is_file()
+
+
+@pytest.mark.parametrize("tool", ["fix_annotation", "assign_footprints"])
+@pytest.mark.parametrize("where", ["bk", "."])
 def test_a_backup_root_inside_the_project_is_refused_and_nothing_is_written(plain, monkeypatch, tool, where) -> None:
     """Backups inside the project would be the very stray copies this ticket is about."""
     from boardproof.toolsets import schematic
@@ -315,6 +532,15 @@ def test_a_backup_root_inside_the_project_is_refused_and_nothing_is_written(plai
     assert where == "." or not backup_root.exists()
 
 
+def test_backups_go_to_the_configured_durable_directory(plain, tmp_path, monkeypatch) -> None:
+    from boardproof.toolsets import schematic
+
+    monkeypatch.setenv("BOARDPROOF_BACKUP_DIR", str(tmp_path / "backups"))
+    result = _tools(schematic)["fix_annotation"](str(plain.root))
+
+    assert Path(result["backup_dir"]).parent == tmp_path / "backups"
+
+
 def test_backup_root_defaults_to_a_per_user_data_directory(tmp_path, monkeypatch) -> None:
     import os
 
@@ -326,6 +552,44 @@ def test_backup_root_defaults_to_a_per_user_data_directory(tmp_path, monkeypatch
     expected = (tmp_path / "local") if os.name == "nt" else (tmp_path / "xdg")
 
     assert schematic.backup_root() == expected / "boardproof" / "schematic-backups"
+
+
+def test_this_projects_instance_entry_wins_over_another_projects(plain, tmp_path) -> None:
+    """A copied project keeps its uuids, so another project's entry can carry the same path;
+    kicad-cli uses this project's (checked: C101, not C555)."""
+    from tests._sheet_tree_fixture import add_instance_entry
+
+    root_path = "/" + sheet_tree._uuid(sheet_tree._parse(plain.root))
+    add_instance_entry(plain.root, "C101", project="other_project", path=root_path, new_ref="C555", first=True)
+    oracle = oracle_netlist(plain.root, tmp_path / "oracle")
+
+    refs = {r for r, _ in sheet_tree.placed_references(sheet_tree.walk(plain.root)) if not r.startswith("#")}
+
+    assert "C555" not in oracle.refs and refs == oracle.refs
+
+
+def test_kicad6_symbol_instances_name_the_parts_of_a_reused_sheet(plain, tmp_path) -> None:
+    """KiCad 6 kept instance data in the root's (symbol_instances ...) table; ampli_ht is used
+    twice, so each use's references come only from that table (the properties say X1)."""
+    from tests._sheet_tree_fixture import use_kicad6_instance_data
+
+    use_kicad6_instance_data(plain.root, plain.dir / "ampli_ht.kicad_sch")
+    oracle = oracle_netlist(plain.root, tmp_path / "oracle")
+
+    refs = {r for r, _ in sheet_tree.placed_references(sheet_tree.walk(plain.root)) if not r.startswith("#")}
+
+    assert "X1" not in oracle.refs and len(oracle.refs) == 68
+    assert refs == oracle.refs
+
+
+def test_project_open_is_incomplete_when_a_sheet_is_missing(plain) -> None:
+    from boardproof.toolsets import project as project_toolset
+
+    (plain.dir / "ampli_ht.kicad_sch").unlink()
+    opened = project_toolset._project_open(str(plain.dir))
+
+    assert opened["status"] == "incomplete"
+    assert opened["sheet_problems"] == ["sheet file missing: ampli_ht.kicad_sch"]
 
 
 # --- a rule broken once becomes a test ---------------------------------------------------------

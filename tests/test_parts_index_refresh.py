@@ -658,6 +658,26 @@ def test_the_default_directory_is_the_platform_data_dir(monkeypatch, tmp_path):
 
 # ---------------------------------------------------------------- live (explicit only)
 
+@pytest.mark.network
+def test_the_live_site_answers_head_for_every_segment():
+    """HEAD only: never downloads the data. Run with `pytest -m network` and BOARDPROOF_NETWORK_TEST=1."""
+    if os.environ.get("BOARDPROOF_NETWORK_TEST") != "1":
+        pytest.skip("set BOARDPROOF_NETWORK_TEST=1 to contact the live site")
+    segments = pr.probe_segments(pr.build_opener())
+    assert segments[-1]["url"].endswith("cache.zip")
+    assert all(s["size_bytes"] and s["size_bytes"] > 0 for s in segments)
+
+
+@pytest.mark.network
+def test_the_live_archive_passes_the_preflight(target):
+    """HEAD and range requests of a few MB; red as soon as the published file changes its layout again (issue 633)."""
+    if os.environ.get("BOARDPROOF_NETWORK_TEST") != "1":
+        pytest.skip("set BOARDPROOF_NETWORK_TEST=1 to contact the live site")
+    plan = pr.run(str(target), dry_run=True)
+    assert plan["archive"]["layout"] == pi.V2_FORMAT and plan["archive"]["unpacked_bytes"] > 4_000_000_000, plan
+    assert plan["ok"] is True or plan["reason"] == "disk_space"
+
+
 def test_threading_lock_is_a_real_lock():
     assert isinstance(pr._LOCK, type(threading.Lock()))
 

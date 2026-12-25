@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import kicad_cli, sheet_editing, sheet_overlaps, write_layer
+from boardproof import kicad_cli, output_detail, sheet_editing, sheet_overlaps, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 
@@ -35,6 +35,14 @@ def tools() -> dict:
 
 def _project(tmp_path: Path) -> Path:
     return Path(project_toolset._project_create(str(tmp_path / "proj"), "demo")["schematic_path"])
+
+
+def _wires_sheet(tmp_path: Path, tools: dict, n: int) -> Path:
+    """``n`` separate horizontal wires, joined to nothing."""
+    sch = _project(tmp_path)
+    specs = [{"p1": [25.4, 25.4 + 2.54 * i], "p2": [50.8, 25.4 + 2.54 * i], "route": "direct", "snap": False} for i in range(n)]
+    assert tools["add_wires"](str(sch), specs)["status"] == "ok"
+    return sch
 
 
 def _parts_sheet(tmp_path: Path, tools: dict, n: int) -> Path:
@@ -75,6 +83,21 @@ def video_full(tools, video) -> dict:
     return tools["find_overlaps"](video, detail=True)
 
 
+def test_find_overlaps_lists_a_rare_kind_that_the_first_50_findings_lack(tools, tmp_path, monkeypatch) -> None:
+    """On the video demo the first 50 hold every kind, so only this test proves that the tool shares the places out."""
+    def finding(kind: str, i: int) -> dict:
+        return {"kind": kind, "sheet": "demo.kicad_sch", "at": [i, 0], "items": [{"uuid": f"u{i}"}]}
+
+    sch = _project(tmp_path)
+    found = [finding("text_text", i) for i in range(output_detail.FINDINGS_LIMIT + 10)] + [finding("label_on_pin", 0)]
+    monkeypatch.setattr(sheet_overlaps, "_findings", lambda *_a: (found, []))
+    full = tools["find_overlaps"](str(sch), detail=True)["findings"]
+    assert "label_on_pin" not in {f["kind"] for f in full[:output_detail.FINDINGS_LIMIT]}   # a plain cut would hide it
+    out = tools["find_overlaps"](str(sch))
+    assert out["counts"]["label_on_pin"] == out["listed_by_kind"]["label_on_pin"] == 1 and len(out["findings"]) == output_detail.FINDINGS_LIMIT
+    assert out["findings"][-1]["kind"] == "label_on_pin"
+
+
 def test_find_overlaps_never_cuts_what_was_not_read(tools, tmp_path, monkeypatch) -> None:
     sch = _project(tmp_path)
     gaps = [{"reason": f"gap {i}"} for i in range(120)]
@@ -83,6 +106,27 @@ def test_find_overlaps_never_cuts_what_was_not_read(tools, tmp_path, monkeypatch
 
 
 # --------------------------------------------------------------------------- delete_wires
+
+
+def test_delete_wires_lists_20_and_deletes_all(tmp_path, tools) -> None:
+    sch = _wires_sheet(tmp_path, tools, 21)
+    full = tools["delete_wires"](str(sch), EVERYTHING, dry_run=True, detail=True)
+    dry = tools["delete_wires"](str(sch), EVERYTHING, dry_run=True)
+    assert len(full["would_delete"]) == full["count"] == 21 and not [k for k in full if k.endswith("_truncated") or k == "detail_note"]
+    assert dry["would_delete"] == full["would_delete"][:20] and dry["would_delete_count"] == dry["count"] == 21
+    assert dry["would_delete_truncated"] is True and "detail=true" in dry["detail_note"] and "would_delete" in dry["detail_note"]
+    assert "dry_run" not in dry["detail_note"] and len(_wires(sch)) == 21
+    real = tools["delete_wires"](str(sch), EVERYTHING)
+    assert real["written"] is True and real["deleted"] == dry["would_delete"] and real["deleted_count"] == real["count"] == 21
+    assert real["deleted_truncated"] is True and _wires(sch) == []
+    # the list of a written call cannot be asked for again: the note says what to do instead
+    assert "dry_run" in real["detail_note"] and "cannot be listed afterwards" in real["detail_note"]
+
+
+def test_delete_wires_of_20_is_not_called_cut(tmp_path, tools) -> None:
+    out = tools["delete_wires"](str(_wires_sheet(tmp_path, tools, 20)), EVERYTHING, dry_run=True)
+    assert len(out["would_delete"]) == 20 == out["would_delete_count"]
+    assert "would_delete_truncated" not in out and "detail_note" not in out
 
 
 @pytest.fixture

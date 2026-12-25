@@ -17,6 +17,9 @@ from boardproof import kicad_cli, sheet_authoring, sheet_editing, sheet_grid, wr
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests._fixture_copy import copy_fixture
+from tests._refusal_table import RefusalTable
+
+GRID = 1.27
 
 
 @pytest.fixture(autouse=True)
@@ -65,6 +68,15 @@ def _kids(sch: Path, tag: str):
     return [c for c in _root(sch).children if not c.is_atom and c.name == tag]
 
 
+def _symbol(sch: Path, ref: str):
+    return next(s for s in _kids(sch, "symbol") if sheet_editing._ref(s) == ref)
+
+
+def _nets(sch: Path) -> dict:
+    tree = sheet_authoring._require_tree(sheet_authoring.find_root(sch, None))
+    return sheet_editing.read_nets(tree, sch, None)
+
+
 def _bytes(sch: Path) -> dict:
     return {p.name: p.read_bytes() for p in sch.parent.iterdir() if p.is_file()}
 
@@ -73,7 +85,61 @@ def _snap(sch: Path, **kw) -> dict:
     return _tools()["snap_to_grid"](str(sch), **kw)
 
 
+def _on_grid(v: float) -> bool:
+    return abs(v - round(v / GRID) * GRID) <= 1e-3
+
+
+def _off_grid_points(sch: Path) -> list:
+    """Every connection point of the sheet that is off the grid, read from the raw nodes."""
+    root, out = _root(sch), []
+    for sym in _kids(sch, "symbol"):
+        out += [(sheet_editing._ref(sym), p["number"], p["x"], p["y"]) for p in sheet_editing.pin_positions(root, sym)
+                if not (_on_grid(p["x"]) and _on_grid(p["y"]))]
+    for wire in _kids(sch, "wire"):
+        out += [("wire", x, y) for x, y in sheet_editing._wire_ends(wire) if not (_on_grid(x) and _on_grid(y))]
+    for tag in ("label", "junction", "no_connect"):
+        out += [(tag, *sheet_editing._at(n)[:2]) for n in _kids(sch, tag) if not (_on_grid(sheet_editing._at(n)[0]) and _on_grid(sheet_editing._at(n)[1]))]
+    return out
+
+
 # --------------------------------------------------------------------------- detect and move
+
+
+def test_dry_run_lists_what_would_move_and_writes_nothing(sheet):
+    before = _bytes(sheet)
+    out = _snap(sheet, dry_run=True)
+    assert out["ok"] is True and out["written"] is False and _bytes(sheet) == before
+    moved = {(e["kind"], e.get("reference") or e.get("text")): e for e in out["would_move"]}
+    assert moved[("symbol", "R1")]["to"] == [50.8, 50.8] and moved[("symbol", "R1")]["shift"] == pytest.approx([-0.1, 0.05])
+    assert out["found_off_grid"] == {"symbol": 1, "wire": 1, "label": 2, "junction": 1, "no_connect": 1}
+    assert out["already_on_grid"]["symbol"] == 2 and out["grid"] == GRID and out["unsnappable"] == []
+
+
+def test_the_snap_puts_every_point_on_the_grid_and_keeps_every_net(sheet):
+    before_nets = _nets(sheet)
+    out = _snap(sheet)
+    assert out["ok"] is True and out["written"] is True, out
+    assert _off_grid_points(sheet) == []
+    r1 = _symbol(sheet, "R1")
+    assert sheet_editing._at(r1)[:2] == (50.8, 50.8)
+    assert _nets(sheet) == before_nets
+    assert out["connectivity"]["changed"] is False
+    # the wire end on the pin followed the pin, and the label on the far end followed the wire end (one place, one target)
+    wire = _kids(sheet, "wire")[0]
+    assert sorted(sheet_editing._wire_ends(wire)) == [(50.8, 40.64), (50.8, 46.99)]
+    label = next(n for n in _kids(sheet, "label") if n.get_string(0) == "N1")
+    assert sheet_editing._at(label)[:2] == (50.8, 40.64)
+    marker = _kids(sheet, "no_connect")[0]
+    assert sheet_editing._at(marker)[:2] == (50.8, 54.61)
+    assert sheet_editing._at(_kids(sheet, "junction")[0])[:2] == (76.2, 50.8)
+
+
+def test_the_property_texts_move_with_their_symbol(template, sheet):
+    before = {p.get_string(0): sheet_editing._at(p)[:2] for p in sheet_editing._kids(_symbol(template, "R1"), "property")}
+    _snap(sheet)
+    after = {p.get_string(0): sheet_editing._at(p)[:2] for p in sheet_editing._kids(_symbol(sheet, "R1"), "property")}
+    for name, (x, y) in before.items():
+        assert after[name] == pytest.approx((x - 0.1, y + 0.05), abs=1e-3), name
 
 
 def test_kicad_cli_reports_the_off_grid_points_before_and_not_after(sheet):
@@ -91,6 +157,21 @@ def test_kicad_cli_reports_the_off_grid_points_before_and_not_after(sheet):
     assert "endpoint_off_grid" not in census(sheet)
 
 
+def test_a_sheet_with_nothing_off_the_grid_is_not_written(sheet):
+    assert _snap(sheet)["ok"] is True
+    before = _bytes(sheet)
+    out = _snap(sheet)
+    assert out["ok"] is True and out["count"] == 0 and out["written"] is False and _bytes(sheet) == before
+
+
+def test_kinds_narrow_what_is_examined_and_moved(sheet):
+    out = _snap(sheet, kinds=["junction"])
+    assert out["ok"] is True and {e["kind"] for e in out["moved"]} == {"junction"} and out["kinds"] == ["junction"]
+    assert sheet_editing._at(next(n for n in _kids(sheet, "label") if n.get_string(0) == "FL"))[:2] == (86.4, 20.3)
+    assert sheet_editing._at(_symbol(sheet, "R1"))[:2] == (50.9, 50.75)
+    assert sheet_editing._at(_kids(sheet, "junction")[0])[:2] == (76.2, 50.8)
+
+
 # --------------------------------------------------------------------------- refusals
 
 
@@ -101,6 +182,38 @@ def test_a_snap_that_would_move_a_wire_end_off_its_pin_is_refused(sheet):
     assert out["ok"] is False and out["code"] == "connectivity_changed", out
     assert out["connectivity"]["changed"] is True and _bytes(sheet) == before
     assert "allow_connectivity_change" not in _tools()["snap_to_grid"].__code__.co_varnames
+
+
+def test_a_symbol_whose_pins_cannot_all_reach_the_grid_stays_and_what_sits_on_it_stays(sheet):
+    """On a 5.08 mm grid the 7.62 mm pin pitch of a resistor cannot land on it: R1 stays, its wire end stays on its pin."""
+    out = _snap(sheet, grid=5.08, dry_run=True)
+    assert out["ok"] is True, out
+    kinds = {(u["kind"], u.get("reference")) for u in out["unsnappable"]}
+    assert ("symbol", "R1") in kinds
+    assert not [e for e in out["would_move"] if e.get("reference") == "R1"]
+    wire = next(e for e in out["would_move"] if e["kind"] == "wire")
+    assert [50.9, 46.94] in wire["now"]  # the end on the pin that stays is where it was
+    assert any(u["kind"] == "wire" for u in out["unsnappable"])
+
+
+def test_a_wire_the_snap_would_shrink_to_a_point_is_refused(sheet):
+    assert _tools()["add_wires"](str(sheet), [{"p1": [30.5, 20.3], "p2": [30.4, 20.3], "route": "direct", "snap": False}])["status"] == "ok"
+    before = _bytes(sheet)
+    out = _snap(sheet)
+    assert out["ok"] is False and out["code"] == "degenerate_wire" and _bytes(sheet) == before
+
+
+_BAD_ARGS = [{"kinds": []}, {"kinds": ["nope"]}, {"kinds": ["wire", "wire"]}, {"kinds": "wire"},
+             {"grid": 0}, {"grid": -1.27}, {"grid": True}, {"grid": "1.27"}, {"grid": float("nan")}, {"grid": float("inf")}, {"grid": 1e9}]
+
+
+def test_bad_arguments_are_refused_and_write_nothing(sheet):
+    """One project for the whole table: no case writes anything (issue 618)."""
+    with RefusalTable(sheet.parent) as table:
+        for args in _BAD_ARGS:
+            with table.case(args):
+                out = _snap(sheet, **args)
+                assert out["ok"] is False and out["code"] == "invalid_spec", (args, out)
 
 
 def test_a_missing_sheet_is_refused(tmp_path):
@@ -158,7 +271,71 @@ def test_the_staged_check_fires_when_the_call_touches_more_than_it_moved(sheet, 
     assert _bytes(sheet) == before
 
 
+# --------------------------------------------------------------------------- geometry the netlist cannot see (review of issue 95)
+
+
+def test_a_snap_that_lays_a_wire_over_two_pins_is_refused(sheet):
+    """A wire 0.06 mm beside R1 snaps onto its pins 1 and 2: the netlist shows no change (a wire over a pin joins nothing), the geometry check does."""
+    assert _tools()["add_wires"](str(sheet), [{"p1": [50.74, 40.64], "p2": [50.74, 60.96], "route": "direct", "snap": False}])["status"] == "ok"
+    before = _bytes(sheet)
+    out = _snap(sheet)
+    assert out["ok"] is False and out["code"] == "snap_creates_connection", out
+    assert len(out["crossings"]) == 2 and _bytes(sheet) == before
+
+
+def test_a_snap_that_puts_a_wire_end_exactly_on_a_lone_pin_is_refused(sheet):
+    assert _tools()["add_wires"](str(sheet), [{"p1": [101.65, 46.99], "p2": [101.65, 40.64], "route": "direct", "snap": False}])["status"] == "ok"
+    before = _bytes(sheet)
+    out = _snap(sheet)
+    assert out["ok"] is False and out["code"] == "snap_creates_connection" and out["touching"], out
+    assert _bytes(sheet) == before
+
+
+def test_a_vertical_wire_that_becomes_slanted_is_listed(sheet):
+    out = _snap(sheet, grid=5.08, dry_run=True)
+    wire = next(e for e in out["would_move"] if e["kind"] == "wire")
+    assert out["slanted"] == [wire["uuid"]]
+    assert _snap(sheet, dry_run=True)["slanted"] == []
+
+
 # --------------------------------------------------------------------------- the tool text's other claims
+
+
+def _add(sheet: Path, specs: list[dict]) -> None:
+    assert _tools()["add_symbols"](str(sheet), specs)["status"] == "ok"
+
+
+def test_a_hidden_pin_counts(sheet):
+    """Hide R1's pin 2 in the embedded library symbol (low level, tests only): on a 5.08 grid the symbol still cannot be moved,
+    which it could if only the visible pin 1 counted."""
+    root = _root(sheet)
+    lib = next(e for t in root.children if not t.is_atom and t.name == "lib_symbols" for e in t.children
+               if not e.is_atom and e.name == "symbol" and e.get_string(0) == "Device:R")
+    pin2 = next(p for sub in lib.children if not sub.is_atom and sub.name == "symbol" for p in sub.children
+                if not p.is_atom and p.name == "pin" and p.find_children("number")[0].get_string(0) == "2")
+    pin2.children.append(write_layer.SExp.list("hide", write_layer.symbol("yes")))
+    write_layer.save(root, sheet)
+    assert sheet_editing._pin_hidden(pin2)
+    out = _snap(sheet, grid=5.08, dry_run=True)
+    assert ("symbol", "R1") in {(u["kind"], u.get("reference")) for u in out["unsnappable"]}, out
+
+
+def test_a_non_default_grid_moves_to_that_grid(sheet):
+    before_nets = _nets(sheet)
+    out = _snap(sheet, grid=2.54)
+    assert out["ok"] is True and out["grid"] == 2.54, out
+    root = _root(sheet)
+    for sym in _kids(sheet, "symbol"):
+        for p in sheet_editing.pin_positions(root, sym):
+            assert abs(p["x"] / 2.54 - round(p["x"] / 2.54)) * 2.54 <= 1e-3 and abs(p["y"] / 2.54 - round(p["y"] / 2.54)) * 2.54 <= 1e-3, p
+    assert _nets(sheet) == before_nets
+
+
+def test_a_wire_that_already_ran_over_a_pin_and_moves_with_it_is_not_a_new_crossing(sheet):
+    assert _tools()["add_wires"](str(sheet), [{"p1": [45.72, 46.94], "p2": [55.88, 46.94], "route": "direct", "snap": False}])["status"] == "ok"
+    out = _snap(sheet)
+    assert out["ok"] is True and out["written"] is True, out
+    assert _off_grid_points(sheet) == []
 
 
 def test_a_wire_over_pin_a_before_and_over_pin_b_after_is_refused(sheet, monkeypatch):

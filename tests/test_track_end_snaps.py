@@ -40,6 +40,16 @@ def _ends(pcb: Path) -> dict[str, tuple]:
             if not n.is_atom and n.name == "segment"}
 
 
+def _uid(pcb: Path, index: int) -> str:
+    return sorted(_ends(pcb))[index]
+
+
+def _snap(pcb: Path, tmp_path: Path, **kw) -> tuple[dict, dict]:
+    proposal = ts.propose_track_end_snaps(pcb, output_dir=tmp_path / "out", **kw)
+    assert proposal["status"] == "proposed", proposal
+    return proposal, ts.confirm_track_end_snaps(pcb, proposal["revision_token"])
+
+
 def test_a_piece_that_would_reach_zero_length_is_not_snapped_and_nothing_is_written(tmp_path: Path) -> None:
     pcb = board(tmp_path, seg(140, 80, 145, 80), seg(145, 80, 145.004, 80), seg(145.008, 80, 150, 80))
     before = pcb.read_bytes()
@@ -49,11 +59,30 @@ def test_a_piece_that_would_reach_zero_length_is_not_snapped_and_nothing_is_writ
     assert pcb.read_bytes() == before and not (tmp_path / "out").exists()
 
 
+def test_a_snap_that_would_turn_a_short_piece_off_the_45_degree_grid_is_not_snapped(tmp_path: Path) -> None:
+    pcb = board(tmp_path, seg(140, 80, 145, 80), seg(145.006, 80.003, 145.106, 80.003))
+    proposal = ts.propose_track_end_snaps(pcb, output_dir=tmp_path / "out")
+    assert proposal["status"] == "nothing_to_do", proposal
+    assert "45 degree" in proposal["not_snapped"][0]["reason"]
+
+
 def test_an_arc_at_a_moved_end_is_not_snapped(tmp_path: Path) -> None:
     pcb = board(tmp_path, seg(140, 80, 145, 80), seg(145.005, 80, 147, 80), arc((145.005, 80), (146, 79), (147, 80)))
     proposal = ts.propose_track_end_snaps(pcb, output_dir=tmp_path / "out")
     assert proposal["status"] == "nothing_to_do", proposal
     assert "arc" in proposal["not_snapped"][0]["reason"] and proposal["incomplete_reasons"]
+
+
+def test_nothing_to_snap_is_nothing_to_do(tmp_path: Path) -> None:
+    pcb = board(tmp_path, seg(140, 80, 145, 80), seg(145, 80, 150, 80))
+    proposal = ts.propose_track_end_snaps(pcb, output_dir=tmp_path / "out")
+    assert proposal["status"] == "nothing_to_do" and proposal["revision_token"] is None, proposal
+
+
+@pytest.mark.parametrize("kw", [{"max_miss_mm": 0}, {"max_miss_mm": 0.2}, {"min_piece_mm": -1}, {"min_piece_mm": True}])
+def test_bad_parameters_are_refused(tmp_path: Path, kw) -> None:
+    pcb = board(tmp_path, seg(140, 80, 145, 80))
+    assert ts.propose_track_end_snaps(pcb, output_dir=tmp_path / "out", **kw)["status"] == "error"
 
 
 def test_confirm_self_check_fires_on_a_corrupted_write(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -94,6 +123,20 @@ def _fake_drc(extra_after: dict):
     return drc, calls
 
 
+def _error(kind: str) -> dict:
+    return {"severity": "error", "type": kind, "description": kind, "items": [{"uuid": "x", "description": "Track", "pos": {"x": 1, "y": 2}}]}
+
+
+def test_a_new_error_level_drc_finding_refuses_the_proposal(tmp_path: Path) -> None:
+    pcb = board(tmp_path, seg(140, 80, 145, 80), seg(145.005, 80, 147, 80))
+    before = {p: p.read_bytes() for p in pcb.parent.iterdir()}
+    drc, calls = _fake_drc({"violations": [_error("clearance")]})
+    proposal = ts.propose_track_end_snaps(pcb, output_dir=tmp_path / "out", drc=drc)
+    assert {p: p.read_bytes() for p in pcb.parent.iterdir()} == before and not (tmp_path / "out").exists()
+    assert proposal["status"] == "refused" and "clearance" in proposal["reason"], proposal
+    assert calls == [False, False]  # the stored fill, never a refill
+
+
 def test_a_new_unconnected_pair_refuses_the_proposal(tmp_path: Path) -> None:
     pcb = board(tmp_path, seg(140, 80, 145, 80), seg(145.005, 80, 147, 80))
     a, b = sorted(_ends(pcb))
@@ -107,6 +150,23 @@ def test_two_via_centres_near_one_cluster_are_ambiguous_and_not_snapped(tmp_path
     proposal = ts.propose_track_end_snaps(pcb, output_dir=tmp_path / "out")
     assert proposal["status"] == "nothing_to_do", proposal
     assert "via centres" in proposal["not_snapped"][0]["reason"]
+
+
+def test_a_chain_longer_than_max_miss_mm_is_not_snapped(tmp_path: Path) -> None:
+    pcb = board(tmp_path, seg(140, 80, 145, 80), seg(145.008, 80, 145.008, 82), seg(145.016, 80, 150, 80))
+    proposal = ts.propose_track_end_snaps(pcb, output_dir=tmp_path / "out", max_miss_mm=0.01)
+    assert proposal["status"] == "nothing_to_do", proposal
+    assert "farther than max_miss_mm" in proposal["not_snapped"][0]["reason"]
+
+
+def test_a_locked_segment_at_a_moved_point_is_not_snapped(tmp_path: Path) -> None:
+    pcb = board(tmp_path, seg(140, 80, 145, 80), seg(145.005, 80, 147, 80))
+    root = write_layer.load(pcb)
+    short = next(n for n in root.children if not n.is_atom and n.name == "segment" and te.xy(n, "start") == (145.005, 80.0))
+    short.append(parse_string("(locked yes)"))
+    write_layer.save(root, pcb)
+    proposal = ts.propose_track_end_snaps(pcb, output_dir=tmp_path / "out")
+    assert proposal["status"] == "nothing_to_do" and "locked" in proposal["not_snapped"][0]["reason"], proposal
 
 
 def test_confirm_refuses_when_check_changed_copper_finds_a_violation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -140,3 +200,12 @@ def test_a_drc_that_cannot_run_at_confirm_keeps_no_revision(tmp_path: Path) -> N
     assert done["status"] != "snapped" and done.get("ok") is False and "could not run" in str(done), done
     assert not (tmp_path / "out" / pcb.name).exists()
     assert {p: p.read_bytes() for p in pcb.parent.iterdir()} == before
+
+
+def test_a_drc_report_without_a_violation_list_is_refused(tmp_path: Path) -> None:
+    pcb = board(tmp_path, seg(140, 80, 145, 80), seg(145.005, 80, 147, 80))
+    with pytest.raises(ts.checkpoint.NotVerified):
+        ts._measure(pcb, lambda p, refill_zones: {"unconnected_items": []}, set())
+    proposal = ts.propose_track_end_snaps(pcb, output_dir=tmp_path / "out",
+                                          drc=lambda p, refill_zones: {"unconnected_items": []})
+    assert proposal["status"] == "incomplete" and proposal["revision_token"] is None, proposal

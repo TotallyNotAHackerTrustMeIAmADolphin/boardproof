@@ -15,8 +15,7 @@ import pytest
 from boardproof import footprint_silk
 from boardproof.manufacturing_profiles import UnsupportedConfigurationError
 from boardproof.manufacturing_profiles.registry import to_kicad_tools_design_rules
-from boardproof.toolsets import routing, verification
-from boardproof.toolsets import library
+from boardproof.toolsets import library, routing, verification
 
 EC_ID = "2layer_18um_pattern6_drillC"
 FIXTURE = Path(__file__).parent / "fixtures" / "simple_led.kicad_pcb"

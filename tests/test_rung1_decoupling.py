@@ -21,16 +21,13 @@ import importlib.util
 from pathlib import Path
 
 import pytest
-from boardproof import raw_geometry
-from boardproof import write_layer
+
+from boardproof import raw_geometry, write_layer
 
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / "evals" / "rung1" / "build_rung1_layout.py"
-
 STAGES = ROOT / "evals" / "rung1" / "layout_run"
-
 BOARD = STAGES / "07_poured" / "rung1_usbc_attiny1616.kicad_pcb"
-
 OUTLINED = STAGES / "02_outline" / "rung1_usbc_attiny1616.kicad_pcb"
 
 

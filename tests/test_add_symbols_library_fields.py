@@ -19,6 +19,7 @@ from boardproof import kicad_cli, sheet_authoring, sheet_editing, write_layer
 from boardproof.toolsets import library as library_toolset
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
+from tests._refusal_table import RefusalTable
 
 
 @pytest.fixture(autouse=True)
@@ -93,6 +94,72 @@ def _spec(ref="D1", lib="parts:Full", **extra) -> dict:
     return {"lib_id": lib, "x": 50.8, "y": 50.8, "ref": ref, **extra}
 
 
+def test_add_symbols_copies_every_library_field_with_its_hidden_state(sheet):
+    result = _tools()["add_symbols"](str(sheet), [_spec()])
+    assert result["status"] == "ok", result
+    props = _props(sheet, "D1")
+    assert props["Footprint"] == ("Diode_SMD:D_SOD-123", True)
+    assert props["Datasheet"] == ("https://example.com/d.pdf", True)
+    assert props["Description"] == ("Schottky diode", False)
+    assert props["LCSC"] == ("C8598", True)
+    assert props["MPN"] == ("SS14", False)
+    assert props["Reference"][0] == "D1"
+    assert props["Value"][0] == "Full"
+
+
+def test_the_netlist_after_the_call_carries_the_fields(sheet):
+    assert _tools()["add_symbols"](str(sheet), [_spec()])["status"] == "ok"
+    tree = sheet_authoring._require_tree(sheet_authoring.find_root(sheet, None))
+    records: dict = {}
+    sheet_editing.read_nets(tree, sheet, None, capture=records)
+    comp = next(c for c in records["components"] if c["ref"] == "D1")
+    assert comp["fields"] == {"Footprint": "Diode_SMD:D_SOD-123", "Datasheet": "https://example.com/d.pdf", "Description": "Schottky diode",
+                              "LCSC": "C8598", "MPN": "SS14"}
+
+
+def test_a_field_the_library_lacks_stays_absent_and_empty_library_fields_stay_empty(sheet):
+    _assert_tilde_assumption(sheet)
+    assert _tools()["add_symbols"](str(sheet), [_spec("D1", "parts:Bare"), _spec("D2", "parts:Full")])["status"] == "ok"
+    bare = _props(sheet, "D1")
+    assert "LCSC" not in bare and "MPN" not in bare and "Manufacturer" not in _props(sheet, "D2")
+    assert bare["Footprint"][0] == "" and bare["Datasheet"][0] == "~"
+
+
+def test_the_value_comes_from_the_library_unless_the_spec_gives_one(sheet):
+    assert _tools()["add_symbols"](str(sheet), [_spec("D1", "parts:Valued"), _spec("D2", "parts:Valued", value="BAT54")])["status"] == "ok"
+    assert _props(sheet, "D1")["Value"][0] == "1N5819"
+    assert _props(sheet, "D2")["Value"][0] == "BAT54"
+
+
+def test_the_explicit_footprint_stays_an_override(sheet):
+    assert _tools()["add_symbols"](str(sheet), [_spec(footprint="Diode_SMD:D_SMA")])["status"] == "ok"
+    props = _props(sheet, "D1")
+    assert props["Footprint"][0] == "Diode_SMD:D_SMA"
+    assert props["LCSC"] == ("C8598", True)  # the rest still comes from the library
+    assert _netlist_fields(sheet, "D1")["fields"]["Footprint"] == "Diode_SMD:D_SMA"
+
+
+def test_the_properties_map_overrides_library_fields_adds_new_ones_and_sets_hidden_state(sheet):
+    result = _tools()["add_symbols"](str(sheet), [_spec(properties={
+        "LCSC": "C1", "Description": {"value": "my diode", "hidden": True}, "Tolerance": "5%", "Shown": {"value": "x", "hidden": False}})])
+    assert result["status"] == "ok", result
+    props = _props(sheet, "D1")
+    assert props["LCSC"] == ("C1", True)  # the library field's hidden state is kept when the override gives none
+    assert props["Description"] == ("my diode", True)
+    assert props["Tolerance"] == ("5%", True)  # a new field is hidden unless asked
+    assert props["Shown"] == ("x", False)
+    assert props["MPN"] == ("SS14", False)  # untouched library field
+    fields = _netlist_fields(sheet, "D1")["fields"]
+    assert fields["LCSC"] == "C1" and fields["Tolerance"] == "5%" and fields["Description"] == "my diode"
+
+
+def test_a_stock_library_part_takes_its_description_and_datasheet(sheet):
+    assert _tools()["add_symbols"](str(sheet), [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R1", "value": "10k"}])["status"] == "ok"
+    props = _props(sheet, "R1")
+    assert props["Description"][0] == "Resistor" and props["Value"][0] == "10k"
+    assert _netlist_fields(sheet, "R1")["fields"]["Description"] == "Resistor"
+
+
 def _bytes(sch: Path) -> dict:
     return {p.name: p.read_bytes() for p in sch.parent.iterdir() if p.is_file()}
 
@@ -108,6 +175,22 @@ _BAD_MAPS = [
     ({"properties": ["LCSC"]}, "object"),
     ({"properties": {"Footprint": "A:B"}, "footprint": "C:D"}, "twice"),
 ]
+
+
+def test_a_bad_properties_map_refuses_and_writes_nothing(sheet):
+    """One project for the whole table: no case writes anything (issue 618)."""
+    with RefusalTable(sheet.parent) as table:
+        for extra, text in _BAD_MAPS:
+            with table.case(extra):
+                result = _tools()["add_symbols"](str(sheet), [_spec(**extra)])
+                assert result["ok"] is False and result["code"] == "invalid_spec" and text in result["reason"], (extra, result)
+
+
+def test_two_units_of_one_reference_must_ask_for_the_same_fields(sheet):
+    before = _bytes(sheet)
+    result = _tools()["add_symbols"](str(sheet), [_spec("U1", unit=1, properties={"LCSC": "C1"}), _spec("U1", unit=2, properties={"LCSC": "C2"})])
+    assert result["ok"] is False and result["code"] == "invalid_spec" and "another unit" in result["reason"], result
+    assert _bytes(sheet) == before
 
 
 def test_the_field_check_fires_on_a_corrupted_write(sheet, monkeypatch):
@@ -202,6 +285,14 @@ def test_replace_symbols_library_fields_dry_run_writes_nothing(sheet):
     assert _bytes(sheet) == before
 
 
+def test_replace_symbols_library_fields_must_be_a_boolean(sheet):
+    _placed_r(sheet)
+    before = _bytes(sheet)
+    result = _tools()["replace_symbols"](str(sheet), [{"reference": "D1", "lib_id": "parts:Full", "library_fields": "yes"}])
+    assert result["ok"] is False and result["code"] == "invalid_spec", result
+    assert _bytes(sheet) == before
+
+
 def test_replace_symbols_field_check_fires_on_a_corrupted_adoption(sheet, monkeypatch):
     _placed_r(sheet)
     real = sheet_editing.take_library_fields
@@ -216,6 +307,40 @@ def test_replace_symbols_field_check_fires_on_a_corrupted_adoption(sheet, monkey
     result = _tools()["replace_symbols"](str(sheet), [{"reference": "D1", "lib_id": "parts:Full", "library_fields": True}])
     assert result["ok"] is False and result["code"] == "write_not_verified" and "LCSC" in str(result), result
     assert _bytes(sheet) == before
+
+
+def test_a_library_field_shown_in_the_library_is_shown_on_the_instance(sheet):
+    # kicad_tools writes Footprint and Datasheet hidden; the library's state wins
+    assert _tools()["add_symbols"](str(sheet), [_spec("D1", "parts:Shown")])["status"] == "ok"
+    props = _props(sheet, "D1")
+    assert props["Footprint"] == ("Diode_SMD:D_SMA", False) and props["Datasheet"] == ("https://example.com/s.pdf", False)
+
+
+def test_a_library_field_hidden_with_the_older_bare_hide_is_hidden_on_the_instance(sheet):
+    assert _tools()["add_symbols"](str(sheet), [_spec("D1", "parts:Legacy")])["status"] == "ok"
+    props = _props(sheet, "D1")
+    assert props["Footprint"] == ("Diode_SMD:D_SMB", True) and props["LCSC"] == ("C7", True)
+
+
+def test_an_override_can_show_or_hide_a_field_the_instance_already_has(sheet):
+    result = _tools()["add_symbols"](str(sheet), [_spec(properties={"Datasheet": {"value": "https://x/y.pdf", "hidden": False}})])
+    assert result["status"] == "ok", result
+    assert _props(sheet, "D1")["Datasheet"] == ("https://x/y.pdf", False)
+
+
+def test_unannotated_duplicates_may_ask_for_different_fields(sheet):
+    result = _tools()["add_symbols"](str(sheet), [
+        {"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R?", "properties": {"LCSC": "C1"}},
+        {"lib_id": "Device:R", "x": 76.2, "y": 50.8, "ref": "R?", "properties": {"LCSC": "C2"}}])
+    assert result["status"] == "ok", result
+
+
+def test_units_of_one_reference_from_two_libraries_are_not_compared_with_the_netlist(sheet):
+    """KiCad reads one unit's copy of a part's fields; with two different library symbols under one reference
+    which copy it reads is not ours to guess, so the field check is skipped for that reference."""
+    result = _tools()["add_symbols"](str(sheet), [_spec("U1", "parts:Full", unit=1), _spec("U1", "parts:Bare", unit=2, x=101.6)])
+    assert result["status"] == "ok", result
+    assert _props(sheet, "U1")["LCSC"][0] == "C8598"
 
 
 # ---------------------------------------------------------------- per placement, not per reference (review of issue 162)
@@ -235,6 +360,126 @@ def test_two_unannotated_specs_each_keep_their_own_property_overrides(sheet):
     assert [p["LCSC"] for p in _by_ref_in_order(sheet, "R?")] == ["C1", "C2"]
 
 
+def test_an_explicit_footprint_of_one_unannotated_spec_is_not_lost_to_its_neighbour(sheet):
+    result = _tools()["add_symbols"](str(sheet), [_spec("D?", footprint="A:B"), _spec("D?", x=76.2)])
+    assert result["status"] == "ok", result
+    assert [p["Footprint"] for p in _by_ref_in_order(sheet, "D?")] == ["A:B", "Diode_SMD:D_SOD-123"]
+
+
+def test_the_field_check_compares_only_a_lone_tilde_as_empty(sheet, monkeypatch):
+    from boardproof.toolsets import schematic as sch_mod
+
+    real = sch_mod._apply_library_fields
+
+    def drop_the_tilde(root, overrides, old_uuids):
+        expected = real(root, overrides, old_uuids)
+        for node in root.children:
+            if not node.is_atom and node.name == "symbol" and node.find_children("lib_id"):
+                prop = sheet_editing._property(node, "LCSC")
+                if prop is not None:
+                    write_layer.set_string(prop, 1, "ab")
+        return expected
+
+    monkeypatch.setattr(sch_mod, "_apply_library_fields", drop_the_tilde)
+    _assert_tilde_assumption(sheet)
+    before = _bytes(sheet)
+    result = _tools()["add_symbols"](str(sheet), [_spec(properties={"LCSC": "a~b"})])
+    assert result["ok"] is False and result["error"] == "write_not_verified" and "LCSC" in str(result), result
+    assert _bytes(sheet) == before
+
+
+def test_a_further_unit_of_an_already_placed_reference_is_not_field_checked(sheet, monkeypatch):
+    """Documented: the netlist keeps one copy of a part's fields, so a reference that was on the sheet before is skipped."""
+    from boardproof.toolsets import schematic as sch_mod
+
+    assert _tools()["add_symbols"](str(sheet), [_spec("U1", unit=1)])["status"] == "ok"
+    real = sch_mod._apply_library_fields
+
+    def corrupt(root, overrides, old_uuids):
+        expected = real(root, overrides, old_uuids)
+        for node in root.children:
+            if not node.is_atom and node.name == "symbol" and node.find_children("lib_id") and sheet_editing._unit(node) == 2:
+                write_layer.set_string(sheet_editing._property(node, "LCSC"), 1, "C999")
+        return expected
+
+    monkeypatch.setattr(sch_mod, "_apply_library_fields", corrupt)
+    assert _tools()["add_symbols"](str(sheet), [_spec("U1", unit=2, x=101.6)])["status"] == "ok"
+
+
+def test_a_count_of_new_symbols_that_differs_from_the_specs_is_refused_and_writes_nothing(sheet, monkeypatch):
+    from boardproof.toolsets import schematic as sch_mod
+
+    real = sch_mod._library_field_overrides
+    monkeypatch.setattr(sch_mod, "_library_field_overrides", lambda specs: [*real(specs), *real(specs)])
+    before = _bytes(sheet)
+    result = _tools()["add_symbols"](str(sheet), [_spec()])
+    assert result.get("status") == "incomplete" and "left unchanged" in str(result), result
+    assert _bytes(sheet) == before
+
+
 # ---------------------------------------------------------------- review round 2
 
 
+def _sheet_version(sch: Path) -> int:
+    return int(write_layer.load(sch).find_children("version")[0].get_float(0))
+
+
+def _assert_tilde_assumption(sheet: Path) -> None:
+    """A lone "~" in a file older than 20250318 is read as empty (KiCad 10 source research). The tests that expect the netlist to show a
+    library "~" as empty rely on both the library file (20231120) and the sheet project_create writes (also 20231120, read from its
+    header) being older than that."""
+    assert int(parse_string(_LIB).find_children("version")[0].get_float(0)) < 20250318
+    assert _sheet_version(sheet) < 20250318
+
+
+def test_the_lone_tilde_assumption_is_stated_for_the_versions_in_use(sheet):
+    _assert_tilde_assumption(sheet)
+
+
+def test_unannotated_specs_each_keep_their_own_mirror(sheet):
+    result = _tools()["add_symbols"](str(sheet), [
+        {"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R?", "mirror": "y"},
+        {"lib_id": "Device:R", "x": 76.2, "y": 50.8, "ref": "R?"},
+        {"lib_id": "Device:R", "x": 101.6, "y": 50.8, "ref": "R?", "mirror": "x"}])
+    assert result["status"] == "ok", result
+    nodes = [n for n in write_layer.load(sheet).children if not n.is_atom and n.name == "symbol" and n.find_children("lib_id")]
+    assert [n.find_children("mirror")[0].children[0].value if n.find_children("mirror") else "" for n in nodes] == ["y", "", "x"]
+
+
+def test_two_specs_of_one_annotated_reference_and_unit_with_different_mirrors_are_still_refused(sheet):
+    before = _bytes(sheet)
+    result = _tools()["add_symbols"](str(sheet), [_spec("D1", mirror="y"), _spec("D1", x=76.2, mirror="x")])
+    assert result["code"] == "invalid_spec" and "different mirror" in result["reason"], result
+    assert _bytes(sheet) == before
+
+
+def test_the_mirror_check_names_a_spec_whose_symbol_is_missing_from_the_text(sheet, monkeypatch):
+    from boardproof.toolsets import schematic as sch_mod
+
+    def drop_new_symbols(root, mirrors, old_uuids):
+        for node in sch_mod._new_symbol_nodes(root, old_uuids):
+            root.children.remove(node)
+
+    monkeypatch.setattr(sch_mod, "_apply_mirrors", drop_new_symbols)
+    before = _bytes(sheet)
+    result = _tools()["add_symbols"](str(sheet), [_spec("J1", mirror="y")])
+    assert result["ok"] is False and result["error"] == "write_not_verified", result
+    assert result["mismatches"]["items"][0]["subject"] == "spec 0" and result["mismatches"]["items"][0]["actual"] is None
+    assert _bytes(sheet) == before
+
+
+def test_replace_symbols_library_fields_refuses_a_stray_change_to_a_field_it_did_not_take(sheet, monkeypatch):
+    _placed_r(sheet)
+    real = sheet_editing.take_library_fields
+
+    def stray(node, entry, skip=frozenset(), keep_filled=False):
+        done = real(node, entry, skip, keep_filled)
+        write_layer.set_string(sheet_editing._property(node, "Value"), 1, "keepX")  # Value is never taken
+        return done
+
+    monkeypatch.setattr(sheet_editing, "take_library_fields", stray)
+    before = _bytes(sheet)
+    result = _tools()["replace_symbols"](str(sheet), [{"reference": "D1", "lib_id": "parts:Full", "library_fields": True}])
+    assert result["ok"] is False and result["code"] == "write_not_verified" and result["check"] == "netlist_follows_edit", result
+    assert any("Value" in p for p in result["problems"]), result
+    assert _bytes(sheet) == before

@@ -20,7 +20,6 @@ from boardproof.manufacturing_profiles import (
     list_manufacturer_ids,
 )
 
-
 # pattern: (width, spacing, OAR vs TOOLSIZE, OAR vs finished hole "+0,05 abgeleitet",
 #           18um (w, s), 35um (w, s) or None, 70um offered)
 PATTERN_TABLE = {

@@ -7,6 +7,7 @@ user's home directory.
 """
 from __future__ import annotations
 
+import hashlib
 import re
 import sys
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -201,6 +202,32 @@ def test_the_symbols_miss_names_the_symbols_package_not_the_demos_package(tmp_pa
 # --- copy before any write -------------------------------------------------------------
 
 
+def _tree_digest(root: Path) -> dict[str, str]:
+    return {
+        p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in sorted(root.rglob("*"))
+        if p.is_file()
+    }
+
+
+def test_a_demo_is_handed_out_as_a_copy_and_the_install_is_left_alone(
+    kicad_demos_dir: Path, kicad_demo, tmp_path: Path
+) -> None:
+    source = kicad_demos_dir / "pic_programmer"
+    before = _tree_digest(source)
+
+    copy = kicad_demo("pic_programmer")
+    assert copy.is_relative_to(tmp_path)
+    assert not copy.resolve().is_relative_to(kicad_demos_dir.resolve())
+    assert _tree_digest(copy) == before  # byte for byte what KiCad wrote
+
+    (copy / "pic_programmer.kicad_pro").unlink()  # a write on the copy (no KiCad file is edited)
+    (copy / "scratch.txt").write_text("x", encoding="utf-8")
+
+    assert _tree_digest(source) == before
+    assert (copy / "pic_programmer.kicad_pcb").stat().st_mode & 0o200  # the copy is writable
+
+
 def test_a_demo_can_be_handed_out_twice_as_separate_copies(kicad_demo) -> None:
     first = kicad_demo("pic_programmer")
     second = kicad_demo("pic_programmer")
@@ -366,6 +393,12 @@ def _home_path_counts(tests: Path = ROOT / "tests") -> dict[str, int]:
         if hits:
             counts[path.relative_to(tests).as_posix()] = hits
     return counts
+
+
+def test_no_test_reaches_a_path_in_a_home_directory() -> None:
+    pinned = {name: count for name, (count, _) in _KICAD_WRITTEN_PROVENANCE.items()}
+
+    assert _home_path_counts() == pinned
 
 
 def test_the_exempt_test_data_is_still_there_and_hides_no_other_use(tmp_path) -> None:

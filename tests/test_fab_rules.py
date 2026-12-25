@@ -140,6 +140,8 @@ def test_a_file_with_exactly_the_profile_rules_matches(board: Path) -> None:
     ("later", "rule"),
     [
         ('(rule "loose"\n\t(constraint hole_size (min 0.05mm))\n)\n', "boardproof_fab_via_hole"),
+        ('(rule "loose"\n\t(condition "A.Type == \'Pad\'")\n\t(constraint annular_width (min 0.05mm))\n)\n', "boardproof_fab_pth_annular"),
+        ('(rule "loose"\n\t(condition "A.Type == \'Via\'")\n\t(constraint via_diameter (min 0.05mm))\n)\n', "boardproof_fab_via_diameter"),
     ],
 )
 def test_a_later_looser_rule_is_flagged_and_never_matches(board: Path, later: str, rule: str) -> None:
@@ -164,7 +166,10 @@ VIA = "(condition \"A.Type == 'Via'\")"
 @pytest.mark.parametrize(
     "later",
     [
+        f'(rule "quiet"\n\t{VIA}\n\t(constraint hole_size (min 0.3mm))\n\t(severity ignore)\n)\n',
         f'(rule "quietmax"\n\t{VIA}\n\t(constraint hole_size (max 6mm))\n\t(severity ignore)\n)\n',
+        f'(rule "warn"\n\t{VIA}\n\t(constraint hole_size (min 0.3mm))\n\t(severity warning)\n)\n',
+        f'(rule "excl"\n\t{VIA}\n\t(constraint hole_size (min 0.3mm))\n\t(severity exclusion)\n)\n',
     ],
 )
 def test_a_later_rule_not_proven_to_enforce_the_floor_is_unknown(board: Path, later: str) -> None:
@@ -175,6 +180,7 @@ def test_a_later_rule_not_proven_to_enforce_the_floor_is_unknown(board: Path, la
     found = {f["rule"]: f for f in check["rules"]}["boardproof_fab_via_hole"]
     assert found["status"] == "unknown", found
     assert check["matches_profile"] is False
+
 
 MAX_ONLY = f'(rule "maxonly"\n\t{VIA}\n\t(constraint hole_size (max 6mm))\n)\n'
 

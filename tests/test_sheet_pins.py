@@ -20,11 +20,10 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import kicad_cli, sheet_authoring, sheet_editing, sheet_pins, write_layer
+from boardproof import kicad_cli, sheet_authoring, sheet_editing, sheet_pins, sheet_tree, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests._fixture_copy import copy_fixture
-from boardproof import sheet_tree
 
 
 @pytest.fixture(autouse=True)
@@ -99,6 +98,10 @@ def _pins(sch: Path, name: str) -> dict[str, tuple]:
     return out
 
 
+def _labels(path: Path) -> dict[str, str]:
+    return {c.get_string(0): c.find_children("shape")[0].children[0].value for c in _nodes(path, "hierarchical_label")}
+
+
 def _bytes(folder: Path) -> dict[str, bytes]:
     return {p.name: p.read_bytes() for p in sorted(folder.glob("*.kicad_*"))}
 
@@ -113,6 +116,12 @@ def _erc_types(sch: Path, tmp_path: Path) -> dict[str, int]:
     for (kind, _sev), n in sheet_authoring.erc_census(copy / sch.name).items():
         counts[kind] = counts.get(kind, 0) + n
     return counts
+
+
+# --------------------------------------------------------------------------- the concrete needs
+
+
+# --------------------------------------------------------------------------- refusals leave the files alone
 
 
 # --------------------------------------------------------------------------- remove
@@ -144,6 +153,9 @@ def test_the_geometry_check_and_the_netlist_comparison_each_refuse_on_their_own(
     monkeypatch.undo()  # the guards are back on for the call that is meant
     allowed = tools["remove_sheet_pins"](str(wired), spec, allow_connectivity_change=True)  # meant: it goes through
     assert allowed["ok"] is True and allowed["written"] is True, allowed
+
+
+# --------------------------------------------------------------------------- move
 
 
 # --------------------------------------------------------------------------- self-checks and guards
@@ -244,6 +256,26 @@ def test_the_interface_check_fires_when_a_label_goes_missing(root, tools, monkey
     assert _bytes(root.parent) == before
 
 
+def _add_twin(root: Path, source: str, name: str, uuid: str, y: float) -> None:
+    """A second sheet symbol of the same child file, written through the layer on a copy of the sheet symbol node."""
+    import copy
+
+    parent = write_layer.load(root)
+    node = next(c for c in parent.children if not c.is_atom and c.name == "sheet" and sheet_tree.sheet_name_property(c) == source)
+    twin = copy.deepcopy(node)
+    for prop in twin.find_children("property"):
+        if prop.get_string(0) == "Sheetname":
+            write_layer.set_string(prop, 1, name)
+    write_layer.set_number(twin.find_children("at")[0], 1, y)
+    for uid in twin.find_children("uuid"):
+        write_layer.set_string(uid, 0, uuid)
+    parent.children.insert(parent.children.index(node) + 1, twin)
+    write_layer.save(parent, root)
+
+
+# --------------------------------------------------------------------------- the rest of the refusals
+
+
 def test_the_interface_check_names_what_it_cannot_explain(root, tools, monkeypatch):
     monkeypatch.setattr(sheet_pins, "_insert_label", lambda child, label: None)
     monkeypatch.setattr(sheet_pins, "_staged_check", lambda *a, **k: None)  # the interface diff is the layer under test
@@ -269,6 +301,9 @@ def test_a_failing_parent_save_puts_the_child_back_byte_for_byte(root, tools, mo
     monkeypatch.undo()
     assert seen == ["mcu.kicad_sch", "demo.kicad_sch", "mcu.kicad_sch"], seen  # child written, parent refused, child written back
     assert _bytes(root.parent) == before
+
+
+# --------------------------------------------------------------------------- the write lock (issue 87)
 
 
 def _wrapped() -> dict:
@@ -321,6 +356,9 @@ def test_add_sheet_pins_and_add_labels_on_the_child_do_not_lose_each_other(root)
     assert pins["ok"] is True and label["status"] == "ok", (pins, label)
     text = child.read_text(encoding="utf-8")
     assert '"LOCAL_NET"' in text and '"Q"' in text, "the label or the hierarchical label was lost (lost update)"
+
+
+# --------------------------------------------------------------------------- the text an LLM reads
 
 
 def test_the_tools_are_registered_mutating_with_the_pinned_texts():

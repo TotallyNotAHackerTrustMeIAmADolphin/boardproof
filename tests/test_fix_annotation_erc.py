@@ -22,6 +22,9 @@ from boardproof import kicad_cli, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 
+LM324 = "Amplifier_Operational:LM324"
+
+
 @pytest.fixture(autouse=True)
 def _need_kicad_cli():
     try:
@@ -63,6 +66,19 @@ def _rename(sch: Path, old: str, new: str) -> None:
             write_layer.set_string(node, 1 if node.name == "property" else 0, new)
         stack.extend(node.children)
     write_layer.save(tree, sch)
+
+
+def _erc_types(sch: Path) -> set[str]:
+    report = kicad_cli.run_erc(sch)
+    return {v["type"] for s in report.get("sheets", []) for v in s.get("violations", [])}
+
+
+def _bytes(folder: Path) -> dict[str, bytes]:
+    return {p.name: p.read_bytes() for p in sorted(folder.glob("*.kicad_sch"))}
+
+
+def _left(result: dict) -> list[tuple[str, str]]:
+    return sorted((e["reference"], e["kind"]) for e in result.get("annotation_left", []))
 
 
 def test_a_failing_post_check_is_incomplete_not_ok(tools, tmp_path, monkeypatch) -> None:

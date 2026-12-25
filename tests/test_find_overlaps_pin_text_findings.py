@@ -13,7 +13,7 @@ import pytest
 from boardproof import sheet_editing as se
 from boardproof import sheet_overlaps, write_layer
 from boardproof import kicad_cli
-from tests.test_find_overlaps_pin_text import _export, _project, _svg_texts, _tools
+from tests.test_find_overlaps_pin_text import _export, _overlap, _project, _svg_texts, _tools
 
 
 @pytest.fixture(autouse=True)
@@ -49,6 +49,17 @@ def _symbol(root, ref):
     return next(n for n in se._kids(root, "symbol") if se._ref(n) == ref)
 
 
+def _fixture(tmp_path, lib="Amplifier_Operational:LM358"):
+    tools = _tools()
+    sch = _project(tmp_path)
+    assert tools["add_symbols"](str(sch), [{"lib_id": lib, "x": 100.0, "y": 100.0, "ref": "U1", "value": "X"}])["status"] == "ok"
+    return tools, sch
+
+
+def _kinds(tools, sch, kinds):
+    return tools["find_overlaps"](str(sch), kinds)
+
+
 @pytest.mark.parametrize("i", range(len(TURNS)))
 @pytest.mark.parametrize("j", range(len(LIBS)))
 def test_every_pin_text_box_lies_where_kicad_draws_the_text(pin_sheet, i, j):
@@ -78,6 +89,64 @@ def test_every_pin_text_box_lies_where_kicad_draws_the_text(pin_sheet, i, j):
         along, across = (0, 1) if horizontal else (1, 0)   # the position across the text is exact; along it the length is an estimate
         assert abs((b[along] + b[along + 2]) / 2 - (box[along] + box[along + 2]) / 2) < slack + 0.1, (text, box, b)
         assert abs((b[across] + b[across + 2]) / 2 - (box[across] + box[across + 2]) / 2) < 0.15, (text, box, b)
+
+
+def test_a_label_on_a_pin_whose_text_runs_away_from_the_part_is_not_reported(tmp_path):
+    tools, sch = _fixture(tmp_path)
+    # pin 1 (output) at (107.62, 100): its line runs left into the body, a label with the stored justify left runs right, away from it
+    assert tools["add_labels"](str(sch), [{"kind": "label", "x": 107.62, "y": 100.0, "text": "OUT", "rotation": 0, "snap": False, "stub": False}])["status"] == "ok"
+    assert _kinds(tools, sch, ["text_over_pin_text"])["found"] == 0
+
+
+def test_the_names_of_a_symbol_whose_pin_name_offset_is_zero_are_skipped_as_the_tool_text_says(tmp_path):
+    _unused, sch = _fixture(tmp_path)
+    root = write_layer.load(sch)
+    node = _symbol(root, "U1")
+    assert {w for w, *_ in sheet_overlaps._pin_text_boxes(root, node)} == {"number", "name"}
+    lib = se._lib_symbol(root, node)
+    offset = se._kids(lib, "pin_names")[0].find_children("offset")[0]   # set on the parsed tree, in memory only
+    offset.children[0] = write_layer.number(0)
+    assert {w for w, *_ in sheet_overlaps._pin_text_boxes(root, node)} == {"number"}
+
+
+def test_markup_in_a_text_is_resolved_before_its_box_is_measured(tmp_path):
+    """A label `VPP{slash}MCLR` is drawn as `VPP/MCLR` (10.18 mm at size 1.27) and `~{RST}` as `RST`: the box is that wide, not the
+    17 mm of the stored characters (the first round of issue 225 counted the markup literally)."""
+    tools, sch = _fixture(tmp_path, "Device:R")
+    assert tools["add_labels"](str(sch), [{"kind": "label", "x": 150.0, "y": 150.0, "text": "VPP{slash}MCLR", "rotation": 0, "snap": False, "stub": False}])["status"] == "ok"
+    box = next(t.box for t in sheet_overlaps._read(write_layer.load(sch))[1] if t.kind == "label")
+    assert box[2] - box[0] == pytest.approx(10.18, abs=0.3)
+
+
+def test_the_kind_counts_like_the_others_and_one_label_can_appear_under_two_kinds(tmp_path):
+    tools, sch = _fixture(tmp_path)
+    assert tools["add_labels"](str(sch), [{"kind": "label", "x": 92.38, "y": 102.54, "text": "S_ADC", "rotation": 0, "snap": False, "stub": False}])["status"] == "ok"
+    both = tools["find_overlaps"](str(sch), ["label_over_own_symbol", "text_over_pin_text"])
+    # the label is one item of three findings: the part, the pin number and the pin name
+    assert both["counts"] == {"label_over_own_symbol": 1, "text_over_pin_text": 2} and both["found"] == 3
+    cut = tools["find_overlaps"](str(sch), ["label_over_own_symbol", "text_over_pin_text"], max_findings=1)
+    assert cut["found"] == 3 and cut["truncated"] is True and len(cut["findings"]) == 1
+    assert tools["find_overlaps"](str(sch), ["text_over_pin_text"])["kinds"] == ["text_over_pin_text"]
+    before = sch.read_bytes()
+    tools["find_overlaps"](str(sch))
+    assert sch.read_bytes() == before and "text_over_pin_text" in sheet_overlaps.KINDS
+
+
+def test_hierarchical_labels_whose_drawn_text_covers_a_reference_are_reported(tmp_path):
+    """The user's cases 1 and 2: a Reference with a long hierarchical label running over it from the right. Drawn, the label's
+    marker and text start 1.15 text heights from its anchor and run left for the whole text; the old box (text only, 0.6 per
+    character, no inset) ended 3 mm short."""
+    tools = _tools()
+    sch = _project(tmp_path)
+    assert tools["add_symbols"](str(sch), [{"lib_id": "Device:R", "x": 100.0, "y": 100.0, "ref": "R507", "value": "10k"}])["status"] == "ok"
+    props = {"Reference": {"at": [100.0, 90.0], "angle": 0, "justify": "left"}}
+    assert tools["set_property_positions"](str(sch), [{"references": ["R507"], "properties": props}])["status"] == "ok"
+    assert tools["add_labels"](str(sch), [{"kind": "hier", "x": 110.0, "y": 90.0, "text": "ENA_K2", "rotation": 180, "shape": "input", "snap": False, "stub": False}])["status"] == "ok"
+    drawn = {t: b for t, b, _l in _svg_texts(_export(sch, tmp_path / "svg"))}
+    px, py = _overlap(drawn["R507"], drawn["ENA_K2"])
+    assert px > 0.5 and py > 0.5                           # a real collision in the render
+    found = _kinds(tools, sch, ["text_text"])["findings"]
+    assert len(found) == 1 and {i.get("text") for i in found[0]["items"]} == {"R507", "ENA_K2"}
 
 
 def test_the_wording_of_tool_text_skill_and_architecture_is_pinned():

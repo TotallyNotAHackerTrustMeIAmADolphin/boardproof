@@ -17,7 +17,7 @@ from kicad_tools.sexp import SExp
 from boardproof import bom_lcsc, write_layer
 from boardproof.sourcing.models import PartResult
 from tests import test_bom_lcsc as _bom
-from tests.test_bom_lcsc import FIXTURES, _lines, _Registry, _set
+from tests.test_bom_lcsc import FIXTURES, _lines, _no_network, _Registry, _set
 
 # the fixtures of tests/test_bom_lcsc.py, reused
 _template = _bom._template
@@ -31,6 +31,44 @@ def _codes(line: dict) -> dict[str, str]:
 
 def _line(project, **kwargs) -> dict:
     return _lines(bom_lcsc.check_bom(str(project), references=["R10"], **kwargs))["R10"]
+
+
+def test_a_part_field_equal_to_the_value_is_not_judged_and_is_not_ok(project, tools) -> None:
+    _set(tools, project, "R10", LCSC="C96446", Value="LM1117-3.3", Part="LM1117-3.3")
+    line = _line(project)
+    assert line["name_check"]["status"] == "unknown" and line["severity"] == "info" and line["name_check"]["reason"]
+
+
+def test_a_part_field_that_names_another_catalogue_part_is_an_error_even_if_short(project, tools) -> None:
+    _set(tools, project, "R10", LCSC="C96446", Value="SS14", Part="SS14")  # an index part number of 4 characters
+    assert _codes(_line(project))["part_name_mismatch"] == "error"
+
+
+def test_one_wrong_field_beside_a_right_one_is_still_an_error(project, tools) -> None:
+    _set(tools, project, "R10", LCSC="C96446", MPN="CL10A106MA8NRNC", Part="CL10A475KO8NNNC")
+    line = _line(project)
+    assert line["severity"] == "error" and line["name_check"]["status"] == "mismatch"
+
+
+def test_no_name_field_makes_no_claim(project, tools) -> None:
+    _set(tools, project, "R10", LCSC="C96446")
+    line = _line(project)
+    assert line["name_check"]["status"] == "no_name_field" and line["severity"] == "ok"
+
+
+def test_a_name_with_no_usable_lcsc_number_is_unknown(project, tools) -> None:
+    _set(tools, project, "R10", LCSC="", MPN="CL10A475KO8NNNC")
+    line = _line(project)
+    assert line["name_check"]["status"] == "unknown" and "LCSC" in line["name_check"]["reason"]
+
+
+def test_a_part_outside_the_index_is_unknown_with_a_reason_never_ok(project, tools, monkeypatch) -> None:
+    _no_network(monkeypatch)
+    _set(tools, project, "R10", LCSC="C437430", MPN="TCC1210X7R225K101MT")
+    line = _line(project)
+    check = line["name_check"]
+    assert check["status"] == "unknown" and "local index" in check["reason"] and "include_stock" in check["reason"]
+    assert _codes(line)["part_name_unknown"] == "info" and line["severity"] != "ok"
 
 
 def _stub(mpn_by_number: dict[str, list[str]]):
@@ -48,11 +86,17 @@ def test_a_live_lookup_names_the_part_the_index_does_not_hold(project, tools) ->
     assert check["catalogue_mpn"] == "GCJ32DC72A475KE01L"
 
 
-@pytest.mark.parametrize("answers", [[]])
+@pytest.mark.parametrize("answers", [[], ["C437430"], ["AAAA1111", "BBBB2222"]])
 def test_a_live_lookup_without_one_part_number_stays_unknown(project, tools, answers) -> None:
     _set(tools, project, "R10", LCSC="C437430", MPN="TCC1210X7R225K101MT")
     line = _line(project, include_stock=True, registry=_stub({"C437430": answers}))
     assert line["name_check"]["status"] == "unknown" and line["severity"] != "ok" and line["name_check"]["reason"]
+
+
+def test_a_descriptive_catalogue_name_is_not_a_reason_for_an_error(project, tools) -> None:
+    _set(tools, project, "R10", LCSC="C437430", MPN="TYPE-C-31-M-12")
+    line = _line(project, include_stock=True, registry=_stub({"C437430": ["Connector, USB-TYPE-C-16P"]}))
+    assert line["name_check"]["status"] == "unknown" and line["severity"] != "error"
 
 
 @pytest.mark.parametrize("url", [
@@ -74,6 +118,18 @@ def _add_board_fields(board: Path, reference: str, fields: dict[str, str]) -> No
     for name, value in fields.items():
         footprint.children.append(SExp.list("property", write_layer.string(name), write_layer.string(value)))
     write_layer.save(root, board)
+
+
+def _board(tmp_path, fields: dict[str, str]) -> Path:
+    board = tmp_path / "simple_led.kicad_pcb"
+    shutil.copy(FIXTURES / "simple_led.kicad_pcb", board)
+    _add_board_fields(board, "R1", fields)
+    return board
+
+
+def test_the_data_note_states_the_name_rules(project) -> None:
+    data = bom_lcsc.check_bom(str(project))["data"]
+    assert "part_name_mismatch" in data["name_rules"] and "include_stock" in data["name_rules"]
 
 
 # ---------------------------------------------------------------------------- review round 1

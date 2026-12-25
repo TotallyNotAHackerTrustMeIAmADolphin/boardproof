@@ -17,16 +17,9 @@ import pytest
 from boardproof.sourcing import parts_index as pi
 from boardproof.sourcing import parts_index_refresh as pr
 from tests._parts_index_fixture import (
-    FIXTURE_DATE,
-    NEWEST,
-    build_fixture,
-    build_fixture_v2,
-    ignore_ancestors_of,
-    use_default_place,
+    FIXTURE_DATE, NEWEST, build_fixture, build_fixture_v2, ignore_ancestors_of, insert_jlc, jlc_row, use_default_place,
 )
 from tests._parts_index_zip import FakeOpener, FakeResponse, single_files, split_zip, zip64_files
-from tests._parts_index_fixture import insert_jlc
-from tests._parts_index_fixture import jlc_row
 
 OLD = b"old index bytes, untouched"
 
@@ -80,6 +73,8 @@ def _refused_both_ways(target: Path, files: dict, reason: str) -> dict:
     return plan
 
 
+# ------------------------------------------------------------------ the new layout, end to end
+
 def test_the_new_layout_is_planned_downloaded_indexed_and_read(target, v2):
     files = split_zip("cache.sqlite3", v2, 4000)
     plan = _plan(target, FakeOpener(files))
@@ -93,8 +88,6 @@ def test_the_new_layout_is_planned_downloaded_indexed_and_read(target, v2):
     out = pi.filter_parts(str(new), category="Resistors", attributes=[{"name": "Resistance", "value": "10k"}])
     assert [i["part"]["lcsc_id"] for i in out["items"]] == ["C1003", "C1001", "C1006"]
 
-
-# ------------------------------------------------------------------ the new layout, end to end
 
 def test_the_search_index_is_the_one_the_category_query_uses_and_changes_no_answer(target, v2, tmp_path):
     pr.run(str(target), dry_run=False, opener=FakeOpener(single_files("cache.sqlite3", v2)))

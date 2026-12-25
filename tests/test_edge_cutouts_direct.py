@@ -8,6 +8,7 @@ through the write layer's tree API on a ``tmp_path`` copy; geometry is read off 
 
 from __future__ import annotations
 
+import dataclasses
 import re
 from pathlib import Path
 
@@ -15,11 +16,15 @@ import pytest
 from kicad_tools.sexp import SExp, parse_string
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import edge_loops, placement_anchor, write_layer
+from boardproof import edge_loops, placement_anchor, raw_geometry, write_layer
 from boardproof.toolsets import placement as placement_toolset
 from tests.test_placement_rounded_outline import BOX, _golden, _line, _replace_outline
 
 X0, Y0, X1, Y1 = BOX
+CIRCLE = ('(gr_circle (center 150 105) (end 170 105) (stroke (width 0.1) (type default)) (fill none) (layer "Edge.Cuts") '
+          '(uuid "33333333-3333-3333-3333-333333333333"))')
+SLOT_CIRCLE = ('(gr_circle (center 150 105) (end 152 105) (stroke (width 0.1) (type default)) (fill none) (layer "Edge.Cuts") '
+               '(uuid "44444444-4444-4444-4444-444444444444"))')
 CURVE = ('(gr_curve (pts (xy 123.5 85) (xy 150 80) (xy 160 90) (xy 173.5 85)) (stroke (width 0.1) (type default)) '
          '(layer "Edge.Cuts") (uuid "22222222-2222-2222-2222-222222222222"))')
 
@@ -45,15 +50,35 @@ def _cutouts(pcb: Path):
     return placement_anchor.cutout_boxes(write_layer.load(pcb))
 
 
+# ---- 1. the chaining gap -------------------------------------------------------------------------------
+
+
+def test_a_corner_gap_of_5e_minus_4_mm_is_refused_with_its_size_not_as_a_kicad_error(tmp_path, tools):
+    pcb = _board(tmp_path, "gap", _rect(5e-4))
+    before = pcb.read_bytes()
+    result = tools["place_footprints"](str(pcb), [{"reference": "R1", "x": 10.0, "y": 5.0}])
+    assert result["status"] == "error" and result["code"] == "slots_unreadable", result
+    reason = result["reason"]
+    assert "0.0005 mm from another free end" in reason and "within 0.0001 mm" in reason, reason
+    assert "KiCad reports invalid_outline" not in reason
+    assert "a gap above that is invalid_outline" in reason
+    assert pcb.read_bytes() == before
+
+
+def test_a_gap_within_snap_still_closes_and_a_far_open_end_names_its_distance(tmp_path):
+    closed = edge_loops.classify(write_layer.load(_board(tmp_path, "closed", _rect(edge_loops.SNAP / 2))))
+    assert closed.problems == () and closed.outer is not None
+    nodes = _rect()[:3]  # the left side is missing: the free ends are 40 mm apart
+    reason = edge_loops.classify(write_layer.load(_board(tmp_path, "open", nodes))).problems[0]
+    assert "nearest free end is 40 mm from another free end" in reason, reason
+
+
 def test_each_open_chain_reports_the_nearest_of_its_own_free_ends(tmp_path):
     nodes = _rect(5e-4) + [_line((130, 90), (140, 100))]  # a gap of 5e-4 mm at a corner, and a stray line of length 14.14 mm
     problems = edge_loops.classify(write_layer.load(_board(tmp_path, "two", nodes))).problems
     assert sum("is 0.0005 mm from another free end" in p for p in problems) >= 1, problems
     assert sum("is 14.1 mm from another free end" in p for p in problems) == 1, problems
     assert not any("is 40 mm" in p or "is 50 mm" in p for p in problems), problems
-
-
-# ---- 1. the chaining gap -------------------------------------------------------------------------------
 
 
 KICAD_SENTENCE = "a gap above that is invalid_outline"
@@ -77,6 +102,9 @@ def _open_chain_problems(tmp_path, name, nodes):
 
 
 @pytest.mark.parametrize("name,extra", [
+    ("spur", [_line((X1, Y0), (X1 + 5, Y0 + 5))]),
+    ("duplicate", [_line((X0, Y0), (X1, Y0))]),
+    ("duplicate_reversed", [_line((X1, Y0), (X0, Y0))]),
     ("zero_length", [_line((130, 90), (130, 90))]),
 ])
 def test_an_open_chain_without_a_real_gap_claims_no_gap_and_no_kicad_rule(tmp_path, name, extra):
@@ -135,6 +163,43 @@ def test_cutout_boxes_guard_on_an_open_outline_with_no_outer_loop(tmp_path):
         _cutouts(pcb)
 
 
+def test_cutout_boxes_guard_on_problems_besides_the_outer_loop(tmp_path):
+    pcb = _board(tmp_path, "stray", _rect() + [_line((130, 90), (140, 90))])  # a closed outer loop plus an open stray line
+    with pytest.raises(placement_anchor.EdgeCutsUnreadable, match="problems besides the outer loop: an open chain of gr_line"):
+        _cutouts(pcb)
+    touching = _board(tmp_path, "touch", _rect() + [_line((X0, Y0 + 5), (X0 + 5, Y0 + 5)), _line((X0 + 5, Y0 + 5), (X0 + 5, Y0 + 10)),
+                                                    _line((X0 + 5, Y0 + 10), (X0, Y0 + 10)), _line((X0, Y0 + 10), (X0, Y0 + 5))])
+    with pytest.raises(placement_anchor.EdgeCutsUnreadable, match="problems besides the outer loop: Edge.Cuts loop .* touches"):
+        _cutouts(touching)
+
+
+def test_cutout_boxes_guard_on_a_count_mismatch_between_items_and_nodes(tmp_path, monkeypatch):
+    pcb = _add(_add(_board(tmp_path, "count", []), CIRCLE), SLOT_CIRCLE)
+    real = raw_geometry.read_board_outline
+
+    def one_item_short(root):
+        read = real(root)
+        return dataclasses.replace(read, items=read.items[:-1], problems=())
+
+    monkeypatch.setattr(raw_geometry, "read_board_outline", one_item_short)
+    with pytest.raises(placement_anchor.EdgeCutsUnreadable, match="no outer loop that can be read"):
+        _cutouts(pcb)
+
+
+def test_cutout_boxes_guard_on_an_outer_loop_that_cannot_be_matched_to_its_items(tmp_path, monkeypatch):
+    pcb = _add(_board(tmp_path, "match", []), CIRCLE)
+    real = edge_loops.classify
+
+    def foreign_outer(root):
+        parts = real(root)
+        stranger = parse_string('(gr_line (start 0 0) (end 1 1) (layer "Edge.Cuts"))')
+        return dataclasses.replace(parts, outer=dataclasses.replace(parts.outer, nodes=(stranger,)))
+
+    monkeypatch.setattr(edge_loops, "classify", foreign_outer)
+    with pytest.raises(placement_anchor.EdgeCutsUnreadable, match="cannot be matched to its items"):
+        _cutouts(pcb)
+
+
 def test_cutout_boxes_still_returns_the_slot_of_a_well_formed_board(tmp_path):
     pcb = _board(tmp_path, "slot", _rect() + [_line((130, 90), (140, 90)), _line((140, 90), (140, 100)),
                                               _line((140, 100), (130, 100)), _line((130, 100), (130, 90))])
@@ -154,7 +219,7 @@ def test_architecture_states_what_well_formed_slots_are_and_that_they_are_not_re
 # ---- 4. a gr_curve outer loop ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("nodes", [_rect()[1:]])
+@pytest.mark.parametrize("nodes", [[], _rect()[1:]])
 def test_a_gr_curve_outer_loop_is_refused_by_name(tmp_path, tools, nodes):
     """The curve alone, or the curve as the missing first side of a rectangle: never read, so never an outline."""
     pcb = _board(tmp_path, "curve", nodes)

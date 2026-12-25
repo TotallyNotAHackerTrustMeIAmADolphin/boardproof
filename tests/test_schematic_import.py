@@ -18,13 +18,13 @@ from pathlib import Path
 import pytest
 from kicad_tools.sexp import SExp
 
+from boardproof import checkpoint
 from boardproof import schematic_import as si
 from boardproof import write_layer
 from boardproof.raw_geometry import net_name
-from tests._fixture_copy import copy_fixture
 from tests import _kicad_faults as faults
-from tests._self_check_helpers import corrupt_pcb_saves
-from tests._self_check_helpers import in_revision_tmp
+from tests._fixture_copy import copy_fixture
+from tests._self_check_helpers import corrupt_pcb_saves, in_revision_tmp
 
 REPO = Path(__file__).resolve().parents[1]
 RUNG1 = REPO / "evals" / "rung1"
@@ -106,6 +106,25 @@ def _outline_bbox(pcb_path: Path) -> tuple[float, float, float, float]:
     return min(xs), min(ys), max(xs), max(ys)
 
 
+# --- slice 1: dry run ------------------------------------------------------
+
+
+def test_dry_run_lists_every_footprint_and_writes_nothing(project: Path, pcb: Path, tmp_path: Path) -> None:
+    before = _tree_digest(tmp_path)
+    out = tmp_path / "out"
+    result = si.propose_schematic_import(pcb, output_dir=out)
+    assert result["status"] == "proposed", result
+    assert result["revision_token"]
+    refs = sorted(f["reference"] for f in result["footprints"])
+    assert refs == ["C1", "C2", "C3", "D1", "D2", "F1", "J1", "J2", "R1", "R2", "R3", "U1", "U2"]
+    j1 = next(f for f in result["footprints"] if f["reference"] == "J1")
+    assert j1["library_id"] == "Rung1_USBC:USB_C_Receptacle_Shouhan_TYPE-C-6P"
+    assert j1["source"] == "project"  # resolved through the project fp-lib-table
+    assert result["unresolved"] == []
+    assert not out.exists()
+    assert _tree_digest(tmp_path) == before  # no netlist file next to the schematic either
+
+
 def test_staging_grid_is_outside_the_outline_and_deterministic(pcb: Path, tmp_path: Path) -> None:
     result = si.propose_schematic_import(pcb, output_dir=tmp_path / "out", columns=4, spacing=12.0)
     x0, y0, x1, y1 = _outline_bbox(pcb)
@@ -119,15 +138,21 @@ def test_staging_grid_is_outside_the_outline_and_deterministic(pcb: Path, tmp_pa
     assert result["staging"]["origin"] == [x1 + 10.0, y0]
 
 
-# --- slice 1: dry run ------------------------------------------------------
-
-
 def test_declared_staging_origin_is_used(pcb: Path, tmp_path: Path) -> None:
     result = si.propose_schematic_import(pcb, output_dir=tmp_path / "o", staging_origin=(200.0, 50.0))
     pos = {f["reference"]: f["staging_at"] for f in result["footprints"]}
     assert pos["C1"] == [200.0, 50.0]
     assert result["staging"]["origin"] == [200.0, 50.0]
     assert result["staging"]["declared"] is True
+
+
+def test_unresolved_footprint_is_named_at_propose_and_issues_no_token(pcb: Path, project: Path, tmp_path: Path) -> None:
+    (project / "lib" / "Rung1_USBC" / "Rung1_USBC.pretty" / "USB_C_Receptacle_Shouhan_TYPE-C-6P.kicad_mod").unlink()
+    result = si.propose_schematic_import(pcb, output_dir=tmp_path / "o")
+    assert result["status"] == "blocked"
+    assert result["revision_token"] is None
+    assert [u["reference"] for u in result["unresolved"]] == ["J1"]
+    assert "J1" in result["reason"] and "Rung1_USBC:USB_C_Receptacle_Shouhan_TYPE-C-6P" in result["reason"]
 
 
 # --- slice 2: confirm, happy path -----------------------------------------------
@@ -148,10 +173,11 @@ def test_source_untouched_and_result_is_a_new_revision(pcb: Path, project: Path,
     assert (out / "lib" / "Rung1_USBC" / "Rung1_USBC.pretty").is_dir()  # project libraries travel with the revision
     assert sorted(p.name for p in tmp_path.iterdir()) == ["out", "proj"]  # no temp dir left behind
 
-_J1_MOD = Path("lib") / "Rung1_USBC" / "Rung1_USBC.pretty" / "USB_C_Receptacle_Shouhan_TYPE-C-6P.kicad_mod"
-
 
 # --- slice 3: failure, cleanup, checkpoint -------------------------------------------
+
+_J1_MOD = Path("lib") / "Rung1_USBC" / "Rung1_USBC.pretty" / "USB_C_Receptacle_Shouhan_TYPE-C-6P.kicad_mod"
+
 
 def _stray(tmp_path: Path) -> list[str]:
     return sorted(p.name for p in tmp_path.iterdir() if p.name not in ("proj",))
@@ -185,6 +211,21 @@ def test_footprint_with_empty_field_or_unknown_library_is_unresolved(pcb: Path, 
     assert "J1" not in result["reason"]
 
 
+def test_netlist_comes_from_kicad_cli_and_cli_is_put_on_path_first(pcb: Path, tmp_path: Path, monkeypatch) -> None:
+    import boardproof.kicad_cli as cli
+
+    calls: list[str] = []
+    real = cli.ensure_kicad_cli_on_path
+
+    def spy():
+        calls.append("ensure")
+        return real()
+
+    monkeypatch.setattr(cli, "ensure_kicad_cli_on_path", spy)
+    assert si.propose_schematic_import(pcb, output_dir=tmp_path / "o")["status"] == "proposed"
+    assert calls == ["ensure"]
+
+
 def test_exporter_failure_is_incomplete_not_a_silent_fallback(pcb: Path, tmp_path: Path) -> None:
     def boom(sch, out):
         raise RuntimeError("kicad-cli failed: boom")
@@ -202,6 +243,15 @@ def test_source_drift_after_proposal_is_rejected(pcb: Path, project: Path, tmp_p
     result = si.confirm_schematic_import(pcb, proposal["revision_token"])
     assert result["status"] == "error" and "changed" in result["reason"]
     assert _stray(tmp_path) == []
+
+
+def test_token_expires_by_injected_clock(pcb: Path, tmp_path: Path, monkeypatch) -> None:
+    now = [1000.0]
+    monkeypatch.setattr(si, "_clock", lambda: now[0])
+    proposal = si.propose_schematic_import(pcb, output_dir=tmp_path / "out")
+    now[0] += checkpoint.TTL_SECONDS + 1
+    result = si.confirm_schematic_import(pcb, proposal["revision_token"])
+    assert result["status"] == "error" and "expired" in result["reason"]
 
 
 def test_confirm_with_a_different_pcb_path_is_refused_and_token_survives(
@@ -332,6 +382,76 @@ def _rename_ref(old: str, new: str):
             write_layer.set_string(n, 0, new)
 
     return edit
+
+
+def _schematic(sheet_uuid: str, *items: SExp, generator: str = "eeschema", version: int = 20231120) -> SExp:
+    """A schematic with no symbols: header, empty lib_symbols, ``items``, sheet instances."""
+    return _node(
+        "kicad_sch", _node("version", version), _node("generator", generator), _node("generator_version", "10.0"),
+        _node("uuid", sheet_uuid), _node("paper", "A4"), _node("lib_symbols"),
+        *items,
+        _node("sheet_instances", _node("path", "/", _node("page", "1"))),
+    )
+
+
+def _sheet(x: float, y: float, w: float, h: float, sheet_uuid: str, name: str, file: str, *more: SExp) -> SExp:
+    return _node(
+        "sheet", _node("at", x, y), _node("size", w, h), _node("uuid", sheet_uuid),
+        _node("property", "Sheetname", name, _node("at", x, y - 1, 0)),
+        _node("property", "Sheetfile", file, _node("at", x, y + h + 1, 0)),
+        *more,
+    )
+
+
+def test_missing_sub_sheet_is_blocked_not_an_empty_import(pcb: Path, project: Path, tmp_path: Path) -> None:
+    sub = project / "missing_sub.kicad_sch"  # saved so the layer can parse-check the root, then removed
+    write_layer.save(_schematic("66666666-2222-4333-8444-555555555555"), sub)
+    sheet = _sheet(10, 10, 20, 20, "11111111-2222-3333-4444-555555555555", "sub", sub.name)
+    _edit_sch(project, lambda root: root.append(sheet))
+    sub.unlink()
+    result = si.propose_schematic_import(pcb, output_dir=tmp_path / "out")
+    assert result["status"] == "blocked", result
+    assert result["revision_token"] is None
+    assert "missing_sub.kicad_sch" in result["reason"]
+    assert not (tmp_path / "out").exists()
+
+
+def test_empty_schematic_is_blocked(pcb: Path, project: Path, tmp_path: Path) -> None:
+    empty = _schematic("432d0ab3-e039-4b50-b190-b3042fcc4302", generator="test", version=20250114)
+    write_layer.save(empty, project / f"{NAME}.kicad_sch")
+    result = si.propose_schematic_import(pcb, output_dir=tmp_path / "out")
+    assert result["status"] == "blocked" and result["revision_token"] is None
+    assert "no components" in result["reason"]
+
+
+def test_unannotated_references_block_and_are_named(pcb: Path, project: Path, tmp_path: Path) -> None:
+    _edit_sch(project, _rename_ref("R1", "R?"))
+    result = si.propose_schematic_import(pcb, output_dir=tmp_path / "out")
+    assert result["status"] == "blocked" and result["revision_token"] is None
+    assert "R?" in result["reason"]
+
+
+def test_duplicate_references_block_and_name_both_symbols(pcb: Path, project: Path, tmp_path: Path) -> None:
+    _edit_sch(project, _rename_ref("R2", "R1"))
+    result = si.propose_schematic_import(pcb, output_dir=tmp_path / "out")
+    assert result["status"] == "blocked" and result["revision_token"] is None
+    assert result["reason"].count("value ") == 2, result["reason"]
+    assert "R1 unit 1 value '5.1k'" in result["reason"]
+
+
+def test_slow_exporter_becomes_blocked_with_a_reason(pcb: Path, tmp_path: Path, monkeypatch) -> None:
+    import time
+
+    monkeypatch.setattr(si, "_EXPORT_TIMEOUT", 0.3)
+
+    def slow(sch, out):
+        time.sleep(5)
+
+    started = time.time()
+    result = si.propose_schematic_import(pcb, output_dir=tmp_path / "out", netlist_exporter=slow)
+    assert time.time() - started < 3
+    assert result["status"] == "blocked" and result["revision_token"] is None
+    assert "did not finish" in result["reason"]
 
 
 def test_kicad_cli_subprocess_timeout_is_blocked(pcb: Path, tmp_path: Path, monkeypatch) -> None:
@@ -472,8 +592,89 @@ def test_board_content_the_import_did_not_plan_is_caught_after_reload(pcb: Path,
     assert si.confirm_schematic_import(pcb, proposal["revision_token"])["status"] == "imported"
 
 
+def test_timeout_paths_leave_no_temp_dirs(pcb: Path, tmp_path: Path, monkeypatch) -> None:
+    import subprocess
+    import tempfile
+    import time
+
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+
+    def hang(cmd, **kw):
+        raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+
+    monkeypatch.setattr(si.subprocess, "run", hang)
+    assert si.propose_schematic_import(pcb, output_dir=tmp_path / "o1")["status"] == "blocked"
+    assert list(scratch.iterdir()) == []
+
+    monkeypatch.undo()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    monkeypatch.setattr(si, "_EXPORT_TIMEOUT", 0.2)
+    monkeypatch.setattr(si, "_JOIN_GRACE", 0.2)
+    result = si.propose_schematic_import(pcb, output_dir=tmp_path / "o2", netlist_exporter=lambda s, o: time.sleep(3))
+    assert result["status"] == "blocked"
+    assert list(scratch.iterdir()) == []
+
+
+def test_a_slow_parse_of_the_netlist_file_is_blocked_inside_the_timeout(pcb: Path, tmp_path: Path, monkeypatch) -> None:
+    """Build ticket 153: the default exporter's parse and Netlist build run inside the timeout,
+    as Netlist.load did. kicad-cli is stood in for by a copy of a finished netlist file."""
+    import shutil
+    import tempfile
+    import time
+
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    monkeypatch.setattr(si, "_EXPORT_TIMEOUT", 0.2)
+    monkeypatch.setattr(si, "_JOIN_GRACE", 0.2)
+    fixture = Path(__file__).parent / "fixtures" / "simple_led-netlist.kicad_net"
+    monkeypatch.setattr(si, "_kicad_cli_export", lambda sch, out: shutil.copy(fixture, out))
+    monkeypatch.setattr(si, "_parse", lambda path: time.sleep(3))
+
+    started = time.time()
+    result = si.propose_schematic_import(pcb, output_dir=tmp_path / "out")
+    assert time.time() - started < 2.5
+    assert result["status"] == "blocked" and result["revision_token"] is None
+    assert "did not finish within" in result["reason"]
+    assert list(scratch.iterdir()) == []
+
+
 def test_watcher_waits_longer_than_the_subprocess_timeout() -> None:
     assert si._JOIN_GRACE > 0  # the child is killed by its own timeout before the watcher gives up
+
+
+def test_only_this_projects_instances_count_for_duplicates(pcb: Path, project: Path, tmp_path: Path) -> None:
+    def other_project(root: SExp) -> None:
+        projects = [n for n in _walk(root) if n.name == "project" and _value(n) == "project"]
+        assert projects
+        for n in projects:
+            write_layer.set_string(n, 0, NAME)
+        instances = _symbol_with_ref(root, "R2").find("instances")
+        assert [_value(p) for p in instances.children] == [NAME]
+        instances.append(_node("project", "other", _node("path", "/aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa", _node("reference", "R1"), _node("unit", 1))))
+
+    _edit_sch(project, other_project)
+    result = si.propose_schematic_import(pcb, output_dir=tmp_path / "out")
+    assert result["status"] == "proposed", result
+    # control: a real duplicate under this project is still found with matching instance names
+    _edit_sch(project, _rename_ref("R2", "R1"))
+    assert si.propose_schematic_import(pcb, output_dir=tmp_path / "out2")["status"] == "blocked"
+
+
+def test_annotation_gate_contract_is_pinned(project: Path) -> None:
+    import inspect
+
+    from boardproof import verify_board as gate
+
+    assert list(inspect.signature(gate._annotation_problems).parameters) == ["root_sheet"]
+    sch = project / f"{NAME}.kicad_sch"
+    clean = gate._annotation_problems(sch)
+    assert isinstance(clean, list) and clean == []
+    _edit_sch(project, _rename_ref("R1", "R?"))
+    problems = gate._annotation_problems(sch)
+    assert problems and all(isinstance(p, str) for p in problems) and any("R?" in p or "?" in p for p in problems)
 
 
 def test_pcb_changed_between_propose_and_confirm_is_refused(pcb: Path, tmp_path: Path) -> None:

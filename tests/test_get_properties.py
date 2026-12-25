@@ -76,6 +76,14 @@ def test_a_wrong_case_name_is_a_case_variant_of_the_absent_one(project, tools) -
     assert rows["R34"]["absent"] == [{"name": "Lcsc", "case_variant": ["LCSC"]}]
 
 
+def test_selection_by_references(project, tools) -> None:
+    result = tools["get_properties"](str(project), references=["R20", "R34"], properties=["LCSC"])
+    assert result["selected_by"] == "references" and result["returned"] == 2 and result["placed_symbols"] == 9
+    assert _by_ref(result)["R34"]["properties"] == {"LCSC": "C25804"}
+    assert result["all_found"] is True and result["not_found"] == {"references": [], "uuids": []}
+    assert {e["sheet"]: len(e["symbols"]) for e in result["sheets"]} == {project.name: 1, "connectors.kicad_sch": 0, "mcu.kicad_sch": 1}
+
+
 def test_selection_by_uuids_and_the_union_with_references(project, tools) -> None:
     uuid = _uuid(project, "R33")
     by_uuid = tools["get_properties"](str(project), uuids=[uuid.upper()])
@@ -99,6 +107,15 @@ def test_dnp_off_board_and_power_symbols_are_returned_with_flags(project, tools)
     assert rows["#PWR01"]["properties"]["Value"] == "GND"
 
 
+def test_a_symbol_without_lib_id_is_returned_with_its_flag(project, tools) -> None:
+    tree, sym = _sym(project, "R34")
+    sym.children.remove(sym.find_children("lib_id")[0])
+    write_layer.save(tree, project)
+    result = tools["get_properties"](str(project))
+    row = _by_ref(result)["R34"]
+    assert row["flags"] == ["no_lib_id"] and row["lib_id"] == "" and result["returned"] == 9
+
+
 def test_custom_properties_including_reference_and_unknown_names(project, tools) -> None:
     rows = _by_ref(tools["get_properties"](str(project), references=["R34"], properties=["Reference", "MPN", "Value"]))
     assert rows["R34"]["properties"] == {"Reference": "R34", "Value": "1k"}
@@ -108,6 +125,27 @@ def test_custom_properties_including_reference_and_unknown_names(project, tools)
 def test_a_child_sheet_given_with_the_root_reports_the_whole_project(project, tools) -> None:
     whole = tools["get_properties"](str(project))
     assert tools["get_properties"](str(project.parent / "mcu.kicad_sch"), root_sch=str(project)) == whole
+
+
+def test_the_first_property_of_a_name_decides(project, tools) -> None:
+    from kicad_tools.sexp import SExp  # noqa: PLC0415 - fixture construction only
+
+    tree, sym = _sym(project, "R34")
+    twin = next(p for p in sym.find_children("property") if p.get_string(0) == "LCSC")
+    sym.children.insert(sym.children.index(twin) + 1, SExp.list("property", write_layer.string("LCSC"), write_layer.string("OTHER")))
+    write_layer.save(tree, project)
+    assert _by_ref(tools["get_properties"](str(project), references=["R34"]))["R34"]["properties"]["LCSC"] == "C25804"
+
+
+def test_a_two_unit_part_is_returned_per_placed_unit(project, tools) -> None:
+    placed = tools["add_symbols"](str(project), [
+        {"lib_id": "Amplifier_Operational:LM324", "x": 150, "y": 60, "ref": "U9", "value": "LM324", "unit": 1},
+        {"lib_id": "Amplifier_Operational:LM324", "x": 150, "y": 90, "ref": "U9", "value": "LM324", "unit": 2}])
+    assert placed["status"] == "ok", placed
+    result = tools["get_properties"](str(project), references=["U9"], properties=["Value"])
+    rows = [s for e in result["sheets"] for s in e["symbols"]]
+    assert sorted(r["unit"] for r in rows) == ["1", "2"] and len({r["uuid"] for r in rows}) == 2
+    assert all(r["properties"] == {"Value": "LM324"} for r in rows) and result["returned"] == 2
 
 
 def _use_mcu_twice(project: Path) -> None:
@@ -132,6 +170,41 @@ def _use_mcu_twice(project: Path) -> None:
     write_layer.set_string(second.find_children("reference")[0], 0, "R21")
     project_node.children.append(second)
     write_layer.save(ctree, child)
+
+
+def test_a_sheet_file_used_twice_is_returned_once_and_selectable_by_either_use_reference(project, tools) -> None:
+    _use_mcu_twice(project)
+    result = tools["get_properties"](str(project))
+    assert result["ok"] is True, result
+    row = _rows(result)[("mcu.kicad_sch", "R20")]
+    assert row["uses"] == 2 and row["use_references"] == ["R20", "R21"] and result["placed_symbols"] == result["returned"] == 9
+    for ref in ("R20", "R21"):
+        picked = tools["get_properties"](str(project), references=[ref])
+        assert picked["all_found"] is True and picked["returned"] == 1, ref
+    assert "use_references" not in _by_ref(result)["R34"]
+
+
+def test_a_reference_text_that_differs_from_the_instance_reference_is_selectable_by_both(project, tools) -> None:
+    tree, sym = _sym(project, "R34")
+    for inst in sym.find_children("instances"):
+        for path in inst.find_children("project")[0].find_children("path"):
+            write_layer.set_string(path.find_children("reference")[0], 0, "R340")
+    write_layer.save(tree, project)
+    for ref in ("R340", "R34"):
+        picked = tools["get_properties"](str(project), references=[ref])
+        assert picked["returned"] == 1 and picked["all_found"] is True, ref
+    row = _by_ref(tools["get_properties"](str(project), references=["R34"]))["R340"]
+    assert row["reference_text"] == "R34"
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"references": []}, {"references": "R1"}, {"references": [""]}, {"references": ["R1", "R1"]}, {"references": [" R1"]}, {"references": [1]},
+    {"uuids": []}, {"uuids": ["a", "a"]}, {"properties": []}, {"properties": "LCSC"}, {"properties": ["LCSC", "LCSC"]}, {"properties": [" LCSC"]},
+    {"properties": [""]}, {"properties": ["A\nB"]}, {"properties": [3]},
+])
+def test_invalid_selections_are_refused(project, tools, kwargs) -> None:
+    result = tools["get_properties"](str(project), **kwargs)
+    assert result["ok"] is False and result["code"] == "invalid_spec", result
 
 
 def test_missing_file_incomplete_tree_and_unreached_sheet_are_refused(project, tools) -> None:
@@ -183,6 +256,15 @@ def test_the_tool_text_states_the_contract() -> None:
                    "no write lock", "raw property nodes", "use_references", "per placed unit",
                    "uuids are matched without regard to case", "raw file text", "are not interpreted", "the netlist can differ"):
         assert needle in text, needle
+
+
+def test_the_tool_text_names_what_the_file_values_are_not() -> None:
+    """Issue 180: the values are file text, not the netlist-effective ones; the three measured differences are named."""
+    text = " ".join(_listed()["get_properties"].description.split())
+    for needle in ("a literal ~ in Footprint or Datasheet", "file version 20250318", "a lowercase footprint property", "the order of the symbols in the file"):
+        assert needle in text, needle
+    for word in ("routed", "done", "complete", "finished", "clean", "verified", "ready", "connected", "passes"):
+        assert word not in text.lower().replace("completely", "").split(), word
 
 
 def test_the_skill_and_the_tool_text_use_the_same_words_the_same_words() -> None:

@@ -17,12 +17,14 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import kicad_cli, sheet_authoring, sheet_tree
+from boardproof import kicad_cli, sheet_authoring, sheet_tree, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 
 PIN = [{"name": "A", "direction": "input"}]
 R = [{"lib_id": "Device:R", "x": 101.6, "y": 50.8, "ref": "R3", "value": "3k"}]
+GND = [{"kind": "power", "text": "power:GND", "x": 101.6, "y": 76.2}]
+LABEL = [{"kind": "label", "text": "NET1", "x": 101.6, "y": 76.2}]
 
 
 @pytest.fixture(autouse=True)
@@ -39,6 +41,10 @@ def _tools():
     return {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
 
 
+def _own(sheet: Path) -> str:
+    return "/" + write_layer.load(sheet).find_children("uuid")[0].get_string(0)
+
+
 @pytest.fixture
 def project(tmp_path) -> tuple[Path, Path]:
     """A root with sub-sheets a and b, a attached, b not attached, no symbols."""
@@ -49,11 +55,23 @@ def project(tmp_path) -> tuple[Path, Path]:
     return root, root.parent / "a.kicad_sch"
 
 
+def _broken(project) -> tuple[Path, Path]:
+    root, sub = project
+    assert sheet_authoring.add_sheet_symbols(
+        str(root), [{"file": "b.kicad_sch", "name": "B", "x": 101.6, "y": 101.6, "pins": PIN}])["status"] == "ok"
+    (root.parent / "b.kicad_sch").unlink()  # the root names a sheet file that is gone
+    assert sheet_tree.walk(root).problems
+    return root, sub
+
+
 # ---------------------------------------------------------------- branch: reattached
+
 
 # ---------------------------------------------------------------- branch: tree with problems
 
+
 # ---------------------------------------------------------------- branch: no project / not attached / root
+
 
 # ---------------------------------------------------------------- branch: failures of the lookup and the walk
 

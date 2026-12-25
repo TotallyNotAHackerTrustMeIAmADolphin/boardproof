@@ -17,8 +17,8 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import kicad_cli, sheet_editing, sheet_tree, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
-from tests._table import pick
 from tests._fixture_copy import copy_fixture
+from tests._table import pick
 
 FORMS = {"own": ("R1", "R9"), "shared": ("R1", "R1"), "unannotated": ("R?", "R?")}
 
@@ -124,6 +124,17 @@ def _types(result: dict) -> list[str]:
     return sorted({c["type"] for c in result["connectivity"]["changes"]["items"]})
 
 
+ONE_PIN_LEAVES = ["orphaned", "split"]
+
+
+def _refused(case: Case, types: list[str], tool: str, *args, **kwargs) -> dict:
+    before = case.bytes()
+    result = case(tool, *args, **kwargs)
+    assert result["ok"] is False and result["code"] == "connectivity_changed", result
+    assert _types(result) == types and case.bytes() == before, result
+    return result
+
+
 # --------------------------------------------------------------------------- the pipeline of sheet_editing.run
 
 
@@ -141,6 +152,104 @@ def test_connect_pins_does_not_take_one_namesake_for_the_other(case):
     assert result["nets"]["changed"] is True and result["connectivity"]["changed"] is False, result
     again = case("connect_pins", [{"from": {"uuid": case.a, "pin": "1"}, "to": "R6.1"}])
     assert again["written"] is False and [e["net"] for e in again["already_connected"]] == ["zV"], again
+
+
+def test_connect_pins_reports_a_merge_nobody_asked_for(shared):
+    """A.1 (zV, with B.1) to R5.1 (AAA) joins two named nets."""
+    result = shared("connect_pins", [{"from": {"uuid": shared.a, "pin": "1"}, "to": "R5.1", "via": [[50.8, 33.02], [127.0, 33.02]]}])
+    assert result["ok"] is False, result
+
+
+# --------------------------------------------------------------------------- the builder tools: the reported net change
+
+
+def test_the_first_unannotated_part_of_a_sheet_is_in_the_reported_nets(tmp_path, bases, tools):
+    """Only the edited sheet holds a R?, on the free wire end of AAA."""
+    own = Case(tools, copy_fixture(bases["own"], tmp_path / "p") / "p.kicad_sch", "own", bases["ids"])
+    result = _done(own("add_symbols", [{"lib_id": "Device:R", "x": 63.5, "y": 50.8, "ref": "R?", "value": "1k"}], dry_run=True))
+    assert [(n["net"], n["added_pins"]) for n in result["nets"]["extended"]] == [("AAA", ["R?.1"])], result
+
+
+def test_a_split_between_told_apart_pins_refuses_the_builder_write(shared, monkeypatch):
+    real = sheet_editing.tell_apart
+
+    def torn(tree, sides):
+        told = real(tree, sides)
+        after = told.nets[1]
+        pin = min(after["zV"])
+        after["zV"], after["torn"] = after["zV"] - {pin}, frozenset({pin})
+        return told
+
+    monkeypatch.setattr(sheet_editing, "tell_apart", torn)
+    before = shared.bytes()
+    result = shared("add_wires", [{"p1": [152.4, 50.8], "p2": [165.1, 50.8], "route": "direct"}])
+    assert result["ok"] is False and result["error"] == "write_not_verified" and shared.bytes() == before, result
+    assert [m["expected"] for m in result["mismatches"]["items"]] == ["one net holding R1.1"], result
+
+
+# --------------------------------------------------------------------------- one part with a pin number on two nets
+
+
+# --------------------------------------------------------------------------- connect_pins and the instance data
+
+
+# --------------------------------------------------------------------------- sheet pins and the title block
+
+
+@pytest.fixture(scope="session")
+def with_child(tmp_path_factory, bases, tools) -> tuple[Path, str]:
+    """The project with own references and a child sheet with one more resistor: pin 1 on the sheet pin S, pin 2 on zG."""
+    sch = copy_fixture(bases["own"], tmp_path_factory.mktemp("child") / "p") / "p.kicad_sch"
+    _done(tools["create_sheets"](str(sch), [{"file": "child.kicad_sch"}]))
+    child = str(sch.parent / "child.kicad_sch")
+    placed = _done(tools["add_symbols"](child, [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R20", "value": "1k"},
+                                                {"lib_id": "power:VCC", "x": 50.8, "y": 54.61, "ref": "#PWR05", "value": "zG"}]))
+    _done(tools["add_labels"](child, [{"kind": "hier", "x": 50.8, "y": 46.99, "text": "S", "shape": "input", "stub": False}]))
+    _done(tools["add_sheet_symbols"](str(sch), [{"file": "child.kicad_sch", "name": "Child", "x": 177.8, "y": 50.8, "pins": [{"name": "S", "direction": "input"}]}]))
+    return sch.parent, placed["symbols"][0]["uuid"]
+
+
+def _with_child(case: Case, with_child: tuple[Path, str]) -> None:
+    """Put the child sheet into the case; its resistor carries B's reference."""
+    home, uid = with_child
+    copy_fixture(home, case.sheet.parent, dirs_exist_ok=True)
+    if case.form != "own":
+        _rename(case.sheet, case.a, FORMS[case.form][0])
+        _rename(case.sheet, case.b, FORMS[case.form][1])
+        _rename(case.sheet.parent / "child.kicad_sch", uid, FORMS[case.form][1])
+
+
+def _sheet_pin(case: Case) -> tuple[float, float]:
+    return sheet_editing._at(case.nodes("sheet")[0].find_children("pin")[0])[:2]
+
+
+def _second_use(case: Case, uid: str = "11111111-1111-4111-8111-111111111111") -> None:
+    """A second sheet symbol of the child file, for which the resistor in it has no instance entry."""
+    def twin(root, _symbols) -> None:
+        source = root.find_children("sheet")[0]
+        other = next(iter(write_layer.load(case.sheet).find_children("sheet")))
+        write_layer.set_string(other.find_children("uuid")[0], 0, uid)
+        write_layer.set_string(next(p for p in other.find_children("property") if p.get_string(0) == "Sheetname"), 1, "Child2")
+        sheet_editing._set_at(other, 177.8, 101.6)
+        for pin in other.find_children("pin"):
+            sheet_editing._set_at(pin, sheet_editing._at(pin)[0], sheet_editing._at(pin)[1] + 50.8)
+        root.children.insert(root.children.index(source) + 1, other)
+
+    case.edit(twin)
+
+
+def test_a_use_without_instance_data_is_refused_where_the_unit_is_unclear(tmp_path, bases, tools, with_child):
+    own = Case(tools, copy_fixture(bases["own"], tmp_path / "p") / "p.kicad_sch", "own", bases["ids"])
+    _with_child(own, with_child)
+    _second_use(own)
+
+    def other_unit(root, symbols) -> None:
+        entry = symbols[with_child[1]].find_children("instances")[0].find_children("project")[0].find_children("path")[0]
+        write_layer.set_number(entry.find_children("unit")[0], 0, 2)
+
+    own.edit(other_unit, own.sheet.parent / "child.kicad_sch")
+    result = own("delete_labels", [{"uuids": [own.label(50.8)]}])
+    assert result["code"] == "connectivity_unverifiable" and "no single instance reference" in result["reason"], result
 
 
 # --------------------------------------------------------------------------- what cannot be proven
@@ -182,6 +291,18 @@ def test_an_allowed_edit_says_that_it_was_not_checked(shared):
     assert result["ok"] is True and _types(result) == ["label_renamed", "not_checked"], result
 
 
+def test_the_same_project_with_own_references_is_not_refused(tmp_path, bases, tools):
+    own = Case(tools, copy_fixture(bases["own"], tmp_path / "p") / "p.kicad_sch", "own", bases["ids"])
+    _unprovable(own)
+    assert own("set_symbol_flags", [{"uuid": own.a, "dnp": True}])["ok"] is True
+    _done(own("add_wires", CALLS["add_wires"](own)[0]))
+
+
+def test_a_variable_in_a_field_blocks_nothing(shared):
+    shared.edit(lambda _root, symbols: [write_layer.set_string(sheet_editing._property(symbols[shared.r5], name), 1, "see ${R1:VALUE}") for name in ("Value", "Datasheet")])
+    _refused(shared, ONE_PIN_LEAVES, "delete_wires", [{"uuids": [shared.wire(50.8)]}])
+
+
 def test_every_text_that_can_name_a_net_is_read():
     root = write_layer.parse_string("""(kicad_sch (bus_alias "B" (members "m1"))
       (lib_symbols (symbol "p:V" (power) (symbol "V_1_1" (pin power_in line (at 0 0 0) (length 0) (name "pinname") (number "1"))))
@@ -198,7 +319,28 @@ def test_every_text_that_can_name_a_net_is_read():
 # --------------------------------------------------------------------------- the shared comparison itself
 
 
-@pytest.mark.parametrize("side", [1])
+def test_a_reference_shared_only_after_the_edit_is_told_apart(tmp_path, bases):
+    """The names are given over both netlists, so a symbol keeps its own although it was unique before."""
+    sch = copy_fixture(bases["own"], tmp_path / "p") / "p.kicad_sch"
+    tree = sheet_tree.walk(sch)
+    after = write_layer.load(sch)
+    extra = next(s for s in write_layer.load(sch).find_children("symbol") if sheet_editing._uuid(s) == bases["ids"][0])
+    write_layer.set_string(extra.find_children("uuid")[0], 0, "11111111-2222-4333-8444-555555555555")
+    sheet_editing._set_at(extra, 165.1, 50.8)
+    after.children.append(extra)
+    sides = []
+    for changed in ({}, {sch.resolve(): after}):
+        capture: dict = {}
+        sides.append((changed, sheet_editing.read_nets(tree, sch, changed.get(sch.resolve()), capture), capture["components"]))
+    told = sheet_editing.tell_apart(tree, sides)
+    assert told.renamed
+    told.sheet = sch.name
+    node = next(s for s in after.find_children("symbol") if sheet_editing._uuid(s) == bases["ids"][0])
+    assert told.refs(node, 0) == told.refs(node, 1) != told.refs(extra, 1)
+    assert sheet_editing.compare_nets(*told.nets) == []
+
+
+@pytest.mark.parametrize("side", [0, 1])
 def test_each_netlist_is_checked_for_doubt(tmp_path, bases, side):
     """A pin on two nets in either netlist alone is enough to distrust both."""
     sch = copy_fixture(bases["own"], tmp_path / "p") / "p.kicad_sch"

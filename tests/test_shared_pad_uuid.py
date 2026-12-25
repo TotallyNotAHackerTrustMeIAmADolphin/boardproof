@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from kicad_tools.sexp import parse_string
 
-from boardproof import changed_copper, kicad_cli, measured_clearance, raw_geometry, track_widening, write_layer
+from boardproof import board_groups, changed_copper, kicad_cli, measured_clearance, raw_geometry, track_widening, write_layer
 from boardproof import pad_stitching_vias as psv
 from tests import test_shared_item_uuid as shared
 from tests import test_testpoint_placement as tps
@@ -64,11 +64,21 @@ def test_items_of_two_kinds_with_one_uuid_are_both_checked(tmp_path: Path) -> No
     assert out["summary"]["changed_items"] == 2 and [v["other"]["uuid"] for v in _hits(out)] == [tps.uid("b")], out
 
 
+def test_a_uuid_equal_to_the_name_made_up_for_an_item_without_one_is_refused(tmp_path: Path) -> None:
+    """Two items under one key would be one item, and the violation of the first would go unseen."""
+    text, track = _beside(XS[0])
+    n = sum(c.name == "pad" for fp in write_layer.load(tps.board(tmp_path / "count")).children if fp.name == "footprint" for c in fp.children if not c.is_atom)
+    pcb = tps.board(tmp_path, _pads(["(locked no)", f'(uuid "no-uuid-{n}")'], xs=XS[:2]), text)
+    out = changed_copper.check_changed_copper(pcb, uuids=[track])
+    assert out["status"] == "error" and "read as one" in out["reason"], out
+
+
 def _pieces(boxes) -> str:
     return " ".join(f'(filled_polygon (layer "F.Cu") (pts (xy {a} {b}) (xy {c} {b}) (xy {c} {d}) (xy {a} {d})))' for a, b, c, d in boxes)
 
 
 @pytest.mark.parametrize(("demo", "file", "uid", "count"), [
+    ("cm5_minima", "CM5_MINIMA_3", "a03bb02b-a47c-4d4c-b5e2-9bc62d891ced", 4),
     ("royalblue54L_feather", "RoyalBlue54L-Feather", "fe1a72c2-8d8d-4f75-b151-f851f05a1cfa", 2),
 ])
 def test_the_demos_with_shared_pad_uuids_are_read(kicad_demos_dir: Path, demo: str, file: str, uid: str, count: int) -> None:
@@ -85,8 +95,8 @@ def _only_refused(found: dict, why: str) -> None:
     assert found["status"] == "nothing_to_do" and len(found["refused"]) == 1 and why in found["refused"][0]["reason"], found
 
 
-@pytest.mark.parametrize("own", [f'(uuid "{tps.uid("z")}") (uuid "{tps.uid("TP1")}")'],
-                         ids=["second-token"])
+@pytest.mark.parametrize("own", [f'(uuid "{tps.uid("TP1")}")', f'(uuid "{tps.uid("TP1").upper()}")', f'(uuid "{tps.uid("z")}") (uuid "{tps.uid("TP1")}")'],
+                         ids=["same", "capitals", "second-token"])
 def test_a_test_point_that_shares_its_uuid_with_a_footprint_without_pads_is_refused(tmp_path: Path, own: str) -> None:
     """The other footprint has neither pad nor courtyard, and the write goes by the uuid."""
     logo = f'(footprint "x:logo" (layer "F.Cu") {own} (at 140 95) (property "Reference" "LOGO1" (at 0 0 0) (layer "F.Fab") (uuid "{tps.uid("logo/r")}")))'
@@ -150,6 +160,16 @@ def test_a_measured_clearance_claims_no_place_for_an_item_with_a_shared_uuid(tmp
     shared = rows.pop(next(u for u in rows if u != track))
     assert shared["uuid_shared"] is True and [shared[k] for k in ("kind", "owner", "layer", "layers", "position_mm")] == [None, None, None, [], None], shared
     assert rows[track]["layer"] == "F.Cu" and rows[track]["position_mm"] == [XS[1] + 0.65, 93.6] and "uuid_shared" not in rows[track], rows
+
+
+def test_the_group_list_names_a_member_uuid_that_two_footprints_share(tmp_path: Path) -> None:
+    first, second = _pads([tps.uid("p1")], ref="J8", xs=XS[:1]), _pads([tps.uid("p2")], ref="J9", xs=XS[1:2], uid=tps.uid("J8").upper())
+    group = f'(group "G" (uuid "{tps.uid("g")}") (members "{tps.uid("J8")}"))'
+    pcb = tps.board(tmp_path, first, second, group)
+    [row] = board_groups.list_groups(pcb)["groups"]
+    assert row["shared_member_uuids"] == [{"uuid": tps.uid("J8"), "items": ["footprint J8", "footprint J9"]}], row
+    plain = tps.board(tmp_path / "plain", first, group)
+    assert "shared_member_uuids" not in board_groups.list_groups(plain)["groups"][0]
 
 
 def test_reading_keeps_every_item_and_gives_a_shared_uuid_to_none(tmp_path: Path) -> None:

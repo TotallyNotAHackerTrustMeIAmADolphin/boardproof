@@ -12,9 +12,8 @@ import pytest
 from mcp.server.mcpserver import MCPServer
 
 from boardproof import write_layer
-from boardproof.toolsets import library as library_toolset
-
 from boardproof.sourcing.footprint_gen import generate_footprint
+from boardproof.toolsets import library as library_toolset
 
 
 def _build_and_get_fns(mcp: MCPServer, module) -> dict:
@@ -173,6 +172,7 @@ def _b_row(old: bytes, new: bytes) -> bytes:
     """``_fp_table()`` with ``old`` in row B replaced by ``new``."""
     assert old in _ROW_B
     return _fp_table().replace(_ROW_B, _ROW_B.replace(old, new, 1), 1)
+
 
 _KICAD_LOADS = {
     # KiCad 10.0.7 reads each of these tables without skipping it (kicad-cli sch erc, throwaway
@@ -921,8 +921,8 @@ def test_register_reports_a_really_read_only_table(tmp_path):
     assert result["footprint"]["code"] == "lib_table_read_only", result
     assert table.read_bytes() == _fp_table()
 
-_UNPRIVILEGED_UID = 1000
 
+_UNPRIVILEGED_UID = 1000
 _REGISTER_SCRIPT = (
     "import json, sys\n"
     "from pathlib import Path\n"

@@ -15,11 +15,13 @@ Python under ``PYTHONUTF8=1`` against a fake ``java`` that prints cp1252 bytes.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
-import sys
-import time
 import subprocess
+import sys
+import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -28,6 +30,7 @@ from boardproof import rung_backends
 from boardproof.toolsets import routing as routing_toolset
 
 FIXTURE = Path(__file__).parent / "fixtures" / "simple_led.kicad_pcb"
+SRC = Path(rung_backends.__file__).resolve().parents[1]
 
 
 def _freerouting_available() -> bool:
@@ -37,6 +40,7 @@ def _freerouting_available() -> bool:
     except routing_toolset.FreeroutingError:
         return False
     return True
+
 
 needs_freerouting = pytest.mark.skipif(
     not _freerouting_available(), reason="FREEROUTING_JAR_PATH/java not available in this environment")
@@ -71,6 +75,26 @@ def fixture_dsn(tmp_path_factory, board_dir, board_dir_before) -> Path:
 
 def _kicad_dsn(fixture_dsn: Path, dsn: Path) -> None:
     shutil.copy(fixture_dsn, dsn)
+
+
+@pytest.fixture
+def watched(tmp_path, monkeypatch):
+    """Empty stand-ins for every place a Freerouting run could write to by default."""
+    dirs = {name: tmp_path / name for name in ("cwd", "appdata", "localappdata", "temp")}
+    for d in dirs.values():
+        d.mkdir()
+    monkeypatch.setenv("APPDATA", str(dirs["appdata"]))
+    monkeypatch.setenv("LOCALAPPDATA", str(dirs["localappdata"]))
+    monkeypatch.setenv("TMP", str(dirs["temp"]))
+    monkeypatch.setenv("TEMP", str(dirs["temp"]))
+    monkeypatch.setenv("TMPDIR", str(dirs["temp"]))
+    monkeypatch.setattr(tempfile, "tempdir", str(dirs["temp"]))
+    monkeypatch.chdir(dirs["cwd"])
+    return dirs
+
+
+# --- the real tool -------------------------------------------------------------------------------
+
 
 # --- the subprocess boundary ---------------------------------------------------------------------
 
@@ -120,7 +144,86 @@ def test_run_freerouting_reads_non_utf8_output_without_losing_it(tmp_path, monke
 
 # --- availability under PYTHONUTF8=1, against a fake java printing cp1252 bytes -------------------
 
+_FAKE_JAVA = '''\
+import sys
+out = {stdout!r}
+err = {stderr!r}
+sys.stdout.buffer.write(out)
+sys.stderr.buffer.write(err)
+sys.exit({code})
+'''
+
+_PROBE = '''\
+import json
+from boardproof import rung_backends
+print("RESULT " + json.dumps(rung_backends.freerouting_availability()))
+'''
+
+_GERMAN_HELP = "VERWENDUNG\n\n-mp <Anzahl_der_Durchläufe>\n  Maximale Anzahl der auszuführenden Durchläufe\n"
+
+
+def _fake_java(tmp_path: Path, stdout: bytes, stderr: bytes = b"", code: int = 0) -> Path:
+    script = tmp_path / "fake_java.py"
+    script.write_text(_FAKE_JAVA.format(stdout=stdout, stderr=stderr, code=code), encoding="utf-8")
+    if os.name == "nt":
+        launcher = tmp_path / "java.bat"
+        launcher.write_text(f'@"{sys.executable}" "{script}" %*\r\n', encoding="ascii")
+    else:
+        launcher = tmp_path / "java"
+        launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n', encoding="ascii")
+        launcher.chmod(0o755)
+    return launcher
+
+
+def _availability_under_utf8_mode(tmp_path: Path, java: Path) -> dict:
+    jar = tmp_path / "freerouting.jar"
+    jar.write_bytes(b"jar bytes")
+    env = {**os.environ, "PYTHONUTF8": "1", "JAVA_PATH": str(java), "FREEROUTING_JAR_PATH": str(jar),
+           "PYTHONPATH": os.pathsep.join([str(SRC), os.environ.get("PYTHONPATH", "")])}
+    proc = subprocess.run([sys.executable, "-c", _PROBE], capture_output=True, env=env, timeout=120,
+                          cwd=tmp_path, check=False)
+    text = proc.stdout.decode("utf-8", "replace")
+    lines = [line for line in text.splitlines() if line.startswith("RESULT ")]
+    assert lines, (proc.returncode, text, proc.stderr.decode("utf-8", "replace"))
+    return json.loads(lines[-1][len("RESULT "):])
+
+
+def test_availability_under_utf8_mode_reads_the_version_through_cp1252_help_text(tmp_path):
+    out = ("2026-10-19 19:28:46.079 INFO   Freerouting v2.5.0 (build-date: 2026-10-05)\n"
+           + _GERMAN_HELP).encode("cp1252")
+    result = _availability_under_utf8_mode(tmp_path, _fake_java(tmp_path, out))
+    assert result["available"] is True, result
+    assert result["versions"]["freerouting"] == "2.5.0"
+
+
+def test_availability_under_utf8_mode_still_sees_a_jvm_failure_beside_cp1252_bytes(tmp_path):
+    err = ("Fehler: Hauptklasse konnte nicht geladen werden (Größe)\n"
+           "java.lang.UnsupportedClassVersionError: class file version 69\n").encode("cp1252")
+    result = _availability_under_utf8_mode(tmp_path, _fake_java(tmp_path, _GERMAN_HELP.encode("cp1252"), err, 1))
+    assert result["available"] is False, result
+    assert "UnsupportedClassVersionError" in result["reason"]
+
+
+def test_availability_is_unavailable_when_the_version_cannot_be_read(tmp_path):
+    result = _availability_under_utf8_mode(tmp_path, _fake_java(tmp_path, _GERMAN_HELP.encode("cp1252")))
+    assert result["available"] is False, result
+    assert "version" in result["reason"]
+
+
 _BANNER = b"2026-10-19 19:28:46.079 INFO   Freerouting v2.5.0 (build-date: 2026-10-05)\n"
+
+
+@pytest.mark.parametrize("err, code", [
+    (b"Exception in thread \"main\" java.lang.NoClassDefFoundError: app/freerouting/gui/Foo\n", 1),
+    (b"Exception in thread \"main\" java.lang.OutOfMemoryError: Java heap space\n", 3),
+])
+def test_availability_is_unavailable_when_help_prints_the_banner_but_exits_nonzero(tmp_path, err, code):
+    # The banner comes first, before -help is handled; a JVM that dies after it is not usable.
+    result = _availability_under_utf8_mode(tmp_path, _fake_java(tmp_path, _BANNER + _GERMAN_HELP.encode("cp1252"),
+                                                                 err, code))
+    assert result["available"] is False, result
+    assert f"exit {code}" in result["reason"]
+    assert err.decode().split(":")[0].rsplit(".", 1)[-1] in result["reason"]  # the excerpt names the error
 
 
 # --- the probe at its subprocess boundary, in process ---------------------------------------------

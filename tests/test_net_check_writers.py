@@ -7,26 +7,21 @@ the tiny_tapeout demo with case V1 of issue 332 (a track touching only HK_CSB co
 
 from __future__ import annotations
 
+import asyncio
+import json
 import shutil
 from pathlib import Path
 
 import pytest
+from mcp.client.client import Client
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import (
-    bundle_pitch,
-    dangling_copper,
-    net_propagation,
-    track_edit,
-    track_merge,
-    track_widening,
-    via_fill_move,
-    via_reduction,
-    write_layer,
-)
+from boardproof import (bundle_pitch, dangling_copper, net_propagation, pour_step, track_edit, track_merge,
+                        track_widening, via_fill_move, via_reduction, write_layer)
+from boardproof.server import build_server
 from boardproof.toolsets import routing as routing_toolset
-from tests._table import pick
 from tests.test_net_propagation import _base, _first_segment, _stub_kicad
+from tests._table import pick
 
 assert bundle_pitch  # confirmed through confirm_track_edit (propose_bundle_pitch issues its token)
 
@@ -120,6 +115,23 @@ def test_confirm_route_reports_kicads_net(tmp_path, monkeypatch):
     assert [d["kicad_net"] for d in result["net_differences"]] == ["OTHER"]
 
 
+def test_confirm_pour_step_reports_kicads_net(tmp_path, monkeypatch):
+    src = _base(tmp_path)
+    monkeypatch.setattr(pour_step, "confirm_pour_step", lambda pcb, token, **k: _revision(Path(pcb), "poured"))
+    _stub_kicad(monkeypatch, _flip)
+
+    async def call():
+        async with Client(build_server(), mode="auto") as client:
+            got = await client.call_tool("confirm_pour_step", {
+                "pcb_path": str(src), "revision_token": "tok", "parity": "not_applicable",
+                "parity_reason": "fixture", "baseline": {"x": 1}})
+        return got.structured_content or json.loads(got.content[0].text)
+
+    result = asyncio.run(call())
+    assert result["status"] == "incomplete", result
+    assert [d["kicad_net"] for d in result["net_differences"]] == ["OTHER"]
+
+
 def test_a_removal_checks_every_remaining_item():
     from kicad_tools.sexp import parse_string
 
@@ -175,6 +187,24 @@ def _has_zone(root) -> bool:
     return any(getattr(n, "name", None) == "zone" for n in root.children)
 
 
+def test_a_difference_the_source_already_had_is_in_source(tmp_path, monkeypatch):
+    before, out = _zone_change(tmp_path)
+    _stub_kicad(monkeypatch, _flip)  # KiCad flips the segment on the source and on the revision
+    result = net_propagation.with_net_check({"status": "ok"}, before, out)
+    assert result["status"] == "incomplete"
+    (diff,) = result["net_differences"]
+    assert diff["in_source"] is True and "in_source_note" not in result
+
+
+def test_a_difference_the_write_made_is_not_in_source(tmp_path, monkeypatch):
+    before, out = _zone_change(tmp_path)
+    _stub_kicad(monkeypatch, lambda root: None if _has_zone(root) else _flip(root))  # the revision only
+    result = net_propagation.with_net_check({"status": "ok"}, before, out)
+    assert result["status"] == "incomplete"
+    (diff,) = result["net_differences"]
+    assert diff["in_source"] is False
+
+
 def test_an_unchecked_source_leaves_in_source_out_and_says_so(tmp_path, monkeypatch):
     before, out = _zone_change(tmp_path)
 
@@ -189,3 +219,8 @@ def test_an_unchecked_source_leaves_in_source_out_and_says_so(tmp_path, monkeypa
     (diff,) = result["net_differences"]
     assert "in_source" not in diff
     assert "source board's nets could not be checked" in result["in_source_note"]
+
+
+@pytest.fixture
+def tiny_tapeout(kicad_demo):
+    return next(kicad_demo("tiny_tapeout").glob("*.kicad_pcb"))

@@ -70,6 +70,10 @@ def sch(tmp_path, tools) -> Path:
     return path
 
 
+def _attached(got) -> dict:
+    return {(e["reference"], e["unit"], p["number"]): p["attached"] for e in got["symbols"] for p in e["pins"]}
+
+
 @pytest.fixture
 def big(tmp_path, tools) -> Path:
     made = project_toolset._project_create(str(tmp_path / "big"), "big")
@@ -78,6 +82,25 @@ def big(tmp_path, tools) -> Path:
              for i in range(30)]
     assert tools["add_symbols"](str(path), specs)["status"] == "ok"
     return path
+
+
+def test_a_pattern_selection_is_cut_to_20_without_detail_and_complete_with_it(big, tools):
+    short = tools["get_symbol_pins"](str(big), ["R*"])
+    assert len(short["symbols"]) == 20 and short["count"] == 30 and short["symbols_truncated"] is True and "detail=true" in short["note"]
+    full = tools["get_symbol_pins"](str(big), ["R*"], detail=True)
+    assert len(full["symbols"]) == 30 and "symbols_truncated" not in full
+    compact = tools["get_symbol_pins"](str(big), ["R*"], compact=True)
+    assert len(compact["pins"]) == 20 and compact["pins_count"] == 60 and compact["pins_truncated"] is True
+    assert len(tools["get_symbol_pins"](str(big), ["R*"], compact=True, detail=True)["pins"]) == 60
+
+
+def test_symbols_asked_for_by_name_or_uuid_stay_full_next_to_a_cut_pattern(big, tools):
+    names = [f"R{i}" for i in range(25, 31)]  # sorted last, beyond the first 20 of a pattern
+    got = tools["get_symbol_pins"](str(big), names)
+    assert got["count"] == 6 and len(got["symbols"]) == 6 and "symbols_truncated" not in got
+    mixed = tools["get_symbol_pins"](str(big), ["R30", "R*"])
+    refs = [e["reference"] for e in mixed["symbols"]]
+    assert "R30" in refs and len(refs) == 21 and mixed["count"] == 30 and mixed["symbols_truncated"] is True
 
 
 def test_the_filter_applies_before_the_cut(big, tools):
@@ -106,3 +129,86 @@ def test_the_description_and_the_skill_name_the_new_parameters_without_claim_wor
     assert "with_connection" in skill and "compact" in skill
     schema = json.dumps(tool.parameters)
     assert "with_connection" in schema and "compact" in schema and "detail" in schema
+
+
+# --------------------------------------------------------------------------- pin on pin and no-connect (issue 268 review)
+
+
+def _two_ends(tmp_path, tools, *, hide_c_pins=False, lib_b="Device:R") -> Path:
+    """R1 (50.8,50.8) pin 2 at (50.8,54.61) and B (50.8,58.42) pin 1 at the same point, no wire. B is R2 or a C."""
+    path = Path(project_toolset._project_create(str(tmp_path / "pp"), "pp")["schematic_path"])
+    ref = "R2" if lib_b == "Device:R" else "C1"
+    assert tools["add_symbols"](str(path), [
+        {"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R1", "value": "1k"},
+        {"lib_id": lib_b, "x": 50.8, "y": 58.42, "ref": ref, "value": "1k"},
+    ])["status"] == "ok"
+    if hide_c_pins:
+        root = write_layer.load(path)
+        lib = next(c for c in root.children if not c.is_atom and c.name == "lib_symbols")
+        cap = next(c for c in lib.children if not c.is_atom and c.get_string(0) == "Device:C")
+        for sub in cap.children:
+            if not sub.is_atom and sub.name == "symbol":
+                for pin in sub.find_children("pin"):
+                    pin.children.append(write_layer.SExp.list("hide", write_layer.symbol("yes")))
+        write_layer.save(root, path)
+    return path
+
+
+def test_two_parts_end_to_end_attach_through_kind_pin(tmp_path, tools):
+    path = _two_ends(tmp_path, tools)
+    got = tools["get_symbol_pins"](str(path), ["*"], with_connection=True)
+    assert _attached(got) == {("R1", 1, "2"): ["pin"], ("R2", 1, "1"): ["pin"]}
+
+
+def test_a_hidden_pin_of_the_other_part_is_not_counted_like_pin_on_pin_does(tmp_path, tools):
+    path = _two_ends(tmp_path, tools, hide_c_pins=True, lib_b="Device:C")
+    got = tools["get_symbol_pins"](str(path), ["*"], with_connection=True)
+    # R1.2 sees only a hidden pin of C1 (not read); C1.1 is hidden itself but R1.2 is visible, so it attaches
+    assert _attached(got) == {("C1", 1, "1"): ["pin"]}
+
+
+def test_a_power_symbol_sitting_on_a_pin_attaches_it(tmp_path, tools):
+    path = Path(project_toolset._project_create(str(tmp_path / "pw"), "pw")["schematic_path"])
+    assert tools["add_symbols"](str(path), [
+        {"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R1", "value": "1k"},
+        {"lib_id": "power:GND", "x": 50.8, "y": 54.61, "ref": "#PWR01", "value": "GND"},
+    ])["status"] == "ok"
+    got = tools["get_symbol_pins"](str(path), ["*"], with_connection=True)
+    assert _attached(got)[("R1", 1, "2")] == ["pin"]
+
+
+def test_a_power_symbol_with_a_hidden_pin_on_a_pin_still_attaches_it(tmp_path, tools):
+    path = Path(project_toolset._project_create(str(tmp_path / "pwh"), "pwh")["schematic_path"])
+    assert tools["add_symbols"](str(path), [
+        {"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R1", "value": "1k"},
+        {"lib_id": "power:GND", "x": 50.8, "y": 54.61, "ref": "#PWR01", "value": "GND"},
+    ])["status"] == "ok"
+    root = write_layer.load(path)
+    lib = next(c for c in root.children if not c.is_atom and c.name == "lib_symbols")
+    gnd = next(c for c in lib.children if not c.is_atom and c.get_string(0) == "power:GND")
+    for sub in gnd.children:
+        if not sub.is_atom and sub.name == "symbol":
+            for pin in sub.find_children("pin"):
+                if not any((not c.is_atom and c.name == "hide") or (c.is_atom and str(c.value) == "hide") for c in pin.children):
+                    pin.children.append(write_layer.SExp.list("hide", write_layer.symbol("yes")))
+    write_layer.save(root, path)
+    pins = sheet_editing.pin_positions(write_layer.load(path), next(c for c in write_layer.load(path).children if not c.is_atom and c.name == "symbol" and c.find_children("lib_id") and sheet_editing._ref(c) == "#PWR01"), with_hidden=True)
+    assert pins and all(p["hidden"] for p in pins)  # the power pin carries the hide flag
+    assert _attached(tools["get_symbol_pins"](str(path), ["R1"], with_connection=True))[("R1", 1, "2")] == ["pin"]
+
+
+def test_two_pins_of_one_part_on_one_point_do_not_attach_each_other(tmp_path, tools):
+    path = Path(project_toolset._project_create(str(tmp_path / "same"), "same")["schematic_path"])
+    assert tools["add_symbols"](str(path), [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R1", "value": "1k"}])["status"] == "ok"
+    root = write_layer.load(path)
+    lib = next(c for c in root.children if not c.is_atom and c.name == "lib_symbols")
+    r = next(c for c in lib.children if not c.is_atom and c.get_string(0) == "Device:R")
+    for sub in r.children:
+        if not sub.is_atom and sub.name == "symbol":
+            for pin in sub.find_children("pin"):
+                at = pin.find_children("at")[0]
+                at.children[0].value, at.children[1].value = 0, 3.81  # every pin on one point
+    write_layer.save(root, path)
+    pts = {(p["x"], p["y"]) for p in tools["get_symbol_pins"](str(path), ["R1"])["symbols"][0]["pins"]}
+    assert len(pts) == 1
+    assert tools["get_symbol_pins"](str(path), ["*"], with_connection=True)["symbols"] == []

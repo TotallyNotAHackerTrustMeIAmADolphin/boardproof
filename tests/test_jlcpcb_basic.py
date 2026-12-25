@@ -588,6 +588,9 @@ def test_checkout_root_is_this_repository_and_matches_gitmodules():
     assert jlc.UPSTREAM_REPO_URL in gitmodules
 
 
+# --- the real submodule (skipped with a stated reason when it is not fetched) ----------------
+
+
 @pytest.fixture
 def real_submodule():
     """The real library: BOARDPROOF_JLCPCB_LIBRARY if set, else the submodule; a skip becomes a failure

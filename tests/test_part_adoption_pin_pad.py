@@ -16,6 +16,7 @@ from kicad_tools.sexp import SExp
 
 from boardproof import part_adoption as pa
 from boardproof import write_layer
+from tests import _kicad_demos as demos
 from tests import test_part_adoption as base
 from tests.test_part_adoption import _part_assets, _propose, needs_cli
 
@@ -35,6 +36,73 @@ def _board(tmp_path: Path) -> Path:
     path.parent.mkdir()
     write_layer.save_pcb(board, path)
     return path
+
+
+# --------------------------------------------------------------------------- stock parts
+
+
+def _share() -> Path:
+    from boardproof.kicad_cli import find_kicad_cli
+
+    try:
+        share = demos.share_dir_next_to(Path(find_kicad_cli()), "symbols").parent
+    except Exception as exc:  # noqa: BLE001
+        demos.missing(str(exc), what="KiCad stock libraries")
+    if not (share / "symbols").is_dir() or not (share / "footprints").is_dir():
+        demos.missing(f"no symbols or footprints next to {share}", what="KiCad stock libraries")
+    return share
+
+
+def _stock_symbol(lib: str, name: str) -> SExp:
+    root = write_layer.load(_share() / "symbols" / f"{lib}.kicad_sym")
+    return next(c for c in root.children if not c.is_atom and c.name == "symbol" and c.get_string(0) == name)
+
+
+def _stock_footprint(lib: str, name: str) -> SExp:
+    return write_layer.load(_share() / "footprints" / f"{lib}.pretty" / f"{name}.kicad_mod")
+
+
+MICRO_B = ("Connector", "USB_B_Micro")  # pins 1 to 5 and SH (Shield)
+
+
+def test_a_matching_stock_part_is_a_match() -> None:
+    result = pa._pin_pad_comparison(
+        _stock_symbol("Device", "R"), _stock_footprint("Resistor_SMD", "R_0402_1005Metric")
+    )
+    assert result["verdict"] == "match"
+    assert result["pins_without_pad"] == result["pads_without_pin"] == result["mechanical_pads"] == []
+    assert [m["number"] for m in result["matched"]] == ["1", "2"]
+
+
+def test_mounting_holes_are_listed_as_mechanical_not_as_errors() -> None:
+    result = pa._pin_pad_comparison(
+        _stock_symbol(*MICRO_B), _stock_footprint("Connector_USB", "USB_Micro-B_Technik_TWP-4002D-H3")
+    )
+    assert result["verdict"] == "match_with_mechanical_pads", result
+    assert result["mechanical_pads"] == [
+        {"number": "", "types": ["np_thru_hole"], "count": 2, "kind": "mounting_hole"}
+    ]
+    assert result["pins_without_pad"] == result["pads_without_pin"] == []
+
+
+def test_stacked_pads_and_the_shield_pin_of_a_stock_part_match() -> None:
+    # six pad numbers, the shield pad SH is stacked over several pads: still one number
+    result = pa._pin_pad_comparison(
+        _stock_symbol(*MICRO_B), _stock_footprint("Connector_USB", "USB_Micro-B_Molex-105017-0001")
+    )
+    assert result["verdict"] == "match", result
+    assert [m["name"] for m in result["matched"]][-1] == "Shield"
+
+
+def test_a_stock_footprint_with_pads_the_symbol_has_no_pin_for_is_a_mismatch() -> None:
+    # measured on the stock libraries: this footprint numbers its shield pads "6" AND "SH"; the
+    # symbol's shield pin is "SH", so the two pads numbered 6 have no pin
+    result = pa._pin_pad_comparison(
+        _stock_symbol(*MICRO_B),
+        _stock_footprint("Connector_USB", "USB_Micro-B_Amphenol_10103594-0001LF_Horizontal"),
+    )
+    assert result["verdict"] == "mismatch"
+    assert result["pads_without_pin"] == [{"number": "6", "types": ["smd"], "count": 2}]
 
 
 # --------------------------------------------------------------------------- built cases
@@ -141,6 +209,14 @@ def _add_pad(part: dict, number: str, kind: str = "smd") -> None:
     )  # fmt: skip
 
 
+def test_a_matching_part_proposes_with_a_match_verdict(project: Path, tmp_path: Path) -> None:
+    result = _propose(project, [_part_assets(tmp_path, "C100")], tmp_path / "rev")
+    assert result["status"] == "proposed", result
+    assert result["pin_pad_verdict"] == "match"
+    assert result["parts"][0]["pin_pad_check"]["verdict"] == "match"
+    assert "PIN/PAD MISMATCH" not in result["note"]
+
+
 def test_a_symbol_with_an_extra_pin_blocks_the_proposal(project: Path, tmp_path: Path) -> None:
     part = _part_assets(tmp_path, "C100")
     _add_pin(part, "3")
@@ -149,6 +225,44 @@ def test_a_symbol_with_an_extra_pin_blocks_the_proposal(project: Path, tmp_path:
     assert result["revision_token"] is None
     assert any("pins without a copper pad" in p and "3" in p for p in result["parts"][0]["problems"]), result
     assert result["parts"][0]["pin_pad_check"]["pins_without_pad"][0]["number"] == "3"
+
+
+def test_every_pin_without_a_pad_is_named_not_five(project: Path, tmp_path: Path) -> None:
+    part = _part_assets(tmp_path, "C100")
+    for number in "34567890":
+        _add_pin(part, number)
+    result = _propose(project, [part], tmp_path / "rev")
+    problem = next(p for p in result["parts"][0]["problems"] if "pins without a copper pad" in p)
+    assert all(f"{n} (" in problem for n in "34567890"), problem
+
+
+def test_a_footprint_with_an_extra_pad_is_proposed_with_the_mismatch_listed(project: Path, tmp_path: Path) -> None:
+    part = _part_assets(tmp_path, "C100")
+    _add_pad(part, "3")
+    result = _propose(project, [part], tmp_path / "rev")
+    assert result["status"] == "proposed", result
+    assert result["revision_token"]
+    assert result["pin_pad_verdict"] == "mismatch"
+    assert "PIN/PAD MISMATCH: C100" in result["note"]
+    assert result["parts"][0]["pin_pad_check"]["pads_without_pin"] == [{"number": "3", "types": ["smd"], "count": 1}]
+
+
+def test_a_shield_pad_is_listed_as_mechanical_and_not_as_a_mismatch(project: Path, tmp_path: Path) -> None:
+    part = _part_assets(tmp_path, "C100")
+    _add_pad(part, "SH", "thru_hole")
+    result = _propose(project, [part], tmp_path / "rev")
+    assert result["status"] == "proposed", result
+    assert result["pin_pad_verdict"] == "match_with_mechanical_pads"
+    assert result["parts"][0]["pin_pad_check"]["mechanical_pads"][0]["kind"] == "shield_or_mounting_pad"
+    assert "PIN/PAD MISMATCH" not in result["note"]
+
+
+def test_the_batch_verdict_is_the_worst_part(project: Path, tmp_path: Path) -> None:
+    odd = _part_assets(tmp_path, "C200")
+    _add_pad(odd, "9")
+    result = _propose(project, [_part_assets(tmp_path, "C100"), odd], tmp_path / "rev")
+    assert result["pin_pad_verdict"] == "mismatch"
+    assert "C200" in result["note"] and "C100" not in result["note"].split("PIN/PAD MISMATCH:")[1].split(" have")[0]
 
 
 # --------------------------------------------------------------------------- tool text
@@ -246,6 +360,21 @@ def test_a_numberless_thru_hole_pad_counts_for_the_tail_intervals() -> None:
 # issue 454 item 2: a PIN/PAD warning needs an explicit acknowledgement at confirm
 
 
+def test_propose_names_the_parts_whose_pin_pad_warning_needs_an_acknowledgement(project: Path, tmp_path: Path) -> None:
+    odd, named = _part_assets(tmp_path, "C200"), _part_assets(tmp_path, "C300")
+    _add_pad(odd, "9")
+    _add_pad(named, "MP1", "smd")
+    result = _propose(project, [_part_assets(tmp_path, "C100"), odd, named], tmp_path / "rev")
+    assert result["pin_pad_acknowledgement_required"] == ["C200", "C300"]
+    assert "acknowledge_pin_pad" in result["note"]
+
+
+def test_a_matching_proposal_needs_no_acknowledgement(project: Path, tmp_path: Path) -> None:
+    result = _propose(project, [_part_assets(tmp_path, "C100")], tmp_path / "rev")
+    assert result["pin_pad_acknowledgement_required"] == []
+    assert "acknowledge_pin_pad" not in result["note"]
+
+
 @pytest.mark.parametrize("ack", [["C999"]])
 def test_confirm_without_the_acknowledgement_writes_nothing_and_keeps_the_token(
     project: Path, tmp_path: Path, ack: list[str] | None
@@ -272,6 +401,21 @@ def test_the_confirm_description_and_skill_name_the_acknowledgement() -> None:
     assert _having("library.py", "Apply a propose_adopt_parts proposal", "acknowledge_pin_pad", "needs_acknowledgement")
     skill = " ".join((REPO / ".claude" / "skills" / "kicad-sourcing" / "SKILL.md").read_text(encoding="utf-8").split())
     assert "acknowledge_pin_pad" in skill
+
+
+def test_a_partial_acknowledgement_names_the_part_still_missing(project: Path, tmp_path: Path) -> None:
+    odd, named = _part_assets(tmp_path, "C200"), _part_assets(tmp_path, "C300")
+    _add_pad(odd, "9")
+    _add_pad(named, "MP1", "smd")
+    proposed = _propose(project, [odd, named], tmp_path / "rev")
+
+    def render(*_args: object) -> dict:
+        raise AssertionError("no revision may be built without every acknowledgement")
+
+    result = pa.confirm_adopt_parts(project, proposed["revision_token"], render=render, acknowledge_pin_pad=["C200"])
+    assert result["status"] == "needs_acknowledgement", result
+    assert result["pin_pad_acknowledgement_required"] == ["C300"]
+    assert not (tmp_path / "rev").exists()
 
 
 # --------------------------------------------------------------------------- types and hidden pins (issue 454 item 3)

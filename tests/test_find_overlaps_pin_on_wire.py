@@ -5,9 +5,14 @@ Every fixture is built with the schematic tools; the pin position is cross-check
 
 from __future__ import annotations
 
-import pytest
+from pathlib import Path
 
-from boardproof import kicad_cli
+import pytest
+from mcp.server.mcpserver import MCPServer
+
+from boardproof import kicad_cli, sheet_editing, write_layer
+from boardproof.toolsets import project as project_toolset
+from boardproof.toolsets import schematic as schematic_toolset
 
 
 @pytest.fixture(autouse=True)
@@ -16,6 +21,137 @@ def _need_kicad_cli():
         kicad_cli.find_kicad_cli()
     except Exception:  # noqa: BLE001
         pytest.skip("kicad-cli not installed")
+
+
+@pytest.fixture
+def tools() -> dict:
+    mcp = MCPServer("test")
+    schematic_toolset.build(mcp)
+    return {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+
+
+def _sheet(tmp_path: Path) -> Path:
+    return Path(project_toolset._project_create(str(tmp_path / "proj"), "demo")["schematic_path"])
+
+
+def _kind(tools: dict, sch: Path, kind: str) -> list[dict]:
+    out = tools["find_overlaps"](str(sch), [kind])
+    assert out["status"] == "ok", out
+    return out["findings"]
+
+
+def _place(tools: dict, sch: Path, specs: list[dict]) -> None:
+    assert tools["add_symbols"](str(sch), specs)["status"] == "ok"
+
+
+def _wires(tools: dict, sch: Path, rails: list[tuple[list[float], list[float]]]) -> None:
+    assert tools["add_wires"](str(sch), [{"p1": a, "p2": b, "route": "direct", "snap": False} for a, b in rails])["status"] == "ok"
+
+
+def _top_pin(sch: Path) -> tuple[float, float]:
+    root = write_layer.load(sch)
+    node = next(s for s in root.children if not s.is_atom and s.name == "symbol" and sheet_editing._ref(s) == "C1")
+    return next((p["x"], p["y"]) for p in sheet_editing.pin_positions(root, node, with_hidden=True) if p["y"] < 50.0)
+
+
+CAP = {"lib_id": "Device:C", "x": 100.0, "y": 50.0, "ref": "C1", "value": "1u"}
+
+
+def test_a_pin_on_a_wire_end_or_a_wire_beside_it_is_not_pin_on_wire(tmp_path, tools):
+    sch = _sheet(tmp_path)
+    _place(tools, sch, [CAP])
+    pin = _top_pin(sch)
+    _wires(tools, sch, [([pin[0], pin[1]], [110.0, pin[1]]), ([90.0, 44.0], [110.0, 44.0])])
+    assert _kind(tools, sch, "pin_on_wire") == []
+
+
+def test_a_power_symbol_on_a_rail_is_not_pin_on_wire(tmp_path, tools):
+    sch = _sheet(tmp_path)
+    _place(tools, sch, [{"lib_id": "power:GND", "x": 100.0, "y": 50.0, "ref": "#PWR01", "value": "GND"}])
+    _wires(tools, sch, [([90.0, 50.0], [110.0, 50.0])])
+    assert _kind(tools, sch, "pin_on_wire") == []
+
+
+def test_a_label_over_a_ground_symbol_is_a_text_symbol_but_the_label_on_its_pin_is_not(tmp_path, tools):
+    sch = _sheet(tmp_path)
+    _place(tools, sch, [{"lib_id": "power:GND", "x": 100.0, "y": 50.0, "ref": "#PWR01", "value": "GND"}])
+    assert tools["add_labels"](str(sch), [{"kind": "label", "x": 100.0, "y": 52.5, "text": "ISENSE", "snap": False},
+                                          {"kind": "label", "x": 100.0, "y": 50.0, "text": "ON_PIN", "snap": False}])["status"] == "ok"
+    found = _kind(tools, sch, "text_symbol")
+    assert [i["text"] for f in found for i in f["items"] if i["kind"] == "label"] == ["ISENSE"]
+    assert any(i.get("reference") == "#PWR01" for i in found[0]["items"])
+
+
+def _rotated_pair(tools: dict, sch: Path, value_offset: float) -> None:
+    _place(tools, sch, [{"lib_id": "Device:R", "x": 100.0, "y": 50.0, "ref": "R1", "value": "1k"},
+                        {"lib_id": "Device:R", "x": 100.0, "y": 60.0, "ref": "R2", "value": "2k"}])
+    assert tools["rotate_items"](str(sch), [{"references": ["R1", "R2"], "by": 90}])["ok"]
+    top = {"angle": 90, "justify": "left top"}
+    assert tools["set_property_positions"](str(sch), [
+        {"references": ["R1"], "properties": {"Value": {"offset": [0, value_offset], **top}}},
+        {"references": ["R2"], "properties": {"Reference": {"offset": [0, 0], **top}}}])["ok"]
+
+
+def test_value_text_of_a_turned_part_over_a_foreign_reference_is_a_text_text(tmp_path, tools):
+    sch = _sheet(tmp_path)
+    _rotated_pair(tools, sch, 10.0)  # R1's Value lands on R2's Reference at (100, 60), both stored at angle 90 with justify top
+    found = _value_over_reference(tools, sch)
+    assert len(found) == 1 and found[0]["estimated"] is True
+
+
+def _value_over_reference(tools: dict, sch: Path) -> list[dict]:
+    """The text_text findings between R1's Value ('1k') and R2's Reference ('R2') (each part's own texts are not the case)."""
+    return [f for f in _kind(tools, sch, "text_text") if {i["text"] for i in f["items"]} == {"1k", "R2"}]
+
+
+def test_the_same_texts_apart_are_no_text_text(tmp_path, tools):
+    sch = _sheet(tmp_path)
+    _rotated_pair(tools, sch, 0.0)
+    assert _value_over_reference(tools, sch) == []
+
+
+def test_a_label_inside_a_turned_resistor_body_is_a_text_symbol(tmp_path, tools):
+    sch = _sheet(tmp_path)
+    _place(tools, sch, [{"lib_id": "Device:R", "x": 100.0, "y": 50.0, "ref": "R1", "value": "1k"}])
+    assert tools["rotate_items"](str(sch), [{"references": ["R1"], "by": 90}])["ok"]
+    assert tools["add_labels"](str(sch), [{"kind": "label", "x": 100.0, "y": 50.0, "text": "PA8_EN", "rotation": 90, "snap": False}])["status"] == "ok"
+    assert [i["text"] for f in _kind(tools, sch, "text_symbol") for i in f["items"] if i["kind"] == "label"] == ["PA8_EN"]
+
+
+def test_check_project_carries_only_the_pin_on_wire_count(tmp_path, tools):
+    sch = _sheet(tmp_path)
+    _place(tools, sch, [CAP])
+    pin = _top_pin(sch)
+    _wires(tools, sch, [([90.0, pin[1]], [110.0, pin[1]])])
+    res = tools["check_project"](str(sch), checks=["connectivity"])
+    assert res["totals"]["pin_on_wire"] == 1 and res["sheets"][0]["pin_on_wire"]["count"] == 1 and "listed" not in res["sheets"][0]["pin_on_wire"]
+    assert res["no_findings"] is False
+
+
+def _raw_at(sch: Path) -> list[float]:
+    root = write_layer.load(sch)
+    node = next(s for s in root.children if not s.is_atom and s.name == "symbol" and sheet_editing._ref(s) == "C1")
+    at = node.find_children("at")[0]
+    return [at.get_float(0), at.get_float(1), at.get_float(2)]
+
+
+def _turned(tools: dict, sch: Path, by: int | None, axis: str | None) -> None:
+    _place(tools, sch, [CAP])
+    if by:
+        assert tools["rotate_items"](str(sch), [{"references": ["C1"], "by": by}])["ok"]
+    if axis:
+        assert tools["mirror_items"](str(sch), [{"references": ["C1"], "axis": axis}])["ok"]
+
+
+def test_a_rail_split_at_the_pin_is_pin_on_wire(tmp_path, tools):
+    """Issue 265 reverses 262 here: two wire ends meeting on the pin are a rail with no stub of its own (the peer's owner rule),
+    one finding for the pin with split true."""
+    sch = _sheet(tmp_path)
+    _place(tools, sch, [CAP])
+    pin = _top_pin(sch)
+    _wires(tools, sch, [([90.0, pin[1]], list(pin)), (list(pin), [110.0, pin[1]])])
+    found = _kind(tools, sch, "pin_on_wire")
+    assert len(found) == 1 and found[0]["split"] is True and found[0]["pin"] == pytest.approx(list(pin))
 
 
 def test_the_pin_test_is_within_a_micrometre():

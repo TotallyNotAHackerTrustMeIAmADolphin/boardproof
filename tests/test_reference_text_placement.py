@@ -13,13 +13,11 @@ from pathlib import Path
 
 import pytest
 from kicad_tools.sexp import parse_string
+from shapely.geometry import Polygon, box
 
-from boardproof import drc_compare, kicad_cli, raw_geometry, silk_text_proof, write_layer
+from boardproof import checkpoint, drc_compare, kicad_cli, raw_geometry, silk_overlap, silk_text_proof, write_layer
 from boardproof import reference_text_placement as rtp
 from tests.test_silk_overlap import _board
-from shapely.geometry import box
-from boardproof import checkpoint
-from boardproof import silk_overlap
 
 
 def _uid(tag: str) -> str:
@@ -38,6 +36,16 @@ def _fp(ref: str, at: tuple, text_at: tuple = (0, 0), size: float = 1.0, locked:
         f" (effects (font (size {size} {size}) (thickness 0.15))))"
         f"{pads})"
     )
+
+
+def _pads(pcb: Path) -> list[Polygon]:
+    out = []
+    for fp in raw_geometry.read_footprints(write_layer.load(pcb)):
+        for pad in fp.pads:
+            w, h = pad.size_mm
+            out.append(Polygon([raw_geometry.place(pad.at_mm, pad.angle_deg, c) for c in
+                                ((-w / 2, -h / 2), (w / 2, -h / 2), (w / 2, h / 2), (-w / 2, h / 2))]))
+    return out
 
 
 def _out(tmp_path: Path) -> Path:
@@ -298,8 +306,9 @@ def test_a_part_under_the_new_spot_is_avoided_or_named(tmp_path):
 
 
 @pytest.mark.parametrize(("setup", "own", "blocked"), [
-    ("(tenting front back)", "", (0, 0)),
+    ("(tenting (front yes) (back yes))", "", (0, 0)), ("(tenting front back)", "", (0, 0)), ("", "", (1, 1)),
     ("(tenting (front yes) (back yes))", "(tenting (front no) (back yes))", (1, 0)),
+    ("(tenting (front yes) (back yes))", "(tenting (front none) (back none))", (0, 0)),
 ])
 def test_only_an_open_via_is_an_obstacle(tmp_path, setup, own, blocked):
     pcb = _board(tmp_path, "via", [])
@@ -409,6 +418,9 @@ def test_every_unmeasurable_text_with_a_shared_uuid_is_reported(tmp_path):
     result = _propose(_board(tmp_path, "dupface", [p.replace("(font ", _FACE) for p in parts]), tmp_path)
     assert [(n["reference"], n["uuid"]) for n in result["not_placed"]] == [("R9", shared), ("R8", shared)]
     assert sum(result["drc"]["without_footprint_text"].values()) == 0
+
+
+_BOX = (146, 88.3, 150, 90.5)
 
 
 @pytest.mark.parametrize(("node", "shared"), [("(tstamp 5E102030)", "00000000-0000-0000-0000-00005e102030")])

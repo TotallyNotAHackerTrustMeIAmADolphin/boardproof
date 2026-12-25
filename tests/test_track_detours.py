@@ -6,21 +6,19 @@ and D1.2 at (157.27, 87.5); GND: J1.2 and D1.1) with hand-written track nodes ad
 
 from __future__ import annotations
 
-import pytest
-import os
 import math
+import os
 from pathlib import Path
 
+import pytest
 from tests.test_track_jogs import arc, board, seg, via
 
 from boardproof import track_detours
 
 J1, R1 = (141, 86.23), (147.5, 85.5)
-
 STRAIGHT = math.dist(J1, R1)
 DIRECT = (seg(*J1, *R1),)
 LOOP = (seg(*J1, 141, 95), seg(141, 95, 147.5, 95), seg(147.5, 95, *R1))  # 8.77 + 6.5 + 9.5
-
 LOOP_LEN = 8.77 + 6.5 + 9.5
 
 
@@ -68,6 +66,15 @@ def test_an_arc_counts_by_its_length(tmp_path: Path) -> None:
     assert d["path_mm"] == pytest.approx(8.77 + 3 * math.pi + 9.5, abs=1e-3)
 
 
+def test_a_via_links_layers_and_a_track_on_the_other_layer_alone_does_not(tmp_path: Path) -> None:
+    up = (seg(*J1, 141, 95), seg(141, 95, 147.5, 95, layer="B.Cu"), seg(147.5, 95, *R1))
+    assert find(board(tmp_path / "n", *up))["summary"]["connections_measured"] == 0
+    report = find(board(tmp_path / "v", *up, via(141, 95), via(147.5, 95)))
+    assert report["status"] == "findings" and report["detours"][0]["path_mm"] == pytest.approx(LOOP_LEN, abs=1e-4)
+    other = find(board(tmp_path / "o", *up, via(141, 95, net=3), via(147.5, 95, net=3)))
+    assert other["summary"]["connections_measured"] == 0
+
+
 def test_a_zone_a_t_junction_or_an_unreadable_item_makes_it_incomplete(tmp_path: Path) -> None:
     zone = ('(zone (net 1) (net_name "VCC") (layer "F.Cu") (uuid "00000000-0000-4000-8000-000000090001") '
             '(polygon (pts (xy 100 100) (xy 110 100) (xy 110 110))))')
@@ -98,6 +105,19 @@ def test_the_board_is_not_changed(tmp_path: Path) -> None:
     before, mtime = pcb.read_bytes(), os.stat(pcb).st_mtime_ns
     find(pcb)
     assert pcb.read_bytes() == before and os.stat(pcb).st_mtime_ns == mtime
+
+
+def test_kicad_demo_pic_programmer_checked_against_the_raw_tokens(kicad_demos_dir: Path) -> None:
+    """Read from the install, never written. KiCad 10.0.7's demo (a baseline, not a target). /DATA-RB7 U1.5 (186.69, 116.84)
+    to U6.7 (186.69, 123.19), raw tokens: B.Cu 2.54 + 3.5921 to the via disc at (192.405, 114.3) (the 0.635 stub lies inside
+    it), F.Cu 8.89, B.Cu 5.715."""
+    report = find(kicad_demos_dir / "pic_programmer" / "pic_programmer.kicad_pcb")
+    s = report["summary"]
+    assert (report["status"], s["connections_measured"], s["detours"], s["nets_not_measured"]) == ("findings", 117, 32, 3)
+    [d] = [d for d in report["detours"] if d["pads"] == ["U1.5", "U6.7"]]
+    assert d["straight_mm"] == pytest.approx(6.35, abs=1e-4)
+    assert d["path_mm"] == pytest.approx(2.54 + 3.5921 + 8.89 + 5.715, abs=2e-4)
+    assert [x["line"] for x in report["detours"]] == sorted([x["line"] for x in report["detours"]])
 
 
 def test_the_shortest_path_wins_over_the_first_one_found(tmp_path: Path) -> None:

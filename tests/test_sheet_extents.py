@@ -109,6 +109,19 @@ def _by_kind(entries):
     return out
 
 
+def test_a_placed_symbol_is_measured_from_its_raw_at_body_and_pins(sheet):
+    root = write_layer.load(sheet)
+    entries = _by_kind(ex.sheet_extents(root))
+    (r1,) = entries["symbol"]
+    assert r1["label"] == "R1" and r1["measured"] == "symbol_body_and_pins"
+    raw = next(c for c in root.children if not c.is_atom and c.name == "symbol").find_children("at")[0]
+    assert (raw.get_float(0), raw.get_float(1)) == (50.8, 50.8)
+    # Device:R: pin ends at +-3.81 from the origin, body 1.016 wide: the box is symmetric around the raw (at)
+    assert r1["x1"] < 50.8 < r1["x2"] and r1["y1"] < 50.8 < r1["y2"]
+    assert r1["x1"] == pytest.approx(50.8 - 1.016, abs=0.5) and r1["y1"] == pytest.approx(50.8 - 3.81, abs=0.01) and r1["y2"] == pytest.approx(50.8 + 3.81, abs=0.01)
+    assert (r1["x"], r1["y"]) == (r1["x1"], r1["y1"])
+
+
 def test_wires_and_labels_are_measured_at_their_raw_coordinates(sheet):
     entries = _by_kind(ex.sheet_extents(write_layer.load(sheet)))
     (wire,) = entries["wire"]

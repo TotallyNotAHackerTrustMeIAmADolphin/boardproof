@@ -15,6 +15,7 @@ evidence-gating is still tested on a machine without KiKit.
 
 from __future__ import annotations
 
+import csv
 import shutil
 from pathlib import Path
 
@@ -26,7 +27,6 @@ from boardproof.toolsets import manufacturing as manufacturing_toolset
 FIXTURES = Path(__file__).parent / "fixtures"
 PCB_FIXTURE = FIXTURES / "simple_led.kicad_pcb"
 SCH_FIXTURE = FIXTURES / "simple_led.kicad_sch"
-
 GOLDEN_PCB_FIXTURE = (
     FIXTURES / "golden_attiny1616_board" / "golden_attiny1616_board.kicad_pcb"
 )
@@ -37,6 +37,7 @@ def _kikit_path():
         return manufacturing_toolset.find_kikit()
     except manufacturing_toolset.KikitError:
         return None
+
 
 requires_kikit = pytest.mark.skipif(
     _kikit_path() is None,
@@ -89,6 +90,39 @@ def test_export_manufacturing_package_produces_real_files(tmp_path):
     assert result["gerbers"] and Path(result["gerbers"]).exists()
 
 
+def test_bom_and_cpl_have_real_jlcpcb_column_shapes(tmp_path):
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp)
+    result = tools["export_manufacturing_package"](
+        str(PCB_FIXTURE), str(tmp_path), schematic_path=str(SCH_FIXTURE)
+    )
+    with open(result["bom"], newline="", encoding="utf-8") as fh:
+        bom_header = next(csv.reader(fh))
+    assert bom_header == ["Comment", "Designator", "Footprint", "LCSC Part #"]
+
+    with open(result["placement"], newline="", encoding="utf-8") as fh:
+        cpl_header = next(csv.reader(fh))
+    assert cpl_header == ["Designator", "Val", "Package", "Mid X", "Mid Y", "Rotation", "Layer"]
+
+
+def test_lcsc_overrides_fill_the_bom_column(tmp_path):
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp)
+    result = tools["export_manufacturing_package"](
+        str(PCB_FIXTURE),
+        str(tmp_path),
+        schematic_path=str(SCH_FIXTURE),
+        lcsc_overrides={"R1": "C17513", "D1": "C2286929"},
+    )
+    assert result["lcsc_part_numbers_filled"] == 2
+
+    with open(result["bom"], newline="", encoding="utf-8") as fh:
+        rows = list(csv.DictReader(fh))
+    by_ref = {row["Designator"]: row["LCSC Part #"] for row in rows}
+    assert by_ref["R1"] == "C17513"
+    assert by_ref["D1"] == "C2286929"
+
+
 def test_missing_pcb_file_is_incomplete_not_an_exception(tmp_path):
     mcp = MCPServer("test")
     tools = _build_and_get_fns(mcp)
@@ -99,6 +133,22 @@ def test_missing_pcb_file_is_incomplete_not_an_exception(tmp_path):
     assert "not found" in result["reason"]
 
 
+def test_export_without_schematic_still_produces_gerbers(tmp_path):
+    # schematic_path is optional -- BOM/CPL actually still get produced from
+    # the PCB's own footprint data even without one (verified directly), but
+    # the real point of this test is that gerber generation doesn't depend
+    # on a schematic being supplied at all.
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp)
+    result = tools["export_manufacturing_package"](str(PCB_FIXTURE), str(tmp_path))
+    assert result["gerbers"] and Path(result["gerbers"]).exists()
+
+
+# ---------------------------------------------------------------------------
+# Panelization (P5-02)
+# ---------------------------------------------------------------------------
+
+
 def _panel_ok(result: dict) -> None:
     """Assert a panelize_board result really is a verified panel."""
     assert result["status"] in ("ok", "partial"), result
@@ -107,11 +157,6 @@ def _panel_ok(result: dict) -> None:
     ), result
     assert Path(result["panel_path"]).is_file()
     assert result["verification"]["footprint_multiple_ok"] is True, result["verification"]
-
-
-# ---------------------------------------------------------------------------
-# Panelization (P5-02)
-# ---------------------------------------------------------------------------
 
 
 def test_panelize_rejects_unknown_separation_without_running_kikit(tmp_path):
@@ -295,3 +340,14 @@ def test_lcsc_field_aliases(fields, want) -> None:
     from boardproof.toolsets.manufacturing import _lcsc_of
 
     assert _lcsc_of(fields) == want
+
+
+def test_the_bom_takes_its_lcsc_column_from_lcsc_of(tmp_path, monkeypatch):
+    """Review of issue 473: the BOM path itself calls _lcsc_of, so its alias rules reach the exported file."""
+    from boardproof.toolsets import manufacturing
+
+    monkeypatch.setattr(manufacturing, "_lcsc_of", lambda fields: "C-SENTINEL")
+    tools = _build_and_get_fns(MCPServer("test"))
+    result = tools["export_manufacturing_package"](str(PCB_FIXTURE), str(tmp_path), schematic_path=str(SCH_FIXTURE))
+    with open(result["bom"], newline="", encoding="utf-8") as fh:
+        assert {row["LCSC Part #"] for row in csv.DictReader(fh)} == {"C-SENTINEL"}

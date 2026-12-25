@@ -17,7 +17,9 @@ from boardproof import kicad_cli, sheet_overlaps, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 
-from tests._table import pick
+LABEL = ["label_over_own_symbol"]
+HIDDEN = ["text_hidden_behind_symbol"]
+NAME = "LONGNAME"  # 8 characters: a box about 6.1 mm long
 
 
 @pytest.fixture(autouse=True)
@@ -38,6 +40,110 @@ def _project(tmp_path: Path) -> Path:
     return Path(project_toolset._project_create(str(tmp_path / "proj"), "demo")["schematic_path"])
 
 
+def _part(tools, sch, ref="R1", x=100.0, y=100.0, rotation=0, **kw):
+    spec = {"lib_id": "Device:R", "x": x, "y": y, "ref": ref, "value": "1k", "rotation": rotation, **kw}
+    assert tools["add_symbols"](str(sch), [spec])["status"] == "ok"
+
+
+def _label(tools, sch, x, y, rotation, text=NAME):
+    assert tools["add_labels"](str(sch), [{"kind": "label", "x": x, "y": y, "text": text, "rotation": rotation, "snap": False, "stub": False}])["status"] == "ok"
+
+
+def _find(tools, sch, kinds):
+    out = tools["find_overlaps"](str(sch), kinds=kinds)
+    assert out["status"] == "ok", out
+    return out
+
+
+def _count(tools, sch, kinds=LABEL):
+    return _find(tools, sch, kinds)["found"]
+
+
+def test_the_finding_names_the_label_the_part_and_the_overlap_and_text_symbol_does_not_repeat_it(tmp_path):
+    tools = _tools()
+    sch = _project(tmp_path)
+    _part(tools, sch, rotation=90)
+    _label(tools, sch, 96.19, 100.0, 0)
+    out = _find(tools, sch, None)
+    f = next(g for g in out["findings"] if g["kind"] == "label_over_own_symbol")
+    assert f["estimated"] is True and f["sheet"] == "demo.kicad_sch"
+    assert [i["kind"] for i in f["items"]] == ["label", "symbol"] and f["items"][0]["text"] == NAME and f["items"][1]["reference"] == "R1"
+    raw = write_layer.load(sch)
+    label = next(c for c in raw.children if not c.is_atom and c.name == "label")
+    at = label.find_children("at")[0]
+    assert (at.get_float(0), at.get_float(1)) == (96.19, 100.0) and f["at"] == [96.19, 100.0]   # the raw anchor
+    assert f["items"][0]["box"][0] == pytest.approx(96.19)                                       # runs right from the anchor
+    px, py = f["overlap"]
+    assert px > 6 and 0.5 < py < 1.5
+    assert "move_labels" in f["fix"]
+    assert out["counts"]["text_symbol"] == 0 and out["counts"]["label_over_own_symbol"] == 1
+
+
+def test_a_label_on_a_pin_of_another_part_or_off_every_pin_keeps_its_old_kind(tmp_path):
+    tools = _tools()
+    sch = _project(tmp_path)
+    _part(tools, sch)
+    _label(tools, sch, 100.0, 100.0, 0, "MID")                   # on the body, on no pin: text_symbol, not own
+    out = _find(tools, sch, None)
+    assert out["counts"]["label_over_own_symbol"] == 0 and out["counts"]["text_symbol"] == 1
+
+
+def test_a_label_clear_of_its_part_is_not_reported(tmp_path):
+    tools = _tools()
+    sch = _project(tmp_path)
+    _part(tools, sch)
+    _label(tools, sch, 100.0, 96.19, 90)
+    assert _count(tools, sch) == 0
+
+
+# --------------------------------------------------------------------------- text_hidden_behind_symbol
+
+
+def test_a_reference_of_another_part_behind_a_dnp_part_is_reported_and_says_dnp(tmp_path):
+    tools = _tools()
+    sch = _project(tmp_path)
+    _part(tools, sch, "K1", dnp=True)
+    _part(tools, sch, "R2", x=130.0, y=100.0)
+    assert tools["set_property_positions"](str(sch), [{"references": ["R2"], "properties": {"Reference": {"at": [100.0, 100.0], "angle": 0}}}])["status"] == "ok"
+    out = _find(tools, sch, HIDDEN)
+    f = next(g for g in out["findings"] if g["items"][0].get("owner_uuid"))
+    assert f["items"][0]["property"] == "Reference" and f["items"][0]["text"] == "R2" and f["items"][1]["reference"] == "K1"
+    assert f["dnp"] is True
+
+
+def test_the_same_text_behind_a_part_that_is_not_dnp_says_not_dnp(tmp_path):
+    tools = _tools()
+    sch = _project(tmp_path)
+    _part(tools, sch, "K1")
+    _part(tools, sch, "R2", x=130.0, y=100.0)
+    assert tools["set_property_positions"](str(sch), [{"references": ["R2"], "properties": {"Reference": {"at": [100.0, 100.0], "angle": 0}}}])["status"] == "ok"
+    assert _find(tools, sch, HIDDEN)["findings"][0]["dnp"] is False
+
+
+def test_a_part_s_own_texts_and_labels_are_not_hidden_behind_it(tmp_path):
+    tools = _tools()
+    sch = _project(tmp_path)
+    _part(tools, sch)
+    assert tools["set_property_positions"](str(sch), [{"references": ["R1"], "properties": {"Value": {"at": [100.0, 100.0], "angle": 0}}}])["status"] == "ok"
+    _label(tools, sch, 100.0, 100.0, 0, "MID")
+    assert _count(tools, sch, HIDDEN) == 0
+
+
+# --------------------------------------------------------------------------- fail closed and pins
+
+
+def test_a_part_without_geometry_is_a_named_gap_not_a_clean_sheet(tmp_path, monkeypatch):
+    tools = _tools()
+    sch = _project(tmp_path)
+    _part(tools, sch, rotation=90)
+    _label(tools, sch, 96.19, 100.0, 0)
+    from boardproof import sheet_align
+
+    monkeypatch.setattr(sheet_align, "symbol_box", lambda root, node: None)
+    out = _find(tools, sch, LABEL + HIDDEN)
+    assert out["found"] == 0 and any(s["reason"] == "no_geometry" and s["reference"] == "R1" for s in out["skipped"])
+
+
 def test_the_tool_text_pins_both_kinds_and_their_limits():
     doc = " ".join((inspect.getdoc(_tools()["find_overlaps"]) or "").split())
     for kind in ("label_over_own_symbol", "text_hidden_behind_symbol"):
@@ -45,9 +151,6 @@ def test_the_tool_text_pins_both_kinds_and_their_limits():
     for phrase in ("on a pin of the symbol", "text runs into", "covered_fraction", "dnp", "also reported as text_symbol",
                    "not a label", "own texts are not read", "stored justification and angle"):
         assert phrase in doc, phrase
-
-
-# --------------------------------------------------------------------------- fail closed and pins
 
 
 def test_the_schematic_skill_names_both_kinds():
@@ -95,7 +198,7 @@ def justify_sheet(tmp_path_factory):
     return {f["items"][0]["text"] for f in found if f["kind"] == "label_over_own_symbol"}, labels
 
 
-@pytest.mark.parametrize("name", pick([f"{k}{i}{p}" for i in range(4) for k, ps in (("H", "LR"), ("V", "TB")) for p in ps], 11))
+@pytest.mark.parametrize("name", [f"{k}{i}{p}" for i in range(4) for k, ps in (("H", "LR"), ("V", "TB")) for p in ps])
 def test_the_stored_justify_decides_which_way_a_label_runs_at_every_angle_and_pin(justify_sheet, name):
     got, labels = justify_sheet
     angle, justify, expected = next((a, j, e) for n, _x, _y, a, j, e in labels if n == name)
@@ -107,6 +210,34 @@ def test_the_justify_matrix_has_cases_on_both_sides_of_every_angle(justify_sheet
     assert {(a % 360, j, e) for _n, _x, _y, a, j, e in labels} == {(a, j, e) for a in (0, 90, 180, 270) for j in ("left", "right") for e in (True, False)}
 
 
+def test_the_label_box_matches_the_svg_kicad_draws(tmp_path):
+    """kicad-cli 10.0.7: a left-justified label at 0 or 180 starts at its anchor and runs right, at 90 or 270 it starts there and runs up (rotate -90)."""
+    import re
+    import subprocess
+
+    tools = _tools()
+    sch = _project(tmp_path)
+    spots = {0: (50.0, 50.0), 90: (100.0, 50.0), 180: (150.0, 50.0), 270: (200.0, 50.0)}
+    assert tools["add_labels"](str(sch), [{"kind": "label", "x": x, "y": y, "text": "LONGNAME", "rotation": a, "snap": False, "stub": False} for a, (x, y) in spots.items()])["status"] == "ok"
+    r = subprocess.run([str(kicad_cli.find_kicad_cli()), "sch", "export", "svg", str(sch), "-o", str(tmp_path / "svg")], capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stderr
+    svg = next((tmp_path / "svg").glob("*.svg")).read_text(encoding="utf-8")
+    drawn = []
+    for m in re.finditer(r'(<g transform="rotate\(-90[^"]*"\s*>\s*)?<text x="([\d.]+)" y="([\d.]+)"[^>]*text-anchor="(\w+)"[^>]*>LONGNAME', svg):
+        drawn.append((m.group(1) is not None, float(m.group(2)), float(m.group(3)), m.group(4)))
+    assert len(drawn) == 4 and all(d[3] == "start" for d in drawn)
+    root = write_layer.load(sch)
+    _bodies, texts, *_ = sheet_overlaps._read(root)
+    for text in texts:
+        angle = next(a for a, xy in spots.items() if xy == text.at)
+        vertical, tx, ty, _anchor = next(d for d in drawn if abs(d[1] - text.at[0]) < 1.0 and abs(d[2] - text.at[1]) < 1.0)
+        assert vertical is (angle in (90, 270))
+        if vertical:       # starts at the anchor and runs up: the box ends at the anchor row and lies to its left
+            assert text.box[3] == pytest.approx(text.at[1]) and text.box[1] < text.at[1] - 3 and text.box[2] == pytest.approx(text.at[0])
+        else:              # starts at the anchor and runs right: the box begins at the anchor column and lies above it
+            assert text.box[0] == pytest.approx(text.at[0]) and text.box[2] > text.at[0] + 3 and text.box[3] == pytest.approx(text.at[1])
+
+
 def test_the_tool_text_states_the_justify_rule_the_double_count_and_the_rotated_symbol_limit():
     doc = " ".join((inspect.getdoc(_tools()["find_overlaps"]) or "").split())
     for phrase in ("180 is drawn as 0 and 270 as 90", "left runs right or up", "right runs left or down",
@@ -116,3 +247,15 @@ def test_the_tool_text_states_the_justify_rule_the_double_count_and_the_rotated_
     skill = Path(__file__).resolve().parents[1] / ".claude" / "skills" / "kicad-schematic" / "SKILL.md"
     line = next(ln for ln in skill.read_text(encoding="utf-8").splitlines() if ln.startswith("11. "))
     assert "180 drawn as 0 and 270 as 90" in line
+
+
+def test_global_and_hierarchical_labels_on_a_pin_are_attached_like_local_ones(tmp_path):
+    tools = _tools()
+    sch = _project(tmp_path)
+    assert tools["add_symbols"](str(sch), [{"lib_id": "Device:R", "x": 100.0, "y": 100.0, "ref": "R1", "value": "1k", "rotation": 90},
+                                           {"lib_id": "Device:R", "x": 150.0, "y": 100.0, "ref": "R2", "value": "1k", "rotation": 90}])["status"] == "ok"
+    assert tools["add_labels"](str(sch), [{"kind": "global", "x": 96.19, "y": 100.0, "text": "GLOBAL_NAME_X", "rotation": 0, "snap": False, "stub": False},
+                                          {"kind": "hier", "x": 146.19, "y": 100.0, "text": "HIER_NAME_X", "rotation": 0, "snap": False, "stub": False}])["status"] == "ok"
+    out = _find(tools, sch, LABEL)
+    assert sorted(f["items"][0]["text"] for f in out["findings"]) == ["GLOBAL_NAME_X", "HIER_NAME_X"]
+    assert out["counts"] == {"label_over_own_symbol": 2}

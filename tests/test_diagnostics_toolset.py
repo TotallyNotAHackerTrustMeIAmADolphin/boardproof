@@ -27,6 +27,31 @@ def test_build_registers_expected_tools():
     assert set(names) == {"render_board_diagnostic", "render_schematic_diagnostic", "render_region", "render_board_region"}
 
 
+def test_render_board_diagnostic_produces_svgs_and_is_non_authoritative(tmp_path):
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp, diagnostics_toolset)
+    result = tools["render_board_diagnostic"](str(FIXTURES / "simple_led.kicad_pcb"), str(tmp_path))
+    assert result["status"] == "ok"
+    assert result["authoritative"] is False
+    assert "pcb_run_drc" in result["note"]
+    assert result["images"]
+    for img in result["images"]:
+        assert Path(img).is_file()
+        assert Path(img).suffix == ".svg"
+
+
+def test_render_schematic_diagnostic_produces_svgs_and_is_non_authoritative(tmp_path):
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp, diagnostics_toolset)
+    result = tools["render_schematic_diagnostic"](str(FIXTURES / "simple_led.kicad_sch"), str(tmp_path))
+    assert result["status"] == "ok"
+    assert result["authoritative"] is False
+    assert "sch_run_erc" in result["note"]
+    assert result["images"]
+    for img in result["images"]:
+        assert Path(img).is_file()
+
+
 def test_render_board_diagnostic_missing_file_is_incomplete_not_an_exception(tmp_path):
     mcp = MCPServer("test")
     tools = _build_and_get_fns(mcp, diagnostics_toolset)
@@ -94,10 +119,47 @@ def _schematic_fn():
     return _build_and_get_fns(mcp, diagnostics_toolset)["render_schematic_diagnostic"]
 
 
+def test_two_concurrent_png_dpi_renders_both_return(tmp_path):
+    """Build ticket 104: two parallel png_dpi calls ended the whole process in PDFium."""
+    import threading
+
+    fn = _schematic_fn()
+    results: dict[int, dict] = {}
+
+    def run(n: int) -> None:
+        results[n] = fn(str(FIXTURES / "simple_led.kicad_sch"), str(tmp_path / f"o{n}"), png_dpi=200)
+
+    threads = [threading.Thread(target=run, args=(n,)) for n in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=300)
+    assert set(results) == {0, 1}
+    for r in results.values():
+        assert r["status"] == "ok" and r["png_images"]
+        assert all(Path(p).is_file() for p in r["png_images"])
+
+
 def _fake_worker(tmp_path, body: str):
     w = tmp_path / "fake_worker.py"
     w.write_text(body, encoding="utf-8")
     return w
+
+
+def test_crashing_png_renderer_gives_png_render_failed_and_keeps_svg(tmp_path, monkeypatch):
+    from boardproof import png_render
+
+    monkeypatch.setattr(
+        png_render, "_WORKER", _fake_worker(tmp_path, "import os\nos._exit(139)\n")
+    )
+    out = tmp_path / "out"
+    result = _schematic_fn()(str(FIXTURES / "simple_led.kicad_sch"), str(out), png_dpi=100)
+    assert result["status"] == "incomplete"
+    assert result["refusal"] == "png_render_failed"
+    assert "139" in result["reason"]
+    assert result["images"] and all(p.endswith(".svg") for p in result["images"])
+    assert result["authoritative"] is False
+    assert not list(out.glob("*.png"))
 
 
 def test_hung_png_renderer_is_killed_at_timeout(tmp_path, monkeypatch):
@@ -111,10 +173,67 @@ def test_hung_png_renderer_is_killed_at_timeout(tmp_path, monkeypatch):
     assert result["images"]
 
 
+def test_png_renderer_runs_isolated_and_cleans_its_temp_dir(tmp_path, monkeypatch):
+    import subprocess
+    import tempfile
+
+    from boardproof import png_render
+
+    seen = {}
+    real_run = subprocess.run
+
+    def spy(cmd, **kw):
+        seen["cmd"] = cmd
+        return real_run(cmd, **kw)
+
+    monkeypatch.setattr(png_render.subprocess, "run", spy)
+    monkeypatch.setattr(png_render, "_WORKER", _fake_worker(tmp_path, "import os\nos._exit(3)\n"))
+    # A private temp directory: other tests (and other xdist workers) create png_render_* directories in the shared one.
+    scoped = tmp_path / "scoped_tmp"
+    scoped.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scoped))
+    before = set(scoped.glob("png_render_*"))
+    _schematic_fn()(str(FIXTURES / "simple_led.kicad_sch"), str(tmp_path / "out"), png_dpi=100)
+    assert seen["cmd"][1] == "-I"
+    assert set(scoped.glob("png_render_*")) == before
+
+
 def _direct(tmp_path, out_name="out"):
     from boardproof import png_render
 
     return png_render.render_pdf_pages(tmp_path / "x.pdf", tmp_path / out_name, "s", 100)
+
+
+def test_png_renderer_waits_for_the_pdfium_lock_before_spawning(tmp_path, monkeypatch):
+    import threading
+    import time
+
+    from boardproof import png_render
+
+    spawned = threading.Event()
+    real_run = png_render.subprocess.run
+
+    def spy(cmd, **kw):
+        spawned.set()
+        return real_run(cmd, **kw)
+
+    monkeypatch.setattr(png_render.subprocess, "run", spy)
+    monkeypatch.setattr(png_render, "_WORKER", _fake_worker(tmp_path, "import os\nos._exit(3)\n"))
+    errors = []
+
+    def go():
+        try:
+            _direct(tmp_path)
+        except png_render.PngRenderError as exc:
+            errors.append(exc)
+
+    with png_render.PDFIUM_LOCK:
+        t = threading.Thread(target=go)
+        t.start()
+        time.sleep(1.0)
+        assert not spawned.is_set()
+    t.join(timeout=60)
+    assert spawned.is_set() and len(errors) == 1
 
 
 def test_png_renderer_unusable_output_is_png_render_failed(tmp_path, monkeypatch):
@@ -255,6 +374,47 @@ def test_render_kicad_cli_start_oserror_is_neutral_os_error(tmp_path, monkeypatc
     assert result["reason"].startswith("os_error:"), result["reason"]
 
 
+def test_garbage_pdf_is_png_render_failed_not_an_exception(tmp_path, monkeypatch):
+    """Issue 185 (former 85, item 1): a corrupt PDF gives an incomplete result, never a raised error."""
+
+    def garbage_pdf(sch, out):
+        Path(out).write_bytes(b"not a pdf at all")
+        return Path(out)
+
+    monkeypatch.setattr(diagnostics_toolset, "export_sch_pdf", garbage_pdf)
+    result = _schematic_fn()(str(FIXTURES / "simple_led.kicad_sch"), str(tmp_path), png_dpi=100)
+    assert result["status"] == "incomplete"
+    assert result["refusal"] == "png_render_failed"
+    assert result["authoritative"] is False
+
+
+def test_stale_svg_and_png_are_reported_not_listed_and_the_pdf_is_named(tmp_path):
+    """Issue 185 (former 85, item 2): files of an older run are never listed as this run's images."""
+    (tmp_path / "old.svg").write_text("<svg/>")
+    stale_png = tmp_path / "simple_led-page9.png"
+    stale_png.write_bytes(b"x")
+    result = _schematic_fn()(str(FIXTURES / "simple_led.kicad_sch"), str(tmp_path), png_dpi=60)
+    assert result["status"] == "ok"
+    assert str(tmp_path / "old.svg") not in result["images"]
+    assert str(stale_png) not in result["png_images"]
+    assert sorted(result["stale_files"]) == sorted([str(tmp_path / "old.svg"), str(stale_png)])
+    assert result["pdf"] == str(tmp_path / "simple_led.pdf")
+
+
+def test_a_rerun_into_the_same_dir_lists_the_rewritten_svgs_not_stale(tmp_path):
+    """Issue 185 review: a file this run rewrote is listed even though it existed before."""
+    import os
+
+    fn = _schematic_fn()
+    first = fn(str(FIXTURES / "simple_led.kicad_sch"), str(tmp_path))
+    for p in first["images"]:
+        os.utime(p, ns=(1_000_000_000, 1_000_000_000))  # an older run's timestamp
+    second = fn(str(FIXTURES / "simple_led.kicad_sch"), str(tmp_path))
+    assert second["status"] == "ok"
+    assert second["images"] == first["images"]
+    assert "stale_files" not in second
+
+
 def test_descriptions_name_stale_files_and_pdf():
     mcp = MCPServer("test")
     diagnostics_toolset.build(mcp)
@@ -264,3 +424,17 @@ def test_descriptions_name_stale_files_and_pdf():
     assert "png_sheets" in desc["render_schematic_diagnostic"]
     assert "the root is sheet / and always first, its sheets follow by page number" in desc["render_schematic_diagnostic"]
     assert "stale_files" in desc["render_board_diagnostic"]
+
+
+def test_png_sheets_single_sheet_and_count_mismatch_is_unknown(tmp_path, monkeypatch):
+    """Issue 453 item 1: a page count that does not match the PNGs names nothing (fail closed)."""
+    fn = _schematic_fn()
+    one = fn(str(FIXTURES / "simple_led.kicad_sch"), str(tmp_path / "a"), png_dpi=50)
+    assert one["status"] == "ok"
+    assert [(s["sheet"], s["page"]) for s in one["png_sheets"]] == [("/", "1")]
+    two = [{"sheet": "/", "file": "x", "page": "1"}, {"sheet": "S", "file": "s", "page": "2"}]
+    monkeypatch.setattr(diagnostics_toolset, "_sheet_pages", lambda p: two)
+    res = fn(str(FIXTURES / "simple_led.kicad_sch"), str(tmp_path / "b"), png_dpi=50)
+    assert res["status"] == "ok"
+    assert "png_sheets" not in res
+    assert res["png_sheets_unknown"] == "2 sheets in the root, 1 PNG pages"

@@ -52,6 +52,15 @@ def _spec(pitch, member=MEMBER) -> list[dict]:
     return [{"layer": "F.Cu", "nets": NETS, "member": member, "pitch_mm": pitch}]
 
 
+def _ends(pcb: Path) -> dict[str, tuple]:
+    return {te.uuid(n): (te.xy(n, "start"), te.xy(n, "end")) for n in write_layer.load(pcb).children if not n.is_atom and n.name == "segment"}
+
+
+def _unconnected(pcb: Path) -> int:
+    root = write_layer.load(pcb)
+    return len(kicad_cli.run_drc(pcb, refill_zones=any(n.name == "zone" for n in root.children if not n.is_atom))["unconnected_items"])
+
+
 def test_a_rise_in_unconnected_pairs_refuses(board: Path, tmp_path: Path) -> None:
     calls = []
 

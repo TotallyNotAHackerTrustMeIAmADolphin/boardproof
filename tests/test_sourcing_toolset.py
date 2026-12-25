@@ -78,6 +78,17 @@ def test_build_registers_expected_tools():
     }
 
 
+def test_search_parts_merges_across_providers():
+    PROVIDER_REGISTRY.register(_FakeProvider([_part("R1"), _part("R2")]))
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp, sourcing_toolset)
+    result = tools["search_parts"]("resistor")
+    assert result["status"] == "ok"
+    assert result["count"] == 2
+    assert result["total_count"] == 2
+    assert result["has_more"] is False
+
+
 def test_search_parts_dedupes_same_manufacturer_and_mpn():
     PROVIDER_REGISTRY.register(_FakeProvider([_part("R1", datasheet_url=None)]))
     PROVIDER_REGISTRY.register(

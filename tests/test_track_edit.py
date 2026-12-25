@@ -10,9 +10,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from kicad_tools.sexp import SExp
 
 from boardproof import track_edit as te, write_layer
-from tests.test_dangling_copper import NET, _add, _seg, _via
+from tests.test_dangling_copper import NET, U, _add, _seg, _via
 from tests.test_orphan_footprints import _cli, _digest, make_board
 
 pytestmark = pytest.mark.skipif(not _cli(), reason="kicad-cli not installed")
@@ -36,7 +37,20 @@ def board(tmp_path: Path) -> Path:
     return pcb
 
 
+def _node(pcb: Path, n: int):
+    return next(c for c in write_layer.load(pcb).children if not c.is_atom and c.find("uuid") is not None and str(c.find("uuid").values[0]) == U.format(n))
+
+
+def _xy(node, tag: str) -> list[float]:
+    return [float(v) for v in node.find(tag).values[:2]]
+
+
 WINDOW = {"net": NET, "layer": "F.Cu", "x_min": 0.5, "y_min": 0.5, "x_max": 3.5, "y_max": 1.5}
+
+
+def _confirm(pcb: Path, proposal: dict) -> dict:
+    assert proposal["status"] == "proposed", proposal
+    return te.confirm_track_edit(pcb, proposal["revision_token"])
 
 
 def test_self_check_fires_on_a_corrupted_write(board: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -78,3 +92,28 @@ def test_self_check_fires_when_a_moved_end_misses_its_target(board: Path, monkey
     monkeypatch.setattr(te, "_apply", lambda root, p: real(root, {**p, "moves": [[u, t, [x, y + 0.08]] for u, t, (x, y) in p["moves"]]}))
     result = te.confirm_track_edit(board, proposal["revision_token"])
     assert plan["moves"] and result["code"] == "write_not_verified", result
+
+
+def test_move_refuses_locked_copper(board: Path) -> None:
+    proposal = te.propose_track_end_moves(board, [{"net": "VBUS", "layer": "F.Cu", "from": [11, 5], "to": [11, 6]}])
+    assert proposal["status"] == "refused" and "locked" in proposal["reason"], proposal
+
+
+def test_window_clear_refuses_a_group_member(board: Path) -> None:
+    group = SExp.list("group", write_layer.string(""), SExp.list("members", write_layer.string(U.format(1))))
+    _add(board, group)
+    proposal = te.propose_track_window_clear(board, [{**WINDOW, "expected": 2}])
+    assert proposal["status"] == "refused" and "group member" in proposal["reason"], proposal
+
+
+def _arc(n: int, a, b, layer="F.Cu") -> SExp:
+    return SExp.list(
+        "arc",
+        SExp.list("start", write_layer.number(a[0]), write_layer.number(a[1])),
+        SExp.list("mid", write_layer.number((a[0] + b[0]) / 2), write_layer.number(a[1] + 0.5)),
+        SExp.list("end", write_layer.number(b[0]), write_layer.number(b[1])),
+        SExp.list("width", write_layer.number(0.2)),
+        SExp.list("layer", write_layer.string(layer)),
+        SExp.list("net", write_layer.string(NET)),
+        SExp.list("uuid", write_layer.string(U.format(n))),
+    )

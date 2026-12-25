@@ -7,10 +7,10 @@ test_router_cli_snapshot.py.
 
 from __future__ import annotations
 
-import subprocess
-import time
 import json
 import math
+import subprocess
+import time
 from pathlib import Path
 
 import pytest

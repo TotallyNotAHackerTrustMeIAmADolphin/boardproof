@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
 import warnings
 from pathlib import Path
 
@@ -56,6 +57,7 @@ PROTOCOL_4_RUNG2_PINS = {  # kicad_tools PCB.load + strip_traces + its serialise
     "ad92ef757db04ea230b5ecb4a1a0175fe24ad5cb621b16d81764a62caa530807",
     "3b5f338921118b92feae08e49e2acf8772db5f62533df3791fa586961fda9b00",
 }
+CLEAN = {"commit": "0" * 40, "dirty": False}
 
 
 def _eol_copy(src: Path, dest: Path, eol: bytes) -> Path:
@@ -133,6 +135,22 @@ def test_any_other_byte_change_in_a_covered_file_changes_the_pin(tmp_path, relat
         assert new_board_pin != board_pin
     else:
         assert new_board_pin == board_pin
+
+
+def test_a_board_moved_through_kicad_tools_changes_both_pins(tmp_path):
+    from kicad_tools.schema import PCB
+
+    from boardproof import write_layer
+
+    pcb = _eol_copy(RUNG1_DIR, tmp_path / "p", b"\n") / RUNG1_NAME
+    before = _pins(pcb)
+    board = PCB.load(pcb)
+    footprint = next(c for c in board._sexp.children if c.name == "footprint")
+    at = footprint.find("at")
+    at.set_value(0, float(at.values[0]) + 0.01)
+    write_layer.save_pcb(board, pcb)  # PCB.save fails on 0.23.0 / Windows (build ticket 42)
+    after = _pins(pcb)
+    assert after[0] != before[0] and after[1] != before[1]
 
 
 @pytest.mark.parametrize("change", [
@@ -311,7 +329,70 @@ def test_the_rung1_board_pin_is_the_committed_blob_content():
     assert hashlib.sha256(shown.stdout).hexdigest() == RUNG1_BOARD_PIN
 
 
+def _copy_rung1(tmp_path: Path) -> Path:
+    project = tmp_path / "rung1"
+    copy_fixture(RUNG1_DIR, project)
+    return project / RUNG1_NAME
+
+
 # --- rung 2 from the KiCad 10.0.x release demo -----------------------------------------------------
+
+
+def _demos_dir() -> Path:
+    """KICAD_DEMOS_DIR, else <prefix>/share/kicad/demos beside kicad-cli (build ticket 34's
+    rule; its shared fixture replaces this helper once both land)."""
+    override = os.environ.get("KICAD_DEMOS_DIR")
+    if override:
+        return Path(override)
+    from boardproof import kicad_cli
+
+    try:
+        cli = Path(kicad_cli.ensure_kicad_cli_on_path())
+    except kicad_cli.KicadCliError as exc:
+        return Path(f"<kicad-cli not found: {exc}>")
+    return cli.parent.parent / "share" / "kicad" / "demos"
+
+
+def _pic_programmer() -> Path:
+    source = _demos_dir() / "pic_programmer"
+    if not source.is_dir():
+        reason = f"KiCad demo pic_programmer not found at {source}"
+        if os.environ.get("KICAD_DEMOS_REQUIRED", "").strip() not in ("", "0"):
+            pytest.fail(f"KICAD_DEMOS_REQUIRED is set: {reason}", pytrace=False)
+        pytest.skip(reason)
+    return source
+
+
+def _stage(source: Path, work: Path) -> dict:
+    spec = importlib.util.spec_from_file_location("stage_input", ROOT / "evals" / "rung2" / "stage_input.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.stage(source, work)
+
+
+def test_the_staged_install_demo_reproduces_the_rung2_pins(tmp_path):
+    source = _pic_programmer()
+    staged = _stage(source, tmp_path / "staged")
+    assert_rung2_staging(source, staged)
+
+
+@pytest.mark.parametrize("eol", [b"\n", b"\r\n"], ids=["lf-like-linux", "crlf-like-windows"])
+def test_the_demo_with_either_line_ending_stages_to_the_same_pins(tmp_path, eol):
+    """A Linux package ships the demo with LF, the Windows installer with CRLF."""
+    source = _eol_copy(_pic_programmer(), tmp_path / "src", eol)
+    staged = _stage(source, tmp_path / "staged")
+    assert_rung2_staging(source, staged)
+
+
+@pytest.mark.parametrize("name", ["pic_programmer.kicad_pro", "pic_programmer.kicad_sym"])
+def test_a_demo_with_an_unknown_difference_still_fails_the_rung2_check(tmp_path, name):
+    """Only the recorded 10.0.8 content is excepted: one more changed byte, in that file or in
+    another, fails whatever release the installed demo comes from."""
+    source = _eol_copy(_pic_programmer(), tmp_path / "src", b"\n")
+    _flip_one_byte(source / name)
+    staged = _stage(source, tmp_path / "staged")
+    with pytest.raises(AssertionError, match="the pins are for the demo of KiCad 10.0.0 to 10.0.7"):
+        assert_rung2_staging(source, staged)
 
 
 def test_the_10_0_8_demo_is_not_the_pinned_rung2_fixture():
@@ -323,7 +404,6 @@ def test_the_10_0_8_demo_is_not_the_pinned_rung2_fixture():
 
 
 PINNED = (RUNG2_BOARD_PIN, RUNG2_PROJECT_PIN)
-
 CHANGED_DEMO = (RUNG2_BOARD_PIN, DEMO_10_0_8_PROJECT_SHA)
 
 

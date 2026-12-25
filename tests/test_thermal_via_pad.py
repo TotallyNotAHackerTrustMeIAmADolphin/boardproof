@@ -62,6 +62,27 @@ def pads_of(result: dict) -> list:
     return [raw_geometry.read_pad(n, (0.0, 0.0), 0.0, "EP", None) for n in root.children if n.name == "pad"]
 
 
+def test_a_plated_hole_is_a_via_whatever_its_layers_say(tmp_path: Path) -> None:
+    """KiCad has it on every copper layer (issue 617): what is written is what the same hole on ``*.Cu`` gives."""
+    def old(layers: str) -> tuple:
+        return ep("4 5", '"F.Cu" "F.Mask"'), ep("1 1", '"F.Paste"', number=""), hole(1, 1, layers=layers)
+
+    def facts(folder: str, layers: str) -> tuple:
+        refused = propose(project(tmp_path / folder / "a", *old(layers)), tmp_path / folder / "a")["refused"]
+        assert "1 plated holes" in refused[0]["reason"]
+        result = written(project(tmp_path / folder / "b", *old(layers)), tmp_path / folder / "b", replace_existing_vias=True)
+        assert (result["pads"][0]["replaced_vias"], result["pads"][0]["replaced_windows"]) == (1, 1)
+        return result["pads"], [(p.kind, p.number, p.at_mm, p.size_mm, p.layers) for p in pads_of(result)]
+
+    assert facts("front", '"F.Cu"') == facts("all", '"*.Cu"')
+    for name, layers in (("mask", '"F.Mask"'), ("outer", '"F&B.Cu" "*.Mask"')):  # KiCad writes other layers back: refused
+        pcb = project(tmp_path / name, *old(layers))
+        before = files(tmp_path / name)
+        found = propose(pcb, tmp_path / name, replace_existing_vias=True)
+        assert "KiCad reads its pads differently" in found["refused"][0]["reason"] and found["revision_token"] is None
+        assert files(tmp_path / name) == before
+
+
 def test_an_unplated_hole_with_a_mask_layer_only_is_no_window_to_replace(tmp_path: Path) -> None:
     bare = hole(1, 1, number="", layers='"F.Mask"').replace("thru_hole", "np_thru_hole")
     pcb = project(tmp_path, ep("4 5"), bare)
@@ -76,6 +97,12 @@ def test_an_unplated_hole_with_a_mask_layer_only_is_no_window_to_replace(tmp_pat
 ])
 def test_a_bad_request_is_an_error(tmp_path: Path, change: dict) -> None:
     assert propose(project(tmp_path), tmp_path, **change)["status"] == "error"
+
+
+def test_a_pad_kicad_reads_differently_from_its_text_is_refused(tmp_path: Path) -> None:
+    # KiCad takes the last of a repeated token
+    pcb = project(tmp_path, ep("4 5", shape="roundrect", extra="(roundrect_rratio 0.1) (roundrect_rratio 0.25)"))
+    assert "differently" in propose(pcb, tmp_path)["refused"][0]["reason"]
 
 
 def test_a_pad_with_two_sizes_is_refused(tmp_path: Path) -> None:
@@ -95,7 +122,7 @@ def test_the_proposal_and_every_refusal_write_nothing(tmp_path: Path) -> None:
     assert files(tmp_path) == before
 
 
-@pytest.mark.parametrize("registered", [True])
+@pytest.mark.parametrize("registered", [True, False])
 def test_a_footprint_changed_since_the_proposal_is_refused(tmp_path: Path, registered: bool) -> None:
     pcb = project(tmp_path)
     if not registered:  # the project hash then does not know the library
@@ -172,6 +199,42 @@ async def test_the_pair_answers_through_the_server(tmp_path: Path) -> None:
 MASK_DEFINED = (ep("4 6", '"F.Cu"'), ep("4 3", '"F.Mask"', "0 0.5", number=""), ep("3 2", '"F.Paste"', "0 0.5", number=""))
 
 
+def test_an_opening_that_is_no_rectangle_is_refused(tmp_path: Path) -> None:
+    odd = (ep("4 6", '"F.Cu"'), ep("4 1", '"F.Mask"', "0 -2", number=""), ep("1 1", '"F.Mask"', "0 2", number=""))
+    assert "not one rectangle" in propose(project(tmp_path, *odd), tmp_path)["refused"][0]["reason"]
+
+
+@pytest.mark.parametrize("item, change", [
+    ("holes under paste", {"under_paste": 1}),
+    ("mask over the holes, back", {"mask_state": {"front": {"covered": 15}, "back": {"open": 15}}}),
+    ("mask over the holes, front", {"mask_state": {"front": {"partly_open": 15}, "back": {"covered": 15}}}),
+    ("holes in the pad", {"holes": 14}),
+    ("unmeasured items", None),
+])
+def test_each_figure_of_kicads_plot_is_compared(tmp_path: Path, monkeypatch, item: str, change) -> None:
+    real = tv._plotted
+
+    def other(*args):
+        report, opening = real(*args)
+        if len(report["pads"]) == 0 or report["pads"][0]["holes"] == 0:  # the plot of the old pad
+            return report, opening
+        if change is None:
+            report["unmeasured"] = [{"item": "U1.9", "reason": "x"}]
+        else:
+            report["pads"][0].update(change)
+        return report, opening
+
+    monkeypatch.setattr(tv, "_plotted", other)
+    pcb = project(tmp_path)
+    result = tv.confirm_thermal_via_pads(pcb, propose(pcb, tmp_path)["revision_token"])
+    assert result["ok"] is False
+    assert [m["item"] for m in result["mismatches"]["items"]] == [f"KiCad's plot: {item}"]
+
+
+def test_a_copper_pad_without_any_opening_is_refused(tmp_path: Path) -> None:
+    assert "no mask opening" in propose(project(tmp_path, ep("4 5", '"F.Cu"')), tmp_path)["refused"][0]["reason"]
+
+
 def test_an_open_hole_on_the_edge_of_the_opening_is_refused(tmp_path: Path) -> None:
     edge = (ep("4 6", '"F.Cu"'), ep("4 3.6", '"F.Mask" "F.Paste"', number=""))  # vias at y = 1.8, the edge of the opening
     spec = {k: v for k, v in SPEC.items() if k != "pitch_mm"} | {"count": [2, 2], "layout": "open", "edge_clearance_mm": 0.9}
@@ -206,6 +269,11 @@ def test_the_solder_area_is_what_kicad_opens(tmp_path: Path, pad: str, board_mar
             assert abs(p.at_mm[0]) + p.size_mm[0] / 2 <= area[0] / 2 + 0.002 and abs(p.at_mm[1]) + p.size_mm[1] / 2 <= area[1] / 2 + 0.002
 
 
+def test_two_windows_with_a_via_between_are_not_one_opening(tmp_path: Path) -> None:
+    odd = (ep("4 6", '"F.Cu"'), ep("4 1", '"F.Mask"', "0 -2", number=""), ep("1 1", '"F.Mask"', "0 2", number=""), hole(0, 0))
+    assert "not one rectangle" in propose(project(tmp_path, *odd), tmp_path, replace_existing_vias=True)["refused"][0]["reason"]
+
+
 def test_a_window_larger_than_the_old_opening_is_caught_in_the_plot(tmp_path: Path, monkeypatch) -> None:
     real = tv._layout
 
@@ -219,6 +287,19 @@ def test_a_window_larger_than_the_old_opening_is_caught_in_the_plot(tmp_path: Pa
     assert "KiCad's plot: mask opened outside the old opening, mm2" in [m["item"] for m in result["mismatches"]["items"]]
 
 
+def test_a_narrow_rest_at_the_edge_of_the_opening_between_two_strips_stays_covered(tmp_path: Path) -> None:
+    left = (ep("4 6", '"F.Cu"'), ep("1.25 6", '"F.Mask" "F.Paste"', "-1.375 0", number=""))  # x from -2 to -0.75
+    spec = {k: v for k, v in SPEC.items() if k != "pitch_mm"} | {"count": [2, 2], "edge_clearance_mm": 0.5}  # strips -1.5 to -0.9
+    found = tv.propose_thermal_via_pads(project(tmp_path, *left), [spec])
+    assert found["status"] == "proposed" and found["pads"][0]["windows"] == 1, found
+
+
+def test_a_footprint_with_an_unmeasurable_pad_near_a_hole_is_refused_at_the_proposal(tmp_path: Path) -> None:
+    odd = ep("1 1", at="4 0", number="2", shape="trapezoid", extra="(rect_delta 0.2 0)")
+    found = propose(project(tmp_path, ep("4 5"), odd, hole(4, 0, number="2")), tmp_path)
+    assert "cannot be measured" in found["refused"][0]["reason"]
+
+
 # --- findings of delta review 2 -------------------------------------------------------------------------------------
 
 
@@ -226,6 +307,7 @@ def test_a_window_larger_than_the_old_opening_is_caught_in_the_plot(tmp_path: Pa
 
 
 @pytest.mark.parametrize(("extra", "reason"), [
+    ("(drill (offset 0.5 0))", "offset"),
     ("(rect_delta 0.2 0)", "a rect_delta"),
 ])
 def test_an_exposed_pad_whose_copper_is_not_its_plain_rectangle_is_refused(tmp_path: Path, extra: str, reason: str) -> None:
@@ -261,6 +343,12 @@ def test_a_plain_or_rounded_window_is_its_rectangle(shape: str, size: str, extra
     root = parse_string(f'(footprint "EP" {ep(size, chr(34) + "F.Mask" + chr(34), "1 0", number="", shape=shape, extra=extra)})')
     node = root.find("pad")
     assert tv._bounding(node, raw_geometry.read_pad(node, (0.0, 0.0), 0.0, "footprint", None)).bounds == pytest.approx(box)
+
+
+def test_a_round_custom_window_that_reaches_over_the_pad_edge_is_not_replaced(tmp_path: Path) -> None:
+    window = ep("3.6 1", '"F.Mask"', "0 1.5", number="", shape="custom", extra="(options (clearance outline) (anchor circle)) (primitives)")
+    found = propose(project(tmp_path, ep("4 5"), window), tmp_path)
+    assert found["pads"] == [] and "unequal sizes" in found["refused"][0]["reason"], found
 
 
 def test_a_drill_offset_on_another_pad_does_not_stop_the_tool(tmp_path: Path) -> None:

@@ -143,6 +143,39 @@ def test_an_unknown_tool_keeps_its_message():
     assert result.is_error and "Example call" not in _text(result)
 
 
+def test_check_connectivity_through_the_real_server_gets_the_documented_example():
+    result = _call(build_server(), "check_connectivity", {}, load="schematic")
+    text = _text(result)
+    assert result.is_error
+    assert 'check_connectivity(sch_path="<' in text
+    assert "validation error" not in text
+
+
+def test_every_registered_tool_gets_an_example_that_passes_its_own_validation():
+    server = build_server()
+
+    async def load_all():
+        async with Client(server, mode="auto") as client:
+            for ts in (await client.call_tool("list_toolsets", {})).structured_content["result"]:
+                await client.call_tool("load_toolset", {"name": ts["name"]})
+
+    asyncio.run(load_all())
+    tools = server._tool_manager.list_tools()
+    assert len(tools) > 50
+    bad = []
+    for tool in tools:
+        args = argument_hints.example_arguments(tool.parameters)
+        try:
+            tool.fn_metadata.validate_arguments(args)
+        except Exception as exc:  # noqa: BLE001 - collect every failing tool
+            bad.append((tool.name, args, str(exc)[:200]))
+        text = argument_hints.example_call(tool.name, tool.parameters)
+        assert text.startswith(tool.name + "(") and text.endswith(")")
+        for name in tool.parameters.get("required", []):
+            assert f"{name}=" in text
+    assert not bad, bad
+
+
 def test_a_missing_field_of_every_tool_is_answered_with_a_hint():
     server = build_server()
 

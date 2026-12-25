@@ -12,8 +12,6 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import write_layer
 from boardproof.toolsets import verification
 
-from tests._table import pick
-
 BIG = {"clearance_mm": 5.0, "courtyard_margin_mm": 5.0}
 # finding kinds a clearance or hole_clearance rule cannot change (issue 387)
 COPPER_PROOF = {"courtyard_overlap", "edge_clearance", "hole_to_hole", "silkscreen_pad"}
@@ -45,7 +43,7 @@ def _demo(kicad_demo, rules: str | None):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("tool", "count"), pick(TOOLS, 1))
+@pytest.mark.parametrize(("tool", "count"), TOOLS)
 async def test_a_rule_that_never_matches_changes_nothing(mcp, kicad_demo, tool, count) -> None:
     plain = await _call(mcp, tool, pcb_path=str(_demo(kicad_demo, None)), **BIG)
     out = await _call(mcp, tool, pcb_path=str(_demo(kicad_demo, NEVER_MATCHES)), detail=True, **BIG)
@@ -54,7 +52,7 @@ async def test_a_rule_that_never_matches_changes_nothing(mcp, kicad_demo, tool, 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("tool", "count"), pick(TOOLS, 0))
+@pytest.mark.parametrize(("tool", "count"), TOOLS)
 async def test_nets_unknown_every_finding_gets_the_list(mcp, kicad_demo, tool, count) -> None:
     pcb = _demo(kicad_demo, NEVER_MATCHES)
     pcb.with_suffix(".kicad_pro").unlink()  # net classes unreadable: the nets a condition sees are unknown

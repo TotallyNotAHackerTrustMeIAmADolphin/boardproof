@@ -75,6 +75,16 @@ def _lines(result: dict) -> dict[str, dict]:
     return {ln["reference"]: ln for ln in result["lines"]}
 
 
+def _no_network(monkeypatch) -> None:
+    """Any provider registry reached without being passed in would be the real one."""
+    import boardproof.sourcing as sourcing
+
+    def boom(*a, **k):
+        raise AssertionError("a network search was made")
+
+    monkeypatch.setattr(sourcing.PROVIDER_REGISTRY, "search_all", boom)
+
+
 # ---------------------------------------------------------------------------- package tokens and fit
 
 
@@ -110,6 +120,59 @@ def test_fit_is_match_mismatch_or_unknown_never_a_default_pass() -> None:
     assert bom_lcsc.footprint_fit(None, None)["fit"] == "unknown"
 
 
+# ---------------------------------------------------------------------------- the whole project in one call
+
+
+def test_a_part_of_one_package_on_a_footprint_of_another_is_an_error_line(project, tools) -> None:
+    _set(tools, project, "R34", LCSC="C1525")  # the 0402 capacitor, placed on the 0603 footprint of the fixture
+    result = bom_lcsc.check_bom(str(project))
+    line = _lines(result)["R34"]
+    assert line["footprint_fit"]["fit"] == "mismatch" and line["severity"] == "error"
+    [err] = [f for f in line["findings"] if f["severity"] == "error"]
+    assert err["code"] == "package_footprint_mismatch" and "0402" in err["message"] and "0603" in err["message"]
+    assert result["has_errors"] is True and result["error_count"] == 1 and result["error_references"] == ["R34"]
+    _set(tools, project, "R34", Footprint=CAP0402)
+    fixed = bom_lcsc.check_bom(str(project))
+    assert fixed["has_errors"] is False and _lines(fixed)["R34"]["footprint_fit"]["fit"] == "match"
+
+
+def test_lcsc_and_footprint_gaps_are_warning_lines_not_errors(project, tools) -> None:
+    _set(tools, project, "R10", LCSC="c25804")  # lower case is malformed: names and numbers are exact
+    result = bom_lcsc.check_bom(str(project))
+    rows = _lines(result)
+
+    def codes(ref: str) -> set[str]:
+        return {f["code"] for f in rows[ref]["findings"]}
+
+    assert "lcsc_malformed" in codes("R10") and rows["R10"]["stage"] == "unknown" and rows["R10"]["lcsc"] == "c25804"
+    assert {"lcsc_missing", "footprint_missing"} <= codes("R1") and rows["R1"]["severity"] == "warning"
+    assert "lcsc_blank" in codes("R33") and "lcsc_missing" in codes("R20")
+    assert "lcsc_blank" in codes("R32")  # issue 460 item 16: the blank "Lcsc" is the LCSC field in another case
+    _set(tools, project, "R32", Lcsc="C1")
+    assert (_lines(bom_lcsc.check_bom(str(project)))["R32"]["lcsc_fields"]) == ["Lcsc"]
+    assert result["error_count"] == 0 and result["warning_count"] >= 5
+
+
+def test_a_selection_by_references_and_the_ones_not_found(project, tools) -> None:
+    result = bom_lcsc.check_bom(str(project), references=["R10", "R20", "R999"])
+    assert set(_lines(result)) == {"R10", "R20"} and result["selected_by"] == "references"
+    assert result["not_found"] == ["R999"] and result["all_found"] is False
+    whole = bom_lcsc.check_bom(str(project))
+    assert whole["selected_by"] == "all" and whole["not_found"] == [] and whole["all_found"] is True
+    assert bom_lcsc.check_bom(str(project), references=["R10"], root_sch=None)["line_count"] == 1
+
+
+def test_a_child_sheet_given_reports_the_whole_project(project, tools) -> None:
+    whole = bom_lcsc.check_bom(str(project))
+    assert bom_lcsc.check_bom(str(project.parent / "mcu.kicad_sch"), root_sch=str(project)) == whole
+
+
+def test_a_skipped_symbol_named_in_references_is_listed_as_skipped_not_as_a_line(project) -> None:
+    result = bom_lcsc.check_bom(str(project), references=["R30", "#PWR01"])
+    assert result["lines"] == [] and result["skipped_counts"]["dnp"] == 1 and result["skipped_counts"]["power"] == 1
+    assert result["not_found"] == []
+
+
 # ---------------------------------------------------------------------------- offline behaviour and stock
 
 
@@ -124,7 +187,73 @@ def test_the_stock_figure_comes_from_a_provider_only_when_asked(project, tools) 
     assert "network" in result["data"]["stock"] and "not queried" not in result["data"]["stock"]
 
 
+def test_a_provider_result_for_another_number_is_not_taken_as_the_stock(project, tools) -> None:
+    _set(tools, project, "R10", LCSC="C25804")
+    reg = _Registry(lambda q: ([_part("C1", 5000)], []))
+    stock = _lines(bom_lcsc.check_bom(str(project), references=["R10"], include_stock=True, registry=reg))["R10"]["stock"]
+    assert stock["status"] == "unknown" and stock["qty"] is None
+
+
+def test_zero_stock_and_stock_below_the_parts_of_one_board_are_warnings(project, tools) -> None:
+    _set(tools, project, "R10", LCSC="C25804")
+    _set(tools, project, "R34", LCSC="C25804")
+    _set(tools, project, "R20", LCSC="C17414", Footprint="Resistor_SMD:R_0805_2012Metric")
+    answers = {"C25804": 1, "C17414": 0}
+    reg = _Registry(lambda q: ([_part(q, answers[q])], []))
+    rows = _lines(bom_lcsc.check_bom(str(project), include_stock=True, registry=reg))
+    assert {f["code"] for f in rows["R10"]["findings"]} >= {"stock_below_one_board"}
+    assert {f["code"] for f in rows["R20"]["findings"]} >= {"out_of_stock"} and rows["R20"]["stock"]["qty"] == 0
+
+
+def test_max_stock_lookups_caps_the_searches_and_says_so(project, tools) -> None:
+    for ref, n in (("R10", "C25804"), ("R34", "C4184"), ("R20", "C14663")):
+        _set(tools, project, ref, LCSC=n)
+    reg = _Registry(lambda q: ([_part(q, 9)], []))
+    rows = _lines(bom_lcsc.check_bom(str(project), include_stock=True, max_stock_lookups=1, registry=reg))
+    assert len(reg.calls) == 1
+    statuses = sorted(r["stock"]["status"] for r in rows.values() if r["lcsc"])
+    assert statuses == ["known", "not_queried", "not_queried"]
+    assert "max_stock_lookups" in next(r["stock"]["reason"] for r in rows.values() if r["stock"]["status"] == "not_queried")
+
+
+def test_no_registered_provider_is_stated(project, tools) -> None:
+    _set(tools, project, "R10", LCSC="C25804")
+    stock = _lines(bom_lcsc.check_bom(str(project), references=["R10"], include_stock=True, registry=_Registry(lambda q: ([], []), providers=0)))["R10"]["stock"]
+    assert stock["status"] == "unknown" and "no sourcing provider" in stock["reason"]
+
+
+def test_a_missing_index_makes_every_stage_unknown_and_says_why(project, tools, monkeypatch) -> None:
+    from boardproof.sourcing import jlcpcb_basic as jlc
+
+    _set(tools, project, "R10", LCSC="C25804")
+    monkeypatch.setattr(jlc, "_INDEX_CACHE", None)
+    monkeypatch.setattr(jlc, "VENDORED_INDEX_PATH", Path("does-not-exist.json"))
+    result = bom_lcsc.check_bom(str(project), references=["R10"])
+    line = result["lines"][0]
+    assert result["ok"] is True and line["stage"] == "unknown" and line["stage_reason"] and "index" in line["stage_reason"].lower()
+    assert "could not be loaded" in result["data"]["stage_and_package"] and result["data"]["index"] is None
+
+
 # ---------------------------------------------------------------------------- the board's footprint
+
+
+def test_pcb_path_checks_the_footprint_placed_on_the_board(project, tools, tmp_path) -> None:
+    board = tmp_path / "simple_led.kicad_pcb"
+    shutil.copy(FIXTURES / "simple_led.kicad_pcb", board)  # R1 is Resistor_SMD:R_0805_2012Metric on this board
+    _set(tools, project, "R1", LCSC="C25804", Footprint=RES)  # a 0603 part; the schematic says 0603, the board has 0805
+    from_schematic = _lines(bom_lcsc.check_bom(str(project)))["R1"]
+    assert from_schematic["footprint_fit"]["fit"] == "match" and from_schematic["placed_footprint_source"] == "schematic"
+    result = bom_lcsc.check_bom(str(project), pcb_path=str(board))
+    line = _lines(result)["R1"]
+    assert line["footprint_fit"]["fit"] == "mismatch" and line["placed_footprint_source"] == "pcb"
+    assert line["placed_footprint"] == "Resistor_SMD:R_0805_2012Metric"
+    # issue 475: R10 and R34 carry the same C25804 on 0603, so the number sits on two footprints: an error on all three
+    assert sorted(result["error_references"]) == ["R1", "R10", "R34"]
+    for ref in ("R10", "R34"):
+        assert {f["code"] for f in _lines(result)[ref]["findings"] if f["severity"] == "error"} == {"lcsc_on_different_footprints"}
+    assert [f["code"] for ln in result["lines"] for f in ln["findings"] if f["code"] == "package_footprint_mismatch"] == ["package_footprint_mismatch"]
+    assert "schematic_pcb_footprint_differs" in {f["code"] for f in line["findings"]}
+    assert "R10" in _lines(result) and "not_on_board" in {f["code"] for f in _lines(result)["R10"]["findings"]}
 
 
 def test_an_unreadable_board_is_a_refusal_not_a_fall_back_to_the_schematic(project, tmp_path) -> None:
@@ -141,6 +270,36 @@ def test_an_unreadable_board_is_a_refusal_not_a_fall_back_to_the_schematic(proje
 def test_a_missing_sheet_is_refused(tmp_path) -> None:
     result = bom_lcsc.check_bom(str(tmp_path / "nope.kicad_sch"))
     assert result["ok"] is False and result["code"] == "file_not_found"
+
+
+def test_the_check_writes_nothing(project, tools, tmp_path) -> None:
+    board = tmp_path / "simple_led.kicad_pcb"
+    shutil.copy(FIXTURES / "simple_led.kicad_pcb", board)
+    before = {p: p.read_bytes() for p in [*project.parent.glob("*"), board] if p.is_file()}
+    bom_lcsc.check_bom(str(project), pcb_path=str(board))
+    bom_lcsc.check_bom(str(project), include_stock=True, registry=_Registry(lambda q: ([], [])))
+    after = {p: p.read_bytes() for p in [*project.parent.glob("*"), board] if p.is_file()}
+    assert before == after
+
+
+# ---------------------------------------------------------------------------- the registered tool
+
+
+def test_the_registered_tool_is_the_same_check_and_states_the_offline_behaviour(project, tools, monkeypatch) -> None:
+    from mcp.server.mcpserver import MCPServer
+
+    from boardproof.toolsets import sourcing
+
+    _no_network(monkeypatch)
+    mcp = MCPServer("t")
+    assert "check_bom_against_lcsc" in sourcing.build(mcp)
+    fn = next(t.fn for t in mcp._tool_manager.list_tools() if t.name == "check_bom_against_lcsc")
+    _set(tools, project, "R10", LCSC="C25804")
+    assert fn(str(project)) == bom_lcsc.check_bom(str(project))
+    doc = " ".join(fn.__doc__.split())
+    for phrase in ("Offline behaviour", "no network", "include_stock=true", "stage unknown (not Extended)", "package_footprint_mismatch",
+                   "unknown means no data", "a 0402 part on a 0603 footprint"):
+        assert phrase in doc, phrase
 
 
 # ---------------------------------------------------------------------------- review round 1
@@ -165,6 +324,54 @@ def test_sop_and_soic_are_one_family_so_the_same_land_pattern_is_not_a_mismatch(
     assert fit("PCM_JLCPCB:SOIC-8_L5.0-W4.0-P1.27-LS6.0-BL", "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm")["fit"] == "match"
     assert fit("PCM_JLCPCB:TSSOP-10_3x3mm_P0.5mm", "Package_SO:TSSOP-10_3x3mm_P0.5mm")["fit"] == "match"
     assert fit("PCM_JLCPCB:TSSOP-16_4.4x5mm_P0.65mm", "Package_SO:TSSOP-16_5.3x5mm_P0.65mm")["fit"] != "match"
+
+
+def test_a_sheet_used_twice_gives_one_line_per_instance_and_counts_the_uses(project, tools) -> None:
+    from tests.test_get_properties import _use_mcu_twice
+
+    _set(tools, project, "R20", LCSC="C25804", Footprint=RES)
+    _set(tools, project, "R10", LCSC="C25804")
+    _use_mcu_twice(project)
+    result = bom_lcsc.check_bom(str(project))
+    rows = _lines(result)
+    assert {"R20", "R21"} <= set(rows) and rows["R20"]["uuid"] == rows["R21"]["uuid"] and rows["R21"]["lcsc"] == "C25804"
+    only = bom_lcsc.check_bom(str(project), references=["R21"])
+    assert list(_lines(only)) == ["R21"] and only["all_found"] is True and only["not_found"] == []
+    reg = _Registry(lambda q: ([_part(q, 2)], []))
+    stocked = _lines(bom_lcsc.check_bom(str(project), include_stock=True, registry=reg))
+    assert reg.calls == ["C25804"] and "stock_below_one_board" in {f["code"] for f in stocked["R10"]["findings"]}  # 3 placed (R10, R20, R21), 2 in stock
+    assert "R20" in stocked
+
+
+def test_the_board_footprint_of_a_second_instance_is_checked(project, tools, tmp_path) -> None:
+    from tests.test_get_properties import _use_mcu_twice
+
+    board = tmp_path / "b.kicad_pcb"
+    shutil.copy(FIXTURES / "simple_led.kicad_pcb", board)  # R1 on the board is Resistor_SMD:R_0805_2012Metric
+    _set(tools, project, "R20", LCSC="C25804", Footprint=RES)
+    _use_mcu_twice(project)
+    tree = _write_layer_load(board)
+    rename_board_reference(tree, "R1", "R21")
+    _write_layer_save(tree, board)
+    line = _lines(bom_lcsc.check_bom(str(project), pcb_path=str(board)))["R21"]
+    assert line["footprint_fit"]["fit"] == "mismatch" and line["placed_footprint_source"] == "pcb"
+
+
+def test_stock_equal_to_the_need_is_not_a_warning(project, tools) -> None:
+    _set(tools, project, "R10", LCSC="C25804")
+    _set(tools, project, "R34", LCSC="C25804")
+    reg = _Registry(lambda q: ([_part(q, 2)], []))  # two placed, two in stock
+    rows = _lines(bom_lcsc.check_bom(str(project), include_stock=True, registry=reg))
+    assert rows["R10"]["stock"]["qty"] == 2 and not {f["code"] for f in rows["R10"]["findings"]} & {"stock_below_one_board", "out_of_stock"}
+
+
+def test_a_partial_provider_failure_does_not_count_toward_the_stop_rule(project, tools) -> None:
+    for ref, n in (("R10", "C25804"), ("R34", "C4184"), ("R20", "C14663"), ("R32", "C4177"), ("R33", "C4172")):
+        _set(tools, project, ref, LCSC=n)
+    reg = _Registry(lambda q: ([], [{"provider": "one", "error": "code=500"}]), providers=2)  # the other provider answered with nothing
+    rows = _lines(bom_lcsc.check_bom(str(project), include_stock=True, registry=reg))
+    assert len(reg.calls) == 5 and not any(r["stock"]["status"] == "not_queried" for r in rows.values())
+    assert all("some providers failed" in r["stock"]["reason"] for r in rows.values() if r["lcsc"])
 
 
 def test_a_duplicate_reference_on_the_board_is_a_warning_and_the_fit_is_not_guessed(project, tools, tmp_path) -> None:
@@ -256,7 +463,31 @@ def test_a_diode_package_name_needs_the_d_prefix() -> None:
     assert bom_lcsc.package_token("Diode_SMD:SMA_Something") is None
 
 
+SAME_SIZE_NOTE = "does not tell R, C, L, D and LED apart (a resistor part on an LED_0603 footprint is a match)"
+
+
+def test_fit_does_not_tell_passive_kinds_apart_and_the_result_says_so(project, tools) -> None:
+    assert bom_lcsc.footprint_fit("PCM_JLCPCB:R_0603", "LED_SMD:LED_0603_1608Metric")["fit"] == "match"
+    _set(tools, project, "R10", LCSC="C25804")
+    assert SAME_SIZE_NOTE in bom_lcsc.check_bom(str(project), references=["R10"])["data"]["package_rules"]
+
+
 # ---------------------------------------------------------------------------- LCSC field aliases (issue 460 item 16)
+
+
+def test_two_different_numbers_in_two_fields_are_a_conflict_never_picked(project, tools) -> None:
+    _set(tools, project, "R20", **{"LCSC": "C25804", "Supplier Part": "C4172"})
+    result = bom_lcsc.check_bom(str(project))
+    row = _lines(result)["R20"]
+    conflict = next(f for f in row["findings"] if f["code"] == "lcsc_conflict")
+    assert row["lcsc"] is None and row["lcsc_status"] == "conflict" and row["stage"] == "unknown" and row["severity"] == "error"
+    assert "LCSC=C25804" in conflict["message"] and "Supplier Part=C4172" in conflict["message"] and "R20" in result["error_references"]
+
+
+def test_the_same_number_in_two_fields_is_one_number_from_both(project, tools) -> None:
+    _set(tools, project, "R20", **{"LCSC": "C25804", "JLCPCB Part": "C25804"})
+    row = _lines(bom_lcsc.check_bom(str(project)))["R20"]
+    assert (row["lcsc"], row["lcsc_status"], row["lcsc_fields"]) == ("C25804", "ok", ["LCSC", "JLCPCB Part"])
 
 
 def test_the_bom_reads_every_name_of_the_lcsc_alias_group_and_the_group_is_one_list() -> None:
@@ -264,3 +495,36 @@ def test_the_bom_reads_every_name_of_the_lcsc_alias_group_and_the_group_is_one_l
     assert bom_lcsc.LCSC_FIELDS[: len(field_check.LCSC_ALIASES)] == field_check.LCSC_ALIASES
     assert field_check.ALIAS_GROUPS[0] is field_check.LCSC_ALIASES
     assert set(bom_lcsc.LCSC_FIELDS) - set(field_check.LCSC_ALIASES) == {"Supplier Part"}
+
+
+def test_a_supplier_part_of_another_supplier_beside_a_good_number_is_not_a_warning(project, tools) -> None:
+    _set(tools, project, "R20", **{"Supplier Part": "595-NE555DR", "LCSC Part": "C25804"})
+    row = _lines(bom_lcsc.check_bom(str(project)))["R20"]
+    assert not [f for f in row["findings"] if f["code"] == "lcsc_ignored_value"]
+
+
+def _ignored(row: dict) -> list[dict]:
+    return [f for f in row["findings"] if f["code"] == "lcsc_ignored_value"]
+
+
+def test_a_number_with_edge_whitespace_in_a_field_beside_a_good_number_is_no_warning(project, tools) -> None:
+    _set(tools, project, "R20", **{"LCSC": "C25804", "LCSC Part": " C25804 "})
+    row = _lines(bom_lcsc.check_bom(str(project)))["R20"]
+    assert (row["lcsc"], row["lcsc_status"], row["lcsc_fields"]) == ("C25804", "ok", ["LCSC", "LCSC Part"])
+    assert not _ignored(row) and row["severity"] != "warning"
+
+
+def test_the_ignored_value_warning_names_a_lower_case_field_as_written(project, tools) -> None:
+    _set(tools, project, "R20", **{"LCSC": "C25804", "lcsc part": "C12x"})
+    row = _lines(bom_lcsc.check_bom(str(project)))["R20"]
+    ignored = _ignored(row)
+    assert len(ignored) == 1 and "lcsc part=C12x" in ignored[0]["message"]
+
+
+def test_no_ignored_value_warning_without_a_number_in_use(project, tools) -> None:
+    _set(tools, project, "R20", **{"LCSC Part": "n/a"})  # missing: the lcsc_missing line already names it
+    row = _lines(bom_lcsc.check_bom(str(project)))["R20"]
+    assert row["lcsc_status"] == "missing" and not _ignored(row)
+    _set(tools, project, "R20", **{"LCSC": "C25804", "LCSC Part": "C4172", "LCSC#": "C12x"})  # conflict: none is used
+    row = _lines(bom_lcsc.check_bom(str(project)))["R20"]
+    assert row["lcsc_status"] == "conflict" and not _ignored(row)

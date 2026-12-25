@@ -18,8 +18,10 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import kicad_cli, schematic_readability as readability, sheet_overlaps, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
-
 from tests._table import pick
+
+ROOT = Path(__file__).resolve().parents[1]
+
 
 @pytest.fixture(autouse=True)
 def _need_kicad_cli():
@@ -65,6 +67,10 @@ def _svg_texts(svg: Path, height: float = 1.27) -> list[tuple[str, tuple[float, 
 def _export(sch: Path, out: Path) -> Path:
     kicad_cli.export_svg(sch, out)
     return next(out.glob("*.svg"))
+
+
+def _overlap(a, b) -> tuple[float, float]:
+    return min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
 
 
 # --------------------------------------------------------------------------- global and hierarchical label shapes (step c)
@@ -159,6 +165,40 @@ def test_the_frame_of_a_global_label_is_twice_the_text_height_and_a_hierarchical
 
 
 # --------------------------------------------------------------------------- the character width (step d)
+
+
+def test_the_character_width_estimate_agrees_with_the_drawn_text_length(tmp_path):
+    """textLength of kicad-cli's svg over digits, capitals, small letters, narrow and wide ones, punctuation runs and KiCad markup
+    (`{slash}`, `~{x}`, `_{x}`, `^{x}`), at two font sizes: every string within 0.3 mm or 3 percent of the drawn length."""
+    sch = _project(tmp_path)
+    words = ["0123456789", "ABCDEFGHIJ", "KLMNOPQRST", "UVWXYZ", "abcdefghij", "klmnopqrst", "uvwxyz", "illliii", "WWWMMM", "mmmwww",
+             "R_SENSE", "VDD_3V3", "nFAULT", "TEMP_K2", "I2C.SDA", "10k", "1N4148WS", "Cl+_ext", "((((", "----", "++==<>", "@@&&mMW",
+             "VPP{slash}MCLR", "I2C_~{RST}", "~{CS}", "A{slash}B", "SDA{slash}SCL{slash}X", "~{RESET}/PA0", "H_{22}O", "x^{2}",
+             "{quote}A{lt}B{gt}", "{brace}{comma}{colon}", "a_{b", "{dot}{bslash}",
+             "{dollar}5{dollar}", "A{space}B{space}C", "A{tab}B", "AB{dblquote}{backslash}{bar}", "µΩ°±ß", "AäÜ"]
+    # a row per label: the svg carries the resolved text for escapes, so the labels are matched by their row, not by their text
+    specs = [{"kind": "label", "x": 20.0, "y": 20.0 + 6.0 * i, "text": w, "rotation": 0, "snap": False} for i, w in enumerate(words)]
+    assert _tools()["add_labels"](str(sch), specs)["status"] == "ok"
+
+    def rows(svg: Path) -> dict[int, float]:
+        return {round((b[3] - 20.0) / 6.0): length for _t, b, length in _svg_texts(svg) if 18.0 < b[3] < 20.0 + 6.0 * len(words) + 2.0 and b[0] < 40.0}
+
+    drawn = rows(_export(sch, tmp_path / "svg"))
+    for i, w in enumerate(words):
+        est = readability._text_width(w, (1.27, 1.27))
+        assert abs(est - drawn[i]) <= max(0.3, 0.03 * drawn[i]), (w, est, drawn[i])
+    big = write_layer.load(sch)  # the same labels at font size 2.54, set on the parsed tree and written with the write layer's serialiser
+    for node in big.children:
+        if not node.is_atom and node.name == "label":
+            size = node.find("effects").find("font").find("size")
+            size.children[0], size.children[1] = write_layer.number(2.54), write_layer.number(2.54)
+    (tmp_path / "big").mkdir()
+    big_sch = tmp_path / "big" / "big.kicad_sch"
+    write_layer.save(big, big_sch)
+    drawn_big = rows(_export(big_sch, tmp_path / "svg_big"))
+    for i, w in enumerate(words):
+        est = readability._text_width(w, (2.54, 2.54))
+        assert abs(est - drawn_big[i]) <= max(0.3, 0.03 * drawn_big[i]), (w, est, drawn_big[i])
 
 
 def test_a_character_outside_the_table_counts_the_default_advance_a_stated_limit_not_a_measurement():

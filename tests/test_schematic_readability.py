@@ -309,3 +309,6 @@ def test_main_prints_the_baseline(tmp_path, capsys):
     assert sr.main([str(project)]) == 0
     out = capsys.readouterr().out
     assert "sheets in 1 projects pass" in out and "text_overlap:" in out
+
+
+# ----------------------------------------------------------------------------- KiCad's demos

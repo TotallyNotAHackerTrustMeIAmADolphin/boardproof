@@ -87,6 +87,12 @@ def test_bad_arguments_are_refused(tmp_path: Path, bad: dict) -> None:
     assert propose(pcb, tmp_path, **bad)["status"] == "error"
 
 
+def test_a_board_without_its_project_file_is_refused(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *BOTH, smd("U1"))
+    pcb.with_suffix(".kicad_pro").unlink()
+    assert propose(pcb, tmp_path)["code"] == "project_file_missing"
+
+
 def test_a_refill_that_fails_is_incomplete(tmp_path: Path) -> None:
     def broken(_pcb):
         raise RuntimeError("kicad-cli is gone")

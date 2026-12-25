@@ -27,13 +27,16 @@ from tests.test_refresh_lib_symbols import (
     _refresh,
     _root,
     _set_library,
+    _text,
     _tools,
 )
 
 # the fixtures of the base module, used here by name
 template, sheet = base.template, base.sheet
+_kicad_cli_calls_fail_fast, _need_kicad_cli = base._kicad_cli_calls_fail_fast, base._need_kicad_cli
 
 FONT = "(effects (font (size 1.27 1.27)))"
+BODY = "(rectangle (start -1.016 -2.54) (end 1.016 2.54) (stroke (width 0.254) (type default)) (fill (type none)))"
 HEAD = "(pin_numbers hide) (pin_names (offset 0))"
 SHOWN = _part(P1, P2).replace(HEAD, "(pin_names (offset 0))")  # pin numbers and pin names are drawn
 
@@ -54,6 +57,14 @@ def _variant(sch: Path, symbol: str, ref: str = "U1", name: str = "Part_1") -> N
     node = next(s for s in _kids(root, "symbol") if sheet_editing._ref(s) == ref)
     node.children.insert(node.children.index(node.find_children("lib_id")[0]), SExp.list("lib_name", write_layer.string(name)))
     write_layer.save(root, sch)
+
+
+def _nets(sch: Path) -> dict:
+    return sheet_editing.nets_from(sch)
+
+
+def _same_but_name(embedded: SExp, name: str, library: SExp) -> bool:
+    return _text(embedded) == _text(lib_refresh._renamed(library, name))
 
 
 # --------------------------------------------------------------------------- point 1: what ERC does not report
@@ -131,7 +142,13 @@ def test_a_long_list_says_that_it_is_cut():
     assert lib_refresh._listed(many)[-1] == "... and 3 more" and lib_refresh._listed(many[:3]) == many[:3]
 
 
+# --------------------------------------------------------------------------- the rest of the drawing
+
+
 # --------------------------------------------------------------------------- point 2: lib_name copies
+
+
+BIG = BODY.replace("2.54", "2.6")
 
 
 def _drop_entry_of_u2(sch: Path) -> None:
@@ -151,7 +168,7 @@ def test_a_pin_the_library_lost_refuses_a_lib_name_copy_too(sheet):
 # --------------------------------------------------------------------------- point 3: replace_symbols with the same lib_id
 
 
-@pytest.mark.parametrize("own_name", [False])
+@pytest.mark.parametrize("own_name", [False, True])
 def test_replace_symbols_still_refuses_a_symbol_that_uses_the_plain_copy_and_names_the_way(sheet, own_name):
     if own_name:  # a lib_name that only repeats the lib_id
         root = _root(sheet)
@@ -162,6 +179,9 @@ def test_replace_symbols_still_refuses_a_symbol_that_uses_the_plain_copy_and_nam
     out = _tools()["replace_symbols"](str(sheet), [{"reference": "U1", "lib_id": "parts:Part"}])
     assert out["ok"] is False and out["code"] == "same_lib_id" and "refresh_lib_symbols" in out["reason"], out
     assert _bytes(sheet) == before
+
+
+# --------------------------------------------------------------------------- tool text
 
 
 def test_the_tool_texts_name_what_is_compared_and_the_new_results():

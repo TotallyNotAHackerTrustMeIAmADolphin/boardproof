@@ -5,13 +5,14 @@ Boards: the ``simple_led`` fixture (outline x 136 to 161, y 77.5 to 97.5) plus f
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
+from mcp.server.mcpserver import MCPServer
 from tests.test_alignment_offsets import _uuid, board
 
 from boardproof import board_tidiness as bt
-from mcp.server.mcpserver import MCPServer
 from boardproof.toolsets import verification
 
 
@@ -37,6 +38,9 @@ def short(found: list[dict]) -> list[tuple]:
     return [(f["kind"], f["parts"], f["offset_mm"]) for f in found]
 
 
+# --- the band ---
+
+
 def test_a_pair_a_few_mm_off_is_named_with_its_offset_and_the_nearest_alignment(tmp_path: Path) -> None:
     [f] = pairs(tmp_path, conn("F1", 200, 50), conn("F2", 230, 51.5))
     assert (f["kind"], f["parts"], f["offset_mm"], f["axis"], f["distance_mm"]) == ("pair_off_line", ["F1", "F2"], 1.5, "y", 30.0)
@@ -48,6 +52,32 @@ def test_a_pair_a_few_mm_off_is_named_with_its_offset_and_the_nearest_alignment(
 def test_a_pair_one_above_the_other_is_off_in_x(tmp_path: Path) -> None:
     [f] = pairs(tmp_path, conn("F1", 200, 50), conn("F2", 198, 80))
     assert (f["axis"], f["offset_mm"], f["nearest_alignment_mm"]) == ("x", -2.0, [200.0, 198.0])
+
+
+@pytest.mark.parametrize(("off", "listed"), [(0, False), (0.001, False), (0.002, True), (3.0, True), (3.01, False)])
+def test_exact_almost_and_unrelated(tmp_path: Path, off: float, listed: bool) -> None:
+    out = report(tmp_path, conn("F1", 200, 50), conn("F2", 230, 50 + off))
+    assert bool(out["checks"]["part_pairs"]["count"]) is listed
+    assert out["checks"]["part_pairs"]["status"] == ("findings" if listed else "none_found")
+
+
+def test_the_band_is_a_parameter(tmp_path: Path) -> None:
+    parts = conn("F1", 200, 50), conn("F2", 230, 54)
+    assert pairs(tmp_path / "a", *parts) == [] and len(pairs(tmp_path / "b", *parts, pair_tol_mm=4)) == 1
+
+
+@pytest.mark.parametrize(("apart", "listed"), [(8, True), (7.9, False)])
+def test_two_neighbours_placed_diagonally_are_no_pair(tmp_path: Path, apart: float, listed: bool) -> None:
+    assert bool(pairs(tmp_path, conn("F1", 200, 50), conn("F2", 200 + apart, 52))) is listed
+
+
+# --- what a pair is ---
+
+
+@pytest.mark.parametrize("other", [{"value": "10A"}, {"lib": "F:Other"}, {"side": "B.Cu"}])
+def test_another_value_footprint_or_side_is_no_pair(tmp_path: Path, other: dict) -> None:
+    out = report(tmp_path, conn("F1", 200, 50), conn("F2", 230, 51, **other))
+    assert out["checks"]["part_pairs"]["status"] == "nothing_checked"
 
 
 def test_the_value_may_be_a_legacy_fp_text(tmp_path: Path) -> None:
@@ -75,6 +105,16 @@ def test_a_pattern_without_a_part_is_named(tmp_path: Path) -> None:
     assert out["status"] == "incomplete" and "pair_patterns 'X*': 0 part(s)" in out["not_measured"][0]["reasons"][0]
 
 
+def test_the_position_is_the_middle_of_the_pads_so_a_mirrored_part_counts_right(tmp_path: Path) -> None:
+    pads = ((0, 0), (0, 4))  # middle 2 mm below the anchor, 2 mm above it when turned by 180
+    assert pairs(tmp_path / "a", conn("J1", 200, 50, pads=pads), conn("J2", 230, 54, 180, pads=pads)) == []
+    [f] = pairs(tmp_path / "b", conn("J1", 200, 50, pads=pads), conn("J2", 230, 53, 180, pads=pads))
+    assert f["offset_mm"] == -1.0
+
+
+# --- many equal parts ---
+
+
 def test_the_third_part_off_an_exact_line_is_one_finding(tmp_path: Path) -> None:
     found = pairs(tmp_path, conn("F1", 200, 50), conn("F2", 220, 50), conn("F3", 240, 52))
     assert short(found) == [("pair_off_line", ["F2", "F3"], 2.0)]
@@ -95,6 +135,26 @@ def test_two_pairs_facing_each_other_are_both_named(tmp_path: Path) -> None:
     assert sorted(short(found)) == [("pair_off_line", ["J1", "J3"], 1.0), ("pair_off_line", ["J2", "J4"], 1.0)]
 
 
+def test_a_row_is_left_to_part_rows(tmp_path: Path) -> None:
+    parts = conn("R1", 200, 50), conn("R2", 204, 50.3), conn("R3", 208, 50)
+    assert pairs(tmp_path / "a", *parts) == []
+    assert short(pairs(tmp_path / "b", *parts, row_gap_max_mm=3)) == [("pair_off_line", ["R1", "R2"], 0.3)]
+    assert short(pairs(tmp_path / "c", *parts, row_line_tol_mm=0.2)) == [("pair_off_line", ["R1", "R2"], 0.3)]
+
+
+def test_a_large_group_has_its_own_kind_and_comes_last(tmp_path: Path) -> None:
+    many = [conn(f"C{i}", 200 + 20 * i, 50 + (i == 9) * 2.5, value="100n") for i in range(1, 10)]
+    parts = *many, conn("F1", 200, 150), conn("F2", 230, 151), conn("F3", 200, 180, value="X"), conn("F4", 230, 182, value="X")
+    found = pairs(tmp_path, *parts)
+    assert short(found) == [("pair_off_line", ["F3", "F4"], 2.0), ("pair_off_line", ["F1", "F2"], 1.0),
+                            ("pair_off_line_in_many", ["C8", "C9"], 2.5)]
+    assert [f["group_size"] for f in found] == [2, 2, 9]
+    assert [f["kind"] for f in pairs(tmp_path / "b", *parts, pair_group_max=9)] == ["pair_off_line"] * 3
+    digest = report(tmp_path / "c", *parts, detail=False)["checks"]["part_pairs"]
+    assert [line.split(" (")[0] for line in digest["first"]] == ["pair_off_line\tF3", "pair_off_line\tF1", "pair_off_line_in_many\tC8"]
+    assert digest["counts_by_kind"] == {"pair_off_line": 2, "pair_off_line_in_many": 1}
+
+
 # --- the board's middle (x 148.5, y 87.5; 25 x 20 mm) ---
 
 
@@ -109,6 +169,26 @@ def test_mirrored_top_and_bottom(tmp_path: Path) -> None:
     assert (f["kind"], f["axis"], f["offset_mm"]) == ("pair_off_centre", "y", 0.5)
 
 
+@pytest.mark.parametrize(("xs", "listed"), [
+    ((139, 158), False),  # exactly mirrored
+    ((139, 158.002), False), ((139, 158.004), True),  # the middle 0.001 and 0.002 mm off
+    ((142, 154.5), True), ((142, 154.4), False),  # half the board's 25 mm apart, or less
+    ((137, 154), True), ((136, 153.9), False),  # the middle 3.0 mm off, or more
+])
+def test_the_band_about_the_middle(tmp_path: Path, xs: tuple, listed: bool) -> None:
+    assert [f["kind"] for f in pairs(tmp_path, conn("J1", xs[0], 80), conn("J2", xs[1], 80))] == ["pair_off_centre"] * listed
+
+
+def test_a_pair_off_the_line_and_off_the_middle_has_both(tmp_path: Path) -> None:
+    found = pairs(tmp_path, conn("J1", 139, 80), conn("J2", 156, 82))
+    assert sorted(short(found)) == [("pair_off_centre", ["J1", "J2"], -1.0), ("pair_off_line", ["J1", "J2"], 2.0)]
+
+
+def test_a_part_is_mirrored_with_its_best_partner_only(tmp_path: Path) -> None:
+    # J1 and J3 mirror exactly; J2 beside J3 makes no second finding with J1
+    assert pairs(tmp_path, conn("J1", 139, 80), conn("J2", 156, 80), conn("J3", 158, 80)) == []
+
+
 def test_a_board_whose_outline_cannot_be_measured_is_incomplete(tmp_path: Path, monkeypatch) -> None:
     from boardproof import raw_geometry
 
@@ -120,14 +200,68 @@ def test_a_board_whose_outline_cannot_be_measured_is_incomplete(tmp_path: Path, 
         assert "middle" in out["not_measured"][0]["reasons"][0]
 
 
+# --- the grid ---
+
+
+def test_the_grid_only_when_given_and_once_per_part(tmp_path: Path) -> None:
+    parts = conn("F1", 200, 50), conn("F2", 230, 50.3), conn("F3", 200, 80)
+    assert [f["kind"] for f in pairs(tmp_path / "a", *parts)] == ["pair_off_line"]
+    out = report(tmp_path / "b", *parts, grid_mm=0.5)["checks"]["part_pairs"]
+    grid = [f for f in out["findings"] if f["kind"] == "pair_off_grid"]
+    assert [(f["parts"], f["offset_xy_mm"]) for f in grid] == [(["F2"], [0.0, -0.2])] and out["grid_checked"] is True
+
+
+def test_the_grid_is_checked_for_an_exact_pair_but_not_for_a_lone_part(tmp_path: Path) -> None:
+    parts = conn("F1", 200.2, 50), conn("F2", 230, 50), conn("F3", 270.1, 90)
+    assert [f["parts"] for f in pairs(tmp_path, *parts, grid_mm=0.5)] == [["F1"]]
+
+
+# --- unknown is never tidy ---
+
+
+@pytest.mark.parametrize(("lame", "why"), [
+    ({"value": None}, "2 part(s) without a value"), ({"value": ""}, "2 part(s) without a value"), ({"value": "~"}, "2 part(s) without a value"),
+    ({"lib": ""}, "2 part(s) without a library id"), ({"pads": ()}, "2 part(s) without pads"),
+])
+def test_parts_that_cannot_be_compared_are_named(tmp_path: Path, lame: dict, why: str) -> None:
+    out = report(tmp_path, conn("X1", 200, 50, **lame), conn("X2", 230, 51, **lame), conn("F1", 200, 90), conn("F2", 230, 90))
+    assert out["status"] == "incomplete" and why in " ".join(out["not_measured"][0]["reasons"])
+
+
+def test_a_board_without_equal_parts_is_nothing_checked(tmp_path: Path) -> None:
+    assert report(tmp_path, conn("F1", 200, 50))["checks"]["part_pairs"]["status"] == "nothing_checked"
+
+
 # --- parameters, texts, size ---
 
 
 @pytest.mark.parametrize("kw", [
-    {"pair_patterns": [1]},
+    {"pair_tol_mm": 0.001}, {"pair_tol_mm": 20.1}, {"pair_tol_mm": True}, {"pair_group_max": 1}, {"pair_group_max": 2.5}, {"pair_group_max": True},
+    {"pair_patterns": []}, {"pair_patterns": "J*"}, {"pair_patterns": [""]}, {"pair_patterns": [1]},
 ])
 def test_bad_parameters_are_refused(tmp_path: Path, kw: dict) -> None:
     assert report(tmp_path, **kw)["status"] == "error"
+
+
+def test_the_answer_states_the_limits(tmp_path: Path) -> None:
+    used = report(tmp_path)["parameters"]
+    assert (used["pair_tol_mm"], used["pair_group_max"], used["pair_patterns"]) == (3.0, 8, None)
+    assert used["fixed"]["pair_offset_max_share"] == 0.25 and used["fixed"]["pair_centre_min_share"] == 0.5
+    used = report(tmp_path / "b", pair_tol_mm=2, pair_group_max=4, pair_patterns=["J*"])["parameters"]
+    assert (used["pair_tol_mm"], used["pair_group_max"], used["pair_patterns"]) == (2, 4, ["J*"])
+
+
+def test_long_names_do_not_push_the_offset_out_of_the_line(tmp_path: Path) -> None:
+    long = {"value": "V" * 300, "lib": "L:" + "x" * 300}
+    line = report(tmp_path, conn("F1", 200, 50, **long), conn("F2", 230, 51, **long), detail=False)["checks"]["part_pairs"]["first"][0]
+    assert "1.0000 mm off in y" in line and "in line at y 50.0000 or 51.0000" in line and len(line) == bt.TEXT_MAX
+
+
+def test_hundreds_of_equal_parts_stay_under_the_cap(tmp_path: Path) -> None:
+    parts = [conn(f"C{i}", 200 + 12 * (i % 15), 50 + 12 * (i // 15) + (i % 7) * 0.3) for i in range(150)]
+    out = report(tmp_path, *parts, detail=False)
+    assert out["findings_count"] > 5 and len(json.dumps(out, indent=2).encode()) <= bt.SIZE_CAP_BYTES
+    assert out["checks"]["part_pairs"]["count"] < 2 * len(parts)
 
 
 def test_the_tool_text_states_the_defaults_and_that_nothing_is_proposed() -> None:
@@ -139,9 +273,24 @@ def test_the_tool_text_states_the_defaults_and_that_nothing_is_proposed() -> Non
     assert "Pairs of parts" not in text
 
 
+def test_the_row_search_runs_once_for_both_checks(tmp_path: Path, monkeypatch) -> None:
+    calls = []
+    real = bt._rows
+    monkeypatch.setattr(bt, "_rows", lambda points, *a: calls.append(points) or real(points, *a))
+    pcb = board(tmp_path, conn("R1", 200, 50), conn("R2", 204, 50.3), conn("R3", 208, 50))
+    out = bt.report_board_tidiness(pcb, ["part_rows", "part_pairs"], detail=True)["checks"]
+    assert out["part_pairs"]["count"] == 0 and out["part_rows"]["counts_by_kind"] == {"row_off_line": 1} and len(calls) == 2  # x and y
+
+
 def test_two_rows_that_almost_meet_are_named(tmp_path: Path) -> None:
     found = pairs(tmp_path, *[conn(f"R{i}", 196 + 4 * i, 50) for i in (1, 2, 3)], *[conn(f"R{i}", 224 + 4 * i, 51) for i in (4, 5, 6)])
     assert short(found) == [("pair_off_line", ["R3", "R4"], 1.0)]
+
+
+def test_a_row_is_found_at_the_middle_of_the_pads(tmp_path: Path) -> None:
+    pads = ((0, 0), (0, 4))
+    parts = conn("R1", 200, 50, pads=pads), conn("R2", 204, 54.3, 180, pads=pads), conn("R3", 208, 50, pads=pads)
+    assert pairs(tmp_path, *parts) == []  # one row, R2 0.3 mm off it
 
 
 def test_a_pair_far_off_a_common_line_is_not_mirrored(tmp_path: Path) -> None:

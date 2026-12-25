@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 from kicad_tools.sexp import SExp, parse_file
 
+from boardproof import kicad_cli
 from boardproof import schematic_import as si
 from boardproof import write_layer
 from boardproof.kicad_cli import find_kicad_cli
@@ -46,6 +47,11 @@ def imported(tmp_path: Path) -> Path:
     copy_fixture(RUNG1 / "project", tmp_path / "proj")
     assert _import(tmp_path / "proj" / f"{NAME}.kicad_pcb", tmp_path / "first")["status"] == "imported"
     return tmp_path / "first" / f"{NAME}.kicad_pcb"
+
+
+def _netlist_fields(sch: Path, tmp: Path) -> dict[str, dict[str, str]]:
+    out = kicad_cli.export_netlist(sch, tmp / "truth.kicad_net")
+    return {c["reference"]: c["fields"] for c in si._netlist_components(parse_file(str(out)))}
 
 
 def _fp(root: SExp, ref: str) -> SExp:
@@ -90,7 +96,7 @@ def test_remove_extra_fields_needs_update_fields(tmp_path: Path) -> None:
 
 
 @needs_cli
-@pytest.mark.parametrize("name", ["REFERENCE"])
+@pytest.mark.parametrize("name", ["value", "REFERENCE", "datasheet", "Value"])
 def test_a_field_named_like_a_mandatory_one_is_refused(monkeypatch, tmp_path: Path, name: str) -> None:
     real = si._netlist_components
 
@@ -186,6 +192,10 @@ def test_fab_text_defaults_are_read_from_the_project_and_bad_ones_block(tmp_path
     write_layer.save_project({"board": {"design_settings": {"defaults": {"fab_text_upright": "yes"}}}}, pro)
     with pytest.raises(si._Blocked):
         si._fab_text_defaults(pcb)
+
+
+def _variant_nodes(pcb: Path, ref: str) -> list[str]:
+    return [c.to_string() for c in _fp(parse_file(str(pcb)), ref).children if c.name == "variant"]
 
 
 def test_the_variant_reader_sees_a_variants_block() -> None:

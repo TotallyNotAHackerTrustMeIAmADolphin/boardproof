@@ -8,16 +8,22 @@ and read the result back from the raw file, from kicad-cli's netlist and from it
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import kicad_cli, sheet_editing, sheet_flags, write_layer
+from boardproof import kicad_cli, kicad_lock, sheet_editing, sheet_flags, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
-from tests.test_set_properties import _bytes, _root, _units
+from tests.test_set_properties import (
+    LM324,
+    _bytes,
+    _root,
+    _units,
+)
 from tests._refusal_table import RefusalTable
 
 
@@ -59,6 +65,13 @@ def sheet(tmp_path, tools) -> Path:
     return sch
 
 
+@pytest.fixture
+def two_units(sheet, tools) -> Path:
+    spec = {**LM324, "y": 90.17}
+    assert tools["add_symbols"](str(sheet), [{**spec, "x": 50.8, "unit": 1}, {**spec, "x": 101.6, "unit": 2}])["status"] == "ok"
+    return sheet
+
+
 def _flags(sch: Path, ref: str) -> list[dict[str, str]]:
     """The raw (in_bom ..), (dnp ..), (on_board ..) texts of every unit of ``ref``, by unit."""
     out = []
@@ -74,8 +87,31 @@ def _netlist(sch: Path, tmp_path: Path) -> dict[str, list[str]]:
     return {c["ref"]: sorted(c["properties"]) for c in comps}
 
 
+def _lines(sch: Path) -> list[str]:
+    return sch.read_text(encoding="utf-8").splitlines()
+
+
 def _set(tools, sch, items, **kw):
     return tools["set_symbol_flags"](str(sch), items, **kw)
+
+
+# --------------------------------------------------------------------------- the acceptance case
+
+
+def test_dry_run_writes_nothing_and_says_what_would_happen(sheet, tools):
+    before = _bytes(sheet)
+    result = _set(tools, sheet, [{"reference": "R1", "dnp": True}], dry_run=True)
+    assert result["ok"] is True and result["written"] is False and "updated" not in result, result
+    assert result["would_update"][0]["flags"]["dnp"]["action"] == "changed"
+    assert _bytes(sheet) == before
+
+
+def test_a_flag_that_already_has_the_asked_value_writes_nothing(sheet, tools):
+    before = _bytes(sheet)
+    result = _set(tools, sheet, [{"reference": "R1", "in_bom": True, "dnp": False, "on_board": True}])
+    assert result["ok"] is True and result["written"] is False and "nothing was written" in result["note"], result
+    assert {f["action"] for f in result["updated"][0]["flags"].values()} == {"unchanged"}
+    assert _bytes(sheet) == before
 
 
 # --------------------------------------------------------------------------- refusals write nothing
@@ -107,6 +143,29 @@ def test_a_refusal_has_its_code_and_writes_nothing(sheet, tools):
             with table.case(items):
                 result = _set(tools, sheet, items)
                 assert result["ok"] is False and result["code"] == code and needle in result["reason"], (items, result)
+
+
+def test_a_refusal_in_a_later_item_leaves_the_earlier_ones_unwritten(sheet, tools):
+    before = _bytes(sheet)
+    result = _set(tools, sheet, [{"reference": "R1", "dnp": True}, {"reference": "NOPE", "dnp": True}])
+    assert result["ok"] is False and result["code"] == "not_found"
+    assert _bytes(sheet) == before
+
+
+def test_standalone_must_be_a_boolean(sheet, tools):
+    before = _bytes(sheet)
+    result = _set(tools, sheet, [{"reference": "R1", "dnp": True}], standalone="yes")
+    assert result["ok"] is False and result["code"] == "invalid_spec"
+    assert _bytes(sheet) == before
+
+
+def test_a_power_symbol_is_refused_because_the_netlist_cannot_show_its_flags(sheet, tools):
+    assert tools["add_symbols"](str(sheet), [{"lib_id": "power:GND", "x": 50.8, "y": 120.0, "ref": "#PWR01"}])["status"] == "ok"
+    power = next(n for n in _root(sheet).children if not n.is_atom and n.name == "symbol" and sheet_editing._ref(n).startswith("#"))
+    before = _bytes(sheet)
+    result = _set(tools, sheet, [{"uuid": sheet_editing._uuid(power), "in_bom": True, "dnp": True}])
+    assert result["ok"] is False and result["code"] == "power_symbol_flags", result
+    assert _bytes(sheet) == before
 
 
 # --------------------------------------------------------------------------- on_board changes the nets
@@ -142,6 +201,30 @@ def test_on_board_false_drops_the_pins_from_the_nets_so_it_needs_the_opt_in(shee
     back = _set(tools, sheet, [{"reference": "R1", "on_board": True}], allow_connectivity_change=True)
     assert back["ok"] is True and back["updated"][0]["flags"]["on_board"]["previous"] is False
     assert "R1" in _netlist(sheet, tmp_path)
+
+
+def test_in_bom_and_dnp_of_a_symbol_that_ends_off_board_cannot_be_read_back_and_are_refused(sheet, tools):
+    before = _bytes(sheet)
+    together = _set(tools, sheet, [{"reference": "R1", "on_board": False, "dnp": True}], allow_connectivity_change=True)
+    assert together["ok"] is False and together["code"] == "flag_not_verifiable" and "dnp" in together["reason"], together
+    assert _bytes(sheet) == before
+    assert _set(tools, sheet, [{"reference": "R1", "on_board": False}], allow_connectivity_change=True)["ok"] is True
+    after = _bytes(sheet)
+    refused = _set(tools, sheet, [{"reference": "R1", "in_bom": False}])
+    assert refused["ok"] is False and refused["code"] == "flag_not_verifiable", refused
+    assert _bytes(sheet) == after
+    # a flag that does not change is no change to show
+    same = _set(tools, sheet, [{"reference": "R1", "in_bom": True}])
+    assert same["ok"] is True and same["written"] is False
+
+
+# --------------------------------------------------------------------------- multi-unit parts (checklist 1)
+
+
+# --------------------------------------------------------------------------- the tree (checklist 2, 13)
+
+
+# --------------------------------------------------------------------------- hidden pins, lib_name (checklist 3, 4)
 
 
 # --------------------------------------------------------------------------- the file as it is (older formats, odd values)
@@ -276,7 +359,7 @@ def test_the_netlist_check_fires_when_an_off_board_symbol_is_still_in_the_netlis
     assert _bytes(sheet) == before
 
 
-@pytest.mark.parametrize("extra,count", [(1, 2)])
+@pytest.mark.parametrize("extra,count", [(1, 2), (-1, 0)])
 def test_the_netlist_check_fires_when_the_reference_is_not_exactly_one_component(sheet, monkeypatch, extra, count):
     def change(comps):
         if extra > 0:
@@ -287,3 +370,26 @@ def test_the_netlist_check_fires_when_the_reference_is_not_exactly_one_component
     before = _bytes(sheet)
     _refused_by_the_netlist(_tools()["set_symbol_flags"](str(sheet), [{"reference": "R1", "dnp": True}]), f"R1: {count} components")
     assert _bytes(sheet) == before
+
+
+def test_only_the_asked_flags_are_compared_with_the_netlist(sheet, tools, monkeypatch):
+    """An unasked flag the netlist disagrees with (a symbol with exclude_from_bom already) does not fail a call about dnp."""
+    _patch_netlist(monkeypatch, lambda comps: [{**c, "properties": c["properties"] + ["exclude_from_bom"]} for c in comps])
+    assert _set(tools, sheet, [{"reference": "R1", "dnp": True}])["ok"] is True
+
+
+def test_the_drift_guard_refuses_while_kicad_holds_the_lock_file(sheet, tools):
+    lock = kicad_lock.lock_file_for(sheet)
+    lock.write_text(json.dumps({"hostname": "other-host", "username": "other-user"}), encoding="utf-8")
+    before = _bytes(sheet)
+    result = _set(tools, sheet, [{"reference": "R1", "dnp": True}])
+    assert result["ok"] is False and result["code"] == "file_open_in_kicad", result
+    assert _bytes(sheet) == before
+    lock.unlink()
+    assert _set(tools, sheet, [{"reference": "R1", "dnp": True}])["written"] is True
+
+
+def test_a_dry_run_does_not_need_the_file_to_be_unlocked_and_still_checks_the_netlist(sheet, tools, monkeypatch):
+    _patch_netlist(monkeypatch, lambda comps: [{**c, "properties": []} for c in comps])
+    result = _set(tools, sheet, [{"reference": "R1", "dnp": True}], dry_run=True)
+    _refused_by_the_netlist(result, "R1")

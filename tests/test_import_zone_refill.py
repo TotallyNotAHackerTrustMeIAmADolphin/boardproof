@@ -7,8 +7,8 @@ project: R1 (an R_0603) becomes an R_1206 inside a filled zone of another net.""
 
 from __future__ import annotations
 
-from typing import Any
 from pathlib import Path
+from typing import Any
 
 import pytest
 

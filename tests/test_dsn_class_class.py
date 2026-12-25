@@ -11,8 +11,12 @@ import re
 from pathlib import Path
 
 
-from boardproof import dru, write_layer
+from boardproof import board_rules, dru, write_layer
 from boardproof.toolsets import routing as routing_toolset
+from tests._fixture_copy import copy_fixture
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
 
 def _dsn(unit: str = "um", classes=("kicad_default", "Sig", "Gnd"), extra_network: str = "") -> str:
     body = "".join(f"    (class {c} N{i}\n      (rule\n        (width 250)\n        (clearance 200)\n      )\n    )\n"
@@ -137,7 +141,28 @@ def test_no_file_or_no_block_is_no_pairs_and_a_hand_edited_block_is_a_problem(tm
 # --- the export: every caller gets the rules, the .kicad_dru stays as it was -----------------------
 
 
+def _golden_with_pair(tmp_path: Path, pair: float | None = 0.6) -> Path:
+    proj = tmp_path / "proj"
+    copy_fixture(FIXTURES / "golden_attiny1616_board", proj)
+    pcb = proj / "golden_attiny1616_board.kicad_pcb"
+    kwargs = {"netclasses": [
+        {"name": "Gnd", "track_width": 0.25, "clearance": 0.2, "via_diameter": 1.0, "via_drill": 0.5, "nets": ["GND"]},
+        {"name": "Sig", "track_width": 0.25, "clearance": 0.2, "via_diameter": 0.7, "via_drill": 0.35, "nets": ["Net-(U1-PA1)"]},
+    ]}
+    if pair is not None:
+        kwargs["pair_clearances"] = [{"a": "Gnd", "b": "Sig", "clearance": pair}]
+    proposal = board_rules.propose_board_rules(pcb, output_dir=tmp_path / "rev", **kwargs)
+    assert proposal["status"] == "proposed", proposal
+    done = board_rules.confirm_board_rules(pcb, proposal["revision_token"], parity="skip",
+                                           parity_reason="test board, no schematic parity wanted")
+    assert done["status"] == "applied", done
+    return Path(done["output_pcb"])
+
+
 def test_the_route_note_says_unrouted_nets_may_follow():
     note = routing_toolset.pair_rules_note({"applied_pair_rules": [{"a": "Gnd", "b": "Sig"}], "pairs_not_applied": [], "problems": []})
     assert "unrouted" in note and "no evidence" in note
     assert routing_toolset.pair_rules_note({"applied_pair_rules": [], "pairs_not_applied": [], "problems": []}) is None
+
+
+# --- the router honours it (issue 207, case B) ------------------------------------------------------

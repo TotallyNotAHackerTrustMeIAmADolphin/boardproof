@@ -14,6 +14,7 @@ edit changes only the lines of the edit) plus the peer's sequence.
 from __future__ import annotations
 
 import ast
+import difflib
 import shutil
 from pathlib import Path
 
@@ -22,8 +23,10 @@ from mcp.server.mcpserver import MCPServer
 
 from boardproof import write_layer as wl
 from boardproof.toolsets import schematic as schematic_toolset
-from tests.test_sheet_layout import _kicad_saved
+from tests.test_sheet_layout import _kicad_saved, _lf
 
+REPO = Path(__file__).resolve().parents[1]
+SRC = REPO / "src" / "boardproof"
 FIXTURE = Path(__file__).parent / "fixtures" / "simple_led.kicad_sch"
 DEMO = "pic_programmer/pic_programmer.kicad_sch"
 
@@ -33,6 +36,11 @@ def tools() -> dict:
     mcp = MCPServer("test")
     schematic_toolset.build(mcp)
     return {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+
+
+def _changed(a: str, b: str) -> int:
+    diff = difflib.unified_diff(a.split("\n"), b.split("\n"), lineterm="", n=0)
+    return sum(1 for line in diff if line[:1] in "+-" and line[:3] not in ("+++", "---"))
 
 
 # ------------------------------------------------------------------ structural
@@ -118,6 +126,71 @@ def _uuids(sheet: Path, name: str) -> list[str]:
     return out
 
 
+def _run(sheet: Path, call) -> int:
+    before = _lf(sheet)
+    result = call()
+    assert result.get("status", "ok") == "ok" and result.get("ok", True) is not False, result
+    after = _lf(sheet)
+    assert after != before
+    return _changed(before, after)
+
+
+def test_add_wires_one_wire(sheet, tools) -> None:
+    n = _run(sheet, lambda: tools["add_wires"](str(sheet), [{"p1": [12.7, 12.7], "p2": [25.4, 12.7]}]))
+    assert n <= 15, n
+
+
+def test_add_junctions_one_junction(sheet, tools) -> None:
+    n = _run(sheet, lambda: tools["add_junctions"](str(sheet), [[12.7, 12.7]]))
+    assert n <= 8, n
+
+
+def test_set_text_one_text(sheet, tools) -> None:
+    uid = _uuids(sheet, "text")[0]
+    n = _run(sheet, lambda: tools["set_text"](str(sheet), [{"uuid": uid, "text": "changed"}], allow_connectivity_change=True))
+    assert n <= 4, n
+
+
+def test_delete_wires_one_wire(sheet, tools) -> None:
+    uid = _uuids(sheet, "wire")[0]
+    n = _run(sheet, lambda: tools["delete_wires"](str(sheet), [{"uuids": [uid]}], allow_connectivity_change=True))
+    assert n <= 15, n
+
+
+def test_delete_labels_one_label(sheet, tools) -> None:
+    uid = _uuids(sheet, "label")[0]
+    n = _run(sheet, lambda: tools["delete_labels"](str(sheet), [{"uuids": [uid]}], allow_connectivity_change=True))
+    assert n <= 15, n
+
+
+def test_delete_junctions_one_junction(sheet, tools) -> None:
+    uid = _uuids(sheet, "junction")[0]
+    n = _run(sheet, lambda: tools["delete_junctions"](str(sheet), [{"uuids": [uid]}], allow_connectivity_change=True))
+    assert n <= 10, n
+
+
+# ------------------------------------------------------------------ the first-write notice
+
+
+def _writes(tools: dict, path: Path) -> dict:
+    """One call of each schematic write tool family, as (name, thunk): builders and the shared edit pipeline."""
+    return {
+        "add_labels": lambda: tools["add_labels"](str(path), [{"kind": "label", "text": "NEW_NET", "x": 220, "y": 100}]),
+        "add_wires": lambda: tools["add_wires"](str(path), [{"p1": [200, 100], "p2": [210, 100]}]),
+        "add_junctions": lambda: tools["add_junctions"](str(path), [[210, 100]]),
+        "add_symbols": lambda: tools["add_symbols"](
+            str(path), [{"lib_id": "Device:R", "x": 150, "y": 100, "ref": "R99", "value": "1k"}]),
+        "add_text": lambda: tools["add_text"](str(path), [{"x": 12.7, "y": 12.7, "text": "note"}]),
+    }
+
+
+def test_a_kicad_saved_sheet_gets_no_notice(sheet, tools) -> None:
+    assert wl.layout_normalisation(sheet) == 0
+    result = tools["add_labels"](str(sheet), [{"kind": "label", "text": "NEW_NET", "x": 12.7, "y": 12.7}])
+    assert result["status"] == "ok"
+    assert "layout_normalised" not in result and "normalised_lines" not in result
+
+
 def test_a_dry_run_carries_no_notice(tmp_path, tools) -> None:
     dest = tmp_path / "sch.kicad_sch"
     shutil.copy(FIXTURE, dest)
@@ -125,9 +198,6 @@ def test_a_dry_run_carries_no_notice(tmp_path, tools) -> None:
     result = tools["add_labels"](str(dest), [{"kind": "label", "text": "NEW_NET", "x": 220, "y": 100}], dry_run=True)
     assert "layout_normalised" not in result
     assert dest.read_bytes() == before
-
-
-# ------------------------------------------------------------------ the first-write notice
 
 
 def test_the_shared_edit_pipeline_says_so_too(tmp_path, tools) -> None:
@@ -142,3 +212,27 @@ def test_the_shared_edit_pipeline_says_so_too(tmp_path, tools) -> None:
     result = tools["set_text"](str(dest), [{"uuid": uid, "text": "RENAMED"}], allow_connectivity_change=True)
     assert result["status"] == "ok", result
     assert result["layout_normalised"] is True and result["normalised_lines"] == expected
+
+
+# ------------------------------------------------------------------ tool text (issue 216, review F2)
+
+NOTICE_TOOLS = [
+    "add_symbols", "add_wires", "add_junctions", "add_labels", "delete_symbols", "delete_wires", "delete_labels",
+    "delete_junctions", "delete_no_connects", "add_no_connects", "move_symbols", "move_labels", "move_nets_to_pins", "set_text", "add_text",
+    "move_text", "delete_text", "replicate_group", "set_property_positions", "align_items", "snap_to_grid",
+    "distribute_items", "rotate_items", "mirror_items", "replace_symbols", "refresh_lib_symbols", "set_properties",
+    "connect_pins", "confirm_move_region",
+]
+NOTICE_SENTENCE = (
+    "A sheet that was in another layout than KiCad's is laid out in KiCad's layout as a whole by its first write; "
+    "the result of that write then carries layout_normalised: true and normalised_lines: N (the lines that changed, "
+    "a count, not an error), and both keys are absent when the sheet already had KiCad's layout and for a dry run."
+)
+
+
+@pytest.mark.parametrize("name", NOTICE_TOOLS)
+def test_the_description_of_a_tool_that_returns_the_layout_notice_says_so(name) -> None:
+    mcp = MCPServer("test")
+    schematic_toolset.build(mcp)
+    tool = next(t for t in mcp._tool_manager.list_tools() if t.name == name)  # type: ignore[attr-defined]
+    assert NOTICE_SENTENCE in " ".join(tool.description.split()), name

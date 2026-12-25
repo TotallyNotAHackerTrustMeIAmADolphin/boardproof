@@ -125,11 +125,28 @@ def _bytes(sch: Path) -> dict:
     return {p.name: p.read_bytes() for p in sch.parent.iterdir() if p.is_file()}
 
 
+def _text(node) -> str:
+    return write_layer.serialise(node, compact=True)
+
+
 def _replace(sch: Path, replacements: list[dict], **kwargs) -> dict:
     return _tools()["replace_symbols"](str(sch), replacements, **{"detail": True, **kwargs})
 
 
+# --------------------------------------------------------------------------- the acceptance cases
+
+
 # --------------------------------------------------------------------------- connectivity
+
+
+def test_a_wired_pin_whose_counterpart_lies_elsewhere_is_connectivity_changed_with_both_positions(sheet):
+    before = _bytes(sheet)
+    refused = _replace(sheet, [{"reference": "R1", "lib_id": "parts:Shifted"}])
+    assert refused["ok"] is False and refused["code"] == "connectivity_changed", refused
+    moved = [c for c in refused["connectivity"]["changes"]["items"] if c["type"] == "pin_moved"]
+    assert {(c["old_pin"], tuple(c["was"]), tuple(c["now"])) for c in moved} == {
+        ("1", (50.8, 46.99), (50.8, 45.72)), ("2", (50.8, 54.61), (50.8, 55.88))}, moved
+    assert _bytes(sheet) == before
 
 
 def test_the_pin_map_renames_only_the_replaced_reference():
@@ -181,6 +198,16 @@ def test_a_refused_spec_writes_nothing(sheet):
             with table.case(spec):
                 result = _replace(sheet, [spec])
                 assert result["ok"] is False and result["code"] == code, (spec, result)
+
+
+def test_one_bad_entry_refuses_the_whole_batch(sheet):
+    before = _bytes(sheet)
+    result = _replace(sheet, [{"reference": "R1", "lib_id": "parts:Quad"}, {"reference": "R9", "lib_id": "parts:Quad"}])
+    assert result["ok"] is False and result["code"] == "not_found"
+    assert _bytes(sheet) == before
+    assert _replace(sheet, [])["code"] == "invalid_spec"
+    twice = _replace(sheet, [{"reference": "R1", "lib_id": "parts:Quad"}, {"reference": "R1", "lib_id": "parts:J8"}])
+    assert twice["code"] == "invalid_spec" and _bytes(sheet) == before
 
 
 def test_a_part_with_several_units_placed_and_a_missing_unit_are_refused(sheet):
@@ -286,3 +313,6 @@ def test_without_library_expectations_the_library_table_is_compared_as_one_plain
     for new in (_tree("A", "C"), _tree()):
         err = _staged(_tree("A"), new)
         assert err is not None and "a node without a uuid" in str(err)
+
+
+# ---- _attached: one case per kind of thing that can sit on a pin point

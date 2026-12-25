@@ -7,10 +7,11 @@ claims is read back from the raw library file and from kicad-cli's netlist of a 
 from __future__ import annotations
 
 import os
+import threading
 from pathlib import Path
 
 import pytest
-from kicad_tools.sexp import parse_string
+from kicad_tools.sexp import SExp, parse_string
 
 from boardproof import kicad_cli, symbol_derive, symbol_libs, write_layer
 from boardproof.toolsets import library as library_toolset
@@ -20,6 +21,8 @@ from tests._kicad_faults import drift, rewrite_bytes
 from tests.test_replace_symbols import _tools
 
 _need_kicad_cli, config_home = pads.base._need_kicad_cli, pads.config_home
+
+MOSFET = "Transistor_FET:BSC040N10NS5"  # extends Q_NMOS_SSSGD_AvalancheRated: S 1 (2 and 3 hidden on it), G 4, D 5
 
 
 def _pin(number: str, name: str, x: float, y: float, kind: str = "passive", extra: str = "") -> str:
@@ -91,6 +94,16 @@ def _library(project: Path) -> Path:
     return project / "lib" / "derived_symbols.kicad_sym"
 
 
+def _node(file: Path, name: str):
+    found = [s for s in write_layer.load(file).find_children("symbol") if s.get_string(0) == name]
+    assert len(found) == 1
+    return found[0]
+
+
+def _fields(symbol) -> dict[str, str]:
+    return {p.get_string(0): p.get_string(1) for p in symbol.find_children("property")}
+
+
 # --------------------------------------------------------------------------- what is derived
 
 
@@ -109,12 +122,19 @@ def test_pads_and_pins_that_do_not_match_are_warned(project, footprint, status):
         assert check["reason"]
 
 
+# --------------------------------------------------------------------------- refusals
+
+
 def test_embedded_files_of_a_symbol_that_extends_another_are_refused():
     """On the tree: a library with a file blob KiCad accepts cannot be built by hand."""
     child, parent = parse_string(_child("C", "Two", "(embedded_files)")), parse_string(_symbol("Two", _A))
     with pytest.raises(symbol_derive.SheetAuthoringError, match="embedded files"):
         symbol_derive._flattened([child, parent], "New", "src:C")
     assert symbol_derive._flattened([parse_string(_child("C", "Two")), parent], "New", "src:C").get_string(0) == "New"
+
+
+def test_the_same_name_twice_in_a_call_is_refused(project):
+    assert _derive(project, _spec("src:Two", {"1": ["3"]}), _spec("src:Two", {"2": ["3"]}))["code"] == "invalid_spec"
 
 
 def test_another_symbol_of_that_name_is_never_overwritten(project):
@@ -124,7 +144,12 @@ def test_another_symbol_of_that_name_is_never_overwritten(project):
     assert _files(project) == before
 
 
-# --------------------------------------------------------------------------- refusals
+def test_a_library_of_another_file_version_is_not_extended(project):
+    (project / "lib").mkdir()
+    write_layer.save(parse_string(f'(kicad_symbol_lib (version 20231120) (generator "test") {_symbol("Old", _A)})'), _library(project))
+    before = _files(project)
+    assert _derive(project, _spec("src:Two", {"1": ["3"]}))["code"] == "library_version_differs"
+    assert _files(project) == before
 
 
 def test_only_a_library_inside_the_project_is_written(project, tmp_path, monkeypatch):
@@ -139,6 +164,45 @@ def test_only_a_library_inside_the_project_is_written(project, tmp_path, monkeyp
     monkeypatch.setattr(symbol_libs, "kicad_symbol_dirs", lambda: [project])
     assert _derive(project, spec)["code"] == "installed_library"
     assert not _library(project).exists()
+
+
+def test_a_taken_or_disabled_library_name_is_refused(project):
+    before = _files(project)
+    assert _derive(project, _spec("src:Two", {"1": ["3"]}), library_name="src")["code"] == "library_name_taken"
+    assert _files(project) == before
+
+
+@pytest.mark.parametrize("rows", [
+    [("derived_symbols", "lib/derived_symbols", ("disabled",))],
+    [("other", "lib/derived_symbols", ())],
+    [("other", "lib/derived_symbols", ()), ("derived_symbols", "lib/else", ())],
+])
+def test_a_library_registered_disabled_or_under_another_name_is_refused(project, rows):
+    for nickname, file, flags in rows:
+        row = library_toolset._make_lib_entry(nickname, f"${{KIPRJMOD}}/{file}.kicad_sym")
+        for flag in flags:
+            row.append(SExp.list(flag))
+        assert library_toolset._write_table(library_toolset._read_table(project / "sym-lib-table", "sym"), row) == []
+    before = _files(project)
+    assert _derive(project, _spec("src:Two", {"1": ["3"]}))["code"] == "library_name_taken"
+    assert _files(project) == before
+
+
+def test_a_library_file_that_is_a_link_is_refused(project):
+    (project / "lib").mkdir()
+    _library(project).symlink_to(project / "src.kicad_sym")
+    before = _files(project)
+    assert _derive(project, _spec("src:Two", {"1": ["3"]}))["code"] == "outside_project"
+    assert _files(project) == before
+
+
+def test_the_name_of_an_installed_library_is_refused(project):
+    """A project library named Device would hide KiCad's Device from every sheet of the project. This test's KiCad
+    configuration has no global symbol table, so only the installed files tell."""
+    before = _files(project)
+    result = _derive(project, _spec("Device:R", {"1": ["3"]}), library_name="Device")
+    assert (result["ok"], result["code"]) == (False, "library_name_taken"), result
+    assert _files(project) == before
 
 
 def _table(path: Path, name: str, uri: str, lib_type: str = "KiCad") -> Path:
@@ -161,6 +225,36 @@ def test_a_table_that_cannot_be_resolved_leaves_the_name_unproven(project, confi
     assert _files(project) == before
 
 
+@pytest.mark.parametrize("content, code", [
+    ("(kicad_sch (version 20250114))", "library_unreadable"),
+    ("(kicad_symbol_lib (version 20251024", "library_unreadable"),
+])
+def test_a_target_that_is_no_symbol_library_is_refused(project, content, code):
+    (project / "lib").mkdir()
+    rewrite_bytes(_touched(_library(project)), lambda _old: content.encode())
+    before = _files(project)
+    assert _derive(project, _spec("src:Two", {"1": ["3"]}))["code"] == code
+    assert _files(project) == before
+
+
+def _touched(path: Path) -> Path:
+    path.touch()
+    return path
+
+
+def test_a_source_library_kicad_cannot_load_is_refused(project, monkeypatch):
+    real = kicad_cli._run
+    monkeypatch.setattr(kicad_cli, "_run", lambda args, *a: real(["sym", "upgrade", "/nowhere.kicad_sym"]) if args[:2] == ["sym", "upgrade"] else real(args, *a))
+    assert _derive(project, _spec("src:Two", {"1": ["3"]}))["code"] == "source_unreadable"
+    assert not _library(project).exists()
+
+
+def test_a_dry_run_that_is_not_a_boolean_is_refused(project):
+    before = _files(project)
+    assert _derive(project, _spec("src:Two", {"1": ["3"]}), dry_run="false")["code"] == "invalid_spec"
+    assert _files(project) == before
+
+
 def test_a_symbol_that_extends_itself_is_refused():
     """On the tree: KiCad does not write such a library."""
     with pytest.raises(symbol_derive.SheetAuthoringError, match="extends itself"):
@@ -179,6 +273,26 @@ def test_a_table_that_cannot_be_replaced_refuses_before_the_library_is_written(p
     result = _derive(project, _spec("src:Two", {"1": ["3"]}))
     assert (result["ok"], result["code"]) == (False, "file_open_in_kicad" if how == "locked" else "file_read_only"), result
     assert _files(project) == before
+
+
+def test_a_call_waits_for_another_call_that_writes_the_library(project, monkeypatch):
+    monkeypatch.setattr(write_layer, "LOCK_TIMEOUT_S", 0.1)
+    held, done = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with write_layer.path_lock([_library(project)]):
+            held.set()
+            done.wait(60)
+
+    other = threading.Thread(target=hold)
+    other.start()
+    try:
+        assert held.wait(10)
+        result = _derive(project, _spec("src:Two", {"1": ["3"]}))
+    finally:
+        done.set()
+        other.join()
+    assert (result["ok"], result["code"]) == (False, "file_busy"), result
 
 
 def test_an_unreadable_library_table_is_refused_before_anything_is_written(project):

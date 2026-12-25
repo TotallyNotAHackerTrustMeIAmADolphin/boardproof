@@ -12,6 +12,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 from boardproof import raw_geometry, write_layer
 from boardproof.routers import kicad_routing_tools as krt_tools
 
@@ -22,6 +24,7 @@ CURRENT = ROOT / CURRENT_DIR / "rung1_usbc_attiny1616.kicad_pcb"
 OLD_STAGE = ROOT / OLD_DIR / "rung1_usbc_attiny1616.kicad_pcb"
 BOARDS = ((CURRENT_DIR, CURRENT), (OLD_DIR, OLD_STAGE))
 ARCHITECTURE = ROOT / "docs/ARCHITECTURE.md"
+needs_krt = pytest.mark.needs_krt
 
 _ROW = re.compile(r"^\s*\|[^|]*`(?P<path>[^`]+)`[^|]*\|(?P<cells>(?:[^|]*\|){6})\s*$")
 
@@ -71,6 +74,20 @@ def test_bare_pad_names_are_only_in_the_old_stage_and_only_in_j1():
     assert _bare_pad_names(CURRENT) == []
     old = _bare_pad_names(OLD_STAGE)
     assert len(old) == 10 and set(old) == {"J1"}
+
+
+@needs_krt
+def test_the_pinned_commit_reads_every_pad_on_both_boards_as_the_doc_table_says(krt_checkout):
+    assert krt_tools.router_commit(krt_checkout) == krt_tools.load_cli_snapshot()["router_commit"]
+    rows = _doc_rows()
+    for board, pcb in BOARDS:
+        raw = krt_tools.raw_pad_counts(pcb)
+        parsed = krt_tools.parsed_pad_counts(pcb)
+        _, _, j1_parsed, _, _, total_parsed = rows[board]
+        assert max(parsed["J1"]) == j1_parsed, board
+        assert sum(sum(v) for v in parsed.values()) == total_parsed, board
+        assert parsed == raw, board  # every footprint, not only J1
+        assert krt_tools.krt_parse_gap(raw, parsed) == []
 
 
 def test_the_table_columns_name_the_pinned_commit():

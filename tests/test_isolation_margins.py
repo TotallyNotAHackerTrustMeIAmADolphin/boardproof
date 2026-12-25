@@ -6,19 +6,17 @@ J1 (128.5, 105), J2 (163.5, 117), R1 (163.5, 95), U1 (148.5, 105)).
 
 from __future__ import annotations
 
+import shutil
 import uuid
 from types import SimpleNamespace
 
 import pytest
+from kicad_tools.sexp import SExp
 
 from boardproof import _self_check, isolation, raw_geometry, write_layer
 from tests._self_check_helpers import corrupt_writes, in_revision_tmp, sexp_edit
 from tests.test_edge_loops import board_with, classify, line
-from tests.test_isolation import CLEAN, MAINS, SLOT, _planned_slot_nodes, build, propose, rect_lines
-from tests.test_isolation import pour
-from tests.test_isolation import seg
-from tests.test_isolation import via
-from kicad_tools.sexp import SExp
+from tests.test_isolation import CLEAN, MAINS, SLOT, _planned_slot_nodes, build, pour, propose, rect_lines, seg, via
 
 
 @pytest.mark.parametrize("margin", [0.0, 0.5])
@@ -38,6 +36,12 @@ def test_a_track_or_via_wholly_inside_a_slot_is_refused_at_margin_zero_even_with
     pcb = build(tmp_path, [seg((142, 112), (150, 112), width=0.0), via((153, 112))])
     out = propose(pcb, tmp_path, slots=[SLOT], copper_margin_mm=0.0)
     assert out["status"] == "refused" and sorted(c["kind"] for c in out["conflicts"]["items"]) == ["track", "via"]
+
+
+def test_a_nested_slot_is_refused_at_edge_margin_zero(tmp_path):
+    pcb = build(tmp_path, rect_lines(138, 108, 158, 110))
+    inner = {"x1": 140, "y1": 109, "x2": 150, "y2": 109, "width_mm": 0.6, "ends": "square"}
+    assert propose(pcb, tmp_path, slots=[inner], edge_margin_mm=0.0)["status"] == "refused"
 
 
 def _circle(a, b, c):
@@ -86,8 +90,23 @@ def _with_pad(tmp_path, pad, name):
     return build(tmp_path, [parse_string(fp)], name=name)
 
 
+def test_a_slot_is_refused_only_on_the_side_a_custom_pad_has_copper(tmp_path):
+    """The copper runs from x = 149.9 to 155: the circle round it also reaches 5 mm to the left, where nothing is."""
+    pad = ('(pad "1" smd custom (at 0 0) (size 0.2 0.2) (layers "F.Cu") (options (clearance outline) (anchor rect)) '
+           f'(primitives (gr_poly (pts (xy 0 0) (xy 5 0) (xy 5 0.4) (xy 0 0.4)) (width 0) (fill yes))) (uuid "{uuid.uuid4()}"))')
+    pcb = _with_pad(tmp_path, pad, "c")
+    slots = [{"x1": x, "y1": 110, "x2": x, "y2": 114, "width_mm": 1.0, "ends": "round"} for x in (147.5, 152.5)]
+    assert propose(pcb, tmp_path / "a", slots=slots[:1])["status"] == "proposed"
+    over = propose(pcb, tmp_path / "b", slots=slots[1:])
+    assert over["status"] == "refused" and "X1.1" in str(over), over
+
+
 @pytest.mark.parametrize(("pad", "x"), [
-    ('thru_hole rect (at 0 0 90) (size 1 1) (drill oval 0.5 3 (offset 0 0))', 152.2),  # inside it
+    ('thru_hole rect (at 0 0) (size 1 1) (drill 0.5 (offset -1 0))', 150.7),  # the slot cuts into the hole
+    ('thru_hole rect (at 0 0) (size 1 1) (drill 0.5 (offset -1 0))', 148.4),  # over the copper, on the other side
+    ('thru_hole rect (at 0 0 90) (size 1 1) (drill oval 0.5 3 (offset 0 0))', 152.2),  # an oblong hole, turned: x 148.5..151.5
+    ('np_thru_hole circle (at 0 0) (size 1 1) (drill 2)', 151.6),  # 0.1 mm beside it
+    ('np_thru_hole circle (at 0 0) (size 1 1) (drill 4)', 151.6),  # inside it
 ])  # fmt: skip
 def test_a_slot_keeps_clear_of_a_hole_that_leaves_the_pads_copper(tmp_path, pad, x):
     """Issue 603, review round 2: the margin is 0.5 mm, the slot 1 mm wide."""
@@ -122,6 +141,15 @@ def test_a_pad_that_is_not_measured_makes_the_proposal_incomplete(tmp_path):
     assert result["status"] == "incomplete" and "not measured" in result["reason"] and result["revision_token"] is None, result
 
 
+def test_the_sampling_tolerance_is_part_of_every_margin(tmp_path):
+    """A track 0.003 mm beyond the margin is still refused (the sampled contour may be that far inside)."""
+    slot = {"x1": 140, "y1": 110, "x2": 156, "y2": 110, "width_mm": 1.0, "ends": "square"}  # lower edge at y = 110.5
+    near = build(tmp_path, [seg((141, 111.003), (155, 111.003), width=0.0)], name="n")
+    far = build(tmp_path, [seg((141, 111.1), (155, 111.1), width=0.0)], name="f")
+    assert propose(near, tmp_path / "a", slots=[slot])["status"] == "refused"
+    assert propose(far, tmp_path / "b", slots=[slot])["status"] == "proposed"
+
+
 def test_a_via_on_layers_the_keepout_does_not_cover_is_no_conflict():
     copper = SimpleNamespace(tracks=[], pads=[], courtyards=[], pours=[],
                              vias=[{"center": (5.0, 5.0), "radius": 0.3, "layers": {"B.Cu"}, "uuid": "v1"}])
@@ -144,6 +172,16 @@ def test_a_keepout_name_that_exists_on_the_board_is_refused(tmp_path):
     existing = isolation._keepout_node(isolation._norm_keepout(MAINS, ["F.Cu", "B.Cu"])[0])
     out = propose(build(tmp_path, [existing]), tmp_path, keepouts=[{**MAINS, "rect": {"x": 140, "y": 101, "width": 5, "height": 2}}])
     assert out["status"] == "refused" and "exists or is declared twice" in out["reason"]
+
+
+def test_a_chain_whose_ends_miss_by_less_than_the_snap_still_closes(tmp_path):
+    a, b, c, d = (138, 108), (158, 108), (158, 110), (138, 110)
+    near = [line(a, b, "n0"), line((158.00005, 108), c, "n1"), line((158, 110.00005), d, "n2"), line((138.00005, 110), a, "n3")]
+    (slot,) = classify(board_with(tmp_path, near)).slots
+    assert len(slot.nodes) == 4
+    shutil.rmtree(tmp_path / "proj")
+    far = [line(a, b, "m0"), line((158.0005, 108), c, "m1"), line(c, d, "m2"), line(d, a, "m3")]
+    assert any("open chain" in p for p in classify(board_with(tmp_path, far)).problems)
 
 
 def _change_an_outer_uuid(root):
@@ -185,6 +223,22 @@ def test_an_existing_slot_that_crosses_itself_is_an_outline_problem(tmp_path):
     a, b, c, d = (138, 108), (158, 110), (158, 108), (138, 112)  # a bow tie (unequal lobes: its signed area is not 0)
     out = classify(board_with(tmp_path, [line(a, b, "b0"), line(b, c, "b1"), line(c, d, "b2"), line(d, a, "b3")]))
     assert out.slots == () and any("crosses itself" in p for p in out.problems)
+
+
+def test_the_keepout_counts_copper_within_the_sampling_tolerance_outside_its_edge(tmp_path):
+    top = 95.0  # MAINS (F.Cu) spans y 95 to 100
+    for dy, expect in ((0.003, "refused"), (0.02, "proposed")):
+        pcb = build(tmp_path, [seg((141, top - dy), (150, top - dy), width=0.0)], name=f"t{dy}")
+        assert propose(pcb, tmp_path / f"a{dy}", keepouts=[MAINS])["status"] == expect, dy
+        pcb = build(tmp_path, [via((148, top - 0.3 - dy))], name=f"v{dy}")
+        assert propose(pcb, tmp_path / f"b{dy}", keepouts=[MAINS])["status"] == expect, dy
+
+
+def test_two_slots_within_the_sampling_tolerance_of_each_other_are_too_close_at_margin_zero(tmp_path):
+    pcb = build(tmp_path, rect_lines(138, 108, 158, 110))
+    for gap, expect in ((0.003, "refused"), (0.02, "proposed")):
+        slot = {"x1": 140, "y1": 110 + gap + 0.3, "x2": 150, "y2": 110 + gap + 0.3, "width_mm": 0.6, "ends": "square"}
+        assert propose(pcb, tmp_path / f"s{gap}", slots=[slot], edge_margin_mm=0.0)["status"] == expect, gap
 
 
 def test_a_circular_slot_is_sampled_within_the_tolerance(tmp_path):

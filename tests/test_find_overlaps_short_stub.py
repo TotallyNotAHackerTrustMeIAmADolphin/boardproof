@@ -72,3 +72,38 @@ def test_threshold_is_one_grid_pitch(tmp_path, tools, length, reported):
         assert found[0]["length"] == pytest.approx(length) and found[0]["pin"] == pytest.approx(list(TOP)) and found[0]["estimated"] is False
         assert [i["kind"] for i in found[0]["items"]] == ["symbol", "symbol"] and found[0]["items"][1]["reference"] == "#PWR01"
     assert sheet_overlaps.MIN_STUB_MM == 1.27
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_the_wire_may_be_drawn_from_either_end(tmp_path, tools, reverse):
+    sch = _sheet(tmp_path)
+    _res(tools, sch)
+    end = (TOP[0], TOP[1] - 1.0)
+    _gnd(tools, sch, end)
+    _wire(tools, sch, *((end, TOP) if reverse else (TOP, end)))
+    assert [f["length"] for f in _found(tools, sch)] == [pytest.approx(1.0)]
+
+
+def test_a_bent_wire_is_measured_along_the_wire(tmp_path, tools):
+    sch = _sheet(tmp_path)
+    _res(tools, sch)
+    mid = (TOP[0] + 0.7, TOP[1])
+    end = (mid[0], mid[1] - 0.7)  # straight distance 0.99, wire length 1.4
+    _gnd(tools, sch, end)
+    _wire(tools, sch, TOP, mid, end)
+    assert _found(tools, sch) == []
+
+
+def test_a_pin_with_no_wire_to_a_power_symbol_and_a_lone_power_symbol_are_out_of_scope(tmp_path, tools):
+    sch = _sheet(tmp_path)
+    _res(tools, sch)
+    _gnd(tools, sch, (TOP[0], TOP[1] - 0.5))  # a power symbol near the pin, no wire between
+    _wire(tools, sch, (90.0, 30.0), (95.0, 30.0))
+    assert _found(tools, sch) == []
+
+
+def test_the_power_symbols_own_texts_and_power_pins_are_not_parts(tmp_path, tools):
+    sch = _sheet(tmp_path)
+    _gnd(tools, sch, (100.0, 50.0))
+    _gnd(tools, sch, (100.0, 50.0), "#PWR02")  # two power symbols on one point have no part pin
+    assert _found(tools, sch) == []

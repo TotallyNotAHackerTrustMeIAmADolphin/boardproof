@@ -33,6 +33,22 @@ def test_fetch_part_assets_rejects_path_traversal_attempt(tmp_path):
     assert "not a valid LCSC part number" in result["reason"]
 
 
+@pytest.mark.network
+def test_fetch_part_assets_real_part(tmp_path):
+    result = fetch_part_assets("C2040", tmp_path)
+    assert result["status"] == "ok", result
+    assert result["symbol_path"] and Path(result["symbol_path"]).is_file()
+    assert result["footprint_dir"] and Path(result["footprint_dir"]).is_dir()
+    assert result["model_3d_dir"] and Path(result["model_3d_dir"]).is_dir()
+    assert any(Path(result["footprint_dir"]).glob("*.kicad_mod"))
+
+
+def test_fetch_part_assets_nonexistent_lcsc_id_is_error_not_exception(tmp_path):
+    result = fetch_part_assets("C999999999", tmp_path)
+    assert result["status"] == "error"
+    assert result["lcsc_id"] == "C999999999"
+
+
 # Issue 67: easyeda2kicad is a core dependency, and a venv without it is reported actionably.
 MISSING_MODULE_REASON = (
     "easyeda2kicad is not installed for this interpreter; install it with "

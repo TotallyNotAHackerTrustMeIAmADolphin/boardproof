@@ -12,13 +12,14 @@ KiCad 11 file is vendored; the files are KiCad 10 files with only the version to
 """
 from __future__ import annotations
 
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
 
-from boardproof import raw_geometry, write_layer
+from boardproof import decoupling_check, raw_geometry, write_layer
 from tests import _kicad_faults as faults
-from boardproof import decoupling_check
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNG1 = ROOT / "evals" / "rung1" / "layout_run" / "07_poured"
@@ -112,6 +113,21 @@ def test_a_tool_result_carries_the_named_error_not_a_crash_text(tmp_path: Path) 
     assert result["status"] == "error"
     assert "unsupported_file_version" in result["reason"]
     assert str(NEWEST["kicad_pcb"] + 1) in result["reason"] and str(NEWEST["kicad_pcb"]) in result["reason"]
+
+
+def test_the_constant_matches_what_kicad_cli_10_0_7_upgrades_to(tmp_path: Path) -> None:
+    """The oracle: ``kicad-cli ... upgrade`` of a copy writes the newest format of the installed KiCad."""
+    from boardproof import kicad_cli
+
+    try:
+        cli = kicad_cli.find_kicad_cli()
+    except Exception:  # noqa: BLE001 - no KiCad here
+        pytest.skip("kicad-cli not installed")
+    for kind, sub, source in (("kicad_pcb", "pcb", BOARD), ("kicad_sch", "sch", SHEET)):
+        copy = tmp_path / source.name
+        shutil.copy(source, copy)
+        subprocess.run([str(cli), sub, "upgrade", "--force", str(copy)], check=True, capture_output=True, timeout=120)
+        assert top_version(write_layer.load(copy)).values[0] == NEWEST[kind]
 
 
 def test_a_second_version_token_is_refused() -> None:

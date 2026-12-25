@@ -5,7 +5,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-
 from boardproof import kicad_cli, via_fill_move as vm, write_layer
 from tests.test_zone_islands import island_board
 
@@ -17,9 +16,22 @@ def _via(x: float, y: float, locked: bool = True) -> str:
     return f'(via (at {x} {y}) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") {lock}(net 3) (uuid "{VIA}"))'
 
 
+def _zone(layer: str, n: int, x1: float, x2: float) -> str:
+    return (
+        f'(zone (net 3) (net_name "GND") (layer "{layer}") (uuid "00000000-0000-4000-8000-0000000000f{n}") (hatch edge 0.5) '
+        "(connect_pads (clearance 0.5)) (min_thickness 0.25) (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5)) "
+        f"(polygon (pts (xy {x1} 79) (xy {x2} 79) (xy {x2} 96) (xy {x1} 96))))"
+    )
+
+
 def _outside(tmp_path: Path, locked: bool = True) -> Path:
     """GND pours over 137..160 x 79..96 on both layers; the GND via sits above the pours at y 78.3."""
     return island_board(tmp_path, ring=None, extra=(_via(148, 78.3, locked),))
+
+
+def _at(pcb: Path) -> list[float]:
+    [via] = [n for n in write_layer.load(pcb).children if not n.is_atom and n.name == "via"]
+    return [float(v) for v in via.find("at").values[:2]]
 
 
 def test_no_stored_fill_is_incomplete_never_nothing_to_do(tmp_path: Path) -> None:

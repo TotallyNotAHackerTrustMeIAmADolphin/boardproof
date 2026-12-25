@@ -9,7 +9,14 @@ from kicad_tools.sexp import parse_string
 
 from boardproof import sheet_editing, write_layer
 from boardproof.toolsets import library as library_toolset
-from tests.test_add_symbols_library_fields import _LIB, _node, _spec, _symbol, _tools
+from tests.test_add_symbols_library_fields import (
+    _LIB,
+    _bytes,
+    _node,
+    _spec,
+    _symbol,
+    _tools,
+)
 from boardproof.toolsets import project as project_toolset
 from pathlib import Path
 
@@ -51,9 +58,31 @@ def test_a_new_library_field_sits_at_the_rotated_and_mirrored_library_offset(off
     assert _field_at(offset_sheet, "D1", "LCSC")[:2] == expected
 
 
+def test_an_edge_white_space_field_text_names_its_cause(sheet):
+    before = _bytes(sheet)
+    result = _tools()["add_symbols"](str(sheet), [_spec(properties={"Footprint": " Mine:X "})])
+    assert result["error"] == "write_not_verified" and "white space at the ends" in result["reason"], result
+    assert _bytes(sheet) == before
+
+
+def test_annotated_and_unannotated_mirrors_mix_in_one_call(sheet):
+    result = _tools()["add_symbols"](str(sheet), [
+        _spec("D1", mirror="y"), _spec("D?", x=76.2), _spec("D2", x=101.6, mirror="x"), _spec("D?", x=127, mirror="y")])
+    assert result["status"] == "ok", result
+    nodes = [n for n in write_layer.load(sheet).children if not n.is_atom and n.name == "symbol" and n.find_children("lib_id")]
+    assert [sheet_editing._mirror(n) for n in nodes] == ["y", "", "x", "y"]
+
+
 def test_keep_filled_treats_a_library_tilde_as_empty():
     node = parse_string('(symbol (lib_id "p:D") (at 50.8 50.8 0) (property "Datasheet" "http://mine" (at 0 0 0))'
                         ' (property "Footprint" "Mine:A" (at 0 0 0)))')
     entry = parse_string('(symbol "D" (property "Datasheet" "~" (at 0 0 0)) (property "Footprint" "" (at 0 0 0)))')
     assert sheet_editing.take_library_fields(node, entry, keep_filled=True) == {}
     assert sheet_editing._property(node, "Datasheet").get_string(1) == "http://mine"
+
+
+def test_two_identical_annotated_specs_in_one_call_are_refused(sheet):
+    before = _bytes(sheet)
+    result = _tools()["add_symbols"](str(sheet), [_spec("D1"), _spec("D1", x=76.2)])
+    assert result["code"] == "duplicate_reference" and "D1" in result["reason"], result
+    assert _bytes(sheet) == before

@@ -161,6 +161,12 @@ def _text(node: SExp) -> str:
     return write_layer.serialise(node, compact=True)
 
 
+# --------------------------------------------------------------------------- the measured gap
+
+
+# --------------------------------------------------------------------------- refresh
+
+
 def test_a_moved_free_pin_is_refreshed_the_copy_equals_the_library_and_the_rest_is_untouched(sheet):
     _set_library(_project(sheet), _part(P1, _pin("2", "B", 0, -5.08, 90)), OTHER, DUAL)
     placed_before = {r: _text(_symbol_node(sheet, r)) for r in ("U1", "U2", "W1", "D1", "R1")}
@@ -188,13 +194,15 @@ def test_a_moved_free_pin_is_refreshed_the_copy_equals_the_library_and_the_rest_
     assert _pins(sheet, "U1")["2"] == (50.8, 55.88)
 
 
-# --------------------------------------------------------------------------- the measured gap
-
-
-# --------------------------------------------------------------------------- refresh
-
-
 # --------------------------------------------------------------------------- refusals
+
+
+@pytest.mark.parametrize("lib_ids", [[], "parts:Part", [""], ["parts"], ["parts:"], [":Part"], ["parts:Part", "parts:Part"], [3], [" parts:Part"], ["parts:Pa\nrt"]])
+def test_a_bad_lib_ids_is_refused_and_writes_nothing(sheet, lib_ids):
+    before = _bytes(sheet)
+    out = _refresh(sheet, lib_ids=lib_ids)
+    assert out["ok"] is False and out["code"] == "invalid_spec", out
+    assert _bytes(sheet) == before
 
 
 def test_a_lib_id_the_sheet_does_not_embed_is_refused(sheet):
@@ -287,14 +295,14 @@ def test_the_refresh_touching_another_node_is_caught_by_the_staged_check(sheet, 
     assert _bytes(sheet) == before
 
 
+# --------------------------------------------------------------------------- tool text
+
+
 def test_the_tool_text_names_the_refusals_the_override_and_dry_run():
     doc = _tools()["refresh_lib_symbols"].__doc__
     for phrase in ("pins_removed", "unit_missing", "connectivity_changed", "erc_changed", "lib_symbol_mismatch",
                    "allow_connectivity_change", "dry_run", "would_refresh", "file_open_in_kicad", "lib_name_symbols_left", "one sheet file per"):
         assert phrase in doc, phrase
-
-
-# --------------------------------------------------------------------------- tool text
 
 
 def test_the_same_symbol_embedded_twice_is_refused(sheet):
@@ -320,6 +328,9 @@ def test_a_library_that_hands_over_no_symbol_or_two_is_refused_or_skipped(sheet,
     assert _bytes(sheet) == before
 
 
+# --------------------------------------------------------------------------- review round: KiCad-authored sheets, fidelity, unit 0
+
+
 def test_a_kicad_authored_demo_with_an_untouched_library_has_nothing_to_refresh(kicad_demo):
     """The embedded copies of a sheet KiCad wrote differ from kicad_tools' loader output (attributes dropped, empty pin
     names turned into ~), yet KiCad sees them as equal to the library: nothing is stale, nothing is written."""
@@ -336,7 +347,19 @@ def test_a_kicad_authored_demo_with_an_untouched_library_has_nothing_to_refresh(
     assert _bytes(sch) == before
 
 
-# --------------------------------------------------------------------------- review round: KiCad-authored sheets, fidelity, unit 0
+def _zero_symbol(y: float) -> str:
+    """Both pins live in Zero_0_1 (no unit of its own), as in KiCad's pic_programmer:JUMPER."""
+    return ('(symbol "Zero" (pin_numbers hide) (pin_names (offset 0)) (in_bom yes) (on_board yes) '
+            '(property "Reference" "J" (at 0 0 0) (effects (font (size 1.27 1.27)))) (property "Value" "Zero" (at 0 0 0) (effects (font (size 1.27 1.27)))) '
+            '(property "Footprint" "" (at 0 0 0) (effects (font (size 1.27 1.27)) hide)) (property "Datasheet" "" (at 0 0 0) (effects (font (size 1.27 1.27)) hide)) '
+            f'(symbol "Zero_0_1" (rectangle (start -1.016 -2.54) (end 1.016 2.54) (stroke (width 0.254) (type default)) (fill (type none))) {P1} '
+            f'{_pin("2", "B", 0, y, 90)}))')
+
+
+def test_replace_symbols_takes_a_target_whose_pins_all_sit_in_unit_zero(sheet):
+    _set_library(_project(sheet), _part(P1, P2), OTHER, DUAL, _zero_symbol(-3.81))
+    out = _tools()["replace_symbols"](str(sheet), [{"reference": "W1", "lib_id": "parts:Zero"}])
+    assert out["ok"] is True and out["count"] == 1, out
 
 
 def test_the_pins_decide_when_kicad_cli_names_nothing(sheet, monkeypatch):

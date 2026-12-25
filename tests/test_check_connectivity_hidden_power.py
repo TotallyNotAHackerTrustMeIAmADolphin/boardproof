@@ -33,8 +33,8 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import connectivity_check, kicad_cli, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
-from tests._table import pick
 from tests._fixture_copy import copy_fixture
+from tests._table import pick
 
 # --------------------------------------------------------------------------- raw reader, no kicad-cli
 

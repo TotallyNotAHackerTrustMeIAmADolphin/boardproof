@@ -8,6 +8,7 @@ file (hard rule 2), including their written precision (KiCad stores nm: at most 
 
 from __future__ import annotations
 
+
 import pytest
 from mcp.server.mcpserver import MCPServer
 

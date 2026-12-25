@@ -40,7 +40,7 @@ def _demo_with_big_rules(kicad_demo):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tool", ["pcb_check_collisions"])
+@pytest.mark.parametrize("tool", ["pcb_check_collisions", "pcb_check_placement"])
 async def test_conditioned_custom_rule_never_becomes_the_default(mcp, kicad_demo, tool) -> None:
     pcb = _demo_with_big_rules(kicad_demo)
     board = read_board_design_rules(pcb)

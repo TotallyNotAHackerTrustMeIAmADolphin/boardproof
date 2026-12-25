@@ -12,15 +12,13 @@ from typing import Any
 
 import pytest
 
-from boardproof import clearance_coverage, kicad_cli, measured_clearance, track_bundles
+from boardproof import board_rules, clearance_coverage, kicad_cli, measured_clearance, rule_files, track_bundles
 from boardproof.toolsets import routing
-from tests._table import pick
 from tests import _pair_fixture as fx
-from tests.test_verify_board_project_form import WRONG, _set, real_kicad
-from tests.test_verify_board_project_form import _projects
-from boardproof import board_rules
-from boardproof import rule_files
+from tests.test_verify_board_project_form import KEYS, WRONG, _projects, _set, real_kicad
+from tests._table import pick
 
+RULES = "board.design_settings.rules"
 CLASSES = "net_settings.classes"
 
 
@@ -43,6 +41,11 @@ def _index(pcb: Path, name: str) -> int:
 
 def _coverage(pcb: Path) -> dict:
     return clearance_coverage.report_clearance_coverage(pcb, check_loading=False, limit=clearance_coverage.MAX_LIMIT)
+
+
+def _tracks_mm(report: dict) -> float:
+    [item] = [i for i in report["net_pairs"]["items"] if {i["a"], i["b"]} == {"VCC", "GND"}]
+    return item["clearance_mm"]
 
 
 def _target(pcb: Path) -> float | None:
@@ -86,6 +89,13 @@ def test_a_section_of_the_wrong_type_is_named_and_never_raises(board: Path, key:
     else:
         where = key.replace(".0", "[0]") or "its top level"
         _refused(board, f"{where} is {said}, not {'a list' if key == CLASSES else 'an object'}")
+
+
+def test_the_whole_table_is_asked(board: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every key of the table is judged by the one function, which the readers call: no list of their own."""
+    assert KEYS and _coverage(board)["status"] == "complete"
+    monkeypatch.setattr(rule_files, "wrong_types", lambda _data: "KEY is a text, not a number")
+    _refused(board, "KEY is a text, not a number")
 
 
 def _broken(data: dict[str, Any], form: str) -> None:
@@ -132,11 +142,28 @@ def test_the_texts_name_the_old_versions_only_with_nets_or_patterns() -> None:
         assert "absent, negative or above 6, or is 0 to 2 with members in nets or netclass_patterns" in text, file
 
 
+def test_a_sound_project_keeps_its_answers(board: Path) -> None:
+    report = _coverage(board)
+    assert report["status"] == "complete" and _tracks_mm(report) == 0.6
+    assert _target(board) == 0.85
+    assert routing._read_board_constraints(board) == _project(board)["board"]["design_settings"]["rules"] != {}
+    assert _named_constraints(board) and "not_read" not in _named_constraints(board)
+    board.with_suffix(".kicad_pro").unlink()
+    assert _named_constraints(board) == {"not_read": f"there is no {board.with_suffix('.kicad_pro').name}"}
+
+
 def test_every_project_of_the_tests_and_of_kicads_install_is_read_as_before() -> None:
     projects = _projects()
     assert len(projects) > 20
     for path in projects:
         assert rule_files.load_typed(path) == (board_rules._read_project(path), None), path
+
+
+def test_a_refusing_tool_asks_for_the_default_class_only(board: Path) -> None:
+    """``every_value`` is for the gate: the zone fill, the export and the routers do not refuse for another value's type."""
+    _set(board, f"{RULES}.min_clearance", "0.8")
+    assert rule_files.refusal(board, "autorouting") is None and rule_files.problem(board) is None
+    assert "min_clearance is a text" in rule_files.problem(board, every_value=True)
 
 
 @real_kicad

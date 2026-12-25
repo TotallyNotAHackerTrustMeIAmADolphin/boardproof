@@ -99,6 +99,7 @@ Path(sys.argv[2]).write_text("(kicad_pcb routed)\\n", encoding="utf-8")
 Path(sys.argv[2]).with_suffix(".kicad_pro").write_text('{"router": "changed"}', encoding="utf-8")
 """
 
+
 def _run(tmp_path, monkeypatch, body, preexisting_output_project: str | None):
     checkout = tmp_path / "krt"
     (checkout / "py_router").mkdir(parents=True)

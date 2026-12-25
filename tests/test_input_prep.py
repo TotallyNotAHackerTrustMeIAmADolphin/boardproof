@@ -10,17 +10,17 @@ the fixture build, not recomputed by the code under test.
 from __future__ import annotations
 
 import hashlib
+import shutil
 from pathlib import Path
 
 import pytest
 
-from boardproof import input_prep, verify_board
+from boardproof import checkpoint, input_prep, verify_board
 from boardproof import write_layer
-from boardproof.kicad_cli import run_drc
-from tests._fixture_copy import copy_fixture
-from boardproof import checkpoint
-from tests import _kicad_faults as faults
 from boardproof import verify_board as gate
+from boardproof.kicad_cli import run_drc
+from tests import _kicad_faults as faults
+from tests._fixture_copy import copy_fixture
 
 FIXTURES = Path(__file__).parent / "fixtures"
 GOLDEN_DIR = FIXTURES / "golden_attiny1616_board"
@@ -108,6 +108,16 @@ def _prepare(board: Path, tmp_path: Path, drc=None, name: str = "prepared") -> d
     )
 
 
+def _gr_texts(pcb: Path) -> list:
+    from kicad_tools.sexp import parse_file
+
+    return [n for n in parse_file(str(pcb)).children if n.name == "gr_text"]
+
+
+def _layer_values(node) -> list[str]:
+    return [str(v) for v in node.find("layer").values]
+
+
 def _patch_save(monkeypatch, mutate) -> None:
     """Make the write layer's save_pcb apply ``mutate(sexp)`` to the tree first (simulates a corrupting writer)."""
     original = write_layer.save_pcb
@@ -121,6 +131,33 @@ def _patch_save(monkeypatch, mutate) -> None:
 
 def _stray(tmp_path: Path) -> list[str]:
     return sorted(p.name for p in tmp_path.iterdir() if p.name != "proj")
+
+
+# --- core behaviour ------------------------------------------------------------
+
+
+def test_router_moves_text_check_fails_before_and_passes_after(board: Path, tmp_path: Path) -> None:
+    before = input_prep.check_router_text_moves(board)
+    assert before["ok"] is False
+    assert sorted(t["text"] for t in before["copper_texts"]) == ["BOTTOM-COPPER-NOTE", "TOP-COPPER-NOTE"]
+
+    result = _prepare(board, tmp_path)
+    assert result["status"] == "prepared"
+    assert input_prep.check_router_text_moves(result["output_pcb"])["ok"] is True
+
+
+def test_result_lists_every_move_and_saved_file_reloads_with_new_layers(board: Path, tmp_path: Path) -> None:
+    result = _prepare(board, tmp_path)
+
+    moved = {m["text"]: (m["layer_before"], m["layer_after"]) for m in result["moved"]}
+    assert moved == {
+        "TOP-COPPER-NOTE": ("F.Cu", "F.SilkS"),
+        "BOTTOM-COPPER-NOTE": ("B.Cu", "B.SilkS"),
+    }
+    layers = {str(n.values[0]): _layer_values(n)[0] for n in _gr_texts(Path(result["output_pcb"]))}
+    assert layers["TOP-COPPER-NOTE"] == "F.SilkS"
+    assert layers["BOTTOM-COPPER-NOTE"] == "B.SilkS"
+    assert layers["ALREADY-SILK"] == "F.SilkS"
 
 
 def test_original_untouched_and_prepared_is_new_revision(board: Path, tmp_path: Path) -> None:
@@ -137,6 +174,42 @@ def test_dry_run_writes_nothing(board: Path, tmp_path: Path) -> None:
     assert proposal["status"] == "proposed"
     assert len(proposal["moves"]) == 2
     assert not out.exists()
+
+
+def test_running_twice_changes_nothing(board: Path, tmp_path: Path) -> None:
+    first = _prepare(board, tmp_path)
+    prepared = Path(first["output_pcb"])
+    digest = hashlib.sha256(prepared.read_bytes()).hexdigest()
+
+    again = input_prep.propose_input_preparation(prepared, tmp_path / "second")
+    assert again["status"] == "nothing_to_do"
+    assert again["revision_token"] is None
+    assert not (tmp_path / "second").exists()
+    assert hashlib.sha256(prepared.read_bytes()).hexdigest() == digest
+
+
+def test_gate_is_called_on_the_prepared_revision(board: Path, tmp_path: Path) -> None:
+    calls: list[Path] = []
+    result = _prepare(board, tmp_path, drc=_fake_drc(calls=calls))
+    assert result["status"] == "prepared"
+    assert len(calls) >= 4  # one snapshot run + the gate's three runs, all on prepared content
+
+
+# --- token and path discipline ---------------------------------------------------
+
+
+def test_token_is_single_use_even_when_output_dir_is_free_again(board: Path, tmp_path: Path) -> None:
+    proposal = input_prep.propose_input_preparation(board, tmp_path / "p1")
+    first = input_prep.confirm_input_preparation(
+        board, proposal["revision_token"], parity="required", drc=_fake_drc()
+    )
+    assert first["status"] == "prepared"
+    shutil.rmtree(tmp_path / "p1")  # the output dir is free again: only consumption can refuse
+    replay = input_prep.confirm_input_preparation(
+        board, proposal["revision_token"], parity="required", drc=_fake_drc()
+    )
+    assert replay["status"] == "error"
+    assert not (tmp_path / "p1").exists()
 
 
 def test_source_drift_after_proposal_is_rejected(board: Path, tmp_path: Path) -> None:
@@ -175,6 +248,21 @@ def test_confirm_with_a_different_pcb_path_is_refused_and_token_survives(board: 
     assert right["status"] == "prepared"
 
 
+def test_equivalent_spellings_of_the_path_are_accepted(board: Path, tmp_path: Path) -> None:
+    proposal = input_prep.propose_input_preparation(board, tmp_path / "p")
+    respelled = board.parent / ".." / board.parent.name / board.name
+    result = input_prep.confirm_input_preparation(
+        respelled, proposal["revision_token"], parity="required", drc=_fake_drc()
+    )
+    assert result["status"] == "prepared"
+
+
+def test_output_dir_must_be_new_revision(board: Path) -> None:
+    proposal = input_prep.propose_input_preparation(board, board.parent)
+    assert proposal["status"] == "error"
+    assert "new revision" in proposal["reason"]
+
+
 def test_output_dir_inside_source_tree_is_refused(board: Path) -> None:
     proposal = input_prep.propose_input_preparation(board, board.parent / "sub" / "prepared")
     assert proposal["status"] == "error"
@@ -189,6 +277,9 @@ def test_non_empty_output_dir_is_refused_at_propose(board: Path, tmp_path: Path)
     proposal = input_prep.propose_input_preparation(board, out)
     assert proposal["status"] == "error"
     assert "not empty" in proposal["reason"]
+
+
+# --- failure cleanup (M1) --------------------------------------------------------
 
 
 def test_failed_save_leaves_no_half_built_revision_and_token_stays_usable(
@@ -212,9 +303,6 @@ def test_failed_save_leaves_no_half_built_revision_and_token_stays_usable(
         board, proposal["revision_token"], parity="required", drc=_fake_drc()
     )
     assert retry["status"] == "prepared"
-
-
-# --- failure cleanup (M1) --------------------------------------------------------
 
 
 def test_copper_remaining_after_reload_is_caught_and_cleaned(board: Path, tmp_path: Path, monkeypatch) -> None:
@@ -255,6 +343,28 @@ def test_wrong_layer_after_reload_is_caught(board: Path, tmp_path: Path, monkeyp
     assert _stray(tmp_path) == []
 
 
+# --- duplicate / empty uuids (M2) -------------------------------------------------
+
+
+def test_duplicate_and_empty_uuids_are_compared_per_position(tmp_path: Path) -> None:
+    dup = "00000000-0000-4000-8000-0000000000aa"
+    board = _build_fixture(
+        tmp_path / "proj",
+        (
+            f'(gr_text "DUP-F" (at 40 40 0) (layer "F.Cu") (uuid "{dup}") {_FONT})',
+            f'(gr_text "DUP-B" (at 41 40 0) (layer "B.Cu") (uuid "{dup}") {_FONT})',
+            f'(gr_text "NO-UUID" (at 42 40 0) (layer "F.Cu") {_FONT})',
+        ),
+    )
+    result = _prepare(board, tmp_path)
+    assert result["status"] == "prepared"
+    layers = {str(n.values[0]): _layer_values(n)[0] for n in _gr_texts(Path(result["output_pcb"]))}
+    assert layers["DUP-F"] == "F.SilkS"
+    assert layers["DUP-B"] == "B.SilkS"
+    assert layers["NO-UUID"] == "F.SilkS"
+    assert len(result["moved"]) == 5
+
+
 def test_wrong_layer_is_caught_even_when_uuids_are_duplicated(tmp_path: Path, monkeypatch) -> None:
     dup = "00000000-0000-4000-8000-0000000000aa"
     board = _build_fixture(
@@ -278,6 +388,37 @@ def test_wrong_layer_is_caught_even_when_uuids_are_duplicated(tmp_path: Path, mo
 # --- unhandled copper items (L1/L2) -----------------------------------------------
 
 
+def test_inner_layer_text_and_text_boxes_are_unhandled_and_keep_check_red(tmp_path: Path) -> None:
+    board = _build_fixture(
+        tmp_path / "proj",
+        (
+            f'(gr_text "INNER" (at 40 40 0) (layer "In1.Cu") (uuid "00000000-0000-4000-8000-0000000000b1") {_FONT})',
+            '(gr_text_box "BOX" (start 45 40) (end 55 45) (layer "F.Cu") '
+            '(uuid "00000000-0000-4000-8000-0000000000b2"))',
+        ),
+    )
+    before = input_prep.check_router_text_moves(board)
+    assert before["ok"] is False
+    assert {u["text"] for u in before["unhandled"]} == {"INNER", "BOX"}
+
+    result = _prepare(board, tmp_path)
+    assert result["status"] == "prepared"
+    kinds = {u["text"]: (u["kind"], u["layer"]) for u in result["unhandled"]}
+    assert kinds == {"INNER": ("gr_text", "In1.Cu"), "BOX": ("gr_text_box", "F.Cu")}
+    assert all(u["reason"] for u in result["unhandled"])
+    assert result["input_floor"]["router_text_check_ok"] is False
+    assert "verdict" not in result["input_floor"]  # only verify_board certifies (rule 3)
+    assert result["input_floor"]["certified"] is False
+    assert result["input_floor"]["grading_status"] in {"PASS", "FAIL", "INCOMPLETE"}
+    # F.Cu / B.Cu text still moved; the unhandled items were not touched
+    assert {m["text"] for m in result["moved"]} == {"TOP-COPPER-NOTE", "BOTTOM-COPPER-NOTE"}
+    out = Path(result["output_pcb"])
+    assert {str(n.values[0]): _layer_values(n)[0] for n in _gr_texts(out)}["INNER"] == "In1.Cu"
+    after = input_prep.check_router_text_moves(out)
+    assert after["ok"] is False
+    assert {u["text"] for u in after["unhandled"]} == {"INNER", "BOX"}
+
+
 def test_only_unhandled_items_is_nothing_to_do_but_not_clean(tmp_path: Path) -> None:
     board = _build_fixture(
         tmp_path / "proj",
@@ -289,6 +430,47 @@ def test_only_unhandled_items_is_nothing_to_do_but_not_clean(tmp_path: Path) -> 
     assert [u["text"] for u in again["unhandled"]] == ["INNER"]
 
 
+# --- preserved details and routed boards ------------------------------------------
+
+
+def test_knockout_and_mirrored_back_text_keep_their_details(tmp_path: Path) -> None:
+    board = _build_fixture(
+        tmp_path / "proj",
+        (
+            '(gr_text "KO-MIRROR" (at 35 35 0) (layer "B.Cu" knockout) '
+            '(uuid "00000000-0000-4000-8000-0000000000c1") '
+            "(effects (font (size 1 1) (thickness 0.15)) (justify mirror)))",
+        ),
+    )
+    result = _prepare(board, tmp_path)
+    node = [n for n in _gr_texts(Path(result["output_pcb"])) if str(n.values[0]) == "KO-MIRROR"][0]
+    assert _layer_values(node) == ["B.SilkS", "knockout"]
+    assert [str(v) for v in node.find("justify").values] == ["mirror"]
+    assert [float(v) for v in node.find("at").values[:2]] == [35.0, 35.0]
+
+
+def test_routed_board_keeps_every_top_level_node_count(tmp_path: Path) -> None:
+    from kicad_tools.sexp import parse_file
+
+    board = _build_fixture(tmp_path / "proj", routed=True)
+
+    def counts(path: Path) -> dict[str, int]:
+        out: dict[str, int] = {}
+        for n in parse_file(str(path)).children:
+            if n.name:
+                out[n.name] = out.get(n.name, 0) + 1
+        return out
+
+    before = counts(board)
+    assert before["segment"] == 3 and before["via"] == 1 and before["zone"] == 1
+    result = _prepare(board, tmp_path)
+    assert result["status"] == "prepared"
+    assert counts(Path(result["output_pcb"])) == before
+
+
+# --- copy guards (L4) -------------------------------------------------------------
+
+
 def test_oversized_project_is_refused_without_leftovers(board: Path, tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(gate, "_MAX_COPY_BYTES", 1)
     proposal = input_prep.propose_input_preparation(board, tmp_path / "prepared")
@@ -298,6 +480,19 @@ def test_oversized_project_is_refused_without_leftovers(board: Path, tmp_path: P
     assert result["status"] in ("error", "incomplete")
     assert "too large" in result["reason"]
     assert _stray(tmp_path) == []
+
+
+def test_previous_prepared_outputs_are_not_copied_and_source_gains_nothing(tmp_path: Path) -> None:
+    board = _build_fixture(tmp_path / "proj")
+    stale = board.parent / "proj_prepared"
+    stale.mkdir()
+    (stale / "junk.txt").write_text("x")
+    names_before = sorted(p.name for p in board.parent.iterdir())
+
+    result = _prepare(board, tmp_path)
+    assert result["status"] == "prepared"
+    assert not (Path(result["output_pcb"]).parent / "proj_prepared").exists()
+    assert sorted(p.name for p in board.parent.iterdir()) == names_before
 
 
 # --- real kicad-cli ---------------------------------------------------------------
@@ -314,6 +509,29 @@ def test_real_kicad_cli_floor_and_pinned_baseline(board: Path, tmp_path: Path) -
 # --- round 2 ----------------------------------------------------------------------
 
 
+def test_keyboard_interrupt_during_save_cleans_temp_and_keeps_token(
+    board: Path, tmp_path: Path, monkeypatch
+) -> None:
+    out = tmp_path / "prepared"
+    proposal = input_prep.propose_input_preparation(board, out)
+    with monkeypatch.context() as patch:
+
+        def interrupt(pcb, path=None):
+            raise KeyboardInterrupt
+
+        patch.setattr(write_layer, "save_pcb", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            input_prep.confirm_input_preparation(
+                board, proposal["revision_token"], parity="required", drc=_fake_drc()
+            )
+    assert not out.exists()
+    assert _stray(tmp_path) == []
+    retry = input_prep.confirm_input_preparation(
+        board, proposal["revision_token"], parity="required", drc=_fake_drc()
+    )
+    assert retry["status"] == "prepared"
+
+
 def test_gate_failure_after_rename_reports_incomplete_with_the_revision(board: Path, tmp_path: Path) -> None:
     from boardproof.kicad_cli import KicadCliError
 
@@ -326,6 +544,21 @@ def test_gate_failure_after_rename_reports_incomplete_with_the_revision(board: P
     assert input_prep.check_router_text_moves(result["output_pcb"])["ok"] is True
     assert "kicad-cli" in result["reason"]
     assert [m["text"] for m in result["moved"]]  # the moves are still reported
+
+
+def test_only_unhandled_propose_carries_not_clean_flag_and_note(tmp_path: Path) -> None:
+    board = _build_fixture(
+        tmp_path / "proj",
+        (f'(gr_text "INNER" (at 40 40 0) (layer "In2.Cu") (uuid "00000000-0000-4000-8000-0000000000b4") {_FONT})',),
+    )
+    first = _prepare(board, tmp_path)
+    again = input_prep.propose_input_preparation(first["output_pcb"], tmp_path / "second")
+    assert again["status"] == "nothing_to_do"
+    assert again["router_text_check_ok"] is False
+    assert "not a clean baseline" in again["note"]
+    clean = _build_fixture(tmp_path / "proj2")
+    done = _prepare(clean, tmp_path, name="prepared2")
+    assert input_prep.propose_input_preparation(done["output_pcb"], tmp_path / "third")["router_text_check_ok"] is True
 
 
 def test_unhandled_drift_during_preparation_is_caught(tmp_path: Path, monkeypatch) -> None:
@@ -347,6 +580,32 @@ def test_unhandled_drift_during_preparation_is_caught(tmp_path: Path, monkeypatc
     assert result["status"] == "error"
     assert "unhandled" in result["reason"]
     assert _stray(tmp_path) == []
+
+
+def test_floor_note_states_when_it_is_not_a_clean_baseline(tmp_path: Path) -> None:
+    board = _build_fixture(
+        tmp_path / "proj",
+        (f'(gr_text "INNER" (at 40 40 0) (layer "In1.Cu") (uuid "00000000-0000-4000-8000-0000000000b6") {_FONT})',),
+    )
+    dirty = _prepare(board, tmp_path)["input_floor"]
+    assert "not a clean baseline" in dirty["note"]
+    clean = _prepare(_build_fixture(tmp_path / "proj2"), tmp_path, name="prepared2")["input_floor"]
+    assert "not a clean baseline" not in clean["note"]
+    assert clean["router_text_check_ok"] is True
+
+
+def test_only_this_modules_own_prepared_sibling_is_skipped(tmp_path: Path) -> None:
+    board = _build_fixture(tmp_path / "proj")
+    own = board.parent / "proj_prepared"
+    own.mkdir()
+    (own / "a.txt").write_text("x")
+    user = board.parent / "my_prepared"  # a user's own directory: must be copied
+    user.mkdir()
+    (user / "keep.txt").write_text("y")
+    result = _prepare(board, tmp_path)
+    copied = Path(result["output_pcb"]).parent
+    assert (copied / "my_prepared" / "keep.txt").is_file()
+    assert not (copied / "proj_prepared").exists()
 
 
 def test_created_parent_directories_are_removed_on_failure(board: Path, tmp_path: Path, monkeypatch) -> None:

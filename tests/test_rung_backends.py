@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from boardproof import write_layer
-from boardproof import rung_backends
+from boardproof import rung_backends, rung_runner
 from boardproof.routers import kicad_routing_tools as krt_tools
 from tests._fixture_copy import copy_fixture
 
@@ -41,6 +41,33 @@ def stress_board(tmp_path):
     for suffix in (".kicad_pcb", ".kicad_pro", ".kicad_prl"):
         shutil.copy(FIXTURES / f"krt_stress_congestion{suffix}", project)
     return project / "krt_stress_congestion.kicad_pcb"
+
+
+# --- invariants: what must be identical before and after an attempt ---------------------
+
+
+def test_invariants_ignore_added_copper_but_catch_a_moved_footprint(stress_board, tmp_path):
+    from kicad_tools.schema import PCB
+
+    before = rung_backends.board_invariants(stress_board)
+    assert set(before) == {"placement", "nets", "setup", "graphics", "zones", "copper"}
+
+    routed = tmp_path / "routed.kicad_pcb"
+    shutil.copy(stress_board, routed)
+    pcb = PCB.load(routed)
+    pcb.add_trace((10.0, 10.0), (12.0, 10.0), width=0.25, layer="F.Cu", net="SIG1")
+    write_layer.save_pcb(pcb, routed)
+    assert (routed.read_text().count("(segment")) == 1  # the raw file has the new copper
+    assert rung_runner._changed(before, rung_backends.board_invariants(routed)) == []
+
+    moved = tmp_path / "moved.kicad_pcb"
+    pcb = PCB.load(stress_board)
+    footprint = next(c for c in pcb._sexp.children if c.name == "footprint")
+    at = footprint.find("at")
+    at.set_value(0, float(at.values[0]) + 1.0)  # raw (at ...) node, not a convenience property
+    write_layer.save_pcb(pcb, moved)
+    changed = rung_backends.board_invariants(moved)
+    assert rung_runner._changed(before, changed) == ["placement"]
 
 
 # --- the KiCadRoutingTools adapter, for real ---------------------------------------------
@@ -164,6 +191,109 @@ def test_freerouting_is_available_with_java_and_a_loadable_jar(tmp_path, monkeyp
 # --- the Freerouting adapter at its subprocess boundary ----------------------------------------
 
 
+def test_freerouting_adapter_passes_the_predeclared_levers_and_maps_a_timeout(stress_board, tmp_path, monkeypatch):
+    seen = {}
+
+    def fake_freerouting(dsn, ses, **kwargs):
+        seen.update(kwargs)
+        error = rung_backends.routing_toolset.FreeroutingTimeout("Freerouting timed out after 7s")
+        error.timeout, error.elapsed_s = 7, 7.0
+        raise error
+
+    monkeypatch.setattr(rung_backends.routing_toolset, "run_freerouting", fake_freerouting)
+    monkeypatch.setattr(rung_backends, "_freerouting_ready", lambda: None)
+    before = _sha(stress_board)
+    (tmp_path / "a").mkdir()
+    params = {"max_passes": 40, "optimization_strategy": "hybrid", "selection_strategy": "prioritized"}
+
+    outcome = rung_backends.freerouting_backend()(stress_board, params, 7.0, tmp_path / "a" / "router.log")
+
+    assert seen == {"max_passes": 40, "timeout": 7, "optimization_strategy": "hybrid",
+                    "selection_strategy": "prioritized"}
+    assert (outcome["status"], outcome["cause"], outcome["router_elapsed_s"]) == ("timeout", "router-timeout", 7.0)
+    assert _sha(stress_board) == before
+
+
+@needs_kicad_python
+def test_freerouting_adapter_imports_the_ses_through_kicad_and_records_the_self_report_only_as_a_fact(
+        stress_board, tmp_path, monkeypatch):
+    """The session is KiCad's convention (y negated, library_out); KiCad's importer reads it
+    into a scratch copy and only the new copper reaches the board, via size and drill kept."""
+    def fake_freerouting(dsn, ses, **kwargs):
+        assert Path(dsn).read_text(encoding="utf-8").startswith("(pcb ")  # KiCad's DSN
+        Path(ses).write_text(
+            '(session x (base_design x) (placement (resolution um 10)) (was_is) (routes (resolution um 10) '
+            '(parser (host_cad "x") (host_version "1")) (library_out (padstack "Via[0-1]_800:400_um" '
+            '(shape (circle F.Cu 8000 0 0)) (shape (circle B.Cu 8000 0 0)) (attach off))) (network_out '
+            '(net SIG1 (wire (path F.Cu 2500 100000 -100000 200000 -100000)) '
+            '(via "Via[0-1]_800:400_um" 200000 -100000)))))'
+        )
+        return {"self_reported_score": 0.0, "self_reported_unrouted": 0, "self_reported_violations": 0,
+                "optimizer_plateaued": False, "ignored_layers": []}
+
+    monkeypatch.setattr(rung_backends.routing_toolset, "run_freerouting", fake_freerouting)
+    monkeypatch.setattr(rung_backends, "_freerouting_ready", lambda: None)
+    (tmp_path / "a").mkdir()
+    params = {"max_passes": 10, "optimization_strategy": None, "selection_strategy": None}
+
+    outcome = rung_backends.freerouting_backend()(stress_board, params, 60.0, tmp_path / "a" / "router.log")
+
+    assert outcome["status"] == "ok", outcome
+    root = write_layer.load(stress_board)  # the reloaded board, raw tokens
+    segments = [c for c in root.children if c.name == "segment"]
+    vias = [c for c in root.children if c.name == "via"]
+    assert [(tuple(s.find("start").values), tuple(s.find("end").values)) for s in segments] == [
+        ((10.0, 10.0), (20.0, 10.0))]
+    assert [(tuple(v.find("at").values), v.find("size").values[0], v.find("drill").values[0]) for v in vias] == [
+        ((20.0, 10.0), 0.8, 0.4)]
+    facts = outcome["facts"]
+    assert facts["ses_import"]["skipped_items"] == 0 and facts["removed_copper"] == 0
+    assert facts["dsn_exporter"].startswith("pcbnew ")
+    assert facts["freerouting_self_report"]["self_reported_unrouted"] == 0
+    assert "freerouting_self_report" not in {k for k in outcome if k != "facts"}
+    assert {p.name for p in stress_board.parent.iterdir()} == {
+        "krt_stress_congestion.kicad_pcb", "krt_stress_congestion.kicad_pro", "krt_stress_congestion.kicad_prl"}
+
+
+@needs_kicad_python
+def test_freerouting_adapter_works_when_the_run_directory_is_not_a_temp_directory(
+        stress_board, tmp_path, monkeypatch):
+    """Real runs keep their logs under the local ``runs/`` folder (not a temp directory),
+    and KiCad's runner writes only inside one (review round 1, finding 9): the adapter does
+    KiCad's export and import in a temporary directory and keeps the DSN and SES beside the
+    log for the audit trail."""
+    import tempfile
+
+    system_temp = tmp_path / "system_temp"
+    system_temp.mkdir()
+    for name in ("TMP", "TEMP", "TMPDIR"):
+        monkeypatch.setenv(name, str(system_temp))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+
+    def fake_freerouting(dsn, ses, **kwargs):
+        Path(ses).write_text(
+            '(session x (base_design x) (placement (resolution um 10)) (was_is) (routes (resolution um 10) '
+            '(parser (host_cad "x") (host_version "1")) (library_out (padstack "Via[0-1]_800:400_um" '
+            '(shape (circle F.Cu 8000 0 0)) (shape (circle B.Cu 8000 0 0)) (attach off))) (network_out '
+            '(net SIG1 (wire (path F.Cu 2500 100000 -100000 200000 -100000))))))'
+        )
+        return {"self_reported_score": 0.0}
+
+    monkeypatch.setattr(rung_backends.routing_toolset, "run_freerouting", fake_freerouting)
+    monkeypatch.setattr(rung_backends, "_freerouting_ready", lambda: None)
+    run_dir = tmp_path / "runs" / "a"
+    run_dir.mkdir(parents=True)
+    params = {"max_passes": 10, "optimization_strategy": None, "selection_strategy": None}
+
+    outcome = rung_backends.freerouting_backend()(stress_board, params, 60.0, run_dir / "router.log")
+
+    assert outcome["status"] == "ok", outcome
+    assert [c.name for c in write_layer.load(stress_board).children].count("segment") == 1
+    assert {p.name for p in (run_dir / "router_scratch").iterdir()} >= {"board.dsn", "board.ses"}
+    # the KiCad work directory is gone (KiCad itself keeps an org.kicad.kicad folder in TEMP)
+    assert [p.name for p in system_temp.iterdir() if p.name.startswith("boardproof")] == []
+
+
 _ONE_TRACK_SESSION = (
     '(session x (base_design x) (placement (resolution um 10)) (was_is) (routes (resolution um 10) '
     '(parser (host_cad "x") (host_version "1")) (library_out (padstack "Via[0-1]_800:400_um" '
@@ -240,3 +370,6 @@ def test_freerouting_adapter_is_unavailable_without_kicads_python(stress_board, 
     assert (outcome["status"], outcome["cause"]) == ("failure", "router-failure")
     assert "KiCad" in outcome["facts"]["error"] and called == []
     assert _sha(stress_board) == before
+
+
+# --- one real scored run, end to end ----------------------------------------------------------

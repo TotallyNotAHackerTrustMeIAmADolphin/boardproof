@@ -105,6 +105,13 @@ def test_retry_never_repeats_a_final_failure(tmp_path: Path) -> None:
     assert "'the step' failed (exit 97) after 1 of 4 tries" in result.stderr
 
 
+def test_retry_stops_a_hanging_try(tmp_path: Path) -> None:
+    _fake(tmp_path, "bin/net", '[ "$n" -ge 2 ] || exec "$(command -v sleep)" 50')
+    result, log = _run(tmp_path, 'retry "the step" 1 net')
+    assert result.returncode == 0 and log == ["net ", "sleep 5", "net "]
+    assert "exit 124" in result.stderr
+
+
 def test_apt_retries_update_and_download_but_not_the_install(tmp_path: Path) -> None:
     _fake(tmp_path, "bin/sudo", 'exec "$@"')
     # The first download finds no package, as after an update that could not reach the PPA.

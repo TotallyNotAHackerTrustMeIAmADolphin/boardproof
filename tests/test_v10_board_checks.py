@@ -13,21 +13,25 @@ from pathlib import Path
 import pytest
 from kicad_tools.sexp import parse_string
 
-from boardproof import write_layer
+from boardproof import _self_check, write_layer
 from tests.test_write_layer import _copy_demo
-from boardproof import _self_check
 
 DEMO = "pic_programmer/pic_programmer.kicad_pcb"
+RECT = {"x": 73.66, "y": 40.64, "width": 160.02, "height": 99.06}  # the demo's Edge.Cuts, read from its raw tokens
 
 
 def _board(tmp_path: Path) -> Path:
     return _copy_demo(DEMO, tmp_path / "proj")
+
 
 def test_the_schematic_import_confirm_on_a_v10_board_is_the_kicad10_test() -> None:
     """``tests/test_schematic_import.py -k kicad10`` covers the import confirm (it failed with ``write_not_verified``
     before ``saved_tag_counts`` and the pad-name read); this only pins that the test exists."""
     text = Path(__file__).with_name("test_schematic_import.py").read_text(encoding="utf-8")
     assert "def test_kicad10_confirm_writes_a_board_kicad_loads_with_the_new_nets" in text
+
+
+# --------------------------------------------------------------------------- the self-check on a v10 board
 
 
 def _trees(tmp_path: Path):
@@ -59,9 +63,6 @@ def test_the_self_check_keeps_declarations_of_an_older_board(tmp_path: Path) -> 
     reloaded.children.remove(next(c for c in reloaded.children if write_layer.is_net_declaration(c)))
     diff = _self_check.reload_differences(source=memory, removed=[], written=[], memory=memory, reloaded=reloaded)
     assert diff["missing"], diff
-
-
-# --------------------------------------------------------------------------- the self-check on a v10 board
 
 
 @pytest.mark.parametrize("version,dropped", [(20260206, True), (20260207, True), (20241229, False)])

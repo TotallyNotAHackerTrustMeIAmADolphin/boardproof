@@ -7,9 +7,9 @@ A fake backend and a fake gate boundary stand in for the router and
 
 from __future__ import annotations
 
-import shutil
 import hashlib
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -18,11 +18,8 @@ from boardproof import rung_runner, write_layer
 
 BOARD_TEXT = "fake board, version 1\n"
 RULES_TEXT = "fake rules, version 1\n"
-
-
 # sha256 literals of the two fixture strings above, computed once with an external tool.
 BOARD_SHA = hashlib.sha256(BOARD_TEXT.encode()).hexdigest()
-
 RULES_SHA = hashlib.sha256(RULES_TEXT.encode()).hexdigest()
 
 PASS = {"verdict": "PASS", "unconnected": [], "violations": [], "warnings": [],
@@ -414,6 +411,9 @@ def test_re_running_an_unplanned_attempt_relabels_the_batch_assisted_and_is_inde
     assert result["batches"] == 1
 
 
+# --- review round: crash visibility, input tamper, gate validation, caps -------------
+
+
 class Boom(BaseException):
     """Stands in for a kill: not an Exception, so nothing in the runner may swallow it."""
 
@@ -448,9 +448,6 @@ def test_a_crashed_first_batch_stays_the_reported_result_over_a_later_lucky_one(
     result = rung_runner.rung_result(tmp_path / "runs", rung=2, backend_name="krt")
     assert result["reported"]["crashed"] is True
     assert result["batches"] == 2 and result["batches_with_pass"] == 1
-
-
-# --- review round: crash visibility, input tamper, gate validation, caps -------------
 
 
 def test_a_backend_or_gate_exception_fails_the_attempt_and_the_run_completes(
@@ -684,7 +681,9 @@ def test_a_rerun_with_a_failing_router_is_a_fail_not_a_pass(project, tmp_path):
 
 
 @pytest.mark.parametrize("new_file", [
-    "lib.pretty/part.txt",
+    "new.kicad_dru", "new.kicad_pro", "new.kicad_prl", "extra.kicad_sch", "s.kicad_sym",
+    "fp.kicad_mod", "UPPER.KICAD_DRU", "Mixed.Kicad_Pro", "fp-lib-table", "sym-lib-table",
+    "FP-LIB-TABLE", "lib.pretty/part.txt", "sub/lib.pretty/a.kicad_mod",
 ])
 def test_a_new_file_the_gate_would_read_in_an_attempt_copy_is_assisted_and_named(
         project, tmp_path, new_file):
@@ -698,6 +697,22 @@ def test_a_new_file_the_gate_would_read_in_an_attempt_copy_is_assisted_and_named
     assert report["assisted"] is True
     assert report["autonomous_pass"] is False
     assert any(Path(new_file).name in r for r in report["assisted_reasons"])
+
+
+@pytest.mark.parametrize("benign", [
+    "router.log", "route_report.json", "board.kicad_pcb.lck", "board-backups/old.txt",
+    "freerouting.dsn", "out/result.ses",
+])
+def test_router_output_files_in_an_attempt_copy_are_benign(project, tmp_path, benign):
+    def backend(board, params, timeout_s, log):
+        target = board.parent / benign
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"router output\n")
+        return {"status": "ok"}
+
+    report, _ = make_run(project, tmp_path, backend=backend)
+    assert report["assisted"] is False
+    assert report["autonomous_pass"] is True
 
 
 def test_a_backend_that_deletes_its_output_board_fails_that_attempt_not_the_batch(

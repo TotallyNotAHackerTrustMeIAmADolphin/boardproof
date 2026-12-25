@@ -183,6 +183,7 @@ def test_a_target_made_read_only_while_the_checks_ran_is_not_replaced(folder):
     assert set(got.values()) == {"file_read_only"}, got
     assert left == []
 
+
 _NEW_FILE = """
 import json, os, stat, sys
 from pathlib import Path
@@ -250,6 +251,9 @@ def test_project_create_overwrite_writes_none_of_the_three_files_if_one_is_read_
     assert (result["code"], result["ok"]) == ("file_read_only", False), result
     assert result["file"] == str(tmp_path / "p.kicad_pcb")
     assert state(tmp_path) == before
+
+
+# --- tools that write several files: every one is checked before the first write ----------------
 
 
 def touched(folder: Path) -> dict:
@@ -394,6 +398,9 @@ def test_a_schematic_tool_refuses_before_it_writes_its_temporary_file(two_sheets
     assert staged == []
 
 
+# --- copies the tool saves into stay writable although the source is read-only ------------------
+
+
 @pytest.fixture
 def read_only_board(tmp_path):
     src = tmp_path / "src"
@@ -459,6 +466,9 @@ def test_a_sheet_editing_tool_and_a_board_tool_answer_with_the_code(two_sheets, 
     assert touched(two_sheets.parent) == before
 
 
+# --- fix_annotation writes in two phases: every sheet of both is checked before the first write ---
+
+
 @pytest.fixture
 def two_phases(tmp_path):
     """A reused sheet (per-use phase writes sub) with a duplicated power symbol on the root (repair phase
@@ -512,9 +522,6 @@ def test_assembly_variants_refuses_a_read_only_board_before_the_sheets(two_sheet
     before = touched(two_sheets.parent)
     _refused(assembly_variants.confirm_assembly_variants(str(two_sheets), found["revision_token"]), board.name)
     assert touched(two_sheets.parent) == before
-
-
-# --- fix_annotation writes in two phases: every sheet of both is checked before the first write ---
 
 
 def test_the_rerun_working_copy_of_a_read_only_input_takes_writes(tmp_path):

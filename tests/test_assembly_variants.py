@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+import csv
 import json
+from pathlib import Path
 
 import pytest
 
@@ -35,6 +36,17 @@ SPEC = [
 ]
 
 
+def _bom(root: Path, tmp: Path, variant: str | None) -> dict[str, dict]:
+    out = tmp / f"bom-{variant}.csv"
+    args = ["sch", "export", "bom", "--fields", "Reference,Value,LCSC,${DNP}", "--labels", "Reference,Value,LCSC,DNP",
+            "--group-by", "", "--output", str(out), str(root)]
+    if variant:
+        args[3:3] = ["--variant", variant]
+    assert kicad_cli._run(args).returncode == 0
+    with out.open(encoding="utf-8-sig", newline="") as fh:
+        return {r["Reference"]: r for r in csv.DictReader(fh)}
+
+
 def _confirm(root, spec):
     found = av.propose_assembly_variants(str(root), spec)
     assert found["ok"] is True, found
@@ -61,11 +73,26 @@ def test_list_reports_variants_per_symbol_and_an_update_merges(root):
 @pytest.mark.parametrize(("spec", "code"), [
     ([{"name": "X", "symbols": [{"reference": "R99", "dnp": True}]}], "symbol_not_found"),
     ([{"name": "X", "symbols": [{"reference": "R1", "fields": {"NoSuch": "1"}}]}], "field_not_found"),
+    ([{"name": "< default >", "symbols": [{"reference": "R1", "dnp": True}]}], "invalid_spec"),
+    ([{"name": "A\nB", "symbols": [{"reference": "R1", "dnp": True}]}], "invalid_spec"),
+    ([{"name": " A", "symbols": [{"reference": "R1", "dnp": True}]}], "invalid_spec"),
+    ([{"name": "A", "symbols": [{"reference": "R1", "fields": {"Reference": "R7"}}]}], "invalid_spec"),
+    ([{"name": "A", "symbols": [{"reference": "R1"}]}], "invalid_spec"),
 ])
 def test_unknown_or_bad_input_is_refused_and_nothing_changes(root, spec, code):
     before = rename_fixture.snapshot(root)
     got = av.propose_assembly_variants(str(root), spec)
     assert (got["ok"], got["code"]) == (False, code), got
+    assert rename_fixture.snapshot(root) == before
+
+
+def test_drift_after_the_proposal_is_refused(root):
+    found = av.propose_assembly_variants(str(root), SPEC)
+    t = rename_fixture.tools()
+    assert t["set_properties"](str(root), [{"reference": "R2", "set": {"LCSC": "C9"}}])["status"] == "ok"
+    before = rename_fixture.snapshot(root)
+    got = av.confirm_assembly_variants(str(root), found["revision_token"])
+    assert got["ok"] is False and got["reason"].startswith("drift_detected")
     assert rename_fixture.snapshot(root) == before
 
 
@@ -99,11 +126,11 @@ def test_a_failed_project_save_restores_the_sheets(root, monkeypatch):
     assert rename_fixture.snapshot(root) == before
 
 
+# --- fail-open checklist (issue 418, coordinator follow-up) -------------------------------------
+
+
 def _paths_of(sym):
     return [q for inst in av._kids(sym, "instances") for pr in av._kids(inst, "project") for q in av._kids(pr, "path")]
-
-
-# --- fail-open checklist (issue 418, coordinator follow-up) -------------------------------------
 
 
 def test_the_staged_check_refuses_a_change_to_a_symbol_not_addressed(root, monkeypatch):
@@ -138,11 +165,10 @@ def test_the_project_file_compare_refuses_a_wrong_registry(root, monkeypatch):
     assert got["ok"] is False and got["code"] == "write_not_verified", got
     assert rename_fixture.snapshot(root) == before
 
-SExp = av.SExp
-
 
 # --- review round 1 (B1, F1-F3) -----------------------------------------------------------------
 
+SExp = av.SExp
 W = av.write_layer
 
 
@@ -152,6 +178,16 @@ def _edit_symbol(sheet: Path, ref: str, change) -> None:
     sym = next(s for s in av._kids(tree, "symbol") if av.sheet_editing._ref(s) == ref)
     change(sym)
     W.save(tree, sheet)
+
+
+def test_a_sub_sheet_edit_after_the_proposal_is_drift(root):
+    found = av.propose_assembly_variants(str(root), SPEC)
+    t = rename_fixture.tools()
+    assert t["set_properties"](str(root.parent / "sub.kicad_sch"), [{"reference": "R3", "set": {"MPN": "X"}}], root_sch=str(root))["status"] == "ok"
+    before = rename_fixture.snapshot(root)
+    got = av.confirm_assembly_variants(str(root), found["revision_token"])
+    assert got["ok"] is False and got["reason"].startswith("drift_detected"), got
+    assert rename_fixture.snapshot(root) == before
 
 
 def test_a_project_file_edit_after_the_proposal_is_drift(root):

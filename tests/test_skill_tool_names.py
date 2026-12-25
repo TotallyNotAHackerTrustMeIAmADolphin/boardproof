@@ -8,8 +8,13 @@ planned tools are written as "planned, issue N" without a backticked name.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
+
+from mcp.client.client import Client
+
+from boardproof.server import build_server
 
 SKILLS = Path(__file__).resolve().parents[1] / ".claude" / "skills"
 # Tool-shaped words that are neither tools nor schema parameters: result codes, result fields and
@@ -28,6 +33,35 @@ _NOT_TOOLS = {
     "check_incomplete": "status of refresh_parts_index",
 }
 _SNAKE = re.compile(r"`([a-z0-9]+)_([a-z0-9_]+)(?:\([^`]*\))?`")  # `name` or `name(...)`
+
+
+async def _registry() -> tuple[set[str], set[str]]:
+    """(tool names, parameter names) of every tool with all toolsets loaded. The parameter names
+    are the allow-list (pcb_path, place_simple, compare_values): read from the schemas, so it
+    cannot drift from the tools (build ticket 495)."""
+    async with Client(build_server(), mode="auto") as client:
+        listed = await client.call_tool("list_toolsets", {})
+        toolsets = listed.structured_content["result"] if listed.structured_content is not None \
+            else json.loads(listed.content[0].text)["result"]
+        for toolset in toolsets:
+            await client.call_tool("load_toolset", {"name": toolset["name"]})
+        tools = (await client.list_tools()).tools
+    names = {t.name for t in tools}
+    params: set[str] = set()
+    for tool in tools:
+        _property_names(tool.input_schema or {}, params)
+    return names, params - names
+
+
+def _property_names(schema: object, out: set[str]) -> None:
+    """Every property name at any depth (nested items such as pin_map count too)."""
+    if isinstance(schema, dict):
+        out.update(schema.get("properties", {}) if isinstance(schema.get("properties"), dict) else ())
+        for value in schema.values():
+            _property_names(value, out)
+    elif isinstance(schema, list):
+        for value in schema:
+            _property_names(value, out)
 
 
 def _unknown(text: str, registered: set[str], params: frozenset[str] | set[str] = frozenset(),

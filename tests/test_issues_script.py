@@ -17,7 +17,6 @@ from pathlib import Path
 
 import pytest
 
-
 ROOT = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location("issues_script", ROOT / "scripts" / "issues.py")
 issues = importlib.util.module_from_spec(_spec)
@@ -182,6 +181,24 @@ def test_create_sends_title_labels_body_and_blocked_by(fake_gh, tmp_path, capsys
     assert "/issues/1" in capsys.readouterr().out
 
 
+def test_every_request_is_a_rest_call_through_gh_api(fake_gh, tmp_path):
+    body = _write(tmp_path, "b.md", "x\n")
+    assert issues.main(["create", "--title", "t", "--body-file", str(body), "--label", "build"]) == 0
+    assert issues.main(["comment", "3", "--body-file", str(body)]) == 0
+    assert issues.main(["close", "3"]) == 0
+    assert issues.main(["list"]) == 0
+    assert issues.main(["show", "3"]) == 0
+    assert issues.main(["label-sync"]) == 0
+    assert fake_gh()
+    for c in fake_gh():
+        assert c["argv"][0] == "api" and c["path"].startswith("repos/example/repo")
+        assert "graphql" not in " ".join(c["argv"]).lower()
+        # a body never rides on the command line
+        assert "--field" not in c["argv"] and "-f" not in c["argv"] and "-F" not in c["argv"]
+        if c["payload"] is not None:
+            assert c["argv"][-2:] == ["--input", "-"] or c["argv"][-3:-1] == ["--input", "-"]
+
+
 def test_special_characters_and_long_bodies_arrive_intact(fake_gh, tmp_path):
     text = "q: \"quoted\" \\ back ' tick `code` \u00e4\u00f6 \U0001f600\n" + ("long line " * 5000) + "\n- [ ] x\n"
     body = _write(tmp_path, "b.md", text)
@@ -287,6 +304,13 @@ def test_label_sync_updates_every_label(fake_gh):
             "needs-owner"} <= {c["path"].rsplit("/", 1)[1] for c in patched}
     assert all(set(c["payload"]) == {"color", "description"} for c in patched)
     assert [c for c in fake_gh() if c["method"] == "POST"] == []
+
+
+def test_label_sync_creates_a_label_that_does_not_exist_yet(fake_gh, monkeypatch):
+    monkeypatch.setenv("FAKE_GH_LABELS_NEW", "1")
+    assert issues.main(["label-sync"]) == 0
+    created = [c["payload"]["name"] for c in fake_gh() if c["method"] == "POST"]
+    assert created == [name for name, _, _ in issues.LABELS]
 
 
 def test_label_sync_stops_on_a_real_failure(fake_gh, monkeypatch):

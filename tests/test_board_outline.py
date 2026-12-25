@@ -18,6 +18,7 @@ import pytest
 
 from boardproof import board_outline
 from boardproof import write_layer
+from tests import _kicad_faults as faults
 from tests._fixture_copy import copy_fixture
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -37,6 +38,14 @@ def _root(pcb: Path):
     from kicad_tools.sexp import parse_file
 
     return parse_file(str(pcb))
+
+
+def _edge(pcb: Path) -> list:
+    return [
+        n
+        for n in _root(pcb).children
+        if n.name.startswith("gr_") and n.find("layer") is not None and n.find("layer").values[0] == "Edge.Cuts"
+    ]
 
 
 def _xy(node, tag: str) -> tuple[float, float]:
@@ -77,6 +86,23 @@ def _apply(board: Path, tmp_path: Path, outline, holes=None, origin="page", drc=
 RECT = {"x": 100.0, "y": 70.0, "width": 100.0, "height": 70.0}
 
 
+def _closed_chain(edge_nodes) -> bool:
+    """Every endpoint is shared by exactly two Edge.Cuts items."""
+    from collections import Counter
+
+    ends: Counter = Counter()
+    for n in edge_nodes:
+        if n.name == "gr_line":
+            pts = [_xy(n, "start"), _xy(n, "end")]
+        elif n.name == "gr_arc":
+            pts = [_xy(n, "start"), _xy(n, "end")]
+        else:
+            return False
+        for p in pts:
+            ends[(round(p[0], 4), round(p[1], 4))] += 1
+    return bool(ends) and all(c == 2 for c in ends.values())
+
+
 # --- dry run --------------------------------------------------------------------
 
 
@@ -92,6 +118,34 @@ def test_dry_run_writes_nothing_and_source_untouched(board: Path, tmp_path: Path
 
 
 # --- outline --------------------------------------------------------------------
+
+
+def test_outline_replaces_edge_cuts_rectangle_and_source_stays(board: Path, tmp_path: Path) -> None:
+    before = _tree_hash(board.parent)
+    _, result = _apply(board, tmp_path, RECT)
+    assert result["status"] == "built", result
+    out_pcb = Path(result["output_pcb"])
+    edge = _edge(out_pcb)
+    assert len(edge) == 4 and all(n.name == "gr_line" for n in edge)
+    xs = {p[0] for n in edge for p in (_xy(n, "start"), _xy(n, "end"))}
+    ys = {p[1] for n in edge for p in (_xy(n, "start"), _xy(n, "end"))}
+    assert xs == {100.0, 200.0} and ys == {70.0, 140.0}
+    assert _closed_chain(edge)
+    assert _tree_hash(board.parent) == before  # source untouched
+    assert result["outline_drc"]["status"] == "clean"
+
+
+def test_rounded_corners_use_arcs_and_close(board: Path, tmp_path: Path) -> None:
+    _, result = _apply(board, tmp_path, {**RECT, "corner_radius": 3.0})
+    assert result["status"] == "built", result
+    edge = _edge(Path(result["output_pcb"]))
+    assert sorted(n.name for n in edge) == ["gr_arc"] * 4 + ["gr_line"] * 4
+    assert _closed_chain(edge)
+    for arc in (n for n in edge if n.name == "gr_arc"):
+        s, m, e = _xy(arc, "start"), _xy(arc, "mid"), _xy(arc, "end")
+        # start, mid and end all lie 3 mm from one corner centre: chord from start to end is 3*sqrt(2)
+        assert math.dist(s, e) == pytest.approx(3.0 * math.sqrt(2), abs=1e-3)
+        assert math.dist(s, m) == pytest.approx(math.dist(m, e), abs=1e-3)
 
 
 def test_closed_outline_has_no_outline_error_in_kicad_cli(board: Path, tmp_path: Path) -> None:
@@ -124,6 +178,37 @@ def test_unclosed_outline_is_detected_by_the_same_check(board: Path, tmp_path: P
     result = board_outline.confirm_board_outline(board, proposal["revision_token"], drc=bad_drc)
     assert result["status"] == "error"
     assert not (tmp_path / "out").exists()
+
+
+# --- mounting holes -------------------------------------------------------------
+
+
+def test_holes_are_placed_at_declared_absolute_positions_not_origin_shifted(board: Path, tmp_path: Path) -> None:
+    # The old outline starts at (123.5, 85): kicad_tools' add_footprint would add that offset.
+    holes = [
+        {"reference": "H1", "x": 105.0, "y": 75.0, "footprint": HOLE, "keepout_radius_mm": 3.0},
+        {"reference": "H2", "x": 195.0, "y": 135.0, "footprint": HOLE, "keepout_radius_mm": 3.0},
+    ]
+    _, result = _apply(board, tmp_path, RECT, holes)
+    assert result["status"] == "built", result
+    out_pcb = Path(result["output_pcb"])
+    assert _fp_at(out_pcb, "H1") == (105.0, 75.0)
+    assert _fp_at(out_pcb, "H2") == (195.0, 135.0)
+    assert [h["reference"] for h in result["holes"]] == ["H1", "H2"]
+    assert result["holes"][0]["at"] == [105.0, 75.0]
+
+    keepouts = [n for n in _root(out_pcb).children if n.name == "zone" and n.find("keepout") is not None]
+    assert len(keepouts) == 2
+    for zone in keepouts:
+        flags = {c.name: c.values[0] for c in zone.find("keepout").children}
+        assert flags["tracks"] == "not_allowed" and flags["vias"] == "not_allowed"
+        assert flags["copperpour"] == "not_allowed"
+        pts = [(float(p.values[0]), float(p.values[1])) for p in zone.find("polygon").find("pts").children if p.name == "xy"]
+        cx = sum(p[0] for p in pts) / len(pts)
+        cy = sum(p[1] for p in pts) / len(pts)
+        assert (round(cx, 3), round(cy, 3)) in {(105.0, 75.0), (195.0, 135.0)}
+        # every vertex at least the declared radius from the hole centre (never an undersized keepout)
+        assert min(math.dist((cx, cy), p) for p in pts) >= 3.0 - 1e-6
 
 
 def test_hole_outside_outline_is_refused_by_name(board: Path, tmp_path: Path) -> None:
@@ -171,14 +256,15 @@ def test_hole_well_inside_a_rounded_outline_is_proposed(board: Path, tmp_path: P
     assert proposal["status"] == "proposed", proposal
 
 
-# --- mounting holes -------------------------------------------------------------
-
-
 # The boundary grid: a 3 mm keepout is a 32-gon whose vertices lie 3 / cos(pi / 32) from the hole,
 # so the disc that must fit is 3.0145157 mm; DELTA puts a hole just inside or just outside it.
 # (Build ticket 72: this literal was 3.0145245, 8.8 nm too large; the tight grid needs it exact.)
 KEEPOUT_VERTEX_R = 3.0145157
 DELTA = 0.01
+# Build ticket 72: at 10 um a corner check with up to 9 um of slack (_EPS -> 0.009, or the margin
+# scaled by 0.998) still passed every grid hole. The 0.1 um grid kills any slack of 0.1 um or
+# more; test_corner_check_has_no_slack_beyond_eps below probes 10 nm directly.
+TIGHT_DELTA = 1e-4
 CORNERS = {"TL": (100.0, 70.0, -1, -1), "TR": (200.0, 70.0, 1, -1), "BR": (200.0, 140.0, 1, 1), "BL": (100.0, 140.0, -1, 1)}
 
 
@@ -225,8 +311,20 @@ def _boundary_holes(corner: float, inside: bool, delta: float = DELTA) -> list[d
     return [{**h, "footprint": HOLE, "keepout_radius_mm": 3.0} for h in holes]
 
 
-@pytest.mark.parametrize("delta", [DELTA])
-@pytest.mark.parametrize("corner", [8.0])
+@pytest.mark.parametrize("delta", [DELTA, TIGHT_DELTA])
+@pytest.mark.parametrize("corner", [0.0, 1.0, 3.0, 8.0])
+def test_holes_just_inside_every_corner_and_edge_are_proposed(
+    board: Path, tmp_path: Path, corner: float, delta: float
+) -> None:
+    holes = _boundary_holes(corner, inside=True, delta=delta)
+    proposal = board_outline.propose_board_outline(
+        board, {**RECT, "corner_radius": corner}, mounting_holes=holes, output_dir=tmp_path / "out"
+    )
+    assert proposal["status"] == "proposed", proposal
+
+
+@pytest.mark.parametrize("delta", [DELTA, TIGHT_DELTA])
+@pytest.mark.parametrize("corner", [0.0, 1.0, 3.0, 8.0])
 def test_holes_just_outside_every_corner_and_edge_are_each_refused(
     board: Path, tmp_path: Path, corner: float, delta: float
 ) -> None:
@@ -238,6 +336,82 @@ def test_holes_just_outside_every_corner_and_edge_are_each_refused(
     refused = proposal["refused_holes"]
     assert sorted(r["reference"] for r in refused) == ["HB", "HBL", "HBR", "HL", "HR", "HT", "HTL", "HTR"]
     assert all("not inside the new outline" in r["reason"] for r in refused), refused
+
+
+def _arc_samples(start, mid, end, n: int = 256) -> list[tuple[float, float]]:
+    """Points on the circle through start, mid and end, swept from start to end via mid."""
+    (ax, ay), (bx, by), (cx, cy) = start, mid, end
+    d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+    ux = ((ax**2 + ay**2) * (by - cy) + (bx**2 + by**2) * (cy - ay) + (cx**2 + cy**2) * (ay - by)) / d
+    uy = ((ax**2 + ay**2) * (cx - bx) + (bx**2 + by**2) * (ax - cx) + (cx**2 + cy**2) * (bx - ax)) / d
+    r = math.dist((ux, uy), start)
+    a0, am, a1 = (math.atan2(p[1] - uy, p[0] - ux) for p in (start, mid, end))
+    sweep = (a1 - a0) % (2 * math.pi)
+    if (am - a0) % (2 * math.pi) > sweep:  # mid is not on the counter-clockwise sweep
+        sweep -= 2 * math.pi
+    return [(ux + r * math.cos(a0 + sweep * i / n), uy + r * math.sin(a0 + sweep * i / n)) for i in range(n + 1)]
+
+
+def _raw_outline_hull(pcb: Path) -> list[tuple[float, float]]:
+    """The convex hull of the raw Edge.Cuts gr_line ends and densely sampled gr_arc points.
+    Chords lie inside a convex outline, so a point inside this hull is inside the outline."""
+    pts: list[tuple[float, float]] = []
+    for n in _edge(pcb):
+        if n.name == "gr_line":
+            pts += [_xy(n, "start"), _xy(n, "end")]
+        else:
+            assert n.name == "gr_arc", n.name
+            pts += _arc_samples(_xy(n, "start"), _xy(n, "mid"), _xy(n, "end"))
+    pts = sorted(set(pts))
+
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    lower: list = []
+    upper: list = []
+    for p in pts:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], p) <= 0:
+            lower.pop()
+        lower.append(p)
+    for p in reversed(pts):
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 0:
+            upper.pop()
+        upper.append(p)
+    return lower[:-1] + upper[:-1]  # counter-clockwise
+
+
+def _inset(hull, p) -> float:
+    """Signed distance of p inside the convex hull (negative: outside)."""
+    best = math.inf
+    for a, b in zip(hull, hull[1:] + hull[:1], strict=True):
+        length = math.dist(a, b)
+        best = min(best, ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / length)
+    return best
+
+
+@pytest.mark.parametrize("corner", [0.0, 1.0, 3.0, 8.0])
+def test_every_keepout_vertex_of_boundary_holes_lies_inside_the_written_outline(
+    board: Path, tmp_path: Path, corner: float
+) -> None:
+    """Independent oracle (hard rule 2): the raw keepout (polygon ...) vertices of the tightest
+    accepted holes, checked against the raw gr_line / gr_arc outline written to the revision."""
+    _, result = _apply(board, tmp_path, {**RECT, "corner_radius": corner}, _boundary_holes(corner, inside=True))
+    assert result["status"] == "built", result
+    out_pcb = Path(result["output_pcb"])
+    hull = _raw_outline_hull(out_pcb)
+    keepouts = {
+        str(z.find("name").values[0]): [
+            (float(p.values[0]), float(p.values[1])) for p in z.find("polygon").find("pts").children if p.name == "xy"
+        ]
+        for z in _root(out_pcb).children
+        if z.name == "zone" and z.find("keepout") is not None
+    }
+    assert sorted(keepouts) == [f"KEEPOUT_{r}" for r in ("HB", "HBL", "HBR", "HL", "HR", "HT", "HTL", "HTR")]
+    for name, vertices in keepouts.items():
+        assert len(vertices) == 32, name
+        clearance = min(_inset(hull, v) for v in vertices)
+        # inside the outline, and no more than about DELTA from it: the grid really probes the limit
+        assert -1e-6 <= clearance <= DELTA + 2e-3, (name, clearance)
 
 
 def test_duplicate_reference_and_unknown_footprint_are_refused(board: Path, tmp_path: Path) -> None:
@@ -257,6 +431,26 @@ def test_keepout_smaller_than_the_hole_is_refused(board: Path, tmp_path: Path) -
 
 
 # --- footprints outside the new outline ------------------------------------------
+
+
+def test_footprints_outside_new_outline_are_reported_not_moved(board: Path, tmp_path: Path) -> None:
+    small = {"x": 130.0, "y": 90.0, "width": 20.0, "height": 20.0}
+    before = {}
+    for fp in _root(board).children:
+        if fp.name == "footprint":
+            ref = next(p.values[1] for p in fp.children if p.name == "property" and p.values[0] == "Reference")
+            before[ref] = _xy(fp, "at")
+    proposal, result = _apply(board, tmp_path, small)
+    assert result["status"] == "built"
+    outside = {o["reference"] for o in result["outside_outline"]}
+    assert outside, "the 20x20 outline must leave footprints outside"
+    assert {o["reference"] for o in proposal["outside_outline"]} == outside
+    for ref, (x, y) in before.items():
+        inside = 130.0 <= x <= 150.0 and 90.0 <= y <= 110.0
+        if not inside:
+            assert ref in outside, ref  # origin outside is always reported
+    for ref in outside:
+        assert _fp_at(Path(result["output_pcb"]), ref) == before[ref]  # not moved
 
 
 @pytest.mark.parametrize(
@@ -318,7 +512,7 @@ def _past_top_left_arc(point: tuple[float, float], x0: float, y0: float, radius:
 
 
 # The small corner radii: 1 um to 2.9 mm, so a skip threshold anywhere in that range is caught.
-SMALL_CORNERS = [1.0]
+SMALL_CORNERS = [0.001, 0.5, 1.0, 2.9]
 
 
 @pytest.mark.parametrize(
@@ -381,6 +575,41 @@ def test_footprint_just_inside_a_small_corner_arc_is_not_reported(board: Path, t
 # --- origin handling --------------------------------------------------------------
 
 
+def _with_aux_origin(board: Path, x: float, y: float) -> None:
+    from kicad_tools.schema import PCB
+    from kicad_tools.sexp import SExp
+
+    pcb = PCB.load(board)
+    setup = pcb._sexp.find("setup")
+    old = setup.find("aux_axis_origin")
+    if old is not None:
+        setup.remove(old)
+    setup.append(SExp.list("aux_axis_origin", x, y))
+    write_layer.save_pcb(pcb, board)
+
+
+def test_board_relative_frame_adds_aux_axis_origin(board: Path, tmp_path: Path) -> None:
+    _with_aux_origin(board, 100.0, 50.0)
+    outline = {"x": 0.0, "y": 0.0, "width": 60.0, "height": 40.0}
+    holes = [{"reference": "H1", "x": 5.0, "y": 5.0, "footprint": HOLE, "keepout_radius_mm": 3.0}]
+    proposal, result = _apply(board, tmp_path, outline, holes, origin="aux_axis")
+    assert result["status"] == "built", result
+    out_pcb = Path(result["output_pcb"])
+    xs = {p[0] for n in _edge(out_pcb) for p in (_xy(n, "start"), _xy(n, "end"))}
+    ys = {p[1] for n in _edge(out_pcb) for p in (_xy(n, "start"), _xy(n, "end"))}
+    assert xs == {100.0, 160.0} and ys == {50.0, 90.0}  # file coordinates
+    assert _fp_at(out_pcb, "H1") == (105.0, 55.0)
+    assert result["origin"] == {"frame": "aux_axis", "offset": [100.0, 50.0]}
+
+
+def test_page_frame_ignores_aux_axis_origin(board: Path, tmp_path: Path) -> None:
+    _with_aux_origin(board, 100.0, 50.0)
+    holes = [{"reference": "H1", "x": 110.0, "y": 80.0, "footprint": HOLE, "keepout_radius_mm": 3.0}]
+    _, result = _apply(board, tmp_path, RECT, holes, origin="page")
+    assert _fp_at(Path(result["output_pcb"]), "H1") == (110.0, 80.0)
+    assert result["origin"]["frame"] == "page"
+
+
 def test_aux_frame_without_aux_origin_is_refused(board: Path, tmp_path: Path) -> None:
     p = board_outline.propose_board_outline(board, RECT, origin="aux_axis", output_dir=tmp_path / "o")
     assert p["status"] == "refused" and "aux_axis_origin" in p["reason"]
@@ -401,9 +630,51 @@ def test_invalid_outline_dimensions_refused(board: Path, tmp_path: Path) -> None
         assert p["status"] == "refused", bad
 
 
+def test_token_single_use_and_source_drift_rejected(board: Path, tmp_path: Path) -> None:
+    proposal = board_outline.propose_board_outline(board, RECT, output_dir=tmp_path / "out")
+    first = board_outline.confirm_board_outline(board, proposal["revision_token"], drc=_no_outline_drc)
+    assert first["status"] == "built"
+    again = board_outline.confirm_board_outline(board, proposal["revision_token"], drc=_no_outline_drc)
+    assert again["status"] == "error"
+
+    other = board_outline.propose_board_outline(board, RECT, output_dir=tmp_path / "out2")
+    faults.drift(board)  # drift (whitespace only)
+    drifted = board_outline.confirm_board_outline(board, other["revision_token"], drc=_no_outline_drc)
+    assert drifted["status"] == "error"
+    assert not (tmp_path / "out2").exists()
+
+
+def test_failure_leaves_nothing_behind_and_token_stays_usable(board: Path, tmp_path: Path, monkeypatch) -> None:
+    proposal = board_outline.propose_board_outline(board, RECT, output_dir=tmp_path / "out")
+    original = write_layer.save_pcb
+
+    def boom(pcb, path=None):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(write_layer, "save_pcb", boom)
+    failed = board_outline.confirm_board_outline(board, proposal["revision_token"], drc=_no_outline_drc)
+    assert failed["status"] == "incomplete"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["proj"]
+
+    monkeypatch.setattr(write_layer, "save_pcb", original)
+    ok = board_outline.confirm_board_outline(board, proposal["revision_token"], drc=_no_outline_drc)
+    assert ok["status"] == "built"
+
+
 def test_output_dir_inside_source_refused(board: Path) -> None:
     p = board_outline.propose_board_outline(board, RECT, output_dir=board.parent / "sub")
     assert p["status"] == "error"
+
+
+def test_other_content_preserved(board: Path, tmp_path: Path) -> None:
+    from collections import Counter
+
+    _, result = _apply(board, tmp_path, RECT)
+    count = lambda pcb: Counter(c.name for c in _root(pcb).children)  # noqa: E731
+    after, before = count(Path(result["output_pcb"])), count(board)
+    diff = {k: after[k] - before[k] for k in set(after) | set(before) if after[k] != before[k]}
+    assert diff == {}  # 4 lines replaced by 4 lines
+    assert after["footprint"] == before["footprint"]
 
 
 # --- review round: cutouts, pill, overlaps, parity, fail-closed, keepout DRC ---------------
@@ -439,6 +710,31 @@ def test_internal_cutout_is_refused_by_name_not_silently_deleted(board: Path, tm
     assert {c["uuid"] for c in p["cutouts"]} == {f"11111111-1111-4111-8111-11111111111{i}" for i in range(4)}
     assert "cutout" in p["reason"]
     assert not (tmp_path / "out").exists()
+
+
+def test_corner_radius_just_below_half_short_side_builds(board: Path, tmp_path: Path) -> None:
+    _, result = _apply(board, tmp_path, {**RECT, "corner_radius": 34.9})
+    assert result["status"] == "built", result
+    assert len(_edge(Path(result["output_pcb"]))) == 8
+
+
+def test_hole_over_footprints_is_refused_with_items_named_unless_allowed(board: Path, tmp_path: Path) -> None:
+    # (150, 105) on the golden board sits on existing parts (reviewer repro).
+    holes = [{"reference": "H1", "x": 150.0, "y": 105.0, "footprint": HOLE, "keepout_radius_mm": 3.0}]
+    p = board_outline.propose_board_outline(board, RECT, mounting_holes=holes, output_dir=tmp_path / "out")
+    assert p["status"] == "refused" and p["revision_token"] is None
+    assert p["overlaps"], p
+    assert all(o["hole"] == "H1" for o in p["overlaps"])
+    assert all(o["kind"] in {"footprint", "track", "via", "zone", "mounting_hole"} for o in p["overlaps"])
+    assert any(o["kind"] == "footprint" and o["item"] for o in p["overlaps"])
+    assert "H1" in p["reason"]
+
+    ok = board_outline.propose_board_outline(
+        board, RECT, mounting_holes=holes, output_dir=tmp_path / "out", allow_overlap=True
+    )
+    assert ok["status"] == "proposed" and ok["overlaps"] == p["overlaps"]
+    built = board_outline.confirm_board_outline(board, ok["revision_token"], drc=_no_outline_drc)
+    assert built["status"] == "built" and built["overlaps"] == p["overlaps"]
 
 
 def test_hole_overlap_with_track_and_via_is_found(board: Path, tmp_path: Path) -> None:
@@ -525,6 +821,17 @@ def test_non_finite_bool_and_string_numbers_are_refused(board: Path, tmp_path: P
     assert p["status"] == "refused"
 
 
+def test_proposal_is_a_snapshot_of_the_arguments(board: Path, tmp_path: Path) -> None:
+    outline = dict(RECT)
+    holes = [dict(h) for h in HOLE_OK]
+    proposal = board_outline.propose_board_outline(board, outline, mounting_holes=holes, output_dir=tmp_path / "out")
+    outline["width"] = 1.0  # caller mutates its objects after proposing
+    holes[0]["x"] = 5000.0
+    result = board_outline.confirm_board_outline(board, proposal["revision_token"], drc=_no_outline_drc)
+    assert result["status"] == "built"
+    assert _fp_at(Path(result["output_pcb"]), "H1") == (105.0, 75.0)
+
+
 def test_replan_mismatch_at_confirm_is_an_error_and_token_kept(board: Path, tmp_path: Path, monkeypatch) -> None:
     proposal = board_outline.propose_board_outline(board, RECT, output_dir=tmp_path / "out")
     real = board_outline._plan
@@ -570,6 +877,15 @@ def test_footprint_library_found_via_project_fp_lib_table_nickname(board: Path, 
     assert p["status"] == "proposed", p
 
 
+def test_earlier_outlined_revision_inside_source_is_not_copied(board: Path, tmp_path: Path) -> None:
+    stale = board.parent / "proj_outlined"
+    stale.mkdir()
+    (stale / "old.txt").write_text("x")
+    _, result = _apply(board, tmp_path, RECT)
+    assert result["status"] == "built"
+    assert not (Path(result["output_pcb"]).parent / "proj_outlined").exists()
+
+
 # --- delta review: pours, re-apply, outer-loop rule, perf cache, arcs, tables ---------------
 
 
@@ -588,6 +904,19 @@ def _add_gnd_pour(board: Path) -> None:
         )
     )
     write_layer.save_pcb(pcb, board)
+
+
+def test_copper_pour_under_a_hole_is_informational_not_a_refusal(board: Path, tmp_path: Path) -> None:
+    _add_gnd_pour(board)
+    holes = [{"reference": "H1", "x": 105.0, "y": 75.0, "footprint": HOLE, "keepout_radius_mm": 4.0}]
+    p = board_outline.propose_board_outline(board, RECT, mounting_holes=holes, output_dir=tmp_path / "out")
+    assert p["status"] == "proposed", p
+    assert p["overlaps"] == []
+    assert [z["name"] for z in p["zone_overlaps"]] == ["GNDPOUR"] and p["zone_overlaps"][0]["hole"] == "H1"
+    result = board_outline.confirm_board_outline(board, p["revision_token"], drc=_no_outline_drc)
+    assert result["status"] == "built"
+    assert result["zone_overlaps"] == p["zone_overlaps"]
+    assert "refill" in result["pour_note"] and "stale" in result["pour_note"]
 
 
 def test_pour_does_not_silence_a_hard_overlap(board: Path, tmp_path: Path) -> None:
@@ -614,6 +943,21 @@ def test_rule_area_zone_under_a_hole_is_a_hard_overlap(board: Path, tmp_path: Pa
     write_layer.save_pcb(pcb, board)
     p = board_outline.propose_board_outline(board, RECT, mounting_holes=HOLE_OK, output_dir=tmp_path / "out")
     assert p["status"] == "refused" and any(o["kind"] == "zone" for o in p["overlaps"])
+
+
+def test_reapplying_outline_only_to_an_output_revision_works(board: Path, tmp_path: Path) -> None:
+    _, first = _apply(board, tmp_path, RECT, HOLE_OK, name="rev1")
+    assert first["status"] == "built"
+    rev1 = Path(first["output_pcb"])
+    p = board_outline.propose_board_outline(
+        rev1, {**RECT, "width": 90.0}, output_dir=tmp_path / "rev2"
+    )
+    assert p["status"] == "proposed", p
+    second = board_outline.confirm_board_outline(rev1, p["revision_token"], drc=_no_outline_drc)
+    assert second["status"] == "built"
+    xs = {pt[0] for n in _edge(Path(second["output_pcb"])) for pt in (_xy(n, "start"), _xy(n, "end"))}
+    assert xs == {100.0, 190.0}
+    assert _fp_at(Path(second["output_pcb"]), "H1") == (105.0, 75.0)  # the hole stays
 
 
 def test_redeclaring_a_hole_from_a_previous_run_names_the_earlier_keepout(board: Path, tmp_path: Path) -> None:
@@ -645,11 +989,67 @@ def _add_loop(board: Path, pts, prefix: str) -> None:
     write_layer.save_pcb(pcb, board)
 
 
+def test_larger_decorative_loop_refusal_states_the_rule(board: Path, tmp_path: Path) -> None:
+    _add_loop(board, [(90, 60), (210, 60), (210, 150), (90, 150)], "aaaaaaaa")  # encloses the real outline
+    p = board_outline.propose_board_outline(board, RECT, output_dir=tmp_path / "out")
+    assert p["status"] == "refused"
+    assert "largest by bbox" in p["reason"] and "loops found: 2" in p["reason"]
+    assert p["outline_ambiguous"] is False
+    assert len(p["cutouts"]) == 4  # the real (inner) outline items, named
+
+
 def test_disjoint_second_loop_is_reported_as_ambiguous(board: Path, tmp_path: Path) -> None:
     _add_loop(board, [(300, 300), (310, 300), (310, 310), (300, 310)], "bbbbbbbb")
     p = board_outline.propose_board_outline(board, RECT, output_dir=tmp_path / "out")
     assert p["status"] == "refused" and p["outline_ambiguous"] is True
     assert "ambiguous" in p["reason"]
+
+
+def test_endpoints_straddling_a_rounding_boundary_still_form_one_loop(board: Path, tmp_path: Path) -> None:
+    from kicad_tools.schema import PCB
+
+    pcb = PCB.load(board)
+    lines = [n for n in pcb._sexp.children if n.name == "gr_line" and n.find("layer").values[0] == "Edge.Cuts"]
+    # the corner (173.5, 85) is shared by two lines: put the two endpoints either side of the
+    # 0.0005 rounding boundary of a 3-decimal key, 2e-5 mm apart
+    for node in lines:
+        if abs(float(node.find("end").values[0]) - 173.5) < 1e-9 and abs(float(node.find("end").values[1]) - 85.0) < 1e-9:
+            node.find("end").set_value(0, 173.50049)
+        if abs(float(node.find("start").values[0]) - 173.5) < 1e-9 and abs(float(node.find("start").values[1]) - 85.0) < 1e-9:
+            node.find("start").set_value(0, 173.50051)
+    write_layer.save_pcb(pcb, board)
+    p = board_outline.propose_board_outline(board, RECT, output_dir=tmp_path / "out")
+    assert p["status"] == "proposed", p
+
+
+def test_footprint_geometry_is_computed_once_per_footprint_and_reused_at_confirm(
+    board: Path, tmp_path: Path, monkeypatch
+) -> None:
+    calls = {"pads": 0, "court": 0}
+    real_pads, real_court = board_outline._pad_boxes, board_outline._courtyard_box
+
+    def pads(fp):
+        calls["pads"] += 1
+        return real_pads(fp)
+
+    def court(fp):
+        calls["court"] += 1
+        return real_court(fp)
+
+    monkeypatch.setattr(board_outline, "_pad_boxes", pads)
+    monkeypatch.setattr(board_outline, "_courtyard_box", court)
+    n_fp = sum(1 for n in _root(board).children if n.name == "footprint")
+    holes = [
+        {"reference": f"H{i}", "x": 105.0 + 10 * i, "y": 75.0, "footprint": HOLE, "keepout_radius_mm": 3.0}
+        for i in range(1, 6)
+    ]
+    p = board_outline.propose_board_outline(board, RECT, mounting_holes=holes, output_dir=tmp_path / "out")
+    assert p["status"] == "proposed", p
+    assert calls["pads"] == n_fp and calls["court"] <= n_fp
+    before = dict(calls)
+    r = board_outline.confirm_board_outline(board, p["revision_token"], drc=_no_outline_drc)
+    assert r["status"] == "built"
+    assert calls == before  # reused
 
 
 def test_large_sagitta_arc_track_overlap_is_found(board: Path, tmp_path: Path) -> None:
@@ -690,6 +1090,28 @@ def test_footprint_name_part_cannot_escape_the_library(board: Path) -> None:
     assert board_outline._footprint_file("MountingHole:../MountingHole.pretty/MountingHole_3.2mm_M3") is None
     assert board_outline._footprint_file("MountingHole:sub/MountingHole_3.2mm_M3") is None
     assert board_outline._footprint_file("..:MountingHole_3.2mm_M3") is None
+
+
+def test_hole_overlapping_only_a_courtyard_is_found(board: Path, tmp_path: Path) -> None:
+    from kicad_tools.schema import PCB
+    from kicad_tools.sexp import parse_string
+
+    pcb = PCB.load(board)
+    pcb._sexp.append(
+        parse_string(
+            '(footprint "Test:Big" (layer "F.Cu") (uuid "88888888-8888-4888-8888-888888888888") (at 110 130) '
+            '(property "Reference" "TP9" (at 0 0) (layer "F.SilkS")) '
+            '(fp_rect (start -5 -5) (end 5 5) (stroke (width 0.05) (type default)) (fill none) (layer "F.CrtYd")) '
+            '(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu")))'
+        )
+    )
+    write_layer.save_pcb(pcb, board)
+    # 4 mm from the only pad (clear of it), inside the courtyard rectangle
+    holes = [{"reference": "H1", "x": 114.0, "y": 130.0, "footprint": HOLE, "keepout_radius_mm": 1.7}]
+    p = board_outline.propose_board_outline(board, RECT, mounting_holes=holes, output_dir=tmp_path / "out")
+    assert p["status"] == "refused", p
+    hit = [o for o in p["overlaps"] if o["item"] == "TP9"]
+    assert hit and hit[0]["via"] == "courtyard"
 
 
 def test_hole_in_the_bulge_of_a_courtyard_arc_is_found(board: Path, tmp_path: Path) -> None:
@@ -753,6 +1175,10 @@ def _edge_nodes(root):
     return [n for n in root.children if n.name in ("gr_line", "gr_arc") and on_layer("Edge.Cuts")(n)]
 
 
+def _drop_first_edge_line(root):
+    root.remove(next(n for n in _edge_nodes(root) if n.name == "gr_line"))
+
+
 def _break_the_chain(root):
     shift_xy(next(n for n in _edge_nodes(root) if n.name == "gr_line"), "start", dy=0.5)
 
@@ -762,6 +1188,10 @@ def _translate_the_outline(root):
         for tag in ("start", "mid", "end"):
             if node.find(tag) is not None:
                 shift_xy(node, tag, dx=1.0)
+
+
+def _move_hole(root):
+    shift_xy(next(f for f in top_nodes(root, "footprint") if footprint_reference(f) == "H1"), "at", dx=0.5)
 
 
 def _strip_keepout_flag(root):
@@ -776,8 +1206,10 @@ def _drop_an_unrelated_footprint(root):
 @pytest.mark.parametrize(
     ("corrupt", "named"),
     [
+        pytest.param(_drop_first_edge_line, "Edge.Cuts after save+reload", id="O1-edge-item-dropped"),
         pytest.param(_break_the_chain, "Edge.Cuts after save+reload", id="O1-chain-broken"),
         pytest.param(_translate_the_outline, "outline extent after reload", id="O2-extent"),
+        pytest.param(_move_hole, "raw (at ...) of H1", id="O3-hole-position"),
         pytest.param(_strip_keepout_flag, "keepout zones missing", id="O4-keepout-count"),
         pytest.param(_drop_an_unrelated_footprint, "top-level node counts", id="O5-node-counts"),
     ],
@@ -819,12 +1251,18 @@ def _nudge_a_keepout_vertex(root):
     xy.set_value(0, float(xy.values[0]) + 0.002)
 
 
+def _flip_the_hole_to_the_back(root):
+    hole = next(f for f in top_nodes(root, "footprint") if footprint_reference(f) == "H1")
+    hole.find("layer").set_value(0, "B.Cu")
+
+
 @pytest.mark.parametrize(
     ("corrupt", "named"),
     [
         pytest.param(_bend_an_arc, "gr_arc", id="arc-mid"),
         pytest.param(_move_the_keepout, "KEEPOUT_H1", id="keepout-polygon"),
         pytest.param(_nudge_a_keepout_vertex, "KEEPOUT_H1", id="keepout-vertex-2um"),
+        pytest.param(_flip_the_hole_to_the_back, "H1", id="hole-layer"),
     ],
 )
 def test_reload_self_check_compares_the_written_nodes_not_only_their_summary(
@@ -847,6 +1285,9 @@ def test_reload_self_check_compares_the_written_nodes_not_only_their_summary(
     assert sorted(p.name for p in tmp_path.iterdir()) == ["proj"]
     saves.disarm()
     assert board_outline.confirm_board_outline(board, token, drc=_no_outline_drc)["status"] == "built"
+
+
+# --- review round (ticket 31): the whole file, exact text, numbers as written -------------------
 
 
 def _move_c1(root):
@@ -938,7 +1379,20 @@ def test_a_correct_write_far_from_the_origin_passes_the_self_check(board: Path, 
     assert _fp_at(Path(result["output_pcb"]), "H1") == (x + 10.0, 80.0)
 
 
-# --- review round (ticket 31): the whole file, exact text, numbers as written -------------------
+def test_declared_values_are_written_with_full_precision(board: Path, tmp_path: Path) -> None:
+    """The write layer writes 103.0125 and 110.01234 as declared (kicad_tools' own writer rounded
+    them to 103.013 and 110.012 before build ticket 42), and the self-check compares them so."""
+    hole = [{**HOLE_OK[0], "x": 110.01234, "y": 80.0}]
+    proposal = board_outline.propose_board_outline(
+        board, {**RECT, "x": 103.0125}, mounting_holes=hole, output_dir=tmp_path / "out"
+    )
+    assert proposal["status"] == "proposed", proposal
+    result = board_outline.confirm_board_outline(board, proposal["revision_token"], drc=_no_outline_drc)
+    assert result["status"] == "built", result
+    out = Path(result["output_pcb"])
+    assert _fp_at(out, "H1") == (110.01234, 80.0)
+    assert min(p[0] for n in _edge(out) for p in (_xy(n, "start"), _xy(n, "end"))) == 103.0125
+
 
 # --- review round 2 (ticket 31): the tolerated net table must still reload as saved ---------------
 

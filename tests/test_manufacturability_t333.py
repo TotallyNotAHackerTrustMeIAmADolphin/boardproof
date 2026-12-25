@@ -51,3 +51,9 @@ def test_a_layer_name_kicad_does_not_know_lowers_the_value(layer: str) -> None:
 def test_end_to_end_a_never_paired_layer_lowers_nothing(tmp_path: Path, layer: str) -> None:
     f = _silk_pair(tmp_path, layer)
     assert (f["verdict"], f["board_value_mm"]) == ("ok", pytest.approx(0.5))
+
+
+@pytest.mark.parametrize("layer", ["F.Paste", "F.Adhes", "Edge.Cuts"])
+def test_end_to_end_a_layer_a_pad_may_carry_lowers_the_value(tmp_path: Path, layer: str) -> None:
+    f = _silk_pair(tmp_path, layer)
+    assert (f["verdict"], f["board_value_mm"]) == ("below_fab_floor", pytest.approx(0.01))

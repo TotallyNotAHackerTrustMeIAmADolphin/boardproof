@@ -14,9 +14,10 @@ from pathlib import Path
 
 import pytest
 
-from boardproof import kicad_cli, pin_wiring, sheet_editing, write_layer
+from boardproof import kicad_cli, pin_wiring, sheet_authoring, sheet_editing, write_layer
 from boardproof.toolsets import project as project_toolset
 from tests.test_sheet_editing import _bytes, _nets, _nodes, _tools
+from tests._refusal_table import RefusalTable
 
 
 @pytest.fixture(autouse=True)
@@ -60,6 +61,71 @@ def _wire_ends(sch: Path) -> list[list[tuple[float, float]]]:
     return [sheet_editing._wire_ends(w) for w in _nodes(sch, "wire")]
 
 
+# --------------------------------------------------------------------------- the main path
+
+
+def test_the_result_names_the_shape_and_leaves_each_pin_along_its_own_direction(tmp_path, tools):
+    sch = _project(tmp_path, tools, [_r("R1", 50.8, 50.8), _r("R2", 76.2, 50.8), _r("R3", 50.8, 76.2), _r("R4", 76.2, 88.9)])
+    result = tools["connect_pins"](str(sch), [
+        {"from": "R1.1", "to": "R2.1"},                 # both pins face up: a U
+        {"from": "R3.2", "to": "R4.1"},                 # down then up into a pin that faces up: a Z
+    ])
+    assert result["ok"] is True, result
+    u, z = result["connections"]
+    assert u["shape"] == "U" and u["path"][0] == [50.8, 46.99] and u["path"][1][0] == 50.8 and u["path"][1][1] < 46.99, u
+    assert z["shape"] == "Z" and z["path"][1][0] == 50.8 and z["path"][-2][0] == 76.2, z
+    _groups(sch, [["R1.1", "R2.1"], ["R3.2", "R4.1"], ["R1.2"], ["R2.2"], ["R3.1"], ["R4.2"]])
+
+
+def test_a_straight_l_and_the_string_and_object_forms_of_an_endpoint(tmp_path, tools):
+    sch = _project(tmp_path, tools, [_r("R1", 50.8, 50.8), _r("R2", 50.8, 76.2), _r("R3", 101.6, 50.8, 90), _r("R4", 127, 40.64)])
+    uuid = next(sheet_editing._uuid(s) for s in _nodes(sch, "symbol") if s.find_children("lib_id") and sheet_editing._ref(s) == "R2")
+    result = tools["connect_pins"](str(sch), [
+        {"from": "R1.2", "to": {"uuid": uuid, "pin": "1"}},
+        {"from": {"ref": "R3", "pin": 2}, "to": {"reference": "R4", "pin": "2"}},
+    ])
+    assert result["ok"] is True, result
+    assert [c["shape"] for c in result["connections"]] == ["straight", "L"]
+    _groups(sch, [["R1.2", "R2.1"], ["R3.2", "R4.2"], ["R1.1"], ["R2.2"], ["R3.1"], ["R4.1"]])
+
+
+# --------------------------------------------------------------------------- the grid
+
+
+def test_pins_off_the_grid_keep_their_exact_points_and_the_result_says_so(tmp_path, tools):
+    """R9 at (60, 120) has pins at (60, 116.19) and (60, 123.81), neither a multiple of 1.27 mm."""
+    sch = _project(tmp_path, tools, [_r("R9", 60.0, 120.0), _r("R10", 88.9, 120.65)])
+    result = tools["connect_pins"](str(sch), [{"from": "R9.1", "to": "R10.1"}])
+    assert result["ok"] is True, result
+    rec = result["connections"][0]
+    assert rec["off_grid_endpoints"] == [{"pin": "R9.1", "at": [60.0, 116.19]}], rec
+    ends = [e for ws in _wire_ends(sch) for e in ws]
+    assert (60.0, 116.19) in ends and (88.9, 116.84) in ends, ends         # hand arithmetic: 120 - 3.81, 120.65 - 3.81
+    assert rec["shape"] == "U" and rec["snapped"], rec                      # the back-run line is the tool's own: on the grid
+    line = rec["path"][1][1]
+    assert abs(line / 1.27 - round(line / 1.27)) < 1e-6 and rec["snapped"][0]["asked"] != rec["snapped"][0]["now"]
+    _groups(sch, [["R9.1", "R10.1"], ["R9.2"], ["R10.2"]])
+
+
+def test_snap_false_rounds_nothing_the_tool_chooses(tmp_path, tools):
+    sch = _project(tmp_path, tools, [_r("R1", 50.8, 50.8), _r("R2", 80.0, 63.5)])
+    result = tools["connect_pins"](str(sch), [{"from": "R1.2", "to": "R2.1"}], snap=False)
+    assert result["ok"] is True and result["grid"] is None, result
+    assert result["connections"][0]["snapped"] == []
+    _groups(sch, [["R1.2", "R2.1"], ["R1.1"], ["R2.2"]])
+
+
+def test_via_waypoints_are_snapped_but_a_coordinate_equal_to_a_pin_stays_exact(tmp_path, tools):
+    sch = _project(tmp_path, tools, [_r("R9", 60.0, 120.0), _r("R10", 88.9, 120.65)])
+    # (60, 112.5) shares the pin's x, so x stays 60; y 112.5 is the tool's: snapped to the grid.
+    result = tools["connect_pins"](str(sch), [{"from": "R9.1", "to": "R10.1", "via": [[60, 112.5], [88.9, 112.5]]}])
+    assert result["ok"] is True, result
+    rec = result["connections"][0]
+    assert rec["shape"] == "via" and rec["path"][1][0] == 60.0 and rec["path"][1][1] == 113.03, rec
+    assert {(s["axis"], s["asked"], s["now"]) for s in rec["snapped"]} == {("y", 112.5, 113.03)}
+    _groups(sch, [["R9.1", "R10.1"], ["R9.2"], ["R10.2"]])
+
+
 # --------------------------------------------------------------------------- refusals
 
 
@@ -74,6 +140,14 @@ def _two_named_nets(tmp_path, tools):
         {"kind": "label", "x": 76.2, "y": 59.69, "text": "NETB", "snap": False, "stub": False}])["status"] == "ok"
     assert {"/NETA", "/NETB"} <= set(_nets(sch))
     return sch
+
+
+def test_the_flag_allows_the_join_and_the_result_lists_it(tmp_path, tools):
+    sch = _two_named_nets(tmp_path, tools)
+    result = tools["connect_pins"](str(sch), [{"from": "R1.2", "to": "R2.2"}], allow_connectivity_change=True)
+    assert result["ok"] is True and result["written"] is True and result["connectivity"]["changed"] is True, result
+    where = {n: name for name, nodes in _nets(sch).items() for n in nodes}
+    assert where[("R1", "2")] == where[("R2", "2")]
 
 
 def test_mutation_without_the_connectivity_guard_the_join_is_written(tmp_path, tools, monkeypatch):
@@ -94,6 +168,30 @@ def test_a_pin_in_the_way_is_named_and_the_call_is_refused(tmp_path, tools):
     assert "R3.1" in result["reason"] or "R3.2" in result["reason"]
     assert {b["what"] for b in result["blockers"]} >= {"pin R3.1", "pin R3.2"}
     assert _bytes(sch) == before
+
+
+def test_mutation_without_the_route_check_the_wire_is_drawn_over_the_pin(tmp_path, tools, monkeypatch):
+    """The route check is what refuses the pass-through. Measured with kicad-cli: a wire that runs over a pin or a
+    label without ending there joins nothing, so the netlist cannot catch it; the sheet would show a wire over a pin
+    that a later junction would join to the net."""
+    sch = _project(tmp_path, tools, [_r("R1", 50.8, 50.8), _r("R2", 50.8, 87.63), _r("R3", 50.8, 69.85)])
+    assert tools["add_labels"](str(sch), [{"kind": "label", "x": 50.8, "y": 66.04, "text": "MID", "snap": False, "stub": False}])["status"] == "ok"
+    monkeypatch.setattr(pin_wiring.World, "blockers", lambda self, *a, **k: [])
+    result = tools["connect_pins"](str(sch), [{"from": "R1.2", "to": "R2.1"}])
+    assert result["ok"] is True and result["written"] is True, result
+    assert any(abs(ws[0][0] - 50.8) < 1e-6 and ws[0][1] < 66.04 < ws[-1][1] for ws in _wire_ends(sch)), _wire_ends(sch)
+    assert _nets(sch)["/MID"] == frozenset({("R3", "1")})
+
+
+def test_a_wire_in_the_way_is_refused_but_a_crossing_is_not(tmp_path, tools):
+    sch = _project(tmp_path, tools, [_r("R1", 50.8, 50.8), _r("R2", 76.2, 76.2)])
+    assert tools["add_wires"](str(sch), [
+        {"p1": [40.64, 60.96], "p2": [88.9, 60.96], "route": "direct", "snap": False},      # a free horizontal wire
+    ])["status"] == "ok"
+    ok = tools["connect_pins"](str(sch), [{"from": "R1.2", "to": "R2.1", "via": [[50.8, 72.39], [76.2, 72.39]]}], dry_run=True)
+    assert ok["ok"] is True and ok["would_connect"][0]["crosses_wires"], ok         # crosses the free wire at (50.8, 60.96)
+    touch = tools["connect_pins"](str(sch), [{"from": "R1.2", "to": "R2.1", "via": [[50.8, 60.96], [76.2, 60.96]]}])
+    assert touch["ok"] is False and touch["code"] == "no_clear_route" and "wire" in touch["reason"], touch
 
 
 def test_pins_facing_the_wrong_way_for_a_short_path_give_no_route_and_via_is_the_way_out(tmp_path, tools):
@@ -137,6 +235,37 @@ def test_pin_resolution_refusals(tmp_path, tools):
 
 
 # --------------------------------------------------------------------------- the rest of the contract
+
+
+def test_dry_run_plans_and_checks_but_writes_nothing(tmp_path, tools):
+    sch = _two_named_nets(tmp_path, tools)
+    before = _bytes(sch)
+    plan = tools["connect_pins"](str(sch), [{"from": "R3.1", "to": "R1.1"}], dry_run=True)
+    assert plan["ok"] is True and plan["written"] is False and plan["would_connect"][0]["wires"], plan
+    assert _bytes(sch) == before
+    refused = tools["connect_pins"](str(sch), [{"from": "R1.2", "to": "R2.2"}], dry_run=True)
+    assert refused["code"] == "connectivity_changed" and _bytes(sch) == before
+
+
+def test_net_label_names_the_net(tmp_path, tools):
+    sch = _project(tmp_path, tools, [_r("R1", 50.8, 50.8), _r("R2", 76.2, 50.8)])
+    result = tools["connect_pins"](str(sch), [{"from": "R1.1", "to": "R2.1", "net_label": "SIG"}])
+    assert result["ok"] is True and result["connections"][0]["net_label"]["text"] == "SIG", result
+    assert _nets(sch)["/SIG"] == frozenset({("R1", "1"), ("R2", "1")})
+    # a label that names an existing net would merge it with the new wire
+    clash = tools["connect_pins"](str(sch), [{"from": "R1.2", "to": "R2.2", "net_label": "SIG"}])
+    assert clash["code"] == "connectivity_changed" and any(c["type"] == "merged" for c in clash["connectivity"]["changes"]["items"]), clash
+
+
+def test_a_net_label_with_a_line_break_or_separator_is_refused(tmp_path, tools):
+    """One project for the whole table: no case writes anything (issue 618)."""
+    # measured: kicad-cli keeps U+2028, U+2029, U+0085 and DEL verbatim in the net name, an invisible distinct net
+    sch = _project(tmp_path, tools, [_r("R1", 50.8, 50.8), _r("R2", 76.2, 50.8)])
+    with RefusalTable(sch.parent) as table:
+        for brk in [*sorted(sheet_authoring.LABEL_BREAKS), *["\u200b", "\ufeff", "\u200e", "\u200f", "\u2060", "\x00", "\x01", "\x08", "\x0e", "\x1b"]]:  # Cf: kicad-cli keeps them verbatim
+            with table.case(brk):
+                result = tools["connect_pins"](str(sch), [{"from": "R1.1", "to": "R2.1", "net_label": f"A{brk}B"}])
+                assert result["ok"] is False and result["code"] == "invalid_spec", (brk, result)
 
 
 def test_junction_candidates_name_a_point_where_three_things_meet(tmp_path, tools):
@@ -212,6 +341,113 @@ def test_connect_pins_is_registered_as_a_writing_tool():
     assert "file_open_in_kicad" in tool.description and "pin_ambiguous" in tool.description
 
 
+# --------------------------------------------------------------------------- pins win over the grid in add_wires / add_labels
+
+
+def test_add_wires_with_the_default_snap_lands_on_an_off_grid_pin(tmp_path, tools):
+    """Before issue 86 the default snap moved a wire end that sat exactly on an off-grid pin off the pin."""
+    sch = _project(tmp_path, tools, [_r("R9", 60.0, 120.0), _r("R10", 88.9, 120.65)])
+    result = tools["add_wires"](str(sch), [{"p1": [60.0, 116.19], "p2": [88.9, 116.84]}])
+    assert result["status"] == "ok", result
+    ends = [e for ws in _wire_ends(sch) for e in ws]
+    assert (60.0, 116.19) in ends and (88.9, 116.84) in ends, ends
+    assert result["landed_on_pin"] == [] and result["snapped"] == []
+    _groups(sch, [["R9.1", "R10.1"], ["R9.2"], ["R10.2"]])
+
+
+def test_add_wires_snaps_a_free_point_and_a_point_near_a_pin_lands_on_the_pin(tmp_path, tools):
+    sch = _project(tmp_path, tools, [_r("R9", 60.0, 120.0), _r("R10", 88.9, 120.65)])
+    result = tools["add_wires"](str(sch), [{"p1": [60.004, 116.186], "p2": [88.3, 116.9], "route": "direct"},
+                                          {"p1": [60.0, 123.81], "p2": [60.0, 130.0], "route": "direct"}])
+    assert result["status"] == "ok", result
+    assert result["landed_on_pin"][0] == {"spec": 0, "point": "p1", "asked": [60.004, 116.186], "now": [60.0, 116.19]}, result
+    snapped = {(s["spec"], s["point"]): s for s in result["snapped"]}
+    assert snapped[(0, "p2")]["now"] == [88.9, 116.84] or snapped[(0, "p2")]["now"][0] == 88.9, snapped
+    assert (60.0, 129.54) in [e for ws in _wire_ends(sch) for e in ws]           # the vertical request stays vertical (issue 102); 130 rounds to 129.54 (102 * 1.27)
+    assert result["grid"] == 1.27
+
+
+def test_add_wires_snap_false_is_unchanged(tmp_path, tools):
+    sch = _project(tmp_path, tools, [_r("R9", 60.0, 120.0)])
+    result = tools["add_wires"](str(sch), [{"p1": [60.0, 116.19], "p2": [70.13, 116.19], "snap": False}])
+    assert result["status"] == "ok" and result["snapped"] == [] and result["landed_on_pin"] == []
+    assert (70.13, 116.19) in [e for ws in _wire_ends(sch) for e in ws]
+
+
+def test_add_labels_with_the_default_snap_lands_on_an_off_grid_pin(tmp_path, tools):
+    sch = _project(tmp_path, tools, [_r("R9", 60.0, 120.0)])
+    result = tools["add_labels"](str(sch), [{"kind": "label", "x": 60.0, "y": 116.19, "text": "PINNET", "stub": False},
+                                           {"kind": "label", "x": 20.0, "y": 20.0, "text": "FREE"}])
+    assert result["status"] == "ok", result
+    assert result["snapped"] == [{"spec": 1, "asked": [20.0, 20.0], "now": [20.32, 20.32]}], result
+    at = {n.get_string(0): sheet_editing._at(n)[:2] for n in _nodes(sch, "label")}
+    assert at["PINNET"] == (60.0, 116.19) and at["FREE"] == (20.32, 20.32)
+    assert _nets(sch)["/PINNET"] == frozenset({("R9", "1")})
+
+
+# --------------------------------------------------------------------------- add_symbols read-back
+
+
+def test_add_symbols_snap_true_rounds_the_origin_and_says_so(tmp_path, tools):
+    made = project_toolset._project_create(str(tmp_path / "rb2"), "rb2")
+    sch = Path(made["schematic_path"])
+    result = tools["add_symbols"](str(sch), [{**_r("R1", 60.0, 120.0), "snap": True}, _r("R2", 60.0, 140.0)])
+    assert result["status"] == "ok", result
+    first, second = result["symbols"]
+    assert first["at"] == [59.69, 119.38] and first["asked"] == [60.0, 120.0] and first["snapped"] is True, first
+    assert second["at"] == [60.0, 140.0] and second["snapped"] is False and second["off_grid_pins"], second
+
+
+# --------------------------------------------------------------------------- review round: asked per spec, snap false, connectors, wire guards
+
+
+def test_add_symbols_asked_and_snapped_belong_to_their_own_spec_when_a_reference_repeats(tmp_path, tools):
+    made = project_toolset._project_create(str(tmp_path / "rb3"), "rb3")
+    sch = Path(made["schematic_path"])
+    lm = "Amplifier_Operational:LM324"
+    result = tools["add_symbols"](str(sch), [
+        {"lib_id": lm, "x": 101.6, "y": 76.2, "ref": "U1", "value": "LM324", "unit": 1},
+        {"lib_id": lm, "x": 101.6, "y": 114.3, "ref": "U1", "value": "LM324", "unit": 2, "snap": True},
+        {"lib_id": lm, "x": 60.0, "y": 140.0, "ref": "U1", "value": "LM324", "unit": 3, "snap": True},
+    ])
+    assert result["status"] == "ok", result
+    one, two, three = result["symbols"]
+    assert (one["unit"], one["asked"], one["at"], one["snapped"]) == (1, [101.6, 76.2], [101.6, 76.2], False), one
+    assert (two["unit"], two["asked"], two["snapped"]) == (2, [101.6, 114.3], False), two      # already on the grid
+    assert (three["unit"], three["asked"], three["snapped"]) == (3, [60.0, 140.0], True), three
+    assert three["at"] == [59.69, 139.7], three
+    assert [s["ref"] for s in result["snapped"]] == ["U1"] and result["snapped"][0]["spec"] == 2, result["snapped"]
+
+
+def test_snap_false_moves_nothing_even_next_to_a_pin(tmp_path, tools):
+    sch = _project(tmp_path, tools, [_r("R9", 60.0, 120.0), _r("R10", 88.9, 120.65)])
+    result = tools["add_wires"](str(sch), [{"p1": [60.008, 116.182], "p2": [70.0, 116.186], "route": "direct", "snap": False}])
+    assert result["status"] == "ok" and result["snapped"] == [] and result["landed_on_pin"] == [], result
+    # the file keeps 0.01 mm: (60.01, 116.18) is the asked point, 0.01 mm from the pin (60, 116.19), not the pin
+    assert (60.01, 116.18) in [e for ws in _wire_ends(sch) for e in ws]
+    labelled = tools["add_labels"](str(sch), [{"kind": "label", "x": 60.008, "y": 123.802, "text": "T", "snap": False}])
+    assert labelled["snapped"] == [] and labelled["landed_on_pin"] == [], labelled
+    assert [(round(n.find_children("at")[0].get_float(0), 3), round(n.find_children("at")[0].get_float(1), 3))
+            for n in _nodes(sch, "label")] == [(60.01, 123.8)]
+
+
+def test_a_free_point_far_from_every_connector_is_still_snapped_by_default(tmp_path, tools):
+    sch = _project(tmp_path, tools, [_r("R9", 60.0, 120.0)])
+    result = tools["add_wires"](str(sch), [{"p1": [150.0, 40.0], "p2": [160.0, 40.0], "route": "direct"}])
+    assert result["status"] == "ok" and len(result["snapped"]) == 2 and result["landed_on_pin"] == [], result
+    assert (149.86, 39.37) in [e for ws in _wire_ends(sch) for e in ws]
+
+
+def test_connect_pins_refuses_while_kicad_holds_a_lock_file(tmp_path, tools):
+    sch = _project(tmp_path, tools, [_r("R1", 50.8, 50.8), _r("R2", 76.2, 50.8)])
+    lock = sch.with_name(f"~{sch.name}.lck")
+    lock.write_bytes(b'{"hostname":"other","username":"x"}')
+    before = _bytes(sch)
+    result = tools["connect_pins"](str(sch), [{"from": "R1.1", "to": "R2.1"}])
+    assert result["ok"] is False and result["code"] == "file_open_in_kicad", result
+    assert _bytes(sch) == {**before}
+
+
 def test_the_description_names_the_side_by_side_case_where_via_is_the_way(tmp_path, tools):
     from mcp.server.mcpserver import MCPServer
 
@@ -221,9 +457,6 @@ def test_the_description_names_the_side_by_side_case_where_via_is_the_way(tmp_pa
     schematic_toolset.build(mcp)
     tool = next(t for t in mcp._tool_manager.list_tools() if t.name == "connect_pins")  # type: ignore[attr-defined]
     assert "side by side" in tool.description and "no_route" in tool.description and "via" in tool.description
-
-
-# --------------------------------------------------------------------------- review round: asked per spec, snap false, connectors, wire guards
 
 
 def test_blockers_report_a_wire_lying_along_a_segment_with_both_ends_beyond_it():
@@ -242,6 +475,37 @@ def test_blockers_report_a_wire_lying_along_a_segment_with_both_ends_beyond_it()
 def test_land_takes_the_nearest_connector_not_the_first():
     got, how = pin_wiring.land((10.0, 10.0), [(10.009, 10.0), (10.002, 10.0)], 1.27, True)
     assert (got, how) == ((10.002, 10.0), "pin")
+
+
+def test_add_wires_keeps_a_vertical_request_vertical_when_one_end_lands_and_the_other_snaps(tmp_path, tools):
+    sch = _project(tmp_path, tools, [_r("R9", 60.0, 120.0)])
+    assert tools["add_labels"](str(sch), [{"kind": "label", "x": 100.5, "y": 50.2, "text": "LBL", "snap": False}])["status"] == "ok"
+    result = tools["add_wires"](str(sch), [{"p1": [100.5, 50.2], "p2": [100.5, 80.0], "route": "direct"}])
+    assert result["status"] == "ok", result
+    (a, b), = _wire_ends(sch)
+    assert a[0] == b[0] == 100.5, (a, b)
+    assert "warnings" not in result
+
+
+def test_add_wires_warns_when_two_landings_make_an_axis_aligned_request_diagonal(tmp_path, tools):
+    sch = _project(tmp_path, tools, [_r("R9", 60.0, 120.0)])
+    assert tools["add_labels"](str(sch), [{"kind": "label", "x": 100.5, "y": 50.2, "text": "A", "snap": False},
+                                          {"kind": "label", "x": 100.51, "y": 80.0, "text": "B", "snap": False}])["status"] == "ok"
+    result = tools["add_wires"](str(sch), [{"p1": [100.504, 50.2], "p2": [100.504, 80.0], "route": "direct"}])
+    assert result["status"] == "ok", result
+    assert result["warnings"] and "diagonal" in result["warnings"][0], result
+
+
+def test_add_wires_lands_a_later_spec_on_an_end_drawn_by_an_earlier_one(tmp_path, tools):
+    sch = _project(tmp_path, tools, [_r("R9", 60.0, 120.0)])
+    result = tools["add_wires"](str(sch), [
+        {"p1": [10.1, 10.1], "p2": [10.1, 20.3], "route": "direct", "snap": False},
+        {"p1": [10.1, 20.305], "p2": [30.0, 20.305], "route": "direct"},
+    ])
+    assert result["status"] == "ok", result
+    ends = [e for ws in _wire_ends(sch) for e in ws]
+    assert ends.count((10.1, 20.3)) == 2, ends
+    assert any(item["spec"] == 1 and item["point"] == "p1" for item in result["landed_on_pin"]), result
 
 
 def test_the_alignment_warning_with_the_default_route_matches_a_small_jog(tmp_path, tools):

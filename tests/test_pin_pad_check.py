@@ -99,6 +99,45 @@ def test_unreadable_input_is_an_error(tmp_path):
     assert pin_pad_check.check(str(tmp_path / "none.kicad_sch"), str(FIXTURES / "simple_led.kicad_pcb"))["status"] == "error"
 
 
+def _copy_simple_led(tmp_path):
+    for name in ("simple_led.kicad_sch", "simple_led.kicad_pcb", "simple_led.kicad_pro"):
+        shutil.copy(FIXTURES / name, tmp_path / name)
+    return tmp_path / "simple_led.kicad_sch", tmp_path / "simple_led.kicad_pcb"
+
+
+def test_power_symbols_are_skipped(tmp_path):
+    from mcp.server.mcpserver import MCPServer
+
+    from boardproof.toolsets import schematic as schematic_toolset
+
+    sch, pcb = _copy_simple_led(tmp_path)
+    mcp = MCPServer("test")
+    schematic_toolset.build(mcp)
+    tools = {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+    ref = next(r for r in ("#PWR01", "#PWR02", "#FLG01") if f'"{r}"' in sch.read_text(encoding="utf-8"))
+    done = tools["set_properties"](str(sch), [{"reference": ref, "set": {"Footprint": "Pkg:Any"}}])
+    assert done["ok"] is True, done  # a power symbol with a footprint is still not a part
+    out = pin_pad_check.check(str(sch), str(pcb))
+    assert out["incomplete"] == [] and out["summary"]["parts_checked"] == 3  # #PWR and #FLG are not parts
+
+
+def test_an_on_board_no_symbol_is_not_checked(tmp_path):
+    from mcp.server.mcpserver import MCPServer
+
+    from boardproof.toolsets import schematic as schematic_toolset
+
+    sch, pcb = _copy_simple_led(tmp_path)
+    mcp = MCPServer("test")
+    schematic_toolset.build(mcp)
+    tools = {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+    ref = next(r for r in ("R1", "D1", "J1") if r in sch.read_text(encoding="utf-8"))
+    done = tools["set_symbol_flags"](str(sch), [{"reference": ref, "on_board": False}], allow_connectivity_change=True)
+    assert done["ok"] is True, done
+    out = pin_pad_check.check(str(sch), str(pcb))
+    assert out["status"] == "none_found", out
+    assert out["summary"]["parts_checked"] == 2
+
+
 def test_an_empty_number_copper_pad_is_unmapped_even_beside_an_empty_numbered_pin():
     symbol = parse_string('(symbol "L:X" (pin passive line (at 0 0 0) (length 2) (name "A") (number "1"))'
                           ' (pin passive line (at 0 0 0) (length 2) (name "B") (number "")))')

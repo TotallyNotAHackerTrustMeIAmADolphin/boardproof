@@ -17,10 +17,11 @@ repository is written.
 
 from __future__ import annotations
 
-from collections import Counter
 import json
 import shutil
+from collections import Counter
 from pathlib import Path
+
 
 from boardproof import rung_backends, rung_runner
 from tests._fixture_copy import copy_fixture
@@ -88,6 +89,9 @@ def test_a_raw_under_width_item_is_never_cleared(tmp_path):
     assert attempt["delivered_below_requested_policy_hit"] is True and attempt["status"] == "FAIL"
 
 
+# --- rung 1: what the raw board holds, per value ---------------------------------------------------
+
+
 def test_rung1_under_width_is_real_copper_on_one_net_with_a_taper(tmp_path):
     recorded = _attempt0(RUNG1)["router_facts"]
     attempt = _run_one(tmp_path, RUNG1, "rung1_usbc_attiny1616.kicad_pcb", recorded)["attempts"][0]
@@ -98,9 +102,6 @@ def test_rung1_under_width_is_real_copper_on_one_net_with_a_taper(tmp_path):
     assert tracks == {0.127: 7, 0.1816: 4, 0.2362: 4, 0.2908: 4, 0.3454: 4}
     vias = [(i["dimension"], i["delivered_mm"], i["required_mm"]) for i in items if i["kind"] == "via"]
     assert sorted(vias) == [("diameter", 0.45, 0.6)] * 2 + [("drill", 0.2, 0.3)] * 2
-
-
-# --- rung 1: what the raw board holds, per value ---------------------------------------------------
 
 
 def test_the_wrapper_keeps_the_ledger_site_of_every_row():

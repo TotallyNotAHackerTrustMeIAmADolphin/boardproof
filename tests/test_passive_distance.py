@@ -67,6 +67,9 @@ def rows(report: dict) -> dict[str, dict]:
 U1 = fp("U1", 100, 100, pad("1", 0, 0, "FB"), pad("2", 0, 2, "+3V3"), pad("3", 0, 4, "GND"), pad("4", 0, 6, "SDA"))
 
 
+# --- the measure -----------------------------------------------------------------------------------------------------
+
+
 def test_the_distance_is_pad_centre_to_pin_centre_of_the_nearest_part_pin_on_the_net(tmp_path: Path) -> None:
     report = run(board(tmp_path, U1, two("R1", 130, 100, "FB", "GND")))
     row = rows(report)["R1"]
@@ -79,9 +82,6 @@ def test_a_rotated_footprint_is_placed_from_its_raw_tokens(tmp_path: Path) -> No
     # pad 1 at local (5, 0), footprint at (100, 120) turned 90: KiCad's y-down rotation puts it at (100, 115)
     r1 = fp("R1", 100, 120, pad("1", 5, 0, "FB"), pad("2", 0, 0, "GND"), angle=90)
     assert rows(run(board(tmp_path, U1, r1)))["R1"]["distance_mm"] == 15.0
-
-
-# --- the measure -----------------------------------------------------------------------------------------------------
 
 
 def test_a_ground_pad_never_makes_a_far_resistor_look_near(tmp_path: Path) -> None:
@@ -102,6 +102,22 @@ def test_a_supply_only_passive_is_measured_to_the_supply_pin(tmp_path: Path) -> 
     assert (row["basis"], row["pin"], row["distance_mm"], row["over_threshold"]) == ("supply", "U1.2", 3.0, False)
 
 
+def test_power_nets_named_by_the_caller_are_rails(tmp_path: Path) -> None:
+    nodes = (U1, fp("U2", 100, 130, pad("1", 0, 0, "VSYS")), fp("R1", 101, 130, pad("1", 0, 0, "VSYS"), pad("2", 40, 0, "FB")))
+    assert rows(run(board(tmp_path, *nodes, name="a")))["R1"]["distance_mm"] == 1.0  # VSYS read as a signal
+    row = rows(run(board(tmp_path, *nodes, name="b"), power_nets=["VSYS"]))["R1"]
+    assert row["net"] == "FB" and row["distance_mm"] == pytest.approx(50.8035)
+
+
+def test_a_two_signal_passive_reports_the_nearer_end_and_every_pad_with_detail(tmp_path: Path) -> None:
+    nodes = (U1, fp("J1", 160, 100, pad("1", 0, 0, "IN")), fp("R1", 158, 100, pad("1", 0, 0, "IN"), pad("2", 1, 0, "FB")))
+    report = run(board(tmp_path, *nodes), detail=True)
+    row = rows(report)["R1"]
+    assert (row["pin"], row["distance_mm"]) == ("J1.1", 2.0)
+    assert [(p["pad"], p["pin"], p["distance_mm"]) for p in row["pads"]] == [("1", "J1.1", 2.0), ("2", "U1.1", 59.0)]
+    assert "pads" not in rows(run(board(tmp_path, *nodes, name="compact")))["R1"]
+
+
 def test_a_back_side_passive_says_so(tmp_path: Path) -> None:
     row = rows(run(board(tmp_path, U1, two("R1", 101, 100, "FB", "GND", layer="B.Cu"))))["R1"]
     assert row["same_side"] is False
@@ -120,9 +136,13 @@ def test_test_points_are_not_the_part_a_passive_serves(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "node, reason",
     [
+        (two("R9", 110, 100, None, None), "no_net"),
         (two("R9", 110, 100, "unconnected-(R9-Pad1)", None), "no_net"),
         (two("R9", 110, 100, "GND", "AGND"), "only_ground_nets"),
+        (two("R9", 110, 100, "ORPHAN", "GND"), "no_part_pin_on_signal_net"),
         (two("R9", 110, 100, "+12V", "GND"), "no_part_pin_on_supply_net"),
+        # the signal net has no part pin: the +3V3 end must not stand in for it
+        (two("R9", 100, 103, "ORPHAN", "+3V3"), "no_part_pin_on_signal_net"),
     ],
 )
 def test_an_unmeasurable_passive_is_listed_and_the_result_is_incomplete(tmp_path: Path, node: str, reason: str) -> None:
@@ -191,13 +211,35 @@ def test_named_references_and_patterns_and_parts(tmp_path: Path) -> None:
     assert run(pcb, parts=["Q*"])["classification"]["unknown_patterns"] == ["Q*"]
 
 
+def test_worst_first_and_the_list_is_capped_with_counts_per_kind(tmp_path: Path) -> None:
+    nodes = [two(f"R{i}", 100 + i, 100, "FB", "GND") for i in range(1, 61)]
+    nodes.append(two("C1", 103, 102, "+3V3", "GND"))
+    pcb = board(tmp_path, U1, *nodes)
+    report = run(pcb)
+    assert list(report)[:2] == ["status", "summary"]
+    assert report["passives_count"] == 61 and report["passives_truncated"] is True and len(report["passives"]) == 50
+    assert report["passives"][0]["reference"] == "R60"
+    assert report["summary"]["checked_by_kind"] == {"C": 1, "R": 60}
+    assert report["summary"]["over_threshold_by_kind"] == {"R": 50}
+    full = run(pcb, detail=True)
+    assert len(full["passives"]) == 61 and full["passives_truncated"] is False
+    assert full["summary"] == report["summary"]
+
+
 def test_many_pin_signal_nets_are_flagged_as_possible_rails(tmp_path: Path) -> None:
     u3 = fp("U3", 140, 100, *[pad(str(i), i, 0, "VSYS") for i in range(1, 6)])
     report = run(board(tmp_path, U1, u3, two("R1", 141, 100, "VSYS", "GND")))
     assert report["classification"]["signal_nets_with_many_part_pins"] == [{"net": "VSYS", "part_pins": 5}]
 
 
-@pytest.mark.parametrize("kw", [{"passives": "R1"}])
+def test_the_threshold_is_the_callers(tmp_path: Path) -> None:
+    pcb = board(tmp_path, U1, two("R1", 130, 100, "FB", "GND"))
+    assert run(pcb, max_distance_mm=30.0)["status"] == "none_found"  # the bound itself is within
+    assert run(pcb, max_distance_mm=29.9)["status"] == "findings"
+
+
+@pytest.mark.parametrize("kw", [{"max_distance_mm": -1}, {"max_distance_mm": float("nan")}, {"passives": "R1"},
+                                {"parts": [1]}, {"power_nets": "VSYS"}, {"detail": 1}, {"passives": []}])
 def test_bad_parameters_are_refused(tmp_path: Path, kw: dict) -> None:
     assert run(board(tmp_path, U1), **kw)["status"] == "error"
 
@@ -213,6 +255,9 @@ def test_the_check_never_writes(tmp_path: Path) -> None:
     before = {p.name: p.read_bytes() for p in pcb.parent.iterdir()}
     run(pcb, detail=True)
     assert {p.name: p.read_bytes() for p in pcb.parent.iterdir()} == before
+
+
+# --- the tool --------------------------------------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -235,9 +280,6 @@ async def test_the_tool_is_read_only_and_its_text_states_the_limits() -> None:
         assert phrase in text, phrase
 
 
-# --- the tool --------------------------------------------------------------------------------------------------------
-
-
 def test_the_skill_names_the_tool_and_its_limit() -> None:
     skill = " ".join((FIXTURES.parents[1] / ".claude/skills/kicad-pcb/SKILL.md").read_text(encoding="utf-8").split())
     for phrase in ("check_passive_distance", "`not_measured`", "screening figure"):
@@ -247,7 +289,7 @@ def test_the_skill_names_the_tool_and_its_limit() -> None:
 # --- ends that disagree about the bound (review of a290cb3, BLOCKS 1) -----------------------------------------------
 
 
-@pytest.mark.parametrize("name", ["Earth"])
+@pytest.mark.parametrize("name", ["+BATT", "+3.3VA", "VEE", "GND-ISO", "Earth"])
 def test_an_unknown_rail_or_ground_name_never_makes_a_far_passive_read_clean(tmp_path: Path, name: str) -> None:
     u2 = fp("U2", 131, 100, pad("1", 0, 0, name))  # next to R1's second pad; R1's FB pad is 30 mm from U1
     report = run(board(tmp_path, U1, u2, two("R1", 130, 100, "FB", name)))
@@ -255,6 +297,14 @@ def test_an_unknown_rail_or_ground_name_never_makes_a_far_passive_read_clean(tmp
     assert report["summary"]["coverage_gaps"] == ["ends_disagree"] and report["summary"]["ends_disagree"] == 1
     assert report["ends_disagree"] == {"count": 1, "references": ["R1"]}
     assert rows(report)["R1"]["farther"] == {"pad": "1", "net": "FB", "pin": "U1.1", "distance_mm": 30.0}
+
+
+def test_two_near_ends_agree_and_two_far_ends_are_a_finding(tmp_path: Path) -> None:
+    u2 = fp("U2", 102, 100, pad("1", 0, 0, "IN"))
+    near = run(board(tmp_path, U1, u2, two("R1", 101, 100, "FB", "IN"), name="near"))
+    assert near["status"] == "none_found" and "farther" not in rows(near)["R1"]
+    far = run(board(tmp_path, U1, u2, two("R1", 150, 100, "FB", "IN"), name="far"))
+    assert far["status"] == "findings" and far["ends_disagree"]["count"] == 0
 
 
 def test_the_cap_never_hides_a_flagged_row(tmp_path: Path) -> None:
@@ -271,6 +321,9 @@ def test_a_power_net_that_is_no_net_of_the_board_is_named_and_never_clean(tmp_pa
     report = run(board(tmp_path, U1, two("R1", 101, 100, "FB", "GND")), power_nets=["FB_TYPO", "+3V3"])
     assert report["classification"]["unknown_power_nets"] == ["FB_TYPO"]
     assert report["summary"]["coverage_gaps"] == ["unknown_power_nets"] and report["status"] == "incomplete"
+
+
+# --- guards the first tests did not hold (BLOCKS 4) ------------------------------------------------------------------
 
 
 def test_the_pad_centre_includes_the_drill_offset(tmp_path: Path) -> None:
@@ -343,6 +396,18 @@ def test_the_row_distance_of_a_signal_passive_is_never_a_supply_end(tmp_path: Pa
     assert [(p["net"], p["distance_mm"]) for p in row["pads"]] == [("+3V3", 0.0), ("SDA", pytest.approx(30.2655))]
 
 
+@pytest.mark.parametrize("bound, disagrees", [(1.0, True), (30.0, False), (29.0, True), (0.5, False)])
+def test_an_end_exactly_on_the_bound_is_within_it(tmp_path: Path, bound: float, disagrees: bool) -> None:
+    # R1: pad 1 is 1.0 mm from U1.1 (FB), pad 2 is 30.0 mm from U2.1 (IN)
+    u2 = fp("U2", 132, 100, pad("1", 0, 0, "IN"))
+    r1 = fp("R1", 101, 100, pad("1", 0, 0, "FB"), pad("2", 1, 0, "IN"))
+    report = run(board(tmp_path, U1, u2, r1), max_distance_mm=bound)
+    assert report["ends_disagree"]["count"] == int(disagrees)
+
+
+# --- unreferenced footprints (delta review 1, regression) ------------------------------------------------------------
+
+
 def test_an_unreferenced_two_pad_footprint_with_one_netted_pad_is_named(tmp_path: Path) -> None:
     report = run(board(tmp_path, U1, two("R1", 101, 100, "FB", "GND"), two("", 130, 110, "FB", None)))
     assert report["unreferenced_footprints"]["count"] == 1 and report["status"] == "incomplete"
@@ -351,6 +416,9 @@ def test_an_unreferenced_two_pad_footprint_with_one_netted_pad_is_named(tmp_path
 def test_an_unreferenced_footprint_with_no_net_is_not_named(tmp_path: Path) -> None:
     report = run(board(tmp_path, U1, two("R1", 101, 100, "FB", "GND"), two("", 130, 110, None, None)))
     assert report["unreferenced_footprints"]["count"] == 0 and report["status"] == "none_found"
+
+
+# --- the tool text says what the code does ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio

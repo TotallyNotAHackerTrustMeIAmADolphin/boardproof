@@ -11,10 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from boardproof.manufacturing_profiles import compare_to_profile, get_profile
+from boardproof.manufacturing_profiles import compare_to_profile, get_profile, read_custom_rules
 from boardproof.manufacturing_profiles import board_rules as br
 from tests.test_manufacturability_t326 import _board_files, _check, _finding
-from boardproof.manufacturing_profiles import read_custom_rules
 
 MISSING = Path("missing.kicad_pcb")
 
@@ -28,6 +27,19 @@ def _silk_pair(tmp_path: Path, layer: str) -> dict:
         f'(rule "narrow" (layer {name}) (constraint silk_clearance (min 0.01mm)))\n',
     )
     return _finding(_check(pcb), "silk_clearance_mm")
+
+
+@pytest.mark.parametrize("layer", ["outer", "F.*", "*", "F.Cu", "B.Mask"])
+def test_a_silk_rule_on_a_layer_reaching_mask_or_outer_copper_lowers_the_value(tmp_path: Path, layer: str) -> None:
+    f = _silk_pair(tmp_path, layer)
+    assert (f["verdict"], f["board_value_mm"]) == ("below_fab_floor", pytest.approx(0.01))
+
+
+@pytest.mark.parametrize("layer", ["In1.Cu", "In12.Cu", "Cmts.User", "User.1"])
+def test_a_silk_rule_on_a_user_layer_lowers_nothing(tmp_path: Path, layer: str) -> None:
+    f = _silk_pair(tmp_path, layer)
+    assert (f["verdict"], f["board_value_mm"]) == ("ok", pytest.approx(0.5))
+    assert "board_custom_rule:narrow" not in f["board_candidates_mm"]
 
 
 def _all_rows_meet_the_floor() -> dict:

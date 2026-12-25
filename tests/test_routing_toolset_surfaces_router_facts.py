@@ -12,7 +12,6 @@ from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
 
-
 from boardproof.routers import kicad_routing_tools as krt
 from boardproof.toolsets import routing as routing_toolset
 
@@ -116,3 +115,6 @@ def test_router_flags_are_derived_from_the_attempt_record():
                   "version_check": {"matches": True}}) == ["strict_sizes_violated"]
     assert flags({"strict_sizes_violated": False, "router_exit_status": "router_exit_nonzero:1",
                   "version_check": {"matches": False}}) == ["router_exit_nonzero:1", "router_version_mismatch"]
+
+
+# ---- round 2, finding 7: script-level fake with a parsing board ------------

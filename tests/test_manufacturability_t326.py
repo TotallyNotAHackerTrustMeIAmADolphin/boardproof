@@ -51,13 +51,35 @@ def _finding(result: dict, rule: str) -> dict:
     return next(f for f in result["findings"] if f["rule"] == rule)
 
 
+# --- issue 319 ------------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    ("condition", "row", "other"),
+    [("A.Type == 'Pad'", "annular_ring_mm", "via_annular_ring_mm"), ("A.Type == 'Via'", "via_annular_ring_mm", "annular_ring_mm")],
+)
+def test_annular_width_lands_on_the_row_its_condition_names(tmp_path: Path, condition: str, row: str, other: str) -> None:
+    pcb = _board_files(tmp_path, f'(rule "JLC_Restring" (condition "{condition}") (constraint annular_width (min 0.18mm)))\n')
+    board = read_board_design_rules(pcb)
+    assert board["effective_rules"][row]["value_mm"] == pytest.approx(0.18)
+    assert other not in board["effective_rules"]
+    result = _check(pcb)
+    assert _finding(result, row)["board_value_mm"] == pytest.approx(0.18)
+    assert _finding(result, other)["board_value_mm"] is None
+
+
 def test_annular_width_without_a_condition_applies_to_vias_and_pth_pads(tmp_path: Path) -> None:
     pcb = _board_files(tmp_path, '(rule "ring" (constraint annular_width (min 0.18mm)))\n')
     effective = read_board_design_rules(pcb)["effective_rules"]
     assert effective["annular_ring_mm"]["value_mm"] == effective["via_annular_ring_mm"]["value_mm"] == pytest.approx(0.18)
 
 
-# --- issue 319 ------------------------------------------------------------------------------
+@pytest.mark.parametrize("condition", ["A.Type == 'via' || A.Type == 'pad'", "A.Type == 'Zone'"])
+def test_annular_width_without_a_proven_kind_is_in_neither_effective_row(tmp_path: Path, condition: str | None) -> None:
+    cond = f' (condition "{condition}")' if condition else ""
+    pcb = _board_files(tmp_path, f'(rule "ring"{cond} (constraint annular_width (min 0.18mm)))\n')
+    effective = read_board_design_rules(pcb)["effective_rules"]
+    assert "annular_ring_mm" not in effective and "via_annular_ring_mm" not in effective
+
 
 # --- issue 326 item 1: a declared zero ------------------------------------------------------
 
@@ -94,6 +116,18 @@ def test_board_setup_silk_clearance_is_never_compared_to_the_fab_silk_to_pad(mak
     assert f["verdict"] == "not_compared"
     assert "silk to silk" in f["note"] and "0.5" in f["note"]
     assert result["meets_fab_floor"] is not True
+
+
+@pytest.mark.parametrize("layer", [None, "F.Mask", "F.Cu"])
+def test_a_custom_silk_rule_reaching_mask_or_copper_is_compared(tmp_path: Path, layer: str | None) -> None:
+    lay = f' (layer "{layer}")' if layer else ""
+    pcb = _board_files(tmp_path, f'(rule "silk pad"{lay} (constraint silk_clearance (min 0.05mm)))\n')
+    f = _finding(_check(pcb), "silk_clearance_mm")
+    assert f["board_candidates_mm"]["board_custom_rule:silk pad"] == pytest.approx(0.05)
+    if layer is None:
+        assert (f["verdict"], f["board_value_mm"]) == ("below_fab_floor", pytest.approx(0.05))
+    else:  # one layer only: lowers, never establishes (floor rule of issue 284)
+        assert f["verdict"] == "not_compared"
 
 
 def test_a_custom_silk_rule_on_a_user_layer_is_not_compared(tmp_path: Path) -> None:

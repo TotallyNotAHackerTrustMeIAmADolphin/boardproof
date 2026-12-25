@@ -32,6 +32,20 @@ def _sheet_bytes(project: Path) -> dict[str, bytes]:
     return {p.name: p.read_bytes() for p in sorted(project.glob("*.kicad_sch"))}
 
 
+def test_an_annotated_project_with_flagged_library_power_symbols_is_left_byte_equal(sch_tools, kicad_demo) -> None:
+    """complex_hierarchy holds 33 library-flagged power symbols (``#PWR0110``, ``#U0201``) that are
+    not real duplicates or gaps: nothing may change in any sheet."""
+    project = kicad_demo("complex_hierarchy")
+    before = _sheet_bytes(project)
+
+    result = sch_tools["fix_annotation"](str(project / "complex_hierarchy.kicad_sch"))
+
+    assert result["status"] == "ok", result
+    assert result["changed"] is False
+    assert result["references_before"] == result["references_after"]
+    assert _sheet_bytes(project) == before
+
+
 def test_a_plan_naming_a_symbol_outside_the_stock_library_is_refused_before_any_write(
     sch_tools, kicad_demo, monkeypatch
 ) -> None:

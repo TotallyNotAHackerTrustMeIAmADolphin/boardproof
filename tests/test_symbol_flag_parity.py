@@ -16,10 +16,10 @@ from mcp.server.mcpserver import MCPServer
 
 from boardproof import kicad_cli, sheet_editing, write_layer
 from boardproof import symbol_flag_parity as sfp
+from boardproof.toolsets import library as library_toolset
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests.test_set_properties import _split_part
-from boardproof.toolsets import library as library_toolset
 
 _s, _sym = write_layer.string, write_layer.symbol
 

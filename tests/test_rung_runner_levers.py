@@ -7,7 +7,7 @@ from pathlib import Path
 
 from boardproof import rung_runner
 
-from test_rung_runner import fail_result, load, make_run, project  # noqa: F401
+from test_rung_runner import PASS, fail_result, load, make_run, project  # noqa: F401
 
 
 def _invariants(board: Path) -> dict:

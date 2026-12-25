@@ -17,12 +17,10 @@ import pytest
 from mcp.server.mcpserver import MCPServer
 
 from tests import _kicad_faults as faults
-from boardproof import kicad_cli, sheet_extents, sheet_paper, write_layer
+from boardproof import kicad_cli, sheet_authoring, sheet_editing, sheet_extents, sheet_paper, title_block, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests._fixture_copy import copy_fixture
-from boardproof import sheet_authoring
-from boardproof import title_block
 
 SExp = write_layer.SExp
 
@@ -108,6 +106,21 @@ def _upgrade_ok(sch: Path, tmp_path: Path) -> bool:
     return subprocess.run([str(kicad_cli.find_kicad_cli()), "sch", "upgrade", "--force", str(copy_)], capture_output=True, text=True).returncode == 0
 
 
+def _nets(proj: Path) -> dict:
+    tree = sheet_authoring._require_tree(sheet_authoring.find_root(proj / "demo.kicad_sch", None))
+    return sheet_editing.read_nets(tree, proj / "demo.kicad_sch", None)
+
+
+def _with_paper(sch: Path, parts: list) -> None:
+    """Put a paper token KiCad's own writer would not make onto a scratch sheet, through the object model."""
+    root = write_layer.load(sch)
+    node = SExp.list("paper")
+    for p in parts:
+        node.children.append(write_layer.number(p) if isinstance(p, (int, float)) else (write_layer.symbol(p) if p in ("portrait", "landscape") else write_layer.string(p)))
+    root.children[root.children.index(root.find_children("paper")[0])] = node
+    write_layer.save(root, sch)
+
+
 def _put_unloadable(sch: Path, parts: list) -> None:
     """A paper token KiCad cannot load. ``write_layer.save`` refuses to write such a sheet (its parse check), so the
     sanctioned fault helper writes it (tests/_kicad_faults.py)."""
@@ -117,6 +130,13 @@ def _put_unloadable(sch: Path, parts: list) -> None:
         node.children.append(write_layer.number(p) if isinstance(p, (int, float)) else (write_layer.symbol(p) if p in ("portrait", "landscape") else write_layer.string(p)))
     root.children[root.children.index(root.find_children("paper")[0])] = node
     faults.write_unchecked(root, sch)
+
+
+def _blank(tmp_path: Path, name: str) -> Path:
+    """A one-sheet scratch file (no sub-sheets) made through the object model."""
+    path = tmp_path / f"{name}.kicad_sch"
+    write_layer.save(sheet_authoring.empty_sheet("t"), path)
+    return path
 
 
 # --------------------------------------------------------------------------- measured paper facts (kicad-cli 10.0.7)
@@ -134,7 +154,26 @@ def test_a_user_size_is_width_then_height_and_kicad_rounds_it_to_a_mil(proj, tmp
     assert _svg_page(sch, tmp_path) == pytest.approx((210.0071, 229.9), abs=0.05)     # 209.98 x 229.8954: a mil of rounding
 
 
-@pytest.mark.parametrize("parts", [["A4", "landscape"]])
+def test_kicad_reads_a_user_portrait_flag_as_a_swap_and_never_writes_it_back(tmp_path, proj):
+    """Measured: (paper "User" 300 200 portrait) is a 200 x 300 page and sch upgrade writes (paper "User" 200 300).
+    So the tool takes the page as it is and refuses the flag with User."""
+    sch = _files(proj)["root"]
+    scratch = _blank(tmp_path, "u")
+    _with_paper(scratch, ["User", 300, 200, "portrait"])
+    assert sheet_extents.page_size_mm(write_layer.load(scratch)) == (200.0, 300.0)
+    assert _svg_page(scratch, tmp_path) == pytest.approx((200.0, 300.0), abs=0.05)
+    older = write_layer.load(scratch)       # an older sheet, so that KiCad rewrites it
+    write_layer.set_number(older.find_children("version")[0], 0, 20231120)
+    write_layer.save(older, scratch)
+    assert subprocess.run([str(kicad_cli.find_kicad_cli()), "sch", "upgrade", "--force", str(scratch)], capture_output=True, text=True).returncode == 0
+    assert re.search(r'\(paper "User" 200 300\)', scratch.read_text(encoding="utf-8"))
+    before = _snapshot(proj)
+    result = _set(sch, [{"size": "User", "width": 300, "height": 200, "portrait": True}])
+    assert result["ok"] is False and result["code"] == "invalid_spec", result
+    assert _snapshot(proj) == before
+
+
+@pytest.mark.parametrize("parts", [["A6"], ["Letter"], ["Tabloid"], ["User"], ["User", 5], ["A4", "landscape"], ["A4", 300, 200]])
 def test_tokens_kicad_cannot_load_are_exit_3_and_the_tool_refuses_to_start_from_them(proj, tmp_path, parts):
     """Measured: each of these makes sch upgrade exit 3 (cannot load)."""
     sch = _files(proj)["root"]
@@ -157,7 +196,29 @@ def test_the_demo_sheets_of_kicad_use_exactly_these_forms():
     assert all(re.fullmatch(r'\(paper "(A[0-5]|[A-E]|USLetter|USLegal|USLedger)"( portrait)?\)|\(paper "User" [0-9.]+ [0-9.]+\)', f) for f in found), found
 
 
+# --------------------------------------------------------------------------- the tool
+
+
+def test_asking_for_the_paper_already_there_writes_nothing(proj):
+    before = _snapshot(proj)
+    result = _set(_files(proj)["root"], [{"size": "A4"}, {"sheet": "sensors.kicad_sch", "size": "A4", "portrait": False}])
+    assert result["ok"] is True and result["written"] is False and result["count"] == 0, result
+    assert [s["action"] for s in result["sheets"]] == ["unchanged", "unchanged"]
+    assert _snapshot(proj) == before
+
+
 # --------------------------------------------------------------------------- the fit report
+
+
+@pytest.fixture
+def wide(proj) -> Path:
+    """The root sheet with objects far to the right (x 215..290 mm): they fit A4 (297 mm) and not A5 (210 mm)."""
+    sch = _files(proj)["root"]
+    tools = _tools()
+    assert tools["add_wires"](str(sch), [{"p1": [215.9, 100.33], "p2": [289.56, 100.33], "route": "direct", "snap": False}])["status"] == "ok"
+    assert tools["add_text"](str(sch), [{"text": "far note", "x": 250.19, "y": 120.65}])["status"] in ("ok",)
+    assert tools["add_junctions"](str(sch), [[228.6, 100.33]])["status"] == "ok"
+    return sch
 
 
 def test_an_object_that_cannot_be_measured_refuses_the_call(proj, monkeypatch):
@@ -176,7 +237,14 @@ def test_an_object_that_cannot_be_measured_refuses_the_call(proj, monkeypatch):
 
 
 @pytest.mark.parametrize("items", [
-    [{"size": "User"}],
+    None, [], {}, "A4", [None], [{}], [{"size": "A6"}], [{"size": "a4"}], [{"size": "Letter"}], [{"size": 4}], [{"size": None}],
+    [{"size": "A4", "colour": 1}], [{"size": "A4", "sheet": ""}], [{"size": "A4", "sheet": 4}],
+    [{"size": "A4", "portrait": "yes"}], [{"size": "A4", "portrait": 1}],
+    [{"size": "A4", "width": 100}], [{"size": "A4", "height": 100}], [{"size": "A4", "width": 297, "height": 210}],
+    [{"size": "User"}], [{"size": "User", "width": 100}], [{"size": "User", "height": 100}], [{"size": "User", "width": "100", "height": 100}],
+    [{"size": "User", "width": True, "height": 100}], [{"size": "User", "width": float("nan"), "height": 100}],
+    [{"size": "User", "width": float("inf"), "height": 100}], [{"size": "User", "width": 100, "height": None}],
+    [{"size": "User", "width": 100, "height": 100, "portrait": True}],
 ])
 def test_a_bad_request_refuses_and_writes_nothing(proj, items):
     before = _snapshot(proj)
@@ -201,6 +269,34 @@ def test_a_sheet_not_in_the_project_a_missing_file_and_a_non_boolean_dry_run_are
     if pcb.exists():
         assert _set(_files(proj)["root"], [{"sheet": "demo.kicad_pcb", "size": "A3"}])["code"] == "sheet_not_in_project"
     assert _snapshot(proj) == before
+
+
+def test_a_sheet_with_two_paper_nodes_or_none_is_refused_not_guessed_at(proj):
+    sch = _files(proj)["root"]
+    root = write_layer.load(sch)
+    root.children.insert(root.children.index(root.find_children("paper")[0]) + 1, SExp.list("paper", write_layer.string("A3")))
+    write_layer.save(root, sch, verify=None)
+    before = _snapshot(proj)
+    result = _set(sch, [{"size": "A4"}])
+    assert result["ok"] is False and result["code"] == "paper_unusual", result
+    root = write_layer.load(sch)
+    root.children[:] = [c for c in root.children if c.is_atom or c.name != "paper"]
+    write_layer.save(root, sch, verify=None)
+    before = _snapshot(proj)
+    result = _set(sch, [{"size": "A4"}])
+    assert result["ok"] is False and result["code"] == "paper_unusual", result
+    assert _snapshot(proj) == before
+
+
+def test_the_lock_refusal_comes_before_any_kicad_cli_work(proj, monkeypatch):
+    sch = _files(proj)["root"]
+    sch.with_name(f"~{sch.name}.lck").write_text('{"hostname": "other-host", "username": "someone"}', encoding="utf-8")
+
+    def boom(root):
+        raise AssertionError("kicad-cli was run although the sheet is open in KiCad")
+
+    monkeypatch.setattr(title_block, "_read_netlist", boom)
+    assert _set(sch, [{"size": "A3"}])["code"] == "file_open_in_kicad"
 
 
 # --------------------------------------------------------------------------- the self-checks (each fires on a broken write)
@@ -351,6 +447,9 @@ def test_a_failed_reload_after_the_writes_restores_every_sheet(proj, monkeypatch
     assert _raw_paper(files["root"]) == '(paper "A4")' and _raw_paper(files["sensors"]) == '(paper "A4")'
 
 
+# --------------------------------------------------------------------------- the tool text an LLM reads
+
+
 def _description() -> str:
     mcp = MCPServer("test")
     schematic_toolset.build(mcp)
@@ -364,9 +463,6 @@ def test_the_tool_text_states_the_facts_the_tests_pin():
                    "write_not_verified", "SVG", "netlist", "ERC", "file_open_in_kicad", "root_sch", "restored", "changed once", "anchor point only",
                    "warning", "never a refusal", "bezier curve counts by its control points"):
         assert needle in description, needle
-
-
-# --------------------------------------------------------------------------- the tool text an LLM reads
 
 
 def test_every_code_the_tool_text_names_exists_in_the_code():

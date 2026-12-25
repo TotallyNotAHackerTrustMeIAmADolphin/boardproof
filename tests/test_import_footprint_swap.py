@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from boardproof import write_layer
+from boardproof import kicad_cli, write_layer
 from boardproof import schematic_import as si
 from tests._fixture_copy import copy_fixture
 from tests.test_schematic_import import NAME, RUNG1, _edit_sch, _first_revision, _kicad_cli_available, _symbol_with_ref
@@ -55,7 +55,62 @@ def _swap(rev: Path, tmp_path: Path, **kw) -> tuple[dict, dict | None]:
     return proposal, si.confirm_schematic_import(rev, proposal["revision_token"])
 
 
+def test_a_locked_footprint_is_refused_unless_the_flag_is_set(rev: Path, tmp_path: Path) -> None:
+    root = write_layer.load(rev)
+    fp = next(n for n in root.children if n.name == "footprint" and si._reference_of(n) == "R1")
+    fp.children.insert(2, write_layer.SExp.list("locked", write_layer.symbol("yes")))
+    write_layer.save(root, rev)
+    _edit_sch(rev.parent, _set_footprint("R1", R0805))
+    proposal, _ = _swap(rev, tmp_path, replace_footprints=True)
+    assert proposal["status"] == "blocked" and "R1" in proposal["reason"] and "locked" in proposal["reason"], proposal
+    _, result = _swap(rev, tmp_path, replace_footprints=True, replace_locked=True)
+    assert result["status"] == "imported", result
+    assert _raw(_fp(tmp_path / "out2" / rev.name, "R1"), "locked") == ["yes"]
+
+
 # --- review of 348 at 64ca8b0: one test per guard -------------------------------------------------
+
+
+def _edit_board(rev: Path, edit) -> None:
+    root = write_layer.load(rev)
+    edit(root, next(n for n in root.children if n.name == "footprint" and si._reference_of(n) == "R1"))
+    write_layer.save(root, rev)
+
+
+def test_a_back_side_footprint_is_refused(rev: Path, tmp_path: Path) -> None:
+    _edit_board(rev, lambda root, fp: write_layer.set_string(next(c for c in fp.children if not c.is_atom and c.name == "layer"), 0, "B.Cu"))
+    _edit_sch(rev.parent, _set_footprint("R1", R0805))
+    proposal, _ = _swap(rev, tmp_path, replace_footprints=True)
+    assert proposal["status"] == "blocked" and "R1: not on the front side" in proposal["reason"], proposal
+
+
+def test_a_netted_board_pad_the_library_lacks_is_refused(rev: Path, tmp_path: Path) -> None:
+    # pads are read by number: board pad 3 (netted) has no pad in the 0805, so its connection would drop silently
+    def renumber(root, fp) -> None:
+        pad = next(p for p in fp.children if not p.is_atom and p.name == "pad" and str(p.values[0]) == "2")
+        write_layer.set_string(pad, 0, "3")
+
+    _edit_board(rev, renumber)
+    _edit_sch(rev.parent, _set_footprint("R1", R0805))
+    proposal, _ = _swap(rev, tmp_path, replace_footprints=True)
+    assert proposal["status"] == "blocked" and "R1: pad 3 on net" in proposal["reason"], proposal
+
+
+def test_a_drc_report_without_schematic_parity_refuses_the_swap(rev: Path, tmp_path: Path, monkeypatch) -> None:
+    _edit_sch(rev.parent, _set_footprint("R1", R0805))
+    proposal = si.propose_schematic_import(rev, output_dir=tmp_path / "out2", replace_footprints=True)
+    real = kicad_cli.run_drc
+
+    def no_parity(*a, **k):
+        assert k.get("schematic_parity"), "a swap runs DRC with --schematic-parity"
+        report = real(*a, **k)
+        report.pop("schematic_parity", None)
+        return report
+
+    monkeypatch.setattr(kicad_cli, "run_drc", no_parity)
+    result = si.confirm_schematic_import(rev, proposal["revision_token"])
+    assert result["status"] != "imported" and "could not be read" in result["reason"], result
+    assert not (tmp_path / "out2" / rev.name).exists()
 
 
 # --- issue 433: align -------------------------------------------------------------------------

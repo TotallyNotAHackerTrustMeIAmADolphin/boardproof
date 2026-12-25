@@ -70,6 +70,12 @@ def _label(sch: Path, text: str):
 # ------------------------------------------------------------------ the reported crash
 
 
+def test_an_angle_only_item_on_a_label_picked_by_pattern_turns_every_match(tools, copy):
+    done = tools["move_labels"](str(copy), [{"pattern": "*", "angle": 180}])
+    assert done["ok"] is True and done["count"] == 2, done
+    assert _label(copy, "OFFGRID")[2] == 180.0 and _label(copy, "NETA")[2] == 180.0
+
+
 @pytest.mark.parametrize("item", [
     {"texts": ["NETA"], "angle": 45},
     {"texts": ["NETA"], "angle": "90"},
@@ -147,7 +153,7 @@ _BAD_SELECTORS = [
 ]
 
 
-@pytest.mark.parametrize("tool", ["delete_labels", "delete_junctions"])
+@pytest.mark.parametrize("tool", ["delete_symbols", "delete_labels", "delete_wires", "delete_junctions", "delete_no_connects"])
 def test_every_delete_tool_refuses_odd_selectors_without_raising(tools, shared, tool):
     before = shared.read_bytes()
     for selector in _BAD_SELECTORS:
@@ -281,6 +287,19 @@ def test_an_unloadable_sheet_in_the_staged_netlist_check_is_a_refusal_naming_the
     assert copy.read_bytes() == before
 
 
+def test_a_kicad_cli_failure_in_the_erc_census_is_a_structured_refusal(tools, copy, monkeypatch):
+    before = copy.read_bytes()
+
+    def broken(*_a, **_k):
+        raise kicad_cli.KicadCliError("kicad-cli sch erc failed (simulated)")
+
+    monkeypatch.setattr(kicad_cli, "run_erc", broken)
+    result = tools["add_text"](str(copy), [{"x": 10.16, "y": 10.16, "text": "note"}])
+    assert result["ok"] is False and result["code"] == "kicad_cli_failed", result
+    assert result["written"] is False
+    assert copy.read_bytes() == before
+
+
 def test_the_finite_catch_does_not_depend_on_the_message_text(copy, monkeypatch):
     real = write_layer.NonFiniteNumberError
 
@@ -295,6 +314,11 @@ def test_the_finite_catch_does_not_depend_on_the_message_text(copy, monkeypatch)
 
     result = sheet_editing.run(str(copy), None, mutate, allow_connectivity_change=False, dry_run=False)
     assert result["ok"] is False and result["code"] == "invalid_spec", result
+
+
+def test_an_integral_float_angle_is_echoed_as_an_int(tools, copy):
+    done = tools["move_labels"](str(copy), [{"texts": ["NETA"], "angle": 90.0}], dry_run=True)
+    assert done["would_move"][0]["angle"] == 90 and isinstance(done["would_move"][0]["angle"], int)
 
 
 def test_a_non_finite_number_set_inside_a_mutation_is_a_structured_refusal(copy):

@@ -42,7 +42,6 @@ import pytest
 
 from boardproof import board_rules, write_layer
 from boardproof.toolsets import routing as routing_toolset
-from tests._table import pick
 from tests import _kicad_demos as demos
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -178,7 +177,7 @@ def _ours(data: dict, net: str) -> dict:
     }
 
 
-@pytest.mark.parametrize("version, net", pick([("v5", n) for n in V5_NETS] + [("v3", n) for n in V3_NETS], 15))
+@pytest.mark.parametrize("version, net", [("v5", n) for n in V5_NETS] + [("v3", n) for n in V3_NETS])
 def test_every_probed_net_resolves_like_kicad(oracle, version, net) -> None:
     data, kicad = oracle[version]
     ours = _ours(data, net)
@@ -572,6 +571,25 @@ def test_rung_2_pic_programmer_resolves_every_net_like_kicad(kicad_demo, kicad_p
     kicad = _kicad(board, nets)
     differ = {n: (board_rules._effective_netclass(data, n), kicad[n]["name"]) for n in nets}
     assert {n: pair for n, pair in differ.items() if pair[0] != pair[1]} == {}
+
+
+def test_propose_board_rules_explains_a_requested_braced_net_as_its_own_request(tmp_path, monkeypatch) -> None:
+    """Delta review 3, B1: a requested net is written as a pattern; with braces it is refused,
+    but the reason is about the request (assign the class in KiCad), never "change or remove
+    this pattern", which the project does not hold."""
+    board = _project(tmp_path / "proj", GOLDEN, [], [])
+    real = board_rules._board_net_names
+    monkeypatch.setattr(board_rules, "_board_net_names", lambda path: real(path) | {"/~{RESET}", "/VPP{slash}MCLR"})
+    for net in ("/~{RESET}", "/VPP{slash}MCLR"):
+        proposal = board_rules.propose_board_rules(
+            board, netclasses=[{"name": "Pwr", "track_width": 0.4, "nets": [net]}], output_dir=tmp_path / "out")
+        assert proposal["status"] == "error", proposal
+        assert (proposal["net"], proposal["netclass"], proposal["pattern"]) == (net, "Pwr", net)
+        reason = proposal["reason"]
+        assert repr(net) in reason and "requested" in reason
+        assert "Change or remove this pattern" not in reason
+        assert "schematic" in reason and "not be edited by hand" in reason
+        assert not (tmp_path / "out").exists()
 
 
 def test_propose_board_rules_keeps_the_pattern_reason_for_a_pattern_already_in_the_project(tmp_path, monkeypatch) -> None:
@@ -984,6 +1002,41 @@ def test_a_net_with_brackets_is_classed_like_kicad_or_refused(vectorish_oracle) 
     only_empty = copy.deepcopy(empty[0])
     only_empty["net_settings"]["netclass_patterns"] = [{"netclass": "K", "pattern": ""}]
     assert board_rules._effective_netclass(only_empty, "D[0..1]") == "Default"  # an empty pattern is none
+
+
+# Fix round 7, F1: KiCad's ``.``, ``*`` and ``?`` match a newline, ours do not (measured by the
+# review: ``*``, ``.`` and ``A.B`` put ``A\nB`` in the class, ours gave Default). The net side now
+# refuses a name holding any control character, as the pattern side always did.
+CONTROL_NETS = ["A\nB", "A\rB", "A\tB", "A\x0bB", "A\x0cB", "A\x01B", "A\x1bB", "A\x1fB", "A\x7fB", "\nA", "A\n", "\n"]
+CONTROL_PATTERNS = ["*", ".", "A.B", "A?B", "A*", "?", ".*", "A", "GND", "A|B", "^A.B$"]
+
+
+@pytest.fixture(scope="module")
+def control_net_oracle(tmp_path_factory, kicad_python) -> list[tuple[str, dict, dict]]:
+    root = tmp_path_factory.mktemp("control_net_oracle")
+    out = []
+    for i, pattern in enumerate(CONTROL_PATTERNS):
+        board = _project(root / f"c{i}", GOLDEN, [("K", 1, (), {"track_width": 0.33}), ("S", 2, (), {"track_width": 0.34})],
+                         [("K", pattern), ("S", "Zzz")])
+        out.append((pattern, board_rules._read_project(board.with_suffix(".kicad_pro")), _kicad(board, CONTROL_NETS)))
+    return out
+
+
+def test_a_net_with_a_control_character_is_classed_like_kicad_or_refused(control_net_oracle) -> None:
+    """Ours refuses or gives KiCad's class, never another (red on 138f13f: ``*`` vs ``A\nB``)."""
+    refused = 0
+    for pattern, data, kicad in control_net_oracle:
+        for net in CONTROL_NETS:
+            try:
+                ours = board_rules._effective_netclass(data, net)
+            except board_rules.UnsupportedNetclassPattern as exc:
+                refused += 1
+                assert exc.kind == "net" and exc.net == net
+                continue
+            assert ours == kicad[net]["name"], (pattern, net)
+    assert refused > 0
+    by_pattern = {p: k for p, _d, k in control_net_oracle}
+    assert by_pattern["*"]["A\nB"]["name"] == "K"  # KiCad's own answer, the reason for refusing
 
 
 def test_a_control_character_net_refuses_with_a_true_reason_and_only_under_a_pattern_or_assignment() -> None:

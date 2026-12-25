@@ -8,6 +8,7 @@ for real unless a test injects ``drc``.
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -15,7 +16,7 @@ import pytest
 from kicad_tools.sexp import parse_string
 
 from boardproof import jog_straightening as js
-from boardproof import track_edit, write_layer
+from boardproof import track_edit, track_jogs, write_layer
 from tests.test_orphan_footprints import _cli
 from tests.test_track_end_snaps import _ends, board
 from tests.test_track_jogs import arc, seg, via
@@ -30,6 +31,10 @@ LOWER = 12.5  # dy of a second chain below the parts
 def chain(net=1, dy=0.0, parts=(V, S1, S2, S3, W)) -> list[str]:
     ends = [via(parts[0][0], parts[0][1] + dy, net=net), via(parts[-1][2], parts[-1][3] + dy, net=net)]
     return [seg(x1, y1 + dy, x2, y2 + dy, net=net) for x1, y1, x2, y2 in parts] + ends
+
+
+def lines(pcb: Path) -> list[tuple]:
+    return sorted(tuple(sorted(e)) for e in _ends(pcb).values())
 
 
 def propose(pcb: Path, tmp_path: Path, **kw) -> dict:
@@ -81,7 +86,23 @@ def finding(kind="clearance", x=1.0, uuid="u", severity="error") -> dict:
     return {"type": kind, "severity": severity, "description": kind, "items": [{"uuid": uuid, "description": "d", "pos": {"x": x, "y": 1.0}}]}
 
 
+# --- the change ---------------------------------------------------------------------------------
+
+
+def test_several_jogs_go_in_one_batch_and_nets_limits_it(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *chain(), *chain(net=3, dy=LOWER))
+    assert len(propose(pcb, tmp_path, drc=fake({})[0])["straightened"]) == 2
+    assert [r["net"] for r in propose(pcb, tmp_path, nets=["GND"], drc=fake({})[0])["straightened"]] == ["GND"]
+
+
 # --- what is left alone -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("start", [(140.0, 78.5), (140.0, 83.0), (145.0, 83.0), (145.5, 83.5)])
+def test_a_locked_track_of_the_jog_is_left_alone(tmp_path: Path, start) -> None:
+    pcb = board(tmp_path, *chain(parts=(V, S1, S2, S3)))
+    edit(pcb, lambda root: track(root, start).append(parse_string("(locked yes)")))
+    assert "locked" in reason_of(pcb, tmp_path)
 
 
 def test_a_group_member_is_left_alone(tmp_path: Path) -> None:
@@ -93,6 +114,20 @@ def test_a_group_member_is_left_alone(tmp_path: Path) -> None:
 
 def test_a_jog_beside_a_parallel_track_of_another_net_is_a_bundle(tmp_path: Path) -> None:
     assert "bundle" in reason_of(board(tmp_path, *chain(), seg(141, 84.3, 149, 84.3, net=3)), tmp_path)
+
+
+def test_a_bundle_on_the_old_track_only_is_seen_too(tmp_path: Path) -> None:
+    # GND lies 0.9 mm above S1, 1.4 mm from S3's line: in_bundle of the straight piece alone would miss it
+    pcb = board(tmp_path, *chain(parts=(V, S1, S2, S3)), seg(141, 82.1, 144, 82.1, net=3))
+    row = next(f for f in track_jogs.find_track_jogs(pcb)["findings"] if f["kind"] == "jog")
+    assert row["straight_piece"]["on_line_of"] == "third" and row["in_bundle"] is False, row
+    assert "bundle" in reason_of(pcb, tmp_path)
+
+
+def test_a_foreign_arc_beside_the_new_piece_leaves_the_bundle_state_unknown(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *chain(parts=(V, S1, S2, S3)), arc((142, 84.2), (142.5, 84.3), (143, 84.2), net=3))
+    found = propose(pcb, tmp_path)
+    assert found["status"] == "nothing_to_do" and "not known" in found["not_straightened"][0]["reason"], found
 
 
 def test_a_foreign_arc_beside_the_old_track_only_leaves_the_bundle_state_unknown_too(tmp_path: Path) -> None:
@@ -113,12 +148,48 @@ def test_a_track_the_bundle_report_cannot_read_gives_no_token(tmp_path: Path) ->
     assert ["not decided" in r["reason"] for r in found["not_straightened"]] == [True]
 
 
+@pytest.mark.parametrize("blocker,kept", [(via(142.5, 82.3, net=3), "third"), (via(147.5, 84.2, net=3), "first")])
+def test_the_line_the_finder_measured_as_the_better_one_is_tried_first(tmp_path: Path, blocker, kept) -> None:
+    pcb = board(tmp_path, *chain(), blocker)
+    row = next(f for f in track_jogs.find_track_jogs(pcb)["findings"] if f["kind"] == "jog")
+    assert row["straight_piece"]["on_line_of"] == kept, row
+    [done] = propose(pcb, tmp_path, drc=fake({})[0])["straightened"]
+    assert done["corner"] == {"third": [140.0, 83.5], "first": [150.0, 83.0]}[kept]
+
+
+def _rename(pcb: Path, names: dict[int, str]) -> Path:
+    def change(root):
+        def walk(node):
+            for c in node.children:
+                if c.is_atom:
+                    continue
+                if c.name == "net" and c.values and len(c.values) == 2 and int(c.values[0]) in names:
+                    c.children[1].value = names[int(c.values[0])]
+                walk(c)
+        walk(root)
+
+    return edit(pcb, change)
+
+
 @pytest.mark.parametrize("mine,other,held", [
     ("USB_P", "USB_N", True), ("D+", "D-", True), ("usb_dp", "usb_dn", True), ("TX_N1", "TX_P1", True),
     ("USB_P", "OTHER", False), ("VCC", "GND", False),
 ])
 def test_half_of_a_differential_pair_is_left_alone_only_with_its_partner_on_the_board(tmp_path: Path, mine, other, held) -> None:
     assert (js.pair_partner(mine, {mine, other}) == (other if held else None))
+
+
+def test_a_jog_on_a_pair_net_is_left_alone(tmp_path: Path) -> None:
+    pcb = _rename(board(tmp_path, *chain(parts=(V, S1, S2, S3))), {1: "USB_P", 3: "USB_N"})
+    assert "differential pair" in reason_of(pcb, tmp_path)
+
+
+def test_a_pair_partner_that_is_only_on_pads_is_seen_in_the_kicad_10_form(tmp_path: Path) -> None:
+    pcb = _rename(board(tmp_path, *chain(parts=(V, S1, S2, S3))), {1: "USB_P", 3: "USB_N"})
+    subprocess.run(["kicad-cli", "pcb", "upgrade", "--force", str(pcb)], check=True, capture_output=True, timeout=120)
+    assert not [n for n in write_layer.load(pcb).children if not n.is_atom and n.name == "net"]  # no net table
+    assert "differential pair" in reason_of(pcb, tmp_path)
+    assert "status" in propose(pcb, tmp_path, protect_nets=["USB_N"]) and propose(pcb, tmp_path, protect_nets=["USB_N"])["status"] != "error"
 
 
 def test_an_unreadable_rules_file_blocks(tmp_path: Path) -> None:
@@ -136,16 +207,101 @@ def test_protect_nets_leaves_a_net_alone_and_refuses_an_unknown_name(tmp_path: P
     assert found["status"] == "error" and "VCCC" in found["reason"], found
 
 
-@pytest.mark.parametrize("kind", ["skew (max 1mm)"])
+@pytest.mark.parametrize("kind", ["length (max 90mm)", "skew (max 1mm)"])
 def test_a_net_under_a_length_or_skew_rule_is_left_alone(tmp_path: Path, kind) -> None:
     pcb = board(tmp_path, *chain())
     rules(pcb, "VCC", kind)
     assert "rule" in reason_of(pcb, tmp_path)
 
 
-@pytest.mark.parametrize("before,word", [((136.6, 82.4, 140, 83), "too flat")])
+def test_a_net_class_with_a_tuning_profile_is_left_alone(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *chain())
+    pro = pcb.with_suffix(".kicad_pro")
+    data = json.loads(pro.read_text(encoding="utf-8"))
+    for cls in data["net_settings"]["classes"]:
+        cls["tuning_profile"] = "p1"
+    write_layer.save_project(data, pro)
+    assert "tuning profile" in reason_of(pcb, tmp_path)
+
+
+def test_an_arc_at_the_outer_corner_is_not_moved(tmp_path: Path) -> None:
+    pcb = board(tmp_path, arc((138, 81), (139.41, 81.59), (140, 83)), *chain(parts=(S1, S2, S3))[:-2], via(150, 83.5))
+    found = propose(pcb, tmp_path)
+    assert found["status"] == "nothing_to_do" and "arc" in found["not_straightened"][0]["reason"], found
+    assert found["incomplete_reasons"]
+
+
+def test_a_jog_between_two_vias_has_no_corner_to_move(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *chain(parts=(S1, S2, S3)))
+    assert "via" in reason_of(pcb, tmp_path)
+
+
+def test_other_copper_of_the_net_on_the_removed_tracks_is_left_alone(tmp_path: Path) -> None:
+    # a T: a branch ends on the middle of S1 without a shared end, so find_track_jogs does not see it as a joint
+    pcb = board(tmp_path, *chain(parts=(V, S1, S2, S3)), seg(142.5, 83, 142.5, 80))
+    assert "touches" in reason_of(pcb, tmp_path)
+    pcb = board(tmp_path / "v", *chain(parts=(V, S1, S2, S3)), via(142.5, 83.0))
+    assert "touches" in reason_of(pcb, tmp_path / "v")
+
+
+def test_a_pad_with_the_uuid_of_a_removed_track_still_counts(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *chain(parts=(V, S1, S2, S3)))
+    own = track_edit.uuid(track(write_layer.load(pcb), S1[:2]))
+    pad = (f'(footprint "x" (layer "F.Cu") (at 142.5 82.6) (uuid "00000000-0000-4000-8000-0000000000f1") (property "Reference" "X1" (at 0 0 0) (layer "F.Fab"))'
+           f' (pad "1" smd circle (at 0 0) (size 0.6 0.6) (layers "F.Cu") (net 1 "VCC") (uuid "{own}")))')
+    edit(pcb, lambda root: root.append(parse_string(pad)))
+    assert "touches the piece that would go: pad X1 pad 1" in reason_of(pcb, tmp_path)
+
+
+def test_copper_that_touches_only_the_edge_of_a_removed_track_counts(tmp_path: Path) -> None:
+    # 0.4 mm from S1's centre line: the via's 0.3 mm alone does not reach it, with half the track width it does
+    assert "touches" in reason_of(board(tmp_path, *chain(parts=(V, S1, S2, S3)), via(142.5, 82.6)), tmp_path)
+
+
+SHORT = ((138, 81.6, 140, 83), (140, 83, 140.1, 83), (140.1, 83, 141, 83.9))  # the corner lands past S3's near end
+
+
+def test_copper_on_the_part_a_shortened_third_track_gives_up_counts(tmp_path: Path) -> None:
+    parts = (*SHORT, (141, 83.9, 146, 83.9))
+    clear = propose(board(tmp_path / "ok", *chain(parts=parts)), tmp_path / "ok", drc=fake({})[0])
+    assert clear["status"] == "proposed" and clear["straightened"][0]["corner"][0] > 141.2, clear
+    assert "touches" in reason_of(board(tmp_path, *chain(parts=parts), via(141.12, 84.32)), tmp_path)
+
+
+def test_a_corner_past_the_far_end_of_the_third_track_is_left_alone(tmp_path: Path) -> None:
+    assert "other end" in reason_of(board(tmp_path, *chain(parts=(*SHORT, (141, 83.9, 141.2, 83.9)))), tmp_path)
+
+
+def test_a_corner_that_would_run_past_the_other_end_of_its_track_is_left_alone(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *chain(parts=((140, 83.3, 140, 83), S1, S2, S3)))
+    assert "other end" in reason_of(pcb, tmp_path)
+
+
+@pytest.mark.parametrize("before,word", [((136.6, 82.4, 140, 83), "too flat"), ((137, 83, 140, 83), "parallel")])
 def test_a_neighbour_that_meets_the_straight_line_flat_or_never_is_left_alone(tmp_path: Path, before, word) -> None:
     assert word in reason_of(board(tmp_path, *chain(parts=(before, S1, S2, S3))), tmp_path)
+
+
+def test_a_third_track_end_at_the_outer_corner_fails_the_hit_count(tmp_path: Path) -> None:
+    assert "3 end(s)" in reason_of(board(tmp_path, *chain(parts=(V, S1, S2, S3)), seg(140, 83, 137, 83)), tmp_path)
+
+
+def test_tracks_of_different_width_are_left_alone(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *chain(parts=(V, S1, S2, S3)))
+    edit(pcb, lambda root: write_layer.set_number(track(root, (145.0, 83.0)).find("width"), 0, 0.4))
+    assert "width" in reason_of(pcb, tmp_path)
+
+
+def test_ends_that_miss_by_less_than_the_finder_sees_fail_the_hit_count(tmp_path: Path) -> None:
+    pcb = board(tmp_path, seg(*V), seg(*S1), seg(145.00004, 83, 145.5, 83.5), seg(*S3))
+    reason = reason_of(pcb, tmp_path)
+    assert "1 end" in reason and "propose_track_end_snaps" in reason
+
+
+def test_a_hook_is_not_a_jog(tmp_path: Path) -> None:
+    pcb = board(tmp_path, seg(140, 80, 145, 80), seg(145, 80, 145, 80.6), seg(145, 80.6, 141, 80.6))
+    found = propose(pcb, tmp_path)
+    assert found["status"] == "nothing_to_do" and found["not_straightened"] == [], found
 
 
 # --- clearance and DRC --------------------------------------------------------------------------
@@ -181,7 +337,26 @@ def test_a_row_that_depends_on_a_rule_takes_the_jog_out(tmp_path: Path, monkeypa
     assert "custom rule may hold" in reason_of(board(tmp_path, *chain()), tmp_path, drc=fake({})[0])
 
 
-@pytest.mark.parametrize("before,after", [(1, 0)])
+def test_the_drc_rounds_are_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(js, "MAX_DRC_ROUNDS", 0)
+    found = propose(board(tmp_path, *chain()), tmp_path, drc=fake({})[0])
+    assert found["status"] == "refused" and "rounds" in found["reason"] and found["revision_token"] is None, found
+
+
+def test_a_new_finding_that_names_no_jog_refuses_the_whole_proposal(tmp_path: Path) -> None:
+    drc, calls = fake({}, {"violations": [finding()]})
+    found = propose(board(tmp_path, *chain()), tmp_path, drc=drc)
+    assert found["status"] == "refused" and found["revision_token"] is None and "clearance" in found["reason"], found
+    assert calls == [False, False]  # the stored fill, never a refill
+
+
+@pytest.mark.parametrize("severity", ["error", "warning"])
+def test_a_new_finding_does_not_hide_behind_one_that_went_away(tmp_path: Path, severity) -> None:
+    drc, _ = fake({"violations": [finding(x=1.0, severity=severity)]}, {"violations": [finding(x=2.0, severity=severity)]})
+    assert propose(board(tmp_path, *chain()), tmp_path, drc=drc)["status"] == "refused"
+
+
+@pytest.mark.parametrize("before,after", [(0, 1), (1, 0)])
 def test_another_number_of_unconnected_pairs_on_a_net_is_not_kept(tmp_path: Path, before, after) -> None:
     pcb = board(tmp_path, *chain())
     a, b = [u for u, e in _ends(pcb).items() if (140.0, 78.5) in e or (150.0, 78.5) in e]
@@ -213,11 +388,33 @@ def test_a_check_that_did_not_run_gives_no_token(tmp_path: Path, drc) -> None:
     assert "not decided" in row["reason"] and found["straightened"] == []
 
 
+def test_when_no_token_can_be_issued_the_jogs_are_still_listed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_hash(*_a, **_k):
+        raise js.checkpoint.Refused("no hash")
+
+    monkeypatch.setattr(js._PENDING, "issue", no_hash)
+    found = propose(board(tmp_path, *chain()), tmp_path, drc=fake({})[0])
+    assert found["status"] == "incomplete" and "not decided" in found["not_straightened"][0]["reason"], found
+
+
+def test_an_output_dir_inside_the_project_or_not_empty_is_refused(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *chain())
+    found = js.propose_jog_straightening(pcb, output_dir=pcb.parent / "new", drc=fake({})[0])
+    assert found["status"] == "error" and "inside the source project" in found["reason"], found
+    token = propose(pcb, tmp_path, drc=fake({})[0])["revision_token"]
+    (tmp_path / "out" / "kept").mkdir(parents=True)
+    done = js.confirm_jog_straightening(pcb, token, drc=fake({})[0])
+    assert done["status"] == "error" and "not empty" in done["reason"], done
+
+
 def test_without_the_boards_project_file_nothing_is_proposed(tmp_path: Path) -> None:
     pcb = board(tmp_path, *chain())
     pcb.with_suffix(".kicad_pro").unlink()
     found = propose(pcb, tmp_path)
     assert found["revision_token"] is None and found["status"] in ("incomplete", "blocked", "error"), found
+
+
+# --- confirm ------------------------------------------------------------------------------------
 
 
 def _refused_at_confirm(pcb: Path, tmp_path: Path, **kw) -> dict:
@@ -228,9 +425,6 @@ def _refused_at_confirm(pcb: Path, tmp_path: Path, **kw) -> dict:
     assert not (tmp_path / "out" / pcb.name).exists()
     assert {p: p.read_bytes() for p in pcb.parent.iterdir()} == before
     return done
-
-
-# --- confirm ------------------------------------------------------------------------------------
 
 
 def test_confirm_is_incomplete_and_keeps_nothing_when_kicad_cut_a_list(tmp_path: Path) -> None:
@@ -244,12 +438,25 @@ def test_confirm_is_incomplete_and_keeps_nothing_when_kicad_cut_a_list(tmp_path:
         assert not (tmp_path / "out" / pcb.name).exists() and {p: p.read_bytes() for p in pcb.parent.iterdir()} == before
 
 
+def test_confirm_keeps_nothing_when_the_two_runs_used_other_rules(tmp_path: Path) -> None:
+    drc = fake({"ignored_checks": [{"key": "silk_overlap"}]})[0]
+    assert "rules_digest" in str(_refused_at_confirm(board(tmp_path, *chain()), tmp_path, drc=drc))
+
+
 def test_confirm_keeps_nothing_when_the_drc_cannot_run(tmp_path: Path) -> None:
     assert "could not run" in str(_refused_at_confirm(board(tmp_path, *chain()), tmp_path, drc=_raising))
 
 
+def test_confirm_keeps_nothing_when_the_number_of_unconnected_pairs_changes(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *chain())
+    a, b = [u for u, e in _ends(pcb).items() if (140.0, 78.5) in e or (150.0, 78.5) in e]
+    drc = fake({"unconnected_items": [{"items": [{"uuid": a}, {"uuid": b}]}]})[0]
+    assert "unconnected" in str(_refused_at_confirm(pcb, tmp_path, drc=drc))
+
+
 @pytest.mark.parametrize("copper", [
     {"status": "complete", "summary": {"violations": 1, "rule_dependent": 0}},
+    {"status": "complete", "summary": {"violations": 0, "rule_dependent": 1}},
     {"status": "incomplete", "summary": {"violations": 0, "rule_dependent": 0}},
     {"status": "error", "reason": "x"},
 ])
@@ -282,3 +489,22 @@ def test_confirm_self_check_fires_on_a_corrupted_write(tmp_path: Path, monkeypat
     done = js.confirm_jog_straightening(pcb, token, drc=fake({})[0])
     assert done.get("ok") is False and done.get("code") == "write_not_verified" and "after reload" in str(done), done
     assert not (tmp_path / "out" / pcb.name).exists()
+
+
+def test_confirm_refuses_a_changed_board_and_a_spent_token(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *chain())
+    drc = fake({})[0]
+    token = propose(pcb, tmp_path, drc=drc)["revision_token"]
+    assert js.confirm_jog_straightening(pcb, token, drc=drc)["status"] == "straightened"
+    assert "unknown or expired" in js.confirm_jog_straightening(pcb, token, drc=drc)["reason"]
+    token = js.propose_jog_straightening(pcb, output_dir=tmp_path / "out2", drc=drc)["revision_token"]
+    edit(pcb, lambda root: root.append(parse_string(seg(100, 100, 101, 100))))
+    done = js.confirm_jog_straightening(pcb, token)
+    assert done["status"] != "straightened" and "changed" in str(done), done
+    assert not (tmp_path / "out2").exists()
+
+
+@pytest.mark.parametrize("kw", [{"jog_max_mm": 0}, {"jog_max_mm": 11}, {"nets": []}, {"nets": "VCC"}, {"protect_nets": "VCC"}])
+def test_bad_parameters_are_an_error(tmp_path: Path, kw) -> None:
+    found = propose(board(tmp_path, *chain()), tmp_path, **kw)
+    assert found["status"] == "error" and found["revision_token"] is None, found

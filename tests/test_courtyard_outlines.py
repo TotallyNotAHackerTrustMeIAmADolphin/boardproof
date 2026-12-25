@@ -3,14 +3,17 @@ case is kicad-cli's DRC on the same board (the reported round test point: the ca
 
 from __future__ import annotations
 
-import math
+import ast
 import itertools
+import math
 import re
 from pathlib import Path
 
 import pytest
+from mcp.server.mcpserver import MCPServer
 
 from boardproof import courtyard_area, placement_anchor, write_layer
+from tests.test_placement_toolset import _build_and_get_fns
 from tests.two_sided_board import board, courtyard, drc_pairs, fp, pth, smd
 
 _STROKE = "(stroke (width 0.05) (type solid))"
@@ -112,8 +115,47 @@ def test_the_report_finds_what_kicad_finds(tmp_path):
         assert not any("by_box" in c for c in report["collisions"]), report
 
 
+@pytest.mark.parametrize("outline, at", [
+    (lines("F", (-3, -3), (3, -3), (3, 3), (-3, 3), closed=False), (32.8, 32.8)),  # open
+    (lines("F", (-3, -3), (3, 3), (3, -3), (-3, 3)), (32.8, 32.8)),  # crosses itself
+    (circle("F", 2) + " " + circle("F", 2, 1), (32.8, 31.9)),  # outlines that cross
+    (lines("F", (-3, 3), (-3, -3), (3, -3), closed=False) + ' (fp_curve (pts (xy 3 -3) (xy 3 0) (xy 0 3) (xy -3 3)) '
+     '(stroke (width 0.05) (type solid)) (layer "F.CrtYd"))', (32.8, 32.8)),  # a Bezier curve: its polyline is not proven
+])
+def test_an_outline_that_cannot_be_used_counts_as_its_box_and_the_report_says_so(tmp_path, outline, at):
+    path = board(tmp_path / "b.kicad_pcb", part("A", 30, 30, outline), small("B", *at))
+    report = _report(path, {"B"})
+    assert _between(report) == [["A", "B"]], report
+    assert report["collisions"][0]["by_box"] == ["A"], report
+
+
 def _rules(path: str, text: str) -> None:
     Path(path).with_suffix(".kicad_dru").write_text(text, encoding="utf-8")
+
+
+def test_a_courtyard_clearance_rule_keeps_the_outlines_apart_by_its_value(tmp_path):
+    path = board(tmp_path / "b.kicad_pcb", part("A", 30, 30, circle("F", 3)), small("B", 32.8, 32.8))
+    _rules(path, '(version 1)\n(rule "gap" (constraint courtyard_clearance (min 1mm)))\n')
+    assert drc_pairs(path)
+    assert _between(_report(path, {"B"})) == [["A", "B"]]
+
+
+def test_custom_rules_that_cannot_be_read_leave_the_boxes_and_the_report_says_so(tmp_path):
+    path = board(tmp_path / "b.kicad_pcb", part("A", 30, 30, circle("F", 3)), small("B", 32.8, 32.8))
+    _rules(path, '(version 1)\n(rule "gap" (constraint courtyard_clearance (min 1 + 1mm)))\n')
+    report = _report(path, {"B"})
+    assert _between(report) == [["A", "B"]], report
+    assert "custom rules" in report["collision_outlines_not_used"], report
+
+
+def test_place_footprints_round_test_point_beside_two_neighbours(tmp_path):
+    """The reported case: a round test point, a neighbour in each of two corners of its box."""
+    path = board(tmp_path / "b.kicad_pcb", part("TP1", 60, 60, circle("F", 1.25), pad=pth(0, 0, 1.5, 0.7)),
+                 small("R1", 31.45, 31.45), small("R2", 28.55, 31.45))
+    origin = placement_anchor.outline_rect(write_layer.load(Path(path)))[0].origin
+    tools = _build_and_get_fns(MCPServer("test"))
+    answer = tools["place_footprints"](path, [{"reference": "TP1", "x": 30 - origin[0], "y": 30 - origin[1]}])
+    assert answer["status"] == "ok" and answer["collisions"] == [], answer
 
 
 def test_the_outline_moves_with_a_planned_box_and_another_box_is_taken_as_it_is(tmp_path):
@@ -142,6 +184,21 @@ def test_a_refusal_names_the_rules_that_cannot_be_read_and_a_missing_board_gives
     parts = placement_anchor.read_parts(write_layer.load(Path(path)))
     [pair] = placement_anchor.collisions({"B": parts[1].box}, parts, Path(path))
     assert "custom rules" in placement_anchor.pair_text(pair), pair
+
+
+def test_every_caller_of_the_collision_check_passes_the_board():
+    needed = {"collisions": 3, "collision_report": 4, "plan_edge_placement": 5}  # positional arguments up to the board
+    short, seen = [], 0
+    for source in Path(placement_anchor.__file__).parent.rglob("*.py"):
+        for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.Call):
+                continue
+            name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", None)
+            if name in needed:
+                seen += 1
+                if len(node.args) < needed[name]:
+                    short.append(f"{source.name}:{node.lineno}")
+    assert seen >= 10 and not short, short
 
 
 @pytest.mark.parametrize("sag", [None, 5e-4])

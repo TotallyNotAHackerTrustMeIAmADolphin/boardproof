@@ -18,12 +18,13 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import kicad_cli, sheet_editing, sheet_replicate, write_layer
+from boardproof import kicad_cli, sheet_authoring, sheet_editing, sheet_replicate, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests._fixture_copy import copy_fixture
 from tests._refusal_table import RefusalTable
 
+SExp = write_layer.SExp
 REGION = {"x1": 43.18, "y1": 26.67, "x2": 58.42, "y2": 66.04}
 PITCH = {"dx": 17.78, "dy": 0}
 
@@ -100,8 +101,36 @@ def hier(hier_template, tmp_path) -> Path:
     return dest / hier_template.name
 
 
+def _tree(sch: Path):
+    return sheet_authoring._require_tree(sheet_authoring.find_root(sch, None))
+
+
+def _nets(sch: Path) -> dict[str, list[str]]:
+    return {k: sorted(f"{r}.{p}" for r, p in v) for k, v in sheet_editing.read_nets(_tree(sch), sch, None).items()}
+
+
 def _bytes(sch: Path) -> dict:
     return {p.name: p.read_bytes() for p in sch.parent.iterdir() if p.is_file()}
+
+
+def _kids(path: Path, tag: str) -> list[SExp]:
+    return [c for c in write_layer.load(path).children if not c.is_atom and c.name == tag]
+
+
+def _symbols(path: Path) -> dict[str, list[SExp]]:
+    out: dict[str, list[SExp]] = {}
+    for s in _kids(path, "symbol"):
+        out.setdefault(sheet_editing._ref(s), []).append(s)
+    return out
+
+
+def _at(node: SExp) -> list[float]:
+    return list(sheet_editing._at(node)[:2])
+
+
+def _entries(symbol: SExp) -> list[tuple[str, str]]:
+    return [(p.get_string(0), p.find_children("reference")[0].get_string(0))
+            for i in symbol.find_children("instances") for pr in i.find_children("project") for p in pr.find_children("path")]
 
 
 def _run(tools, sch, **kw):
@@ -110,7 +139,54 @@ def _run(tools, sch, **kw):
     return tools["replicate_group"](str(sch), **args)
 
 
+# --------------------------------------------------------------------------- the ticket's example
+
+
+def test_power_symbols_continue_the_power_numbering(sheet, tools):
+    _run(tools, sheet, copies=2)
+    refs = sorted(r for r in _symbols(sheet) if r.startswith("#"))
+    assert refs == ["#PWR01", "#PWR02", "#PWR03"], refs
+
+
+def test_a_dry_run_writes_nothing_and_lists_what_would_be_created(sheet, tools):
+    before = _bytes(sheet)
+    result = _run(tools, sheet, dry_run=True)
+    assert result["ok"] is True and result["written"] is False and "created" not in result, result
+    assert [c["references"]["K1"] for c in result["would_create"]["copies"]] == ["K2", "K3"]
+    assert result["would_create"]["copies"][1]["labels"] == {"IN1": "IN3", "COIL1": "COIL3"}
+    assert result["netlist"]["checked"] is True  # the dry run runs the netlist oracle too
+    assert _bytes(sheet) == before
+
+
+def test_references_continue_from_the_highest_used_anywhere_on_the_sheet(sheet, tools):
+    assert tools["add_symbols"](str(sheet), [{"lib_id": "Device:R", "x": 150.0, "y": 150.0, "ref": "R7", "value": "9k"}])["status"] == "ok"
+    result = _run(tools, sheet, copies=1)
+    assert result["ok"] is True, result
+    assert result["created"]["copies"][0]["references"] == {"K1": "K2", "R1": "R8", "R2": "R9", "#PWR01": "#PWR02"}
+
+
 # --------------------------------------------------------------------------- numbering rules
+
+
+def test_an_empty_numbering_list_keeps_every_label_so_the_copies_share_the_net(sheet, tools):
+    result = _run(tools, sheet, copies=2, numbered_labels=[])
+    assert result["ok"] is True and result["created"]["copies"][0]["labels"] == {}, result
+    nets = _nets(sheet)
+    assert nets["/COIL1"] == ["K1.1", "K2.1", "K3.1"] and nets["/IN1"] == ["R1.1", "R3.1", "R5.1"]
+
+
+def test_a_numbering_list_can_number_a_global_label(sheet, tools):
+    result = _run(tools, sheet, copies=2, numbered_labels=["IN1"])
+    assert result["ok"] is True, result
+    nets = _nets(sheet)
+    assert nets["/IN2"] == ["R3.1"] and nets["/COIL1"] == ["K1.1", "K2.1", "K3.1"]
+
+
+def test_the_auto_rule_numbers_local_labels_only(sheet, tools):
+    tools["add_labels"](str(sheet), [{"kind": "global", "x": 48.26, "y": 63.5, "text": "G7", "shape": "input", "snap": False, "stub": False}])
+    tools["add_wires"](str(sheet), [{"p1": [45.72, 63.5], "p2": [48.26, 63.5], "route": "direct", "snap": False}])
+    result = _run(tools, sheet, copies=1)
+    assert result["ok"] is True and "G7" not in result["created"]["copies"][0]["labels"], result
 
 
 @pytest.mark.parametrize("numbered, code", [(["NOPE"], "not_found"), (["VBUS"], "not_numbered_text"), ("every", "invalid_spec"),
@@ -131,6 +207,27 @@ def test_a_counted_label_that_exists_already_refuses(sheet, tools):
 
 
 # --------------------------------------------------------------------------- refusals
+
+
+def test_a_pitch_off_the_grid_refuses(sheet, tools):
+    before = _bytes(sheet)
+    result = _run(tools, sheet, pitch={"dx": 17.0, "dy": 0})
+    assert result["ok"] is False and result["code"] == "off_grid", result
+    assert _bytes(sheet) == before
+    assert _run(tools, sheet, pitch={"dx": 17.78, "dy": 0.5})["code"] == "off_grid"
+    # a coarser grid accepts a multiple of it only
+    assert _run(tools, sheet, pitch={"dx": 19.05, "dy": 0}, grid=2.54)["code"] == "off_grid"
+    assert _run(tools, sheet, pitch={"dx": 20.32, "dy": 0}, grid=2.54, dry_run=True)["ok"] is True
+
+
+def test_a_copy_that_would_overlap_an_existing_object_refuses(sheet, tools):
+    # a free wire where copy 2 would land (x 78.74 .. 93.98)
+    assert tools["add_wires"](str(sheet), [{"p1": [80.01, 40.64], "p2": [85.09, 40.64], "route": "direct", "snap": False}])["status"] == "ok"
+    before = _bytes(sheet)
+    result = _run(tools, sheet, copies=2)
+    assert result["ok"] is False and result["code"] == "overlaps_existing" and any("copy 2" in o for o in result["overlaps"]), result
+    assert _bytes(sheet) == before
+    assert _run(tools, sheet, copies=1, dry_run=True)["ok"] is True  # copy 1 alone is clear
 
 
 def test_a_pitch_smaller_than_the_group_refuses(sheet, tools):
@@ -172,6 +269,25 @@ def test_an_empty_region_refuses(sheet, tools):
     assert result["ok"] is False and result["code"] == "empty_group", result
 
 
+def test_an_unannotated_reference_refuses(sheet, tools):
+    assert tools["add_symbols"](str(sheet), [{"lib_id": "Device:R", "x": 50.8, "y": 60.96, "ref": "R?", "value": "x"}])["status"] == "ok"
+    before = _bytes(sheet)
+    result = _run(tools, sheet)
+    assert result["ok"] is False and result["code"] == "unannotated_reference", result
+    assert _bytes(sheet) == before
+
+
+def test_one_unit_of_a_multi_unit_part_inside_refuses(sheet, tools):
+    assert tools["add_symbols"](str(sheet), [
+        {"lib_id": "Amplifier_Operational:LM324", "x": 50.8, "y": 90.0, "ref": "U1", "value": "LM324", "unit": 1},
+        {"lib_id": "Amplifier_Operational:LM324", "x": 150.8, "y": 90.0, "ref": "U1", "value": "LM324", "unit": 2}])["status"] == "ok"
+    big = {**REGION, "y2": 110.0}
+    before = _bytes(sheet)
+    result = _run(tools, sheet, region=big, copies=1)
+    assert result["ok"] is False and result["code"] == "partial_part", result
+    assert _bytes(sheet) == before
+
+
 _BAD_ARGS = [
     ("region missing key", {"region": {"x1": 0, "y1": 0, "x2": 5}}),
     ("region not an object", {"region": [0, 0, 5, 5]}),
@@ -203,7 +319,47 @@ def test_a_missing_sheet_refuses(tmp_path, tools):
     assert _run(tools, tmp_path / "nope.kicad_sch")["code"] == "file_not_found"
 
 
+# --------------------------------------------------------------------------- what the copy keeps
+
+
+def test_a_mirrored_rotated_symbol_keeps_its_orientation_and_library_fields(sheet, tools):
+    assert tools["add_symbols"](str(sheet), [
+        {"lib_id": "Device:R", "x": 50.8, "y": 76.2, "ref": "R9", "value": "4k7", "rotation": 90, "mirror": "y",
+         "footprint": "Resistor_SMD:R_0603_1608Metric", "properties": {"LCSC": "C25804"}}])["status"] == "ok"
+    result = _run(tools, sheet, region={**REGION, "y2": 80.0}, copies=1)
+    assert result["ok"] is True, result
+    src = _symbols(sheet)["R9"][0]
+    new = _symbols(sheet)[result["created"]["copies"][0]["references"]["R9"]][0]
+    for tag in ("mirror", "lib_id"):
+        assert [c.get_string(0) for c in src.find_children(tag)] == [c.get_string(0) for c in new.find_children(tag)]
+    assert sheet_editing._at(new)[2] == 90.0
+    def props(s):
+        return {p.get_string(0): p.get_string(1) for p in s.find_children("property")}
+
+    assert {k: v for k, v in props(src).items() if k != "Reference"} == {k: v for k, v in props(new).items() if k != "Reference"}
+    # the fields reach kicad-cli's netlist on the copy
+    tree = _tree(sheet)
+    capture: dict = {}
+    sheet_editing.read_nets(tree, sheet, None, capture)
+    comps = {c["ref"]: c for c in capture["components"]}
+    assert comps[props(new)["Reference"]]["fields"] == comps["R9"]["fields"] and comps["R9"]["fields"]["LCSC"] == "C25804"
+
+
 # --------------------------------------------------------------------------- hierarchy (issue 79)
+
+
+def test_a_sheet_a_parent_uses_gets_instance_data_at_the_use_path(hier, tools):
+    sub = hier.parent / "sub.kicad_sch"
+    root_before = hier.read_bytes()
+    src_entries = _entries(_symbols(sub)["K1"][0])
+    assert len(src_entries) == 1 and src_entries[0][0].count("/") == 2, src_entries  # /<root uuid>/<sheet uuid>
+    result = _run(tools, sub, copies=2, root_sch=str(hier))
+    assert result["ok"] is True and result["written"] is True, result
+    new = _symbols(sub)["K3"][0]
+    assert _entries(new) == [(src_entries[0][0], "K3")]  # the same use path, the new reference
+    assert hier.read_bytes() == root_before
+    nets = _nets(hier)
+    assert nets["/Sub/IN3"] == ["R5.1"] and nets["VBUS"] == ["R2.1", "R4.1", "R6.1"] and nets["GND"] == ["K1.2", "K2.2", "K3.2"]
 
 
 def test_instance_data_that_is_not_proven_for_every_use_refuses(hier, tools):
@@ -216,6 +372,9 @@ def test_instance_data_that_is_not_proven_for_every_use_refuses(hier, tools):
     result = _run(tools, sub, copies=1, root_sch=str(hier))
     assert result["ok"] is False and result["code"] == "unproven_instance_data", result
     assert _bytes(sub) == before
+
+
+# --------------------------------------------------------------------------- the self-checks fire
 
 
 def test_the_staged_check_fires_when_a_copy_is_written_without_its_wires(sheet, tools, monkeypatch):
@@ -235,9 +394,6 @@ def test_the_staged_check_fires_when_a_copy_is_written_without_its_wires(sheet, 
     result = _run(tools, sheet, copies=2)
     assert result["ok"] is False and result["code"] in ("write_not_verified",), result
     assert before == _bytes(sheet)
-
-
-# --------------------------------------------------------------------------- the self-checks fire
 
 
 def test_the_netlist_oracle_fires_when_a_copy_connects_differently_from_the_original(sheet, tools, monkeypatch):
@@ -356,6 +512,12 @@ def test_the_original_branch_is_untouched_by_the_copies(sheet, tools):
     after = {sheet_editing._uuid(c): write_layer.serialise(c, compact=True) for c in write_layer.load(sheet).children if not c.is_atom and sheet_editing._uuid(c)}
     assert all(after[u] == text for u, text in before.items())
     assert len(after) == len(before) + 3 * 11  # per copy: 4 symbols, 4 wires, 2 local labels, 1 global label
+
+
+# --------------------------------------------------------------------------- vertical and diagonal pitch, property texts
+
+
+# --------------------------------------------------------------------------- numbering across sheets, shared local labels
 
 
 def test_the_highest_reference_is_taken_from_every_sheet_of_the_tree(hier, tools):

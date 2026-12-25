@@ -18,21 +18,19 @@ rewrites was overwritten (lost update).
 
 from __future__ import annotations
 
-import time
 import threading
-import pytest
+import time
 from pathlib import Path
 
+import pytest
 
-from boardproof import sheet_pins, write_layer
+from boardproof import sheet_authoring, sheet_pins, write_layer
 from tests import test_sheet_pins as _base
 from tests.test_sheet_pins import _bytes
-from boardproof import sheet_authoring
 
 # the fixtures of tests/test_sheet_pins.py, bound by name (an import of a fixture would redefine it in every parameter list)
 root = _base.root
 tools = _base.tools
-
 _need_kicad_cli = _base._need_kicad_cli
 
 
@@ -48,6 +46,24 @@ def _wrapped() -> dict:
     server._gate_every_toolset_tool(mcp, gate_state.GateState())
     schematic_toolset.build(mcp)
     return {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+
+
+@pytest.fixture
+def drifted(root, tools) -> Path:
+    mcu = root.parent / "mcu.kicad_sch"
+    added = tools["add_sheet_pins"](str(root), [{"sheet": "MCU", "pins": [
+        {"name": "SER", "direction": "output"}, {"name": "CLK", "direction": "input"}, {"name": "OLD", "direction": "bidirectional"}]}])
+    assert added["ok"] is True, added
+    gone = tools["delete_labels"](str(mcu), [{"texts": ["CLK", "OLD"], "kind": "hier"}], allow_connectivity_change=True)
+    assert gone["status"] == "ok", gone
+    made = tools["add_labels"](str(mcu), [
+        {"kind": "hier", "x": 25.4, "y": 30.48, "text": "CLK", "shape": "output", "snap": False},
+        {"kind": "hier", "x": 25.4, "y": 38.1, "text": "EXTRA", "shape": "input", "snap": False}])
+    assert made["status"] == "ok", made
+    return root
+
+
+# --------------------------------------------------------------------------- compare_sheet_pins (report only)
 
 
 # --------------------------------------------------------------------------- sync_sheet_pins
@@ -96,6 +112,9 @@ def test_the_staged_check_fires_when_sync_touches_more_than_it_selected(root, to
     assert _bytes(root.parent) == before
 
 
+# --------------------------------------------------------------------------- the lock gap of issue 75's tools
+
+
 def _project(tmp_path, tools):
     from boardproof.toolsets import project as project_toolset
 
@@ -131,6 +150,12 @@ def test_add_sheet_symbols_and_add_labels_on_its_child_do_not_lose_each_other(tm
     assert results["sheet"]["status"] == "ok", results
     text = child.read_text(encoding="utf-8")
     assert '"SER"' in text and '"LOCAL_NET"' in text, "one write was lost (lost update): " + str(results)
+
+
+# --------------------------------------------------------------------------- review of issue 110
+
+
+# --------------------------------------------------------------------------- the text an LLM reads
 
 
 def test_the_tools_are_registered_with_the_pinned_texts():

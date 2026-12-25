@@ -59,6 +59,13 @@ def part(result: dict, ref: str) -> dict:
 # --------------------------------------------------------------------------- the real pair
 
 
+def test_kicad_side_is_read_from_the_real_netlist(led):
+    k = led["kicad"]
+    assert set(k["parts"]) == {"D1", "J1", "R1"}
+    assert k["pin_net"][("R1", "2")] == "/LED_ANODE" and k["pin_net"][("D1", "2")] == "/LED_ANODE"
+    assert k["pin_net"][("J1", "2")] == "GND" and k["pin_net"][("D1", "1")] == "GND"
+
+
 def test_same_circuit_matches_although_every_net_name_differs(led):
     r = run(led, LTSPICE_LED)
     assert r["status"] == "ok" and r["topology_matches"] is True, r
@@ -226,13 +233,22 @@ def test_parse_value(text, spice, expected):
 
 @pytest.mark.parametrize(
     "mapping,code",
-    [({"names": {"V1": 3}}, "invalid_spec"), ({"pin_map": {"D1": {"x": "1"}}}, "invalid_spec"),
-     ({"pin_map": {"D1": {"3": "1"}}}, "invalid_spec")],
+    [("x", "invalid_spec"), ({"nmaes": {}}, "invalid_spec"), ({"names": {"V1": 3}}, "invalid_spec"), ({"names": []}, "invalid_spec"),
+     ({"ignore": "R9"}, "invalid_spec"), ({"ignore": [""]}, "invalid_spec"), ({"pin_map": []}, "invalid_spec"),
+     ({"pin_map": {"D1": {}}}, "invalid_spec"), ({"pin_map": {"D1": {"x": "1"}}}, "invalid_spec"), ({"pin_map": {"D1": {"0": "1"}}}, "invalid_spec"),
+     ({"pin_map": {"D1": {"1": True}}}, "invalid_spec"), ({"pin_map": {"D1": {"1": "1", "01": "2"}}}, "invalid_spec"),
+     ({"pin_map": {"D1": {"3": "1"}}}, "invalid_spec"), ({"names": {"V1": "J1", "v1": "R1"}}, "invalid_spec"),
+     ({"names": {"V1": "R1"}}, "invalid_spec")],
 )
 def test_bad_mapping_is_refused(led, mapping, code):
     with pytest.raises(spice_compare.SpiceCompareError) as err:
         run(led, LTSPICE_LED, mapping)
     assert err.value.code == code
+
+
+def test_an_unused_mapping_entry_is_listed_not_refused(led):
+    r = run(led, LTSPICE_LED, {**MAPPING, "names": {**MAPPING["names"], "Q9": "R1"}, "pin_map": {**MAPPING["pin_map"], "Q8": {"1": "1"}}})
+    assert r["mapping_unused"] == ["names.Q9", "pin_map.Q8"] and r["topology_matches"] is True
 
 
 def test_compare_values_must_be_a_bool(led):

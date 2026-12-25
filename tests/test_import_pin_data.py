@@ -56,6 +56,20 @@ def imported(proj: Path, tmp_path: Path) -> Path:
     return tmp_path / "first" / f"{NAME}.kicad_pcb"
 
 
+def _netlist_pins(sch: Path, tmp: Path) -> dict[tuple[str, str], tuple[str, str]]:
+    """(ref, pin) -> (pinfunction, pintype), read raw from a fresh kicad-cli netlist."""
+    out = kicad_cli.export_netlist(sch, tmp / "truth.kicad_net")
+    pins: dict[tuple[str, str], tuple[str, str]] = {}
+    for nets in parse_file(str(out)).find_children("nets"):
+        for net in nets.find_children("net"):
+            for node in net.find_children("node"):
+                def get(key: str, node=node) -> str:
+                    n = node.find_children(key)
+                    return (n[0].get_string(0) or "") if n else ""
+                pins[(get("ref"), get("pin"))] = (get("pinfunction"), get("pintype"))
+    return pins
+
+
 def _pads(pcb: Path):
     for fp in parse_file(str(pcb)).children:
         if fp.name != "footprint":

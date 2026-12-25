@@ -25,6 +25,7 @@ from kicad_tools.sexp import parse_file
 from boardproof import rung_runner
 from tests._fixture_copy import copy_fixture
 
+ROOT = Path(__file__).resolve().parents[1]
 TICKET04 = Path(__file__).resolve().parent / "fixtures" / "uw" / "r1fr"
 BOARD_NAME = "rung1_usbc_attiny1616.kicad_pcb"
 PASS_GATE = {"verdict": "PASS", "unconnected": [], "violations": [], "warnings": [],
@@ -79,6 +80,9 @@ def test_reproduction_ticket04_freerouting_under_width_was_never_flagged(tmp_pat
     assert attempt["status"] == "PASS"  # the gap: nothing looked at the widths
 
 
+# --- the shared check ---------------------------------------------------------------------------
+
+
 def test_the_shared_check_fails_ticket04_freerouting_delivery_and_names_each_item(tmp_path):
     from boardproof import rung_backends
 
@@ -106,9 +110,6 @@ def test_the_shared_check_fails_ticket04_freerouting_delivery_and_names_each_ite
     check = attempt["router_facts"]["under_width_check"]
     assert check["ran"] is True and check["under_width"] == 38
     assert check["checked"] == 90  # 82 segments + 8 vias the attempt added
-
-
-# --- the shared check ---------------------------------------------------------------------------
 
 
 # --- small boards built through kicad_tools on tmp_path copies ---------------------------------
@@ -244,6 +245,34 @@ def test_composite_and_regex_net_classes_set_the_requirement_like_kicad(stress_b
         ("SIG1", "A,B", "via", "drill", 0.3, 0.4, "netclass B via_drill"),
         ("VDD", "R", "track", "width", 0.3, 0.45, "netclass R track_width"),
     ]  # SIG2 is "A,Default": Default's 0.25 mm, met
+
+
+def test_an_under_width_arc_is_judged(stress_board, tmp_path):
+    """Review round 1, finding 2: an arc's raw (width ...) is judged like a segment's."""
+    from kicad_tools.sexp import SExp
+
+    from boardproof import write_layer
+
+    def arc_router(board, params, timeout_s, log):
+        _add_copper(Path(board), tracks=[(4.0, 0.2, "SIG1"), (5.0, 0.25, "SIG1")])
+        root = write_layer.load(board)
+        segments = [c for c in root.children if c.name == "segment"]
+        for segment in segments:  # each becomes an arc through the same two ends
+            start = [float(v) for v in segment.find("start").values[:2]]
+            end = [float(v) for v in segment.find("end").values[:2]]
+            mid = SExp.list("mid", write_layer.number(start[0] + 0.5), write_layer.number((start[1] + end[1]) / 2))
+            segment.name = "arc"
+            segment.children.insert(segment.children.index(segment.find("start")) + 1, mid)
+        write_layer.save(root, board)
+        return {"status": "ok", "cause": None, "facts": {}}
+
+    outcome = _check(stress_board, arc_router, tmp_path)
+    raw = parse_file(str(stress_board))
+    assert [c.name for c in raw.children if c.name in ("segment", "arc")] == ["arc", "arc"]
+    items = outcome["facts"]["delivered_below_requested"]
+    assert [(i["kind"], i["dimension"], i["delivered_mm"], i["required_mm"], i["required_from"]) for i in items] == [
+        ("arc", "width", 0.2, 0.25, "netclass Default track_width")]
+    assert outcome["facts"]["under_width_check"]["checked"] == 2
 
 
 def test_a_microvia_is_judged_by_the_microvia_class_values(stress_board, tmp_path):
@@ -400,6 +429,27 @@ def test_under_width_items_raises_its_own_error_on_such_a_pattern(stress_board):
         rung_backends.under_width_items(stress_board, Counter(), project)
 
 
+def test_a_check_that_cannot_read_the_delivery_fails_an_ok_attempt(stress_board, tmp_path):
+    """Fail closed: copper on a net the board does not define cannot be judged."""
+    from kicad_tools.schema import PCB
+
+    from boardproof import write_layer
+
+    def bad_router(board, params, timeout_s, log):
+        _add_copper(Path(board), tracks=[(4.0, 0.25, "SIG1")])
+        pcb = PCB.load(board)
+        segment = next(c for c in pcb._sexp.children if c.name == "segment")
+        segment.find("net").set_value(0, 999)  # low-level node write on a tmp_path copy
+        write_layer.save_pcb(pcb, board)
+        return {"status": "ok", "cause": None, "facts": {}}
+
+    outcome = _check(stress_board, bad_router, tmp_path)
+    assert outcome["status"] == "failure" and outcome["cause"] == "router-failure"
+    assert outcome["facts"]["under_width_check"]["ran"] is False
+    assert "under-width check could not run" in outcome["facts"]["error"]
+    assert "delivered_below_requested" not in outcome["facts"]
+
+
 def test_a_routers_own_report_is_kept_for_the_audit_but_never_replaces_the_check(stress_board, tmp_path):
     reported = [{"net_name": "SIG1", "kind": "track", "requested_mm": 0.25, "delivered_mm": 0.2}]
     outcome = _check(stress_board, _router(tracks=[(4.0, 0.25, "SIG1")], facts={
@@ -407,6 +457,25 @@ def test_a_routers_own_report_is_kept_for_the_audit_but_never_replaces_the_check
     assert outcome["facts"]["router_reported_below_requested"] == reported
     assert outcome["facts"]["delivered_below_requested"] == []
     assert outcome["facts"]["strict_sizes_violated"] is True  # KRT's exit-3 flag is untouched
+
+
+def test_krt_strict_sizes_flag_still_fails_the_attempt_through_the_runner(stress_board, tmp_path):
+    """KRT's existing behaviour: exit 3 alone is a policy hit, with or without the raw check."""
+    from boardproof import rung_backends
+
+    backend = rung_backends.with_under_width_check(_router(facts={
+        "strict_sizes_violated": True, "delivered_below_requested": []}))
+    report = rung_runner.run_rung(
+        rung="fixture", backend_name="krt", board=stress_board,
+        rule_files=[stress_board.with_suffix(".kicad_pro")],
+        plan=rung_runner.load_protocol()["backends"]["krt"]["plan"][:1], backend=backend,
+        gate=lambda board: dict(PASS_GATE), baseline={"rules": "pinned"}, tool_versions={},
+        runs_root=tmp_path / "runs", repo_state=lambda: {"commit": "abc123", "dirty": False},
+        protocol=rung_runner.load_protocol(), invariants=lambda board: {},
+    )
+    attempt = report["attempts"][0]
+    assert attempt["status"] == "FAIL" and attempt["cause"] == "delivered-below-requested"
+    assert attempt["delivered_below_requested_count"] == 0
 
 
 # --- one place for every backend -----------------------------------------------------------------
@@ -421,3 +490,14 @@ def test_every_real_backend_is_built_behind_the_one_check(name):
     backend = backend.__wrapped__
     assert getattr(backend, "under_width_checked", False) is True
     assert backend.__wrapped__.__qualname__ == f"{name}_backend.<locals>.run"
+
+
+def test_rules_a_router_rewrites_during_the_attempt_do_not_lower_the_requirement(stress_board, tmp_path):
+    def relaxing_router(board, params, timeout_s, log):
+        _set_project(Path(board), lambda d: d["net_settings"]["classes"][0].update(track_width=0.1))
+        _add_copper(Path(board), tracks=[(4.0, 0.15, "SIG1")])
+        return {"status": "ok", "cause": None, "facts": {}}
+
+    outcome = _check(stress_board, relaxing_router, tmp_path)
+    items = outcome["facts"]["delivered_below_requested"]
+    assert [(i["delivered_mm"], i["required_mm"]) for i in items] == [(0.15, 0.25)]

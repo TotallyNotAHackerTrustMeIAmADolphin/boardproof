@@ -149,6 +149,13 @@ def test_an_arc_makes_the_result_incomplete_and_a_net_arc_adds_its_length(tmp_pa
     assert other["status"] == "incomplete" and "VCC	total	length_mm=10.0000	vias=0	segments=1	arcs=0" in other["lines"]
 
 
+def test_an_arc_shorter_than_a_half_circle_has_its_own_sweep(tmp_path: Path) -> None:
+    quarter = arc((150, 80), (145 + 5 * math.cos(math.pi / 4), 80 - 5 * math.sin(math.pi / 4)), (145, 75))
+    assert abs(row(report(board(tmp_path, quarter)), "VCC")["length_mm"] - 5 * math.pi / 2) < 1e-9
+    long_way = arc((150, 80), (145, 85), (145, 75))  # clockwise round the bottom: 270 degrees
+    assert abs(row(report(board(tmp_path / "l", long_way)), "VCC")["length_mm"] - 7.5 * math.pi) < 1e-9
+
+
 def test_a_collinear_arc_is_unreadable_and_incomplete(tmp_path: Path) -> None:
     rep = report(board(tmp_path, seg(140, 80, 150, 80), arc((140, 90), (145, 90), (150, 90))))
     assert rep["status"] == "incomplete" and len(rep["unreadable"]) == 1
@@ -184,6 +191,19 @@ def test_an_unreadable_item_is_listed_and_the_result_incomplete(tmp_path: Path) 
     rep = report(board(tmp_path, seg(140, 80, 150, 80), bad, wrong_layer))
     assert rep["status"] == "incomplete" and len(rep["unreadable"]) == 2 and rep["summary"]["rows_complete"] is False
     assert abs(row(rep, "VCC")["length_mm"] - 10.0) < 1e-9
+
+
+def test_lines_do_not_depend_on_file_order_or_segment_direction(tmp_path: Path) -> None:
+    items = [seg(140, 80, 150, 80), seg(150, 80, 150, 85), seg(143, 80.6, 153, 80.6, net=3), seg(147, 80, 152, 80, layer="B.Cu", net=3),
+             seg(145, 70, 145, 90, layer="B.Cu", net=2), via(150, 85)]
+    flipped = [seg(150, 80, 140, 80), seg(150, 85, 150, 80), seg(153, 80.6, 143, 80.6, net=3), seg(152, 80, 147, 80, layer="B.Cu", net=3),
+               seg(145, 90, 145, 70, layer="B.Cu", net=2), via(150, 85)]
+    first = report(board(tmp_path / "x", *items), nets=("VCC", "GND"))
+    second = report(board(tmp_path / "y", *reversed(flipped)), nets=("GND", "VCC", "VCC"))
+    assert first["lines"] == second["lines"] and len(first["lines"]) >= 7
+    assert first["nets"] == second["nets"]  # the figures themselves, not only their rounded text
+    assert first["lines"][1:] == sorted(first["lines"][1:])
+    assert [r["net"] for r in first["nets"]] == ["GND", "VCC"]
 
 
 def test_the_board_is_not_changed(tmp_path: Path) -> None:
@@ -247,6 +267,12 @@ def test_a_pad_neighbour_is_not_measured_and_nothing_claims_the_neighbours_are_c
     assert "coverage_complete" not in rep["summary"] and "coverage_complete" not in rep
     assert rep["lines"][0] == "# neighbour_scope=tracks_only (pads, vias and zones of other nets are not measured)"
     assert any("Pads, vias, zones and arcs of other nets are not measured" in x for x in rep["not_checked"])
+
+
+def test_the_scope_header_is_on_every_result_that_has_lines(tmp_path: Path) -> None:
+    for sub, nodes in (("a", ()), ("b", (seg(140, 80, 150, 80),)), ("c", (arc((140, 80), (145, 75), (150, 80)),))):
+        rep = report(board(tmp_path / sub, *nodes))
+        assert rep["neighbour_scope"] == "tracks_only" and rep["lines"][0].startswith("# neighbour_scope=tracks_only")
 
 
 def test_a_tiny_negative_figure_is_written_without_a_minus_sign(tmp_path: Path) -> None:

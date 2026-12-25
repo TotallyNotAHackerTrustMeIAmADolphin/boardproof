@@ -15,11 +15,11 @@ from boardproof import (
     placement_anchor, pour_step, raw_geometry, reference_text_placement, rung_backends, schematic_import, schematic_parity, thermal_via_pad, track_jogs,
     write_layer,
 )  # fmt: skip
-from tests._table import pick
 from tests import test_connector_pin_labels as labels
 from tests import test_courtyard_pad_forms as forms
 from tests import test_custom_pad_box as box
 from tests.test_placement_hull_padstack import CUSTOM, FIB, WIDE_BACK, _inner
+from tests._table import pick
 
 INNER = (["4", "'In1.Cu", "signal", "'PWR"], ["6", "'In2.Cu", "signal"])  # In1.Cu has the user name PWR
 STACK = {2: ["F.Cu", "B.Cu"], 4: ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]}

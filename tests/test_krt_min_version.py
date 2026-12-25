@@ -97,3 +97,19 @@ def test_only_plain_ascii_numbers_without_leading_zeros_are_read(version):
 def test_a_huge_number_gives_a_problem_sentence_not_an_exception():
     problem = krt.min_version_problem("0.23." + "9" * 5000)
     assert isinstance(problem, str) and problem
+
+
+def test_the_placement_answer_carries_the_router_version_that_ran(tmp_path, monkeypatch):
+    from boardproof.sourcing.footprint_gen import generate_footprint
+    from tests.test_placement_anchor_guards import _board, _fake_optimizer
+    from tests.test_placement_anchor_guards import _tools as placement_tools
+
+    chip = tmp_path / "1206.kicad_mod"
+    assert generate_footprint("chip", str(chip), size="1206")["status"] == "ok"
+    pcb = _board(tmp_path, {"1206": chip}, [("R1", "1206", 10, 10)])
+    _fake_optimizer(monkeypatch, {"R1": (50.0, 20.0, 0.0)})
+    plain = placer.run_place_simple
+    monkeypatch.setattr(placer, "run_place_simple", lambda *a, **k: {**plain(*a, **k), "router_version": "0.23.8"})
+    proposal = placement_tools()["propose_placement_optimization"](str(pcb))
+    assert proposal["status"] == "pending_confirmation", proposal
+    assert proposal["placer"]["router_version"] == "0.23.8"

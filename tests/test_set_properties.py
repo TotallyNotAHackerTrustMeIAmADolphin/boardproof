@@ -9,6 +9,7 @@ result back from the raw file, from kicad-cli's netlist and from its ERC.
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,6 +19,7 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import kicad_cli, sheet_authoring, sheet_editing, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
+from tests._fixture_copy import copy_fixture
 from tests._refusal_table import RefusalTable
 
 
@@ -67,8 +69,54 @@ def _symbol(sch: Path, ref: str):
     return next(s for s in _root(sch).children if not s.is_atom and s.name == "symbol" and sheet_editing._ref(s) == ref)
 
 
+def _props(sch: Path, ref: str) -> dict[str, str]:
+    return {p.get_string(0): write_layer.serialise(p, compact=True) for p in sheet_editing._kids(_symbol(sch, ref), "property")}
+
+
+def _names(sch: Path, ref: str) -> list[str]:
+    return [p.get_string(0) for p in sheet_editing._kids(_symbol(sch, ref), "property")]
+
+
 def _bytes(sch: Path) -> dict:
     return {p.name: p.read_bytes() for p in sch.parent.iterdir() if p.is_file()}
+
+
+def _nets(sch: Path) -> dict:
+    tree = sheet_authoring._require_tree(sheet_authoring.find_root(sch, None))
+    return sheet_editing.read_nets(tree, sch, None)
+
+
+def _erc(sch: Path, tmp_path: Path) -> dict:
+    copy = tmp_path / "erc"
+    shutil.rmtree(copy, ignore_errors=True)
+    copy_fixture(sch.parent, copy)
+    return dict(sheet_authoring.erc_census(copy / sch.name))
+
+
+# --------------------------------------------------------------------------- the acceptance test
+
+
+# --------------------------------------------------------------------------- set, add, remove
+
+
+def test_changing_a_value_keeps_position_effects_and_order(sheet, tools):
+    before = _props(sheet, "R1")
+    order = _names(sheet, "R1")
+    result = tools["set_properties"](str(sheet), [{"reference": "R1", "set": {"Value": "22k", "Footprint": "Resistor_SMD:R_0603_1608Metric"}}])
+    assert result["ok"] is True, result
+    after = _props(sheet, "R1")
+    assert _names(sheet, "R1") == order
+    assert after["Value"] == before["Value"].replace('"10k"', '"22k"')
+    assert after["Footprint"] == before["Footprint"].replace("R_0402_1005Metric", "R_0603_1608Metric")
+    assert after["Reference"] == before["Reference"] and after["Datasheet"] == before["Datasheet"]
+    assert [p["action"] for p in result["updated"][0]["properties"]] == ["changed", "changed"]
+
+
+def test_a_value_set_to_what_it_already_is_writes_nothing(sheet, tools):
+    before = _bytes(sheet)
+    result = tools["set_properties"](str(sheet), [{"reference": "R1", "set": {"Value": "10k"}}])
+    assert result["ok"] is True and result["written"] is False and result["updated"][0]["properties"][0]["action"] == "unchanged"
+    assert _bytes(sheet) == before
 
 
 def test_other_nodes_and_instance_data_are_untouched(sheet, tools):
@@ -192,9 +240,31 @@ def test_the_netlist_comparison_fires_when_a_property_edit_changes_connectivity(
 # --------------------------------------------------------------------------- multi-unit parts (review B1)
 
 
+@pytest.fixture
+def two_units(sheet, tools) -> Path:
+    spec = {"lib_id": "Amplifier_Operational:LM324", "ref": "U1", "value": "LM324", "y": 90.17}
+    assert tools["add_symbols"](str(sheet), [{**spec, "x": 50.8, "unit": 1}, {**spec, "x": 101.6, "unit": 2}])["status"] == "ok"
+    return sheet
+
+
 def _units(sch: Path, ref: str) -> list:
     nodes = [c for c in _root(sch).children if not c.is_atom and c.name == "symbol" and sheet_editing._ref(c) == ref]
     return sorted(nodes, key=lambda n: n.find_children("unit")[0].get_float(0))
+
+
+# --------------------------------------------------------------------------- review follow-ups
+
+
+def test_a_new_property_sits_before_the_pins_and_the_instance_data(sheet, tools):
+    assert tools["set_properties"](str(sheet), [{"reference": "R1", "set": {"LCSC": "C1", "MPN": "x"}}])["ok"] is True
+    kids = _symbol(sheet, "R1").children
+    first_pin = min(i for i, c in enumerate(kids) if not c.is_atom and c.name in ("pin", "instances"))
+    props = [i for i, c in enumerate(kids) if not c.is_atom and c.name == "property"]
+    new = [i for i in props if kids[i].get_string(0) in ("LCSC", "MPN")]
+    assert len(new) == 2 and max(props) < first_pin and set(new) == set(props[-2:])
+
+
+# --------------------------------------------------------------------------- delta review 2 (B1', B2, lib_name)
 
 LM324 = {"lib_id": "Amplifier_Operational:LM324", "ref": "U1", "value": "LM324", "y": 50.8}
 
@@ -211,11 +281,6 @@ def _split_part(tmp_path: Path, tools: dict) -> tuple[Path, Path]:
                                                    "pins": [{"name": "A", "direction": "input"}]}])["status"] == "ok"
     return root, child
 
-
-# --------------------------------------------------------------------------- review follow-ups
-
-
-# --------------------------------------------------------------------------- delta review 2 (B1', B2, lib_name)
 
 # --------------------------------------------------------------------------- delta review 3 (B1'': the root is not always beside the sheet)
 
@@ -238,6 +303,49 @@ def test_a_sheet_no_sheet_symbol_uses_yet_needs_the_opt_in_and_the_note_names_th
     assert result["ok"] is True and result["part_checked_standalone"] is True and "proj2.kicad_sch" in result["note"], result
 
 
+# --------------------------------------------------------------------------- delta review 5: the netlist has to follow the edit
+
+
+def _set_reference_property(sheet_file: Path, uid: str, text: str) -> None:
+    """Make the Reference PROPERTY text of one symbol differ from its instance reference (through the write layer)."""
+    root = write_layer.load(sheet_file)
+    node = next(c for c in root.children if not c.is_atom and c.name == "symbol" and sheet_editing._uuid(c) == uid)
+    write_layer.set_string(sheet_editing._property(node, "Reference"), 1, text)
+    write_layer.save(root, sheet_file)
+
+
+def _reused_sheet(tmp_path: Path, tools: dict) -> tuple[Path, Path]:
+    """child.kicad_sch holds LM324 unit 1 (property U1) and is used twice, as instance refs U1 and U2; the root holds unit 2 of U1 and of U2."""
+    root, child = _split_part(tmp_path, tools)
+    assert tools["add_symbols"](str(root), [{**LM324, "ref": "U2", "x": 101.6, "unit": 2}])["status"] == "ok"
+    rroot = write_layer.load(root)
+    sheet_node = next(c for c in rroot.children if not c.is_atom and c.name == "sheet")
+    twin = write_layer.load(root)
+    twin_sheet = next(c for c in twin.children if not c.is_atom and c.name == "sheet")
+    new_uuid = "33333333-3333-3333-3333-333333333333"
+    twin_sheet.find_children("uuid")[0].children[0] = write_layer.string(new_uuid)
+    for prop in sheet_editing._kids(twin_sheet, "property"):
+        if prop.get_string(0) == "Sheetname":
+            write_layer.set_string(prop, 1, "Child2")
+    at = twin_sheet.find_children("at")[0]
+    write_layer.set_number(at, 1, at.get_float(1) + 40)
+    rroot.children.insert(rroot.children.index(sheet_node) + 1, twin_sheet)
+    write_layer.save(rroot, root)
+    croot = write_layer.load(child)
+    symbol = next(c for c in croot.children if not c.is_atom and c.name == "symbol")
+    project = symbol.find_children("instances")[0].find_children("project")[0]
+    first = project.find_children("path")[0]
+    clone = write_layer.load(child)
+    clone_symbol = next(c for c in clone.children if not c.is_atom and c.name == "symbol")
+    second = clone_symbol.find_children("instances")[0].find_children("project")[0].find_children("path")[0]
+    parent_path = first.get_string(0).rsplit("/", 1)[0]
+    write_layer.set_string(second, 0, f"{parent_path}/{new_uuid}")
+    write_layer.set_string(second.find_children("reference")[0], 0, "U2")
+    project.children.append(second)
+    write_layer.save(croot, child)
+    return root, child
+
+
 # --------------------------------------------------------------------------- review 6: every branch of the netlist check is pinned
 
 
@@ -257,6 +365,28 @@ def _refused_by_the_netlist(result, *needles):
     assert result["ok"] is False and result["code"] == "write_not_verified" and result["check"] == "netlist_follows_edit", result
     for needle in needles:
         assert needle in result["reason"], (needle, result["reason"])
+
+
+def test_a_custom_field_that_the_netlist_lacks_is_refused(sheet, tools, monkeypatch):
+    _patch_netlist(monkeypatch, lambda comps: [{**c, "fields": {k: v for k, v in c["fields"].items() if k != "LCSC"}} for c in comps])
+    before = _bytes(sheet)
+    result = tools["set_properties"](str(sheet), [{"reference": "R2", "set": {"LCSC": "C2"}}])
+    _refused_by_the_netlist(result, "R2", "LCSC", "C2", "no such field")
+    assert _bytes(sheet) == before
+
+
+def test_a_standard_field_that_the_netlist_carries_differently_is_refused(sheet, tools, monkeypatch):
+    def change(comps):
+        for c in comps:
+            if c["ref"] == "R1":
+                c["fields"]["Footprint"] = "Other:Elsewhere"
+        return comps
+
+    _patch_netlist(monkeypatch, change)
+    before = _bytes(sheet)
+    result = tools["set_properties"](str(sheet), [{"reference": "R1", "set": {"Footprint": "Resistor_SMD:R_0603_1608Metric"}}])
+    _refused_by_the_netlist(result, "R1", "Footprint", "R_0603_1608Metric", "Other:Elsewhere")
+    assert _bytes(sheet) == before
 
 
 def test_two_components_with_one_reference_are_refused_and_not_resolved_to_the_first(sheet, tools, monkeypatch):
@@ -353,6 +483,21 @@ def test_a_tilde_below_the_literal_version_still_refuses_a_netlist_with_text():
         _follows({"Datasheet": "~"}, fields={"Datasheet": "x"}, version=20231120)
 
 
+def test_an_unannotated_reference_shared_with_another_sheet_and_lib_id_is_refused_up_front(tmp_path, tools, monkeypatch):
+    """Review FOLLOW-UP 1: an R? on another sheet with another lib_id is still the same netlist reference. The tools
+    cannot build that tree (their own netlist check refuses the second R?), so the project index is given directly."""
+    made = project_toolset._project_create(str(tmp_path / "proj"), "demo")
+    sch = Path(made["schematic_path"])
+    assert tools["add_symbols"](str(sch), [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R?"}])["status"] == "ok"
+    other = {("R?", "Device:R_Small"): [{"sheet": "child.kicad_sch", "unit": 1, "uuid": "u-other"}]}
+    monkeypatch.setattr(sheet_editing, "_part_index", lambda *a, **k: (other, None))
+    before = _bytes(sch)
+    refused = tools["set_properties"](str(sch), [{"reference": "R?", "set": {"LCSC": "C1"}}])
+    assert refused["ok"] is False and refused["code"] == "shared_unannotated_reference", refused
+    assert "'R?'" in refused["reason"], refused
+    assert _bytes(sch) == before
+
+
 def test_one_of_several_unannotated_power_symbols_is_refused_by_uuid(tmp_path, tools):
     """Review FOLLOW-UP 2: #PWR? power symbols share one unannotated reference like R? does."""
     made = project_toolset._project_create(str(tmp_path / "proj"), "demo")
@@ -366,6 +511,52 @@ def test_one_of_several_unannotated_power_symbols_is_refused_by_uuid(tmp_path, t
     refused = tools["set_properties"](str(sch), [{"uuid": sheet_editing._uuid(first), "set": {"LCSC": "C1"}}])
     assert refused["ok"] is False and refused["code"] == "shared_unannotated_reference", refused
     assert _bytes(sch) == before
+
+
+def test_the_shared_unannotated_check_reads_the_instance_reference(tmp_path, tools, monkeypatch):
+    """Delta review FOLLOW-UP: the Reference field says R5, the instance reference (the netlist's) is R?."""
+    made = project_toolset._project_create(str(tmp_path / "proj"), "demo")
+    sch = Path(made["schematic_path"])
+    placed = tools["add_symbols"](str(sch), [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R?"}])
+    uid = placed["symbols"][0]["uuid"]
+    _set_reference_property(sch, uid, "R5")
+    other = {("R?", "Device:R_Small"): [{"sheet": "child.kicad_sch", "unit": 1, "uuid": "u-other"}]}
+    monkeypatch.setattr(sheet_editing, "_part_index", lambda *a, **k: (other, None))
+    before = _bytes(sch)
+    refused = tools["set_properties"](str(sch), [{"uuid": uid, "set": {"LCSC": "C1"}}])
+    assert refused["ok"] is False and refused["code"] == "shared_unannotated_reference", refused
+    assert "'R?'" in refused["reason"], refused
+    assert _bytes(sch) == before
+
+
+def test_a_stray_change_to_a_field_the_call_did_not_name_is_refused(sheet, tools, monkeypatch):
+    real = sheet_editing._new_property
+
+    def also_value(node, name, value, hidden, *a, **k):
+        prop = real(node, name, value, hidden, *a, **k)
+        val = sheet_editing._property(node, "Value")
+        write_layer.set_string(val, 1, (val.get_string(1) or "") + "X")
+        return prop
+
+    monkeypatch.setattr(sheet_editing, "_new_property", also_value)
+    before = _bytes(sheet)
+    result = tools["set_properties"](str(sheet), [{"reference": "R2", "set": {"LCSC": "C2"}}])
+    _refused_by_the_netlist(result, "Value")
+    assert any("Value" in p for p in result["problems"]), result
+    assert _bytes(sheet) == before
+
+
+def _expand_x(comps, literal="10k"):
+    return [{**c, "fields": {**c["fields"], "Tol": f"{literal} 5%"}} if c["ref"] == "R2" else c for c in comps]
+
+
+def test_a_stray_change_to_the_literal_part_of_a_kept_field_with_a_text_variable_is_refused(sheet, tools, monkeypatch):
+    assert tools["set_properties"](str(sheet), [{"reference": "R2", "set": {"Tol": "10k ${X}"}}])["ok"] is True
+    _patch_netlist(monkeypatch, lambda comps: _expand_x(comps, "11k"))
+    before = _bytes(sheet)
+    result = tools["set_properties"](str(sheet), [{"reference": "R2", "set": {"MPN": "x"}}])
+    _refused_by_the_netlist(result, "Tol")
+    assert _bytes(sheet) == before
 
 
 def _keeps(kept: str, got: str, version):
@@ -386,6 +577,7 @@ def test_a_kept_tilde_field_read_as_empty_from_the_literal_version_on_is_refused
 
 # --------------------------------------------------------------------------- issue 514 (a #FLG reference on two sheets)
 
+
 # --------------------------------------------------------------------------- issue 514: a reference conflict skips its item only
 
 
@@ -400,6 +592,53 @@ def _add_twin(sheet: Path, ref: str = "C1", uid: str = "11111111-1111-1111-1111-
     root.children.insert(root.children.index(original) + 1, copy)
     write_layer.save(root, sheet)
     return uid
+
+
+def _symbols(sch: Path, ref: str) -> list[str]:
+    return [write_layer.serialise(c, compact=True) for c in _root(sch).children
+            if not c.is_atom and c.name == "symbol" and sheet_editing._ref(c) == ref]
+
+
+def _is_partial(result, *skipped):
+    """``skipped``: (index, selector, code) per skipped item, in item order."""
+    assert result["status"] == "partial" and result["ok"] is True, result
+    assert result["skipped_count"] == len(skipped), result
+    assert [(s["index"], s["selector"], s["code"]) for s in result["skipped"]] == list(skipped), result
+    assert "NOT applied" in result["note"], result
+    for row in result["skipped"]:
+        assert set(row) == {"index", "selector", "code", "reason"}
+        assert row["reason"].startswith(f"items[{row['index']}]") and "nothing was written" not in row["reason"].lower(), row
+
+
+def test_a_shared_unannotated_reference_refuses_the_whole_call(sheet, tools):
+    assert tools["add_symbols"](str(sheet), [
+        {"lib_id": "power:GND", "x": 50.8, "y": 54.61, "ref": "#PWR?", "value": "GND"},
+        {"lib_id": "power:GND", "x": 76.2, "y": 54.61, "ref": "#PWR?", "value": "GND"}])["status"] == "ok"
+    uid = sheet_editing._uuid(_symbol(sheet, "#PWR?"))
+    before = _bytes(sheet)
+    result = tools["set_properties"](str(sheet), [{"uuid": uid, "set": {"LCSC": "x"}}, {"reference": "R1", "set": {"LCSC": "C1"}}])
+    assert result["ok"] is False and result["code"] == "shared_unannotated_reference" and _bytes(sheet) == before, result
+
+
+def test_unchanged_items_next_to_a_skipped_one_write_nothing_and_are_still_partial(sheet, tools):
+    _add_twin(sheet)
+    before = _bytes(sheet)
+    result = tools["set_properties"](str(sheet), [{"reference": "R1", "set": {"Value": "10k"}}, {"reference": "C1", "set": {"LCSC": "C2"}}])
+    _is_partial(result, (1, {"reference": "C1"}, "ambiguous_reference"))
+    assert result["written"] is False and result["updated"][0]["properties"][0]["action"] == "unchanged", result
+    assert "every property of the applied items already had the asked value" in result["note"], result
+    assert _bytes(sheet) == before
+
+
+def test_when_every_item_is_skipped_the_call_is_refused_as_for_the_first_alone(sheet, tools):
+    _add_twin(sheet)
+    _add_twin(sheet, "R2", "22222222-2222-2222-2222-222222222222")
+    before = _bytes(sheet)
+    items = [{"reference": "C1", "set": {"LCSC": "1"}}, {"reference": "R2", "set": {"LCSC": "1"}}]
+    alone = tools["set_properties"](str(sheet), items[:1])
+    assert alone["ok"] is False and alone["code"] == "ambiguous_reference" and "nothing was written" in alone["reason"], alone
+    assert "skipped" not in alone and tools["set_properties"](str(sheet), items) == alone
+    assert _bytes(sheet) == before
 
 
 def test_the_usage_log_records_a_partial_result_as_partial(sheet, tools):
@@ -520,3 +759,6 @@ def test_an_unproven_instance_path_is_not_given_a_name():
               "stale_only": "no", "live_entries": "", "unproven_paths": "/x", "on_board": "yes"}
     with pytest.raises(sheet_editing._CannotRename):
         sheet_editing._unique_names([record])
+
+
+# issue 514 delta review 3

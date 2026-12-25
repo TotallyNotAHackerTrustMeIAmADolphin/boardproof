@@ -1752,6 +1752,14 @@ use = "fixture"
 note = "A footprint variant made by text replace (REF** -> U1); debt: write_layer.load, set_string, save."
 
 [[test_kicad_write]]
+file = "test_line_breaks.py"
+function = "test_register_library_asset_keeps_an_existing_escaped_line_break_escaped"
+kind = "write_text"
+count = 1
+use = "serialised"
+note = "Build ticket 25: a valid fp-lib-table with an escaped line break in a descr, loaded and set through the layer and written with write_layer.serialise; the layer has no library-table kind to save it."
+
+[[test_kicad_write]]
 file = "test_manufacturing_profiles.py"
 function = "test_reads_kicad_dru_custom_rules"
 kind = "write_text"
@@ -1841,6 +1849,22 @@ note = "Input board for a faked router subprocess: never parsed."
 
 [[test_kicad_write]]
 file = "test_routing_krt.py"
+function = "test_run_kicad_routing_tools_hard_kill_backstop_when_stop_request_ignored"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "Input board for a faked router subprocess: never parsed."
+
+[[test_kicad_write]]
+file = "test_routing_krt.py"
+function = "test_run_kicad_routing_tools_honors_mid_run_stop_request"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "Input board for a faked router subprocess: never parsed."
+
+[[test_kicad_write]]
+file = "test_routing_krt.py"
 function = "test_run_kicad_routing_tools_honors_pre_existing_stop_file"
 kind = "write_text"
 count = 1
@@ -1858,6 +1882,14 @@ note = "Input board for a faked router subprocess: never parsed."
 [[test_kicad_write]]
 file = "test_routing_krt.py"
 function = "test_run_kicad_routing_tools_streams_log_to_disk_on_success"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "Input board for a faked router subprocess: never parsed."
+
+[[test_kicad_write]]
+file = "test_routing_krt.py"
+function = "test_run_kicad_routing_tools_timeout_preserves_log_and_raises"
 kind = "write_text"
 count = 1
 use = "stub"
@@ -2141,6 +2173,14 @@ note = "A one-byte file for the layer's directory-commit retry: never parsed."
 
 # Merge with main 2026-10-21: sites that tickets 73, 76 and 83 added after 74's freeze. Allowlisted, not converted:
 # library tables carry byte-exact bytes (CRLF, CR-only, tabs) that the write layer has no kind for. Owner: build ticket 94 (library table follow-ups).
+
+[[test_kicad_write]]
+file = "test_import_duplicate_scan.py"
+function = "_drop_netlist_nodes"
+kind = "write_text"
+count = 1
+use = "serialised"
+note = "The netlist (an export tree, not a KiCad file the layer saves) is read through the layer, two nodes dropped, written with the layer's serialiser, no parse check of the result (build ticket 83, owner ticket 90)."
 
 [[test_kicad_write]]
 file = "test_library_toolset.py"
@@ -2524,6 +2564,13 @@ code = '''faults.rewrite_bytes(target, _same_size_other_content)'''
 note = "One byte changed, size and mtime restored: the gate field must hash content, not trust stat."
 
 [[test_kicad_fault_call]]
+file = "test_line_breaks.py"
+function = "test_kicad_itself_writes_a_sheet_pin_name_with_a_raw_line_break"
+kind = "write_unchecked"
+code = '''faults.write_unchecked(_root_with_sheet_pin(project, 'PIN\nname'), project / ROOT)'''
+note = "A sheet pin name with a raw line break, as KiCad 10 itself writes it (build ticket 25): the layer refuses to write one."
+
+[[test_kicad_fault_call]]
 file = "test_pcb_editing.py"
 function = "test_malformed_pcb_file_fails_to_parse_not_silently_accepted"
 kind = "rewrite_bytes"
@@ -2573,11 +2620,25 @@ code = '''faults.rewrite_bytes(path, lambda data: data.replace(b'"A\\rB"', b'"A\
 note = "Turns the escaped CR kicad_tools 0.25 writes into the raw CR that 0.20 to 0.24 wrote and KiCad tolerates, so load's keeping of a raw CR is tested on every version (build ticket 6). The layer's own save always escapes it, so only a byte rewrite can make this file."
 
 [[test_kicad_fault_call]]
+file = "test_line_breaks.py"
+function = "test_assign_footprints_keeps_a_raw_carriage_return_already_in_a_sheet"
+kind = "rewrite_bytes"
+code = '''faults.rewrite_bytes(project / SUB, lambda data: data.replace(b'"a\\rb"', b'"a\rb"'))'''
+note = "kicad_tools 0.25 escapes the CR it writes; this makes the sheet with a raw CR that 0.20 to 0.24 and KiCad's sheet-pin save write, which the test needs as its input (build ticket 6)."
+
+[[test_kicad_fault_call]]
 file = "test_kicad_tools_facts.py"
 function = "test_carriage_returns_in_strings_by_version"
 kind = "rewrite_bytes"
 code = '''faults.rewrite_bytes(raw_cr, lambda data: data.replace(b'"A\\rB"', b'"A\rB"'))'''
 note = "The same raw-CR fixture, to pin per version how kicad_tools' reader treats a raw CR (LF up to 0.24, kept from 0.25.0); the layer cannot write it (build ticket 6)."
+
+[[test_kicad_fault_call]]
+file = "test_kicad_field_rules.py"
+function = "_hide_variant"
+kind = "write_unchecked"
+code = '''faults.write_unchecked(tree, out)'''
+note = "Scratch copies whose property hide is written as a bare hide or (hide) so kicad-cli can show it fails to load (issue 167, fact 4); the layer's own save refuses that form, so the copy skips its parse check."
 
 [[test_kicad_write]]
 file = "test_cli_replay.py"
@@ -2749,6 +2810,14 @@ kind = "rewrite_bytes"
 code = '''faults.rewrite_bytes(broken, lambda data: data[:30])'''
 note = "Issue 275: a footprint file cut off after 30 bytes: check_footprint_silk must list it as unreadable and the status must be incomplete, never none_found."
 
+[[test_kicad_write]]
+file = "test_footprint_library_diff.py"
+function = "test_the_tool_resolves_through_the_project_fp_lib_table"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "Issue 274: a project fp-lib-table as a text literal naming the test library; the write layer has no library-table kind."
+
 [[test_kicad_fault_call]]
 file = "test_footprint_library_diff.py"
 function = "test_an_unreadable_library_file_is_unresolved"
@@ -2758,7 +2827,21 @@ note = "Issue 274: a library footprint cut off after 30 bytes: compare_footprint
 
 [[test_kicad_fault_call]]
 file = "test_footprint_library_diff.py"
+function = "test_a_library_file_that_is_no_footprint_is_still_refused"
+kind = "rewrite_bytes"
+code = '''faults.rewrite_bytes(libdir / 'Test.pretty' / 'FP.kicad_mod', lambda data: data.replace(b'(footprint', b'(kicad_symbol_lib', 1))'''
+note = "Issue 460 item 14: a .kicad_mod whose head is neither footprint nor module; write_layer.save refuses to write it, so the fault helper builds it. compare_footprints_to_library must still refuse it as not a footprint file."
+
+[[test_kicad_fault_call]]
+file = "test_footprint_library_diff.py"
 function = "test_a_legacy_file_kicad_cannot_upgrade_is_unresolved"
+kind = "write_unchecked"
+code = '''faults.write_unchecked(legacy_module(pad('1')), libdir / 'Test.pretty' / 'FP.kicad_mod')'''
+note = "Issue 460 item 14: an easyeda2kicad-style legacy footprint (module head, no version, tedit, fp_text fields, bare width); write_layer.save writes only the current format, so the fault helper writes it."
+
+[[test_kicad_fault_call]]
+file = "test_footprint_library_diff.py"
+function = "test_a_legacy_module_library_file_is_upgraded_and_compared_without_spurious_differences"
 kind = "write_unchecked"
 code = '''faults.write_unchecked(legacy_module(pad('1')), libdir / 'Test.pretty' / 'FP.kicad_mod')'''
 note = "Issue 460 item 14: an easyeda2kicad-style legacy footprint (module head, no version, tedit, fp_text fields, bare width); write_layer.save writes only the current format, so the fault helper writes it."
@@ -3537,6 +3620,13 @@ function = "test_an_unreadable_library_table_is_refused_before_anything_is_writt
 kind = "rewrite_bytes"
 code = '''rewrite_bytes(project / 'sym-lib-table', lambda data: data + b'x')'''
 note = "Issue 515: a sym-lib-table KiCad skips (text after the table) must refuse the call before the library is written; no tool writes one."
+
+[[test_kicad_fault_call]]
+file = "test_derive_symbols.py"
+function = "test_a_target_that_is_no_symbol_library_is_refused"
+kind = "rewrite_bytes"
+code = '''rewrite_bytes(_touched(_library(project)), lambda _old: content.encode())'''
+note = "Issue 515: a .kicad_sym that holds a schematic root or is cut off must be refused; write_layer.save writes neither."
 
 [[high_level_save]]
 file = "supervisor.py"

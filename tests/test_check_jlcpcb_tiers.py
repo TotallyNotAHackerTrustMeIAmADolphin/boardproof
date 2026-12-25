@@ -51,6 +51,19 @@ class TestParse:
 
     @pytest.mark.parametrize("data,why", [
         (b"", "empty"),
+        (_csv(), "no rows"),
+        (_csv(_row("C1"), header="lcsc,library_type"), "missing column"),
+        (_csv("C1,C1,base,0", header="lcsc,lcsc,library_type,preferred"), "duplicate column"),
+        (_csv(_row("C1"), _row("C1")), "duplicate lcsc"),
+        (_csv(_row("")), "empty lcsc"),
+        (_csv(_row("XYZ")), "bad lcsc"),
+        (_csv(_row("C1", "weird")), "bad library_type"),
+        (_csv(_row("C1", "base", "yes")), "bad preferred"),
+        (_csv(_row("C1") + ",extra"), "wrong field count"),
+        (_csv("C1,base"), "short row"),
+        (_csv(_row("C1").replace("Acme", "Ac" + chr(0) + "me")), "nul"),
+        (b"\xff\xfe" + _csv(_row("C1")), "not utf8"),
+        (_csv(_row("C1").replace('"R, thick"', '"R "thick"')), "bad quoting"),
     ])
     def test_malformed_is_refused(self, data, why):
         with pytest.raises(chk.InputError):
@@ -88,7 +101,8 @@ class TestCompare:
 
 
 class TestIndex:
-    @pytest.mark.parametrize("payload", ["not json"])
+    @pytest.mark.parametrize("payload", ["not json", "{}", '{"parts": []}', '{"parts": [{"lcsc": "C1", "tier": "gold"}]}',
+                                         '{"parts": [{"tier": "basic"}]}'])
     def test_unreadable_index_is_refused(self, tmp_path, payload):
         path = tmp_path / "i.json"
         path.write_text(payload, encoding="utf-8")
@@ -103,7 +117,7 @@ class TestIndex:
         assert len(chk.load_index(chk.DEFAULT_INDEX)) > 800
 
 
-    @pytest.mark.parametrize("tiers", [("basic", "basic")])
+    @pytest.mark.parametrize("tiers", [("basic", "basic"), ("basic", "preferred")])
     def test_duplicate_index_entry_is_refused(self, tmp_path, tiers):
         path = tmp_path / "d.json"
         path.write_text(json.dumps({"parts": [{"lcsc": "C1", "tier": tiers[0]}, {"lcsc": "c1", "tier": tiers[1]}]}),
@@ -115,12 +129,23 @@ class TestIndex:
 class TestUrl:
     @pytest.mark.parametrize("url", [
         chk.DEFAULT_URL,
+        "https://github.com/CDFER/jlcpcb-parts-database/raw/main/x.csv",
     ])
     def test_allowed(self, url):
         assert chk.check_url(url) is None
 
     @pytest.mark.parametrize("url", [
         "http://raw.githubusercontent.com/a/b.csv",
+        "ftp://raw.githubusercontent.com/a/b.csv",
+        "file:///etc/passwd",
+        "https://evil.example/a.csv",
+        "https://raw.githubusercontent.com.evil.example/a.csv",
+        "https://user:pw" + chr(64) + "raw.githubusercontent.com/a.csv",
+        "https://raw.githubusercontent.com" + chr(64) + "evil.example/a.csv",
+        "https://raw.githubusercontent.com:8443/a.csv",
+        "https://raw.githubusercontent.com/a b.csv",
+        "https://raw.githubusercontent.com/a\n.csv",
+        "",
     ])
     def test_refused(self, url):
         assert chk.check_url(url)
@@ -192,6 +217,7 @@ class TestFetch:
             handler.redirect_request(None, None, 302, "Found", {}, "https://evil.example/x")
         with pytest.raises(urllib.error.URLError, match="redirect refused"):
             handler.redirect_request(None, None, 302, "Found", {}, "http://raw.githubusercontent.com/x")
+
 
 class TestMain:
     def test_report_exit_zero_and_nothing_written(self, tmp_path, capsys):

@@ -69,6 +69,12 @@ def test_a_missing_plot_or_a_failed_export_raises() -> None:
         gerber_openings.read_openings(Path(__file__))  # not a board
 
 
+def test_a_layer_without_a_file_raises(tmp_path, monkeypatch, kicad_demo) -> None:
+    monkeypatch.setitem(kicad_cli.GERBER_FUNCTIONS, "B.Paste", "SolderPaste,Nowhere")
+    with pytest.raises(kicad_cli.KicadCliError, match="B.Paste"):
+        gerber_openings.read_openings(kicad_demo("stickhub") / "StickHub.kicad_pcb")
+
+
 @pytest.mark.parametrize("folder, name", [  # two boards without mask or paste graphics, which the oracle does not draw
     ("cm5_minima", "CM5_MINIMA_3.kicad_pcb"),
 ])

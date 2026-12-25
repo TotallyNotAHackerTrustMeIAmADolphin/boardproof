@@ -149,5 +149,3 @@ def _entry(nick: str, uri: str, kind: str = "KiCad", extra: str = "") -> str:
 
 def _table_text(*entries: str) -> str:
     return "(fp_lib_table (version 7) " + " ".join(entries) + ")"
-
-

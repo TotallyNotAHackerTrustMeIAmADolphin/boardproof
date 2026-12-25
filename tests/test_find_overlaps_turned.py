@@ -9,11 +9,12 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from mcp.server.mcpserver import MCPServer
 
 from boardproof import kicad_cli, sheet_overlaps
 from boardproof import sheet_property_arrange as spa
+from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
-from mcp.server.mcpserver import MCPServer
 
 
 @pytest.fixture(autouse=True)
@@ -29,6 +30,23 @@ def tools() -> dict:
     mcp = MCPServer("test")
     schematic_toolset.build(mcp)
     return {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+
+
+def _sheet(tmp_path: Path, tools: dict, turns: list[tuple[str, int | None, str | None]], lib_id: str = "Device:LED") -> Path:
+    made = project_toolset._project_create(str(tmp_path / "proj"), "demo")
+    sch = Path(made["schematic_path"])
+    specs = [{"lib_id": lib_id, "x": 30.0 + 30.0 * i, "y": 60.0, "ref": f"X{i}", "value": f"VAL{i}"} for i in range(len(turns))]
+    assert tools["add_symbols"](str(sch), specs)["status"] == "ok"
+    for i, (_name, by, axis) in enumerate(turns):
+        if by:
+            assert tools["rotate_items"](str(sch), [{"references": [f"X{i}"], "by": by}])["ok"]
+        if axis:
+            assert tools["mirror_items"](str(sch), [{"references": [f"X{i}"], "axis": axis}])["ok"]
+    return sch
+
+
+def _text_text(tools: dict, sch: Path) -> list:
+    return tools["find_overlaps"](str(sch), ["text_text"])["findings"]
 
 
 def test_one_shared_rule_not_a_second_copy():

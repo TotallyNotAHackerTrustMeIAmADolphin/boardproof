@@ -19,6 +19,7 @@ from kicad_tools.sexp import parse_file, parse_string
 from boardproof import board_view as bv
 from boardproof import schematic_import as si
 from boardproof.raw_geometry import net_table
+from tests._fixture_copy import copy_fixture
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 BOARDS = ["simple_led.kicad_pcb", "krt_stress_congestion.kicad_pcb", "krt_pad_geometry_isolated.kicad_pcb", "graphics_removal_board.kicad_pcb"]
@@ -185,6 +186,36 @@ def test_blocks_keep_the_file_order() -> None:
 # --- the netlist import file is parsed once, with the same result ------------------------------
 
 
+def test_the_default_exporter_parses_the_netlist_file_once(kicad_demos_dir: Path, tmp_path: Path, monkeypatch) -> None:
+
+    src = kicad_demos_dir / "cm5_minima"
+    if not src.is_dir():
+        pytest.skip("cm5_minima missing")
+    copy_fixture(src, tmp_path / "p")
+    sch = tmp_path / "p" / "CM5_MINIMA_3.kicad_sch"
+    parsed: list[str] = []
+    real = si._parse
+    monkeypatch.setattr(si, "_parse", lambda p: (parsed.append(Path(p).name), real(p))[1])
+    import kicad_tools.operations.netlist as nl
+
+    loads: list[Path] = []
+    real_load = nl.Netlist.load.__func__
+    monkeypatch.setattr(nl.Netlist, "load", classmethod(lambda cls, p: (loads.append(Path(p)), real_load(cls, p))[1]))
+
+    netlist, raw, nodes = si._load_netlist(sch, None)
+
+    assert parsed == ["import.kicad_net"], parsed
+    assert loads == [], "Netlist.load would parse the file a second time"
+    assert raw and nodes and netlist.components
+
+    # same netlist as the old three-parse route
+    out = tmp_path / "old.kicad_net"
+    old = si._kicad_cli_netlist(sch, out)
+    assert si._netlist_digest(old) == si._netlist_digest(netlist)
+    assert si._netlist_components(real(out)) == raw
+    assert si._netlist_nodes(real(out)) == nodes
+
+
 # --- the footprint trimming: only what the readers use, and whole when unsure -------------------
 
 FP = (
@@ -297,6 +328,46 @@ def test_a_dropped_child_with_an_at_after_the_direct_at_is_dropped() -> None:
 
 
 # --- placed_instances is read once per plan (ticket 153) ------------------------------------------
+
+
+def _copy_demo(kicad_demos_dir: Path, tmp_path: Path, name: str) -> Path:
+
+    src = kicad_demos_dir / name
+    if not src.is_dir():
+        pytest.skip(f"{src} missing")
+    copy_fixture(src, tmp_path / name)
+    return tmp_path / name
+
+
+def test_check_schematic_reads_the_placed_instances_once(kicad_demos_dir: Path, tmp_path: Path, monkeypatch) -> None:
+    from boardproof import sheet_tree
+
+    sch = _copy_demo(kicad_demos_dir, tmp_path, "complex_hierarchy") / "complex_hierarchy.kicad_sch"
+    netlist, raw, nodes = si._load_netlist(sch, None)
+    calls: list[int] = []
+    real = sheet_tree.placed_instances
+
+    def counting(*a, **k):
+        calls.append(1)
+        return real(*a, **k)
+
+    monkeypatch.setattr(sheet_tree, "placed_instances", counting)
+    monkeypatch.setattr(si, "placed_instances", counting)
+    tree = si._check_schematic(sch, netlist, raw, nodes)
+    assert tree is not None
+    assert len(calls) == 1, f"{len(calls)} passes over the sheets"
+
+
+def test_netlist_disagreement_gives_the_same_answer_with_records_passed_in(kicad_demos_dir: Path, tmp_path: Path) -> None:
+    from boardproof import sheet_tree
+
+    sch = _copy_demo(kicad_demos_dir, tmp_path, "complex_hierarchy") / "complex_hierarchy.kicad_sch"
+    tree = sheet_tree.walk(sch)
+    refs = [c["ref"] for c in sheet_tree.netlist_components(sch)]
+    placed = sheet_tree.placed_instances(tree)
+    for listed in (refs, refs[1:], refs + ["ZZ9"], refs + refs[:1]):
+        assert sheet_tree.netlist_disagreement(tree, listed, records=placed) == sheet_tree.netlist_disagreement(tree, listed)
+    assert sheet_tree.netlist_disagreement(tree, refs[1:], records=placed), "a missing part must be named"
 
 
 @pytest.mark.parametrize("opener", ["(at 7 7 0)", "( at 7 7 0)", "(\n at 7 7 0)", "(\tat 7 7 0)"])

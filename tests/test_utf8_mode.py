@@ -24,6 +24,7 @@ from kicad_tools.export import gerber
 from kicad_tools.sexp import SExp
 
 from boardproof import server, write_layer
+from boardproof.kicad_cli import ensure_kicad_cli_on_path
 from boardproof.toolsets.manufacturing import export_manufacturing_package
 from tests import _kicad_faults as faults
 from tests._fixture_copy import copy_fixture
@@ -98,6 +99,30 @@ def board(tmp_path) -> Path:
     return _board(tmp_path, TEXT)
 
 
+def test_a_code_page_that_knows_every_byte_misreads_without_an_error(tmp_path):
+    """The silent half of the defect, with cp1252 put in place of the default encoding."""
+    board = _board(tmp_path, "100Ω")
+    root = write_layer.load(board)
+    table = next(c for c in root.children if not c.is_atom and c.name == "layers")
+    row = next(r for r in table.children if any(c.is_atom and c.value == "F.Fab" for c in r.children))
+    row.append(write_layer.string("Maße 100Ω"))
+    write_layer.save(root, board)
+    code = """import io, sys
+from pathlib import Path
+from kicad_tools.export import gerber
+if sys.argv[2] == "cp1252":
+    io.text_encoding = lambda encoding, stacklevel=2: encoding or "cp1252"
+print(ascii(gerber.missing_vscore_layers(Path(sys.argv[1]), ["Maße 100Ω"])))
+"""
+
+    def missing(default: str) -> str:
+        return subprocess.run([sys.executable, "-X", "utf8", "-c", code, str(board), default], capture_output=True, check=True,
+                              encoding="utf-8").stdout.strip()
+
+    assert missing("cp1252") == ascii(["Maße 100Ω"])  # the layer is there
+    assert missing("utf-8") == "[]"
+
+
 def _launcher(tmp_path: Path) -> list[str]:
     """scripts/mcp_server.py in a checkout of its own whose .venv is the one of this run."""
     checkout = tmp_path / "checkout"
@@ -118,6 +143,13 @@ def test_the_server_exports_the_board(board, tmp_path, start):
                       ("export_manufacturing_package", {"pcb_path": str(board), "output_dir": str(tmp_path / "out")}))
     assert answer["status"] == "ok", answer
     assert Path(answer["gerbers"]).is_file()
+
+
+def test_a_worker_that_would_read_files_in_another_encoding_does_not_start():
+    done = subprocess.run([sys.executable, *MODULE, "--worker"], env=other_default(), cwd=ROOT, stdin=subprocess.DEVNULL,
+                          capture_output=True, timeout=120, check=False)
+    assert done.returncode == 1 and done.stdout == b""
+    assert b"PYTHONUTF8=1" in done.stderr.splitlines()[-1]
 
 
 def test_a_board_saved_in_a_code_page_is_refused_and_left_as_it_is(board, tmp_path):
@@ -149,3 +181,13 @@ def test_a_failed_plot_whose_message_was_lost_is_no_success(tmp_path, monkeypatc
     answer = export_manufacturing_package(_board(tmp_path, "text"), tmp_path / "out")
     assert answer["status"] == "partial" and answer["gerbers"] is None, answer
     assert "Gerber export failed" in answer["errors"][0]
+
+
+def test_kicad_cli_prints_paths_in_utf8(tmp_path):
+    """What the strict decoding in kicad_tools relies on. Red alone: kicad-cli's messages are lost, the exports are not."""
+    folder = tmp_path / "Gerät"
+    copy_fixture(FIXTURES / "verify_pass_base", folder, ignore=shutil.ignore_patterns("build.py"))
+    env = dict(os.environ) if os.name == "nt" else {**os.environ, "LC_ALL": "C.UTF-8"}
+    done = subprocess.run([str(ensure_kicad_cli_on_path()), "pcb", "export", "gerbers", "--layers", "F.Cu", "--output", str(folder),
+                           str(folder / "verify_pass_base.kicad_pcb")], env=env, capture_output=True, timeout=120, check=True)
+    assert "Gerät".encode() in done.stdout + done.stderr, done

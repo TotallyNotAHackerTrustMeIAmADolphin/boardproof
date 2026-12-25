@@ -19,15 +19,13 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import board_rules, board_view, input_prep, rung_backends, schematic_import, write_layer
+from boardproof import board_rules, board_view, input_prep, rung_backends, schematic_import, sheet_tree, write_layer
 from boardproof.routers import kicad_placer_tools
 from boardproof.toolsets import placement as placement_toolset
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import routing as routing_toolset
 from boardproof.toolsets import verification as verification_toolset
-from tests._table import pick
 from tests.test_file_version_guard import BOARD, NEWEST, RUNG1, SHEET, with_version
-from boardproof import sheet_tree
 
 RUNG1_PRO = RUNG1 / "rung1_usbc_attiny1616.kicad_pro"
 
@@ -77,7 +75,6 @@ BOARD_READERS = {
     "placement._read_grid_origin": lambda b, s, t, d: placement_toolset._read_grid_origin(b),
     "project_open": lambda b, s, t, d: t["project_open"](str(b.parent / "x.kicad_pro")),
 }
-
 SHEET_READERS = {
     "schematic_import._parse": lambda s: schematic_import._parse(s),
     "sheet_tree._parse": lambda s: sheet_tree._parse(s),
@@ -98,7 +95,7 @@ def _refused(call) -> None:
         assert result.get("passed") is not True, text[:300]
 
 
-@pytest.mark.parametrize("name", pick([n for n in BOARD_READERS if n != "project_open"], 0))
+@pytest.mark.parametrize("name", [n for n in BOARD_READERS if n != "project_open"])
 def test_a_direct_board_reader_refuses_a_newer_board(name, newer_board, newer_sheet, tools, tmp_path) -> None:
     _refused(lambda: BOARD_READERS[name](newer_board, newer_sheet, tools, tmp_path))
 
@@ -115,6 +112,14 @@ def test_project_open_refuses_a_newer_board_and_a_newer_schematic(tools, tmp_pat
         shutil.copy(RUNG1_PRO, project / "p.kicad_pro")
         with_version(source, project / f"p{suffix}", NEWEST[kind] + 1)
         _refused(lambda project=project: tools["project_open"](str(project / "p.kicad_pro")))
+
+
+def test_the_older_and_the_newest_measured_boards_still_read(tools, tmp_path) -> None:
+    board = with_version(BOARD, tmp_path / "ok.kicad_pcb", NEWEST["kicad_pcb"])
+    assert CODE not in json.dumps(tools["get_unrouted_nets"](str(board)), default=str)
+    assert CODE not in json.dumps(tools["pcb_check_placement"](str(board)), default=str)
+    assert board_rules._board_net_names(board)
+    assert kicad_placer_tools._raw_poses(board)[0]
 
 
 def test_place_footprints_names_the_newer_version_in_its_answer(tools, newer_board) -> None:
@@ -176,6 +181,9 @@ def test_verify_boards_annotation_reader_names_a_newer_schematic_as_a_problem(ne
     assert str(NEWEST["kicad_sch"] + 1) in problems[0]
 
 
+# --------------------------------------------------------------------------- duplicate versions on the text path
+
+
 def _two_versions(source: Path, dest: Path) -> Path:
     """The committed file with an older first (version) and a second, much newer one."""
     root = write_layer.load(source)
@@ -200,9 +208,6 @@ def test_a_second_version_token_cannot_hide_behind_an_older_first_one(tmp_path) 
         board_view.read_board_view(board)
     with pytest.raises(write_layer.UnsupportedFileVersionError):
         write_layer.load(board)
-
-
-# --------------------------------------------------------------------------- duplicate versions on the text path
 
 
 def _outcome(call) -> tuple:

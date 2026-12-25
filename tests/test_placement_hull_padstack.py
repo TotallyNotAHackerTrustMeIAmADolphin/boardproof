@@ -9,11 +9,13 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from mcp.server.mcpserver import MCPServer
 
 from boardproof import placement_anchor, raw_geometry, write_layer
-from tests._table import pick
 from tests import test_courtyard_pad_forms as forms
 from tests import test_custom_pad_box as box
+from tests.test_placement_toolset import _build_and_get_fns
+from tests.two_sided_board import board, courtyard, fp, smd
 
 INNER = (["4", "'In1.Cu", "signal"], ["6", "'In2.Cu", "signal"])
 WIDE_BACK = ["layer", "'B.Cu", ["shape", "rect"], ["size", 4, 1]]
@@ -90,7 +92,7 @@ def _expected(part, layers, side):
     return placement_anchor._box(points)
 
 
-@pytest.mark.parametrize("name", pick(FORMS, 1))
+@pytest.mark.parametrize("name", FORMS)
 def test_the_boxes_of_each_side_are_the_copper_kicad_draws(boards, name: str) -> None:
     parts, found = boards
     for row in range(4):
@@ -164,3 +166,42 @@ def test_every_padstack_layer_counts_when_the_board_names_no_copper_layers() -> 
     root.children.remove(root.find("layers"))
     (part,) = placement_anchor.read_parts(root)
     assert part.box == pytest.approx((0.5, 0.0, 5.5, 2.0))
+
+
+# --- the tools ----------------------------------------------------------------------------------------------------------
+
+STACK = ('(pad "1" thru_hole circle (at 0 0) (size 1 1) (drill 0.5) (layers "*.Cu" "*.Mask") (padstack (mode front_inner_back) '
+         '(layer "Inner" (shape circle) (size 1 1)) (layer "B.Cu" (shape rect) (size 4 1){more})))')  # fmt: skip
+YARD = (-0.6, -0.6, 0.6, 0.6)
+
+
+def _move(path: str, side: str, x: float) -> dict:
+    origin = placement_anchor.outline_rect(write_layer.load(Path(path)))[0].origin
+    fns = _build_and_get_fns(MCPServer("test"))
+    return fns["place_footprints"](path, [{"reference": "R1", "x": x - origin[0], "y": 30 - origin[1], "layer": f"{side}.Cu"}])
+
+
+def _two(tmp_path: Path, side: str, more: str = "") -> str:
+    return board(tmp_path / "b.kicad_pcb", fp("J1", "F", 30, 30, courtyard("F", YARD), STACK.format(more=more)),
+                 fp("R1", side, 70, 70, courtyard(side, YARD), smd(0, 0, side=side)))
+
+
+def test_a_part_placed_on_the_wide_back_copper_is_reported(tmp_path: Path) -> None:
+    """J1's copper is 1 mm wide on the front and 4 mm on the back; a part 1.8 mm away overlaps it on the back only."""
+    path = _two(tmp_path, "B")
+    on_copper = _move(path, "B", 31.8)
+    assert on_copper["status"] == "ok" and [c["between"] for c in on_copper["collisions"]] == [["J1", "R1"]], on_copper
+    clear = _move(path, "B", 32.8)
+    assert clear["status"] == "ok" and clear["collisions"] == [], clear
+
+
+def test_the_wide_back_copper_takes_no_room_on_the_front(tmp_path: Path) -> None:
+    result = _move(_two(tmp_path, "F"), "F", 31.8)
+    assert result["status"] == "ok" and result["collisions"] == [], result
+
+
+def test_a_back_layer_that_is_not_measured_is_no_free_place(tmp_path: Path) -> None:
+    """KiCad loads a size given twice and takes the second one; the readers here do not measure such a layer."""
+    result = _move(_two(tmp_path, "B", " (size 4 1)"), "B", 31.8)
+    assert result["collision_check"] == "not_measured" and "collisions" not in result, result
+    assert "J1" in str(result) and "B.Cu" in str(result), result

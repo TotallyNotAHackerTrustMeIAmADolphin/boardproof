@@ -72,7 +72,53 @@ def test_builder_tool_refuses_a_sheet_older_than_kicad_tools_format(tool: str, s
     assert sorted(p.name for p in sheet.parent.iterdir() if p.name.startswith(sheet.name)) == [sheet.name]
 
 
+def test_kicad_tools_still_regenerates_a_sheet_older_than_its_format(kicad_demo) -> None:
+    """The fact the refusal rests on. When this fails, kicad_tools keeps old sheets' source and
+    ``_old_format_refusal`` can go (recheck with the reproduction in build ticket 38)."""
+    from kicad_tools.core.version import KICAD_SCH_FORMAT_VERSION
+    from kicad_tools.schematic.models.schematic import Schematic
+    from kicad_tools.sexp import parse_string
+
+    sheet = kicad_demo(OLD_DEMO) / OLD_SHEET
+    assert int(OLD_VERSION) < KICAD_SCH_FORMAT_VERSION == 20231120
+    regenerated = parse_string(Schematic.load(sheet).to_sexp())
+
+    assert str(regenerated.find("version").children[0].value) == str(KICAD_SCH_FORMAT_VERSION)
+    names = [c.name for c in regenerated.children if not c.is_atom]
+    assert (names.count("bus"), names.count("bus_entry"), names.count("text_box")) == (0, 0, 0)
+
+
 # --------------------------------------------------------------------------- regression
+
+# Each demo carries the classes the 0.20.0 builder used to delete (ticket 38's reproduction table).
+# No count is pinned: KiCad changes its demos between patch releases (10.0.8 gave complex_hierarchy
+# a newer format and one more net, issue 583). The test counts the demo it gets, before and after.
+DEMOS = {
+    "complex_hierarchy": {
+        "root": "complex_hierarchy.kicad_sch",
+        "carries": ("sheet", "Description"),
+        "footprint": {"C104": "Capacitor_SMD:C_0805_2012Metric"},
+    },
+    "interf_u": {
+        "root": "interf_u.kicad_sch",
+        "carries": ("bus", "bus_entry", "image", "Description"),
+        "footprint": {"C1": "Capacitor_SMD:C_0805_2012Metric"},
+    },
+}
+CONTENT = ("sheet", "bus", "bus_entry", "image", "polyline", "text_box", "rectangle", "text")
+# What each harmless call adds: a resistor with two unconnected pins is one component and two
+# nets; a wire, junction or label away from every pin joins no net.
+ADDED = {
+    # Description: 2 = the embedded library symbol's (not added when the sheet embeds Device:R already) and, since
+    # issue 162, the instance's own copy of the library field
+    "add_symbols": {"symbol": 1, "Description": 2, "components": 1, "nets": 2},
+    "add_wires": {"wire": 1},
+    "add_junctions": {"junction": 1},
+    "add_labels": {"label": 1},
+    "assign_footprints": {},
+    "fix_annotation": {},
+}
+
 
 def _netlist(root: Path) -> tuple[int, int]:
     """Components and nets of ``kicad-cli sch export netlist`` of ``root``."""
@@ -92,6 +138,14 @@ def _reference_nodes(node, out: list) -> list:
             out.append(child)
         _reference_nodes(child, out)
     return out
+
+
+def _call(tool: str, tools: dict, sheet: Path, demo: str) -> dict:
+    if tool == "assign_footprints":
+        return tools[tool](str(sheet), DEMOS[demo]["footprint"])
+    if tool == "fix_annotation":
+        return tools[tool](str(sheet))
+    return tools[tool](str(sheet), HARMLESS[tool])
 
 
 # --------------------------------------------------------------------------- self-check
@@ -173,6 +227,27 @@ def test_add_symbols_netlist_check_fires_when_the_new_part_is_not_a_component(
     assert (check["before"]["components"], check["after"]["components"]) == (components, components)
     assert check["expected_components"] == components + 1
     assert "R9038" in result["reason"]
+
+
+def test_a_wire_joining_two_nets_passes_the_netlist_check(sch_tools, kicad_demo) -> None:
+    """The check lets a write join nets (a new wire may do just that) and refuses only a net
+    split or a lost pin: a wire from the end of one long horizontal wire of complex_hierarchy
+    to the start of the next joins their two nets, and the write goes through."""
+    project = kicad_demo("complex_hierarchy")
+    sheet = project / "complex_hierarchy.kicad_sch"
+    ends = []
+    for wire in (c for c in wl.load(sheet).children if not c.is_atom and c.name == "wire"):
+        (x1, y1), (x2, y2) = [
+            (float(xy.children[0].value), float(xy.children[1].value)) for xy in wire.find("pts").children if not xy.is_atom
+        ]
+        if y1 == y2 and abs(x2 - x1) > 5:
+            ends.append((x1, y1))
+    before = _netlist(sheet)
+
+    result = sch_tools["add_wires"](str(sheet), [{"p1": list(ends[0]), "p2": list(ends[1])}])
+
+    assert result["status"] == "ok", result
+    assert _netlist(sheet) == (before[0], before[1] - 1)
 
 
 # ------------------------------------------------- the netlist check's own branches (round 1)
@@ -282,3 +357,17 @@ def test_net_split_hint_names_only_a_real_duplicate_on_the_split_pins(kicad_demo
     assert ("fix_annotation" in reason) is hint, reason
     if hint:
         assert f"duplicate reference(s) {planted}," in reason, reason
+
+
+def test_net_split_hint_census_that_raises_leaves_the_refusal(kicad_demo, monkeypatch) -> None:
+    from boardproof.toolsets import schematic
+
+    sheet = kicad_demo("interf_u") / "interf_u.kicad_sch"
+    _plant_twice(sheet, "R77")
+    monkeypatch.setattr(schematic, "_unit_of", lambda node: int("malformed"))
+    before = _fake_census(["R77", "R2"], [{("R77", "1"), ("R2", "1")}])
+    after = _fake_census(["R77", "R2"], [{("R77", "1")}, {("R2", "1")}])
+
+    result = _verify_with_netlists(sheet, monkeypatch, before, after, set())
+
+    assert result["error"] == "write_not_verified" and "fix_annotation" not in result["reason"]

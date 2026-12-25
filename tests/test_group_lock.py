@@ -9,8 +9,10 @@ import shutil
 from pathlib import Path
 
 import pytest
+from mcp.server.mcpserver import MCPServer
 
 from boardproof import group_lock, placement_anchor, raw_geometry, write_layer
+from boardproof.toolsets import placement as placement_toolset
 from tests.test_board_groups import FIXTURES, GHOST, _fp_uuids, _group
 
 PAIR = "cccccccc-0000-4000-8000-000000000001"
@@ -91,9 +93,15 @@ def test_unlock_by_uuid_clears_the_flags(board: Path, tmp_path: Path) -> None:
     assert not any(v for k, v in _lock_states(Path(second["output_pcb"])).items() if k in ("R1", "D1", f"group:{PAIR}"))
 
 
+def test_an_already_locked_group_is_nothing_to_do(board: Path, tmp_path: Path) -> None:
+    first = group_lock.confirm_group_lock(board, _propose(board, tmp_path)["revision_token"])
+    again = group_lock.propose_group_lock(Path(first["output_pcb"]), ["pair"], True, tmp_path / "out2")
+    assert again["status"] == "nothing_to_do" and again["revision_token"] is None
+
+
 @pytest.mark.parametrize(
     ("ident", "word"),
-    [("twin", "share this name")],
+    [("outer", "nested"), ("broken", "match nothing"), ("twin", "share this name"), ("nope", "no group")],
 )
 def test_a_group_that_cannot_be_read_whole_is_refused_and_listed(board: Path, tmp_path: Path, ident: str, word: str) -> None:
     found = _propose(board, tmp_path, groups=(ident,))
@@ -105,6 +113,17 @@ def test_a_refused_group_does_not_stop_the_others(board: Path, tmp_path: Path) -
     found = _propose(board, tmp_path, groups=("pair", "broken"))
     assert found["status"] == "proposed" and [g["group"] for g in found["groups"]] == ["pair"]
     assert [r["group"] for r in found["refused"]] == ["broken"]
+
+
+def test_a_stale_token_is_refused_and_nothing_is_written(board: Path, tmp_path: Path) -> None:
+    found = _propose(board, tmp_path)
+    root = write_layer.load(board)
+    root.append(_group("late", "cccccccc-0000-4000-8000-0000000000aa", []))
+    write_layer.save(root, board)
+    changed = board.read_bytes()
+    result = group_lock.confirm_group_lock(board, found["revision_token"])
+    assert result["status"] == "error" and "changed since" in result["reason"]
+    assert board.read_bytes() == changed and not (tmp_path / "out").exists()
 
 
 def test_an_unknown_token_is_refused(board: Path) -> None:
@@ -173,3 +192,25 @@ def test_a_dropped_last_node_is_caught_by_the_node_count_alone(board: Path, tmp_
 def test_a_lock_that_is_not_written_is_caught_by_the_lock_state_check_alone(board: Path, tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(placement_anchor, "set_locked", lambda node, locked: None)
     _confirm_refused(board, tmp_path)
+
+
+# --- the tools -----------------------------------------------------------------------------------
+
+
+def test_the_pair_is_registered_and_the_propose_is_read_only() -> None:
+    mcp = MCPServer("test")
+    placement_toolset.build(mcp)
+    tools = {t.name: t for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+    assert {"propose_group_lock", "confirm_group_lock"} <= set(tools)
+    assert tools["propose_group_lock"].annotations.read_only_hint is True
+    for t in ("propose_group_lock", "confirm_group_lock"):
+        assert set(tools[t].fn.__code__.co_varnames[: tools[t].fn.__code__.co_argcount]) <= {"pcb_path", "groups", "locked", "output_dir", "revision_token"}
+
+
+def test_the_confirm_tool_names_the_new_revision(board: Path, tmp_path: Path) -> None:
+    mcp = MCPServer("test")
+    placement_toolset.build(mcp)
+    fns = {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+    found = fns["propose_group_lock"](str(board), ["pair"], True, str(tmp_path / "out"))
+    done = fns["confirm_group_lock"](str(board), found["revision_token"])
+    assert done["status"] == "locked" and done["pcb_path"] == done["output_pcb"] and done["source_pcb"] == str(board)

@@ -22,6 +22,16 @@ def _node(text: str):
     return parse_string(text)
 
 
+def test_resolved_net_both_formats_and_no_net():
+    table = {0: "", 3: "GND"}
+    assert pour_step._resolved_net(_node('(segment (net "VCC"))'), {}) == "VCC"  # KiCad 10
+    assert pour_step._resolved_net(_node("(segment (net 3))"), table) == "GND"  # older
+    assert pour_step._resolved_net(_node("(segment (net 0))"), table) == ""
+    assert pour_step._resolved_net(_node("(segment (net 0))"), {}) == ""
+    assert pour_step._resolved_net(_node("(segment (width 1))"), table) is None  # no net node: no net
+    assert pour_step._resolved_net(_node('(zone (net 3) (net_name "X"))'), {}) == "X"  # sibling name wins
+
+
 @pytest.mark.parametrize("table", [{0: "", 3: "GND"}, {}])  # older table, and KiCad 10 (no table)
 def test_resolved_net_undeclared_number_fails_closed(table):
     with pytest.raises(raw_geometry.RawGeometryError):

@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import kicad_cli, sheet_editing
+from boardproof import kicad_cli, sheet_editing, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests._refusal_table import RefusalTable
@@ -38,6 +38,36 @@ def _sheet(tmp_path) -> Path:
     return Path(project_toolset._project_create(str(tmp_path / "p"), "demo")["schematic_path"])
 
 
+def _stored(sch: Path) -> dict[str, str]:
+    """{label text: raw justify words} of every label, global and hierarchical label."""
+    return {n.get_string(0): " ".join(sheet_editing._raw_justify(n)) for n in write_layer.load(sch).children
+            if not n.is_atom and n.name in ("label", "global_label", "hierarchical_label")}
+
+
+KINDS = [("label", "LA"), ("global", "GA"), ("hier", "HA")]
+
+
+def test_add_labels_without_justify_keeps_the_default(tmp_path, tools):
+    sch = _sheet(tmp_path)
+    specs = [{"kind": k, "x": 50.8, "y": 50.8 + 2.54 * i, "text": t} for i, (k, t) in enumerate(KINDS)]
+    assert tools["add_labels"](str(sch), specs)["status"] == "ok"
+    assert _stored(sch) == {"LA": "left bottom", "GA": "left", "HA": "left"}
+    default = _stored(sch)
+    sch2 = Path(project_toolset._project_create(str(tmp_path / "q"), "demo")["schematic_path"])
+    assert tools["add_labels"](str(sch2), [{"kind": "label", "x": 50.8, "y": 50.8, "text": "LA", "justify": "left bottom"}])["status"] == "ok"
+    assert _stored(sch2)["LA"] == default["LA"]  # the asked default and the unasked default are the same node
+
+
+def test_add_labels_pairs_each_justify_with_its_own_label(tmp_path, tools):
+    sch = _sheet(tmp_path)
+    specs = [{"kind": "label", "x": 50.8, "y": 50.8, "text": "A", "justify": "right top"},
+             {"kind": "label", "x": 50.8, "y": 60.96, "text": "B"},
+             {"kind": "label", "x": 50.8, "y": 71.12, "text": "C", "justify": "left"}]
+    assert tools["add_labels"](str(sch), specs)["status"] == "ok"
+    stored = _stored(sch)
+    assert (stored["A"], stored["C"]) == ("right top", "left") and stored["B"] != "right top"
+
+
 def test_add_labels_refuses_a_bad_justify_and_writes_nothing(tmp_path, tools):
     """One project for the whole table: no case writes anything (issue 618)."""
     sch = _sheet(tmp_path)
@@ -46,6 +76,15 @@ def test_add_labels_refuses_a_bad_justify_and_writes_nothing(tmp_path, tools):
             with table.case(bad):
                 r = tools["add_labels"](str(sch), [{"kind": "label", "x": 50.8, "y": 50.8, "text": "A", "justify": bad}])
                 assert r["status"] != "ok" and "justify" in str(r), (bad, r)
+
+
+def test_add_labels_refuses_justify_on_a_power_symbol_or_no_connect(tmp_path, tools):
+    sch = _sheet(tmp_path)
+    before = sch.read_bytes()
+    for spec in ({"kind": "no_connect", "x": 50.8, "y": 50.8, "justify": "left"}, {"kind": "power", "text": "power:GND", "x": 50.8, "y": 50.8, "justify": "left"}):
+        r = tools["add_labels"](str(sch), [spec])
+        assert r["status"] != "ok" and "justify" in str(r), r
+    assert sch.read_bytes() == before
 
 
 def test_add_labels_self_check_compares_the_justify(tmp_path, tools, monkeypatch):
@@ -79,6 +118,31 @@ def _with_label(tmp_path, tools, rotation=0, justify=None):
     return sch
 
 
+def test_move_labels_sets_the_justify_with_a_move_and_alone(tmp_path, tools):
+    sch = _with_label(tmp_path, tools, 180)
+    r = tools["move_labels"](str(sch), [{"texts": ["A"], "offset": [2.54, 0], "justify": "right bottom"}], allow_connectivity_change=True)
+    assert r["ok"], r
+    assert _stored(sch)["A"] == "right bottom"
+    r = tools["move_labels"](str(sch), [{"texts": ["A"], "justify": "left top"}])
+    assert r["ok"], r
+    assert _stored(sch)["A"] == "left top"
+    assert r["moved"][0]["from"] == r["moved"][0]["to"] and r["moved"][0]["justify"] == "left top"
+
+
+def test_move_labels_without_justify_keeps_the_stored_one(tmp_path, tools):
+    sch = _with_label(tmp_path, tools, 0, "right top")
+    assert tools["move_labels"](str(sch), [{"texts": ["A"], "offset": [2.54, 0]}], allow_connectivity_change=True)["ok"]
+    assert _stored(sch)["A"] == "right top"
+
+
+def test_move_labels_refuses_a_bad_justify_and_writes_nothing(tmp_path, tools):
+    sch = _with_label(tmp_path, tools)
+    before = sch.read_bytes()
+    r = tools["move_labels"](str(sch), [{"texts": ["A"], "justify": "left right"}])
+    assert not r["ok"] and r["code"] == "invalid_spec", r
+    assert sch.read_bytes() == before
+
+
 def test_move_labels_self_check_compares_the_justify(tmp_path, tools, monkeypatch):
     sch = _with_label(tmp_path, tools, 0, "left bottom")
     before = sch.read_bytes()
@@ -98,6 +162,24 @@ def test_move_labels_self_check_rejects_overwritten_justify(tmp_path, tools, mon
     assert sch.read_bytes() == before
 
 
+def test_the_move_labels_refusal_names_the_accepted_keys_and_the_example_runs(tmp_path, tools):
+    import json
+
+    sch = _with_label(tmp_path, tools)
+    r = tools["move_labels"](str(sch), [{"texts": ["A"]}])
+    assert not r["ok"] and r["code"] == "invalid_spec"
+    for word in ("'to'", "'offset'", "'angle'", "'justify'", "texts"):
+        assert word in r["reason"], (word, r)
+    # the example quoted in the refusal and in the registered description is a working call (the sheet has no VCC: use its own text)
+    moves = json.loads(sheet_editing.MOVE_LABELS_EXAMPLE.replace("VCC", "A"))
+    got = tools["move_labels"](str(sch), moves, allow_connectivity_change=True)
+    assert got["ok"], got
+    assert _stored(sch)["A"] == "right bottom"
+    doc = " ".join(tools["move_labels"].__doc__.split())
+    assert 'Example call, moves = [{"texts": ["VCC"], "offset": [0, 2.54], "angle": 180, "justify": "right bottom"}]' in doc
+    assert json.loads(sheet_editing.MOVE_LABELS_EXAMPLE) == [{"texts": ["VCC"], "offset": [0, 2.54], "angle": 180, "justify": "right bottom"}]
+
+
 def test_the_tool_text_names_justify():
     add = " ".join(_doc("add_labels").split())
     assert "justify (label, global and hier only" in add and "left bottom" in add
@@ -107,6 +189,11 @@ def _doc(name: str) -> str:
     mcp = MCPServer("t")
     schematic_toolset.build(mcp)
     return next(t.fn.__doc__ for t in mcp._tool_manager.list_tools() if t.name == name)  # type: ignore[attr-defined]
+
+
+# --------------------------------------------------------------------------- set_property_positions, proven against kicad-cli
+
+TURNS = [(by, axis) for by in (0, 90, 180, 270) for axis in (None, "x", "y")]
 
 
 def test_the_tool_texts_say_which_turns_swap_the_stored_justify():
@@ -122,6 +209,23 @@ def test_the_tool_texts_say_which_turns_swap_the_stored_justify():
     assert "stored `left` and `right` justify of a property text is swapped against the drawing" in skill
 
 
+# --------------------------------------------------------------------------- review of fafba9b
+
+
+@pytest.mark.parametrize("words", ["", "  "])
+def test_an_empty_justify_is_refused_by_both_tools(tmp_path, tools, words):
+    sch = _with_label(tmp_path, tools)
+    before = sch.read_bytes()
+    r = tools["add_labels"](str(sch), [{"kind": "label", "x": 60.96, "y": 60.96, "text": "B", "justify": words}])
+    assert r["status"] != "ok" and "justify" in str(r), r
+    r = tools["move_labels"](str(sch), [{"texts": ["A"], "justify": words}])
+    assert not r["ok"] and r["code"] == "invalid_spec" and "justify" in r["reason"], r
+    assert sch.read_bytes() == before
+
+
+# --------------------------------------------------------------------------- delta review of 0140706
+
+
 def test_the_texts_say_the_words_are_stored_in_kicad_order():
     sentence = 'its words in KiCad order (left or right, then top or bottom, then mirror: "bottom right" is stored as "right bottom")'
     for name in ("add_labels", "move_labels"):
@@ -130,3 +234,13 @@ def test_the_texts_say_the_words_are_stored_in_kicad_order():
     skill = (Path(__file__).resolve().parents[1] / ".claude" / "skills" / "kicad-schematic" / "SKILL.md").read_text(encoding="utf-8")
     assert "stored with its words in KiCad order (`left` or `right`, then `top` or `bottom`, then `mirror`: `bottom right` is stored as `right bottom`)" in skill
     assert "stored as given" not in skill
+
+
+def test_a_non_string_label_justify_message_does_not_offer_the_empty_string(tmp_path, tools):
+    sch = _with_label(tmp_path, tools)
+    r = tools["move_labels"](str(sch), [{"texts": ["A"], "justify": 5}])
+    assert not r["ok"] and r["code"] == "invalid_spec" and "justify" in r["reason"] and "clears" not in r["reason"], r
+    r = tools["add_labels"](str(sch), [{"kind": "label", "x": 60.96, "y": 60.96, "text": "B", "justify": 5}])
+    assert "justify" in str(r) and "clears" not in str(r), r
+    with pytest.raises(sheet_editing.SheetAuthoringError, match="clears it"):  # property texts keep it: '' clears there
+        sheet_editing._justify_words(5, "x")

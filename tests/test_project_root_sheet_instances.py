@@ -8,11 +8,12 @@ through the write layer; nothing here edits KiCad text.
 from __future__ import annotations
 
 from pathlib import Path
+
 import pytest
+from mcp.server.mcpserver import MCPServer
 
 from boardproof import kicad_cli, write_layer
 from boardproof.toolsets import project as project_toolset
-from mcp.server.mcpserver import MCPServer
 from boardproof.toolsets import schematic as schematic_toolset
 
 
@@ -37,6 +38,15 @@ def _tools() -> dict:
     mcp = MCPServer("test")
     schematic_toolset.build(mcp)
     return {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+
+
+def test_new_project_root_sheet_instance_path_is_slash(tmp_path):
+    made = project_toolset._project_create(str(tmp_path / "p"), "demo")
+    sch = Path(made["schematic_path"])
+    assert _root_paths(sch) == ["/"]
+    # still a quoted string, with the page child kept
+    text = sch.read_text(encoding="utf-8")
+    assert '(path "/"' in text and '(page "1")' in text
 
 
 def test_slash_survives_an_edit_round_trip_of_the_schematic_toolset(tmp_path):

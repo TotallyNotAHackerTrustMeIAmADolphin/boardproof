@@ -6,15 +6,21 @@ against the other paths and circles it draws. The fixtures are built with the sc
 
 from __future__ import annotations
 
+import math
+import re
+import xml.etree.ElementTree as ET
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
-
-from boardproof import kicad_cli, sheet_overlaps
-from boardproof.toolsets import schematic as schematic_toolset
 from mcp.server.mcpserver import MCPServer
 
+from boardproof import kicad_cli, sheet_overlaps, write_layer
+from boardproof.toolsets import project as project_toolset
+from boardproof.toolsets import schematic as schematic_toolset
+
 KIND = "text_over_own_graphics"
+_NS = "{http://www.w3.org/2000/svg}"
 
 
 @pytest.fixture(autouse=True)
@@ -25,7 +31,158 @@ def _need_kicad_cli():
         pytest.skip("kicad-cli not installed")
 
 
+def _tools() -> dict:
+    mcp = MCPServer("test")
+    schematic_toolset.build(mcp)
+    return {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+
+
+def _sheet(tmp_path: Path, specs: list[dict]) -> tuple[dict, Path]:
+    tools = _tools()
+    sch = Path(project_toolset._project_create(str(tmp_path / "proj"), "demo")["schematic_path"])
+    assert tools["add_symbols"](str(sch), specs)["status"] == "ok"
+    return tools, sch
+
+
+def _place(tools: dict, sch: Path, ref: str, prop: str, offset: list[float], angle: int = 0) -> None:
+    out = tools["set_property_positions"](str(sch), [{"references": [ref], "properties": {prop: {"offset": offset, "angle": angle}}}])
+    assert out["ok"], out
+
+
+def _found(tools: dict, sch: Path, kind: str) -> list[dict]:
+    out = tools["find_overlaps"](str(sch), [kind])
+    assert out["status"] == "ok", out
+    return out["findings"]
+
+
+def _own(tools: dict, sch: Path) -> set[tuple[str, str]]:
+    return {(f["items"][1]["reference"], f["items"][0]["text"]) for f in _found(tools, sch, KIND)}
+
+
+# --------------------------------------------------------------------------- the ink KiCad draws
+
+
+def _cross(a, b, c, d) -> bool:
+    def side(p, q, r):
+        return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+
+    return side(a, b, c) * side(a, b, d) <= 0 and side(c, d, a) * side(c, d, b) <= 0 and not (side(a, b, c) == 0 and side(a, b, d) == 0)
+
+
+def _arc_points(d: str) -> list[tuple[float, float]]:
+    """A ``M x y A r r rot large sweep x y`` path (KiCad's arcs) as 33 points."""
+    x1, y1, r, _ry, _rot, large, sweep, x2, y2 = (float(v) for v in re.findall(r"-?[\d.]+", d))
+    half = math.dist((x1, y1), (x2, y2)) / 2
+    k = math.sqrt(max(r * r - half * half, 0.0)) / (2 * half) * (-1 if large == sweep else 1)
+    cx, cy = (x1 + x2) / 2 - k * (y2 - y1), (y1 + y2) / 2 + k * (x2 - x1)
+    start, end = math.atan2(y1 - cy, x1 - cx), math.atan2(y2 - cy, x2 - cx)
+    turn = (end - start) % (2 * math.pi) if sweep else -((start - end) % (2 * math.pi))
+    return [(cx + r * math.cos(start + turn * i / 32), cy + r * math.sin(start + turn * i / 32)) for i in range(33)]
+
+
+def _ink(sch: Path, out: Path) -> tuple[list, list, list]:
+    """(glyph groups as (text, segments), other segments, circles) of the SVG of the sheet."""
+    kicad_cli.export_svg(sch, out)
+    glyphs: list = []
+    other: list = []
+    circles: list = []
+
+    def walk(el, group):
+        if el.get("class") == "stroked-text":
+            group = (el.find(_NS + "desc").text, [])
+            glyphs.append(group)
+        if el.tag == _NS + "path":
+            d = el.get("d")
+            assert "C" not in d and "Q" not in d
+            if "A" in d:
+                pts = _arc_points(d)
+            else:
+                pts = [(float(x), float(y)) for x, y in re.findall(r"(-?[\d.]+)[ ,]+(-?[\d.]+)", d)]
+            segments = list(pairwise(pts)) + ([(pts[-1], pts[0])] if "Z" in d and pts else [])
+            (group[1] if group else other).extend(segments)
+        if el.tag == _NS + "rect":
+            x, y, w, h = (float(el.get(k)) for k in ("x", "y", "width", "height"))
+            corners = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
+            other.extend(pairwise(corners + corners[:1]))
+        if el.tag == _NS + "circle":
+            circles.append((float(el.get("cx")), float(el.get("cy")), float(el.get("r"))))
+        for child in el:
+            walk(child, group)
+
+    walk(ET.parse(next(out.glob("*.svg"))).getroot(), None)
+    return glyphs, other, circles
+
+
+def _inked(sch: Path, out: Path, text: str, near: tuple[float, float]) -> bool:
+    """A glyph stroke of the ``text`` drawn nearest to ``near`` crosses a drawn line or circle."""
+    glyphs, other, circles = _ink(sch, out)
+    segments = min((g for name, g in glyphs if name == text and g), key=lambda g: math.dist(g[0][0], near))
+    for a, b in segments:
+        if any(_cross(a, b, c, d) for c, d in other):
+            return True
+        if any((math.dist(a, (x, y)) - r) * (math.dist(b, (x, y)) - r) <= 0 for x, y, r in circles):
+            return True
+    return False
+
+
+# --------------------------------------------------------------------------- the three reported cases
+
+
+def test_a_line_within_the_inset_of_the_box_edge_is_not_reported(tmp_path):
+    """The estimated box may overlap a line by under 0.25 mm: the left edge of the resistor body (x 118.984) just inside the box."""
+    tools, sch = _sheet(tmp_path, [{"lib_id": "Device:R", "x": 120, "y": 60, "ref": "R1", "value": "1k"}])
+
+    def box():
+        return next(t.box for t in sheet_overlaps._read(write_layer.load(sch))[1] if t.text == "1k")
+
+    half = (box()[2] - box()[0]) / 2
+    for into, reported in ((0.15, False), (0.45, True)):
+        _place(tools, sch, "R1", "Value", [round(118.984 + into - half - 120, 3), 0])
+        assert box()[2] - 118.984 == pytest.approx(into, abs=0.01)
+        assert _own(tools, sch) == ({("R1", "1k")} if reported else set())
+
+
+def test_a_resistor_reference_over_the_text_of_a_power_symbol_is_text_text(tmp_path):
+    tools, sch = _sheet(tmp_path, [{"lib_id": "Device:R", "x": 120, "y": 60, "ref": "R1", "value": "10k"},
+                                   {"lib_id": "power:+3V3", "x": 150, "y": 60, "ref": "#PWR1"}])
+    _place(tools, sch, "R1", "Reference", [30, -3.0])
+    found = _found(tools, sch, "text_text")
+    assert [{i["text"] for i in f["items"]} for f in found] == [{"R1", "+3V3"}]
+    assert _found(tools, sch, "text_symbol") == []  # the arrow itself is not reached: only the power symbol's text shows it
+
+
+def test_a_wire_through_the_text_of_a_power_symbol_is_text_wire(tmp_path):
+    tools, sch = _sheet(tmp_path, [{"lib_id": "power:GND", "x": 150, "y": 60, "ref": "#PWR1"}])
+    _place(tools, sch, "#PWR1", "Value", [0, 6])
+    assert _found(tools, sch, "text_wire") == []
+    assert tools["add_wires"](str(sch), [{"p1": [140, 66], "p2": [160, 66], "route": "direct", "snap": False}])["status"] == "ok"
+    assert [f["items"][0]["text"] for f in _found(tools, sch, "text_wire")] == ["GND"]
+
+
+POWER = [("power:+3V3", 0, [0, -2.54], True), ("power:+3V3", 0, [0, -3.556], False), ("power:+3V3", 90, [0, -2.54], False),
+         ("power:+3V3", 180, [0, -2.54], False), ("power:GND", 0, [0, -2.54], False), ("power:GND", 0, [0, 3.81], False),
+         ("power:GND", 180, [0, -2.54], True), ("power:GND", 0, [0, 1.9], True)]
+
+
 # --------------------------------------------------------------------------- inside the body but clear of its lines, and each shape
+
+
+def test_a_value_inside_the_resistor_body_crossed_by_no_line_is_not_reported(tmp_path):
+    tools, sch = _sheet(tmp_path, [{"lib_id": "Device:R", "x": 120, "y": 60, "ref": "R1", "value": "1k"}])
+    _place(tools, sch, "R1", "Value", [0, 0], 90)  # where KiCad's own library puts it
+    assert not _inked(sch, tmp_path / "svg", "1k", (120, 60))
+    assert _own(tools, sch) == set()
+    _place(tools, sch, "R1", "Value", [0, -2.54])  # across the top edge of the rectangle
+    assert _inked(sch, tmp_path / "svg2", "1k", (120, 57.46))
+    assert _own(tools, sch) == {("R1", "1k")}
+
+
+def test_a_value_across_a_pin_line_alone_is_reported(tmp_path):
+    tools, sch = _sheet(tmp_path, [{"lib_id": "Device:C", "x": 120, "y": 60, "ref": "C1", "value": "WWW"}])
+    _place(tools, sch, "C1", "Value", [0, -2.9])  # the pin line above the upper plate
+    _place(tools, sch, "C1", "Reference", [12, 0])
+    assert _inked(sch, tmp_path / "svg", "WWW", (120, 57.1))
+    assert _own(tools, sch) == {("C1", "WWW")}
 
 
 def test_the_strokes_of_every_library_shape_are_placed_with_the_symbol():
@@ -53,7 +210,24 @@ def test_the_strokes_of_every_library_shape_are_placed_with_the_symbol():
     assert not covered(13, 1) and not covered(8, -1) and not covered(2.5, 0.5)  # hidden pin, the other half of the arc, an interior
 
 
+def test_the_stated_limit_a_graze_is_not_reported(tmp_path):
+    """The stem of +3V3 enters the lower half of a Value centred on the anchor: ink crosses, 0.39 mm lies in the shrunk box.
+    A lower limit was measured (issue 511, 200 turns, mirrors and offsets) to report texts whose ink no line crosses."""
+    tools, sch = _sheet(tmp_path, [{"lib_id": "power:+3V3", "x": 150, "y": 60, "ref": "#PWR1"}])
+    _place(tools, sch, "#PWR1", "Value", [0, 0])
+    assert _inked(sch, tmp_path / "svg", "+3V3", (150, 60))
+    assert _own(tools, sch) == set()
+
+
 # --------------------------------------------------------------------------- which lines are the symbol's own (review of issue 511)
+
+
+def test_the_value_of_a_power_symbol_behind_a_part_is_text_hidden_behind_symbol(tmp_path):
+    """Only the BODY of a power symbol is left out of this kind; its text is read like any other."""
+    tools, sch = _sheet(tmp_path, [{"lib_id": "Device:R", "x": 120, "y": 60, "ref": "R1", "value": "10k"},
+                                   {"lib_id": "power:+3V3", "x": 150, "y": 60, "ref": "#PWR1"}])
+    _place(tools, sch, "#PWR1", "Value", [-30, 0])
+    assert [(f["items"][0]["text"], f["items"][1]["reference"]) for f in _found(tools, sch, "text_hidden_behind_symbol")] == [("+3V3", "R1")]
 
 
 def _parsed(text: str):
@@ -116,6 +290,9 @@ def test_labels_free_texts_and_a_text_too_small_to_shrink_are_left_out():
     assert [f["items"][0]["text"] for f in found if f["kind"] == KIND] == ["V1"]
 
 
+# --------------------------------------------------------------------------- wording
+
+
 def test_the_kind_and_the_power_texts_are_named_in_the_tool_text():
     mcp = MCPServer("test")
     schematic_toolset.build(mcp)
@@ -127,12 +304,16 @@ def test_the_kind_and_the_power_texts_are_named_in_the_tool_text():
         assert phrase in text, phrase
 
 
-# --------------------------------------------------------------------------- wording
-
-
 def test_the_schematic_skill_names_the_kind_and_the_power_texts():
     skill = Path(__file__).resolve().parents[1] / ".claude" / "skills" / "kicad-schematic" / "SKILL.md"
     line = next(ln for ln in skill.read_text(encoding="utf-8").splitlines() if ln.startswith("11. "))
     for phrase in (KIND, "drawn lines of its own symbol", "inside the body that no line crosses", "a graze is not reported",
                    "power symbols' Values included"):
         assert phrase in line, phrase
+
+
+def test_it_writes_nothing(tmp_path):
+    tools, sch = _sheet(tmp_path, [{"lib_id": "Device:R", "x": 120, "y": 60, "ref": "R1", "value": "10k"}])
+    before = sch.read_bytes()
+    assert _found(tools, sch, KIND)
+    assert sch.read_bytes() == before

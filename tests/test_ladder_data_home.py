@@ -22,7 +22,8 @@ BS = chr(92)  # a backslash, built so no escape in this file can be misread
 DRIVE_PATH = r"[A-Za-z]:[/\x5c]"  # a drive path, slash or backslash
 _spec = importlib.util.spec_from_file_location("export_ladder_results", ROOT / "scripts" / "export_ladder_results.py")
 export = importlib.util.module_from_spec(_spec)
-
+sys.modules["export_ladder_results"] = export  # the converter's dataclass-free code needs no more
+_spec.loader.exec_module(export)
 
 # Test files that name a ".scratch" path but never read the real folder (tmp_path trees, a forbidden
 # link target, a comparison). A new test that reads the folder must not be added here.
@@ -33,7 +34,6 @@ NAMES_SCRATCH_WITHOUT_READING = {
     "test_rung_runner_policy.py": "builds its own .scratch/runs under a tmp repo",
     "test_public_docs_links.py": "names .scratch only as the forbidden link target; its cases live in tmp_path",
 }
-
 _READ = re.compile(r"""(?:ROOT|REPO|repo_root)\s*/\s*["']\.scratch["']|["']\.scratch/pivot|requires_scratch""")
 
 
@@ -42,8 +42,6 @@ def test_no_test_reads_the_scratch_folder():
                  if p.name not in NAMES_SCRATCH_WITHOUT_READING and _READ.search(p.read_text(encoding="utf-8"))]
     assert offenders == []
     assert not (ROOT / "tests" / "_scratch.py").exists()
-sys.modules["export_ladder_results"] = export  # the converter's dataclass-free code needs no more
-_spec.loader.exec_module(export)
 
 
 def test_the_default_runs_root_is_the_local_runs_folder_and_the_history_file_is_committed_beside_the_evals():

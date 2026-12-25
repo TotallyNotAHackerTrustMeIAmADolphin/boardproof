@@ -5,8 +5,9 @@ real router and the real gate (see the ticket report)."""
 
 from __future__ import annotations
 
-import pytest
 from pathlib import Path
+
+import pytest
 
 from boardproof import write_layer
 from boardproof import rung_backends
@@ -14,7 +15,6 @@ from boardproof import rung_backends
 from tests._fixture_copy import copy_fixture
 
 FIXTURES = Path(__file__).parent / "fixtures"
-
 POURED = (Path(__file__).resolve().parents[1] / "evals" / "rung1" / "layout_run" / "07_poured")
 
 

@@ -235,6 +235,22 @@ def test_f5_pin_name_with_newline_or_control_char_is_unverified(tmp_path):
         assert _ext(pdf, "SOT-23")["machine_extracted"] is False
 
 
+def test_f1_registered_tool_passes_package_and_image_dir_and_describes_the_result(tmp_path):
+    from mcp.server.mcpserver import MCPServer
+
+    from boardproof.toolsets import sourcing as sourcing_toolset
+
+    mcp = MCPServer("t")
+    sourcing_toolset.build(mcp)
+    tool = next(t for t in mcp._tool_manager.list_tools() if t.name == "inspect_datasheet")  # type: ignore[attr-defined]
+    for word in ("pin_numbering", "machine_extracted", "UNVERIFIED"):
+        assert word in tool.description
+    pdf = _pdf(tmp_path / "t.pdf", [_text(50, 750, "SOT-23 package pin configuration", 14)])
+    out = tool.fn(str(pdf), package="SOT-23", image_dir=str(tmp_path / "img"))
+    assert out["pin_numbering"]["machine_extracted"] is False
+    assert Path(out["pin_numbering"]["page_images"][0]["path"]).is_file()
+
+
 # ---- review round 2: B-N1, F-N3 -----------------------------------------------------------------
 
 _FIRST_TWO = [["Pin No.", "Name", "Function"], ["1", "REF", "r"], ["2", "CATHODE", "c"]]
@@ -519,3 +535,14 @@ def test_issue46_rotated_rule_reads_a_reversed_header_and_reversed_id():
     assert _table_is_pin_like([["noitcnuF", "emaN", ".oN niP"]], rotated=True) is True
     assert _table_is_pin_like([["X", "01A"]], rotated=True) is True
     assert _table_is_pin_like([["noitcnuF", "emaN", ".oN niP"]], rotated=False) is False
+
+
+def test_issue46_a_directory_named_like_the_png_counts_as_a_taken_name(tmp_path):
+    page = _text(50, 750, "SOT-23 package pin configuration", 14) + "100 400 200 100 re S\n"
+    pdf = _pdf(tmp_path / "dir.pdf", [page])
+    out = tmp_path / "img"
+    (out / "dir_p1.png").mkdir(parents=True)
+    pn = inspect_datasheet(pdf, package="SOT-23", image_dir=out)["pin_numbering"]
+    written = Path(pn["page_images"][0]["path"])
+    assert written.name == "dir_p1_2.png" and written.read_bytes().startswith(b"\x89PNG")
+    assert (out / "dir_p1.png").is_dir()

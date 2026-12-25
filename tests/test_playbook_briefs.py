@@ -11,7 +11,6 @@ from pathlib import Path
 
 import pytest
 
-
 ROOT = Path(__file__).resolve().parents[1]
 BRIEFS = ROOT / "docs" / "dispatch" / "briefs"
 AGENTS = ROOT / "docs" / "dispatch"

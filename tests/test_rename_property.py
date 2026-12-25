@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from boardproof import field_check, write_layer
+from boardproof import field_check, sheet_editing, write_layer
 from tests import test_check_symbol_fields as _check
 from tests import test_sheet_pins as _base
 from tests._fixture_copy import copy_fixture
@@ -73,6 +73,10 @@ def test_readers_report_an_alias_group_once_with_who_uses_which_name(project, to
         assert "R10" in groups[0]["names"]["LCSC"]
 
 
+def test_no_alias_finding_when_only_the_first_name_is_used(project, tools) -> None:
+    assert tools["get_properties"](str(project))["alias_variants"] == []
+
+
 def test_rename_covers_every_sheet_and_the_lib_symbols_copies_and_keeps_the_value(project, tools) -> None:
     _set(tools, project, "mcu.kicad_sch", "R20", {"MFR": "Yageo"})
     _set(tools, project, "connectors.kicad_sch", "R10", {"MFR": "Vishay"})
@@ -92,8 +96,45 @@ def test_rename_covers_every_sheet_and_the_lib_symbols_copies_and_keeps_the_valu
     assert got == {"R10": "Vishay", "R20": "Yageo"}
 
 
+def test_no_lib_symbol_mismatch_when_only_placed_symbols_are_renamed(project, tools) -> None:
+    """Issue 474 review: the warning appears only when a lib_symbols copy was renamed."""
+    _set(tools, project, "mcu.kicad_sch", "R20", {"MFR": "Yageo"})
+    proposal = tools["propose_rename_property"](str(project), "MFR", "Manufacturer")
+    assert proposal["ok"] is True and "lib_symbol_mismatch" not in proposal, proposal
+    assert not any(r["library"] for e in proposal["sheets"] for r in e["renamed"])
+
+
+def test_kicad_cli_netlist_carries_the_new_name_with_the_kept_values(project, tools, tmp_path) -> None:
+    """Fail-open checklist item 7: the rename read back through kicad-cli sch export netlist."""
+    from boardproof import kicad_cli
+
+    _set(tools, project, "mcu.kicad_sch", "R20", {"MFR": "Yageo"})
+    _set(tools, project, "connectors.kicad_sch", "R10", {"MFR": "Vishay"})
+    proposal = tools["propose_rename_property"](str(project), "MFR", "Manufacturer")
+    assert tools["confirm_rename_property"](str(project), proposal["revision_token"])["ok"] is True
+    parsed = write_layer.load(kicad_cli.export_netlist(project, tmp_path / "check.net"))
+    comps = {c["ref"]: c["fields"] for c in sheet_editing._components_of(parsed)}
+    assert comps["R20"]["Manufacturer"] == "Yageo" and comps["R10"]["Manufacturer"] == "Vishay"
+    assert not any("MFR" in fields for fields in comps.values())
+
+
 def _sheet_bytes(project: Path) -> dict[str, bytes]:
     return {f.name: f.read_bytes() for f in project.parent.glob("*.kicad_sch")}
+
+
+def test_a_duplicate_old_name_with_different_values_is_a_conflict_and_nothing_changes(project, tools) -> None:
+    _set(tools, project, "mcu.kicad_sch", "R20", {"MFR": "Yageo"})
+    file = project.parent / "mcu.kicad_sch"
+    root = write_layer.load(file)
+    sym = next(s for s in root.find_children("symbol") if sheet_editing._ref(s) == "R20")
+    dup = copy.deepcopy(sheet_editing._property(sym, "MFR"))
+    write_layer.set_string(dup, 1, "Other")
+    sym.children.append(dup)
+    write_layer.save(root, file)
+    before = _sheet_bytes(project)
+    result = tools["propose_rename_property"](str(project), "MFR", "Manufacturer")
+    assert result["ok"] is False and result["code"] == "conflicting_values", result
+    assert _sheet_bytes(project) == before
 
 
 def test_refusals_leave_every_sheet_unchanged(project, tools) -> None:
@@ -104,11 +145,26 @@ def test_refusals_leave_every_sheet_unchanged(project, tools) -> None:
     assert _sheet_bytes(project) == before
 
 
+@pytest.mark.parametrize("name", ["reference", "VALUE", "footprint"])
+def test_standard_fields_are_refused_in_any_case(project, tools, name) -> None:
+    result = tools["propose_rename_property"](str(project), name, "Other")
+    assert result["ok"] is False and result["code"] == "invalid_spec", result
+
+
 def test_rename_refuses_a_part_with_both_names_and_different_values(project, tools) -> None:
     _set(tools, project, "mcu.kicad_sch", "R20", {"MFR": "Yageo", "Manufacturer": "Vishay"})
     result = tools["propose_rename_property"](str(project), "MFR", "Manufacturer")
     assert result["ok"] is False and result["code"] == "conflicting_values", result
     assert result["conflicts"][0]["reference"] == "R20"
+
+
+def test_confirm_refuses_after_drift(project, tools) -> None:
+    _set(tools, project, "mcu.kicad_sch", "R20", {"MFR": "Yageo"})
+    proposal = tools["propose_rename_property"](str(project), "MFR", "Manufacturer")
+    _set(tools, project, "mcu.kicad_sch", "R20", {"MFR": "Other"})
+    result = tools["confirm_rename_property"](str(project), proposal["revision_token"])
+    assert result["ok"] is False and result.get("written") is not True, result
+    assert "MFR" in _names_everywhere(project)
 
 
 def test_the_no_old_name_check_fires_on_a_staged_tree_that_still_has_the_old_name(project, tools, monkeypatch) -> None:
@@ -141,6 +197,19 @@ def test_a_failure_on_the_second_sheet_restores_the_first(project, tools, monkey
     result = tools["confirm_rename_property"](str(project), proposal["revision_token"])
     assert result["ok"] is False and result["written"] is False, result
     assert _names_everywhere(project).count("MFR") == 2
+
+
+@pytest.mark.parametrize("locked", ["mcu.kicad_sch", "connectors.kicad_sch"])  # one of them is written second
+def test_a_kicad_lock_file_on_a_written_sheet_refuses_and_no_sheet_changes(project, tools, locked) -> None:
+    _set(tools, project, "mcu.kicad_sch", "R20", {"MFR": "Yageo"})
+    _set(tools, project, "connectors.kicad_sch", "R10", {"MFR": "Vishay"})
+    proposal = tools["propose_rename_property"](str(project), "MFR", "Manufacturer")
+    before = _sheet_bytes(project)
+    (project.parent / f"~{locked}.lck").write_bytes(b'{"hostname":"SOMEONE-ELSES-PC","username":"someone"}')
+    result = tools["confirm_rename_property"](str(project), proposal["revision_token"])
+    assert result["ok"] is False and result["code"] == "file_open_in_kicad" and result.get("lock_file"), result
+    assert result.get("locks") and result.get("hint"), result  # the lock refusal's full field set reaches the result
+    assert _sheet_bytes(project) == before
 
 
 def test_a_failed_rename_restores_a_kicad_written_sheet_byte_for_byte(tools, tmp_path, monkeypatch) -> None:

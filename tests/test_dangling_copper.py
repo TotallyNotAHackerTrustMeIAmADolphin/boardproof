@@ -82,6 +82,10 @@ def _propose(pcb: Path, tmp_path: Path, **kw) -> dict:
     return dc.propose_dangling_copper_removal(pcb, output_dir=tmp_path / "out", **kw)
 
 
+def _listed(result: dict) -> dict[str, dict]:
+    return {c["uuid"]: c for c in result["dangling_removed"]}
+
+
 def test_confirm_removes_exactly_the_listed_items_and_leaves_the_source(board: Path, tmp_path: Path) -> None:
     proposal = _propose(board, tmp_path)
     before = _digest(tmp_path / "first")
@@ -140,3 +144,16 @@ def test_a_lost_connection_in_the_second_drc_run_is_caught(board: Path, tmp_path
     result = dc.confirm_dangling_copper_removal(board, proposal["revision_token"])
     assert result.get("ok") is False and result["code"] == checkpoint.WRITE_NOT_VERIFIED, result
     assert "unconnected" in result["reason"] and not (tmp_path / "out").exists()
+
+
+def _arc(n: int, start, mid, end, net=NET) -> SExp:
+    return SExp.list(
+        "arc",
+        SExp.list("start", write_layer.number(start[0]), write_layer.number(start[1])),
+        SExp.list("mid", write_layer.number(mid[0]), write_layer.number(mid[1])),
+        SExp.list("end", write_layer.number(end[0]), write_layer.number(end[1])),
+        SExp.list("width", write_layer.number(0.2)),
+        SExp.list("layer", write_layer.string("F.Cu")),
+        SExp.list("net", write_layer.string(net)),
+        SExp.list("uuid", write_layer.string(U.format(n))),
+    )

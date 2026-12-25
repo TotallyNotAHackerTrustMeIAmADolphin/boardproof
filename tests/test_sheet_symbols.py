@@ -14,15 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from boardproof import (
-    kicad_cli,
-    pin_wiring,
-    sheet_authoring,
-    sheet_editing as se,
-    sheet_symbols,
-    sheet_tree,
-    write_layer,
-)
+from boardproof import kicad_cli, pin_wiring, sheet_authoring, sheet_editing as se, sheet_rename, sheet_symbols, sheet_tree, write_layer
 from tests import sheet_symbol_fixture as F
 from tests.rename_fixture import children, copy_of, nets, snapshot, tools as make_tools
 
@@ -54,6 +46,23 @@ def _sheet(sch: Path, name: str):
     return next(s for s in children(sch, "sheet") if sheet_tree.sheet_name_property(s) == name)
 
 
+def _raw(sch: Path, name: str) -> dict:
+    """The raw (at), (size), pin and text positions of a sheet symbol."""
+    node = _sheet(sch, name)
+    size = node.find_children("size")[0]
+    return {"at": se._at(node)[:2], "size": (size.get_float(0), size.get_float(1)),
+            "pins": {p.get_string(0): se._at(p)[:2] for p in node.find_children("pin")},
+            "texts": {p.get_string(0): se._at(p)[:2] for p in node.find_children("property")}}
+
+
+def _wires(sch: Path) -> set:
+    return {tuple(se._wire_ends(w)) for w in children(sch, "wire")}
+
+
+def _labels(sch: Path) -> dict:
+    return {n.get_string(0): se._at(n)[:2] for n in children(sch, "label")}
+
+
 def _refused(result: dict, code: str, before: dict, sch: Path) -> dict:
     assert result["ok"] is False and result["code"] == code, result
     assert snapshot(sch) == before
@@ -66,10 +75,55 @@ def _save(root: Path, change) -> None:
     write_layer.save(node, root)
 
 
+def _unlink(root: Path, tools: dict) -> None:
+    """Without the wire from A to B, whose label in the middle keeps one of them from moving alone."""
+    assert tools["delete_wires"](str(root), [{"net": "LINK"}], allow_connectivity_change=True)["ok"]
+    assert tools["delete_labels"](str(root), [{"texts": ["LINK"]}], allow_connectivity_change=True)["ok"]
+
+
 # --------------------------------------------------------------------------- move and resize
 
 
-@pytest.mark.parametrize("spec", [{"width": 5.08}])
+def test_a_dragged_label_in_the_middle_of_a_wire_that_would_slant_is_a_connectivity_change(root, tools):
+    """The label LINK sits on the body of the wire: a slant leaves it behind."""
+    before = snapshot(root)
+    result = _refused(tools["move_sheet_symbols"](str(root), [{"sheet": "A", "offset": [0, 25.4]}]), "connectivity_changed", before, root)
+    assert any(c["type"] == "wiring_split" for c in result["connectivity"]["changes"]["items"])
+
+
+def test_landing_on_other_wiring_is_refused_also_where_the_netlist_shows_nothing(root, tools):
+    """The end of LOOSE's stub would land on the label FREE, which has no symbol pin either."""
+    assert tools["add_labels"](str(root), [F.label("FREE", (182.88, 109.22))])["status"] == "ok"
+    before = snapshot(root)
+    result = _refused(tools["move_sheet_symbols"](str(root), [{"sheet": "A", "offset": [0, 25.4]}, {"sheet": "B", "offset": [0, 25.4]}]), "connectivity_changed", before, root)
+    assert [c["type"] for c in result["connectivity"]["changes"]["items"]] == ["wiring_joined"]
+
+
+def test_a_pin_on_the_body_of_a_wire_is_refused_even_when_allowed(root, tools):
+    """kicad-cli joins no pin to the middle of a wire, so neither netlist nor geometry groups show it (issue 529)."""
+    assert tools["add_wires"](str(root), [F.wire((203.2, 40.64), (203.2, 139.7))])["status"] == "ok"
+    before = snapshot(root)
+    result = tools["move_sheet_symbols"](str(root), [{"sheet": "B", "offset": [25.4, 38.1]}], wire_mode="leave", allow_connectivity_change=True)
+    _refused(result, "drag_crosses_connection", before, root)
+    assert result["crossings"][0]["point"] == [203.2, 93.98]
+
+
+def test_a_junction_elsewhere_on_the_wire_does_not_join_the_pin(root, tools):
+    """Mutant: any junction on the sheet exempts the crossing."""
+    _insert(root, _node("wire", (203.2, 40.64), (203.2, 139.7)), _junction(203.2, 119.38))
+    before = snapshot(root)
+    result = tools["move_sheet_symbols"](str(root), [{"sheet": "B", "offset": [25.4, 38.1]}], wire_mode="leave", allow_connectivity_change=True)
+    _refused(result, "drag_crosses_connection", before, root)
+    assert [c["point"] for c in result["crossings"]] == [[203.2, 93.98]]
+
+
+def test_a_wire_that_would_shrink_to_a_point_is_refused(root, tools):
+    before = snapshot(root)
+    result = tools["move_sheet_symbols"](str(root), [{"sheet": "A", "offset": [-38.1, 0]}])
+    _refused(result, "wire_collapses", before, root)
+
+
+@pytest.mark.parametrize("spec", [{"height": 5.08}, {"width": 5.08}])
 def test_an_edge_too_short_for_a_pin_is_refused(root, tools, spec):
     before = snapshot(root)
     result = _refused(tools["move_sheet_symbols"](str(root), [{"sheet": "B", **spec}]), "pin_off_edge", before, root)
@@ -77,8 +131,19 @@ def test_an_edge_too_short_for_a_pin_is_refused(root, tools, spec):
 
 
 @pytest.mark.parametrize(("moves", "more", "code"), [
+    ([], {}, "invalid_spec"),
+    ([{"sheet": "A"}], {}, "invalid_spec"),
+    ([{"to": [1, 2]}], {}, "invalid_spec"),
     ([{"sheet": "A", "to": [1, 2], "offset": [1, 2]}], {}, "invalid_spec"),
+    ([{"sheet": "A", "to": [1]}], {}, "invalid_spec"),
+    ([{"sheet": "A", "offset": [float("nan"), 0]}], {}, "invalid_spec"),
+    ([{"sheet": "A", "width": 0}], {}, "invalid_spec"),
+    ([{"sheet": "A", "width": True}], {}, "invalid_spec"),
+    ([{"sheet": "A", "colour": "red"}], {}, "invalid_spec"),
     ([{"sheet": "A", "offset": [1.27, 0]}, {"sheet": "A", "width": 40.64}], {}, "invalid_spec"),
+    ([{"sheet": "A", "offset": [1.27, 0]}], {"wire_mode": "stub"}, "invalid_spec"),
+    ([{"sheet": "A", "offset": [1.27, 0]}], {"dry_run": "yes"}, "invalid_spec"),
+    ([{"sheet": "NOPE", "offset": [1.27, 0]}], {}, "sheet_not_found"),
     ([{"sheet": "A", "offset": [1.27, 0]}, {"sheet": "NOPE", "offset": [1.27, 0]}], {}, "sheet_not_found"),
 ])
 def test_a_bad_request_is_refused_and_writes_nothing(root, tools, moves, more, code):
@@ -142,6 +207,41 @@ def test_a_corrupted_write_is_refused_and_leaves_the_sheet_alone(root, monkeypat
     assert _refused(result, "write_not_verified", before, root)["check"] == "reload_equals_serialised"
 
 
+# --------------------------------------------------------------------------- a parent below the root, in a subfolder, used twice
+
+
+TWIN = "11111111-1111-4111-8111-111111111111"
+
+
+@pytest.fixture(scope="module")
+def nested_template(template, tmp_path_factory) -> Path:
+    """root -> Mid and Mid2 (both sub/mid.kicad_sch) -> Leaf (sub/leaf.kicad_sch: R50 on the local label LOC)."""
+    root, tools = copy_of(template, tmp_path_factory.mktemp("t524n") / "p"), make_tools()
+    mid, leaf = root.parent / "sub" / "mid.kicad_sch", root.parent / "sub" / "leaf.kicad_sch"
+    mid.parent.mkdir()
+    F.ok(tools["create_sheets"](str(root), [{"file": "sub/mid.kicad_sch"}, {"file": "sub/leaf.kicad_sch"}]))
+    F.ok(tools["add_symbols"](str(leaf), [F.resistor("R50", 50.8, 50.8)]))
+    F.ok(tools["add_labels"](str(leaf), [F.label("LOC", (50.8, 46.99))]))
+    F.ok(tools["add_sheet_symbols"](str(root), [{"file": "sub/mid.kicad_sch", "name": "Mid", "x": 25.4, "y": 127.0, "pins": [{"name": "P", "direction": "input"}]}]))
+    F.ok(tools["add_sheet_symbols"](str(mid), [{"file": "leaf.kicad_sch", "name": "Leaf", "x": 50.8, "y": 50.8, "pins": [{"name": "Q", "direction": "input"}]}], root_sch=str(root)))
+
+    def twin(node):
+        source = next(s for s in se._kids(node, "sheet") if sheet_tree.sheet_name_property(s) == "Mid")
+        other = copy.deepcopy(source)
+        write_layer.set_string(next(p for p in se._kids(other, "property") if p.get_string(0) == "Sheetname"), 1, "Mid2")
+        write_layer.set_string(other.find_children("uuid")[0], 0, TWIN)
+        se._set_at(other, 76.2, 127.0)
+        node.children.insert(node.children.index(source) + 1, other)
+    _save(root, twin)
+    return root
+
+
+@pytest.fixture
+def nested(nested_template, tmp_path) -> tuple[Path, Path]:
+    root = copy_of(nested_template, tmp_path / "n")
+    return root, root.parent / "sub" / "mid.kicad_sch"
+
+
 # --------------------------------------------------------------------------- rename_sheet
 
 
@@ -158,6 +258,12 @@ def test_a_rename_reports_the_nets_kicad_names_differently(root, tools):
     after = snapshot(root)
     assert {n for n in after if after[n] != before[n]} == {root.name}
     assert sheet_tree.sheet_file_property(_sheet(root, "Input stage"))[0] == "a.kicad_sch"
+
+
+@pytest.mark.parametrize("new", ["", " A2", "A2 ", "a\nb", "a\u2028b", "a\u200bb", "a/b", "${TITLE}", None, 3])
+def test_a_name_kicad_would_read_differently_is_refused(root, tools, new):
+    before = snapshot(root)
+    _refused(tools["rename_sheet"](str(root), [{"sheet": "A", "new": new}]), "invalid_spec", before, root)
 
 
 def _project(root: Path, **settings) -> None:
@@ -178,6 +284,14 @@ def test_a_net_class_rule_that_would_be_orphaned_refuses_unless_allowed(root, to
     assert allowed["ok"] is True, allowed
     assert {w["code"]: {r.get("pattern", r["net"]) for r in w["rules"]} for w in allowed["warnings"]} == {
         "net_rule_orphaned": {"/A/LOC", "/A/*"}, "net_rule_gained": {"/Z/*"}}
+
+
+def test_an_unreadable_project_file_refuses_the_rename(root, tools, monkeypatch):
+    def boom(text):
+        raise ValueError("not json")
+    monkeypatch.setattr(sheet_rename, "json", types.SimpleNamespace(loads=boom))
+    before = snapshot(root)
+    _refused(tools["rename_sheet"](str(root), [{"sheet": "A", "new": "Z"}]), "project_file_unreadable", before, root)
 
 
 def _after(monkeypatch, change) -> None:
@@ -247,6 +361,16 @@ def test_a_bus_entry_on_the_body_of_a_bus_moves_with_it():
     sheet = write_layer.SExp.list("kicad_sch", _node("bus", (0, 0), (25.4, 0)), _node("bus_entry", (12.7, 0), (2.54, 2.54)), _node("wire", (15.24, 2.54), (15.24, 12.7)))
     groups = set(sheet_symbols._groups(sheet).values())
     assert [sorted(k[0] for k in g) for g in groups] == [["bus", "bus_entry", "wire"]] and sheet_symbols._crossings(sheet) == {}
+
+
+@pytest.fixture
+def bus(root, tools) -> Path:
+    """A bus between two sheet pins D[0..1], and a bus of its own elsewhere."""
+    _unlink(root, tools)
+    for name, side in (("A", "right"), ("B", "left")):
+        F.ok(tools["add_sheet_pins"](str(root), [{"sheet": name, "pins": [{"name": "D[0..1]", "direction": "bidirectional", "side": side, "offset": 15.24}]}]))
+    _insert(root, _node("bus", (132.08, 66.04), (177.8, 66.04)), _node("bus", (25.4, 152.4), (50.8, 152.4)))
+    return root
 
 
 # --------------------------------------------------------------------------- the other findings of review 1 on a move
@@ -354,7 +478,9 @@ def test_nets_of_two_sheets_with_one_name_are_told_apart_by_their_pins_only():
 
 
 @pytest.mark.parametrize("content", [
-    {"net_settings": {"netclass_assignments": {"/A/LOC": [1]}}},
+    [], {"net_settings": [1]}, {"net_settings": {"netclass_assignments": 5}}, {"net_settings": {"netclass_assignments": ["/A/LOC"]}},
+    {"net_settings": {"netclass_assignments": [{"netname": "/A/LOC", "netclass": "Fast"}]}}, {"net_settings": {"netclass_assignments": {"/A/LOC": [1]}}},
+    {"net_settings": {"netclass_assignments": {"/A/LOC": 1}}}, {"net_settings": {"netclass_patterns": 5}}, {"net_settings": {"netclass_patterns": ["/A/*"]}},
     {"net_settings": {"netclass_patterns": [{"pattern": 1, "netclass": "Fast"}]}}])
 def test_net_rules_in_a_shape_kicad_does_not_write_are_refused(root, monkeypatch, content):
     monkeypatch.setattr(sheet_symbols, "json", types.SimpleNamespace(loads=lambda text: content))
@@ -368,3 +494,36 @@ def test_a_class_assigned_as_one_name_is_read_too(root, monkeypatch):
     content = {"net_settings": {"netclass_assignments": {"/A/LOC": "Fast", "/A/IN": ""}, "netclass_patterns": None}}
     monkeypatch.setattr(sheet_symbols, "json", types.SimpleNamespace(loads=lambda text: content))
     assert sheet_symbols._assigned(sheet_tree.walk(root)) == {"/A/LOC": {"Fast"}, "/A/IN": set()}
+
+
+# --------------------------------------------------------------------------- delta review 2
+
+
+def _junction(x: float, y: float):
+    num = sheet_authoring._num
+    return sheet_authoring._n("junction", sheet_authoring._n("at", num(x), num(y)), sheet_authoring._n("diameter", num(0)), sheet_authoring._uuid())
+
+
+def test_a_junction_joins_a_bus_entry_to_the_middle_of_a_wire_in_kicad(root, tools):
+    """Measured: the entry bridges the wires of R7 and R8 only with the junction; ``_groups`` and ``_crossings`` say the same."""
+    F.ok(tools["add_symbols"](str(root), [F.resistor("R7", 50.8, 120.65), F.resistor("R8", 101.6, 130.81)]))  # pins at y 124.46 and 127
+    _insert(root, _node("wire", (50.8, 124.46), (76.2, 124.46)), _node("bus_entry", (63.5, 124.46), (2.54, 2.54)), _node("wire", (66.04, 127.0), (101.6, 127.0)))
+
+    def state() -> tuple[bool, bool, bool]:
+        sheet = write_layer.load(root)
+        entry = next(k for k in sheet_symbols._items(sheet) if k[0] == "bus_entry")
+        return (any({"R7.2", "R8.1"} <= set(v) for v in nets(root).values()), len([k for k in sheet_symbols._groups(sheet)[entry] if k[0] == "wire"]) == 2,
+                any(k == entry for _line, k in sheet_symbols._crossings(sheet)))
+    assert state() == (False, False, True)
+    _insert(root, _junction(63.5, 124.46))
+    assert state() == (True, True, False)
+
+
+def test_a_sheet_listed_outside_the_sheet_above_it_is_refused(nested):
+    root, _mid = nested
+    tree = sheet_tree.walk(root)
+    listed = sheet_symbols._listed(types.SimpleNamespace(tree=tree), root, write_layer.load(root))
+    assert ("Mid", "Leaf") in sheet_symbols._own_names(tree, listed).values()
+    leaf = next(path for path, name in listed.items() if name == "/Mid/Leaf/")
+    with pytest.raises(sheet_authoring.SheetAuthoringError, match="below the sheet above it"):
+        sheet_symbols._own_names(tree, {**listed, leaf: "/Else/Leaf/"})

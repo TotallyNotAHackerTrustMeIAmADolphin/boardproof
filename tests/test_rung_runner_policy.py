@@ -3,23 +3,20 @@ refusal counting, crashed-batch labelling and the repository-root dirty check.""
 
 from __future__ import annotations
 
-from pathlib import Path
-import shutil
 import json
+import shutil
+import subprocess
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
-from boardproof import rung_runner
+from boardproof import rung_backends, rung_runner
 
-from test_rung_runner import make_run, project  # noqa: F401
-from test_rung_runner_review import _CLEAN, _DIRTY, repo  # noqa: F401
-from test_rung_runner import BOARD_SHA
-from test_rung_runner_review import _git
-from boardproof import rung_backends
+from test_rung_runner import BOARD_SHA, make_run, project  # noqa: F401
+from test_rung_runner_review import _CLEAN, _DIRTY, _git, repo  # noqa: F401
 
 FIXTURES = Path(__file__).parent / "fixtures"
-
 PASS_GATE = {"verdict": "PASS", "unconnected": [], "violations": [], "warnings": [],
              "unstable": False, "incomplete_reasons": []}
 

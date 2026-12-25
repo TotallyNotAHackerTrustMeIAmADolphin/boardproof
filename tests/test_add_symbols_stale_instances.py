@@ -19,9 +19,12 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import kicad_cli, write_layer
+from boardproof import kicad_cli, sheet_authoring, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
+
+PIN = [{"name": "A", "direction": "input"}]
+
 
 @pytest.fixture(autouse=True)
 def _need_kicad_cli():
@@ -35,6 +38,51 @@ def _tools():
     mcp = MCPServer("t")
     schematic_toolset.build(mcp)
     return {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+
+
+def _spec(file: str, name: str, y: float) -> dict:
+    return {"file": file, "name": name, "x": 101.6, "y": y, "pins": PIN}
+
+
+def _symbols(sheet: Path) -> list:
+    return [c for c in write_layer.load(sheet).children if not c.is_atom and c.name == "symbol"]
+
+
+def _instance_paths(sheet: Path) -> dict[str, list[str]]:
+    found = {}
+    for symbol in _symbols(sheet):
+        ref = [p for p in symbol.find_children("property") if p.get_string(0) == "Reference"][0].get_string(1)
+        found[ref] = [path.get_string(0) for inst in symbol.find_children("instances")
+                      for proj in inst.find_children("project") for path in proj.find_children("path")]
+    return found
+
+
+def test_the_reload_check_of_the_sheet_tools_names_the_node_it_lost(tmp_path, monkeypatch):
+    """create_sheets' reload self-check, fed a write that lost the last node, names the check, the
+    node and the direction (expected as written, not read back)."""
+    made = project_toolset._project_create(str(tmp_path / "proj"), "demo")
+    root = Path(made["schematic_path"])
+    real = write_layer.load
+
+    def corrupt(path):
+        loaded = real(path)
+        if ".tmp" in Path(path).name:
+            loaded.children.pop()
+        return loaded
+
+    monkeypatch.setattr(write_layer, "load", corrupt)
+    result = sheet_authoring.create_sheets(str(root), [{"file": "a.kicad_sch"}])
+    assert result["ok"] is False and result["code"] == "write_not_verified", result
+    assert result["check"] == "reload_equals_serialised"
+    assert "reload_equals_serialised" in result["reason"] and "not read back" in result["reason"]
+    assert "a.kicad_sch" in result["reason"]
+
+
+def test_add_symbols_lists_no_stale_symbols_on_a_clean_sheet(tmp_path):
+    made = project_toolset._project_create(str(tmp_path / "proj"), "demo")
+    root = Path(made["schematic_path"])
+    result = _tools()["add_symbols"](str(root), [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R1", "value": "1k"}])
+    assert result["status"] == "ok" and result["stale_instance_symbols"] == []
 
 
 # ---- the sheet_editing reload checks (B1): a write that does not read back names check and node
@@ -51,6 +99,26 @@ def labelled_sheet(tmp_path) -> Path:
 
 def _delete_label(sheet: Path) -> dict:
     return _tools()["delete_labels"](str(sheet), [{"texts": ["NETX"]}], allow_connectivity_change=True)
+
+
+def test_sheet_editing_verify_callback_names_the_check_and_the_node(labelled_sheet, monkeypatch):
+    """`_expected_verify`: the temporary file read back is not the tree that was serialised."""
+    real = write_layer.load
+
+    def corrupt(path):
+        loaded = real(path)
+        # the temporary sibling of the real sheet only: the netlist check saves scratch copies elsewhere
+        if Path(path).parent == labelled_sheet.parent and ".tmp" in Path(path).name and loaded.children:
+            loaded.children.pop()
+        return loaded
+
+    monkeypatch.setattr(write_layer, "load", corrupt)
+    before = labelled_sheet.read_bytes()
+    result = _delete_label(labelled_sheet)
+    assert result["ok"] is False and result["code"] == "write_not_verified", result
+    assert result["check"] == "reload_equals_serialised"
+    assert "did not reload as the edited tree" in result["reason"] and "not read back" in result["reason"]
+    assert labelled_sheet.read_bytes() == before
 
 
 def test_sheet_editing_final_reload_names_the_check_and_the_node(labelled_sheet, monkeypatch):

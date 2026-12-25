@@ -18,8 +18,6 @@ from boardproof import kicad_cli, sheet_overlaps, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 
-from tests._table import pick
-
 JUSTIFY = ["left bottom", "right bottom", "left top", "right top", "left", "right", "bottom", "top", ""]
 ANGLES = (0, 90, 180, 270)
 
@@ -67,7 +65,7 @@ def _case(sheet, name):
     return x, y, angle, words, drawn[name], boxes[name]
 
 
-@pytest.mark.parametrize("name", pick([f"L{a}J{j}" for a in ANGLES for j in range(len(JUSTIFY))], 20))
+@pytest.mark.parametrize("name", [f"L{a}J{j}" for a in ANGLES for j in range(len(JUSTIFY))])
 def test_the_label_box_lies_where_kicad_draws_the_text(sheet, name):
     x, y, angle, words, (vertical, _sx, sy, anchor, _length, _pivot_y), box = _case(sheet, name)
     assert vertical is (angle in (90, 270))

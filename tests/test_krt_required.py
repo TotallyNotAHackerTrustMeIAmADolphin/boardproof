@@ -113,7 +113,6 @@ def test_a_probe_that_raises_counts_as_not_usable(tmp_path: Path, monkeypatch) -
 
 
 _MARKED = "import pytest\n\n@pytest.mark.needs_krt\ndef test_one():\n    pass\n"
-
 _CHECKOUT = "def test_one(krt_checkout):\n    pass\n"
 
 

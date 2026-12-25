@@ -62,6 +62,9 @@ def violations_of_pair(pcb: Path) -> list[dict]:
 PAIR = [{"a": "Mains", "b": "Sense", "clearance": 0.6}]
 
 
+# --- the proposal writes nothing ---------------------------------------------------------------
+
+
 def test_proposal_lists_the_rule_and_writes_nothing(board: Path, tmp_path: Path) -> None:
     before = digest(board.parent)
     result = board_rules.propose_board_rules(board, pair_clearances=PAIR, output_dir=tmp_path / "rev")
@@ -275,6 +278,9 @@ def test_a_request_without_pairs_does_not_touch_the_rules_file(board: Path, tmp_
     assert Path(result["output_pcb"]).with_suffix(".kicad_dru").read_bytes() == HAND.encode().replace(b"\n", b"\n")
     assert "pair_clearances" not in result
 
+
+# --- review round 1 (issue 131) -------------------------------------------------------------------
+
 HAND_2MM = (
     "(version 1)\n"
     '(rule "mains vs sense 2mm"\n\t(condition "A.NetClass == \'Mains\' && B.NetClass == \'Sense\'")\n\t(constraint clearance (min 2mm)))\n'
@@ -312,8 +318,6 @@ def test_a_hand_rule_that_cannot_be_evaluated_gives_a_warning(board: Path) -> No
     [warning] = [w for w in result["warnings"] if "cannot evaluate" in w]
     assert "tracks" in warning and "by net" in warning
 
-
-# --- review round 1 (issue 131) -------------------------------------------------------------------
 
 def test_removing_a_pair_rule_that_raised_the_clearance_is_a_loosening_without_allow_loosen(board: Path, tmp_path: Path) -> None:
     rev = Path(apply(board, tmp_path, "one", pair_clearances=PAIR)["output_pcb"])

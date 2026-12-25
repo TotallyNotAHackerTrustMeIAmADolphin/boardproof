@@ -21,7 +21,6 @@ from boardproof import verify_board as gate
 from boardproof.server import build_server
 from test_board_rules import _build as build_rules_board
 from test_silk_minimums import _build as build_silk_board
-from tests._table import pick
 from tests._fixture_copy import copy_fixture
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -188,7 +187,7 @@ async def test_descriptions_give_order_new_revision_flags_and_the_gate() -> None
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", pick(list(CASES), 1, 2, 4))
+@pytest.mark.parametrize("case", list(CASES))
 async def test_dry_run_writes_nothing_and_carries_the_gate(case: str, tmp_path: Path) -> None:
     board, propose, args, *_ = CASES[case](tmp_path)
     before = _digest(tmp_path)

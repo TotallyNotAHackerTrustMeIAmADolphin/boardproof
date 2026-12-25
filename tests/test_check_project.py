@@ -23,6 +23,7 @@ from boardproof.toolsets import project as project_toolset
 from tests import test_sheet_pins as _base
 from tests._fixture_copy import copy_fixture
 
+tools = _base.tools
 _need_kicad_cli = _base._need_kicad_cli
 
 
@@ -103,10 +104,16 @@ def test_checks_select_the_engines(project, monkeypatch) -> None:
     assert ran == ["erc"] and "connectivity" not in only_erc["sheets"][0] and "unconnected_pins" not in only_erc["totals"]
 
 
-@pytest.mark.parametrize("checks", [["erc", "bogus"]])
+@pytest.mark.parametrize("checks", [[], ["bogus"], ["erc", "erc"], "erc", [1], ["erc", "bogus"]])
 def test_bad_checks_are_refused(project, checks) -> None:
     res = _base._tools()["check_project"](str(project), checks=checks)
     assert res["ok"] is False and res["code"] == "invalid_spec", res
+
+
+def test_a_sub_sheet_path_follows_the_hierarchy_from_the_root(project, result) -> None:
+    res = _base._tools()["check_project"](str(project.parent / "mcu.kicad_sch"), checks=["connectivity"], root_sch=str(project))
+    assert res["root"] == "demo.kicad_sch" and [s["sheet"] for s in res["sheets"]] == [s["sheet"] for s in result["sheets"]]
+    assert res["totals"]["unconnected_pins"] == 4
 
 
 def test_refusals(project) -> None:
@@ -252,6 +259,27 @@ def test_a_broken_tree_alone_makes_the_result_incomplete_and_never_runs_connecti
 
 # --- review of issue 129 (B1, B2, F1) ---------------------------------------------------------------------------
 
+def _listing(folder: Path) -> dict[str, tuple[int, int]]:
+    return {p.relative_to(folder).as_posix(): (p.stat().st_size, p.stat().st_mtime_ns) for p in sorted(folder.rglob("*")) if p.is_file()}
+
+
+@pytest.fixture
+def fresh(tmp_path) -> Path:
+    """A project just made by project_create plus one symbol: no .kicad_prl, no netlist yet (module-scoped
+    fixtures hide a file that an earlier call created)."""
+    t = _base._tools()
+    sch = Path(project_toolset._project_create(str(tmp_path / "fresh"), "demo")["schematic_path"])
+    assert t["add_symbols"](str(sch), [{"lib_id": "Device:R", "x": 63.5, "y": 60.96, "ref": "R1", "value": "10k"}])["status"] == "ok"
+    return sch
+
+
+def test_the_connectivity_engine_runs_on_a_scratch_copy(fresh) -> None:
+    seen = []
+    res = project_check.check_project(str(fresh), None, ["connectivity"], lambda p: seen.append(p) or {"status": "ok"})
+    assert res["status"] == "ok" and len(seen) == 1
+    assert Path(seen[0]).resolve().parent != fresh.resolve().parent and Path(seen[0]).name == fresh.name
+
+
 def test_an_erc_only_finding_with_clean_connectivity_is_not_no_findings(project, monkeypatch) -> None:
     one = {"type": "hier_label_mismatch", "severity": "error", "description": "x", "items": []}
     monkeypatch.setattr(kicad_cli, "run_erc", lambda *a, **k: {"sheets": [
@@ -266,6 +294,33 @@ def test_no_findings_needs_both_checks(project, monkeypatch) -> None:
     assert project_check.check_project(str(project), None, None, _fake_conn())["no_findings"] is True
     assert project_check.check_project(str(project), None, ["erc"], _fake_conn())["no_findings"] is False
     assert project_check.check_project(str(project), None, ["connectivity"], _fake_conn())["no_findings"] is False
+
+
+def test_every_use_of_a_shared_file_with_findings_is_counted_and_tagged(project, tmp_path, monkeypatch) -> None:
+    """Both uses carry findings (kicad-cli does not produce that here, so the report is fed in): all are counted."""
+    from tests.test_sheet_pins import _add_twin
+
+    copy = tmp_path / "twice2"
+    copy_fixture(project.parent, copy)
+    root = copy / "demo.kicad_sch"
+    _add_twin(root, "MCU", "MCU2", "11111111-1111-4111-8111-111111111111", 160.02)
+    uses = project_check.sheet_tree.walk(root).uses
+    paths = {Path(f).name: [] for f, _ in uses}
+    for f, p in uses:
+        paths[Path(f).name].append(p)
+    assert len(paths["mcu.kicad_sch"]) == 2
+    def one(n: int) -> list[dict]:
+        return [{"type": "pin_not_connected", "severity": "error", "description": "d", "items": []} for _ in range(n)]
+
+    mcu_a, mcu_b = paths["mcu.kicad_sch"]
+    monkeypatch.setattr(kicad_cli, "run_erc", lambda *a, **k: {"sheets": [
+        {"path": "/MCU/", "uuid_path": mcu_a, "violations": one(2)}, {"path": "/MCU2/", "uuid_path": mcu_b, "violations": one(3)},
+        *({"path": "/", "uuid_path": p, "violations": []} for n, ps in paths.items() if n != "mcu.kicad_sch" for p in ps)]})
+    res = project_check.check_project(str(root), None, ["erc"], _fake_conn())
+    entry = _sheet(res, "mcu.kicad_sch")
+    assert entry["uses"] == 2 and entry["erc"]["count"] == 5
+    assert Counter(v["sheet_path"] for v in entry["erc"]["violations"]) == Counter({"/MCU/": 2, "/MCU2/": 3})
+    assert res["totals"]["erc_violations"] == 5 and res["totals"]["erc_by_severity"] == {"error": 5}
 
 
 def _library_project(tmp_path: Path) -> Path:
@@ -298,6 +353,23 @@ def _lib_table(path: Path, kind: str, uri_text: str) -> None:
     """A lib table written through the write layer (tests only); ``uri_text`` is the text after ``(uri``."""
     data = f'({kind} (version 7) (lib (name "x")(type "KiCad")(uri {uri_text})(options "")(descr "")))'.encode()
     project_check.sheet_authoring.write_layer.save_bytes(data, path, verify=lambda tmp: None)
+
+
+def test_the_byte_bound_alone_stops_the_copy(tmp_path, monkeypatch) -> None:
+    sch = _library_project(tmp_path)
+    monkeypatch.setattr(project_check, "_LIB_MAX_BYTES", 1)
+    problems, scratch = _copy(sch.parent, tmp_path)
+    assert any("exceed" in p for p in problems) and not any(f.startswith("lib/") for f in _files(scratch)), (problems, _files(scratch))
+
+
+def test_the_file_bound_counts_while_walking_and_copies_nothing_of_the_row(tmp_path, monkeypatch) -> None:
+    sch = _library_project(tmp_path)
+    for i in range(3):
+        shutil.copyfile(sch.parent / "lib" / "scbe.kicad_sym", sch.parent / "lib" / f"more{i}.kicad_sym")
+    _lib_table(sch.parent / "sym-lib-table", "sym_lib_table", '"${KIPRJMOD}/lib"')
+    monkeypatch.setattr(project_check, "_LIB_MAX_FILES", 2)
+    problems, scratch = _copy(sch.parent, tmp_path)
+    assert any("exceed" in p for p in problems) and not any(f.startswith("lib/") for f in _files(scratch))
 
 
 def test_a_footprint_library_row_is_copied_and_an_outside_footprint_row_is_reported(tmp_path) -> None:
@@ -362,6 +434,8 @@ def test_unquoted_and_parenthesised_uri_forms_are_read_and_odd_ones_reported(tmp
         assert len(problems) == 1 and "form this check does not read" in problems[0], (odd, problems)
 
 
+# --- third delta review: the guards that the link check alone hid, the early stop, OSError, the directory bound ------
+
 def test_a_junction_is_kept_out_by_the_inside_guard_when_the_link_check_misses_it(tmp_path, monkeypatch) -> None:
     """With _is_link blind, only the resolve-and-compare guard of the directory loop stands between a junction and the copy."""
     sch = _library_project(tmp_path)
@@ -377,7 +451,32 @@ def test_a_junction_is_kept_out_by_the_inside_guard_when_the_link_check_misses_i
     assert any("lib/jn" in p and "is a link" in p for p in problems), problems
 
 
-# --- third delta review: the guards that the link check alone hid, the early stop, OSError, the directory bound ------
+def test_the_walk_stops_at_the_bound_and_is_not_read_further(tmp_path, monkeypatch) -> None:
+    sch = _library_project(tmp_path)
+    lib = sch.parent / "lib"
+    for i in range(3):
+        shutil.copyfile(lib / "scbe.kicad_sym", lib / f"more{i}.kicad_sym")
+    _lib_table(sch.parent / "sym-lib-table", "sym_lib_table", '"${KIPRJMOD}/lib"')
+    monkeypatch.setattr(project_check, "_LIB_MAX_FILES", 2)
+
+    def walk(top, followlinks=False):
+        yield str(top), [], sorted(p.name for p in Path(top).iterdir())
+        raise AssertionError("the walk was read past the bound")
+
+    monkeypatch.setattr(project_check.os, "walk", walk)
+    problems, scratch = _copy(sch.parent, tmp_path)
+    assert any("exceed" in p for p in problems) and not any(f.startswith("lib/") for f in _files(scratch)), problems
+
+
+def test_the_directory_bound_stops_the_copy(tmp_path, monkeypatch) -> None:
+    sch = _library_project(tmp_path)
+    for i in range(3):
+        (sch.parent / "lib" / f"d{i}").mkdir()
+    _lib_table(sch.parent / "sym-lib-table", "sym_lib_table", '"${KIPRJMOD}/lib"')
+    monkeypatch.setattr(project_check, "_LIB_MAX_DIRS", 2)
+    problems, scratch = _copy(sch.parent, tmp_path)
+    assert any("directories" in p for p in problems) and not any(f.startswith("lib/") for f in _files(scratch)), problems
+
 
 def test_an_unreadable_library_table_gives_an_incomplete_result_not_a_crash(tmp_path, monkeypatch, _need_kicad_cli) -> None:
     sch = _library_project(tmp_path)
@@ -392,6 +491,16 @@ def test_an_unreadable_library_table_gives_an_incomplete_result_not_a_crash(tmp_
     res = _base._tools()["check_project"](str(sch), checks=["erc"])
     assert res["status"] == "incomplete" and res["covered"] is False and res["no_findings"] is False, res
     assert len(res["library_problems"]) == 1 and "could not be read" in res["library_problems"][0] and "denied" in res["library_problems"][0]
+
+
+def test_a_file_link_below_a_library_row_is_not_copied(tmp_path, monkeypatch) -> None:
+    """The file-level link guard alone: _is_link is true only for lib/scbe.kicad_sym."""
+    sch = _library_project(tmp_path)
+    real = project_check._is_link
+    monkeypatch.setattr(project_check, "_is_link", lambda p: p.as_posix().endswith("lib/scbe.kicad_sym") or real(p))
+    problems, scratch = _copy(sch.parent, tmp_path)
+    assert "lib/scbe.kicad_sym" not in _files(scratch), _files(scratch)
+    assert any("lib/scbe.kicad_sym is a link" in p for p in problems), problems
 
 
 def test_the_tool_text_names_every_bound_and_the_unreadable_case() -> None:

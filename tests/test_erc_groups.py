@@ -20,10 +20,13 @@ import copy
 from pathlib import Path
 
 import pytest
-
-from boardproof import erc_groups
-from boardproof.toolsets import verification
 from mcp.server.mcpserver import MCPServer
+
+from boardproof import erc_groups, sheet_authoring
+from boardproof.toolsets import project as project_toolset
+from boardproof.toolsets import verification
+
+
 
 def _finding(ftype, sheet, *items, severity="warning", description=None):
     return {
@@ -304,6 +307,43 @@ def test_unavailable_counts_every_finding_as_ungrouped():
     assert g["ungrouped_count"] == 2 and g["ungrouped_indexes"] == [0, 1]
 
 
+# ---------------------------------------------------------------------------- one real run
+
+
+def _scenario(tmp_path: Path, tools) -> Path:
+    root = Path(project_toolset._project_create(str(tmp_path / "proj"), "demo")["schematic_path"])
+    assert sheet_authoring.create_sheets(str(root), [{"file": "sub.kicad_sch"}])["status"] == "ok"
+    sub = root.parent / "sub.kicad_sch"
+
+    def place(sch, ref, x, y):
+        out = tools["add_symbols"](str(sch), [{"lib_id": "Device:R", "x": x, "y": y, "ref": ref, "value": "1k"}])
+        assert out["status"] == "ok", out
+
+    def label(sch, specs):
+        out = tools["add_labels"](str(sch), specs)
+        assert out["status"] == "ok", out
+
+    place(root, "R1", 50.8, 50.8)
+    place(root, "R3", 101.6, 50.8)
+    place(root, "R6", 152.4, 50.8)  # both pins open
+    place(sub, "R4", 50.8, 50.8)
+    label(root, [{"kind": "label", "text": "ONLY", "x": 50.8, "y": 46.99}])
+    label(sub, [{"kind": "label", "text": "ONLY", "x": 50.8, "y": 46.99}])
+    label(root, [{"kind": "label", "text": "X1", "x": 101.6, "y": 46.99}])
+    wired = tools["add_wires"](str(root), [{"p1": [101.6, 54.61], "p2": [127, 54.61]}])
+    assert wired["status"] == "ok", wired
+    label(root, [{"kind": "label", "text": "X2", "x": 127, "y": 54.61}])
+    label(root, [{"kind": "label", "text": "Y1", "x": 101.6, "y": 54.61}])
+    attached = sheet_authoring.add_sheet_symbols(
+        str(root), [{"file": "sub.kicad_sch", "name": "Sub", "x": 101.6, "y": 101.6, "pins": [{"name": "A", "direction": "input"}]}]
+    )
+    assert attached["status"] == "ok", attached
+    return root
+
+
+# ---------------------------------------------------------------------------- guards on the text
+
+
 def test_the_tool_text_states_every_rule_and_the_guarantees():
     mcp = MCPServer("t")
     verification.build(mcp)
@@ -312,9 +352,6 @@ def test_the_tool_text_states_every_rule_and_the_guarantees():
         assert word in text, word
     for t in erc_groups.LABEL_TEXT_TYPES:
         assert t in text
-
-
-# ---------------------------------------------------------------------------- guards on the text
 
 
 def test_the_grouping_module_reads_and_writes_no_file():

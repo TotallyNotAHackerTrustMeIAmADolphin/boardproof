@@ -11,8 +11,7 @@ import pytest
 
 from boardproof import rung_runner
 
-from test_rung_runner import make_run, project  # noqa: F401
-from test_rung_runner import fail_result
+from test_rung_runner import fail_result, make_run, project  # noqa: F401
 
 DIRTY = lambda: {"commit": "abc", "dirty": True}  # noqa: E731
 

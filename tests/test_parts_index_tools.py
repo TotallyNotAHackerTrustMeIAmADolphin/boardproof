@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
 from boardproof import argument_hints
 from boardproof.sourcing import parts_index as pi
@@ -17,7 +18,6 @@ from boardproof.sourcing import parts_index_refresh as pir
 from boardproof.toolsets import sourcing as sourcing_toolset
 from tests._parts_index_fixture import FIXTURE_DATE, build_fixture, build_fixture_v2, ignore_ancestors_of, use_default_place
 from tests._parts_index_zip import FakeOpener, single_files
-from mcp.server.mcpserver.exceptions import ToolError
 
 REPO = Path(__file__).resolve().parents[1]
 SKILL = " ".join((REPO / ".claude" / "skills" / "kicad-sourcing" / "SKILL.md").read_text(encoding="utf-8").split())
@@ -47,6 +47,7 @@ def idx(tmp_path, monkeypatch):
 async def _call(mcp: MCPServer, name: str, arguments: dict) -> dict:
     result = await mcp.call_tool(name, arguments)
     return json.loads(result.content[0].text)
+
 
 async def _tool(mcp: MCPServer, name: str):
     return {t.name: t for t in await mcp.list_tools()}[name]
@@ -165,6 +166,8 @@ async def test_a_corrupt_index_is_refused_not_raised(mcp, tmp_path):
     assert r["ok"] is True and r["total_count"] == 0 and r["index"]["index_stale"] is True
 
 
+# ------------------------------------------------------------------ the tool text and the skill
+
 def test_the_tool_descriptions_say_what_the_pins_need():
     assert _having("Read-only. Start here before filter_parts", "downloaded", "nothing ships with this server",
                    "so an attribute name is never guessed")
@@ -175,8 +178,6 @@ def test_the_tool_descriptions_say_what_the_pins_need():
     assert _having("a part with no parameter data has attributes null and a note", "no attribute filter")
     assert _having("index is never written")
 
-
-# ------------------------------------------------------------------ the tool text and the skill
 
 def test_skill_pins_the_parts_index_paragraph():
     assert "7. **Find parts by parameters in a local index**" in SKILL
@@ -232,6 +233,9 @@ def test_descriptions_and_skill_name_the_new_result_fields():
     assert "`skipped_unreadable_rows` and `unreadable_rows` count index rows that were left out or could not be read as a part, so a total is not the whole index" in SKILL
 
 
+# ---------------------------------------------------------------- refresh_parts_index (issue 200)
+
+
 @pytest.mark.asyncio
 async def test_refresh_parts_index_is_registered_as_a_destructive_open_world_tool(mcp):
     ann = (await _tool(mcp, "refresh_parts_index")).annotations
@@ -248,9 +252,6 @@ async def test_refresh_parts_index_takes_exactly_target_dir_and_dry_run(mcp):
         await _call(mcp, "refresh_parts_index", {"opener": "x"})
     with pytest.raises(ToolError, match="unknown argument.*base_url"):
         await _call(mcp, "refresh_parts_index", {"base_url": "https://evil.example/"})
-
-
-# ---------------------------------------------------------------- refresh_parts_index (issue 200)
 
 
 def test_refresh_description_pins_the_wording():

@@ -8,8 +8,8 @@ every flag the wrapper can emit must exist in the pinned router's surface.
 
 from __future__ import annotations
 
-import shutil
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -153,6 +153,11 @@ def test_installed_router_still_matches_the_snapshot(krt_checkout):
     changed = {f: (a, live_arity.get(f)) for f, a in pinned_arity.items() if live_arity.get(f) != a}
     assert not changed, f"route.py argument arity changed (pinned, live): {changed}"
 
+
+# ---------------------------------------------------------------------------
+# Original project file restored after EVERY router script the wrapper runs
+# ---------------------------------------------------------------------------
+
 _SCRIPT_CLOBBERS_PROJECT = """\
 import sys
 from pathlib import Path
@@ -192,10 +197,6 @@ def test_original_project_is_restored_after_every_router_script(tmp_path, monkey
     assert result["project_restored"] is True
     assert result["router_overwrote_project"] is True  # disclosed, then undone
 
-
-# ---------------------------------------------------------------------------
-# Original project file restored after EVERY router script the wrapper runs
-# ---------------------------------------------------------------------------
 
 def test_run_router_script_refuses_scripts_outside_the_pinned_set(tmp_path):
     with pytest.raises(ValueError, match="evil.py"):

@@ -21,12 +21,12 @@ import pytest
 from kicad_tools.sexp import SExp
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import board_outline, placement_anchor, write_layer
+from boardproof import board_outline, kicad_cli, placement_anchor, write_layer
 from boardproof.toolsets import placement as placement_toolset
-from tests._table import pick
-from tests.test_isolation import GOLDEN_DIR, GOLDEN_NAME
+from tests.test_isolation import GOLDEN_DIR, GOLDEN_NAME, SQUARE, apply
 from tests.test_board_outline import _no_outline_drc
 from tests._fixture_copy import copy_fixture
+from tests._table import pick
 
 X0, Y0, W, H = 123.5, 85.0, 50.0, 40.0
 BOX = (X0, Y0, X0 + W, Y0 + H)
@@ -121,7 +121,7 @@ def _centres(radii: dict[str, float]):
 # --------------------------------------------------------------------------- outline_rect
 
 
-@pytest.mark.parametrize("radius", [20.0])  # 20 = half the shorter side: the short sides have no line
+@pytest.mark.parametrize("radius", [3.0, 8.0, 20.0])  # 20 = half the shorter side: the short sides have no line
 def test_a_rounded_rectangle_is_the_bounding_box_plus_four_corner_cutouts(tmp_path, radius):
     pcb = _rounded(tmp_path, radius)
     outline, problem = placement_anchor.outline_rect(write_layer.load(pcb))
@@ -216,7 +216,104 @@ def test_edge_placement_in_a_rounded_corner_is_refused_and_writes_nothing(tmp_pa
     assert ok["status"] == "ok", ok
 
 
+def test_edge_placement_still_works_on_a_rounded_rectangle_away_from_the_corners(tmp_path, tools):
+    pcb = _rounded(tmp_path, 4.0)
+    result = tools["place_footprints_at_edge"](
+        str(pcb), [{"reference": "R1", "edge": "right", "offset_mm": 1.0}, {"reference": "C1", "edge": "left", "offset_mm": 1.0}])
+    assert result["status"] == "ok", result
+
+
+def test_autoplacement_keeps_parts_out_of_the_rounded_corners(tmp_path, tools):
+    refs = ["C1", "R1", "D1"]
+
+    def boxes(board: Path) -> tuple:
+        proposal = tools["propose_autoplacement"](str(board), refs)
+        assert proposal["status"] == "pending_confirmation", proposal
+        root = write_layer.load(board)
+        outline, _ = placement_anchor.outline_rect(root)
+        parts = {p.reference: p for p in placement_anchor.read_parts(root)}
+        placed = {
+            ref: placement_anchor.shift(parts[ref].box, pos["x"] + outline.box[0] - parts[ref].at[0],
+                                        pos["y"] + outline.box[1] - parts[ref].at[1])
+            for ref, pos in proposal["proposed_positions"].items()
+        }
+        return proposal, placed, outline
+
+    plain = _golden(tmp_path, "plain")
+    rounded = _rounded(tmp_path, 12.0)
+    _, _, outline = boxes(rounded)
+    _, plain_boxes, _ = boxes(plain)
+    assert any(placement_anchor.overlap(b, cut) for b in plain_boxes.values() for cut in outline.cutouts)
+    proposal, rounded_boxes, outline = boxes(rounded)
+    for ref, box in rounded_boxes.items():
+        assert placement_anchor.inside(box, outline.box), ref
+        assert not any(placement_anchor.overlap(box, cut) for cut in outline.cutouts), ref
+    assert tools["confirm_autoplacement"](proposal["revision_token"])["status"] == "confirmed"
+
+
+def test_confirm_autoplacement_refuses_a_part_a_rounded_corner_now_covers(tmp_path, tools):
+    pcb = _golden(tmp_path)
+    proposal = tools["propose_autoplacement"](str(pcb), ["C1"])
+    assert proposal["status"] == "pending_confirmation", proposal
+    rounded = _rounded(tmp_path, 14.0, name="later")
+    # the board changes under the token: copy the rounded outline's edge items onto the proposed board
+    root, source = write_layer.load(pcb), write_layer.load(rounded)
+    for node in list(root.children):
+        if not node.is_atom and node.name.startswith("gr_") and node.find("layer") is not None \
+                and node.find("layer").values[0] == "Edge.Cuts":
+            root.children.remove(node)
+    for node in source.children:
+        if not node.is_atom and node.name.startswith("gr_") and node.find("layer") is not None \
+                and node.find("layer").values[0] == "Edge.Cuts":
+            root.append(node)
+    write_layer.save(root, pcb)
+    out = tools["confirm_autoplacement"](proposal["revision_token"])
+    assert out["status"] == "error" and "slot of the outline" in out["reason"], out
+
+
+def test_the_circle_only_outline_stays_refused(tmp_path, tools):
+    pcb = _replace_outline(_golden(tmp_path), [SExp.list(
+        "gr_circle", SExp.list("center", 148.5, 105), SExp.list("end", 158.5, 105), _stroke(),
+        SExp.list("fill", write_layer.symbol("no")), SExp.list("layer", "Edge.Cuts"), SExp.list("uuid", str(uuid.uuid4())))])
+    outline, problem = placement_anchor.outline_rect(write_layer.load(pcb))
+    assert outline is None and problem
+    result = tools["place_footprints_at_edge"](str(pcb), [{"reference": "R1", "edge": "left"}])
+    assert result["status"] == "error" and result["code"] == "outline_not_rectangular", result
+
+
 # --------------------------------------------------------------------------- place_footprints and slots
+
+
+@pytest.fixture
+def slotted(tmp_path) -> Path:
+    try:
+        kicad_cli.find_kicad_cli()
+    except Exception:  # noqa: BLE001
+        pytest.skip("kicad-cli not installed")
+    return Path(apply(_golden(tmp_path), tmp_path, slots=[SQUARE])["output_pcb"])
+
+
+def _at(pcb: Path, ref: str):
+    for fp in write_layer.load(pcb).children:
+        if not fp.is_atom and fp.name == "footprint" and any(
+                not c.is_atom and c.name == "property" and c.values[:2] == ["Reference", ref] for c in fp.children):
+            return [float(v) for v in fp.find("at").values]
+    raise AssertionError(ref)
+
+
+def test_place_footprints_on_a_board_without_slots_is_unchanged(tmp_path, tools):
+    pcb = _golden(tmp_path)
+    result = tools["place_footprints"](str(pcb), [{"reference": "R1", "x": 45.0, "y": 20.0}], detail=True)
+    assert result["status"] == "ok" and result["moved"] == ["R1"], result
+
+
+def test_place_footprints_refuses_a_courtyard_in_a_rounded_corner(tmp_path, tools):
+    pcb = _rounded(tmp_path, 10.0)
+    before = pcb.read_bytes()
+    result = tools["place_footprints"](str(pcb), [{"reference": "R1", "x": 1.5, "y": 1.5}])  # the very corner
+    assert result["status"] == "error" and result["code"] == "in_cutout", result
+    assert pcb.read_bytes() == before
+    assert tools["place_footprints"](str(pcb), [{"reference": "R1", "x": 25.0, "y": 20.0}])["status"] == "ok"
 
 
 def test_box_at_matches_the_raw_box_and_follows_a_rotation(tmp_path):
@@ -246,6 +343,9 @@ def test_box_at_of_a_part_without_courtyard_turns_its_pads(tmp_path):
     assert moved == pytest.approx(placement_anchor.shift(part.box, 3.0, -2.0), abs=1e-9)
 
 
+# --------------------------------------------------------------------------- text an LLM reads (pinned)
+
+
 def _descriptions() -> dict[str, str]:
     mcp = MCPServer("test")
     placement_toolset.build(mcp)
@@ -267,9 +367,6 @@ def test_the_docstrings_state_the_same():
     assert "each corner optionally replaced by a quarter-circle gr_arc" in doc["place_footprints_at_edge"]
     assert "would overlap a slot or a rounded corner of the outline is refused as in_cutout" in " ".join(doc["place_footprints"].split())
     assert "rounded corners and slots are obstacles" in " ".join(doc["propose_autoplacement"].split())
-
-
-# --------------------------------------------------------------------------- text an LLM reads (pinned)
 
 
 def test_the_kicad_pcb_skill_states_the_rounded_corners_and_the_slot_refusal():
@@ -296,6 +393,17 @@ def _strip_measure(pcb: Path, ref: str) -> None:
     write_layer.save(root, pcb)
 
 
+def test_a_graphic_only_footprint_elsewhere_does_not_block_place_footprints(tmp_path, tools):
+    pcb = _rounded(tmp_path, 3.0)
+    _strip_measure(pcb, "U1")
+    ok = tools["place_footprints"](str(pcb), [{"reference": "C1", "x": 20.0, "y": 20.0}], detail=True)
+    assert ok["status"] == "ok" and ok["moved"] == ["C1"], ok
+    before = pcb.read_bytes()
+    corner = tools["place_footprints"](str(pcb), [{"reference": "C1", "x": 0.5, "y": 0.5}])
+    assert corner["status"] == "error" and corner["code"] == "in_cutout", corner
+    assert pcb.read_bytes() == before
+
+
 def test_a_named_footprint_that_cannot_be_measured_is_refused_with_its_own_code(tmp_path, tools):
     pcb = _rounded(tmp_path, 3.0)
     _strip_measure(pcb, "U1")
@@ -320,6 +428,29 @@ def test_unreadable_slots_refuse_and_write_nothing(tmp_path, tools, monkeypatch)
     assert pcb.read_bytes() == before
 
 
+def test_an_arc_slightly_off_a_quarter_circle_refuses_place_footprints(tmp_path, tools):
+    pcb = _rounded(tmp_path, 6.0)
+    root = write_layer.load(pcb)
+    arc = next(n for n in root.children if not n.is_atom and n.name == "gr_arc")
+    mid = arc.find("mid")
+    write_layer.set_number(mid, 0, float(mid.values[0]) + 0.05)
+    write_layer.save(root, pcb)
+    assert placement_anchor.outline_rect(write_layer.load(pcb))[0] is None
+    before = pcb.read_bytes()
+    result = tools["place_footprints"](str(pcb), [{"reference": "C1", "x": 20.0, "y": 20.0}])
+    assert result["status"] == "error" and result["code"] == "outline_arcs_unreadable", result
+    assert pcb.read_bytes() == before
+
+
+def test_a_circle_or_stadium_outline_still_takes_place_footprints(tmp_path, tools):
+    x0, y0, x1, y1 = BOX
+    r = H / 2
+    stadium = [_line((x0 + r, y0), (x1 - r, y0)), _line((x1 - r, y1), (x0 + r, y1)),
+               _arc((x1 - r, y0), (x1, y0 + r), (x1 - r, y1)), _arc((x0 + r, y1), (x0, y0 + r), (x0 + r, y0))]
+    pcb = _replace_outline(_golden(tmp_path), stadium)
+    assert tools["place_footprints"](str(pcb), [{"reference": "R1", "x": 25.0, "y": 20.0}])["status"] == "ok"
+
+
 def test_the_description_says_an_overlapping_footprint_is_refused_for_a_move_that_still_overlaps():
     sentence = "a footprint that already overlaps a cut-out is refused for any move whose new courtyard still overlaps one"
     assert sentence in _descriptions()["place_footprints"]
@@ -327,6 +458,27 @@ def test_the_description_says_an_overlapping_footprint_is_refused_for_a_move_tha
     placement_toolset.build(mcp)
     doc = {t.name: " ".join((t.fn.__doc__ or "").split()) for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
     assert sentence in doc["place_footprints"]
+
+
+def test_place_footprints_refuses_a_move_that_still_overlaps_a_cutout_from_an_overlapping_start(tmp_path, tools):
+    pcb = _golden(tmp_path, "start")
+    # R1 first stands where the corner will be cut away (no cut-out yet, so the move is fine) ...
+    assert tools["place_footprints"](str(pcb), [{"reference": "R1", "x": 2.5, "y": 1.5}])["status"] == "ok"
+    outline = {"x": X0, "y": Y0, "width": W, "height": H, "corner_radius": 10.0}
+    proposal = board_outline.propose_board_outline(pcb, outline, output_dir=tmp_path / "out-start")
+    assert proposal["status"] == "proposed", proposal
+    done = board_outline.confirm_board_outline(pcb, proposal["revision_token"], drc=_no_outline_drc)
+    assert done["status"] == "built", done
+    rounded = Path(done["output_pcb"])
+    root = write_layer.load(rounded)
+    r1 = placement_anchor.read_parts(root, {"R1"})[0]
+    x0, y0, x1, y1 = r1.box
+    cuts = placement_anchor.cutout_boxes(root)
+    # ... so it starts from an overlap
+    assert any(x0 < c[2] and c[0] < x1 and y0 < c[3] and c[1] < y1 for c in cuts), (r1.box, cuts[:3])
+    # a move that stays in the corner area is refused even though no move out of it is needed
+    result = tools["place_footprints"](str(rounded), [{"reference": "R1", "x": 2.6, "y": 1.6}])
+    assert result["status"] == "error" and result["code"] == "in_cutout", result
 
 
 # --------------------------------------------------------------------------- review round 2
@@ -422,11 +574,97 @@ def test_architecture_states_the_arc_rule_and_no_longer_the_limit():
     assert ". a footprint added by `library_id`" not in arch
 
 
+def _bite(tmp_path: Path, name: str, w: float, depth: float | None = None) -> Path:
+    """The golden board with a circular-segment bite in the top side: chord 2w, mid point at depth."""
+    x0, y0, x1, y1 = BOX
+    xm = (x0 + x1) / 2
+    d = w if depth is None else depth
+    nodes = [_line((x0, y0), (xm - w, y0)), _arc((xm - w, y0), (xm, y0 + d), (xm + w, y0)), _line((xm + w, y0), (x1, y0)),
+             _line((x1, y0), (x1, y1)), _line((x1, y1), (x0, y1)), _line((x0, y1), (x0, y0))]
+    return _replace_outline(_golden(tmp_path, name), nodes)
+
+
+@pytest.mark.parametrize("w,depth,at", [(9.0, None, (25.0, 2.0)), (10.04, None, (25.0, 2.0)), (12.0, None, (25.0, 3.0)),
+                                        (24.0, None, (25.0, 3.0)), (15.0, 3.0, (25.0, 1.0))])
+def test_a_bite_of_any_size_in_a_side_refuses_place_footprints(tmp_path, tools, w, depth, at):
+    """``at`` is board-local mm, inside the removed segment (on the centre line x = W / 2, above the bite's apex)."""
+    assert abs(at[0] - W / 2) < 1e-9 and at[1] < (w if depth is None else depth)
+    pcb = _bite(tmp_path, f"bite{int(w * 100)}", w, depth)
+    before = pcb.read_bytes()
+    result = tools["place_footprints"](str(pcb), [{"reference": "R1", "x": at[0], "y": at[1]}])
+    assert result["status"] == "error" and result["code"] == "outline_arcs_unreadable", result
+    assert pcb.read_bytes() == before
+
+
 def _l_nodes() -> list[SExp]:
     x0, y0, x1, y1 = BOX
     xm, ym = (x0 + x1) / 2, (y0 + y1) / 2
     return [_line((x0, y0), (xm, y0)), _line((xm, y0), (xm, ym)), _line((xm, ym), (x1, ym)), _line((x1, ym), (x1, y1)),
             _line((x1, y1), (x0, y1)), _line((x0, y1), (x0, y0))]
+
+
+def _poly(points: list[tuple[float, float]]) -> SExp:
+    return SExp.list("gr_poly", SExp.list("pts", *[SExp.list("xy", *p) for p in points]), _stroke(),
+                     SExp.list("fill", write_layer.symbol("no")), SExp.list("layer", "Edge.Cuts"), SExp.list("uuid", str(uuid.uuid4())))
+
+
+# board-local point in the missing top-right quarter of the L: x > W / 2, y < H / 2
+L_MISSING = (W / 2 + 5.0, 3.0)
+
+
+def test_a_lines_only_l_shape_refuses_place_footprints(tmp_path, tools):
+    assert L_MISSING[0] > W / 2 and L_MISSING[1] < H / 2
+    pcb = _replace_outline(_golden(tmp_path), _l_nodes())
+    before = pcb.read_bytes()
+    result = tools["place_footprints"](str(pcb), [{"reference": "R1", "x": L_MISSING[0], "y": L_MISSING[1]}])
+    assert result["status"] == "error" and result["code"] == "outline_not_rectangular", result
+    assert pcb.read_bytes() == before
+    assert tools["place_footprints_at_edge"](str(pcb), [{"reference": "R1", "edge": "left"}])["code"] == "outline_not_rectangular"
+
+
+def test_an_l_shaped_gr_poly_refuses_and_a_rectangular_one_is_accepted(tmp_path, tools):
+    x0, y0, x1, y1 = BOX
+    xm, ym = (x0 + x1) / 2, (y0 + y1) / 2
+    pcb = _replace_outline(_golden(tmp_path, "lpoly"), [_poly([(x0, y0), (xm, y0), (xm, ym), (x1, ym), (x1, y1), (x0, y1)])])
+    before = pcb.read_bytes()
+    result = tools["place_footprints"](str(pcb), [{"reference": "R1", "x": L_MISSING[0], "y": L_MISSING[1]}])
+    assert result["status"] == "error" and result["code"] == "outline_not_rectangular", result
+    assert pcb.read_bytes() == before
+    rect = _replace_outline(_golden(tmp_path, "rpoly"), [_poly([(x0, y0), (x1, y0), (x1, y1), (x0, y1)])])
+    assert tools["place_footprints"](str(rect), [{"reference": "R1", "x": 25.0, "y": 20.0}])["status"] == "ok"
+    skew = _replace_outline(_golden(tmp_path, "spoly"), [_poly([(x0, y0), (x1, y0), (x1 - 5, y1), (x0, y1)])])
+    assert tools["place_footprints"](str(skew), [{"reference": "R1", "x": 25.0, "y": 20.0}])["code"] == "outline_not_rectangular"
+
+
+def _lookalike(tmp_path: Path, name: str, left_convex: bool = False, ratio: float = 1.0) -> Path:
+    """A stadium-like outline: two semicircles with the shorter side as diameter, both concave (an hourglass)
+    unless ``left_convex``; with ``ratio`` the left arc has another radius."""
+    x0, y0, x1, y1 = BOX
+    cy, r = (y0 + y1) / 2, H / 2
+    right = _arc((x1, y0), (x1 - r, cy), (x1, y1))  # concave: bulges into the board
+    lx = x0 + r if left_convex else x0
+    left = _arc((lx, y1), (x0 + (0.0 if left_convex else r), cy), (lx, y0))
+    extra = []
+    if ratio != 1.0:  # a smaller left arc, joined to the corners by two short lines
+        rr = r * ratio
+        left = _arc((x0, cy + rr), (x0 + rr, cy), (x0, cy - rr))
+        extra = [_line((x0, y1), (x0, cy + rr)), _line((x0, cy - rr), (x0, y0))]
+    return _replace_outline(_golden(tmp_path, name), [_line((lx, y0), (x1, y0)), right, _line((x1, y1), (lx, y1)), left, *extra])
+
+
+@pytest.mark.parametrize("kwargs,local", [({}, (4.0, H / 2)), ({"left_convex": True}, (W - 4.0, H / 2)), ({"ratio": 0.8}, (4.0, H / 2))],
+                         ids=["hourglass", "one_concave", "unequal"])
+def test_a_stadium_lookalike_is_refused(tmp_path, tools, kwargs, local):
+    pcb = _lookalike(tmp_path, "hg" + "".join(kwargs), **kwargs)
+    items = list(placement_anchor.raw_geometry.read_board_outline(write_layer.load(pcb)).items)
+    assert not placement_anchor._is_stadium(items, BOX)
+    before = pcb.read_bytes()
+    # board-local point in a concave semicircle (radius H / 2 about the end's centre line point)
+    centre = (0.0, H / 2) if local[0] < W / 2 else (W, H / 2)
+    assert math.dist(local, centre) < H / 2
+    result = tools["place_footprints"](str(pcb), [{"reference": "R1", "x": local[0], "y": local[1]}])
+    assert result["status"] == "error" and result["code"] == "outline_arcs_unreadable", result
+    assert pcb.read_bytes() == before
 
 
 def test_a_stadium_whose_box_does_not_match_its_arcs_is_not_a_stadium(tmp_path):
@@ -439,6 +677,21 @@ def test_a_stadium_whose_box_does_not_match_its_arcs_is_not_a_stadium(tmp_path):
     assert placement_anchor._is_stadium(items, BOX)
     assert not placement_anchor._is_stadium(items, (x0, y0, x1 + 5.0, y1))
     assert not placement_anchor._is_stadium(items, (x0 - 5.0, y0, x1, y1))
+
+
+def test_a_valid_stadium_stays_accepted_with_and_without_a_slot(tmp_path, tools):
+    x0, y0, x1, y1 = BOX
+    r = H / 2
+    stadium = [_line((x0 + r, y0), (x1 - r, y0)), _line((x1 - r, y1), (x0 + r, y1)),
+               _arc((x1 - r, y0), (x1, y0 + r), (x1 - r, y1)), _arc((x0 + r, y1), (x0, y0 + r), (x0 + r, y0))]
+    pcb = _replace_outline(_golden(tmp_path), stadium)
+    assert placement_anchor._is_stadium(list(placement_anchor.raw_geometry.read_board_outline(write_layer.load(pcb)).items), BOX)
+    assert tools["place_footprints"](str(pcb), [{"reference": "R1", "x": 25.0, "y": 20.0}])["status"] == "ok"
+    slot = [_line((x0 + 20, y0 + 18), (x0 + 30, y0 + 18)), _line((x0 + 30, y0 + 18), (x0 + 30, y0 + 22)),
+            _line((x0 + 30, y0 + 22), (x0 + 20, y0 + 22)), _line((x0 + 20, y0 + 22), (x0 + 20, y0 + 18))]
+    both = _replace_outline(_golden(tmp_path, "stad-slot"), stadium + slot)
+    assert tools["place_footprints"](str(both), [{"reference": "R1", "x": 25.0, "y": 20.0}])["code"] == "in_cutout"
+    assert tools["place_footprints"](str(both), [{"reference": "R1", "x": 8.0, "y": 20.0}])["status"] == "ok"
 
 
 # --------------------------------------------------------------------------- review round 3: any Edge.Cuts problem fails closed
@@ -521,6 +774,26 @@ def test_the_removed_material_of_the_problem_cases_is_really_removed():
     assert math.dist((25.0, 2.0), (W / 2, 0.0)) < 9.0
 
 
+def test_a_board_without_any_edge_cuts_keeps_its_behaviour(tmp_path, tools):
+    pcb = _replace_outline(_golden(tmp_path, "none"), [])
+    assert placement_anchor.cutout_boxes(write_layer.load(pcb)) == ()
+    assert tools["place_footprints"](str(pcb), [{"reference": "R1", "x": 25.0, "y": 20.0}])["status"] == "ok"
+
+
+def test_clean_slots_stay_accepted_with_every_readable_outer_loop(tmp_path, tools):
+    x0, y0, x1, y1 = BOX
+    slot = _rect_loop(x0 + 20, y0 + 18, 10, 4)
+    for name, outer in (("rect", _rect_loop(x0, y0, W, H)), ("stadium", _stadium_nodes()), ("circle", [_circle_node((x0 + x1) / 2, (y0 + y1) / 2, 19.0)]),
+                        ("poly", [_poly([(x0, y0), (x1, y0), (x1, y1), (x0, y1)])])):
+        pcb = _replace_outline(_golden(tmp_path, "s" + name), outer + [n for n in slot])
+        bx0, by0, *_ = placement_anchor.raw_geometry.read_board_outline(write_layer.load(pcb)).bbox_mm  # board-local origin
+        assert tools["place_footprints"](str(pcb), [{"reference": "R1", "x": x0 + 12.0 - bx0, "y": y0 + 20.0 - by0}])["status"] == "ok", name
+        slot = _rect_loop(x0 + 20, y0 + 18, 10, 4)
+        assert tools["place_footprints"](str(pcb), [{"reference": "R1", "x": x0 + 25.0 - bx0, "y": y0 + 20.0 - by0}])["code"] == "in_cutout", name
+    nouuid = _replace_outline(_golden(tmp_path, "snouuid"), _no_uuid(_rect_loop(x0, y0, W, H) + _rect_loop(x0 + 20, y0 + 18, 10, 4)))
+    assert tools["place_footprints"](str(nouuid), [{"reference": "R1", "x": 25.0, "y": 20.0}])["code"] == "in_cutout"
+
+
 # --------------------------------------------------------------------------- _is_stadium: every guard pinned by its own case
 
 
@@ -579,6 +852,21 @@ def test_the_valid_stadium_items_are_a_stadium_and_every_variant_is_not():
     assert placement_anchor._is_stadium(_stadium_items(), BOX)
     for name, items in _stadium_variants().items():
         assert not placement_anchor._is_stadium(items, BOX), name
+
+
+def test_a_stadium_with_a_notch_or_a_split_side_is_refused_by_place_footprints(tmp_path, tools):
+    x0, y0, x1, y1 = BOX
+    r = H / 2
+    xm = (x0 + x1) / 2
+    notched = [_line((x0 + r, y0), (xm - 3, y0)), _arc((xm - 3, y0), (xm, y0 + 3), (xm + 3, y0)), _line((xm + 3, y0), (x1 - r, y0)),
+               *_stadium_nodes()[1:]]
+    split = [_line((x0 + r, y0), (xm, y0)), _line((xm, y0), (x1 - r, y0)), *_stadium_nodes()[1:]]
+    for name, nodes, local in (("notch", notched, (25.0 + 0.0, 2.0)), ("split", split, (25.0, 20.0))):
+        pcb = _replace_outline(_golden(tmp_path, "st" + name), nodes)
+        before = pcb.read_bytes()
+        result = tools["place_footprints"](str(pcb), [{"reference": "R1", "x": local[0], "y": local[1]}])
+        assert result["status"] == "error" and result["code"] == "outline_arcs_unreadable", (name, result)
+        assert pcb.read_bytes() == before
 
 
 def test_architecture_states_the_fail_closed_rule_and_the_circle_limit():

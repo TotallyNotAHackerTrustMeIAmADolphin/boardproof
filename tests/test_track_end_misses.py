@@ -11,8 +11,7 @@ from pathlib import Path
 import pytest
 
 from boardproof import raw_geometry, track_end_misses
-from tests.test_track_jogs import arc, board, seg
-from tests.test_track_jogs import via
+from tests.test_track_jogs import arc, board, seg, via
 
 
 def find(pcb: Path, **kw) -> dict:
@@ -66,10 +65,28 @@ def test_targets_of_another_net_or_layer_are_ignored(tmp_path: Path) -> None:
     assert find(pcb)["status"] == "none_found"
 
 
+def test_a_pair_of_ends_missing_each_other_is_listed_once(tmp_path: Path) -> None:
+    report = find(board(tmp_path, seg(140, 80, 145, 80), seg(150, 80, 145.005, 80)))
+    assert kinds(report) == ["near_miss"]
+
+
 def test_several_segments_sharing_the_missed_points_give_one_line_with_all_uuids(tmp_path: Path) -> None:
     report = find(board(tmp_path, seg(140, 80, 145, 80), seg(145, 80, 145, 85), seg(145.005, 80, 150, 80)))
     [item] = report["findings"]
     assert len(item["uuids"]) == 3
+
+
+def test_kicad_demo_pic_programmer_checked_against_the_raw_tokens(kicad_demos_dir: Path) -> None:
+    """Read from the install, never written. KiCad 10.0.7's demo: 370 segments, no arc. VCC's B.Cu end (125.73, 67.31) is
+    0.08 mm from pad L1.2's (at) (125.73, 67.23) from the raw tokens; the 45 degree piece (208.839207, 119.38) to
+    (208.829197, 119.39001) on /pic_sockets/VCC_PIC B.Cu is joined, not a miss; JP1.1 near a VCC end is not proven."""
+    pcb = kicad_demos_dir / "pic_programmer" / "pic_programmer.kicad_pcb"
+    report = find(pcb)
+    assert (report["status"], report["summary"]["segments_checked"]) == ("none_found", 370)
+    wide = find(pcb, max_miss_mm=0.1)
+    assert wide["status"] == "findings" and not wide["summary"]["coverage_complete"]
+    assert [x["line"] for x in wide["findings"]] == ["VCC\tB.Cu\tnear_miss\t(125.7300, 67.3100) -> (125.7300, 67.2300)\tpad L1.2, 0.080000 mm"]
+    assert len(wide["incomplete_reasons"]) == 1 and "pad JP1.1" in wide["incomplete_reasons"][0]
 
 
 def test_a_short_off_angle_piece_is_listed_and_a_long_one_or_an_on_grid_one_is_not(tmp_path: Path) -> None:
@@ -78,6 +95,12 @@ def test_a_short_off_angle_piece_is_listed_and_a_long_one_or_an_on_grid_one_is_n
     [item] = report["findings"]
     assert item["kind"] == "short_off_angle" and item["length_mm"] == pytest.approx(0.102, abs=1e-3)
     assert find(pcb, short_piece_mm=6.0)["summary"]["short_off_angle"] == 2
+
+
+def test_the_angle_tolerance_decides(tmp_path: Path) -> None:
+    pcb = board(tmp_path, seg(140, 80, 140.1, 80.0005))  # about 0.29 degrees off
+    assert find(pcb)["status"] == "none_found"
+    assert kinds(find(pcb, angle_tol_deg=0.1)) == ["short_off_angle"]
 
 
 def test_an_arc_makes_the_result_incomplete(tmp_path: Path) -> None:
@@ -107,13 +130,33 @@ def test_a_finding_beside_an_incomplete_reason_keeps_status_findings_and_says_so
     assert report["status"] == "findings" and not report["summary"]["coverage_complete"] and report["incomplete_reasons"]
 
 
+def test_nets_filter_and_nothing_checked(tmp_path: Path) -> None:
+    pcb = board(tmp_path, seg(140, 80, 145, 80), seg(145.005, 80, 150, 80))
+    assert find(pcb, nets=["GND"])["status"] == "nothing_checked"
+
+
+@pytest.mark.parametrize("kw", [{"max_miss_mm": 0}, {"max_miss_mm": 0.2}, {"short_piece_mm": 0}, {"short_piece_mm": True},
+                                {"angle_tol_deg": 6}, {"nets": []}, {"nets": "VCC"}])
+def test_bad_parameters_are_refused(tmp_path: Path, kw) -> None:
+    assert find(board(tmp_path, seg(140, 80, 145, 80)), **kw)["status"] == "error"
+
+
 def test_a_missing_file_is_refused(tmp_path: Path) -> None:
     assert find(tmp_path / "none.kicad_pcb")["status"] == "error"
+
+
+def test_the_two_ends_of_one_tiny_segment_are_not_a_miss(tmp_path: Path) -> None:
+    assert find(board(tmp_path, seg(140, 80, 140.005, 80)))["status"] == "none_found"
 
 
 def test_two_points_joined_by_a_tiny_segment_are_not_a_miss_whichever_segments_carry_them(tmp_path: Path) -> None:
     chain = (seg(140, 80, 145, 80), seg(145, 80, 145.005, 80.005), seg(145.005, 80.005, 150, 80.005))
     assert find(board(tmp_path, *chain))["status"] == "none_found"
+
+
+def test_a_miss_exactly_at_max_miss_mm_is_listed(tmp_path: Path) -> None:
+    pcb = board(tmp_path, seg(140, 80, 145, 80), seg(145.0625, 80, 150, 80))  # 0.0625 is exact in binary
+    assert kinds(find(pcb, max_miss_mm=0.0625)) == ["near_miss"]
 
 
 def test_the_board_is_not_changed(tmp_path: Path) -> None:

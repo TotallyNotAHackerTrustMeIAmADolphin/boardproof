@@ -124,6 +124,20 @@ def test_gap_exactly_at_a_positive_clearance_matches_kicad(tmp_path):
     assert _pairs(silk_overlap.find_overlaps(pcb, 0.1001)) == {frozenset({_uid("l1"), _uid("l2")})}
 
 
+def test_board_level_silk_items_other_than_gr_are_not_checked(tmp_path):
+    dim = ('(dimension (type aligned) (layer "F.SilkS") (uuid "' + _uid("d1") + '")'
+           ' (pts (xy 140 80) (xy 150 80)) (height 2)'
+           ' (gr_text "10 mm" (at 145 78 0) (layer "F.SilkS") (uuid "' + _uid("d1t") + '")'
+           ' (effects (font (size 1 1) (thickness 0.15))))'
+           ' (format (prefix "") (suffix "") (units 3) (units_format 1) (precision 4))'
+           ' (style (thickness 0.15) (arrow_length 1.27) (text_position_mode 0) (extension_height 0.58642)'
+           ' (extension_offset 0.5) (keep_text_aligned yes)))')
+    pcb = _board(tmp_path, "dim", [dim])
+    result = silk_overlap.find_overlaps(pcb, 0.0)
+    assert result["status"] == "partial"
+    assert ("", "dimension") in {(n["footprint"], n["kind"]) for n in result["not_checked"]}
+
+
 def test_unreadable_shapes_are_reported_not_checked_and_text_is_measured(tmp_path, monkeypatch):
     text = (f'(fp_text user "X" (at 0 0 0) (layer "{{layer}}") (uuid "{_uid("t1")}")'
             " (effects (font (size 1 1) (thickness 0.15))))")
@@ -161,7 +175,7 @@ async def _collisions(pcb: Path) -> dict:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("raw", [{"project_rules_raw": {"min_silk_clearance": "x"}}])
+@pytest.mark.parametrize("raw", [RuntimeError("boom"), {"project_rules_raw": {"min_silk_clearance": "x"}}])
 async def test_unreadable_min_silk_clearance_makes_silk_incomplete(tmp_path, monkeypatch, raw):
     pcb = _board(tmp_path, "rules", FRONT_CROSS)
 
@@ -236,6 +250,8 @@ def test_text_far_from_other_silk_reports_none_and_kicad_agrees(tmp_path):
 
 @pytest.mark.parametrize(("value", "font", "why"), [
     ("${{VALUE}}", "(size 1 1) (thickness 0.15)", "variable"),
+    ("X", '(face "Arial") (size 1 1) (thickness 0.15)', "TrueType"),
+    ("X", "(size 1 1)", "thickness"),
 ])
 def test_unmeasurable_text_is_not_checked(tmp_path, value, font, why):
     pcb = _board(tmp_path, "unmeasured", [

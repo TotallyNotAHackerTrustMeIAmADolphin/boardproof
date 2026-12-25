@@ -211,7 +211,7 @@ def _plant(clone: Path, how: str) -> None:
         raise AssertionError(how)
 
 
-@pytest.mark.parametrize("how", ["commit-tree"])
+@pytest.mark.parametrize("how", ["no-verify", "cherry-pick", "rebase", "commit-tree"])
 def test_push_of_a_commit_that_bypassed_the_commit_time_hook_is_refused(tmp_path, how):
     remote, clone = _clone(tmp_path)
     before = _remote_main(remote)
@@ -230,6 +230,21 @@ def test_push_of_a_new_branch_with_a_wrong_commit_is_refused(tmp_path):
     _git(clone, "commit", "-qm", "b", env={"GIT_AUTHOR_EMAIL": WRONG})
     r = _git(clone, "push", "origin", "feature", check=False)
     assert r.returncode != 0 and "e-mail" in r.stderr
+
+
+def test_push_of_alias_commits_passes_also_new_branches_and_tags(tmp_path):
+    remote, clone = _clone(tmp_path)
+    (clone / "a.txt").write_text("two\n")
+    _git(clone, "commit", "-qam", "two")
+    assert _git(clone, "push", "origin", "main", check=False).returncode == 0
+    _git(clone, "checkout", "-q", "-b", "feature")
+    (clone / "b.txt").write_text("b\n")
+    _git(clone, "add", "b.txt")
+    _git(clone, "commit", "-qm", "b")
+    assert _git(clone, "push", "origin", "feature", check=False).returncode == 0
+    _git(clone, "tag", "-a", "v1", "-m", "v1")
+    assert _git(clone, "push", "origin", "v1", check=False).returncode == 0
+    assert _git(clone, "push", "origin", "--delete", "feature", check=False).returncode == 0
 
 
 def test_an_old_wrong_commit_already_on_the_remote_does_not_block_later_pushes(tmp_path):

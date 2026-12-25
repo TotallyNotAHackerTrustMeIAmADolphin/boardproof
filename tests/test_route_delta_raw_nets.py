@@ -14,6 +14,7 @@ from boardproof.routers import kicad_routing_tools as krt
 
 FIXTURES = Path(__file__).parent / "fixtures" / "uw" / "r1krt"  # version 20241229, (net N) tracks
 
+
 def _board(body: str, table: str = ""):
     return parse_string(f"(kicad_pcb (version 20260206) {table} {body})")
 

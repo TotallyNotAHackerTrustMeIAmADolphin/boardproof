@@ -12,13 +12,13 @@ from types import SimpleNamespace
 
 import pytest
 from kicad_tools.sexp import SExp, parse_string
+from mcp.client import Client
+from mcp.server.mcpserver import MCPServer
 
 from boardproof import fab_assembly, write_layer
 from boardproof.kicad_cli import find_kicad_cli
 from boardproof.toolsets import manufacturing as mf
 from tests._fixture_copy import copy_fixture
-from mcp.server.mcpserver import MCPServer
-from mcp.client import Client
 
 GOLDEN = Path(__file__).parent / "fixtures" / "golden_attiny1616_board"
 
@@ -88,6 +88,15 @@ def test_cpl_matches_kicad_clis_positions_rotations_and_sides(tmp_path):
     assert (_mm(cpl["J1"]["Mid X"]), _mm(cpl["J1"]["Mid Y"])) == pytest.approx((x + 1.27, y), abs=1e-3)
 
 
+def test_no_rotation_correction_is_built_in_and_uncorrected_parts_are_listed(tmp_path):
+    pcb = _project(tmp_path)
+    result = _export(pcb, tmp_path / "out")
+    rotation = result["rotation"]
+    assert rotation["corrected"] == []
+    assert rotation["uncorrected"] == sorted(_rows(result["placement"]))
+    assert "unverified" in rotation["note"]
+
+
 def test_the_callers_table_corrects_by_footprint_and_by_lcsc(tmp_path):
     pcb = _project(tmp_path)
     result = _export(pcb, tmp_path / "out", lcsc_overrides={"R1": "C25804"},
@@ -103,11 +112,39 @@ def test_the_callers_table_corrects_by_footprint_and_by_lcsc(tmp_path):
     assert "U1" in result["rotation"]["uncorrected"]
 
 
+def test_an_ambiguous_table_writes_no_cpl(tmp_path):
+    pcb = _project(tmp_path)
+    out = tmp_path / "out"
+    assert _export(pcb, out)["placement"]
+    result = _export(pcb, out, rotation_corrections={"LED_*": 90, "*0603*": 180})
+    assert result["status"] == "partial" and result["placement"] is None
+    assert any("ambiguous" in e and "D1" in e for e in result["errors"])
+    assert not (out / "cpl_jlcpcb.csv").exists()
+
+
 @pytest.mark.parametrize("table", [{"LED_*": float("nan")}, {"": 90}, {"LED_*": True}])
 def test_a_bad_table_is_refused_before_anything_is_written(tmp_path, table):
     result = _export(GOLDEN / "golden_attiny1616_board.kicad_pcb", tmp_path / "out", rotation_corrections=table)
     assert result["status"] == "refused"
     assert not (tmp_path / "out").exists()
+
+
+def test_a_table_without_a_bom_writes_no_cpl(tmp_path):
+    pcb = _project(tmp_path)
+    pcb.with_suffix(".kicad_sch").unlink()
+    result = _export(pcb, tmp_path / "out", rotation_corrections={"LED_*": 90})
+    assert result["status"] == "partial" and result["placement"] is None and result["bom"] is None
+
+
+def test_an_override_reaches_only_its_own_reference_and_parts_without_numbers_are_listed(tmp_path):
+    pcb = _project(tmp_path)
+    result = _export(pcb, tmp_path / "out", lcsc_overrides={"C1": "C1525", "ZZ9": "C1"})
+    bom = _rows(result["bom"])
+    assert bom["C1"]["LCSC Part #"] == "C1525" and bom["C1"]["Designator"] == "C1"
+    assert result["lcsc_part_numbers_filled"] == 1
+    assert result["lcsc_overrides_unmatched"] == ["ZZ9"]
+    assert "C1" not in result["parts_without_part_number"] and "R1" in result["parts_without_part_number"]
+    assert result["bom_not_in_cpl"] == [] and result["cpl_not_in_bom"] == []
 
 
 def test_the_gerber_zip_carries_the_drill_files(tmp_path):
@@ -174,6 +211,35 @@ def _edit_footprint(pcb: Path, reference: str, change) -> None:
     write_layer.save(root, pcb)
 
 
+def _set_attr(*words: str):
+    def change(footprint) -> None:
+        for node in [c for c in footprint.children if not c.is_atom and c.name == "attr"]:
+            footprint.remove(node)
+        if words:
+            node = SExp.list("attr")
+            for index, word in enumerate(words):
+                write_layer.set_symbol(node, index, word)
+            footprint.append(node)
+
+    return change
+
+
+def test_an_smd_footprint_with_through_hole_pads_keeps_kicad_clis_position(tmp_path):
+    pcb = _project(tmp_path)
+    _edit_footprint(pcb, "J1", _set_attr("smd"))
+    cpl = _rows(_export(pcb, tmp_path / "out")["placement"])
+    x, y, _, _ = _oracle(pcb, tmp_path)["J1"]
+    assert (_mm(cpl["J1"]["Mid X"]), _mm(cpl["J1"]["Mid Y"])) == pytest.approx((x, y), abs=1e-3)
+
+
+def test_an_unattributed_through_hole_footprint_is_placed_at_its_pad_centre(tmp_path):
+    pcb = _project(tmp_path)
+    _edit_footprint(pcb, "J1", _set_attr())
+    cpl = _rows(_export(pcb, tmp_path / "out")["placement"])
+    x, y, _, _ = _oracle(pcb, tmp_path)["J1"]
+    assert (_mm(cpl["J1"]["Mid X"]), _mm(cpl["J1"]["Mid Y"])) == pytest.approx((x + 1.27, y), abs=1e-3)
+
+
 def test_a_schematic_dnp_part_is_neither_placed_nor_ordered(tmp_path):
     pcb = _project(tmp_path)
     sch = pcb.with_suffix(".kicad_sch")
@@ -203,6 +269,20 @@ def test_a_duplicate_designator_on_the_board_makes_the_export_partial(tmp_path):
     assert result["status"] == "partial" and any("used twice" in e and "C1" in e for e in result["errors"])
 
 
+def test_a_footprint_off_both_outer_layers_writes_no_cpl(tmp_path):
+    pcb = _project(tmp_path)
+    out = tmp_path / "out"
+    assert _export(pcb, out)["placement"]
+
+    def move(footprint) -> None:
+        write_layer.set_string(next(c for c in footprint.children if not c.is_atom and c.name == "layer"), 0, "In1.Cu")
+
+    _edit_footprint(pcb, "D1", move)
+    result = _export(pcb, out)
+    assert result["placement"] is None and not (out / "cpl_jlcpcb.csv").exists()
+    assert result["status"] == "partial" and any("neither F.Cu nor B.Cu" in e for e in result["errors"])
+
+
 def test_thermal_vias_sharing_a_surface_pads_number_do_not_move_the_part():
     root = parse_string(
         '(kicad_pcb (version 20241229) (footprint "Q" (layer "F.Cu") (at 10 20) (property "Reference" "Q1")'
@@ -210,6 +290,21 @@ def test_thermal_vias_sharing_a_surface_pads_number_do_not_move_the_part():
         ' (pad "1" thru_hole circle (at 3 0) (size 1 1) (drill 0.5) (layers "*.Cu"))))')
     rows, _ = fab_assembly.placements(root, set())
     assert (rows[0].x, rows[0].y) == (10, -20)
+
+
+def test_a_replaced_lcsc_number_and_an_excluded_part_are_listed(tmp_path, monkeypatch):
+    monkeypatch.setattr(mf, "_lcsc_of", lambda fields: "C1")
+    pcb = _project(tmp_path)
+    sch = pcb.with_suffix(".kicad_sch")
+    root = write_layer.load(sch)
+    for symbol in (c for c in root.children if not c.is_atom and c.name == "symbol"):
+        if any(not p.is_atom and p.name == "property" and p.children[0].value == "Reference"
+               and p.children[1].value == "D1" for p in symbol.children):
+            write_layer.set_symbol(next(c for c in symbol.children if not c.is_atom and c.name == "in_bom"), 0, "no")
+    write_layer.save(root, sch)
+    result = _export(pcb, tmp_path / "out", lcsc_overrides={"R1": "C2"})
+    assert result["lcsc_overrides_replaced"] == [{"reference": "R1", "schematic": "C1", "override": "C2"}]
+    assert result["not_in_bom"] == [{"reference": "D1", "reason": "exclude_from_bom"}]
 
 
 @pytest.mark.parametrize("fab", ["jlcpcb", "pcbway", "seeed", "generic"])
@@ -247,6 +342,13 @@ async def test_a_boolean_rotation_is_refused_through_the_mcp_surface(tmp_path, a
     assert not out.exists()
 
 
+def test_without_a_bom_the_cpl_report_says_schematic_dnp_is_unknown(tmp_path):
+    pcb = _project(tmp_path)
+    pcb.with_suffix(".kicad_sch").unlink()
+    result = _export(pcb, tmp_path / "out")
+    assert result["placement"] and "unknown" in result["schematic_dnp"]
+
+
 @pytest.mark.parametrize("kwargs", [{"rotation_corrections": {"LED_*": 10**400}},
                                     {"lcsc_overrides": {"R1": ""}}, {"lcsc_overrides": {"R1": "  "}}])
 def test_an_unusable_argument_is_refused_before_anything_is_written(tmp_path, kwargs):
@@ -268,6 +370,9 @@ def test_values_a_spreadsheet_would_read_as_formulas_are_listed_and_kept(tmp_pat
     assert "unchanged" in result["spreadsheet_formula_note"]
 
 
+# --- delta review 1 ----------------------------------------------------------------------------
+
+
 @pytest.mark.asyncio
 async def test_the_tool_text_and_the_skill_say_when_rows_split_on_manufacturers():
     server = MCPServer("test")
@@ -279,9 +384,6 @@ async def test_the_tool_text_and_the_skill_say_when_rows_split_on_manufacturers(
     rule = "different MPNs (without an LCSC number: different manufacturers)"
     for text in (description, skill):
         assert rule in text and "MPNs or manufacturers" not in text
-
-
-# --- delta review 1 ----------------------------------------------------------------------------
 
 
 def test_the_manufacturer_cell_comes_from_the_first_part_that_names_one():
@@ -302,6 +404,19 @@ def test_two_manufacturers_in_one_row_are_reported():
     assert _refs(groups) == [["R1", "R2"]]
     assert fab_assembly.part_number_conflicts(groups) == [
         {"lcsc": "C1", "references": ["R1", "R2"], "manufacturers": ["Vishay", "Yageo"]}]
+
+
+def test_a_formula_like_value_that_only_the_board_has_is_listed_from_the_cpl(tmp_path):
+    pcb = _project(tmp_path)
+
+    def change(footprint) -> None:
+        for node in footprint.children:
+            if not node.is_atom and node.name == "property" and node.children[0].value == "Value":
+                write_layer.set_string(node, 1, "=BOARD")
+
+    _edit_footprint(pcb, "D1", change)
+    result = _export(pcb, tmp_path / "out")
+    assert result["spreadsheet_formula_values"] == [{"reference": "D1", "field": "value", "value": "=BOARD"}]
 
 
 def test_the_skill_does_not_promise_that_a_row_shows_a_manufacturer():

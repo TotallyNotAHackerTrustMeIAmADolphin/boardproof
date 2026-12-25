@@ -14,6 +14,7 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import add_text, kicad_cli, sheet_authoring, sheet_editing, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
+from tests._refusal_table import RefusalTable
 
 SExp = write_layer.SExp
 
@@ -60,8 +61,21 @@ def _serial(node) -> str:
     return write_layer.serialise(node, compact=True)
 
 
+def _nets(sch: Path) -> dict:
+    tree = sheet_authoring._require_tree(sheet_authoring.find_root(sch, None))
+    return sheet_editing.read_nets(tree, sch, None)
+
+
 def _others(sch: Path, skip: set[str]) -> list[str]:
     return [_serial(c) for c in write_layer.load(sch).children if c.is_atom or sheet_editing._uuid(c) not in skip]
+
+
+def _raw(node: SExp) -> dict:
+    at = node.find_children("at")[0]
+    size = node.find_children("effects")[0].find_children("font")[0].find_children("size")[0]
+    justify = [a.value for j in node.find_children("effects")[0].find_children("justify") for a in j.children]
+    return {"text": node.get_string(0), "at": [at.get_value(0), at.get_value(1), at.get_value(2)],
+            "size": [size.get_value(0), size.get_value(1)], "justify": justify, "uuid": sheet_editing._uuid(node)}
 
 
 # --------------------------------------------------------------------------- creating
@@ -138,6 +152,15 @@ def test_a_bad_item_is_refused_by_the_item_check(bad):
     assert exc.value.code == code
 
 
+@pytest.mark.parametrize("name", ["line break", "only a zero-width space"])
+def test_a_bad_item_refuses_the_whole_call_and_writes_nothing(sheet, tools, name):
+    bad, code = next((item, c) for n, item, c in _BAD if n == name)
+    before = _bytes(sheet)
+    result = tools["add_text"](str(sheet), [{"x": 25.4, "y": 30.48, "text": "GOOD"}, bad])
+    assert result["ok"] is False and result["code"] == code, result
+    assert _bytes(sheet) == before
+
+
 @pytest.mark.parametrize("glyph", ["\u3164", "\u115f", "\u1160", "\u2800", "\uffa0"], ids=ascii)
 def test_a_blank_glyph_alone_is_empty_text(glyph):
     with pytest.raises(sheet_authoring.SheetAuthoringError) as exc:
@@ -147,6 +170,32 @@ def test_a_blank_glyph_alone_is_empty_text(glyph):
 
 def test_a_text_at_the_cap_and_one_with_a_visible_char_beside_a_format_char_pass_the_item_check():
     add_text._check_items([{"x": 1, "y": 1, "text": "a" * add_text.MAX_TEXT_LEN}, {"x": 1, "y": 2, "text": "\u200bA"}])
+
+
+def test_items_must_be_a_non_empty_list(sheet, tools):
+    """One project for the whole table: no case writes anything (issue 618)."""
+    with RefusalTable(sheet.parent) as table:
+        for items in [[], None, "x", {"x": 1}]:
+            with table.case(items):
+                result = tools["add_text"](str(sheet), items)
+                assert result["ok"] is False and result["code"] == "invalid_spec", (items, result)
+
+
+def test_two_identical_items_are_refused(sheet, tools):
+    item = {"x": 25.4, "y": 30.48, "text": "T"}
+    before = _bytes(sheet)
+    result = tools["add_text"](str(sheet), [item, dict(item)])
+    assert result["ok"] is False and result["code"] == "invalid_spec" and "repeats" in result["reason"], result
+    assert _bytes(sheet) == before
+
+
+def test_bad_snap_grid_or_dry_run_is_refused(sheet, tools):
+    """One project for the whole table: no case writes anything (issue 618)."""
+    with RefusalTable(sheet.parent) as table:
+        for args in [{"snap": "yes"}, {"grid": 0}, {"grid": -1.27}, {"grid": float("inf")}, {"dry_run": "no"}]:
+            with table.case(args):
+                result = tools["add_text"](str(sheet), [{"x": 25.4, "y": 30.48, "text": "T"}], **args)
+                assert result["ok"] is False and result["code"] == "invalid_spec", (args, result)
 
 
 def test_a_missing_sheet_is_refused(tmp_path, tools):

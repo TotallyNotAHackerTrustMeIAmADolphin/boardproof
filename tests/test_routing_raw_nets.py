@@ -107,6 +107,25 @@ def test_congestion_on_a_board_with_footprints_without_own_uuid(tmp_path):
     assert "could not read" not in str(result.get("reason", "")), result
 
 
+def test_every_fixture_board_reads_its_pad_nets_like_the_model():
+    from kicad_tools.schema import PCB
+
+    checked = 0
+    for pcb in sorted(FIXTURES.rglob("*.kicad_pcb")):
+        try:
+            board = PCB.load(pcb)
+        except Exception:  # noqa: BLE001 - a fixture the model cannot load is not this test's subject
+            continue
+        by_net = routing_toolset._absolute_footprint_positions_by_net(board, write_layer.load(pcb))
+        old: dict = {}
+        for fp in board.footprints:
+            for net in {p.net_name for p in fp.pads if getattr(p, "net_name", None)}:
+                old.setdefault(net, []).append(fp.reference)
+        assert {n: [r for r, _, _ in v] for n, v in by_net.items()} == old, pcb
+        checked += 1
+    assert checked >= 5
+
+
 def test_footprint_uuid_mismatch_fails_closed():
     board = SimpleNamespace(footprints=[SimpleNamespace(uuid="a", pads=[], position=(0, 0), reference="R1")])
     root = parse_string('(kicad_pcb (footprint "X" (uuid "b") (pad "1" smd rect (net "N"))))')

@@ -11,6 +11,7 @@ import shutil
 from pathlib import Path
 
 import pytest
+from kicad_tools.sexp import parse_string
 
 from boardproof import track_bundles, write_layer
 from tests.test_critical_nets import arc, board, seg
@@ -105,6 +106,19 @@ def test_an_arc_without_a_finding_is_incomplete_and_with_one_coverage_is_incompl
     assert both["status"] == "findings" and both["summary"]["coverage_complete"] is False and both["incomplete_reasons"]
 
 
+def test_unreadable_items_make_the_result_incomplete(tmp_path: Path) -> None:
+    for bad in ('(segment (start 140 80) (width 0.25) (layer "F.Cu") (net 1) (uuid "00000000-0000-4000-8000-999999999991"))',
+                '(segment (start 140 80) (end 150 80) (width 0.25) (net 1) (uuid "00000000-0000-4000-8000-999999999992"))',
+                '(segment (start 140 80) (end 150 80) (width 0.25) (layer "F.Cu") (uuid "00000000-0000-4000-8000-999999999993"))',
+                '(segment (start 140 80) (end 150 80) (width 0.25) (layer "In7.Cu") (net 1) (uuid "00000000-0000-4000-8000-999999999994"))'):
+        pcb = board(tmp_path / str(abs(hash(bad))), seg(140, 90, 150, 90, net=1))
+        root = write_layer.load(pcb)
+        root.append(parse_string(bad))
+        write_layer.save(root, pcb)
+        r = rep(pcb)
+        assert r["status"] == "incomplete" and len(r["unreadable"]) == 1, bad
+
+
 def test_no_segment_is_nothing_checked(tmp_path: Path) -> None:
     assert rep(board(tmp_path))["status"] == "nothing_checked"
 
@@ -112,6 +126,13 @@ def test_no_segment_is_nothing_checked(tmp_path: Path) -> None:
 def test_a_zero_length_segment_is_skipped_not_bundled(tmp_path: Path) -> None:
     r = rep(board(tmp_path, seg(140, 80, 140, 80, net=1), seg(140, 80.5, 150, 80.5, net=2)))
     assert r["status"] == "none_found" and r["summary"]["zero_length_skipped"] == 1
+
+
+def test_lines_do_not_depend_on_file_order_or_segment_direction(tmp_path: Path) -> None:
+    first = rep(board(tmp_path / "x", *BUNDLE))
+    swapped = rep(board(tmp_path / "y", *reversed(BUNDLE)))
+    flipped = rep(board(tmp_path / "z", seg(150, 80, 140, 80, net=1), seg(152, 80.5, 142, 80.5, net=2), seg(150, 81, 141, 81, net=3)))
+    assert first["lines"] == swapped["lines"] == flipped["lines"]
 
 
 def test_bad_parameters_are_refused(tmp_path: Path) -> None:

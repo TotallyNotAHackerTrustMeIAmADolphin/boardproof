@@ -13,15 +13,20 @@ committed simple_led project:
 
 from __future__ import annotations
 
+import shutil
+from collections import Counter
 from pathlib import Path
 
 import pytest
+from mcp.server.mcpserver import MCPServer
 
 from boardproof import kicad_cli, sheet_authoring, sheet_tree, write_layer
 from boardproof.toolsets import project as project_toolset
-from tests._refusal_table import RefusalTable
 from boardproof.toolsets import schematic as schematic_toolset
-from mcp.server.mcpserver import MCPServer
+from tests._fixture_copy import copy_fixture
+from tests._refusal_table import RefusalTable
+
+FIXTURES = Path(__file__).parent / "fixtures"
 
 PINS = [
     {"name": "SER", "direction": "input"},
@@ -46,17 +51,68 @@ def blank(tmp_path) -> Path:
     return Path(made["schematic_path"])
 
 
+@pytest.fixture
+def led(tmp_path) -> Path:
+    """The committed simple_led project (R1, D1, J1) as a folder."""
+    dest = tmp_path / "led"
+    dest.mkdir()
+    for suffix in (".kicad_sch", ".kicad_pro"):
+        shutil.copy(FIXTURES / f"simple_led{suffix}", dest / f"simple_led{suffix}")
+    return dest / "simple_led.kicad_sch"
+
+
 def _spec(**over):
     spec = {"file": "sensors.kicad_sch", "name": "Sensors", "x": 101.6, "y": 50.8, "pins": PINS}
     spec.update(over)
     return spec
 
 
+def _tree(path: Path) -> list[str]:
+    return [p.name for p in sorted(path.parent.iterdir())]
+
+
+def _text(path: Path) -> str:
+    return path.read_bytes().decode("utf-8")
+
+
 def _node(parent, tag):
     return [c for c in parent.children if not c.is_atom and c.name == tag]
 
 
+def _erc(root: Path, tmp_path: Path) -> Counter:
+    copy = tmp_path / "erc_copy"
+    shutil.rmtree(copy, ignore_errors=True)
+    copy_fixture(root.parent, copy)
+    return sheet_authoring.erc_census(copy / root.name)
+
+
 # --------------------------------------------------------------------------- create_sheets
+
+
+def test_create_sheets_writes_a_blank_kicad_10_sheet(blank):
+    result = sheet_authoring.create_sheets(str(blank), [{"file": "sensors.kicad_sch", "title": "Sensors"}])
+    assert result["status"] == "ok", result
+    assert result["created"] == ["sensors.kicad_sch"] and result["awaiting_reference"] == ["sensors.kicad_sch"]
+    root = write_layer.load(blank.parent / "sensors.kicad_sch")
+    assert root.name == "kicad_sch"
+    assert root.find_children("version")[0].get_int(0) == 20260306
+    assert root.find_children("generator")[0].get_string(0) == "eeschema"
+    assert root.find_children("generator_version")[0].get_string(0) == "10.0"
+    assert root.find_children("uuid") and root.find_children("lib_symbols")
+    assert not [c for c in root.children if not c.is_atom and c.name in ("symbol", "wire", "sheet")]
+    # KiCad itself loads it, and reads it as the same format (the layer's parse check ran too)
+    copy = blank.parent / "scratch_copy.kicad_sch"
+    shutil.copyfile(blank.parent / "sensors.kicad_sch", copy)
+    assert kicad_cli.upgrade_schematic(copy).returncode == 0
+    assert write_layer.load(copy).find_children("version")[0].get_int(0) == 20260306
+    tree = sheet_tree.walk(blank)
+    assert tree.problems == () and tree.unreferenced == ("scratch_copy.kicad_sch", "sensors.kicad_sch")
+
+
+def test_create_sheets_is_a_batch_and_reports_the_tree(blank):
+    result = sheet_authoring.create_sheets(str(blank), [{"file": "a.kicad_sch"}, {"file": "b.kicad_sch"}])
+    assert result["status"] == "ok" and result["count"] == 2, result
+    assert result["unreferenced_sheets"] == ["a.kicad_sch", "b.kicad_sch"] and result["sheet_problems"] == []
 
 
 _REFUSED_FILES = [
@@ -151,6 +207,46 @@ def test_insert_refuses_a_bad_spec_and_changes_nothing(blank):
                 assert result["ok"] is False and result["code"] == code and fragment in result["reason"], (override, result)
 
 
+def test_insert_refuses_a_label_with_another_direction(blank):
+    sheet_authoring.create_sheets(str(blank), [{"file": "sensors.kicad_sch"}])
+    mcp = MCPServer("t")
+    schematic_toolset.build(mcp)
+    tools = {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+    tools["add_labels"](str(blank.parent / "sensors.kicad_sch"),
+                        [{"kind": "hier", "x": 50.8, "y": 50.8, "text": "Q", "shape": "input", "snap": False}])
+    snapshot = {p.name: p.read_bytes() for p in blank.parent.iterdir()}
+    result = _insert(blank)
+    assert result["code"] == "label_direction_mismatch", result
+    assert {p.name: p.read_bytes() for p in blank.parent.iterdir()} == snapshot
+
+
+def test_insert_refuses_a_file_that_was_referenced_at_the_unlocked_walk_and_is_not_any_more(blank, monkeypatch):
+    """Issue 183 (former issue 150): such a file was left out of the lock, so it must not be written even when the tree
+    changed meanwhile and the locked walk sees it unreferenced."""
+    sheet_authoring.create_sheets(str(blank), [{"file": "a.kicad_sch"}])
+    spec_file = (blank.parent / "a.kicad_sch").resolve()
+    before = spec_file.read_bytes()
+    real, calls = sheet_authoring._require_tree, []
+
+    def require_tree(root):
+        tree = real(root)
+        calls.append(root)
+        if len(calls) == 1:  # the unlocked walk still saw a sheet symbol on a.kicad_sch
+            return type("Seen", (), {"files": [*tree.files, spec_file]})()
+        return tree
+
+    monkeypatch.setattr(sheet_authoring, "_require_tree", require_tree)
+    result = _insert(blank, [_spec(file="a.kicad_sch", name="A", pins=[{"name": "X", "direction": "input"}])])
+    assert len(calls) == 2 and result["code"] == "sheet_already_referenced", result
+    assert spec_file.read_bytes() == before
+
+
+def test_insert_refuses_a_parent_the_root_does_not_reach(blank):
+    sheet_authoring.create_sheets(str(blank), [{"file": "a.kicad_sch"}, {"file": "b.kicad_sch"}])
+    result = _insert(blank.parent / "a.kicad_sch", [_spec(file="b.kicad_sch", name="B")], root_sch=str(blank))
+    assert result["code"] == "parent_not_in_tree", result
+
+
 # --------------------------------------------------------------------------- the self-checks fire
 
 
@@ -232,6 +328,9 @@ def test_the_parent_save_failing_restores_the_child(blank, monkeypatch):
     assert write_layer.serialise(write_layer.load(child_path), compact=True) == child_before
 
 
+# --------------------------------------------------------------------------- the tools
+
+
 def _listing():
     mcp = MCPServer("t")
     names = schematic_toolset.build(mcp)
@@ -261,13 +360,37 @@ def test_both_tools_are_registered_mutating_and_the_text_an_llm_reads_is_pinned(
     assert tools["add_sheet_symbols"].annotations.read_only_hint is False
 
 
+# --------------------------------------------------------------------------- a child that already holds symbols
+
+
 def _tools():
     mcp = MCPServer("t")
     schematic_toolset.build(mcp)
     return {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
 
 
-# --------------------------------------------------------------------------- a child that already holds symbols
+def _instance_paths(sheet: Path) -> dict[str, list[tuple[str, str]]]:
+    found = {}
+    for symbol in _node(write_layer.load(sheet), "symbol"):
+        ref = [p for p in symbol.find_children("property") if p.get_string(0) == "Reference"][0].get_string(1)
+        found[ref] = [(proj.get_string(0), path.get_string(0))
+                      for inst in symbol.find_children("instances") for proj in inst.find_children("project")
+                      for path in proj.find_children("path")]
+    return found
+
+
+@pytest.mark.parametrize("which", ["child", "parent"])
+def test_the_lock_check_refuses_before_anything_is_written(blank, which):
+    from tests.test_write_guard import CODE, OTHER_HOST
+
+    sheet_authoring.create_sheets(str(blank), [{"file": "sensors.kicad_sch"}])
+    target = blank.parent / "sensors.kicad_sch" if which == "child" else blank
+    lock = target.with_name(f"~{target.name}.lck")
+    lock.write_bytes(OTHER_HOST)
+    snapshot = {p.name: p.read_bytes() for p in blank.parent.iterdir()}
+    result = _insert(blank)
+    assert result["code"] == CODE and result["ok"] is False, result
+    assert {p.name: p.read_bytes() for p in blank.parent.iterdir()} == snapshot  # children untouched, no temp file
 
 
 _DEGENERATE = [".kicad_sch", " .kicad_sch", "NUL.kicad_sch", "con.kicad_sch", "COM1.kicad_sch",
@@ -286,6 +409,9 @@ def test_degenerate_sheet_file_names_are_refused(blank):
                 assert result["ok"] is False and result["code"] == "invalid_spec", (name, result)
 
 
+# --------------------------------------------------------------------------- add_symbols on a sheet used in a tree (issue 79)
+
+
 def _attach(blank: Path, name: str = "Sub") -> Path:
     """An empty sub-sheet made and attached below the root, before any symbol is placed in it."""
     assert sheet_authoring.create_sheets(str(blank), [{"file": "sub.kicad_sch"}])["status"] == "ok"
@@ -293,9 +419,6 @@ def _attach(blank: Path, name: str = "Sub") -> Path:
         str(blank), [_spec(file="sub.kicad_sch", name=name, pins=[{"name": "A", "direction": "input"}])])
     assert result["status"] == "ok", result
     return blank.parent / "sub.kicad_sch"
-
-
-# --------------------------------------------------------------------------- add_symbols on a sheet used in a tree (issue 79)
 
 
 def _use_a_second_time(root_sch: Path, name: str = "Sub2") -> None:
@@ -328,6 +451,49 @@ def _place(sheet: Path, refs=("R1", "R2")) -> dict:
         {"lib_id": "Device:R", "x": 50.8 + 25.4 * i, "y": 50.8, "ref": ref, "value": "1k"} for i, ref in enumerate(refs)])
 
 
+def _agrees(root_sch: Path) -> list[str]:
+    tree = sheet_tree.walk(root_sch)
+    return sheet_tree.netlist_disagreement(tree, [c["ref"] for c in sheet_tree.netlist_components(root_sch)])
+
+
+def test_add_symbols_on_the_root_sheet_keeps_its_own_uuid_path(blank):
+    placed = _place(blank)
+    assert placed["status"] == "ok", placed
+    own = "/" + write_layer.load(blank).find_children("uuid")[0].get_string(0)
+    found = _instance_paths(blank)
+    assert {ref: [p for _, p in entries] for ref, entries in found.items()} == {"R1": [own], "R2": [own]}
+    assert _agrees(blank) == []
+
+
+def test_add_symbols_on_a_sheet_not_yet_attached_keeps_its_own_uuid_path(blank):
+    assert sheet_authoring.create_sheets(str(blank), [{"file": "sub.kicad_sch"}])["status"] == "ok"
+    sub = blank.parent / "sub.kicad_sch"
+    placed = _place(sub)
+    assert placed["status"] == "ok", placed
+    own = "/" + write_layer.load(sub).find_children("uuid")[0].get_string(0)
+    assert {ref: [p for _, p in entries] for ref, entries in _instance_paths(sub).items()} == {"R1": [own], "R2": [own]}
+
+
+def test_find_overlaps_leaves_dot_folder_sheets_out_of_its_report(blank):
+    """Issue 338: editor backups in .history are not reported; a normal subfolder still is. Only the
+    report is filtered: the tree (and every write-path check on it) still sees both."""
+    for folder in (".history", "sub"):
+        (blank.parent / folder).mkdir()
+        shutil.copyfile(blank, blank.parent / folder / "copy.kicad_sch")
+    from boardproof.toolsets import schematic as schematic_toolset
+    from mcp.server.mcpserver import MCPServer
+    mcp = MCPServer("t")
+    schematic_toolset.build(mcp)
+    (tool,) = [t for t in mcp._tool_manager.list_tools() if t.name == "find_overlaps"]  # type: ignore[attr-defined]
+    assert tool.fn(str(blank))["unreferenced_sheets"] == ["sub/copy.kicad_sch"]
+    assert ("unreferenced_sheets leaves out sheet files inside folders whose name starts with a dot (editor backups "
+            "such as .history); the other tools still list them.") in " ".join(tool.description.split())
+    assert sheet_tree.walk(blank).unreferenced == (".history/copy.kicad_sch", "sub/copy.kicad_sch")
+
+
+# --------------------------------------------------------------------------- follow-ups of build ticket 75 (issue 183, former issue 82)
+
+
 def _mid_used_twice(blank: Path) -> Path:
     """sub.kicad_sch attached twice below the root, then an empty leaf.kicad_sch made (not attached)."""
     mid = _attach(blank)
@@ -335,6 +501,7 @@ def _mid_used_twice(blank: Path) -> Path:
     assert len([p for f, p in sheet_tree.walk(blank).uses if f == mid.resolve()]) == 2
     assert sheet_authoring.create_sheets(str(blank), [{"file": "leaf.kicad_sch"}])["status"] == "ok"
     return mid
+
 
 LEAF = {"file": "leaf.kicad_sch", "name": "Leaf", "x": 101.6, "y": 50.8, "pins": [{"name": "B", "direction": "input"}]}
 
@@ -348,3 +515,22 @@ def test_a_leaf_with_a_part_under_a_parent_used_twice_is_refused_for_its_repeate
     result = sheet_authoring.add_sheet_symbols(str(mid), [LEAF])
     assert result["ok"] is False and result["code"] == "write_not_verified", result
     assert "instance data of the symbols does not match" in result["reason"], result["reason"]
+
+
+@pytest.mark.parametrize("which", ["child", "parent"])
+def test_the_lock_check_refuses_before_any_save_is_called(blank, which, monkeypatch):
+    from tests.test_write_guard import OTHER_HOST
+
+    sheet_authoring.create_sheets(str(blank), [{"file": "sensors.kicad_sch"}])
+    target = blank.parent / "sensors.kicad_sch" if which == "child" else blank
+    target.with_name(f"~{target.name}.lck").write_bytes(OTHER_HOST)
+    saved, real = [], write_layer.save
+
+    def spy(root, path, **kw):
+        saved.append(Path(path))
+        return real(root, path, **kw)
+
+    monkeypatch.setattr(write_layer, "save", spy)
+    result = _insert(blank)
+    assert result["ok"] is False, result
+    assert saved == []  # not even a scratch copy: the lock check comes before any work

@@ -13,7 +13,8 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import kicad_cli, write_layer
+from boardproof import kicad_cli, sheet_editing, write_layer
+from boardproof import sheet_property_arrange as spa
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 
@@ -59,6 +60,34 @@ def sheet(tmp_path, tools) -> Path:
     return sch
 
 
+def _prop(sch: Path, ref: str, name: str) -> tuple[float, float, float, list[str]]:
+    """(x, y, angle, justify words) read from the raw S-expression of the file."""
+    root = write_layer.load(sch)
+    node = next(s for s in root.find_children("symbol") if sheet_editing._ref(s) == ref)
+    prop = sheet_editing._property(node, name)
+    x, y, a = sheet_editing._at(prop)
+    return x, y, a, spa._justify_words(prop)
+
+
+def _text_text(tools, sch: Path) -> list:
+    result = tools["find_overlaps"](str(sch), ["text_text"])
+    return result["findings"]
+
+
+def test_neighbours_closer_than_the_text_is_wide_are_reported_not_hidden(tmp_path, tools):
+    made = project_toolset._project_create(str(tmp_path / "close"), "demo")
+    sch = Path(made["schematic_path"])
+    assert tools["add_symbols"](str(sch), [
+        {"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R1", "value": "10k 1% thick film 0603"},
+        {"lib_id": "Device:R", "x": 60.96, "y": 50.8, "ref": "R2", "value": "4.7k"},
+    ])["status"] == "ok"
+    result = tools["set_property_positions"](str(sch), arrange={})
+    assert result["ok"]
+    overlaps = result["text_text_overlaps"]
+    assert overlaps["after"] >= 1 and overlaps["involving_selection"] == len(overlaps["listed"]) >= 1
+    assert overlaps["after"] == len(_text_text(tools, sch))  # the same measure as find_overlaps
+
+
 def test_a_corrupted_write_is_refused(sheet, tools, monkeypatch):
     real = write_layer.load
     before = sheet.read_bytes()
@@ -94,6 +123,29 @@ def test_the_tool_text_pins_the_rule():
 
 
 # --------------------------------------------------------------------------- rendering (issue 221 review, B1)
+
+_TURNS = [(f"{by}{axis or ''}", by or None, axis) for by in (0, 90, 180, 270) for axis in (None, "x", "y")]  # 12 parts
+
+
+def _rendered_texts(sch: Path, out: Path) -> dict[str, tuple[list[str], float, float, float]]:
+    """{text: ([rotate(...) transforms of its ancestors], x, y, width)} for every <text> of the svg kicad-cli draws
+    (anchor middle, y is the baseline, 0.635 below the centre of a 1.27 mm text; no ancestor but a rotate moves it)."""
+    import xml.etree.ElementTree as ET
+
+    kicad_cli.export_svg(sch, out)
+    svg = next(out.glob("*.svg"))
+    tree = ET.parse(svg)
+    parent = {c: p for p in tree.iter() for c in p}
+    found: dict[str, tuple[list[str], float, float, float]] = {}
+    for el in tree.iter():
+        if el.tag.endswith("text") and (el.text or "").strip():
+            chain, cur = [el.get("transform") or ""], el
+            while cur in parent:
+                cur = parent[cur]
+                chain.append(cur.get("transform") or "")
+            found[el.text.strip()] = ([t for t in chain if "rotate(" in t], float(el.get("x")), float(el.get("y")) - 0.635, float(el.get("textLength")))
+    return found
+
 
 def test_the_schematic_skill_names_the_arrange_mode_in_items_9_and_10():
     skill = Path(__file__).resolve().parents[1] / ".claude" / "skills" / "kicad-schematic" / "SKILL.md"

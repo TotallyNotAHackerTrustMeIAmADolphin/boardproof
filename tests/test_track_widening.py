@@ -12,8 +12,9 @@ import math
 from pathlib import Path
 
 import pytest
+from kicad_tools.sexp import SExp
 
-from boardproof import changed_copper, track_widening as tw, write_layer
+from boardproof import board_rules, changed_copper, checkpoint, drc_compare, track_widening as tw, write_layer
 from tests.test_track_merge import CLEAN, NET, U, _board, _seg
 
 OTHER = "VCC"
@@ -39,10 +40,22 @@ def demo(kicad_demo) -> Path:
     return pcb
 
 
+def _clearance(pcb: Path) -> float:
+    data = board_rules._read_project(pcb.with_suffix(".kicad_pro"))
+    return max(board_rules._net_value(data, n, "clearance")[0] for n in (NET, OTHER))
+
+
 def _raw(pcb: Path, n: int) -> dict:
     node = next(c for c in write_layer.load(pcb).children if not c.is_atom and c.name == "segment"
                 and str(c.find("uuid").values[0]) == U.format(n))
     return {k: [float(v) for v in node.find(k).values] for k in ("start", "end", "width")}
+
+
+def _via(n: int, at, net=OTHER, size=0.6, drill=0.3) -> SExp:
+    return SExp.list("via", SExp.list("at", write_layer.number(at[0]), write_layer.number(at[1])),
+                     SExp.list("size", write_layer.number(size)), SExp.list("drill", write_layer.number(drill)),
+                     SExp.list("layers", write_layer.string("F.Cu"), write_layer.string("B.Cu")),
+                     SExp.list("net", write_layer.string(net)), SExp.list("uuid", write_layer.string(U.format(n))))
 
 
 def _digest(path: Path) -> str:
@@ -57,6 +70,40 @@ def _propose(pcb: Path, tmp_path: Path, target=0.5, nets=(NET,), real_drc=False,
     if not real_drc:
         kw.setdefault("drc", _stub)
     return tw.propose_track_widening(pcb, list(nets), target, output_dir=tmp_path / "out", **kw)
+
+
+def _edge(pcb: Path) -> tuple[float, float, float, float]:
+    """The longest vertical Edge.Cuts line from the raw tokens: (x, y_low, y_high, inward sign)."""
+    root = write_layer.load(pcb)
+    lines, xs = [], []
+    for c in root.children:
+        if c.is_atom or c.name != "gr_line" or str(c.find("layer").values[0]) != "Edge.Cuts":
+            continue
+        (x0, y0), (x1, y1) = ([float(v) for v in c.find(t).values[:2]] for t in ("start", "end"))
+        xs += [x0, x1]
+        if x0 == x1:
+            lines.append((abs(y1 - y0), x0, min(y0, y1), max(y0, y1)))
+    _len, x, lo, hi = max(lines)
+    return x, lo, hi, 1.0 if x <= (min(xs) + max(xs)) / 2 else -1.0
+
+
+def test_errors_are_known_by_item_uuids_never_descriptions(demo: Path) -> None:
+    pcb = _board(demo, _seg(1, (1, 1), (5, 1)), _seg(2, (1, 2), (5, 2)))
+
+    def errors(*items: dict) -> dict:
+        return tw._errors(lambda _p: {"violations": [{"type": "t", "severity": "error", "description": str(items), "items": list(items)}]}, pcb)
+
+    one, two = _item(U.format(1)), _item(U.format(2))
+    a, b = errors(two | {"description": "w 0.25"}, one), errors(one | {"description": "w 1.0"}, two)
+    assert drc_compare.new_findings(a, b, "b") == [] and drc_compare.new_findings(errors(one), a, "b")
+    with pytest.raises(checkpoint.NotVerified):
+        drc_compare.new_findings(a, errors({"uuid": U.format(1) + "x"}), "b")
+
+
+def test_a_wider_segment_is_never_narrowed(demo: Path, tmp_path: Path) -> None:
+    pcb = _board(demo, _seg(1, (1, 1), (5, 1), width=0.8))
+    found = _propose(pcb, tmp_path)
+    assert found["status"] == "nothing_to_do" and found["kept"][0]["reason"].startswith("already"), found
 
 
 def test_a_custom_width_rule_on_the_net_leaves_the_segment_not_checked(demo: Path, tmp_path: Path) -> None:

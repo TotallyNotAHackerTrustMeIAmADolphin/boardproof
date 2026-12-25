@@ -43,6 +43,36 @@ def _break(sheet: Path) -> None:
     doc.save(sheet)
 
 
+def test_a_second_save_does_not_recheck_unchanged_sub_sheets(kicad_demo, monkeypatch) -> None:
+    root = _project(kicad_demo)
+    subs = wl._sub_sheets(wl.load(root))
+    assert subs, "the fixture must have sub-sheets"
+    wl.clear_load_check_memo()
+    seen = _count_upgrades(monkeypatch)
+    wl.save(wl.load(root), root)
+    first = len(seen)
+    assert first >= 1 + len(set(subs))
+    seen.clear()
+    wl.save(wl.load(root), root)
+    # only the written sheet is new bytes or not: the same bytes were just saved, so none may run at all
+    assert len(seen) < first
+    assert not any(Path(c[-1]).name in set(subs) for c in seen)
+
+
+def test_changed_sub_sheet_bytes_are_checked_again(kicad_demo, monkeypatch) -> None:
+    """Mutant M1: the memo key without the sha256 of the bytes (a path key) lets a broken sub-sheet pass."""
+    root = _project(kicad_demo)
+    wl.clear_load_check_memo()
+    wl.save(wl.load(root), root)  # every sheet passes and is remembered
+    sub = root.parent / wl._sub_sheets(wl.load(root))[0]
+    _break(sub)
+    before = root.read_bytes()
+    with pytest.raises(wl.WriteLayerError) as raised:
+        wl.save(wl.load(root), root)
+    assert raised.value.code == "parse_check_failed"
+    assert root.read_bytes() == before
+
+
 def test_a_failed_check_is_never_remembered(kicad_demo, monkeypatch) -> None:
     """Mutant M2: remembering the bytes before the exit code is read."""
     root = _project(kicad_demo)
@@ -53,6 +83,20 @@ def test_a_failed_check_is_never_remembered(kicad_demo, monkeypatch) -> None:
         with pytest.raises(wl.WriteLayerError) as raised:
             wl.save(wl.load(root), root)
         assert raised.value.code == "parse_check_failed"
+
+
+def test_a_change_of_the_kicad_environment_or_executable_misses(kicad_demo, monkeypatch) -> None:
+    """Mutant M3: a key without the KICAD* environment (the same bytes under another KiCad setup)."""
+    root = _project(kicad_demo)
+    wl.clear_load_check_memo()
+    wl.save(wl.load(root), root)
+    seen = _count_upgrades(monkeypatch)
+    wl.save(wl.load(root), root)
+    quiet = len(seen)
+    monkeypatch.setenv("KICAD_TEST_MARKER", "other")  # the key covers names starting KICAD or KIPRJMOD (write_layer)
+    seen.clear()
+    wl.save(wl.load(root), root)
+    assert len(seen) > quiet
 
 
 def test_boards_and_libraries_are_never_memoised(kicad_demo, monkeypatch) -> None:

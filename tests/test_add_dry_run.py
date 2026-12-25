@@ -20,8 +20,9 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import kicad_cli, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
-from tests._table import pick
 from tests._fixture_copy import copy_fixture
+
+PIN = [{"name": "A", "direction": "input"}]
 
 
 @pytest.fixture(autouse=True)
@@ -73,12 +74,16 @@ def _calls(pins: dict) -> dict[str, tuple[str, dict]]:
         "connect_pins": ("connect_pins", {"connections": [{"from": "R1.1", "to": "R2.1"}]}),
     }
 
+
 CASES = ["add_symbols", "add_labels", "add_wires", "connect_pins"]
 
 
 def _run(tools, case: str, sheet: Path, pins: dict, **extra) -> dict:
     name, args = _calls(pins)[case]
     return tools[name](str(sheet), **args, **extra)
+
+
+# ---------------------------------------------------------------- writes nothing
 
 
 @pytest.mark.parametrize("case", CASES)
@@ -91,15 +96,28 @@ def test_dry_run_leaves_the_folder_byte_identical(work, case):
     assert _snapshot(folder) == before  # same names (no scratch or backup file) and same bytes
 
 
+@pytest.mark.parametrize("case", CASES)
+def test_the_real_call_says_written_and_returns_the_same_net_change(work, tmp_path_factory, case, base):
+    folder, sheet, pins = work
+    other = tmp_path_factory.mktemp("real") / "proj"
+    copy_fixture(base["folder"], other)
+    dry = _run(_tools(), case, sheet, pins, dry_run=True)
+    real = _run(_tools(), case, other / base["sheet"], pins)
+    assert real["status"] == "ok", real
+    assert real["written"] is True
+    assert dry["nets"] == real["nets"]
+    assert dry["nets"]["changed"] is True
+
+
+# ---------------------------------------------------------------- what the net change says
+
+
 def test_add_symbols_creates_the_nets_of_the_new_pins(work):
     _folder, sheet, pins = work
     nets = _run(_tools(), "add_symbols", sheet, pins, dry_run=True)["nets"]
     assert sorted(p for n in nets["created"] for p in n["pins"]) == ["R3.1", "R3.2"]
     assert not nets["merged"] and not nets["renamed"] and not nets["split"] and not nets["removed"]
     assert nets["nets_after"] == nets["nets_before"] + 2
-
-
-# ---------------------------------------------------------------- what the net change says
 
 
 def test_add_symbols_dry_run_lists_the_symbols_that_would_be_written(work):
@@ -109,12 +127,42 @@ def test_add_symbols_dry_run_lists_the_symbols_that_would_be_written(work):
     assert [s["reference"] for s in result["symbols"]] == ["R3"] and result["symbols"][0]["pins"]
 
 
+def test_add_labels_renames_the_net_of_the_pin_it_lands_on(work):
+    _folder, sheet, pins = work
+    nets = _run(_tools(), "add_labels", sheet, pins, dry_run=True)["nets"]
+    assert [(r["net"], r["now"]) for r in nets["renamed"]] == [("unconnected-(R1-Pad2)", "/SIG")], nets
+    assert not nets["created"] and not nets["merged"]
+
+
 def test_add_wires_merges_the_nets_of_the_two_pins(work):
     _folder, sheet, pins = work
     result = _run(_tools(), "add_wires", sheet, pins, dry_run=True)
     assert result["would_add"] == {"wires": 1, "segments": 1}
     assert [m["nets"] for m in result["nets"]["merged"]] == [["unconnected-(R1-Pad2)", "unconnected-(R2-Pad2)"]]
     assert result["nets"]["nets_after"] == result["nets"]["nets_before"] - 1
+
+
+def test_connect_pins_merges_the_nets_of_the_two_pins(work):
+    _folder, sheet, pins = work
+    result = _run(_tools(), "connect_pins", sheet, pins, dry_run=True)
+    assert "would_connect" in result
+    assert [m["nets"] for m in result["nets"]["merged"]] == [["unconnected-(R1-Pad1)", "unconnected-(R2-Pad1)"]]
+
+
+def test_a_symbol_placed_on_pins_extends_the_nets(work):
+    """A symbol placed on an existing net, by a label: the net keeps its name and gains pins (extended)."""
+    _folder, sheet, pins = work
+    tools = _tools()
+    r2_2 = pins[("R2", "2")]
+    assert tools["add_labels"](str(sheet), [{"kind": "label", "text": "BUS", "x": r2_2[0], "y": r2_2[1]}])["status"] == "ok"
+    # R3 with its pin 2 on that pin point: it joins the net BUS
+    result = tools["add_symbols"](str(sheet), [{"lib_id": "Device:R", "x": r2_2[0], "y": r2_2[1] - 3.81, "ref": "R3", "rotation": 0}],
+                                  dry_run=True)
+    nets = result["nets"]
+    by_net = {e["net"]: e["added_pins"] for e in nets["extended"]}
+    # R3's pin 2 is on the label's point; its pin 1 lands on R2's pin 1, whose net grows too
+    assert by_net["/BUS"] == ["R3.2"] and by_net["Net-(R2-Pad1)"] == ["R3.1"], nets
+    assert not nets["created"] and not nets["merged"]
 
 
 # ---------------------------------------------------------------- the same refusals
@@ -133,7 +181,7 @@ REFUSALS = [
 ]
 
 
-@pytest.mark.parametrize(("name", "args"), pick(REFUSALS, 0, 1, 3, 5, 7, 8), ids=pick([f"{n}-{i}" for i, (n, _a) in enumerate(REFUSALS)], 0, 1, 3, 5, 7, 8))
+@pytest.mark.parametrize(("name", "args"), REFUSALS, ids=[f"{n}-{i}" for i, (n, _a) in enumerate(REFUSALS)])
 def test_a_dry_run_is_refused_exactly_as_the_real_call_is(work, name, args):
     folder, sheet, _pins = work
     tools = _tools()
@@ -153,7 +201,7 @@ def test_a_missing_file_is_refused_in_dry_run(tmp_path):
         assert dry == tools[name](str(tmp_path / "none.kicad_sch"), **args), name
 
 
-@pytest.mark.parametrize("case", ["add_labels"])
+@pytest.mark.parametrize("case", ["add_symbols", "add_labels", "add_wires"])
 def test_the_self_check_fires_in_a_dry_run_on_a_corrupted_stage(work, monkeypatch, case):
     """A write that loses a node of the sheet is refused as write_not_verified, dry run or not."""
     folder, sheet, pins = work
@@ -196,6 +244,14 @@ def test_dry_run_must_be_a_boolean_it_is_not_a_seam_for_the_real_write(work):
     assert _snapshot(folder) == before
 
 
+# ---------------------------------------------------------------- scope of the net change on a sub-sheet (review B1)
+
+
+def test_connect_pins_reads_the_net_change_from_the_project_root(work):
+    _folder, sheet, pins = work
+    assert _run(_tools(), "connect_pins", sheet, pins, dry_run=True)["nets"]["scope"] == "project"
+
+
 # ---------------------------------------------------------------- net_change itself (review B2)
 
 
@@ -231,6 +287,29 @@ def test_net_change_classes_each_kind_of_change():
     assert net_change({}, {f"/N{i}": _n(f"R{i}.1") for i in range(MAX_LISTED)})["truncated"] is False
 
 
+# ---------------------------------------------------------------- staging leaves nothing beside the sheet (review B3)
+
+
+@pytest.mark.parametrize("case", ["add_symbols", "add_labels", "add_wires"])
+def test_a_dry_run_stages_nothing_beside_the_sheet_while_it_checks(work, monkeypatch, case):
+    folder, sheet, pins = work
+    names = set(_snapshot(folder))
+    seen: list[set[str]] = []
+    real = schematic_toolset._verify_schematic_write
+
+    def spy(path, written, *args, **kwargs):
+        seen.append(set(_snapshot(folder)))
+        assert Path(written).parent != folder  # the staged text is outside the project folder
+        return real(path, written, *args, **kwargs)
+
+    monkeypatch.setattr(schematic_toolset, "_verify_schematic_write", spy)
+    assert _run(_tools(), case, sheet, pins, dry_run=True)["status"] == "ok"
+    assert seen and all(s == names for s in seen)
+
+
+# ---------------------------------------------------------------- tool text (review F1, F2, F3)
+
+
 def test_the_dry_run_text_of_the_four_tools_says_what_it_does():
     mcp = MCPServer("t")
     schematic_toolset.build(mcp)
@@ -262,3 +341,6 @@ def test_add_wires_without_specs_in_dry_run_says_it_would_add_nothing(work):
     result = _tools()["add_wires"](str(sheet), [], dry_run=True)
     assert result["status"] == "ok" and result["written"] is False and result["would_add"] == {"wires": 0, "segments": 0}
     assert "nets" not in result and _snapshot(folder) == before
+
+
+# ---------------------------------------------------------------- unknown or unproven means "sheet" (delta review N1)

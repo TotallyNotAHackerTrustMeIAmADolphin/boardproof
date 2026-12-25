@@ -15,6 +15,7 @@ of KiCad demos (``kicad_demo``). Every schematic change goes through ``boardproo
 """
 from __future__ import annotations
 
+import csv
 from pathlib import Path
 
 import pytest
@@ -40,6 +41,16 @@ pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 U1_UNIT1 = "00000000-0000-0000-0000-00003ebf7d9f"  # U1's unit 1 (a 74LS125 gate, four units)
 DUPLICATE_ENTRIES = "more than one instance entry at the symbol's own sheet use"
 RESISTOR_FP = "Resistor_THT:R_Axial_DIN0207_L6.3mm_D2.5mm_P10.16mm_Horizontal"
+
+
+def _bom(result: dict) -> dict[str, tuple[str, str]]:
+    """Designator -> (Comment, Footprint) of the BOM file."""
+    rows: dict[str, tuple[str, str]] = {}
+    with open(result["bom"], newline="", encoding="utf-8") as fh:
+        for row in csv.DictReader(fh):
+            for ref in row["Designator"].split(","):
+                rows[ref.strip()] = (row["Comment"], row["Footprint"])
+    return rows
 
 
 def _takeover(kicad_demo, mover: str, **properties: str) -> Path:
@@ -157,6 +168,23 @@ def test_a_stale_only_entry_is_refused_even_when_kicad_cli_agrees(kicad_demo) ->
     assert any(STALE_ENTRY in p and f"R2 uuid {R2} in sonde xilinx.kicad_sch" in p for p in problems), problems
 
 
+def test_the_gate_does_not_pass_a_part_on_a_free_unit_of_another_parts_reference(kicad_demo) -> None:
+    """verify_board's netlist count guard (build ticket 50) runs the same guard: with clean DRC
+    reports the takeover lowers the verdict and names U1 with the rules that fired."""
+    from tests.test_verify_board_netlist_guard import _clean_gate
+
+    sch = _takeover(kicad_demo, R1)
+
+    result = _clean_gate(sch.with_suffix(".kicad_pcb"))
+
+    assert result["verdict"] != "PASS", result
+    assert any(
+        r.startswith("netlist count guard: a reference names more than one placed symbol: ")
+        and "U1 (different values, different footprints, different unit counts): " in r
+        for r in result["incomplete_reasons"]
+    ), result["incomplete_reasons"]
+
+
 # kicad-cli 10 reads an instance path as a vector of ids (build ticket 73, measured on sonde xilinx
 # and pic_programmer): case does not matter, empty segments are dropped, a segment may be 32 hex
 # digits, braced, or an 8-digit legacy timestamp, and the project name is ignored. Each spelling
@@ -174,6 +202,9 @@ SPELLINGS = {
     ),
     "exact": lambda p: p,
 }
+
+
+R4 = "84fb99cd-cd4d-45fa-95d5-fc922374f67b"
 
 
 def _disagreement(root: Path) -> list[str]:
@@ -235,7 +266,7 @@ def _to_legacy_table(sheet: Path, *, key_of: dict[str, str], ref_of: dict[str, s
     write_layer.save(root, sheet)
 
 
-@pytest.mark.parametrize("key", ["/zz"], ids=["text"])
+@pytest.mark.parametrize("key", ["/zz", "/urn:uuid:" + U1_UNIT2, " /" + U1_UNIT2], ids=["text", "urn", "space"])
 def test_a_legacy_table_key_that_is_not_proven_to_be_read_as_kicad_does_is_refused(kicad_demo, key: str) -> None:
     project_dir = kicad_demo("sonde xilinx")
     sch = project_dir / "sonde xilinx.kicad_sch"
@@ -244,6 +275,29 @@ def test_a_legacy_table_key_that_is_not_proven_to_be_read_as_kicad_does_is_refus
     problems = _disagreement(sch)
 
     assert any(UNPROVEN in p and f"symbol_instances path {key!r}" in p for p in problems), problems
+
+
+def test_two_legacy_table_keys_for_one_path_are_refused(kicad_demo) -> None:
+    """Which of two keys that read as the same path kicad-cli keeps is not measured: refused."""
+    from kicad_tools.sexp.parser import SExp
+
+    project_dir = kicad_demo("sonde xilinx")
+    sch = project_dir / "sonde xilinx.kicad_sch"
+    _to_legacy_table(sch, key_of={U1_UNIT2: "/" + U1_UNIT2.upper()})
+    root = write_layer.load(sch)
+    root.find_children("symbol_instances")[0].children.append(
+        SExp.list(
+            "path",
+            write_layer.string("/" + U1_UNIT2),
+            SExp.list("reference", write_layer.string("U1")),
+            SExp.list("unit", write_layer.number(2)),
+        )
+    )
+    write_layer.save(root, sch)
+
+    problems = _disagreement(sch)
+
+    assert any(UNPROVEN in p and "a second entry for the same path" in p for p in problems), problems
 
 
 @pytest.mark.parametrize("spelling", SPELLINGS.values(), ids=SPELLINGS.keys())

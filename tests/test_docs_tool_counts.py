@@ -17,8 +17,6 @@ from mcp.client import Client
 
 from boardproof.server import build_server
 
-from tests._table import pick
-
 REPO = Path(__file__).resolve().parents[1]
 DOCS = ["README.md", "docs/OVERVIEW.md", "docs/ARCHITECTURE.md"]
 NAMES = "project|verification|sourcing|diagnostics|library|schematic|placement|manufacturing|routing|copilot|simulation"
@@ -56,7 +54,7 @@ def listed_toolsets(text: str) -> set[str]:
     )
 
 
-@pytest.mark.parametrize("doc", pick(DOCS, 0, 1))
+@pytest.mark.parametrize("doc", DOCS)
 def test_the_doc_states_no_tool_count(doc):
     text = (REPO / doc).read_text(encoding="utf-8")
     assert count_claims(text) == [], f"{doc}: state no tool count; list_toolsets and load_toolset show the live tools"

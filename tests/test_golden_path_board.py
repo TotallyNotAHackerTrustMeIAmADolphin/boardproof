@@ -54,13 +54,15 @@ Honest limitations captured here, not glossed over:
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
-from boardproof.toolsets import routing as routing_toolset
-from boardproof.toolsets import verification as verification_toolset
 from mcp.server.mcpserver import MCPServer
 
+from boardproof.toolsets import manufacturing as manufacturing_toolset
+from boardproof.toolsets import routing as routing_toolset
+from boardproof.toolsets import verification as verification_toolset
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures" / "golden_attiny1616_board"
 SCH_PATH = FIXTURE_DIR / "golden_attiny1616_board.kicad_sch"
@@ -140,6 +142,19 @@ def test_pcb_is_unrouted_and_reported_honestly(routing_tools):
     unrouted = routing_tools["get_unrouted_nets"](str(PCB_PATH))
     assert unrouted["status"] == "complete", unrouted
     assert unrouted["unrouted_net_count"] == 5, unrouted
+
+
+def test_manufacturing_export_produced_real_files(tmp_path):
+    """Re-run the real export against the captured (unrouted) board to
+    confirm the tool still produces a genuine manufacturing package --
+    gerbers/BOM/CPL -- from this fixture, not just checking stale files."""
+    result = manufacturing_toolset.export_manufacturing_package(
+        str(PCB_PATH), str(tmp_path), schematic_path=str(SCH_PATH), manufacturer="jlcpcb"
+    )
+    assert result["status"] == "ok", result
+    assert result["gerbers"] and Path(result["gerbers"]).is_file()
+    assert result["bom"] and Path(result["bom"]).is_file()
+    assert result["placement"] and Path(result["placement"]).is_file()
 
 
 def test_bom_lists_the_real_components():

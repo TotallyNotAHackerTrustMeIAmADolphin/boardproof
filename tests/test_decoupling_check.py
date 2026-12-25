@@ -20,7 +20,6 @@ from boardproof import decoupling_check as dc
 from boardproof import raw_geometry, write_layer
 
 ROOT = Path(__file__).resolve().parents[1]
-
 DRIVER = ROOT / "evals" / "rung1" / "build_rung1_layout.py"
 BOARD = ROOT / "evals" / "rung1" / "layout_run" / "07_poured" / "rung1_usbc_attiny1616.kicad_pcb"
 
@@ -73,6 +72,9 @@ def row(report: dict, ref: str) -> dict:
     return item
 
 
+# --- the default is the rule of build ticket 114, measured the same way ------------------------------------------
+
+
 def test_the_default_threshold_is_the_rung1_rule_and_the_measure_is_the_same(drv) -> None:
     assert dc.MAX_PAD_GAP_MM == drv.MAX_PAD_GAP_MM == 1.5
     report = check(BOARD)
@@ -97,6 +99,16 @@ def test_the_known_input_c3_is_near_c1_and_c2_are_far() -> None:
     assert report["verdict_is_layout_quality"] is False
 
 
+def test_before_ticket_114_c3_is_flagged_and_after_it_is_not(tmp_path: Path) -> None:
+    before = mutated(tmp_path, c3_at=(153.0, 111.2, 0.0))
+    assert row(check(before), "C3")["status"] == "too_far"
+    assert row(check(before), "C3")["nearest"]["gap_mm"] == pytest.approx(2.725, abs=1e-3)
+    assert row(check(BOARD), "C3")["status"] == "ok"
+
+
+# --- one mutant per rule -------------------------------------------------------------------------------------------
+
+
 def test_rule_threshold_is_caller_settable_and_strict(tmp_path: Path) -> None:
     gap = row(check(BOARD), "C3")["nearest"]["gap_mm"]
     assert row(check(BOARD, max_pad_gap_mm=gap), "C3")["status"] == "ok"  # equal to the bound passes
@@ -110,6 +122,24 @@ def test_rule_the_gap_is_pad_edge_to_pad_edge_not_centre_to_centre() -> None:
     assert c3["gap_mm"] == pytest.approx(0.632, abs=1e-3)
 
 
+def test_rule_the_rotation_of_the_capacitor_is_read_from_the_raw_angle(tmp_path: Path) -> None:
+    """C3 turned by 180 degrees around its origin: its +3V3 pad is now the far one (gap grows)."""
+    board = mutated(tmp_path, c3_at=(149.293, 108.239, 0.0))
+    nearest = row(check(board), "C3")["nearest"]
+    assert nearest["gap_mm"] > 1.5
+    assert row(check(board), "C3")["status"] == "too_far"
+
+
+def test_rule_the_side_must_be_the_same(tmp_path: Path) -> None:
+    board = mutated(tmp_path, c3_side="B.Cu")
+    c3 = row(check(board), "C3")
+    assert c3["nearest"]["gap_mm"] == pytest.approx(0.632, abs=1e-3)  # geometry unchanged
+    assert c3["nearest"]["same_side"] is False
+    assert c3["status"] == "different_side"
+    assert "different_side" in c3["reasons"]
+    assert row(check(BOARD), "C3")["nearest"]["same_side"] is True
+
+
 def test_rule_the_nearest_supply_pin_of_all_ics_decides(tmp_path: Path) -> None:
     """Every (capacitor pad, IC pin) pair of the net is listed; the status follows the nearest one."""
     c2 = row(check(BOARD), "C2")
@@ -118,6 +148,18 @@ def test_rule_the_nearest_supply_pin_of_all_ics_decides(tmp_path: Path) -> None:
     assert any(ic == "U1" for ic, _ in pins), "C2's +3V3 net also supplies U1: those pins are pairs too"
     assert c2["nearest"]["gap_mm"] == min(p["gap_mm"] for p in c2["pairs"])
     assert c2["pairs_total"] == len(c2["pairs"])
+
+
+def test_rule_path_estimate_is_at_least_the_gap_and_at_most_manhattan(tmp_path: Path) -> None:
+    for item in check(BOARD)["capacitors"]["items"]:
+        for p in item["pairs"]:
+            assert p["path_estimate_mm"] >= p["gap_mm"] - 1e-9
+            assert p["path_estimate_mm"] <= p["manhattan_mm"] + 1e-9
+    # a diagonal offset costs more than the straight gap: 3 across and 4 up is 5.243 mm with 45-degree bends
+    assert dc.octilinear_length(3.0, 4.0) == pytest.approx(4.0 + (math.sqrt(2) - 1) * 3.0)
+    assert dc.octilinear_length(3.0, 0.0) == 3.0
+    c3 = row(check(mutated(tmp_path, c3_at=(153.0, 111.2, 0.0))), "C3")["nearest"]
+    assert c3["manhattan_mm"] >= c3["path_estimate_mm"] >= c3["gap_mm"] > 1.5
 
 
 def test_rule_only_ics_and_capacitors_are_considered_and_the_basis_is_explicit() -> None:
@@ -175,9 +217,6 @@ def test_paging_lists_worst_first_and_says_what_is_left() -> None:
     assert first["summary"]["flagged"] == 2  # the summary covers all pages
 
 
-# --- one mutant per rule -------------------------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize("kw", [{"max_pad_gap_mm": -1}, {"max_pad_gap_mm": math.nan}, {"max_pad_gap_mm": math.inf},
                                 {"max_pad_gap_mm": True}, {"offset": -1}, {"limit": 0}, {"limit": 100000}])
 def test_bad_parameters_are_refused(kw) -> None:
@@ -221,6 +260,9 @@ def test_diagonal_rectangle_gap_and_overlap() -> None:
 def test_raw_pad_data_is_the_source_not_a_convenience_property() -> None:
     """The reader behind the check is raw_geometry (raw (at)/(size)/angle), the one the ratchet allows."""
     assert dc.raw_geometry is raw_geometry
+
+
+# --- the tool: registration, annotations and the wording an LLM reads --------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -348,6 +390,28 @@ def test_a_flipped_capacitor_counts_in_the_flagged_summary(tmp_path: Path) -> No
     assert report["summary"]["flagged"] == 3 and report["summary"]["all_checked_within_bound"] is False
 
 
+def test_a_same_side_pin_farther_away_beats_a_nearer_pin_on_the_other_side(tmp_path: Path) -> None:
+    """U1 flipped to the back: C3's nearest pin (U1 pin 4, 0.632 mm) is on the wrong side, so U2's pin decides."""
+    root = write_layer.load(BOARD)
+    write_layer.set_string(_fp(root, "U1").find("layer"), 0, "B.Cu")
+    board = tmp_path / "u1_back.kicad_pcb"
+    write_layer.save(root, board)
+    c3 = row(check(board), "C3")
+    assert c3["nearest"]["ic"] == "U2" and c3["nearest"]["same_side"] is True
+    assert c3["status"] == "too_far"
+    assert any(p["ic"] == "U1" and not p["same_side"] and p["gap_mm"] < 1 for p in c3["pairs"])
+
+
+def test_a_through_hole_supply_pad_is_on_both_sides(tmp_path: Path) -> None:
+    root = write_layer.load(BOARD)
+    write_layer.set_string(_fp(root, "C3").find("layer"), 0, "B.Cu")
+    write_layer.set_symbol(_pad_node(root, "U1", "4"), 1, "thru_hole")
+    board = tmp_path / "tht.kicad_pcb"
+    write_layer.save(root, board)
+    c3 = row(check(board), "C3")
+    assert c3["nearest"]["pin"] == "4" and c3["nearest"]["same_side"] is True and c3["status"] == "ok"
+
+
 def test_a_non_plated_hole_is_never_a_supply_pin(tmp_path: Path) -> None:
     root = write_layer.load(BOARD)
     write_layer.set_symbol(_pad_node(root, "U1", "4"), 1, "np_thru_hole")
@@ -355,6 +419,17 @@ def test_a_non_plated_hole_is_never_a_supply_pin(tmp_path: Path) -> None:
     write_layer.save(root, board)
     c3 = row(check(board), "C3")
     assert all(p["pin"] != "4" for p in c3["pairs"]) and c3["nearest"]["ic"] == "U2"
+
+
+def test_a_net_only_a_capacitor_touches_is_not_listed_as_shared(tmp_path: Path) -> None:
+    root = write_layer.load(BOARD)
+    net = _pad_node(root, "C3", "2").find("net")
+    write_layer.set_number(net, 0, 99)
+    write_layer.set_string(net, 1, "SIG_ONLY_C3")
+    board = tmp_path / "sig.kicad_pcb"
+    write_layer.save(root, board)
+    shared = check(board, use_name_patterns=False)["classification"]["unclassified_shared_nets"]
+    assert "SIG_ONLY_C3" not in {n["net"] for n in shared}
 
 
 # --- review findings of d675cf5: nothing silent, no bare pass word --------------------------------------------------
@@ -394,6 +469,16 @@ def test_an_empty_reference_on_a_supply_net_is_skipped_and_named(tmp_path: Path)
     assert report["summary"]["coverage_complete"] is False
 
 
+def test_an_unnumbered_pad_on_a_supply_net_is_skipped_and_named(tmp_path: Path) -> None:
+    root = write_layer.load(BOARD)
+    write_layer.set_string(_pad_node(root, "C3", "1"), 0, "")
+    board = tmp_path / "unnumbered.kicad_pcb"
+    write_layer.save(root, board)
+    report = check(board)
+    assert {"reference": "C3", "reason": "unnumbered_pad_on_supply_net", "nets": ["+3V3"]} in report["skipped"]
+    assert report["summary"]["coverage_complete"] is False
+
+
 def test_there_is_no_bare_pass_word_and_coverage_is_explicit() -> None:
     report = check(BOARD)
     assert "board_passes" not in str(report)
@@ -420,6 +505,38 @@ def test_complete_coverage_needs_no_skip_and_no_unclassified_shared_net() -> Non
     skip = check(BOARD, ics=["U1"], capacitors=["C3", "C1"])
     assert skip["summary"]["skipped"] == 1 and skip["summary"]["coverage_complete"] is False
     assert skip["summary"]["all_checked_within_bound"] is True  # what was checked is fine; coverage says what was not
+
+
+def test_a_capacitor_between_two_supply_nets_is_judged_pad_by_pad(tmp_path: Path) -> None:
+    """C3 pad 2 (GND) is put on +5V together with U1 pad 5: each capacitor pad meets only the pins of its own net."""
+    root = write_layer.load(BOARD)
+    for ref, number in (("C3", "2"), ("U1", "5")):
+        net = _pad_node(root, ref, number).find("net")
+        write_layer.set_number(net, 0, 98)
+        write_layer.set_string(net, 1, "+5V")
+    board = tmp_path / "two_supply.kicad_pcb"
+    write_layer.save(root, board)
+    report = check(board, capacitors=["C3"], ics=["U1"])
+    by_net = {r["net"]: r for r in report["capacitors"]["items"] if r["capacitor"] == "C3"}
+    assert set(by_net) == {"+3V3", "+5V"}
+    assert by_net["+3V3"]["supply_pad"] == "1" and by_net["+3V3"]["status"] == "ok"
+    assert {p["net"] for p in by_net["+3V3"]["pairs"]} == {"+3V3"}
+    assert by_net["+5V"]["supply_pad"] == "2" and {p["net"] for p in by_net["+5V"]["pairs"]} == {"+5V"}
+    assert {p["pin"] for p in by_net["+5V"]["pairs"]} == {"5"}
+
+
+def test_roundrect_pads_are_labelled_bounding_and_only_rect_is_exact(tmp_path: Path) -> None:
+    assert row(check(BOARD), "C3")["nearest"]["pad_boxes"] == "bounding"
+    root = write_layer.load(BOARD)
+    write_layer.set_symbol(_pad_node(root, "C3", "1"), 2, "rect")
+    write_layer.set_symbol(_pad_node(root, "U1", "4"), 2, "rect")
+    board = tmp_path / "rect.kicad_pcb"
+    write_layer.save(root, board)
+    assert row(check(board), "C3")["nearest"]["pad_boxes"] == "exact"
+    write_layer.set_symbol(_pad_node(root, "U1", "4"), 2, "oval")
+    oval = tmp_path / "oval.kicad_pcb"
+    write_layer.save(root, oval)
+    assert row(check(oval), "C3")["nearest"]["pad_boxes"] == "bounding"
 
 
 def test_references_excluded_by_the_reference_rule_are_listed_not_silent(tmp_path: Path) -> None:
@@ -458,7 +575,7 @@ def test_crossing_pads_without_a_corner_inside_the_other_have_gap_zero() -> None
 # --- delta review of dcd0c0e: a part nobody judged is a coverage gap ------------------------------------------------
 
 
-@pytest.mark.parametrize("renames", [{"U1": "IC1"}])
+@pytest.mark.parametrize("renames", [{"C1": "C_1"}, {"C1": "c1"}, {"C1": "CAP1"}, {"U1": "IC1"}])
 def test_a_part_left_out_by_the_reference_rule_makes_coverage_incomplete(tmp_path: Path, renames) -> None:
     report = check(_renamed(tmp_path, renames))
     new = next(iter(renames.values()))
@@ -477,6 +594,17 @@ def test_coverage_is_complete_only_when_nothing_on_a_supply_net_was_left_unjudge
     assert full["summary"]["coverage_complete"] is True and full["summary"]["coverage_gaps"] == []
 
 
+def test_a_footprint_whose_only_supply_pad_is_unnumbered_is_still_listed_as_excluded(tmp_path: Path) -> None:
+    root = write_layer.load(BOARD)
+    for c in _fp(root, "C3").children:
+        if c.name == "property" and c.values and c.values[0] == "Reference":
+            write_layer.set_string(c, 1, "X9")
+    write_layer.set_string(_pad_node(root, "X9", "1"), 0, "")
+    board = tmp_path / "x9.kicad_pcb"
+    write_layer.save(root, board)
+    assert "X9" in check(board)["classification"]["excluded_by_reference_rule_on_supply_nets"]
+
+
 def test_a_net_that_only_unnumbered_pads_carry_is_still_classified(tmp_path: Path) -> None:
     root = write_layer.load(BOARD)
     pad = _pad_node(root, "C3", "1")
@@ -488,6 +616,9 @@ def test_a_net_that_only_unnumbered_pads_carry_is_still_classified(tmp_path: Pat
     report = check(board)
     assert {"reference": "C3", "reason": "unnumbered_pad_on_supply_net", "nets": ["+9V9"]} in report["skipped"]
     assert "+9V9" in {n["net"] for n in report["classification"]["power_nets"]}
+
+
+# --- issue 282: the default answer lists only the nearest pair per capacitor; detail=true lists every pair ---------
 
 
 def test_default_keeps_only_the_nearest_pair_and_says_it_is_a_cut() -> None:
@@ -518,9 +649,6 @@ def test_detail_lists_every_pair_and_no_cut_flag_is_set() -> None:
 def test_nothing_cut_is_not_flagged(tmp_path: Path) -> None:
     out = check(BOARD, detail=False, capacitors=["C3"], ics=["U2"])
     assert row(out, "C3")["pairs_total"] == 1 and out["capacitors"]["pairs_cut"] is False
-
-
-# --- issue 282: the default answer lists only the nearest pair per capacitor; detail=true lists every pair ---------
 
 
 def test_detail_must_be_a_bool() -> None:

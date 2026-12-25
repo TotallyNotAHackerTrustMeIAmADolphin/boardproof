@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+from pathlib import Path
 
 import pytest
 from kicad_tools.sexp import parse_string
@@ -45,6 +47,20 @@ SPEC = [
         {"reference": "R3", "dnp": True}]},
     {"name": "FabB", "symbols": [{"reference": "R10", "dnp": True}]},
 ]
+
+
+def _pos(root: Path, tmp: Path, variant: str | None) -> str:
+    out = tmp / f"pos-{variant}.csv"
+    args = ["pcb", "export", "pos", "--format", "csv", "--units", "mm", "--exclude-dnp", "--output", str(out),
+            str(root.with_suffix(".kicad_pcb"))]
+    if variant:
+        args[3:3] = ["--variant", variant]
+    assert kicad_cli._run(args).returncode == 0
+    return out.read_text(encoding="utf-8-sig")
+
+
+def _refs(text: str) -> set[str]:
+    return {r["Ref"] for r in csv.DictReader(text.splitlines())}
 
 
 def _confirm(root, spec):

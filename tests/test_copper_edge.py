@@ -52,6 +52,15 @@ def test_every_item_outside_is_named_and_kicad_agrees(tmp_path):
     assert _uid("v1") not in kicad
 
 
+def test_zone_fill_outside_is_found(tmp_path):
+    zone = (f'(zone (net 0) (net_name "") (layer "F.Cu") (uuid "{_uid("z1")}") (hatch edge 0.5)'
+            ' (connect_pads (clearance 0.5)) (min_thickness 0.25) (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5))'
+            ' (polygon (pts (xy 155 80) (xy 165 80) (xy 165 84) (xy 155 84)))'
+            ' (filled_polygon (layer "F.Cu") (pts (xy 155 80) (xy 165 80) (xy 165 84) (xy 155 84))))')
+    [f] = copper_edge.find_copper_outside_edge(_with(tmp_path, "zone", [zone]))["findings"]
+    assert f["kind"] == "zone_fill" and f["item"] == _uid("z1") and f["layer"] == "F.Cu"
+
+
 def test_no_outline_is_incomplete(tmp_path):
     pcb = _with(tmp_path, "noedge", [TRACK])
     root = write_layer.load(pcb)
@@ -93,6 +102,17 @@ def test_dangling_edge_line_is_incomplete(tmp_path):
     assert result["status"] == "incomplete" and result["findings"] == []
 
 
+def test_padstack_layer_copper_is_measured(tmp_path):
+    fp = (f'(footprint "T:P2" (layer "F.Cu") (uuid "{_uid("P2")}") (at 159 90 0)'
+          f' (property "Reference" "P2" (at 0 0 0) (layer "F.Fab") (uuid "{_uid("P2/ref")}")'
+          ' (effects (font (size 1 1) (thickness 0.15))))'
+          ' (pad "1" thru_hole rect (at 0 0 0) (size 1 1) (drill 0.5) (layers "*.Cu")'
+          ' (padstack (mode custom) (layer "B.Cu" (shape rect) (size 6 6)))'
+          f' (uuid "{_uid("p2")}")))')
+    [f] = copper_edge.find_copper_outside_edge(_with(tmp_path, "padstack", [fp]))["findings"]
+    assert f["item"] == _uid("p2") and f["layer"] == "B.Cu"
+
+
 def test_via_padstack_copper_is_measured(tmp_path):
     via = (f'(via (at 159 90) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu")'
            f' (padstack (mode custom) (layer "B.Cu" (size 6))) (net 0) (uuid "{_uid("v2")}"))')
@@ -100,11 +120,31 @@ def test_via_padstack_copper_is_measured(tmp_path):
     assert f["item"] == _uid("v2")
 
 
+def test_copper_in_a_cutout_is_found(tmp_path):
+    cut = [_edge_line((152, 90), (158, 90)), _edge_line((158, 90), (158, 96)),
+           _edge_line((158, 96), (152, 96)), _edge_line((152, 96), (152, 90))]
+    track = f'(segment (start 153 93) (end 157 93) (width 0.25) (layer "F.Cu") (net 0) (uuid "{_uid("t3")}"))'
+    [f] = copper_edge.find_copper_outside_edge(_with(tmp_path, "cutout", [*cut, track]))["findings"]
+    assert f["item"] == _uid("t3") and f["wholly_outside"] is True
+
+
 def _rounded_cutout(start_x):
     arc = (f'(gr_arc (start {start_x} 90) (mid 157.70710678118655 90.29289321881345) (end 158 91.000000000002)'
            f' (stroke (width 0.05) (type solid)) (layer "Edge.Cuts") (uuid "{_uid("arc")}"))')
     return [_edge_line((152, 90), (157, 90)), arc, _edge_line((158, 91), (158, 96)),
             _edge_line((158, 96), (152, 96)), _edge_line((152, 96), (152, 90))]
+
+
+def test_arc_endpoint_float_drift_still_closes(tmp_path):
+    # KiCad demos store arc ends a few 1e-12 mm off the next line's start; KiCad reads that as closed
+    result = copper_edge.find_copper_outside_edge(_with(tmp_path, "drift", _rounded_cutout("157.000000000002")))
+    assert result["status"] == "complete"
+
+
+def test_gap_within_kicads_chaining_epsilon_closes(tmp_path):
+    # KiCad chains outline ends within 10 um (DEFAULT_CHAINING_EPSILON_MM, pcbnew/board.h)
+    result = copper_edge.find_copper_outside_edge(_with(tmp_path, "gap5", _rounded_cutout("157.005")))
+    assert result["status"] == "complete"
 
 
 def test_gap_beyond_kicads_chaining_epsilon_is_incomplete(tmp_path):
@@ -117,6 +157,13 @@ def test_unreadable_edge_item_is_incomplete(tmp_path):
             ' (effects (font (size 1 1) (thickness 0.15))))')
     result = copper_edge.find_copper_outside_edge(_with(tmp_path, "edgetext", [INSIDE, text]))
     assert result["status"] == "incomplete" and "gr_text" in result["reason"]
+
+
+def test_copper_a_few_um_past_the_edge_is_found(tmp_path):
+    # centre line ends 0.125 - 0.005 inside x=161, so the round end reaches 5 um past it
+    track = f'(segment (start 150 85) (end 160.88 85) (width 0.25) (layer "F.Cu") (net 0) (uuid "{_uid("t4")}"))'
+    [f] = copper_edge.find_copper_outside_edge(_with(tmp_path, "fewum", [track]))["findings"]
+    assert f["item"] == _uid("t4")
 
 
 def test_unreadable_board_is_incomplete(tmp_path):
@@ -136,3 +183,14 @@ def test_npth_with_a_padstack_is_incomplete(tmp_path):
     stack = ' (padstack (mode custom) (layer "B.Cu" (shape circle) (size 4 4)))'
     result = copper_edge.find_copper_outside_edge(_with(tmp_path, "npthstack", [_npth("H3", 3, 2, stack)]))
     assert result["status"] == "incomplete" and "np_thru_hole" in result["reason"]
+
+
+def test_npth_no_larger_than_its_drill_is_not_copper(tmp_path):
+    # issue 425: KiCad's PAD::FlashLayer gives this hole no copper, so nothing reaches past the edge
+    result = copper_edge.find_copper_outside_edge(_with(tmp_path, "npth", [_npth("H1", 2, 2)]))
+    assert result["status"] == "complete" and result["findings"] == []
+
+
+def test_npth_ring_larger_than_its_drill_is_found(tmp_path):
+    result = copper_edge.find_copper_outside_edge(_with(tmp_path, "npthring", [_npth("H2", 3, 2)]))
+    assert result["status"] == "complete" and {f["item"] for f in result["findings"]} == {_uid("H2/pad")}

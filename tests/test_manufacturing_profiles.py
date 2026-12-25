@@ -12,9 +12,8 @@ import json
 from pathlib import Path
 
 import pytest
-from boardproof.manufacturing_profiles import to_kicad_tools_design_rules
-from boardproof import write_layer
 
+from boardproof import write_layer
 from boardproof.manufacturing_profiles import (
     BUILTIN_DEFAULTS,
     CANONICAL_FROM_FAB_FIELD,
@@ -31,6 +30,7 @@ from boardproof.manufacturing_profiles import (
     read_custom_rules,
     resolve_check_rules,
     resolve_effective_rules,
+    to_kicad_tools_design_rules,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -572,3 +572,32 @@ def test_list_profiles_exposes_provenance() -> None:
         assert d["source_url"].startswith("https://")
         assert d["source_fetched_date"]
         assert d["available_configs"]
+
+
+# ---------------------------------------------------------------------------
+# Live re-verification (network)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.network
+def test_jlcpcb_capabilities_page_still_publishes_our_numbers() -> None:
+    """Re-verify the profile against JLCPCB's live page.
+
+    Deliberately narrow: it asserts the key figures still appear verbatim on
+    the page, so a silent capability change (or a dead URL) surfaces as a
+    failing test rather than as a stale local file nobody re-reads. Marked
+    `network` so `pytest -m "not network"` stays green offline.
+    """
+    import httpx
+
+    response = httpx.get(
+        JLCPCB_CAPABILITIES_URL,
+        timeout=30.0,
+        follow_redirects=True,
+        headers={"User-Agent": "Mozilla/5.0 (compatible; boardproof profile verification)"},
+    )
+    response.raise_for_status()
+    text = response.text.replace(" ", " ")
+    # Figures that must still be findable somewhere on the page.
+    for needle in ("0.15mm", "0.25mm", "0.45mm", "6.3"):
+        assert needle in text, f"{needle!r} no longer appears on {JLCPCB_CAPABILITIES_URL}"

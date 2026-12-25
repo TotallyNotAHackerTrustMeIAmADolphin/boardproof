@@ -20,10 +20,10 @@ import pytest
 from kicad_tools.sexp import SExp
 
 from boardproof import _self_check, edge_loops, isolation, kicad_cli, write_layer
+from tests import _kicad_faults as faults
 from tests._self_check_helpers import corrupt_writes, footprint_reference, in_revision_tmp, sexp_edit, top_nodes
 from tests.test_edge_loops import rect_lines
 from tests._fixture_copy import copy_fixture
-from tests import _kicad_faults as faults
 
 GOLDEN_DIR = Path(__file__).parent / "fixtures" / "golden_attiny1616_board"
 GOLDEN_NAME = "golden_attiny1616_board.kicad_pcb"
@@ -98,6 +98,9 @@ def drc_report(pcb: Path, tmp_path: Path) -> dict:
 
 def types(report: dict) -> list[str]:
     return sorted(v["type"] for v in report["violations"])
+
+
+# --------------------------------------------------------------------------- the dry run
 
 
 def test_propose_writes_nothing_and_lists_what_it_would_add(tmp_path):
@@ -217,6 +220,9 @@ def test_a_copper_pour_is_cut_back_from_slots_and_keepouts_by_kicad(tmp_path):
     for box in ((138, 95, 158, 100), (140, 111.25, 156, 112.75)):  # the keepout, and the straight part of the stadium
         inside = [p for pts in fills for p in pts if box[0] + 0.01 < p[0] < box[2] - 0.01 and box[1] + 0.01 < p[1] < box[3] - 0.01]
         assert inside == [], f"copper was left inside {box}"
+
+
+# --------------------------------------------------------------------------- the outline checks of this project
 
 
 # --------------------------------------------------------------------------- refusals
@@ -361,6 +367,9 @@ def test_removing_a_name_that_two_keepouts_share_is_refused(tmp_path):
     assert out["status"] == "refused" and "2 keepout zones are named" in out["reason"]
 
 
+# --------------------------------------------------------------------------- checkpoint behaviour
+
+
 def test_a_changed_board_voids_the_token(tmp_path):
     pcb = build(tmp_path)
     proposal = propose(pcb, tmp_path, slots=[SLOT])
@@ -380,6 +389,17 @@ def test_an_existing_output_directory_is_refused_at_proposal_and_inside_the_proj
     assert inside["status"] == "error" and "inside the source project" in inside["reason"]
 
 
+def test_confirm_replans_and_keeps_the_token_when_a_new_item_would_now_conflict_is_covered_by_drift(tmp_path):
+    # a track added after the proposal changes the project hash: the token is spent by the drift guard
+    pcb = build(tmp_path)
+    proposal = propose(pcb, tmp_path, slots=[SLOT])
+    root = write_layer.load(pcb)
+    root.append(seg((142, 112), (150, 112)))
+    write_layer.save(root, pcb)
+    out = isolation.confirm_keepouts_and_slots(pcb, proposal["revision_token"])
+    assert out["status"] == "error" and not (tmp_path / "out").exists()
+
+
 # --------------------------------------------------------------------------- the self-checks fire
 
 
@@ -392,9 +412,38 @@ def _drop_a_slot_line(root):
     root.remove(next(n for n in _planned_slot_nodes(root) if n.name == "gr_line"))
 
 
+def _bend_a_cap(root):
+    arc_node = next(n for n in _planned_slot_nodes(root) if n.name == "gr_arc")
+    mid = arc_node.find("mid")
+    mid.set_value(0, float(mid.values[0]) + 0.5)
+
+
+def _move_the_slot(root):
+    for n in _planned_slot_nodes(root):
+        for tag in ("start", "mid", "end"):
+            child = n.find(tag)
+            if child is not None:
+                child.set_value(1, float(child.values[1]) + 0.5)
+
+
+def _drop_the_keepout(root):
+    root.remove(next(z for z in top_nodes(root, "zone") if z.find("keepout") is not None))
+
+
+def _flip_a_rule(root):
+    zone = next(z for z in top_nodes(root, "zone") if z.find("keepout") is not None)
+    zone.find("keepout").find("tracks").set_value(0, "allowed")
+
+
 def _widen_the_layers(root):
     zone = next(z for z in top_nodes(root, "zone") if z.find("keepout") is not None)
     zone.find("layers").append(SExp.atom("B.Cu"))
+
+
+def _shift_a_keepout_vertex(root):
+    zone = next(z for z in top_nodes(root, "zone") if z.find("keepout") is not None)
+    xy = zone.find("polygon").find("pts").children[0]
+    xy.set_value(0, float(xy.values[0]) + 0.01)
 
 
 def _drop_an_unrelated_footprint(root):
@@ -408,7 +457,12 @@ def _rename_the_keepout(root):
 
 SELF_CHECK_CASES = [
     pytest.param(_drop_a_slot_line, "Edge.Cuts after save+reload", id="slot-line-dropped"),
+    pytest.param(_bend_a_cap, "planned shape", id="cap-bent"),
+    pytest.param(_move_the_slot, "planned shape", id="slot-moved"),
+    pytest.param(_drop_the_keepout, "keepout zones after reload", id="keepout-dropped"),
+    pytest.param(_flip_a_rule, "keepout MAINS after reload", id="rule-flipped"),
     pytest.param(_widen_the_layers, "keepout MAINS after reload", id="layers-widened"),
+    pytest.param(_shift_a_keepout_vertex, "keepout MAINS after reload", id="vertex-shifted"),
     pytest.param(_rename_the_keepout, "keepout zones after reload", id="keepout-renamed"),
 ]
 
@@ -450,6 +504,18 @@ def test_the_whole_file_compare_alone_catches_an_unrelated_node_lost(tmp_path, m
 # --------------------------------------------------------------------------- the DRC guard
 
 
+def _found(kind: str) -> dict:
+    return {"type": kind, "severity": "error", "description": kind, "items": [{"uuid": "t", "description": "Track", "pos": {"x": 1, "y": 2}}]}
+
+
+def test_findings_the_source_already_had_do_not_block_the_revision(tmp_path):
+    pcb = build(tmp_path)
+    proposal = propose(pcb, tmp_path, slots=[SLOT])
+    old = {"violations": [_found("copper_edge_clearance")], "unconnected_items": []}
+    done = isolation.confirm_keepouts_and_slots(pcb, proposal["revision_token"], drc=lambda p, **_k: old)
+    assert done["status"] == "built" and done["drc_watched"]["copper_edge_clearance"] == {"before": 1, "after": 1}
+
+
 def test_a_drc_that_cannot_run_gives_no_revision(tmp_path):
     pcb = build(tmp_path)
     proposal = propose(pcb, tmp_path, slots=[SLOT])
@@ -472,6 +538,9 @@ def test_removals_alone_do_not_need_a_drc_run(tmp_path):
 
     done = isolation.confirm_keepouts_and_slots(rev, proposal["revision_token"], drc=must_not_run)
     assert done["status"] == "built" and edge_loops.classify(write_layer.load(Path(done["output_pcb"]))).slots == ()
+
+
+# --------------------------------------------------------------------------- the text an LLM reads
 
 
 def test_the_skill_and_the_tool_descriptions_say_what_the_pair_does_not_check():
@@ -507,13 +576,37 @@ def test_the_skill_and_the_tool_descriptions_say_what_the_pair_does_not_check():
 # --------------------------------------------------------------------------- mutant-driven additions
 
 
+def test_a_wide_track_and_a_big_via_count_by_their_copper_not_their_centre_line(tmp_path):
+    slot = {"x1": 140, "y1": 110, "x2": 156, "y2": 110, "width_mm": 1.0, "ends": "square"}  # edges at y = 109.5 and 110.5
+    # centre line 0.6 mm above the slot's edge: clear with a 0.2 mm track, 0.3 mm of clearance left; a 1.6 mm track leaves none
+    thin = build(tmp_path, [seg((141, 108.9), (155, 108.9), width=0.2)], name="thin")
+    wide = build(tmp_path, [seg((141, 108.9), (155, 108.9), width=1.6)], name="wide")
+    assert propose(thin, tmp_path / "a", slots=[slot], copper_margin_mm=0.2)["status"] == "proposed"
+    assert propose(wide, tmp_path / "b", slots=[slot], copper_margin_mm=0.2)["status"] == "refused"
+    # a via of radius 0.3 centred 0.45 mm from the edge is 0.15 mm away: inside a 0.2 mm margin, outside a 0.1 mm one
+    with_via = build(tmp_path, [via((148, 109.05))], name="v")
+    assert propose(with_via, tmp_path / "c", slots=[slot], copper_margin_mm=0.2)["status"] == "refused"
+    assert propose(with_via, tmp_path / "d", slots=[slot], copper_margin_mm=0.1)["status"] == "proposed"
+
+
 def _change_a_slot_uuid(root):
     node = next(n for n in _planned_slot_nodes(root) if n.name == "gr_line")
     node.find("uuid").set_value(0, "00000000-0000-0000-0000-000000000001")
 
 
+def _shift_the_outer_outline(root):
+    """All four outer lines move together: still one closed outline, no longer the source's."""
+    planned = {id(n) for n in _planned_slot_nodes(root)}
+    for node in root.children:
+        if not node.is_atom and node.name == "gr_line" and id(node) not in planned and node.find("layer").values[0] == "Edge.Cuts":
+            for tag in ("start", "end"):
+                child = node.find(tag)
+                child.set_value(0, float(child.values[0]) + 0.02)
+
+
 @pytest.mark.parametrize(("corrupt", "named"), [
     pytest.param(_change_a_slot_uuid, "slots after reload", id="slot-id"),
+    pytest.param(_shift_the_outer_outline, "outer outline", id="outer-outline"),
 ])
 def test_the_slot_set_and_the_outer_outline_checks_fire_alone(tmp_path, monkeypatch, corrupt, named):
     pcb = build(tmp_path)

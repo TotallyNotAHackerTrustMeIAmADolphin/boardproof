@@ -7,13 +7,15 @@ net-tie bridge (a real short).
 
 from __future__ import annotations
 
-import pytest
 import copy
 from pathlib import Path
 
+import pytest
+from mcp.server.mcpserver import MCPServer
 
 from boardproof import drc_labels, raw_geometry, write_layer
 from boardproof import verify_board as vb
+from boardproof.toolsets import verification
 
 GOLDEN_PCB = Path(__file__).parent / "fixtures" / "golden_attiny1616_board" / "golden_attiny1616_board.kicad_pcb"
 
@@ -63,8 +65,44 @@ def test_uuid_not_in_board_is_unknown() -> None:
     assert _names(out[0]) == ["unknown"]
 
 
+# --- (c) verify_board: verdict and counts identical with and without labels ----------------
+
+
 def _report(violations: list) -> dict:
     return {"violations": violations, "unconnected_items": [], "schematic_parity": [], "ignored_checks": []}
+
+
+@pytest.mark.parametrize("labeller", ["identity", "raising"])
+def test_verify_board_verdict_and_counts_do_not_depend_on_labels(monkeypatch, labeller) -> None:
+    violations = [_finding("u1"), _finding("u2", description="other"),
+                  dict(_finding("u3"), type="silk_overlap", severity="warning")]
+
+    def drc(board, *, refill_zones, schematic_parity):
+        return _report(copy.deepcopy(violations))
+
+    labelled = vb.verify_board(GOLDEN_PCB, parity="not_applicable", parity_reason="test", drc=drc)
+    if labeller == "identity":
+        monkeypatch.setattr(drc_labels, "label_findings", lambda path, findings: (list(findings), None))
+    else:
+        monkeypatch.setattr(drc_labels, "_index", lambda path: (_ for _ in ()).throw(OSError("x")))
+    plain = vb.verify_board(GOLDEN_PCB, parity="not_applicable", parity_reason="test", drc=drc)
+    for key in ("verdict", "runs", "unstable", "incomplete_reasons", "unconnected"):
+        assert labelled[key] == plain[key]
+    assert len(labelled["violations"]) == len(plain["violations"]) == 2
+    assert len(labelled["warnings"]) == len(plain["warnings"]) == 1
+    strip = [{k: v for k, v in f.items() if k != "labels"} for f in labelled["violations"]]
+    assert strip == [{k: v for k, v in f.items() if k != "labels"} for f in plain["violations"]]
+    assert all("labels" in f for f in labelled["violations"] + labelled["warnings"])
+
+
+# --- (b) openair-max, real kicad-cli --------------------------------------------------------
+
+
+@pytest.fixture
+def mcp() -> MCPServer:
+    server = MCPServer("test")
+    verification.build(server)
+    return server
 
 
 # --- (a) tiny_tapeout NT1 -------------------------------------------------------------------
@@ -97,6 +135,29 @@ def test_touched_pad_outside_every_group_is_not_tied(kicad_demo, monkeypatch) ->
                                       lambda root, nt1: nt1.find("net_tie_pad_groups").set_value(0, "1"))
     out, _ = drc_labels.label_findings(board, [_finding(NT1_BRIDGE, _segment(index, "MUX_SEL"))])
     assert out[0]["labels"] == [{"label": "net_tie_bridge", "net_tie": "foreign_net", "footprint": "NT1", "net": "MUX_SEL"}]
+
+
+def test_grouped_pad_without_net_ties_no_netless_item(kicad_demo, monkeypatch) -> None:
+    """Review BLOCKS 2: a grouped pad with no net under the bridge never makes a netless item tied."""
+    def drop_pad1_net(root, nt1):
+        pad1 = next(c for c in nt1.children if not c.is_atom and c.name == "pad" and str(c.children[0].value) == "1")
+        assert pad1.remove_child("net")
+
+    board, index = _tiny_tapeout_tree(kicad_demo, monkeypatch, drop_pad1_net)
+    other = next(u for u, e in index.items() if e.get("kind") == "pad" and e["net"] == "" and e["footprint"] != "NT1")
+    out, _ = drc_labels.label_findings(board, [_finding(NT1_BRIDGE, other)])
+    bridge = [lab for lab in out[0]["labels"] if lab["label"] == "net_tie_bridge"]
+    assert bridge == [{"label": "net_tie_bridge", "net_tie": "foreign_net", "footprint": "NT1", "net": ""}]
+
+
+def test_duplicate_uuid_is_unknown(kicad_demo, monkeypatch) -> None:
+    def duplicate(root, nt1):
+        seg = next(c for c in root.children if not c.is_atom and c.name == "segment")
+        next(c for c in seg.children if not c.is_atom and c.name == "uuid").set_value(0, NT1_BRIDGE)
+
+    board, _ = _tiny_tapeout_tree(kicad_demo, monkeypatch, duplicate)
+    out, _ = drc_labels.label_findings(board, [_finding(NT1_BRIDGE)])
+    assert out[0]["labels"] == [{"label": "unknown", "uuid": NT1_BRIDGE, "reason": "duplicate uuid in the raw board"}]
 
 
 @pytest.mark.parametrize(("violations", "calls"), [([_finding("u1"), dict(_finding("u2"), severity="warning")], 1),

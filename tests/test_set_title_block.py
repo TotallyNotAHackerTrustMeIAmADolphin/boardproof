@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import kicad_cli, sheet_authoring, title_block, write_layer
+from boardproof import kicad_cli, sheet_authoring, sheet_editing, title_block, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests._fixture_copy import copy_fixture
@@ -88,8 +88,29 @@ def _snapshot(proj: Path) -> dict:
     return {str(p.relative_to(proj)): p.read_bytes() for p in proj.rglob("*") if p.is_file()}
 
 
+def _text(sch: Path) -> str:
+    return sch.read_bytes().decode("utf-8")
+
+
 def _fields(sch: Path) -> dict:
     return title_block.read_fields(write_layer.load(sch), sch.name)
+
+
+def _nets(proj: Path) -> dict:
+    tree = sheet_authoring._require_tree(sheet_authoring.find_root(proj / "demo.kicad_sch", None))
+    return sheet_editing.read_nets(tree, proj / "demo.kicad_sch", None)
+
+
+# --------------------------------------------------------------------------- measured encoding (issue 97)
+
+
+def test_comment_numbers_outside_1_to_9_are_not_loadable_and_are_refused_before_anything_is_written(proj):
+    sch = _sheet_files(proj)["root"]
+    before = _snapshot(proj)
+    for number in ("0", "10", "11"):
+        result = _set(sch, [{"comments": {number: "x"}}])
+        assert result["ok"] is False and result["code"] == "invalid_spec", result
+    assert _snapshot(proj) == before
 
 
 # --------------------------------------------------------------------------- the happy path
@@ -131,7 +152,12 @@ def test_asking_for_what_is_already_there_writes_nothing(proj):
 
 
 @pytest.mark.parametrize("value, code", [
-    ("a\ud800b", "invalid_spec"),
+    ("a\rb", "invalid_spec"),                # a lone CR prints as a stray character
+    ("a\x01b", "invalid_spec"),              # a control character KiCad would write raw
+    ("a\ud800b", "invalid_spec"),            # a lone surrogate cannot be written
+    (123, "invalid_spec"),
+    (["x"], "invalid_spec"),
+    ("x" * 4001, "invalid_spec"),
 ])
 def test_text_that_cannot_be_written_refuses_the_call_and_writes_nothing(proj, value, code):
     sch = _sheet_files(proj)["root"]
@@ -146,7 +172,20 @@ def test_text_that_cannot_be_written_refuses_the_call_and_writes_nothing(proj, v
 
 
 @pytest.mark.parametrize("items, code", [
+    ([], "invalid_spec"),
+    ("title", "invalid_spec"),
+    ([{}], "invalid_spec"),
+    ([{"sheet": "sensors.kicad_sch"}], "invalid_spec"),
+    ([{"colour": "red", "title": "x"}], "invalid_spec"),
+    ([{"title": "x"}, "y"], "invalid_spec"),
+    ([{"comments": ["x"]}], "invalid_spec"),
     ([{"comments": {"one": "x"}}], "invalid_spec"),
+    ([{"comments": {"01": "x"}}], "invalid_spec"),
+    ([{"comments": {"1": "x", 1: "y"}}], "invalid_spec"),
+    ([{"sheet": "", "title": "x"}], "invalid_spec"),
+    ([{"sheet": 5, "title": "x"}], "invalid_spec"),
+    ([{"sheet": "nosuch.kicad_sch", "title": "x"}], "sheet_not_in_project"),
+    ([{"sheet": "../outside.kicad_sch", "title": "x"}], "sheet_not_in_project"),
     ([{"title": "x"}, {"sheet": "demo.kicad_sch", "rev": "y"}], "invalid_spec"),   # the same sheet twice
 ])
 def test_a_bad_request_refuses_and_writes_nothing(proj, items, code):
@@ -317,15 +356,15 @@ def test_the_erc_check_fires_when_the_violation_counts_differ(proj, monkeypatch)
     assert _snapshot(proj) == before
 
 
+# --------------------------------------------------------------------------- the tool text an LLM reads
+
+
 def test_the_tool_text_states_the_facts_the_tests_pin():
     description = _description()
     for needle in ("title, date,", "comments 1 to 9", "\\n", "backslash and n", "CRLF", "lone CR", "4000", "1.27 mm", "dry_run",
                    "write_not_verified", "title_block_unusual", "line_break_normalised", "title_block_edge_whitespace",
                    "null", "ERC", "netlist", "file_open_in_kicad", "root_sch", "restored"):
         assert needle in description, needle
-
-
-# --------------------------------------------------------------------------- the tool text an LLM reads
 
 
 def test_every_refusal_code_the_tool_text_names_exists_in_the_code():

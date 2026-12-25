@@ -99,6 +99,12 @@ def test_a_vertical_track_gives_axis_x_and_other_nets_or_far_tracks_do_not_count
     assert f["kind"] == "track" and f["axis"] == "x" and abs(f["offset_mm"] - 0.1) < 1e-9
 
 
+def test_a_diagonal_track_is_no_axis(tmp_path: Path) -> None:
+    assert find(board(tmp_path, seg(140, 70, 150, 80.05), via(150, 80)))["status"] == "none_found"
+    # a shallow diagonal whose far end is 0.05 mm off the via's row is still no axis
+    assert find(board(tmp_path / "s", seg(145, 80.05, 150, 80), via(150, 80)))["status"] == "none_found"
+
+
 def test_test_point_pads_use_the_footprint_transform(tmp_path: Path) -> None:
     # TP2's pad sits at local (1, 0) rotated by 90 degrees: page (150 + 0, 85 - 1) = (150, 84); TP1 at (150.04, 86)
     lib = "Connector_Pin:Pin_D1.0mm"  # known as a test point by its reference alone
@@ -118,6 +124,13 @@ def test_a_test_point_is_not_a_neighbour_of_a_via_and_other_footprints_are_ignor
 def test_a_test_point_is_known_by_its_library_name_too(tmp_path: Path) -> None:
     pcb = board(tmp_path, tp("X1", 150.04, 86), tp("X2", 150, 84))
     assert find(pcb)["status"] == "findings"
+
+
+def test_lines_do_not_depend_on_file_order(tmp_path: Path) -> None:
+    a = [x["line"] for x in find(board(tmp_path / "a", via(150, 80), via(150.05, 81.5), via(152, 80.1)))["findings"]]
+    b = [x["line"] for x in find(board(tmp_path / "b", via(152, 80.1), via(150.05, 81.5), via(150, 80)))["findings"]]
+    assert a == b and a == sorted(a) and len(a) == 2
+    assert all("uuid" not in line and "0000-4000" not in line for line in a)
 
 
 def test_a_track_end_in_the_corner_of_a_rect_pad_reaches_it(tmp_path: Path) -> None:
@@ -171,8 +184,8 @@ def test_no_via_and_no_test_point_is_nothing_checked(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("kw", [
-    {"tol_mm": float("nan")},
-    {"floor_mm": -0.001},
+    {"tol_mm": 0}, {"tol_mm": -1}, {"tol_mm": 1.01}, {"tol_mm": float("nan")}, {"tol_mm": True},
+    {"floor_mm": -0.001}, {"floor_mm": 0.15}, {"neighbour_max_mm": 0}, {"neighbour_max_mm": 50.1},
 ])
 def test_bad_parameters_are_refused(tmp_path: Path, kw: dict) -> None:
     assert find(board(tmp_path, via(150, 80)), **kw)["status"] == "error"
@@ -187,6 +200,30 @@ def test_the_board_is_not_changed(tmp_path: Path) -> None:
     before = (pcb.read_bytes(), os.stat(pcb).st_mtime_ns)
     find(pcb)
     assert (pcb.read_bytes(), os.stat(pcb).st_mtime_ns) == before
+
+
+def test_pic_programmer_matches_raw_via_tokens(kicad_demos_dir: Path) -> None:
+    pcb = kicad_demos_dir / "pic_programmer" / "pic_programmer.kicad_pcb"
+    report = find(pcb)
+    root = write_layer.load(pcb)
+    raw = [(float(n.find("at").values[0]), float(n.find("at").values[1]))
+           for n in root.children if not n.is_atom and n.name == "via"]
+    assert report["summary"]["vias_checked"] == len(raw)
+    for f in report["findings"]:
+        if f["kind"] == "neighbour" and f["item"].startswith("via"):
+            assert f["item_at"] in [list(p) for p in raw] and f["other_at"] in [list(p) for p in raw]
+            i = 0 if f["axis"] == "x" else 1
+            assert abs(abs(f["item_at"][i] - f["other_at"][i]) - f["offset_mm"]) < 1e-9
+
+
+def _seg_on(x1, y1, x2, y2, layer) -> str:
+    return f'(segment (start {x1} {y1}) (end {x2} {y2}) (width 0.25) (layer "{layer}") (net 1) {_uuid()})'
+
+
+def test_a_test_point_pad_reaches_only_tracks_on_its_own_layers(tmp_path: Path) -> None:
+    # issue 315: the pad is on F.Cu only, so a B.Cu track ending over it is not its axis
+    assert find(board(tmp_path / "f", tp("TP1", 150, 86), _seg_on(150.1, 86, 150.1, 95, "F.Cu")))["summary"]["track"] == 1
+    assert find(board(tmp_path / "b", tp("TP1", 150, 86), _seg_on(150.1, 86, 150.1, 95, "B.Cu")))["status"] == "none_found"
 
 
 def test_a_track_end_off_a_round_pad_but_inside_its_bounding_circle_does_not_reach_it(tmp_path: Path) -> None:

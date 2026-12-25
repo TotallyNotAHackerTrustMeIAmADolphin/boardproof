@@ -79,8 +79,110 @@ def sheet(tmp_path, tools) -> Path:
     return sch
 
 
+def _nodes(sch: Path, tag: str):
+    return [c for c in write_layer.load(sch).children if not c.is_atom and c.name == tag]
+
+
+def _uuid_of(sch: Path, tag: str, text: str, nth: int = 0) -> str:
+    return [sheet_editing._uuid(n) for n in _nodes(sch, tag) if n.get_string(0) == text][nth]
+
+
 def _bytes(sch: Path) -> dict:
     return {p.name: p.read_bytes() for p in sch.parent.iterdir() if p.is_file()}
+
+
+def _nets(sch: Path) -> dict:
+    tree = sheet_authoring._require_tree(sheet_authoring.find_root(sch, None))
+    return sheet_editing.read_nets(tree, sch, None)
+
+
+def _serial(node) -> str:
+    return write_layer.serialise(node, compact=True)
+
+
+def _others(sch: Path, skip_uuid: str) -> list[str]:
+    return [_serial(c) for c in write_layer.load(sch).children if c.is_atom or sheet_editing._uuid(c) != skip_uuid]
+
+
+# --------------------------------------------------------------------------- free text
+
+
+def test_a_free_text_change_keeps_everything_but_the_text(sheet, tools):
+    uid = "11111111-2222-3333-4444-555555555555"
+    before = _nodes(sheet, "text")[0]
+    others = _others(sheet, uid)
+    result = tools["set_text"](str(sheet), [{"kind": "text", "old_text": "NOTE", "text": "Hello\nWorld"}])
+    assert result["ok"] is True and result["written"] is True, result
+    assert result["changed"] == [{"uuid": uid, "kind": "text", "from": "NOTE", "to": "Hello\nWorld", "at": [100.33, 90.17]}]
+    assert "connectivity" not in result  # a pure free-text change never reads a netlist
+    after = _nodes(sheet, "text")[0]
+    assert after.get_string(0) == "Hello\nWorld"
+    assert [_serial(c) for c in after.children[1:]] == [_serial(c) for c in before.children[1:]]
+    assert _others(sheet, uid) == others
+
+
+def test_a_free_text_change_is_picked_by_uuid(sheet, tools):
+    uid = "11111111-2222-3333-4444-555555555555"
+    assert tools["set_text"](str(sheet), [{"uuid": uid, "text": "By uuid"}])["written"] is True
+    assert _nodes(sheet, "text")[0].get_string(0) == "By uuid"
+
+
+def test_dry_run_writes_nothing(sheet, tools):
+    before = _bytes(sheet)
+    result = tools["set_text"](str(sheet), [{"kind": "text", "old_text": "NOTE", "text": "X"}], dry_run=True)
+    assert result["ok"] is True and result["written"] is False and result["would_change"][0]["to"] == "X", result
+    assert _bytes(sheet) == before
+
+
+def test_an_unchanged_text_writes_nothing(sheet, tools):
+    before = _bytes(sheet)
+    result = tools["set_text"](str(sheet), [{"kind": "text", "old_text": "NOTE", "text": "NOTE"}])
+    assert result["ok"] is True and result["written"] is False and result["unchanged"] == 1, result
+    assert _bytes(sheet) == before
+
+
+# --------------------------------------------------------------------------- labels
+
+
+def test_renaming_a_net_label_is_refused_as_a_connectivity_change(sheet, tools):
+    before = _bytes(sheet)
+    result = tools["set_text"](str(sheet), [{"kind": "label", "old_text": "NETA", "text": "NETB"}])
+    assert result["ok"] is False and result["code"] == "connectivity_changed", result
+    assert result["connectivity"]["changed"] is True
+    assert {"label_renamed"} <= {c["type"] for c in result["connectivity"]["changes"]["items"]}
+    assert {"renamed"} <= {c["type"] for c in result["connectivity"]["changes"]["items"]}  # the netlist itself shows it
+    assert _bytes(sheet) == before
+
+
+def test_renaming_a_net_label_with_the_flag_keeps_uuid_position_and_effects(sheet, tools):
+    uid = _uuid_of(sheet, "label", "NETA")
+    before = _nodes(sheet, "label")[0]
+    others = _others(sheet, uid)
+    result = tools["set_text"](str(sheet), [{"uuid": uid, "text": "NETB"}], allow_connectivity_change=True)
+    assert result["ok"] is True and result["written"] is True, result
+    assert result["connectivity"]["changed"] is True
+    after = next(n for n in _nodes(sheet, "label") if sheet_editing._uuid(n) == uid)
+    assert after.get_string(0) == "NETB"
+    assert [_serial(c) for c in after.children[1:]] == [_serial(c) for c in before.children[1:]]
+    assert _others(sheet, uid) == others
+    nets = _nets(sheet)
+    assert "/NETB" in nets and "/NETA" not in nets
+
+
+def test_a_global_label_is_renamed_and_its_shape_kept(sheet, tools):
+    uid = _uuid_of(sheet, "global_label", "GLOB")
+    before = _nodes(sheet, "global_label")[0]
+    result = tools["set_text"](str(sheet), [{"kind": "global", "old_text": "GLOB", "text": "GLOB2"}], allow_connectivity_change=True)
+    assert result["ok"] is True and result["written"] is True, result
+    after = _nodes(sheet, "global_label")[0]
+    assert sheet_editing._uuid(after) == uid and after.get_string(0) == "GLOB2"
+    assert [_serial(c) for c in after.children[1:]] == [_serial(c) for c in before.children[1:]]
+
+
+def test_a_point_tells_apart_two_labels_of_one_text(sheet, tools):
+    result = tools["set_text"](str(sheet), [{"kind": "label", "old_text": "GNDX", "point": [76.2, 59.69], "text": "GNDY"}],
+                               allow_connectivity_change=True, dry_run=True)
+    assert result["ok"] is True and result["would_change"][0]["at"] == [76.2, 59.69], result
 
 
 # --------------------------------------------------------------------------- refusals
@@ -115,6 +217,75 @@ def test_a_refusal_names_its_code_and_writes_nothing(sheet, tools):
             with table.case(items):
                 result = tools["set_text"](str(sheet), items, allow_connectivity_change=True)
                 assert result["ok"] is False and result["code"] == code, (items, result)
+
+
+def test_a_tab_in_a_label_is_refused_by_kind_and_free_text_may_hold_one(sheet, tools):
+    assert tools["set_text"](str(sheet), [{"kind": "label", "old_text": "NETA", "text": "A\tB"}],
+                             allow_connectivity_change=True)["code"] == "invalid_spec"
+    assert tools["set_text"](str(sheet), [{"kind": "text", "old_text": "NOTE", "text": "A\tB"}])["written"] is True
+
+
+def test_leading_or_trailing_whitespace_in_a_label_is_a_listed_warning(sheet, tools):
+    uid = _uuid_of(sheet, "label", "NETA")
+    result = tools["set_text"](str(sheet), [{"uuid": uid, "text": " NETB "}], allow_connectivity_change=True, dry_run=True)
+    assert result["ok"] is True, result
+    warning = next(w for w in result["warnings"] if w["code"] == "label_whitespace")
+    assert (warning["uuid"], warning["text"]) == (uid, " NETB "), result
+    assert "different net" in warning["note"], warning
+    clean = tools["set_text"](str(sheet), [{"uuid": uid, "text": "NETB"}], allow_connectivity_change=True, dry_run=True)
+    assert "warnings" not in clean, clean
+    free = tools["set_text"](str(sheet), [{"kind": "text", "old_text": "NOTE", "text": " padded "}], dry_run=True)
+    assert "warnings" not in free, free
+
+
+def test_uuid_with_a_kind_or_old_text_that_does_not_match_is_not_found(sheet, tools):
+    label, note = _uuid_of(sheet, "label", "NETA"), "11111111-2222-3333-4444-555555555555"
+    before = _bytes(sheet)
+    for item in ({"uuid": label, "kind": "text", "text": "X"}, {"uuid": note, "kind": "label", "text": "X"},
+                 {"uuid": label, "old_text": "WRONG", "text": "X"}, {"uuid": note, "old_text": "WRONG", "text": "X"}):
+        result = tools["set_text"](str(sheet), [item], allow_connectivity_change=True)
+        assert result["ok"] is False and result["code"] == "not_found", (item, result)
+    assert _bytes(sheet) == before
+    assert tools["set_text"](str(sheet), [{"uuid": label, "kind": "label", "old_text": "NETA", "text": "NETB"}],
+                             allow_connectivity_change=True, dry_run=True)["ok"] is True
+
+
+def test_a_batch_with_one_bad_item_writes_none_of_it(sheet, tools):
+    before = _bytes(sheet)
+    result = tools["set_text"](str(sheet), [{"kind": "text", "old_text": "NOTE", "text": "Fine"},
+                                            {"kind": "label", "old_text": "NOPE", "text": "X"}])
+    assert result["code"] == "not_found" and result["not_found"], result
+    assert _bytes(sheet) == before
+
+
+def test_ambiguity_lists_the_candidates_with_uuid_and_position(sheet, tools):
+    result = tools["set_text"](str(sheet), [{"kind": "label", "old_text": "GNDX", "text": "X"}])
+    assert sorted(c["at"] for c in result["candidates"]) == [[50.8, 59.69], [76.2, 59.69]], result
+
+
+def test_a_missing_sheet_is_refused(tmp_path, tools):
+    result = tools["set_text"](str(tmp_path / "none.kicad_sch"), [{"uuid": "x", "text": "y"}])
+    assert result["ok"] is False and result["code"] == "file_not_found", result
+
+
+# --------------------------------------------------------------------------- hierarchical labels
+
+
+@pytest.fixture
+def hier(tmp_path, tools):
+    """A root with a Sensors sheet symbol holding the pin SER, and the child's hierarchical label SER."""
+    made = project_toolset._project_create(str(tmp_path / "h"), "demo")
+    root = Path(made["schematic_path"])
+    assert tools["create_sheets"](str(root), [{"file": "sensors.kicad_sch"}])["status"] == "ok"
+    spec = {"file": "sensors.kicad_sch", "name": "Sensors", "x": 101.6, "y": 50.8, "height": 25.4,
+            "pins": [{"name": "SER", "direction": "input"}]}
+    assert tools["add_sheet_symbols"](str(root), [spec])["status"] == "ok"
+    return root, root.parent / "sensors.kicad_sch"
+
+
+def _rename(tools, root, child, uid_or_old, new, kind="hier"):
+    item = {"uuid": uid_or_old, "text": new} if "-" in uid_or_old else {"kind": kind, "old_text": uid_or_old, "text": new}
+    return tools["set_text"](str(child), [item], allow_connectivity_change=True, root_sch=str(root))
 
 
 # --------------------------------------------------------------------------- self-checks
@@ -171,6 +342,14 @@ def test_the_connectivity_guard_fires_even_when_the_netlist_sees_no_rename(sheet
     assert _bytes(sheet) == before
 
 
+def test_an_unchanged_padded_label_still_warns(sheet, tools):
+    # the call changes nothing, but a caller restating " NETB " should learn it is not the net "NETB"
+    uid = _uuid_of(sheet, "label", "NETA")
+    assert tools["set_text"](str(sheet), [{"uuid": uid, "text": " NETB "}], allow_connectivity_change=True)["written"] is True
+    again = tools["set_text"](str(sheet), [{"uuid": uid, "text": " NETB "}], allow_connectivity_change=True, dry_run=True)
+    assert [w["code"] for w in again["warnings"]] == ["label_whitespace"], again
+
+
 @pytest.mark.parametrize(("text", "code"), [
     ("\u200b", "empty_text"), ("\ufeff ", "empty_text"), ("\u3164", "empty_text"), ("\u2800\u115f\u1160\uffa0", "empty_text"),
     ("a" * (sheet_editing.MAX_TEXT_LEN + 1), "invalid_spec"),
@@ -184,3 +363,18 @@ def test_the_check_refuses_invisible_or_overlong_text(text, code):
 def test_the_check_keeps_text_at_the_cap_and_visible_text_beside_a_format_character():
     sheet_editing._check_text_items([{"kind": "text", "old_text": "NOTE", "text": "a" * sheet_editing.MAX_TEXT_LEN},
                                      {"kind": "text", "old_text": "X", "text": "\u200bA"}])
+
+
+def test_an_invisible_free_text_is_refused_and_writes_nothing(sheet, tools):
+    before = _bytes(sheet)
+    result = tools["set_text"](str(sheet), [{"kind": "text", "old_text": "NOTE", "text": "\u200b\u3164"}])
+    assert result["ok"] is False and result["code"] == "empty_text", result
+    assert _bytes(sheet) == before
+
+
+def test_an_overlong_label_is_refused_and_writes_nothing(sheet, tools):
+    before = _bytes(sheet)
+    result = tools["set_text"](str(sheet), [{"kind": "label", "old_text": "NETA", "text": "A" * (sheet_editing.MAX_TEXT_LEN + 1)}],
+                               allow_connectivity_change=True)
+    assert result["ok"] is False and result["code"] == "invalid_spec", result
+    assert _bytes(sheet) == before

@@ -10,12 +10,12 @@ import shutil
 from pathlib import Path
 
 import pytest
-
-from boardproof import kicad_cli, sheet_authoring
-from boardproof.toolsets import project as project_toolset
-from tests.rename_fixture import tools as make_tools
 from mcp.server.mcpserver import MCPServer
+
+from boardproof import kicad_cli, sheet_authoring, sheet_tree, write_layer
+from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
+from tests.rename_fixture import tools as make_tools
 
 
 @pytest.fixture(autouse=True)
@@ -46,6 +46,10 @@ def root(tmp_path) -> Path:
     _resistor(root.parent / "shared.kicad_sch", "R1", "1k")
     assert sheet_authoring.add_sheet_symbols(str(root), [_spec("hw/mid.kicad_sch", "Mid", "M")])["status"] == "ok"
     return root
+
+
+def _sheet_files(sheet: Path) -> list[str]:
+    return [sheet_tree.sheet_file_property(s)[0] for s in write_layer.load(sheet).find_children("sheet")]
 
 
 def _files(folder: Path) -> dict[str, bytes]:

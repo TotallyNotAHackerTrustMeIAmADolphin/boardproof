@@ -9,13 +9,12 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from kicad_tools.sexp import SExp
 
 from boardproof import footprint_library_diff as fld
 from boardproof import footprint_library_update as flu
 from boardproof import write_layer
-from tests.test_footprint_library_diff import attr, board_fp, line, net, pad, point, setup, user_text, via_pad
-from kicad_tools.sexp import SExp
-from tests.test_footprint_library_diff import _s
+from tests.test_footprint_library_diff import _n, _s, attr, board_fp, line, net, pad, point, setup, user_text, via_pad
 
 def NO_DRC(pcb, **kw) -> dict:  # noqa: N802 - a constant-like stub
     return {"violations": [], "unconnected_items": []}
@@ -48,6 +47,58 @@ def at_of(node) -> list:
     return list(node.find("at").values)
 
 
+def test_propose_lists_the_added_pads_and_writes_nothing(tmp_path: Path) -> None:
+    board, libdir = project(tmp_path)
+    before = tree(board.parent)
+    found = propose(board, libdir, tmp_path)
+    assert found["status"] == "proposed" and found["refused"] == []
+    assert found["updates"][0]["classes"] == ["pads"] and len(found["updates"][0]["changes"]["pads"]["added"]) == 2
+    assert tree(board.parent) == before and not (tmp_path / "out").exists()
+
+
+def test_confirm_adds_the_thermal_via_pads_with_the_net_of_their_number(tmp_path: Path) -> None:
+    board, libdir = project(tmp_path)
+    before = tree(board.parent)
+    old = footprint(board)
+    found = propose(board, libdir, tmp_path)
+    result = confirm(board, found)
+    assert result["status"] == "updated", result
+    assert tree(board.parent) == before  # the source project is untouched
+    new = footprint(Path(result["output_pcb"]))
+    pads = new.find_all("pad")
+    assert len(pads) == 3
+    nets = {write_layer.serialise(p.find("net"), compact=True) for p in pads}
+    assert len(nets) == 1  # every pad numbered 1 has GND
+    assert fld.compare_footprint(write_layer.load(libdir / "Test.pretty" / "FP.kicad_mod"), new) == {}
+    assert at_of(new) == at_of(old) and new.find("uuid").values == old.find("uuid").values
+    assert len({p.find("uuid").values[0] for p in pads[1:]}) == 2
+    # the original pad is the very same node: net, pinfunction and uuid kept
+    assert write_layer.serialise(pads[0], compact=True) == write_layer.serialise(old.find_all("pad")[0], compact=True)
+
+
+def test_a_rotated_footprint_gets_board_absolute_pad_angles(tmp_path: Path) -> None:
+    board, libdir = project(tmp_path, angle=90.0)
+    result = confirm(board, propose(board, libdir, tmp_path))
+    assert result["status"] == "updated", result
+    new = footprint(Path(result["output_pcb"]))
+    angles = sorted(at_of(p)[2] if len(at_of(p)) > 2 else 0 for p in new.find_all("pad"))
+    assert angles == [90.0, 90.0, 180.0]  # library 0 and 0 and 90, plus the footprint's 90 (raw (at), not a property)
+    assert [at_of(p)[:2] for p in new.find_all("pad") if len(p.find_all("drill")) or p.find("drill") is not None] == [[-1.0, 0.0], [1.0, 0.0]]
+
+
+def test_a_changed_pad_keeps_its_net_and_uuid(tmp_path: Path) -> None:
+    library = [pad("1", size=(2, 2))]
+    placed = board_fp(net(pad("1", size=(1, 1))))
+    board, libdir = setup(tmp_path / "p", library, [placed])
+    old = footprint(board).find("pad")
+    result = confirm(board, propose(board, libdir, tmp_path))
+    assert result["status"] == "updated", result
+    new = footprint(Path(result["output_pcb"])).find("pad")
+    assert new.find("size").values == [2, 2]
+    for token in ("net", "pinfunction"):
+        assert write_layer.serialise(new.find(token), compact=True) == write_layer.serialise(old.find(token), compact=True)
+
+
 def test_extra_pads_are_removed_unless_they_carry_a_net(tmp_path: Path) -> None:
     board, libdir = setup(tmp_path / "a" / "p", [pad("1")], [board_fp(net(pad("1")), pad("9", at=(3, 0)))])
     result = confirm(board, propose(board, libdir, tmp_path / "a"))
@@ -55,6 +106,25 @@ def test_extra_pads_are_removed_unless_they_carry_a_net(tmp_path: Path) -> None:
     board, libdir = setup(tmp_path / "b" / "p", [pad("1")], [board_fp(net(pad("1")), net(pad("9", at=(3, 0)), 2, "VCC"))])
     found = propose(board, libdir, tmp_path / "b")
     assert found["status"] == "nothing_to_do" and "drop that connection" in found["refused"][0]["reason"]
+
+
+def test_a_new_copper_pad_with_no_number_match_is_refused_but_graphics_still_apply(tmp_path: Path) -> None:
+    library = [pad("1"), pad("2", at=(2, 0)), line((0, 2), (1, 2))]
+    board, libdir = setup(tmp_path / "p", library, [board_fp(net(pad("1")))])
+    found = propose(board, libdir, tmp_path)
+    assert [(r["class"], "no board pad" in r["reason"]) for r in found["refused"]] == [("pads", True)]
+    assert found["updates"][0]["classes"] == ["graphics"]
+    result = confirm(board, found)
+    assert result["status"] == "updated"
+    new = footprint(Path(result["output_pcb"]))
+    assert [p.get_string(0) for p in new.find_all("pad")] == ["1"] and len(new.find_all("fp_line")) == 1
+
+
+def test_an_unnumbered_pad_and_a_non_plated_hole_need_no_net(tmp_path: Path) -> None:
+    hole = pad("", "np_thru_hole", "circle", (5, 0), (1, 1), None, ("*.Cu",), (SExp.list("drill", _n(1)),))
+    board, libdir = setup(tmp_path / "p", [pad("1"), hole, pad("", at=(7, 0))], [board_fp(net(pad("1")))])
+    result = confirm(board, propose(board, libdir, tmp_path))
+    assert result["status"] == "updated" and len(footprint(Path(result["output_pcb"])).find_all("pad")) == 3
 
 
 def test_graphics_are_added_and_removed_and_a_point_follows_the_rotation(tmp_path: Path) -> None:
@@ -80,11 +150,35 @@ def test_attributes_follow_the_library_and_keep_the_boards_instance_flags(tmp_pa
     assert [str(v) for v in footprint(Path(result["output_pcb"])).find("attr").values] == ["smd", "dnp"]
 
 
+def test_only_the_chosen_class_changes(tmp_path: Path) -> None:
+    library = [pad("1", size=(2, 2)), line((0, 0), (1, 0))]
+    board, libdir = setup(tmp_path / "p", library, [board_fp(net(pad("1", size=(1, 1))))])
+    result = confirm(board, propose(board, libdir, tmp_path, apply=["graphics"]))
+    new = footprint(Path(result["output_pcb"]))
+    assert new.find("pad").find("size").values == [1, 1] and len(new.find_all("fp_line")) == 1
+
+
+def test_other_footprints_settings_and_fields_stay(tmp_path: Path) -> None:
+    descr = SExp.list("descr", _s("library text"))
+    board, libdir = setup(tmp_path / "p", [pad("1", size=(2, 2)), descr], [board_fp(net(pad("1", size=(1, 1))), at=(3.3, 4.4), value="100k")])
+    result = confirm(board, propose(board, libdir, tmp_path))
+    new = footprint(Path(result["output_pcb"]))
+    assert at_of(new) == [3.3, 4.4, 0] or at_of(new) == [3.3, 4.4]
+    assert [p.get_string(1) for p in new.find_all("property")] == ["R1", "100k"] and new.find("descr") is None
+
+
 def test_unresolved_and_back_side_footprints_are_refused_never_applied(tmp_path: Path) -> None:
     board, libdir = setup(tmp_path / "p", [pad("1", size=(2, 2))], [board_fp(net(pad("1")), layer="B.Cu")])
     found = propose(board, libdir, tmp_path)
     assert found["status"] == "nothing_to_do" and found["refused"][0]["class"] == "all" and "incomplete" in found["refused"][0]["reason"]
     assert flu.propose_library_footprint_update(board, "R1", footprint_dirs=[tmp_path / "nowhere"])["refused"][0]["reason"].startswith("unresolved")
+
+
+def test_old_tstamp_items_are_refused(tmp_path: Path) -> None:
+    stamped = pad("1")
+    stamped.append(SExp.list("tstamp", _s("x")))
+    board, libdir = setup(tmp_path / "p", [pad("1", size=(2, 2))], [board_fp(stamped)])
+    assert "tstamp" in propose(board, libdir, tmp_path)["refused"][0]["reason"]
 
 
 def test_bad_arguments_and_nothing_to_do(tmp_path: Path) -> None:
@@ -94,12 +188,60 @@ def test_bad_arguments_and_nothing_to_do(tmp_path: Path) -> None:
     assert flu.propose_library_footprint_update(tmp_path / "missing.kicad_pcb")["status"] == "incomplete"
 
 
+def test_a_stale_token_after_the_library_changes_is_refused(tmp_path: Path) -> None:
+    board, libdir = project(tmp_path)
+    found = propose(board, libdir, tmp_path)
+    write_layer.save(SExp.list("footprint", _s("FP"), SExp.list("version", _n(20241229)), SExp.list("layer", _s("F.Cu")), pad("1", at=(0, 0), size=(4, 4))), libdir / "Test.pretty" / "FP.kicad_mod")
+    result = confirm(board, found)
+    assert result["status"] == "error" and not (tmp_path / "out").exists()
+
+
+def test_a_reference_held_by_two_footprints_is_refused_and_nothing_is_written(tmp_path: Path) -> None:
+    board, libdir = setup(tmp_path / "p", [pad("1", size=(2, 2))], [board_fp(net(pad("1"))), board_fp(net(pad("1")), at=(30.0, 20.0))])
+    before = tree(board.parent)
+    found = propose(board, libdir, tmp_path)
+    assert found["status"] == "nothing_to_do" and "not unique" in found["refused"][0]["reason"]
+    assert tree(board.parent) == before and not (tmp_path / "out").exists()
+
+
+def test_a_library_outside_the_project_that_changes_after_the_proposal_is_refused(tmp_path: Path) -> None:
+    """Only the plan digest guards this: the project hash does not cover a library outside the project."""
+    import shutil
+
+    board, inside = setup(tmp_path / "p", [pad("1", size=(2, 2))], [board_fp(net(pad("1")))])
+    outside = tmp_path / "lib"
+    shutil.move(str(inside), str(outside))
+    found = propose(board, outside, tmp_path)
+    assert found["status"] == "proposed", found
+    before = tree(board.parent)
+    write_layer.save(SExp.list("footprint", _s("FP"), SExp.list("version", _n(20241229)), SExp.list("layer", _s("F.Cu")), pad("1", size=(3, 3))), outside / "Test.pretty" / "FP.kicad_mod")
+    result = confirm(board, found)
+    assert result["status"] == "error" and result.get("stale") is True, result
+    assert tree(board.parent) == before and not (tmp_path / "out").exists()
+
+
+def test_a_footprint_that_differs_only_by_the_boards_own_dnp_flag_is_nothing_to_do(tmp_path: Path) -> None:
+    board, libdir = setup(tmp_path / "p", [pad("1"), attr("smd")], [board_fp(net(pad("1")), attr("smd", "dnp"))])
+    before = tree(board.parent)
+    found = propose(board, libdir, tmp_path, apply=["attributes"])
+    assert found["status"] == "nothing_to_do" and found["updates"] == []
+    assert tree(board.parent) == before and not (tmp_path / "out").exists()
+
+
 def test_a_new_pad_whose_number_sits_on_different_board_nets_is_refused(tmp_path: Path) -> None:
     library = [pad("1"), pad("1", at=(1, 0)), pad("1", at=(2, 0))]
     placed = board_fp(net(pad("1")), net(pad("1", at=(1, 0)), 2, "VCC"))
     board, libdir = setup(tmp_path / "p", library, [placed])
     found = propose(board, libdir, tmp_path)
     assert found["status"] == "nothing_to_do" and "different nets" in found["refused"][0]["reason"] and found["refused"][0]["class"] == "pads"
+
+
+def test_pads_of_one_number_on_different_nets_do_not_trip_the_net_check_on_a_graphics_update(tmp_path: Path) -> None:
+    library = [pad("1"), pad("1", at=(1, 0)), line((0, 2), (1, 2))]
+    placed = board_fp(net(pad("1")), net(pad("1", at=(1, 0)), 2, "VCC"))
+    board, libdir = setup(tmp_path / "p", library, [placed])
+    result = confirm(board, propose(board, libdir, tmp_path, apply=["graphics"]))
+    assert result["status"] == "updated", result
 
 
 # ---- each self-check alone: a corrupted write is caught (mutation-tested one by one)
@@ -217,6 +359,16 @@ def test_two_pads_that_swap_nets_are_caught(tmp_path: Path, monkeypatch) -> None
     assert any("net" in m["item"] for m in _refused(board, libdir, tmp_path)["mismatches"]["items"])
 
 
+def test_a_netted_and_an_unnetted_pad_of_one_number_both_stay_as_they_are(tmp_path: Path) -> None:
+    library = [pad("1"), pad("1", at=(1, 0)), line((0, 2), (1, 2))]
+    placed = board_fp(_with_uuid(net(pad("1")), "aaaaaaaa-0000-0000-0000-000000000001"), _with_uuid(pad("1", at=(1, 0)), "aaaaaaaa-0000-0000-0000-000000000002"))
+    board, libdir = setup(tmp_path / "p", library, [placed])
+    result = confirm(board, propose(board, libdir, tmp_path, apply=["graphics"]))
+    assert result["status"] == "updated", result
+    pads = footprint(Path(result["output_pcb"])).find_all("pad")
+    assert pads[0].find("net") is not None and pads[1].find("net") is None
+
+
 def test_a_failure_in_the_write_leaves_the_source_alone(tmp_path: Path, monkeypatch) -> None:
     board, libdir = project(tmp_path)
     before = tree(board.parent)
@@ -238,6 +390,9 @@ def test_the_tools_say_what_stays_and_have_no_seam(name: str) -> None:
     found = {t.name: t for t in mcp._tool_manager.list_tools()}[name]  # type: ignore[attr-defined]
     assert not {"drc", "footprint_dirs", "_clock"} & set(found.parameters["properties"])
     assert "nets" in found.description and "refused" in found.description and "NUMBER" in found.description
+
+
+# --- issue 375: library items a board stores board-absolute are refused, never copied local ---
 
 
 def test_an_open_link_list_that_is_missing_or_cut_proves_nothing(tmp_path: Path) -> None:

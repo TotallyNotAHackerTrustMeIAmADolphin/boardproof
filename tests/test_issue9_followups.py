@@ -12,9 +12,9 @@ import pytest
 
 from boardproof.sourcing import jlcpcb_basic as jlc
 from boardproof.toolsets import routing
+from tests import _jlcpcb_library as jl
 from tests._hermetic_git import run_git
 from tests.test_jlcpcb_basic import _symbol, _write_symbol_lib
-from tests import _jlcpcb_library as jl
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -110,6 +110,9 @@ def test_item5_the_project_rules_name_no_vanished_scratch_path_for_the_pic_progr
     assert "THIRD_PARTY.md" in (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
 
 
+# --- item 6: the JLCPCB library switch, the index header, the PCM branch -------------------------------
+
+
 def _library_dir(root: Path) -> Path:
     (root / "symbols").mkdir(parents=True)
     _write_symbol_lib(root / "symbols" / "JLCPCB-A.kicad_sym", _symbol("R1", LCSC="C1", Class="Basic Component"))
@@ -151,9 +154,6 @@ def test_item6_a_dead_environment_variable_is_a_miss_not_a_fall_back_to_the_subm
     with pytest.raises((pytest.fail.Exception, pytest.skip.Exception)) as raised:
         jl.real_library({**env, jl.REQUIRED_FLAG: "1"}, checkout_root=tmp_path / "co")
     assert raised.type is pytest.fail.Exception
-
-
-# --- item 6: the JLCPCB library switch, the index header, the PCM branch -------------------------------
 
 
 def test_item6_the_index_copyright_line_is_the_upstream_licence_line():

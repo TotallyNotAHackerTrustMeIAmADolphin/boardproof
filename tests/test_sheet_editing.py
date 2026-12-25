@@ -10,15 +10,15 @@ pin position must put that pin on the label's net.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import kicad_cli, sheet_authoring, sheet_editing, write_layer
+from boardproof import kicad_cli, sheet_authoring, sheet_editing, sheet_tree, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
-from boardproof import sheet_tree
 
 
 @pytest.fixture(autouse=True)
@@ -91,6 +91,75 @@ def _bytes(sch: Path) -> dict:
     return {p.name: p.read_bytes() for p in sch.parent.iterdir() if p.is_file()}
 
 
+def _label_uuid(sch: Path, text: str, nth: int = 0) -> str:
+    return [sheet_editing._uuid(n) for n in _nodes(sch, "label") if n.get_string(0) == text][nth]
+
+
+# --------------------------------------------------------------------------- the fixture itself
+
+
+def test_the_fixture_has_the_nets_the_tests_assume(sheet):
+    nets = _nets(sheet)
+    assert nets["/NETA"] == frozenset({("R1", "1"), ("R2", "1")})
+    assert nets["/GNDX"] == frozenset({("R1", "2"), ("R2", "2")})
+    assert len(_nodes(sheet, "wire")) == 5 and len(_nodes(sheet, "junction")) == 1
+
+
+# --------------------------------------------------------------------------- pin positions
+
+
+# --------------------------------------------------------------------------- delete_labels
+
+
+def test_delete_labels_by_text_changes_the_net_name_and_is_refused_without_the_flag(sheet):
+    before = _bytes(sheet)
+    result = sheet_editing.delete("label", str(sheet), [{"texts": ["NETA"]}], None, remove_dangling=False,
+                                  allow_connectivity_change=False, dry_run=False)
+    assert result["ok"] is False and result["code"] == "connectivity_changed", result
+    assert any(c["type"] == "renamed" and c["net"] == "/NETA" for c in result["connectivity"]["changes"]["items"])
+    assert _bytes(sheet) == before
+
+
+def test_delete_labels_with_the_flag_writes_and_lists_the_changed_nets(sheet):
+    result = sheet_editing.delete("label", str(sheet), [{"texts": ["NETA"]}], None, remove_dangling=False,
+                                  allow_connectivity_change=True, dry_run=False)
+    assert result["ok"] is True and result["written"] is True and result["count"] == 1, result
+    assert result["connectivity"]["changed"] is True
+    assert "/NETA" not in _nets(sheet)
+    assert [n.get_string(0) for n in _nodes(sheet, "label")] == ["GNDX", "GNDX"]
+
+
+def test_delete_labels_by_pattern_and_region(sheet):
+    result = sheet_editing.delete("label", str(sheet), [{"pattern": "GND*", "region": [70, 55, 80, 65]}], None,
+                                  remove_dangling=False, allow_connectivity_change=True, dry_run=False)
+    assert result["ok"] is True and result["count"] == 1 and result["deleted"][0]["at"] == [76.2, 59.69], result
+    assert [n.get_string(0) for n in _nodes(sheet, "label")] == ["NETA", "GNDX"]
+    assert _nets(sheet)["/GNDX"] == frozenset({("R1", "2")})
+
+
+def test_deleting_one_of_two_same_text_labels_splits_the_net_and_is_refused(sheet):
+    result = sheet_editing.delete("label", str(sheet), [{"uuids": [_label_uuid(sheet, "GNDX", 1)]}], None,
+                                  remove_dangling=False, allow_connectivity_change=False, dry_run=False)
+    assert result["code"] == "connectivity_changed", result   # the two GNDX labels are what joins R1.2 and R2.2
+
+
+def test_a_selector_that_matches_nothing_or_names_a_missing_item_refuses(sheet):
+    before = _bytes(sheet)
+    missing = sheet_editing.delete("label", str(sheet), [{"texts": ["NOPE"]}], None, remove_dangling=False,
+                                   allow_connectivity_change=True, dry_run=False)
+    assert missing["code"] == "not_found" and "NOPE" in str(missing["not_found"])
+    nothing = sheet_editing.delete("label", str(sheet), [{"pattern": "ZZZ*"}], None, remove_dangling=False,
+                                   allow_connectivity_change=True, dry_run=False)
+    assert nothing["code"] == "selector_matched_nothing"
+    bad = sheet_editing.delete("label", str(sheet), [{"colour": "red"}], None, remove_dangling=False,
+                               allow_connectivity_change=True, dry_run=False)
+    assert bad["code"] == "invalid_spec"
+    assert _bytes(sheet) == before
+
+
+# --------------------------------------------------------------------------- delete_wires / junctions
+
+
 def test_delete_wires_that_would_orphan_a_pin_is_refused_and_leaves_the_file_untouched(sheet):
     before = _bytes(sheet)
     result = sheet_editing.delete("wire", str(sheet), [{"region": [75, 54, 77, 60]}], None, remove_dangling=False,
@@ -99,6 +168,181 @@ def test_delete_wires_that_would_orphan_a_pin_is_refused_and_leaves_the_file_unt
     types = {c["type"] for c in result["connectivity"]["changes"]["items"]}
     assert {"split", "orphaned"} <= types, types
     assert _bytes(sheet) == before
+
+
+def test_delete_wires_with_the_flag_reports_what_dangles_and_remove_dangling_removes_it(sheet):
+    # the top bar of NETA: removing the middle segment leaves two stubs that end in the air
+    middle = [sheet_editing._uuid(w) for w in _nodes(sheet, "wire") if sheet_editing._wire_ends(w) == [(50.8, 40.64), (76.2, 40.64)]]
+    result = sheet_editing.delete("wire", str(sheet), [{"uuids": middle}], None, remove_dangling=False,
+                                  allow_connectivity_change=True, dry_run=False)
+    assert result["ok"] is True and len(result["dangling_after"]["wires"]) == 2, result
+    assert len(_nodes(sheet, "wire")) == 4
+
+
+def test_remove_dangling_removes_what_the_delete_left_hanging_and_not_what_was_there_before(sheet):
+    middle = [sheet_editing._uuid(w) for w in _nodes(sheet, "wire") if sheet_editing._wire_ends(w) == [(50.8, 40.64), (76.2, 40.64)]]
+    result = sheet_editing.delete("wire", str(sheet), [{"uuids": middle}], None, remove_dangling=True,
+                                  allow_connectivity_change=True, dry_run=False)
+    assert result["ok"] is True, result
+    assert len(result["dangling_removed"]) == 2      # the two stubs the bar joined; the GNDX stubs end on pins and labels
+    assert result["dangling_after"]["wires"] == [] and len(_nodes(sheet, "wire")) == 2
+    # the NETA label that sat on the bar is dangling now, reported and kept
+    assert len(result["dangling_after"]["labels"]) == 1 and [n.get_string(0) for n in _nodes(sheet, "label")].count("NETA") == 1
+
+
+def test_delete_wires_by_net_label_text(sheet):
+    result = sheet_editing.delete("wire", str(sheet), [{"net": "NETA"}], None, remove_dangling=False,
+                                  allow_connectivity_change=True, dry_run=False)
+    assert result["ok"] is True and result["count"] == 3, result
+    assert len(_nodes(sheet, "wire")) == 2
+
+
+def test_delete_a_stray_junction_changes_no_net(sheet):
+    result = sheet_editing.delete("junction", str(sheet), [{"region": [100, 75, 125, 85]}], None, remove_dangling=False,
+                                  allow_connectivity_change=False, dry_run=False)
+    assert result["ok"] is True and result["count"] == 1 and result["connectivity"]["changed"] is False, result
+    assert _nodes(sheet, "junction") == []
+
+
+def test_dry_run_changes_nothing_but_says_what_would_happen(sheet):
+    before = _bytes(sheet)
+    result = sheet_editing.delete("label", str(sheet), [{"pattern": "G*"}], None, remove_dangling=False,
+                                  allow_connectivity_change=True, dry_run=True)
+    assert result["ok"] is True and result["written"] is False and len(result["would_delete"]) == 2, result
+    assert _bytes(sheet) == before
+
+
+# --------------------------------------------------------------------------- delete_symbols
+
+
+def test_delete_symbols_an_unwired_part_changes_no_net(sheet):
+    result = sheet_editing.delete("symbol", str(sheet), [{"references": ["C1"]}], None, remove_dangling=False,
+                                  allow_connectivity_change=False, dry_run=False)
+    assert result["ok"] is True and result["deleted"][0]["reference"] == "C1", result
+    assert [sheet_editing._ref(s) for s in _nodes(sheet, "symbol")] == ["R1", "R2"]
+
+
+def test_delete_symbols_that_leaves_a_pin_alone_needs_the_flag(sheet):
+    before = _bytes(sheet)
+    refused = sheet_editing.delete("symbol", str(sheet), [{"pattern": "R2"}], None, remove_dangling=False,
+                                   allow_connectivity_change=False, dry_run=False)
+    assert refused["code"] == "connectivity_changed", refused
+    assert any(c["type"] == "orphaned" for c in refused["connectivity"]["changes"]["items"])
+    assert _bytes(sheet) == before
+    done = sheet_editing.delete("symbol", str(sheet), [{"pattern": "R2"}], None, remove_dangling=True,
+                                allow_connectivity_change=True, dry_run=False)
+    assert done["ok"] is True and done["connectivity"]["changed"] is True, done
+    assert [sheet_editing._ref(s) for s in _nodes(sheet, "symbol")] == ["R1", "C1"]
+    assert len(done["dangling_removed"]) == 4   # R2's two stubs, then the bar and R1's top stub that ended on them
+
+
+# --------------------------------------------------------------------------- move_symbols
+
+
+def test_move_symbols_without_wires_refuses_because_the_pins_lose_their_wire(sheet):
+    before = _bytes(sheet)
+    result = sheet_editing.move("symbol", str(sheet), [{"references": ["R2"], "offset": [5.08, 0]}], None, move_wires=False,
+                                snap=True, grid=1.27, allow_connectivity_change=False, dry_run=False)
+    assert result["ok"] is False and result["code"] == "connectivity_changed", result
+    assert _bytes(sheet) == before
+
+
+def test_move_symbols_absolute_snaps_and_says_what_it_snapped(sheet):
+    result = sheet_editing.move("symbol", str(sheet), [{"references": ["C1"], "to": [110.0, 52.0]}], None, move_wires=True,
+                                snap=True, grid=1.27, allow_connectivity_change=False, dry_run=False)
+    assert result["ok"] is True, result
+    moved = result["moved"][0]
+    assert moved["asked"] == [110.0, 52.0] and moved["snapped"] == [110.49, 52.07], moved
+    assert result["snapped"] == [moved["uuid"]] and result["grid"] == 1.27
+    assert sheet_editing._at(_symbol(sheet, "C1"))[:2] == (110.49, 52.07)
+
+
+def test_move_symbols_snap_off_keeps_the_exact_position(sheet):
+    result = sheet_editing.move("symbol", str(sheet), [{"references": ["C1"], "to": [110.0, 52.0]}], None, move_wires=True,
+                                snap=False, grid=1.27, allow_connectivity_change=False, dry_run=False)
+    assert result["moved"][0]["snapped"] is None and sheet_editing._at(_symbol(sheet, "C1"))[:2] == (110.0, 52.0)
+
+
+def test_to_needs_a_selector_that_picks_one_symbol(sheet):
+    result = sheet_editing.move("symbol", str(sheet), [{"pattern": "R*", "to": [10, 10]}], None, move_wires=True,
+                                snap=True, grid=1.27, allow_connectivity_change=False, dry_run=False)
+    assert result["code"] == "invalid_spec" and "exactly one" in result["reason"]
+
+
+# --------------------------------------------------------------------------- move_labels
+
+
+def test_move_labels_along_the_wire_keeps_the_net(sheet):
+    result = sheet_editing.move("label", str(sheet), [{"texts": ["NETA"], "offset": [-5.08, 0]}], None, move_wires=True,
+                                snap=True, grid=1.27, allow_connectivity_change=False, dry_run=False)
+    assert result["ok"] is True and result["moved"][0]["to"] == [58.42, 40.64], result
+    assert _nets(sheet)["/NETA"] == frozenset({("R1", "1"), ("R2", "1")})
+
+
+# --------------------------------------------------------------------------- set_property_positions
+
+
+def test_set_property_positions_moves_and_justifies_the_texts_and_lists_the_pins(sheet):
+    result = sheet_editing.set_property_positions(str(sheet), [
+        {"pattern": "R*", "properties": {"Reference": {"offset": [3.81, -1.27], "justify": "left"},
+                                         "Value": {"offset": [3.81, 1.27], "angle": 90, "justify": "left bottom"}}},
+    ], None, dry_run=False, detail=True)
+    assert result["ok"] is True and result["count"] == 4, result
+    r1 = _symbol(sheet, "R1")
+    ref = sheet_editing._property(r1, "Reference")
+    assert sheet_editing._at(ref) == (54.61, 49.53, 0.0)
+    val = sheet_editing._property(r1, "Value")
+    assert sheet_editing._at(val) == (54.61, 52.07, 90.0)
+    assert write_layer.serialise(val.find_children("effects")[0], compact=True).count("(justify left bottom)") == 1
+    assert {p["number"] for p in result["updated"][0]["pins"]} == {"1", "2"}
+    assert sheet_editing._at(sheet_editing._property(_symbol(sheet, "C1"), "Reference"))[:2] == (101.6, 45.72)  # not selected: untouched
+
+
+def test_set_property_positions_absolute_and_clearing_justify(sheet):
+    result = sheet_editing.set_property_positions(str(sheet), [
+        {"references": ["C1"], "properties": {"Value": {"at": [120.0, 40.0], "justify": ""}}}], None, dry_run=False)
+    assert result["ok"] is True, result
+    val = sheet_editing._property(_symbol(sheet, "C1"), "Value")
+    assert sheet_editing._at(val)[:2] == (120.0, 40.0)
+    assert not val.find_children("effects")[0].find_children("justify")
+
+
+def test_set_property_positions_refuses_a_missing_property_or_bad_justify(sheet):
+    before = _bytes(sheet)
+    a = sheet_editing.set_property_positions(str(sheet), [{"references": ["R1"], "properties": {"Nope": {"angle": 0}}}], None, dry_run=False)
+    assert a["code"] == "property_not_found"
+    b = sheet_editing.set_property_positions(str(sheet), [{"references": ["R1"], "properties": {"Value": {"justify": "left right"}}}], None, dry_run=False)
+    assert b["code"] == "invalid_spec"
+    assert _bytes(sheet) == before
+
+
+def test_set_property_positions_default_result_is_short_and_detail_has_the_pins(sheet):
+    items = [{"pattern": "R*", "properties": {"Reference": {"offset": [3.81, -1.27]}, "Value": {"offset": [3.81, 1.27]}}}]
+    full = sheet_editing.set_property_positions(str(sheet), items, None, dry_run=True, detail=True)
+    short = sheet_editing.set_property_positions(str(sheet), items, None, dry_run=True)
+    assert full["ok"] and short["ok"], (full, short)
+    assert "pins" in full["would_update"][0] and "symbol_at" in full["would_update"][0]
+    assert short["count"] == full["count"] == 4 and short["symbols"] == 2
+    assert short["changed_references"] == ["R1", "R2"]
+    assert short["detail"] is False and short["truncated"] is False
+    assert all("pins" not in e and "symbol_at" not in e for e in short["would_update"]), short
+    assert {(e["reference"], e["property"]) for e in short["would_update"]} == {(e["reference"], e["property"]) for e in full["would_update"]}
+    assert len(json.dumps(short)) < len(json.dumps(full))
+
+
+def test_set_property_positions_default_result_is_capped_with_counts(sheet, monkeypatch):
+    monkeypatch.setattr(sheet_editing, "PROPERTY_SAMPLE", 1)
+    items = [{"pattern": "R*", "properties": {"Reference": {"offset": [3.81, -1.27]}, "Value": {"offset": [3.81, 1.27]}}}]
+    short = sheet_editing.set_property_positions(str(sheet), items, None, dry_run=True)
+    assert len(short["would_update"]) == 1 and short["count"] == 4 and short["truncated"] is True, short
+    assert short["changed_references"] == ["R1", "R2"], short  # the list of references is never cut
+    full = sheet_editing.set_property_positions(str(sheet), items, None, dry_run=True, detail=True)
+    assert len(full["would_update"]) == 4 and full["truncated"] is False  # detail lists everything
+
+
+def test_set_property_positions_detail_must_be_a_bool(sheet):
+    r = sheet_editing.set_property_positions(str(sheet), [{"references": ["R1"], "properties": {"Value": {"angle": 90}}}], None, dry_run=True, detail="yes")
+    assert r["ok"] is False and r["code"] == "invalid_spec", r
 
 
 def test_set_property_positions_text_says_the_result_is_short_by_default(tools):
@@ -111,6 +355,9 @@ def test_set_property_positions_text_says_the_result_is_short_by_default(tools):
     skill = " ".join((_P(__file__).resolve().parents[1] / ".claude" / "skills" / "kicad-schematic" / "SKILL.md").read_text(encoding="utf-8").split())
     assert "the default result is short: counts, every changed reference and the first 20 entries; `detail: true` lists every entry" in skill
     assert sheet_editing.PROPERTY_SAMPLE == 20
+
+
+# --------------------------------------------------------------------------- the registered tools
 
 
 # --------------------------------------------------------------------------- self-checks
@@ -209,6 +456,22 @@ def test_the_connectivity_check_fires_when_the_comparison_is_blind(sheet, monkey
     assert blind["ok"] is True and _bytes(sheet) != before  # what the absence of the comparison looks like
 
 
+def test_a_lock_file_refuses_every_tool_before_anything_is_computed(sheet, tools):
+    lock = sheet.with_name(f"~{sheet.name}.lck")
+    lock.write_bytes(b'{"hostname":"other","username":"x"}')
+    before = _bytes(sheet)
+    for name, args in {"delete_labels": [{"texts": ["NETA"]}], "delete_wires": [{"net": "NETA"}], "delete_symbols": [{"references": ["C1"]}],
+                       "delete_junctions": [{"region": [0, 0, 200, 200]}], "move_symbols": [{"references": ["C1"], "offset": [1.27, 0]}],
+                       "move_labels": [{"texts": ["NETA"], "offset": [1.27, 0]}],
+                       "set_property_positions": [{"references": ["C1"], "properties": {"Value": {"angle": 90}}}]}.items():
+        result = tools[name](str(sheet), args)
+        assert result["code"] == "file_open_in_kicad" and result["ok"] is False, (name, result)
+    assert _bytes(sheet) == {**before, lock.name: lock.read_bytes()}
+
+
+# --------------------------------------------------------------------------- a sheet inside a tree
+
+
 def test_positions_change_but_instance_data_is_untouched_on_an_attached_sheet(tmp_path, tools):
     made = project_toolset._project_create(str(tmp_path / "tree"), "tree")
     root = Path(made["schematic_path"])
@@ -233,8 +496,58 @@ def test_positions_change_but_instance_data_is_untouched_on_an_attached_sheet(tm
     assert tools["delete_labels"](str(child), [{"texts": ["X"]}])["code"] == "not_found"
 
 
+# --------------------------------------------------------------------------- get_symbol_pins (issue 92)
+
+
+def _mirror_symbols(sch: Path, mirrors: dict[str, str]) -> None:
+    """Give the placed symbols named in ``mirrors`` (reference -> x or y) a (mirror ..) node, through the write layer."""
+    root = write_layer.load(sch)
+    for node in [c for c in root.children if not c.is_atom and c.name == "symbol" and c.find_children("lib_id")]:
+        mirror = mirrors.get(sheet_editing._ref(node))
+        if mirror:
+            at = node.find_children("at")[0]
+            node.children.insert(node.children.index(at) + 1, write_layer.SExp.list("mirror", write_layer.symbol(mirror)))
+    write_layer.save(root, sch)
+
+
+def test_get_symbol_pins_is_read_only_batch_and_refuses_a_missing_reference(sheet, tools):
+    before = _bytes(sheet)
+    both = tools["get_symbol_pins"](str(sheet), ["R1", "C1"])
+    assert [e["reference"] for e in both["symbols"]] == ["C1", "R1"] and both["count"] == 2
+    missing = tools["get_symbol_pins"](str(sheet), ["R1", "R99", "X*"])
+    assert missing["ok"] is False and set(missing["not_found"]) == {"R99", "X*"}
+    assert tools["get_symbol_pins"](str(sheet), [])["ok"] is False
+    assert tools["get_symbol_pins"]("/no/such.kicad_sch", ["R1"])["ok"] is False
+    assert _bytes(sheet) == before
+
+
 def test_get_symbol_pins_is_registered_read_only():
     mcp = MCPServer("test")
     schematic_toolset.build(mcp)
     tool = next(t for t in mcp._tool_manager.list_tools() if t.name == "get_symbol_pins")  # type: ignore[attr-defined]
     assert tool.annotations.read_only_hint is True
+
+
+# --------------------------------------------------------------------------- the toolset forwards dry_run and grid (review of issue 90)
+
+
+def test_move_symbols_forwards_dry_run_through_the_tool(sheet, tools):
+    before = _bytes(sheet)
+    result = tools["move_symbols"](str(sheet), [{"references": ["C1"], "offset": [2.54, 0]}], dry_run=True)
+    assert result["ok"] is True and result["written"] is False and len(result["would_move"]) == 1, result
+    assert _bytes(sheet) == before
+    assert tools["move_symbols"](str(sheet), [{"references": ["C1"], "offset": [2.54, 0]}])["written"] is True
+
+
+def test_move_labels_forwards_dry_run_through_the_tool(sheet, tools):
+    before = _bytes(sheet)
+    result = tools["move_labels"](str(sheet), [{"texts": ["NETA"], "offset": [-2.54, 0]}], dry_run=True)
+    assert result["ok"] is True and result["written"] is False and len(result["would_move"]) == 1, result
+    assert _bytes(sheet) == before
+
+
+def test_move_symbols_forwards_grid_through_the_tool(sheet, tools):
+    result = tools["move_symbols"](str(sheet), [{"references": ["C1"], "to": [110.0, 52.0]}], grid=2.54)
+    assert result["ok"] is True and result["grid"] == 2.54, result
+    assert result["moved"][0]["snapped"] == [109.22, 50.8]
+    assert sheet_editing._at(_symbol(sheet, "C1"))[:2] == (109.22, 50.8)

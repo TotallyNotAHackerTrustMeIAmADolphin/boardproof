@@ -2,11 +2,26 @@
 ticket 67, protocol 5)."""
 from __future__ import annotations
 
-
-from pathlib import Path
+import copy
 import importlib.util
+import re
+from pathlib import Path
+
 import pytest
-from boardproof import rung_runner
+
+from boardproof import autonomy_run, input_prep, rung_runner
+from tests._fixture_copy import copy_fixture
+from tests._rung2_pins import RUNG2_BOARD_PIN, RUNG2_PROJECT_PIN, assert_rung2_staging
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _stage_module():
+    spec = importlib.util.spec_from_file_location("stage_input", ROOT / "evals" / "rung2" / "stage_input.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
 
 def test_rung2_is_pinned_without_touching_plan_or_budget():
     protocol = rung_runner.load_protocol()
@@ -20,6 +35,163 @@ def test_rung2_is_pinned_without_touching_plan_or_budget():
 def test_rung1_is_pinned_on_protocol_4():  # build ticket 51; values in test_autonomy_run_pins.py
     entry = rung_runner.load_protocol()["rungs"]["1"]
     assert len(entry["board_sha256"]) == 64 and len(entry["project_sha256"]) == 64
+
+
+def _staged_from_the_install(kicad_demo, tmp_path: Path) -> tuple[dict, Path]:
+    """The rung-2 input prepared at test time from the installed demo, through
+    ``evals/rung2/stage_input.py`` (build ticket 34: no other machine's copy; the write layer
+    since build ticket 67)."""
+    staged = _stage_module().stage(kicad_demo("pic_programmer"), tmp_path / "elsewhere")
+    return staged, Path(staged["board"])
+
+
+def test_staged_input_carries_the_shas_the_runner_checks(kicad_demo, tmp_path):
+    source = kicad_demo("pic_programmer")
+    staged = _stage_module().stage(source, tmp_path / "elsewhere")
+    rung2 = rung_runner.load_protocol()["rungs"]["2"]
+
+    assert (rung2["board_sha256"], rung2["project_sha256"]) == (RUNG2_BOARD_PIN, RUNG2_PROJECT_PIN)
+    assert_rung2_staging(source, staged)  # the runner's shas; the demo of 10.0.8 on: issue 562
+
+
+STRIPPED = ("segment", "arc", "via", "zone")  # the tracks, vias and the zone: nothing else
+
+
+def test_the_staged_board_is_kicads_own_file_with_only_the_tracks_removed(kicad_demo, tmp_path):
+    """Build ticket 67. The oracle is the demo board KiCad wrote: the staged tree is that tree,
+    token for token, without its segments, arcs, vias and zone. ``PCB.load`` adds a numeric net
+    table (112 entries, ``(net 0 "")`` ... ``(net 111 ...)``) that KiCad 10's file does not
+    have; protocol 4's staging carried it, protocol 5's does not. Both sides are read with the
+    independent tokenizer below, not with the write layer or kicad_tools' parser, so a parser
+    or serialiser fault that is the same on both sides cannot hide (review round 1)."""
+    source_tokens = _tokens(_raw_text(kicad_demo("pic_programmer") / "pic_programmer.kicad_pcb"))
+    _, pcb = _staged_from_the_install(kicad_demo, tmp_path)
+    staged = _tokens(_raw_text(pcb))
+
+    assert staged == _without_top_level(source_tokens, STRIPPED)
+    names = _top_level_names(staged)
+    assert "net" not in names
+    assert names.count("footprint") == 63 and names.count("gr_text") == 19
+    assert not set(STRIPPED) & set(names)
+    assert len(source_tokens) - len(staged) > 10_000  # it did strip
+
+
+# Parentheses, a quoted string exactly as written (escapes kept), or a bare atom.
+_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|[()]|[^\s()"]+', re.S)
+
+
+def _raw_text(path: Path) -> str:
+    """The file's text with no newline translation (delta review 1): a raw CR stays a CR."""
+    with open(path, encoding="utf-8", newline="") as fh:
+        return fh.read()
+
+
+def _tokens(text: str) -> list[str]:
+    """The raw token stream of an S-expression file; whitespace and line endings are not
+    tokens, and nothing else may be skipped."""
+    assert not _TOKEN.sub("", text).strip(), "text the tokenizer did not read"
+    return _TOKEN.findall(text)
+
+
+def _without_top_level(tokens: list[str], names: tuple[str, ...]) -> list[str]:
+    """``tokens`` without the top-level lists (depth 1 under the root) named in ``names``."""
+    out, depth, skipping = [], 0, False
+    for i, tok in enumerate(tokens):
+        if not skipping and tok == "(" and depth == 1 and tokens[i + 1] in names:
+            skipping = True
+        depth += {"(": 1, ")": -1}.get(tok, 0)
+        if skipping:
+            skipping = not (tok == ")" and depth == 1)
+            continue
+        out.append(tok)
+    return out
+
+
+def _top_level_names(tokens: list[str]) -> list[str]:
+    names, depth = [], 0
+    for i, tok in enumerate(tokens):
+        if tok == "(" and depth == 1:
+            names.append(tokens[i + 1])
+        depth += {"(": 1, ")": -1}.get(tok, 0)
+    return names
+
+
+def test_kicad_tools_board_model_adds_the_net_table_the_history_cites(kicad_demo):
+    """Build ticket 67 review: the reason protocol 5 records is the measured one. ``PCB.load``
+    adds 112 top-level ``net`` entries (net 0 to net 111) that KiCad 10's file does not have."""
+    from kicad_tools.schema import PCB
+
+    from boardproof import write_layer
+
+    source = kicad_demo("pic_programmer") / "pic_programmer.kicad_pcb"
+    nets = [c for c in PCB.load(source)._sexp.children if c.name == "net"]
+    assert len(nets) == 112
+    assert [int(n.values[0]) for n in nets] == list(range(112))
+    assert not [c for c in write_layer.load(source).children if c.name == "net"]
+    history = rung_runner.load_protocol()["version_history"]["5"]
+    assert "112 entries, net 0 to net 111" in history
+    assert "net 112" not in history
+    for kept in ("_original_str", "_originally_quoted"):  # what the pin still relies on
+        assert kept in history
+
+
+def test_the_staging_refuses_a_board_whose_group_holds_a_stripped_item(kicad_demo, tmp_path):
+    """Build ticket 67 review: removing a track a ``group`` lists would leave the group naming
+    a uuid that no longer exists. The demo has no group; another board may. Refuse before any
+    write: the board stays byte-equal."""
+    from kicad_tools.sexp import SExp
+
+    from boardproof import write_layer
+
+    stage = _stage_module()
+    work = tmp_path / "grouped"
+
+    copy_fixture(kicad_demo("pic_programmer"), work)
+    pcb = work / "pic_programmer.kicad_pcb"
+    root = write_layer.load(pcb)
+    segment = next(c for c in root.children if c.name == "segment")
+    member = segment.find("uuid").values[0]
+    root.children.append(SExp.list(
+        "group", write_layer.string(""),
+        SExp.list("uuid", write_layer.string("6f1c2a52-0000-4000-8000-000000000067")),
+        SExp.list("members", write_layer.string(member)),
+    ))
+    write_layer.save(root, pcb)
+    before = pcb.read_bytes()
+
+    with pytest.raises(stage.StagingRefused, match=member):
+        stage.strip_tracks(pcb)
+    assert pcb.read_bytes() == before
+
+
+def test_the_staging_refuses_any_node_whose_members_hold_a_stripped_item(kicad_demo, tmp_path):
+    """Delta review 1: not only ``group`` lists members. A generated tuning pattern (KiCad's
+    ``(generated ... (type tuning_pattern) ... (members ...))``) names the tracks it made;
+    stripping them would leave it dangling. Refuse before any write."""
+    from kicad_tools.sexp import SExp
+
+    from boardproof import write_layer
+
+    stage = _stage_module()
+    work = tmp_path / "generated"
+
+    copy_fixture(kicad_demo("pic_programmer"), work)
+    pcb = work / "pic_programmer.kicad_pcb"
+    root = write_layer.load(pcb)
+    segment = next(c for c in root.children if c.name == "segment")
+    member = segment.find("uuid").values[0]
+    root.children.append(SExp.list(
+        "generated",
+        SExp.list("uuid", write_layer.string("6f1c2a52-0000-4000-8000-000000000068")),
+        SExp.list("type", write_layer.symbol("tuning_pattern")),
+        SExp.list("members", write_layer.string(member)),
+    ))
+    write_layer.save(root, pcb)
+    before = pcb.read_bytes()
+
+    with pytest.raises(stage.StagingRefused, match=member):
+        stage.strip_tracks(pcb)
+    assert pcb.read_bytes() == before
 
 
 def test_the_staging_self_check_fires_on_a_corrupted_write(kicad_demo, tmp_path, monkeypatch):
@@ -47,6 +219,20 @@ def test_the_staging_self_check_fires_on_a_corrupted_write(kicad_demo, tmp_path,
     board = work / "pic_programmer.kicad_pcb"
     assert board.read_bytes() == (source / "pic_programmer.kicad_pcb").read_bytes()
     assert sorted(p.name for p in work.iterdir()) == sorted(p.name for p in source.iterdir())
+
+
+def test_the_staging_does_not_use_kicad_tools_board_model(kicad_demo, tmp_path, monkeypatch):
+    """The pin must not hang on ``PCB.load`` (it adds a net table) or ``strip_traces``."""
+    from kicad_tools.schema import PCB
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("the rung-2 staging used kicad_tools' PCB model")
+
+    monkeypatch.setattr(PCB, "load", refuse)
+    monkeypatch.setattr(PCB, "strip_traces", refuse)
+    staged, pcb = _staged_from_the_install(kicad_demo, tmp_path)
+    assert staged["board_sha256"] == rung_runner.load_protocol()["rungs"]["2"]["board_sha256"]
+    assert staged["removed"] == {"segment": 370, "arc": 0, "via": 6, "zone": 1}
 
 
 # --- evals/: what its scripts write and launch (build ticket 67) -----------------------------
@@ -119,6 +305,89 @@ def test_the_staging_self_check_fires_on_a_corrupted_write(kicad_demo, tmp_path,
 #   FRAME_ATTRIBUTES. A static scan catches accidents; it is not a sandbox;
 # - code outside a .py file.
 
+EVALS = ROOT / "evals"
+EVALS_RAW_WRITES = {  # (file under evals/, function, kind, target): (count, what it writes)
+    ("rung1/build_rung1.py", "main", "open", "HERE / 'bom.csv'"): (1, "the rung-1 BOM (CSV)"),
+    ("rung1/build_rung1.py", "main", "write_text", "HERE / 'erc_report.json'"): (1, "kicad-cli ERC record (JSON)"),
+    ("rung1/build_rung1.py", "main", "write_text", "HERE / 'nets.json'"): (1, "net list record (JSON)"),
+    ("rung1/build_rung1.py", "main", "write_text", "HERE / 'results_steps.json'"): (1, "tool step results (JSON)"),
+    ("rung1/build_rung1.py", "main", "write_text", "HERE / 'selection_log.json'"): (1, "part selection log (JSON)"),
+    ("rung1/build_rung1.py", "main", "write_text", "HERE / 'spice_report.json'"): (1, "ngspice record (JSON)"),
+    ("rung1/build_rung1_layout.py", "<module>", "write_text", "RECORD"): (1, "layout_run_record.json (JSON)"),
+    ("rung2/measure_input_floor.py", "main", "write_text", "out / 'input_fail_floor.json'"): (1, "floor declaration (JSON)"),
+    ("rung2/measure_input_floor.py", "main", "write_text", "out / 'input_floor_result.json'"): (1, "floor record (JSON)"),
+    ("rung2/record_first_batch.py", "<module>", "write_text", "out"): (1, "first_batch_record.json (JSON)"),
+}
+EVALS_HIGH_LEVEL_SAVES = {  # (file, function, kind, call text): (count, why it is still here)
+    ("rung1/build_rung1.py", "main", "write", "s.write(SCH)"): (1, (
+        "kicad_tools Schematic.write of the rung-1 schematic after setting LCSC/MPN through the "
+        "high-level model (build ticket 09, before the write layer); not re-run since. Move it "
+        "to the layer's typed setters and save in its own ticket; until then it may not grow.")),
+}
+EVALS_COPIES = {  # (file, function, kind, destination): (count, what it copies)
+    ("rung1/build_rung1.py", "main", "shutil.copy", "stage"): (2, "KiCad's and the asset's .kicad_sym files, unchanged"),
+    ("rung1/build_rung1.py", "main", "shutil.copytree", "libdir / 'Rung1_USBC'"): (1, "the project's own part assets, unchanged"),
+    ("rung1/build_rung1_layout.py", "flow", "shutil.copytree", "RUN / 'src'"): (1, "the rung-1 project, unchanged"),
+    ("rung1/build_rung1_layout.py", "flow", "shutil.copytree", "placed_dir"): (1, "a step's board directory, unchanged"),
+    ("rung2/measure_input_floor.py", "strip_tracks", "shutil.copyfile", "dst_pcb"): (1, "KiCad's demo board before the layer strips it"),
+    ("rung2/measure_input_floor.py", "measure", "shutil.copytree", "stripped_dir"): (1, "KiCad's demo project, unchanged"),
+    ("rung2/measure_input_floor.py", "measure", "shutil.copytree", "beaut_in"): (1, "the prepared board, unchanged"),
+    ("rung2/measure_input_floor.py", "measure", "shutil.copytree", "beaut_out"): (1, "the prepared board, unchanged"),
+    ("rung2/stage_input.py", "stage", "shutil.copytree", "work_dir"): (1, "KiCad's demo project before the layer strips it"),
+}
+EVALS_LAUNCHES = {  # (file, function, kind, argv with its names expanded): (count, what the program writes)
+    ("rung1/build_rung1.py", "main", "subprocess.run",
+     "[str(kicad_cli.find_kicad_cli()), 'sch', 'export', 'netlist', '--format', 'kicadsexpr', '-o', "
+     "str(Path(__file__).resolve().parent / 'spice' / 'rung1.net'), "
+     "str(Path(__file__).resolve().parent / 'project' / f\"{'rung1_usbc_attiny1616'}.kicad_sch\")]"):
+        (1, "kicad-cli sch export netlist: a netlist file, no KiCad design file"),
+    ("rung1/build_rung1_layout.py", "measure", "subprocess.run",
+     "[sys.executable, '-m', 'boardproof.autonomy_run', '--rung', '1', '--backend', "
+     "backend in ('krt', 'freerouting'), '--board', board, '--parity', 'required']"):
+        (1, "python -m boardproof.autonomy_run: writes through boardproof (src ratchets)"),
+    ("rung2/measure_input_floor.py", "run_beautifier", "subprocess.run",
+     "[str(python), str(krt_dir / 'py_placer' / 'beautify_labels.py'), str(src_pcb), str(out_pcb), "
+     "'--report-json', str(report)] with cwd=str(krt_dir)"): (1, (
+        "KRT's beautify_labels.py writes beaut_out/pic_programmer.kicad_pcb with KRT's own writer: "
+        "the third-party tool whose effect on the floor is measured; its output is read, never pinned")),
+}
+_COPIED = "a copy listed in EVALS_COPIES"
+_CLEARED = "removes a scratch directory before a fresh copy; writes nothing"
+_LAUNCHED = "the launch listed in EVALS_LAUNCHES"
+EVALS_REFERENCES = {  # (file, function, resolved dotted name): (count, why it writes no KiCad file)
+    ("rung1/build_usbc_asset.py", "<module>", "kicad_tools.sexp.SExp"): (11, ("builds an in-memory node tree (publish-prep ticket 02a); the file is written only by write_layer.save, with its parse check and the builder's read-back verify")),
+    ("rung1/build_usbc_asset.py", "S", "kicad_tools.sexp.SExp.list"): (1, ("builds an in-memory node tree (publish-prep ticket 02a); the file is written only by write_layer.save, with its parse check and the builder's read-back verify")),
+    ("rung1/build_usbc_asset.py", "node", "kicad_tools.sexp.SExp.list"): (1, ("builds an in-memory node tree (publish-prep ticket 02a); the file is written only by write_layer.save, with its parse check and the builder's read-back verify")),
+    ("rung1/build_rung1.py", "main", "kicad_tools.schematic.models.schematic.Schematic.load"): (1, (
+        "loads the rung-1 schematic for the one high-level save listed in EVALS_HIGH_LEVEL_SAVES")),
+    ("rung1/build_rung1.py", "main", "kicad_tools.schema.Schematic.load"): (1, "reads the schematic for the BOM"),
+    ("rung1/build_rung1.py", "main", "os.environ"): (2, "sets KICAD_SYMBOL_DIR and NGSPICE_PATH for the tools"),
+    ("rung1/build_rung1.py", "main", "os.environ.get"): (2, "reads NGSPICE_PATH"),
+    ("rung1/build_rung1.py", "main", "shutil.copy"): (2, _COPIED),
+    ("rung1/build_rung1.py", "main", "shutil.copytree"): (1, _COPIED),
+    ("rung1/build_rung1.py", "main", "shutil.rmtree"): (1, _CLEARED),
+    ("rung1/build_rung1.py", "main", "subprocess.run"): (1, _LAUNCHED),
+    ("rung1/build_rung1.py", "main", "tempfile.gettempdir"): (1, "names the temp directory; writes nothing"),
+    ("rung1/build_rung1_layout.py", "<module>", "asyncio.run"): (1, (
+        "runs the in-process MCP flow; its tools write through boardproof (src ratchets)")),
+    ("rung1/build_rung1.py", "tools_from", "mcp.server.mcpserver.MCPServer"): (1, (
+        "the in-process MCP server the tools register on; launches nothing, its tools write through boardproof")),
+    ("rung1/build_rung1_layout.py", "flow", "mcp.client.client.Client"): (1, (
+        "an MCP client on the in-process server object; launches nothing, the tools write through boardproof")),
+    ("rung1/build_rung1_layout.py", "flow", "shutil.copytree"): (2, _COPIED),
+    ("rung1/build_rung1_layout.py", "flow", "shutil.rmtree"): (1, _CLEARED),
+    ("rung1/build_rung1_layout.py", "measure", "subprocess.run"): (1, _LAUNCHED),
+    ("rung2/measure_input_floor.py", "_raw_counts", "kicad_tools.sexp.parse_file"): (1, (
+        "reads a board to count its top-level nodes")),
+    ("rung2/measure_input_floor.py", "measure", "shutil.copytree"): (3, _COPIED),
+    ("rung2/measure_input_floor.py", "measure", "shutil.rmtree"): (1, _CLEARED),
+    ("rung2/measure_input_floor.py", "run_beautifier", "subprocess.TimeoutExpired"): (1, (
+        "the exception caught around the listed launch")),
+    ("rung2/measure_input_floor.py", "run_beautifier", "subprocess.run"): (1, _LAUNCHED),
+    ("rung2/measure_input_floor.py", "strip_tracks", "shutil.copyfile"): (1, _COPIED),
+    ("rung2/stage_input.py", "stage", "shutil.copytree"): (1, _COPIED),
+    ("rung2/stage_input.py", "stage", "shutil.rmtree"): (1, _CLEARED),
+}
 EVALS_LAUNCH_CALLS = frozenset({
     "subprocess.run", "subprocess.Popen", "subprocess.call", "subprocess.check_call",
     "subprocess.check_output", "subprocess.getoutput", "subprocess.getstatusoutput",
@@ -151,6 +420,7 @@ LAUNCH_KEYWORDS = frozenset({"capture_output", "text", "timeout", "check"})
 LAUNCH_KEYED_KEYWORDS = frozenset({"cwd"})
 # Calls that read a launch's argv without changing it.
 ARGV_READERS = frozenset({"str", "len", "enumerate", "list", "tuple", "repr", "sorted"})
+SERIALISER_PAYLOAD = re.compile(r"sexp|serializ|serialis|to_string|SaveBoard", re.I)
 
 
 class _Unresolvable(Exception):
@@ -625,6 +895,43 @@ def _call_arg(code: str, *, receiver: bool = False, index: int = 0) -> str:
     return code
 
 
+def _evals_sources() -> dict[str, str]:
+    return {p.relative_to(EVALS).as_posix(): p.read_text(encoding="utf-8") for p in sorted(EVALS.rglob("*.py"))}
+
+
+def _evals_problems(found: dict[str, list[tuple]]) -> list[str]:
+    from collections import Counter
+
+    problems = []
+    for key, frozen, fix in (
+        ("raw", EVALS_RAW_WRITES, "write KiCad files with boardproof.write_layer; a new JSON/CSV record "
+                                  "needs a reviewed entry in EVALS_RAW_WRITES"),
+        ("save", EVALS_HIGH_LEVEL_SAVES, "save through boardproof.write_layer (save, save_pcb, save_project)"),
+        ("ref", EVALS_REFERENCES, "a name in a guarded module can launch, write, move or load; reach it "
+                                  "through boardproof, or add a reviewed entry to EVALS_REFERENCES saying "
+                                  "why it writes no KiCad file"),
+        ("copy", EVALS_COPIES, "let boardproof.write_layer replace the file; a new copy of files KiCad or "
+                               "the layer wrote needs a reviewed entry in EVALS_COPIES"),
+        ("launch", EVALS_LAUNCHES, "a launched program can write any file; it needs a reviewed entry "
+                                   "in EVALS_LAUNCHES saying what it writes"),
+    ):
+        counts = Counter(k for k, _ in found[key])
+        for site in sorted(set(counts) | set(frozen)):
+            have, allowed = counts.get(site, 0), frozen.get(site, (0, ""))[0]
+            if have > allowed:
+                problems.append(f"new {key} site in evals/{site[0]} {site[1]}: {site[2:]} x{have - allowed} -> {fix}")
+            elif have < allowed:
+                problems.append(f"fixed {key} site evals/{site[0]} {site[1]}: {site[2:]} -> lower its count "
+                                f"to {have} (the list only shrinks)")
+    for key, code in found["raw"]:
+        if ".kicad_" in key[3] or SERIALISER_PAYLOAD.search(code):
+            problems.append(f"raw write of KiCad text in evals/{key[0]} {key[1]}: {code} -> use boardproof.write_layer")
+    for key, code in found["forbidden"]:
+        problems.append(f"{key[2]} in evals/{key[0]} {key[1]}: {code} -> never allowed; the scan cannot "
+                        "read what it reaches")
+    return problems
+
+
 def test_the_evals_scan_catches_a_kicad_file_written_outside_the_layer():
     """Protocol 4's staging (build ticket 42) wrote kicad_tools' serialiser text with open()
     and os.replace; a model save and a layer save are told apart."""
@@ -803,15 +1110,6 @@ _MUTANTS |= {
         "try:\n    1 / 0\nexcept ZeroDivisionError:\n    sys.exc_info()[2].tb_frame.f_globals\n"),
 }
 
-ROOT = Path(__file__).resolve().parents[1]
-
-
-def _stage_module():
-    spec = importlib.util.spec_from_file_location("stage_input", ROOT / "evals" / "rung2" / "stage_input.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
 
 def test_a_launch_argv_without_one_value_has_no_key():
     """A launch is keyed by the one value its argv is bound to; a parameter, a loop over
@@ -864,3 +1162,88 @@ def test_an_import_that_outlives_its_scope_is_refused():
     assert sorted((k[1], k[2]) for k, _ in found["forbidden"]) == [
         ("C", "forbidden: an import in a class body"),
         ("lazy", "forbidden: an import into the global or nonlocal j")]
+
+
+def test_evals_write_kicad_files_only_through_the_write_layer():
+    problems = _evals_problems(_evals_sites(_evals_sources()))
+    assert not problems, "\n".join(problems)
+
+
+def _floor_module(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "evals" / "rung2"))  # as when the script runs: it imports stage_input
+    spec = importlib.util.spec_from_file_location("measure_input_floor", ROOT / "evals" / "rung2" / "measure_input_floor.py")
+    floor = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(floor)
+    return floor
+
+
+def test_the_input_floor_script_strips_to_the_pinned_board(kicad_demo, tmp_path, monkeypatch):
+    """measure_input_floor.py measures the floor of the board the protocol pins, not of a
+    differently staged copy (it used PCB.load + strip_traces until build ticket 67)."""
+    floor = _floor_module(monkeypatch)
+
+    source = kicad_demo("pic_programmer")
+    work = tmp_path / "stripped"
+    copy_fixture(source, work)
+    strip = floor.strip_tracks(source / "pic_programmer.kicad_pcb", work / "pic_programmer.kicad_pcb")
+    assert autonomy_run.board_sha(work / "pic_programmer.kicad_pcb") == rung_runner.load_protocol()["rungs"]["2"]["board_sha256"]
+    assert strip["after"]["segment"] == strip["after"]["via"] == strip["after"]["zone"] == 0
+    assert strip["before"]["segment"] == 370 and strip["after"]["footprint"] == 63
+
+
+class _Measured(Exception):
+    """The floor script got past its source check and started to prepare the board."""
+
+
+def _measure_until_prepared(floor, demo: Path, work: Path, monkeypatch) -> None:
+    def started(*_args, **_kwargs):
+        raise _Measured
+
+    monkeypatch.setattr(input_prep, "propose_input_preparation", started)
+    floor.measure(demo, work, work / "no_krt", work / "no_python")
+
+
+def _protocol_with_rung2_pins(board: str | None, project: str | None) -> dict:
+    protocol = copy.deepcopy(rung_runner.load_protocol())
+    protocol["rungs"]["2"].update(board_sha256=board, project_sha256=project)
+    return protocol
+
+
+def test_the_input_floor_script_refuses_a_demo_whose_project_is_not_the_pinned_one(kicad_demo, tmp_path, monkeypatch):
+    """The label "identical in tags 10.0.0 to 10.0.7" came from the protocol version alone (issue 577).
+    A missing sheet gives an unpinned project on every install; the board stays the pinned one."""
+    floor = _floor_module(monkeypatch)
+    demo = kicad_demo("pic_programmer")
+    (demo / "pic_sockets.kicad_sch").unlink()
+    with pytest.raises(RuntimeError, match="not the pinned rung-2 source") as refused:
+        _measure_until_prepared(floor, demo, tmp_path / "work", monkeypatch)
+    measured = autonomy_run.project_sha(tmp_path / "work" / "stripped" / "pic_programmer.kicad_pcb")
+    assert measured != RUNG2_PROJECT_PIN
+    assert measured in str(refused.value) and RUNG2_PROJECT_PIN in str(refused.value)
+
+
+def test_the_input_floor_script_compares_the_board_and_the_project_pin(kicad_demo, tmp_path, monkeypatch):
+    """Each pin alone decides, an unknown sha never matches, and the pinned input is measured
+    under the label of its protocol version (issue 577)."""
+    floor = _floor_module(monkeypatch)
+    demo = kicad_demo("pic_programmer")
+    pcb = Path(_stage_module().stage(demo, tmp_path / "staged")["board"])
+    board, project = autonomy_run.board_sha(pcb), autonomy_run.project_sha(pcb)
+
+    pinned = _protocol_with_rung2_pins(board, project)
+    assert floor.checked_source(pcb, pinned) == floor.source(pinned["protocol_version"])
+    monkeypatch.setattr(rung_runner, "load_protocol", lambda: pinned)
+    with pytest.raises(_Measured):
+        _measure_until_prepared(floor, demo, tmp_path / "work", monkeypatch)
+
+    for pins in ((board, "0" * 64), ("0" * 64, project), (board, None), (None, project)):
+        with pytest.raises(floor.SourceNotPinned):
+            floor.checked_source(pcb, _protocol_with_rung2_pins(*pins))
+    missing = tmp_path / "missing" / "pic_programmer.kicad_pcb"  # no sha, and no pin to compare it with
+    with pytest.raises(floor.SourceNotPinned):
+        floor.checked_source(missing, _protocol_with_rung2_pins(None, None))
+
+
+def test_staged_install_demo_reproduces_the_rung2_project_pin(kicad_demo, tmp_path):
+    source = kicad_demo("pic_programmer")
+    assert_rung2_staging(source, _stage_module().stage(source, tmp_path / "elsewhere"))

@@ -21,6 +21,7 @@ from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 
 HIDDEN_BY_KICAD = ("Footprint", "Datasheet", "Description")
+LIBRARY_ONLY = ("ki_keywords", "ki_fp_filters")  # issue 342: kept in the library symbol, never placed
 
 
 @pytest.fixture(autouse=True)
@@ -93,6 +94,16 @@ def _project(tmp_path: Path, form: str) -> Path:
     return sch
 
 
+def test_a_stock_part_is_placed_with_the_fields_hidden_that_kicad_hides(tmp_path):
+    sch = Path(project_toolset._project_create(str(tmp_path / "proj"), "demo")["schematic_path"])
+    assert _tools()["add_symbols"](str(sch), [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R1", "value": "10k"}])["status"] == "ok"
+    placed = _placed(sch, "R1")
+    for name in HIDDEN_BY_KICAD:
+        assert placed[name] is True, (name, placed)
+    assert placed["Reference"] is False and placed["Value"] is False
+    assert not set(LIBRARY_ONLY) & set(placed), placed
+
+
 def test_kicad_draws_none_of_the_hidden_texts(tmp_path):
     """The witness: the SVG of the sheet holds the reference and value, and not the Description."""
     sch = Path(project_toolset._project_create(str(tmp_path / "proj"), "demo")["schematic_path"])
@@ -107,6 +118,15 @@ def test_kicad_draws_none_of_the_hidden_texts(tmp_path):
     assert "Resistor" not in text and "resistor" not in text and "R_*" not in text
 
 
+@pytest.mark.parametrize("form", ["direct", "effects"])
+def test_add_symbols_keeps_the_library_hidden_state_in_either_file_form(tmp_path, form):
+    sch = _project(tmp_path, form)
+    assert _tools()["add_symbols"](str(sch), [{"lib_id": "parts:Part", "x": 50.8, "y": 50.8, "ref": "D1"}])["status"] == "ok"
+    placed = _placed(sch, "D1")
+    assert all(placed[n] for n in HIDDEN_BY_KICAD), placed
+    assert placed["Shown"] is False  # a field the library shows stays shown
+
+
 def test_replace_symbols_with_library_fields_keeps_the_hidden_state(tmp_path):
     sch = _project(tmp_path, "direct")
     tools = _tools()
@@ -116,6 +136,15 @@ def test_replace_symbols_with_library_fields_keeps_the_hidden_state(tmp_path):
     placed = _placed(sch, "D1")
     assert all(placed[n] for n in HIDDEN_BY_KICAD), placed
     assert placed["Shown"] is False
+
+
+def test_the_properties_map_unhides_a_field_that_is_hidden_in_the_direct_form(tmp_path):
+    """_set_hidden removes the direct form too, else a field asked to be shown stays hidden."""
+    sch = _project(tmp_path, "direct")
+    spec = {"lib_id": "parts:Part", "x": 50.8, "y": 50.8, "ref": "D1", "properties": {"Description": {"value": "d", "hidden": False}}}
+    assert _tools()["add_symbols"](str(sch), [spec])["status"] == "ok"
+    placed = _placed(sch, "D1")
+    assert placed["Description"] is False and placed["Datasheet"] is True
 
 
 def test_library_hidden_reads_the_three_forms_and_no():
@@ -129,8 +158,51 @@ def test_library_hidden_reads_the_three_forms_and_no():
     assert not sheet_editing.library_hidden(prop("(effects (font (size 1 1)))"))
 
 
+def test_set_properties_shows_a_field_a_kicad_10_sheet_holds_in_the_direct_form(tmp_path):
+    """A sheet saved by KiCad 10 holds (hide yes) directly under the property; asking for hidden false must remove it."""
+    sch = Path(project_toolset._project_create(str(tmp_path / "proj"), "demo")["schematic_path"])
+    tools = _tools()
+    assert tools["add_symbols"](str(sch), [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R1", "value": "10k"}])["status"] == "ok"
+    root = write_layer.load(sch)
+    node = next(c for c in root.children if not c.is_atom and c.name == "symbol" and c.find_children("lib_id") and sheet_editing._ref(c) == "R1")
+    prop = next(p for p in node.find_children("property") if p.get_string(0) == "Description")
+    eff = prop.find_children("effects")[0]
+    eff.children[:] = [k for k in eff.children if k.is_atom or k.name != "hide"]
+    prop.children.insert(3, write_layer.SExp.list("hide", write_layer.symbol("yes")))
+    write_layer.save(root, sch)
+    assert _placed(sch, "R1")["Description"] is True
+    result = tools["set_properties"](str(sch), [{"reference": "R1", "set": {"Description": {"value": "Resistor", "hidden": False}}}], standalone=True)
+    assert result["status"] == "ok", result
+    assert _placed(sch, "R1")["Description"] is False
+
+
+def test_add_symbols_leaves_a_library_field_shown_that_says_hide_no_inside_effects(tmp_path):
+    sch = _project(tmp_path, "effects_no")
+    assert _tools()["add_symbols"](str(sch), [{"lib_id": "parts:Part", "x": 50.8, "y": 50.8, "ref": "D1"}])["status"] == "ok"
+    placed = _placed(sch, "D1")
+    assert not any(placed[n] for n in HIDDEN_BY_KICAD), placed
+
+
 def test_library_hidden_hide_no_inside_effects_is_shown_and_a_direct_hide_no_wins_over_effects():
     shown = parse_string('(property "X" "v" (at 0 0 0) (effects (font (size 1 1)) (hide no)))')
     assert not sheet_editing.library_hidden(shown)
     both = parse_string('(property "X" "v" (at 0 0 0) (hide no) (effects (font (size 1 1)) (hide yes)))')
     assert not sheet_editing.library_hidden(both)  # the direct form is read first and decides
+
+
+def test_set_properties_shows_a_field_with_a_bare_hide_inside_effects(tmp_path):
+    """KiCad 6 to 8 sheets hold a bare hide in effects; hidden false must remove it."""
+    sch = Path(project_toolset._project_create(str(tmp_path / "proj"), "demo")["schematic_path"])
+    tools = _tools()
+    assert tools["add_symbols"](str(sch), [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R1", "value": "10k"}])["status"] == "ok"
+    root = write_layer.load(sch)
+    node = next(c for c in root.children if not c.is_atom and c.name == "symbol" and c.find_children("lib_id") and sheet_editing._ref(c) == "R1")
+    prop = next(p for p in node.find_children("property") if p.get_string(0) == "Description")
+    eff = prop.find_children("effects")[0]
+    eff.children[:] = [k for k in eff.children if k.is_atom or k.name != "hide"]
+    eff.children.append(write_layer.SExp.atom("hide"))
+    write_layer.save(root, sch)
+    assert _placed(sch, "R1")["Description"] is True
+    result = tools["set_properties"](str(sch), [{"reference": "R1", "set": {"Description": {"value": "Resistor", "hidden": False}}}], standalone=True)
+    assert result["status"] == "ok", result
+    assert _placed(sch, "R1")["Description"] is False

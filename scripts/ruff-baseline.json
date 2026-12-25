@@ -38,18 +38,22 @@
       "B905": 1
     },
     "tests/test_autonomy_run_policy.py": {
-      "F401": 1,
-      "F811": 1
+      "F401": 4,
+      "F811": 3
     },
     "tests/test_board_outline.py": {
-      "E402": 1
+      "E402": 1,
+      "E731": 1
     },
     "tests/test_board_rules.py": {
       "B905": 1
     },
     "tests/test_cap_clocks.py": {
       "F401": 2,
-      "F811": 4
+      "F811": 5
+    },
+    "tests/test_golden_path_board.py": {
+      "F401": 1
     },
     "tests/test_ipc.py": {
       "F401": 1,
@@ -63,15 +67,15 @@
       "E402": 1
     },
     "tests/test_rung_backends_policy.py": {
-      "F401": 2,
-      "F811": 6
+      "F401": 4,
+      "F811": 7
     },
     "tests/test_rung_backends_pour_review.py": {
       "B905": 2
     },
     "tests/test_rung_backends_review.py": {
       "F401": 1,
-      "F811": 6
+      "F811": 10
     },
     "tests/test_rung_runner.py": {
       "E741": 10
@@ -82,7 +86,7 @@
       "F811": 25
     },
     "tests/test_rung_runner_levers.py": {
-      "F401": 1,
+      "F401": 2,
       "F811": 5
     },
     "tests/test_rung_runner_official_slot.py": {
@@ -91,7 +95,7 @@
       "F811": 4
     },
     "tests/test_rung_runner_policy.py": {
-      "F401": 2,
+      "F401": 3,
       "F811": 20
     },
     "tests/test_rung_runner_protocol.py": {

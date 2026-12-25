@@ -9,12 +9,13 @@ so a file edited between two calls is read fresh by the second.
 """
 from __future__ import annotations
 
-
 from pathlib import Path
+
+from kicad_tools.sexp import Document
+
 from boardproof import schematic_import as si
 from boardproof import sheet_tree
 from boardproof import verify_board as gate
-from kicad_tools.sexp import Document
 
 
 def _first_part(sheet: Path, new_value: str) -> None:

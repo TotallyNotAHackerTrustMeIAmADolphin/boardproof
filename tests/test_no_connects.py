@@ -17,6 +17,7 @@ from boardproof import kicad_cli, no_connects, sheet_authoring, sheet_editing, w
 from boardproof.toolsets import project as project_toolset
 from tests.test_sheet_editing import _bytes, _nets, _nodes, _tools
 from tests._fixture_copy import copy_fixture
+from tests._refusal_table import RefusalTable
 
 
 @pytest.fixture(autouse=True)
@@ -78,6 +79,42 @@ def test_add_unconnected_leaves_no_pin_not_connected_and_changes_no_net(board, t
     assert _markers(board) == sorted(pins[str(n)] for n in range(3, 9))
     assert _erc(board, tmp_path) == 0
     assert _nets(board) == before_nets
+
+
+def test_a_wired_pin_is_refused_as_pin_connected_and_nothing_is_written(board, tools):
+    before = _bytes(board)
+    result = tools["add_no_connects"](str(board), [{"references": ["J1"], "pins": ["3", "1"]}])
+    assert result["ok"] is False and result["code"] == "pin_connected", result
+    assert any(p.startswith("J1.1") for p in result["pins"])
+    assert _bytes(board) == before
+
+
+_MISSING = [
+    [{"references": ["J9"]}],
+    [{"references": ["J1"], "pins": ["3", "99"]}],
+    [{"uuids": ["nope"]}],
+]
+
+
+def test_a_missing_reference_pin_or_uuid_refuses_the_whole_call(board, tools):
+    """One project for the whole table: no case writes anything (issue 618)."""
+    with RefusalTable(board.parent) as table:
+        for selectors in _MISSING:
+            with table.case(selectors):
+                result = tools["add_no_connects"](str(board), selectors)
+                assert result["ok"] is False and result["code"] == "not_found", (selectors, result)
+
+
+_BAD_SELECTORS = [[], [{}], [{"pins": ["1"]}], [{"references": ["J1"], "colour": 1}], [{"references": ["J1"], "pins": []}], "unconnected"]
+
+
+def test_bad_selectors_are_invalid_spec(board, tools):
+    """One project for the whole table: no case writes anything (issue 618)."""
+    with RefusalTable(board.parent) as table:
+        for selectors in _BAD_SELECTORS:
+            with table.case(selectors):
+                result = tools["add_no_connects"](str(board), selectors)
+                assert result["ok"] is False and result["code"] == "invalid_spec", (selectors, result)
 
 
 def test_the_erc_self_check_fires_on_a_marker_that_misses_its_pin(board, tools, monkeypatch):
@@ -171,6 +208,11 @@ def test_delete_no_connects_corrupted_write_is_refused(board, tools, monkeypatch
     assert _bytes(board) == before
 
 
+def test_delete_labels_still_refuses_the_no_connect_kind(board, tools):
+    result = tools["delete_labels"](str(board), [{"kind": "no_connect"}])
+    assert result["ok"] is False and result["code"] == "invalid_spec", result
+
+
 def test_both_tools_are_registered_as_writing_tools():
     from mcp.server.mcpserver import MCPServer
 
@@ -182,6 +224,9 @@ def test_both_tools_are_registered_as_writing_tools():
         tool = next(t for t in mcp._tool_manager.list_tools() if t.name == name)  # type: ignore[attr-defined]
         assert name in names and tool.annotations.read_only_hint is False
         assert "file_open_in_kicad" in tool.description and "connectivity_changed" in tool.description
+
+
+# ------------------------------------------------------------------ review fixes
 
 
 def test_the_erc_self_check_fires_when_a_violation_type_grows_although_the_drop_is_right(board, tools, monkeypatch):
@@ -210,6 +255,25 @@ def test_the_erc_self_check_fires_when_a_violation_type_grows_although_the_drop_
     assert result["erc_grown"] == {"label_dangling": 1}, result
     monkeypatch.undo()
     assert _bytes(board) == before
+
+
+def test_two_pins_on_one_point_get_one_marker_and_both_entries_carry_its_uuid(board, tools, monkeypatch):
+    """F4: the shared-point branch."""
+    real = sheet_editing.pin_positions
+
+    def stub(root, symbol, **kw):
+        pins = real(root, symbol, **kw)
+        by = {p["number"]: p for p in pins}
+        if "3" in by and "4" in by:
+            by["4"]["x"], by["4"]["y"] = by["3"]["x"], by["3"]["y"]
+        return pins
+
+    monkeypatch.setattr(sheet_editing, "pin_positions", stub)
+    monkeypatch.setattr(no_connects, "_erc_check", lambda *a, **k: None)
+    result = tools["add_no_connects"](str(board), [{"references": ["J1"], "pins": ["3", "4"]}], dry_run=True)
+    assert result["ok"] is True and len(result["would_add"]) == 2, result
+    first, second = result["would_add"]
+    assert first["uuid"] and first["uuid"] == second["uuid"] and "shared" in second["marker"] and "marker" not in first, result
 
 
 def _descriptions() -> dict[str, str]:

@@ -38,6 +38,10 @@ def _measure(board, tmp_path, **kw):
     return autonomy_run.run_measurement(**kwargs)
 
 
+def _reasons(outcome):
+    return outcome["report"]["unofficial_reasons"]
+
+
 # --- arguments the CLI hands the runner ----------------------------------------------------------
 
 
@@ -55,6 +59,14 @@ def test_the_availability_probe_runs_once_per_measurement(board, tmp_path, monke
 
 
 # --- "official" cannot be reached through the rung label or the runs root --------------------------
+
+
+@pytest.mark.parametrize("bad", ["../x", "a/b", "a\\b", "", "..", "x" * 80])
+def test_a_rung_label_that_is_not_a_plain_name_is_refused_before_anything_is_written(board, tmp_path, bad):
+    outcome = _measure(board, tmp_path, rung=bad)
+    assert outcome["status"] == "SETUP_FAILED"
+    assert "rung" in outcome["reason"]
+    assert not list((tmp_path / "runs").rglob("manifest.json"))
 
 
 def test_the_default_runs_root_is_anchored_to_the_repository_not_the_cwd():
@@ -78,3 +90,11 @@ def test_a_board_with_a_filled_pour_is_refused_not_scored(tmp_path):
     lines = [json.loads(x) for x in (tmp_path / "runs" / "index.jsonl").read_text().splitlines()]
     assert [line["kind"] for line in lines] == ["refused"]
     assert autonomy_run._exit_code(outcome) == autonomy_run.EXIT_REFUSED
+
+
+# --- (5) the input floor is visible everywhere -------------------------------------------------------------
+
+_VIOLATION = {
+    "type": "clearance", "severity": "error", "description": "Clearance violation",
+    "items": [{"uuid": "u1", "description": "Track", "pos": {"x": 1.0, "y": 2.0}}],
+}

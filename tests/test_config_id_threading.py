@@ -97,7 +97,6 @@ def test_geometry_tools_take_and_describe_config_id(tool):
     assert "`config_id` picks the fab's rule set by name" in t.description
     assert "required for eurocircuits" in t.description
 
-
 @pytest.mark.asyncio
 async def test_geometry_tool_end_to_end(tmp_path):
     from mcp.server.mcpserver import MCPServer  # noqa: PLC0415

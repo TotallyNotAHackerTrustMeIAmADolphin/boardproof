@@ -139,6 +139,13 @@ def test_report_none_on_the_plain_no_zone_fixture():
     assert routing_toolset._pre_existing_filled_zone_report(board, write_layer.load(NO_ZONE_PCB)) is None
 
 
+# ---------------------------------------------------------------------------
+# propose_route_with_retry: refuses by default, for BOTH backends, before
+# either backend is ever dispatched (so this needs no Freerouting/KRT
+# install at all -- the guard runs right after `PCB.load`).
+# ---------------------------------------------------------------------------
+
+
 def test_propose_route_refuses_with_pre_existing_filled_zone(tmp_path):
     pcb = _copy_fixture(ZONE_PCB, tmp_path)
     tools = _tools()
@@ -149,13 +156,6 @@ def test_propose_route_refuses_with_pre_existing_filled_zone(tmp_path):
     assert "P4-06" in result["reason"]
     assert result["filled_zone_count"] == 1
     assert result["filled_zones"] == [{"net": "GND", "layer": "F.Cu", "priority": 1}]
-
-
-# ---------------------------------------------------------------------------
-# propose_route_with_retry: refuses by default, for BOTH backends, before
-# either backend is ever dispatched (so this needs no Freerouting/KRT
-# install at all -- the guard runs right after `PCB.load`).
-# ---------------------------------------------------------------------------
 
 
 def test_propose_route_refuses_for_kicad_routing_tools_backend_too(tmp_path):

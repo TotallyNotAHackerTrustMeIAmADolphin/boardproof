@@ -22,6 +22,7 @@ from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests._fixture_copy import copy_fixture
 
+SExp = write_layer.SExp
 BOX_UUID = "00000000-0000-4000-8000-0000000000b1"
 
 
@@ -98,6 +99,25 @@ def _bytes(sch: Path) -> dict:
     return {p.name: p.read_bytes() for p in sch.parent.iterdir() if p.is_file()}
 
 
+def _serial(node) -> str:
+    return write_layer.serialise(node, compact=True)
+
+
+def _others(sch: Path, skip: set[str]) -> list[str]:
+    return [_serial(c) for c in write_layer.load(sch).children if c.is_atom or sheet_editing._uuid(c) not in skip]
+
+
+def _nets(sch: Path) -> dict:
+    tree = sheet_authoring._require_tree(sheet_authoring.find_root(sch, None))
+    return sheet_editing.read_nets(tree, sch, None)
+
+
+# --------------------------------------------------------------------------- the peer's case
+
+
+# --------------------------------------------------------------------------- selectors, to, offset, snap, rotation
+
+
 def test_texts_is_an_exact_match_not_a_substring(sheet, tools):
     before = _bytes(sheet)
     for bad in (["N"], ["KEE"], ["keep"]):
@@ -107,7 +127,12 @@ def test_texts_is_an_exact_match_not_a_substring(sheet, tools):
     assert _bytes(sheet) == before
 
 
-# --------------------------------------------------------------------------- selectors, to, offset, snap, rotation
+@pytest.mark.parametrize("flag", [False, True])
+def test_a_boolean_rotation_is_refused(sheet, tools, flag):
+    before = _bytes(sheet)
+    result = tools["move_text"](str(sheet), [{"texts": ["KEEP"], "offset": [1, 0], "rotation": flag}])
+    assert result["code"] == "invalid_spec" and "rotation" in result["reason"], result
+    assert _bytes(sheet) == before
 
 
 def test_kicad_cli_keeps_the_angle_the_tool_wrote(sheet, tools, tmp_path):
@@ -123,7 +148,24 @@ def test_kicad_cli_keeps_the_angle_the_tool_wrote(sheet, tools, tmp_path):
 
 
 @pytest.mark.parametrize("move, code", [
+    ({"texts": ["KEEP"]}, "invalid_spec"),                                           # neither to, offset nor rotation
+    ({"texts": ["KEEP"], "to": [1, 1], "offset": [1, 1]}, "invalid_spec"),
+    ({"pattern": "N[1-7]", "to": [1, 1]}, "invalid_spec"),                         # 'to' needs exactly one object
+    ({"texts": ["KEEP"], "to": [1]}, "invalid_spec"),
     ({"texts": ["KEEP"], "to": [float("nan"), 1]}, "invalid_spec"),
+    ({"texts": ["KEEP"], "offset": ["1", 1]}, "invalid_spec"),
+    ({"texts": ["KEEP"], "offset": [1, 1], "rotation": True}, "invalid_spec"),
+    ({"texts": ["KEEP"], "offset": [1, 1], "rotation": 45}, "invalid_spec"),
+    ({"offset": [1, 1]}, "invalid_spec"),                                           # no selector key
+    ({"texts": "KEEP", "offset": [1, 1]}, "invalid_spec"),
+    ({"texts": ["KEEP"], "offset": [1, 1], "colour": "red"}, "invalid_spec"),
+    ({"pattern": "", "offset": [1, 1]}, "invalid_spec"),
+    ({"kind": "label", "offset": [1, 1]}, "invalid_spec"),
+    ({"region": [0, 0, 1], "offset": [1, 1]}, "invalid_spec"),
+    ({"texts": ["NOPE"], "offset": [1, 1]}, "not_found"),
+    ({"texts": ["KEEP", "NOPE"], "offset": [1, 1]}, "not_found"),
+    ({"pattern": "ZZZ*", "offset": [1, 1]}, "selector_matched_nothing"),
+    ({"region": [200, 200, 210, 210], "offset": [1, 1]}, "selector_matched_nothing"),
     ({"texts": ["NETA"], "offset": [1, 1]}, "not_found"),                           # a label is not a text
 ], ids=lambda v: str(v)[:60])
 def test_a_bad_move_refuses_the_whole_call_and_writes_nothing(sheet, tools, move, code):
@@ -133,10 +175,24 @@ def test_a_bad_move_refuses_the_whole_call_and_writes_nothing(sheet, tools, move
     assert _bytes(sheet) == before
 
 
+@pytest.mark.parametrize("moves", [[], None, "x", {"texts": ["KEEP"]}], ids=["empty", "none", "string", "object"])
+def test_moves_must_be_a_non_empty_list(sheet, tools, moves):
+    before = _bytes(sheet)
+    assert tools["move_text"](str(sheet), moves)["code"] == "invalid_spec"
+    assert _bytes(sheet) == before
+
+
 def test_an_object_picked_by_two_moves_is_refused(sheet, tools):
     before = _bytes(sheet)
     result = tools["move_text"](str(sheet), [{"texts": ["N0"], "offset": [1, 0]}, {"pattern": "N*", "offset": [0, 1]}])
     assert result["code"] == "invalid_spec" and "earlier move" in result["reason"], result
+    assert _bytes(sheet) == before
+
+
+@pytest.mark.parametrize("args", [{"snap": "yes"}, {"grid": 0}, {"grid": -1.27}, {"grid": float("inf")}, {"dry_run": "no"}], ids=str)
+def test_bad_snap_grid_or_dry_run_is_refused(sheet, tools, args):
+    before = _bytes(sheet)
+    assert tools["move_text"](str(sheet), [{"texts": ["KEEP"], "offset": [1, 0]}], **args)["code"] == "invalid_spec"
     assert _bytes(sheet) == before
 
 
@@ -163,6 +219,30 @@ def test_a_sheet_a_parent_uses_gets_its_move_and_the_parent_is_untouched(proj, t
 # --------------------------------------------------------------------------- delete_text
 
 
+@pytest.mark.parametrize("sel, code", [
+    ({"pattern": "ZZZ*"}, "selector_matched_nothing"),
+    ({"region": [200, 200, 210, 210]}, "selector_matched_nothing"),
+    ({"texts": ["NOPE"]}, "not_found"),
+    ({"uuids": ["00000000-0000-4000-8000-00000000dead"]}, "not_found"),
+    ({"texts": ["NETA"]}, "not_found"),                    # a label is not a text; delete_labels owns it
+    ({}, "invalid_spec"),
+    ({"kind": "wire"}, "invalid_spec"),
+    ({"nonsense": 1}, "invalid_spec"),
+], ids=lambda v: str(v)[:50])
+def test_delete_text_refuses_a_selector_that_selects_nothing_and_writes_nothing(sheet, tools, sel, code):
+    before = _bytes(sheet)
+    result = tools["delete_text"](str(sheet), [{"texts": ["N0"]}, sel])
+    assert result["ok"] is False and result["code"] == code, result
+    assert _bytes(sheet) == before
+
+
+@pytest.mark.parametrize("selectors", [[], None, "x", {"texts": ["N0"]}], ids=["empty", "none", "string", "object"])
+def test_delete_text_selectors_must_be_a_non_empty_list(sheet, tools, selectors):
+    before = _bytes(sheet)
+    assert tools["delete_text"](str(sheet), selectors)["code"] == "invalid_spec"
+    assert _bytes(sheet) == before
+
+
 def test_delete_text_never_touches_a_label_even_with_a_matching_pattern(sheet, tools):
     assert tools["delete_text"](str(sheet), [{"pattern": "*"}])["ok"] is True
     root = write_layer.load(sheet)
@@ -185,12 +265,23 @@ def _group(sch: Path, members: list[str]) -> None:
     write_layer.save(root, sch)
 
 
+def _groups(sch: Path) -> list[list[str]]:
+    out = []
+    for c in write_layer.load(sch).children:
+        if not c.is_atom and c.name == "group":
+            out.append([str(m.value) for m in c.find_children("members")[0].children])
+    return out
+
+
 def test_a_dry_run_reports_the_group_change_and_writes_nothing(sheet, tools):
     raw = _raw(sheet)
     _group(sheet, [raw["N0"][4], raw["N1"][4]])
     before = _bytes(sheet)
     result = tools["delete_text"](str(sheet), [{"texts": ["N0"]}], dry_run=True)
     assert result["group_members_removed"][0]["members"] == [raw["N0"][4]] and _bytes(sheet) == before
+
+
+# --------------------------------------------------------------------------- the lock and the tool surface
 
 
 def test_a_lock_file_refuses_both_tools_before_anything_is_computed(sheet, tools, monkeypatch):
@@ -374,6 +465,22 @@ def test_an_object_outside_the_page_makes_no_findings_false_but_changes_neither_
     res = _check(proj)
     assert res["status"] == "ok" and res["ok"] is True and res["covered"] is True and res["no_findings"] is False
     assert res["sheets"][0]["outside_page"]["severity"] == "warning"
+
+
+def test_after_move_text_check_project_is_clean(proj, monkeypatch, tools):
+    _erc_clean(proj, monkeypatch)
+    assert tools["move_text"](str(proj / "demo.kicad_sch"), [{"region": [0, 220, 297, 260], "offset": [0, -150]}], snap=False)["ok"] is True
+    res = _check(proj)
+    assert res["sheets"][0]["outside_page"]["count"] == 0 and res["totals"]["outside_page"] == 0
+    assert res["no_findings"] is True and res["status"] == "ok"
+
+
+def test_the_listing_is_capped_at_50_with_the_full_count(proj, monkeypatch, tools):
+    _erc_clean(proj, monkeypatch)
+    sch = proj / "demo.kicad_sch"
+    assert tools["add_text"](str(sch), [{"x": 20.0, "y": 300.0 + i, "text": f"X{i}"} for i in range(60)], snap=False)["ok"] is True
+    note = _check(proj)["sheets"][0]["outside_page"]
+    assert note["count"] == 69 and len(note["listed"]) == 50 and note["truncated"] is True
 
 
 def test_check_project_with_only_one_engine_still_reports_the_page_note(proj, monkeypatch):

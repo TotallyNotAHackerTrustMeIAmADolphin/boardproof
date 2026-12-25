@@ -11,23 +11,20 @@ So KiCad applies the last matching rule, and a matching min-0 rule removes the c
 from __future__ import annotations
 
 from pathlib import Path
-from tests.test_manufacturability_floor import SEG
-from tests.test_manufacturability_t326 import _board_files
-from tests.test_manufacturability_t326 import _check
-from tests.test_manufacturability_t326 import _finding
+
 from boardproof.manufacturing_profiles.board_rules import read_custom_rules
+from tests.test_manufacturability_floor import SEG
+from tests.test_manufacturability_t326 import _board_files, _check, _finding
 
 TWO = '(rule "two" (constraint track_width (min 0.2mm)))\n'
-
 ZERO = '(rule "zero" (constraint track_width (min 0mm)))\n'
-
 ZERO_COND = '(rule "zeroc" (condition "A.NetClass == \'Default\'") (constraint track_width (min 0mm)))\n'
-
 TWO_COND = '(rule "twoc" (condition "A.NetClass == \'Power\'") (constraint track_width (min 0.2mm)))\n'
 
 
 def _row(tmp_path: Path, dru: str) -> dict:
     return _finding(_check(_board_files(tmp_path, dru)), "track_width_mm")
+
 
 def test_a_later_unconditioned_zero_rule_is_a_zero_gap_not_ok(tmp_path: Path) -> None:
     f = _row(tmp_path, TWO + ZERO)
@@ -63,6 +60,7 @@ def test_read_custom_rules_keeps_the_zero_rule_and_its_canonical_rows(tmp_path: 
         ("two", 0.2, ["track_width_mm"]),
         ("zero", 0.0, ["track_width_mm"]),
     ]
+
 
 def test_a_row_with_only_a_zero_rule_still_carries_it() -> None:
     from boardproof.manufacturing_profiles.compare import floor_board_values

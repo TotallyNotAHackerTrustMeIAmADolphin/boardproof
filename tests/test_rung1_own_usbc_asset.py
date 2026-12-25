@@ -20,10 +20,10 @@ properties are not used.
 
 from __future__ import annotations
 
-import re
 import hashlib
 import importlib.util
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -61,7 +61,6 @@ OLD_PADS = [
     ("7", "thru_hole", "oval", 4.32, -1.78, 1.1, 1.9, TAB_LAYERS, (0.599998, 1.299997)),
     ("7", "thru_hole", "oval", -4.32, -1.78, 1.1, 1.9, TAB_LAYERS, (0.599998, 1.299997)),
 ]
-
 J1_NETS = {"B12": "GND", "A12": "GND", "7": "GND", "B9": "VBUS", "A9": "VBUS", "A5": "/CC1", "B5": "/CC2"}
 
 # Footprint origins of the old build, board page coordinates (origin 128.5, 90 plus the layout).
@@ -89,8 +88,6 @@ OLD_ASSET_SHA256 = {
 # purchasing identifier of the part.
 OLD_ASSET_STRINGS = ["C456012:", "C456012/", "C456012.", "TYPE-C-SMD_TYPE-C-6P_1", "TYPE-C6P", "6P-L8.9-W6.8",
                      "easyeda2kicad:", "uPesy"]
-
-
 # The manufacturer's datasheet PDFs are third-party material kept for reading only and left out of the
 # public export (publish-prep ticket 03); their file names carry the part's purchasing id.
 DATASHEET_DIRS = ("evals/rung1/datasheets", "tests/fixtures/datasheets")

@@ -12,7 +12,18 @@ from tests._label_stub_fixture import BOTTOM, RES, TOP
 from tests._refusal_table import RefusalTable
 
 tools = fx.tools
+_need_kicad_cli = fx._need_kicad_cli
 END = (TOP[0], 44.45)
+
+
+def _both(tools, sch: Path, *args, **kwargs) -> tuple[dict, dict]:
+    before = sch.read_bytes()
+    plan = tools["propose_label_stubs"](str(sch), *args, **kwargs)
+    assert sch.read_bytes() == before and plan["written"] is False, plan
+    assert plan["revision_token"], plan
+    done = tools["confirm_label_stubs"](str(sch), plan["revision_token"], **({"root_sch": kwargs["root_sch"]} if "root_sch" in kwargs else {}))
+    assert done["written"] is True, done
+    return plan, done
 
 
 def test_a_bad_length_is_refused(tmp_path, tools):
@@ -24,7 +35,42 @@ def test_a_bad_length_is_refused(tmp_path, tools):
                 assert tools["propose_label_stubs"](str(sch), stub_mm=bad)["code"] == "invalid_spec", bad
 
 
+def test_nothing_on_a_pin_gives_no_token(tmp_path, tools):
+    sch = fx.new_sheet(tmp_path)
+    fx.add(tools, sch, RES)
+    out = tools["propose_label_stubs"](str(sch))
+    assert out["status"] == "ok" and out["count"] == 0 and out["revision_token"] is None and out["all_moved"] is True
+
+
+def test_only_blocked_labels_give_no_token(tmp_path, tools):
+    sch = fx.new_sheet(tmp_path)
+    fx.add(tools, sch, RES)
+    fx.wire(tools, sch, (91.44, 45.72), (111.76, 45.72))
+    fx.on_pin(tools, sch, ("UP", TOP))
+    out = tools["propose_label_stubs"](str(sch))
+    assert out["status"] == "partial" and out["ok"] is False and out["revision_token"] is None
+
+
 # ---- the fail-open checklist
+
+
+@pytest.fixture
+def tree(tmp_path, tools) -> tuple[Path, Path]:
+    """A root and a child in a subfolder; the child has R1 with a hierarchical label on pin 1 and a local label on pin 2, the root a
+    label on the sheet pin and R1's twin R2."""
+    root = fx.new_sheet(tmp_path)
+    (root.parent / "sub").mkdir()
+    assert tools["create_sheets"](str(root), [{"file": "sub/child.kicad_sch"}])["status"] == "ok"
+    child = root.parent / "sub" / "child.kicad_sch"
+    placed = tools["add_sheet_symbols"](str(root), [{"file": "sub/child.kicad_sch", "name": "Child", "x": 152.4, "y": 50.8, "width": 25.4, "height": 25.4,
+                                                     "pins": [{"name": "IO", "direction": "input"}]}])
+    assert placed["status"] == "ok", placed
+    fx.add(tools, child, RES)
+    fx.on_pin(tools, child, ("IO", TOP, "hier"), ("LOCAL", BOTTOM))
+    fx.add(tools, root, {**RES, "ref": "R2"})
+    pin = write_layer.load(root).find_children("sheet")[0].find_children("pin")[0].find_children("at")[0]
+    fx.on_pin(tools, root, ("BUS", TOP), ("BUS", (pin.get_float(0), pin.get_float(1))))
+    return root, child
 
 
 @pytest.mark.parametrize("points", [((91.44, 45.72), (111.76, 45.72))])
@@ -45,6 +91,40 @@ def test_a_bus_is_in_the_way_like_a_wire(tmp_path, tools, points):
     assert out["would_move"][0]["length"] == 1.27 if short else "a bus" in out["blocked"][0]["reasons"][0]
 
 
+def _library_pins(sch: Path, lib_id: str, change) -> None:
+    root = write_layer.load(sch)
+    entry = next(e for e in root.find_children("lib_symbols")[0].find_children("symbol") if e.get_string(0) == lib_id)
+    for unit in entry.find_children("symbol"):
+        for pin in unit.find_children("pin"):
+            change(pin)
+    write_layer.save(root, sch)
+
+
+def test_a_power_symbol_with_a_visible_pin_is_left_alone(tmp_path, tools):
+    """The stock library hides power pins; an own power symbol may show one."""
+    sch = fx.new_sheet(tmp_path)
+    fx.add(tools, sch, {"lib_id": "power:GND", "x": 127.0, "y": 50.8, "ref": "#PWR01", "value": "GND"})
+
+    def show(pin) -> None:
+        pin.children[:] = [c for c in pin.children if (c.value if c.is_atom else c.name) != "hide"]
+
+    _library_pins(sch, "power:GND", show)
+    fx.on_pin(tools, sch, ("AT_POWER", (127.0, 50.8)))
+    out = tools["propose_label_stubs"](str(sch))
+    assert out["count"] == 0 and out["not_on_a_pin"] == 1 and out["ok"] is True, out
+
+
+def test_a_label_on_a_hidden_pin_is_left_alone(tmp_path, tools):
+    from kicad_tools.sexp import SExp
+
+    sch = fx.new_sheet(tmp_path)
+    fx.add(tools, sch, RES)
+    _library_pins(sch, "Device:R", lambda pin: pin.children.append(SExp.list("hide", write_layer.symbol("yes"))))
+    fx.on_pin(tools, sch, ("SIG", TOP))
+    out = tools["propose_label_stubs"](str(sch))
+    assert out["count"] == 0 and out["not_on_a_pin"] == 1 and fx.found(tools, sch) == [], out
+
+
 # ---- a pin that has a wire: where the label may go on it
 
 
@@ -62,6 +142,23 @@ def test_a_short_wire_to_another_pin_has_no_room(tmp_path, tools):
     assert "pin R2.1 is only 0.73 mm" in _reasons(tools, sch)
 
 
+def test_a_label_on_a_short_side_wire_is_not_torn_off_it(tmp_path, tools):
+    sch = fx.new_sheet(tmp_path)
+    fx.add(tools, sch, RES)
+    fx.wire(tools, sch, TOP, (TOP[0], 36.83))
+    fx.wire(tools, sch, TOP, (102.1, TOP[1]))
+    fx.on_pin(tools, sch, ("SIDE", (102.1, TOP[1])))
+    assert "does not run along the pin axis" in _reasons(tools, sch)
+
+
+def test_a_short_wire_that_turns_a_corner_is_not_made_longer(tmp_path, tools):
+    sch = fx.new_sheet(tmp_path)
+    fx.add(tools, sch, RES)
+    fx.wire(tools, sch, TOP, (TOP[0], 46.36), (111.76, 46.36))
+    fx.on_pin(tools, sch, ("SIG", TOP))
+    assert "ends on another wire" in _reasons(tools, sch)
+
+
 # ---- the token and the checks (checklist 5, 6, 7)
 
 
@@ -72,7 +169,13 @@ def _ready(tmp_path, tools) -> tuple[Path, str]:
     return sch, tools["propose_label_stubs"](str(sch))["revision_token"]
 
 
-@pytest.mark.parametrize("what", ["no_wire", "wrong_place", "half_way"])
+def test_an_unknown_token_and_a_missing_file_are_refused(tmp_path, tools):
+    sch, _token = _ready(tmp_path, tools)
+    assert tools["confirm_label_stubs"](str(sch), "nope")["ok"] is False
+    assert tools["confirm_label_stubs"](str(tmp_path / "no.kicad_sch"), "nope")["code"] == "file_not_found"
+
+
+@pytest.mark.parametrize("what", ["no_wire", "wrong_place", "half_way", "still_on_pin"])
 def test_the_geometry_check_fires_on_a_wrong_staged_sheet(tmp_path, tools, monkeypatch, what):
     sch, token = _ready(tmp_path, tools)
     before = sch.read_bytes()

@@ -12,8 +12,7 @@ from pathlib import Path
 from kicad_tools.sexp import parse_string
 
 from boardproof import raw_geometry, sense_pairs, write_layer
-from tests.test_critical_nets import arc, board, seg
-from tests.test_critical_nets import via
+from tests.test_critical_nets import arc, board, seg, via
 
 PAIR = [["VCC", "LED_ANODE"]]
 
@@ -74,12 +73,32 @@ def test_a_same_layer_pair_has_no_broadside(tmp_path: Path) -> None:
     assert p["parallel_mm"] == 10.0 and p["broadside_mm"] == 0.0 and p["broadside"] == []
 
 
+def test_a_stacked_pair_offset_beyond_max_spacing_is_apart(tmp_path: Path) -> None:
+    pcb = board(tmp_path, seg(140, 80, 150, 80, net=1), seg(140, 81.2, 150, 81.2, layer="B.Cu", net=2))
+    [p] = rep(pcb)["pairs"]
+    assert p["broadside_mm"] == 0.0 and p["findings"] == ["apart"]
+    assert rep(pcb, max_spacing_mm=1.2)["pairs"][0]["broadside_mm"] == 10.0
+
+
+def test_not_parallel_tracks_do_not_count(tmp_path: Path) -> None:
+    pcb = board(tmp_path, seg(140, 80, 150, 80, net=1), seg(140, 80.3, 150, 80.6, net=2))  # about 1.7 degrees
+    assert rep(pcb)["status"] == "findings"
+    assert rep(pcb, parallel_tol_deg=2.0)["status"] == "none_found"
+
+
 def test_a_foreign_track_between_the_pair_is_a_finding(tmp_path: Path) -> None:
     r = rep(board(tmp_path, seg(140, 80, 150, 80, net=1), seg(140, 81, 150, 81, net=2), seg(144, 80.5, 147, 80.5, net=3)))
     assert r["status"] == "findings"
     [p] = r["pairs"]
     assert p["foreign_between"] == [{"layer": "F.Cu", "net": "GND", "length_mm": 3.0}] and p["findings"] == ["foreign_between"]
     assert any("\tforeign_between\tGND\t" in line for line in r["lines"])
+
+
+def test_a_foreign_track_outside_the_pair_or_outside_the_stretch_is_not_between(tmp_path: Path) -> None:
+    for extra in (seg(140, 81.5, 150, 81.5, net=3), seg(140, 79.5, 150, 79.5, net=3), seg(151, 80.5, 155, 80.5, net=3),
+                  seg(140, 80.5, 150, 80.5, layer="B.Cu", net=3)):
+        r = rep(board(tmp_path / str(abs(hash(extra))), seg(140, 80, 150, 80, net=1), seg(140, 81, 150, 81, net=2), extra))
+        assert r["status"] == "none_found", extra
 
 
 def test_a_foreign_track_between_is_found_with_the_pair_on_either_side(tmp_path: Path) -> None:
@@ -119,6 +138,13 @@ def test_an_unreadable_item_keeps_findings_but_coverage_is_incomplete(tmp_path: 
     write_layer.save(root, pcb)
     r = rep(pcb)
     assert r["status"] == "findings" and r["summary"]["coverage_complete"] is False
+
+
+def test_output_does_not_depend_on_file_order_direction_or_pair_order(tmp_path: Path) -> None:
+    a = rep(board(tmp_path / "a", seg(140, 80, 150, 80, net=1), seg(140, 81, 150, 81, net=2), seg(144, 80.5, 147, 80.5, net=3)))
+    b = rep(board(tmp_path / "b", seg(147, 80.5, 144, 80.5, net=3), seg(150, 81, 140, 81, net=2), seg(150, 80, 140, 80, net=1)),
+            pairs=[["LED_ANODE", "VCC"], ["VCC", "LED_ANODE"]])
+    assert a["lines"] == b["lines"] and a["pairs"] == b["pairs"]
 
 
 def test_a_long_tilted_foreign_track_between_the_pair_is_found(tmp_path: Path) -> None:
@@ -212,6 +238,12 @@ def test_kicad_demo_pic_programmer_clock_and_data_checked_against_the_raw_tokens
     # (189.865 113.665)-(189.23 114.3) against (191.77 114.3)-(189.23 116.84): 2.54/sqrt(2) = 1.7961 apart, 0.898 mm along
     assert (bcu["spacing_min_mm"], bcu["spacing_max_mm"], bcu["parallel_mm"]) == (1.7961, 1.905, 25.028)
     assert p["findings"] == ["apart"] and p["parallel_fraction"] == 0.2045 and p["foreign_between"] == []
+
+
+def test_a_foreign_track_on_a_pair_track_centreline_is_not_between(tmp_path: Path) -> None:
+    for y in (0, 0.8):  # on VCC's or on LED_ANODE's centreline: strictly between only
+        r = rep(board(tmp_path / str(y), seg(0, 0, 10, 0, net=1), seg(0, 0.8, 10, 0.8, net=2), seg(2, y, 8, y, net=3)))
+        assert r["pairs"][0]["foreign_between"] == [], y
 
 
 def test_one_stretch_paired_on_two_layers_counts_once_for_apart(tmp_path: Path) -> None:

@@ -19,11 +19,13 @@ from __future__ import annotations
 
 import json
 import shutil
+import threading
 from pathlib import Path
 
 import pytest
 from mcp.server.mcpserver import MCPServer
 
+from boardproof import write_layer
 from boardproof.routers import kicad_routing_tools as krt
 from boardproof.toolsets import routing as routing_toolset
 
@@ -258,6 +260,42 @@ def test_build_route_args_rejects_unknown_escalation():
         krt.build_route_args("a", "b", escalation="yolo")
 
 
+# ---------------------------------------------------------------------------
+# Delta diff / round-trip (no KRT needed: the "routed" board is produced
+# through kicad_tools' own API, the only sanctioned way to mutate a board).
+# ---------------------------------------------------------------------------
+
+
+def test_route_delta_finds_exactly_the_added_copper_and_round_trips(tmp_path):
+    from kicad_tools.schema import PCB
+
+    original = _golden_copy(tmp_path / "orig")
+    routed = _golden_copy(tmp_path / "routed")
+    board = PCB.load(routed)
+    board.add_trace((10.0, 8.0), (14.0, 8.0), width=0.25, layer="F.Cu", net="GND")
+    board.add_trace((14.0, 8.0), (14.0, 12.0), width=0.2, layer="B.Cu", net="GND")
+    board.add_via(14.0, 8.0, size=0.5, drill=0.3, net="GND")
+    write_layer.save_pcb(board, routed)
+
+    delta = krt.route_delta(original, routed)
+    assert delta["removed_segment_count"] == 0 and delta["removed_via_count"] == 0
+    assert len(delta["trace_specs"]) == 2
+    assert len(delta["via_specs"]) == 1
+    via = delta["via_specs"][0]
+    assert (round(via["x"], 3), round(via["y"], 3)) == (14.0, 8.0)  # board-local, same frame add_via took
+    assert via["size_mm"] == 0.5 and via["drill_mm"] == 0.3 and via["net"] == "GND"
+    widths = sorted(t["width_mm"] for t in delta["trace_specs"])
+    assert widths == [0.2, 0.25]
+
+    # Round trip: applying the delta to a fresh copy reproduces the routed board.
+    target = _golden_copy(tmp_path / "target")
+    routing_toolset._apply_specs(target, delta["trace_specs"], delta["via_specs"])
+    reloaded = PCB.load(target)
+    assert len(reloaded.segments) == 2 and len(reloaded.vias) == 1
+    again = krt.route_delta(target, routed)
+    assert again["trace_specs"] == [] and again["via_specs"] == []
+
+
 def test_route_delta_on_identical_boards_is_empty(tmp_path):
     original = _golden_copy(tmp_path / "a")
     delta = krt.route_delta(original, original)
@@ -318,6 +356,16 @@ def test_trial_copy_on_the_real_golden_board_carries_its_real_siblings(tmp_path)
         assert sibling.is_file(), f"fixture assumption broken: {sibling} should exist"
         assert trial.with_suffix(suffix).read_bytes() == sibling.read_bytes()
 
+
+# ---------------------------------------------------------------------------
+# run_kicad_routing_tools streams stdout/stderr to real files instead of
+# buffering them via subprocess.run(capture_output=True) (ticket 08:
+# on a hard board, a single attempt can run 17-90+ minutes with zero
+# visibility until it exits; a live log file is watchable mid-run and
+# survives a timeout kill, where the old buffered approach lost it).
+# No real KRT needed -- a tiny stand-in `route.py` prints known text.
+# ---------------------------------------------------------------------------
+
 _FAKE_ROUTE_SUCCESS = """\
 import sys
 from pathlib import Path
@@ -327,6 +375,13 @@ sys.stderr.write("fake warning on stderr\\n")
 sys.stderr.flush()
 Path(sys.argv[2]).write_text("(kicad_pcb fake-routed)\\n", encoding="utf-8")
 sys.stdout.write("FAKE_ROUTE_DONE\\n")
+"""
+
+_FAKE_ROUTE_HANGS = """\
+import sys, time
+sys.stdout.write("fake route starting, about to hang\\n")
+sys.stdout.flush()
+time.sleep(30)
 """
 
 
@@ -361,6 +416,39 @@ def test_run_kicad_routing_tools_streams_log_to_disk_on_success(tmp_path, monkey
     # behavior change for existing consumers.
     assert result["log"] is not None
 
+
+def test_run_kicad_routing_tools_timeout_preserves_log_and_raises(tmp_path, monkeypatch):
+    checkout = _fake_route_checkout(tmp_path / "krt", _FAKE_ROUTE_HANGS)
+    monkeypatch.setenv(krt.ENV_PATH, str(checkout))
+    monkeypatch.delenv(krt.ENV_PYTHON, raising=False)
+
+    input_pcb = tmp_path / "board.kicad_pcb"
+    input_pcb.write_text("(kicad_pcb)", encoding="utf-8")
+    output_pcb = tmp_path / "out" / "board.kicad_pcb"
+
+    with pytest.raises(krt.KicadRoutingToolsError, match="timed out"):
+        krt.run_kicad_routing_tools(input_pcb, output_pcb, timeout=1)
+
+    # Unlike the old capture_output=True call (which could lose everything
+    # buffered up to the kill), the file-backed log survives the timeout
+    # and the partial output it did write is preserved on disk.
+    stdout_log = output_pcb.with_name("board.krt_route.log")
+    assert stdout_log.is_file()
+    assert "fake route starting, about to hang" in stdout_log.read_text(encoding="utf-8")
+    assert not output_pcb.is_file()  # the fake script never got to write it
+
+
+# ---------------------------------------------------------------------------
+# Graceful stop instead of a hard kill (ticket 09): request_graceful_stop()
+# touches a file KRT's real route.py checks before starting each next net --
+# confirmed for real against actual KRT + tests/fixtures/simple_led.kicad_pcb
+# (2026-09-13): it printed "CHECKPOINT STOP (KICAD_STOP_FILE): ... exists;
+# writing partial board", exited 0, and the output loaded cleanly via
+# kicad_tools.schema.PCB.load -- a real, valid, non-corrupted partial board.
+# These tests cover the mechanism with a fake stand-in `route.py` that
+# checks the same env var the real one does, no real KRT install needed.
+# ---------------------------------------------------------------------------
+
 _FAKE_ROUTE_CHECKS_STOP = """\
 import os, sys, time
 from pathlib import Path
@@ -378,26 +466,13 @@ Path(sys.argv[2]).write_text("(kicad_pcb fake-full)\\n", encoding="utf-8")
 sys.stdout.write("FAKE_ROUTE_DONE\\n")
 """
 
+_FAKE_ROUTE_IGNORES_STOP_AND_HANGS = """\
+import sys, time
+sys.stdout.write("fake route ignoring any stop request, hanging\\n")
+sys.stdout.flush()
+time.sleep(30)
+"""
 
-# ---------------------------------------------------------------------------
-# run_kicad_routing_tools streams stdout/stderr to real files instead of
-# buffering them via subprocess.run(capture_output=True) (ticket 08:
-# on a hard board, a single attempt can run 17-90+ minutes with zero
-# visibility until it exits; a live log file is watchable mid-run and
-# survives a timeout kill, where the old buffered approach lost it).
-# No real KRT needed -- a tiny stand-in `route.py` prints known text.
-# ---------------------------------------------------------------------------
-
-# ---------------------------------------------------------------------------
-# Graceful stop instead of a hard kill (ticket 09): request_graceful_stop()
-# touches a file KRT's real route.py checks before starting each next net --
-# confirmed for real against actual KRT + tests/fixtures/simple_led.kicad_pcb
-# (2026-09-13): it printed "CHECKPOINT STOP (KICAD_STOP_FILE): ... exists;
-# writing partial board", exited 0, and the output loaded cleanly via
-# kicad_tools.schema.PCB.load -- a real, valid, non-corrupted partial board.
-# These tests cover the mechanism with a fake stand-in `route.py` that
-# checks the same env var the real one does, no real KRT install needed.
-# ---------------------------------------------------------------------------
 
 def test_stop_file_for_and_request_graceful_stop_path_naming(tmp_path):
     output_pcb = tmp_path / "out" / "myboard.kicad_pcb"
@@ -432,6 +507,34 @@ def test_run_kicad_routing_tools_honors_pre_existing_stop_file(tmp_path, monkeyp
     assert result["stop_file"] == str(krt.stop_file_for(output_pcb))
 
 
+def test_run_kicad_routing_tools_honors_mid_run_stop_request(tmp_path, monkeypatch):
+    checkout = _fake_route_checkout(tmp_path / "krt", _FAKE_ROUTE_CHECKS_STOP)
+    monkeypatch.setenv(krt.ENV_PATH, str(checkout))
+    monkeypatch.delenv(krt.ENV_PYTHON, raising=False)
+
+    input_pcb = tmp_path / "board.kicad_pcb"
+    input_pcb.write_text("(kicad_pcb)", encoding="utf-8")
+    output_pcb = tmp_path / "out" / "board.kicad_pcb"
+
+    # A real concurrent request while the run is genuinely in flight (via a
+    # background thread), not a shortcut of pre-touching before it starts --
+    # the scenario an actual operator watching a live run would trigger.
+    timer = threading.Timer(
+        0.5, krt.request_graceful_stop, args=(output_pcb,), kwargs={"reason": "mid-run test"}
+    )
+    timer.start()
+    try:
+        result = krt.run_kicad_routing_tools(input_pcb, output_pcb, timeout=30)
+    finally:
+        timer.cancel()
+
+    assert result["exit_code"] == 0
+    assert result["graceful_stop_honored"] is True
+    assert output_pcb.read_text(encoding="utf-8") == "(kicad_pcb fake-partial)\n"
+    # Stopped early -- never reached the fake loop's natural completion.
+    assert "FAKE_ROUTE_DONE" not in Path(result["stdout_log"]).read_text(encoding="utf-8")
+
+
 def test_run_kicad_routing_tools_does_not_clear_a_leftover_stop_file(tmp_path, monkeypatch):
     # Documented, deliberate behavior (see run_kicad_routing_tools'
     # docstring): a stop file left at the same output path from an earlier
@@ -458,6 +561,24 @@ def test_run_kicad_routing_tools_does_not_clear_a_leftover_stop_file(tmp_path, m
     assert result["exit_code"] == 0
     assert result["graceful_stop_honored"] is True
     assert output_pcb.read_text(encoding="utf-8") == "(kicad_pcb fake-partial)\n"
+
+
+def test_run_kicad_routing_tools_hard_kill_backstop_when_stop_request_ignored(tmp_path, monkeypatch):
+    checkout = _fake_route_checkout(tmp_path / "krt", _FAKE_ROUTE_IGNORES_STOP_AND_HANGS)
+    monkeypatch.setenv(krt.ENV_PATH, str(checkout))
+    monkeypatch.delenv(krt.ENV_PYTHON, raising=False)
+
+    input_pcb = tmp_path / "board.kicad_pcb"
+    input_pcb.write_text("(kicad_pcb)", encoding="utf-8")
+    output_pcb = tmp_path / "out" / "board.kicad_pcb"
+
+    krt.request_graceful_stop(output_pcb, reason="ignored on purpose")
+
+    # The hard-kill path still fires as the backstop even though a graceful
+    # stop was requested -- a script that never checks/honors the file (or
+    # gets stuck before its next checkpoint) doesn't hang forever.
+    with pytest.raises(krt.KicadRoutingToolsError, match="timed out"):
+        krt.run_kicad_routing_tools(input_pcb, output_pcb, timeout=1)
 
 
 # ---------------------------------------------------------------------------
