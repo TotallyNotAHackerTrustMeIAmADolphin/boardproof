@@ -21,7 +21,7 @@ from boardproof.sourcing.models import PartResult
 from tests import _kicad_faults as _faults
 from tests import test_check_symbol_fields as _check
 from tests import test_sheet_pins as _base
-from tests._fixture_copy import copy_fixture
+from tests._fixture_copy import built_once, copy_fixture
 
 FIXTURES = Path(__file__).parent / "fixtures"
 RES = "Resistor_SMD:R_0603_1608Metric"
@@ -39,11 +39,15 @@ def tools() -> dict:
 
 
 @pytest.fixture
-def project(_template, tmp_path, tools) -> Path:
-    copy_fixture(_template.parent, tmp_path / "proj")
-    path = tmp_path / "proj" / _template.name
-    _set(tools, path, "R32", Lcsc="")  # issue 460 item 16 reads "Lcsc" too: the shared fixture's C1 would add a stock lookup
-    return path
+def project(_template, tmp_path, tools, request) -> Path:
+    """A copy of the template with R32's "Lcsc" emptied, made once per process (issue 691)."""
+    def build(folder: Path) -> Path:
+        copy_fixture(_template.parent, folder, dirs_exist_ok=True)
+        path = folder / _template.name
+        _set(tools, path, "R32", Lcsc="")  # issue 460 item 16 reads "Lcsc" too: the shared fixture's C1 would add a stock lookup
+        return path
+
+    return built_once("bom_lcsc project", build, request, tmp_path / "proj")
 
 
 def _set(tools: dict, project: Path, ref: str, **fields: str) -> None:

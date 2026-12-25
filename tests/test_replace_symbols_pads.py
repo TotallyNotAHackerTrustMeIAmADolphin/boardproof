@@ -7,6 +7,7 @@ the library footprint. A footprint that cannot be read is reported as unknown, n
 
 from __future__ import annotations
 
+import functools
 import os
 from pathlib import Path
 
@@ -33,10 +34,16 @@ def _template_table() -> Path:
     return kicad_cli.find_kicad_cli().parent.parent / "share" / "kicad" / "template" / "fp-lib-table"
 
 
+@functools.cache
+def _config_version() -> str:
+    """The version part of KiCad's configuration folder, asked once per process (issue 691): the answer cannot change."""
+    return ".".join(kicad_cli._run(["version"]).stdout.split(".")[:2])
+
+
 @pytest.fixture(autouse=True)
 def config_home(tmp_path, monkeypatch) -> Path:
     """A KiCad configuration of this test's own, with the global table KiCad creates on first start (its template)."""
-    version = ".".join(kicad_cli._run(["version"]).stdout.split(".")[:2])
+    version = _config_version()
     home = tmp_path / "kicad-config"
     (home / version).mkdir(parents=True)
     shutil.copyfile(_template_table(), home / version / "fp-lib-table")

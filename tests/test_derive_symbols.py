@@ -20,7 +20,7 @@ from boardproof.sheet_tree import property_parts
 from boardproof.toolsets import library as library_toolset
 from boardproof.toolsets import project as project_toolset
 from tests import test_replace_symbols_pads as pads
-from tests._fixture_copy import copy_fixture
+from tests._fixture_copy import built_once, copy_fixture
 from tests._kicad_faults import drift, rewrite_bytes, write_unchecked
 from tests.test_replace_symbols import _tools
 
@@ -74,13 +74,18 @@ _SOURCES = [
 
 
 @pytest.fixture
-def project(tmp_path) -> Path:
-    made = project_toolset._project_create(str(tmp_path / "proj"), "demo")
+def project(tmp_path, request) -> Path:
+    """A copy of the project of ``_build_project``, built once per process (issue 691)."""
+    return built_once("derive_symbols project", _build_project, request, tmp_path / "proj").parent
+
+
+def _build_project(folder: Path) -> Path:
+    """A project with the library ``src`` of ``_SOURCES`` registered; returns its root sheet."""
+    made = project_toolset._project_create(str(folder), "demo")
     assert made["status"] == "created", made
-    folder = tmp_path / "proj"
     write_layer.save(parse_string('(kicad_symbol_lib (version 20231120) (generator "test") ' + " ".join(_SOURCES) + ")"), folder / "src.kicad_sym")
     assert _tools(library_toolset)["register_library_asset"](str(folder), symbol_lib_path=str(folder / "src.kicad_sym"))["status"] == "ok"
-    return folder
+    return Path(made["schematic_path"])
 
 
 def _derive(project: Path, *symbols: dict, **kwargs) -> dict:

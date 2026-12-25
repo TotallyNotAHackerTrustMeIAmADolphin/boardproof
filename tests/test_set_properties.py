@@ -479,8 +479,20 @@ LM324 = {"lib_id": "Amplifier_Operational:LM324", "ref": "U1", "value": "LM324",
 
 
 def _split_part(tmp_path: Path, tools: dict) -> tuple[Path, Path]:
+    """The project of ``_build_split``, built for real: the other test modules that import this use it."""
+    root = _build_split(tmp_path / "split", tools)
+    return root, root.parent / "child.kicad_sch"
+
+
+def _kept_split(tmp_path: Path, tools: dict, request) -> tuple[Path, Path]:
+    """A copy of the project of ``_build_split``, built once per process (issue 691)."""
+    root = built_once("set_properties split part", lambda folder: _build_split(folder, tools), request, tmp_path / "split")
+    return root, root.parent / "child.kicad_sch"
+
+
+def _build_split(folder: Path, tools: dict) -> Path:
     """LM324 U1: unit 1 on child.kicad_sch, unit 2 on the root sheet, the child attached to the root."""
-    made = project_toolset._project_create(str(tmp_path / "split"), "split")
+    made = project_toolset._project_create(str(folder), "split")
     root = Path(made["schematic_path"])
     assert tools["create_sheets"](str(root), [{"file": "child.kicad_sch"}])["status"] == "ok"
     child = root.parent / "child.kicad_sch"
@@ -488,11 +500,11 @@ def _split_part(tmp_path: Path, tools: dict) -> tuple[Path, Path]:
     assert tools["add_symbols"](str(root), [{**LM324, "x": 50.8, "unit": 2}])["status"] == "ok"
     assert tools["add_sheet_symbols"](str(root), [{"file": "child.kicad_sch", "name": "Child", "x": 152.4, "y": 50.8,
                                                    "pins": [{"name": "A", "direction": "input"}]}])["status"] == "ok"
-    return root, child
+    return root
 
 
-def test_a_part_with_units_on_two_sheets_is_refused_from_either_side(tmp_path, tools):
-    root, child = _split_part(tmp_path, tools)
+def test_a_part_with_units_on_two_sheets_is_refused_from_either_side(tmp_path, tools, request):
+    root, child = _kept_split(tmp_path, tools, request)
     for target, kw in ((child, {"root_sch": str(root)}), (root, {}), (child, {})):
         before = _bytes(root)
         result = tools["set_properties"](str(target), [{"reference": "U1", "set": {"Value": "X"}}], **kw)
@@ -505,8 +517,8 @@ def test_a_part_with_units_on_two_sheets_is_refused_from_either_side(tmp_path, t
     assert by_uuid["code"] == "part_spans_sheets"  # a uuid does not make the other sheet's unit go away
 
 
-def test_a_part_wholly_on_one_sheet_still_works_with_a_root_sheet_given(tmp_path, tools):
-    root, child = _split_part(tmp_path, tools)
+def test_a_part_wholly_on_one_sheet_still_works_with_a_root_sheet_given(tmp_path, tools, request):
+    root, child = _kept_split(tmp_path, tools, request)
     assert tools["add_symbols"](str(child), [{**LM324, "ref": "U2", "x": 101.6, "unit": 1}, {**LM324, "ref": "U2", "x": 152.4, "unit": 2}])["status"] == "ok"
     result = tools["set_properties"](str(child), [{"reference": "U2", "set": {"LCSC": "C7950"}}], root_sch=str(root))
     assert result["ok"] is True and result["count"] == 2, result
@@ -571,9 +583,15 @@ def write_layer_lib_name(name: str):
 # --------------------------------------------------------------------------- delta review 3 (B1'': the root is not always beside the sheet)
 
 
-def _sub_project(tmp_path: Path, tools: dict, name: str = "deep") -> tuple[Path, Path]:
+def _sub_project(tmp_path: Path, tools: dict, request) -> tuple[Path, Path]:
+    """A copy of the project of ``_build_sub``, built once per process (issue 691)."""
+    root = built_once("set_properties sub project", lambda folder: _build_sub(folder, tools), request, tmp_path / "deep")
+    return root, root.parent / "sub" / "child.kicad_sch"
+
+
+def _build_sub(folder: Path, tools: dict) -> Path:
     """LM324 U1: unit 1 on the root, unit 2 on sub/child.kicad_sch (a subfolder), the child attached."""
-    made = project_toolset._project_create(str(tmp_path / name), name)
+    made = project_toolset._project_create(str(folder), "deep")
     root = Path(made["schematic_path"])
     (root.parent / "sub").mkdir()
     assert tools["create_sheets"](str(root), [{"file": "sub/child.kicad_sch"}])["status"] == "ok"
@@ -582,15 +600,15 @@ def _sub_project(tmp_path: Path, tools: dict, name: str = "deep") -> tuple[Path,
     assert tools["add_symbols"](str(root), [{**LM324, "x": 50.8, "unit": 1}])["status"] == "ok"
     assert tools["add_sheet_symbols"](str(root), [{"file": "sub/child.kicad_sch", "name": "Child", "x": 152.4, "y": 50.8,
                                                    "pins": [{"name": "A", "direction": "input"}]}])["status"] == "ok"
-    return root, child
+    return root
 
 
 def _all_bytes(folder: Path) -> dict:
     return {str(p.relative_to(folder)): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
 
 
-def test_a_child_in_a_subfolder_finds_its_root_above_and_the_part_check_applies(tmp_path, tools):
-    root, child = _sub_project(tmp_path, tools)
+def test_a_child_in_a_subfolder_finds_its_root_above_and_the_part_check_applies(tmp_path, tools, request):
+    root, child = _sub_project(tmp_path, tools, request)
     before = _all_bytes(root.parent)
     result = tools["set_properties"](str(child), [{"reference": "U1", "set": {"Value": "XVAL", "LCSC": "C999"}}])
     assert result["ok"] is False and result["code"] == "part_spans_sheets", result
@@ -603,13 +621,13 @@ def test_a_child_in_a_subfolder_finds_its_root_above_and_the_part_check_applies(
     assert ok["ok"] is True and "part_checked_standalone" not in ok, ok
 
 
-def test_find_root_uses_the_upward_search_for_the_other_editing_tools_too(tmp_path, tools):
-    root, child = _sub_project(tmp_path, tools)
+def test_find_root_uses_the_upward_search_for_the_other_editing_tools_too(tmp_path, tools, request):
+    root, child = _sub_project(tmp_path, tools, request)
     assert sheet_authoring.find_root(child, None) == root
 
 
-def test_two_projects_in_a_folder_the_one_that_holds_the_sheet_is_the_root(tmp_path, tools):
-    root, child = _sub_project(tmp_path, tools)
+def test_two_projects_in_a_folder_the_one_that_holds_the_sheet_is_the_root(tmp_path, tools, request):
+    root, child = _sub_project(tmp_path, tools, request)
     other = project_toolset._project_create(str(tmp_path / "scratch"), "other")
     shutil.copy(str(Path(other["schematic_path"]).with_suffix(".kicad_pro")), root.parent / "other.kicad_pro")
     shutil.copy(other["schematic_path"], root.parent / "other.kicad_sch")
@@ -617,8 +635,8 @@ def test_two_projects_in_a_folder_the_one_that_holds_the_sheet_is_the_root(tmp_p
     assert result["code"] == "part_spans_sheets", result
 
 
-def test_two_projects_that_both_hold_the_sheet_are_refused_naming_both(tmp_path, tools):
-    root, child = _sub_project(tmp_path, tools)
+def test_two_projects_that_both_hold_the_sheet_are_refused_naming_both(tmp_path, tools, request):
+    root, child = _sub_project(tmp_path, tools, request)
     shutil.copy(str(root.with_suffix(".kicad_pro")), root.parent / "other.kicad_pro")
     shutil.copy(root, root.parent / "other.kicad_sch")  # a second root sheet with the same sheet symbol: both trees hold the child
     before = _all_bytes(root.parent)
@@ -628,8 +646,8 @@ def test_two_projects_that_both_hold_the_sheet_are_refused_naming_both(tmp_path,
     assert _all_bytes(root.parent) == before
 
 
-def test_a_project_that_cannot_be_read_whole_makes_the_check_refuse(tmp_path, tools):
-    root, child = _sub_project(tmp_path, tools)
+def test_a_project_that_cannot_be_read_whole_makes_the_check_refuse(tmp_path, tools, request):
+    root, child = _sub_project(tmp_path, tools, request)
     other = project_toolset._project_create(str(tmp_path / "scratch"), "other")
     shutil.copy(str(Path(other["schematic_path"]).with_suffix(".kicad_pro")), root.parent / "other.kicad_pro")
     broken = root.parent / "other.kicad_sch"
@@ -701,8 +719,8 @@ def test_a_child_more_than_twelve_levels_below_its_project_is_refused_without_th
     assert _all_bytes(root.parent) == before
 
 
-def test_a_project_whose_kicad_pro_is_missing_is_not_provable_and_is_refused(tmp_path, tools):
-    root, child = _sub_project(tmp_path, tools)
+def test_a_project_whose_kicad_pro_is_missing_is_not_provable_and_is_refused(tmp_path, tools, request):
+    root, child = _sub_project(tmp_path, tools, request)
     root.with_suffix(".kicad_pro").unlink()  # KiCad still treats deep.kicad_sch as a project root
     before = _all_bytes(root.parent)
     refused = tools["set_properties"](str(child), [{"reference": "U1", "set": {"Value": "XVAL"}}])
@@ -714,8 +732,8 @@ def test_a_project_whose_kicad_pro_is_missing_is_not_provable_and_is_refused(tmp
     assert _all_bytes(root.parent) == before
 
 
-def test_standalone_cannot_be_combined_with_a_root_sheet_and_must_be_a_boolean(tmp_path, tools):
-    root, child = _sub_project(tmp_path, tools)
+def test_standalone_cannot_be_combined_with_a_root_sheet_and_must_be_a_boolean(tmp_path, tools, request):
+    root, child = _sub_project(tmp_path, tools, request)
     before = _all_bytes(root.parent)
     both = tools["set_properties"](str(child), [{"reference": "U1", "set": {"Value": "X"}}], root_sch=str(root), standalone=True)
     assert both["code"] == "invalid_spec", both
@@ -724,14 +742,14 @@ def test_standalone_cannot_be_combined_with_a_root_sheet_and_must_be_a_boolean(t
     assert _all_bytes(root.parent) == before
 
 
-def test_the_opt_in_does_not_switch_off_the_check_when_one_project_holds_the_sheet(tmp_path, tools):
-    root, child = _sub_project(tmp_path, tools)
+def test_the_opt_in_does_not_switch_off_the_check_when_one_project_holds_the_sheet(tmp_path, tools, request):
+    root, child = _sub_project(tmp_path, tools, request)
     result = tools["set_properties"](str(child), [{"reference": "U1", "set": {"Value": "X"}}], standalone=True)
     assert result["ok"] is False and result["code"] == "part_spans_sheets", result
 
 
-def test_the_project_is_looked_for_once_per_call_not_once_per_item(tmp_path, tools, monkeypatch):
-    root, child = _sub_project(tmp_path, tools)
+def test_the_project_is_looked_for_once_per_call_not_once_per_item(tmp_path, tools, monkeypatch, request):
+    root, child = _sub_project(tmp_path, tools, request)
     assert tools["add_symbols"](str(child), [{"lib_id": "Device:R", "x": 101.6 + 12.7 * k, "y": 90.17, "ref": f"R{k + 1}", "value": "1k"} for k in range(6)])["status"] == "ok"
     calls, loads = [], []
     real_discover, real_load = sheet_authoring.discover_projects, write_layer.load
@@ -762,11 +780,11 @@ def test_the_project_is_looked_for_once_per_call_not_once_per_item(tmp_path, too
     assert loads.count("deep.kicad_sch") == read <= 3, (read, loads)
 
 
-def test_calibration_the_read_counter_tells_one_call_from_six_calls(tmp_path, tools, monkeypatch):
+def test_calibration_the_read_counter_tells_one_call_from_six_calls(tmp_path, tools, monkeypatch, request):
     """A calibration of the counter used by the test above, not a guard of production code: six
     one-item calls read the other sheet six times as often as one call, so the counter can tell a
     per-item read from a per-call read. It does not exercise a mutated ``set_properties``."""
-    root, child = _sub_project(tmp_path, tools)
+    root, child = _sub_project(tmp_path, tools, request)
     assert tools["add_symbols"](str(child), [{"lib_id": "Device:R", "x": 101.6 + 12.7 * k, "y": 90.17, "ref": f"R{k + 1}", "value": "1k"} for k in range(6)])["status"] == "ok"
     loads: list[str] = []
     real_load = write_layer.load
@@ -784,8 +802,8 @@ def test_calibration_the_read_counter_tells_one_call_from_six_calls(tmp_path, to
     assert loads.count("deep.kicad_sch") == 6 * one != one
 
 
-def test_the_part_spans_sheets_reason_names_the_duplicate_reference_case(tmp_path, tools):
-    root, child = _sub_project(tmp_path, tools)
+def test_the_part_spans_sheets_reason_names_the_duplicate_reference_case(tmp_path, tools, request):
+    root, child = _sub_project(tmp_path, tools, request)
     result = tools["set_properties"](str(child), [{"reference": "U1", "set": {"Value": "X"}}], root_sch=str(root))
     assert "duplicate reference" in result["reason"] and "fix_annotation" in result["reason"], result
 
@@ -806,8 +824,8 @@ def _no_clear_check(monkeypatch):
     monkeypatch.setattr(sheet_editing, "_check_part_on_one_sheet", lambda *a, **k: None)
 
 
-def test_a_property_text_that_differs_from_the_instance_reference_cannot_hide_the_other_unit(tmp_path, tools):
-    root, child = _split_part(tmp_path, tools)
+def test_a_property_text_that_differs_from_the_instance_reference_cannot_hide_the_other_unit(tmp_path, tools, request):
+    root, child = _kept_split(tmp_path, tools, request)
     _set_reference_property(child, sheet_editing._uuid(_units(child, "U1")[0]), "U9")
     before = _all_bytes(root.parent)
     first = tools["set_properties"](str(child), [{"reference": "U9", "set": {"Value": "STALE"}}], root_sch=str(root))
@@ -817,8 +835,8 @@ def test_a_property_text_that_differs_from_the_instance_reference_cannot_hide_th
     assert _all_bytes(root.parent) == before
 
 
-def test_the_netlist_check_refuses_when_the_clear_check_is_blind(tmp_path, tools, monkeypatch):
-    root, child = _split_part(tmp_path, tools)
+def test_the_netlist_check_refuses_when_the_clear_check_is_blind(tmp_path, tools, monkeypatch, request):
+    root, child = _kept_split(tmp_path, tools, request)
     _set_reference_property(child, sheet_editing._uuid(_units(child, "U1")[0]), "U9")
     _no_clear_check(monkeypatch)
     before = _all_bytes(root.parent)
@@ -900,8 +918,8 @@ def test_the_netlist_check_leaves_power_symbols_out_and_names_a_component_that_i
     assert _bytes(sheet) == before
 
 
-def test_standalone_does_not_bypass_a_unique_holder_even_when_another_project_is_unreadable(tmp_path, tools):
-    root, child = _sub_project(tmp_path, tools)
+def test_standalone_does_not_bypass_a_unique_holder_even_when_another_project_is_unreadable(tmp_path, tools, request):
+    root, child = _sub_project(tmp_path, tools, request)
     other = project_toolset._project_create(str(tmp_path / "scratch"), "other")
     shutil.copy(str(Path(other["schematic_path"]).with_suffix(".kicad_pro")), root.parent / "other.kicad_pro")
     broken = root.parent / "other.kicad_sch"
@@ -1266,9 +1284,9 @@ def test_a_kept_tilde_field_read_as_empty_from_the_literal_version_on_is_refused
 
 # --------------------------------------------------------------------------- issue 514 (a #FLG reference on two sheets)
 
-def test_a_power_flag_reference_on_two_sheets_does_not_refuse_the_batch(tmp_path, tools):
+def test_a_power_flag_reference_on_two_sheets_does_not_refuse_the_batch(tmp_path, tools, request):
     """#FLG01 on two sheets is no part split over sheets: the netlist has no component for a # reference, so the rest of the batch is applied."""
-    root, child = _split_part(tmp_path, tools)
+    root, child = _kept_split(tmp_path, tools, request)
     flag = {"lib_id": "power:PWR_FLAG", "ref": "#FLG01", "value": "PWR_FLAG", "y": 101.6}
     for target in (root, child):
         assert tools["add_symbols"](str(target), [{**flag, "x": 101.6}])["status"] == "ok"
@@ -1325,8 +1343,8 @@ def test_an_ambiguous_reference_skips_its_item_and_the_rest_is_written(sheet, to
     assert _symbols(sheet, "C1") == twins
 
 
-def test_a_part_on_two_sheets_skips_its_item_and_the_rest_is_written(tmp_path, tools):
-    root, child = _split_part(tmp_path, tools)
+def test_a_part_on_two_sheets_skips_its_item_and_the_rest_is_written(tmp_path, tools, request):
+    root, child = _kept_split(tmp_path, tools, request)
     assert tools["add_symbols"](str(child), [{"lib_id": "Device:R", "x": 152.4, "y": 101.6, "ref": "R9", "value": "1k"}])["status"] == "ok"
     part, root_bytes = _symbols(child, "U1"), root.read_bytes()
     uid = sheet_editing._uuid(_units(child, "U1")[0])
@@ -1405,8 +1423,8 @@ def test_another_refusal_next_to_a_conflict_still_refuses_the_whole_call(sheet, 
     assert _bytes(sheet) == before
 
 
-def test_a_conflicting_part_selected_twice_still_refuses_the_whole_call(tmp_path, tools):
-    root, child = _split_part(tmp_path, tools)
+def test_a_conflicting_part_selected_twice_still_refuses_the_whole_call(tmp_path, tools, request):
+    root, child = _kept_split(tmp_path, tools, request)
     assert tools["add_symbols"](str(child), [{"lib_id": "Device:R", "x": 152.4, "y": 101.6, "ref": "R9", "value": "1k"}])["status"] == "ok"
     before = _all_bytes(root.parent)
     result = tools["set_properties"](str(child), [
@@ -1438,10 +1456,10 @@ def test_the_usage_log_records_a_partial_result_as_partial(sheet, tools):
         assert usage_log.outcome_of(wrapped) == "partial", result
 
 
-def test_a_duplicate_reference_across_sheets_skips_its_item_and_the_netlist_is_not_read_as_changed(tmp_path, tools):
+def test_a_duplicate_reference_across_sheets_skips_its_item_and_the_netlist_is_not_read_as_changed(tmp_path, tools, request):
     """Two different resistors named R1 (the root and a child): the netlist lists (R1, pin) on two nets before and
     after, which is no connectivity change, so the other item is written without allow_connectivity_change."""
-    root, child = _split_part(tmp_path, tools)
+    root, child = _kept_split(tmp_path, tools, request)
     r = {"lib_id": "Device:R", "y": 101.6, "value": "1k"}
     assert tools["add_symbols"](str(child), [{**r, "ref": "R1", "x": 101.6}, {**r, "ref": "R9", "x": 152.4}])["status"] == "ok"
     placed = tools["add_symbols"](str(root), [{**r, "ref": "R7", "x": 101.6}])
@@ -1494,10 +1512,28 @@ def _rename(sheet_file: Path, uid: str, ref: str) -> None:
     write_layer.save(root, sheet_file)
 
 
-def _resistors_on_rails(tmp_path: Path, tools: dict, rails: list[str]) -> tuple[Path, list[str]]:
+_KEPT_UUIDS: dict[str, list[str]] = {}  # key of a kept project -> the uuids its build handed out (every copy has them)
+
+
+def _kept_with_uuids(key: str, build, request, dest: Path) -> tuple[Path, list[str]]:
+    """``built_once`` for a ``build(folder)`` that returns the root sheet and the uuids the tests need (issue 691)."""
+    def first(folder: Path) -> Path:
+        sch, _KEPT_UUIDS[key] = build(folder)
+        return sch
+
+    sch = built_once(key, first, request, dest)
+    return sch, list(_KEPT_UUIDS[key])
+
+
+def _resistors_on_rails(tmp_path: Path, tools: dict, rails: list[str], request) -> tuple[Path, list[str]]:
+    """A copy of the project of ``_build_rails``, built once per process for each list of rails (issue 691)."""
+    return _kept_with_uuids(f"set_properties rails {rails}", lambda folder: _build_rails(folder, tools, rails), request, tmp_path / "rails")
+
+
+def _build_rails(folder: Path, tools: dict, rails: list[str]) -> tuple[Path, list[str]]:
     """One resistor per entry of ``rails``, each with its own power symbol on pin 1, ALL resistors named R1.
     Returns the sheet and the uuids of the power symbols."""
-    made = project_toolset._project_create(str(tmp_path / "rails"), "rails")
+    made = project_toolset._project_create(str(folder), "rails")
     sch = Path(made["schematic_path"])
     placed = tools["add_symbols"](str(sch), [{"lib_id": "Device:R", "x": 50.8 + 25.4 * i, "y": 50.8, "ref": f"R{i + 1}", "value": "1k"}
                                              for i in range(len(rails))])
@@ -1518,14 +1554,14 @@ def _refused_as_changed(sch: Path, tools: dict, items: list[dict]) -> None:
         assert _bytes(sch) == before
 
 
-def test_a_resistor_that_moves_net_next_to_two_namesakes_is_a_connectivity_change(tmp_path, tools):
+def test_a_resistor_that_moves_net_next_to_two_namesakes_is_a_connectivity_change(tmp_path, tools, request):
     """Three R1, two on VCC and one on GND: moving one VCC rail to GND leaves the (ref, pin) netlist equal."""
-    sch, power = _resistors_on_rails(tmp_path, tools, ["VCC", "VCC", "GND"])
+    sch, power = _resistors_on_rails(tmp_path, tools, ["VCC", "VCC", "GND"], request)
     _refused_as_changed(sch, tools, [{"uuid": power[0], "set": {"Value": "GND"}}])
 
 
-def test_two_namesakes_that_swap_their_nets_are_a_connectivity_change(tmp_path, tools):
-    sch, power = _resistors_on_rails(tmp_path, tools, ["VCC", "GND"])
+def test_two_namesakes_that_swap_their_nets_are_a_connectivity_change(tmp_path, tools, request):
+    sch, power = _resistors_on_rails(tmp_path, tools, ["VCC", "GND"], request)
     _refused_as_changed(sch, tools, [{"uuid": power[0], "set": {"Value": "GND"}}, {"uuid": power[1], "set": {"Value": "VCC"}}])
 
 
@@ -1712,10 +1748,10 @@ def test_a_renamed_copy_that_says_something_else_is_not_trusted(sheet, tools, mo
     _unverifiable(sheet, tools, items, why)
 
 
-def test_one_of_two_namesakes_leaving_their_common_net_is_a_connectivity_change(tmp_path, tools):
+def test_one_of_two_namesakes_leaving_their_common_net_is_a_connectivity_change(tmp_path, tools, request):
     """Both R1 on VCC: one rail becomes GND. compare_nets on the project's own netlists reports the same with and without
     the change (a false merged of the unconnected pins 2), so it cannot see the move."""
-    sch, power = _resistors_on_rails(tmp_path, tools, ["VCC", "VCC"])
+    sch, power = _resistors_on_rails(tmp_path, tools, ["VCC", "VCC"], request)
     _refused_as_changed(sch, tools, [{"uuid": power[0], "set": {"Value": "GND"}}])
 
 
@@ -1756,16 +1792,22 @@ def _instance_entry(sheet_file: Path, uid: str, change) -> None:
     write_layer.save(root, sheet_file)
 
 
-def _parallel(tmp_path: Path, tools: dict) -> tuple[Path, list[str], str]:
+def _parallel(tmp_path: Path, tools: dict, request) -> tuple[Path, list[str], str]:
+    """A copy of the project of ``_build_parallel``, built once per process (issue 691)."""
+    sch, (*power, second) = _kept_with_uuids("set_properties parallel", lambda folder: _build_parallel(folder, tools), request, tmp_path / "par")
+    return sch, power, second
+
+
+def _build_parallel(folder: Path, tools: dict) -> tuple[Path, list[str]]:
     """R1 and R9, both between VCC and nothing else; returns the sheet, the power uuids and the second resistor's uuid."""
-    made = project_toolset._project_create(str(tmp_path / "par"), "par")
+    made = project_toolset._project_create(str(folder), "par")
     sch = Path(made["schematic_path"])
     placed = tools["add_symbols"](str(sch), [{"lib_id": "Device:R", "x": 50.8 + 25.4 * i, "y": 50.8, "ref": ref, "value": "1k"}
                                              for i, ref in enumerate(("R1", "R9"))])
     power = tools["add_symbols"](str(sch), [{"lib_id": "power:VCC", "x": 50.8 + 25.4 * i, "y": 46.99, "ref": f"#PWR0{i + 1}", "value": "VCC"}
                                             for i in range(2)])
     assert placed["status"] == "ok" and power["status"] == "ok", (placed, power)
-    return sch, [row["uuid"] for row in power["symbols"]], placed["symbols"][1]["uuid"]
+    return sch, [*(row["uuid"] for row in power["symbols"]), placed["symbols"][1]["uuid"]]
 
 
 def _stale_entry(node, project) -> None:
@@ -1785,8 +1827,8 @@ def _doubled_entry(sheet_file: Path, uid: str):
 
 
 @pytest.mark.parametrize("kind", ["stale", "doubled"])
-def test_a_shared_reference_hidden_in_the_instance_data_is_not_written_as_unchanged(tmp_path, tools, kind):
-    sch, power, second = _parallel(tmp_path, tools)
+def test_a_shared_reference_hidden_in_the_instance_data_is_not_written_as_unchanged(tmp_path, tools, kind, request):
+    sch, power, second = _parallel(tmp_path, tools, request)
     _instance_entry(sch, second, _stale_entry if kind == "stale" else _doubled_entry(sch, second))
     before = _bytes(sch)
     for dry_run in (True, False):
@@ -1814,8 +1856,8 @@ def test_an_edited_renamed_copy_that_does_not_reproduce_the_netlist_is_not_trust
     assert "does not reproduce" in _unverifiable_reason["reason"]
 
 
-def test_a_real_net_named_like_a_renamed_reference_is_reported_as_it_is(tmp_path, tools):
-    sch, power = _resistors_on_rails(tmp_path, tools, ["VCC", "VCC"])
+def test_a_real_net_named_like_a_renamed_reference_is_reported_as_it_is(tmp_path, tools, request):
+    sch, power = _resistors_on_rails(tmp_path, tools, ["VCC", "VCC"], request)
     result = tools["set_properties"](str(sch), [{"uuid": power[0], "set": {"Value": "BPU2"}}])
     assert result["code"] == "connectivity_changed" and "BPU2" in str(result["connectivity"]), result
 
@@ -1838,12 +1880,18 @@ def test_two_unannotated_symbols_get_names_of_their_own(sheet, tools):
 # issue 514 delta review 2: an entry kicad-cli reads as R? leaves the pin out of the netlist
 
 
-def _railed_pair(tmp_path: Path, tools: dict, bottoms: bool = True) -> tuple[Path, list[str], str]:
-    """``_parallel`` with pin 2 of both resistors on GND, so no pin is on two nets before the edit."""
-    sch, power, second = _parallel(tmp_path, tools)
+def _railed_pair(tmp_path: Path, tools: dict, request) -> tuple[Path, list[str], str]:
+    """A copy of the project of ``_build_railed``, built once per process (issue 691)."""
+    sch, (*power, second) = _kept_with_uuids("set_properties railed pair", lambda folder: _build_railed(folder, tools), request, tmp_path / "par")
+    return sch, power, second
+
+
+def _build_railed(folder: Path, tools: dict) -> tuple[Path, list[str]]:
+    """``_build_parallel`` with pin 2 of both resistors on GND, so no pin is on two nets before the edit."""
+    sch, (*power, second) = _build_parallel(folder, tools)
     assert tools["add_symbols"](str(sch), [{"lib_id": "power:GND", "x": 50.8 + 25.4 * i, "y": 54.61, "ref": f"#PWR1{i}", "value": "GND"}
                                            for i in range(2)])["status"] == "ok"
-    return sch, power, second
+    return sch, [*power, second]
 
 
 def _hide(sch: Path, uid: str, kind: str, ref: str) -> None:
@@ -1865,8 +1913,8 @@ def _hide(sch: Path, uid: str, kind: str, ref: str) -> None:
 
 @pytest.mark.parametrize("kind, why", [("stale", "stale or unproven"), ("doubled", "no single instance reference")])
 @pytest.mark.parametrize("hidden", ["R1", "R?", "#R9"])
-def test_a_reference_only_kicad_reads_cannot_hide_a_move(tmp_path, tools, kind, why, hidden):
-    sch, power, second = _railed_pair(tmp_path, tools)
+def test_a_reference_only_kicad_reads_cannot_hide_a_move(tmp_path, tools, kind, why, hidden, request):
+    sch, power, second = _railed_pair(tmp_path, tools, request)
     _hide(sch, second, kind, hidden)
     before = _bytes(sch)
     for rail in power[:1] if hidden == "R1" else power[1:]:  # R1: the other rail; R?, #R9: the hidden resistor's own
@@ -1877,9 +1925,9 @@ def test_a_reference_only_kicad_reads_cannot_hide_a_move(tmp_path, tools, kind, 
 
 
 @pytest.mark.parametrize("kind", ["stale", "doubled"])
-def test_a_skipped_item_does_not_let_a_hidden_unannotated_move_through(tmp_path, tools, kind):
+def test_a_skipped_item_does_not_let_a_hidden_unannotated_move_through(tmp_path, tools, kind, request):
     """The skipped part spans two sheets, so the tree shows no shared reference."""
-    root, _child = _split_part(tmp_path, tools)
+    root, _child = _kept_split(tmp_path, tools, request)
     placed = tools["add_symbols"](str(root), [{"lib_id": "Device:R", "x": 152.4 + 25.4 * i, "y": 101.6, "ref": ref, "value": "1k"}
                                               for i, ref in enumerate(("R8", "R9"))])
     power = tools["add_symbols"](str(root), [{"lib_id": f"power:{rail}", "x": 152.4 + 25.4 * i, "y": y, "ref": f"#PWR{n}", "value": rail}
@@ -1893,8 +1941,8 @@ def test_a_skipped_item_does_not_let_a_hidden_unannotated_move_through(tmp_path,
     assert result["ok"] is False and result["code"] == "connectivity_unverifiable" and _all_bytes(root.parent) == before, result
 
 
-def test_the_move_of_a_plainly_unannotated_pin_is_seen(tmp_path, tools):
-    sch, power, second = _railed_pair(tmp_path, tools)
+def test_the_move_of_a_plainly_unannotated_pin_is_seen(tmp_path, tools, request):
+    sch, power, second = _railed_pair(tmp_path, tools, request)
     _rename(sch, second, "R?")
     result = tools["set_properties"](str(sch), [{"uuid": power[1], "set": {"Value": "AAA"}}])
     assert result["ok"] is False and result["code"] == "connectivity_changed", result
