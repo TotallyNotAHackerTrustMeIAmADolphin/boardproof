@@ -44,7 +44,7 @@ from typing import Any
 from kicad_tools.sexp import SExp
 
 from boardproof import board_groups, board_rules, changed_copper, checkpoint, copper_width_compare, courtyard_area, drc_compare, edge_loops, kicad_cli, net_groups, output_detail, placement_anchor, raw_geometry, rule_files, testpoint_distance, testpoint_places, write_layer
-from boardproof.alignment_offsets import _is_test_point
+from boardproof.alignment_offsets import is_test_point
 from boardproof.copper_path_check import node_layer, node_num, node_xy
 from boardproof.dangling_copper import net_of_uuids
 from boardproof.stitching_vias import _fill_areas, _read_via, _via_node
@@ -557,7 +557,7 @@ def _on_nm_grid(tp: _TestPoint, offsets: Any) -> Any:
 def _select(board: _Board, testpoints: list[str] | None, nets: list[str] | None) -> tuple[list[_TestPoint], list[dict], list[str]]:
     """The test points to work on, the refused ones with reasons, and requested nets without a test point."""
     grouped = {raw_geometry.direct_uuid(f): g["name"] or g["uuid"] for g in board_groups.resolve(board.root) for f in g["footprint_nodes"]}
-    known = [p for p in board.parts if _is_test_point(p.node)]
+    known = [p for p in board.parts if is_test_point(p.node)]
     refused: list[dict] = []
     named = placement_anchor.namesakes(board.root)
     if testpoints is not None:

@@ -75,7 +75,8 @@ def basis_as_test_point(fp: Any) -> list[str]:
     return [name for name, hit in found.items() if hit]
 
 
-def _is_test_point(fp: Any) -> bool:
+def is_test_point(fp: Any) -> bool:
+    """The one answer to what a test point is (a raw footprint node), shared by the tools that report or leave one out."""
     return bool(basis_as_test_point(fp))
 
 
@@ -121,7 +122,7 @@ def find_alignment_offsets(
                 if layer is None or not layer.values:
                     raise raw_geometry.RawGeometryError("no (layer ...)")
                 segments.append((raw_geometry.net_name(node, table), str(layer.values[0]), _pt(node, "start"), _pt(node, "end")))
-            elif node.name == "footprint" and _is_test_point(node):
+            elif node.name == "footprint" and is_test_point(node):
                 ref = raw_geometry.reference_of(node) or "?"
                 fx, fy, fa = raw_geometry.at_of(node, f"footprint {ref}")
                 for pad in (c for c in node.children if not c.is_atom and c.name == "pad"):

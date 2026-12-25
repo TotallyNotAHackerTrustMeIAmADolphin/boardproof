@@ -32,7 +32,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from boardproof import write_layer
+from boardproof import alignment_offsets, placement_anchor, write_layer
 from boardproof.routers.kicad_routing_tools import (
     KicadRoutingToolsError,
     find_kicad_routing_tools,
@@ -125,6 +125,20 @@ def groups_document(refs: list[str]) -> dict:
     """The groups file: one group holding every footprint (see the module docstring)."""
     return {"schema": 1, "groups": [{"name": GROUP_NAME, "refs": list(refs),
                                      "why": "one group: no functional grouping is judged here"}]}
+
+
+def hold_test_points(board_copy: Path) -> None:
+    """On a throw-away copy: lock every test point and take the net off its pads, so the placer neither moves one nor
+    counts its connection; its courtyard stays an obstacle (issue 573)."""
+    root = write_layer.load(board_copy)
+    for node in root.children:
+        if node.is_atom or node.name != "footprint" or not alignment_offsets.is_test_point(node):
+            continue
+        placement_anchor.set_locked(node, True)
+        for pad in [c for c in node.children if not c.is_atom and c.name == "pad"]:
+            for net in [c for c in pad.children if not c.is_atom and c.name == "net"]:
+                pad.remove(net)
+    write_layer.save(root, board_copy)
 
 
 def place_simple_args(board: Path, out: Path, groups: Path, intent: Path, seed: int) -> list[str]:
@@ -238,6 +252,7 @@ __all__ = [
     "GROUP_NAME",
     "PLACER_SCRIPT",
     "groups_document",
+    "hold_test_points",
     "placement_delta",
     "placer_problem",
     "run_place_simple",

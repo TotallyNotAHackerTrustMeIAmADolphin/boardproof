@@ -30,7 +30,7 @@ import numpy as np
 import shapely
 from shapely.geometry import Polygon
 
-from boardproof import edge_loops, output_detail, raw_geometry, spec_check, write_layer
+from boardproof import alignment_offsets, edge_loops, output_detail, raw_geometry, spec_check, write_layer
 from boardproof.decoupling_check import classify_net
 
 MANY_PINS = 16  # connected pads that make a part "many-pin" when the caller names none
@@ -40,6 +40,11 @@ AS_IS = "as_is"  # the placement name of the board as it stands
 _NM = 1_000_000
 _MAX_SPAN_NM = 2_100_000_000  # beyond it the products of the crossing test leave int64
 _CHUNK = 256
+
+TEST_POINTS_NOT_WEIGHED = (
+    "a test point (reference TP<digit> or a library id naming TestPoint) is neither scored nor weighed: it is put onto its "
+    "net after routing (propose_testpoint_placement)"
+)
 
 NOT_CHECKED = [
     "Whether a pose fits: overlaps, courtyards, keepouts, the board edge and locks are not looked at. Check the chosen "
@@ -70,13 +75,14 @@ SENTENCE = (
     "of the part (with_own_nets plus with_other_nets). length_mm is the sum over all nets of the part, connections between "
     "other parts of those nets included. Rotation is about the footprint anchor, as place_footprints turns it; "
     "anchor_off_centre_mm says how far the pads' centre lies from it, and with a large value the body moves when it turns. "
-    "connected_pads counts the pads with a net, without pads on unconnected-(...) nets and np_thru_hole pads; a net with no second pad on the board has no connection and is in "
-    "single_pad_nets. nets lists, for all nets of the board as it stands, what was left out (left_out_as_plane), what a zone joins (joined_by_zone, with "
+    "connected_pads counts the pads with a net, without pads on unconnected-(...) nets and np_thru_hole pads; a net with no second weighed pad on the board has no connection and is in "
+    "single_pad_nets. A test point (reference TP<digit> or a library id naming TestPoint) is not scored, its pads join no "
+    "connection, and it is named in test_points_left_out, also one you name in parts. nets lists, for all nets of the board as it stands, what was left out (left_out_as_plane), what a zone joins (joined_by_zone, with "
     "the connections_left that still count) and the supply- or ground-named nets no zone joins that were counted "
     "(supply_nets_counted: pass them in plane_nets if they get a plane). "
     "Zones stored inside a footprint are not read: their footprints are in footprints_with_unread_zones, and the "
     "connections such a zone would save are counted unless the net is left out as a plane.\n\n"
-    "status scored: every part asked for was scored. incomplete: something was not, see coverage_gaps, not_scored "
+    "status scored: every part asked for that is no test point was scored. incomplete: something was not, see coverage_gaps, not_scored "
     "(duplicate_reference, no_connections, no_reference) and unknown_names; nothing_scored also when no part has 16 "
     "connected pads. error: nothing was scored, with the reason. Whether a pose fits is not checked: use "
     "pcb_validate_proposed_placements. Not a layout verdict and not verify_board.\n\n"
@@ -243,13 +249,19 @@ class _Board:
         self.footprints = raw_geometry.read_footprints(root)
         nodes = [c for c in root.children if c.name == "footprint"]
         self.nets: dict[str, _Net] = {}
+        point_nets: set[str] = set()  # nets of test points: not weighed, but no unknown name in plane_nets
+        # a test point is put on its net after routing, so neither its pads nor its pose say anything here (issue 573)
+        self.test_points = {i for i, node in enumerate(nodes) if alignment_offsets.is_test_point(node)}
         for index, (footprint, node) in enumerate(zip(self.footprints, nodes, strict=True)):
             pads = [c for c in node.children if c.name == "pad"]
             for geometry, raw in zip(footprint.pads, pads, strict=True):
                 net = raw_geometry.net_name(raw, table)
                 if net and not net.startswith("unconnected-(") and geometry.kind != "np_thru_hole":
+                    if index in self.test_points:
+                        point_nets.add(net)
+                        continue
                     self.nets.setdefault(net, _Net([], [])).pads.append(_Pad(index, net, geometry))
-        self.unknown_planes = sorted(set(plane_nets or []) - set(self.nets))
+        self.unknown_planes = sorted(set(plane_nets or []) - set(self.nets) - point_nets)
 
         self.footprint_zones: set[str] = set()
         zone_nodes = [c for c in root.children if c.name == "zone"]
@@ -419,6 +431,10 @@ def score_part_rotations(
             chosen = [i for i in range(len(references)) if board.pad_count.get(i, 0) >= MANY_PINS]
         else:
             chosen = [i for i, r in enumerate(references) if r and any(fnmatchcase(r, p) for p in parts)]
+        # by reference where that names one footprint, else by uuid
+        left_out = sorted(references[i] if references[i] and references.count(references[i]) == 1
+                          else board.footprints[i].uuid or board.footprints[i].lib_id for i in board.test_points)
+        chosen = [i for i in chosen if i not in board.test_points]
         unknown = sorted({p for p in parts or [] if not any(r and fnmatchcase(r, p) for r in references)})
 
         fixed = {name: dict(zip(board.scored, board.lines(board.scored, moved), strict=True))
@@ -447,6 +463,7 @@ def score_part_rotations(
         "status": "incomplete" if gaps else "scored",
         "coverage_gaps": gaps,
         "parts_scored": len(scored),
+        **({"test_points_left_out": {"references": left_out, "reason": TEST_POINTS_NOT_WEIGHED}} if left_out else {}),
         # complete, never cut
         "not_scored": {k: sorted(v) for k, v in sorted(not_scored.items())},
         "unknown_names": {"parts": unknown, "plane_nets": board.unknown_planes},

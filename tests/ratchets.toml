@@ -1598,10 +1598,15 @@ reason = "A library footprint is copied into a TemporaryDirectory and re-saved t
 reaches = ["courtyard_rewrite.py | _library_as_kicad_reads | shutil.copyfile"]
 
 [read_only_tool_writes.propose_placement_optimization]
-reason = "A copy of the board and the placer's groups.json, intent and output board, all inside a TemporaryDirectory; only the poses of the output board are read, the caller's board is never written."
+reason = "A copy of the board and the placer's groups.json, intent and output board, all inside a TemporaryDirectory; hold_test_points saves that copy through the write layer (test points locked, pads netless, issue 573); only the poses of the output board are read, the caller's board is never written."
 reaches = [
     "routers/kicad_placer_tools.py | run_place_simple | write_text",
     "toolsets/routing.py | _trial_copy | shutil.copyfile",
+    "write_layer.py | _check_sub_sheets | shutil.copyfile",
+    "write_layer.py | _commit | os.replace",
+    "write_layer.py | _write_temp | open",
+    "write_layer.py | parse_check | shutil.copyfile",
+    "write_layer.py | reserve_temp | os.open",
 ]
 
 [read_only_tool_writes.propose_decoupling_placement]

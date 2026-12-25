@@ -21,7 +21,7 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import _self_check, checkpoint, connector_pin_labels, copper_width_compare, dru, footprint_flip, output_detail, placement_anchor, raw_geometry, reference_text_placement, rule_files, spec_check, write_layer
+from boardproof import _self_check, alignment_offsets, checkpoint, connector_pin_labels, copper_width_compare, dru, footprint_flip, output_detail, placement_anchor, raw_geometry, reference_text_placement, rule_files, spec_check, write_layer
 from boardproof.testpoint_placement import CHECK_SENTENCE as TESTPOINT_CHECK_SENTENCE
 from boardproof.group_edit import CREATE_GROUP_SENTENCE, MOVE_GROUP_SENTENCE
 from boardproof.group_lock import GROUP_LOCK_SENTENCE
@@ -192,6 +192,52 @@ def _hull_boxes(board: Any, refs: list[str]) -> tuple[dict[str, tuple[tuple[floa
         return {}, {"status": "error", "code": "ambiguous_reference",
                     "reason": f"several footprints carry the reference(s) {doubled}: nothing was moved"}
     return {r: (parts[r].box, parts[r].box_source == "courtyard") for r in refs}, None
+
+
+def _split_test_points(root: Any, refs: list[str]) -> tuple[list[str], dict]:
+    """(``refs`` without the test points, the answer field naming those left out) for a tool that computes where a
+    footprint goes (issue 573). A reference counts only when every footprint that carries it is a test point, so no
+    other part is left out. A test point with an empty reference is named by its uuid (or library id)."""
+    marks: dict[str, bool] = {}
+    unnamed: list[str] = []
+    for node in root.children:
+        if not node.is_atom and node.name == "footprint":
+            ref, point = raw_geometry.reference_of(node), alignment_offsets.is_test_point(node)
+            marks[ref] = marks.get(ref, True) and point
+            if point and not ref:
+                unnamed.append(raw_geometry.direct_uuid(node) or str(node.children[0].value))
+    left = [r for r in dict.fromkeys(refs) if marks.get(r)]
+    names = [n for r in left for n in ([r] if r else unnamed)]
+    if "" in refs and "" not in left:  # beside another footprint without a reference: not moved all the same, so named
+        names += unnamed
+    field = {"test_points_left_out": {"references": names, "reason": _TEST_POINT_REASON}} if names else {}
+    return [r for r in refs if r not in left], field
+
+
+def _first_is_a_test_point(root: Any, refs: list[str]) -> list[str]:
+    """The references of ``refs`` whose first footprint in the file, the one a move by reference takes, is a test point."""
+    first: dict[str, bool] = {}
+    for node in root.children:
+        if not node.is_atom and node.name == "footprint":
+            first.setdefault(raw_geometry.reference_of(node), alignment_offsets.is_test_point(node))
+    return [r for r in dict.fromkeys(refs) if first.get(r)]
+
+
+def _too_few(left: dict, needed: str) -> dict:
+    """The refusal of a call whose references are test points, all or too many of them."""
+    return {"status": "error", "code": "test_points_left_out", **left,
+            "reason": f"{needed} besides the test points {left['test_points_left_out']['references']}, which are left out "
+                      f"({_TEST_POINT_REASON}): nothing was moved or proposed"}
+
+
+_TEST_POINT_REASON = (
+    "a test point (reference TP<digit> or a library id naming TestPoint) is not given a place by this tool: route its net "
+    "first, then use propose_testpoint_placement, or give the position yourself with place_footprints"
+)
+_TEST_POINT_RULE = (
+    "A test point (reference TP<digit> or a library id naming TestPoint) is not moved: it is left out, stays where it is "
+    "and is named in test_points_left_out."
+)
 
 
 # Module-level pending-state for autoplacement proposals, mirroring
@@ -1306,6 +1352,7 @@ def build(mcp: MCPServer) -> list[str]:
         The answer lists the first 20 footprints under moved with moved_count (and moved_truncated when more were
         moved); detail=true lists every one. locked_skipped is never cut.
         A reference that several footprints share is refused (ambiguous_reference), nothing is moved.
+        A test point is left out and named in test_points_left_out.
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
@@ -1331,9 +1378,12 @@ def build(mcp: MCPServer) -> list[str]:
             return refusal
         frame = _outline_frame(source)[0]  # for the answers of a call that has written nothing
 
+        refs, left = _split_test_points(source, refs)
+        if left and len(refs) < 2:
+            return {**_too_few(left, "aligning needs at least 2 references"), **frame}
         boxes, refused_boxes = _hull_boxes(source, refs)
         if refused_boxes is not None:
-            return {**refused_boxes, **frame}
+            return {**refused_boxes, **left, **frame}
 
         axis_idx_min = 0 if axis == "x" else 1
         axis_idx_max = 2 if axis == "x" else 3
@@ -1376,7 +1426,7 @@ def build(mcp: MCPServer) -> list[str]:
         after_root = _raw_or_none(path) if moved else None  # the file as written, never source
         collision = _collision_fields(source, after_root, path, {m["reference"] for m in moved}, detail) if moved else {}
         return {"status": "ok", "axis": axis, "edge": edge, "anchor": anchor_ref, **_moved_lists(moved, detail),
-                "locked_skipped": locked_skipped, **collision, **(_written_frame(after_root) if moved else frame)}
+                "locked_skipped": locked_skipped, **left, **collision, **(_written_frame(after_root) if moved else frame)}
 
     @_with_frame
     @_fail_closed
@@ -1414,9 +1464,12 @@ def build(mcp: MCPServer) -> list[str]:
         frame = _outline_frame(source)[0]  # for the answers of a call that has written nothing
 
         # centres of the hull of courtyard and pads, not the footprint origins (issue 228)
+        refs, left = _split_test_points(source, refs)
+        if left and len(refs) < 3:
+            return {**_too_few(left, "distributing needs at least 3 references"), **frame}
         boxes, refused_boxes = _hull_boxes(source, refs)
         if refused_boxes is not None:
-            return {**refused_boxes, **frame}
+            return {**refused_boxes, **left, **frame}
         positions: dict[str, tuple[float, float]] = {}
         for ref in refs:
             fp = board.get_footprint(ref)
@@ -1452,7 +1505,7 @@ def build(mcp: MCPServer) -> list[str]:
                 return {"status": "incomplete", "reason": f"distributed in-memory but failed to save: {exc}"}
         after_root = _raw_or_none(path) if moved else None  # the file as written, never source
         collision = _collision_fields(source, after_root, path, {m["reference"] for m in moved}, detail) if moved else {}
-        return {"status": "ok", "axis": axis, **_moved_lists(moved, detail), "locked_skipped": locked_skipped, **collision, **(_written_frame(after_root) if moved else frame)}
+        return {"status": "ok", "axis": axis, **_moved_lists(moved, detail), "locked_skipped": locked_skipped, **left, **collision, **(_written_frame(after_root) if moved else frame)}
 
     @_with_frame
     @_fail_closed
@@ -1518,6 +1571,13 @@ def build(mcp: MCPServer) -> list[str]:
             snapped = grid_anchor[axis] + round((page - grid_anchor[axis]) / grid_mm) * grid_mm
             return round(snapped - page_origin[axis], 6)
 
+        refs, left = _split_test_points(source, refs)
+        if left and not refs:
+            return {**_too_few(left, "snapping needs a reference"), **frame}
+        if doubled := _first_is_a_test_point(source, refs):  # what is left of them shares its reference with a part
+            return {"status": "error", "code": "ambiguous_reference", **left, **frame,
+                    "reason": f"several footprints carry the reference(s) {doubled} and the first, the one snapping moves, is a "
+                              "test point: nothing was moved"}
         missing: list[str] = []
         moved: list[dict] = []
         locked = _locked_references(path, source)
@@ -1537,7 +1597,7 @@ def build(mcp: MCPServer) -> list[str]:
             _move_footprint(board, ref, new_x, new_y, None)
             moved.append({"reference": ref, "x": new_x, "y": new_y})
         if missing:
-            return {"status": "error", "reason": f"unknown references: {missing}", **frame}
+            return {"status": "error", "reason": f"unknown references: {missing}", **left, **frame}
 
         if moved:
             try:
@@ -1549,7 +1609,7 @@ def build(mcp: MCPServer) -> list[str]:
         after_root = _raw_or_none(path) if moved else None  # the file as written, never source
         collision = _collision_fields(source, after_root, path, {m["reference"] for m in moved}, detail) if moved else {}
         return {"status": "ok", "grid_mm": grid_mm, "anchor": anchor, "grid_anchor_mm": grid_anchor, **_moved_lists(moved, detail),
-                "locked_skipped": locked_skipped, **collision, **(_written_frame(after_root) if moved else frame)}
+                "locked_skipped": locked_skipped, **left, **collision, **(_written_frame(after_root) if moved else frame)}
 
     @_fail_closed
     def pack_footprints_densely(pcb_path: str, refs: list[str], min_clearance_mm: float = 0.2, detail: bool = False,
@@ -1593,10 +1653,13 @@ def build(mcp: MCPServer) -> list[str]:
             return {"status": "incomplete", "reason": f"failed to load board: {exc}"}
 
         source = _unchanged_tree(path)
+        refs, left = _split_test_points(source, refs)
+        if left and len(refs) < 2:
+            return _too_few(left, "packing needs at least 2 references")
         locked_now = _locked_references(path, source)
         locked = [r for r in refs if r in locked_now]
         if locked:
-            return {"status": "error", "code": "locked_footprint", "locked": locked,
+            return {"status": "error", "code": "locked_footprint", "locked": locked, **left,
                     "reason": f"{locked} are locked and packing moves every footprint it is given; "
                               "unlock them with lock_footprints (locked=false) or leave them out: nothing was moved"}
 
@@ -1607,7 +1670,7 @@ def build(mcp: MCPServer) -> list[str]:
 
         boxes, refused_boxes = _hull_boxes(source, refs)
         if refused_boxes is not None:
-            return refused_boxes
+            return {**refused_boxes, **left}
 
         centers_x = [(boxes[r][0][0] + boxes[r][0][2]) / 2 for r in refs]
         centers_y = [(boxes[r][0][1] + boxes[r][0][3]) / 2 for r in refs]
@@ -1661,6 +1724,7 @@ def build(mcp: MCPServer) -> list[str]:
                 "reason": f"packed and saved but post-pack verification failed: {exc}",
                 "axis": axis,
                 "moved": moved,
+                **left,
                 **_collision_fields(source, after_root, path, set(refs), True),
             }
         violation_count = getattr(collision_result, "violation_count", None)
@@ -1676,6 +1740,7 @@ def build(mcp: MCPServer) -> list[str]:
             "clearance_by_class_pair": {p["class_pair"]: {"clearance_mm": p["clearance_mm"], "source": p["source"]}
                                         for p in pairs if p["class_pair"]},
             "not_checked_count": len(not_checked),
+            **left,
             "post_pack_violation_count": violation_count,
             **(_collision_fields(source, after_root, path, set(refs), True) if not clean else collision),
             "note": None if clean else "packed result still has DRC/placement violations at the caller floor min_clearance_mm (the post-pack check runs there; pairs use their own gaps) -- see post_pack_violation_count",
@@ -2031,6 +2096,12 @@ def build(mcp: MCPServer) -> list[str]:
         for part in parts:
             by_ref.setdefault(part.reference, []).append(part)
         target_refs = list(dict.fromkeys(refs)) if refs is not None else [p.reference for p in parts if p.reference]
+        # without refs the footprints with no reference go in too, so that a test point among them is named
+        target_refs, left = _split_test_points(root, target_refs if refs is not None else [p.reference for p in parts])
+        if refs is None:
+            target_refs = [r for r in dict.fromkeys(target_refs) if r]
+        if left and not target_refs:
+            return {**frame, **_too_few(left, "there is no footprint to place")}
         if not target_refs:
             return {**frame, "status": "error", "reason": "no footprints to place"}
         if named := [r for r in target_refs if r in not_measured]:
@@ -2046,7 +2117,7 @@ def build(mcp: MCPServer) -> list[str]:
         locked_skipped = [r for r in target_refs if by_ref[r][0].locked]
         movable = [r for r in target_refs if not by_ref[r][0].locked]
         if not movable:
-            return {**frame, "status": "error", "code": "all_locked", "locked_skipped": locked_skipped,
+            return {**frame, "status": "error", "code": "all_locked", "locked_skipped": locked_skipped, **left,
                     "reason": "every requested footprint is locked: nothing to place"}
 
         origin = outline.origin if outline is not None else (0.0, 0.0)
@@ -2071,7 +2142,7 @@ def build(mcp: MCPServer) -> list[str]:
         )
         if unplaced:
             return {
-                **frame, "status": "error", "code": "does_not_fit", "unplaced": unplaced, "locked_skipped": locked_skipped,
+                **frame, "status": "error", "code": "does_not_fit", "unplaced": unplaced, "locked_skipped": locked_skipped, **left,
                 "reason": (f"{unplaced} fit nowhere inside {[round(v, 3) for v in region]} (local mm) with "
                            f"spacing_mm={spacing_mm} around the footprints that stay: nothing was proposed"),
             }
@@ -2099,6 +2170,7 @@ def build(mcp: MCPServer) -> list[str]:
             "revision_token": token,
             "proposed_positions": {ref: {"x": x, "y": y, "rotation": r} for ref, (x, y, r) in proposed.items()},
             "locked_skipped": locked_skipped,
+            **left,
             "not_measured": sorted(not_measured),
             "inside_outline": outline is not None,
             "region_mm": [round(v, 6) for v in region] if outline is not None else None,
@@ -2248,10 +2320,16 @@ def build(mcp: MCPServer) -> list[str]:
         origin = outline.origin if outline is not None else (0.0, 0.0)
         by_ref = {p.reference: p for p in parts}
 
+        others, left = _split_test_points(root, refs)
+        if left and not others:
+            return _too_few(left, "there is no footprint to place")
+
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp = Path(tmp_dir)
             try:
                 trial = _trial_copy(path, tmp / "in")
+                if left:
+                    kicad_placer_tools.hold_test_points(trial)
                 run = kicad_placer_tools.run_place_simple(trial, tmp / "run", refs, seed=seed, timeout=timeout_seconds)
                 delta = kicad_placer_tools.placement_delta(trial, run["output_pcb"])
             except (KicadRoutingToolsError, ValueError) as exc:
@@ -2259,8 +2337,8 @@ def build(mcp: MCPServer) -> list[str]:
             report = run.get("report") if isinstance(run.get("report"), dict) else {}
         elapsed = run.get("elapsed_s")
         locked_skipped = sorted(r for r in delta if r in locked_now)
-        delta = {r: v for r, v in delta.items() if r not in locked_now}
-        base = {"seed": seed, "locked_skipped": locked_skipped, "placer": {"script": "place_simple", "elapsed_s": elapsed, "router_version": run.get("router_version")}}
+        delta = {r: v for r, v in delta.items() if r not in locked_now and r in others}
+        base = {"seed": seed, "locked_skipped": locked_skipped, **left, "placer": {"script": "place_simple", "elapsed_s": elapsed, "router_version": run.get("router_version")}}
         if not delta:
             return {"status": "complete", "changed": False, "proposed_positions": {}, **base,
                     "reason": "the placer left every unlocked footprint where it is"
@@ -2758,31 +2836,31 @@ def build(mcp: MCPServer) -> list[str]:
     mcp.add_tool(
         align_footprints,
         name="align_footprints",
-        description=("Align a batch of footprints' edges or centers (of the hull of courtyard and pads; a custom pad counts by its anchor and its primitives) along a shared X/Y coordinate; locked footprints stay (locked_skipped)." + _SHARED_RULE + " " + _RELATIVE_RULE + " " + _MOVED_RULE + " " + write_layer.LOCK_SENTENCE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count, every one with detail=true."),
+        description=("Align a batch of footprints' edges or centers (of the hull of courtyard and pads; a custom pad counts by its anchor and its primitives) along a shared X/Y coordinate; locked footprints stay (locked_skipped)." + _SHARED_RULE + " " + _TEST_POINT_RULE + " " + _RELATIVE_RULE + " " + _MOVED_RULE + " " + write_layer.LOCK_SENTENCE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count, every one with detail=true."),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
     mcp.add_tool(
         distribute_footprints,
         name="distribute_footprints",
-        description=("Evenly space a batch of footprints along an axis between the first and last given ref, by the centres of the hull of courtyard and pads (not the footprint origins; a custom pad counts by its anchor and its primitives); locked footprints stay (locked_skipped)." + _SHARED_RULE + " " + _RELATIVE_RULE + " " + _MOVED_RULE + " " + write_layer.LOCK_SENTENCE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count, every one with detail=true."),
+        description=("Evenly space a batch of footprints along an axis between the first and last given ref, by the centres of the hull of courtyard and pads (not the footprint origins; a custom pad counts by its anchor and its primitives); locked footprints stay (locked_skipped)." + _SHARED_RULE + " " + _TEST_POINT_RULE + " " + _RELATIVE_RULE + " " + _MOVED_RULE + " " + write_layer.LOCK_SENTENCE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count, every one with detail=true."),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
     mcp.add_tool(
         snap_footprints_to_grid,
         name="snap_footprints_to_grid",
-        description=("Snap a batch of footprints' positions to the nearest grid point in one call; locked footprints stay (locked_skipped); where several footprints share a reference, the first one in the file moves." + " " + _FRAME_RULE + " The grid is anchored at the outline corner, so snapped parts are not on the editor's absolute grid unless the corner is." + ' Optional anchor (default "outline", unchanged): anchor="absolute" snaps the page coordinate to a grid whose origin is the grid origin KiCad stores in the board (setup grid_origin, honoured; page (0, 0) when none); a malformed grid_origin or any other anchor value refuses and writes nothing. The result carries anchor and grid_anchor_mm.' + " " + _MOVED_RULE + " " + write_layer.LOCK_SENTENCE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count, every one with detail=true."),
+        description=("Snap a batch of footprints' positions to the nearest grid point in one call; locked footprints stay (locked_skipped); where several footprints share a reference, the first one in the file moves (the call is refused as ambiguous_reference when that one is a test point and another is not)." + " " + _TEST_POINT_RULE + " " + _FRAME_RULE + " The grid is anchored at the outline corner, so snapped parts are not on the editor's absolute grid unless the corner is." + ' Optional anchor (default "outline", unchanged): anchor="absolute" snaps the page coordinate to a grid whose origin is the grid origin KiCad stores in the board (setup grid_origin, honoured; page (0, 0) when none); a malformed grid_origin or any other anchor value refuses and writes nothing. The result carries anchor and grid_anchor_mm.' + " " + _MOVED_RULE + " " + write_layer.LOCK_SENTENCE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count, every one with detail=true."),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
     mcp.add_tool(
         pack_footprints_densely,
         name="pack_footprints_densely",
-        description=("Tighten spacing between an aligned row/column of footprints toward the board's clearance between the hulls of courtyard and pads of each neighbouring pair: the largest net-class clearance of their pad nets, the board minimum and unconditioned custom clearance rules, with min_clearance_mm (default 0.2) as a floor only. pairs lists each pair's clearance_mm and source (netclass:<name>, kicad_default, board_minimum, caller_floor) and clearance_by_class_pair the limit per class pair; a pair a conditioned or layer .kicad_dru rule, or a two-item rule of another type than clearance (courtyard_clearance, physical_clearance or its other name mechanical_clearance, hole_clearance, creepage and the like), may change is checked=false with may_be_overridden_by and counted in not_checked_count, which makes the answer partial. Without a .kicad_pro, or with a .kicad_dru that cannot be read in full, nothing is moved (board_rules_unreadable names the file and the reason) unless acknowledge_unreadable_rules=true, which packs with every pair not checked but never closer than the known clearances (net classes, KiCad's built-in 0.2 mm without a .kicad_pro, board minimum, readable custom rules); a .kicad_pro that is there but unreadable or not applied as written is refused either way (refuses locked footprints; a custom pad counts by its anchor and its primitives here), then re-checked with the placement collision checker, which is not a verdict: only verify_board gives one." + _SHARED_RULE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count (collisions_truncated when more); detail=true lists every one, and a partial answer always does." + " " + write_layer.LOCK_SENTENCE),
+        description=(_TEST_POINT_RULE + " Tighten spacing between an aligned row/column of footprints toward the board's clearance between the hulls of courtyard and pads of each neighbouring pair: the largest net-class clearance of their pad nets, the board minimum and unconditioned custom clearance rules, with min_clearance_mm (default 0.2) as a floor only. pairs lists each pair's clearance_mm and source (netclass:<name>, kicad_default, board_minimum, caller_floor) and clearance_by_class_pair the limit per class pair; a pair a conditioned or layer .kicad_dru rule, or a two-item rule of another type than clearance (courtyard_clearance, physical_clearance or its other name mechanical_clearance, hole_clearance, creepage and the like), may change is checked=false with may_be_overridden_by and counted in not_checked_count, which makes the answer partial. Without a .kicad_pro, or with a .kicad_dru that cannot be read in full, nothing is moved (board_rules_unreadable names the file and the reason) unless acknowledge_unreadable_rules=true, which packs with every pair not checked but never closer than the known clearances (net classes, KiCad's built-in 0.2 mm without a .kicad_pro, board minimum, readable custom rules); a .kicad_pro that is there but unreadable or not applied as written is refused either way (refuses locked footprints; a custom pad counts by its anchor and its primitives here), then re-checked with the placement collision checker, which is not a verdict: only verify_board gives one." + _SHARED_RULE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count (collisions_truncated when more); detail=true lists every one, and a partial answer always does." + " " + write_layer.LOCK_SENTENCE),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
     )
     mcp.add_tool(
         propose_autoplacement,
         name="propose_autoplacement",
-        description="Propose an automated placement for a set of footprints. Returns a proposal + revision_token; does not modify the board. Call confirm_autoplacement to apply." + " " + _FRAME_RULE + " With an outline (one axis-aligned rectangle, its corners optionally rounded by quarter arcs, else outline_not_rectangular; slots and rounded corners are obstacles) every proposed footprint box (the hull of its courtyard and pads; a custom pad counts by its anchor and its primitives) lies inside it, edge_clearance_mm (default 0.5) from its edge and spacing_mm (default 2) from other boxes; footprints not in refs and locked ones stay and are obstacles (locked_skipped); parts that fit nowhere refuse the proposal as does_not_fit. Without an outline rows start at local (0,0), 50 mm wide. Rotations are kept." + " " + _NOT_MEASURED_RULE + " Naming such a footprint in refs is refused as footprint_unmeasurable.",
+        description="Propose an automated placement for a set of footprints. Returns a proposal + revision_token; does not modify the board. Call confirm_autoplacement to apply." + " " + _TEST_POINT_RULE + " It is an obstacle. " + _FRAME_RULE + " With an outline (one axis-aligned rectangle, its corners optionally rounded by quarter arcs, else outline_not_rectangular; slots and rounded corners are obstacles) every proposed footprint box (the hull of its courtyard and pads; a custom pad counts by its anchor and its primitives) lies inside it, edge_clearance_mm (default 0.5) from its edge and spacing_mm (default 2) from other boxes; footprints not in refs and locked ones stay and are obstacles (locked_skipped); parts that fit nowhere refuse the proposal as does_not_fit. Without an outline rows start at local (0,0), 50 mm wide. Rotations are kept." + " " + _NOT_MEASURED_RULE + " Naming such a footprint in refs is refused as footprint_unmeasurable.",
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
     )
     mcp.add_tool(
@@ -2794,7 +2872,7 @@ def build(mcp: MCPServer) -> list[str]:
     mcp.add_tool(
         propose_placement_optimization,
         name="propose_placement_optimization",
-        description=("Propose new poses (position and angle, board-local mm) for the unlocked footprints from an external placer, KiCadRoutingTools place_simple, run as a subprocess on a throw-away copy under a timeout with a fixed seed (the same board and seed give the same poses). Only the poses are read back from the copy's output board, which is never adopted; the board file is not changed. A locked footprint is never moved: it is left out and listed in locked_skipped. The placer's own legality claim is not trusted: a proposal whose courtyards fall outside the outline or overlap each other is refused with the problems listed (another seed may differ). Returns a proposal with a revision_token. Call confirm_placement_optimization to apply it, then run pcb_check_placement and pcb_run_drc. Unavailable (code placer_unavailable) when place_simple, the pinned KiCadRoutingTools version, numpy, scipy or shapely are missing. Only a verify_board PASS is a verdict on a board." + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count, every one with detail=true."),
+        description=(_TEST_POINT_RULE + " The placer's copy holds it locked and its pads without a net, so its net does not count. Propose new poses (position and angle, board-local mm) for the unlocked footprints from an external placer, KiCadRoutingTools place_simple, run as a subprocess on a throw-away copy under a timeout with a fixed seed (the same board and seed give the same poses). Only the poses are read back from the copy's output board, which is never adopted; the board file is not changed. A locked footprint is never moved: it is left out and listed in locked_skipped. The placer's own legality claim is not trusted: a proposal whose courtyards fall outside the outline or overlap each other is refused with the problems listed (another seed may differ). Returns a proposal with a revision_token. Call confirm_placement_optimization to apply it, then run pcb_check_placement and pcb_run_drc. Unavailable (code placer_unavailable) when place_simple, the pinned KiCadRoutingTools version, numpy, scipy or shapely are missing. Only a verify_board PASS is a verdict on a board." + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count, every one with detail=true."),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
     )
     mcp.add_tool(
