@@ -101,7 +101,7 @@ from typing import Annotated, Any, Literal
 from mcp.server.mcpserver import Context, MCPServer
 from pydantic import Field
 
-from boardproof import fab_assembly, rule_files, write_layer
+from boardproof import fab_assembly, outside_changes, rule_files, write_layer
 from boardproof.kicad_cli import ensure_kicad_cli_on_path
 
 
@@ -700,10 +700,11 @@ def panelize_board(
     output_path.parent.mkdir(parents=True, exist_ok=True)
     command = [str(kikit), *args]
     try:
-        proc = subprocess.run(
-            command, capture_output=True, text=True, encoding="utf-8",
-            errors="replace", check=False, timeout=timeout_s,
-        )
+        with outside_changes.running(*outside_changes.with_rules([str(output_path)])):
+            proc = subprocess.run(
+                command, capture_output=True, text=True, encoding="utf-8",
+                errors="replace", check=False, timeout=timeout_s,
+            )
     except subprocess.TimeoutExpired:
         return {
             "status": "incomplete",

@@ -32,3 +32,4 @@ Read first: [Done means PASS](done-means-pass.md).
 - [Finishing and pour](finishing-and-pour.md)
 - [Manufacturing](manufacturing.md)
 - [Running on Linux and in the cloud](setup-linux-cloud.md)
+- [Keep an agent from editing KiCad files as text](protect-board-files.md)

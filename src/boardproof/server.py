@@ -15,7 +15,7 @@ from typing import Literal
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import argument_hints, unexpected_errors, usage_log, write_layer
+from boardproof import argument_hints, outside_changes, unexpected_errors, usage_log, write_layer
 from boardproof.gate_state import GateState, attach_gate_field
 from boardproof.supervisor import Supervisor
 from boardproof.toolsets.registry import ToolsetRegistry
@@ -140,6 +140,9 @@ def build_server() -> MCPServer:
         INCOMPLETE. notes are informational hints (e.g. the units of one part disagree on DNP):
         they are never reasons and never change the verdict, so a note neither doubts a PASS
         nor excuses a FAIL or INCOMPLETE.
+        changed_outside: KiCad files of the project whose content differs from what Boardproof last wrote there, with the time of
+        that write. A normal save in KiCad does that too, so it is information, never a verdict input. no_record: files
+        without a readable record; nothing is known about them, so never call them unchanged.
         net_differences: tracks, vias and copper shapes whose net in the file differs from the net
         KiCad gives them (it touches only another net's copper); any entry makes the verdict FAIL.
         nets_assigned_by_kicad: copper the file puts on no net and KiCad puts on one; informational.
@@ -187,19 +190,21 @@ def build_server() -> MCPServer:
             anyio.from_thread.run(ctx.report_progress, sent, None, message)
             sent += 1
 
-        def grade() -> tuple[dict, object]:
+        def grade() -> tuple[dict, object, dict]:
             snapshot = gate_state.begin_grading(pcb_path)  # before grading, never after
+            outside = outside_changes.project_report(pcb_path)
             by_path = {"baseline_path": baseline_path} if baseline_path is not None else {}
             result = gate.verify_board(
                 pcb_path, parity=parity, parity_reason=parity_reason, baseline=baseline, progress=tell,
                 time_limit_s=time_limit_s, **by_path,
             )
             gate_state.record_verdict(pcb_path, result["verdict"], snapshot)
-            return result, snapshot
+            return result, snapshot, outside
 
-        result, snapshot = await anyio.to_thread.run_sync(grade)
+        result, snapshot, outside = await anyio.to_thread.run_sync(grade)
         shaped = gate.shape_for_display(result, detail=detail)
-        return {**shaped, "board_sha": snapshot.sha, "project_sha": snapshot.project_sha}
+        return {**shaped, "board_sha": snapshot.sha, "project_sha": snapshot.project_sha,
+                outside_changes.KEY: outside}  # issue 702: a notice beside the finished verdict
 
     @mcp.tool(
         annotations={

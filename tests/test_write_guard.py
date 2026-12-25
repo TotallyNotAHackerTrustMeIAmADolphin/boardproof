@@ -503,6 +503,7 @@ UNGUARDED_REVIEWED = {
 # Reviewed: functions that write or rename a file that is not a KiCad design or library file.
 NON_KICAD_RAW = {
     ("assembly_variants.py", "_read_back"): "restores the .kicad_prl (viewer state JSON) byte for byte after kicad-cli sch export bom rewrote it (issue 421)",
+    ("outside_changes.py", "_write"): "one entry (JSON) of the record of written KiCad files in the user's data directory (issue 702)",
     ("usage_log.py", "UsageLog.record"): "the local usage log (JSON lines) and its rotation, never a KiCad file (issue 45)",
     ("usage_log.py", "UsageLog._open"): "opens the local usage log for appending, never a KiCad file (issue 45)",
     ("routers/kicad_routing_tools.py", "write_fab_overrides"): "KRT --fab-overrides text file in a scratch dir",
@@ -579,6 +580,45 @@ def test_every_listed_outside_writer_calls_its_check():
         found = [fn for q, fn in _qualnames(tree) if q == qual or q.endswith("." + qual)]
         assert found, f"{rel}: {qual} is gone; update OUTSIDE_WRITERS"
         assert check in _calls(found[0]), f"{rel}: {qual} writes a KiCad file and must call {check}"
+
+
+# Issue 702: how each of them records what it wrote (outside_changes). "running": it changes the file itself, so it wraps
+# that in outside_changes.running; else the write layer's function that puts its file in place and records it.
+RECORDED_BY = {
+    ("toolsets/schematic.py", "_write_schematic_utf8"): "replace_file",
+    ("toolsets/schematic.py", "build.fix_annotation"): "running",
+    ("sourcing/footprint_gen.py", "generate_footprint"): "running",
+    ("toolsets/project.py", "_project_create"): "save_pcb",
+    ("toolsets/manufacturing.py", "panelize_board"): "running",
+    ("sourcing/asset_fetch.py", "fetch_part_assets"): "running",
+    ("checkpoint.py", "build_revision"): "commit_directory",
+    ("pour_step.py", "_carry_over"): "commit_directory",
+}
+NOT_RECORDED = {
+    ("pour_step.py", "confirm_pour_step"): "writes the revision through _carry_over",
+    ("rung_runner.py", "run_rung"): "the ladder's own run folders, made for the run; no tool writes there",
+}
+
+
+def test_every_outside_writer_records_what_it_wrote():
+    assert RECORDED_BY.keys() | NOT_RECORDED.keys() == OUTSIDE_WRITERS.keys(), (
+        "a writer outside the write layer needs outside_changes.running around its write (RECORDED_BY), or a reason (NOT_RECORDED)")
+    for (rel, qual), call in RECORDED_BY.items():
+        tree = ast.parse((SRC / rel).read_text(encoding="utf-8"))
+        found = [fn for q, fn in _qualnames(tree) if q == qual or q.endswith("." + qual)]
+        assert call in _calls(found[0]), f"{rel}: {qual} must call {call}, or its write reads as a change from outside"
+
+
+def test_every_move_of_the_write_layer_is_recorded():
+    """Each os.replace and os.rename of the layer lies inside ``with outside_changes.moving(...)``."""
+    tree = ast.parse((SRC / "write_layer.py").read_text(encoding="utf-8"))
+
+    def moves(node: ast.AST) -> list[ast.AST]:
+        return [n for n in ast.walk(node) if isinstance(n, ast.Call) and ast.unparse(n.func) in ("os.replace", "os.rename")]
+
+    recorded = [m for w in ast.walk(tree) if isinstance(w, ast.With)
+                and any(ast.unparse(i.context_expr).startswith("outside_changes.moving(") for i in w.items) for m in moves(w)]
+    assert len(recorded) == 3 and {id(m) for m in moves(tree)} == {id(m) for m in recorded}
 
 
 def test_a_new_raw_writer_of_a_kicad_file_outside_the_layer_turns_this_red():

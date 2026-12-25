@@ -34,7 +34,7 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import connectivity_check, label_stubs, output_detail, pin_wiring, spec_check, symbol_libs, write_layer
+from boardproof import connectivity_check, label_stubs, output_detail, outside_changes, pin_wiring, spec_check, symbol_libs, write_layer
 from boardproof.kicad_cli import ensure_kicad_cli_on_path, find_kicad_cli
 from boardproof import kicad_cli
 
@@ -2916,7 +2916,8 @@ def build(mcp: MCPServer) -> list[str]:
                 if not pinned:  # unreachable after the plan check; kept so a pin is never skipped
                     return _incomplete("the predicate pin was lost between the plan and the write", backup_dir=str(backup_dir))
                 with _check_repair_writes(fix_annotation_module, tree), \
-                        contextlib.redirect_stdout(io.StringIO()):  # the library prints its report; stdout is the server's
+                        contextlib.redirect_stdout(io.StringIO()), \
+                        outside_changes.running(*tree.files):  # the library prints its report; stdout is the server's
                     exit_code = run_fix_annotation(path, dry_run=False, backup=False)
             if exit_code != 0:
                 return _incomplete(

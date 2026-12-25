@@ -150,6 +150,10 @@ The server keeps a small log of which of its own tools get called, so that unuse
 - **Turn it off:** set `BOARDPROOF_USAGE_LOG=off` in the server's environment (for example in the `env` block of the MCP client configuration). **Delete it:** delete `usage.jsonl` and `usage.jsonl.1`.
 - **Read it:** `python scripts/usage_report.py` prints, per tool, the count, share, median and 95th-percentile duration, error rate and last use, then the tools that were never called (`--since DAYS`, `--json`, `--log FILE`).
 
+## Record of written KiCad files (local, off with one variable)
+
+Boardproof remembers the hash and the time of each KiCad file it writes, so that `verify_board` and the writing tools can say when a file was changed outside Boardproof since. That is a notice only; a normal save in KiCad looks the same. The record is the folder `written` beside `usage.jsonl`, never in your project; an entry holds the file's path. `BOARDPROOF_WRITE_RECORD=off` turns it off and a folder path moves it. If you go back to a folder you used before, delete what is in it first: its old entries can name files that Boardproof wrote meanwhile. Deleting the folder is safe. To keep an AI agent from editing KiCad files as text, see [docs/wiki/protect-board-files.md](docs/wiki/protect-board-files.md).
+
 ## Principles
 
 - **Evidence-gated:** a check that did not fully run says so and never reports clean.

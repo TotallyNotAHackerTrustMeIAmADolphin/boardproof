@@ -22,7 +22,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from boardproof import write_layer
+from boardproof import outside_changes, write_layer
 
 # lcsc_id may originate from third-party sourcing-provider data -- treat it
 # as untrusted. Security fix (2026-09-02, independent review): the previous
@@ -87,9 +87,10 @@ def fetch_part_assets(lcsc_id: str, output_dir: str | Path, *, overwrite: bool =
     # A piped Python child writes the locale codec (cp1252 on a German Windows): make it write UTF-8 (issue 500).
     env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
     try:
-        proc = subprocess.run(
-            cmd, capture_output=True, encoding="utf-8", errors="replace", env=env, check=False, timeout=60
-        )
+        with outside_changes.running(f"{lib_base}.kicad_sym", f"{lib_base}.pretty"):
+            proc = subprocess.run(
+                cmd, capture_output=True, encoding="utf-8", errors="replace", env=env, check=False, timeout=60
+            )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return {"status": "error", "lcsc_id": lcsc_id, "reason": f"failed to run easyeda2kicad: {exc}"}
 

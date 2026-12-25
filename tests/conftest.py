@@ -45,6 +45,8 @@ from tests import _kept_import
 # every test and every subprocess a test spawns inherits "off"; tests of the log itself point it at
 # tmp_path. tests/test_usage_log.py proves the real data directory stays untouched.
 os.environ["BOARDPROOF_USAGE_LOG"] = "off"
+# Issue 702: nor the user's record of written KiCad files; tests/test_outside_changes.py points it at tmp_path.
+os.environ["BOARDPROOF_WRITE_RECORD"] = "off"
 
 
 def pytest_configure(config):

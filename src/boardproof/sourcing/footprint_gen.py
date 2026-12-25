@@ -40,7 +40,7 @@ from typing import Any, Callable
 from kicad_tools.library import generators as kt_generators
 from kicad_tools.library.footprint import Footprint
 
-from boardproof import write_layer
+from boardproof import outside_changes, write_layer
 
 # package_type -> underlying kicad_tools generator function. Each function's
 # real keyword-argument shape varies (chip takes a size string; soic/qfp/qfn
@@ -105,7 +105,8 @@ def generate_footprint(package_type: str, output_path: str | Path, **kwargs: Any
 
     try:
         footprint = generator(**kwargs)
-        footprint.save(output_path)
+        with outside_changes.running(output_path):
+            footprint.save(output_path)
     except Exception as exc:  # noqa: BLE001 -- report, don't crash the tool call
         return {"status": "incomplete", "reason": str(exc)}
 

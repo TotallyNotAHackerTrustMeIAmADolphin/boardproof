@@ -90,6 +90,14 @@ kicad_file = false
 note = "Issue 212: rewrites the Specctra DSN that KiCad's exporter just wrote into the caller-created scratch directory of a route run, with the managed pair clearances added as class_class rules (add_class_class_rules); only when a rule was added. A router input, not a KiCad file; the board and its .kicad_dru are only read."
 
 [[raw_write]]
+file = "outside_changes.py"
+function = "_write"
+kind = "write_text"
+code = '''file.write_text(json.dumps(entry), encoding='utf-8')'''
+kicad_file = false
+note = "Issue 702: one entry (JSON) of the record of written KiCad files, in the user's data directory or BOARDPROOF_WRITE_RECORD, never in a project and never a KiCad file."
+
+[[raw_write]]
 file = "board_region.py"
 function = "render_board_region"
 kind = "write_bytes"

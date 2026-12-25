@@ -388,7 +388,7 @@ def attach_gate_field(fn, annotations: Any, state: GateState):
     import functools
     import inspect
 
-    from boardproof import rule_files, write_layer
+    from boardproof import outside_changes, rule_files, write_layer
 
     read_only = bool(
         (annotations.get("readOnlyHint") if isinstance(annotations, dict)
@@ -433,6 +433,18 @@ def attach_gate_field(fn, annotations: Any, state: GateState):
         if warned and out.get("code") != rule_files.CODE:
             out["rules_warning"] = warned[0][1] if len(boards) == 1 else "; ".join(f"{p}: {w}" for p, w in warned)
         return out
+
+    def _watched(arguments: dict):
+        """Issue 702: around a writing tool, the notice for a KiCad file changed outside Boardproof since its last write."""
+        if read_only:
+            return contextlib.nullcontext(lambda: None)
+        return outside_changes.tool_call(lambda: outside_changes.with_rules(
+            [p for value in arguments.values() for p in _str_paths(value)] + _board_paths(arguments, None)))
+
+    def _with_notice(result: Any, changed_outside: Any) -> Any:
+        if not isinstance(result, dict) or not (notice := changed_outside()):
+            return result
+        return {**result, outside_changes.KEY: notice}
 
     def _write_serialised(arguments: dict):
         """The per-file write lock across the whole call of a mutating tool (issue 87)."""
@@ -479,7 +491,9 @@ def attach_gate_field(fn, annotations: Any, state: GateState):
             arguments = _bind(args, kwargs)
             result = None
             try:
-                result = await fn(*args, **kwargs)
+                with _watched(arguments) as changed_outside:
+                    result = await fn(*args, **kwargs)
+                    result = _with_notice(result, changed_outside)
             finally:
                 _mark_mutation(arguments, result)
             return _finish(arguments, result)
@@ -492,8 +506,9 @@ def attach_gate_field(fn, annotations: Any, state: GateState):
             result = None
             started = state.mutation_seq()
             try:
-                with _write_serialised(arguments):
+                with _write_serialised(arguments), _watched(arguments) as changed_outside:
                     result = fn(*args, **kwargs)
+                    result = _with_notice(result, changed_outside)
             except write_layer.WriteLayerError as exc:
                 if read_only or exc.code != "file_busy" or not exc.details.get("never_started"):
                     raise

@@ -46,6 +46,9 @@ What this module gives callers:
   ``WriteLayerError``; the caller's ``verify`` raises what it raises; a failed move raises
   the ``OSError`` from ``os.replace`` unchanged, after the retry for a sharing denial.
 
+Every move onto a target goes through ``outside_changes.moving``, which records the hash of what was written (issue
+702). It never raises and never decides anything here.
+
 A passed parse check means only that KiCad can load the file. It does not see semantic loss
 (lost nets, stale pad angles); that is each tool's self-check (decision 4).
 
@@ -78,7 +81,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp, parse_string
 
-from boardproof import kicad_lock
+from boardproof import kicad_lock, outside_changes
 
 # Root tag -> the kicad-cli subcommand that loads that file type.
 FILE_KINDS = {
@@ -382,7 +385,8 @@ def replace_file(temp: str | Path, path: str | Path) -> None:
     ``path`` raises ``ReadOnlyFileError``; otherwise ``temp`` takes its mode first."""
     _ready_to_replace(temp, path)
     try:
-        _retry_sharing_denial(lambda: os.replace(temp, path))
+        with outside_changes.moving(temp, path):
+            _retry_sharing_denial(lambda: os.replace(temp, path))
     except PermissionError as exc:
         if not is_sharing_denial(exc):
             raise
@@ -1086,7 +1090,8 @@ def _commit(temp: Path, path: Path, check: Callable[[], Any], verify: Callable[[
             verify(temp)
         check_writable(path)  # KiCad may have opened the file while the checks ran
         _ready_to_replace(temp, path)
-        _retry_sharing_denial(lambda: os.replace(temp, path))
+        with outside_changes.moving(temp, path):
+            _retry_sharing_denial(lambda: os.replace(temp, path))
     except BaseException as exc:
         try:
             _retry_sharing_denial(lambda: temp.unlink(missing_ok=True))
@@ -1207,7 +1212,8 @@ def commit_directory(temp_dir: str | Path, target: str | Path) -> Path:
     raised and ``temp_dir`` stays where it was for the caller to remove."""
     temp_dir, target = Path(temp_dir), Path(target)
     check_writable(target)
-    _retry_sharing_denial(lambda: os.rename(temp_dir, target))
+    with outside_changes.moving(temp_dir, target):
+        _retry_sharing_denial(lambda: os.rename(temp_dir, target))
     return target
 
 
