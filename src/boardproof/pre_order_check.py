@@ -140,6 +140,8 @@ def _bom_fields(pcb: Path, root: Path, export: dict[str, Any], detail: bool, boa
         parts.append(("incomplete", "no placed part was checked"))
     if result["error_count"]:
         parts.append(("findings", f"{result['error_count']} error(s) on {', '.join(result['error_references'])}"))
+    for found in result["value_findings"]:  # both named in full: the list of lines may be cut
+        parts.append(("findings" if found["code"] == "lcsc_on_different_values" else "incomplete", found["message"]))
     if result["warning_count"]:
         parts.append(("warnings", f"{result['warning_count']} warning(s), for example an empty LCSC field"))
     if result["skipped_counts"].get("no_lib_id"):

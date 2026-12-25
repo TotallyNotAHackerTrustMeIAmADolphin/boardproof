@@ -392,6 +392,7 @@ def test_pcb_path_checks_the_footprint_placed_on_the_board(project, tools, tmp_p
     board = tmp_path / "simple_led.kicad_pcb"
     shutil.copy(FIXTURES / "simple_led.kicad_pcb", board)  # R1 is Resistor_SMD:R_0805_2012Metric on this board
     _set(tools, project, "R1", LCSC="C25804", Footprint=RES)  # a 0603 part; the schematic says 0603, the board has 0805
+    _set(tools, project, "R1", Value="1k")  # was 10k beside the 1k of R10 and R34: an error of its own on one number (issue 717)
     from_schematic = _lines(bom_lcsc.check_bom(str(project)))["R1"]
     assert from_schematic["footprint_fit"]["fit"] == "match" and from_schematic["placed_footprint_source"] == "schematic"
     result = bom_lcsc.check_bom(str(project), pcb_path=str(board))
@@ -542,6 +543,7 @@ def test_a_duplicate_reference_on_the_board_is_a_warning_and_the_fit_is_not_gues
     rename_board_reference(tree, "D1", "R1")  # a second footprint named R1 (the LED, another footprint)
     _write_layer_save(tree, board)
     _set(tools, project, "R1", LCSC="C25804", Footprint=RES)
+    _set(tools, project, "R1", Value="1k")  # was 10k beside the 1k of R10 and R34: an error of its own on one number (issue 717)
     line = _lines(bom_lcsc.check_bom(str(project), pcb_path=str(board)))["R1"]
     assert "duplicate_board_reference" in {f["code"] for f in line["findings"]}
     assert line["footprint_fit"]["fit"] == "unknown" and line["severity"] != "error"

@@ -37,7 +37,7 @@ import unicodedata
 from typing import Any
 from urllib.parse import urlsplit
 
-from boardproof import field_check, sheet_authoring
+from boardproof import field_check, sheet_authoring, value_compare
 from boardproof.sheet_authoring import SheetAuthoringError
 from boardproof.sourcing import jlcpcb_basic as jlc
 
@@ -126,27 +126,57 @@ def _chip_package(name: str, pads: list[Any] | None) -> tuple[tuple[str, str] | 
     return (family, size), hand is not None, ""
 
 
-def _two_names_finding(number: str, placed: list[tuple[str, list[Any] | None, str]]) -> dict[str, str] | None:
-    """The finding for one LCSC number on these placed footprints (name, pads, the part's value), None when all have one name."""
+def _two_names_finding(number: str, placed: list[tuple[str, list[Any] | None, str]], one_value: bool | None = None) -> dict[str, str] | None:
+    """The finding for one LCSC number on these placed footprints (name, pads, the part's value), None when all have one name.
+
+    ``one_value``: whether the parts are proven to have one value; None compares the value texts alone, without references."""
     names = sorted({name for name, _, _ in placed})
     if len(names) < 2:
         return None
     read = [(name, *_chip_package(name, pads)) for name, pads, _ in placed]
     text = f"{number} is placed on {len(names)} different footprints: {names}"
     packages = {package for _, package, _, _ in read}
-    # only the very same text proves one value: a text variable (${..}, @{..}) can differ per part, and a text without a digit names none
-    values = {value.strip() for *_, value in placed}
-    same_value = len(values) == 1 and all(re.search(r"[0-9]", v) and "{" not in v for v in values)
-    if len(packages) == 1 and None not in packages and same_value:
+    if one_value is None:
+        one_value = not any(value_compare.unlike((str(i), value) for i, (*_, value) in enumerate(placed)).values())
+    if len(packages) == 1 and None not in packages and one_value:
         family, size = read[0][1]
         hand = sorted({name for name, _, variant, _ in read if variant})
         return {"severity": "warning", "code": "lcsc_same_package_two_names",
                 "message": f"{text}; they are the same package ({family}, imperial {size}) under different names"
                            + (f"; hand-solder variant with larger pads: {hand}" if hand else "")}
     doubts = sorted({why for *_, why in read if why})
-    if not same_value:
+    if not one_value:
         doubts.append(f"the parts are not shown to have one value: {sorted({value for *_, value in placed})}")
     return {"severity": "error", "code": "lcsc_on_different_footprints", "message": text + (f" ({'; '.join(doubts)})" if doubts else "")}
+
+
+VALUE_RULES_NOTE = (
+    "All checked parts with one LCSC number are compared by their Value, whatever their footprint. Different values are an ERROR "
+    "(lcsc_on_different_values). Two texts are one value only when they read to the same number and unit with the same ratings beside it "
+    "(100nF, 0.1uF and, on a reference C<n>, 100n; 4k7 and 4.7k on R<n>), or when they are the same text with a digit and without a text "
+    "variable on the same kind of reference (R<n>, C<n>, L<n>, any other). m is milli and M mega. What is proven neither equal nor different is a warning (lcsc_values_not_compared) and not a pass: "
+    "for example an empty value or one without a digit, two part names, a form of writing that is not known (100u16), a rating that only one part states or that differs (100nF 16V, 100nF 50V), "
+    "a bare 100 against 100R on a resistor (100 is also the code for 10 ohm), a unit nothing states."
+)
+
+
+def _value_findings(parts: dict[str, set[tuple[str, str]]]) -> tuple[list[dict[str, Any]], set[str]]:
+    """(findings, numbers whose parts all have one value) for LCSC number -> (reference, Value) of the parts that carry it."""
+    findings: list[dict[str, Any]] = []
+    proven: set[str] = set()
+    for number, rows in sorted(parts.items()):
+        unlike = value_compare.unlike(rows)
+        if not any(unlike.values()):
+            proven.add(number)
+        for verdict, severity, code, text in (
+            (value_compare.DIFFERENT, "error", "lcsc_on_different_values", "is on parts with different values"),
+            (value_compare.UNPROVEN, "warning", "lcsc_values_not_compared",
+             "is on parts whose values are not checked, because the texts prove neither one value nor different ones"),
+        ):
+            if found := unlike[verdict]:
+                findings.append({"lcsc": number, "parts": [{"reference": ref, "value": value} for ref, value in found],
+                                 "severity": severity, "code": code, "message": f"{number} {text}: {value_compare.named(found)}"})
+    return findings, proven
 
 
 NAME_RULES_NOTE = (
@@ -721,6 +751,12 @@ def check_bom(
 
         # Issue 475: one LCSC number on two different footprints is a stale number after a part swap or a wrong package;
         # issue 706: the same package under two names is only a warning.
+        # issue 717: one number on two values is an error whatever the footprints are.
+        by_value: dict[str, set[tuple[str, str]]] = {}
+        for ln in out_lines:
+            if ln["lcsc_status"] == "ok":
+                by_value.setdefault(ln["lcsc"].upper(), set()).update((ln["reference"], value) for value in values[ln["reference"]])
+        value_findings, one_value = _value_findings(by_value)
         by_number: dict[str, list[tuple[str, list[Any] | None, str]]] = {}
         for ln in out_lines:
             if ln["lcsc_status"] == "ok" and ln["placed_footprint"]:
@@ -728,8 +764,16 @@ def check_bom(
                 by_number.setdefault(ln["lcsc"].upper(), []).extend(
                     (ln["placed_footprint"].split(":", 1)[-1], pads, value) for pads in on_board for value in values[ln["reference"]])
         for ln in out_lines:
-            placed_on = by_number.get((ln["lcsc"] or "").upper()) if ln["lcsc_status"] == "ok" else None
-            if placed_on and (finding := _two_names_finding(ln["lcsc"], placed_on)):
+            if ln["lcsc_status"] != "ok":
+                continue
+            number = ln["lcsc"].upper()
+            placed_on = by_number.get(number)
+            new = [_two_names_finding(ln["lcsc"], placed_on, number in one_value)] if placed_on else []
+            new += [{k: f[k] for k in ("severity", "code", "message")} for f in value_findings
+                    if f["lcsc"] == number and any(part["reference"] == ln["reference"] for part in f["parts"])]
+            for finding in new:
+                if finding is None:
+                    continue
                 ln["findings"].append(finding)
                 if finding["severity"] == "error" or ln["severity"] != "error":
                     ln["severity"] = finding["severity"]
@@ -746,6 +790,7 @@ def check_bom(
             "placed_symbols": placed, "lines": out_lines, "line_count": len(out_lines),
             "has_errors": bool(errors), "error_count": count("error"), "error_references": errors,
             "warning_count": count("warning"),
+            "value_findings": [{k: f[k] for k in ("code", "lcsc", "parts", "message")} for f in value_findings],
             "stage_summary": {label: sum(1 for ln in out_lines if ln["stage"] == label) for label in TIER_LABELS.values()},
             "fit_summary": {k: sum(1 for ln in out_lines if ln["footprint_fit"]["fit"] == k) for k in ("match", "mismatch", "unknown")},
             "not_found": sorted(want - found), "all_found": want <= found,
@@ -759,6 +804,7 @@ def check_bom(
                 "placed_footprint": "the board's footprint of the reference" if board is not None else "the Footprint property of the schematic symbol (pass pcb_path to check the board's footprint)",
                 "package_rules": PACKAGE_RULES_NOTE,
                 "name_rules": NAME_RULES_NOTE,
+                "value_rules": VALUE_RULES_NOTE,
             },
             "note": "This reports. A line with no error is not a statement that the part is right or that the BOM can be built; unknown means no data, not a pass.",
             **{k: v for k, v in tree.report().items() if k != "sheets"},

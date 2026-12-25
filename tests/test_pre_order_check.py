@@ -416,7 +416,7 @@ def test_an_outline_that_cannot_be_read_is_incomplete(tmp_path, monkeypatch):
 def test_the_bom_item_names_every_gap(tmp_path, monkeypatch):
     pcb = _project(tmp_path)
     line = {"reference": "R1", "lcsc": "C1", "placed_footprint": "x", "findings": [], "name_check": {"status": "ok"}}
-    clean = {"ok": True, "sheet_problems": [], "line_count": 1, "error_count": 0, "error_references": [], "warning_count": 0,
+    clean = {"ok": True, "sheet_problems": [], "line_count": 1, "error_count": 0, "error_references": [], "warning_count": 0, "value_findings": [],
              "skipped_counts": {"no_lib_id": 0}, "fit_summary": {"match": 1, "mismatch": 0, "unknown": 0}, "lines": [line]}
 
     def item(**change):
@@ -427,6 +427,9 @@ def test_the_bom_item_names_every_gap(tmp_path, monkeypatch):
     assert item(skipped_counts={"no_lib_id": 1})["state"] == "warnings"
     assert item(fit_summary={"match": 0, "mismatch": 0, "unknown": 1})["state"] == "warnings"
     assert item(warning_count=1)["state"] == "warnings"
+    for code, state in (("lcsc_values_not_compared", "incomplete"), ("lcsc_on_different_values", "findings")):  # issue 717
+        found = item(warning_count=1, value_findings=[{"code": code, "lcsc": "C1", "parts": [], "message": "C1 names both"}])
+        assert found["state"] == state and found["reasons"][0] == "C1 names both"
     no_mpn = item(lines=[{**line, "name_check": {"status": "no_name_field"}}])
     assert no_mpn["state"] == "warnings" and no_mpn["parts_with_lcsc_without_mpn"] == ["R1"]
 
