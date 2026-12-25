@@ -1960,6 +1960,29 @@ note = "A sub-sheet stub: the test checks it is copied with the board, it is nev
 # library tables carry byte-exact bytes (CRLF, CR-only, tabs) that the write layer has no kind for. Owner: build ticket 94 (library table follow-ups).
 
 [[test_kicad_write]]
+file = "test_write_layer.py"
+function = "test_commit_directory_retries_a_transient_windows_sharing_denial"
+kind = "write_bytes"
+count = 1
+use = "stub"
+note = "A one-byte file for the layer's directory-commit retry: never parsed."
+
+# --------------------------------------------------------------------------------------------
+# Calls of the fault helper's writers (write_unchecked, raw_atom, rewrite_bytes) outside
+# tests/_kicad_faults.py and tests/test_kicad_faults.py (KicadFaultCallScanner, review round 1).
+# Each writes a KiCad file KiCad would not write, so each call is listed by its text (code) with
+# a note saying which fault the test needs. 11 calls on 2026-10-21. A new call needs a
+# reviewed entry; drift() is not listed (its bytes change, its tokens do not).
+# The key is the call's text only: the body of a named change function it passes
+# (_with_eol, _insert_one_byte, _same_size_other_content) is not keyed; review it with the call.
+# A bare reference is a site too (w = rb, functools.partial(rb, p)); calls through w are not
+# listed again. Any other reference through the helper fails FaultHelperUseScanner.
+# --------------------------------------------------------------------------------------------
+
+# Merge with main 2026-10-21: sites that tickets 73, 76 and 83 added after 74's freeze. Allowlisted, not converted:
+# library tables carry byte-exact bytes (CRLF, CR-only, tabs) that the write layer has no kind for. Owner: build ticket 94 (library table follow-ups).
+
+[[test_kicad_write]]
 file = "test_library_toolset.py"
 function = "_link_to_shared_table"
 kind = "write_bytes"
@@ -2275,6 +2298,14 @@ function = "test_carriage_returns_in_strings_by_version"
 kind = "rewrite_bytes"
 code = '''faults.rewrite_bytes(raw_cr, lambda data: data.replace(b'"A\\rB"', b'"A\rB"'))'''
 note = "The same raw-CR fixture, to pin per version how kicad_tools' reader treats a raw CR (LF up to 0.24, kept from 0.25.0); the layer cannot write it (build ticket 6)."
+
+[[test_kicad_write]]
+file = "test_cli_replay.py"
+function = "_project"
+kind = "write_bytes"
+count = 2
+use = "stub"
+note = "Issue 172: the files of a fake project for the replay cache's FAKE kicad-cli (it appends a marker and never parses them); no real KiCad reads them."
 
 [[test_kicad_write]]
 file = "test_load_check_memo.py"
@@ -2902,6 +2933,14 @@ count = 1
 use = "stub"
 note = "Issue 440: a test-local .kicad_dru text under tmp_path (the tolerated exception of P2) whose rule conditions verify_board scans for zone Layer reads; kicad_tools has no .kicad_dru writer."
 
+[[test_kicad_write]]
+file = "test_library_toolset.py"
+function = "test_register_reports_a_really_read_only_table"
+kind = "write_bytes"
+count = 1
+use = "fixture"
+note = "A library table (fp-lib-table / sym-lib-table) written as exact bytes, because the test is about byte-for-byte keeping, line endings or an unparseable table; the write layer has no kind for tables. Moves to a table helper in build ticket 94."
+
 [read_only_tool_writes.propose_track_end_snaps]
 reason = "Issue 486: copies the project twice into a TemporaryDirectory (checkpoint.copy_project; track_edit._write writes the planned snap into the second copy through write_layer.save) to run check_changed_copper and two kicad-cli DRC runs there; the directory is removed when the call ends and the board's own files are never written (tests/test_track_end_snaps.py::test_a_new_error_level_drc_finding_refuses_the_proposal compares every file of the source folder)."
 reaches = [
@@ -2947,6 +2986,14 @@ proof = [
     "tests/test_track_end_snaps.py::test_confirm_refuses_when_check_changed_copper_finds_a_violation",
 ]
 note = "Issue 486: applies the plan with track_edit._write and reloads it with track_edit._verify (exactly the planned coordinate tokens hold their targets, everything else unchanged), then check_changed_copper on the moved segments and a kicad-cli DRC of the written copy on its stored fill (no new unconnected pair on any net, no new error-level finding by type) before the copy is moved into place."
+
+[[test_kicad_write]]
+file = "test_library_toolset.py"
+function = "test_register_with_a_real_mode_on_the_table_posix"
+kind = "write_bytes"
+count = 1
+use = "fixture"
+note = "issue 530: a library table written as exact bytes, then given a real 0400 or 0600 mode, to show the POSIX write keeps the mode or reports lib_table_read_only; the write layer has no kind for tables."
 
 [[test_kicad_write]]
 file = "test_readonly_project_copies.py"
