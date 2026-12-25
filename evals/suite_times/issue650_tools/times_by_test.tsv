@@ -4859,7 +4859,7 @@ seconds	test
 0.60	tests/test_group_lock.py::test_a_lock_that_is_not_written_is_caught_by_the_lock_state_check_alone
 0.02	tests/test_hermetic_git.py::test_a_hostile_global_setting_does_not_reach_a_hermetic_run[core.autocrlf-true-false]
 0.02	tests/test_hermetic_git.py::test_a_hostile_global_setting_does_not_reach_a_hermetic_run[user.name-Someone Else-]
-0.02	tests/test_hermetic_git.py::test_a_hostile_global_setting_does_not_reach_a_hermetic_run[user.email-someone@example.invalid-]
+0.02	tests/test_hermetic_git.py::test_a_hostile_global_setting_does_not_reach_a_hermetic_run[param-withheld-1]
 0.02	tests/test_hermetic_git.py::test_a_hostile_global_ignore_file_does_not_reach_a_hermetic_run
 0.01	tests/test_hermetic_git.py::test_safe_directory_is_trusted_through_the_helpers_own_global_file
 0.00	tests/test_hermetic_git.py::test_environment_overrides_of_identity_and_config_are_dropped
@@ -5570,8 +5570,8 @@ seconds	test
 0.00	tests/test_issue9_followups.py::test_item10_mutant_more_phrasings_of_a_typed_count_are_caught[more than 4,000 test cases]
 0.00	tests/test_issue9_followups.py::test_item10_mutant_more_phrasings_of_a_typed_count_are_caught[7,000+ tests]
 0.00	tests/test_issue9_followups.py::test_item10_mutant_more_phrasings_of_a_typed_count_are_caught[4490 automated tests]
-0.00	tests/test_issue9_followups.py::test_item5_a_windows_path_inside_or_after_a_url_is_still_removed[x://C:\\Users\\secret]
-0.00	tests/test_issue9_followups.py::test_item5_a_windows_path_inside_or_after_a_url_is_still_removed[https://h/p?f=C:\\Users\\s]
+0.00	tests/test_issue9_followups.py::test_item5_a_windows_path_inside_or_after_a_url_is_still_removed[param-withheld-2]
+0.00	tests/test_issue9_followups.py::test_item5_a_windows_path_inside_or_after_a_url_is_still_removed[param-withheld-3]
 0.00	tests/test_issue9_followups.py::test_item5_a_windows_path_inside_or_after_a_url_is_still_removed[file:///C:/Users/x/proj]
 0.00	tests/test_issue9_followups.py::test_item5_a_windows_path_inside_or_after_a_url_is_still_removed[see https://github.com/a/b then C:\\Users\\x\\my dir\\f.jar]
 0.00	tests/test_issue9_followups.py::test_item5_a_windows_path_inside_or_after_a_url_is_still_removed[https://github.com/a/bD:\\work\\secret]
@@ -8111,7 +8111,7 @@ seconds	test
 0.00	tests/test_parts_index_refresh.py::test_check_url_refuses[https://evil.example/jlcparts/data/cache.zip]
 0.00	tests/test_parts_index_refresh.py::test_check_url_refuses[https://yaqwsx.github.io.evil.example/jlcparts/data/cache.zip]
 0.00	tests/test_parts_index_refresh.py::test_check_url_refuses[https://yaqwsx.github.io@evil.example/jlcparts/data/cache.zip]
-0.00	tests/test_parts_index_refresh.py::test_check_url_refuses[https://user:pw@yaqwsx.github.io/jlcparts/data/cache.zip]
+0.00	tests/test_parts_index_refresh.py::test_check_url_refuses[param-withheld-4]
 0.00	tests/test_parts_index_refresh.py::test_check_url_refuses[https://yaqwsx.github.io:8443/jlcparts/data/cache.zip]
 0.00	tests/test_parts_index_refresh.py::test_check_url_refuses[https://yaqwsx.github.io/other/cache.zip]
 0.00	tests/test_parts_index_refresh.py::test_check_url_refuses[https://yaqwsx.github.io/jlcparts/data/../x/cache.zip]
@@ -11161,7 +11161,7 @@ seconds	test
 0.00	tests/test_setup_krt.py::test_a_dirty_tree_at_the_pin_is_never_reported_unchanged
 0.00	tests/test_setup_krt.py::test_a_checkout_whose_origin_is_not_upstream_is_refused[https://example.org/other/KiCadRoutingTools]
 0.01	tests/test_setup_krt.py::test_a_checkout_whose_origin_is_not_upstream_is_refused[ssh://github.com/someone/KiCadRoutingTools.git]
-0.00	tests/test_setup_krt.py::test_a_checkout_whose_origin_is_not_upstream_is_refused[https://token@github.com/drandyhaas/KiCadRoutingTools]
+0.00	tests/test_setup_krt.py::test_a_checkout_whose_origin_is_not_upstream_is_refused[param-withheld-5]
 0.00	tests/test_setup_krt.py::test_the_upstream_url_is_accepted_in_its_usual_spellings[https://github.com/drandyhaas/KiCadRoutingTools]
 0.00	tests/test_setup_krt.py::test_the_upstream_url_is_accepted_in_its_usual_spellings[https://github.com/drandyhaas/KiCadRoutingTools.git]
 0.00	tests/test_setup_krt.py::test_the_upstream_url_is_accepted_in_its_usual_spellings[https://github.com/drandyhaas/KiCadRoutingTools/]
