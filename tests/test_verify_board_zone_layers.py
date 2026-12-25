@@ -102,7 +102,7 @@ def _drop_fill(zone, layer: str) -> None:
     ("*In.Cu", ["In2.Cu"], "In2.Cu"), ("*In.Cu", ["In1.Cu", "In2.Cu"], "In2.Cu"),
 ])
 def test_a_missing_fill_is_found_whatever_the_layer_table_calls_the_layer(tmp_path: Path, layers: str, renamed: list[str], dropped: str) -> None:
-    """KiCad takes the layer from its number in the table and fills it; the file holds the other layer's fill only."""
+    """KiCad takes the layer from its place in the table and fills it; the file holds the other layer's fill only."""
     if layers == "*In.Cu":
         pcb, name = _four_layers(tmp_path, '"*In.Cu"'), "inner"
     else:

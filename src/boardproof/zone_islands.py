@@ -284,7 +284,7 @@ def find_cut_off_zone_areas(
             return _error(f"a library this check needs is missing ({lib})" + ("; scipy comes with the krt extra" if lib == "scipy" else ""))
     try:
         root = write_layer.load(src)
-        board = [name for name, _user in (raw_geometry.board_copper_layers(root) or ())]
+        board = raw_geometry.copper_stack(root)
         if not board:
             return _error("the board has no (layers ...) table, so its copper layers are unknown")
         scene = _Scene(root, board)

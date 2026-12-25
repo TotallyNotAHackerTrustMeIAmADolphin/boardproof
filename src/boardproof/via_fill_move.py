@@ -63,7 +63,7 @@ def _plan(pcb: Path) -> dict:
     from scipy import ndimage
 
     root = write_layer.load(pcb)
-    board = [name for name, _user in (raw_geometry.board_copper_layers(root) or ())]
+    board = raw_geometry.copper_stack(root)
     if not board:
         raise raw_geometry.RawGeometryError("the board has no (layers ...) table")
     scene = zone_islands._Scene(root, board)
@@ -191,7 +191,7 @@ def _verify(tmp: Path, state: dict) -> dict:
     mm = checkpoint.mismatch
     try:
         fresh = write_layer.load(pcb)
-        board = [n for n, _u in (raw_geometry.board_copper_layers(fresh) or ())]
+        board = raw_geometry.copper_stack(fresh)
         scene = zone_islands._Scene(fresh, board)
         table = raw_geometry.net_table(fresh)
         vias = {raw_geometry.direct_uuid(n): n for n in fresh.children if not n.is_atom and n.name == "via"}
