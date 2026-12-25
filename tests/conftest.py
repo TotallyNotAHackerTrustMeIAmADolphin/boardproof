@@ -24,6 +24,8 @@ from pathlib import Path
 import pytest
 
 from tests import _kicad_demos, _krt, _ngspice, _temp_guard
+from tests._test_times import pytest_fixture_setup as pytest_fixture_setup  # issue 720
+from tests._test_times import pytest_runtest_call as pytest_runtest_call  # issue 720
 from tests._test_times import pytest_runtest_logfinish as pytest_runtest_logfinish  # issue 65
 from tests._test_times import pytest_runtest_logstart as pytest_runtest_logstart
 from tests._test_times import pytest_sessionstart as _times_sessionstart  # issue 154: xdist controller writes none

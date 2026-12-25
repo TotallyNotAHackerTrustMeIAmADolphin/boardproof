@@ -75,3 +75,61 @@ def test_the_testing_md_awk_example_lists_each_test_with_its_duration(tmp_path):
     rows = [r.split(" ", 1) for r in out.splitlines()]
     assert [r[1].split("::")[-1] for r in rows] == ["test_ok", "test_bad"], out
     assert all(0 <= float(r[0]) < 60 for r in rows), out
+
+
+def test_a_setup_of_a_wide_fixture_is_recorded_as_the_reader_reads_it(tmp_path):
+    # Issue 720: the lines of the hook and suite_shards.read_fixture_times, tied by a real run.
+    import os
+    import subprocess
+    import sys
+
+    import tests._test_times as hooks
+    import tests.conftest
+
+    assert tests.conftest.pytest_fixture_setup is hooks.pytest_fixture_setup, "the suite records nothing without it"
+    assert tests.conftest.pytest_runtest_call is hooks.pytest_runtest_call, "a session fixture is booked on one file only"
+    root = Path(__file__).resolve().parents[1]
+    sys.path.insert(0, str(root / "scripts"))
+    import suite_shards
+
+    (tmp_path / "test_x.py").write_text(
+        "import time\nimport pytest\n"
+        "@pytest.fixture(scope='module')\ndef inner():\n    time.sleep(0.2)\n"
+        "@pytest.fixture(scope='module')\ndef outer(inner):\n    pass\n"
+        "@pytest.fixture\ndef small():\n    pass\n"
+        "def test_x(outer, small):\n    pass\n"
+        "@pytest.fixture(scope='module')\ndef gone():\n    pytest.skip('no tool')\n"
+        "def test_y(gone):\n    pass\n", encoding="utf-8")
+    out = tmp_path / "times.out"
+    env = {**os.environ, "BOARDPROOF_TEST_TIMES": str(out), "PYTHONPATH": str(root)}
+    env.pop("BOARDPROOF_TEST_TIMES_ROLE", None)
+    subprocess.run([sys.executable, "-m", "pytest", "-p", "tests._test_times", "--rootdir", ".", "test_x.py"],
+                   cwd=tmp_path, env=env, check=True, capture_output=True, timeout=60)
+    text = out.read_text(encoding="utf-8")
+    assert [line.split(" ")[3] for line in text.splitlines() if " FIXTURE " in line] == ["inner#0", "outer#0"]
+    assert 0.2 <= suite_shards.read_fixture_times([text])["test_x.py"] < 0.4, "a requested fixture is not counted twice"
+
+
+def test_a_build_that_tests_share_is_booked_on_every_file_that_uses_it(tmp_path):
+    # Review 1 of issue 720: built_once, copy_of and a session fixture are paid by the first file of a worker only.
+    (tmp_path / "conftest.py").write_text(
+        "import time\nimport pytest\nfrom tests._test_times import *  # noqa: F403\n"
+        "from tests._fixture_copy import built_once\nfrom tests._kept_import import copy_of\n"
+        "def build(folder):\n    time.sleep(0.2)\n    (folder / 'a.txt').write_text('a')\n    return folder / 'a.txt'\n"
+        "def kept(folder):\n    time.sleep(0.2)\n    folder.mkdir()\n    (folder / 'a.txt').write_text('a')\n"
+        "@pytest.fixture\ndef once(request, tmp_path):\n    built_once('one key', build, request, tmp_path / 'once')\n"
+        "@pytest.fixture\ndef copied(tmp_path):\n    copy_of('k', tmp_path / 'kept', kept)\n"
+        "@pytest.fixture(scope='session')\ndef shared():\n    time.sleep(0.2)\n", encoding="utf-8")
+    for name in ("test_x.py", "test_y.py"):
+        (tmp_path / name).write_text("def test_it(once, copied, shared):\n    pass\n", encoding="utf-8")
+    out = tmp_path / "times.out"
+    env = {k: v for k, v in os.environ.items() if k not in (VAR, "PYTEST_ADDOPTS", "BOARDPROOF_TEST_TIMES_ROLE")}
+    env |= {VAR: str(out), "PYTHONPATH": os.pathsep.join([str(ROOT), str(ROOT / "src")])}
+    done = subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "--rootdir", ".", "."],
+                          cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stdout[-2000:]
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import suite_shards
+
+    found = suite_shards.read_fixture_times([out.read_text(encoding="utf-8")])
+    assert found["test_x.py"] >= 0.6 and found["test_y.py"] >= 0.6, found

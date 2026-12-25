@@ -18,11 +18,12 @@ import hashlib
 import os
 import subprocess
 import tempfile
+import time
 from collections.abc import Callable
 from pathlib import Path
 
 from boardproof import checkpoint, kicad_cli, schematic_import, write_layer
-from tests import _netlist_memo
+from tests import _netlist_memo, _test_times
 from tests._fixture_copy import copy_fixture
 
 _WATCHED = (schematic_import, kicad_cli, write_layer, checkpoint)
@@ -83,10 +84,12 @@ def copy_of(key: str, dest: Path, build: Callable[[Path], object]) -> None:
         build(dest)
         return
     full = (key, *_kicad_cli(), *sorted((k, v) for k, v in os.environ.items() if k.startswith("KICAD")))
+    start = time.perf_counter() if full not in _store else None
     if full not in _store:
         _root = _root or tempfile.TemporaryDirectory(prefix="boardproof-kept-import-")
         folder = Path(tempfile.mkdtemp(dir=_root.name)) / "built"
         build(folder)  # a build that fails stores nothing
         _store[full] = folder, digest(folder)
+    _test_times.book(f"copy_of:{key}", None if start is None else time.perf_counter() - start)
     _handed_out.add(full)
     copy_fixture(_store[full][0], dest)

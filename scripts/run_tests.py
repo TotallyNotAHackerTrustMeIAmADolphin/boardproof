@@ -27,7 +27,7 @@ Exit code: pytest's own, or
 run within ``--limit`` seconds of wall time (``scripts/changed_tests.py`` says how). ``--limit`` is also the deadline
 of that run (``--timeout``, if it is less), of a ``FALLBACK`` run too, which has no estimate. Collecting the suite and choosing come on top, about 25 s. The estimate behind the choice is measured for some hundred
 tests; for thousands it can miss, and the run then ends at its limit with exit code 124 and names every test without a
-result (issue 720). The tests that reach the change
+result. The tests that reach the change
 and did not run are counted per file, and named in the file it prints. Without a usable table it says ``FALLBACK``
 and runs the changed test files and the quick guard checks only. When anything runs, it adds ``ALWAYS``, the publishability
 check of the tracked files as they are staged or committed (issue 710): any change can bring a hit or an archive. It also takes

@@ -19,6 +19,8 @@ import hashlib
 import json
 import math
 import re
+import statistics
+import sys
 from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
@@ -50,19 +52,70 @@ def parse_shard(text: str) -> tuple[int, int]:
 # --------------------------------------------------------------------------- the parts
 
 
-def read_times(text: str) -> dict[str, tuple[int, float]]:
-    """file -> (tests, seconds) from the table's lines ``file<TAB>tests<TAB>seconds``; ValueError if it is not one."""
-    times = {}
+def _rows(text: str) -> dict[str, tuple[int, float, float | None]]:
+    """file -> (tests, seconds, fixture seconds or None) from the table's lines
+    ``file<TAB>tests<TAB>seconds[<TAB>fixture seconds]``; ValueError if it is not one."""
+    rows = {}
     for line in text.splitlines():
         if not line.strip() or line.startswith("#"):
             continue
-        file, tests, seconds = line.split("\t")
-        times[file] = int(tests), float(seconds)
-        if times[file][0] < 1 or not 0 <= times[file][1] < math.inf:
+        file, tests, seconds, *rest = line.split("\t")
+        if len(rest) > 1:
             raise ValueError(f"no usable time: {line}")
-    if not times:
+        rows[file] = int(tests), float(seconds), float(rest[0]) if rest else None
+        if rows[file][0] < 1 or not all(0 <= s < math.inf for s in rows[file][1:] if s is not None):
+            raise ValueError(f"no usable time: {line}")
+    if not rows:
         raise ValueError("the table holds no file")
-    return times
+    return rows
+
+
+def read_times(text: str) -> dict[str, tuple[int, float]]:
+    """file -> (tests, seconds) of the table; ValueError if it is not one."""
+    return {f: row[:2] for f, row in _rows(text).items()}
+
+
+def read_fixtures(text: str) -> dict[str, float]:
+    """file -> seconds of one build of its module (and wider) fixtures, for the files that have it recorded."""
+    return {f: row[2] for f, row in _rows(text).items() if row[2] is not None}
+
+
+def times_table(results: list[dict], previous: str, source: str) -> str:
+    """The table from the results of one full run: every shard once, on clean trees, every test ran once. The
+    containers differ in speed, so the seconds of each shard are divided by its speed against ``previous``: the median
+    over its files of more than 5 s there. A fixture cost that was not measured is left out. ValueError otherwise, and
+    for the run that ``previous`` was written from, whose speeds would be taken out twice."""
+    shards = sorted(tuple(r["shard"]) for r in results)
+    if not results or len({(r["sha"], r["collection"]) for r in results}) != 1 \
+            or shards != [(k, shards[0][1]) for k in range(1, shards[0][1] + 1)]:
+        raise ValueError("not every shard of one run exactly once")
+    if not all(r["clean"] for r in results):
+        raise ValueError("a shard ran on a tree that was not clean")
+    ran = [i for r in results for i in from_ranges(r["ran"], r["collected"])]
+    if sorted(ran) != list(range(results[0]["collected"])):
+        raise ValueError("not every test of the run ran exactly once: a shard was stopped or lost tests")
+    written = f"# Results of: {results[0]['sha']}"
+    if written in previous.splitlines():
+        raise ValueError("the table is already written from this run: start from the table before it")
+    before = read_times(previous)
+    total: dict[str, list] = {}
+    for r in results:
+        ratios = [s / n / (before[f][1] / before[f][0]) for f, n, s, *_ in r["files"] if f in before and before[f][1] > 5]
+        speed = (statistics.median(ratios) if ratios else 0) or 1.0
+        for file, n, seconds, *fixture in r["files"]:
+            row = total.setdefault(file, [0, 0.0, 0.0])
+            row[0] += n
+            row[1] += seconds / speed
+            if fixture:  # a file cut across shards: its parts may build different fixtures, so their sum
+                row[2] += fixture[0] / speed
+    lines = ["# file, tests with a time, their seconds together (4 workers) and, where recorded, the seconds of one build of its",
+             "# module fixtures and shared builds. scripts/batch_gate.py --shard balances the shards by it (issue 674),",
+             "# run_tests.py --changed takes the fixtures from it (issue 720).",
+             "# Written by: python scripts/suite_shards.py <source> < the comments",
+             f"# Source: {source}", written]
+    for file, (n, seconds, fixture) in sorted(total.items()):
+        lines.append(f"{file}\t{n}\t{seconds:.1f}" + (f"\t{fixture:.1f}" if fixture >= 0.05 else ""))
+    return "\n".join(lines) + "\n"
 
 
 def plan(ids: Iterable[str], times: dict[str, tuple[int, float]], n: int) -> list[Part]:
@@ -115,6 +168,26 @@ def read_test_times(texts: Iterable[str]) -> dict[str, float]:
     return ran
 
 
+def read_fixture_times(texts: Iterable[str]) -> dict[str, float]:
+    """test file -> seconds of one build of each of its fixtures wider than a function, from the ``FIXTURE`` lines of
+    ``tests/_test_times.py``: every worker builds its own, so of each fixture the longest build counts."""
+    longest: dict[tuple[str, str], float] = {}
+    for text in texts:
+        for line in text.splitlines():
+            parts = line.split(" ", 4)
+            if len(parts) == 5 and parts[1] == "FIXTURE":
+                try:
+                    seconds = float(parts[2])
+                except ValueError:
+                    continue  # a torn line
+                key = parts[4], parts[3]
+                longest[key] = max(longest.get(key, 0.0), seconds)
+    out: dict[str, float] = defaultdict(float)
+    for (file, _), seconds in longest.items():
+        out[file] += seconds
+    return dict(out)
+
+
 def to_ranges(numbers: Iterable[int]) -> str:
     out: list[list[int]] = []
     for i in sorted(numbers):
@@ -142,7 +215,7 @@ def from_ranges(text: str, total: int) -> list[int]:
 
 
 def result(*, sha: str, shard: tuple[int, int], clean: bool, ids: Part, ran: dict[str, float], failed: Part,
-           skips: Counter, summary: str, seconds: float, reasons: list[str]) -> dict:
+           skips: Counter, summary: str, seconds: float, reasons: list[str], fixtures: dict[str, float] | None = None) -> dict:
     """The record of one shard. ``ids`` is everything the shard collected, ``ran`` what it ran."""
     files: dict[str, list] = {}
     for i, s in ran.items():
@@ -155,7 +228,8 @@ def result(*, sha: str, shard: tuple[int, int], clean: bool, ids: Part, ran: dic
         "ran": to_ranges(n for n, i in enumerate(sorted(ids)) if i in ran),
         "failed": failed[:MAX_LISTED], "skips": [[f, r, n] for (f, r), n in sorted(skips.items())],
         "summary": summary, "seconds": round(seconds), "reasons": [_HOME.sub("<path>", r)[:300] for r in reasons[:MAX_LISTED]],
-        "files": [[f, n, round(s, 1)] for f, (n, s) in sorted(files.items())],
+        "files": [[f, n, round(s, 1), *([round(fixtures[f], 1)] if fixtures and round(fixtures.get(f, 0.0), 1) > 0 else [])]
+                  for f, (n, s) in sorted(files.items())],
     }
 
 
@@ -265,3 +339,23 @@ def combine(results: list[dict], ids: Part, sha: str, known_red: Iterable[str],
         missing.append(f"{len(twice)} test(s) ran in more than one shard: {_some(twice)}")
     red += skip_faults(skips)
     return missing, red
+
+
+def main(argv: list[str]) -> int:
+    """``suite_shards.py <source>``: reads the shard comments of a full run on stdin and writes ``TIMES`` anew."""
+    path = Path(__file__).resolve().parents[1] / TIMES
+    results, problems = read_results(sys.stdin.read())
+    try:
+        if len(argv) != 1 or problems:
+            raise ValueError("; ".join(problems) or "name the source of the results, one argument")
+        table = times_table(results, path.read_text(encoding="utf-8"), argv[0])
+    except ValueError as exc:
+        print(f"nothing written: {exc}")
+        return 1
+    path.write_text(table, encoding="utf-8", newline="\n")
+    print(f"written: {TIMES}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

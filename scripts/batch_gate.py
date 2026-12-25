@@ -810,15 +810,16 @@ def run_gate(
 
     if part:
         # The evidence of what ran: the START and END lines of tests/_test_times.py, per worker with xdist.
-        ran = suite_shards.read_test_times(
-            _read(p) for p in sorted(log_dir.glob(f"{s7}.times-gw*.out" if workers > 1 else times_path.name)))
+        texts = [_read(p) for p in sorted(log_dir.glob(f"{s7}.times-gw*.out" if workers > 1 else times_path.name))]
+        ran = suite_shards.read_test_times(texts)
         known_ids = set(suite_ids)
         ran = {i: s for i, s in ran.items() if i in known_ids}  # not the made-up tests that pytester tests run
         if set(ran) != set(part):
             res.reasons.append(f"the per-test times name {len(set(ran) & set(part))} of the shard's {len(part)} tests"
                                f" and {len(set(ran) - set(part))} others of the suite")
         res.shard = {"ids": suite_ids, "ran": ran, "failed": sorted(set(failure_ids(out))), "skips": skipped,
-                     "summary": summary or "no summary line", "seconds": took}
+                     "summary": summary or "no summary line", "seconds": took,
+                     "fixtures": suite_shards.read_fixture_times(texts)}
         if record:
             write_reach(root, log_dir, s7, shard, sha, part, say)
 

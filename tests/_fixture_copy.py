@@ -8,7 +8,10 @@ through ``copy_fixture``; ``tests/test_ratchets.py`` fails on a direct ``shutil.
 from __future__ import annotations
 
 import shutil
+import time
 from pathlib import Path
+
+from tests import _test_times
 
 LOCKS = shutil.ignore_patterns("~*.lck")
 
@@ -40,9 +43,11 @@ def built_once(key: str, build, request, dest: Path) -> Path:
     under one key would hand out the wrong project. Tests get copies only; the kept project is compared with its build
     before each copy and when ``request`` (the fixture's) is torn down, so a test that took a copy and changed the kept
     project fails itself."""
+    start = time.perf_counter() if key not in _BUILT else None
     if key not in _BUILT:
         made = Path(build(request.getfixturevalue("tmp_path_factory").mktemp("built-once")))
         _BUILT[key] = made, _file_bytes(made.parent)
+    _test_times.book(f"built_once:{key}", None if start is None else time.perf_counter() - start)
     _check_kept(key)
     request.addfinalizer(lambda: _check_kept(key))
     kept = _BUILT[key][0]

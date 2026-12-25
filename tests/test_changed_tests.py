@@ -423,7 +423,7 @@ def test_a_listed_test_that_is_left_out_is_named(repo, monkeypatch):
 
 @pytest.fixture
 def runnable(repo):
-    for name in ("run_tests.py", "batch_gate.py", "changed_tests.py", "reach_table.py", "pytest_plugins/run_progress.py"):
+    for name in ("run_tests.py", "batch_gate.py", "changed_tests.py", "reach_table.py", "suite_shards.py", "pytest_plugins/run_progress.py"):
         (repo / "scripts" / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / "scripts" / name, repo / "scripts" / name)
     (repo / "pyproject.toml").write_text('[tool.pytest.ini_options]\ntestpaths = ["tests"]\n', encoding="utf-8")
@@ -580,3 +580,33 @@ def test_without_a_table_the_slow_note_names_no_changed_file_and_says_when_it_ca
     (runnable / ct.SECONDS).unlink()
     rc, out = run(runnable, "--changed")
     assert "the recorded seconds are not readable, so no slow test is told apart" in out, out
+
+
+def test_the_recorded_fixtures_stand_in_place_of_the_late_wait_and_a_file_without_a_record_keeps_it():
+    # Issue 720.
+    assert ct.late_fixtures(["a", "b"], {"a": 3.0, "b": 5.0}) == 5.0
+    assert ct.late_fixtures(["a", "b"], {"a": 3.0}) == ct.LATE_S
+    assert ct.late_fixtures(["a", "b"], {"a": 40.0}) == 40.0
+    hit = {f"tests/test_{f}.py::test_{i}": {"x": 1.0} for f in "ab" for i in range(1000)}
+    seconds = dict.fromkeys(hit, 0.001)
+    none = ct.order(hit, set(), {}, seconds, 240.0)
+    for files, late in ((("a", "b"), 2.0), (("a",), ct.LATE_S)):
+        out = ct.order(hit, set(), {}, seconds, 240.0, fixtures={f"tests/test_{f}.py": 2.0 for f in files})
+        assert out.wall == pytest.approx(none.wall - ct.LATE_S + late), files
+
+
+def test_a_dear_recorded_fixture_holds_the_choice_inside_its_limit():
+    # Review 1 of issue 720: the late wait counts while the choice is made, not only in the figure at the end.
+    hit = {f"tests/test_a.py::test_{i}": {"x": 1.0} for i in range(3000)}
+    out = ct.order(hit, set(), {}, dict.fromkeys(hit, 0.05), 90.0, fixtures={"tests/test_a.py": 60.0})
+    assert len(out.chosen) >= ct.LATE_TESTS and out.wall <= 90
+
+
+def test_the_choice_reads_the_fixtures_from_the_record(repo, monkeypatch):
+    seen = []
+    real = ct.order
+    monkeypatch.setattr(ct, "order", lambda *args: seen.append(args[7:]) or real(*args))
+    (repo / ct.suite_shards.TIMES).parent.mkdir(parents=True, exist_ok=True)
+    (repo / ct.suite_shards.TIMES).write_text("tests/test_a.py\t2\t20.1\t33.0\n", encoding="utf-8")
+    _choose_with_scans(repo, monkeypatch, 60.0)
+    assert seen == [({"tests/test_a.py": 33.0},)]

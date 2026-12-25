@@ -141,7 +141,7 @@ SUITE = {
     "tests/conftest.py": "from tests._test_times import *  # noqa: F403\n",
     "tests/test_a.py": "import pytest\n@pytest.mark.parametrize('x', ['a - b', 'c::d', '[e] @f', '\\u2028\\n'])\n"
                        "def test_odd(x): pass\n@pytest.mark.network\ndef test_net(): assert 0\n",
-    "tests/test_b.py": "import pytest\ndef test_ok(): pass\ndef test_skip(): pytest.skip('no moon today')\n",
+    "tests/test_b.py": "import pytest, time\n@pytest.fixture(scope='module')\ndef wide(): time.sleep(0.2)\ndef test_ok(wide): pass\ndef test_skip(): pytest.skip('no moon today')\n",
     # an in-process session inside a test, as the pytester tests of the real suite start them
     "tests/test_c.py": "import pytest\ndef test_nested(tmp_path):\n"
                        "    (tmp_path / 'test_one.py').write_text('def test_one(): pass')\n"
@@ -200,6 +200,8 @@ def test_two_shards_and_their_verdict(repo, capsys):
     assert (rc, second[-1]) == (0, f"BATCH GATE {s7} SHARD 2/2: GREEN"), "\n".join(second)
 
     both = [result_of(first), result_of(second)]
+    found = shards.read_results("".join(Path(f).read_text(encoding="utf-8") for f in both))[0]
+    assert [row[3] >= 0.2 for r in found for row in r["files"] if len(row) == 4] == [True], "the gate hands the fixtures on"
     rc, lines = run(repo, capsys, "--combine", *both)
     assert (rc, lines[-1]) == (0, f"BATCH GATE {s7}: GREEN"), "\n".join(lines)
     rc, lines = run(repo, capsys, "--combine", both[0])
@@ -324,3 +326,52 @@ def test_a_result_names_no_machine_path():
     res = shards.result(sha=SHA, shard=(1, 1), clean=True, ids=IDS, ran={}, failed=[], skips=Counter(), summary="",
                         seconds=0, reasons=[reason])
     assert res["reasons"] == ["KICAD_ROUTING_TOOLS_PATH is not a directory: <path>; and <path> gone"]
+
+
+# --------------------------------------------------------------------------- the module fixtures (issue 720)
+
+
+def test_the_fixture_record_of_a_run_is_what_the_reader_of_the_table_reads():
+    def line(seconds, fixture, file):
+        return f"2026-01-01T00:00:00.000 FIXTURE {seconds} {fixture} {file}\n"
+
+    a, b = "tests/test_a.py", "tests/test_b.py"
+    # two workers: each builds "one", the dearer build counts; the two fixtures and the two params add up
+    texts = [line("4.000", "one#0", a) + line("2.000", "two#0", a), line("9.000", "one#0", a) + line("1.000", "one#1", a) + "torn FIXT"]
+    fixtures = shards.read_fixture_times(texts)
+    assert fixtures == {a: 12.0}
+    results = [shards.result(sha=SHA, shard=(k, 2), clean=True, ids=IDS, ran=dict.fromkeys(IDS[k - 1::2], 2.0), failed=[],
+                             skips=Counter(), summary="", seconds=1.0, reasons=[], fixtures=fixtures) for k in (1, 2)]
+    found, problems = shards.read_results("".join(map(shards.render, results)))
+    assert not problems
+    text = shards.times_table(found, f"{a}\t4\t8.0\n", "a run")
+    assert shards.read_fixtures(text) == {a: 24.0}, "a cut file adds its parts up; a file with nothing recorded has no cost"
+    assert shards.read_times(text)[b] == (4, 8.0)
+    with pytest.raises(ValueError, match="exactly once"):
+        shards.times_table(found[:1], f"{a}\t4\t8.0\n", "half a run")
+    with pytest.raises(ValueError, match="exactly once"):
+        shards.times_table(found + found[:1], f"{a}\t4\t8.0\n", "one twice")
+
+
+def test_a_result_without_a_fixture_record_leaves_the_table_without_one():
+    text = shards.times_table([record(1), record(2)], "tests/test_a.py\t4\t8.0\n", "an old run")
+    assert shards.read_fixtures(text) == {} and len(shards.read_times(text)) == 3
+
+
+def test_the_writer_takes_whole_clean_runs_only_takes_the_speed_out_and_runs_once():
+    # Review 1 of issue 720.
+    a = "tests/test_a.py"
+    whole = [record(k) for k in (1, 2)]
+    half = record(1, ran=IDS[0:1], reasons=["stopped"])
+    for bad, why in (([half, record(2)], "every test"), ([whole[0], record(2, clean=False)], "clean"),
+                     ([whole[0], record(2, ran=IDS[0::2])], "every test")):
+        with pytest.raises(ValueError, match=why):
+            shards.times_table(bad, f"{a}\t4\t8.0\n", "bad")
+    fixtures = [shards.result(sha=SHA, shard=(k, 2), clean=True, ids=IDS, ran=dict.fromkeys(IDS[k - 1::2], 3.0), failed=[],
+                              skips=Counter(), summary="", seconds=1.0, reasons=[], fixtures={a: 10.0}) for k in (1, 2)]
+    previous = f"{a}\t4\t6.0\n"  # the containers took 12 s for it: half as fast
+    text = shards.times_table(fixtures, previous, "a run")
+    assert shards.read_times(text)[a] == (4, 6.0) and shards.read_fixtures(text)[a] == 10.0
+    with pytest.raises(ValueError, match="already"):
+        shards.times_table(fixtures, text, "a run")
+    assert shards.times_table(fixtures, f"{a}\t4\t0.0\n" + "tests/test_b.py\t4\t9.0\n", "a run")

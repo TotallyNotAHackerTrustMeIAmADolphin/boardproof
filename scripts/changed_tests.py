@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import Iterable
 
 import reach_table
+import suite_shards
 
 ROOT = Path(__file__).resolve().parents[1]
 TABLE = Path("evals/suite_times/reach.json.xz")  # both relative to the tree's root
@@ -63,6 +64,7 @@ FILE_S = 1.0  # module fixtures, which the recorded seconds book on one test onl
 # for in full, and the record shows its test with milliseconds. Without this term, runs of up to 893 tests ended inside
 # the estimate; 2011 tests (65 files) and 4000 (346 files) did not.
 LATE_S = 16.7  # the longest setup among the tests still running when the 4000 were stopped
+# Issue 720: where the table of seconds per file records the module fixtures, that cost stands in place of LATE_S.
 LATE_TESTS = 1000  # a step: a choice can stop at 999 tests with up to LATE_S of its limit unused
 
 
@@ -640,19 +642,25 @@ def cost(seconds: dict[str, float], ids: Iterable[str]) -> dict[str, float]:
             for t in ids}
 
 
-def estimate(tests: int, files: int, summed: float, longest: float) -> float:
+def late_fixtures(files: Iterable[str], fixtures: dict[str, float]) -> float:
+    """The longest wait for module fixtures built at the end of a run: the dearest recorded one of ``files``, and no
+    less than ``LATE_S`` when one of them has no record."""
+    return max((fixtures.get(f, LATE_S) for f in files), default=0.0)
+
+
+def estimate(tests: int, files: int, summed: float, longest: float, late: float = LATE_S) -> float:
     """The wall seconds of a run of ``tests`` tests from ``files`` files, grouped by file, whose recorded seconds are
     ``summed`` and at most ``longest`` each. The last term is how far the last of the workers can run past their mean
-    when each takes the next test as it gets free (the bound of list scheduling); from ``LATE_TESTS`` tests on, ``LATE_S``
-    comes on top.
+    when each takes the next test as it gets free (the bound of list scheduling); from ``LATE_TESTS`` tests on, ``late``
+    (``late_fixtures``) comes on top.
 
-    The estimate is measured for some hundred tests. For a choice of thousands it is an expectation that can miss: the
-    cost of a module fixture is in no record (issue 720). It is no upper bound; a run that misses it is stopped at
+    The estimate is measured for some hundred tests. For a choice of thousands it is an expectation that can miss. It
+    is no upper bound; a run that misses it is stopped at
     its limit and is no pass."""
     if not tests:
         return 0.0
     work = summed + TEST_S * tests + FILE_S * files
-    late = LATE_S if tests >= LATE_TESTS else 0.0
+    late = late if tests >= LATE_TESTS else 0.0
     return START_S + START_FILE_S * files + END_S + work / WORKERS + longest * (WORKERS - 1) / WORKERS + late
 
 
@@ -668,18 +676,22 @@ def run_order(chosen: list[str], ids: list[str]) -> list[str]:
 
 
 def order(reach: dict[str, dict[str, float]], own: set[str], may: dict[str, str], seconds: dict[str, float],
-          limit: float, always: Iterable[str] = (), scans: Iterable[str] = ()) -> Choice:
+          limit: float, always: Iterable[str] = (), scans: Iterable[str] = (),
+          fixtures: dict[str, float] | None = None) -> Choice:
     """``limit`` is wall time: ``estimate`` of the chosen tests stays within it. A test of ``always`` that fits it
     alone has its time set aside first, and is chosen when any test is chosen or it is in ``reach`` or ``may`` itself.
     A test of ``scans`` is chosen whatever else is: each in turn, if it still fits beside those before it. One of either
     that does not fit is treated like every other test."""
     out = Choice()
+    fixtures = fixtures or {}
     files: set[str] = set()
     longest = 0.0
+    late = 0.0  # ``late_fixtures`` of ``files``
     count = 0
 
     def add(test: str) -> None:
-        nonlocal longest, count
+        nonlocal longest, count, late
+        late = max(late, late_fixtures([test.partition("::")[0]], fixtures))
         out.seconds += seconds[test]
         longest = max(longest, seconds[test])
         count += 1
@@ -688,7 +700,7 @@ def order(reach: dict[str, dict[str, float]], own: set[str], may: dict[str, str]
     def fits(test: str) -> bool:
         file = test.partition("::")[0]
         return estimate(count + 1, len(files) + (file not in files), out.seconds + seconds[test],
-                        max(longest, seconds[test])) <= limit
+                        max(longest, seconds[test]), max(late, late_fixtures([file], fixtures))) <= limit
 
     conditional = dict.fromkeys(always)
     fixed: list[str] = []
@@ -745,7 +757,7 @@ def order(reach: dict[str, dict[str, float]], own: set[str], may: dict[str, str]
     if out.chosen or asked or set(always) - conditional.keys():
         out.chosen[:0] = always  # first: a run that is stopped has done them
         out.why |= dict.fromkeys(always, "always")
-        out.wall = estimate(count, len(files), out.seconds, longest)
+        out.wall = estimate(count, len(files), out.seconds, longest, late)
     else:
         out.seconds = 0.0
     return out
@@ -784,7 +796,11 @@ def choose(root: Path, old: Tree, new: Tree, paths: Iterable[str], ids: Iterable
     slow = too_slow(listed, seconds)
     recorded = dict(seconds)
     seconds |= {t: seconds[t] * SCAN_FACTOR for t in listed if t not in slow}
-    out = order(reach, own, may, seconds, limit, always, [t for t in listed if t not in slow])
+    try:
+        fixtures = suite_shards.read_fixtures((root / suite_shards.TIMES).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        fixtures = {}  # no record: every file is estimated as one without
+    out = order(reach, own, may, seconds, limit, always, [t for t in listed if t not in slow], fixtures)
     chosen = set(out.chosen)
     out.unfit = [t for t in listed if t not in slow and t not in chosen]
     out.slow = [t for t in slow if t not in chosen]
