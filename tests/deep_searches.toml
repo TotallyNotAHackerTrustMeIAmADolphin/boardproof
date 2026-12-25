@@ -63,6 +63,7 @@
 ["copper_resistance.py"]
 "_Path._join" = { computed = 2 }
 "_Path.network" = { computed = 3 }
+"_subject" = { computed = 2 }
 "_stackup" = { layer = 1, type = 1 }
 
 ["copper_shorts.py"]

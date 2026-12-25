@@ -72,6 +72,12 @@ EXAMPLES: dict[str, list[dict[str, Any]]] = {
                                                      {"outline": [[101, 101], [105, 101], [105, 105]], "net": "GND", "pitch": 2, "size": 0.6, "drill": 0.3, "pad_distance": 0.3}]}],
     "confirm_zone_outline_edits": [{"pcb_path": PCB, "revision_token": "x", "width_paths": {"nets": ["GND"], "pads": ["J1.2", "D1.1"]}}],
     "confirm_testpoint_placement": [{"pcb_path": PCB, "revision_token": "x", "width_paths": {"nets": ["GND"], "pads": ["J1.2", "D1.1"]}}],
+    "propose_board_texts": [
+        {"pcb_path": PCB, "items": [{"action": "add", "text": "REV A", "x": 105, "y": 65, "layer": "F.SilkS", "height_mm": 1, "width_mm": 1, "thickness_mm": 0.15,
+                                     "rotation_deg": 0, "justify": ["left"], "mirrored": False}]},
+        {"pcb_path": PCB, "items": [{"action": "add", "text": "REV A", "x": 105, "y": 65, "like": "x"}]},
+        {"pcb_path": PCB, "items": [{"action": "change", "uuid": "x", "text": "REV B"}, {"action": "move", "uuid": "x", "x": 105, "y": 65, "rotation_deg": 0},
+                                    {"action": "delete", "uuid": "x"}]}],
     "propose_track_window_clear": [{"pcb_path": PCB, "windows": [{"net": "GND", "layer": "F.Cu", **PAGE, "expected": 1}]}],
     "propose_track_end_moves": [{"pcb_path": PCB, "moves": [{"net": "GND", "layer": "F.Cu", "from": [1, 1], "to": [2, 2], "follow": False, "expected": 1}]}],
     "propose_track_width_edits": [{"pcb_path": PCB, "edits": [{"width_mm": 0.5, "uuids": ["x"], "below_class_width": True}, {"width_mm": 0.5, "net": "GND", "layer": "F.Cu", "x_min": 0,

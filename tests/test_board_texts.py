@@ -280,7 +280,10 @@ def test_every_impossible_item_is_named_and_refuses_the_call(tmp_path, no_checks
         "within 1500 mm": [_add("X", 2147, 1)],
         "visible character": [_add(" \n", 1, 1)],
         "finite number": [_add("X", float("nan"), 1), _add("X", True, 1)],
-        "does not take size": [_add("X", 1, 1, size=2)],
+        "does not take size": [_add("X", 1, 1, size=2), _add("X", 1, 1, size=None)],
+        "unknown key 'heigth_mm' (did you mean 'height_mm'?)": [_add("X", 1, 1, heigth_mm=2), {"action": "change", "uuid": ok, "heigth_mm": None}],
+        "(it takes uuid); unknown key 'txt'": [{"action": "delete", "uuid": ok, "txt": "X"}],
+        "does not take like": [{"action": "change", "uuid": ok, "like": ok}],
         "0.001 to 250": [_add("X", 1, 1, height_mm=251)],
         "above 0": [_add("X", 1, 1, thickness_mm=0)],
         "justify must be": [_add("X", 1, 1, justify=["left", "right"]), _add("X", 1, 1, justify=["mirror"])],
@@ -293,6 +296,7 @@ def test_every_impossible_item_is_named_and_refuses_the_call(tmp_path, no_checks
     assert refused["status"] == "refused" and refused["revision_token"] is None
     got = {p["index"]: p["reason"] for p in refused["problems"]}
     assert {i: why for i, (why, _) in enumerate(asked) if why not in got.get(i, "")} == {}
+    assert [r for r in got.values() if "'txt'" in r][0].endswith("unknown key 'txt'")  # text is no key of delete, so it is not suggested
     grouped = _propose(pcb, {"action": "move", "uuid": _uid("member"), "x": 151, "y": 91})
     assert grouped["status"] == "proposed" and grouped["texts"][0]["in_group"] == "G"
 

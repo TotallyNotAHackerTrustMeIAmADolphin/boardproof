@@ -7,12 +7,26 @@ the drawn model. What the model leaves out is in ``NOT_CHECKED``.
 
 P9: a copper thickness or barrel length the board does not state, unsupported or unconfirmed copper, or a range that does
 not close makes the path ``incomplete`` with no figure. Nothing here is a verdict on the board.
+
+With a time limit the whole calculation runs in a child process (``_resistance_worker``) that hands over each finished path and is
+ended at the limit with everything it started, so no single long step can overrun it. A path that was not finished is
+``not_calculated``: no figure, no picture and not a word on how far it had come.
 """
 
 from __future__ import annotations
 
+import hashlib
 import importlib
+import json
 import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +42,7 @@ _SPOT_SHARE = 0.1  # a place with under a tenth of the highest sheet current is 
 VIAS_SHOWN = 5
 RESISTIVITY_20C = 1.724e-5  # ohm mm, annealed copper (IACS)
 PER_KELVIN = 0.00393
+TIME_LIMIT_S = (5, 3600)
 _SIMPLIFY_MM = 0.002
 _GROW_MM = 0.003  # contacts are drawn this much larger, so no sliver of simplified outline is left beside them
 
@@ -239,9 +254,12 @@ class _Path:
     def spots(self, solution: Any, copper: dict[str, float], current: float) -> list[dict]:
         from shapely.geometry import Point
 
-        from boardproof.sheet_current import crowding
+        from boardproof import sheet_current as sc
 
-        found = sorted(((k, x, y, m.sheet.tag) for m in solution.meshes for k, x, y in crowding(m, WINDOW_MM)), reverse=True)
+        # the highest value is at least that of the hottest triangles, and nothing under its _SPOT_SHARE is ever listed
+        peak = max((k for m in solution.meshes for k in sc.means_at_hottest(m, WINDOW_MM, 50)), default=0.0)
+        found = sorted(((k, x, y, m.sheet.tag) for m in solution.meshes for k, x, y in sc.crowding(m, WINDOW_MM, least=peak * _SPOT_SHARE)),
+                       reverse=True)
         out: list[dict] = []
         for k, x, y, layer in found:
             if len(out) == SPOTS or k < found[0][0] * _SPOT_SHARE:
@@ -262,7 +280,9 @@ def _digits(value: float) -> float:
     return float(f"{value:.4g}")
 
 
-def _measure(net: cw._Net, path: dict, copper: dict, between: list, resistivity: float, plating: float, tolerance: float) -> dict:
+def _measure(net: cw._Net, path: dict, copper: dict, between: list, resistivity: float, plating: float, tolerance: float,
+             store: Any) -> tuple[dict, Any]:
+    """(the path's figures, a call that gives what its pictures need; None without a path)."""
     from boardproof import sheet_current
 
     model = _Path(net, path["source"], path["sink"], plating)
@@ -273,9 +293,9 @@ def _measure(net: cw._Net, path: dict, copper: dict, between: list, resistivity:
     if not sheets and not resistors:
         if rings:
             raise cw._Unsettled(f"no drawn copper joins them, but {rings} rings of pads or vias with unused layers removed are not drawn")
-        return {"status": "no_path"}
+        return {"status": "no_path"}, None
     try:
-        result = sheet_current.solve(sheets, resistors, len(model.parent), model.find(0), model.find(1), tolerance)
+        result = sheet_current.solve(sheets, resistors, len(model.parent), model.find(0), model.find(1), tolerance, store)
     except sheet_current.Unsettled as exc:
         raise cw._Unsettled(str(exc)) from exc
     layers: dict[str, float] = {}
@@ -290,7 +310,7 @@ def _measure(net: cw._Net, path: dict, copper: dict, between: list, resistivity:
         row["loss_w"] += amps ** 2 * ohm
     ranked = sorted(vias.values(), key=lambda v: -v["current_a"])
     middle = (result.low_ohm + result.high_ohm) / 2
-    return {
+    row = {
         "status": "measured",
         "resistance_mohm": _digits(middle * 1e3),
         "resistance_range_mohm": [_floor(result.low_ohm * 1e3), -_floor(-result.high_ohm * 1e3)],
@@ -305,6 +325,25 @@ def _measure(net: cw._Net, path: dict, copper: dict, between: list, resistivity:
         "rings_not_drawn": rings,
         "triangles": result.triangles,
     }
+    return row, lambda: _subject(net, path, model, result, copper, row, tolerance)
+
+
+def _named(pads: list[str]) -> str:
+    return ", ".join(pads[:4]) + (f" and {len(pads) - 4} more" if len(pads) > 4 else "")
+
+
+def _subject(net: cw._Net, path: dict, model: _Path, result: Any, copper: dict[str, float], row: dict, tolerance: float) -> Any:
+    from boardproof import sheet_current
+    from boardproof.current_density_view import Subject
+
+    ends = {layer: tuple([shape for shape, node in model.shapes[layer] if model.find(node) == model.find(end)] for end in (0, 1))
+            for layer in net.layers}
+    peak = max(max(sheet_current.means_at_hottest(m, WINDOW_MM, 50)) / copper[m.sheet.tag] for m in result.meshes) * path["current_a"] if result.meshes else 0.0
+    low, high = row["resistance_range_mohm"]
+    reached = (result.high_ohm - result.low_ohm) / (result.high_ohm + result.low_ohm) * 200
+    return Subject(result, net.copper, copper, path["current_a"], peak, ends, row["tightest_spots"], [
+        f"Net {path['net']}: {path['current_a']:g} A from {_named(path['source'])} to {_named(path['sink'])}",
+        f"{low:g} to {high:g} mOhm: {reached:.2g} percent apart (tolerance {tolerance * 100:g} percent)"])
 
 
 def _floor(value: float) -> float:
@@ -325,22 +364,54 @@ def report_copper_resistance(
     via_plating_um: float = 20.0,
     copper_um: float | dict[str, float] | None = None,
     tolerance_percent: float = 2.0,
+    time_limit_s: float | None = None,
+    image_dir: str | None = None,
 ) -> dict:
-    src = Path(pcb_path)
-    if not src.is_file():
-        return _error(f"file not found: {pcb_path}")
+    """``time_limit_s`` None: calculated in this process, without a limit."""
+    began = time.monotonic()
+    if time_limit_s is not None and not _number(time_limit_s, *TIME_LIMIT_S):
+        return _error(f"time_limit_s must be a number in [{TIME_LIMIT_S[0]}, {TIME_LIMIT_S[1]}]")
+    if image_dir is not None and (not isinstance(image_dir, str) or not image_dir or "\0" in image_dir or (Path(image_dir).exists() and not Path(image_dir).is_dir())):
+        return _error("image_dir must be the path of a folder (it is made when it is missing)")
+    if why := _bad_request(pcb_path, paths, copper_temp_c, via_plating_um, copper_um, tolerance_percent):
+        return _error(why)
+    request = {"pcb_path": str(pcb_path), "paths": paths, "copper_temp_c": copper_temp_c, "via_plating_um": via_plating_um, "copper_um": copper_um,
+               "tolerance_percent": tolerance_percent, "pictures": image_dir is not None}
+    with tempfile.TemporaryDirectory(prefix="boardproof_resistance_") as tmp:
+        if time_limit_s is None:
+            report = calculate(request, Path(tmp), lambda _part: None)
+        else:
+            report = _limited(request, Path(tmp), time_limit_s, began)
+        if "parameters" in report:
+            report["parameters"]["time_limit_s"] = time_limit_s
+        if image_dir is not None:
+            _publish(report, Path(tmp), Path(image_dir))
+    return report
+
+
+def _bad_request(pcb_path: Any, paths: Any, copper_temp_c: Any, via_plating_um: Any, copper_um: Any, tolerance_percent: Any) -> str | None:
+    if not Path(pcb_path).is_file():
+        return f"file not found: {pcb_path}"
     if not isinstance(paths, list) or not 1 <= len(paths) <= MAX_PATHS:
-        return _error(f"paths must be a list of 1 to {MAX_PATHS} objects")
+        return f"paths must be a list of 1 to {MAX_PATHS} objects"
     for i, path in enumerate(paths):
         if why := _bad_path(path):
-            return _error(f"paths[{i}]: {why}")
+            return f"paths[{i}]: {why}"
     for name, value, low, high in (("copper_temp_c", copper_temp_c, -60, 250), ("via_plating_um", via_plating_um, 1, 200),
                                    ("tolerance_percent", tolerance_percent, 0.1, 20)):
         if not _number(value, low, high):
-            return _error(f"{name} must be a number in [{low}, {high}]")
+            return f"{name} must be a number in [{low}, {high}]"
     thicknesses = list(copper_um.values()) if isinstance(copper_um, dict) else [] if copper_um is None else [copper_um]
     if copper_um == {} or not all(_number(v, 1, 1000) for v in thicknesses):
-        return _error("copper_um must be a number in [1, 1000], or an object of layer name to such a number")
+        return "copper_um must be a number in [1, 1000], or an object of layer name to such a number"
+    return None
+
+
+def calculate(request: dict, stage: Path, done: Callable[[dict], None]) -> dict:
+    """The report of a checked request. ``done`` gets each part as soon as it is final: ``{"parameters": ...}`` once the board is
+    read, then ``{"path": i, "row": ..., "why": [...]}``, a second time with its pictures. PNGs go to ``stage`` under their names."""
+    src, paths, copper_um = Path(request["pcb_path"]), request["paths"], request["copper_um"]
+    copper_temp_c, via_plating_um, tolerance_percent = request["copper_temp_c"], request["via_plating_um"], request["tolerance_percent"]
     try:
         for module in ("scipy.sparse.linalg", "scipy.spatial"):
             importlib.import_module(module)
@@ -350,6 +421,7 @@ def report_copper_resistance(
 
     names = list(dict.fromkeys(p["net"] for p in paths))
     try:
+        board_mark = hashlib.sha256(src.read_bytes()).hexdigest()  # now: the board can be saved again while this runs
         root = write_layer.load(src)
         table = raw_geometry.net_table(root)
         board = raw_geometry.board_copper_layers(root)
@@ -371,35 +443,149 @@ def report_copper_resistance(
         if unknown and not net.reasons:
             return _error(f"paths[{i}]: pads not found on net {path['net']!r}: {unknown}")
 
+    from boardproof.sheet_current import MeshStore
+
     resistivity = RESISTIVITY_20C * (1 + PER_KELVIN * (copper_temp_c - 20))
-    reasons: list[str] = []
-    rows: list[dict] = []
+    parameters = {
+        **_asked(request), "copper_um": {n: round(t * 1000, 3) for n, t in copper.items()}, "copper_um_from": thickness_from,
+        "barrel_length_from": "stackup" if stacked else "board thickness" if between != [None] * len(between) else "unknown",
+        "resistivity_ohm_mm": _digits(resistivity), "window_mm": WINDOW_MM,
+    }
+    done({"parameters": parameters})
+    parts: dict[int, dict] = {}
+    store = MeshStore()
     for i, path in enumerate(paths):
         net = read[path["net"]]
         why = list(dict.fromkeys([*unconfirmed.get(path["net"], []), *net.reasons]))
         found: dict = {"status": "incomplete"}
+        subject = None  # lets go of the meshes of the path before
         if not why:
             try:
-                found = _measure(net, path, copper, between, resistivity, via_plating_um / 1000, tolerance_percent / 100)
+                found, subject = _measure(net, path, copper, between, resistivity, via_plating_um / 1000, tolerance_percent / 100, store)
             except cw._Unsettled as exc:
                 why = [str(exc)]
             except Exception as exc:  # noqa: BLE001 - a failed calculation is never a figure
                 why = [f"the calculation failed: {type(exc).__name__}: {exc}"]
-        reasons.extend(f"paths[{i}] {path['net']}: {w}" for w in why)
-        rows.append({**path, **({} if found["status"] == "measured" else _EMPTY), **found})
+        row = {**path, **({} if found["status"] == "measured" else _EMPTY), **found}
+        if request["pictures"]:
+            if subject:  # the figures are safe before the drawing starts
+                done({"path": i, "row": {**row, "images": []}, "why": [*why, _NO_PICTURES]})
+            try:
+                row["images"] = _pictures(subject, stage, f"{src.stem}-path{i}-{path['net']}", _fingerprint(board_mark, request, i)) if subject else []
+            except Exception as exc:  # noqa: BLE001 - the figures stand without a picture
+                row["images"] = []
+                why = [*why, f"the pictures could not be drawn: {type(exc).__name__}: {exc}"]
+        parts[i] = {"path": i, "row": row, "why": why}
+        done(parts[i])
+    return _report(paths, parts, parameters, "")
+
+
+_NO_PICTURES = "its pictures were not finished"
+
+
+def _fingerprint(board_mark: str, request: dict, i: int) -> str:
+    """In the name of a picture, so that one of another board state or other parameters is never taken for it."""
+    asked = json.dumps([request["paths"][i], *(request[k] for k in ("copper_temp_c", "via_plating_um", "copper_um", "tolerance_percent"))], sort_keys=True)
+    return hashlib.sha256((board_mark + asked).encode()).hexdigest()[:8]
+
+
+def _pictures(subject: Callable[[], Any], stage: Path, name: str, mark: str) -> list[dict]:
+    from boardproof import current_density_view
+
+    out = []
+    for layer, data, about in current_density_view.draw(subject()):
+        file = f"{re.sub(r'[^A-Za-z0-9._+-]', '_', name)[:120]}-{layer}-{mark}.png"
+        (stage / file).write_bytes(data)
+        out.append({"png": file, **about})
+    return out
+
+
+def _publish(report: dict, stage: Path, folder: Path) -> None:
+    """Move the pictures the report names to the caller's folder; one that cannot be moved is taken out of the report and named."""
+    from boardproof.current_density_view import NOTE
+
+    for i, row in enumerate(report.get("paths", [])):
+        moved = []
+        for image in row.get("images", []):
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+                shutil.move(stage / image["png"], folder / image["png"])
+            except OSError as exc:
+                report["incomplete_reasons"].append(f"paths[{i}] {row['net']}: the picture of {image['layer']} was not written: {exc}")
+                report["status"] = "incomplete"
+            else:
+                moved.append({**image, "png": str(folder / image["png"])})
+        if "images" in row:
+            row["images"] = moved
+            report["images_note"] = NOTE
+
+
+def _asked(request: dict) -> dict:
+    return {k: request[k] for k in ("copper_temp_c", "via_plating_um", "tolerance_percent")}
+
+
+def _report(paths: list[dict], parts: dict[int, dict], parameters: dict, missing: str) -> dict:
+    """The answer from the finished parts; a path without one is ``not_calculated`` because of ``missing``."""
+    rows, reasons = [], []
+    for i, path in enumerate(paths):
+        part = parts.get(i, {"row": {**path, **_EMPTY, "status": "not_calculated"}, "why": [f"not calculated: {missing}"]})
+        rows.append(part["row"])
+        reasons.extend(f"paths[{i}] {path['net']}: {w}" for w in part["why"])
     return {
         "status": "incomplete" if reasons else "measured",
         "paths": rows,
         "incomplete_reasons": reasons,
-        "parameters": {
-            "copper_temp_c": copper_temp_c, "via_plating_um": via_plating_um, "tolerance_percent": tolerance_percent,
-            "copper_um": {n: round(t * 1000, 3) for n, t in copper.items()}, "copper_um_from": thickness_from,
-            "barrel_length_from": "stackup" if stacked else "board thickness" if between != [None] * len(between) else "unknown",
-            "resistivity_ohm_mm": _digits(resistivity), "window_mm": WINDOW_MM,
-        },
+        "parameters": parameters,
         "accuracy": ("resistance_range_mohm holds the resistance of the drawn model (a lower and an upper bound were calculated); "
                      "it says nothing about how far the model is from the made board, see not_checked. The spots and the split by layer "
                      "and barrel have no such bound."),
         "not_checked": NOT_CHECKED,
         "note": "Read-only; a calculation, not a measurement on hardware, not a verdict on the board and not verify_board.",
     }
+
+
+def _worker_command() -> list[str]:
+    """The one place the child process is named (tests replace it)."""
+    return [sys.executable, "-P", "-X", "utf8", "-m", "boardproof._resistance_worker"]
+
+
+def _limited(request: dict, tmp: Path, limit: float, began: float) -> dict:
+    """``calculate`` in a child process that is ended ``limit`` seconds after ``began``. Its scratch files lie in ``tmp``."""
+    from boardproof.routers.kicad_placer_tools import _kill_tree
+
+    parts_file, errors_file = tmp / "parts.jsonl", tmp / "errors.txt"
+    source = str(Path(__file__).resolve().parents[1])  # the same code as here
+    env = {**os.environ, **dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(tmp)),
+           "PYTHONPATH": os.pathsep.join(filter(None, [source, os.environ.get("PYTHONPATH")]))}
+    (tmp / "request.json").write_text(json.dumps({**request, "pcb_path": str(Path(request["pcb_path"]).absolute())}), encoding="utf-8")
+    late = False
+    with errors_file.open("wb") as errors, subprocess.Popen(
+            [*_worker_command(), str(tmp)], stdin=subprocess.PIPE, stdout=errors, stderr=errors, env=env, start_new_session=os.name != "nt",
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0) as child:
+        try:
+            child.wait(max(0.0, limit - (time.monotonic() - began)))
+        except BaseException as exc:
+            _kill_tree(child)
+            late = isinstance(exc, subprocess.TimeoutExpired)
+            if not late:
+                raise
+    parts: dict[int, dict] = {}
+    parameters = _asked(request)
+    for line in (parts_file.read_text(encoding="utf-8") if parts_file.is_file() else "").splitlines(keepends=True):
+        if not line.endswith("\n"):
+            break  # the child was ended while it wrote this one
+        part = json.loads(line)
+        if "report" in part:
+            return part["report"]
+        if "parameters" in part:
+            parameters = part["parameters"]
+        else:
+            parts[part["path"]] = part
+    if late:
+        missing = f"the time limit of {limit:g} s was reached first. Ask for fewer paths, or allow a larger time_limit_s or tolerance_percent"
+    else:
+        tail = errors_file.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-1:]
+        missing = f"the calculation ended early (exit code {child.returncode}{': ' + tail[0] if tail else ''})"
+    for part in parts.values():
+        part["why"] = [f"{w}: {missing}" if w == _NO_PICTURES else w for w in part["why"]]
+    return _report(request["paths"], parts, parameters, missing)

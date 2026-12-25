@@ -378,7 +378,7 @@ def test_without_scipy_nothing_is_calculated(tmp_path: Path, monkeypatch: pytest
 
 def test_a_failing_calculation_gives_no_figure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     pcb = board(tmp_path, *BIG, seg((100, 80), (120, 80)))
-    monkeypatch.setattr(sc, "crowding", lambda *_a: 1 / 0)
+    monkeypatch.setattr(sc, "crowding", lambda *_a, **_k: 1 / 0)  # least= since issue 704
     refused(ask(pcb), "ZeroDivisionError")
 
 
@@ -410,11 +410,19 @@ def test_bounds_in_the_wrong_order_and_unusable_numbers_give_no_figure(monkeypat
         solve(*CORNER)
     monkeypatch.undo()
 
-    class Broken:
+    real_splu = scipy.sparse.linalg.splu
+
+    class Broken:  # since issue 704 the factors are read too, so only its solutions are broken
+        def __init__(self, *a, **k) -> None:
+            self.real = real_splu(*a, **k)
+
+        def __getattr__(self, name):
+            return getattr(self.real, name)
+
         def solve(self, right):
             return np.full(len(right), np.nan)
 
-    monkeypatch.setattr(scipy.sparse.linalg, "splu", lambda *_a, **_k: Broken())
+    monkeypatch.setattr(scipy.sparse.linalg, "splu", Broken)
     with pytest.raises(sc.Unsettled, match="usable"):
         solve(*CORNER)
 

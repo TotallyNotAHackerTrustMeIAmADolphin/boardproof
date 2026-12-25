@@ -114,6 +114,38 @@ kicad_file = false
 note = "Issue 635: writes each routing view PNG, drawn in memory with Pillow, into the caller's output directory; not a KiCad file."
 
 [[raw_write]]
+file = "_resistance_worker.py"
+function = "main"
+kind = "open"
+code = '''(folder / 'parts.jsonl').open('w', encoding='utf-8', newline='\n')'''
+kicad_file = false
+note = "Issue 704: the child process hands over each finished path as one JSON line in the parent's own TemporaryDirectory; not a KiCad file."
+
+[[raw_write]]
+file = "copper_resistance.py"
+function = "_limited"
+kind = "open"
+code = '''errors_file.open('wb')'''
+kicad_file = false
+note = "Issue 704: standard output and error of the child process, in the call's own TemporaryDirectory; not a KiCad file."
+
+[[raw_write]]
+file = "copper_resistance.py"
+function = "_limited"
+kind = "write_text"
+code = '''(tmp / 'request.json').write_text(json.dumps({**request, 'pcb_path': str(Path(request['pcb_path']).absolute())}), encoding='utf-8')'''
+kicad_file = false
+note = "Issue 704: the request (JSON) for the child process, in the call's own TemporaryDirectory; not a KiCad file."
+
+[[raw_write]]
+file = "copper_resistance.py"
+function = "_pictures"
+kind = "write_bytes"
+code = '''(stage / file).write_bytes(data)'''
+kicad_file = false
+note = "Issue 704: each current density PNG, drawn in memory with Pillow, into the call's own TemporaryDirectory; not a KiCad file."
+
+[[raw_write]]
 file = "render_region.py"
 function = "render_region"
 kind = "write_bytes"
@@ -598,6 +630,13 @@ code = '''_with_strip(canvas.image, legend).save(data, format='PNG')'''
 note = "Issue 635: Pillow image save of the routing picture into a BytesIO in memory; not a KiCad file."
 
 [[high_level_save]]
+file = "current_density_view.py"
+function = "draw"
+kind = "save"
+code = '''sheet.save(data, format='PNG')'''
+note = "Issue 704: Pillow image save of a current density picture into a BytesIO in memory; not a KiCad file."
+
+[[high_level_save]]
 file = "sourcing/footprint_gen.py"
 function = "generate_footprint"
 kind = "save"
@@ -665,6 +704,13 @@ function = "render_pdf_pages"
 kind = "shutil.move"
 code = '''shutil.move(str(Path(tmp) / name), str(dest))'''
 note = "Issue 104: moves each finished diagnostic PNG from the renderer's own temp directory into the caller's output directory; a PNG raster, never a KiCad file, and the source is scratch."
+
+[[commit]]
+file = "copper_resistance.py"
+function = "_publish"
+kind = "shutil.move"
+code = '''shutil.move(stage / image['png'], folder / image['png'])'''
+note = "Issue 704: moves each finished current density PNG from the call's own TemporaryDirectory into the caller's image_dir; the name is built by the tool and ends in .png, so it is never a KiCad file, and the source is scratch."
 
 [[commit]]
 file = "project_check.py"
@@ -3749,8 +3795,13 @@ reaches = [
 ]
 
 [read_only_tool_writes.report_copper_resistance]
-reason = "Issue 561: refills a scratch copy of the project (verify_board.stored_fill_comparison, kicad-cli --save-board on the copy) to confirm the stored zone fill before solving it; the board's own files are never written (tests/test_copper_resistance.py::test_a_real_kicad_fill_is_solved compares the source bytes)."
+reason = "Issue 704: writes current density PNGs into the caller's image_dir, and the request and answers of its child process into its own TemporaryDirectory. Issue 561: refills a scratch copy of the project (verify_board.stored_fill_comparison, kicad-cli --save-board on the copy) to confirm the stored zone fill before solving it; the board's own files are never written (tests/test_copper_resistance.py::test_a_real_kicad_fill_is_solved compares the source bytes)."
 reaches = [
+    "copper_resistance.py | _limited | open",
+    "copper_resistance.py | _limited | write_text",
+    "copper_resistance.py | _pictures | write_bytes",
+    "copper_resistance.py | _publish | shutil.move",
+    "current_density_view.py | draw | save",
     "kicad_cli.py | refill_and_save | shutil.copyfile",
     "kicad_cli.py | refill_and_save | --save-board",
     "reduced_tables.py | _copy_settings | shutil.copytree",

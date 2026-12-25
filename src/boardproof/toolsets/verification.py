@@ -2022,6 +2022,8 @@ def build(mcp: MCPServer) -> list[str]:
         via_plating_um: float = 20.0,
         copper_um: float | dict[str, float] | None = None,
         tolerance_percent: float = 2.0,
+        time_limit_s: float = 120.0,
+        image_dir: str | None = None,
     ) -> dict:
         """Read-only batch report: DC resistance, voltage drop, loss and where the current crowds, between pads of a net, over tracks, vias, pads and the stored zone fill.
 
@@ -2036,11 +2038,16 @@ def build(mcp: MCPServer) -> list[str]:
         copper_um: copper thickness, one number or {layer: number}; omitted: the board's stackup, and without one the
         path is incomplete, never assumed. Barrel lengths come from the stackup too (two layers without one: the board thickness). via_plating_um is the plating thickness, outside the drill size. copper_temp_c is one
         temperature for all copper. A net with a zone needs kicad-cli: one refill of a scratch copy confirms the stored
-        fill; nothing is saved.
+        fill; the board is not written.
+        time_limit_s (5 to 3600) counts for the whole call, the refill included. When it is reached, the paths calculated so far are returned and each other one has
+        status not_calculated without a figure and is named in incomplete_reasons. A large ground net can take a minute per path at 2
+        percent; paths of one net in one call share their mesh, so ask them together, with a larger time_limit_s if your client waits that long, or a larger tolerance_percent.
+        image_dir: also write one PNG per copper layer for each measured path, with its current density in A/mm2 from the same
+        solution, one scale for all its layers, and the current and tolerance in the picture (images per path). For looking, no evidence: use the figures.
 
         Not included (see not_checked): self-heating and temperature rise, solder, leads and contacts, filled vias, other loads on the
         net, etching and plating spread. Terminals are ideal (one potential over the pad), so a made board can read higher.
-        Status: measured (paths are measured or no_path: no drawn copper joins the two sides), incomplete (what
+        Status: measured (paths are measured or no_path: no drawn copper joins the two sides), incomplete (a path not_calculated at the time limit, a picture that could not be made; what
         report_copper_width cannot draw: arc tracks, custom, trapezoid, chamfered or padstack pads, via padstacks, vias with rings on the end layers only, backdrilled or post-machined holes on the net or over its copper,
         footprint zones, netted copper graphics, an unreadable drill, a stale, unfilled or unconfirmed zone fill; also an unknown copper thickness or
         barrel length, touching terminals, a range that did not close, no scipy: the affected paths have no figure; read
@@ -2049,7 +2056,8 @@ def build(mcp: MCPServer) -> list[str]:
         """
         from boardproof import copper_resistance
 
-        return copper_resistance.report_copper_resistance(pcb_path, paths, copper_temp_c, via_plating_um, copper_um, tolerance_percent)
+        return copper_resistance.report_copper_resistance(
+            pcb_path, paths, copper_temp_c, via_plating_um, copper_um, tolerance_percent, time_limit_s, image_dir)
 
     def find_track_detours(
         pcb_path: str,

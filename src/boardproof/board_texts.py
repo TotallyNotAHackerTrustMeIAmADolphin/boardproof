@@ -32,7 +32,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from boardproof import board_groups, checkpoint, copper_edge, drawn_text, drc_compare, gerber_openings, kicad_cli, raw_geometry, silk_text_proof, write_layer
+from boardproof import board_groups, checkpoint, copper_edge, drawn_text, drc_compare, gerber_openings, kicad_cli, raw_geometry, silk_text_proof, spec_check, write_layer
 from boardproof import connector_pin_labels as labels
 from boardproof import verify_board as gate
 from boardproof.drc_limits import counts_of, truncated_codes
@@ -53,6 +53,7 @@ _KEYS = {
     "move": {"uuid", "x", "y", "rotation_deg"},
     "delete": {"uuid"},
 }
+_EVERY_KEY = {"action"}.union(*_KEYS.values())
 _SIDES = {"front": ("F.SilkS", "F.Mask", "F.Cu", "F.CrtYd"), "back": ("B.SilkS", "B.Mask", "B.Cu", "B.CrtYd")}
 _WILD = {"SilkS": {"*.SilkS", "F&B.SilkS"}, "Mask": {"*.Mask", "F&B.Mask"}}
 
@@ -156,11 +157,12 @@ def _number(item: dict, key: str) -> float:
 def _check(item: Any) -> dict:
     """``item`` with its values checked and rounded as KiCad stores them."""
     if not isinstance(item, dict) or item.get("action") not in _KEYS:
-        raise _Bad(f"action must be one of {', '.join(_KEYS)}")
+        raise _Bad(f"action must be one of {', '.join(_KEYS)}" + spec_check.hint(item, _EVERY_KEY))
     action = item["action"]
     given = {k: v for k, v in item.items() if k != "action" and v is not None}
-    if extra := sorted(set(given) - _KEYS[action]):
-        raise _Bad(f"{action} does not take {', '.join(extra)} (it takes {', '.join(sorted(_KEYS[action]))})")
+    if extra := sorted(map(str, (set(given) - _KEYS[action]) | (set(item) - _EVERY_KEY))):  # a null is "not given" for a known key only
+        raise _Bad(f"{action} does not take {', '.join(extra)} (it takes {', '.join(sorted(_KEYS[action]))})"
+                   + spec_check.hint(set(item) - _EVERY_KEY, {"action", *_KEYS[action]}))
     needed = {"add": ("text", "x", "y"), "move": ("x", "y")}.get(action, ())
     if missing := [k for k in needed if k not in given]:
         raise _Bad(f"{action} needs {', '.join(missing)}")

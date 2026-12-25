@@ -546,6 +546,7 @@ NESTED_ONLY = {
     "no_name_field": "bom_lcsc.py: status of a BOM line's name_check sub-record",
     "not_judged": "bom_lcsc.py: status of a BOM line's name_check sub-record",
     "no_path": "copper_width.py: per-pad-pair row status in paths",
+    "not_calculated": "copper_resistance.py: per-path row status in paths (issue 704)",
     "pads_without_net": "sheet_editing.py: per-placement row status in a replaced symbol's pad_check",
     "not_applicable": "sheet_editing.py: per-placement row status in a replaced symbol's pad_check",
     # issue 519
