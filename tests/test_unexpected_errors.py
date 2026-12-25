@@ -11,9 +11,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from mcp import MCPError
 from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 
 from boardproof import unexpected_errors, usage_log
@@ -188,3 +190,92 @@ def test_the_exception_text_never_reaches_the_usage_log(tmp_path, monkeypatch):
     line = json.loads(log.read_text(encoding="utf-8"))
     assert line["tool"] == "crash" and line["outcome"] == "error"
     assert "secret" not in log.read_text(encoding="utf-8") and "FileNotFoundError" not in log.read_text(encoding="utf-8")
+
+
+# Issue 647: errors that reached the client with no reason at all.
+
+
+def test_a_refusal_with_a_lone_surrogate_can_be_sent():
+    # The stdio writer cannot encode a surrogate and dies with it: the whole server, not one call.
+    result = _call(_raising(ToolError("no file a\udcff here")), "crash", {})
+    # ascii(): a raw surrogate in a failure message cannot cross xdist, and the failure is lost
+    assert result.is_error and ascii(_text(result)) == ascii("Error executing tool crash: no file a? here")
+    result.model_dump_json()
+
+
+def test_a_protocol_error_with_a_lone_surrogate_can_be_sent():
+    error = MCPError(-32000, "no file a\udcff", {"files": ["b\udcff"]})
+    with pytest.raises(MCPError) as caught:
+        asyncio.run(_raising(error).call_tool("crash", {}))
+    sent = caught.value.error
+    assert ascii((sent.code, sent.message, sent.data)) == ascii((-32000, "no file a?", {"files": ["b?"]}))
+
+
+def _sent(error: MCPError) -> str:
+    """What leaves the server for ``error``, serialised as the stdio writer does it."""
+    with pytest.raises(MCPError) as caught:
+        asyncio.run(_raising(error).call_tool("crash", {}))
+    return caught.value.error.model_dump_json(by_alias=True, exclude_unset=True)
+
+
+_SELF: dict = {}
+_SELF["me"] = _SELF
+
+
+@pytest.mark.parametrize("value", [Path("b\udcff"), OSError("disk full"), _SELF], ids=["path", "exception", "itself"])
+def test_protocol_error_data_that_cannot_be_sent_is_replaced_by_a_note(value):
+    sent = json.loads(_sent(MCPError(-32000, "m", {"x": value})))
+    assert sent == {"code": -32000, "message": "m", "data": "(the data could not be sent)"}
+
+
+def test_a_protocol_error_without_data_stays_without():
+    assert "data" not in json.loads(_sent(MCPError(-32000, "m")))
+
+
+def test_an_empty_refusal_says_that_no_reason_was_given():
+    assert "no reason was given" in _text(_call(_raising(ToolError("")), "crash", {}))
+
+
+def test_an_empty_protocol_error_says_that_no_reason_was_given():
+    with pytest.raises(MCPError) as caught:
+        asyncio.run(_raising(MCPError(-32000, "  ")).call_tool("crash", {}))
+    assert "no reason was given" in caught.value.error.message
+
+
+def _through_wrapper(error):
+    """The wrapper alone, around a call that raises ``error``."""
+    async def original(name, arguments):
+        raise error
+
+    mcp = SimpleNamespace(call_tool=original)
+    unexpected_errors.install(mcp)
+    mcp.call_tool("crash", {}).send(None)
+
+
+@pytest.mark.parametrize("error", [asyncio.CancelledError(), KeyboardInterrupt(), GeneratorExit(),
+                                   BaseExceptionGroup("g", [asyncio.CancelledError()])],
+                         ids=["cancel", "interrupt", "generator_exit", "group_with_a_cancel"])
+def test_a_cancel_or_an_interrupt_passes_unchanged(error):
+    with pytest.raises(BaseException) as caught:
+        _through_wrapper(error)
+    assert caught.value is error
+
+
+def test_a_tool_that_exits_the_process_answers_with_its_reason():
+    result = _call(_raising(SystemExit("a library gave up")), "crash", {})
+    assert result.is_error
+    assert _text(result).startswith("Error executing tool crash: SystemExit: a library gave up")
+    assert NOT_CHECKED in _text(result)
+
+
+def test_a_group_names_the_errors_inside_it():
+    group = ExceptionGroup("g", [ExceptionGroup("inner", [OSError("disk full")]), KeyError("U1")])
+    text = _text(_call(_raising(group), "crash", {}))
+    assert "OSError: disk full" in text and "KeyError: 'U1'" in text
+
+
+def test_a_large_group_names_five_and_counts_the_rest():
+    group = ExceptionGroup("g", [KeyError(f"U{n}") for n in range(7)])
+    text = _text(_call(_raising(group), "crash", {}))
+    assert "KeyError: 'U4'" in text and "KeyError: 'U5'" not in text
+    assert "2 more, not listed" in text
