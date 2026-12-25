@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from boardproof import no_connects, pin_wiring, schematic_import, sheet_editing as se
+from boardproof import no_connects, pin_wiring, schematic_import, sheet_editing as se, symbol_version, write_layer
 from boardproof.sheet_authoring import SheetAuthoringError
 from boardproof.toolsets import schematic as schematic_toolset
 from tests import _label_stub_fixture as fx
@@ -22,8 +22,17 @@ STACK, A = "[2,3,6,7]", (99.06, 50.8)
 A_NODES = {("U1", n) for n in "2367"}
 
 
-def _sheet(tmp_path, tools, *more):
+def _new_sheet(tmp_path):
+    """A sheet of a version that knows stacked pin numbers; an older one refuses the symbols (issue 673)."""
     sch = fx.new_sheet(tmp_path)
+    root = write_layer.load(sch)
+    write_layer.set_number(root.find_children("version")[0], 0, symbol_version.STACKED_PINS)
+    write_layer.save(root, sch)
+    return sch
+
+
+def _sheet(tmp_path, tools, *more):
+    sch = _new_sheet(tmp_path)
     fx.add(tools, sch, U1, *more)
     return sch
 
@@ -97,7 +106,7 @@ def test_no_connects_mark_an_open_stack_and_leave_a_wired_one(tmp_path, tools):
 
 
 def test_a_net_moves_from_one_stack_to_another(tmp_path, tools):
-    sch = fx.new_sheet(tmp_path)
+    sch = _new_sheet(tmp_path)
     fx.add(tools, sch, {**U1, "lib_id": "Regulator_Switching:MIC2207"})
     at = {p["number"]: (p["x"], p["y"]) for p in tools["get_symbol_pins"](str(sch), ["U1"])["symbols"][0]["pins"]}
     assert tools["add_labels"](str(sch), [_label("VIN", at["[1,12]"])])["status"] == "ok"

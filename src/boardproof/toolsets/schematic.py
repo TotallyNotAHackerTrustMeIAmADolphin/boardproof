@@ -2042,6 +2042,12 @@ def build(mcp: MCPServer) -> list[str]:
         sheet (project_create writes one) cannot hold it, so there the symbol states nothing; set_symbol_flags sets it and says how
         to upgrade the sheet.
 
+        A sheet older than version 20260101 gets the library symbol as that version can read it: tokens it does not know are written in
+        its words, or left out where drawing, parts and nets stay the same (in_pos_files, for example). private_fields_left_out
+        lists, by lib_id, the private fields that a copy added by this call lacks (absent when there are none; a copy the sheet already holds is not
+        looked at; KiCad's ERC lists a part with such a copy as lib_symbol_mismatch). A symbol that needs a newer version (stacked pin numbers like
+        [1,3], a local power symbol, jumper pins, hatched fills, rounded rectangles, text box margins) is refused as symbol_needs_newer_sheet with what it needs, nothing written.
+
         A spec whose ref (not ending in ?) and unit are already on the sheet is refused as duplicate_reference, nothing written.
 
         Library fields (issue 162): like a symbol placed by hand in KiCad, each new instance takes over every
@@ -2171,7 +2177,8 @@ def build(mcp: MCPServer) -> list[str]:
             return _incomplete(libs.reason)
         try:
             sch = symbol_libs.load_sheet_model(path)
-            proven = symbol_libs.seed_symbol_defs(sch, path, libs, lib_ids)
+            left_out: dict[str, list[str]] = {}
+            proven = symbol_libs.seed_symbol_defs(sch, path, libs, lib_ids, left_out)
             placed = []
             before_uuids = pin_wiring.symbol_uuids(write_layer.load(path))
             grid = float(getattr(sch, "grid", 1.27) or 1.27)
@@ -2241,7 +2248,8 @@ def build(mcp: MCPServer) -> list[str]:
                                "Wire by pin with connect_pins." + ("" if detail else " This answer carries no pin points: "
                                "use connect_pins, get_symbol_pins or detail=true; do not compute them."),
                   "nets": _nets_shown(stage["nets"], detail), "written": not dry_run, **notice,
-                  **{k: stage[k] for k in ("position_flag_not_stated",) if k in stage}}
+                  **{k: stage[k] for k in ("position_flag_not_stated",) if k in stage},
+                  **({"private_fields_left_out": left_out} if left_out else {})}
         return _as_dry_run(result, {"placed": "would_place", "placed_count": "would_place_count", "placed_truncated": "would_place_truncated"}) if dry_run else result
 
     def add_wires(sch_path: str, specs: list[dict], dry_run: bool = False, auto_junction: bool = False) -> dict:
@@ -2515,7 +2523,7 @@ def build(mcp: MCPServer) -> list[str]:
         Each spec: kind ("label"|"global"|"hier"|"power"|"no_connect"),
         x, y (required); text (required for label/global/hier/power -- for
         "power" it's the power symbol lib_id, e.g. "power:GND", resolved through the project
-        sym-lib-table, then the global one, then KiCad's folder, as add_symbols does (a symbol that extends another is flattened or refused as there); the symbol is placed as
+        sym-lib-table, then the global one, then KiCad's folder, as add_symbols does (a symbol that extends another is flattened or refused as there, and one with tokens newer than the sheet's file version is adapted or refused as there); the symbol is placed as
         add_symbols places a power lib_id (its #PWR Reference text is hidden, issue 202), so its instance data is the same: the project's name and the
         use path(s) on an attached sheet, and a reference #PWR01.. that is new in the whole sheet tree (a flag symbol, power:PWR_FLAG or a library symbol whose Reference field starts with #FLG, gets #FLG01.., counted apart, as KiCad does); a call with a
         power spec is refused as unproven_instance_data (instance_reason tree_problems, nothing written) when the sheet tree cannot be read whole, so the next number is not known, and also when the project's tree cannot prove where the sheet is used,
@@ -2628,7 +2636,8 @@ def build(mcp: MCPServer) -> list[str]:
             return _incomplete(libs.reason)
         try:
             sch = symbol_libs.load_sheet_model(path)
-            proven = symbol_libs.seed_symbol_defs(sch, path, libs, power_ids)
+            left_out: dict[str, list[str]] = {}
+            proven = symbol_libs.seed_symbol_defs(sch, path, libs, power_ids, left_out)
             pins = pin_wiring.connector_points(write_layer.load(path))
             grid = float(getattr(sch, "grid", 1.27) or 1.27)
             prefixes = {t: _reference_prefix(sch, t) for t in power_ids}
@@ -2710,7 +2719,8 @@ def build(mcp: MCPServer) -> list[str]:
                 return locked
             return _incomplete(f"could not add labels: {exc}")
         result = {"status": "ok", "placed": placed, "count": len(placed), "grid": grid, "snapped": snapped, "landed_on_pin": landed,
-                  "stubs": [{"spec": i, **stubs[i].report()} for i in sorted(stubs)], "instance_data": instance_data, "nets": stage["nets"], "written": not dry_run, **notice}
+                  "stubs": [{"spec": i, **stubs[i].report()} for i in sorted(stubs)], "instance_data": instance_data, "nets": stage["nets"], "written": not dry_run, **notice,
+                  **({"private_fields_left_out": left_out} if left_out else {})}
         return _as_dry_run(result, {"placed": "would_place"}) if dry_run else result
 
     def assign_footprints(sch_path: str, mapping: dict[str, str]) -> dict:
@@ -4468,7 +4478,7 @@ def build(mcp: MCPServer) -> list[str]:
         replacements: a list of objects {reference | uuid, lib_id, pin_map, library_fields}. reference (exact, one placed
         symbol; use uuid when several share a reference such as "R?") or uuid picks the symbol; lib_id is
         the new Library:Symbol, read from the project's symbol library table or KiCad's own folder (or
-        reused when the sheet already embeds it); one that extends another is embedded flattened as KiCad does it, or refused, as in add_symbols. The symbol's own lib_id is refused (same_lib_id: refresh_lib_symbols brings the
+        reused when the sheet already embeds it); one that extends another is embedded flattened as KiCad does it, or refused, as in add_symbols; an older sheet gets the copy adapted or refused as there (symbol_needs_newer_sheet, private_fields_left_out). The symbol's own lib_id is refused (same_lib_id: refresh_lib_symbols brings the
         sheet's copy up to date), except for a symbol with a lib_name, which then uses the plain library symbol instead of its own copy; pin_map is optional: {old pin number: new pin number}
         for pins whose numbers differ. Without a pin_map pins are paired by pin number (by pin name for a
         pin that has no number).
@@ -4583,10 +4593,10 @@ def build(mcp: MCPServer) -> list[str]:
         the copy and ERC does not report (the visibility of pin numbers and names, a pin's length, shape and hidden state,
         text sizes, graphic texts, alternate pin functions) or a library field's text: kicad-cli reads each with its own file's version,
         rewrites both into its current form and they are compared node by node, so an old and a new spelling of the same thing are equal. found_by says which
-        (drawing: only this comparison), differs lists what. Every other symbol is listed under
+        (drawing: only this comparison; file_version: the copy has tokens this sheet's file version does not know, as add_symbols once wrote them, so KiCad of that version cannot open the sheet, and the refresh repairs it), differs lists what. Every other symbol is listed under
         unchanged and is not rewritten, so a sheet KiCad wrote itself is left alone; not_drawn_differences lists those where only the
-        place or look of a library field or a flag (in_bom, on_board, in_pos_files, exclude_from_sim) differs, which each placed symbol carries itself. A copy that could not be
-        compared, one this sheet's file version cannot hold as the library means it, and a placed symbol whose copy the sheet does not embed are listed under
+        place or look of a library field or a flag (in_bom, on_board, in_pos_files, exclude_from_sim) differs, which each placed symbol carries itself, or that lack private fields this sheet's file version cannot hold. A copy that could not be
+        compared, one this sheet's file version cannot hold as the library means it (add_symbols says what is adapted to an older sheet; private_fields_left_out is given per refreshed symbol), and a placed symbol whose copy the sheet does not embed are listed under
         undecided with the reason, never under unchanged, and are not rewritten. If kicad-cli's ERC cannot run, the other two comparisons decide and the result says erc_mismatch_read false; a refresh that finds something to write then ends in kicad_cli_failed with nothing written, because the ERC comparison is part of the check. Library symbols are read from the project's
         symbol library table, else KiCad's own symbol folder (a global table row is resolved like a project one). Works on one sheet file per
         call; the other sheet files keep their own copies, so call it again for each.
@@ -4600,7 +4610,7 @@ def build(mcp: MCPServer) -> list[str]:
         on it that the new symbol does not offer (alternates_lost); wires are never dragged. A placed symbol with a lib_name uses
         a copy of another name (KiCad keeps one when the symbol on the sheet differs from the copy of its lib_id, which can be an edit made
         on the sheet). lib_ids addresses every placed symbol of the lib_id, so those copies are refreshed too, in place under their own
-        name (embedded_as). Without lib_ids they are not touched and listed in lib_name_symbols_left with differs and not_drawn_differs.
+        name (embedded_as). Without lib_ids they are not touched and listed in lib_name_symbols_left with differs and not_drawn_differs (and found_by file_version, as above).
 
         Before anything is written, kicad-cli's netlist of the project is read from a scratch copy before and
         after and compared net by net: a wired pin that moved, a new pin that lands on a wire end and a new

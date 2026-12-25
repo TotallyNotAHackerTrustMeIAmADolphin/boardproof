@@ -354,10 +354,14 @@ def test_an_installed_symbol_over_two_levels_has_its_pins(sheet, monkeypatch, gl
 
 @pytest.mark.parametrize("global_table", [True, False])
 def test_a_symbol_that_extends_nothing_is_embedded_as_before_and_costs_no_kicad_run(sheet, monkeypatch, global_table):
-    """The oracle is the loader's own node, which was embedded before issue 607."""
+    """The oracle is the loader's own node, which was embedded before issue 607. The sheet is of KiCad 10's version, which knows
+    every token of it; what an older sheet gets is in tests/test_symbol_version.py (issue 673)."""
     def fails(*args):
         raise AssertionError("a plain symbol needs no rewrite")
 
+    root = _root(sheet)
+    write_layer.set_number(root.find_children("version")[0], 0, 20260306)
+    write_layer.save(root, sheet)
     monkeypatch.setattr(lib_refresh, "_upgraded", fails)
     if not global_table:
         monkeypatch.setattr(symbol_libs, "_global_tables", list)

@@ -276,14 +276,20 @@ def load_sheet_model(path: Path) -> Any:
     return sch
 
 
-def seed_symbol_defs(sch: Any, sheet: Path, resolution: SymbolLibResolution, lib_ids: Iterable[str]) -> dict[str, Any]:
+def seed_symbol_defs(sch: Any, sheet: Path, resolution: SymbolLibResolution, lib_ids: Iterable[str], left_out: dict[str, list[str]] | None = None) -> dict[str, Any]:
     """Load each library symbol the sheet lacks into ``sch``'s symbol cache, so add_symbol uses it: a project-table symbol from
-    its file, and a symbol that extends another as the copy proven for this sheet (``lib_refresh.embeddable``); those copies are
-    returned by ``lib_id``, for ``check_embedded``. Raises kicad_tools' own symbol errors (library file named) for a missing
-    symbol and refuses a symbol whose copy is not proven."""
+    its file, and a symbol that extends another as the copy proven for this sheet (``lib_refresh.embeddable``). A symbol with
+    tokens the sheet's file version does not know is changed or refused (``symbol_version.fit``). The proven and the changed copies
+    are returned by ``lib_id``, for ``check_embedded``. Raises kicad_tools' own symbol errors (library file named) for a missing
+    symbol and refuses a symbol whose copy is not proven. ``left_out`` receives the private fields a changed copy lacks, by ``lib_id``."""
     from kicad_tools.schematic.models.symbol import SymbolDef
 
+    from boardproof import lib_refresh, symbol_version
+    from boardproof.sheet_authoring import SheetAuthoringError
+
     derived: list[str] = []
+    version = None
+    fitted: dict[str, Any] = {}
     for lib_id in dict.fromkeys(lib_ids):
         if lib_id in sch._embedded_lib_symbols:
             entry = sch._embedded_lib_symbols[lib_id]
@@ -302,20 +308,26 @@ def seed_symbol_defs(sch: Any, sheet: Path, resolution: SymbolLibResolution, lib
                 continue  # placing it makes the same lookup again and reports this error itself
             raise ValueError(f"{exc} (library {nick!r} resolved through the {resolution.sources[nick]} to {path})") from exc
         sch._symbol_defs[lib_id] = definition
+        version = version or lib_refresh._file_version(write_layer.load(sheet))
         if extends_another(definition):
             derived.append(lib_id)
-        elif any(n.get_string(0) != lib_id or n.find_children("extends") for n in definition.to_sexp_nodes()):
-            nodes = embeddable_nodes(definition)
-            if len(nodes) == 1:
-                sch._symbol_defs[lib_id] = _proven_definition(lib_id, nodes[0])
+            continue
+        nodes = embeddable_nodes(definition)
+        if len(nodes) != 1:
+            raise SheetAuthoringError("library_symbol_unproven", f"{lib_id} gives {len(nodes)} symbols to embed, not one; nothing was written", lib_id=lib_id)
+        node = symbol_version.fit(nodes[0], version, lib_id)
+        if node is not nodes[0]:
+            fitted[lib_id] = node
+            if left_out is not None and (names := symbol_version.private_fields_left_out(nodes[0], version)):
+                left_out[lib_id] = names
+        if node is not nodes[0] or any(n.get_string(0) != lib_id or n.find_children("extends") for n in definition.to_sexp_nodes()):
+            sch._symbol_defs[lib_id] = _proven_definition(lib_id, node)
     if not derived:
-        return {}
-    from boardproof import lib_refresh
-
-    proven = lib_refresh.embeddable(sheet, derived, lib_refresh._file_version(write_layer.load(sheet)))
+        return fitted
+    proven = lib_refresh.embeddable(sheet, derived, version, left_out)
     for lib_id, node in proven.items():
         sch._symbol_defs[lib_id] = _proven_definition(lib_id, node)
-    return proven
+    return {**fitted, **proven}
 
 
 def _proven_definition(lib_id: str, node: Any) -> Any:

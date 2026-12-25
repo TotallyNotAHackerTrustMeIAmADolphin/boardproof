@@ -59,6 +59,13 @@ def _embed(sch: Path, symbol: str, name: str = "parts:Part") -> None:
     write_layer.save(root, sch)
 
 
+def _version(sch: Path, version: int) -> None:
+    """The sheet's file version, for a token that a sheet of 20231120 cannot hold (issue 673)."""
+    root = _root(sch)
+    write_layer.set_number(root.find_children("version")[0], 0, version)
+    write_layer.save(root, sch)
+
+
 def _variant(sch: Path, symbol: str, ref: str = "U1", name: str = "Part_1") -> None:
     """``ref`` uses the copy ``name`` of its lib_id through ``lib_name``, as KiCad writes it."""
     root = _root(sch)
@@ -113,6 +120,7 @@ def test_hidden_pin_numbers_and_names_are_a_change_and_the_sheet_follows(sheet, 
 
 
 def test_the_two_spellings_of_the_same_visibility_are_no_change(sheet):
+    _version(sheet, 20250114)
     _embed(sheet, SHOWN.replace("(pin_names (offset 0))", "(pin_numbers (hide yes)) (pin_names (offset 0) (hide yes))"))
     _set_library(_project(sheet), SHOWN.replace("(pin_names (offset 0))", "(pin_numbers hide) (pin_names (offset 0) hide)"), OTHER, DUAL)
     before = _bytes(sheet)
@@ -137,6 +145,8 @@ EDITS = {
 def test_a_change_erc_does_not_report_is_refreshed_and_named(sheet, edit):
     old, new, what = EDITS[edit]
     assert old in SHOWN
+    if "jumpers" in edit:
+        _version(sheet, 20260101)
     _embed(sheet, SHOWN)
     _set_library(_project(sheet), SHOWN.replace(old, new, 1), OTHER, DUAL)
     assert _mismatches(sheet) == 0

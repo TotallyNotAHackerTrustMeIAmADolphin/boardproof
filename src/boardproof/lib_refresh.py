@@ -63,7 +63,7 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import kicad_cli, project_check, sheet_authoring, symbol_derive, symbol_libs, title_block, write_layer
+from boardproof import kicad_cli, project_check, sheet_authoring, symbol_derive, symbol_libs, symbol_version, title_block, write_layer
 from boardproof import sheet_editing as se
 from boardproof.sheet_authoring import SheetAuthoringError
 from boardproof.sheet_tree import property_parts
@@ -410,7 +410,14 @@ def _judge(old_entries: dict[str, SExp], loaded: dict[str, SExp], library: dict[
     names = [n for n in loaded if n not in out]
     if not names:
         return out
+    library = {**library, **{n: symbol_version.without_private(library[n], sheet_version) for n in names}}
     candidates = {n: _renamed(loaded[n], n) if loaded[n].get_string(0) != n else loaded[n] for n in names}
+    not_held: dict[str, str] = {}  # what the sheet's file version cannot hold (issue 673)
+    for name in names:
+        try:
+            candidates[name] = symbol_version.fit(candidates[name], sheet_version, loaded[name].get_string(0) or name)
+        except SheetAuthoringError as exc:
+            not_held[name] = str(exc).replace("; nothing was written", "")
     forms = _in_kicads_form([*(old_entries[n] for n in names), *candidates.values()], sheet_version)
     open_: list[str] = []
     for name, old, new in zip(names, forms, forms[len(names):], strict=False):
@@ -426,31 +433,44 @@ def _judge(old_entries: dict[str, SExp], loaded: dict[str, SExp], library: dict[
             judged = _Judged(["extends"], [], True, library[name])
         else:
             judged = _Judged(*_differences(old, library[name]), _pin_census(old) != _pin_census(library[name]), library[name])
-        if not isinstance(new, str) and not _differences(new, library[name])[0]:
+        if name in not_held:
+            judged.why_not = not_held[name]
+        elif not isinstance(new, str) and not _differences(new, library[name])[0]:
             judged.entry, judged.form = candidates[name], "library"
         else:
             open_.append(name)
         out[name] = judged
     # the text of the library file reads otherwise in this sheet's version: KiCad's current spelling may not
-    for name, form in zip(open_, _in_kicads_form([library[n] for n in open_], sheet_version) if open_ else [], strict=True):
+    spelled: dict[str, SExp] = {}
+    for name in open_:
+        try:
+            spelled[name] = symbol_version.fit(_renamed(library[name], name), sheet_version, loaded[name].get_string(0) or name)
+        except SheetAuthoringError as exc:
+            out[name].why_not = str(exc).replace("; nothing was written", "")
+    for name, form in zip(spelled, _in_kicads_form(list(spelled.values()), sheet_version) if spelled else [], strict=True):
         odd = form if isinstance(form, str) else ", ".join(_differences(form, library[name])[0][:5])
         if odd:
             out[name].why_not = f"a sheet of file version {sheet_version} cannot hold the library's symbol as KiCad reads it there: {odd}"
         else:
-            out[name].entry, out[name].form = _renamed(library[name], name), "kicad"
+            out[name].entry, out[name].form = spelled[name], "kicad"
     return out
 
 
-def embeddable(sheet_file: Path, lib_ids: Iterable[str], sheet_version: int | None) -> dict[str, SExp]:
+def embeddable(sheet_file: Path, lib_ids: Iterable[str], sheet_version: int | None, left_out: dict[str, list[str]] | None = None) -> dict[str, SExp]:
     """Per ``lib_id`` whose library symbol extends another the stand-alone copy to embed in a sheet of ``sheet_version``, proven: KiCad
     reads it there as it reads the library symbol with everything it extends (pins, units, body styles, graphics, fields). It is the
-    text of the library file, flattened, or KiCad's current form of it (``_judge``). Anything not proven refuses the call."""
+    text of the library file, flattened, or KiCad's current form of it (``_judge``), as the sheet's file version can hold it
+    (``symbol_version.fit``; ``left_out`` receives the private fields it lacks then). Anything not proven refuses the call."""
     ids = list(dict.fromkeys(lib_ids))
     files = {i: _library_file(sheet_file, i) for i in ids}
     if None in files.values():
         raise SheetAuthoringError("lib_unresolved", f"the library file of {[i for i, f in files.items() if f is None]} cannot be found; nothing was written")
     roots = {file: write_layer.load(file) for file in dict.fromkeys(files.values())}
     texts = {i: flattened_text(roots[file], i) for i, file in files.items()}
+    for lib_id, text in texts.items():  # refused under its own code
+        symbol_version.fit(text, sheet_version, lib_id)
+        if left_out is not None and (names := symbol_version.private_fields_left_out(text, sheet_version)):
+            left_out[lib_id] = names
     library = _library_symbols(sheet_file, {i: i for i in ids}, ids, roots)
     judged = _judge(texts, texts, library, sheet_version)
     out: dict[str, SExp] = {}
@@ -462,6 +482,18 @@ def embeddable(sheet_file: Path, lib_ids: Iterable[str], sheet_version: int | No
                 "library_symbol_unproven", f"{lib_id} extends another symbol, and the copy a sheet needs cannot be made of it as KiCad does: {why}; nothing was written", lib_id=lib_id)
         out[lib_id] = verdict.entry
     return out
+
+
+def _same_text(entry: SExp | None, old: SExp) -> bool:
+    return entry is not None and write_layer.serialise(entry, compact=True) == write_layer.serialise(old, compact=True)
+
+
+def _unexpected(grew: dict[str, int], new_mismatches: set[str], without_private: set[str]) -> dict[str, int]:
+    """The ERC growth ``grew`` without the lib_symbol_mismatch findings of parts whose copy lacks private fields (uuids ``without_private``),
+    when every part that newly has one is such a part."""
+    if not without_private or not new_mismatches <= without_private:
+        return grew
+    return {kind: n for kind, n in grew.items() if not kind.startswith("lib_symbol_mismatch/")}
 
 
 def _check_drawn_as_library(refreshed: dict[str, SExp], judged: dict[str, _Judged | str], sheet_version: int | None) -> None:
@@ -531,6 +563,7 @@ def refresh(path: str, lib_ids: Any, root_sch: str | None, *, allow_connectivity
         not_drawn: list[dict] = []
         embedded: dict[str, SExp] = {}
         removed_pins: list[dict] = []
+        without_private: set[str] = set()  # uuids of the parts whose new copy lacks private fields: ERC lists them as lib_symbol_mismatch
         extras: list[dict] = []
         lib_name_users: list[dict] = []
         sheet_version = _file_version(root)
@@ -551,6 +584,8 @@ def refresh(path: str, lib_ids: Any, root_sch: str | None, *, allow_connectivity
             verdict = judged.get(name, "its library symbol cannot be read (see skipped)")
             if wanted is None and name != lib_id:  # a lib_name copy can be an edit made on the sheet: only a named lib_id touches it
                 state = {"differs": None, "reason": verdict} if isinstance(verdict, str) else {"differs": _listed(verdict.differs), "not_drawn_differs": _listed(verdict.not_drawn)}
+                if not symbol_version.holds(old_entries[name], sheet_version):
+                    state["found_by"] = ["file_version"]
                 lib_name_users += [{"library_symbol": lib_id, "reference": se._ref(s), "uuid": se._uuid(s), "lib_name": name, **state} for s in users]
                 continue
             if name not in loaded:
@@ -559,8 +594,13 @@ def refresh(path: str, lib_ids: Any, root_sch: str | None, *, allow_connectivity
                 undecided.append({"library_symbol": name, "reason": verdict})
                 continue
             reasons = (["erc_lib_symbol_mismatch"] if name in stale_names else []) + (["pins"] if verdict.pins_differ else [])
+            if not symbol_version.holds(old_entries[name], sheet_version):
+                reasons.append("file_version")
             if not reasons and verdict.differs:
                 reasons = ["drawing"]
+            if reasons == ["erc_lib_symbol_mismatch"] and symbol_version.private_fields_left_out(loaded[name], sheet_version) and _same_text(verdict.entry, old_entries[name]):
+                reasons = []  # ERC misses the private fields that this sheet's version cannot hold; the same copy again would change nothing
+                verdict.not_drawn = [*verdict.not_drawn, "private fields the sheet's file version cannot hold"]
             if not reasons:
                 if verdict.not_drawn:
                     not_drawn.append({"library_symbol": name, "differs": _listed(verdict.not_drawn)})
@@ -579,6 +619,8 @@ def refresh(path: str, lib_ids: Any, root_sch: str | None, *, allow_connectivity
             table.children[table.children.index(old_entries[name])] = new_entry
             outcome.lib_changed.add(name)
             embedded[name] = new_entry
+            if symbol_version.private_fields_left_out(loaded[name], sheet_version):
+                without_private |= {se._uuid(s) for s in users}
             per_symbol: list[dict] = []
             for node in users:
                 who = f"{se._ref(node)} ({se._uuid(node)})"
@@ -615,6 +657,7 @@ def refresh(path: str, lib_ids: Any, root_sch: str | None, *, allow_connectivity
                 per_symbol.append({"reference": se._ref(node), "uuid": se._uuid(node), "unit": unit, "pins_moved": moved,
                                    "pins_changed": renamed, "pins_added": added, "alternates_lost": _alternates_lost(node, new_entry)})
             refreshed.append({"library_symbol": lib_id, "embedded_as": name, "found_by": reasons, "differs": _listed(verdict.differs), "form": verdict.form,
+                              **({"private_fields_left_out": gone} if (gone := symbol_version.private_fields_left_out(loaded[name], sheet_version)) else {}),
                               "placed_symbols": len(users), "symbols": per_symbol})
         if removed_pins:
             raise SheetAuthoringError(
@@ -642,14 +685,15 @@ def refresh(path: str, lib_ids: Any, root_sch: str | None, *, allow_connectivity
                     ("not_drawn_differences", "differ in what each placed symbol carries itself", not_drawn)) if found))
             return outcome
         outcome.compare = lambda before, after, removed: [*extras, *se.compare_nets(before, after, removed)]
-        erc_before, problems_before, _stale = erc_state()
-        erc_after, _problems_after, _stale_after = _erc(sheet, sheet_file, root)
+        erc_before, problems_before, stale_before = erc_state()
+        erc_after, _problems_after, stale_after = _erc(sheet, sheet_file, root)
         grew = {f"{t}/{sev}": erc_after[(t, sev)] - erc_before[(t, sev)] for (t, sev) in erc_after if erc_after[(t, sev)] > erc_before[(t, sev)]}
         gone_erc = {f"{t}/{sev}": erc_before[(t, sev)] - erc_after[(t, sev)] for (t, sev) in erc_before if erc_before[(t, sev)] > erc_after[(t, sev)]}
         outcome.report["erc"] = {"library_problems": problems_before, "total_before": sum(erc_before.values()), "total_after": sum(erc_after.values()), "increased": grew, "decreased": gone_erc,
                                  "lib_symbol_mismatch_before": sum(n for (t, _s), n in erc_before.items() if t == "lib_symbol_mismatch"),
                                  "lib_symbol_mismatch_after": sum(n for (t, _s), n in erc_after.items() if t == "lib_symbol_mismatch"),
                                  **title_block.erc_scope(sheet.standalone)}
+        grew = _unexpected(grew, stale_after - stale_before, without_private)
         if grew and not allow_connectivity_change:
             raise SheetAuthoringError(
                 "erc_changed", f"the refresh would add ERC violations ({grew}); nothing was written. Check them (a new pin that is not connected is one), "

@@ -2169,11 +2169,13 @@ def _require_unit_block_names(entry: SExp, lib_id: str) -> None:
             lib_id=lib_id)
 
 
-def _load_library_entry(sheet_path: Path, lib_id: str, embed_in: SExp | None = None) -> list[SExp]:
+def _load_library_entry(sheet_path: Path, lib_id: str, embed_in: SExp | None = None, left_out: dict[str, list[str]] | None = None) -> list[SExp]:
     """The embeddable ``(symbol "Lib:Name" ...)`` node of ``lib_id`` read from its library file (the
     project's tables first, then KiCad's own folder), the same source ``add_symbols`` seeds from.
-    A symbol that extends another is flattened (issue 607); a caller that embeds it gives the sheet's root as ``embed_in``,
-    and the copy is then proven to read in that sheet as KiCad reads the library symbol, or refused."""
+    A symbol that extends another is flattened (issue 607); a caller that embeds it gives the sheet's root as ``embed_in``:
+    the copy then holds only what the sheet's file version knows (``symbol_version.fit``), and that of a symbol that extends another is
+    proven to read in that sheet as KiCad reads the library symbol; else it is refused.
+    ``left_out`` receives the private fields the copy lacks."""
     from kicad_tools.schematic.models.symbol import SymbolDef
 
     from boardproof import symbol_libs
@@ -2202,11 +2204,17 @@ def _load_library_entry(sheet_path: Path, lib_id: str, embed_in: SExp | None = N
             from boardproof import lib_refresh
 
             if embed_in is not None:
-                return [lib_refresh.embeddable(sheet_path, [lib_id], _root_version(embed_in))[lib_id]]
+                return [lib_refresh.embeddable(sheet_path, [lib_id], _root_version(embed_in), left_out)[lib_id]]
             return [lib_refresh.flattened_text(write_layer.load(folder / f"{nick}.kicad_sym"), lib_id)]
         if nodes:
             for node in nodes:
                 _require_unit_block_names(node, lib_id)
+            if embed_in is not None:
+                from boardproof import symbol_version
+
+                if left_out is not None and (names := [n for node in nodes for n in symbol_version.private_fields_left_out(node, _root_version(embed_in))]):
+                    left_out[lib_id] = names
+                return [symbol_version.fit(node, _root_version(embed_in), lib_id) for node in nodes]
             return nodes
     raise SheetAuthoringError("lib_unresolved", f"cannot read {lib_id!r} from its library: {last}; nothing was written", lib_id=lib_id)
 
@@ -2636,6 +2644,7 @@ def replace_symbols(path: str, replacements: Any, root_sch: str | None, *, allow
         taken_expected: list[dict] = []
         renames: list[tuple[SExp, dict[str, str | None]]] = []  # (symbol, ``_new_numbers``), applied to the old netlist only
         added: dict[str, str] = {}  # lib_id -> "added" | "reused"
+        left_out: dict[str, list[str]] = {}
         for node, spec in chosen:
             ref, uid, lib_id = _ref(node), _uuid(node), spec["lib_id"]
             who = f"{ref} ({uid})"
@@ -2651,7 +2660,7 @@ def replace_symbols(path: str, replacements: Any, root_sch: str | None, *, allow
                     symbol_libs.require_whole_copy(copy_in_sheet, lib_id)
                     added[lib_id] = "reused"
                 else:
-                    for entry in _load_library_entry(Path(path), lib_id, embed_in=root):
+                    for entry in _load_library_entry(Path(path), lib_id, embed_in=root, left_out=left_out):
                         table.children.append(entry)
                         outcome.lib_added.add(entry.get_string(0) or lib_id)
                     added[lib_id] = "added"
@@ -2742,7 +2751,7 @@ def replace_symbols(path: str, replacements: Any, root_sch: str | None, *, allow
         warnings: list[dict] = []
         outcome.report = {
             "replaced": report, "count": len(report), "dropped_library_symbols": dropped, "kept_library_symbols": kept,
-            "unmapped_wired_pins": unmapped_wired, "warnings": warnings,
+            "unmapped_wired_pins": unmapped_wired, "warnings": warnings, **({"private_fields_left_out": left_out} if left_out else {}),
             "note": "uuid, reference, position, rotation, mirror, unit, instance data and every property not in library_fields_taken are unchanged; "
                     "wires are not moved, so a wired pin whose counterpart lies elsewhere is reported as connectivity_changed; fields_kept lists the filled "
                     "fields that still hold the text of the old part (Value and order numbers too): change them with set_properties"}
