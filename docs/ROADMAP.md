@@ -39,7 +39,7 @@ The board is in a separate hardware repository (not part of this one).
 | P3-13 | Audit `src/` for `Pad.size`/`drill` writes that `kicad_tools` silently drops | Silent lost write |
 | P4-11 | `kicad_tools` origin/coordinate-frame bugs: one root cause or several? | Every geometry claim depends on it |
 | P2-07 | Schematic tools corrupt hierarchical projects | Rung 2 or 3 if the board is hierarchical |
-| P3-07 / P3-12 | No general zone tool (the pour step covers plane pours, `propose_zone_outline_edits` the outline of existing zones, `propose_add_or_merge_zones` new zones for a part of the board and merges); no general track or via removal tool (segments in a window, duplicate tracks and dangling copper have their own pairs) | Other zone edits; any re-route |
+| P3-07 / P3-12 | No general zone tool (the pour step covers plane pours, `propose_zone_outline_edits` the outline of existing zones, `propose_add_or_merge_zones` new zones for a part of the board and merges, `propose_via_grid` a grid of vias inside a zone or an outline); no general track or via removal tool (segments in a window, duplicate tracks and dangling copper have their own pairs) | Other zone edits; any re-route |
 | P4-08 | Run the first round of routing attempts in parallel (bounded by CPU count) | Wall-clock time per rung attempt |
 | P1-25 | Batch `get_jlcpcb_part_details` plus a voltage/current rating check | Sourcing correctness (a rung-3 board had 0603 resistors at 78 V on a 75 V rating) |
 | P1-02 / P1-03 | Nexar / Digi-Key providers | Blocked on credentials only the user can obtain |

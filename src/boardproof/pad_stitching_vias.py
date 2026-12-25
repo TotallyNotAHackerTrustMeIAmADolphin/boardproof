@@ -23,6 +23,8 @@ rectangle or rounded rectangle, and copper KiCad may not flash (``remove_unused_
 Confirm copies the project into a new revision, refills the unchanged copy (the baseline), adds the vias through the write layer,
 refills, reloads and refuses (``write_not_verified``) unless ``CHECK_SENTENCE`` holds.
 
+The confirm also applies the proposals of ``via_grid`` (issue 683): their vias carry ``grid`` in place of ``for_pad`` and cover no pad.
+
 Test seams ``fill`` and ``drc`` are keywords of the Python functions only; the tool layer must not expose them.
 """
 
@@ -45,7 +47,7 @@ from boardproof.stitching_vias import _fill_changes, _read_via, _refuse_lost_fil
 
 _clock = time.time  # replaced in tests
 _PENDING = checkpoint.Pending(clock=lambda: _clock())
-_DRIFT = "the board changed since the proposal was made: re-run propose_pad_stitching_vias"
+_DRIFT = "the board changed since the proposal was made: re-run propose_pad_stitching_vias or propose_via_grid"
 _KEPT = "nothing was written and the revision_token is still valid"
 _MAX_COPY_BYTES = 512 * 1024 * 1024
 _OUT_SUFFIX = "_pads_stitched"
@@ -73,7 +75,7 @@ _MAY_BE_IGNORED = frozenset((
 CHECK_SENTENCE = (
     "The confirm refills the unchanged copy with kicad-cli as the baseline, adds the vias, refills again, reloads and refuses (ok false, "
     "nothing written) unless: every via reads back exactly from its raw at, size, drill, layers and net tokens; nothing else but zone fill "
-    "changed; every pad the plan covers now has a layer change within max_path_mm; no fill of a stitched net shrank; no new via is in a "
+    "changed; every pad a propose_pad_stitching_vias plan covers now has a layer change within max_path_mm; no fill of a stitched net shrank; no new via is in a "
     "via_dangling finding; there is no new error-level DRC finding (compared one by one; new warnings are not compared); and no "
     "unconnected item opened (" + net_groups.OPENED_CLAUSE + "). It also refuses when the project ignores a DRC check a new via can break or this tool does not know, but for connection_width, "
     "copper_sliver, isolated_copper, silk_over_copper and track_not_centered_on_via, and when KiCad cut a list it relies on at its limit."
@@ -245,6 +247,16 @@ def _stays_in(piece: Any, points: Any, cells: Any, shape: tuple[int, int], origi
     return stays
 
 
+def _held(board: Any, net: str, layer: str, at: Any, size: float, frame: Any = None) -> Any:
+    """Which points hold a whole via of ``size`` in the net's stored fill on ``layer``; ``frame`` limits the fill that is read."""
+    import shapely
+
+    fill = shapely.union_all([p for _la, p in board.fills(net, {layer})])
+    fill = (fill if frame is None else fill.intersection(frame)).buffer(-(size / 2 + _ROUNDING_MM), quad_segs=_QUAD_SEGS)
+    shapely.prepare(fill)
+    return shapely.contains_xy(fill, at)
+
+
 def _plain(pad: raw_geometry.PadGeometry, layer: str) -> bool:
     """Whether the pad surely has copper on ``layer`` with exactly the outline ``changed_copper`` gives it."""
     if pad.chamfered:
@@ -292,20 +304,14 @@ def _place(copper: _Copper, pad: _Pad, points: Any, length: Any, limit: float) -
     near = np.nonzero(np.isfinite(length))[0]
     near = near[np.argsort(length[near], kind="stable")]
     at = points[near]
-    room = size / 2 + _ROUNDING_MM
     x0, y0, x1, y1 = pad.item.shapes[0][1].bounds
     grow = pad.item.shapes[0][2] + limit + 2 * size  # so the frame's own edge is beyond every point
 
-    def held(la: str) -> Any:
-        """Which points hold the whole via in the net's stored fill on ``la``."""
-        frame = shapely.box(x0 - grow, y0 - grow, x1 + grow, y1 + grow)
-        fill = shapely.union_all([p for _la, p in board.fills(net, {la})]).intersection(frame).buffer(-room, quad_segs=_QUAD_SEGS)
-        shapely.prepare(fill)
-        return shapely.contains_xy(fill, at)
-    here = held(layer)
+    frame = shapely.box(x0 - grow, y0 - grow, x1 + grow, y1 + grow)
+    here = _held(board, net, layer, at, size, frame)
     if not here.any():
         return None, f"no point within {limit} mm of way on {layer} has the whole via in stored fill of its net that connects pads"
-    others = {la: held(la) for la in board.layers if la != layer}
+    others = {la: _held(board, net, la, at, size, frame) for la in board.layers if la != layer}
     both = here & np.any([np.zeros(len(at), dtype=bool), *others.values()], axis=0)
     if not both.any():
         return None, f"where the via would fit into the fill on {layer}, no other layer has stored fill of its net that connects pads"
@@ -443,6 +449,30 @@ def propose_pad_stitching_vias(
 # --------------------------------------------------------------------------- confirm
 
 
+def ignored_reason(checks: list[str]) -> str:
+    return f"the project ignores DRC checks a new via can break, or that this tool does not know, so they did not run: {', '.join(checks)}. Set their severity to error or warning first"
+
+
+def _named(via: dict) -> str:
+    return f"via for {via['for_pad']}" if "for_pad" in via else f"via of grids[{via['grid']}] at {via['x']}, {via['y']}"
+
+
+def _way_out(vias: list[dict], pads: str) -> str:
+    """What the caller can change: ``pads`` for a proposal by pads, else the grid."""
+    return pads if "for_pad" in vias[0] else "Change the grid so that no via lies there (pitch, pad_distance, or an outline that leaves the place out)"
+
+
+def _add_vias(root: Any, vias: list[dict]) -> list[dict]:
+    """Append each via to the board, with the net token in the board's own form; the vias with their new uuids."""
+    table = raw_geometry.net_table(root)
+    numbers = {name: num for num, name in table.items()}  # KiCad 9 and older: (net N); KiCad 10: (net "name")
+    out = [v | {"uuid": str(uuid.uuid4())} for v in vias]
+    for v in out:
+        net = SExp.list("net", write_layer.number(numbers[v["net"]]) if table else write_layer.string(v["net"]))
+        root.append(_via_node(v, net, v["uuid"]))
+    return out
+
+
 def _board_state(pcb: Path, root: Any, drc: Any) -> dict:
     """What the confirm compares (``testpoint_placement._measure``, with the errors as ``drc_compare.new_findings`` takes them) and the uuids
     in a ``via_dangling`` finding."""
@@ -451,7 +481,7 @@ def _board_state(pcb: Path, root: Any, drc: Any) -> dict:
     if not isinstance(ignored, list):
         raise tpp._Incomplete("the DRC report does not say which checks the project ignores")
     if off := sorted({str(c.get("key") if isinstance(c, dict) else c) for c in ignored} - _MAY_BE_IGNORED):
-        raise tpp._Incomplete(f"the project ignores DRC checks a new via can break, or that this tool does not know, so they did not run: {', '.join(off)}. Set their severity to error or warning first")
+        raise tpp._Incomplete(ignored_reason(off))
     state = tpp._measure(pcb, root, lambda _pcb: report, set())
     state["fills"] = _zone_fills(root)
     drc_compare.refuse_cut_lists(report, pcb, kinds=("via_dangling",))  # a new via that dangles could stay unseen
@@ -464,12 +494,7 @@ def _write(src: Path, entry: dict, tmp: Path, fill: Any, drc: Any) -> dict:
     root = write_layer.load(pcb)
     before = _board_state(pcb, root, drc)
     before["rest"] = tpp._rest(root, set(), set())
-    table = raw_geometry.net_table(root)
-    numbers = {name: num for num, name in table.items()}  # KiCad 9 and older: (net N); KiCad 10: (net "name")
-    vias = [v | {"uuid": str(uuid.uuid4())} for v in entry["vias"]]
-    for v in vias:
-        net = SExp.list("net", write_layer.number(numbers[v["net"]]) if table else write_layer.string(v["net"]))
-        root.append(_via_node(v, net, v["uuid"]))
+    vias = _add_vias(root, entry["vias"])
     write_layer.save(root, pcb)
     (fill or kicad_cli.refill_and_save)(pcb)
     return {"pcb": pcb, "before": before, "vias": vias, "drc": drc, "entry": entry}
@@ -484,7 +509,7 @@ def _read_back(name: str, root: Any, vias: list[dict], before: dict) -> list[dic
         want = {k: v[k] for k in ("x", "y", "size", "drill", "layers", "net")}
         got = _read_via(nodes[v["uuid"]], table) if v["uuid"] in nodes else None
         if got != want:
-            wrong.append(checkpoint.mismatch(name, f"via for {v['for_pad']}", want, got))
+            wrong.append(checkpoint.mismatch(name, _named(v), want, got))
     rest = tpp._rest(root, set(), {v["uuid"] for v in vias})
     return wrong + [checkpoint.mismatch(name, "another node", "unchanged", text[:200]) for text in (rest - before["rest"]) + (before["rest"] - rest)]
 
@@ -498,10 +523,12 @@ def _verify(tmp: Path, state: dict) -> dict:
     if wrong:
         graphic = any(str(m).count("(gr_") for m in wrong)
         raise checkpoint.NotVerified(f"CRITICAL: {len(wrong)} item(s) do not read back as planned" + (
-            "; one is a graphic: KiCad gives a copper graphic a new via touches the net of the via, and the proposal does not read graphics. Leave out "
-            "the pads whose vias touch it with exclude_pads" if graphic else ""), wrong)
+            "; one is a graphic: KiCad gives a copper graphic a new via touches the net of the via, and the proposal does not read graphics. "
+            + _way_out(vias, "Leave out the pads whose vias touch it with exclude_pads") if graphic else ""), wrong)
 
     def paths() -> dict[str, float | None]:
+        if not entry["covered"]:  # a grid
+            return {}
         copper = _Copper(pcb, root)
         by_uuid = {p.item.uuid: p for p in copper.smd}
         reached = {}
@@ -519,12 +546,16 @@ def _verify(tmp: Path, state: dict) -> dict:
     _refuse_lost_fill([c for c in change if c["net"] in stitched], name)
     if loose := [v for v in vias if v["uuid"] in after["dangling"]]:
         raise checkpoint.NotVerified(f"CRITICAL: {len(loose)} new via(s) dangle after the refill; refused",
-                                     [mm(name, f"via for {v['for_pad']}", "connected (no via_dangling)", "via_dangling") for v in loose])
+                                     [mm(name, _named(v), "connected (no via_dangling)", "via_dangling") for v in loose])
     if new := drc_compare.new_findings(before["errors"], after["errors"], name):
-        raise checkpoint.NotVerified(f"CRITICAL: {drc_compare.new_finding_reason(new)}; refused. Leave the pads whose vias they name out with exclude_pads",
+        raise checkpoint.NotVerified(f"CRITICAL: {drc_compare.new_finding_reason(new)}; refused. {_way_out(vias, 'Leave the pads whose vias they name out with exclude_pads')}",
                                      drc_compare.new_finding_mismatches(new, name))
     net_groups.refuse_opened(before["groups"], after["groups"], name)
-    return {"vias_added": vias, "pads_covered": [c | {"path_mm": round(reached[c["uuid"]], 2)} for c in entry["covered"]], "without_via": entry["without_via"],
+    if "left_out" in entry:  # a grid can have thousands of vias: the uuids are what the checks after it need
+        added = {"vias_added_count": len(vias), "via_uuids": [v["uuid"] for v in vias], "left_out": entry["left_out"]}
+    else:
+        added = {"vias_added": vias, "pads_covered": [c | {"path_mm": round(reached[c["uuid"]], 2)} for c in entry["covered"]], "without_via": entry["without_via"]}
+    return {**added,
             "fill_area_change": [{"net": c["net"], "layer": c["layer"], "zone": c["zone"], "change_mm2": round(c["after"] - c["before"], 4)}
                                  | ({"loss_possible": True} if c["loss_possible"] else {})
                                  for c in change if c["loss_possible"] or round(c["after"] - c["before"], 4)],

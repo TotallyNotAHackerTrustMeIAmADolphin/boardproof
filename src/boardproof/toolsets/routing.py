@@ -344,7 +344,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, copper_width_compare, dangling_copper as _dangling_copper, jog_straightening as _jog_straightening, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_outline_edit as _zone_outline_edit
+from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, copper_width_compare, dangling_copper as _dangling_copper, jog_straightening as _jog_straightening, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_outline_edit as _zone_outline_edit
 from boardproof.routers import kicad_routing_tools as krt_backend
 from boardproof.toolsets import verification
 
@@ -3432,8 +3432,12 @@ def build(mcp: MCPServer) -> list[str]:
         """Dry run: a stitching via for each ground SMD pad with no layer change near it."""
         return _pad_stitching.propose_pad_stitching_vias(pcb_path, nets, pads, exclude_pads, max_path_mm, output_dir)
 
+    def propose_via_grid(pcb_path: str, grids: list[dict], detail: bool = False, output_dir: str | None = None) -> dict:
+        """Dry run: a grid of stitching vias inside each zone or outline."""
+        return _via_grid.propose_via_grid(pcb_path, grids, detail, output_dir)
+
     def confirm_pad_stitching_vias(pcb_path: str, revision_token: str) -> dict:
-        """Apply a propose_pad_stitching_vias proposal onto a new board revision."""
+        """Apply a propose_pad_stitching_vias or propose_via_grid proposal onto a new board revision."""
         result = _pad_stitching.confirm_pad_stitching_vias(pcb_path, revision_token)
         return _revision_checked(result, pcb_path)
 
@@ -3458,11 +3462,27 @@ def build(mcp: MCPServer) -> list[str]:
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
     mcp.add_tool(
+        propose_via_grid,
+        description=(
+            "Dry run of grids of stitching vias, each inside a copper zone or an outline (one via per pad: propose_pad_stitching_vias; one per "
+            "cut-off pour area: propose_stitching_vias); the board is not written and a revision_token for confirm_pad_stitching_vias is returned. "
+            + _via_grid.GRID_SENTENCE + " Each via keeps the board's own rules (clearance, hole, hole-to-hole, board edge, rule areas) to every other item, vias "
+            "of its own net included. A custom rule for the distance of holes or to the board edge counts there whatever its condition. It can pierce fill of another net; the refill makes room there, and the confirm refuses if that opens a net. "
+            "Refused by name, because the confirm would refuse every via: a size or drill the board's minimums or a custom rule do not allow (a rule with a condition this tool does not read is named in not_measured instead, unless the via breaks every limit that could count), a pitch that brings "
+            "the holes too close, more than 6 decimals, and a project that ignores a DRC check a new via can break. grids gives per grid the number of "
+            "points and vias, joins (vias per set of layers), fill_came_with_via (with outside_fill: vias at places that have no fill on two layers now) and left_out (points per reason; reasons explains them); detail: true adds "
+            "via_points and left_out_points with each single point. not_measured names what only the confirm sees: copper graphics, and custom "
+            "rules with a condition this tool does not read. Status: proposed; refused; error (the call itself is wrong); incomplete (no point can have a "
+            "via, or the board could not be read). " + rule_files.SENTENCE
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    mcp.add_tool(
         confirm_pad_stitching_vias,
         description=(
-            "Apply a propose_pad_stitching_vias proposal: writes a NEW board revision with every proposed via, the original is untouched. "
+            "Apply a propose_pad_stitching_vias or propose_via_grid proposal: writes a NEW board revision with every proposed via, the original is untouched. "
             + _pad_stitching.CHECK_SENTENCE + " fill_area_change lists each zone layer whose fill changed (net, layer, zone, change_mm2), a plane "
-            "of another net that a via pierces included (zones alike in uuid, net, name, priority, layers and outline are one row, with loss_possible true when one may have lost fill to the gain of another); without_via repeats the pads that got none. The revision_token is single use. This is not a routing or "
+            "of another net that a via pierces included (zones alike in uuid, net, name, priority, layers and outline are one row, with loss_possible true when one may have lost fill to the gain of another); without_via repeats the pads that got none. For a grid the answer has vias_added_count, via_uuids and left_out (points per reason) in place of vias_added, pads_covered and without_via. The revision_token is single use. This is not a routing or "
             "done claim: only a verify_board PASS on the new revision may be reported as routed or done. "
             + net_propagation.SENTENCE + " " + rule_files.SENTENCE + " " + write_layer.LOCK_SENTENCE
         ),
@@ -3993,6 +4013,7 @@ def build(mcp: MCPServer) -> list[str]:
         "propose_via_fill_moves",
         "confirm_via_fill_moves",
         "propose_pad_stitching_vias",
+        "propose_via_grid",
         "confirm_pad_stitching_vias",
         "propose_track_cleanup",
         "confirm_track_cleanup",
