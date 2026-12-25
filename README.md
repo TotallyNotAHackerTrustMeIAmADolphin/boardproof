@@ -140,6 +140,18 @@ The server starts with a small set of tools: the toolset tools (`list_toolsets`,
 
 These docs state no tool counts: `list_toolsets` lists the current toolsets, and `load_toolset` returns the current tools of the one it loads.
 
+### Toolsets loaded at the start
+
+Every restart of the server unloads the toolsets. To have some loaded at the start, name them, separated by commas, in the environment variable `BOARDPROOF_TOOLSETS`, for example in the `env` block of the client configuration:
+
+```json
+"env": { "BOARDPROOF_TOOLSETS": "schematic,verification" }
+```
+
+**What it costs:** the descriptions of a loaded toolset's tools fill the context of every session, whether the session uses them or not. Name only what most sessions need; `load_toolset` still loads the rest, and `unload_toolset` unloads one of the named toolsets until the next restart of the server.
+
+Names are those `list_toolsets` shows, written exactly. A name that no toolset has does not stop the server: `list_toolsets` shows it with `"unknown": true` and the known names, and the server's log (stderr) says the same. Without the variable only `project` is loaded at the start.
+
 ## Usage log (local, anonymous, off with one variable)
 
 The server keeps a small log of which of its own tools get called, so that unused tools can be found and slow ones fixed. It is **on by default and stays on your machine**: nothing is sent anywhere, and the logging code imports no networking module (a test checks it).

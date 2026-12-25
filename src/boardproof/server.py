@@ -18,7 +18,7 @@ from mcp.server.mcpserver import Context, MCPServer
 from boardproof import argument_hints, outside_changes, unexpected_errors, usage_log, write_layer
 from boardproof.gate_state import GateState, attach_gate_field
 from boardproof.supervisor import Supervisor
-from boardproof.toolsets.registry import ToolsetRegistry
+from boardproof.toolsets.registry import ToolsetRegistry, startup_names
 
 # Toolsets always available at startup — kept deliberately small.
 STARTER_TOOLSETS = ["project"]
@@ -403,6 +403,7 @@ def build_server() -> MCPServer:
 
     for name in STARTER_TOOLSETS:
         registry.load_toolset(name)
+    registry.load_at_start(startup_names())
 
     # Last, so it is the outermost wrapper of call_tool: every tool, sync or async, raising or not.
     # A local, anonymous call log (docs/ARCHITECTURE.md "Usage log"); off with BOARDPROOF_USAGE_LOG=off.

@@ -170,6 +170,19 @@ def test_changed_source_answers_the_next_call_with_the_same_toolsets(src, connec
     assert all("method" in m for m in client.other)
 
 
+def test_a_startup_toolset_stays_unloaded_after_a_source_change(src, connect):
+    """Issue 724: the new worker loads BOARDPROOF_TOOLSETS itself; what the client unloaded stays unloaded."""
+    client = connect(BOARDPROOF_TOOLSETS="simulation,library,nothing")
+    assert client.loaded()[0] == {"project", "simulation", "library"}
+    client.call("unload_toolset", name="simulation")
+    edit(src, OLD_TEXT, NEW_TEXT)
+    loaded, result = client.loaded()
+    assert loaded == {"project", "library"}
+    assert "old code" not in result["content"][-1]["text"]
+    description, names = client.description()
+    assert description.startswith(NEW_TEXT) and "run_spice_simulation" not in names
+
+
 def test_handshake_client_gets_the_new_code_too(src, connect):
     client = connect(modern=False)
     client.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}})

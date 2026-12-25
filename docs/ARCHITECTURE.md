@@ -37,7 +37,7 @@ The design changed twice by review: the paradigm review of the 2026-10-11 pivot,
 
 ## What exists (`src/boardproof/`)
 
-The server (`server.py`) starts with a small set of tools and keeps the rest in lazy toolsets. These docs state no tool counts: `list_toolsets` lists the current toolsets, and `load_toolset` returns the current tools of the one it loads.
+The server (`server.py`) starts with a small set of tools and keeps the rest in lazy toolsets; `BOARDPROOF_TOOLSETS` names toolsets to load at the start as well (issue 724). These docs state no tool counts: `list_toolsets` lists the current toolsets, and `load_toolset` returns the current tools of the one it loads.
 
 **Always loaded:** the `project` toolset (`project_create`, `project_open`); the toolset tools `list_toolsets`, `load_toolset` and `unload_toolset`; the gate `verify_board` with `pin_rule_baseline` (`verify_board.py`, decision 14); and the checkpointed propose/confirm pairs for input preparation, the pour step, schematic import, board rules, the board outline, keepout zones with slots (issue 132), silkscreen minimums and orphaned footprint removal (`input_prep.py`, `pour_step.py`, `schematic_import.py`, `board_rules.py`, `board_outline.py`, `isolation.py`, `silk_minimums.py`, `orphan_footprints.py`, registered in `server.py`; `edge_loops.py` is the raw Edge.Cuts loop reader the keepout and slot pair and the placement tools share). The pour step (build tickets 04 and 15) carries a gate-graded plane zone from KRT's plane script; it is not a general zone-editing tool.
 

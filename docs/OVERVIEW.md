@@ -45,7 +45,7 @@ Beside it: `tests/` (the suite), `evals/` (ladder runs and records), `scripts/` 
 
 ## Life of a tool call
 
-**Lazy toolsets.** At start only the `project` toolset and the always-loaded tools exist. An agent calls `list_toolsets`, then `load_toolset("routing")`, and the server announces the changed tool list. This keeps the list an agent reads small.
+**Lazy toolsets.** At start only the `project` toolset and the always-loaded tools exist, unless `BOARDPROOF_TOOLSETS` names more. An agent calls `list_toolsets`, then `load_toolset("routing")`, and the server announces the changed tool list. This keeps the list an agent reads small.
 
 **Tools take collections.** `place_footprints`, `add_wires`, `assign_footprints` and the others take lists or patterns, not one item per call. This is a project requirement.
 

@@ -8,6 +8,8 @@ see it disappear.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from mcp.client.client import Client
 
@@ -54,3 +56,62 @@ async def test_unknown_toolset_reports_error_not_exception():
         result = await client.call_tool("load_toolset", {"name": "does_not_exist"})
         # Should surface as tool content the model can read, not a protocol error.
         assert result is not None
+
+
+# --------------------------------------------------------------------------- BOARDPROOF_TOOLSETS (issue 724)
+
+
+async def _listing(client) -> dict:
+    return {t["name"]: t for t in (await client.call_tool("list_toolsets", {})).structured_content["result"]}
+
+
+async def _surface(client) -> dict:
+    return {t.name: t.model_dump() for t in (await client.list_tools()).tools}
+
+
+@pytest.mark.asyncio
+async def test_toolsets_named_in_the_environment_are_loaded_at_the_start(monkeypatch):
+    """Kills: a toolset marked loaded without its tools, other schemas than a later load gives, a second copy."""
+    monkeypatch.delenv("BOARDPROOF_TOOLSETS", raising=False)
+    async with Client(build_server(), mode="auto") as client:
+        plain_listing, plain = await _listing(client), await _surface(client)
+        for name in ("simulation", "verification"):
+            await client.call_tool("load_toolset", {"name": name})
+        by_hand = await _surface(client)
+
+    monkeypatch.setenv("BOARDPROOF_TOOLSETS", " simulation, verification ,simulation,project,, ")
+    async with Client(build_server(), mode="auto") as client:
+        listing = await _listing(client)
+        assert await _surface(client) == by_hand
+        assert set(listing) == set(plain_listing)
+        assert {n for n, t in listing.items() if t["loaded"]} == {"project", "simulation", "verification"}
+        again = json.loads((await client.call_tool("load_toolset", {"name": "simulation"})).content[0].text)
+        assert again["status"] == "already_loaded"
+        assert len((await client.list_tools()).tools) == len(by_hand)
+        await client.call_tool("unload_toolset", {"name": "simulation"})
+        await client.call_tool("unload_toolset", {"name": "verification"})
+        assert await _surface(client) == plain
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_toolset_name_is_listed_and_logged(monkeypatch, capsys):
+    monkeypatch.setenv("BOARDPROOF_TOOLSETS", "Simulation,routing placement,library,Simulation")
+    async with Client(build_server(), mode="auto") as client:
+        listing = await _listing(client)
+    log = capsys.readouterr().err
+    assert log.count("No such toolset") == 2  # each unknown name once
+    known = sorted(n for n, t in listing.items() if not t.get("unknown"))
+    assert listing["library"]["loaded"] and not listing["simulation"]["loaded"]
+    assert [n for n, t in listing.items() if t.get("unknown")] == ["Simulation", "routing placement"]
+    for name in ("Simulation", "routing placement"):
+        assert listing[name]["loaded"] is False
+        assert ", ".join(known) in listing[name]["description"]
+        assert repr(name) in log
+    assert ", ".join(known) in log
+
+
+@pytest.mark.asyncio
+async def test_a_name_that_is_no_utf8_is_listed_and_does_not_end_the_answer(monkeypatch):
+    monkeypatch.setenv("BOARDPROOF_TOOLSETS", "a\udcff")
+    async with Client(build_server(), mode="auto") as client:
+        assert "a?" in await _listing(client)

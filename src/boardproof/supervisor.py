@@ -35,6 +35,8 @@ from typing import Any
 from mcp.shared.dispatcher import as_request_id, coerce_request_id
 from mcp.types import JSONRPCRequest, jsonrpc_message_adapter
 
+from boardproof.toolsets.registry import startup_names
+
 PACKAGE = Path(__file__).resolve().parent
 START_TIMEOUT_S = 60
 RETRY_S = 10  # how long a start is repeated while the source keeps changing, without the waits for an old worker's end
@@ -254,6 +256,9 @@ class Supervisor:
             for toolset in toolsets:
                 if toolset["loaded"]:
                     self._call(new, meta, "load_toolset", {"name": toolset["name"]})
+                elif toolset["name"] in startup_names() and not toolset.get("unknown"):
+                    # The new worker loaded it at its start, but the client had unloaded it.
+                    self._call(new, meta, "unload_toolset", {"name": toolset["name"]})
             if _source_state() != new.source:
                 raise WorkerFailed(_MOVING)  # it may hold a mixture, as in a running git checkout
         except (WorkerFailed, OSError) as exc:
