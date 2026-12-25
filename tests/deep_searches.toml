@@ -305,8 +305,8 @@
 "_drop_net_numbers" = { net = 1, pad = 1 }
 "_fields_problem" = { layer = 1 }
 "_footprint_facts" = { at = 1 }
-"_islands" = { computed = 1, layer = 1 }
-"_islands.zone_shape" = { fill = 1, layer = 3 }
+"_unlinked" = { computed = 1, layer = 1 }
+"_unlinked.zone_shape" = { fill = 1, layer = 3 }
 "_item_shape" = { layer = 2 }
 "_item_shape.nums" = { computed = 1 }
 "_item_text" = { uuid = 1 }

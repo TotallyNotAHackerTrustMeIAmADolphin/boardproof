@@ -51,7 +51,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, drc_compare, kicad_cli, net_groups, output_detail, raw_geometry, write_layer
+from boardproof import checkpoint, courtyard_area, drc_compare, kicad_cli, net_groups, output_detail, raw_geometry, write_layer
 from boardproof.board_view import OUTLINE_SHAPES, read_board_view
 from boardproof import verify_board as gate
 from boardproof.raw_geometry import RawGeometryError, net_name, net_node_name, net_table
@@ -80,6 +80,8 @@ _SYNCED_FLAGS = ("dnp", "exclude_from_bom", "exclude_from_pos_files")  # footpri
 _DEFAULT_SPACING = 15.0
 
 NetlistExporter = Callable[[Path, Path], Any]
+
+_OUTLINE_SAG_MM = 0.001  # how far a zone outline's arc may lie from the polyline the island check reads
 
 # Tool text (GitHub issue 69); tests/test_import_stale_nets.py pins it in both tool descriptions.
 DRC_SENTENCE = (
@@ -151,6 +153,16 @@ ALIGN_SENTENCE = (
     "footprints_replaced entry gives align and offset [dx, dy] in mm, the move of the (at ...); a footprint with no "
     "single copper pad 1, or with no readable courtyard, blocks the proposal, naming it. The conflicting_copper list and the "
     "net check use the aligned position."
+)
+# Issue 729: copper of a pure rename that is not shown linked to a pad.
+RENAME_SENTENCE = (
+    "A net whose pads all move to one new net takes its top-level tracks, arcs, vias and zones with it. Copper of it that "
+    "is not shown linked to a pad blocks the import, except in a pure rename (the board does not have the new name, no "
+    "other old net moves to it, the netlist does not have the old name, and no other board item that is read, such as a "
+    "footprint's zone, a copper graphic or a tuning pattern, names the old net): "
+    "there it takes the new name too and is listed in renamed_copper_not_shown_linked with kind, uuid, layers, place and "
+    "why. In any rename it also lists copper linked only through removed copper or a swapped footprint's pad. The list is "
+    "judged without the conflicting_copper and without the pads of swapped footprints, and says nothing about what an item joins."
 )
 # Issue 431: the opt-in removal of the copper a swap would leave across the pads.
 COPPER_SENTENCE = (
@@ -925,19 +937,41 @@ def _copper_stack(root: Any) -> list[str]:
 
 
 def _islands(full: Any, items: list[tuple[Any, str]], pads: list[Any]) -> list[str]:
-    """``_item_text`` of every item in ``items`` (one net's top-level copper) that no chain of
-    touching copper links to one of ``pads`` (that net's ``PadGeometry``), from raw tokens.
+    """``_item_text`` of every item in ``items`` that ``_unlinked`` does not show linked to one of ``pads``."""
+    return [_item_text(*items[i]) for i in _unlinked(full, items, pads)[0]]
+
+
+def _zone_outline(z: Any) -> tuple[Any, str]:
+    """``(polygon, "")`` of the zone's outline less its holes, arcs as polylines within ``_OUTLINE_SAG_MM`` of them,
+    or ``(None, why)`` when it cannot be read as an area."""
+    from shapely.geometry import Polygon
+
+    contours = (z.outline, *z.holes)
+    if any(raw_geometry.contour_extent(c) is None for c in contours):
+        return None, "its outline has a collinear arc"
+    rings = [courtyard_area.ring(c, _OUTLINE_SAG_MM) for c in contours]
+    if any(len(r) < 3 for r in rings):
+        return None, "its outline has fewer than 3 points"
+    outline = Polygon(rings[0], rings[1:])
+    return (outline, "") if outline.is_valid else (None, "its outline or a hole crosses or touches itself or another")
+
+
+def _unlinked(full: Any, items: list[tuple[Any, str]], pads: list[Any]) -> tuple[list[int], list[str]]:
+    """``(indices, unread)``: the items of ``items`` (one net's top-level copper) that no chain of
+    touching copper links to one of ``pads`` (that net's ``PadGeometry``), from raw tokens, and one
+    ``zone <uuid>: <why>`` for each zone of ``items`` whose copper was not read. With such a zone the
+    listed items are not known to be unlinked: the chain may run through it.
 
     Items touch where an end point equals another's on a shared layer (1e-4 mm; a via is on every
     copper layer from its first to its last named layer), where a point lies in a zone's copper on
     that layer, or a pad covers it. A zone's copper is its stored ``filled_polygon`` rings (a fractured
     ring is repaired, not dropped), only with ``(fill yes)`` and clipped to its outline less its holes
-    (issue 367); a zone without a fill, or with an arc or invalid outline, links nothing and fails
-    closed as an island. A zone filled on some of its layers but not on another is refused by name.
+    (issue 367), arcs included (issue 729); a zone without a fill or with an outline that is no area is
+    not read. A zone filled on some of its layers but not on another is refused by name.
     shortcut: a track end on the middle of another track (a T) is not a link, so such a chain is
-    refused as an island; read it as connected only when a case needs it.
+    listed as unlinked; read it as connected only when a case needs it.
     shortcut: only end points are tested against zones and pads; KiCad also links by shape collision
-    (connectivity_algo.cpp), so a track crossing a zone with no end in it fails closed as an island.
+    (connectivity_algo.cpp), so a track crossing a zone with no end in it fails closed as unlinked.
     A ring that a second drill takes links here: the question is which net KiCad gives the copper, and KiCad joins a track
     that ends there (its fills keep off by themselves)."""
     from shapely.geometry import Point as SPoint
@@ -947,6 +981,7 @@ def _islands(full: Any, items: list[tuple[Any, str]], pads: list[Any]) -> list[s
     zones = {id(n): z for n, z in zip([c for c in full.children if c.name == "zone"], raw_geometry.read_zones(full), strict=False)}
     stack = _copper_stack(full)
     pads = [pad.whole() for pad in pads]
+    unread: list[str] = []
 
     def span(layers: tuple[str, ...]) -> tuple[str, ...]:
         idx = [stack.index(lay) for lay in layers if lay in stack]
@@ -957,19 +992,21 @@ def _islands(full: Any, items: list[tuple[Any, str]], pads: list[Any]) -> list[s
         outline (the first contour less the later ones, which KiCad reads as holes). Issue 367: KiCad
         connects only through the fill and only when the zone carries ``(fill yes)`` (its IsFilled), so
         an unfilled zone links nothing; the clip keeps a fill left over from a larger outline out.
-        Empty for an arc in any contour or an invalid shape. A fill that a scratch refill shows to be
-        stale beyond ``verify_board.FILL_COMPARISON_TOLERANCE`` is refused before this runs (``_stale_fills``,
-        issue 390). shortcut: that comparison checks polygon count, area, bounding box and centroid only,
-        so a stale lobe below the tolerance can still anchor; compare the refilled rings when a case needs it."""
+        Empty, with the reason in ``unread``, for a zone without a fill or whose outline is no area. A fill that
+        a scratch refill shows to be stale beyond ``verify_board.FILL_COMPARISON_TOLERANCE`` is refused before
+        this runs (``_stale_fills``, issue 390). shortcut: that comparison checks polygon count, area, bounding
+        box and centroid only, so a stale lobe below the tolerance can still anchor; compare the refilled rings
+        when a case needs it."""
+        def skip(why: str) -> list:
+            unread.append(f"zone {z.uuid or '(no uuid)'}: {why}")
+            return []
+
         fill = n.find("fill")
         if fill is None or not fill.values or str(fill.values[0]) != "yes":
-            return []
-        contours = (z.outline, *z.holes)
-        if any(isinstance(item, raw_geometry.Arc) for c in contours for item in c.items):
-            return []
-        outline = Polygon(z.outline.corners(), [h.corners() for h in z.holes])
-        if not outline.is_valid:
-            return []
+            return skip("it has no (fill yes), so it holds no fill to read (refill it)")
+        outline, why = _zone_outline(z)
+        if outline is None:
+            return skip(why)
         declared = set(raw_geometry.zone_copper_layers(z.layers, stack))
         got = []
         for f in n.find_all("filled_polygon"):
@@ -983,6 +1020,8 @@ def _islands(full: Any, items: list[tuple[Any, str]], pads: list[Any]) -> list[s
         if got and missing:  # a cheap stale-fill signal (as in changed_copper): refused, not guessed
             raise _Blocked(f"zone {z.uuid or '(no uuid)'} has no stored fill on {missing}: refill it, "
                            "its copper there is unknown")
+        if not got:
+            return skip("it has no stored fill (refill it)")
         return got
 
     def pad_area(pad: Any, lay: str, centre: tuple[float, float]) -> Any:
@@ -1057,7 +1096,77 @@ def _islands(full: Any, items: list[tuple[Any, str]], pads: list[Any]) -> list[s
                 if raw_geometry.pad_covers(pad, lay, centre) is True and poly.intersects(pad_area(pad, lay, centre)):
                     anchored.add(i)
     roots = {find(i) for i in anchored}
-    return [_item_text(n, name) for i, (n, name) in enumerate(items) if find(i) not in roots]
+    return [i for i in range(len(items)) if find(i) not in roots], unread
+
+
+def _net_uses(root: Any) -> tuple[set[str], dict[str, set[str]], bool]:
+    """``(used, elsewhere, unreadable)`` from every ``(net ...)``, ``(net_name ...)``, ``(add_net ...)`` and
+    ``(last_netname ...)`` (a length-tuning pattern's net) of the tree and the net table: every name the board declares or uses; per name the places that are
+    neither a declaration, a footprint pad nor a top-level track, arc, via or zone (the confirm renames
+    none of them there); and whether a ``(net ...)`` could not be read."""
+    table = net_table(root)
+    used: set[str] = set(table.values())
+    elsewhere: dict[str, set[str]] = {}
+    unreadable = False
+    stack: list[tuple[Any, str]] = []
+    for c in root.children:
+        if c.is_atom or c.name == "net":
+            continue
+        if c.name == "footprint":
+            stack += [(g, "" if g.name == "pad" else f"a footprint's {g.name}") for g in c.children if not g.is_atom]
+        else:
+            stack.append((c, "" if c.name in ("segment", "arc", "via", "zone") else c.name))
+    while stack:
+        node, place = stack.pop()
+        name = ""
+        if node.name == "net":
+            try:
+                name = net_node_name(node, table)
+            except RawGeometryError:
+                unreadable = True
+        elif node.name in ("net_name", "add_net", "last_netname") and node.values:
+            name = str(node.values[0])
+        if name:
+            used.add(name)
+            if place:
+                elsewhere.setdefault(name, set()).add(place)
+        stack += [(child, place) for child in node.children if not child.is_atom]
+    return used, elsewhere, unreadable
+
+
+def _not_pure(old: str, new: str, moving: dict[str, set[str]], netlist_nets: set[str],
+              uses: tuple[set[str], dict[str, set[str]], bool]) -> list[str]:
+    """Why ``old -> new`` is no pure rename (issue 729); empty when it is one. ``moving`` holds every old net a
+    pad leaves, with or without copper; the caller has refused a split."""
+    used, elsewhere, unreadable = uses
+    others = sorted(o for o, targets in moving.items() if o != old and new in targets)
+    return [why for failed, why in (
+        (new in used, f"the board already has {new}"),
+        (bool(others), f"{', '.join(others)} moves to {new} too"),
+        (old in netlist_nets, f"the netlist still has {old}"),
+        (old in elsewhere, f"{old} is also used by {', '.join(sorted(elsewhere.get(old, ())))}"),
+        (unreadable, "a (net ...) of the board cannot be read"),
+    ) if failed]
+
+
+def _copper_entry(zones: dict[int, Any], n: Any, old: str, new: str, why: str) -> dict:
+    """One item of ``renamed_copper_not_shown_linked``: kind, uuid, layers and place from the raw tokens
+    (a zone's place is the box around its outline, arcs included)."""
+    out: dict[str, Any] = {"kind": n.name, "uuid": raw_geometry.direct_uuid(n)}
+    if n.name == "zone":
+        z = zones[id(n)]
+        out["layers"] = list(z.layers)
+        pts = raw_geometry.contour_extent(z.outline) or list(z.outline.corners())
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        out["box"] = [round(v, 6) for v in (min(xs), min(ys), max(xs), max(ys))]
+    else:
+        layers = raw_geometry.child(n, "layers" if n.name == "via" else "layer")
+        out["layers"] = [str(v) for v in layers.values]
+        for key in ("at",) if n.name == "via" else ("start", "mid", "end"):
+            node = raw_geometry.child(n, key)
+            if node is not None:
+                out[key] = [raw_geometry.num(v, n.name) for v in node.values[:2]]
+    return {**out, "board_net": old, "new_net": new, "why": why}
 
 
 def _refill_board(path: Path) -> None:
@@ -1084,15 +1193,20 @@ def _stale_fills(pcb_path: Path, uuids: set[str]) -> None:
 
 def _net_map(
     pcb_path: Path, pads: dict[tuple[str, str], set[str]], pin_net: dict[tuple[str, str], str], present: set[str],
-    renetted: list[dict],
-) -> tuple[dict[str, str], set[str]]:
+    renetted: list[dict], netlist_nets: set[str],
+    removed: set[str], swapped: set[str],
+) -> tuple[dict[str, str], set[str], list[dict]]:
     """The old -> new net map of the board's copper, built from the pads (KiCad's ``m_oldToNewNets``,
-    GitHub issue 347), as ``(net_map, leaving)``: ``net_map`` holds every old net with top-level copper
-    whose pads all move to one new net; ``leaving`` every old net none of whose pads keeps it.
+    GitHub issue 347), as ``(net_map, leaving, not_linked)``: ``net_map`` holds every old net with top-level
+    copper whose pads all move to one new net; ``leaving`` every old net none of whose pads keeps it;
+    ``not_linked`` the copper that takes a new name and that ``_unlinked`` does not show linked to a pad (issue 729),
+    judged without the items in ``removed`` (uuids) and the pads of the ``swapped`` references; the refusals are judged
+    on the board as it is.
 
     Refused (``_Blocked``) for an old net with copper: a split (its pads go to two or more nets, or some
     stay), a merge (two renamed old nets go to one new net; an old net may join a net the board already
-    has, as KiCad's update does) and copper that touches no pad of the old net (an island, not guessed)."""
+    has, as KiCad's update does) and, unless the rename is pure (``_not_pure``), copper that is not shown
+    linked to a pad of the old net."""
     targets: dict[str, set[str]] = {}
     for (ref, pad), board_nets in pads.items():
         for old in board_nets - {""}:
@@ -1101,11 +1215,11 @@ def _net_map(
     moving = {old: t for old, t in targets.items() if t != {old}}
     leaving = {old for old, t in moving.items() if old not in t}
     if not moving:
-        return {}, leaving
+        return {}, leaving, []
     full = _parse(pcb_path)
     items = _copper_items(full, set(moving))
     if not items:
-        return {}, leaving
+        return {}, leaving, []
     with_copper = sorted({name for _, name in items})
 
     def pads_of(old: str) -> str:
@@ -1132,18 +1246,50 @@ def _net_map(
         )
     _stale_fills(pcb_path, {gate._zone_uuid(n) for n, _ in items if n.name == "zone"})
     geo = raw_geometry.read_footprints(full)
+    uses = _net_uses(full)
+    zones = {id(n): z for n, z in zip([c for c in full.children if c.name == "zone"], raw_geometry.read_zones(full), strict=False)}
+    not_linked: list[dict] = []
     islands: list[str] = []
+    unjudged: list[str] = []
     for old in with_copper:
+        new = net_map[old]
         old_pads = [p for fp in geo for p in fp.pads if old in pads.get((fp.reference, p.number), set())]
-        found = _islands(full, [(n, nm) for n, nm in items if nm == old], old_pads)
-        if found:
-            islands.append(f"{old} -> {net_map[old]} (pads {pads_of(old)}): " + "; ".join(found))
+        own = [(n, nm) for n, nm in items if nm == old]
+        found, unread = _unlinked(full, own, old_pads)
+        why_not = _not_pure(old, new, moving, netlist_nets, uses) if found else []
+        if not why_not:
+            kept = [(n, nm) for n, nm in own if raw_geometry.direct_uuid(n) not in removed]
+            kept_pads = [p for fp in geo if fp.reference not in swapped for p in fp.pads
+                         if old in pads.get((fp.reference, p.number), set())]
+            left, left_unread = _unlinked(full, kept, kept_pads) if removed or swapped else (found, unread)
+            was = {id(own[i][0]) for i in found}
+            for i in left:
+                n = kept[i][0]
+                if left_unread:
+                    why = f"not judged, a zone of the net was not read: {'; '.join(left_unread)}"
+                elif id(n) in was:
+                    why = f"no chain this check reads links it to a pad of {old}"
+                else:
+                    why = f"linked to a pad of {old} only through copper or a pad that is removed or replaced"
+                not_linked.append(_copper_entry(zones, n, old, new, why))
+            continue
+        zones_text = "; ".join(unread)
+        text = (f"{old} -> {new} (pads {pads_of(old)}; no pure rename: {', '.join(why_not)}): "
+                + "; ".join(_item_text(*own[i]) for i in found))
+        if unread:
+            unjudged.append(f"{text}. Not read: {zones_text}")
+        else:
+            islands.append(text)
+    problems = []
     if islands:
-        raise _Blocked(
-            "renetting existing pads would leave copper on the old net that touches none of its pads: "
-            + " | ".join(islands) + ". Remove that copper or connect it first; an island is not guessed"
-        )
-    return net_map, leaving
+        problems.append("renetting existing pads would leave copper on the old net that touches none of its pads: "
+                        + " | ".join(islands) + ". Remove that copper or connect it first; an island is not guessed")
+    if unjudged:
+        problems.append("renetting existing pads cannot be judged: a zone was not read, so this copper is not shown "
+                        "linked to a pad of its old net: " + " | ".join(unjudged))
+    if problems:
+        raise _Blocked(". ".join(problems))
+    return net_map, leaving, not_linked
 
 
 def _net_number(node: Any) -> int | None:
@@ -1391,13 +1537,14 @@ def _plan_board(
     legacy = _sheet_as_property(root)  # rare: the view drops the properties, so such a board is read whole
     sheet_changes, sheet_kept = _sheet_changes(write_layer.load(pcb_path) if legacy else root, sheet_links)
     fab_text = _fab_text_defaults(pcb_path)
-    net_map, leaving = _net_map(pcb_path, pads, pin_net, present, renetted)
+    conflicting = _conflicting_copper(pcb_path, swaps) if remove_conflicting_copper else []
+    net_map, leaving, not_linked = _net_map(pcb_path, pads, pin_net, present, renetted, set(nets),
+                                            {c["uuid"] for c in conflicting}, {w["reference"] for w in swaps})
     removable, blocked_stale = _stale_net_evidence(pcb_path, stale, leaving) if stale else ({}, {})
     _check_net_reconciliation(root, nets, pin_net, pads, present, components, renetted, blocked_stale)
     hashed: dict[str, Any] = {"swaps": [(w["reference"], w["schematic"], w["file_sha256"]) for w in swaps]} if replace_footprints else {}
     if align != "origin":  # no new key for the default: the plan hash stays as before
         hashed["align"] = align
-    conflicting = _conflicting_copper(pcb_path, swaps) if remove_conflicting_copper else []
     if remove_conflicting_copper:
         hashed["conflicting_copper"] = sorted(c["uuid"] for c in conflicting)
     digest = hashlib.sha256(
@@ -1433,6 +1580,7 @@ def _plan_board(
         "renetted": renetted,
         "stale_nets": removable,
         "net_map": net_map,
+        "not_linked": not_linked,
         "staging": staging,
         "nets": nets,
         "plan_hash": digest,
@@ -1797,6 +1945,12 @@ def _change_listing(plan: dict, detail: bool) -> dict:
     return out
 
 
+def _not_linked_listing(plan: dict) -> dict:
+    """``renamed_copper_not_shown_linked``, always full and absent when empty (issue 729)."""
+    entries = plan.get("not_linked")
+    return output_detail.listing("renamed_copper_not_shown_linked", entries, True) if entries else {}
+
+
 def _proposal_lists(plan: dict, detail: bool) -> dict:
     """The lists of a proposal (issue 230, slice 2). What the caller decides on (unresolved, mismatches,
     orphans, renetted, stale nets, unreferenced sheets) is always full, each with its ``*_count``. The
@@ -1810,6 +1964,7 @@ def _proposal_lists(plan: dict, detail: bool) -> dict:
         out.update(output_detail.listing(key, plan[key], True))
     # declared on the board, used by no pad or copper, absent from the netlist (issue 69)
     out.update(output_detail.listing("stale_nets_removed", sorted(plan["stale_nets"]), True))
+    out.update(_not_linked_listing(plan))
     nets = plan["nets"]
     shown = nets if detail else dict(list(nets.items())[: output_detail.LIMIT])
     out.update(staging=plan["staging"], nets=shown, net_count=len(nets))
@@ -3147,6 +3302,7 @@ def _confirm_lists(plan: dict, detail: bool) -> dict:
     for key in ("footprint_mismatches", "orphans", "renetted"):
         out.update(output_detail.listing(key, plan[key], True))
     out.update(output_detail.listing("stale_nets_removed", sorted(plan["stale_nets"]), True))
+    out.update(_not_linked_listing(plan))
     out.update(_change_listing(plan, detail))
     out.update(_swap_listing(plan))
     out.update(staging=plan["staging"], nets=nets if detail else dict(list(nets.items())[: output_detail.LIMIT]), net_count=len(nets))

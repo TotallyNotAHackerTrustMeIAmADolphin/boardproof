@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from kicad_tools.schema import PCB
 
-from boardproof import checkpoint, raw_geometry, write_layer
+from boardproof import checkpoint, kicad_cli, raw_geometry, write_layer
 from boardproof import schematic_import as si
 from tests._fixture_copy import copy_fixture
 from tests.test_schematic_import import (
@@ -114,12 +114,14 @@ def test_a_merge_is_refused_naming_both_sides(rev: Path, tmp_path: Path) -> None
 
 
 def test_an_island_on_the_old_net_is_refused(rev: Path, tmp_path: Path) -> None:
+    """Issue 729 lets an island follow a pure rename, so the refused form is a join: /LED_CTL is on the board."""
     _stub(rev, "/LED_A")
     _add_segment(rev, (10.0, 10.0), (20.0, 10.0), "/LED_A")
     _edit_sch(rev.parent, _relabel({"LED_A": "LED_CTL"}))
     result = si.propose_schematic_import(rev, output_dir=tmp_path / "out2")
     assert result["status"] == "blocked", result
     assert "touches none of its pads" in result["reason"] and result["reason"].count("segment") == 1, result
+    assert "the board already has /LED_CTL" in result["reason"], result
 
 
 def test_the_confirm_refuses_when_the_rename_is_not_written(rev: Path, tmp_path: Path, monkeypatch) -> None:
@@ -276,7 +278,7 @@ def test_a_blind_via_links_only_the_layers_it_spans() -> None:
     assert _island_texts(via + on_in1 + on_in2) == ["segment s2 (N)"]
 
 
-def test_a_zone_hole_is_not_copper_and_an_arc_outline_fails_closed() -> None:
+def test_a_zone_hole_is_not_copper_and_an_unfilled_arc_zone_links_nothing() -> None:
     # KiCad reads the first (polygon ...) of a zone as its outline and every later one as a hole
     holed = ('(zone (net 1) (net_name "N") (layer "F.Cu") (uuid "z") (fill yes)'
              ' (polygon (pts (xy -1 -1) (xy 20 -1) (xy 20 20) (xy -1 20)))'
@@ -286,7 +288,7 @@ def test_a_zone_hole_is_not_copper_and_an_arc_outline_fails_closed() -> None:
     assert _island_texts(holed) == ["segment s (N)"]
     arc = ('(zone (net 1) (net_name "N") (layer "F.Cu") (uuid "z")'
            ' (polygon (pts (xy -1 -1) (arc (start 1 -1) (mid 2 0) (end 1 1)) (xy -1 1))))')
-    assert _island_texts(arc) == ["zone z (N)"]
+    assert _island_texts(arc) == ["zone z (N)"]  # it has no fill; an arc alone no longer empties a zone (issue 729)
 
 
 _FULL_FILL = '(filled_polygon (layer "F.Cu") (pts (xy -1 -1) (xy 20 -1) (xy 20 20) (xy -1 20)))'
@@ -484,3 +486,339 @@ def test_an_error_without_items_is_known_by_its_words(monkeypatch) -> None:
     c1, c2 = ({"schematic_parity": [{"type": "missing_footprint", "severity": "error", "description": f"Missing footprint {r}", "items": []}]} for r in ("C1", "C2"))
     assert _judged(monkeypatch, c1, c1, parity=True) is None
     assert _judged(monkeypatch, c1, c2, parity=True)[1:] == ("DRC missing_footprint", "absent", [])
+
+
+# --- issue 729: the reported chain, filled by kicad-cli: pad - top zone - 6 vias - bottom zone with no pad --------
+
+_TOP, _BOTTOM = "aaaaaaaa-0000-4000-8000-000000000001", "aaaaaaaa-0000-4000-8000-000000000002"
+_VIAS = [f"aaaaaaaa-0000-4000-8000-0000000001{i:02d}" for i in range(6)]
+
+
+def _net_token(rev: Path, net: str):
+    number = {v: k for k, v in raw_geometry.net_table(write_layer.load(rev)).items()}[net]
+    return _node("net", number)
+
+
+def _zone(rev: Path, net: str, layer: str, uuid: str, outline: list):
+    sym = write_layer.symbol
+    return _node(
+        "zone", _net_token(rev, net), _node("net_name", net), _node("layer", layer), _node("uuid", uuid),
+        _node("hatch", sym("edge"), 0.5), _node("connect_pads", _node("clearance", 0.2)), _node("min_thickness", 0.2),
+        _node("filled_areas_thickness", sym("no")),
+        _node("fill", sym("yes"), _node("thermal_gap", 0.3), _node("thermal_bridge_width", 0.3)),
+        _node("polygon", _node("pts", *outline)),
+    )
+
+
+def _chain(rev: Path, *, arc: bool) -> None:
+    """D2.2 on /LED_A in a top zone with 13 outline points (and, with ``arc``, one arc as the far side), six vias in
+    its fill away from the pad, and a bottom zone over the vias with no pad. Filled and saved by kicad-cli."""
+    label, (x, y) = _pad_centre(rev, "/LED_A")
+    assert label == "D2.2"
+    left, right, top, bottom = x - 0.6, x + 6.0, y - 4.0, y + 4.0
+    pts = [(left, top), *((left + i, top) for i in (1, 2, 3, 4, 5)), (right, top), (right, bottom),
+           *((left + i, bottom) for i in (5, 4, 3, 2)), (left, bottom)]
+    assert len(pts) == 13
+    outline = [_node("xy", *p) for p in pts]
+    if arc:  # from (right, top) to (right, bottom), bulging outwards
+        outline[7:8] = [_node("arc", _node("start", right, top), _node("mid", right + 1.0, y), _node("end", right, bottom))]
+        del outline[6]
+        outline.insert(6, _node("xy", right, top))
+    root = write_layer.load(rev)
+    for edge in [n for n in root.children if n.name.startswith("gr_") and str(n.find("layer").values[0]) == "Edge.Cuts"]:
+        root.remove(edge)  # the staged footprints lie outside the outline, where KiCad fills nothing
+    root.append(_zone(rev, "/LED_A", "F.Cu", _TOP, outline))
+    root.append(_zone(rev, "/LED_A", "B.Cu", _BOTTOM,
+                      [_node("xy", *p) for p in ((x + 3, y - 3.5), (x + 5.5, y - 3.5), (x + 5.5, y + 3.5), (x + 3, y + 3.5))]))
+    for i, uid in enumerate(_VIAS):
+        root.append(_node("via", _node("at", x + 3.7 + (i % 2), y - 2.0 + 2.0 * (i // 2)), _node("size", 0.6), _node("drill", 0.3),
+                          _node("layers", "F.Cu", "B.Cu"), _net_token(rev, "/LED_A"), _node("uuid", uid)))
+    write_layer.save(root, rev)
+    kicad_cli.refill_and_save(rev)
+    zones = {z.uuid: z for z in raw_geometry.read_zones(write_layer.load(rev))}
+    assert any(isinstance(i, raw_geometry.Arc) for i in zones[_TOP].outline.items) is arc
+    filled = [n for n in write_layer.load(rev).children if n.name == "zone" and n.find("filled_polygon") is not None]
+    assert len(filled) == 2, "both zones must hold a fill"
+
+
+@pytest.mark.parametrize("arc", [True, False])
+def test_the_reported_chain_is_connected_with_and_without_an_arc_in_the_outline(rev: Path, tmp_path: Path, arc: bool) -> None:
+    """The join onto a net the board has still refuses every island, so an accepted proposal means none was found."""
+    _chain(rev, arc=arc)
+    _edit_sch(rev.parent, _relabel({"LED_A": "LED_CTL"}))
+    proposal = si.propose_schematic_import(rev, output_dir=tmp_path / "out2")
+    assert proposal["status"] == "proposed", proposal
+    assert "renamed_copper_not_shown_linked" not in proposal, proposal
+
+
+# --- issue 729: islands follow a pure rename -------------------------------------------------------------------
+
+
+def _uid(n: int) -> str:
+    return f"cccccccc-0000-4000-8000-{n:012d}"
+
+
+def _islands_on_led_a(rev: Path) -> None:
+    """Copper on /LED_A far from every pad: a segment, an arc on B.Cu, a via and a filled zone on two layers."""
+    root = write_layer.load(rev)
+    net = _net_token(rev, "/LED_A")
+    root.append(_node("segment", _node("start", 10.0, 10.0), _node("end", 20.0, 10.0), _node("width", 0.2),
+                      _node("layer", "F.Cu"), net, _node("uuid", _uid(1))))
+    root.append(_node("arc", _node("start", 30.0, 10.0), _node("mid", 32.0, 12.0), _node("end", 34.0, 10.0),
+                      _node("width", 0.2), _node("layer", "B.Cu"), _net_token(rev, "/LED_A"), _node("uuid", _uid(2))))
+    root.append(_node("via", _node("at", 50.0, 10.0), _node("size", 0.6), _node("drill", 0.3), _node("layers", "F.Cu", "B.Cu"),
+                      _net_token(rev, "/LED_A"), _node("uuid", _uid(3))))
+
+    def ring():
+        return _node("pts", _node("xy", 60.0, 5.0), _node("xy", 66.0, 5.0), _node("xy", 66.0, 11.0), _node("xy", 60.0, 11.0))
+
+    root.append(_node("zone", _net_token(rev, "/LED_A"), _node("net_name", "/LED_A"), _node("layers", "F.Cu", "B.Cu"),
+                      _node("uuid", _uid(4)), _node("filled_areas_thickness", write_layer.symbol("no")),
+                      _node("fill", write_layer.symbol("yes")), _node("polygon", ring()),
+                      _node("filled_polygon", _node("layer", "F.Cu"), ring()), _node("filled_polygon", _node("layer", "B.Cu"), ring())))
+    write_layer.save(root, rev)
+
+
+def _but_the_net(path: Path) -> list[str]:
+    """Every top-level copper item of the raw file as text, without its net tokens."""
+    out = []
+    for n in write_layer.load(path).children:
+        if n.name in ("segment", "arc", "via", "zone"):
+            n.children[:] = [c for c in n.children if c.is_atom or c.name not in ("net", "net_name")]
+            out.append(n.to_string())
+    return out
+
+
+def test_islands_follow_a_pure_rename_and_are_named(rev: Path, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(si, "_refill_board", _resave)  # a hand-made stored fill: the comparison is not tested here
+    _stub(rev, "/LED_A")
+    _islands_on_led_a(rev)
+    before = _but_the_net(rev)
+    _edit_sch(rev.parent, _relabel({"LED_A": "LED_NEW"}))
+    proposal = si.propose_schematic_import(rev, output_dir=tmp_path / "out2")
+    assert proposal["status"] == "proposed", proposal
+    listed = {e["uuid"]: e for e in proposal["renamed_copper_not_shown_linked"]}
+    assert sorted(listed) == [_uid(n) for n in (1, 2, 3, 4)] and proposal["renamed_copper_not_shown_linked_count"] == 4, proposal
+    assert {(e["board_net"], e["new_net"], e["why"]) for e in listed.values()} == {
+        ("/LED_A", "/LED_NEW", "no chain this check reads links it to a pad of /LED_A")}
+    assert (listed[_uid(1)]["kind"], listed[_uid(1)]["layers"], listed[_uid(1)]["start"], listed[_uid(1)]["end"]) == (
+        "segment", ["F.Cu"], [10.0, 10.0], [20.0, 10.0])
+    assert (listed[_uid(2)]["layers"], listed[_uid(2)]["mid"]) == (["B.Cu"], [32.0, 12.0])
+    assert (listed[_uid(3)]["layers"], listed[_uid(3)]["at"]) == (["F.Cu", "B.Cu"], [50.0, 10.0])
+    assert (listed[_uid(4)]["layers"], listed[_uid(4)]["box"]) == (["F.Cu", "B.Cu"], [60.0, 5.0, 66.0, 11.0])
+    result = si.confirm_schematic_import(rev, proposal["revision_token"])
+    assert result["status"] == "imported", result
+    assert result["renamed_copper_not_shown_linked"] == proposal["renamed_copper_not_shown_linked"]
+    out = tmp_path / "out2" / rev.name
+    assert si._copper_on_nets(write_layer.load(out), {"/LED_A"}) == []
+    assert len(si._copper_items(write_layer.load(out), {"/LED_NEW"})) == 5
+    assert "/LED_A" not in si._net_uses(write_layer.load(out))[0]
+    assert _but_the_net(out) == before
+
+
+def _refused(rev: Path, tmp_path: Path, **kw) -> str:
+    result = si.propose_schematic_import(rev, output_dir=tmp_path / "out2", **kw)
+    assert result["status"] == "blocked" and result["revision_token"] is None, result
+    assert not (tmp_path / "out2").exists()
+    return result["reason"]
+
+
+def _island(rev: Path) -> None:
+    _stub(rev, "/LED_A")
+    _add_segment(rev, (10.0, 10.0), (20.0, 10.0), "/LED_A")
+
+
+def test_an_island_is_refused_when_the_board_only_declares_the_new_name(rev: Path, tmp_path: Path) -> None:
+    _island(rev)
+    root = write_layer.load(rev)
+    last = max(i for i, n in enumerate(root.children) if n.name == "net")
+    root.children.insert(last + 1, _node("net", 99, "/LED_NEW"))
+    write_layer.save(root, rev)
+    _edit_sch(rev.parent, _relabel({"LED_A": "LED_NEW"}))
+    assert "no pure rename: the board already has /LED_NEW" in _refused(rev, tmp_path)
+
+
+def test_an_island_is_refused_when_another_old_net_moves_to_the_same_name(rev: Path, tmp_path: Path) -> None:
+    _island(rev)  # /UPDI has no copper, so the merge of copper is not what refuses
+    _edit_sch(rev.parent, _relabel({"LED_A": "JOINED", "UPDI": "JOINED"}))
+    assert "/UPDI moves to /JOINED too" in _refused(rev, tmp_path)
+
+
+def test_an_island_is_refused_in_a_split(rev: Path, tmp_path: Path) -> None:
+    _island(rev)
+    _edit_sch(rev.parent, _relabel_first("LED_A", "LED_X"))
+    assert "split: /LED_A" in _refused(rev, tmp_path)
+
+
+@pytest.mark.parametrize("names", [{"UPDI": "LED_A", "LED_A": "UPDI"}, {"LED_A": "UPDI", "UPDI": "UPDI_NEW"}],
+                         ids=["swap", "chain"])
+def test_an_island_is_refused_in_a_swap_and_a_chain(rev: Path, tmp_path: Path, names: dict) -> None:
+    _island(rev)
+    _edit_sch(rev.parent, _relabel(names))
+    assert "swap: /LED_A" in _refused(rev, tmp_path)
+
+
+def test_an_island_is_refused_when_the_netlist_still_has_the_old_name(rev: Path, tmp_path: Path, monkeypatch) -> None:
+    parse = si._parse
+
+    def with_old_net(path):
+        tree = parse(path)
+        if str(path).endswith(".kicad_net"):  # the parsed netlist also names the old net, without a node
+            tree.find("nets").append(_node("net", _node("code", "99"), _node("name", "/LED_A")))
+        return tree
+
+    _island(rev)
+    _edit_sch(rev.parent, _relabel({"LED_A": "LED_NEW"}))
+    monkeypatch.setattr(si, "_parse", with_old_net)
+    assert "the netlist still has /LED_A" in _refused(rev, tmp_path)
+
+
+def test_an_island_is_refused_when_a_footprint_zone_uses_the_old_name(rev: Path, tmp_path: Path) -> None:
+    """The confirm renames no zone of a footprint, so the old name would stay."""
+    _island(rev)
+    zone = _zone(rev, "/LED_A", "F.Cu", _uid(9), [_node("xy", *p) for p in ((300, 300), (301, 300), (301, 301))])
+    root = write_layer.load(rev)
+    next(n for n in root.children if n.name == "footprint").append(zone)
+    write_layer.save(root, rev)
+    _edit_sch(rev.parent, _relabel({"LED_A": "LED_NEW"}))
+    assert "/LED_A is also used by a footprint's zone" in _refused(rev, tmp_path)
+
+
+def _unfilled_zone_on_led_a(rev: Path) -> None:
+    _, (x, y) = _pad_centre(rev, "/LED_A")
+    zone = _zone(rev, "/LED_A", "F.Cu", _uid(8), [_node("xy", *p) for p in ((x - 1, y - 1), (x + 1, y - 1), (x + 1, y + 1))])
+    root = write_layer.load(rev)
+    root.append(zone)
+    write_layer.save(root, rev)
+
+
+def test_a_zone_that_was_not_read_is_called_neither_connected_nor_unconnected(rev: Path, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(si, "_refill_board", _resave)
+    _island(rev)
+    _unfilled_zone_on_led_a(rev)
+    _edit_sch(rev.parent, _relabel({"LED_A": "LED_CTL"}))
+    reason = _refused(rev, tmp_path)
+    assert "cannot be judged" in reason and f"zone {_uid(8)}: it has no stored fill" in reason, reason
+    assert "touches none" not in reason, reason
+
+
+def test_a_zone_that_was_not_read_follows_a_pure_rename_and_is_named_as_not_judged(rev: Path, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(si, "_refill_board", _resave)
+    _island(rev)
+    _unfilled_zone_on_led_a(rev)
+    _edit_sch(rev.parent, _relabel({"LED_A": "LED_NEW"}))
+    proposal = si.propose_schematic_import(rev, output_dir=tmp_path / "out2")
+    assert proposal["status"] == "proposed", proposal
+    whys = {e["kind"]: e["why"] for e in proposal["renamed_copper_not_shown_linked"]}
+    assert set(whys) == {"segment", "zone"}, proposal
+    assert all(w.startswith("not judged") and f"zone {_uid(8)}: it has no stored fill" in w for w in whys.values()), whys
+
+
+_ARC_PTS = "(xy -1 -1) (arc (start 1 -1) (mid %s) (end 1 1)) (xy -1 1)"
+
+
+@pytest.mark.parametrize(("flag", "outline", "why"), [
+    ("", _ARC_PTS % "2 0", "it has no (fill yes)"),
+    (" (fill yes)", "(xy -1 -1) (xy 1 1) (xy 1 -1) (xy -1 1)", "crosses or touches itself"),
+    (" (fill yes)", _ARC_PTS % "1 0", "collinear arc"),
+    (" (fill yes)", "(xy -1 -1) (xy 1 1)", "fewer than 3 points"),
+])
+def test_a_zone_that_cannot_be_read_says_why(flag: str, outline: str, why: str) -> None:
+    from kicad_tools.sexp import parse_string
+
+    zone = f'(zone (net 1) (net_name "N") (layer "F.Cu") (uuid "z"){flag} (polygon (pts {outline})) {_FULL_FILL})'
+    root = parse_string(_TREE % zone)
+    found, unread = si._unlinked(root, si._copper_items(root, {"N"}), [])
+    assert found == [0] and len(unread) == 1 and unread[0].startswith("zone z: ") and why in unread[0], unread
+
+
+def test_a_fill_is_clipped_to_the_real_arc_of_the_outline_and_of_a_hole() -> None:
+    """Outline: the half disc of radius 10 right of x=0; hole: a disc of radius 2 at (5, 0) as two arcs."""
+    outline = "(xy 0 -10) (arc (start 0 -10) (mid 10 0) (end 0 10))"
+    hole = "(arc (start 5 -2) (mid 7 0) (end 5 2)) (arc (start 5 2) (mid 3 0) (end 5 -2))"
+    zone = (f'(zone (net 1) (net_name "N") (layer "F.Cu") (uuid "z") (fill yes) (polygon (pts {outline}))'
+            f' (polygon (pts {hole})) {_FULL_FILL})')
+    at = {"in the bulge": (9.9, 0), "past the arc": (8, 8), "in the hole": (5, 1.9), "beside the hole": (5, 2.1)}
+    vias = "".join(f'(via (at {x} {y}) (size 0.3) (drill 0.1) (layers "F.Cu" "B.Cu") (net 1) (uuid "{name}"))'
+                   for name, (x, y) in at.items())
+    pad = ('(footprint "x" (layer "F.Cu") (at 2 0) (property "Reference" "P1")'
+           ' (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "N")))')
+    assert _island_texts_with(pad + zone + vias) == ["via past the arc (N)", "via in the hole (N)"]
+
+
+def _island_texts_with(body: str) -> list[str]:
+    from kicad_tools.sexp import parse_string
+
+    root = parse_string(_TREE % body)
+    pads = [p for f in raw_geometry.read_footprints(root) for p in f.pads]
+    return si._islands(root, si._copper_items(root, {"N"}), pads)
+
+
+def test_the_reported_chain_is_renamed_to_a_new_name_with_nothing_listed(rev: Path, tmp_path: Path) -> None:
+    _chain(rev, arc=True)
+    before = _but_the_net(rev)
+    _edit_sch(rev.parent, _relabel({"LED_A": "LED_NEW"}))
+    proposal = si.propose_schematic_import(rev, output_dir=tmp_path / "out2")
+    assert proposal["status"] == "proposed" and "renamed_copper_not_shown_linked" not in proposal, proposal
+    result = si.confirm_schematic_import(rev, proposal["revision_token"])
+    assert result["status"] == "imported", result
+    out = tmp_path / "out2" / rev.name
+    assert si._copper_on_nets(write_layer.load(out), {"/LED_A"}) == [] and _but_the_net(out) == before
+
+
+# --- issue 729, review round 1 ----------------------------------------------------------------------------------
+
+
+def test_an_island_is_refused_when_a_net_of_the_board_cannot_be_read(rev: Path, tmp_path: Path) -> None:
+    _island(rev)
+    zone = _zone(rev, "/LED_A", "F.Cu", _uid(9), [_node("xy", *p) for p in ((300, 300), (301, 300), (301, 301))])
+    zone.children[:] = [c for c in zone.children if c.is_atom or c.name not in ("net", "net_name")]
+    zone.append(_node("net", 9999))
+    root = write_layer.load(rev)
+    next(n for n in root.children if n.name == "footprint").append(zone)
+    write_layer.save(root, rev)
+    _edit_sch(rev.parent, _relabel({"LED_A": "LED_NEW"}))
+    assert "a (net ...) of the board cannot be read" in _refused(rev, tmp_path)
+
+
+def test_an_island_is_refused_when_a_tuning_pattern_names_the_old_net(rev: Path, tmp_path: Path) -> None:
+    """KiCad finds the net of a length-tuning pattern by its ``last_netname``, which the confirm does not rename."""
+    _island(rev)
+    root = write_layer.load(rev)
+    root.append(_node("generated", _node("uuid", _uid(7)), _node("type", write_layer.symbol("tuning_pattern")),
+                      _node("last_netname", "/LED_A")))
+    write_layer.save(root, rev)
+    _edit_sch(rev.parent, _relabel({"LED_A": "LED_NEW"}))
+    assert "/LED_A is also used by generated" in _refused(rev, tmp_path)
+
+
+def _two_tracks_from_the_led_pad(rev: Path) -> list[str]:
+    """Pad - track - track on /LED_A; the uuids, the one on the pad first."""
+    _, (x, y) = _pad_centre(rev, "/LED_A")
+    _add_segment(rev, (x, y), (x + 3, y), "/LED_A")
+    _add_segment(rev, (x + 3, y), (x + 4, y), "/LED_A")
+    return [raw_geometry.direct_uuid(n) for n, _ in si._copper_items(write_layer.load(rev), {"/LED_A"})]
+
+
+def test_copper_that_only_removed_copper_links_is_listed(rev: Path, tmp_path: Path, monkeypatch) -> None:
+    on_pad, beyond = _two_tracks_from_the_led_pad(rev)
+    monkeypatch.setattr(si, "_conflicting_copper", lambda pcb, swaps: [{"uuid": on_pad, "net": "/LED_A"}])
+    _edit_sch(rev.parent, _relabel({"LED_A": "LED_NEW"}))
+    proposal = si.propose_schematic_import(rev, output_dir=tmp_path / "out2", replace_footprints=True,
+                                           remove_conflicting_copper=True)
+    assert proposal["status"] == "proposed", proposal
+    listed = proposal.get("renamed_copper_not_shown_linked", [])
+    assert [e["uuid"] for e in listed] == [beyond] and "removed or replaced" in listed[0]["why"], proposal
+
+
+def test_copper_that_only_a_swapped_footprints_pad_links_is_listed(rev: Path, tmp_path: Path, monkeypatch) -> None:
+    both = _two_tracks_from_the_led_pad(rev)  # they start on D2.2
+    swap = {"reference": "D2", "board": "a", "schematic": "b", "source": "c", "file_sha256": "d"}
+    monkeypatch.setattr(si, "_swap_plan", lambda *a: [swap])
+    monkeypatch.setattr(si, "_copper_under_new_pads", lambda *a: [])  # the fake swap has no library footprint
+    _edit_sch(rev.parent, _relabel({"LED_A": "LED_NEW"}))
+    proposal = si.propose_schematic_import(rev, output_dir=tmp_path / "out2", replace_footprints=True)
+    assert proposal["status"] == "proposed", proposal
+    listed = proposal.get("renamed_copper_not_shown_linked", [])
+    assert sorted(e["uuid"] for e in listed) == sorted(both), proposal
+    assert all("removed or replaced" in e["why"] for e in listed), listed
