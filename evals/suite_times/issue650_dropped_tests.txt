@@ -1,5 +1,5 @@
-# Issue 650: the test functions of main (60efee4e) that the cut leaves out, 3129 of 10619.
-# They can be read with: git show 60efee4e:<file>
+# Issue 650: the test functions of main (c882ad78) that the cut leaves out, 3128 of 10629.
+# They can be read with: git show c882ad78:<file>
 
 tests/test_add_dry_run.py: 11 of 23
     test_a_dry_run_on_a_sheet_whose_tree_cannot_prove_the_instance_data_is_refused
@@ -619,8 +619,6 @@ tests/test_dangling_via_move.py: 3 of 10
     test_a_locked_via_outside_the_fill_gets_a_proposal_and_is_moved_only_when_named
     test_a_via_with_no_legal_point_gets_none_with_its_reason
     test_the_proposed_point_lies_in_the_real_fill_polygon
-tests/test_datasheet.py: 1 of 8
-    test_fetch_datasheet_rejects_non_pdf_response_without_writing_garbage
 tests/test_datasheet_pin_numbering.py: 2 of 47
     test_f1_registered_tool_passes_package_and_image_dir_and_describes_the_result
     test_issue46_a_directory_named_like_the_png_counts_as_a_taken_name
