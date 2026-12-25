@@ -382,6 +382,8 @@ GERBER_FUNCTIONS = {  # the FileFunction of KiCad's Gerber job file per layer
     "B.Mask": "SolderMask,Bot",
     "F.Paste": "SolderPaste,Top",
     "B.Paste": "SolderPaste,Bot",
+    "F.Cu": "Copper,Top",  # the job file also states the number of the layer, which is left out here
+    "B.Cu": "Copper,Bot",
 }
 
 
@@ -402,7 +404,7 @@ def export_gerber_layers(pcb_path: str | Path, output_dir: str | Path, layers: t
     [job] = list(output_dir.glob("*.gbrjob")) or [None]
     try:
         entries = json.loads(job.read_text(encoding="utf-8"))["FilesAttributes"] if job else []
-        by_function = {entry["FileFunction"]: output_dir / entry["Path"] for entry in entries}
+        by_function = {re.sub(r"^Copper,L\d+,", "Copper,", entry["FileFunction"]): output_dir / entry["Path"] for entry in entries}
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise KicadCliError(f"the Gerber job file cannot be read: {type(exc).__name__}: {exc}") from exc
     files = {layer: by_function[GERBER_FUNCTIONS[layer]] for layer in layers if GERBER_FUNCTIONS[layer] in by_function}

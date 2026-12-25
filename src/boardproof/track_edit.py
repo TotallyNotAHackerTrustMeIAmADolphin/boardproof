@@ -8,8 +8,9 @@ project's hand scripts. A move changes the coordinate tokens of the existing nod
 the track stay; ripping a track up and re-laying it from rounded coordinates had created new 0.08 mm offsets.
 
 Self-check before the move into place: the written copy is parsed again and compared with the source node by
-node; exactly the planned segments are gone, exactly the planned coordinate tokens hold their targets, and every
-other node and child is unchanged; otherwise ``write_not_verified``.
+node; exactly the planned segments and vias are gone, exactly the planned coordinate tokens hold their targets, the
+planned new vias (``via_edit``, issue 639) stand at the end with exactly their tokens, and every other node and child is
+unchanged; otherwise ``write_not_verified``.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from typing import Any
 
 from boardproof import checkpoint, spec_check, write_layer
 from boardproof.placement_anchor import is_locked
-from boardproof.raw_geometry import RawGeometryError, net_name, net_table
+from boardproof.raw_geometry import RawGeometryError, board_copper_layers, net_name, net_table
 
 _clock = time.time  # replaced in tests
 _PENDING = checkpoint.Pending(clock=lambda: _clock())
@@ -221,16 +222,42 @@ def _plan_moves(root: Any, moves: list[dict]) -> dict:
 
 
 def _apply(root: Any, plan: dict) -> None:
-    """Change the parsed board as planned: remove top-level segments by uuid, set coordinate tokens in place."""
+    """Change the parsed board as planned: remove top-level segments and vias by uuid, set coordinate tokens in place, append new vias."""
     gone = set(plan["remove"])
     by_uuid = {uuid(n): n for n in root.children if not n.is_atom and n.name in ("segment", "via")}
     if not gone <= set(by_uuid) or not all(u in by_uuid for u, _, _ in plan["moves"]):
         raise checkpoint.Failed("error", "a planned segment or via is missing from the board: nothing was written")
-    root.children[:] = [c for c in root.children if c.is_atom or c.name != "segment" or uuid(c) not in gone]
+    root.children[:] = [c for c in root.children if c.is_atom or c.name not in ("segment", "via") or uuid(c) not in gone]
     for uid, tag, (x, y) in plan["moves"]:
         child = by_uuid[uid].find(tag)
         write_layer.set_number(child, 0, x)
         write_layer.set_number(child, 1, y)
+    if plan.get("add"):
+        table = net_table(root)
+        root.children.extend(_via_node(via, table) for via in plan["add"])
+
+
+def _via_node(via: dict, table: dict[int, str]) -> Any:
+    """A new via (issue 639). A board with a net table (KiCad 9 and older) names the net by its number."""
+    numbers = {name: number for number, name in table.items()}
+    if table and via["net"] not in numbers:
+        raise checkpoint.Failed("error", f"net {via['net']!r} is not in the board's net table: nothing was written")
+    num, text, node = write_layer.number, write_layer.string, write_layer.SExp.list
+    kind = [] if via["type"] == "through" else [write_layer.symbol(via["type"])]
+    return node("via", *kind, node("at", *map(num, via["at"])), node("size", num(via["size_mm"])), node("drill", num(via["drill_mm"])),
+                node("layers", *map(text, via["layers"])), node("net", num(numbers[via["net"]]) if table else text(via["net"])),
+                node("uuid", text(via["uuid"])))
+
+
+def _via_read(node: Any, table: dict[int, str]) -> dict:
+    """The raw tokens of a via in the form of a planned one, with whatever else the node holds."""
+    if node.is_atom or node.name != "via":
+        return {"node": write_layer.serialise(node, compact=True)[:80]}
+    kinds = [str(c.value) for c in node.children if c.is_atom]
+    extra = sorted(c.name for c in node.children if not c.is_atom and c.name not in ("at", "size", "drill", "layers", "net", "uuid"))
+    return {"uuid": uuid(node), "at": list(xy(node, "at")), "net": net_name(node, table), "size_mm": _r(node.find("size").values[0]),
+            "drill_mm": _r(node.find("drill").values[0]), "layers": [str(v) for v in node.find("layers").values],
+            "type": " ".join(kinds) or "through", **({"extra": extra} if extra else {})}
 
 
 def _propose(pcb_path: str | Path, output_dir: str | Path | None, specs: Any, what: str, planner: Any) -> dict:
@@ -249,7 +276,9 @@ def _propose_plan(src: Path, output_dir: str | Path | None, specs: Any, what: st
     if problem:
         return {"status": "error", "reason": problem}
     try:
-        plan = planner(write_layer.load(src), specs)
+        root = write_layer.load(src)
+        board_copper_layers(root)  # raises where a copper layer cannot be told by its name
+        plan = planner(root, specs)
     except _Refused as exc:
         return {"status": "refused", "revision_token": None, "reason": f"{exc}; nothing was written"}
     except RawGeometryError as exc:
@@ -301,13 +330,22 @@ def _verify(tmp: Path, state: dict) -> dict:
     gone = set(plan["remove"])
     targets = {(u, t): [_r(v) for v in p] for u, t, p in plan["moves"]}
     try:
-        fresh = write_layer.load(pcb).children
+        fresh_root = write_layer.load(pcb)
+        fresh = fresh_root.children
     except Exception as exc:  # noqa: BLE001
         raise checkpoint.NotVerified(f"CRITICAL: file failed to re-parse: {exc}", [checkpoint.mismatch(name, "board", "a board that parses", str(exc))]) from exc
-    kept = [s for s in state["source"] if not (s[0] == "segment" and s[1] in gone)]
+    kept = [s for s in state["source"] if not (s[0] in ("segment", "via") and s[1] in gone)]
+    added = plan.get("add", [])
     problems: list[dict] = []
-    if len(kept) != len(fresh):
-        problems.append(checkpoint.mismatch(name, "top-level nodes", len(kept), len(fresh)))
+    if len(kept) + len(added) != len(fresh):
+        problems.append(checkpoint.mismatch(name, "top-level nodes", len(kept) + len(added), len(fresh)))
+    for want_via, node in zip(added, fresh[len(kept):], strict=False):
+        try:
+            got_via = _via_read(node, net_table(fresh_root))
+        except Exception as exc:  # noqa: BLE001 - what cannot be read back is not verified
+            got_via = {"unreadable": str(exc)}
+        if got_via != want_via:
+            problems.append(checkpoint.mismatch(name, f"via {want_via['uuid']}", want_via, got_via))
     for (_, uid, old), new in zip(kept, fresh, strict=False):
         text = write_layer.serialise
         if old.is_atom or new.is_atom or len(old.children) != len(new.children):
@@ -324,11 +362,14 @@ def _verify(tmp: Path, state: dict) -> dict:
                 problems.append(checkpoint.mismatch(name, f"{uid or old.name}", text(a, compact=True)[:80], text(b, compact=True)[:80]))
     if problems:
         raise checkpoint.NotVerified("CRITICAL: the board after reload is not exactly the source with the planned edit", problems)
-    return {"segments_removed": len(gone), "ends_moved": len(targets)}
+    if "add" not in plan:
+        return {"segments_removed": len(gone), "ends_moved": len(targets)}
+    return {"segments_removed": 0, "ends_moved": 0, "vias_added": len(added), "vias_removed": len(gone), "vias_moved": len(targets),
+            "added_uuids": [v["uuid"] for v in added], "moved_uuids": sorted(u for u, _t in targets)}
 
 
 def confirm_track_edit(pcb_path: str | Path, revision_token: str) -> dict:
-    """Apply a propose_track_window_clear or propose_track_end_moves proposal onto a new revision, verified first."""
+    """Apply a proposal of propose_track_window_clear, propose_track_end_moves, propose_bundle_pitch or propose_via_edits onto a new revision, verified first."""
     return {**_confirm(Path(pcb_path), revision_token), **frame(Path(pcb_path))}
 
 

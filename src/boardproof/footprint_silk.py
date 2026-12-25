@@ -33,7 +33,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-from boardproof import silk_minimums, write_layer
+from boardproof import raw_geometry, silk_minimums, write_layer
 from boardproof.manufacturing_profiles.models import UnknownManufacturerError, UnsupportedConfigurationError
 from boardproof.manufacturing_profiles.registry import get_design_rules, list_manufacturer_ids
 from boardproof.raw_geometry import RawGeometryError, custom_pad_box, has_chamfer, npth_ring, pad_on_layer, refuse_repeats
@@ -395,6 +395,7 @@ def _footprints(path: Path) -> tuple[list[dict], list[dict]]:
         files = [path]
     if path.suffix == ".kicad_pcb":
         board = write_layer.load(path)
+        raw_geometry.board_copper_layers(board)  # raises where a copper layer cannot be told by its name
         by_name: dict[str, dict] = {}
         for fp in board.find_all("footprint"):
             name = str(fp.get_string(0) or "")

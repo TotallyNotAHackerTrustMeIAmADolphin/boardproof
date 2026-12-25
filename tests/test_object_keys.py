@@ -62,6 +62,8 @@ EXAMPLES: dict[str, list[dict[str, Any]]] = {
                                    {"pcb_path": "{zones}", "edits": [{"uuid": "{zone}", "cut_rect": RECT}]}],
     "propose_track_window_clear": [{"pcb_path": PCB, "windows": [{"net": "GND", "layer": "F.Cu", **PAGE, "expected": 1}]}],
     "propose_track_end_moves": [{"pcb_path": PCB, "moves": [{"net": "GND", "layer": "F.Cu", "from": [1, 1], "to": [2, 2], "follow": False, "expected": 1}]}],
+    "propose_via_edits": [{"pcb_path": PCB, "edits": [{"action": "add", "at": [1, 1], "net": "GND", "size_mm": 0.6, "drill_mm": 0.3, "layers": ["F.Cu", "B.Cu"]},
+                                                      {"action": "move", "uuid": "x", "to": [2, 2]}]}],
     "propose_bundle_pitch": [{"pcb_path": PCB, "bundles": [{"layer": "F.Cu", "nets": ["GND", "VCC"], "member": [[1, 1], [2, 2]], "pitch_mm": 0.5}]}],
     "propose_remove_graphic_items": [{"pcb_path": PCB, "filters": [{"layer": "Edge.Cuts", "shape": "gr_line"}]}],
     "propose_thermal_via_pads": [{"pcb_path": PCB, "pads": [{"footprint": "X", "pad": "1", "drill_mm": 0.2, "diameter_mm": 0.45, "pitch_mm": 1.0}]}],

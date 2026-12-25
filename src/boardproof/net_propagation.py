@@ -92,8 +92,8 @@ def check_written(
 ) -> dict:
     """The shared self-check for writers: one ``kicad-cli pcb drc --refill-zones --save-board``
     on a scratch copy of the project (``--save-board`` alone saves nothing), then the nets of ``ids`` compared. ``{"ok": True}`` or
-    ``{"ok": False, "reason": ..., "net_differences": [...]}``; any failure to check is
-    ``ok: False`` too, never a pass. ``save`` replaces kicad-cli (tests only)."""
+    ``{"ok": False, "reason": ..., "net_differences": [...]}`` (a via's row carries a ``cause``,
+    ``via_contact.add_causes``); any failure to check is ``ok: False`` too, never a pass. ``save`` replaces kicad-cli (tests only)."""
     from boardproof.verify_board import _graded_copy  # the gate's project copy; lazy: verify_board imports us
 
     pcb_path = Path(pcb_path)
@@ -111,6 +111,9 @@ def check_written(
                 "net_differences": []}
     if not found:
         return {"ok": True, "net_differences": []}
+    from boardproof import via_contact  # lazy: it reads the board's copper through changed_copper
+
+    via_contact.add_causes(pcb_path, found)
     names = "; ".join(f"{d['uuid']}: written {d['written_net']!r}, KiCad {d['kicad_net']!r}" for d in found)
     return {"ok": False, "reason": f"{REASON} for {len(found)} written item(s) ({names}); nothing was corrected",
             "net_differences": found}
@@ -124,7 +127,9 @@ SENTENCE = (
     "the net in the file; a difference, or a check that could not run, makes the result status incomplete "
     "with net_differences (uuid, written net, KiCad's net, and in_source: true when the source board already "
     "had that same difference, false when this write made it; when the source could not be checked, "
-    "in_source is left out and in_source_note says why) and the reason; the written board stays as "
+    "in_source is left out and in_source_note says why; for a via also cause, whose kind is "
+    "in_pour_without_own_copper (it lies in the stored fill of pour_net and touches no track, pad or via; resolved_by "
+    "says what helps), touches_other_copper (listed) or not_determined) and the reason; the written board stays as "
     "written and nothing is corrected."
 )
 

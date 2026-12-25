@@ -97,13 +97,8 @@ def _aux_origin(root: Any) -> tuple[float, float] | None:
 
 
 def _copper_layers(root: Any) -> list[str]:
-    layers = root.find("layers")
-    found = [
-        str(c.values[0]) if c.values else str(c.name)
-        for c in (layers.children if layers is not None else [])
-    ]
-    cu = [name for name in found if name.endswith(".Cu")]
-    return cu or ["F.Cu", "B.Cu"]
+    """The board's copper layers; without a table F.Cu and B.Cu, as KiCad has it. Raises where they cannot be read by name."""
+    return raw_geometry.copper_stack(root) or ["F.Cu", "B.Cu"]
 
 
 # --- footprint library --------------------------------------------------------------
@@ -716,6 +711,7 @@ def _plan(
         return None, _refused("origin must be 'page' or 'aux_axis'")
     try:
         root = input_prep._parse(pcb_path)
+        _copper_layers(root)  # the keepouts go on every one of them
     except Exception as exc:  # noqa: BLE001
         return None, {"status": "incomplete", "reason": f"failed to parse board: {exc}", "revision_token": None}
 

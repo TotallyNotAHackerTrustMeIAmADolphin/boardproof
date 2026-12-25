@@ -197,6 +197,7 @@ def placements(root: Any, schematic_dnp: set[str]) -> tuple[list[Placement], lis
     """``(placements, left_out)`` for every footprint of the parsed board ``root``; ``left_out``
     names each footprint not in the CPL and why. Raises RawGeometryError on a missing or
     malformed token and on a footprint on neither outer copper side."""
+    raw_geometry.board_copper_layers(root)  # raises where a copper layer cannot be told by its name
     aux_x, aux_y = raw_geometry.read_origins(root).aux_axis_mm
     out: list[Placement] = []
     left_out: list[dict[str, str]] = []

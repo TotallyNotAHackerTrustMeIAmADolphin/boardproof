@@ -62,6 +62,7 @@ def test_build_registers_expected_tools():
         "propose_track_window_clear",
         "propose_track_end_moves",
         "propose_bundle_pitch",
+        "propose_via_edits",
         "confirm_track_edit",
         "query_board_window",
         "propose_zone_refill",

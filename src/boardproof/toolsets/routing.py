@@ -344,7 +344,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, dangling_copper as _dangling_copper, jog_straightening as _jog_straightening, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_widening as _track_widening, via_fill_move as _via_fill_move, via_reduction as _via_reduction, write_layer, zone_outline_edit as _zone_outline_edit
+from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, dangling_copper as _dangling_copper, jog_straightening as _jog_straightening, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_reduction as _via_reduction, write_layer, zone_outline_edit as _zone_outline_edit
 from boardproof.routers import kicad_routing_tools as krt_backend
 from boardproof.toolsets import verification
 
@@ -2791,6 +2791,7 @@ def build(mcp: MCPServer) -> list[str]:
         try:
 
             board = write_layer.load_pcb(path)
+            raw_geometry.board_copper_layers(board._sexp)  # raises where a copper layer cannot be told by its name
         except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
             return _incomplete(f"could not load board: {exc}")
 
@@ -2955,6 +2956,7 @@ def build(mcp: MCPServer) -> list[str]:
         try:
 
             board = write_layer.load_pcb(path)
+            raw_geometry.board_copper_layers(board._sexp)  # raises where a copper layer cannot be told by its name
             unrouted_before = len(board.get_ratsnest())
         except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
             return _incomplete(f"could not load board: {exc}")
@@ -3479,8 +3481,12 @@ def build(mcp: MCPServer) -> list[str]:
         """Dry run: the member and joined track ends each bundle would shift onto its pitch."""
         return _bundle_pitch.propose_bundle_pitch(pcb_path, bundles, output_dir)
 
+    def propose_via_edits(pcb_path: str, edits: list[dict], output_dir: str | None = None) -> dict:
+        """Dry run: the vias the edits would add, remove and move, and what that cuts off."""
+        return _via_edit.propose_via_edits(pcb_path, edits, output_dir)
+
     def confirm_track_edit(pcb_path: str, revision_token: str) -> dict:
-        """Apply a propose_track_window_clear, propose_track_end_moves or propose_bundle_pitch proposal onto a new board revision."""
+        """Apply a propose_track_window_clear, propose_track_end_moves, propose_bundle_pitch or propose_via_edits proposal onto a new board revision."""
         result = _track_edit.confirm_track_edit(pcb_path, revision_token)
         return _revision_checked(result, pcb_path)
 
@@ -3536,11 +3542,34 @@ def build(mcp: MCPServer) -> list[str]:
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
     mcp.add_tool(
+        propose_via_edits,
+        description=(
+            "Dry run of adding, removing and moving single named vias in one call; writes nothing to the board and returns "
+            "a revision_token for confirm_track_edit. Each edit is one of {action: \"add\", at, net, size_mm, drill_mm, "
+            "layers?}, {action: \"remove\", uuid} and {action: \"move\", uuid, to}; remove and move also take at with net "
+            "(the via's exact point) instead of uuid. at and to are [x, y]. layers is [first, last] copper layer, default "
+            "a through via; a pair that ends on one outer layer makes a blind via, on none a buried one. The whole call "
+            "is refused on one bad edit: an unknown, missing or misplaced key, a net or layer the board does not have, a "
+            "drill not below the size, a coordinate, size or drill beyond 2147 mm (more than KiCad can hold), a name that fits no via or several, a via named twice, a locked via, removing a "
+            "group member, or two vias that would share a point. A move takes the via alone: propose_track_end_moves "
+            "with follow=true moves it with its tracks. added lists the new uuids; removed and moved list each via with "
+            "touches, the copper of its net on it before the edit. cut_off lists, per net, the open links that "
+            "kicad-cli DRC finds on a scratch copy with the edit and that are new or not proven old (" + _net_groups.OPENED_CLAUSE.replace("refuses", "is listed") + "); "
+            "it does not refuse, since new tracks usually follow. If that DRC cannot run the result is incomplete, without "
+            "a token. Clearances and the board's minimum via size and drill are not checked: after the confirm of an "
+            "added or moved via, give the result to check_changed_copper as confirm_result (a call that only removed vias leaves nothing to check there), "
+            "and run pcb_run_drc for the rest; only a verify_board PASS "
+            "says that a board is routed or done. "
+            + _track_edit.FRAME_SENTENCE
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    mcp.add_tool(
         confirm_track_edit,
         description=(
-            "Apply a propose_track_window_clear, propose_track_end_moves or propose_bundle_pitch proposal: writes a NEW board revision, "
-            "reloaded from disk and compared with the source (exactly the listed segments are gone, exactly the listed "
-            "coordinates hold their targets, everything else is unchanged); a mismatch returns ok false and writes "
+            "Apply a propose_track_window_clear, propose_track_end_moves, propose_bundle_pitch or propose_via_edits proposal: writes a NEW board revision, "
+            "reloaded from disk and compared with the source (exactly the listed segments and vias are gone, exactly the listed "
+            "coordinates hold their targets, the listed new vias are there, everything else is unchanged); a mismatch returns ok false and writes "
             "nothing. The revision_token is single use. This is not a routing or done claim: only a "
             "verify_board PASS on the new revision may be reported as routed or done. " + net_propagation.SENTENCE + " " + write_layer.LOCK_SENTENCE
         ),
@@ -3892,6 +3921,7 @@ def build(mcp: MCPServer) -> list[str]:
         "propose_track_window_clear",
         "propose_track_end_moves",
         "propose_bundle_pitch",
+        "propose_via_edits",
         "confirm_track_edit",
         "propose_track_end_snaps",
         "confirm_track_end_snaps",

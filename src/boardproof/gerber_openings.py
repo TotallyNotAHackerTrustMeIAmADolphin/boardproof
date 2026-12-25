@@ -239,8 +239,8 @@ def parse(text: str) -> Any:
     return mirror(area, xfact=1.0, yfact=-1.0, origin=(0, 0))
 
 
-def read_openings(pcb_path: str | Path) -> dict[str, Any]:
-    """{layer: opening area} for the four mask and paste layers of the board, plotted by kicad-cli into a temporary
+def read_openings(pcb_path: str | Path, layers: tuple[str, ...] = LAYERS) -> dict[str, Any]:
+    """{layer: dark area} for the four mask and paste layers of the board (or ``layers``; F.Cu and B.Cu: the copper), plotted by kicad-cli into a temporary
     folder. Raises ``GerberError`` or ``kicad_cli.KicadCliError``; never returns a layer it could not read. The plot runs on
     a copy of the board and its project file: kicad-cli leaves a ``.kicad_prl`` beside the board it plots."""
     source = Path(pcb_path)
@@ -250,9 +250,9 @@ def read_openings(pcb_path: str | Path) -> dict[str, Any]:
         for file in (source, source.with_suffix(".kicad_pro")):
             if file is source or file.is_file():
                 shutil.copyfile(file, board.with_suffix(file.suffix))
-        files = kicad_cli.export_gerber_layers(board, Path(scratch) / "plots", LAYERS)
+        files = kicad_cli.export_gerber_layers(board, Path(scratch) / "plots", layers)
         out = {}
-        for layer in LAYERS:
+        for layer in layers:
             try:
                 out[layer] = parse(files[layer].read_text(encoding="utf-8"))
             except (GerberError, UnicodeDecodeError) as exc:

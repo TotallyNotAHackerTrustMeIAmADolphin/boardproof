@@ -68,9 +68,15 @@ def _uid(node: Any) -> str:
     return raw_geometry.direct_uuid(node) or "no uuid"
 
 
-def _is_test_point(fp: Any) -> bool:
+def basis_as_test_point(fp: Any) -> list[str]:
+    """By what a footprint counts as a test point: ``reference``, ``library_id``, both, or nothing (it is none)."""
     lib_id = str(fp.children[0].value) if fp.children and fp.children[0].is_atom else ""
-    return bool(_TP_REF.match(raw_geometry.reference_of(fp))) or "testpoint" in lib_id.lower()
+    found = {"reference": bool(_TP_REF.match(raw_geometry.reference_of(fp))), "library_id": "testpoint" in lib_id.lower()}
+    return [name for name, hit in found.items() if hit]
+
+
+def _is_test_point(fp: Any) -> bool:
+    return bool(basis_as_test_point(fp))
 
 
 def find_alignment_offsets(
