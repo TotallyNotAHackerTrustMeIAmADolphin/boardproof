@@ -101,6 +101,15 @@ The 90 minutes fit n = 8, where the gate ends after 81 minutes at worst; for a s
 > if that is refused too, only the first part.
 > Never run the shard a second time, and never edit the result. After the comment you are done.
 
+**A full run that also records what each test reaches** (issue 676): step 2 has `--record` behind `--shard <k>/<n>`, and this step comes after step 3:
+
+> 4. Post what the tests reach, one comment for each file, in this order, all on issue <issue>:
+>    `sed -n 's/^shard reach: \([^ ]*\) .*/\1/p' /tmp/shard.txt | while read -r f; do python scripts/issues.py comment <issue> --body-file "$f" || break; done`
+>    If there is no such file, post the line of `/tmp/shard.txt` that begins with `what the tests reach:`.
+
+The verdict of the run does not depend on step 4. The session of the ticket that asked for the recording puts the comments together
+(`docs/TESTING.md`, "The suite shared between containers").
+
 ## Landing
 
 The ticket session lands its own ticket, and only after the manager sent it `LAND`. The manager sends

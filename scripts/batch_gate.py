@@ -90,6 +90,9 @@ issue comment. ``--combine FILE...`` (``-`` is stdin) reads the texts of all sha
 the same sha, collects the suite itself and ends with ``BATCH GATE <sha7>: GREEN``, ``RED (...)`` or
 ``INCOMPLETE (...)`` (exit code 0, 1, 3): a shard or a test that is missing, double, unreadable or from
 another tree is INCOMPLETE. No line but this one is a verdict on a shared suite.
+``--record`` beside ``--shard`` (issue 676) also records what each test reaches (``tests/_reach.py``) and writes
+it as texts for issue comments (``scripts/reach_table.py``). It never changes a result or the verdict: a
+recording that fails is a line in the output.
 """
 
 from __future__ import annotations
@@ -511,6 +514,30 @@ def slowest_files(times_path: Path) -> list[str]:
             *(f"  {seconds:6.1f} s  {name}" for name, seconds in total.most_common(SLOWEST_FILES))]
 
 
+def write_reach(root: Path, log_dir: Path, run_id: str, shard: tuple[int, int], sha: str, part: list[str],
+                say: Callable[[str], None]) -> None:
+    """The texts with what the shard's tests reach (issue 676). Whatever goes wrong here is said and no more."""
+    try:
+        import reach_table
+
+        texts = [p.read_text(encoding="utf-8") for p in sorted(log_dir.glob(f"{run_id}.reach*.out"))]
+        table, problems = reach_table.read_records(texts, sha)
+        table.unsure |= reach_table.keepers(root)
+        table.tests = {t: table.tests[t] for t in part if t in table.tests}  # not the made-up tests of pytester
+        for problem in problems:  # each marks the test it hit as unknown, and that goes into the table
+            say(f"what the tests reach: error in the recording: {problem}")
+        if len(table.tests) != len(part):
+            say(f"what the tests reach: NOT RECORDED ({len(table.tests)} of {len(part)} tests)")
+            return
+        pieces = reach_table.render(reach_table.dump(table), shard, sha)
+        for n, text in enumerate(pieces, 1):
+            path = log_dir / f"{run_id}.shard-reach-{n}.out"
+            path.write_text(text, encoding="utf-8")
+            say(f"shard reach: {path} (piece {n} of {len(pieces)}, one comment each)")
+    except Exception as exc:  # never a reason for RED, never a traceback
+        say(f"what the tests reach: NOT RECORDED ({type(exc).__name__}: {exc})")
+
+
 def run_gate(
     *,
     root: Path,
@@ -530,6 +557,7 @@ def run_gate(
     publish_check: Callable[..., list[str]] | None = None,
     workers: int = 1,
     shard: tuple[int, int] | None = None,
+    record: bool = False,
 ) -> Result:
     """``run_id`` prefixes every output file in ``log_dir`` (default: the sha7). ``workers`` above 1
     runs the suite with pytest-xdist ``-n workers --dist worksteal`` and reads its output shapes."""
@@ -693,6 +721,8 @@ def run_gate(
         cmd += ["-n", str(workers), "--dist", "worksteal"]
     if part:
         cmd.append(f"@{args_path}")
+        if record:  # on the command line: without it nothing of the recording is imported
+            cmd += ["-p", "tests._reach", f"--reach-out={log_dir / f'{s7}.reach.out'}"]
     out_path = log_dir / f"{s7}.pytest.out"
     say(f"pytest: {' '.join(cmd)} (timeout {int(suite_timeout)} s), output {out_path}")
     times_path = log_dir / f"{s7}.times.out"  # START/END line per test (issue 65); never a RED reason
@@ -787,6 +817,8 @@ def run_gate(
                                f" and {len(set(ran) - set(part))} others of the suite")
         res.shard = {"ids": suite_ids, "ran": ran, "failed": sorted(set(failure_ids(out))), "skips": skipped,
                      "summary": summary or "no summary line", "seconds": took}
+        if record:
+            write_reach(root, log_dir, s7, shard, sha, part, say)
 
     ids = failure_ids(out)
     if rc is None:
@@ -1175,7 +1207,7 @@ LOG_KEEP_RUNS = 100  # beyond the newest 100 runs, a run is removed once it is o
 LOG_MIN_AGE_S = 24 * 3600
 _LOG_FILE = re.compile(  # only files the gate names (fullmatch); anything else is never touched
     r"(?P<run>[0-9a-f]{7}(?:-dirty)?(?:-\d{8}-\d{6}-\d+(?:-\d+)?)?)"
-    r"\.(?:log|(?:import|network|collect|pytest|times|lint|shard-args|shard-result|rerun-\d+)\.out|times-gw\d+\.out)")
+    r"\.(?:log|(?:import|network|collect|pytest|times|lint|reach|shard-args|shard-result|shard-reach-\d+|rerun-\d+)\.out|(?:times|reach)-gw\d+\.out)")
 
 
 @dataclass
@@ -1377,6 +1409,9 @@ def main(argv: list[str] | None = None, *, root: Path = ROOT, runner: Runner = d
                          f" {MAX_WORKERS}; 1 is the serial gate, which no longer fits the full suite, issue 159); about 4-7 GB of RAM at 4, so no other 4-worker run at the same time")
     ap.add_argument("--shard", type=_shard, metavar="K/N",
                     help="run only part K of N of the suite and write its result for --combine (issue 674)")
+    ap.add_argument("--record", action="store_true",
+                    help="with --shard: also record what each test reaches, for scripts/reach_table.py (issue 676;"
+                         " needs Python 3.12); the verdict stays the same")
     ap.add_argument("--combine", nargs="+", metavar="FILE",
                     help="put the results of all shards together (texts with the shards' comments, - for stdin):"
                          " GREEN, RED or INCOMPLETE, exit code 0, 1 or 3; runs no test")
@@ -1391,6 +1426,8 @@ def main(argv: list[str] | None = None, *, root: Path = ROOT, runner: Runner = d
             args.timeout = max(SHARD_TIMEOUT_MIN_S, args.timeout / args.shard[1])
     if args.combine and (args.shard or args.publishable_only):
         ap.error("--combine goes with no other mode")
+    if args.record and not args.shard:
+        ap.error("--record goes with --shard only")
 
     if args.publishable_only:
         reasons = check_publishable_tracked(root, args.python or sys.executable, print)
@@ -1495,7 +1532,7 @@ def _main_locked(args: argparse.Namespace, root: Path, runner: Runner, sha: str,
                    known_skips_text=skips_text, tracked_tests=tracked,
                    pyproject_text=pyproject_text,
                    runner=runner, log_dir=args.log_dir, say=say, suite_timeout=args.timeout, run_id=run_id,
-                   workers=args.workers, shard=args.shard)
+                   workers=args.workers, shard=args.shard, record=args.record)
     # The tree is read again last: an edit, commit or checkout during the run makes it void (ticket 70).
     res.reasons += recheck_tree(root, sha, dirty, say)
     verdict = "GREEN" if res.green else f"RED ({'; '.join(res.reasons)})"
