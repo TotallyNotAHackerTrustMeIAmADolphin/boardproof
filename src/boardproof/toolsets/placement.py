@@ -85,19 +85,24 @@ def _moved_lists(moved: list[dict], detail: bool) -> dict:
 
 
 def _raw_or_none(path: Path) -> Any:
-    """The board's raw tokens as they are now (the state before a move), or None when they cannot be read."""
+    """The board's raw tokens as they are now (read after a write), or None when they cannot be read."""
     try:
         return write_layer.load_file(path)
     except Exception:  # noqa: BLE001 - the collision report then says not_measured
         return None
 
 
-def _collision_fields(before_root: Any, path: Path, moved: set[str], detail: bool) -> dict:
-    """The collisions in which a footprint of ``moved`` takes part on the board now at ``path`` (issue 264)."""
-    if before_root is None:
-        report = {"collision_check": "not_measured", "collision_reason": "the board before the move could not be read"}
-    else:
-        report = placement_anchor.collision_report(before_root, _raw_or_none(path), moved, path)
+def _tree(board: Any) -> Any:
+    """The raw tokens of ``board``: a path is read from the disk now, a tree already read is taken as it is. A tool
+    hands its checks the one tree it read of the file it has not written yet (issue 680): they only read it. After a
+    write that tree is stale: then give the path, or a tree read after the write."""
+    return board if isinstance(board, write_layer.SExp) else write_layer.load_file(Path(board))
+
+
+def _collision_fields(before_root: Any, after_root: Any, path: Path, moved: set[str], detail: bool) -> dict:
+    """The collisions in which a footprint of ``moved`` takes part on the written board (issue 264): ``after_root`` is
+    ``_raw_or_none(path)`` read after the write, never the tree from before it."""
+    report = placement_anchor.collision_report(before_root, after_root, moved, path)
     return placement_anchor.collision_fields(report, detail)
 
 
@@ -169,12 +174,12 @@ def _pack_pairs(path: Path, board: Any, ordered: list[str], floor: float, acknow
     return pairs
 
 
-def _hull_boxes(path: Path, refs: list[str]) -> tuple[dict[str, tuple[tuple[float, float, float, float], bool]], dict | None]:
+def _hull_boxes(board: Any, refs: list[str]) -> tuple[dict[str, tuple[tuple[float, float, float, float], bool]], dict | None]:
     """({reference: (box, has_courtyard)}, refusal): the hull of each footprint's courtyard and
     pads, read from the raw tokens (issue 228: pads can reach outside the courtyard of an adopted
-    footprint). A refusal dict when a reference is unknown or shared, or a footprint cannot be measured."""
+    footprint). ``board`` as in ``_tree``. A refusal dict when a reference is unknown or shared, or a footprint cannot be measured."""
     try:
-        found = placement_anchor.read_parts(write_layer.load_file(path), set(refs))
+        found = placement_anchor.read_parts(_tree(board), set(refs))
     except placement_anchor.RawGeometryError as exc:
         return {}, {"status": "error", "code": "footprint_unmeasurable", "reason": f"{exc}: nothing was moved"}
     except Exception as exc:  # noqa: BLE001 - an unreadable board measures nothing
@@ -532,18 +537,18 @@ def _footprint_reference(footprint: Any) -> str:
     return f"(no reference, {lib_id})"
 
 
-def _outline_frame(pcb_path: str | Path) -> tuple[dict, str | None]:
+def _outline_frame(board: Any) -> tuple[dict, str | None]:
     """``(fields, problem)`` of ``_read_outline``."""
-    fields, problem, _outline, _footprints = _read_outline(pcb_path)
+    fields, problem, _outline, _footprints = _read_outline(board)
     return fields, problem
 
 
-def _read_outline(pcb_path: str | Path) -> tuple[dict, str | None, str | None, list[str]]:
+def _read_outline(board: Any) -> tuple[dict, str | None, str | None, list[str]]:
     """The origin the library applies (kicad_tools 0.23.0: the min corner of the bounding box
     of every top-level Edge.Cuts ``gr_*`` item, arc bulges and circles included; (0, 0) when
     there is none or one it cannot read), computed independently from the RAW nodes.
     Returns ``({origin_mm, origin_rule, frame}, problem)``; ``problem`` is None only when the
-    outline was read exactly (or there is no outline at all).
+    outline was read exactly (or there is no outline at all). ``board`` as in ``_tree``.
 
     Read exactly means this reader's box is KiCad's own Edge.Cuts box. It is not, and
     ``problem`` names the item, for: a ``gr_curve`` (the library samples it); a ``gr_poly``
@@ -557,7 +562,7 @@ def _read_outline(pcb_path: str | Path) -> tuple[dict, str | None, str | None, l
     Also returns, for the refusal's hint, the problem without the footprint entries (None
     if there is none) and one ``"<reference> (<tags>)"`` per footprint carrying Edge.Cuts."""
 
-    root = write_layer.load_file(Path(pcb_path))
+    root = _tree(board)
     points: list[tuple[float, float]] = []
     unreadable: list[str] = []  # the library falls back to the page origin
     inexact: list[str] = []  # read, but the box here is not KiCad's exact one
@@ -658,14 +663,13 @@ def _read_outline(pcb_path: str | Path) -> tuple[dict, str | None, str | None, l
 _SNAP_ANCHORS = ("outline", "absolute")
 
 
-def _read_grid_origin(pcb_path: str | Path) -> tuple[float, float]:
+def _read_grid_origin(board: Any) -> tuple[float, float]:
     """The board's user grid origin, page millimetres, from the RAW ``(setup (grid_origin x y))``
     token; (0, 0) when the token is absent. A token that is not exactly two finite numbers
-    raises ValueError (the caller refuses; nothing is guessed)."""
+    raises ValueError (the caller refuses; nothing is guessed). ``board`` as in ``_tree``."""
     import math
 
-
-    setup = write_layer.load_file(Path(pcb_path)).find("setup")
+    setup = _tree(board).find("setup")
     node = setup.find("grid_origin") if setup is not None else None
     if node is None:
         return (0.0, 0.0)
@@ -687,8 +691,17 @@ def _frame_fields(pcb_path: Any) -> dict:
     return {}
 
 
-def _frame_gate(pcb_path: str | Path, board: Any, *, strict: bool) -> dict | None:
-    """Cross-check the raw origin against the one the loaded library applies (any
+def _written_frame(after_root: Any) -> dict:
+    """The frame fields of the board read after the write; empty when they cannot be read from it (``_with_frame``
+    then reads the file itself)."""
+    try:
+        return {} if after_root is None else _outline_frame(after_root)[0]
+    except Exception:  # noqa: BLE001 - the file is written: the answer must still come
+        return {}
+
+
+def _frame_gate(raw: Any, board: Any, *, strict: bool) -> dict | None:
+    """``raw`` as in ``_tree``, ``board`` the loaded model. Cross-check the raw origin against the one the loaded library applies (any
     disagreement is an error) and, when ``strict``, refuse an outline the raw reader could not
     read exactly. A layer table that cannot be read by name is refused too (issue 663): the side of a
     footprint is read by name. Returns an error result, or None to proceed."""
@@ -696,7 +709,7 @@ def _frame_gate(pcb_path: str | Path, board: Any, *, strict: bool) -> dict | Non
         raw_geometry.board_copper_layers(board._sexp)
     except raw_geometry.RawGeometryError as exc:
         return {"status": "error", "reason": f"{exc}; nothing was moved"}
-    fields, problem, outline_problem, footprints = _read_outline(pcb_path)
+    fields, problem, outline_problem, footprints = _read_outline(raw)
     library = tuple(_mm(v) for v in getattr(board, "_board_origin", (0.0, 0.0)))
     raw = tuple(_mm(v) for v in fields["origin_mm"])
     if any(abs(a - b) > 1e-6 for a, b in zip(raw, library)):
@@ -758,11 +771,23 @@ class _LockUnreadable(Exception):
         self.code = code
 
 
-def _locked_references(path: Path) -> set[str]:
-    """References of the locked footprints (of namesakes the first), read from the RAW tokens. Fails closed: when the
-    file cannot be read the lock state is unknown and the tool refuses (``_fail_closed``)."""
+def _locked_references(path: Path, root: Any = None) -> set[str]:
+    """References of the locked footprints (of namesakes the first), read from the RAW tokens of ``root``, or of the
+    file when none is given. Fails closed: when they cannot be read the lock state is unknown and the tool refuses
+    (``_fail_closed``)."""
+    return _lock_readable(path, lambda: placement_anchor.locked_references(write_layer.load(path) if root is None else root))
+
+
+def _unchanged_tree(path: Path) -> Any:
+    """The raw tree of the file as it is before the call writes, read once for all checks of the call (issue 680), which
+    only read it; ``board`` (the model) is a tree of its own, because the call changes it. A file that cannot be read
+    refuses like an unreadable lock state."""
+    return _lock_readable(path, lambda: write_layer.load(path))
+
+
+def _lock_readable(path: Path, read: Any) -> Any:
     try:
-        return placement_anchor.locked_references(write_layer.load(path))
+        return read()
     except write_layer.WriteLayerError as exc:
         raise _LockUnreadable(f"the lock state of {path.name} cannot be read ({exc})", exc.code) from exc
     except Exception as exc:  # noqa: BLE001
@@ -831,31 +856,31 @@ class _SlotsUnreadable(Exception):
         self.code = code
 
 
-def _slot_conflicts(path: Path, specs: list[dict], locked: set[str], flips: dict[str, _Flip]) -> list[dict]:
+def _slot_conflicts(source: Any, name: str, specs: list[dict], locked: set[str], flips: dict[str, _Flip]) -> list[dict]:
     """One problem per spec that moves an existing, unlocked footprint so that its courtyard (its
     rotated pad boxes where it has none) overlaps a slot or a rounded corner of the outline, and
     one (``footprint_unmeasurable``) per such footprint that has neither courtyard nor pad. Only
     the footprints the specs name are measured. Read from the raw tokens; a board without
-    cut-outs is not read further. Coordinates are board-local, as in the spec. A footprint added
+    cut-outs is not read further. ``source`` is the raw tree of the board ``name`` and is only read. Coordinates are board-local, as in the spec. A footprint added
     by ``library_id`` has no box before it is added and is not checked. One of ``flips`` is measured as it
     will be, flipped."""
     try:
-        root = write_layer.load(path)
-        cutouts = placement_anchor.cutout_boxes(root)
+        cutouts = placement_anchor.cutout_boxes(source)
         if not cutouts:
             return []
-        origin = _outline_frame(path)[0]["origin_mm"]
+        origin = _outline_frame(source)[0]["origin_mm"]
         named = {s.get("reference") for s in specs if isinstance(s, dict) and isinstance(s.get("reference"), str)}
-        raw_refs = [g.reference for g in placement_anchor.raw_geometry.read_footprints(root)]
+        raw_refs = [g.reference for g in placement_anchor.raw_geometry.read_footprints(source)]
     except placement_anchor.RoundedCornerUnreadable as exc:
         raise _SlotsUnreadable("outline_arcs_unreadable", str(exc)) from exc
     except placement_anchor.OutlineNotRectangular as exc:
         raise _SlotsUnreadable("outline_not_rectangular", str(exc)) from exc
     except Exception as exc:  # noqa: BLE001
-        raise _SlotsUnreadable("slots_unreadable", f"the slots of {path.name} cannot be read ({exc})") from exc
+        raise _SlotsUnreadable("slots_unreadable", f"the slots of {name} cannot be read ({exc})") from exc
     by_ref: dict[str, list[placement_anchor.Part]] = {}
     problems = []
-    for i, node in enumerate(root.children):
+    root = write_layer.SExp(source.name, children=list(source.children))  # a root of its own: the exchange below must not reach source
+    for i, node in enumerate(source.children):
         if not node.is_atom and node.name == "footprint" and (flip := flips.get(raw_geometry.reference_of(node))) is not None:
             root.children[i] = flip.node
     for ref in sorted(named):
@@ -1127,35 +1152,35 @@ def build(mcp: MCPServer) -> list[str]:
             board = write_layer.load_pcb(path)
         except Exception as exc:  # noqa: BLE001
             return {"status": "incomplete", "reason": f"failed to load board: {exc}"}
-        refusal = _frame_gate(path, board, strict=True)
+        source = _unchanged_tree(path)
+        refusal = _frame_gate(source, board, strict=True)
         if refusal is not None:
             return refusal
+        frame = _outline_frame(source)[0]  # for the answers of a call that has written nothing
 
         placed: list[str] = []
         moved: list[str] = []
         rotation_kept: list[str] = []
         errors: list[dict] = []
-        locked = _locked_references(path)
-        before_root = _raw_or_none(path)
+        locked = _locked_references(path, source)
         flips: dict[str, _Flip] = {}
         try:
-            source = write_layer.load(path)
             refused = _place_spec_problems(specs, source)
             if not refused:
-                flips, refused = _plan_flips(specs, source, _outline_frame(path)[0]["origin_mm"], locked)
+                flips, refused = _plan_flips(specs, source, frame["origin_mm"], locked)
         except Exception as exc:  # noqa: BLE001 - specs that cannot be judged against the board are not carried out
-            return {"status": "incomplete", "reason": f"the specs cannot be checked against the board: {exc}: nothing was written"}
+            return {"status": "incomplete", "reason": f"the specs cannot be checked against the board: {exc}: nothing was written", **frame}
         if refused:
             return {"status": "error", "code": refused[0]["code"], **output_detail.listing("errors", refused, True),
-                    "reason": f"{len(refused)} problem(s), nothing was written: " + "; ".join(p["reason"] for p in refused[:5])}
+                    "reason": f"{len(refused)} problem(s), nothing was written: " + "; ".join(p["reason"] for p in refused[:5]), **frame}
         try:
-            in_slot = _slot_conflicts(path, specs, locked, flips)
+            in_slot = _slot_conflicts(source, path.name, specs, locked, flips)
         except _SlotsUnreadable as exc:
-            return {"status": "error", "code": exc.code, "reason": f"{exc}: nothing was moved"}
+            return {"status": "error", "code": exc.code, "reason": f"{exc}: nothing was moved", **frame}
         if in_slot:
             code = "in_cutout" if any(p["code"] == "in_cutout" for p in in_slot) else in_slot[0]["code"]
             return {"status": "error", "code": code, **output_detail.listing("errors", in_slot, True),  # per-item refusals decide the retry: never cut
-                    "reason": "a courtyard would overlap a slot or a rounded corner of the outline, or cannot be measured: nothing was moved"}
+                    "reason": "a courtyard would overlap a slot or a rounded corner of the outline, or cannot be measured: nothing was moved", **frame}
         for spec in specs:
             ref = spec.get("reference")
             if not ref:
@@ -1217,7 +1242,8 @@ def build(mcp: MCPServer) -> list[str]:
         # which specs succeeded and which failed decides the retry: a partial or error answer
         # lists every item; only the plain success is counted without detail
         full = detail or status != "ok"
-        collision = _collision_fields(before_root, path, {*placed, *moved}, full) if placed or moved else {}
+        after_root = _raw_or_none(path) if placed or moved else None  # the file as written, never source
+        collision = _collision_fields(source, after_root, path, {*placed, *moved}, full) if placed or moved else {}
         return {
             "status": status,
             **collision,
@@ -1229,6 +1255,7 @@ def build(mcp: MCPServer) -> list[str]:
             **output_detail.listing("errors", errors, True),
             **output_detail.counted("rotation_kept", rotation_kept, full),
             **({} if full else {"detail_note": "placed, moved and rotation_kept are counted only; " + output_detail.DETAIL_NOTE}),
+            **(_written_frame(after_root) if placed or moved else frame),
         }
 
     def move_reference_designators_to_layer(pcb_path: str, refs: list[str], layer: str) -> dict:
@@ -1298,13 +1325,15 @@ def build(mcp: MCPServer) -> list[str]:
             board = write_layer.load_pcb(path)
         except Exception as exc:  # noqa: BLE001
             return {"status": "incomplete", "reason": f"failed to load board: {exc}"}
-        refusal = _frame_gate(path, board, strict=False)
+        source = _unchanged_tree(path)
+        refusal = _frame_gate(source, board, strict=False)
         if refusal is not None:
             return refusal
+        frame = _outline_frame(source)[0]  # for the answers of a call that has written nothing
 
-        boxes, refused_boxes = _hull_boxes(path, refs)
+        boxes, refused_boxes = _hull_boxes(source, refs)
         if refused_boxes is not None:
-            return refused_boxes
+            return {**refused_boxes, **frame}
 
         axis_idx_min = 0 if axis == "x" else 1
         axis_idx_max = 2 if axis == "x" else 3
@@ -1322,10 +1351,9 @@ def build(mcp: MCPServer) -> list[str]:
         anchor_ref = refs[0]
         target = edge_value(boxes[anchor_ref][0])
 
-        locked = _locked_references(path)
+        locked = _locked_references(path, source)
         locked_skipped = [r for r in refs if r in locked]
         moved: list[dict] = []
-        before_root = _raw_or_none(path)
         for ref in refs:
             if ref in locked:
                 continue
@@ -1345,9 +1373,10 @@ def build(mcp: MCPServer) -> list[str]:
                 if (refusal := write_layer.as_lock_refusal(exc)) is not None:
                     return refusal
                 return {"status": "incomplete", "reason": f"aligned in-memory but failed to save: {exc}"}
-        collision = _collision_fields(before_root, path, {m["reference"] for m in moved}, detail) if moved else {}
+        after_root = _raw_or_none(path) if moved else None  # the file as written, never source
+        collision = _collision_fields(source, after_root, path, {m["reference"] for m in moved}, detail) if moved else {}
         return {"status": "ok", "axis": axis, "edge": edge, "anchor": anchor_ref, **_moved_lists(moved, detail),
-                "locked_skipped": locked_skipped, **collision}
+                "locked_skipped": locked_skipped, **collision, **(_written_frame(after_root) if moved else frame)}
 
     @_with_frame
     @_fail_closed
@@ -1378,19 +1407,21 @@ def build(mcp: MCPServer) -> list[str]:
             board = write_layer.load_pcb(path)
         except Exception as exc:  # noqa: BLE001
             return {"status": "incomplete", "reason": f"failed to load board: {exc}"}
-        refusal = _frame_gate(path, board, strict=False)
+        source = _unchanged_tree(path)
+        refusal = _frame_gate(source, board, strict=False)
         if refusal is not None:
             return refusal
+        frame = _outline_frame(source)[0]  # for the answers of a call that has written nothing
 
         # centres of the hull of courtyard and pads, not the footprint origins (issue 228)
-        boxes, refused_boxes = _hull_boxes(path, refs)
+        boxes, refused_boxes = _hull_boxes(source, refs)
         if refused_boxes is not None:
-            return refused_boxes
+            return {**refused_boxes, **frame}
         positions: dict[str, tuple[float, float]] = {}
         for ref in refs:
             fp = board.get_footprint(ref)
             if fp is None:
-                return {"status": "error", "reason": f"unknown references: {[ref]}"}
+                return {"status": "error", "reason": f"unknown references: {[ref]}", **frame}
             positions[ref] = fp.position
 
         idx = 0 if axis == "x" else 1
@@ -1399,10 +1430,9 @@ def build(mcp: MCPServer) -> list[str]:
         end = centre[refs[-1]]
         step = (end - start) / (len(refs) - 1)
 
-        locked = _locked_references(path)
+        locked = _locked_references(path, source)
         locked_skipped = [r for r in refs if r in locked]
         moved: list[dict] = []
-        before_root = _raw_or_none(path)
         for i, ref in enumerate(refs):
             if ref in locked:
                 continue
@@ -1420,8 +1450,9 @@ def build(mcp: MCPServer) -> list[str]:
                 if (refusal := write_layer.as_lock_refusal(exc)) is not None:
                     return refusal
                 return {"status": "incomplete", "reason": f"distributed in-memory but failed to save: {exc}"}
-        collision = _collision_fields(before_root, path, {m["reference"] for m in moved}, detail) if moved else {}
-        return {"status": "ok", "axis": axis, **_moved_lists(moved, detail), "locked_skipped": locked_skipped, **collision}
+        after_root = _raw_or_none(path) if moved else None  # the file as written, never source
+        collision = _collision_fields(source, after_root, path, {m["reference"] for m in moved}, detail) if moved else {}
+        return {"status": "ok", "axis": axis, **_moved_lists(moved, detail), "locked_skipped": locked_skipped, **collision, **(_written_frame(after_root) if moved else frame)}
 
     @_with_frame
     @_fail_closed
@@ -1463,18 +1494,20 @@ def build(mcp: MCPServer) -> list[str]:
             board = write_layer.load_pcb(path)
         except Exception as exc:  # noqa: BLE001
             return {"status": "incomplete", "reason": f"failed to load board: {exc}"}
-        refusal = _frame_gate(path, board, strict=True)
+        source = _unchanged_tree(path)
+        refusal = _frame_gate(source, board, strict=True)
         if refusal is not None:
             return refusal
 
         # page point of the grid's origin: the outline corner (local 0, 0) or the user grid origin
-        page_origin = tuple(_read_outline(path)[0]["origin_mm"])
+        frame = _outline_frame(source)[0]  # also for the answers of a call that has written nothing
+        page_origin = tuple(frame["origin_mm"])
         grid_anchor = list(page_origin)
         if anchor == "absolute":
             try:
-                grid_anchor = list(_read_grid_origin(path))
+                grid_anchor = list(_read_grid_origin(source))
             except ValueError as exc:
-                return {"status": "error", "reason": f"{exc}: nothing was moved"}
+                return {"status": "error", "reason": f"{exc}: nothing was moved", **frame}
 
         def snap(v: float) -> float:
             return round(v / grid_mm) * grid_mm
@@ -1487,8 +1520,7 @@ def build(mcp: MCPServer) -> list[str]:
 
         missing: list[str] = []
         moved: list[dict] = []
-        before_root = _raw_or_none(path)
-        locked = _locked_references(path)
+        locked = _locked_references(path, source)
         locked_skipped = [r for r in refs if r in locked]
         for ref in refs:
             fp = board.get_footprint(ref)
@@ -1505,7 +1537,7 @@ def build(mcp: MCPServer) -> list[str]:
             _move_footprint(board, ref, new_x, new_y, None)
             moved.append({"reference": ref, "x": new_x, "y": new_y})
         if missing:
-            return {"status": "error", "reason": f"unknown references: {missing}"}
+            return {"status": "error", "reason": f"unknown references: {missing}", **frame}
 
         if moved:
             try:
@@ -1514,9 +1546,10 @@ def build(mcp: MCPServer) -> list[str]:
                 if (refusal := write_layer.as_lock_refusal(exc)) is not None:
                     return refusal
                 return {"status": "incomplete", "reason": f"snapped in-memory but failed to save: {exc}"}
-        collision = _collision_fields(before_root, path, {m["reference"] for m in moved}, detail) if moved else {}
+        after_root = _raw_or_none(path) if moved else None  # the file as written, never source
+        collision = _collision_fields(source, after_root, path, {m["reference"] for m in moved}, detail) if moved else {}
         return {"status": "ok", "grid_mm": grid_mm, "anchor": anchor, "grid_anchor_mm": grid_anchor, **_moved_lists(moved, detail),
-                "locked_skipped": locked_skipped, **collision}
+                "locked_skipped": locked_skipped, **collision, **(_written_frame(after_root) if moved else frame)}
 
     @_fail_closed
     def pack_footprints_densely(pcb_path: str, refs: list[str], min_clearance_mm: float = 0.2, detail: bool = False,
@@ -1559,7 +1592,9 @@ def build(mcp: MCPServer) -> list[str]:
         except Exception as exc:  # noqa: BLE001
             return {"status": "incomplete", "reason": f"failed to load board: {exc}"}
 
-        locked = [r for r in refs if r in _locked_references(path)]
+        source = _unchanged_tree(path)
+        locked_now = _locked_references(path, source)
+        locked = [r for r in refs if r in locked_now]
         if locked:
             return {"status": "error", "code": "locked_footprint", "locked": locked,
                     "reason": f"{locked} are locked and packing moves every footprint it is given; "
@@ -1570,11 +1605,10 @@ def build(mcp: MCPServer) -> list[str]:
             return {"status": "incomplete", "code": "board_rules_unreadable",
                     "reason": f"the clearances to pack at are not known: {why}: nothing was moved"}
 
-        boxes, refused_boxes = _hull_boxes(path, refs)
+        boxes, refused_boxes = _hull_boxes(source, refs)
         if refused_boxes is not None:
             return refused_boxes
 
-        before_root = _raw_or_none(path)
         centers_x = [(boxes[r][0][0] + boxes[r][0][2]) / 2 for r in refs]
         centers_y = [(boxes[r][0][1] + boxes[r][0][3]) / 2 for r in refs]
         axis = "x" if (max(centers_x) - min(centers_x)) >= (max(centers_y) - min(centers_y)) else "y"
@@ -1614,7 +1648,8 @@ def build(mcp: MCPServer) -> list[str]:
                 return locked
             return {"status": "incomplete", "reason": f"packed in-memory but failed to save: {exc}"}
 
-        collision = _collision_fields(before_root, path, set(refs), detail)
+        after_root = _raw_or_none(path)  # the file as written, never source
+        collision = _collision_fields(source, after_root, path, set(refs), detail)
         # Verify via the existing, already-tested collision checker rather
         # than trusting our own arithmetic.
         try:
@@ -1626,7 +1661,7 @@ def build(mcp: MCPServer) -> list[str]:
                 "reason": f"packed and saved but post-pack verification failed: {exc}",
                 "axis": axis,
                 "moved": moved,
-                **_collision_fields(before_root, path, set(refs), True),
+                **_collision_fields(source, after_root, path, set(refs), True),
             }
         violation_count = getattr(collision_result, "violation_count", None)
         if violation_count is None and hasattr(collision_result, "violations"):
@@ -1642,7 +1677,7 @@ def build(mcp: MCPServer) -> list[str]:
                                         for p in pairs if p["class_pair"]},
             "not_checked_count": len(not_checked),
             "post_pack_violation_count": violation_count,
-            **(_collision_fields(before_root, path, set(refs), True) if not clean else collision),
+            **(_collision_fields(source, after_root, path, set(refs), True) if not clean else collision),
             "note": None if clean else "packed result still has DRC/placement violations at the caller floor min_clearance_mm (the post-pack check runs there; pairs use their own gaps) -- see post_pack_violation_count",
         }
 
@@ -1881,7 +1916,6 @@ def build(mcp: MCPServer) -> list[str]:
                     out.append(f"{ref} lies outside the outline")
             return out
 
-        before_root = _raw_or_none(path)
         try:
             placement_anchor.write_positions(path, new_at, extra=gaps)
         except placement_anchor.NotVerified as exc:
@@ -1891,7 +1925,8 @@ def build(mcp: MCPServer) -> list[str]:
                 return refusal
             return {"status": "incomplete", "reason": f"failed to write the positions: {exc}"}
         try:
-            reloaded = {p.reference: p for p in placement_anchor.read_parts(write_layer.load(path), unmeasured=[])}
+            after_root = write_layer.load(path)  # the file as written, never root
+            reloaded = {p.reference: p for p in placement_anchor.read_parts(after_root, unmeasured=[])}
         except Exception as exc:  # noqa: BLE001
             return {"status": "incomplete", "reason": f"written, but the file could not be read back: {exc}"}
         ox, oy = outline.origin
@@ -1907,7 +1942,7 @@ def build(mcp: MCPServer) -> list[str]:
                 "box_source": part.box_source,
             })
         return {"status": "ok", **_moved_lists(moved, detail), **({"not_measured": sorted(not_measured)} if not_measured else {}),
-                **_collision_fields(before_root, path, set(info), detail)}
+                **_collision_fields(root, after_root, path, set(info), detail), **_written_frame(after_root)}
 
     @_with_frame
     def propose_autoplacement(
@@ -1952,39 +1987,43 @@ def build(mcp: MCPServer) -> list[str]:
             board = write_layer.load_pcb(path)
         except Exception as exc:  # noqa: BLE001
             return {"status": "incomplete", "reason": f"failed to load board: {exc}"}
-        refusal = _frame_gate(path, board, strict=True)
+        try:
+            root = write_layer.load(path)  # the one raw tree of the checks, only read
+        except Exception as exc:  # noqa: BLE001
+            return {"status": "error", "code": "unreadable_geometry", "reason": f"{exc}: nothing was proposed"}
+        refusal = _frame_gate(root, board, strict=True)
         if refusal is not None:
             return refusal
+        frame = _outline_frame(root)[0]  # nothing is written here, so it holds for every answer below
         try:
-            root = write_layer.load(path)
             not_measured = []
             parts = placement_anchor.read_parts(root, unmeasured=not_measured)
             outline, problem = placement_anchor.outline_rect(root)
         except Exception as exc:  # noqa: BLE001
-            return {"status": "error", "code": "unreadable_geometry", "reason": f"{exc}: nothing was proposed"}
+            return {**frame, "status": "error", "code": "unreadable_geometry", "reason": f"{exc}: nothing was proposed"}
         if problem is not None:
-            return {"status": "error", "code": "outline_not_rectangular", "reason": f"{problem}: nothing was proposed"}
+            return {**frame, "status": "error", "code": "outline_not_rectangular", "reason": f"{problem}: nothing was proposed"}
 
         by_ref: dict[str, list[placement_anchor.Part]] = {}
         for part in parts:
             by_ref.setdefault(part.reference, []).append(part)
         target_refs = list(dict.fromkeys(refs)) if refs is not None else [p.reference for p in parts if p.reference]
         if not target_refs:
-            return {"status": "error", "reason": "no footprints to place"}
+            return {**frame, "status": "error", "reason": "no footprints to place"}
         if named := [r for r in target_refs if r in not_measured]:
-            return {"status": "error", "code": "footprint_unmeasurable", "not_measured": sorted(not_measured),
+            return {**frame, "status": "error", "code": "footprint_unmeasurable", "not_measured": sorted(not_measured),
                     "reason": f"{named} have no courtyard and no pad to measure: nothing was proposed"}
         missing = [r for r in target_refs if r not in by_ref]
         if missing:
-            return {"status": "error", "reason": f"unknown references: {missing}"}
+            return {**frame, "status": "error", "reason": f"unknown references: {missing}"}
         doubled = [r for r in target_refs if len(by_ref[r]) > 1]
         if doubled:
-            return {"status": "error", "code": "ambiguous_reference",
+            return {**frame, "status": "error", "code": "ambiguous_reference",
                     "reason": f"several footprints carry the reference(s) {doubled}: nothing was proposed"}
         locked_skipped = [r for r in target_refs if by_ref[r][0].locked]
         movable = [r for r in target_refs if not by_ref[r][0].locked]
         if not movable:
-            return {"status": "error", "code": "all_locked", "locked_skipped": locked_skipped,
+            return {**frame, "status": "error", "code": "all_locked", "locked_skipped": locked_skipped,
                     "reason": "every requested footprint is locked: nothing to place"}
 
         origin = outline.origin if outline is not None else (0.0, 0.0)
@@ -1997,7 +2036,7 @@ def build(mcp: MCPServer) -> list[str]:
             x0, y0, x1, y1 = local(outline.box)
             region = (x0 + edge_clearance_mm, y0 + edge_clearance_mm, x1 - edge_clearance_mm, y1 - edge_clearance_mm)
             if region[2] <= region[0] or region[3] <= region[1]:
-                return {"status": "error", "code": "does_not_fit", "reason": "edge_clearance_mm leaves no room inside the outline"}
+                return {**frame, "status": "error", "code": "does_not_fit", "reason": "edge_clearance_mm leaves no room inside the outline"}
         else:
             region = (0.0, 0.0, max(50.0, *(w for _, w, _ in sizes)), float("inf"))
         moving = set(movable)
@@ -2009,7 +2048,7 @@ def build(mcp: MCPServer) -> list[str]:
         )
         if unplaced:
             return {
-                "status": "error", "code": "does_not_fit", "unplaced": unplaced, "locked_skipped": locked_skipped,
+                **frame, "status": "error", "code": "does_not_fit", "unplaced": unplaced, "locked_skipped": locked_skipped,
                 "reason": (f"{unplaced} fit nowhere inside {[round(v, 3) for v in region]} (local mm) with "
                            f"spacing_mm={spacing_mm} around the footprints that stay: nothing was proposed"),
             }
@@ -2025,9 +2064,9 @@ def build(mcp: MCPServer) -> list[str]:
             new_boxes[ref] = placement_anchor.shift(part.box, round(dx, 6), round(dy, 6))
         # the proposal is measured again on its own boxes before it is offered
         if outline is not None and any(not placement_anchor.inside(local(b), region) for b in new_boxes.values()):
-            return {"status": "error", "code": "internal_check_failed", "reason": "a proposed courtyard lies outside the region: nothing was proposed"}
+            return {**frame, "status": "error", "code": "internal_check_failed", "reason": "a proposed courtyard lies outside the region: nothing was proposed"}
         if placement_anchor.collisions(new_boxes, parts, path):
-            return {"status": "error", "code": "internal_check_failed", "reason": "proposed courtyards overlap: nothing was proposed"}
+            return {**frame, "status": "error", "code": "internal_check_failed", "reason": "proposed courtyards overlap: nothing was proposed"}
 
         _evict_stale_pending_placements()
         token = uuid.uuid4().hex
@@ -2041,6 +2080,7 @@ def build(mcp: MCPServer) -> list[str]:
             "inside_outline": outline is not None,
             "region_mm": [round(v, 6) for v in region] if outline is not None else None,
             "note": "heuristic first-fit packing, not a real autoplacer -- review before confirming, per docs/ARCHITECTURE.md's human-in-the-loop policy for autoplacement output",
+            **frame,
         }
 
     def confirm_autoplacement(revision_token: str) -> dict:
@@ -2068,13 +2108,14 @@ def build(mcp: MCPServer) -> list[str]:
         pcb_path, proposed, _ = entry
 
         path = Path(pcb_path)
-        fields = _frame_fields(path)
+        fields: dict = {}
         try:
             board = write_layer.load_pcb(path)
-            refusal = _frame_gate(path, board, strict=True)
+            root = write_layer.load(path)  # the one raw tree of the checks, only read; write_positions reads its own
+            refusal = _frame_gate(root, board, strict=True)
             if refusal is not None:
                 return refusal
-            root = write_layer.load(path)
+            fields = _outline_frame(root)[0]
             not_measured = []
             parts = placement_anchor.read_parts(root, unmeasured=not_measured)
             outline, problem = placement_anchor.outline_rect(root)
@@ -2127,8 +2168,8 @@ def build(mcp: MCPServer) -> list[str]:
             if (locked := write_layer.as_lock_refusal(exc)) is not None:
                 _PENDING_PLACEMENTS[revision_token] = entry  # nothing was written: the token stays valid
                 return locked
-            return {"status": "incomplete", "reason": f"failed to apply proposal: {exc}", **fields}
-        return {"status": "confirmed", "applied": list(proposed.keys()), "not_measured": sorted(not_measured), **fields}
+            return {"status": "incomplete", "reason": f"failed to apply proposal: {exc}", **(fields or _frame_fields(path))}
+        return {"status": "confirmed", "applied": list(proposed.keys()), "not_measured": sorted(not_measured), **_frame_fields(path)}  # the file as written
 
     @_fail_closed
     @_with_frame
