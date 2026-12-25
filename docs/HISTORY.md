@@ -5,7 +5,8 @@ holds the rules; this file holds what explains them. Until 2026-11-19 the projec
 to the playbook's questions P1-P17 in a fork of the generic playbook
 (`docs/playbook/PROJECT-KICAD-MCP-PLAYBOOK.md`, 467 lines, with a copy of the generic file beside
 it). Issue 155 moved the generic file to the `docs/playbook` submodule, the answers into CLAUDE.md,
-the long reasons and figures here, and the agent rules into `docs/dispatch/`.
+the long reasons and figures here, and the agent rules into `docs/dispatch/`. Issue 698 cut CLAUDE.md to one
+line per answer; "CLAUDE.md P<n>" below means that line and the file it names.
 Two decisions of the old text changed with it: worktrees were made by hand from local `main` and
 `isolation: "worktree"` was banned because it bases on `origin/main` (checked 2026-10-19); now the
 plugin's builder makes its worktree from a fresh `origin/main` and a builder pushes its own ticket branch because the plugin's hand-back gate demands an
@@ -13,7 +14,7 @@ upstream (CLAUDE.md P5, P12). Where a test pins
 the wording of a figure, the text below is the pinned copy: the gate's printed line still says
 "fork playbook P11", and that means the P11 section of this file.
 
-## Precedence of the fork's header (superseded, now in CLAUDE.md, "Overrides of the playbook")
+## Precedence of the fork's header (superseded, now in `docs/dispatch/dispatching.md`, "Overrides of the playbook")
 
 The old fork header said: P6 and P11 override A1, the resources table's background-jobs row and the
 sub-agent template for the batch gate, which runs in the background (build ticket 66), and for

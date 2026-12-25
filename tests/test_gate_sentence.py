@@ -1,4 +1,4 @@
-"""Decision ticket 8: the status sentence in CLAUDE.md after the necked passes, and the docs that repeat it."""
+"""Decision ticket 8: the status of rung 1 after the necked passes, in CLAUDE.md and the docs that repeat it."""
 
 from __future__ import annotations
 
@@ -6,12 +6,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OLD = "has not yet produced a board that passes the acceptance gate"
-# issue 459: follows CLAUDE.md's current sentence (protocol 10 batch results); CLAUDE.md is the owner's text
-NEW = (
-    "**The official rung-1 batches under the current protocol 10 scored KRT 3 of 5 `PASS (necked)` (a PASS with "
-    "forced necks, counted and labelled, never a plain PASS; each pass has one forced neck at U1 pin 4, and the two "
-    "failed attempts left +3V3 open at U1 pad 4) and Freerouting 0 of 5. No rung has been passed with a plain PASS. "
-    "Earlier: protocol 6 Freerouting 5 of 5 `PASS (necked)`, protocol 8 0 of 5 for both (docs/TESTING.md).**"
+# Issue 698: the figures left CLAUDE.md, which keeps the claim. docs/TESTING.md, which already had them, is the one place.
+CLAIM = "No rung has been passed with a plain PASS; `PASS (necked)` is weaker and always labelled (`docs/TESTING.md`, \"Acceptance ladder\")."
+FIGURES = (
+    "protocol 6 KRT 0 of 5, Freerouting 5 of 5 `PASS (necked)`; protocol 8 KRT 0 of 5, Freerouting 0 of 5;",
+    "protocol 10 (current, issue 459: KRT's run via is the largest class via) KRT 3 of 5, every pass `PASS (necked)`, Freerouting 0 of 5. "
+    "No rung is claimed from a necked pass.",
+    "each pass `PASS (necked)` (attempts 0, 2, 3: one forced neck on `+3V3` at U1 pad 4,",
+    "so no plain PASS; attempts 1 and 4 left `+3V3` unconnected at U1 pad 4.",
+    "a weaker statement than a plain PASS, always labelled",
 )
 
 
@@ -21,8 +24,11 @@ def _text(rel: str) -> str:
 
 def test_claude_md_has_the_new_sentence_and_not_the_old():
     text = _text("CLAUDE.md")
-    assert NEW in text
+    assert CLAIM in text
     assert OLD not in text
+    ladder = _text("docs/TESTING.md").split("## Acceptance ladder", 1)[1].split("\n## ", 1)[0]
+    for figure in FIGURES:
+        assert figure in ladder, figure
     assert "One earlier run on a large board claimed \"routed\" and was wrong." in text
     assert "Autonomous tier** is earned one board class at a time" in text
     assert "The **Copilot tier** is the default" in text

@@ -60,4 +60,4 @@ Sign every commit with `git commit -s`. The sign-off line, `Signed-off-by: Your 
 
 ## Rules for AI agents
 
-[CLAUDE.md](CLAUDE.md) holds the rules that AI coding agents follow in this repository, including the working convention (tickets, parallel branches and worktrees, review loop). A human contributor does not need to follow its process in full, but the four rules above are the same.
+[CLAUDE.md](CLAUDE.md) holds the rules that AI coding agents follow in this repository, and names the files with the working convention (tickets, parallel branches and worktrees, review loop). A human contributor does not need to follow its process in full, but the three rules above are the same.

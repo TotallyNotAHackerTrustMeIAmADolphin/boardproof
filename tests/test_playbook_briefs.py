@@ -43,7 +43,7 @@ CHECKLIST = [
     "A second fail-open of the same family means refuse everything not proven.",
 ]
 
-# How every agent runs tests (owner, 2026-12-22; issue 542): it stands in CLAUDE.md P6 only, the rule files and
+# How every agent runs tests (owner, 2026-12-22; issue 542): it stands in docs/TESTING.md, "How agents run tests", only (CLAUDE.md P6 names it), the rule files and
 # templates point there (issue 646; test_agent_definitions.py checks both).
 RUNS = "Run tests in the foreground as small separate runs with `-n 4`, each aimed at under 4 minutes (under 5 with the wait for the lock: a reviewer's prompt cache lasts 5 minutes) and ending with its own summary line; one test run at a time per machine or container, a running batch gate included: `python scripts/run_tests.py <paths>` takes the lock (exit 75: busy, do other work and try again); never end a turn or idle on a background test run, except an ordered batch gate. A run killed by a timeout prints no summary line and is no result: split it."  # noqa: E501
 

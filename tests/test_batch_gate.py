@@ -956,9 +956,10 @@ def test_the_gate_stop_point_is_the_printed_worst_case_everywhere(repo, capsys):
     assert BOUNDS in p11.lower()
 
     claude = _prose(ROOT / "CLAUDE.md")
-    bullet = claude.split("**Don't over-wait.**", 1)[1].split(" - ", 1)[0]
-    assert (f"(for the batch gate, the stop point is {STOP_POINT}; its own timeouts bound every"
-            " step: docs/TESTING.md, fork playbook P11)") in bullet
+    # Issue 698: the over-wait rule is P10's, the gate's stop point stands in P11, which names docs/TESTING.md.
+    assert "A job past about 3x its expected duration is stopped and escalated." in claude
+    bullet = claude.split("- P11: ", 1)[1].split(" - P12: ", 1)[0]
+    assert f"its stop point is {STOP_POINT} (`docs/TESTING.md`, \"The batch gate\")" in bullet
 
     testing = _prose(ROOT / "docs/TESTING.md")
     assert BOUNDS in testing.lower()

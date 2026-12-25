@@ -233,7 +233,8 @@ def test_item10_the_doc_states_no_test_count(doc):
     assert count_claims((ROOT / doc).read_text(encoding="utf-8")) == []
 
 
-@pytest.mark.parametrize("doc", COUNT_DOCS)
+# Issue 698: CLAUDE.md no longer speaks of the size of the suite, so it names no command for it either.
+@pytest.mark.parametrize("doc", [doc for doc in COUNT_DOCS if doc != "CLAUDE.md"])
 def test_item10_the_doc_points_at_the_command_that_prints_the_count(doc):
     text = (ROOT / doc).read_text(encoding="utf-8")
     assert "--collect-only" in text

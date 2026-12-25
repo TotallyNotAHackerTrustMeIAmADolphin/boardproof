@@ -1,13 +1,14 @@
 """Publish-prep ticket 03a, part C: the issue workflow is written down and CLAUDE.md keeps its rules.
 
 CLAUDE.md is critical-class text. The hard-rules block is pinned by hash (taken from the text as
-merged before this ticket), so a reword of rules 1 to 3 turns this test red; every other rule bullet
-of the working convention is pinned by its opening words.
+merged before this ticket), so a reword of rules 1 to 3 turns this test red; every other rule of the
+working convention is pinned by its opening words, in the file that holds it since issue 698.
 """
 
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,23 +29,65 @@ def test_hard_rules_are_byte_identical():
     assert hashlib.sha256(block.encode()).hexdigest() == HARD_RULES_SHA256
 
 
+def test_claude_md_fits_its_limit():
+    # Issue 698 (owner, 2026-12-25): every session loads this file whole, again after each compaction. A rule that
+    # does not fit goes to the file its reader opens anyway, and one line here names that file.
+    size = len(_text("CLAUDE.md").encode("utf-8"))
+    assert size <= 8000, f"CLAUDE.md has {size} bytes"
+
+
 def test_every_other_working_rule_is_still_there():
-    text = _text("CLAUDE.md")
-    for opening in (
-        "- **Work a map's frontier in parallel.**",
-        "- **Every build ticket gets an adversarial review.**",
-        "- **Record findings immediately**",
-        "- **Commit after every closed ticket and push right away**",
-        "- **A rule that was broken once becomes a test or a hook.**",
-        "- **Batch tools, not one-item-per-call.**",
-        "- **Ask the user only when truly blocked**",
-        "- **Don't over-wait.**",
-        "- Use the `mcp-builder` skill when defining tool schemas.",
-        "Nothing is merged without CLEAN.",
-        "with no limit on the number of rounds",
-        "Never force-push, never delete `main`.",
+    # Issue 698 cut CLAUDE.md: a rule stands in the file named here, in the same meaning.
+    dispatching, workflow = "docs/dispatch/dispatching.md", "docs/WORKFLOW.md"
+    for rel, opening in (
+        (dispatching, "- Work a map's frontier in parallel: dispatch each unblocked, unclaimed ticket as its own session."),
+        ("CLAUDE.md", "- **Every build ticket gets an adversarial review**"),
+        (workflow, "- **Findings** are recorded at once: in the known facts of `docs/ARCHITECTURE.md`"),
+        ("CLAUDE.md", "Committing, pushing your own ticket or research branch, and landing with `LAND` need no question."),
+        ("CLAUDE.md", "- **A rule that was broken once becomes a test or a hook.**"),
+        ("CLAUDE.md", "- **Batch tools, not one-item-per-call.**"),
+        ("CLAUDE.md", "Ask only when truly blocked"),
+        ("CLAUDE.md", "A job past about 3x its expected duration is stopped and escalated."),
+        ("docs/dispatch/builder.md", "Use the `mcp-builder` skill for tool schemas."),
+        ("CLAUDE.md", "Nothing is merged without CLEAN."),
+        ("CLAUDE.md", "with no limit on the number of rounds"),
+        ("CLAUDE.md", "Never force-push, never delete `main`, no other force operation."),
+        ("CLAUDE.md", "`main` changes only in a landing: only the ticket session that got `LAND` from the manager"),
+        ("CLAUDE.md", "Answer the owner in English in chat (owner, 2026-12-25)"),
+        # Review 1 of issue 698, F1 and F2: the size limit invites trimming, so these lines are held too.
+        ("CLAUDE.md", "**Before changing code** read `docs/CONTEXT.md` (glossary), `docs/ARCHITECTURE.md` up to \"Known facts and gotchas\""),
+        ("CLAUDE.md", "`docs/ROADMAP.md`, and of `docs/TESTING.md` the acceptance gate section and the sections your change touches."),
+        ("CLAUDE.md", "**In a ticket session** also `docs/WORKFLOW.md`, `docs/dispatch/builder.md` and `docs/dispatch/review-rules.md`."),
+        ("CLAUDE.md", "Human-only: logins and credentials; a pull request on another project or a comment on another person's thread "
+                      "(filing an issue is allowed); spending (no paid GitHub)."),
+        ("CLAUDE.md", "Unknown, absent, unparsed or unreachable means incomplete, never pass."),
+        ("CLAUDE.md", "no re-run to improve an outcome"),
+        ("docs/TESTING.md", "never fill the slot; no re-run to improve an outcome; Freerouting is reported UNAVAILABLE rather than invented."),
+        ("docs/TESTING.md", "| Agent shells: force pushes, deleting `main`, switching the pre-push guard off | `scripts/git_guardrails.py`"),
+        (dispatching, "- **critical:** `verify_board.py`, `gate_state.py`, `kicad_cli.py`, `rung_runner.py`, `rung_backends.py`, "
+                      "`autonomy_run.py`, `autonomy_protocol.json`, `input_prep.py`, `schematic_import.py`, `board_rules.py`, "
+                      "`board_outline.py`, `silk_minimums.py`, `pour_step.py`, `routers/kicad_routing_tools.py`, the tool registrations in "
+                      "`server.py`, anything that mutates a `.kicad_*` file, and text an LLM reads at runtime"),
+        (workflow, "the test counts and the known reds that failed."),
+        ("docs/dispatch/builder.md", "in full in `docs/TESTING.md`, \"How agents run tests\""),
     ):
-        assert opening in text, opening
+        assert opening in _text(rel), (rel, opening)
+
+
+def test_claude_md_answers_every_question_of_the_playbook_and_names_real_places():
+    # Issue 698: other files cite "CLAUDE.md P<n>", so each number keeps its line, and each file and quoted
+    # section a line names exists.
+    text = _text("CLAUDE.md")
+    answered = {int(n) for line in text.splitlines() if re.match(r"- P\d", line)
+                for n in re.findall(r"P(\d+)", line.split(": ", 1)[0])}
+    assert answered == set(range(1, 18))
+    paths = set(re.findall(r"`((?:docs|scripts|src)/[\w./-]+)`", text))
+    assert len(paths) > 15 and [p for p in paths if not (ROOT / p).exists()] == []
+    sections = re.findall(r'`(docs/[\w./-]+\.md)`, "([^"]+)"', text)
+    assert len(sections) >= 8
+    for rel, title in sections:
+        headings = [line for line in _text(rel).splitlines() if re.match(r"#|\*\*", line)]
+        assert any(title in line for line in headings), (rel, title)
 
 
 def test_claude_md_points_to_the_issue_workflow_and_not_to_scratch():
@@ -83,13 +126,13 @@ def test_workflow_doc_states_the_convention():
 def test_agent_rules_and_claude_md_do_not_send_readers_to_scratch():
     # Issue 155: the agent rules moved to docs/dispatch, the project's answers into CLAUDE.md.
     rules = ("docs/dispatch/builder.md", "docs/dispatch/reviewer.md", "docs/dispatch/researcher.md",
-             "docs/dispatch/review-rules.md", "docs/dispatch/briefs/builder.md",
+             "docs/dispatch/review-rules.md", "docs/dispatch/dispatching.md", "docs/dispatch/briefs/builder.md",
              "docs/dispatch/briefs/reviewer.md")
     for rel in rules:
         assert OLD_PLANNING_DIR not in _text(rel), rel
     claude = _text("CLAUDE.md")
     assert "scripts/issues.py show <n>" in _text("docs/dispatch/builder.md")
-    assert "Planning and research tickets need no worktree" in claude
+    assert "Planning and research tickets need no worktree" in _text("docs/dispatch/dispatching.md")  # moved by issue 698
     for text in (claude, *(_text(rel) for rel in rules)):
         assert "Files, not GitHub" not in text
         assert "tickets in `.scratch/" not in text

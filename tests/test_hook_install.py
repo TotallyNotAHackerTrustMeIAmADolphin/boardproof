@@ -120,7 +120,7 @@ def test_the_reader_of_the_documents_sees_an_install_command_in_any_form():
 
 
 @pytest.mark.parametrize("path, hooks", [
-    ("CONTRIBUTING.md", HOOKS), ("CLAUDE.md", ("pre-push",)), ("docs/TESTING.md", ("commit-msg",)),
+    ("CONTRIBUTING.md", HOOKS), ("CLAUDE.md", ()), ("docs/TESTING.md", HOOKS),  # issue 698: the table moved
     ("scripts/cloud_setup.sh", HOOKS),
 ])
 def test_every_documented_install_command_is_the_one_the_guardrail_allows(path, hooks):

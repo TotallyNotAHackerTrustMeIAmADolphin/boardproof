@@ -83,7 +83,7 @@ A numbered entry in the "Decisions" section of docs/ARCHITECTURE.md, for example
 _Avoid_: ADR, RFC
 
 **Protocol N**:
-The version of the frozen plan by which a ladder rung is measured (`src/boardproof/autonomy_protocol.json`): attempts, levers, policies and what counts as official. Results are comparable only within one version. The current one is protocol 6.
+The version of the frozen plan by which a ladder rung is measured (`src/boardproof/autonomy_protocol.json`): attempts, levers, policies and what counts as official. Results are comparable only within one version. The current one is protocol 10.
 _Avoid_: test plan, benchmark
 
 **Official batch**:

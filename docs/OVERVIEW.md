@@ -41,6 +41,8 @@ The server starts with a small set of tools; the rest sit in toolsets that load 
 
 These docs state no tool counts: `list_toolsets` lists the current toolsets, and `load_toolset` returns the current tools of the one it loads.
 
+Beside it: `tests/` (the suite), `evals/` (ladder runs and records), `scripts/` (gates, hooks, helpers), `docs/dispatch/` (rules and briefs for agents), `docs/agents/` (skill setup), `docs/playbook/` (the playbook submodule), `.claude/skills/` (the project's skills) and `third_party/` (vendored libraries).
+
 ## Life of a tool call
 
 **Lazy toolsets.** At start only the `project` toolset and the always-loaded tools exist. An agent calls `list_toolsets`, then `load_toolset("routing")`, and the server announces the changed tool list. This keeps the list an agent reads small.

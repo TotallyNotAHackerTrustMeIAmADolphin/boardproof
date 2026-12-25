@@ -10,7 +10,8 @@ The helper `scripts/issues.py` refuses a text that `scripts/check_publishable.py
 
 - **Map**: one issue labelled `map`. Its body states the destination (what "done" means for the
   effort), the decisions so far (one line each, newest last) and a task list of its tickets
-  (`- [ ] #12 short title`). A map is closed when its destination is reached.
+  (`- [ ] #12 short title`). A map is closed when its destination is reached. Chart one (the Wayfinder
+  skill is one way) for any effort too big for one session, and do not presuppose the answer.
 - **Ticket**: one issue. Its body holds the question or the change, the acceptance list (the
   contract of whoever works it), the files it may touch for a build ticket, and
   `Blocked by #n` lines, one per blocking issue. A ticket is ready when every issue it is blocked
@@ -24,7 +25,8 @@ The helper `scripts/issues.py` refuses a text that `scripts/check_publishable.py
   a build ticket, the branch is merged.
 - **Old ids.** Code comments and older docs cite tickets as "build ticket 112" or "research ticket
   3". An issue migrated from the old planning records starts with "formerly build ticket 112" so
-  that such a reference still resolves.
+  that such a reference still resolves. The oldest ids (P1-xx to P5-xx, M-0x) resolve through the maintainers'
+  archive only, so a public doc states the fact in words and cites the ticket as a plain reference.
 
 ## Comments are the record
 
@@ -39,6 +41,8 @@ The helper `scripts/issues.py` refuses a text that `scripts/check_publishable.py
   of the delta round. The manager checks that comment before it sends `LAND`, and only
   the sha named in a CLEAN verdict is landed (one exception: the merge commit of a small conflict
   resolution, "Landing", step 1).
+- **Findings** are recorded at once: in the known facts of `docs/ARCHITECTURE.md`, in the Answer, and as one line in
+  the map's decisions so far.
 - **Follow-ups** that are pure fixes are fixed in the same ticket before the merge; a new issue is opened only for new knowledge (a bug in code the ticket did not touch, a measured fact, a design or scope question, a feature request).
 
 ## Sessions
@@ -47,7 +51,7 @@ One session manages, the cloud sessions work. The **manager** ("coordinator" in 
 what comes next, starts the cloud sessions, instructs them, answers their questions, checks their
 verdicts and gives the go for a landing. It does not write code, run tests, review, resolve
 conflicts, merge or push; whatever has to be done, a cloud session does. Issue 580 holds its job
-description and its list. Limits and models: `CLAUDE.md` P5 and P10.
+description and its list. Limits and models: `docs/dispatch/dispatching.md`.
 
 - **One ticket, one cloud session**, from the start to the landing. All instructions for the ticket
   go to that session, and an ended session never gets a new ticket. The tickets closest to the
@@ -85,7 +89,7 @@ Use an issue with no results of an earlier run on it: a second result of a shard
 What the lines mean: `docs/TESTING.md`, "The suite shared between containers".
 
 **The text for a session that only runs a shard.** The manager fills in `<sha>`, `<branch>` (that holds the sha), `<k>`, `<n>` and
-`<issue>`; the session needs to read nothing else. At most 8 such sessions run at a time, beside the ticket sessions (`CLAUDE.md` P5), so n is at most 8.
+`<issue>`; the session needs to read nothing else. At most 8 such sessions run at a time, beside the ticket sessions (`docs/dispatch/dispatching.md`), so n is at most 8.
 The 90 minutes fit n = 8, where the gate ends after 81 minutes at worst; for a smaller n take the worst case the gate prints at its start.
 
 > Run one shard of the full test suite and post its result. Change no file, commit nothing, push nothing, start no agent.
@@ -125,8 +129,8 @@ it when the newest verdict is CLEAN and names the full sha of the branch head. O
    `python scripts/run_tests.py --changed` on it and lint, in the time left (`CLAUDE.md` P6). A run that hits a time limit is no pass: split it, and
    never push on it. On a failure
    outside `scripts/known-red.txt`: do not push, post it as a comment.
-4. One commit with the ticket number and the test counts. Push `main`, never with force. Close the
-   issue with a comment: merge sha, reviewed sha, test counts and the tree each comes from. No pull request.
+4. One commit with the ticket number, the test counts and the known reds that failed. Push `main`, never with force. Close the
+   issue with a comment: merge sha, reviewed sha, test counts and the tree each comes from. Delete the branch. No pull request.
 
 ## What does not change
 
