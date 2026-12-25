@@ -2662,7 +2662,10 @@ def build(mcp: MCPServer) -> list[str]:
             "side the test point is on (it is never flipped). Give testpoints (references), or nets (every test point on them), or neither (every "
             "test point: reference TP<digit> or a library id naming TestPoint). A spot keeps the board's own clearances "
             "(net class, custom rules, board minimums, holes, board edge) from other copper and from vias and pads of its own net, stays out of rule areas and out "
-            "of other courtyards; pour of other nets does not block, the refill moves it back. Its present position does not matter. With no "
+            "of other courtyards; pour of other nets does not block, the refill moves it back. Its present position does not matter. Of the free spots those go first where nothing was seen within the "
+            "distances of check_testpoint_distances (0.5 mm to exposed copper and pads of other nets for a probe that slips, 0.2 mm of mask to same-net pads of other parts for solder), then the "
+            "one with the most room. Each move says in distances what the search saw: seen near (still placed; under_probe_mm and under_solder_mm name what is near), nothing, or not_known (see not_known). "
+            "That is judged on the stored board and is no proof that a distance is kept; the confirm measures it. With no "
             "spot on its side but fill of its net on another layer, it gets a through via beside the pad and a short track. Lists moves (from, to, "
             "via, track), already_on_net_copper (left alone), without_room with the reason, refused (locked, grouped, no net, not exactly one plain pad, own rule area, a footprint or pad uuid that another item shares, a name in testpoints that several footprints carry: ambiguous_reference) and "
             "not_measured. Where several footprints share the reference of a test point, its row says which one it is (copy in file order, uuid, at_page_mm "
@@ -2676,7 +2679,7 @@ def build(mcp: MCPServer) -> list[str]:
         name="confirm_testpoint_placement",
         description=(
             "Apply a propose_testpoint_placement proposal: writes a NEW board revision (output_pcb) with the test points moved and their vias and "
-            "tracks added; the original is untouched. " + TESTPOINT_CHECK_SENTENCE + " The answer lists placed, without_room (with those the confirm left out), the change of each zone's "
+            "tracks added; the original is untouched. " + TESTPOINT_CHECK_SENTENCE + " The answer lists placed, without_room (with those the confirm left out), distances (measured on the written board as check_testpoint_distances does: kept_count, not_kept, unknown; nothing is refused for them), the change of each zone's "
             "fill area and the unconnected items left per net. " + copper_width_compare.WIDTH_PATHS_SENTENCE + " The revision_token is single use and is refused if the board changed since the "
             "proposal. Only a verify_board PASS is a verdict on a board. " + rule_files.SENTENCE + " " + write_layer.LOCK_SENTENCE
         ),
