@@ -33,8 +33,8 @@ verdicts compare code and docstrings; no tool has been measured on the source bo
 | image | SVG of a board window, copper and net labels | `render_board_region` (PNG); whole board `render_board_diagnostic` | an image is never a correctness check |
 | summary | counts DRC findings by severity and type | `pcb_run_drc`, `compare_drc_results` | a clean DRC is not done; only a `verify_board` PASS is |
 
-The scripts' route library (rip-up, add track, guided single-net route) maps to
-`propose_track_window_clear`, `add_traces` and `check_changed_copper`; the guided route itself is
+The scripts' route library (rip-up, add track, add via, guided single-net route) maps to
+`propose_track_window_clear`, `add_traces`, `propose_via_edits` and `check_changed_copper`; the guided route itself is
 planned, issue 489, after issues 486 to 488.
 
 Never port a script as is: each saves through pcbnew over the write layer (hard rule 1), some save over

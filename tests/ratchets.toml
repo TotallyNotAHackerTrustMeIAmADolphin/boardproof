@@ -1062,8 +1062,9 @@ proof = [
     "tests/test_track_edit.py::test_self_check_fires_on_a_corrupted_write",
     "tests/test_track_edit.py::test_self_check_fires_when_a_removed_segment_survives",
     "tests/test_bundle_pitch.py::test_confirm_self_check_fires_on_a_corrupted_bundle_write",
+    "tests/test_via_edit.py::test_the_self_check_fires_on_a_corrupted_write",
 ]
-note = "Issue 298 (and issue 379: propose_bundle_pitch plans in the same shape and is applied here); reload compares the copy with the source node by node from the plan alone: exactly the planned segments are gone, exactly the planned coordinate tokens hold their targets, every other node and child is unchanged."
+note = "Issue 298 (and issues 379 and 639: propose_bundle_pitch and propose_via_edits plan in the same shape and are applied here); reload compares the copy with the source node by node from the plan alone: exactly the planned segments and vias are gone, exactly the planned coordinate tokens hold their targets, the planned new vias stand at the end with exactly their tokens, every other node and child is unchanged."
 
 [writing_tool.create_sheets]
 self_check = "reload-verify"
@@ -3240,6 +3241,21 @@ kind = "write_text"
 count = 1
 use = "fixture"
 note = "Issue 295: a test-local .kicad_dru under tmp_path (the tolerated exception of P2) with one track_width rule on the net, so the widening must leave the segment not_checked. The write layer has no .kicad_dru kind."
+
+[read_only_tool_writes.propose_via_edits]
+reason = "Issue 639: copies the project twice into a TemporaryDirectory (checkpoint.copy_project; track_edit._write writes the planned edit into the second copy through write_layer.save) to compare the open links of two kicad-cli DRC runs; net_groups.groups_of saves one more scratch copy with kicad-cli, as for propose_bundle_pitch. The directory is removed when the call ends and the board's own files are never written (tests/test_via_edit.py::test_one_call_adds_removes_and_moves_and_touches_nothing_else compares the source bytes)."
+reaches = [
+    "kicad_cli.py | refill_and_save | shutil.copyfile",
+    "kicad_cli.py | refill_and_save | --save-board",
+    "reduced_tables.py | _copy_settings | shutil.copytree",
+    "reduced_tables.py | prepare | write_bytes",
+    "checkpoint.py | copy_project | shutil.copytree",
+    "write_layer.py | _write_temp | open",
+    "write_layer.py | parse_check | shutil.copyfile",
+    "write_layer.py | _check_sub_sheets | shutil.copyfile",
+    "write_layer.py | _commit | os.replace",
+    "write_layer.py | reserve_temp | os.open",
+]
 
 [read_only_tool_writes.propose_bundle_pitch]
 reason = "Issue 379: copies the project twice into a TemporaryDirectory (checkpoint.copy_project; track_edit._write writes the planned edit into the second copy through write_layer.save) to run check_changed_copper and two kicad-cli DRC runs there; the directory is removed when the call ends and the board's own files are never written (tests/test_bundle_pitch.py::test_a_pitch_below_clearance_is_refused_and_nothing_is_written compares the source bytes). Issue 610: net_groups.groups_of refills and saves one more scratch copy with kicad-cli where the DRC refilled the zones in memory, to read the fill it judged; that copy is thrown away. Issue 651: kicad-cli's DRC there runs with a copy of the user's KiCad configuration folder and reduced library tables in a temporary directory, and refill_and_save keeps and puts back its scratch copy."
