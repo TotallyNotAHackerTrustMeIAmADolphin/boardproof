@@ -445,30 +445,29 @@ def _set_dnp_on_unit(sheet: Path, ref: str, unit: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "demo,board,sheet,ref,unit,netlist_dnp",
+    "sheet,ref,unit,netlist_dnp",
     [
-        ("vme-wren", "vme-wren.kicad_pcb", "fpga-hd-banks.kicad_sch", "IC14", "1", False),
-        ("vme-wren", "vme-wren.kicad_pcb", "fpga-hp-banks.kicad_sch", "IC14", "7", True),
-        ("jetson-agx-thor-baseboard", "jetson-agx-thor-baseboard.kicad_pcb", "usb_dp.kicad_sch", "U30", "3", True),
+        ("amp_a.kicad_sch", "U1", "1", False),
+        ("amp_a.kicad_sch", "U1", "2", True),
+        ("amp_a.kicad_sch", "U2", "3", True),
     ],
 )
 def test_a_multi_unit_part_spread_over_sheets_with_one_dnp_unit_still_passes(
-    kicad_demo, demo: str, board: str, sheet: str, ref: str, unit: str, netlist_dnp: bool
+    tmp_path: Path, sheet: str, ref: str, unit: str, netlist_dnp: bool
 ) -> None:
-    """Delta review 2. With a part's units on several sheets, KiCad 10.0.7's netlist takes
-    neither the lowest unit's DNP flag nor any fixed one (measured: IC14 DNP on unit 1 only is
-    not DNP, on unit 7 only it is; U30 DNP on unit 3 only is DNP). The guard does not model
-    the pick: it accepts either state, still checks the part is listed, and notes the
-    disagreement."""
-    project = kicad_demo(demo)
+    """Delta review 2. With a part's units on several sheets, KiCad's netlist takes neither the lowest unit's DNP
+    flag nor any fixed one (kicad-cli 10.0.9 on this board: U1 DNP on unit 1 only is not DNP, on unit 2 only it is; U2 DNP on
+    unit 3 only is DNP; 10.0.7 on vme-wren's IC14: unit 7 yes, unit 1 no). The guard does not model the pick: it accepts either state, still
+    checks the part is listed, and notes the disagreement. The board is ``multi_sheet_unit`` (five parts) since issue 678;
+    vme-wren and jetson-agx-thor-baseboard took 269 s. vme-wren's 20-unit IC14 stays in ``test_a_healthy_demo_still_passes``."""
+    project = copy_fixture(FIXTURES / "multi_sheet_unit", tmp_path / "board")
     _set_dnp_on_unit(project / sheet, ref, unit)
-    root = project / board.replace(".kicad_pcb", ".kicad_sch")
-    listed = next(c for c in sheet_tree.netlist_components(root) if c["ref"] == ref)
+    listed = next(c for c in sheet_tree.netlist_components(project / "verify_pass_base.kicad_sch") if c["ref"] == ref)
     assert ("dnp" in listed["properties"]) is netlist_dnp
 
-    result = _clean_gate(project / board)
+    result = _clean_gate(project / "verify_pass_base.kicad_pcb")
 
-    _assert_nothing_but_lowered_checks(result, demo)
+    assert result["verdict"] == "PASS" and result["incomplete_reasons"] == [], result["incomplete_reasons"]
     assert any(
         f"units of {ref} disagree on DNP" in n and f"DNP: unit {unit};" in n for n in result["notes"]
     ), result["notes"]

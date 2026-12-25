@@ -18,6 +18,7 @@ from boardproof import schematic_import as si
 from boardproof import write_layer
 from boardproof.kicad_cli import find_kicad_cli
 from boardproof.placement_anchor import set_locked
+from tests import _kept_import
 from tests._fixture_copy import copy_fixture
 
 REPO = Path(__file__).resolve().parents[1]
@@ -62,11 +63,9 @@ def board(tmp_path: Path) -> Path:
     return make_board(tmp_path)
 
 
-def make_board(tmp_path: Path) -> Path:
-    """An imported rung-1 board with R1 -> ZZ1 (plain orphan), R2 -> ZZ2 (locked), R3 -> ZZ3 (its net gets a track)."""
-    proj = tmp_path / "proj"
+def _build_board(first: Path) -> None:
+    proj = first.parent / "proj"
     copy_fixture(RUNG1 / "project", proj)
-    first = tmp_path / "first"
     proposal = si.propose_schematic_import(proj / f"{NAME}.kicad_pcb", output_dir=first)
     assert proposal["status"] == "proposed", proposal
     assert si.confirm_schematic_import(proj / f"{NAME}.kicad_pcb", proposal["revision_token"])["status"] == "imported"
@@ -81,7 +80,17 @@ def make_board(tmp_path: Path) -> Path:
         if new == "ZZ2":
             set_locked(fp, True)
     write_layer.save(root, pcb)
-    return pcb
+
+
+def make_board(tmp_path: Path, *, kept: bool = True) -> Path:
+    """An imported rung-1 board with R1 -> ZZ1 (plain orphan), R2 -> ZZ2 (locked), R3 -> ZZ3 (its net gets a track), in
+    ``tmp_path / "first"``: built once per process, copied for each case (``kept=False``: imported here and now)."""
+    first = tmp_path / "first"
+    if kept:
+        _kept_import.copy_of("orphan footprints", first, _build_board)
+    else:
+        _build_board(first)
+    return first / f"{NAME}.kicad_pcb"
 
 
 def _propose(pcb: Path, tmp_path: Path) -> dict:

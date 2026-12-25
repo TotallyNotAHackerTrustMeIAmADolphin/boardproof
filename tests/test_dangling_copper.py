@@ -349,7 +349,7 @@ def test_a_via_in_a_pad_is_removed_or_refused_never_wrongly_removed(board: Path,
 
 
 def test_three_extra_stubs_on_one_net_are_removed_with_no_new_pair(tmp_path: Path) -> None:
-    pcb = make_board(tmp_path)
+    pcb = make_board(tmp_path, kept=False)  # import, edit, remove in one go, without the kept board (issue 678)
     _add(pcb, _seg(60, (20, 1), (21, 1)), _seg(61, (20, 3), (21, 3)), _seg(62, (20, 5), (21, 5)))
     proposal = _propose(pcb, tmp_path)
     assert {U.format(60), U.format(61), U.format(62)} <= set(_listed(proposal)), proposal

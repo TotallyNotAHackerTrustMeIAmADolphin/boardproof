@@ -18,6 +18,7 @@ from kicad_tools.sexp import SExp, parse_file
 from boardproof import checkpoint
 from boardproof import schematic_import as si
 from boardproof import write_layer
+from tests import _kept_import
 from tests import _kicad_faults as faults
 from boardproof.kicad_cli import find_kicad_cli
 from tests._fixture_copy import copy_fixture
@@ -64,12 +65,9 @@ def _table(pcb: Path) -> dict[str, int]:
     return {str(n.values[1]): int(n.values[0]) for n in parse_file(str(pcb)).children if n.name == "net" and len(n.values) > 1}
 
 
-@pytest.fixture()
-def board(tmp_path: Path) -> Path:
-    """An imported rung-1 board (every pad on its netlist net) plus three orphan net declarations."""
-    proj = tmp_path / "proj"
+def _build_board(first: Path) -> None:
+    proj = first.parent / "proj"
     copy_fixture(RUNG1 / "project", proj)
-    first = tmp_path / "first"
     proposal = si.propose_schematic_import(proj / f"{NAME}.kicad_pcb", output_dir=first)
     assert proposal["status"] == "proposed", proposal
     assert si.confirm_schematic_import(proj / f"{NAME}.kicad_pcb", proposal["revision_token"])["status"] == "imported"
@@ -79,7 +77,15 @@ def board(tmp_path: Path) -> Path:
     for i, name in enumerate(ORPHANS, start=1):
         root.append(_node("net", top + 10 * i, name))
     write_layer.save(root, pcb)
-    return pcb
+
+
+@pytest.fixture()
+def board(tmp_path: Path) -> Path:
+    """An imported rung-1 board (every pad on its netlist net) plus three orphan net declarations, in ``tmp_path / "first"``:
+    built once per process, copied for each case."""
+    first = tmp_path / "first"
+    _kept_import.copy_of("stale nets", first, _build_board)
+    return first / f"{NAME}.kicad_pcb"
 
 
 def _propose(pcb: Path, tmp_path: Path, out: str = "out") -> dict:

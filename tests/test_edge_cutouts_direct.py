@@ -115,11 +115,20 @@ def test_an_open_chain_without_a_real_gap_claims_no_gap_and_no_kicad_rule(tmp_pa
         assert "open chain" in problem
 
 
-def test_every_problem_line_of_vme_wren_makes_only_true_claims(kicad_demo):
-    pcb = next(kicad_demo("vme-wren").glob("vme-wren.kicad_pcb"))
-    problems = edge_loops.classify(write_layer.load(pcb)).problems
+@pytest.fixture(scope="module")
+def vme_wren(kicad_demos_dir) -> tuple[tuple[str, ...], list[SExp]]:
+    """The problem lines of the demo's outline and its own board-level Edge.Cuts items: 71 MB read once, the tree not kept."""
+    root = write_layer.load(kicad_demos_dir / "vme-wren" / "vme-wren.kicad_pcb")
+    problems = tuple(edge_loops.classify(root).problems)
     if not problems:
         pytest.skip("this vme-wren has a closed Edge.Cuts outline within SNAP")
+    edge = [n for n in root.children if not n.is_atom and n.name.startswith("gr_") and n.find("layer") is not None
+            and str(n.find("layer").values[0]) == "Edge.Cuts"]
+    return problems, [parse_string(n.to_string()) for n in edge]
+
+
+def test_every_problem_line_of_vme_wren_makes_only_true_claims(vme_wren):
+    problems, _ = vme_wren
     for problem in problems:
         _claims_are_true(problem)
     assert any(GAP_RE.search(p) and "0.000904 mm" in p for p in problems), problems
@@ -165,15 +174,14 @@ def test_kicad_closes_a_corner_gap_up_to_0_01_mm_and_reports_invalid_outline_abo
     assert edge_loops.classify(write_layer.load(pcb)).outer is None
 
 
-def test_the_vme_wren_gap_is_refused_with_its_size(kicad_demo, tools):
-    pcb = next(kicad_demo("vme-wren").glob("vme-wren.kicad_pcb"))
-    root = write_layer.load(pcb)
-    problems = edge_loops.classify(root).problems
-    if not problems:
-        pytest.skip("this vme-wren has a closed Edge.Cuts outline within SNAP")
-    ref = raw_geometry.read_footprints(root)[0].reference
+def test_the_vme_wren_gap_is_refused_with_its_size(vme_wren, tmp_path, tools):
+    """The demo's own Edge.Cuts items on the golden board (issue 678): place_footprints parses its board several times, which on
+    the 71 MB demo took 166 s and 8 GB."""
+    problems, edge = vme_wren
+    pcb = _board(tmp_path, "vme", edge)
+    assert tuple(edge_loops.classify(write_layer.load(pcb)).problems) == problems  # the same outline, the same findings
     before = pcb.read_bytes()
-    result = tools["place_footprints"](str(pcb), [{"reference": ref, "x": 10.0, "y": 5.0}])
+    result = tools["place_footprints"](str(pcb), [{"reference": "R1", "x": 10.0, "y": 5.0}])
     assert result["status"] == "error" and result["code"] == "slots_unreadable", result
     assert re.search(r"nearest free end is [0-9.e-]+ mm from another free end", result["reason"]), result["reason"]
     assert "KiCad reports invalid_outline" not in result["reason"]

@@ -143,11 +143,12 @@ Several thousand tests; no document states a count, because a typed figure goes 
 
 - **A new tool** costs at most about 10 s summed: one good call, one refused call, and one test per check of its self-check that shows the check fires. Tests of its pure functions do not count.
 - **Use a small board** (`tests/fixtures/verify_pass_base`, three parts: a full `verify_board` takes 2 s). A KiCad demo takes 5 to 80 s per case, so only where the demo itself is what is tested.
+- **The first import of the rung-1 project runs once per process:** `copy_of` in `tests/_kept_import.py` keeps it and copies it for each case (issue 678; `make_board` and `_first_revision` import the rung-1 project through it, about 3.5 s each time before). It is for the import only, because it guards against patched import code; a fixture project built with the tools takes `built_once` in `tests/_fixture_copy.py`. A case that patches the import gets a real build, and a case that changes the kept folder fails itself. A test of the import may start from a kept first import; the import it tests runs for real.
 - **One case per way a fault can be hidden,** not one per value that takes the same path. A case is left out only when a planted fault of its own is shown to turn another test red.
 - **Many files for KiCad to load:** write them all and let `kicad-cli` load the folder once, not once per file (`_kicad_loads` in `tests/test_courtyard_pad_forms.py`).
 - **A project built with the tools is built once per process:** `built_once` in `tests/_fixture_copy.py` builds it at the first request and gives each test a copy. Each tool call of a build runs `kicad-cli` several times: the project of `test_sheet_pins` took 13 s of a case of 14 s (issue 675).
 - **An ERC or DRC in a test goes through `kicad_cli.run_erc` or `run_drc`,** unless the bare command is what is tested. A bare `kicad-cli` reads every stock library first, about 4 s more per run (issue 651).
-- **A fixture that parses a whole demo board is module-scoped,** never session-scoped: a worker keeps a session fixture to its end (one held about 2 GB). The most a worker held was 8.0 GB, in `test_the_vme_wren_gap_is_refused_with_its_size` (`test_edge_cutouts_direct`, a 71 MB demo board).
+- **A fixture that parses a whole demo board is module-scoped,** never session-scoped: a worker keeps a session fixture to its end (one held about 2 GB). The most a worker held was 8.0 GB, in `test_the_vme_wren_gap_is_refused_with_its_size` (`test_edge_cutouts_direct`) while that test ran on a 71 MB demo board (until issue 678).
 
 The gate prints the twenty test files with the most summed time.
 

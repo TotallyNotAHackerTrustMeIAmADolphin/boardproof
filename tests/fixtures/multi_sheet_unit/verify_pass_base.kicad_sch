@@ -1,0 +1,177 @@
+(kicad_sch
+	(version 20231120)
+	(generator "eeschema")
+	(generator_version "10.0")
+	(uuid "882cb0c6-759a-5e9c-b755-1b289250cf20")
+	(paper "A4")
+	(title_block
+		(title "verify_pass_base")
+		(date "2025-01")
+		(rev "A")
+		(company "")
+		(comment 1 "")
+		(comment 2 "")
+	)
+	(lib_symbols)
+	(sheet
+		(at 101.6 50.8)
+		(size 30.48 5.08)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced yes)
+		(stroke
+			(width 0.1524)
+			(type solid)
+		)
+		(fill
+			(color 0 0 0 0)
+		)
+		(uuid "90b8a475-33e7-48a9-9bd6-5334eb38bf23")
+		(property "Sheetname" "LED"
+			(at 101.6 50.0884 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Sheetfile" "led.kicad_sch"
+			(at 101.6 56.4684 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left top)
+			)
+		)
+		(pin "LED_ANODE" output
+			(at 132.08 53.34 0)
+			(uuid "3d4d1fca-2a53-4a91-92d8-165c6dd27874")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify right)
+			)
+		)
+		(instances
+			(project "verify_pass_base"
+				(path "/882cb0c6-759a-5e9c-b755-1b289250cf20"
+					(page "2")
+				)
+			)
+		)
+	)
+	(sheet
+		(at 101.6 101.6)
+		(size 30.48 5.08)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced yes)
+		(stroke
+			(width 0.1524)
+			(type solid)
+		)
+		(fill
+			(color 0 0 0 0)
+		)
+		(uuid "d11a0abd-9212-4353-b6e6-52f5e5f45628")
+		(property "Sheetname" "AMP_A"
+			(at 101.6 100.8884 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Sheetfile" "amp_a.kicad_sch"
+			(at 101.6 107.2684 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left top)
+			)
+		)
+		(pin "IN_A" input
+			(at 101.6 104.14 180)
+			(uuid "bb8f22af-70be-4476-b51e-47dd963c1b4a")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(instances
+			(project "verify_pass_base"
+				(path "/882cb0c6-759a-5e9c-b755-1b289250cf20"
+					(page "3")
+				)
+			)
+		)
+	)
+	(sheet
+		(at 101.6 142.24)
+		(size 30.48 5.08)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(fields_autoplaced yes)
+		(stroke
+			(width 0.1524)
+			(type solid)
+		)
+		(fill
+			(color 0 0 0 0)
+		)
+		(uuid "686789fb-4ad1-418f-9cf1-6270258b9ced")
+		(property "Sheetname" "AMP_B"
+			(at 101.6 141.5284 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Sheetfile" "amp_b.kicad_sch"
+			(at 101.6 147.9084 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left top)
+			)
+		)
+		(pin "IN_B" input
+			(at 101.6 144.78 180)
+			(uuid "ddeb3795-2cef-4d9f-a469-684005d99557")
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(instances
+			(project "verify_pass_base"
+				(path "/882cb0c6-759a-5e9c-b755-1b289250cf20"
+					(page "4")
+				)
+			)
+		)
+	)
+	(sheet_instances
+		(path "/"
+			(page "1")
+		)
+	)
+)

@@ -24,6 +24,7 @@ from boardproof import checkpoint
 from boardproof import schematic_import as si
 from boardproof import write_layer
 from boardproof.raw_geometry import net_name
+from tests import _kept_import
 from tests import _kicad_faults as faults
 from tests._fixture_copy import copy_fixture
 from tests._self_check_helpers import corrupt_pcb_saves, in_revision_tmp
@@ -760,13 +761,19 @@ def _rename_label(old: str, new: str):
 
 
 def _first_revision(pcb: Path, tmp_path: Path, name: str = "out") -> Path:
+    """The imported project in ``tmp_path / name``: imported once per process for the same bytes of the project, then copied."""
     out = tmp_path / name
-    assert _import(pcb, out)["status"] == "imported"
+
+    def build(folder: Path) -> None:
+        assert _import(pcb, folder)["status"] == "imported"
+
+    _kept_import.copy_of(f"first revision {pcb.name} {_kept_import.digest(pcb.parent)}", out, build)
     return out
 
 
 def test_reimport_contract_with_a_real_changed_schematic(pcb: Path, tmp_path: Path) -> None:
-    first = _first_revision(pcb, tmp_path)
+    first = tmp_path / "out"
+    assert _import(pcb, first)["status"] == "imported"  # import, edit, import again, without the kept revision (issue 678)
     rev = first / pcb.name
     before = _footprints(rev)
 

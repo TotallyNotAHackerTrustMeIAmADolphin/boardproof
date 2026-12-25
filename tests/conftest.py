@@ -37,6 +37,9 @@ from tests._cli_replay import pytest_unconfigure as pytest_unconfigure
 # Issue 451 item 3: an in-process memo of repeated netlist exports (BOARDPROOF_NO_NETLIST_MEMO=1 turns it off)
 from tests import _netlist_memo
 
+# Issue 678: the first import of the rung-1 project, run once per process and copied for each case
+from tests import _kept_import
+
 
 # Issue 45: the suite never writes the real usage log. Set at import (before any server is built) so
 # every test and every subprocess a test spawns inherits "off"; tests of the log itself point it at
@@ -157,6 +160,13 @@ def _write_layer_load_memo_is_per_test():
 
     write_layer.clear_load_check_memo()
     yield
+
+
+@pytest.fixture(autouse=True)
+def _kept_folders_stay_as_built():
+    """Issue 678: a case that changes a folder ``tests/_kept_import.py`` keeps for other cases fails itself."""
+    yield
+    _kept_import.check_handed_out()
 
 
 @pytest.fixture(autouse=True)
