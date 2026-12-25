@@ -9,8 +9,10 @@ needs a deliberate edit of this test.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
+import sys
 import textwrap
 from pathlib import Path
 
@@ -362,37 +364,51 @@ def test_p6_names_the_interpreter_of_both_systems():
 
 
 def test_p5_gives_each_build_ticket_a_session_and_names_the_models():
-    # Owner, 2026-12-23 (issues 580, 582, 646): one cloud session per ticket up to the landing, 8 at work, a manager that
-    # does no work, 4 builders per container, every worker on the newest Opus with effort medium.
+    # Owner, 2026-12-23 (issues 580, 582, 646): one cloud session per ticket up to the landing, a manager that does no
+    # work, 4 builders per container. Issue 733 (owner, 2026-12-25): 16 at work, 16 shards, every worker on Sonnet 5.6.
     p5 = _section(DISPATCHING, "## Sessions, agents and models (P5)")
     assert "`docs/dispatch/dispatching.md`" in _claude_answer("P5")
     for sentence in (
-        "Every build ticket runs in its own cloud session, from the first edit to the landing, and at most 8 cloud "
-        "sessions work at a time, while the 5-hour window is below 90% (owner, 2026-12-24); the sessions that only run one shard "
-        "of a full run, at most 8, do not count (owner, 2026-12-25).",
+        "Every build ticket runs in its own cloud session, from the first edit to the landing, and at most 16 cloud "
+        "sessions work at a time, while the 5-hour window is below 90% (owner, 2026-12-25); the sessions that only run one shard "
+        "of a full run, at most 16, do not count (owner, 2026-12-25).",
         "it writes no code, runs no tests, reviews nothing, merges nothing and pushes nothing (owner, 2026-12-22: "
         "\"You're now just the coordinator alright\";",
         "The session builds the ticket itself and starts no sub-agent except its independent reviewer (with "
         "`docs/dispatch/briefs/reviewer.md`), after the build and for each delta review.",
         "Builders that share one container: at most 4 at once, on disjoint `Files:` lists.",
-        "every worker (session, builder, reviewer, researcher) runs on the newest Opus with effort medium (owner, "
-        "2026-12-23: \"I want the newest opus on medium\"), so the reviewer is at least as strong as the builder.",
+        "every worker (session, builder, reviewer, researcher) runs on Sonnet 5.6, effort medium (owner, 2026-12-25: "
+        "\"sonnet 5.6 medium always\"), so the reviewer is at least as strong as the builder. Every dispatch names `sonnet`;",
     ):
         assert _norm(sentence) in p5, sentence
-    # Issue 594: the settings default is `opus`, so P5 no longer asks for the model in every dispatch.
-    assert "Pass `opus` in every dispatch" not in p5
-    # Issue 580: the trial ended as a narrower rule, one line of its own.
     assert '`docs/WORKFLOW.md`, "Sessions" and "Landing".' in _read(DISPATCHING)
-    rule = [line for line in DISPATCHING.read_text(encoding="utf-8").splitlines() if "sonnet" in line.lower()]
-    assert len(rule) == 1 and "neither writes a KiCad file nor makes a statement about a board" in rule[0]
-    assert "unless it is `critical`; everything else on the newest Opus. The reviewer is always the newest Opus" in rule[0]
+    # Issue 733: one model rule, no old one beside it, and the override of the plugin's and the playbook's `opus`.
+    lines = DISPATCHING.read_text(encoding="utf-8").split("## Sessions, agents and models (P5)")[1].split("\n## ")[0]
+    assert len([line for line in lines.splitlines() if re.search("opus|sonnet", line, re.I)]) == 1
+    assert "every worker runs on Sonnet 5.6 (P5)." in _section(DISPATCHING, "## Overrides of the playbook")
+    # The override is the only line of the file that names the old model.
+    assert len(re.findall("opus", _read(DISPATCHING), re.I)) == 1
     assert "dispatch each unblocked, unclaimed ticket as its own session." in p5
     assert "One build ticket, one cloud session, from the first edit to the landing; its only sub-agent is its independent reviewer." in _claude_answer("P5")
     assert _norm("you also start the reviewer, post every report as a comment on the ticket and land the ticket after `LAND`") in _read(
         AGENTS / "builder.md")
     # The default for a sub-agent started without a model is the one P5 names.
     settings = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
-    assert settings["env"]["CLAUDE_CODE_SUBAGENT_MODEL"] == "opus"
+    assert settings["env"]["CLAUDE_CODE_SUBAGENT_MODEL"] == "sonnet"
+
+
+def test_a_full_run_has_the_shard_limit_and_the_minutes_the_gate_prints():
+    # Issue 733: n is at most 16; the minutes are the gate's own worst case for a shard of 8 and of 16.
+    spec = importlib.util.spec_from_file_location("batch_gate_733", ROOT / "scripts" / "batch_gate.py")
+    gate = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = gate
+    spec.loader.exec_module(gate)
+    worst = {n: round(gate.worst_case_s(max(gate.SHARD_TIMEOUT_MIN_S, gate.SUITE_TIMEOUT_PARALLEL_S / n)) / 60)
+             for n in (8, 16)}
+    text = _norm(_read(ROOT / "docs" / "WORKFLOW.md"))
+    assert "At most 16 such sessions" in text and "so n is at most 16." in text
+    assert (f"The 90 minutes fit n of 8 or more: the gate ends after {worst[8]} minutes at worst, {worst[16]} at n = 16;"
+            in text)
 
 
 def test_the_hand_back_check_runs_exactly_the_quick_guard_checks_of_p6():
@@ -502,8 +518,12 @@ LIVE_RULES = [CLAUDE, *sorted(AGENTS.glob("**/*.md")), ROOT / "docs/TESTING.md",
         "effort low",
         "under 95%",
         "until build ticket 42 lands",
-        # Issue 646 (2026-12-24): the test budget, 8 sessions
+        # Issue 646 (2026-12-24): the test budget and the sessions
         "at most 6 cloud sessions",
+        # Issue 733
+        "at most 8 cloud sessions",
+        "n is at most 8.",
+        "every worker (session, builder, reviewer, researcher) runs on the newest Opus",
         "a landing adds two files",
         "runs the whole of the files",
         "rerun the targeted tests",
@@ -779,7 +799,7 @@ def test_every_plugin_name_in_the_dispatch_files_has_a_way_without_the_plugin():
         rules = _read(AGENTS / f"{role}.md")
         assert re.search(r"mattpocock-skills:[a-z-]+,? when the session lists it", rules), role
         assert "Without the plugins" in rules, role
-    assert "`general-purpose` with model opus and effort medium" in section
+    assert "`general-purpose` with model sonnet and effort medium" in section
     # The plugin's definitions stop an agent when PLAYBOOK_SCRATCH is unset, as it is without the plugin's set-up.
     assert "without `PLAYBOOK_SCRATCH` does not apply" in section
 

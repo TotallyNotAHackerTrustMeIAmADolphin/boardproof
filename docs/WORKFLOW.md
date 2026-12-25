@@ -89,8 +89,8 @@ Use an issue with no results of an earlier run on it: a second result of a shard
 What the lines mean: `docs/TESTING.md`, "The suite shared between containers".
 
 **The text for a session that only runs a shard.** The manager fills in `<sha>`, `<branch>` (that holds the sha), `<k>`, `<n>` and
-`<issue>`; the session needs to read nothing else. At most 8 such sessions run at a time, beside the ticket sessions (`docs/dispatch/dispatching.md`), so n is at most 8.
-The 90 minutes fit n = 8, where the gate ends after 81 minutes at worst; for a smaller n take the worst case the gate prints at its start.
+`<issue>`; the session needs to read nothing else. At most 16 such sessions run at a time, beside the ticket sessions (`docs/dispatch/dispatching.md`), so n is at most 16.
+The 90 minutes fit n of 8 or more: the gate ends after 81 minutes at worst, 71 at n = 16; for a smaller n take the worst case the gate prints at its start.
 
 > Run one shard of the full test suite and post its result. Change no file, commit nothing, push nothing, start no agent.
 >
