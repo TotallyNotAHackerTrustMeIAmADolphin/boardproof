@@ -21,7 +21,6 @@ symbol or a ``PWR_FLAG`` is not proof, and a lone hidden pin joins nothing and E
 
 from __future__ import annotations
 
-import json
 import re
 import subprocess
 from pathlib import Path
@@ -324,14 +323,12 @@ def _pins_by_uuid(sch: Path) -> tuple[dict[str, tuple[str, str]], set[str]]:
     return pins, sheet_pins
 
 
-def _erc_open(sch: Path, tmp_path: Path) -> set[tuple[str, str]]:
-    """The pins ERC flags, by item uuid: the item text is localised and differs for a hidden pin (issue 553)."""
-    out = tmp_path / "erc.json"
-    subprocess.run([str(kicad_cli.find_kicad_cli()), "sch", "erc", "--format", "json", "-o", str(out), str(sch)],
-                   check=True, capture_output=True)
+def _erc_open(sch: Path) -> set[tuple[str, str]]:
+    """The pins ERC flags, by item uuid: the item text is localised and differs for a hidden pin (issue 553).
+    ``run_erc`` and not a bare kicad-cli, which reads every stock library first (4 of the 6 s of a case, issue 675)."""
     pins, sheet_pins = _pins_by_uuid(sch)
     flagged: set[tuple[str, str]] = set()
-    for sh in json.loads(out.read_text(encoding="utf-8"))["sheets"]:
+    for sh in kicad_cli.run_erc(sch)["sheets"]:
         for violation in sh["violations"]:
             if violation["type"] == "pin_not_connected":
                 for item in violation["items"]:
@@ -370,7 +367,7 @@ def test_the_reader_agrees_with_erc(case, tools, tmp_path, _need_kicad_cli):
             assert tools["add_labels"](str(sch), [{"kind": "label", "x": 120, "y": 120, "text": "GND", "snap": False}])["status"] == "ok"
 
     sch = _build(tmp_path, tools, specs, after)
-    erc = _erc_open(sch, tmp_path)
+    erc = _erc_open(sch)
     mine = _tool_open(tools, sch, tmp_path)
     assert mine == erc, (mine, erc)
     expected = {
@@ -394,7 +391,7 @@ def test_the_members_are_counted_per_sheet_as_erc_does(tools, tmp_path, _need_ki
     assert tools["add_symbols"](str(child), [_gate(5, "U2", 60)])["status"] == "ok"
     for path in (root, child):
         _hide_power_pins(path, "74xx:74LS00")
-    erc = _erc_open(root, tmp_path)
+    erc = _erc_open(root)
     mine = _tool_open(tools, root, tmp_path)
     assert mine == erc, (mine, erc)
     # ERC counts the members of one sheet: each lone hidden pin is flagged, although the netlist
@@ -576,7 +573,7 @@ def _run_direct(tools: dict, tmp_path: Path, symbols, wires, how):
             assert tools["add_wires"](str(sch), [_wire(_pin(tools, sch, *a.split(".")), _pin(tools, sch, *b.split(".")))])["status"] == "ok"
 
     sch = _build(tmp_path, tools, [_gate(5, "U1", 60), *symbols], after)
-    return _erc_open(sch, tmp_path), _tool_open(tools, sch, tmp_path)
+    return _erc_open(sch), _tool_open(tools, sch, tmp_path)
 
 
 @pytest.mark.parametrize("case", list(_DIRECT))
@@ -632,7 +629,7 @@ def test_the_reader_agrees_with_erc_across_sheets(case, tools, tmp_path, _need_k
         assert tools["add_labels"](str(root), [_label_item(root_extra)])["status"] == "ok"
     if child_extra:
         assert tools["add_labels"](str(child), [_label_item(child_extra)])["status"] == "ok"
-    erc = _erc_open(root, tmp_path)
+    erc = _erc_open(root)
     mine = _tool_open(tools, root, tmp_path)
     if case in _ERC_VARIES:
         # ERC's verdict varies between runs (measured): for a pin whose only partner is a power symbol

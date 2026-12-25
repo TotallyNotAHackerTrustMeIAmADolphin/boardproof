@@ -18,9 +18,7 @@ shows ERC and the netlist agree with the tool's reading, so the tool is what was
 
 from __future__ import annotations
 
-import json
 import re
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -167,11 +165,7 @@ def test_kicad_cli_agrees_with_the_clean_cases(sheet, tmp_path):
     touching or labelled pins, no dangling wire at a pin, and the netlist lacks the power symbol."""
     copy = tmp_path / "p"
     copy_fixture(sheet.parent, copy)
-    out = tmp_path / "erc.json"
-    cli = kicad_cli.find_kicad_cli()
-    subprocess.run([str(cli), "sch", "erc", "--format", "json", "-o", str(out), str(copy / sheet.name)],
-                   check=True, capture_output=True)
-    report = json.loads(out.read_text(encoding="utf-8"))
+    report = kicad_cli.run_erc(copy / sheet.name)
     flagged: set[tuple[str, str]] = set()
     for sh in report["sheets"]:
         for violation in sh["violations"]:
@@ -415,12 +409,9 @@ def test_a_no_connect_marker_on_a_wired_pin_says_the_pin_is_attached():
     assert [(m["via"], m["attached"]) for m in marked] == [("no_connect_marker", False)]
 
 
-def _erc_counts(sch: Path, tmp_path: Path) -> dict[str, int]:
-    out = tmp_path / "erc.json"
-    subprocess.run([str(kicad_cli.find_kicad_cli()), "sch", "erc", "--format", "json", "-o", str(out), str(sch)],
-                   check=True, capture_output=True)
+def _erc_counts(sch: Path) -> dict[str, int]:
     counts: dict[str, int] = {}
-    for sh in json.loads(out.read_text(encoding="utf-8"))["sheets"]:
+    for sh in kicad_cli.run_erc(sch)["sheets"]:
         for violation in sh["violations"]:
             counts[violation["type"]] = counts.get(violation["type"], 0) + 1
     return counts
@@ -442,7 +433,7 @@ def test_erc_flags_the_open_pins_of_a_dnp_part(tools, tmp_path):
         {"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R1", "value": "1k", "dnp": True},
         {"lib_id": "Device:R", "x": 76.2, "y": 50.8, "ref": "R2", "value": "1k"},
     ])["status"] == "ok"
-    assert _erc_counts(sch, tmp_path)["pin_not_connected"] == 4
+    assert _erc_counts(sch)["pin_not_connected"] == 4
     got = _checked(tools, sch, tmp_path)
     assert sorted((p["reference"], bool(p.get("dnp"))) for p in got["unconnected_pins"]) == [
         ("R1", True), ("R1", True), ("R2", False), ("R2", False)]
@@ -458,7 +449,7 @@ def test_wire_ends_on_lone_junctions_match_erc_unconnected_wire_endpoint(tools, 
     assert tools["add_wires"](str(sch), [_wire((152.4, 30.48), (162.56, 30.48)), _wire((152.4, 40.64), (162.56, 40.64)),
                                          _wire((152.4, 50.8), (162.56, 50.8))])["status"] == "ok"
     assert tools["add_junctions"](str(sch), [[152.4, 30.48], [162.56, 30.48], [152.4, 40.64]])["status"] == "ok"
-    assert _erc_counts(sch, tmp_path)["unconnected_wire_endpoint"] == 3
+    assert _erc_counts(sch)["unconnected_wire_endpoint"] == 3
     got = _checked(tools, sch, tmp_path)
     assert len(got["connection_issues"]) == 3
     assert {(round(i["position"][0], 2), round(i["position"][1], 2)) for i in got["connection_issues"]} == {

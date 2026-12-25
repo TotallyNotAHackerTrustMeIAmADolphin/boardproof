@@ -22,6 +22,7 @@ from boardproof import kicad_cli, sheet_authoring, sheet_editing, write_layer
 from boardproof.toolsets import library as library_toolset
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
+from tests._fixture_copy import built_once
 from tests._refusal_table import RefusalTable
 
 
@@ -75,7 +76,12 @@ def _wire(p1, p2):
 
 
 @pytest.fixture
-def sheet(tmp_path) -> Path:
+def sheet(tmp_path, request) -> Path:
+    """A copy of ``_build_sheet``'s project in ``tmp_path / "proj"``."""
+    return built_once("replace_symbols.sheet", _build_sheet, request, tmp_path / "proj")
+
+
+def _build_sheet(tmp_path: Path) -> Path:
     """R1 (50.8, 50.8), R2 (76.2, 50.8) (both Device:R) and C1 (101.6, 50.8). Pins: R1.1 (50.8, 46.99), R1.2 (50.8, 54.61),
     R2.1 (76.2, 46.99), R2.2 (76.2, 54.61). Net NETA joins R1.1 and R2.1 (three wire segments, label on the top one);
     GNDX (two labels) joins R1.2 and R2.2 through two stubs. A project library ``parts`` is registered."""

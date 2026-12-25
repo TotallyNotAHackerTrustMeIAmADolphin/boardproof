@@ -8,6 +8,7 @@ through ``copy_fixture``; ``tests/test_ratchets.py`` fails on a direct ``shutil.
 from __future__ import annotations
 
 import shutil
+from pathlib import Path
 
 LOCKS = shutil.ignore_patterns("~*.lck")
 
@@ -16,3 +17,34 @@ def copy_fixture(src, dest, **kwargs):
     """``shutil.copytree`` that leaves KiCad lock files behind."""
     kwargs.setdefault("ignore", LOCKS)
     return shutil.copytree(src, dest, **kwargs)
+
+
+_BUILT: dict[str, tuple[Path, dict[str, bytes]]] = {}  # key -> the root sheet of the kept project and its files as built
+
+
+def _file_bytes(folder: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(folder)): p.read_bytes() for p in sorted(folder.rglob("*")) if p.is_file()}
+
+
+def _check_kept(key: str) -> None:
+    """An error when the kept project changed since its build; it is dropped, so that the next request builds it again."""
+    if key in _BUILT and _file_bytes(_BUILT[key][0].parent) != _BUILT[key][1]:
+        del _BUILT[key]
+        raise AssertionError(f"the kept project {key!r} changed after it was built")
+
+
+def built_once(key: str, build, request, dest: Path) -> Path:
+    """A copy in the new folder ``dest`` of the project ``build(folder)`` makes (it returns the root sheet's path); returns
+    the copy's root sheet. Built at the first request in this process, because each tool call of a build runs kicad-cli
+    several times (issue 675: 13 s of a case of 14 s). Every copy has the same uuids. ``key`` names one build: two builds
+    under one key would hand out the wrong project. Tests get copies only; the kept project is compared with its build
+    before each copy and when ``request`` (the fixture's) is torn down, so a test that took a copy and changed the kept
+    project fails itself."""
+    if key not in _BUILT:
+        made = Path(build(request.getfixturevalue("tmp_path_factory").mktemp("built-once")))
+        _BUILT[key] = made, _file_bytes(made.parent)
+    _check_kept(key)
+    request.addfinalizer(lambda: _check_kept(key))
+    kept = _BUILT[key][0]
+    copy_fixture(kept.parent, dest)
+    return Path(dest) / kept.name

@@ -26,6 +26,7 @@ import pytest
 
 from boardproof import sheet_authoring, sheet_pins, write_layer
 from tests import test_sheet_pins as _base
+from tests._fixture_copy import built_once
 from tests.test_sheet_pins import _bytes, _labels, _pins
 
 # the fixtures of tests/test_sheet_pins.py, bound by name (an import of a fixture would redefine it in every parameter list)
@@ -49,7 +50,13 @@ def _wrapped() -> dict:
 
 
 @pytest.fixture
-def drifted(root, tools) -> Path:
+def drifted(tmp_path, tools, request) -> Path:
+    """A copy of ``_build_drifted``'s project in ``tmp_path / "proj"``."""
+    return built_once("sync_sheet_pins.drifted", lambda folder: _build_drifted(_base.root_copy(folder, tools, request), tools),
+                      request, tmp_path / "proj")
+
+
+def _build_drifted(root, tools) -> Path:
     mcu = root.parent / "mcu.kicad_sch"
     added = tools["add_sheet_pins"](str(root), [{"sheet": "MCU", "pins": [
         {"name": "SER", "direction": "output"}, {"name": "CLK", "direction": "input"}, {"name": "OLD", "direction": "bidirectional"}]}])

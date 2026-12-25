@@ -23,7 +23,7 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import kicad_cli, sheet_authoring, sheet_editing, sheet_pins, sheet_tree, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
-from tests._fixture_copy import copy_fixture
+from tests._fixture_copy import built_once, copy_fixture
 
 
 @pytest.fixture(autouse=True)
@@ -50,8 +50,13 @@ def _wire(p1, p2):
 
 
 @pytest.fixture
-def root(tmp_path, tools) -> Path:
-    return build_root(tmp_path, tools)
+def root(tmp_path, tools, request) -> Path:
+    """A copy of ``build_root``'s project in ``tmp_path / "proj"``."""
+    return root_copy(tmp_path, tools, request)
+
+
+def root_copy(folder, tools, request) -> Path:
+    return built_once("sheet_pins.root", lambda new: build_root(new, tools), request, folder / "proj")
 
 
 def build_root(tmp_path, tools) -> Path:
@@ -274,7 +279,13 @@ def test_a_new_pin_that_lands_on_a_wire_end_is_a_connectivity_change(root, tools
 
 
 @pytest.fixture
-def wired(root, tools) -> Path:
+def wired(tmp_path, tools, request) -> Path:
+    """A copy of ``build_wired``'s project in ``tmp_path / "proj"``."""
+    return built_once("sheet_pins.wired", lambda folder: build_wired(root_copy(folder, tools, request), tools),
+                      request, tmp_path / "proj")
+
+
+def build_wired(root, tools) -> Path:
     """Connectors with PT_A and PT_B, PT_A wired to R1.1 in the root: the net reaches R10.1 in the child."""
     assert tools["add_sheet_pins"](str(root), [{"sheet": "Connectors", "pins": [
         {"name": "PT_A", "direction": "bidirectional"}, {"name": "PT_B", "direction": "bidirectional"}]}])["ok"] is True
