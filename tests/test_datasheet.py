@@ -1,21 +1,25 @@
 """Tests for archived backlog P1-08 (datasheet fetch + inspection).
 
-No test needs the network.
+inspect_datasheet is tested against real, saved datasheet PDFs (see
+tests/fixtures/datasheets/) rather than synthetic ones, per docs/TESTING.md
+level 3 -- real vendor PDFs exercise real formatting quirks a hand-built
+minimal PDF wouldn't. fetch_datasheet is tested against a live URL when
+network access is available (set NETWORK_TESTS=1), skipped by default so
+the fast test run doesn't depend on external connectivity.
 """
 
 from __future__ import annotations
 
 import os
-import pytest
 from pathlib import Path
 
-from boardproof.sourcing.datasheet import inspect_datasheet
-from boardproof.sourcing.datasheet import fetch_datasheet
+import pytest
+
+from boardproof.sourcing.datasheet import fetch_datasheet, inspect_datasheet
 
 FIXTURES = Path(__file__).parent / "fixtures" / "datasheets"
 
 NETWORK_TESTS = os.environ.get("NETWORK_TESTS") == "1"
-
 
 # The vendor PDFs are third-party files and are left out of the public export (publish-prep ticket 03);
 # the tests that read them skip there, and the export adds a matching entry to scripts/known-skips.toml.
@@ -81,6 +85,16 @@ def test_inspect_datasheet_non_pdf_file_reports_incomplete_not_exception(tmp_pat
     bogus.write_text("this is not a pdf")
     result = inspect_datasheet(bogus)
     assert result["status"] == "incomplete"
+
+
+def test_fetch_datasheet_rejects_non_pdf_response_without_writing_garbage(tmp_path):
+    # A URL that returns HTML (bot-block/redirect page) should be reported
+    # explicitly, not silently saved as a ".pdf" file full of HTML.
+    result = fetch_datasheet("https://example.com/", tmp_path)
+    if result["status"] == "incomplete" and "request failed" in result.get("reason", ""):
+        pytest.skip("no network access in this sandbox")
+    assert result["status"] == "incomplete"
+    assert not any(tmp_path.iterdir())
 
 
 @pytest.mark.skipif(not NETWORK_TESTS, reason="set NETWORK_TESTS=1 to run live-network fetch tests")
