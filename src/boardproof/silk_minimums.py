@@ -394,8 +394,7 @@ _CAVEATS = (
 
 
 def _default_output_dir(pcb_path: Path) -> Path:
-    resolved = pcb_path.resolve()
-    return resolved.parent.parent / f"{resolved.parent.name}_silk"
+    return checkpoint.default_output_dir(pcb_path, "_silk")
 
 
 # --- building --------------------------------------------------------------------

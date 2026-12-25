@@ -448,7 +448,7 @@ def _propose(pcb_path: str | Path, output_dir: str | Path | None, planned: Any) 
     if refused := rule_files.refusal(src, _ACTION):
         return {**refused, "revision_token": None}
     resolved = src.resolve()
-    out_dir = Path(output_dir) if output_dir else resolved.parent.parent / f"{resolved.parent.name}{_OUT_SUFFIX}"
+    out_dir = Path(output_dir) if output_dir else checkpoint.default_output_dir(resolved, _OUT_SUFFIX)
     problem = checkpoint.output_dir_problem(src, out_dir, what="the zone edit")
     if problem:
         return {"status": "error", "revision_token": None, "reason": problem}

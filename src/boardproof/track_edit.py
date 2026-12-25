@@ -285,7 +285,7 @@ def _propose_plan(src: Path, output_dir: str | Path | None, specs: Any, what: st
     if not isinstance(specs, list) or not specs:
         return {"status": "refused", "revision_token": None, "reason": f"give a non-empty list of {what}"}
     resolved = src.resolve()
-    out_dir = Path(output_dir) if output_dir else resolved.parent.parent / f"{resolved.parent.name}_track_edit"
+    out_dir = Path(output_dir) if output_dir else checkpoint.default_output_dir(resolved, "_track_edit")
     problem = checkpoint.output_dir_problem(src, out_dir, what="the track edit")
     if problem:
         return {"status": "error", "reason": problem}

@@ -286,7 +286,7 @@ def propose_via_reduction(
     if problem:
         return {"status": "error", "reason": problem}
     resolved = src.resolve()
-    out_dir = Path(output_dir) if output_dir else resolved.parent.parent / f"{resolved.parent.name}_vias_reduced"
+    out_dir = Path(output_dir) if output_dir else checkpoint.default_output_dir(resolved, "_vias_reduced")
     problem = checkpoint.output_dir_problem(src, out_dir, what="the via reduction")
     if problem:
         return {"status": "error", "reason": problem}

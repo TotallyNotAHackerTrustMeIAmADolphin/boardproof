@@ -856,8 +856,7 @@ def _attention(plan: dict, detail: bool) -> dict:
 
 
 def _default_output_dir(pcb_path: Path) -> Path:
-    resolved = pcb_path.resolve()
-    return resolved.parent.parent / f"{resolved.parent.name}_outlined"
+    return checkpoint.default_output_dir(pcb_path, "_outlined")
 
 
 def propose_board_outline(

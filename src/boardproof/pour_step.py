@@ -70,7 +70,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
-from boardproof import _self_check, input_prep, kicad_cli, kicad_lock, net_groups, raw_geometry, rule_files, write_layer
+from boardproof import _self_check, checkpoint, input_prep, kicad_cli, kicad_lock, net_groups, raw_geometry, rule_files, write_layer
 from boardproof import verify_board as gate
 from boardproof.drc_limits import truncated_codes
 from boardproof.report_nets import BoardNets
@@ -292,8 +292,7 @@ def _evict_stale() -> None:
 
 
 def _default_output_dir(pcb_path: Path) -> Path:
-    resolved = pcb_path.resolve()
-    return resolved.parent.parent / f"{resolved.parent.name}_poured"
+    return checkpoint.default_output_dir(pcb_path, "_poured")
 
 
 def _no_token(status: str, reason: str) -> dict:
@@ -365,8 +364,7 @@ def propose_pour_step(
         return _no_token("error", problem)
 
     _evict_stale()
-    from boardproof import checkpoint  # lazy, as the other late imports here
-
+    checkpoint._note_named(out_dir)
     token = checkpoint.register_token(secrets.token_hex(8), "pour", lambda: _clock(), _PENDING_TTL_SECONDS)
     _PENDING[token] = {
         "src": input_prep._norm(src),

@@ -607,8 +607,7 @@ def _changes(plan: dict) -> int:
 
 
 def _default_output_dir(pcb_path: Path) -> Path:
-    resolved = pcb_path.resolve()
-    return resolved.parent.parent / f"{resolved.parent.name}_isolated"
+    return checkpoint.default_output_dir(pcb_path, "_isolated")
 
 
 def propose_keepouts_and_slots(

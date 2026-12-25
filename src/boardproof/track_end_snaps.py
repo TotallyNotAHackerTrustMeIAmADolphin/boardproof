@@ -248,7 +248,7 @@ def _propose(src: Path, nets: Any, max_miss: Any, min_piece: Any, output_dir: An
     if not _valid_number(min_piece, 0.0, MAX_MIN_PIECE_MM, low_open=True):
         return {"status": "error", "revision_token": None, "reason": f"min_piece_mm must be a finite number above 0 and at most {MAX_MIN_PIECE_MM}"}
     resolved = src.resolve()
-    out_dir = Path(output_dir) if output_dir else resolved.parent.parent / f"{resolved.parent.name}_track_edit"
+    out_dir = Path(output_dir) if output_dir else checkpoint.default_output_dir(resolved, "_track_edit")
     problem = checkpoint.output_dir_problem(src, out_dir, what="the track end snap")
     if problem:
         return {"status": "error", "revision_token": None, "reason": problem}

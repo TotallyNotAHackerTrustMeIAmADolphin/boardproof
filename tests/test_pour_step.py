@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pytest
 
-from boardproof import write_layer
+from boardproof import checkpoint, write_layer
 from boardproof import pour_step
 from boardproof import verify_board as gate
 from boardproof.kicad_cli import run_drc
@@ -195,6 +195,12 @@ PARITY = {"parity": "not_applicable", "parity_reason": "fixture board has no sch
 
 
 needs_router = pytest.mark.needs_krt  # skip with the reason, or fail in the gate run (build ticket 53)
+
+
+def test_a_pending_pour_holds_its_folder_against_a_default(board: Path) -> None:
+    held = board.parent.parent / f"{board.parent.name}_poured"
+    _propose(board, held)
+    assert checkpoint.default_output_dir(board, "_poured").name == f"{held.name}_2"
 
 
 def _propose(board: Path, out_dir: Path, pours=None) -> str:

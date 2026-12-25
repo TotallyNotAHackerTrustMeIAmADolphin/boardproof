@@ -169,7 +169,7 @@ def propose_silk_trim(
     if (problem := footprint_courtyard._library_problem(library_name, library_dir) or _names_problem(footprints)) is not None:
         return {"status": "error", "reason": problem}
     resolved = src.resolve()
-    out_dir = Path(output_dir) if output_dir else resolved.parent.parent / f"{resolved.parent.name}_silk_trimmed"
+    out_dir = Path(output_dir) if output_dir else checkpoint.default_output_dir(resolved, "_silk_trimmed")
     if problem := checkpoint.output_dir_problem(src, out_dir, what="the silk trim"):
         return {"status": "error", "reason": problem}
     try:

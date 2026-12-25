@@ -383,7 +383,7 @@ def propose_library_pad_sizes(
     if problem := _names_problem([s["footprint"] for s in specs]):
         return {"status": "error", "reason": problem}
     resolved = src.resolve()
-    out_dir = Path(output_dir).absolute() if output_dir else resolved.parent.parent / f"{resolved.parent.name}_pad_sizes"
+    out_dir = Path(output_dir).absolute() if output_dir else checkpoint.default_output_dir(resolved, "_pad_sizes")
     if problem := checkpoint.output_dir_problem(src, out_dir, what="the pad change"):
         return {"status": "error", "reason": problem}
     try:

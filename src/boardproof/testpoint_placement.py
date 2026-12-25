@@ -670,7 +670,7 @@ def propose_testpoint_placement(
     if refused := rule_files.refusal(src, "placing test points"):
         return refused
     resolved = src.resolve()
-    out_dir = Path(output_dir) if output_dir else resolved.parent.parent / f"{resolved.parent.name}{_OUT_SUFFIX}"
+    out_dir = Path(output_dir) if output_dir else checkpoint.default_output_dir(resolved, _OUT_SUFFIX)
     problem = checkpoint.output_dir_problem(src, out_dir, what="the test point placement")
     if problem:
         return _error(problem)

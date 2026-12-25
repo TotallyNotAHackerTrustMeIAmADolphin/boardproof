@@ -232,7 +232,7 @@ def propose_track_widening(pcb_path: str | Path, nets: list[str], target_width_m
     if target <= 0 or step <= 0:
         return {"status": "refused", "revision_token": None, "reason": "target_width_mm and step_mm must be above 0"}
     resolved = src.resolve()
-    out_dir = Path(output_dir) if output_dir else resolved.parent.parent / f"{resolved.parent.name}{_OUT_SUFFIX}"
+    out_dir = Path(output_dir) if output_dir else checkpoint.default_output_dir(resolved, _OUT_SUFFIX)
     problem = checkpoint.output_dir_problem(src, out_dir, what="the track widening")
     if problem:
         return {"status": "error", "reason": problem}

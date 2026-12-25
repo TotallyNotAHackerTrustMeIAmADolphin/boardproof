@@ -244,7 +244,7 @@ def propose_courtyard_rewrite(
     if (problem := _problem(library_name, library_dir, footprints)) is not None:
         return {"status": "error", "reason": problem}
     resolved = src.resolve()
-    out_dir = Path(output_dir) if output_dir else resolved.parent.parent / f"{resolved.parent.name}_courtyards_rewritten"
+    out_dir = Path(output_dir) if output_dir else checkpoint.default_output_dir(resolved, "_courtyards_rewritten")
     if problem := checkpoint.output_dir_problem(src, out_dir, what="the courtyard rewrite"):
         return {"status": "error", "reason": problem}
     try:
@@ -539,7 +539,7 @@ def propose_board_courtyard_rewrite(pcb_path: str | Path, references: list[str],
     if not isinstance(references, list) or not references or not all(isinstance(r, str) and r for r in references):
         return {"status": "error", "reason": "references must be a non-empty list of reference designators"}
     resolved = src.resolve()
-    out_dir = Path(output_dir) if output_dir else resolved.parent.parent / f"{resolved.parent.name}_board_courtyards"
+    out_dir = Path(output_dir) if output_dir else checkpoint.default_output_dir(resolved, "_board_courtyards")
     if problem := checkpoint.output_dir_problem(src, out_dir, what="the courtyard correction"):
         return {"status": "error", "reason": problem}
     try:

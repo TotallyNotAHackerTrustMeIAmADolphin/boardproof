@@ -464,7 +464,7 @@ def propose_thermal_via_pads(
     if max(Counter(s["footprint"] for s in specs).values()) > 1:
         return {"status": "error", "reason": "one entry per footprint: a second pad of the same footprint needs a second call"}
     resolved = src.resolve()
-    out_dir = Path(output_dir) if output_dir else resolved.parent.parent / f"{resolved.parent.name}_thermal_vias"
+    out_dir = Path(output_dir) if output_dir else checkpoint.default_output_dir(resolved, "_thermal_vias")
     if problem := checkpoint.output_dir_problem(src, out_dir, what="the thermal vias"):
         return {"status": "error", "reason": problem}
     try:

@@ -9,7 +9,10 @@ built from the golden board and changed only through ``kicad_tools`` and the wri
 from __future__ import annotations
 
 import json
+import re
 import shutil
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -593,3 +596,71 @@ def test_a_token_expires_by_the_modules_own_clock(pair, tmp_path: Path, monkeypa
     assert expired["status"] == "error"
     assert "it expired, or was applied or closed before that" in expired["reason"]
     assert not (tmp_path / "out" / pair.variants[0]).exists()
+
+
+# --- the folder of a proposal made without output_dir (issue 695) ------------------------------
+
+
+def test_a_default_folder_is_named_once_and_skips_what_is_taken(tmp_path: Path) -> None:
+    pcb = tmp_path / "proj" / "b.kicad_pcb"
+    pcb.parent.mkdir()
+    (tmp_path / "proj_x").mkdir()  # empty: still free, as for a folder the caller names
+    (tmp_path / "proj_x_2").mkdir()
+    (tmp_path / "proj_x_2" / "earlier.txt").write_text("kept", encoding="utf-8")
+    (tmp_path / "proj_x_3").write_text("a file", encoding="utf-8")
+    named = [checkpoint.default_output_dir(pcb, "_x").name for _ in range(3)]
+    assert named == ["proj_x", "proj_x_4", "proj_x_5"]
+    assert checkpoint.default_output_dir(pcb, "_y") == tmp_path.resolve() / "proj_y"
+    assert not (tmp_path / "proj_y").exists() and not (tmp_path / "proj_x_4").exists()  # nothing is created
+
+
+def test_a_link_at_a_default_name_is_not_free(tmp_path: Path) -> None:
+    pcb = tmp_path / "proj" / "b.kicad_pcb"
+    pcb.parent.mkdir()
+    (tmp_path / "elsewhere").mkdir()
+    try:
+        (tmp_path / "proj_x").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    except OSError:
+        pytest.skip("no symlinks here")
+    assert checkpoint.default_output_dir(pcb, "_x").name == "proj_x_2"
+
+
+def test_a_folder_a_pending_proposal_holds_is_no_default(board: Path) -> None:
+    """Also one the caller named that happens to be a default name."""
+    held = board.parent.parent / "proj_x"
+    checkpoint.Pending(clock=_Clock()).issue(board, {"out_dir": str(held)})
+    assert checkpoint.default_output_dir(board, "_x").name == "proj_x_2"
+
+
+def test_proposals_at_the_same_moment_get_different_folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pcb = tmp_path / "proj" / "b.kicad_pcb"
+    pcb.parent.mkdir()
+    norm = checkpoint._norm
+
+    def slow(path: str | Path) -> str:
+        time.sleep(0.05)  # between the look at the noted names and the note: without the lock all pass
+        return norm(path)
+
+    monkeypatch.setattr(checkpoint, "_norm", slow)
+    with ThreadPoolExecutor(4) as pool:
+        named = list(pool.map(lambda _: checkpoint.default_output_dir(pcb, "_x"), range(4)))
+    assert len(set(named)) == 4, named
+
+
+def test_the_copy_of_a_numbered_default_leaves_out_the_plain_one_too(board: Path, tmp_path: Path) -> None:
+    for name in ("proj_texts", "proj_lib"):
+        (board.parent / name).mkdir()
+        (board.parent / name / "old.txt").write_text("x", encoding="utf-8")
+    given = [checkpoint.default_output_dir(board, "_texts").name for _ in range(2)]
+    dest = checkpoint.copy_project(board, tmp_path / "copy", outputs=(given[1], "proj_lib_2")).parent
+    assert not (dest / "proj_texts").exists()
+    assert (dest / "proj_lib").is_dir()  # "proj_lib_2" is a name the caller chose: nothing is cut from it
+
+
+def test_no_tool_builds_its_default_folder_itself() -> None:
+    """One rule (issue 695): a sibling of the project folder is named by ``default_output_dir`` only.
+    It reads the form the tools wrote; a path built another way is not seen."""
+    package = Path(checkpoint.__file__).parent
+    own = [f"{p.name}: {line.strip()}" for p in sorted(package.rglob("*.py"))
+           for line in p.read_text(encoding="utf-8").splitlines() if re.search(r'parent\.parent / f"', line)]
+    assert own == [], own

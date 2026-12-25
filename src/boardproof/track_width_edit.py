@@ -304,7 +304,7 @@ def propose_track_width_edits(pcb_path: str | Path, edits: list[dict], output_di
 
 def _propose(src: Path, edits: Any, output_dir: str | Path | None, fill: Any) -> dict:
     resolved = src.resolve()
-    out_dir = Path(output_dir) if output_dir else resolved.parent.parent / f"{resolved.parent.name}_track_edit"
+    out_dir = Path(output_dir) if output_dir else checkpoint.default_output_dir(resolved, "_track_edit")
     if problem := checkpoint.output_dir_problem(src, out_dir, what="the track edit"):
         return {"status": "error", "reason": problem}
     no_token = {"revision_token": None}

@@ -422,7 +422,7 @@ def _propose(src: Path, nets: Any, jog_max: Any, protect: Any, output_dir: Any, 
     if protect is not None and (not isinstance(protect, list) or not all(isinstance(n, str) for n in protect)):
         raise checkpoint.Failed("error", "protect_nets must be a list of net names")
     resolved = src.resolve()
-    out_dir = Path(output_dir) if output_dir else resolved.parent.parent / f"{resolved.parent.name}_track_edit"
+    out_dir = Path(output_dir) if output_dir else checkpoint.default_output_dir(resolved, "_track_edit")
     problem = checkpoint.output_dir_problem(src, out_dir, what="the jog straightening")
     if problem:
         raise checkpoint.Failed("error", problem)

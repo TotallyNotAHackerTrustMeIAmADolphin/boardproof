@@ -19,6 +19,8 @@ what the checkpointed pairs (``input_prep``, ``schematic_import``, ``board_rules
   the process and are not stored: a stored record could be put back after its use, so single use
   would not hold. A confirm that finds none says what this process knows about the token and asks
   for a new proposal. The words change nothing about what is refused.
+- **the default folder** (``default_output_dir``, issue 695): a proposal without ``output_dir``
+  gets a folder name of its own.
 - **the new revision** (``output_dir_problem``, ``copy_project``, ``build_revision``): the
   project is copied into a temporary sibling directory, the tool's write step changes the copy,
   its verify step reloads and compares, and only then is the directory moved into place with
@@ -35,11 +37,13 @@ anyway, so reading it once more costs the same order.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import os
 import re
 import secrets
 import shutil
 import stat
+import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -191,6 +195,8 @@ class Pending:
             raise Refused(f"no proposal without a project hash: {note}")
         extra = {_norm(p): _digest(Path(p)) for p in extra_files}
         self._evict()
+        if isinstance(payload, dict) and "out_dir" in payload:
+            _note_named(payload["out_dir"])
         token = register_token(f"{project_hash}-{secrets.token_hex(8)}", self, self._clock, self._ttl)
         self._entries[token] = _Entry(_norm(pcb_path), project_hash, extra, payload, self._clock() + self._ttl)
         return token
@@ -258,6 +264,47 @@ def reload_mismatches(file: str, differences: dict) -> list[dict]:
     ]
 
 
+# The default folders already named to a proposal of this process. Propose writes nothing, so the
+# disk alone cannot tell two pending proposals apart. Never freed: a number is not used twice.
+_NAMED: set[str] = set()
+# (project folder, numbered default given out) -> the plain default name, for ``copy_project``
+_PLAIN: dict[tuple[str, str], str] = {}
+_NAMED_LOCK = threading.Lock()
+
+
+def _is_free(folder: Path) -> bool:
+    """Nothing is there, or an empty real folder (a link could lead anywhere: not free)."""
+    if not os.path.lexists(folder):
+        return True
+    try:
+        return folder.is_dir() and not folder.is_symlink() and not any(folder.iterdir())
+    except OSError:
+        return False
+
+
+def default_output_dir(src_pcb: str | Path, suffix: str) -> Path:
+    """The folder of a proposal made without ``output_dir``, one rule for every tool: the sibling
+    ``<project><suffix>`` of the project folder, or else the first of ``<project><suffix>_2``,
+    ``_3``, ... that is free on disk and was not held by an earlier proposal of this process.
+    Nothing is created. A folder the caller names does not come here."""
+    source = Path(src_pcb).resolve().parent
+    base = f"{source.name}{suffix}"
+    with _NAMED_LOCK:
+        for number in itertools.count(1):
+            folder = source.parent / (base if number == 1 else f"{base}_{number}")
+            if _is_free(folder) and _norm(folder) not in _NAMED:
+                _NAMED.add(_norm(folder))
+                if number > 1:
+                    _PLAIN[_norm(source), folder.name] = base
+                return folder
+
+
+def _note_named(folder: str | Path) -> None:
+    """A proposal holds ``folder``, however it was named: no later default takes it."""
+    with _NAMED_LOCK:
+        _NAMED.add(_norm(folder))
+
+
 def output_dir_problem(src: Path, out_dir: Path, *, what: str) -> str | None:
     """Why ``out_dir`` cannot take the new revision of the board ``src``, or ``None``: it must
     be neither the project directory nor inside it, and if it exists it must be an empty
@@ -293,6 +340,8 @@ def copy_project(
     if max_bytes is not None and verify_board._directory_size(source) > max_bytes:
         raise ValueError(f"project directory {source} is too large to copy")
     outputs = set(outputs)
+    # a numbered default this process gave out also leaves out the plain ``<project>_<tag>``
+    outputs |= {_PLAIN[key] for name in outputs if (key := (_norm(source), name)) in _PLAIN}
     suffixes = tuple(skip_suffixes)
 
     def _ignore(directory: str, names: list[str]) -> list[str]:

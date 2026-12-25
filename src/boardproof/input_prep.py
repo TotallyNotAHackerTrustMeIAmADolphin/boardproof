@@ -166,8 +166,7 @@ def _tag_counts(root: Any) -> Counter:
 
 
 def _default_output_dir(pcb_path: Path) -> Path:
-    resolved = pcb_path.resolve()
-    return resolved.parent.parent / f"{resolved.parent.name}_prepared"
+    return checkpoint.default_output_dir(pcb_path, "_prepared")
 
 
 def _output_dir_problem(src: Path, out_dir: Path) -> str | None:

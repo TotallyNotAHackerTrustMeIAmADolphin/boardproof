@@ -702,8 +702,7 @@ def _plan(project_dir: Path, parts: Any, library_name: Any, library_dir: Any, de
 
 
 def _default_output_dir(pcb_path: Path) -> Path:
-    resolved = pcb_path.resolve()
-    return resolved.parent.parent / f"{resolved.parent.name}_adopted"
+    return checkpoint.default_output_dir(pcb_path, "_adopted")
 
 
 def _public(part: dict) -> dict:

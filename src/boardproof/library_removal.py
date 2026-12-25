@@ -504,7 +504,7 @@ def propose_library_removal(
     if problem:
         return {"status": "error", "reason": problem}
     resolved = src.resolve()
-    out_dir = Path(output_dir).absolute() if output_dir else resolved.parent.parent / f"{resolved.parent.name}_library_cleaned"
+    out_dir = Path(output_dir).absolute() if output_dir else checkpoint.default_output_dir(resolved, "_library_cleaned")
     if problem := checkpoint.output_dir_problem(src, out_dir, what="the removal"):
         return {"status": "error", "reason": problem}
     request = {"symbols": list(symbols or []), "footprints": list(footprints or []), "library_name": library_name, "library_dir": library_dir}

@@ -415,7 +415,7 @@ def propose_pad_stitching_vias(
     if refused := rule_files.refusal(src, _WHAT):
         return {**refused, "revision_token": None}
     resolved = src.resolve()
-    out_dir = Path(output_dir) if output_dir else resolved.parent.parent / f"{resolved.parent.name}{_OUT_SUFFIX}"
+    out_dir = Path(output_dir) if output_dir else checkpoint.default_output_dir(resolved, _OUT_SUFFIX)
     if problem := checkpoint.output_dir_problem(src, out_dir, what="the pad stitching"):
         return _error(problem)
     limit = float(max_path_mm)

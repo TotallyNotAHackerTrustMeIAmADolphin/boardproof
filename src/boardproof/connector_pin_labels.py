@@ -840,7 +840,7 @@ def propose_connector_pin_labels(
     if not sch.is_file():
         return {"status": "incomplete", "reason": f"schematic not found: {sch}"}
     resolved = src.resolve()
-    out_dir = Path(output_dir) if output_dir else resolved.parent.parent / f"{resolved.parent.name}_pin_labels"
+    out_dir = Path(output_dir) if output_dir else checkpoint.default_output_dir(resolved, "_pin_labels")
     problem = checkpoint.output_dir_problem(src, out_dir, what="the new board revision")
     if problem:
         return {"status": "error", "reason": problem}

@@ -114,7 +114,7 @@ def propose_orphan_footprint_removal(
     if not sch.is_file():
         return {"status": "incomplete", "reason": f"schematic not found: {sch}"}
     resolved = src.resolve()
-    out_dir = Path(output_dir) if output_dir else resolved.parent.parent / f"{resolved.parent.name}_orphans_removed"
+    out_dir = Path(output_dir) if output_dir else checkpoint.default_output_dir(resolved, "_orphans_removed")
     problem = checkpoint.output_dir_problem(src, out_dir, what="the orphan removal")
     if problem:
         return {"status": "error", "reason": problem}

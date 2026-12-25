@@ -404,7 +404,7 @@ def propose_via_grid(pcb_path: str | Path, grids: list[dict], detail: bool = Fal
     if refused := rule_files.refusal(src, psv._WHAT):
         return {**refused, "revision_token": None}
     resolved = src.resolve()
-    out_dir = Path(output_dir) if output_dir else resolved.parent.parent / f"{resolved.parent.name}{psv._OUT_SUFFIX}"
+    out_dir = Path(output_dir) if output_dir else checkpoint.default_output_dir(resolved, psv._OUT_SUFFIX)
     if problem := checkpoint.output_dir_problem(src, out_dir, what="the via grid"):
         return psv._error(problem, revision_token=None)
     before = checkpoint.composite_hash(src)[0]

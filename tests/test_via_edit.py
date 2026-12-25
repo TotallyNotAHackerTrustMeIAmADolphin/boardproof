@@ -245,6 +245,36 @@ def test_a_via_in_a_pour_says_why_kicad_gives_it_another_net(poured: Path) -> No
     cause = row["cause"]
     assert cause["kind"] == "in_pour_without_own_copper" and cause["pour_net"] == "GND" and cause["layers"] == ["F.Cu", "B.Cu"]
     assert "track of net 'VCC'" in cause["resolved_by"] and "before the zones are refilled" in cause["resolved_by"]
+    hint = (f"via {row['uuid']} lies in a zone of net 'GND' and touches no track of its own net 'VCC': "
+            "add the track first, ending where the via is to sit, then add or move the via")
+    assert hint in done["reason"] and hint in row["reason"], done["reason"]
+
+
+@needs_kicad
+def test_the_track_first_and_the_via_second_keeps_the_net_in_a_pour(poured: Path) -> None:
+    """The advice of the message, followed (issue 695). add_traces counts from the board origin (136, 77.5)."""
+    tools = _tools()
+    track = tools["add_traces"](str(poured), [{"start": [16, 16.5], "end": [15, 16.5], "width_mm": 0.25, "layer": "F.Cu", "net": "VCC"}])
+    assert track["status"] == "complete", track
+    proposal = _propose(poured, ADD | {"at": [151, 94]})
+    done = tools["confirm_track_edit"](str(poured), proposal["revision_token"])
+    assert "net_differences" not in done, done
+
+
+@needs_kicad
+def test_two_pending_proposals_get_folders_of_their_own_across_tools(poured: Path) -> None:
+    """Issue 695: the via and track tools share one folder name; no proposal takes another's folder."""
+    first = _propose(poured, ADD)
+    second = te.propose_track_end_moves(poured, [{"uuid": U.format(99), "end": "start", "to": [1, 1]}])
+    assert second["status"] != "proposed"  # a refused proposal
+    second = _propose(poured, ADD | {"at": [151, 94]})
+    paths = [Path(p["output_pcb"]) for p in (first, second)]
+    assert paths[0].parent.name == f"{poured.parent.name}_track_edit" and paths[0] != paths[1], paths
+    for proposal, path in zip((first, second), paths, strict=True):
+        done = _tools()["confirm_track_edit"](str(poured), proposal["revision_token"])
+        assert Path(done["output_pcb"]) == path and path.is_file(), done
+    third = _propose(poured, ADD)
+    assert third["status"] == "proposed" and Path(third["output_pcb"]).parent not in {p.parent for p in paths}, third
 
 
 def _cause(pcb: Path, n: int, net: str) -> dict:
@@ -254,6 +284,7 @@ def _cause(pcb: Path, n: int, net: str) -> dict:
         write_layer.save(root, scratch)
 
     [row] = net_propagation.check_written(pcb, {U.format(n)}, save=rename)["net_differences"]
+    assert ("add the track first" in row["reason"]) == (row["cause"]["kind"] == "in_pour_without_own_copper"), row
     return row["cause"]
 
 

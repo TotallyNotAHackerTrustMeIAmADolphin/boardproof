@@ -356,7 +356,7 @@ def propose_library_footprint_update(
     if not src.is_file() or src.suffix != ".kicad_pcb":
         return {"status": "incomplete", "reason": f"{src.name} is not a readable .kicad_pcb"}
     resolved = src.resolve()
-    out_dir = Path(output_dir) if output_dir else resolved.parent.parent / f"{resolved.parent.name}_library_updated"
+    out_dir = Path(output_dir) if output_dir else checkpoint.default_output_dir(resolved, "_library_updated")
     if problem := checkpoint.output_dir_problem(src, out_dir, what="the library update"):
         return {"status": "error", "reason": problem}
     dirs = [str(d) for d in footprint_dirs] if footprint_dirs else None

@@ -257,7 +257,7 @@ def build_server() -> MCPServer:
         verify_board does.
 
         output_dir: new directory for the prepared project copy (default: sibling
-        `<project>_prepared`); it must not be inside the source project or non-empty."""
+        `<project>_prepared`, numbered `_2`, `_3`, ... when taken); it must not be inside the source project or non-empty."""
         from boardproof import input_prep
 
         return input_prep.propose_input_preparation(pcb_path, output_dir)
@@ -325,7 +325,7 @@ def build_server() -> MCPServer:
         already has a pour on that layer is skipped. Run propose_input_preparation /
         confirm_input_preparation first (copper-layer text is refused by confirm), then
         pin_rule_baseline, then this step once, before routing signals. output_dir: a new
-        directory (default sibling `<project>_poured`); not inside the source project.
+        directory (default sibling `<project>_poured`, numbered `_2`, `_3`, ... when taken); not inside the source project.
         Refuses with project_file_missing, writing nothing, unless a .kicad_pro of the board's own
         name beside it is readable and states the clearance of its Default net class (KiCad may
         otherwise use its default net classes and rules).

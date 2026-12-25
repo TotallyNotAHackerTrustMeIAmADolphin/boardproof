@@ -1282,8 +1282,7 @@ def _plan(
 
 
 def _default_output_dir(pcb_path: Path) -> Path:
-    resolved = pcb_path.resolve()
-    return resolved.parent.parent / f"{resolved.parent.name}_rules"
+    return checkpoint.default_output_dir(pcb_path, "_rules")
 
 
 def _output_dir_problem(src: Path, out_dir: Path) -> str | None:

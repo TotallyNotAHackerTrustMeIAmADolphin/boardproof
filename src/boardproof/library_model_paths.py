@@ -386,7 +386,7 @@ def propose_library_model_paths(
     if problem := _names_problem([s["footprint"] for s in specs]):
         return {"status": "error", "reason": problem}
     resolved = src.resolve()
-    out_dir = Path(output_dir).absolute() if output_dir else resolved.parent.parent / f"{resolved.parent.name}_model_paths"
+    out_dir = Path(output_dir).absolute() if output_dir else checkpoint.default_output_dir(resolved, "_model_paths")
     if problem := checkpoint.output_dir_problem(src, out_dir, what="the model path change"):
         return {"status": "error", "reason": problem}
     try:

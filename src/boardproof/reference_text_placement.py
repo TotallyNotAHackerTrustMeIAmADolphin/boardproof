@@ -701,7 +701,7 @@ def propose_reference_text_placement(pcb_path: str | Path, refs: list[str] | Non
     src = Path(pcb_path)
     if not src.is_file():
         return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
-    out_dir = Path(output_dir) if output_dir else src.resolve().parent.parent / f"{src.resolve().parent.name}_refs"
+    out_dir = Path(output_dir) if output_dir else checkpoint.default_output_dir(src, "_refs")
     try:
         with tempfile.TemporaryDirectory() as tmp:
             pcb = checkpoint.copy_project(src, Path(tmp) / "project", outputs=(out_dir.name,), max_bytes=gate._MAX_COPY_BYTES)

@@ -792,7 +792,7 @@ def propose_board_texts(pcb_path: str | Path, items: list[dict], output_dir: str
     if not src.is_file():
         return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
     resolved = src.resolve()
-    out_dir = Path(output_dir) if output_dir else resolved.parent.parent / f"{resolved.parent.name}_texts"
+    out_dir = Path(output_dir) if output_dir else checkpoint.default_output_dir(resolved, "_texts")
     if problem := checkpoint.output_dir_problem(src, out_dir, what="the new board revision"):
         return {"status": "error", "reason": problem}
     seen, note = checkpoint.composite_hash(src)

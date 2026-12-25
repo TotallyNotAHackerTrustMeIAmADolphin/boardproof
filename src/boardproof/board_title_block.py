@@ -127,7 +127,7 @@ def propose_board_title_block(
     if schematic_path is not None and not copy_from_root_sheet:
         return {"status": "refused", "revision_token": None, "reason": "schematic_path is read only with copy_from_root_sheet"}
     resolved = src.resolve()
-    out_dir = Path(output_dir) if output_dir else resolved.parent.parent / f"{resolved.parent.name}_title_block"
+    out_dir = Path(output_dir) if output_dir else checkpoint.default_output_dir(resolved, "_title_block")
     if problem := checkpoint.output_dir_problem(src, out_dir, what="the new board revision"):
         return {"status": "error", "reason": problem}
     root_sheet = Path(schematic_path) if schematic_path else src.with_suffix(".kicad_sch")

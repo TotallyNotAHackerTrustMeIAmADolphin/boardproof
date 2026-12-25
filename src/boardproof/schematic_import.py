@@ -1896,8 +1896,7 @@ def _unresolved_reason(unresolved: list[dict]) -> str:
 
 
 def _default_output_dir(pcb_path: Path) -> Path:
-    resolved = pcb_path.resolve()
-    return resolved.parent.parent / f"{resolved.parent.name}_imported"
+    return checkpoint.default_output_dir(pcb_path, "_imported")
 
 
 def _output_dir_problem(src: Path, out_dir: Path) -> str | None:

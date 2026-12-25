@@ -69,7 +69,7 @@ def propose_stitching_vias(
     if not src.is_file():
         return {"status": "error", "reason": f"file not found: {pcb_path}"}
     resolved = src.resolve()
-    out_dir = Path(output_dir) if output_dir else resolved.parent.parent / f"{resolved.parent.name}{_OUT_SUFFIX}"
+    out_dir = Path(output_dir) if output_dir else checkpoint.default_output_dir(resolved, _OUT_SUFFIX)
     problem = checkpoint.output_dir_problem(src, out_dir, what="the stitching")
     if problem:
         return {"status": "error", "reason": problem}

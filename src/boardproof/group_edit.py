@@ -81,7 +81,7 @@ def _propose(
     if not src.is_file():
         return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
     resolved = src.resolve()
-    out_dir = Path(output_dir) if output_dir else resolved.parent.parent / f"{resolved.parent.name}_{tag}"
+    out_dir = Path(output_dir) if output_dir else checkpoint.default_output_dir(resolved, f"_{tag}")
     if problem := checkpoint.output_dir_problem(src, out_dir, what=what):
         return {"status": "error", "reason": problem}
     try:

@@ -227,7 +227,7 @@ def propose_fab_rules(
     common = {k: plan[k] for k in ("manufacturer", "config_id", "rules_file", "rules_file_exists", "rules", "not_written")}
     if plan["after"] == (plan["before"] if plan["before"] is not None else "(version 1)\n"):
         return {"status": "nothing_to_do", **common, "revision_token": None}
-    out_dir = Path(output_dir) if output_dir else src.resolve().parent.parent / f"{src.resolve().parent.name}_fab_rules"
+    out_dir = Path(output_dir) if output_dir else checkpoint.default_output_dir(src, "_fab_rules")
     problem = checkpoint.output_dir_problem(src, out_dir, what="the result")
     if problem:
         return {"status": "error", "reason": problem}

@@ -189,7 +189,7 @@ def propose_via_edits(pcb_path: str | Path, edits: list[dict], output_dir: str |
 
 def _propose(src: Path, edits: Any, output_dir: str | Path | None, drc: Any) -> dict:
     resolved = src.resolve()
-    out_dir = Path(output_dir) if output_dir else resolved.parent.parent / f"{resolved.parent.name}_track_edit"
+    out_dir = Path(output_dir) if output_dir else checkpoint.default_output_dir(resolved, "_track_edit")
     problem = checkpoint.output_dir_problem(src, out_dir, what="the track edit")
     if problem:
         return {"status": "error", "reason": problem}

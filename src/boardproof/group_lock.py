@@ -116,7 +116,7 @@ def propose_group_lock(pcb_path: str | Path, groups: list[str], locked: bool = T
     if not src.is_file():
         return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
     resolved = src.resolve()
-    out_dir = Path(output_dir) if output_dir else resolved.parent.parent / f"{resolved.parent.name}_group_{'locked' if locked else 'unlocked'}"
+    out_dir = Path(output_dir) if output_dir else checkpoint.default_output_dir(resolved, f"_group_{'locked' if locked else 'unlocked'}")
     if problem := checkpoint.output_dir_problem(src, out_dir, what="the group lock"):
         return {"status": "error", "reason": problem}
     try:

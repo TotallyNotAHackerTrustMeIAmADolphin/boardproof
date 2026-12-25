@@ -223,7 +223,7 @@ def propose_dangling_copper_removal(pcb_path: str | Path, output_dir: str | Path
     if not src.is_file():
         return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
     resolved = src.resolve()
-    out_dir = Path(output_dir) if output_dir else resolved.parent.parent / f"{resolved.parent.name}_dangling_removed"
+    out_dir = Path(output_dir) if output_dir else checkpoint.default_output_dir(resolved, "_dangling_removed")
     problem = checkpoint.output_dir_problem(src, out_dir, what="the dangling copper removal")
     if problem:
         return {"status": "error", "reason": problem}

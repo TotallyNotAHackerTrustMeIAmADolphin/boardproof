@@ -108,7 +108,7 @@ def propose_zone_refill(pcb_path: str | Path, output_dir: str | Path | None = No
     if refused := rule_files.refusal(src, "the zone refill"):
         return {**refused, "revision_token": None}
     resolved = src.resolve()
-    out_dir = Path(output_dir) if output_dir else resolved.parent.parent / f"{resolved.parent.name}{_OUTPUT_SUFFIX}"
+    out_dir = Path(output_dir) if output_dir else checkpoint.default_output_dir(resolved, _OUTPUT_SUFFIX)
     problem = checkpoint.output_dir_problem(src, out_dir, what="the refill")
     if problem:
         return {"status": "error", "revision_token": None, "reason": problem}

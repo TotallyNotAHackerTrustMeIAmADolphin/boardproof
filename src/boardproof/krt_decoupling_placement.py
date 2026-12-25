@@ -106,7 +106,7 @@ def propose_decoupling_placement(
     if not src.is_file():
         return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
     resolved = src.resolve()
-    out_dir = Path(output_dir) if output_dir else resolved.parent.parent / f"{resolved.parent.name}_krt_decoupling"
+    out_dir = Path(output_dir) if output_dir else checkpoint.default_output_dir(resolved, "_krt_decoupling")
     if problem := checkpoint.output_dir_problem(src, out_dir, what="the placement"):
         return _error("invalid_argument", problem)
 

@@ -115,7 +115,15 @@ def check_written(
 
     via_contact.add_causes(pcb_path, found)
     names = "; ".join(f"{d['uuid']}: written {d['written_net']!r}, KiCad {d['kicad_net']!r}" for d in found)
-    return {"ok": False, "reason": f"{REASON} for {len(found)} written item(s) ({names}); nothing was corrected",
+    hints = []
+    for d in found:
+        if d.get("cause", {}).get("kind") == "in_pour_without_own_copper":
+            hint = (f"via {d['uuid']} lies in a zone of net {d['kicad_net']!r} and touches no track of its own net "
+                    f"{d['written_net']!r}: add the track first, ending where the via is to sit, then add or move the via")
+            d["reason"] += f"; {hint}"
+            hints.append(f"; {hint}")
+    return {"ok": False,
+            "reason": f"{REASON} for {len(found)} written item(s) ({names}); nothing was corrected{''.join(hints)}",
             "net_differences": found}
 
 
