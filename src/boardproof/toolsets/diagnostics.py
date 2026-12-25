@@ -17,7 +17,7 @@ from typing import Literal
 from mcp.server.mcpserver import MCPServer
 
 from boardproof import sheet_tree, write_layer
-from boardproof.kicad_cli import KicadCliError, export_sch_pdf, export_svg
+from boardproof.kicad_cli import PRL_SENTENCE, KicadCliError, export_sch_pdf, export_svg
 from boardproof.png_render import PngRenderError, render_pdf_pages
 
 _PCB_NOTE = (
@@ -216,7 +216,8 @@ def build(mcp: MCPServer) -> list[str]:
             "authoritative: false: an image is never evidence. pcb_run_drc and "
             "pcb_check_collisions list problems; neither is a verdict. Only verify_board gives "
             "one, and only its PASS may be reported as routed or done. SVGs of an older run "
-            "left in output_dir are not listed in images but named in stale_files."
+            "left in output_dir are not listed in images but named in stale_files. "
+            + PRL_SENTENCE
         ),
         annotations={
             "readOnlyHint": True,
@@ -243,7 +244,7 @@ def build(mcp: MCPServer) -> list[str]:
             "do not decide it (nested sheets, missing or repeated numbers) png_sheets_unknown says why. Images of an "
             "older run left in output_dir are not listed but named in stale_files. sch_run_erc lists ERC "
             "violations; it is not a verdict either. Only verify_board gives a verdict on the "
-            "board."
+            "board. " + PRL_SENTENCE
         ),
         annotations={
             "readOnlyHint": True,

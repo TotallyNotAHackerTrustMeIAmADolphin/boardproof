@@ -101,7 +101,7 @@ from typing import Annotated, Any, Literal
 from mcp.server.mcpserver import Context, MCPServer
 from pydantic import Field
 
-from boardproof import fab_assembly, outside_changes, rule_files, write_layer
+from boardproof import fab_assembly, kicad_cli, outside_changes, rule_files, write_layer
 from boardproof.kicad_cli import ensure_kicad_cli_on_path
 
 
@@ -895,6 +895,7 @@ def build(mcp: MCPServer) -> list[str]:
             "with the part). It replaces the position written otherwise: KiCad's, or for a through-hole part the centre of its pads. "
             "position lists every part not at KiCad's position, and unused keys. An ambiguous key of either table writes no CPL. "
             "subtract_soldermask=true cuts the silkscreen where the solder mask is open; the result names the setting. "
+            + kicad_cli.PRL_SENTENCE + " "
             "Never call this once per output format. It refuses a board whose stored zone "
             "fill a fresh refill does not confirm; it checks nothing else: the "
             "files are written for any board that loads, unrouted or failing DRC included, and "
@@ -927,7 +928,7 @@ def build(mcp: MCPServer) -> list[str]:
             "never passes an un-panelized board off as a panel. Those DRC counts are single "
             "runs for spotting violations the panel added, not the acceptance gate: run "
             "verify_board on the source board, and only its PASS may be reported as routed or "
-            "done." + " " + rule_files.SENTENCE + " " + write_layer.LOCK_SENTENCE)
+            "done." + " " + kicad_cli.PRL_SENTENCE + " " + rule_files.SENTENCE + " " + write_layer.LOCK_SENTENCE)
         ),
         annotations={
             "readOnlyHint": False,
@@ -991,8 +992,9 @@ def _pre_order_tool(mcp: MCPServer) -> None:
         run_pre_order_check,
         name="run_pre_order_check",
         description=(
-            "The checks before a board is ordered, in one call; the project is only read, the fresh order files go to "
-            "output_dir (a new or empty folder outside the project). Items: board_gate (a full verify_board run with your "
+            "The checks before a board is ordered, in one call; no design file of the project is written, the fresh order files go to "
+            "output_dir (a new or empty folder outside the project). " + kicad_cli.PRL_SENTENCE + " "
+            "Items: board_gate (a full verify_board run with your "
             "parity, parity_reason, baseline_path from pin_rule_baseline, and time_limit_s; only its PASS counts for the board), "
             "bom_fields (check_bom_against_lcsc, plus parts with neither LCSC number nor MPN; incomplete when the values of parts with one LCSC number "
             "are proven neither equal nor different), silkscreen_minimums (visible "

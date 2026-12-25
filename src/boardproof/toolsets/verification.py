@@ -557,7 +557,7 @@ def build(mcp: MCPServer) -> list[str]:
         rules and still be below a fab's process minimums. Relaxing or
         tightening the board's actual rules would mean rewriting its
         `.kicad_pro`, which is a mutation and deliberately out of scope for
-        a read-only verification tool. `config_id` picks the fab's rule set
+        a verification tool that changes no design file. `config_id` picks the fab's rule set
         by name as in `get_manufacturer_design_rules` (required for
         eurocircuits; without it copper_weight_oz defaults to 1.0).
 
@@ -571,6 +571,8 @@ def build(mcp: MCPServer) -> list[str]:
         Duration: wall_time_s is the measured seconds of this call. Before the
         DRC run one progress notification states the board size and what the
         expected duration is based on; the same line is progress.plan.
+
+        kicad-cli runs on the project's own file, so it can write <name>.kicad_prl (KiCad's local view settings) beside it.
         """
         path = Path(pcb_path)
         if not path.is_file():
@@ -783,6 +785,8 @@ def build(mcp: MCPServer) -> list[str]:
         stays as reported. A corrected or doubtful finding carries `sheet_status` (remapped, ambiguous, unresolved) and
         `sheet_note`; `sheet_check` gives status and the counts (unavailable with a reason when it could not run). The groups
         use the corrected sheet.
+
+        kicad-cli runs on the project's own file, so it can write <name>.kicad_prl (KiCad's local view settings) beside it.
         """
         path = Path(sch_path)
         if not path.is_file():
@@ -1298,7 +1302,7 @@ def build(mcp: MCPServer) -> list[str]:
         return pin_pad_check.check(sch_path, pcb_path)
 
     def find_floating_connections(sch_path: str) -> dict:
-        """Read-only batch check of the whole schematic (sch_path is the root sheet) from kicad-cli's netlist export.
+        """Batch check of the whole schematic (sch_path is the root sheet) from kicad-cli's netlist export.
 
         Lists, one list per rule, with counts in summary: single_node_nets (a net whose pins belong to one part only,
         stacked pads of one pin included: net, ref, pins, pintypes; all-no_connect nets are left out), floating_two_pin_parts
@@ -1306,7 +1310,8 @@ def build(mcp: MCPServer) -> list[str]:
         bidirectional, passive or tri_state pin on another part; a passive pin, e.g. a decoupling cap, counts as a driver, so
         the rule only fires on nets with no passive or driving pin; power symbols and PWR_FLAG are not netlist pins and do
         not drive). rules states each rule. Status: findings, none_found or incomplete (export failed, no nets, a pin
-        without pintype, an unannotated reference; never none_found). Writes nothing. Not ERC, not verify_board.
+        without pintype, an unannotated reference; never none_found). Writes no design file. Not ERC, not verify_board.
+        kicad-cli runs on the project's own file, so it can write <name>.kicad_prl (KiCad's local view settings) beside it.
         """
         from boardproof import floating_connections
 
@@ -2173,7 +2178,8 @@ def build(mcp: MCPServer) -> list[str]:
         net_counts: bool = False,
         short_step_max_mm: float = 1.0,
     ) -> dict:
-        """Read-only esthetic summary of a board in one call: counts and first lines of everything that looks untidy, and by name what could not be measured.
+        """Esthetic summary of a board in one call: counts and first lines of everything that looks untidy, and by name what could not be measured.
+        Writes no design file. With free_ends on a board that has copper, kicad-cli runs on the project's own file, so it can write <name>.kicad_prl (KiCad's local view settings) beside it.
 
         Runs these checks (checks picks some, omitted: all): bundle_spacing (report_track_bundles' uneven_pitch), stubs
         (find_redundant_copper, every kind), free_ends (track_dangling and via_dangling of a kicad-cli DRC run), jogs

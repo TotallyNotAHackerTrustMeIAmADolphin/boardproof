@@ -88,7 +88,7 @@ DRC_SENTENCE = (
     "The confirm also writes pinfunction and pintype on every pad from the netlist, and runs kicad-cli DRC "
     "with --refill-zones (in memory; the revision keeps the stored fill, which the pour step refills) on the source "
     "and on the revision: a new error-level violation (by type and items), a net with "
-    "more unconnected items or one that opened while another closed (" + net_groups.OPENED_CLAUSE + ") refuses it and nothing is written. The unconnected items are counted on "
+    "more unconnected items or one that opened while another closed (" + net_groups.OPENED_CLAUSE + ") refuses it and no revision is written. The unconnected items are counted on "
     "copies of both boards (stored fill, not refilled) whose added-footprint and renetted pads have no net, so a break between "
     "existing pads cannot hide behind an edge to a new pad; drc_excluded lists the revision's "
     "unconnected items that include such a pad. A track, arc or via touching, or not proven clear of, a swapped footprint's "

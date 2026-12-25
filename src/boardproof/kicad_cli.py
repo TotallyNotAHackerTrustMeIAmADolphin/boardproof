@@ -40,6 +40,13 @@ _CANDIDATE_GLOBS: dict[str, list[str]] = {
 }
 
 
+# Issue 664: in the text of every tool that hands kicad-cli the user's own sheet or board.
+PRL_SENTENCE = (
+    "kicad-cli runs on the project's own file, so it can write <name>.kicad_prl (KiCad's local view "
+    "settings) beside it."
+)
+
+
 class KicadCliError(RuntimeError):
     """Raised when kicad-cli can't be found, or exits nonzero."""
 

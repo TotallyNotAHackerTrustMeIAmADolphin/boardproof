@@ -344,7 +344,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, copper_width_compare, dangling_copper as _dangling_copper, jog_straightening as _jog_straightening, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
+from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, checkpoint, copper_width_compare, dangling_copper as _dangling_copper, jog_straightening as _jog_straightening, kicad_cli, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
 from boardproof.routers import kicad_routing_tools as krt_backend
 from boardproof.toolsets import verification
 
@@ -3372,7 +3372,8 @@ def build(mcp: MCPServer) -> list[str]:
         propose_dangling_copper_removal,
         description=(
             "Dry run of removing dangling vias and track stubs (typically left by a router import) from a board; "
-            "writes nothing and returns a revision_token. "
+            "writes no design file and returns a revision_token. "
+            + kicad_cli.PRL_SENTENCE + " "
             + _dangling_copper.DANGLING_SENTENCE
             + " dangling_removed lists each item the confirm would remove (net, position, layer, reason), kept the rest with the reason."
             " wall_time_s is the measured seconds of this call; before the first DRC run one progress notification "
@@ -3784,7 +3785,7 @@ def build(mcp: MCPServer) -> list[str]:
         propose_track_widening,
         description=(
             "Dry run of widening every track segment of the nets named in `nets` (names or fnmatch patterns such as "
-            "\"+*V*\"); writes nothing and returns a revision_token. Per segment the width runs from target_width_mm "
+            "\"+*V*\"); writes no design file and returns a revision_token. " + kicad_cli.PRL_SENTENCE + " Per segment the width runs from target_width_mm "
             "down in step_mm steps (default 0.05) to the current width, and the widest step at which the segment "
             "clears every foreign track, arc, via, pad, stored zone fill and hole is kept; a segment is never "
             "narrowed. The clearance per pair is resolved as KiCad does (a pad's own clearance, then .kicad_dru "
@@ -3809,10 +3810,10 @@ def build(mcp: MCPServer) -> list[str]:
             "with the source (only the planned width tokens changed, each to its planned value), the widened "
             "segments checked again against all foreign copper and holes, and a kicad-cli DRC run on the revision "
             "compared with the source's (no error-level violation, keyed by type and item uuids, that the source lacks, and no widened segment named in a source error); a mismatch returns ok "
-            "false and writes nothing. A board changed since the proposal is refused. The "
+            "false and writes no revision. A board changed since the proposal is refused. The "
             "revision_token is single use. The result carries gate: not_a_gate. This is not a routing or done "
             "claim: only a verify_board PASS on the new revision may be reported as routed or done. "
-            + net_propagation.SENTENCE + " " + write_layer.LOCK_SENTENCE
+            + net_propagation.SENTENCE + " " + kicad_cli.PRL_SENTENCE + " " + write_layer.LOCK_SENTENCE
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )

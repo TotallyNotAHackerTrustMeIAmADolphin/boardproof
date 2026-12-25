@@ -51,7 +51,7 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import spec_check
+from boardproof import kicad_cli, spec_check
 from boardproof.kicad_cli import KicadCliError, ensure_kicad_cli_on_path
 
 _PROBE_RE = re.compile(r"[^\s()]+")
@@ -433,7 +433,7 @@ def build(mcp: MCPServer) -> list[str]:
         name="export_spice_netlist",
         description=(
             "Export a SPICE-format netlist from a KiCad schematic via kicad-cli's real "
-            "'sch export netlist --format spice'. Required before run_spice_simulation."
+            "'sch export netlist --format spice'. Required before run_spice_simulation. " + kicad_cli.PRL_SENTENCE
         ),
         annotations={
             "readOnlyHint": True,

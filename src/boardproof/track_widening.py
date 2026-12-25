@@ -239,7 +239,7 @@ def propose_track_widening(pcb_path: str | Path, nets: list[str], target_width_m
     try:
         plan = _plan(src, nets, target, step, out_dir.parent, drc)
     except _Refused as exc:
-        return {"status": "refused", "revision_token": None, "reason": f"{exc}; nothing was written"}
+        return {"status": "refused", "revision_token": None, "reason": f"{exc}; no design file was written"}
     except RawGeometryError as exc:
         return {"status": "blocked", "revision_token": None, "reason": f"the board cannot be read safely: {exc}"}
     shown = {"widened": plan["widen"], "kept": plan["kept"], "gate": "not_a_gate", "note": NOTE}

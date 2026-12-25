@@ -48,7 +48,7 @@ order only, not from a dependency in code.
 ## What each confirm checks
 
 - `confirm_schematic_import`: footprints and every pad net, verified by a fresh reload against
-  the kicad-cli netlist; an unresolved footprint fails the whole confirm and nothing is written.
+  the kicad-cli netlist; an unresolved footprint fails the whole confirm and no revision is written. kicad-cli runs on the project's own file, so it can write `<name>.kicad_prl` (KiCad's local view settings) beside it.
   It runs kicad-cli DRC on the source and on the revision: a new error-level violation or a new
   unconnected item refuses it. Staged footprints are not placed.
 - `confirm_board_outline`: outline and mounting holes, verified by a fresh reload and a kicad-cli

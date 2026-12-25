@@ -21,7 +21,7 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import _self_check, alignment_offsets, checkpoint, connector_pin_labels, copper_width_compare, dru, footprint_flip, output_detail, placement_anchor, raw_geometry, reference_text_placement, rule_files, spec_check, write_layer
+from boardproof import _self_check, alignment_offsets, checkpoint, connector_pin_labels, copper_width_compare, dru, footprint_flip, kicad_cli, output_detail, placement_anchor, raw_geometry, reference_text_placement, rule_files, spec_check, write_layer
 from boardproof.testpoint_placement import CHECK_SENTENCE as TESTPOINT_CHECK_SENTENCE
 from boardproof.group_edit import CREATE_GROUP_SENTENCE, MOVE_GROUP_SENTENCE
 from boardproof.group_lock import GROUP_LOCK_SENTENCE
@@ -2930,7 +2930,8 @@ def build(mcp: MCPServer) -> list[str]:
             "While other silk on a side cannot be measured, or a text that may have any size, nothing is placed or moved there and "
             "labels stay unchecked; only one that no pin uses any more or whose link is gone is still removed, and the labels of a "
             "connector that was turned to the other side go with it. No other text is touched. Positions are page coordinates in mm. "
-            "Writes nothing; returns a revision_token for confirm_connector_pin_labels when something would change."
+            "Writes no design file; returns a revision_token for confirm_connector_pin_labels when something would change. "
+            + kicad_cli.PRL_SENTENCE
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
@@ -2941,8 +2942,9 @@ def build(mcp: MCPServer) -> list[str]:
             "Apply a propose_connector_pin_labels proposal onto a new board revision (output_pcb; the source stays untouched). "
             "The revision is reloaded and checked before it is moved into place: every label as planned, every other item "
             "unchanged, and KiCad's DRC, run before and after, reports no finding the source board does not have; otherwise "
-            "the result is ok false and nothing is written. The revision_token is single use and is refused if the board or "
-            "the schematic changed since the proposal. Only a verify_board PASS is a verdict on a board. " + write_layer.LOCK_SENTENCE
+            "the result is ok false and no revision is written. The revision_token is single use and is refused if the board or "
+            "the schematic changed since the proposal. " + kicad_cli.PRL_SENTENCE + " "
+            "Only a verify_board PASS is a verdict on a board. " + write_layer.LOCK_SENTENCE
         ),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
     )

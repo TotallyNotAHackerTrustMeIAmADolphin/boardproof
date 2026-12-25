@@ -15,7 +15,7 @@ from typing import Literal
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import argument_hints, outside_changes, unexpected_errors, usage_log, write_layer
+from boardproof import argument_hints, kicad_cli, outside_changes, unexpected_errors, usage_log, write_layer
 from boardproof.gate_state import GateState, attach_gate_field
 from boardproof.supervisor import Supervisor
 from boardproof.toolsets.registry import ToolsetRegistry, startup_names
@@ -454,8 +454,9 @@ def _register_layout_tools(mcp: MCPServer) -> None:
         description=(
             "Dry run of importing footprints and nets from the project's schematic into the "
             "board (Update PCB from Schematic): lists the footprints and nets that would be "
-            "added and where new footprints are staged; writes nothing and returns a "
-            "revision_token. Any footprint that cannot be resolved through the project "
+            "added and where new footprints are staged; writes no design file and returns a "
+            "revision_token. " + kicad_cli.PRL_SENTENCE + " "
+            "Any footprint that cannot be resolved through the project "
             "fp-lib-table / installed libraries blocks the proposal (status blocked, no token) "
             "and is named. Staged footprints are not placed: placement is a separate step. "
             "schematic_path defaults to the board's own .kicad_sch; staging_origin is [x, y] "
@@ -510,8 +511,8 @@ def _register_layout_tools(mcp: MCPServer) -> None:
         description=(
             "Apply a propose_schematic_import proposal: writes a NEW board revision with the "
             "schematic's footprints and every pad net, verified by a fresh reload against the "
-            "kicad-cli netlist; an unresolved footprint fails the whole confirm and nothing is "
-            "written. The revision_token is single use. The answer lists the first 20 footprints_added and nets "
+            "kicad-cli netlist; an unresolved footprint fails the whole confirm and no revision is "
+            "written. " + kicad_cli.PRL_SENTENCE + " The revision_token is single use. The answer lists the first 20 footprints_added and nets "
             "(footprints_added_count, net_count, nets_truncated) and counts already_present; footprint_mismatches, orphans, "
             "renetted and stale_nets_removed are always full; the optional detail=true lists everything. "
             + schematic_import.STALE_NETS_SENTENCE + " "
@@ -539,7 +540,8 @@ def _register_layout_tools(mcp: MCPServer) -> None:
         annotations=_READ_ONLY,
         description=(
             "Dry run of removing orphaned footprints (footprints whose reference has no symbol in the "
-            "schematic) from the board; writes nothing and returns a revision_token. "
+            "schematic) from the board; writes no design file and returns a revision_token. "
+            + kicad_cli.PRL_SENTENCE + " "
             + orphan_footprints.ORPHAN_SENTENCE
             + " orphans_removed lists what the confirm would remove, orphans_kept the rest with the reason. "
             + _LAYOUT_ORDER
@@ -557,7 +559,7 @@ def _register_layout_tools(mcp: MCPServer) -> None:
         description=(
             "Apply a propose_orphan_footprint_removal proposal: writes a NEW board revision without the "
             "listed orphans, reloaded from disk and compared (the planned footprints are gone, every other "
-            "node is unchanged); a mismatch returns ok false and writes nothing. "
+            "node is unchanged); a mismatch returns ok false and writes no revision. "
             "The revision_token is single use. "
             + _LAYOUT_ORDER
             + " "
@@ -780,6 +782,7 @@ def _register_layout_tools(mcp: MCPServer) -> None:
             "DRC, which must report no new outline, board-edge or keepout error; the revision is not "
             "produced otherwise. Removing a keepout or a slot is a loosening of the board's protection: "
             "it is applied only because the proposal named it. The revision_token is single use. "
+            + kicad_cli.PRL_SENTENCE + " "
             + _LAYOUT_ORDER
             + " "
             + write_layer.LOCK_SENTENCE

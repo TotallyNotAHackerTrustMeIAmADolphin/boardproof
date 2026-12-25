@@ -2929,6 +2929,7 @@ def build(mcp: MCPServer) -> list[str]:
         an ERC without annotation findings proves nothing about annotation. Renumber them with rename_ref. Before it writes, it checks the library's plan and refuses
         (`fix_annotation_out_of_scope`, nothing written) when the plan names any other symbol.
         Before writing, it copies every sheet to the returned `backup_dir`, outside the project.
+        kicad-cli runs on the project's own file, so it can write <name>.kicad_prl (KiCad's local view settings) beside it.
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
@@ -5538,7 +5539,7 @@ def build(mcp: MCPServer) -> list[str]:
         toolset runs KiCad's ERC). Useful right after wiring a schematic,
         before running full ERC. Neither check is a verdict: a clean result
         here or from ERC says nothing about the board, and only verify_board
-        gives one.
+        gives one. kicad-cli runs on the project's own file, so it can write <name>.kicad_prl (KiCad's local view settings) beside it.
 
         Reads every sheet's raw nodes. unconnected_pins lists pins that reach no other pin, label or sheet pin, either
         on the pin or over wires (wire ends meet, or a junction joins a wire passing over); a dangling wire stub, a wire that only runs over a pin, or a pin stacked on it (same symbol, point and name) joins nothing, so that pin is listed (one per stack).
