@@ -19,7 +19,9 @@ Geometry is read from raw tokens only (hard rule 2): the footprint's and the tex
 position is footprint-local, its angle board-absolute), pads through ``raw_geometry``, silk through
 ``silk_overlap``'s reader. A text is a box: from KiCad's stroke-font advances for a plain centred line, else
 ``silk_overlap``'s wider one. A pad counts by its bounding rectangle grown by its mask margin (a custom pad by
-the hull of its primitives). Silk and mask items this module cannot measure are listed in ``not_measured``;
+the hull of its primitives). A board text whose size does not follow from its characters counts as KiCad plots it
+(``drawn_text``); where its length is not certain, no text is moved into its line across the board, and one that
+stands there is refused by name; where even its lines are not known, or KiCad cannot plot it, every text of its layer is. Silk and mask items this module cannot measure are listed in ``not_measured``;
 only the DRC sees them.
 """
 
@@ -36,7 +38,7 @@ from typing import Any
 from shapely import STRtree
 from shapely.geometry import LineString, Point, Polygon
 
-from boardproof import _self_check, checkpoint, copper_edge, drc_compare, footprint_silk, raw_geometry, silk_overlap, silk_text_proof, write_layer
+from boardproof import _self_check, checkpoint, copper_edge, drawn_text, drc_compare, footprint_silk, raw_geometry, silk_overlap, silk_text_proof, write_layer
 from boardproof import input_prep as ip
 from boardproof import verify_board as gate
 
@@ -149,12 +151,12 @@ def _text_box(node: Any, ref: str, value: str) -> tuple[list, float, float]:
     justify = effects.find_child("justify") if effects is not None else None
     sides = {str(v) for v in justify.values} if justify is not None else set()
     board_text = node.name == "gr_text"
-    drawn = size is not None and len(size.values) >= 2 and font.find_child("face") is None and "${" not in text
+    drawn = size is not None and len(size.values) >= 2 and font.find_child("face") is None and "${" not in text and "@{" not in text
     plain = drawn and not sides & {"left", "right", "top", "bottom"} and all(c in _ADVANCE for c in text) and not any(m in text for m in _MARKUP)
     if not plain and not board_text:
         return silk_overlap._text_outline(node, ref)
     if not drawn:
-        raise ValueError(f"board text {text[:20]!r} has a TrueType face, an open variable or no size")
+        raise ValueError(f"board text {text[:20]!r} has a TrueType face, a variable, an expression or no size")
     high, wide = (raw_geometry.num(v, "text size") for v in size.values[:2])
     stroke = font.find_child("thickness")  # without one KiCad derives it, at most a fifth of the size
     half = (raw_geometry.num(stroke.values[0], "text thickness") if stroke is not None else min(high, wide) / 5) / 2
@@ -234,13 +236,17 @@ def _pad_geoms(fp: Any, pose: tuple, copper: Any, layer: str, setup: Any) -> lis
 
 
 class _Scene:
-    """What a silk text on each side must keep away from, and the texts themselves."""
+    """What a silk text on each side must keep away from, and the texts themselves. ``pcb``, the file of ``root``, lets KiCad plot
+    the board texts this module cannot size; without it they are not measured."""
 
-    def __init__(self, root: Any) -> None:
+    def __init__(self, root: Any, pcb: Path | None = None) -> None:
         try:
             self.board = copper_edge._board_area(root)
         except Exception as exc:  # noqa: BLE001 - an outline that cannot be read refuses the whole call
             raise _Refused(f"the board edge is not understood: {exc}") from exc
+        self.pcb = pcb
+        self.plotted: list[Any] = []  # board texts measured by KiCad's plot
+        self.unsure: list[tuple[str, Any, str]] = []  # silk layer, the line of a board text of uncertain length (None: all of the layer), reason
         self.silk: list[dict] = []  # measured silk: owner, node, uuid, geom, text, layer, index
         self.texts: dict[str, _Text] = {}
         self.not_measured: list[dict] = []
@@ -261,6 +267,7 @@ class _Scene:
                 self._via(node, setup)
             else:
                 self._item(root, node, -1, (0.0, 0.0, 0.0), "", "", setup)
+        self._plot(root)
         for index, fp in enumerate(_footprints(root)):
             ref = raw_geometry.reference_of(fp)
             pose = raw_geometry.at_of(fp, f"footprint {ref or '?'}")
@@ -287,6 +294,26 @@ class _Scene:
             texts = [i for i in self.silk if i["layer"] == layer and i["text"]]
             self.moving[layer] = (STRtree([i["geom"] for i in texts]), [i["uuid"] for i in texts])
 
+    def _plot(self, root: Any) -> None:
+        """The board texts of ``plotted`` as obstacles; what is not certain about them is in ``not_measured`` too."""
+        if not self.plotted:
+            return
+        side = {layer: silk for silk, (_, mask, _) in _SIDE_COPPER.items() for layer in (silk, mask)}
+        drawn = drawn_text.measure(root, self.pcb, self.plotted)
+        for layer, area in drawn.areas.items():
+            if not area.is_empty:
+                self.blocked[side[layer]].append(area)
+        for text in drawn.unsure:
+            self.blocked[side[text["layer"]]].append(text["geom"])
+            self.unsure.append((side[text["layer"]], text["geom"], f"it stands in the line of a text that may be longer than here: {text['reason']}"))
+        for text in drawn.unmeasured:  # it may lie anywhere on its layer, and the DRC sees only what this machine draws
+            layer = side[str(text["node"].find_child("layer").values[0])]
+            self.unsure.append((layer, None, f"{layer} is not fully measured: {text['reason']}"))
+        for text in [*drawn.unsure, *drawn.unmeasured]:
+            node = text["node"]
+            self.not_measured.append({"reference": "", "item": node.name, "uuid": raw_geometry.direct_uuid(node),
+                                      "layer": str(node.find_child("layer").values[0]), "reason": text["reason"]})
+
     def _via(self, node: Any, setup: Any) -> None:
         at, size = raw_geometry.at_of(node, "via"), node.find_child("size")
         r = raw_geometry.num(size.values[0], "via size") / 2 + _mask_margin(setup)
@@ -305,6 +332,9 @@ class _Scene:
         if not (silk or mask) or (text and silk_overlap._hidden(node)):
             return
         uid = raw_geometry.direct_uuid(node)
+        if index < 0 and self.pcb is not None and drawn_text.needs_plot(node):
+            self.plotted.append(node)
+            return
         try:
             if text and node.name != "gr_text" and not str(node.values[1] if len(node.values) > 1 else "").strip():
                 return  # an empty field draws nothing
@@ -491,7 +521,7 @@ def _apply(root: Any, moved: list[dict]) -> None:
         _set_at(nodes[move["uuid"]], *move["after"])
 
 
-def _select(scene: _Scene, refs: list[str] | None, named: Counter) -> tuple[list[str], list[dict]]:
+def _select(scene: _Scene, refs: list[str] | None, named: Counter, clearance: float) -> tuple[list[str], list[dict]]:
     """(uuids to look at, the ones refused with the reason)."""
     refused: list[dict] = []
     if refs is None:
@@ -509,7 +539,8 @@ def _select(scene: _Scene, refs: list[str] | None, named: Counter) -> tuple[list
     out = []
     for uid in wanted:
         text = scene.texts[uid]
-        reason = scene.refused.get(uid) or ("the footprint is locked" if text.fp_locked else "the text is locked" if text.locked else None)
+        doubt = [why for layer, line, why in scene.unsure if layer == text.layer and (line is None or line.distance(text.geom) < clearance + _EPS)]
+        reason = scene.refused.get(uid) or "; ".join(doubt) or ("the footprint is locked" if text.fp_locked else "the text is locked" if text.locked else None)
         if reason:
             refused.append({**text.label(), "reason": reason})
         else:
@@ -531,7 +562,7 @@ def _why_absent(scene: _Scene, ref: str) -> str:
 def _search(pcb: Path, refs: list[str] | None, clearance: float) -> dict:
     """Plan on ``pcb`` (a scratch copy, overwritten) and prove the plan with KiCad's DRC."""
     source = ip._parse(pcb)
-    scene = _Scene(source)
+    scene = _Scene(source, pcb)
     nameless = [node for node in (*(t["node"] for t in scene.unnamed), *(node for node, _, _ in scene.unmeasured)) if not silk_text_proof.matchable(node)]
     given = silk_text_proof.give_uuids(nameless)
     if given:
@@ -541,7 +572,7 @@ def _search(pcb: Path, refs: list[str] | None, clearance: float) -> dict:
     looked_at = list(scene.texts) if refs is None else [u for r in dict.fromkeys(refs) for u in scene.by_ref.get(r, [])]
     named = silk_text_proof.of_texts(pcb, looked_at, before, _silk_items)
     live = Counter({k: n for k, n in named.items() if k[1] != "exclusion"})
-    wanted, not_placed = _select(scene, refs, live)
+    wanted, not_placed = _select(scene, refs, live, clearance)
     unmeasured = {item["uuid"] for _, item, matchable in scene.unmeasured if matchable}
     if refs is None:  # a named text this module cannot measure is reported, never dropped
         seen = {i for key in silk_text_proof.naming(before, unmeasured, excluded=False) for i in key[2]}

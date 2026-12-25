@@ -382,15 +382,19 @@ GERBER_FUNCTIONS = {  # the FileFunction of KiCad's Gerber job file per layer
     "B.Mask": "SolderMask,Bot",
     "F.Paste": "SolderPaste,Top",
     "B.Paste": "SolderPaste,Bot",
+    "F.SilkS": "Legend,Top",
+    "B.SilkS": "Legend,Bot",
     "F.Cu": "Copper,Top",  # the job file also states the number of the layer, which is left out here
     "B.Cu": "Copper,Bot",
 }
 
 
-def export_gerber_layers(pcb_path: str | Path, output_dir: str | Path, layers: tuple[str, ...]) -> dict[str, Path]:
+def export_gerber_layers(
+    pcb_path: str | Path, output_dir: str | Path, layers: tuple[str, ...], messages: list[str] | None = None
+) -> dict[str, Path]:
     """Plot ``layers`` (canonical names) of the board to ``output_dir`` with KiCad's defaults, in the plainest form:
     no attributes and no aperture macros. Returns {layer: file}; a non-zero exit or a layer without a file raises
-    ``KicadCliError``. The board and its folder are only read."""
+    ``KicadCliError``. The board and its folder are only read. What kicad-cli printed is appended to ``messages``."""
     output_dir = Path(output_dir)
     proc = _run([
         "pcb", "export", "gerbers", "--no-protel-ext", "--no-x2", "--no-netlist", "--disable-aperture-macros",
@@ -400,6 +404,8 @@ def export_gerber_layers(pcb_path: str | Path, output_dir: str | Path, layers: t
         raise KicadCliError(
             f"kicad-cli pcb export gerbers failed (exit {proc.returncode}): {proc.stderr.strip() or proc.stdout.strip()}"
         )
+    if messages is not None:
+        messages += [*proc.stderr.splitlines(), *proc.stdout.splitlines()]
     # The file names carry the board's own layer names, so the job file says which file is which layer.
     [job] = list(output_dir.glob("*.gbrjob")) or [None]
     try:

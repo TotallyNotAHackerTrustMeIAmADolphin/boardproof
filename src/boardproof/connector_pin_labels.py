@@ -12,7 +12,9 @@
   connector, and none of its labels is touched. A numbered pad without a net and without a pin is only listed.
 * **Where it goes.** On the footprint's own side (mirrored on the back), next to its pad: clear of every pad
   and via with its mask opening, silk item, courtyard and other mask opening of that side and of the board edge, and
-  nearer to its own pad than to any other. A pin without such a place is listed. Silk that cannot be measured blocks
+  nearer to its own pad than to any other. A pin without such a place is listed. A board text whose size does not follow
+  from its characters counts as KiCad plots it (``drawn_text``). Where the length of such a text is not certain, its line
+  across the board is not free, a label that stands there stays, unchecked, and so does one whose pin would have room but for such a line or the other labels. Other silk that cannot be measured blocks
   its side: nothing is placed, moved or removed for want of room there, because unknown is never free. A label that no
   pin uses any more goes there too.
 * **Its own labels only.** A label's uuid is derived from the footprint's symbol link and the pad number (``_uid``), so
@@ -43,7 +45,7 @@ from typing import Any
 from shapely import STRtree
 from shapely.geometry import LineString, Point, Polygon, box
 
-from boardproof import checkpoint, copper_edge, drc_compare, footprint_silk, kicad_cli, raw_geometry, silk_minimums, silk_overlap, write_layer
+from boardproof import checkpoint, copper_edge, drawn_text, drc_compare, footprint_silk, kicad_cli, raw_geometry, silk_minimums, silk_overlap, write_layer
 from boardproof import schematic_import as si
 from boardproof import verify_board as gate
 from boardproof.manufacturing_profiles.board_rules import read_board_project_rules
@@ -300,14 +302,16 @@ def _mask_margin(*nodes: Any) -> float:
     return max([0.0, *(raw_geometry.num(c.values[0], c.name) for c in found)])
 
 
-def _side_view(root: Any, side: str, skip: set[str]) -> dict:
-    """What a label on ``side`` must keep clear of. ``skip``: uuids of this tool's labels that are planned anew."""
+def _side_view(root: Any, side: str, skip: set[str], pcb: Path | None = None) -> dict:
+    """What a label on ``side`` must keep clear of. ``skip``: uuids of this tool's labels that are planned anew. ``pcb``, the
+    file of ``root``, lets KiCad plot the board texts the readers here cannot size; without it they are unmeasured."""
     silk, copper, mask, courtyard = _LAYERS[side]
     masks = {mask, "*.Mask", "F&B.Mask"}
     watched = {silk, "*.SilkS", "F&B.SilkS", *masks}
     items: list[Any] = []
     pads: list[tuple[tuple[int, str], Any]] = []
     unmeasured: list[str] = []
+    plotted: list[Any] = []  # board texts measured by KiCad's plot
     other_side: list[tuple[int, str]] = []  # numbered pads with nothing on this side
     setup = next(iter(_kids(root, "setup")), None)
     for index, (fp, node) in enumerate(zip(raw_geometry.read_footprints(root), _footprints(root), strict=True)):
@@ -335,6 +339,9 @@ def _side_view(root: Any, side: str, skip: set[str]) -> dict:
                 continue
             if node.name in _TEXTS and _hidden(node):
                 continue
+            if owner is None and pcb is not None and drawn_text.needs_plot(node):
+                plotted.append(node)
+                continue
             try:
                 if node.name not in _TEXTS and node.name.removeprefix("gr_").removeprefix("fp_") not in _SHAPES:
                     raise ValueError("this kind of item is not measured")
@@ -349,37 +356,53 @@ def _side_view(root: Any, side: str, skip: set[str]) -> dict:
             if corners:
                 b = box(min(p[0] for p in corners), min(p[1] for p in corners), max(p[0] for p in corners), max(p[1] for p in corners))
                 items.append(Polygon([raw_geometry.place((x, y), angle, p) for p in b.exterior.coords[:-1]]))
-    return {"silk": silk, "items": items, "pads": pads, "unmeasured": unmeasured, "other_side": other_side}
+    drawn = drawn_text.measure(root, pcb, plotted) if plotted else drawn_text.Drawn()
+    items += [area.buffer(_mask_margin(setup)) if layer in masks else area for layer, area in drawn.areas.items() if not area.is_empty]
+    unmeasured += [f"{u['node'].name} {raw_geometry.direct_uuid(u['node'])}: {u['reason']}" for u in drawn.unmeasured]
+    return {"silk": silk, "items": items, "pads": pads, "unmeasured": unmeasured, "other_side": other_side,
+            "unsure": [(u["geom"], u["reason"]) for u in drawn.unsure]}
 
 
 # --- where a label goes ------------------------------------------------------------------------------
 
 
 class _Space:
-    """The free space of one side; ``add`` puts a placed label into it."""
+    """The free space of one side; ``labels`` takes the placed ones. ``lines``: whether the lines of texts of uncertain length are taken."""
 
-    def __init__(self, view: dict, board: Any, clearance: float) -> None:
+    def __init__(self, view: dict, board: Any, clearance: float, lines: bool = True) -> None:
         self.view, self.board, self.clearance = view, board, clearance
         self.other_side = view["other_side"]
         self.keys = [k for k, _ in view["pads"]]
         self.pads = [g for _, g in view["pads"]]
         self.pad_tree = STRtree(self.pads)
-        self.tree = STRtree(view["items"])  # each pad is in it with its mask opening
+        self.lines = view["unsure"] if lines else []
+        self.tree = STRtree([*view["items"], *(line for line, _ in self.lines)])  # each pad is in it with its mask opening
         self.labels: dict[str, Any] = {}  # by uuid
+        self.olds: dict[str, Any] = {}  # earlier labels that may have to stay where they stand, until they get another place
         self.own: dict[tuple[int, str], list[Any]] = {}
         for k, g in view["pads"]:
             self.own.setdefault(k, []).append(g)
 
-    def fits(self, label: Any, key: tuple[int, str], extra: list[Any] = (), uuid: str = "") -> bool:
-        """Clear of everything but the label ``uuid`` itself, inside the board, and nearer to a pad of ``key`` than to any other pad."""
+    def fits(self, label: Any, key: tuple[int, str], extra: list[Any] = (), uuid: str = "", olds: bool = True) -> bool:
+        """Clear of everything but the label ``uuid`` itself (and of ``self.olds`` unless ``olds`` is false), inside the board, and
+        nearer to a pad of ``key`` than to any other pad."""
         need = self.clearance + _EPS
         if not self.board.contains(label) or len(self.tree.query(label, predicate="dwithin", distance=need)):
             return False
         if any(label.distance(other) < need for other in (*(g for u, g in self.labels.items() if u != uuid), *extra)):
             return False
+        if olds and any(label.distance(other) < need for u, other in self.olds.items() if u != uuid):
+            return False
         own = min(label.distance(g) for g in self.own[key])
         near = self.pad_tree.query(label, predicate="dwithin", distance=own + _EPS)
         return own <= _MAX_GAP_MM + _EPS and all(self.keys[i] == key for i in near)
+
+
+def _doubt(space: _Space, shapes: list[Any], reach: float) -> str:
+    """The board texts of uncertain length whose line comes within ``reach`` of one of ``shapes``, the nearest first; "" without one."""
+    near = [(min(line.distance(g) for g in shapes), why) for line, why in space.lines]
+    found = [why for gap, why in sorted(near) if gap < reach + _EPS]
+    return found[0] + (f"; and {len(found) - 1} more" if found[1:] else "") if found else ""
 
 
 def _upright(angle: float, side: str) -> float:
@@ -406,8 +429,22 @@ def _spot(space: _Space, pin: dict, direction: float, turn: float, style: dict, 
             way = start + k * _STEP_MM
             at = [round(c[0] + d[0] * way, 4) + 0.0, round(c[1] + d[1] * way, 4) + 0.0, angle]
             polygon = _text_polygon(pin["text"], tuple(at), style["height"], style["thickness"])
-            if space.fits(polygon, pin["key"], taken):
+            if space.fits(polygon, pin["key"], taken, pin["uuid"]):
                 return at, k * _STEP_MM, polygon
+    return None
+
+
+def _room(space: _Space, pin: dict, fp_angle: float, style: dict) -> Any | None:
+    """A free place for ``pin``'s label when it is the only one to place, the one where it stands first; None without one."""
+    at = pin["old"]["at"] if pin["old"] is not None else None
+    if at is not None and not (at[2] - _upright(at[2], style["side"])) % 360.0:
+        polygon = _text_polygon(pin["text"], tuple(at), style["height"], style["thickness"])
+        if space.fits(polygon, pin["key"], uuid=pin["uuid"]):
+            return polygon
+    for quarter in range(4):
+        for turn in (0.0, 90.0):
+            if (spot := _spot(space, pin, fp_angle + 90.0 * quarter, turn, style, [])) is not None:
+                return spot[2]
     return None
 
 
@@ -518,9 +555,9 @@ def _select(root: Any, refs: list[str]) -> tuple[list[str], list[str]]:
     return [n for n in names if n in chosen], [r for r, found in hits.items() if not found]
 
 
-def _plan(root: Any, sch: dict, refs: list[str], clearance: float, height: float, thickness: float) -> dict:
+def _plan(root: Any, sch: dict, refs: list[str], clearance: float, height: float, thickness: float, pcb: Path | None = None) -> dict:
     """Every label of the chosen connectors: ``labels`` (action new, updated or kept), ``removed``, ``not_labelled``
-    and ``refused``. Pure: the board is only read."""
+    and ``refused``. The board is only read; ``pcb`` is its file (``_side_view``)."""
     try:
         board = copper_edge._board_area(root).buffer(-clearance - copper_edge._SLACK)
     except ValueError as exc:
@@ -565,23 +602,66 @@ def _plan(root: Any, sch: dict, refs: list[str], clearance: float, height: float
     owners = _owners(root, fps, {u: owned[u] for u in orphans}, {c["index"] for c in accepted}, sch, table)
     leaving = set() if unsure else {u for u in orphans if u[:24] not in owners}
     planned = {u for u in owned if u[:24] in {c["prefix"] for c in accepted}} | leaving
-    spaces: dict[str, _Space] = {}
+    views: dict[str, dict] = {}
+    held: dict[str, dict[str, Any]] = {}  # side -> the locked or grouped labels; they stay whatever the plan says, so everything else keeps clear
     for side in {c["side"] for c in accepted}:
-        view = _side_view(root, side, planned)
-        spaces[side] = _Space(view, board, clearance)
-        for uid in planned & set(frozen):  # it stays whatever the plan says, so everything else keeps clear of it
+        view, held[side] = views.setdefault(side, _side_view(root, side, planned, pcb)), {}
+        for uid in planned & set(frozen):
             if view["silk"] in _label_state(owned[uid])["layer"]:
                 try:
-                    spaces[side].labels[uid] = _own_polygon(owned[uid])
+                    held[side][uid] = _own_polygon(owned[uid])
                 except (ValueError, TypeError, IndexError) as exc:
-                    view["unmeasured"].append(f"pin label {uid}: {exc}")
+                    drawn = drawn_text.measure(root, pcb, [owned[uid]]) if pcb is not None else None
+                    if drawn is None or drawn.unmeasured or drawn.unsure:
+                        view["unmeasured"].append(f"pin label {uid}: {exc}")
+                    else:
+                        held[side][uid] = drawn.areas[view["silk"]]
 
-    for conn in accepted:
-        _settle(conn, sch["pins"].get(conn["ref"], {}), spaces[conn["side"]], owned, frozen, (height, thickness), out)
-    for conn in accepted:
-        _arrange(spaces[conn["side"]], [r for r in conn["rows"] if "at" not in r], conn["angle"], conn["style"])
-    for conn in accepted:
-        _report(conn, owned, frozen, out)
+    # The place a pin's label could have if the texts of uncertain length were as short as KiCad draws them here and no other label
+    # were planned. It depends on nothing this tool writes, so the plan of the written board finds the same (``_verify``).
+    bare = {side: _Space(view, board, clearance, lines=False) for side, view in views.items() if view["unsure"]}
+    for side, space in bare.items():
+        space.labels.update(held[side])
+    rooms: dict[str, Any] = {}
+
+    def room(conn: dict, row: dict) -> Any | None:
+        if conn["side"] in bare and row["uuid"] not in rooms:
+            rooms[row["uuid"]] = _room(bare[conn["side"]], row, conn["angle"], conn["style"])
+        return rooms.get(row["uuid"])
+
+    # An earlier label that such a text may leave without a place stays, so the others keep clear of it until it has another one
+    olds: dict[str, dict[str, Any]] = {side: {} for side in views}
+    while True:
+        conns, listed = [dict(c) for c in accepted], {"not_labelled": []}
+        spaces = {side: _Space(view, board, clearance) for side, view in views.items()}
+        more = False
+        for side, space in spaces.items():
+            space.labels.update(held[side])
+            space.olds.update(olds[side])
+        for conn in conns:
+            _settle(conn, sch["pins"].get(conn["ref"], {}), spaces[conn["side"]], owned, frozen, (height, thickness), listed)
+            stands = {r["uuid"]: r["stands"] for r in conn["rows"] if "at" not in r and r["old"] is not None and room(conn, r) is not None}
+            for uid, polygon in {**conn["standing"], **stands}.items():
+                if uid not in olds[conn["side"]]:
+                    olds[conn["side"]][uid], more = polygon, True
+        if not more:  # each round adds one at least
+            break
+    out["not_labelled"] += listed["not_labelled"]
+    for conn in conns:
+        for row in conn["rows"]:
+            if "at" in row:
+                spaces[conn["side"]].olds.pop(row["uuid"], None)
+    more = True
+    while more:  # a label that got another place leaves its old one to the pins still without
+        more = False
+        for conn in conns:
+            left = [r for r in conn["rows"] if "at" not in r]
+            _arrange(spaces[conn["side"]], left, conn["angle"], conn["style"])
+            for row in left:
+                if "at" in row and spaces[conn["side"]].olds.pop(row["uuid"], None) is not None:
+                    more = True
+    for conn in conns:
+        _report(conn, spaces[conn["side"]], owned, frozen, {r["uuid"]: g for r in conn["rows"] if "at" not in r and (g := room(conn, r)) is not None}, out)
     for uid in sorted(orphans):
         entry = {"reference": None, "text": _label_text(owned[uid]), "uuid": uid}
         if uid in frozen or uid not in planned:
@@ -607,10 +687,12 @@ def _own_polygon(node: Any) -> Any:
 
 def _settle(conn: dict, pins: dict, space: _Space, owned: dict, frozen: dict, size: tuple[float, float], out: dict) -> None:
     """Decide the text of each pin of ``conn`` and keep every existing label whose place is right for it, also where a
-    person moved it. ``rows`` are the pins that get a label (``at`` once it has a place), ``used`` the labels that stay."""
+    person moved it. ``rows`` are the pins that get a label (``at`` once it has a place, ``stands`` where the earlier one is),
+    ``used`` the labels that stay, ``standing`` those of them in the line of a text of uncertain length."""
     side, view = conn["side"], space.view
     style = conn["style"] = {"side": side, "height": size[0], "thickness": size[1]}
     rows, used = conn["rows"], conn["used"] = [], set()
+    standing = conn["standing"] = {}  # earlier labels in the line of a text of uncertain length: they stay
 
     def skip(number: str, reason: str) -> None:
         out["not_labelled"].append({"reference": conn["ref"], "pad": number, "reason": reason})
@@ -637,9 +719,21 @@ def _settle(conn: dict, pins: dict, space: _Space, owned: dict, frozen: dict, si
             continue
         row = {"key": key, "number": number, "text": text, "source": source, "net": net, "pin_name": pin_name, "uuid": uid,
                "pads": space.own[key], "old": old}  # fmt: skip
+        if old is not None:
+            try:
+                stands = _own_polygon(owned[uid])
+            except (ValueError, TypeError, IndexError):
+                stands = _text_polygon(old["text"] or text, tuple(old["at"]), *size)
+            row["stands"] = stands
+            if doubt := _doubt(space, [stands], space.clearance):
+                used.add(uid)
+                standing[uid] = stands  # an obstacle through ``olds``, from the next round of ``_plan`` on
+                says = "" if old["text"] == text else f": it says {old['text']!r}, the schematic {text!r}"
+                skip(number, f"its label stays, unchecked{says}; it stands in the line of a text on {view['silk']} that may be longer than here ({doubt})")
+                continue
         if old is not None and not (old["at"][2] - _upright(old["at"][2], side)) % 360.0:
             polygon = _text_polygon(text, tuple(old["at"]), *size)
-            if space.fits(polygon, key, uuid=uid):
+            if space.fits(polygon, key, uuid=uid, olds=old != _wanted(text, old["at"], style)):  # one that is right as it is stays right
                 row["at"] = old["at"]
                 if uid not in frozen:
                     space.labels[uid] = polygon
@@ -654,13 +748,24 @@ def _settle(conn: dict, pins: dict, space: _Space, owned: dict, frozen: dict, si
         rows.append(row)
 
 
-def _report(conn: dict, owned: dict, frozen: dict, out: dict) -> None:
-    """The rows of ``conn`` as result entries, and its earlier labels that no pin uses any more."""
+def _report(conn: dict, space: _Space, owned: dict, frozen: dict, rooms: dict[str, Any], out: dict) -> None:
+    """The rows of ``conn`` as result entries, and its earlier labels that no pin uses any more. ``rooms``: the place
+    of each pin without ``at`` that would have one but for the texts of uncertain length and the other labels."""
     silk = _LAYERS[conn["side"]][0]
     for row in conn["rows"]:
         if "at" not in row:
+            note = ""
+            if row["uuid"] in rooms:
+                place = [rooms[row["uuid"]]]
+                if doubt := _doubt(space, place, space.clearance):
+                    note = f"; not free: the line of a text that may be longer than here ({doubt})"
+                else:
+                    note = f"; other labels take it, and a text that may be longer than here may limit where they can go ({_doubt(space, place, math.inf)})"
+                if row["old"] is not None:
+                    conn["used"].add(row["uuid"])
+                    note += f"; its label stays, unchecked: it says {row['old']['text']!r}"
             out["not_labelled"].append({"reference": conn["ref"], "pad": row["number"],
-                                        "reason": f"no room for {row['text']!r} next to the pad on {silk}"})  # fmt: skip
+                                        "reason": f"no room for {row['text']!r} next to the pad on {silk}{note}"})  # fmt: skip
             continue
         conn["used"].add(row["uuid"])
         old, new = row["old"], _wanted(row["text"], row["at"], conn["style"])
@@ -746,7 +851,7 @@ def propose_connector_pin_labels(
     except _Refused as exc:
         return {"status": "incomplete", "reason": str(exc)}
     try:
-        plan = _plan(write_layer.load(src), _read_schematic(sch, netlist_exporter), refs, clearance, height, thickness)
+        plan = _plan(write_layer.load(src), _read_schematic(sch, netlist_exporter), refs, clearance, height, thickness, src)
     except (si._Blocked, _Refused) as exc:
         return {"status": "blocked", "revision_token": None, "reason": str(exc)}
     except Exception as exc:  # noqa: BLE001 - unreadable means incomplete, never a guessed label
@@ -812,7 +917,7 @@ def _write(src: Path, entry: dict, tmp: Path, netlist_exporter: Any, drc: Any) -
     pcb = checkpoint.copy_project(src, tmp, outputs=(Path(entry["out_dir"]).name,), max_bytes=gate._MAX_COPY_BYTES)
     root = write_layer.load(pcb)
     sch = _read_schematic(Path(entry["sch"]), netlist_exporter)
-    plan = _plan(root, sch, entry["refs"], *entry["style"])
+    plan = _plan(root, sch, entry["refs"], *entry["style"], pcb)
     if plan != entry["plan"]:
         raise checkpoint.Failed("error", _DRIFT, note="nothing was written; the proposal is stale and its revision_token is spent", stale=True)
     before = _findings((drc or kicad_cli.run_drc)(pcb), pcb, root)
@@ -843,7 +948,7 @@ def _verify(state: dict, entry: dict) -> dict:
     )
     if got != want:
         fail("a pin label is not as planned after the reload", "pin labels", [w[1] for w in want], [_label_state(n) for n in labels])
-    again = _plan(fresh, state["sch"], entry["refs"], clearance, height, thickness)
+    again = _plan(fresh, state["sch"], entry["refs"], clearance, height, thickness, pcb)
     if _changes(again):
         moved = [r for r in again["labels"] if r["action"] != "kept"] + again["removed"]
         fail("a written pin label is not free or not right in the saved revision", "labels that would change again", [], moved)

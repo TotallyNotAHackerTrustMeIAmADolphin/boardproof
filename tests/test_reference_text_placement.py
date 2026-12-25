@@ -295,7 +295,7 @@ def test_a_locked_text_stays_and_does_not_lock_its_footprint(tmp_path):
 
 
 def test_kicad_overrules_a_slot_this_module_thinks_free(tmp_path):
-    """A silk text box is not measured, so the first slot lies on it; the DRC objects and the next one is taken."""
+    """An item this module does not measure lies on the first slot; the DRC objects and the next one is taken."""
     pcb = _board(tmp_path, "over", [_fp("R9", (148, 90, 0)), (
         f'(gr_text_box "X" (start 144 86) (end 152 89.2) (margins 0.1 0.1 0.1 0.1) (layer "F.SilkS") (uuid "{_uid("tb")}")'
         ' (effects (font (size 1 1) (thickness 0.15))) (border yes) (stroke (width 0.15) (type solid)))')])
@@ -308,6 +308,7 @@ def test_kicad_overrules_a_slot_this_module_thinks_free(tmp_path):
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(rtp, "_judge", spy)
+        patch.setattr(rtp.drawn_text, "needs_plot", lambda node: False)  # else KiCad's plot measures the text box
         result = rtp.propose_reference_text_placement(pcb, output_dir=_out(tmp_path))
     assert judged[0][1], "the first plan must meet an objection, else this test proves nothing"
     assert result["status"] == "proposed" and result["drc"]["new"] == 0 and result["drc"]["after"]["silk_overlap"] == 0
@@ -572,8 +573,9 @@ def _silk_box(at: tuple) -> str:
             ' (effects (font (size 1 1) (thickness 0.15))) (border yes) (stroke (width 0.15) (type solid)))')
 
 
-def test_a_text_kicad_names_is_not_called_clear(tmp_path):
+def test_a_text_kicad_names_is_not_called_clear(tmp_path, monkeypatch):
     """Kills: `solved` in _solve. The text box is not measured, so R9's text looks free where it stands."""
+    monkeypatch.setattr(rtp.drawn_text, "needs_plot", lambda node: False)  # else KiCad's plot measures it
     pcb = _board(tmp_path, "named", [_fp("R9", (148, 92, 0), text_at=(0, -2.5)), _silk_box((146, 88.3, 150, 90.5))])
     assert _silk_hits(pcb, _uid("R9/ref"))
     result = _propose(pcb, tmp_path)

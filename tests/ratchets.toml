@@ -621,6 +621,13 @@ code = '''shutil.copyfile(member, dest)'''
 note = "Issue 129: copies the files the project's sym-lib-table and fp-lib-table name under ${KIPRJMOD} into the scratch directory check_project runs kicad-cli ERC in (bounded in files and bytes; a row outside the project folder is refused); the project is only read, never a target."
 
 [[commit]]
+file = "drawn_text.py"
+function = "_plot"
+kind = "shutil.copyfile"
+code = '''shutil.copyfile(project, board.with_suffix('.kicad_pro'))'''
+note = "Issue 640: copies the board's .kicad_pro into a TemporaryDirectory beside a scratch board that holds only the texts to measure, so kicad-cli fills in the project's text variables; the source folder is only read (tests/test_drawn_text.py::test_a_board_text_with_a_variable_no_longer_blocks_the_pin_labels compares it)."
+
+[[commit]]
 file = "gerber_openings.py"
 function = "read_openings"
 kind = "shutil.copyfile"
@@ -1446,6 +1453,17 @@ reaches = ["verify_board.py | _copy_project | shutil.copytree", "verify_board.py
 [read_only_tool_writes.list_board_courtyard_errors]
 reason = "A library footprint is copied into a TemporaryDirectory and re-saved there by kicad-cli, to measure what KiCad reads; the caller's files are only read (issue 533)."
 reaches = ["courtyard_rewrite.py | _library_as_kicad_reads | shutil.copyfile"]
+
+[read_only_tool_writes.propose_connector_pin_labels]
+reason = "Issue 640: kicad-cli plots the board texts whose size does not follow from their characters from a scratch board in a TemporaryDirectory (drawn_text._plot, saved through write_layer.save with the parse check's own copies); the caller's folder is only read (tests/test_drawn_text.py::test_a_board_text_with_a_variable_no_longer_blocks_the_pin_labels compares it)."
+reaches = [
+    "drawn_text.py | _plot | shutil.copyfile",
+    "write_layer.py | _check_sub_sheets | shutil.copyfile",
+    "write_layer.py | _commit | os.replace",
+    "write_layer.py | _write_temp | open",
+    "write_layer.py | parse_check | shutil.copyfile",
+    "write_layer.py | reserve_temp | os.open",
+]
 
 [read_only_tool_writes.propose_reference_text_placement]
 reason = "Issue 520: plans on scratch copies of the project (checkpoint.copy_project into a temporary directory; the moved texts, and for a report at KiCad's cap the trimmed silk, are saved there through write_layer.save with the parse check's own copies) and runs kicad-cli DRC on them; the caller's board is only read (tests/test_reference_text_placement.py::test_without_refs_every_named_text_moves_and_the_counts_are_kicads compares the source bytes)."
