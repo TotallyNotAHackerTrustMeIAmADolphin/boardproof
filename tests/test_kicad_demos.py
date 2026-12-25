@@ -354,7 +354,7 @@ _HOME_PATH = re.compile(  # home-path ratchet: own pattern
     r"|[\"']HOME(?:DRIVE|PATH)?[\"']|\$\{?HOME\b",  # the variables, $HOME  # home-path ratchet: own pattern
     re.I,
 )
-_OWN_PATTERN_LINES = 24  # lines of this file ending in _OWN; pinned so the marker cannot spread
+_OWN_PATTERN_LINES = 27  # lines of this file ending in _OWN; pinned so the marker cannot spread
 
 # Files KiCad itself wrote, whose provenance fields record where they were saved. No test
 # reads these fields as a location, and hard rule 1 forbids removing them by hand. The hit
@@ -363,8 +363,19 @@ _OWN_PATTERN_LINES = 24  # lines of this file ending in _OWN; pinned so the mark
 _KICAD_WRITTEN_PROVENANCE: dict[str, tuple[int, str]] = {}  # public export: the three fixtures were regenerated or dropped
 
 
-def _home_path_counts() -> dict[str, int]:
-    tests = ROOT / "tests"
+# Test data that looks like a home path and reaches none (issue 661): exact text, per file, taken
+# out once before the count, so a second copy or anything else on the line still counts. The first
+# points HOME at the test's own temporary folder, so that a "~" read by mistake lands there; the
+# second is a sheet file name that KiCad must open as written.
+_TEST_DATA: dict[str, tuple[str, ...]] = {
+    "test_census_whole.py": (
+        'monkeypatch.setenv("HOME", str(mid.parent.parent))',  # home-path ratchet: own pattern
+        '"a.", "$HOME", "{slash}b"',  # home-path ratchet: own pattern
+    ),
+}
+
+
+def _home_path_counts(tests: Path = ROOT / "tests") -> dict[str, int]:
     own = Path(__file__).resolve()
     counts = {}
     for path in tests.rglob("*"):
@@ -376,6 +387,8 @@ def _home_path_counts() -> dict[str, int]:
             continue
         if path.resolve() == own:
             text = "\n".join(line for line in text.splitlines() if not line.rstrip().endswith(_OWN))
+        for data in _TEST_DATA.get(path.relative_to(tests).as_posix(), ()):
+            text = text.replace(data, "", 1)
         hits = len(_HOME_PATH.findall(text))
         if hits:
             counts[path.relative_to(tests).as_posix()] = hits
@@ -386,6 +399,18 @@ def test_no_test_reaches_a_path_in_a_home_directory() -> None:
     pinned = {name: count for name, (count, _) in _KICAD_WRITTEN_PROVENANCE.items()}
 
     assert _home_path_counts() == pinned
+
+
+def test_the_exempt_test_data_is_still_there_and_hides_no_other_use(tmp_path) -> None:
+    for name, data in _TEST_DATA.items():
+        text = (ROOT / "tests" / name).read_text(encoding="utf-8")
+        assert all(text.count(item) == 1 for item in data), name
+    env, sheet = _TEST_DATA["test_census_whole.py"]
+    real = "os.path.expanduser('~/demos')"  # home-path ratchet: own pattern
+    (tmp_path / "test_census_whole.py").write_text("\n".join([env, sheet, env, sheet + " " + real]), encoding="utf-8")
+    (tmp_path / "test_other.py").write_text(env, encoding="utf-8")
+
+    assert _home_path_counts(tmp_path) == {"test_census_whole.py": 3, "test_other.py": 1}
 
 
 def test_only_the_pattern_lines_of_this_file_are_exempt() -> None:

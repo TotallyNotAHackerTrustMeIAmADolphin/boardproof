@@ -334,16 +334,20 @@ def short_name(path: Path) -> str:
     return buffer.value
 
 
-@pytest.mark.skipif(os.name != "nt", reason="8.3 short names exist only on Windows")
 def test_one_lock_reached_by_two_spellings_is_reported_once(tmp_path, me):
-    """Review round 2, finding 2: a short (8.3) spelling of the directory and
-    the resolved long one name the same lock; it is one lock, not two."""
+    """Review round 2, finding 2: a second spelling of the directory (8.3 on
+    Windows, a symlink elsewhere) and the resolved one name the same lock; it is
+    one lock, not two."""
     folder = tmp_path / "a long folder name"
     board = touch(folder / "p.kicad_pcb")
     lock = write_lock(board)
-    short_folder = short_name(folder)
-    if not short_folder or Path(short_folder).name.lower() == folder.name.lower():
-        pytest.skip(f"no 8.3 short name on this volume ({short_folder!r})")
+    if os.name == "nt":
+        short_folder = short_name(folder)
+        if not short_folder or Path(short_folder).name.lower() == folder.name.lower():
+            pytest.skip(f"no 8.3 short name on this volume ({short_folder!r})")
+    else:
+        short_folder = tmp_path / "short"
+        os.symlink(folder, short_folder, target_is_directory=True)
     short_board = Path(short_folder) / "p.kicad_pcb"
     refusal = kicad_lock.check_writable([short_board], kicad_running=kicad_up)
     assert len(refusal["locks"]) == 1
@@ -394,21 +398,23 @@ def test_a_deep_directory_target_is_walked_to_its_bottom(tmp_path, me):
     assert kicad_lock.check_writable([revision], kicad_running=kicad_up)["lock_file"] == str(lock)
 
 
-@pytest.mark.skipif(os.name != "nt", reason="directory junctions exist only on Windows")
 def test_a_junction_loop_inside_a_directory_target_is_walked_once(tmp_path, me):
     """Review round 2, finding 4: rglob followed a junction to its own parent
     and reported rev/loop/loop/.../~p.kicad_pcb.lck."""
-    import _winapi
-
     revision = tmp_path / "rev"
     board = touch(revision / "p.kicad_pcb")
     lock = write_lock(board)
-    _winapi.CreateJunction(str(revision), str(revision / "loop"))
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(revision), str(revision / "loop"))
+    else:
+        os.symlink(revision, revision / "loop", target_is_directory=True)
     try:
         refusal = kicad_lock.check_writable([revision], kicad_running=kicad_up)
         assert [entry["lock_file"] for entry in refusal["locks"]] == [str(lock)]
     finally:
-        os.rmdir(revision / "loop")
+        (os.rmdir if os.name == "nt" else os.unlink)(revision / "loop")
 
 
 # --- never deletes --------------------------------------------------------

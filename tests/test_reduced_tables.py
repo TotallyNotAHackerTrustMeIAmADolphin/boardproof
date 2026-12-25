@@ -106,7 +106,7 @@ def test_rows_keep_their_text_and_order_and_unsure_ones_stay(config, led, tmp_pa
         _entry("Package", "${KICAD10_3RD_PARTY}/footprints/a/b.pretty")]) + ")")
     _table(config, "fp", _entry("LED_THT", "/first"), _entry("more", nested.as_posix(), "Table"),
            '(lib (name LED_THT)(type "KiCad")(uri "${MY}/second")(options "a=b")(descr "d")(hidden))')
-    reduced = reduced_tables.prepare(led, tmp_path / "home", sheets=False)
+    reduced = reduced_tables.prepare(led, tmp_path / "config", sheets=False)
     assert _names(reduced, "fp") == ["LED_THT", "resistor_smd", "With space", "Symbol", "Package", "LED_THT"]
     text = reduced.tables["fp-lib-table"].decode()
     assert '(uri "/other") (options "") (descr "") (disabled))' in text
@@ -198,12 +198,12 @@ def test_any_doubt_about_the_files_is_refused(config, led, monkeypatch, tmp_path
     reduced_tables.prepare(led, tmp_path / "before", sheets=True)
     change(config, led, monkeypatch)
     with pytest.raises(Exception, match=re.escape(reason)):
-        reduced_tables.prepare(led, tmp_path / "home", sheets=True)
+        reduced_tables.prepare(led, tmp_path / "config", sheets=True)
 
 
 def test_only_boards_and_sheets_are_prepared(config, led, tmp_path):
     with pytest.raises(Unproven, match="neither a .kicad_pcb nor a .kicad_sch"):
-        reduced_tables.prepare(led.with_suffix(".kicad_pro"), tmp_path / "home", sheets=False)
+        reduced_tables.prepare(led.with_suffix(".kicad_pro"), tmp_path / "config", sheets=False)
 
 
 def test_a_run_that_does_not_list_every_severity_gets_the_users_tables(config, led):
