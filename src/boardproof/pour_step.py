@@ -1393,6 +1393,7 @@ def _run(
         scratch = Path(scratch_str)
         try:
             floors = krt.board_floor_overrides(src)["floors"]
+            class_flags = krt.net_clearance_flags(src, scratch / "net_clearances.json")
         except krt.KicadRoutingToolsError as exc:
             return _result("incomplete", f"the plane script was not run: {exc}")
         try:
@@ -1408,6 +1409,7 @@ def _run(
                 escalation="board",
                 clearance_mm=floors.get("clearance"),
                 fab_overrides=overrides,
+                advanced_flags=class_flags,
             )
             args += ["--plane-layers", *(p["layer"] for p in pours)]
             run = run_router(PLANE_SCRIPT, args, output_pcb=cand_pcb, original_pcb=work_pcb, timeout=timeout)

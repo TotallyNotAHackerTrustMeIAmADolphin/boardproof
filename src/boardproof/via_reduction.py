@@ -178,6 +178,7 @@ def _plan(src: Path, nets: list[str], via_cost: int, grade_args: dict, router: A
     current = checkpoint.copy_project(src, work / "base", skip_suffixes=(".kicad_net",), max_bytes=_MAX_COPY_BYTES)
     floors = krt.board_floor_overrides(current)["floors"]
     overrides = krt.write_fab_overrides(floors, work / "board_floor_overrides.txt") if floors else None
+    class_flags = krt.net_clearance_flags(current, work / "net_clearances.json")
     baseline = _grade(current, grade_args)
     if baseline.get("incomplete_reasons"):
         raise _Blocked("verify_board on the board is incomplete, so no result can be compared with it: "
@@ -213,7 +214,8 @@ def _plan(src: Path, nets: list[str], via_cost: int, grade_args: dict, router: A
         routed = work / f"n{index}" / "out" / src.name
         try:
             run = (router or krt.run_via_reduction)(trial, routed, net=net, via_cost=via_cost, fab_overrides=overrides,
-                                                     clearance_mm=floors.get("clearance"), timeout=timeout)
+                                                     clearance_mm=floors.get("clearance"), timeout=timeout,
+                                                     advanced_flags=class_flags)
         except (krt.KicadRoutingToolsError, OSError, ValueError) as exc:
             results.append({**entry, "status": "rejected", "reason": f"the router run failed: {exc}"})
             continue

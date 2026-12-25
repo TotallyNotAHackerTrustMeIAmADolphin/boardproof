@@ -2231,6 +2231,13 @@ def _propose_with_kicad_routing_tools(
         overrides_path: Path | None = None
         if escalation == "board" and floors:
             overrides_path = krt_backend.write_fab_overrides(floors, tmp_root / "board_floor_overrides.txt")
+        try:
+            # 'fab' may go below the board's rules; a clearance per net would hold the Default class where it is
+            class_flags = {} if escalation == "fab" else krt_backend.net_clearance_flags(path, tmp_root / "net_clearances.json")
+            # KRT prices every obstacle of a call at the widest of these values among the nets it routes
+            mixed = bool(class_flags) and len(set(krt_backend.net_clearances(path).values())) > 1
+        except krt_backend.KicadRoutingToolsError as exc:
+            return _incomplete(str(exc))
         clearance_policy = {
             "escalation": escalation,
             "clearance_mm_passed": clearance_mm,
@@ -2248,8 +2255,14 @@ def _propose_with_kicad_routing_tools(
             ),
         }
 
-        for attempt_index in range(1, max_attempts + 1):
-            if attempt_index == 1:
+        planned = 0  # attempts of the retry plan; a rerun without the net clearances is not one
+        steering: dict = {}  # the attempt the next plan is made from: the last planned one, or its rerun when that won
+        rerun: dict | None = None
+        while rerun is not None or planned < max_attempts:
+            attempt_index, is_rerun = len(attempts) + 1, rerun is not None
+            if rerun is not None:
+                plan, rerun = rerun, None
+            elif not planned:
                 plan = {
                     "label": "baseline",
                     "reason": f"First attempt -- escalation={escalation}, grid 0.1 mm, KRT default search budget.",
@@ -2257,11 +2270,11 @@ def _propose_with_kicad_routing_tools(
                     "max_iterations": None,
                 }
             else:
-                last = attempts[-1]
-                plan = _plan_next_krt_attempt(last["diagnosis"]["categories"], last["router_log"], attempts)
+                plan = _plan_next_krt_attempt(steering["diagnosis"]["categories"], steering["router_log"], attempts)
                 if plan is None:
                     break
 
+            flags = {} if is_rerun else class_flags
             attempt_dir = tmp_root / f"attempt_{attempt_index}"
             router_input = _trial_copy(path, attempt_dir / "input")  # KRT reads the sibling .kicad_pro for netclass defaults
             routed_pcb = attempt_dir / "routed" / path.name
@@ -2272,6 +2285,7 @@ def _propose_with_kicad_routing_tools(
                 "plan": {k: plan.get(k) for k in ("grid_step_mm", "max_iterations")},
                 "parameters": {"escalation": escalation, "clearance_mm": clearance_mm,
                                "fab_overrides": str(overrides_path) if overrides_path else None,
+                               "net_clearances_passed": bool(flags),
                                **{k: plan.get(k) for k in ("grid_step_mm", "max_iterations")}},
             }
 
@@ -2285,9 +2299,12 @@ def _propose_with_kicad_routing_tools(
                     grid_step_mm=plan.get("grid_step_mm"),
                     max_iterations=plan.get("max_iterations"),
                     timeout=timeout_seconds,
+                    advanced_flags=flags,
                 )
             except krt_backend.KicadRoutingToolsError as exc:
                 attempts.append({**base_record, "error": f"KiCadRoutingTools failed: {exc}"})
+                if is_rerun:
+                    continue
                 break
 
             # The router wrapper restored the ORIGINAL .kicad_pro beside the
@@ -2304,6 +2321,8 @@ def _propose_with_kicad_routing_tools(
             except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
                 attempts.append({**base_record, "error": f"could not diff/apply/verify trial route: {exc}",
                                  "router_log": run["log"]})
+                if is_rerun:
+                    continue
                 break
 
             diagnosis = _diagnose_krt_routing(drc_summary, trial_status, constraints, run["log"], floors, escalation)
@@ -2326,6 +2345,7 @@ def _propose_with_kicad_routing_tools(
                 "drc_summary": {k: v for k, v in drc_summary.items() if k != "violations"},
                 "diagnosis": diagnosis,
                 "score": {"shorts": score[0], "unconnected": score[1], "violations": score[2]},
+                "clearance_errors": sum(1 for v in drc_summary["violations"] if v.get("type") == "clearance"),
                 "trace_count": len(trace_specs),
                 "via_count": len(via_specs),
             }
@@ -2336,10 +2356,21 @@ def _propose_with_kicad_routing_tools(
             attempts.append(record)
 
             record["router_flags"] = _router_flags(record)
+            if not is_rerun:
+                planned, steering = planned + 1, record
+                if mixed and score[1]:
+                    rerun = {**plan, "label": f"{plan['label']}_without_net_clearances", "reason": (
+                        "Nets remain open, and KiCadRoutingTools prices every obstacle of a run at the widest net "
+                        "clearance it is given -- the same plan without them, on top of max_attempts; taken only with no more "
+                        "clearance errors than any earlier attempt.")}
+            elif record["clearance_errors"] > min(a["clearance_errors"] for a in attempts if "error" not in a):
+                record["not_eligible"] = "more clearance errors than an earlier attempt"
+                continue
             rank = _attempt_rank(score, record["router_flags"])
             if best is None or rank < best["_rank"]:
                 best = {"_score": score, "_rank": rank, "trace_specs": trace_specs, "via_specs": via_specs,
                         "attempt": attempt_index}
+                steering = record
 
             if score[0] == 0 and score[1] == 0 and score[2] == 0 and not record["router_flags"]:
                 break  # nothing left to retry for
@@ -2351,6 +2382,7 @@ def _propose_with_kicad_routing_tools(
     best_flags = attempts[best["attempt"] - 1].get("router_flags") or []
     token = _register_proposal(path, best["trace_specs"], best["via_specs"], router_flags=best_flags)
     best_record = attempts[best["attempt"] - 1]
+    clearance_policy["net_clearances_passed"] = best_record["parameters"]["net_clearances_passed"]
     result = {
         "status": "pending_confirmation",
         "backend": "kicad_routing_tools",
@@ -2822,7 +2854,10 @@ def build(mcp: MCPServer) -> list[str]:
         finding #7; KRT's default policy has the same shape of problem),
         categorize WHY specific violations/unrouted nets exist, and if a
         category maps to a known parameter adjustment, retry with that
-        adjustment. Bounded to `max_attempts` (default 3). Every attempt and
+        adjustment. Bounded to `max_attempts` (default 3); on KRT an attempt that
+        leaves nets open on a board whose nets have different clearances is (not with escalation="fab")
+        run once more without the per-net clearances, on top of that number, and that
+        run is taken only if it has no more clearance errors than any earlier attempt. Every attempt and
         adjustment tried is returned in `attempts`, so the reasoning is
         auditable, not a black box.
 

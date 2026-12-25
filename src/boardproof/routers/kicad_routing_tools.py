@@ -483,6 +483,48 @@ def board_floor_overrides(pcb_path: str | Path) -> dict:
     }
 
 
+def net_clearances(pcb_path: str | Path) -> dict[str, float] | None:
+    """The net class clearance KiCad applies to each net of the board, for ``--net-clearances`` (issue 659).
+
+    ``--clearance`` is one value for all nets in Default, and a floor for every pair. The router's own reading of the
+    other classes knows no regular expression and takes one class of a list, so the board minimum was all such a net
+    got. None without a ``.kicad_pro``: no class is stated. Raises ``KicadRoutingToolsError`` naming the first net
+    whose clearance is not known.
+    """
+    from boardproof import board_rules, rule_files
+
+    pcb_path = Path(pcb_path)
+    project = pcb_path.with_suffix(".kicad_pro")
+    if not project.exists():
+        return None
+    data, why = rule_files.load_applied(project)
+    if data is None:
+        raise KicadRoutingToolsError(f"the net clearances are not known: {why}")
+    try:
+        nets = sorted(board_rules._board_net_names(pcb_path))
+    except Exception as exc:  # noqa: BLE001 - an unread board has no known nets
+        raise KicadRoutingToolsError(f"the nets of the board are not known: {exc}") from exc
+    found: dict[str, float] = {}
+    for net in nets:
+        try:
+            value, why = board_rules._net_value(data, net, "clearance")[0], "no class of it states one"
+        except Exception as exc:  # noqa: BLE001 - e.g. a pattern outside the syntax that is known to be read alike
+            value, why = None, str(exc)
+        if value is None:
+            raise KicadRoutingToolsError(f"the clearance of net {net!r} is not known, so the router was not run: {why}")
+        found[net] = value
+    return found
+
+
+def net_clearance_flags(pcb_path: str | Path, path: str | Path) -> dict[str, str]:
+    """``net_clearances`` written to ``path`` (JSON) as the ``advanced_flags`` entry that hands it to the router."""
+    found = net_clearances(pcb_path)
+    if found is None:
+        return {}
+    Path(path).write_text(json.dumps(found, ensure_ascii=False, indent=1), encoding="utf-8")
+    return {"--net-clearances": str(path)}
+
+
 def write_fab_overrides(floors: dict[str, float], path: str | Path) -> Path:
     """Write a KRT `--fab-overrides` file (plain `key = value` text, not a
     KiCad file) pinning the floor to the board's own rules."""
@@ -1360,27 +1402,27 @@ VIA_REDUCTION_ENV = {"KICAD_RIP_PREEXISTING": "0", "KICAD_FINALIZE_RIP": "0"}
 
 def via_reduction_args(input_pcb: str | Path, output_pcb: str | Path, *, net: str, via_cost: int,
                        fab_overrides: str | Path | None = None, clearance_mm: float | None = None,
-                       json_out: str | Path | None = None) -> list[str]:
+                       json_out: str | Path | None = None, advanced_flags: dict[str, Any] | None = None) -> list[str]:
     """`build_route_args` scoped to exactly one net (no pattern), plus `--force-reroute --via-cost`."""
     if any(c in net for c in "*?[]"):
         raise ValueError(f"net {net!r} holds a pattern character: via reduction takes exact net names")
     if isinstance(via_cost, bool) or not isinstance(via_cost, int) or not 1 <= via_cost <= 100000:
         raise ValueError(f"via_cost must be an integer in [1, 100000], got {via_cost!r}")
     args = build_route_args(input_pcb, output_pcb, nets=(net,), clearance_mm=clearance_mm,
-                            fab_overrides=fab_overrides, json_out=json_out)
+                            fab_overrides=fab_overrides, json_out=json_out, advanced_flags=advanced_flags)
     return [*args, "--force-reroute", "--via-cost", str(via_cost)]
 
 
 def run_via_reduction(input_pcb: str | Path, output_pcb: str | Path, *, net: str, via_cost: int,
                       fab_overrides: str | Path | None = None, clearance_mm: float | None = None,
-                      timeout: int = 300) -> dict:
+                      timeout: int = 300, advanced_flags: dict[str, Any] | None = None) -> dict:
     """Force-reroute one net of a disposable copy with a raised via cost, with
     `KICAD_RIP_PREEXISTING=0` and `KICAD_FINALIZE_RIP=0` pinned (no other net may be ripped)."""
     load_cli_snapshot()
     output_pcb = Path(output_pcb)
     json_out = output_pcb.with_name(output_pcb.stem + ".krt_summary.json")
     args = via_reduction_args(input_pcb, output_pcb, net=net, via_cost=via_cost, fab_overrides=fab_overrides,
-                              clearance_mm=clearance_mm, json_out=json_out)
+                              clearance_mm=clearance_mm, json_out=json_out, advanced_flags=advanced_flags)
     run = run_router_script("route.py", args, output_pcb=output_pcb, original_pcb=input_pcb, timeout=timeout,
                             env_overrides=VIA_REDUCTION_ENV)
     json_text = json_out.read_text(encoding="utf-8") if json_out.is_file() else None
