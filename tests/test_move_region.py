@@ -228,6 +228,16 @@ def test_the_strict_netlist_comparison_fires_where_compare_nets_sees_nothing(too
     assert _refused(tools, sch, "connectivity_changed", 38.1, 3.81, references=["R1"], edge_wires="drag")["connectivity"]["changes"]["items"][0]["type"] == "differs"
 
 
+def test_the_erc_check_fires_when_the_nets_stay_equal(tools, sch, monkeypatch):
+    """A no-connect marker is in no netlist: moved off its pin only ERC tells."""
+    assert tools["add_symbols"](str(sch), [{"lib_id": "Device:R", "x": 152.4, "y": 50.8, "ref": "R4", "value": "4k"}])["status"] == "ok"
+    assert tools["add_no_connects"](str(sch), [{"references": ["R4"], "pins": ["1", "2"]}])["ok"] is True
+    marker = next(u for u, n in fx.nodes(sch).items() if n.name == "no_connect")
+    assert _refused(tools, sch, "would_disconnect", 7.62, 0, uuids=[marker])
+    _no_contact_check(monkeypatch)
+    assert _refused(tools, sch, "erc_grew", 7.62, 0, uuids=[marker])["erc_grown"]
+
+
 def test_the_rigid_check_fires_on_an_item_that_moved_differently(tools, sch, monkeypatch, no_cli):
     real = sheet_block_move._shift
     monkeypatch.setattr(sheet_block_move, "_shift", lambda node, dx, dy: real(node, dx + (1.27 if node.name == "text" else 0), dy))

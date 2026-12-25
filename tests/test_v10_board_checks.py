@@ -17,11 +17,39 @@ from boardproof import write_layer
 from tests.test_write_layer import _copy_demo
 from boardproof import _self_check
 
+DEMO = "pic_programmer/pic_programmer.kicad_pcb"
+
+
+def _board(tmp_path: Path) -> Path:
+    return _copy_demo(DEMO, tmp_path / "proj")
+
 def test_the_schematic_import_confirm_on_a_v10_board_is_the_kicad10_test() -> None:
     """``tests/test_schematic_import.py -k kicad10`` covers the import confirm (it failed with ``write_not_verified``
     before ``saved_tag_counts`` and the pad-name read); this only pins that the test exists."""
     text = Path(__file__).with_name("test_schematic_import.py").read_text(encoding="utf-8")
     assert "def test_kicad10_confirm_writes_a_board_kicad_loads_with_the_new_nets" in text
+
+
+def _trees(tmp_path: Path):
+    pcb = _board(tmp_path)
+    memory = write_layer.load_pcb(pcb)._sexp  # carries the synthesised declarations
+    reloaded = write_layer.load(pcb)  # as saved: none
+    return memory, reloaded
+
+
+def test_the_self_check_ignores_only_the_unsaved_declarations_of_a_v10_board(tmp_path: Path) -> None:
+    memory, reloaded = _trees(tmp_path)
+    assert any(write_layer.is_net_declaration(c) for c in memory.children)
+    assert not any(write_layer.is_net_declaration(c) for c in reloaded.children)
+    diff = _self_check.reload_differences(source=reloaded, removed=[], written=[], memory=memory, reloaded=reloaded)
+    assert diff["missing"] == [] and diff["unexpected"] == []
+
+
+def test_the_self_check_still_catches_a_dropped_footprint_on_a_v10_board(tmp_path: Path) -> None:
+    memory, reloaded = _trees(tmp_path)
+    reloaded.children.remove(next(c for c in reloaded.children if not c.is_atom and c.name == "footprint"))
+    diff = _self_check.reload_differences(source=memory, removed=[], written=[], memory=memory, reloaded=reloaded)
+    assert diff["missing"], diff
 
 
 def test_the_self_check_keeps_declarations_of_an_older_board(tmp_path: Path) -> None:

@@ -849,6 +849,95 @@ def test_reload_self_check_compares_the_written_nodes_not_only_their_summary(
     assert board_outline.confirm_board_outline(board, token, drc=_no_outline_drc)["status"] == "built"
 
 
+def _move_c1(root):
+    shift_xy(next(f for f in top_nodes(root, "footprint") if footprint_reference(f) == "C1"), "at", dx=5.0)
+
+
+def _thicken_the_board(root):
+    root.find("general").find("thickness").set_value(0, 2.0)
+
+
+def _duplicate_the_hole_and_drop_u1(root):
+    from kicad_tools.sexp import parse_string
+
+    hole = next(f for f in top_nodes(root, "footprint") if footprint_reference(f) == "H1")
+    root.remove(next(f for f in top_nodes(root, "footprint") if footprint_reference(f) == "U1"))
+    root.append(parse_string(hole.to_string()))
+
+
+def _first_arc(root):
+    return next(n for n in _edge_nodes(root) if n.name == "gr_arc")
+
+
+def _reissue_the_keepout_uuid(root):
+    zone = next(z for z in top_nodes(root, "zone") if z.find("keepout") is not None)
+    zone.find("uuid").set_value(0, "00000000-0000-4000-8000-00000000beef")
+
+
+def _append_a_child_to_an_arc(root):
+    from kicad_tools.sexp import SExp
+
+    _first_arc(root).append(SExp.list("locked", "yes"))
+
+
+def _rename_a_child_of_an_arc(root):
+    _first_arc(root).find("stroke").name = "strokes"
+
+
+def _replace_a_list_by_an_atom(root):
+    from kicad_tools.sexp import SExp
+
+    arc = _first_arc(root)
+    stroke = arc.find("stroke")
+    index = arc.children.index(stroke)
+    arc.remove(stroke)
+    arc.insert(index, SExp.atom("stroke"))
+
+
+@pytest.mark.parametrize(
+    ("corrupt", "named"),
+    [
+        pytest.param(_move_c1, "footprint:C1", id="untouched-footprint-moved"),
+        pytest.param(_thicken_the_board, "(general", id="board-thickness"),
+        pytest.param(_duplicate_the_hole_and_drop_u1, "footprint:U1", id="duplicate-written-drop-original"),
+        pytest.param(_reissue_the_keepout_uuid, "zone:KEEPOUT_H1", id="written-uuid-reissued"),
+        pytest.param(_append_a_child_to_an_arc, "gr_arc:", id="written-child-appended"),
+        pytest.param(_rename_a_child_of_an_arc, "gr_arc:", id="written-child-renamed"),
+        pytest.param(_replace_a_list_by_an_atom, "gr_arc:", id="written-list-becomes-atom"),
+    ],
+)
+def test_reload_self_check_compares_the_whole_file_exactly(board: Path, tmp_path: Path, monkeypatch, corrupt, named) -> None:
+    """Nodes the step did not author, and every shape of change to one it did, must reload as saved."""
+    hole = [{**HOLE_OK[0], "x": 110.0, "y": 80.0}]
+    proposal = board_outline.propose_board_outline(
+        board, {**RECT, "corner_radius": 5.0}, mounting_holes=hole, output_dir=tmp_path / "out"
+    )
+    assert proposal["status"] == "proposed", proposal
+    saves = corrupt_pcb_saves(monkeypatch, corrupt, when=in_revision_tmp(tmp_path / "out"))
+
+    failed = board_outline.confirm_board_outline(board, proposal["revision_token"], drc=_no_outline_drc)
+
+    assert len(saves.hits) == 1
+    assert failed["status"] == "error", failed
+    assert failed["reason"].startswith("CRITICAL:") and named in failed["reason"], failed
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["proj"]
+    saves.disarm()
+    assert board_outline.confirm_board_outline(board, proposal["revision_token"], drc=_no_outline_drc)["status"] == "built"
+
+
+@pytest.mark.parametrize("x", [1000.0, 1500.0, -1100.0])
+def test_a_correct_write_far_from_the_origin_passes_the_self_check(board: Path, tmp_path: Path, x: float) -> None:
+    """New numbers are written as %.6g (1048.535534 as 1048.54): a correct write must still verify."""
+    hole = [{**HOLE_OK[0], "x": x + 10.0, "y": 80.0}]
+    proposal = board_outline.propose_board_outline(
+        board, {**RECT, "x": x, "corner_radius": 5.0}, mounting_holes=hole, output_dir=tmp_path / "out"
+    )
+    assert proposal["status"] == "proposed", proposal
+    result = board_outline.confirm_board_outline(board, proposal["revision_token"], drc=_no_outline_drc)
+    assert result["status"] == "built", result
+    assert _fp_at(Path(result["output_pcb"]), "H1") == (x + 10.0, 80.0)
+
+
 # --- review round (ticket 31): the whole file, exact text, numbers as written -------------------
 
 # --- review round 2 (ticket 31): the tolerated net table must still reload as saved ---------------

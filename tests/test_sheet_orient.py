@@ -86,6 +86,23 @@ def _symbol(sch: Path, ref: str):
     return next(s for s in _nodes(sch, "symbol") if sheet_editing._ref(s) == ref)
 
 
+def _angle(sch: Path, ref: str) -> float:
+    return sheet_editing._at(_symbol(sch, ref))[2]
+
+
+def _mirror(sch: Path, ref: str) -> str:
+    return sheet_editing._mirror(_symbol(sch, ref))
+
+
+def _pins(sch: Path, ref: str) -> dict[str, tuple[float, float]]:
+    root = _root(sch)
+    return {p["number"]: (p["x"], p["y"]) for p in sheet_editing.pin_positions(root, _symbol(sch, ref))}
+
+
+def _prop(sch: Path, ref: str, name: str) -> tuple[float, float, float]:
+    return sheet_editing._at(sheet_editing._property(_symbol(sch, ref), name))
+
+
 def _bytes(sch: Path) -> dict:
     return {p.name: p.read_bytes() for p in sch.parent.iterdir() if p.is_file()}
 
@@ -175,6 +192,15 @@ def test_a_half_turn_of_a_two_pin_part_wired_on_both_sides_is_refused_as_a_cross
     assert result["ok"] is False and result["code"] == "drag_crosses_connection", result
     assert {c["point"] for c in map(lambda c: {"point": tuple(c["point"])}, result["crossings"])} >= {(152.4, 46.99), (152.4, 54.61)}
     assert _bytes(sheet) == before
+
+
+def test_the_crossing_check_fires_when_it_is_blind(sheet, monkeypatch):
+    """Mutant: without the check the half turn is written with two wires laid over each other (kicad-cli keeps the nets,
+    which is why only a geometric check can refuse it)."""
+    _wire_up_r3(sheet)
+    monkeypatch.setattr(sheet_orient, "_crossings", lambda *a, **k: set())
+    result = _rotate(sheet, [{"references": ["R3"], "by": 180}])
+    assert result["ok"] is True and result["written"] is True, result
 
 
 def test_allow_connectivity_change_writes_the_change_and_reports_it(sheet):
@@ -292,6 +318,15 @@ def test_the_staged_check_fires_when_an_unselected_node_changes(sheet, monkeypat
     result = _tools()["rotate_items"](str(sheet), [{"references": ["R2"], "by": 90}])
     assert result["ok"] is False and result["code"] == "write_not_verified", result
     assert _bytes(sheet) == before
+
+
+def test_mirroring_twice_about_the_same_axis_restores_the_symbol(sheet):
+    before = {n: _prop(sheet, "R2", n) for n in ("Reference", "Value")}
+    assert _mirror_items(sheet, [{"references": ["R2"], "axis": "x"}])["ok"] is True
+    assert _mirror_items(sheet, [{"references": ["R2"], "axis": "x"}])["ok"] is True
+    assert _mirror(sheet, "R2") == "" and not _symbol(sheet, "R2").find_children("mirror") and _angle(sheet, "R2") == 0.0
+    assert {n: _prop(sheet, "R2", n) for n in before} == before
+    assert _pins(sheet, "R2") == {"1": (101.6, 46.99), "2": (101.6, 54.61)}
 
 
 # --------------------------------------------------------------------------- mirror

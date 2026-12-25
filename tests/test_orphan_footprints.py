@@ -87,6 +87,19 @@ def _propose(pcb: Path, tmp_path: Path) -> dict:
     return of.propose_orphan_footprint_removal(pcb, output_dir=tmp_path / "out")
 
 
+def test_confirm_removes_only_the_removable_ones_and_leaves_the_source(board: Path, tmp_path: Path) -> None:
+    proposal = _propose(board, tmp_path)
+    before = _digest(tmp_path / "first")
+    result = of.confirm_orphan_footprint_removal(board, proposal["revision_token"])
+    assert result["status"] == "removed", result
+    refs = _refs(Path(result["output_pcb"]))
+    assert "ZZ1" not in refs and "ZZ3" not in refs and "ZZ2" in refs
+    assert sorted(_refs(board)) == sorted(refs + proposal["orphans_removed"])
+    assert _digest(tmp_path / "first") == before
+    # the token is spent
+    assert of.confirm_orphan_footprint_removal(board, proposal["revision_token"])["status"] == "error"
+
+
 def test_corrupted_write_is_caught_by_the_self_check(board: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Checklist item 14: the write drops one more footprint than planned; the reload check fires."""
     proposal = _propose(board, tmp_path)

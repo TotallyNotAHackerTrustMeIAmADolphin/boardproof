@@ -34,3 +34,14 @@ def test_project_create_refuses_to_overwrite_by_default(tmp_path: Path):
     assert "overwrite" in second["reason"]
     for path, mtime in original_mtimes.items():
         assert path.stat().st_mtime_ns == mtime, f"{path} was touched despite the refusal"
+
+
+def test_project_create_overwrite_true_replaces_existing_project(tmp_path: Path):
+    first = project_toolset._project_create(str(tmp_path), "demo5", width_mm=100.0)
+
+    second = project_toolset._project_create(str(tmp_path), "demo5", width_mm=250.0, overwrite=True)
+
+    assert second["status"] == "created"
+    assert second["project_path"] == first["project_path"]
+    opened = project_toolset._project_open(str(tmp_path))
+    assert opened["status"] == "opened"

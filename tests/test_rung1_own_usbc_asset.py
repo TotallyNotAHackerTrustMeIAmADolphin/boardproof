@@ -335,6 +335,19 @@ def test_the_asset_writers_self_check_fires_on_a_corrupted_write(tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == ["fp.kicad_mod"]  # and no temporary file is left
 
 
+def test_the_symbol_self_check_fires_on_a_wrong_pin_type(tmp_path):
+    mod = _load_asset_script()
+    target = tmp_path / "sym.kicad_sym"
+    write_layer.save(mod.symbol_tree(), target, verify=mod.verify_symbol)
+    good = target.read_bytes()
+    tree = mod.symbol_tree()
+    pin = next(p for p in tree.find_all("pin") if p.find_child("number").get_atoms()[0] == "A5")
+    write_layer.set_symbol(pin, 0, "unspecified")
+    with pytest.raises(mod.AssetMismatch):
+        write_layer.save(tree, target, verify=mod.verify_symbol)
+    assert target.read_bytes() == good
+
+
 # --------------------------------------------------------------------------------- the old asset stays out
 
 def _walk_repo(root: Path = ROOT):

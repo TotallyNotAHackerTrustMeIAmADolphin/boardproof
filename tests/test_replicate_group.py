@@ -347,3 +347,20 @@ def test_a_local_power_symbol_in_the_group_refuses(sheet, tools, monkeypatch):
     result = _run(tools, sheet)
     assert result["ok"] is False and result["code"] == "local_power_in_group", result
     assert _bytes(sheet) == before
+
+
+def test_the_original_branch_is_untouched_by_the_copies(sheet, tools):
+    """Every node that was on the sheet is byte-equal afterwards (the staged check, read here from the files)."""
+    before = {sheet_editing._uuid(c): write_layer.serialise(c, compact=True) for c in write_layer.load(sheet).children if not c.is_atom and sheet_editing._uuid(c)}
+    assert _run(tools, sheet, copies=3)["ok"] is True
+    after = {sheet_editing._uuid(c): write_layer.serialise(c, compact=True) for c in write_layer.load(sheet).children if not c.is_atom and sheet_editing._uuid(c)}
+    assert all(after[u] == text for u, text in before.items())
+    assert len(after) == len(before) + 3 * 11  # per copy: 4 symbols, 4 wires, 2 local labels, 1 global label
+
+
+def test_the_highest_reference_is_taken_from_every_sheet_of_the_tree(hier, tools):
+    sub = hier.parent / "sub.kicad_sch"
+    assert tools["add_symbols"](str(hier), [{"lib_id": "Device:R", "x": 20.32, "y": 100.0, "ref": "R7", "value": "9k"}])["status"] == "ok"
+    result = _run(tools, sub, copies=1, root_sch=str(hier))
+    assert result["ok"] is True, result
+    assert result["created"]["copies"][0]["references"]["R1"] == "R8" and result["created"]["copies"][0]["references"]["R2"] == "R9"

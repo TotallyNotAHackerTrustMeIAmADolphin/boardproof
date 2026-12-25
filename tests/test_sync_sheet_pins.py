@@ -18,16 +18,36 @@ rewrites was overwritten (lost update).
 
 from __future__ import annotations
 
+import time
+import threading
+import pytest
 from pathlib import Path
 
 
 from boardproof import sheet_pins, write_layer
 from tests import test_sheet_pins as _base
 from tests.test_sheet_pins import _bytes
+from boardproof import sheet_authoring
 
 # the fixtures of tests/test_sheet_pins.py, bound by name (an import of a fixture would redefine it in every parameter list)
 root = _base.root
 tools = _base.tools
+
+_need_kicad_cli = _base._need_kicad_cli
+
+
+def _wrapped() -> dict:
+    """The schematic tools registered the way the server does (``server._gate_every_toolset_tool``: the annotations
+    dict reaches ``attach_gate_field``, so a read-only tool is not serialised)."""
+    from mcp.server.mcpserver import MCPServer
+
+    from boardproof import gate_state, server
+    from boardproof.toolsets import schematic as schematic_toolset
+
+    mcp = MCPServer("test")
+    server._gate_every_toolset_tool(mcp, gate_state.GateState())
+    schematic_toolset.build(mcp)
+    return {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
 
 
 # --------------------------------------------------------------------------- sync_sheet_pins
@@ -74,6 +94,43 @@ def test_the_staged_check_fires_when_sync_touches_more_than_it_selected(root, to
     monkeypatch.undo()
     assert result["ok"] is False and result["code"] == "write_not_verified", result
     assert _bytes(root.parent) == before
+
+
+def _project(tmp_path, tools):
+    from boardproof.toolsets import project as project_toolset
+
+    made = project_toolset._project_create(str(tmp_path / "proj"), "demo")
+    return Path(made["schematic_path"])
+
+
+def test_add_sheet_symbols_and_add_labels_on_its_child_do_not_lose_each_other(tmp_path, _need_kicad_cli):
+    tools = _wrapped()
+    sch = _project(tmp_path, tools)
+    assert tools["create_sheets"](str(sch), [{"file": "x.kicad_sch"}])["status"] == "ok"
+    child = sch.parent / "x.kicad_sch"
+    entered = threading.Event()
+    real_verify = sheet_authoring._verify_staged
+
+    def slow_verify(*a, **k):
+        entered.set()
+        time.sleep(0.5)
+        return real_verify(*a, **k)
+
+    mp = pytest.MonkeyPatch()
+    mp.setattr(sheet_authoring, "_verify_staged", slow_verify)
+    spec = {"file": "x.kicad_sch", "name": "X", "x": 101.6, "y": 50.8, "height": 25.4, "pins": [{"name": "SER", "direction": "input"}]}
+    results: dict[str, dict] = {}
+    a = threading.Thread(target=lambda: results.__setitem__("sheet", tools["add_sheet_symbols"](str(sch), [spec])))
+    a.start()
+    try:
+        assert entered.wait(60)
+        results["label"] = tools["add_labels"](str(child), [{"kind": "label", "x": 76.2, "y": 76.2, "text": "LOCAL_NET", "snap": False}])
+    finally:
+        a.join(120)
+        mp.undo()
+    assert results["sheet"]["status"] == "ok", results
+    text = child.read_text(encoding="utf-8")
+    assert '"SER"' in text and '"LOCAL_NET"' in text, "one write was lost (lost update): " + str(results)
 
 
 def test_the_tools_are_registered_with_the_pinned_texts():

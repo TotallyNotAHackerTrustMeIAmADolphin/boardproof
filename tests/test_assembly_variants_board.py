@@ -59,6 +59,14 @@ def test_a_reference_without_a_footprint_is_a_finding_not_a_silent_pass(root):
     assert done["board_findings"] == [{"variant": "FabA", "reference": "R2", "problem": "no footprint on the board"}]
 
 
+def test_a_wrong_pos_read_back_restores_every_file(root, monkeypatch):
+    snap = rename_fixture.snapshot(root)
+    monkeypatch.setattr(av, "_pos_rows", lambda *_a, **_k: {r: {"Ref": r, "Val": "x"} for r in ("R1", "R3", "R10")})
+    done = _confirm(root, SPEC)
+    assert done["ok"] is False and done["code"] == "write_not_verified", done
+    assert rename_fixture.snapshot(root) == snap
+
+
 def test_a_changed_default_position_file_is_refused(root, monkeypatch):
     real, calls = av._pos_text, []
 

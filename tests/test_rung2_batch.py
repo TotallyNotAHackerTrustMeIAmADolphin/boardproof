@@ -3,6 +3,9 @@ ticket 67, protocol 5)."""
 from __future__ import annotations
 
 
+from pathlib import Path
+import importlib.util
+import pytest
 from boardproof import rung_runner
 
 def test_rung2_is_pinned_without_touching_plan_or_budget():
@@ -17,6 +20,33 @@ def test_rung2_is_pinned_without_touching_plan_or_budget():
 def test_rung1_is_pinned_on_protocol_4():  # build ticket 51; values in test_autonomy_run_pins.py
     entry = rung_runner.load_protocol()["rungs"]["1"]
     assert len(entry["board_sha256"]) == 64 and len(entry["project_sha256"]) == 64
+
+
+def test_the_staging_self_check_fires_on_a_corrupted_write(kicad_demo, tmp_path, monkeypatch):
+    """Verify before replace: a write that lands a different tree (here one footprint fewer,
+    still a board KiCad loads) is refused by the read-back compare; the board is untouched
+    and no temporary file is left."""
+    from boardproof import write_layer
+
+    stage = _stage_module()
+    source = kicad_demo("pic_programmer")
+    work = tmp_path / "work"
+    real_save = write_layer.save
+    seen = []
+
+    def corrupted_save(root, path, *, verify=None, **kwargs):
+        seen.append(verify)
+        footprint = next(c for c in root.children if c.name == "footprint")
+        root.children = [c for c in root.children if c is not footprint]
+        return real_save(root, path, verify=verify, **kwargs)
+
+    monkeypatch.setattr(write_layer, "save", corrupted_save)
+    with pytest.raises(stage.StagingNotVerified):
+        stage.stage(source, work)
+    assert seen and seen[0] is not None
+    board = work / "pic_programmer.kicad_pcb"
+    assert board.read_bytes() == (source / "pic_programmer.kicad_pcb").read_bytes()
+    assert sorted(p.name for p in work.iterdir()) == sorted(p.name for p in source.iterdir())
 
 
 # --- evals/: what its scripts write and launch (build ticket 67) -----------------------------
@@ -772,6 +802,15 @@ _MUTANTS |= {
         "rung2/record_first_batch.py", None,
         "try:\n    1 / 0\nexcept ZeroDivisionError:\n    sys.exc_info()[2].tb_frame.f_globals\n"),
 }
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _stage_module():
+    spec = importlib.util.spec_from_file_location("stage_input", ROOT / "evals" / "rung2" / "stage_input.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def test_a_launch_argv_without_one_value_has_no_key():

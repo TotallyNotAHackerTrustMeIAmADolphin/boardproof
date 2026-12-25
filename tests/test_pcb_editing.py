@@ -167,6 +167,63 @@ def test_propose_filters_are_ored_together(board_copy):
     assert shapes == ["gr_circle", "gr_poly"]
 
 
+def test_silk_and_no_net_graphics_survive_copper_net_filter(board_copy):
+    """A filter scoped to F.Cu/VCC must never touch the no-net B.Cu circle
+    or the no-net F.SilkS arc."""
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp)
+    proposal = tools["propose_remove_graphic_items"](board_copy, [{"layer": "F.Cu", "net_name": "VCC"}])
+    token = proposal["revision_token"]
+    confirm = tools["confirm_remove_graphic_items"](board_copy, token)
+    assert confirm["status"] == "confirmed", confirm
+
+    after = _graphic_tag_counts(board_copy)
+    assert after["gr_circle"] == 1  # untouched
+    assert after["gr_arc"] == 1  # untouched
+    assert after["gr_poly"] == 1  # untouched (net GND, not VCC)
+
+
+def test_confirm_removes_exactly_the_matched_items_byte_safe(board_copy):
+    """The core correctness claim: after confirm, the SAVED FILE reloaded
+    FRESH (not the in-memory board object) has exactly the expected
+    per-shape counts, and every other top-level node type is untouched --
+    not just 'DRC still ran'."""
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp)
+
+    before = _graphic_tag_counts(board_copy)
+    proposal = tools["propose_remove_graphic_items"](board_copy, [{"layer": "F.Cu", "net_name": "VCC"}])
+    assert proposal["status"] == "pending_confirmation"
+    token = proposal["revision_token"]
+
+    confirm = tools["confirm_remove_graphic_items"](board_copy, token)
+    assert confirm["status"] == "confirmed", confirm
+    assert confirm["removed_count"] == 2
+
+    # Reload FRESH from disk -- not the object the tool mutated in-process.
+    from kicad_tools.schema import PCB
+
+    reloaded = PCB.load(board_copy)
+    assert reloaded is not None  # file parsed successfully: not corrupted
+
+    after = _graphic_tag_counts(board_copy)
+    assert after["gr_rect"] == before["gr_rect"] - 1  # the VCC gr_rect
+    assert after["gr_line"] == before["gr_line"] - 1  # the VCC gr_line
+    # Nothing else changed.
+    for tag in ("gr_poly", "gr_circle", "gr_arc"):
+        assert after[tag] == before[tag]
+
+    # None of the removed uuids exist anywhere in the reloaded file.
+    remaining_uuids = set()
+    for child in reloaded._sexp.children:
+        if child.is_atom or child.tag not in {"gr_rect", "gr_poly", "gr_line", "gr_circle", "gr_arc"}:
+            continue
+        u = child.find("uuid")
+        if u is not None:
+            remaining_uuids.add(u.get_string(0))
+    assert not (remaining_uuids & set(confirm["removed_uuids"]))
+
+
 def test_confirm_unknown_token(board_copy):
     mcp = MCPServer("test")
     tools = _build_and_get_fns(mcp)

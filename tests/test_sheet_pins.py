@@ -24,6 +24,7 @@ from boardproof import kicad_cli, sheet_authoring, sheet_editing, sheet_pins, wr
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
 from tests._fixture_copy import copy_fixture
+from boardproof import sheet_tree
 
 
 @pytest.fixture(autouse=True)
@@ -80,6 +81,22 @@ def build_root(tmp_path, tools) -> Path:
     emptied = tools["remove_sheet_pins"](str(sch), [{"sheet": "MCU", "pins": ["X"]}], remove_child_labels=True)
     assert emptied["ok"] is True and emptied["removed"][0]["pins"][0]["child_label"] == "removed", emptied
     return sch
+
+
+def _nodes(path: Path, tag: str):
+    return [c for c in write_layer.load(path).children if not c.is_atom and c.name == tag]
+
+
+def _sheet(sch: Path, name: str):
+    return next(s for s in _nodes(sch, "sheet") if sheet_tree.sheet_name_property(s) == name)
+
+
+def _pins(sch: Path, name: str) -> dict[str, tuple]:
+    out = {}
+    for pin in _sheet(sch, name).find_children("pin"):
+        x, y, a = sheet_editing._at(pin)
+        out[pin.get_string(0)] = (pin.children[1].value, round(x, 4), round(y, 4), a)
+    return out
 
 
 def _bytes(folder: Path) -> dict[str, bytes]:
@@ -219,11 +236,91 @@ def test_the_erc_check_fires_on_a_new_violation_type(root, tools, monkeypatch):
     assert _bytes(root.parent) == before
 
 
+def test_the_interface_check_fires_when_a_label_goes_missing(root, tools, monkeypatch):
+    monkeypatch.setattr(sheet_pins, "_insert_label", lambda child, label: None)
+    before = _bytes(root.parent)
+    result = tools["add_sheet_pins"](str(root), [{"sheet": "MCU", "pins": [{"name": "Q", "direction": "output"}]}])
+    assert result["ok"] is False and result["code"] in ("write_not_verified",), result
+    assert _bytes(root.parent) == before
+
+
 def test_the_interface_check_names_what_it_cannot_explain(root, tools, monkeypatch):
     monkeypatch.setattr(sheet_pins, "_insert_label", lambda child, label: None)
     monkeypatch.setattr(sheet_pins, "_staged_check", lambda *a, **k: None)  # the interface diff is the layer under test
     result = tools["add_sheet_pins"](str(root), [{"sheet": "MCU", "pins": [{"name": "Q", "direction": "output"}]}])
     assert result["code"] == "write_not_verified" and result["interface_problems"], result
+
+
+def test_a_failing_parent_save_puts_the_child_back_byte_for_byte(root, tools, monkeypatch):
+    before = _bytes(root.parent)
+    real = write_layer.save
+    seen: list[str] = []
+
+    def save(node, path, *a, **k):
+        if Path(path).resolve().parent == root.resolve().parent:
+            seen.append(Path(path).name)
+        if Path(path).resolve() == root.resolve():
+            raise OSError("disk full")
+        return real(node, path, *a, **k)
+
+    monkeypatch.setattr(write_layer, "save", save)
+    with pytest.raises(OSError, match="disk full"):
+        tools["add_sheet_pins"](str(root), [{"sheet": "MCU", "pins": [{"name": "Q", "direction": "output"}]}])
+    monkeypatch.undo()
+    assert seen == ["mcu.kicad_sch", "demo.kicad_sch", "mcu.kicad_sch"], seen  # child written, parent refused, child written back
+    assert _bytes(root.parent) == before
+
+
+def _wrapped() -> dict:
+    from boardproof import gate_state
+
+    mcp = MCPServer("test")
+    schematic_toolset.build(mcp)
+    state = gate_state.GateState()
+    return {t.name: gate_state.attach_gate_field(t.fn, t.annotations, state) for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+
+
+def _together(*calls) -> list:
+    import threading
+
+    barrier = threading.Barrier(len(calls))
+    results: list = [None] * len(calls)
+
+    def run(i, call):
+        barrier.wait()
+        try:
+            results[i] = call()
+        except BaseException as exc:  # noqa: BLE001 - the test reports it
+            results[i] = exc
+
+    threads = [threading.Thread(target=run, args=(i, c)) for i, c in enumerate(calls)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=300)
+    return results
+
+
+def test_concurrent_add_sheet_pins_on_two_sheets_both_land(root):
+    tools = _wrapped()
+    a, b = _together(
+        lambda: tools["add_sheet_pins"](str(root), [{"sheet": "Connectors", "pins": [{"name": "PT_A", "direction": "bidirectional"}]}]),
+        lambda: tools["add_sheet_pins"](str(root), [{"sheet": "MCU", "pins": [{"name": "Q", "direction": "output"}]}]))
+    assert not isinstance(a, BaseException) and not isinstance(b, BaseException), (a, b)
+    assert a["ok"] is True and b["ok"] is True, (a, b)
+    assert set(_pins(root, "Connectors")) == {"PT_A"} and set(_pins(root, "MCU")) == {"Q"}, "a sheet pin was lost (lost update)"
+
+
+def test_add_sheet_pins_and_add_labels_on_the_child_do_not_lose_each_other(root):
+    tools = _wrapped()
+    child = root.parent / "mcu.kicad_sch"
+    pins, label = _together(
+        lambda: tools["add_sheet_pins"](str(root), [{"sheet": "MCU", "pins": [{"name": "Q", "direction": "output"}]}]),
+        lambda: tools["add_labels"](str(child), [{"kind": "label", "x": 76.2, "y": 76.2, "text": "LOCAL_NET", "snap": False}]))
+    assert not isinstance(pins, BaseException) and not isinstance(label, BaseException), (pins, label)
+    assert pins["ok"] is True and label["status"] == "ok", (pins, label)
+    text = child.read_text(encoding="utf-8")
+    assert '"LOCAL_NET"' in text and '"Q"' in text, "the label or the hierarchical label was lost (lost update)"
 
 
 def test_the_tools_are_registered_mutating_with_the_pinned_texts():

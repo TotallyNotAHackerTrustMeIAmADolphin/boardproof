@@ -108,11 +108,49 @@ def test_add_no_connects_corrupted_write_is_refused(board, tools, monkeypatch):
     assert _bytes(board) == before
 
 
+def test_the_staged_check_fires_when_the_tool_adds_a_node_it_did_not_report(board, tools, monkeypatch):
+    real = sheet_editing.Outcome
+
+    class Sink(set):
+        def add(self, item):
+            return None
+
+    class Quiet(real):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            self.added = Sink()
+
+    monkeypatch.setattr(sheet_editing, "Outcome", Quiet)
+    before = _bytes(board)
+    result = tools["add_no_connects"](str(board), [{"references": ["J1"], "pins": ["3"]}])
+    assert result["ok"] is False and result["code"] == "write_not_verified", result
+    monkeypatch.undo()
+    assert _bytes(board) == before
+
+
+def test_other_nodes_and_instance_data_are_untouched(board, tools):
+    before = {n: write_layer.serialise(c, compact=True) for n in ("symbol", "wire", "label") for c in _nodes(board, n)}
+    assert tools["add_no_connects"](str(board), [{"references": ["J1"]}])["ok"] is True
+    after = {n: write_layer.serialise(c, compact=True) for n in ("symbol", "wire", "label") for c in _nodes(board, n)}
+    assert after == before
+
+
 # --------------------------------------------------------------------------- delete
 
 
 def _marked(board, tools) -> None:
     assert tools["add_no_connects"](str(board), [{"references": ["J1"]}])["count"] == 6
+
+
+def test_delete_by_reference_and_pin_restores_the_errors(board, tools, tmp_path):
+    _marked(board, tools)
+    nets = _nets(board)
+    result = tools["delete_no_connects"](str(board), [{"references": ["J1"], "pins": ["3", "4"]}])
+    assert result["ok"] is True and result["count"] == 2 and result["written"] is True, result
+    assert len(_markers(board)) == 4
+    assert _erc(board, tmp_path) == 2
+    assert _nets(board) == nets
+    assert result["connectivity"]["changed"] is False
 
 
 def test_delete_no_connects_corrupted_write_is_refused(board, tools, monkeypatch):
@@ -144,6 +182,34 @@ def test_both_tools_are_registered_as_writing_tools():
         tool = next(t for t in mcp._tool_manager.list_tools() if t.name == name)  # type: ignore[attr-defined]
         assert name in names and tool.annotations.read_only_hint is False
         assert "file_open_in_kicad" in tool.description and "connectivity_changed" in tool.description
+
+
+def test_the_erc_self_check_fires_when_a_violation_type_grows_although_the_drop_is_right(board, tools, monkeypatch):
+    """B1: the drop of pin_not_connected is correct, but another violation type gained one."""
+    from collections import Counter
+
+    real_init = sheet_editing.Sheet.__init__
+
+    def init(self, root, nets_before=None, erc_for=None):
+        real_init(self, root, nets_before, erc_for)
+        inner = self.erc_for
+
+        def grown(tree):
+            census = Counter(inner(tree))
+            if tree is not None:
+                census[("label_dangling", "error")] += 1
+            return census
+
+        self.erc_for = grown
+
+    monkeypatch.setattr(sheet_editing.Sheet, "__init__", init)
+    before = _bytes(board)
+    result = tools["add_no_connects"](str(board), [{"references": ["J1"], "pins": ["3"]}])
+    assert result["ok"] is False and result["code"] == "write_not_verified", result
+    assert result["check"] == "erc_pin_not_connected" and result["erc_drop"] == result["expected_drop"] == 1, result
+    assert result["erc_grown"] == {"label_dangling": 1}, result
+    monkeypatch.undo()
+    assert _bytes(board) == before
 
 
 def _descriptions() -> dict[str, str]:

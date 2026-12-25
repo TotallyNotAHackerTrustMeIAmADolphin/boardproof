@@ -96,6 +96,15 @@ def test_a_changed_node_outside_the_courtyards_is_caught(tmp_path: Path, monkeyp
     _confirm_refused(board, tmp_path)
 
 
+def test_a_failure_in_the_write_leaves_the_source_alone(tmp_path: Path, monkeypatch) -> None:
+    board = make_project(tmp_path)
+    src_bytes = _bytes(board.parent)
+    found = _propose(board, tmp_path)
+    monkeypatch.setattr(fc, "fix", lambda root, margin=0.25: (_ for _ in ()).throw(RuntimeError("boom")))
+    result = cr.confirm_courtyard_rewrite(board, found["revision_token"])
+    assert result["status"] == "incomplete" and _bytes(board.parent) == src_bytes and not (tmp_path / "out").exists()
+
+
 def _on_board(root) -> bool:
     return root.name == "footprint" and root.get_string(0).startswith("project_parts:")
 

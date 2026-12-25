@@ -4,6 +4,7 @@ the one guard it names is removed (the mutant list is in the ticket's Answer).""
 from __future__ import annotations
 
 
+from pathlib import Path
 import pytest
 from kicad_tools.sexp import parse_string
 
@@ -12,6 +13,7 @@ from boardproof import write_layer
 from tests.test_placement_anchor import _board, _corrupt_write, _propose, _tools
 from boardproof.sourcing.footprint_gen import generate_footprint
 from boardproof.toolsets import placement as placement_toolset
+from tests.test_placement_anchor import _raw_at
 
 
 @pytest.fixture
@@ -58,6 +60,33 @@ def _fake_optimizer(monkeypatch, delta, *, calls=None, report=None):
     monkeypatch.setattr(kicad_placer_tools, "placement_delta", lambda *a, **k: {r: _page(*v) for r, v in delta.items()})
     monkeypatch.setattr(kicad_cli, "run_drc", lambda *a, **k: {"violations": [], "unconnected_items": []})
     monkeypatch.setattr(kicad_cli, "ensure_kicad_cli_on_path", lambda *a, **k: None)
+
+
+def test_a_locked_part_survives_optimizer_propose_and_confirm(tmp_path, chips, tools, monkeypatch):
+    pcb = _board(tmp_path, chips, [("R1", "1206", 10, 10), ("R2", "1206", 30, 10)])
+    tools["lock_footprints"](str(pcb), ["R1"])
+    before = _raw_at(pcb, "R1")
+    _fake_optimizer(monkeypatch, {"R1": (50.0, 20.0, 0.0), "R2": (60.0, 20.0, 0.0)})
+    proposal = tools["propose_placement_optimization"](str(pcb))
+    assert proposal["status"] == "pending_confirmation", proposal
+    assert proposal["locked_skipped"] == ["R1"] and set(proposal["proposed_positions"]) == {"R2"}
+    assert tools["confirm_placement_optimization"](proposal["revision_token"])["status"] == "confirmed"
+    assert _raw_at(pcb, "R1") == before
+    assert _raw_at(pcb, "R2")[:2] == pytest.approx((60.0 + ORIGIN[0], 20.0 + ORIGIN[1]))  # the unlocked one did move
+
+
+def test_propose_leaves_the_board_untouched_and_proposes_position_and_angle_per_footprint(tmp_path, chips, tools, monkeypatch):
+    pcb = _board(tmp_path, chips, [("R1", "1206", 10, 10), ("R2", "1206", 30, 10)])
+    before = pcb.read_bytes()
+    calls: list[dict] = []
+    _fake_optimizer(monkeypatch, {"R2": (60.0, 20.0, 90.0)}, calls=calls)
+    proposal = tools["propose_placement_optimization"](str(pcb), seed=5, timeout_seconds=60)
+    assert pcb.read_bytes() == before
+    assert proposal["proposed_positions"] == {"R2": {"x": 60.0, "y": 20.0, "rotation": 90.0}}
+    assert proposal["previous_positions"]["R2"] == {"x": 30.0, "y": 10.0, "rotation": 0.0}
+    assert proposal["seed"] == 5
+    assert calls[0]["seed"] == 5 and calls[0]["timeout"] == 60 and calls[0]["refs"] == ["R1", "R2"]
+    assert Path(calls[0]["trial"]) != pcb  # the placer works on a copy, never on the board
 
 
 def test_optimizer_confirm_refuses_a_reference_that_became_shared(tmp_path, chips, tools, monkeypatch):

@@ -11,6 +11,7 @@ change on disk after a proposal goes through ``tests/_kicad_faults.drift``.
 
 from __future__ import annotations
 
+import hashlib
 import shutil
 from pathlib import Path
 
@@ -22,6 +23,8 @@ from boardproof import write_layer
 from boardproof.raw_geometry import net_name
 from tests._fixture_copy import copy_fixture
 from tests import _kicad_faults as faults
+from tests._self_check_helpers import corrupt_pcb_saves
+from tests._self_check_helpers import in_revision_tmp
 
 REPO = Path(__file__).resolve().parents[1]
 RUNG1 = REPO / "evals" / "rung1"
@@ -51,6 +54,14 @@ def project(tmp_path: Path) -> Path:
 @pytest.fixture()
 def pcb(project: Path) -> Path:
     return project / f"{NAME}.kicad_pcb"
+
+
+def _tree_digest(root: Path) -> dict[str, str]:
+    return {
+        str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in sorted(root.rglob("*"))
+        if p.is_file()
+    }
 
 
 def _footprints(pcb_path: Path) -> dict[str, dict]:
@@ -127,6 +138,16 @@ def _import(pcb: Path, out: Path, **kw) -> dict:
     assert proposal["status"] == "proposed", proposal
     return si.confirm_schematic_import(pcb, proposal["revision_token"])
 
+
+def test_source_untouched_and_result_is_a_new_revision(pcb: Path, project: Path, tmp_path: Path) -> None:
+    before = _tree_digest(project)
+    out = tmp_path / "out"
+    result = _import(pcb, out)
+    assert result["status"] == "imported"
+    assert _tree_digest(project) == before
+    assert (out / "lib" / "Rung1_USBC" / "Rung1_USBC.pretty").is_dir()  # project libraries travel with the revision
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["out", "proj"]  # no temp dir left behind
+
 _J1_MOD = Path("lib") / "Rung1_USBC" / "Rung1_USBC.pretty" / "USB_C_Receptacle_Shouhan_TYPE-C-6P.kicad_mod"
 
 
@@ -181,6 +202,17 @@ def test_source_drift_after_proposal_is_rejected(pcb: Path, project: Path, tmp_p
     result = si.confirm_schematic_import(pcb, proposal["revision_token"])
     assert result["status"] == "error" and "changed" in result["reason"]
     assert _stray(tmp_path) == []
+
+
+def test_confirm_with_a_different_pcb_path_is_refused_and_token_survives(
+    pcb: Path, project: Path, tmp_path: Path
+) -> None:
+    other = tmp_path / "other"
+    copy_fixture(project, other)
+    proposal = si.propose_schematic_import(pcb, output_dir=tmp_path / "out")
+    refused = si.confirm_schematic_import(other / pcb.name, proposal["revision_token"])
+    assert refused["status"] == "error"
+    assert si.confirm_schematic_import(pcb, proposal["revision_token"])["status"] == "imported"
 
 
 def test_output_dir_must_be_a_new_revision(pcb: Path, project: Path, tmp_path: Path) -> None:
@@ -399,6 +431,45 @@ def _first_revision(pcb: Path, tmp_path: Path, name: str = "out") -> Path:
     out = tmp_path / name
     assert _import(pcb, out)["status"] == "imported"
     return out
+
+
+def _declare_a_foreign_net(root) -> None:
+    root.append(SExp.list("net", 990, write_layer.string("GHOST")))
+
+
+def _drop_the_empty_net(root) -> None:
+    root.remove(next(c for c in root.children if c.name == "net" and c.values[0] == 0))
+
+
+def _add_an_outline_line(root) -> None:
+    root.append(next(c for c in root.children if c.name == "gr_line"))
+
+
+def _drop_an_outline_line(root) -> None:
+    root.remove(next(c for c in root.children if c.name == "gr_line"))
+
+
+def test_board_content_the_import_did_not_plan_is_caught_after_reload(pcb: Path, tmp_path: Path, monkeypatch) -> None:
+    """Every pad is right in each of these files; only the net names and the top-level counts are not (issue 596).
+    A second import, because only there the net table can become shorter than it was. A refusal keeps the
+    token, so one proposal serves all four and the positive control."""
+    first = _first_revision(pcb, tmp_path)
+    _edit_sch(first, _swap_labels("UPDI", "LED_CTL"))
+    pcb = first / pcb.name
+    proposal = si.propose_schematic_import(pcb, output_dir=tmp_path / "again")
+    for corrupt, named in (
+        (_declare_a_foreign_net, "net names on the board differ from the kicad-cli netlist"),
+        (_drop_the_empty_net, "net table shrank during import"),
+        (_add_an_outline_line, "top-level 'gr_line' count is"),
+        (_drop_an_outline_line, "top-level 'gr_line' count is"),
+    ):
+        with monkeypatch.context() as patch:
+            saves = corrupt_pcb_saves(patch, corrupt, when=in_revision_tmp(tmp_path / "again"))
+            failed = si.confirm_schematic_import(pcb, proposal["revision_token"])
+        assert len(saves.hits) == 1
+        assert failed["status"] == "error" and named in failed["reason"], failed
+        assert not (tmp_path / "again").exists()
+    assert si.confirm_schematic_import(pcb, proposal["revision_token"])["status"] == "imported"
 
 
 def test_watcher_waits_longer_than_the_subprocess_timeout() -> None:

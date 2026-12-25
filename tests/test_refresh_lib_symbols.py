@@ -143,6 +143,10 @@ def _symbol_node(sch: Path, ref: str) -> SExp:
     return next(s for s in _kids(_root(sch), "symbol") if sheet_editing._ref(s) == ref)
 
 
+def _library_node(sch: Path, name: str) -> SExp:
+    return next(s for s in _kids(write_layer.load(_project(sch) / "lib" / "parts.kicad_sym"), "symbol") if s.get_string(0) == name)
+
+
 def _pins(sch: Path, ref: str) -> dict[str, tuple[float, float]]:
     out = _tools()["get_symbol_pins"](str(sch), [ref])["symbols"]
     return {p["number"]: (p["x"], p["y"]) for s in out for p in s["pins"]}
@@ -155,6 +159,33 @@ def _mismatches(sch: Path) -> int:
 
 def _text(node: SExp) -> str:
     return write_layer.serialise(node, compact=True)
+
+
+def test_a_moved_free_pin_is_refreshed_the_copy_equals_the_library_and_the_rest_is_untouched(sheet):
+    _set_library(_project(sheet), _part(P1, _pin("2", "B", 0, -5.08, 90)), OTHER, DUAL)
+    placed_before = {r: _text(_symbol_node(sheet, r)) for r in ("U1", "U2", "W1", "D1", "R1")}
+    other_before = {n: _text(_embedded(sheet, n)) for n in ("parts:Other", "parts:Dual", "Device:R")}
+    assert _mismatches(sheet) == 2
+    out = _refresh(sheet)
+    assert out["ok"] is True and out["written"] is True and out["count"] == 1, out
+    assert out["connectivity"]["changed"] is False
+    assert out["erc"]["lib_symbol_mismatch_before"] == 2 and out["erc"]["lib_symbol_mismatch_after"] == 0
+    assert out["erc"]["increased"] == {}
+    entry = out["refreshed"][0]
+    assert entry["library_symbol"] == "parts:Part" and entry["placed_symbols"] == 2
+    assert {s["reference"] for s in entry["symbols"]} == {"U1", "U2"}
+    moved = entry["symbols"][0]["pins_moved"]
+    assert [m["pin"] for m in moved] == ["2"] and moved[0]["wired"] is False
+    # the embedded copy equals the library symbol read raw (name carries the library prefix, the rest is the library's)
+    raw = _library_node(sheet, "Part")
+    embedded = _embedded(sheet, "parts:Part")
+    assert lib_refresh._pin_census(embedded) == lib_refresh._pin_census(raw)
+    assert _text(embedded).replace('"parts:Part"', '"Part"', 1) == _text(raw)
+    # nothing else changed: placed symbols with their pins and instance data, the other embedded copies
+    assert {r: _text(_symbol_node(sheet, r)) for r in placed_before} == placed_before
+    assert {n: _text(_embedded(sheet, n)) for n in other_before} == other_before
+    assert _mismatches(sheet) == 0
+    assert _pins(sheet, "U1")["2"] == (50.8, 55.88)
 
 
 # --------------------------------------------------------------------------- the measured gap
@@ -287,6 +318,22 @@ def test_a_library_that_hands_over_no_symbol_or_two_is_refused_or_skipped(sheet,
     out = _refresh(sheet)
     assert out["ok"] is True and out["written"] is False and len(out["skipped"]) == 4, out
     assert _bytes(sheet) == before
+
+
+def test_a_kicad_authored_demo_with_an_untouched_library_has_nothing_to_refresh(kicad_demo):
+    """The embedded copies of a sheet KiCad wrote differ from kicad_tools' loader output (attributes dropped, empty pin
+    names turned into ~), yet KiCad sees them as equal to the library: nothing is stale, nothing is written."""
+    sch = kicad_demo("pic_programmer") / "pic_programmer.kicad_sch"
+    before = _bytes(sch)
+    for dry in (True, False):
+        out = _refresh(sch, dry_run=dry)
+        assert out["ok"] is True and out["count"] == 0 and out["written"] is False, out
+        assert out["unchanged"] and not out.get("would_refresh") and not out.get("refreshed"), out
+        assert out["erc_mismatch_read"] is True
+        assert _bytes(sch) == before
+    named = _refresh(sch, lib_ids=["pic_programmer:C", "pic_programmer:D"])
+    assert named["ok"] is True and named["count"] == 0 and named["unchanged"] == ["pic_programmer:C", "pic_programmer:D"], named
+    assert _bytes(sch) == before
 
 
 # --------------------------------------------------------------------------- review round: KiCad-authored sheets, fidelity, unit 0

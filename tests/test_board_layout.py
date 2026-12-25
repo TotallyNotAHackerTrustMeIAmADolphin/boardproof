@@ -6,9 +6,26 @@ Oracle: the installed pic_programmer demo (KiCad 10, version 20260206) is KiCad'
 from __future__ import annotations
 
 
+from pathlib import Path
 from kicad_tools.sexp import parse_string
 
 from boardproof import write_layer as wl
+from tests.test_write_layer import _copy_demo
+
+
+def _lf(path: Path) -> str:
+    return path.read_bytes().decode("utf-8").replace("\r\n", "\n")
+
+
+def _demo(tmp_path: Path) -> Path:
+    return _copy_demo("pic_programmer/pic_programmer.kicad_pcb", tmp_path)
+
+
+def test_noop_write_is_byte_for_byte(tmp_path: Path) -> None:
+    pcb = _demo(tmp_path)
+    before = _lf(pcb)
+    wl.save_pcb(wl.load_pcb(pcb), pcb)
+    assert _lf(pcb) == before
 
 
 # --------------------------------------------------------------------------- long atom lists

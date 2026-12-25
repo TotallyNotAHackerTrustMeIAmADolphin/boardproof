@@ -48,6 +48,15 @@ def test_add_labels_refuses_a_bad_justify_and_writes_nothing(tmp_path, tools):
                 assert r["status"] != "ok" and "justify" in str(r), (bad, r)
 
 
+def test_add_labels_self_check_compares_the_justify(tmp_path, tools, monkeypatch):
+    sch = _sheet(tmp_path)
+    before = sch.read_bytes()
+    monkeypatch.setattr(schematic_toolset, "_apply_label_justify", lambda *a, **k: None)  # a writer that drops the justify
+    r = tools["add_labels"](str(sch), [{"kind": "label", "x": 50.8, "y": 50.8, "text": "A", "justify": "right bottom"}])
+    assert r["status"] != "ok" and "label_justify" in str(r), r
+    assert sch.read_bytes() == before
+
+
 def test_add_labels_self_check_compares_the_text_of_the_paired_node(tmp_path, tools, monkeypatch):
     sch = _sheet(tmp_path)
     before = sch.read_bytes()
@@ -68,6 +77,15 @@ def _with_label(tmp_path, tools, rotation=0, justify=None):
         spec["justify"] = justify
     assert tools["add_labels"](str(sch), [spec])["status"] == "ok"
     return sch
+
+
+def test_move_labels_self_check_compares_the_justify(tmp_path, tools, monkeypatch):
+    sch = _with_label(tmp_path, tools, 0, "left bottom")
+    before = sch.read_bytes()
+    monkeypatch.setattr(sheet_editing, "_set_justify", lambda prop, words: None)  # a move that keeps the old justify
+    r = tools["move_labels"](str(sch), [{"texts": ["A"], "justify": "right top"}])
+    assert not r["ok"] and r["code"] == "write_not_verified" and "label_justify" in str(r), r
+    assert sch.read_bytes() == before
 
 
 def test_move_labels_self_check_rejects_overwritten_justify(tmp_path, tools, monkeypatch):

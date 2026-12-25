@@ -69,3 +69,12 @@ def test_self_check_fires_when_a_trailing_removed_segment_survives(board: Path, 
     monkeypatch.setattr(te, "_apply", lambda root, plan: None)
     result = te.confirm_track_edit(board, proposal["revision_token"])
     assert result["code"] == "write_not_verified", result
+
+
+def test_self_check_fires_when_a_moved_end_misses_its_target(board: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    proposal = te.propose_track_end_moves(board, [{"net": NET, "layer": "F.Cu", "from": [9, 1], "to": [9, 2]}])
+    plan = proposal and te._PENDING._entries[proposal["revision_token"]].payload["plan"]
+    real = te._apply
+    monkeypatch.setattr(te, "_apply", lambda root, p: real(root, {**p, "moves": [[u, t, [x, y + 0.08]] for u, t, (x, y) in p["moves"]]}))
+    result = te.confirm_track_edit(board, proposal["revision_token"])
+    assert plan["moves"] and result["code"] == "write_not_verified", result

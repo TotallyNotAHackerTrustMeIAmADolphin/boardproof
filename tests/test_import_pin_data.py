@@ -204,6 +204,22 @@ def test_a_short_between_an_added_pad_and_another_pad_refuses(monkeypatch, proj:
     assert not (tmp_path / "out" / f"{NAME}.kicad_pcb").exists()
 
 
+def test_a_new_error_is_caught_although_another_of_its_type_went_away(monkeypatch, imported: Path, tmp_path: Path) -> None:
+    uuids = list(_uuid_net(imported))
+
+    def err(a: int, b: int):
+        def hook(path: Path, report: dict) -> None:
+            report["violations"].append(
+                {"type": "clearance", "severity": "error", "items": [{"uuid": uuids[a]}, {"uuid": uuids[b]}]}
+            )
+        return hook
+
+    _patched(monkeypatch, imported, on_source=err(0, 1), on_revision=err(2, 3))
+    result = _import(imported, tmp_path / "out")
+    assert result.get("code") == "write_not_verified", result
+    assert not (tmp_path / "out" / f"{NAME}.kicad_pcb").exists()
+
+
 def _drop_part_on(pcb: Path, net: str) -> str:
     """Remove (through the write layer) one two-pad footprint with a pad on ``net``; its reference."""
     root = write_layer.load(pcb)

@@ -288,6 +288,23 @@ def test_a_failure_at_any_step_puts_every_original_back(root, tools, canned, mon
     assert tools["confirm_rename_project"](str(root.parent), found["revision_token"])["ok"] is True  # the token still holds
 
 
+def test_a_failed_restore_says_so_and_keeps_the_originals(root, tools, canned, monkeypatch):
+    found = _propose(tools, root)
+    sub = (root.parent / "sub.kicad_sch").read_bytes()
+
+    def fail(*args, **kwargs):
+        raise OSError("broken")
+
+    monkeypatch.setattr(project_rename, "_check_installed", fail)
+    monkeypatch.setattr(write_layer, "replace_file", fail)
+    result = tools["confirm_rename_project"](str(root.parent), found["revision_token"])
+    assert (result["ok"], result["written"], result["code"]) == (False, True, "restore_failed"), result
+    assert result["files"] == ["sub.kicad_sch"]
+    assert sub in [p.read_bytes() for p in Path(result["originals"]).iterdir()]
+    monkeypatch.undo()
+    assert _propose(tools, root)["code"] == "unfinished_rename"
+
+
 # --------------------------------------------------------------------------- review round 1
 
 
@@ -311,6 +328,21 @@ def test_a_written_file_changed_during_the_confirm_is_kept_beside_the_originals(
         assert before[name] in [p.read_bytes() for p in Path(result["originals"]).iterdir()]
     else:  # a new file: every original is back
         assert "originals" not in result and not [n for n in after if n.startswith(project_rename.HOLD_PREFIX)]
+
+
+def test_a_target_that_appears_during_the_confirm_is_not_overwritten(root, tools, canned, monkeypatch):
+    found = _propose(tools, root)
+    before = _tree(root.parent)
+    real = project_rename._edit_tree
+
+    def appear(tree, old, new):
+        (root.parent / "renamed.kicad_dru").touch()
+        return real(tree, old, new)
+
+    monkeypatch.setattr(project_rename, "_edit_tree", appear)
+    result = tools["confirm_rename_project"](str(root.parent), found["revision_token"])
+    assert (result["ok"], result["code"]) == (False, "target_exists"), result
+    assert _tree(root.parent) == {**before, "renamed.kicad_dru": b""}
 
 
 def test_over_several_runs_the_highest_count_of_a_finding_is_compared():

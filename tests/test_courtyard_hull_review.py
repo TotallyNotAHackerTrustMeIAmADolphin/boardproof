@@ -14,6 +14,56 @@ from boardproof import footprint_courtyard as fc
 from boardproof import write_layer
 from tests import _kicad_faults as faults
 from tests.test_courtyard_hull import _crtyd, _n, _s, _text, _tools, c1206
+from tests.test_part_adoption import _part_assets
+from tests.test_part_adoption import _propose
+from tests.test_part_adoption import needs_cli
+from boardproof import part_adoption as pa
+from kicad_tools.schema import PCB
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    path = tmp_path / "proj" / "adopt.kicad_pcb"
+    path.parent.mkdir()
+    write_layer.save_pcb(PCB.create(width=40.0, height=30.0, title="adopt"), path)
+    return path
+
+
+def _crtyd_text(root: SExp) -> list[str]:
+    return [write_layer.serialise(n) for n in fc._crtyd_items(root)]
+
+
+def _circle_courtyard(r: float) -> SExp:
+    return SExp.list(
+        "fp_circle", SExp.list("center", _n(0), _n(0)), SExp.list("end", _n(r), _n(0)),
+        SExp.list("stroke", SExp.list("width", _n(0.05)), SExp.list("type", write_layer.symbol("solid"))),
+        SExp.list("fill", write_layer.symbol("none")), SExp.list("layer", _s("F.CrtYd")),
+    )  # fmt: skip
+
+
+def test_b1_fix_leaves_a_courtyard_that_already_encloses_the_pads_untouched(tmp_path: Path) -> None:
+    root = write_layer.load(c1206(tmp_path / "a.kicad_mod", courtyard=(-2.435, -0.965, 2.435, 0.965)))
+    before = _crtyd_text(root)
+    assert fc.check(root)["encloses"] is True
+    assert fc.fix(root) is None
+    assert _crtyd_text(root) == before
+    circle = write_layer.load(c1206(tmp_path / "b.kicad_mod", courtyard=None))
+    circle.append(_circle_courtyard(3.0))  # radius 3 holds the pad corners (at 2.6)
+    before = _crtyd_text(circle)
+    assert fc.check(circle)["encloses"] is True
+    assert fc.fix(circle) is None and _crtyd_text(circle) == before
+
+
+@needs_cli
+def test_b1_confirm_keeps_a_good_courtyard_byte_for_byte(project: Path, tmp_path: Path) -> None:
+    part = _part_assets(tmp_path, "C100")
+    source = write_layer.load(next(Path(part["footprint_dir"]).glob("*.kicad_mod")))
+    assert fc.check(source)["encloses"] is True
+    proposed = _propose(project, [part], tmp_path / "rev")
+    assert "courtyard_check" not in proposed["parts"][0]
+    assert pa.confirm_adopt_parts(project, proposed["revision_token"])["status"] == "adopted"
+    written = write_layer.load(tmp_path / "rev" / "lib" / "project_parts.pretty" / "R_C100.kicad_mod")
+    assert _crtyd_text(written) == _crtyd_text(source)
 
 
 def _custom_footprint(path: Path, poly, extra: SExp | None = None) -> SExp:

@@ -161,6 +161,16 @@ def test_the_staged_check_fires_when_the_change_touches_more_than_it_selected(sh
     assert _bytes(sheet) == before
 
 
+def test_the_connectivity_guard_fires_even_when_the_netlist_sees_no_rename(sheet, tools, monkeypatch):
+    """A label rename is listed as label_renamed on its own, so a netlist that shows no change cannot let it through."""
+    monkeypatch.setattr(sheet_editing, "compare_nets", lambda *a, **k: [])
+    before = _bytes(sheet)
+    result = tools["set_text"](str(sheet), [{"kind": "label", "old_text": "NETA", "text": "NETB"}])
+    assert result["ok"] is False and result["code"] == "connectivity_changed", result
+    assert [c["type"] for c in result["connectivity"]["changes"]["items"]] == ["label_renamed"]
+    assert _bytes(sheet) == before
+
+
 @pytest.mark.parametrize(("text", "code"), [
     ("\u200b", "empty_text"), ("\ufeff ", "empty_text"), ("\u3164", "empty_text"), ("\u2800\u115f\u1160\uffa0", "empty_text"),
     ("a" * (sheet_editing.MAX_TEXT_LEN + 1), "invalid_spec"),

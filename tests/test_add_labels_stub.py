@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from boardproof.toolsets import schematic as schematic_toolset
 from tests import _label_stub_fixture as fx
 from tests._label_stub_fixture import RES, TOP
@@ -9,6 +10,8 @@ from tests import _kicad_faults
 from boardproof import write_layer
 
 tools = fx.tools
+
+END = (TOP[0], 44.45)  # 2.54 mm above the pin
 
 
 def _label(text: str, at: tuple[float, float], kind: str = "label", **extra) -> dict:
@@ -33,6 +36,36 @@ def _broken(monkeypatch, change) -> None:
         return real(path, written, *args, **kwargs)
 
     monkeypatch.setattr(schematic_toolset, "_verify_schematic_write", corrupted)
+
+
+def _drop_wire(root) -> None:
+    root.children[:] = [c for c in root.children if c.is_atom or c.name != "wire"]
+
+
+def _move_label(root) -> None:
+    write_layer.set_number(root.find_children("label")[0].find_children("at")[0], 0, 105.41)
+
+
+def _short_wire(root) -> None:
+    write_layer.set_number(root.find_children("wire")[0].find_children("pts")[0].find_children("xy")[0], 1, 46.355)
+
+
+def _double_wire(root) -> None:
+    """A second wire over the stub: the nets stay, only the count of new wires tells."""
+    from boardproof import pin_wiring
+
+    root.children.append(pin_wiring.wire_node(TOP, END))
+
+
+@pytest.mark.parametrize("change", [_drop_wire, _move_label, _short_wire, _double_wire])
+def test_a_corrupted_stub_is_not_verified_and_leaves_the_sheet_alone(tmp_path, tools, monkeypatch, change):
+    sch = fx.new_sheet(tmp_path)
+    fx.add(tools, sch, RES)
+    before = sch.read_bytes()
+    _broken(monkeypatch, change)
+    out = tools["add_labels"](str(sch), [_label("SIG", TOP)])
+    assert out["status"] != "ok" and "write_not_verified" in out["reason"] and "stubs_keep_the_nets" in out["reason"], out
+    assert sch.read_bytes() == before
 
 
 # ---- the proof: each check goes red when the staged sheet is not what the plan says

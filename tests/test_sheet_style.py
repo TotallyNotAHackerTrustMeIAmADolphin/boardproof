@@ -55,6 +55,17 @@ def test_a_sheet_that_does_not_parse_is_incomplete(tmp_path):
     assert out["status"] == "incomplete" and out["no_findings"] is False and out["findings"] == []
 
 
+def test_every_sheet_of_the_tree_is_checked_once_from_a_child_too(tmp_path):
+    sch = project(tmp_path)
+    root = Sheet()
+    root.child("A", "sub.kicad_sch", 50, 50)
+    root.child("B", "sub.kicad_sch", 100, 50)
+    child = Sheet(2, paper='(paper "A3")').save(sch.parent / "sub.kicad_sch")
+    root.save(sch)
+    out = check(child, "paper_size")
+    assert [(s["sheet"], s["uses"], s["findings"]) for s in out["sheets"]] == [("demo.kicad_sch", 1, 0), ("sub.kicad_sch", 2, 1)]
+
+
 @pytest.mark.parametrize("item", [
     '(symbol (lib_id "Device:Gone") (at 10 10 0) @UUID@)',
 ])

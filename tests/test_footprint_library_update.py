@@ -14,6 +14,8 @@ from boardproof import footprint_library_diff as fld
 from boardproof import footprint_library_update as flu
 from boardproof import write_layer
 from tests.test_footprint_library_diff import attr, board_fp, line, net, pad, point, setup, user_text, via_pad
+from kicad_tools.sexp import SExp
+from tests.test_footprint_library_diff import _s
 
 def NO_DRC(pcb, **kw) -> dict:  # noqa: N802 - a constant-like stub
     return {"violations": [], "unconnected_items": []}
@@ -180,6 +182,49 @@ def test_an_added_unconnected_item_in_drc_is_caught_and_a_failing_drc_is_not_a_p
     board, libdir = project(tmp_path / "b")
     result = confirm(board, propose(board, libdir, tmp_path / "b"), broken)
     assert result["status"] in ("error", "incomplete") and result.get("status") != "updated"
+
+
+def _with_uuid(pad_node, value: str):
+    pad_node.append(SExp.list("uuid", _s(value)))
+    return pad_node
+
+
+def _mixed_nets_project(tmp_path: Path) -> tuple[Path, Path]:
+    """Two pads numbered 1 on different nets, a graphics difference to apply."""
+    library = [pad("1"), pad("1", at=(1, 0)), line((0, 2), (1, 2))]
+    placed = board_fp(
+        _with_uuid(net(pad("1")), "aaaaaaaa-0000-0000-0000-000000000001"),
+        _with_uuid(net(pad("1", at=(1, 0)), 2, "VCC"), "aaaaaaaa-0000-0000-0000-000000000002"),
+    )
+    return setup(tmp_path / "p", library, [placed])
+
+
+def test_a_kept_pad_on_a_multi_net_number_that_loses_its_net_is_caught(tmp_path: Path, monkeypatch) -> None:
+    board, libdir = _mixed_nets_project(tmp_path)
+    _corrupt_on_save(monkeypatch, lambda r: _board_footprint(r).find_all("pad")[0].children.remove(_board_footprint(r).find_all("pad")[0].find("net")))
+    assert any("net" in m["item"] for m in _refused(board, libdir, tmp_path)["mismatches"]["items"])
+
+
+def test_two_pads_that_swap_nets_are_caught(tmp_path: Path, monkeypatch) -> None:
+    board, libdir = _mixed_nets_project(tmp_path)
+
+    def swap(root) -> None:
+        a, b = _board_footprint(root).find_all("pad")[:2]
+        na, nb = a.find("net"), b.find("net")
+        a.children[a.children.index(na)], b.children[b.children.index(nb)] = nb, na
+
+    _corrupt_on_save(monkeypatch, swap)
+    assert any("net" in m["item"] for m in _refused(board, libdir, tmp_path)["mismatches"]["items"])
+
+
+def test_a_failure_in_the_write_leaves_the_source_alone(tmp_path: Path, monkeypatch) -> None:
+    board, libdir = project(tmp_path)
+    before = tree(board.parent)
+    found = propose(board, libdir, tmp_path)
+    monkeypatch.setattr(flu, "_edit_pads", lambda *a: (_ for _ in ()).throw(RuntimeError("boom")))
+    monkeypatch.setitem(flu._EDITS, "pads", flu._edit_pads)
+    result = confirm(board, found)
+    assert result["status"] == "incomplete" and tree(board.parent) == before and not (tmp_path / "out").exists()
 
 
 @pytest.mark.parametrize("name", ["propose_library_footprint_update", "confirm_library_footprint_update"])

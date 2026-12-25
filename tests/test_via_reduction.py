@@ -60,6 +60,33 @@ def _propose(pcb: Path, router, **kw) -> dict:
                                                baseline=gate.snapshot_rules(pcb, drc=_drc), router=router, drc=_drc, **kw)
 
 
+def _copper(pcb: Path, net: str) -> list[str]:
+    root = write_layer.load(pcb)
+    table = net_table(root)
+    return sorted(write_layer.serialise(n, compact=True) for n in root.children
+                  if not n.is_atom and n.name in ("segment", "via") and net_name(n, table) == net)
+
+
+def test_a_net_with_fewer_vias_is_kept_and_confirmed_other_nets_untouched(tmp_path):
+    pcb = _board(tmp_path)
+    gnd_before = _copper(pcb, "GND")
+    seen: list = []
+    result = _propose(pcb, _router([seg(141, 86.23, 147.5, 85.5)], seen=seen), nets=["VCC", "GND", "NOPE"])
+    assert result["status"] == "proposed", result
+    by_net = {r["net"]: r for r in result["nets"]}
+    assert by_net["VCC"] == {"net": "VCC", "vias_before": 2, "vias_after": 0, "status": "kept"}
+    assert by_net["GND"]["status"] == "skipped" and "no via" in by_net["GND"]["reason"]
+    assert by_net["NOPE"]["status"] == "skipped"
+    assert result["vias_removed"] == 2
+    assert seen == [{"segment": True}]  # the GND track was locked for the run
+    confirmed = via_reduction.confirm_via_reduction(pcb, result["revision_token"])
+    assert confirmed["status"] == "reduced", confirmed
+    out = Path(confirmed["output_pcb"])
+    assert _copper(out, "GND") == gnd_before and not any("locked" in t for t in _copper(out, "GND"))
+    assert len(_copper(out, "VCC")) == 1
+    assert _copper(pcb, "GND") == gnd_before and len(_copper(pcb, "VCC")) == 5  # source untouched
+
+
 def test_bad_net_lists_are_refused():
     for nets in ([], ["V*"], ["-x"], ["A", "A"], "VCC"):
         assert via_reduction._check_nets(nets), nets

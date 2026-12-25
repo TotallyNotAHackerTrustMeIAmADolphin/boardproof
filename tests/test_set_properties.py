@@ -63,8 +63,23 @@ def _root(sch: Path):
     return write_layer.load(sch)
 
 
+def _symbol(sch: Path, ref: str):
+    return next(s for s in _root(sch).children if not s.is_atom and s.name == "symbol" and sheet_editing._ref(s) == ref)
+
+
 def _bytes(sch: Path) -> dict:
     return {p.name: p.read_bytes() for p in sch.parent.iterdir() if p.is_file()}
+
+
+def test_other_nodes_and_instance_data_are_untouched(sheet, tools):
+    others = {u: write_layer.serialise(c, compact=True) for c in _root(sheet).children if not c.is_atom
+              for u in [sheet_editing._uuid(c)] if u and sheet_editing._ref(c) != "R1" or c.name != "symbol" and u}
+    r1_instances = write_layer.serialise(sheet_editing._kids(_symbol(sheet, "R1"), "instances")[0], compact=True)
+    assert tools["set_properties"](str(sheet), [{"reference": "R1", "set": {"LCSC": "C1"}, "remove": ["Datasheet"]}])["ok"] is True
+    after = {u: write_layer.serialise(c, compact=True) for c in _root(sheet).children if not c.is_atom
+             for u in [sheet_editing._uuid(c)] if u and sheet_editing._ref(c) != "R1" or c.name != "symbol" and u}
+    assert after == others
+    assert write_layer.serialise(sheet_editing._kids(_symbol(sheet, "R1"), "instances")[0], compact=True) == r1_instances
 
 
 # --------------------------------------------------------------------------- refusals write nothing
@@ -180,6 +195,21 @@ def test_the_netlist_comparison_fires_when_a_property_edit_changes_connectivity(
 def _units(sch: Path, ref: str) -> list:
     nodes = [c for c in _root(sch).children if not c.is_atom and c.name == "symbol" and sheet_editing._ref(c) == ref]
     return sorted(nodes, key=lambda n: n.find_children("unit")[0].get_float(0))
+
+LM324 = {"lib_id": "Amplifier_Operational:LM324", "ref": "U1", "value": "LM324", "y": 50.8}
+
+
+def _split_part(tmp_path: Path, tools: dict) -> tuple[Path, Path]:
+    """LM324 U1: unit 1 on child.kicad_sch, unit 2 on the root sheet, the child attached to the root."""
+    made = project_toolset._project_create(str(tmp_path / "split"), "split")
+    root = Path(made["schematic_path"])
+    assert tools["create_sheets"](str(root), [{"file": "child.kicad_sch"}])["status"] == "ok"
+    child = root.parent / "child.kicad_sch"
+    assert tools["add_symbols"](str(child), [{**LM324, "x": 50.8, "unit": 1}])["status"] == "ok"
+    assert tools["add_symbols"](str(root), [{**LM324, "x": 50.8, "unit": 2}])["status"] == "ok"
+    assert tools["add_sheet_symbols"](str(root), [{"file": "child.kicad_sch", "name": "Child", "x": 152.4, "y": 50.8,
+                                                   "pins": [{"name": "A", "direction": "input"}]}])["status"] == "ok"
+    return root, child
 
 
 # --------------------------------------------------------------------------- review follow-ups

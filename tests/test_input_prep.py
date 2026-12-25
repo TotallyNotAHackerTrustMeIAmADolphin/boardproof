@@ -9,6 +9,7 @@ the fixture build, not recomputed by the code under test.
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -122,6 +123,14 @@ def _stray(tmp_path: Path) -> list[str]:
     return sorted(p.name for p in tmp_path.iterdir() if p.name != "proj")
 
 
+def test_original_untouched_and_prepared_is_new_revision(board: Path, tmp_path: Path) -> None:
+    before = hashlib.sha256(board.read_bytes()).hexdigest()
+    result = _prepare(board, tmp_path)
+    assert hashlib.sha256(board.read_bytes()).hexdigest() == before
+    assert Path(result["output_pcb"]).resolve() != board.resolve()
+    assert Path(result["output_pcb"]).parent.joinpath("golden_attiny1616_board.kicad_pro").is_file()
+
+
 def test_dry_run_writes_nothing(board: Path, tmp_path: Path) -> None:
     out = tmp_path / "prepared"
     proposal = input_prep.propose_input_preparation(board, out)
@@ -152,6 +161,20 @@ def test_token_expires_by_injected_clock(board: Path, tmp_path: Path, monkeypatc
     assert not (tmp_path / "p").exists()
 
 
+def test_confirm_with_a_different_pcb_path_is_refused_and_token_survives(board: Path, tmp_path: Path) -> None:
+    other = _build_fixture(tmp_path / "other")
+    proposal = input_prep.propose_input_preparation(board, tmp_path / "p")
+    wrong = input_prep.confirm_input_preparation(
+        other, proposal["revision_token"], parity="required", drc=_fake_drc()
+    )
+    assert wrong["status"] == "error"
+    assert not (tmp_path / "p").exists()
+    right = input_prep.confirm_input_preparation(
+        board, proposal["revision_token"], parity="required", drc=_fake_drc()
+    )
+    assert right["status"] == "prepared"
+
+
 def test_output_dir_inside_source_tree_is_refused(board: Path) -> None:
     proposal = input_prep.propose_input_preparation(board, board.parent / "sub" / "prepared")
     assert proposal["status"] == "error"
@@ -166,6 +189,29 @@ def test_non_empty_output_dir_is_refused_at_propose(board: Path, tmp_path: Path)
     proposal = input_prep.propose_input_preparation(board, out)
     assert proposal["status"] == "error"
     assert "not empty" in proposal["reason"]
+
+
+def test_failed_save_leaves_no_half_built_revision_and_token_stays_usable(
+    board: Path, tmp_path: Path, monkeypatch
+) -> None:
+    out = tmp_path / "prepared"
+    proposal = input_prep.propose_input_preparation(board, out)
+    with monkeypatch.context() as patch:
+
+        def boom(pcb, path=None):
+            raise OSError("disk full")
+
+        patch.setattr(write_layer, "save_pcb", boom)
+        failed = input_prep.confirm_input_preparation(
+            board, proposal["revision_token"], parity="required", drc=_fake_drc()
+        )
+    assert failed["status"] == "incomplete"
+    assert not out.exists()
+    assert _stray(tmp_path) == []
+    retry = input_prep.confirm_input_preparation(
+        board, proposal["revision_token"], parity="required", drc=_fake_drc()
+    )
+    assert retry["status"] == "prepared"
 
 
 # --- failure cleanup (M1) --------------------------------------------------------
@@ -207,6 +253,26 @@ def test_wrong_layer_after_reload_is_caught(board: Path, tmp_path: Path, monkeyp
     assert result["status"] == "error"
     assert "layer" in result["reason"]
     assert _stray(tmp_path) == []
+
+
+def test_wrong_layer_is_caught_even_when_uuids_are_duplicated(tmp_path: Path, monkeypatch) -> None:
+    dup = "00000000-0000-4000-8000-0000000000aa"
+    board = _build_fixture(
+        tmp_path / "proj",
+        (
+            f'(gr_text "DUP-F" (at 40 40 0) (layer "F.Cu") (uuid "{dup}") {_FONT})',
+            f'(gr_text "DUP-B" (at 41 40 0) (layer "B.Cu") (uuid "{dup}") {_FONT})',
+        ),
+    )
+
+    def swap(sexp) -> None:  # DUP-B lands on the front silkscreen: right uuid, wrong layer
+        for n in sexp.children:
+            if n.name == "gr_text" and str(n.values[0]) == "DUP-B":
+                n.find("layer").set_value(0, "F.SilkS")
+
+    _patch_save(monkeypatch, swap)
+    result = _prepare(board, tmp_path)
+    assert result["status"] == "error"
 
 
 # --- unhandled copper items (L1/L2) -----------------------------------------------

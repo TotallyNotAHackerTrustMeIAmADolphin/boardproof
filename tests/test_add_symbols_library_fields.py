@@ -202,6 +202,22 @@ def test_replace_symbols_library_fields_dry_run_writes_nothing(sheet):
     assert _bytes(sheet) == before
 
 
+def test_replace_symbols_field_check_fires_on_a_corrupted_adoption(sheet, monkeypatch):
+    _placed_r(sheet)
+    real = sheet_editing.take_library_fields
+
+    def corrupt(node, entry, skip=frozenset(), keep_filled=False):
+        done = real(node, entry, skip, keep_filled)
+        write_layer.set_string(sheet_editing._property(node, "LCSC"), 1, "C999")
+        return done
+
+    monkeypatch.setattr(sheet_editing, "take_library_fields", corrupt)
+    before = _bytes(sheet)
+    result = _tools()["replace_symbols"](str(sheet), [{"reference": "D1", "lib_id": "parts:Full", "library_fields": True}])
+    assert result["ok"] is False and result["code"] == "write_not_verified" and "LCSC" in str(result), result
+    assert _bytes(sheet) == before
+
+
 # ---------------------------------------------------------------- per placement, not per reference (review of issue 162)
 
 

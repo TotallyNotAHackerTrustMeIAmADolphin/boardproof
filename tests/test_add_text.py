@@ -48,6 +48,10 @@ def sheet(tmp_path, tools) -> Path:
     return sch
 
 
+def _texts(sch: Path) -> list[SExp]:
+    return [c for c in write_layer.load(sch).children if not c.is_atom and c.name == "text"]
+
+
 def _bytes(sch: Path) -> dict:
     return {p.name: p.read_bytes() for p in sch.parent.iterdir() if p.is_file()}
 
@@ -72,6 +76,20 @@ def test_the_new_texts_are_in_a_kicad_cli_render_and_nothing_else_changed(sheet,
     kicad_cli.export_svg(sheet, tmp_path / "svg")
     svg = next((tmp_path / "svg").glob("*.svg")).read_text(encoding="utf-8")
     assert "RENDERPROBE" in svg, "the text is not in kicad-cli's render"
+
+
+def test_a_sheet_a_parent_uses_gets_its_text_and_the_parent_is_untouched(tmp_path, tools):
+    made = project_toolset._project_create(str(tmp_path / "h"), "demo")
+    root = Path(made["schematic_path"])
+    assert tools["create_sheets"](str(root), [{"file": "sensors.kicad_sch"}])["status"] == "ok"
+    spec = {"file": "sensors.kicad_sch", "name": "Sensors", "x": 101.6, "y": 50.8, "height": 25.4, "pins": [{"name": "SER", "direction": "input"}]}
+    assert tools["add_sheet_symbols"](str(root), [spec])["status"] == "ok"
+    child = root.parent / "sensors.kicad_sch"
+    root_before = root.read_bytes()
+    result = tools["add_text"](str(child), [{"x": 25.4, "y": 30.48, "text": "child note"}], root_sch=str(root))
+    assert result["ok"] is True and result["written"] is True, result
+    assert _texts(child)[0].get_string(0) == "child note"
+    assert root.read_bytes() == root_before
 
 
 # --------------------------------------------------------------------------- refusals
@@ -178,6 +196,20 @@ def test_the_staged_check_fires_when_the_call_touches_more_than_it_added(sheet, 
 
     before = _bytes(sheet)
     monkeypatch.setattr(add_text, "_insert", greedy)
+    result = _tools()["add_text"](str(sheet), [{"x": 25.4, "y": 30.48, "text": "T"}])
+    assert result["ok"] is False and result["code"] == "write_not_verified", result
+    assert _bytes(sheet) == before
+
+
+def test_the_staged_check_fires_when_a_node_that_was_not_announced_appears(sheet, monkeypatch):
+    real = add_text._insert
+
+    def extra(root, node):
+        real(root, node)
+        real(root, add_text.text_node(20260101, "STOWAWAY", 5.08, 5.08, 0, 1.27, []))
+
+    before = _bytes(sheet)
+    monkeypatch.setattr(add_text, "_insert", extra)
     result = _tools()["add_text"](str(sheet), [{"x": 25.4, "y": 30.48, "text": "T"}])
     assert result["ok"] is False and result["code"] == "write_not_verified", result
     assert _bytes(sheet) == before

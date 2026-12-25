@@ -307,3 +307,22 @@ def test_place_footprints_self_check_fires_on_a_wrong_flip(two, monkeypatch, cha
     _tamper(monkeypatch, change)
     result = _refused(two, [FLIP], "write_not_verified")
     assert any(word in m for m in result["mismatches"]), result["mismatches"]
+
+
+def test_place_footprints_self_check_fires_when_another_item_changes(two, monkeypatch):
+    real = write_layer.save_pcb
+
+    def save(board: Any, path: Path, **kwargs: Any) -> Path:
+        other = next(n for n in children(board._sexp, "footprint") if raw_geometry.reference_of(n) == "R3")
+        write_layer.set_number(children(other, "at")[0], 0, 99)
+        return real(board, path, **kwargs)
+
+    monkeypatch.setattr(write_layer, "save_pcb", save)
+    result = _refused(two, [FLIP], "write_not_verified")
+    assert result["mismatches"] == ["footprint:R3"] * len(result["mismatches"])
+
+
+def test_place_footprints_self_check_fires_when_the_file_is_not_what_was_saved(two, monkeypatch):
+    real = write_layer.serialise
+    monkeypatch.setattr(write_layer, "serialise", lambda node, **kw: real(node, **kw).replace('"R1"', '"RX"') if node.name == "kicad_pcb" else real(node, **kw))
+    _refused(two, [FLIP], "write_not_verified")

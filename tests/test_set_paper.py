@@ -254,6 +254,15 @@ def test_the_staged_check_fires_when_the_paper_is_not_what_was_asked(proj, monke
     assert _snapshot(proj) == before
 
 
+def test_the_page_check_fires_when_kicad_draws_another_page_than_asked(proj, monkeypatch):
+    real = sheet_paper._svg_page_mm
+    monkeypatch.setattr(sheet_paper, "_svg_page_mm", lambda d, stem: (real(d, stem)[0] + 5, real(d, stem)[1]))
+    before = _snapshot(proj)
+    result = _set(_files(proj)["root"], [{"size": "A3"}])
+    assert result["ok"] is False and result["code"] == "write_not_verified" and result["check"] == "page_follows_edit", result
+    assert _snapshot(proj) == before
+
+
 def test_the_staged_check_fires_when_only_the_token_differs_and_the_page_is_the_same(proj, monkeypatch):
     """USLetter and A are the same 279.4 x 215.9 mm page: the check on the token itself must see the difference."""
     sch = _files(proj)["root"]
@@ -269,6 +278,12 @@ def test_the_staged_check_fires_when_only_the_token_differs_and_the_page_is_the_
 def test_the_page_check_fires_when_only_the_height_is_off(proj, monkeypatch):
     real = sheet_paper._svg_page_mm
     monkeypatch.setattr(sheet_paper, "_svg_page_mm", lambda d, stem: (real(d, stem)[0], real(d, stem)[1] + 5))
+    result = _set(_files(proj)["root"], [{"size": "A3"}])
+    assert result["ok"] is False and result["check"] == "page_follows_edit", result
+
+
+def test_the_page_check_fires_when_the_page_cannot_be_read_back(proj, monkeypatch):
+    monkeypatch.setattr(sheet_paper, "_svg_page_mm", lambda d, stem: None)
     result = _set(_files(proj)["root"], [{"size": "A3"}])
     assert result["ok"] is False and result["check"] == "page_follows_edit", result
 

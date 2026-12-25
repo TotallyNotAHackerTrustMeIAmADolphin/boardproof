@@ -73,10 +73,22 @@ def _calls(pins: dict) -> dict[str, tuple[str, dict]]:
         "connect_pins": ("connect_pins", {"connections": [{"from": "R1.1", "to": "R2.1"}]}),
     }
 
+CASES = ["add_symbols", "add_labels", "add_wires", "connect_pins"]
+
 
 def _run(tools, case: str, sheet: Path, pins: dict, **extra) -> dict:
     name, args = _calls(pins)[case]
     return tools[name](str(sheet), **args, **extra)
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_dry_run_leaves_the_folder_byte_identical(work, case):
+    folder, sheet, pins = work
+    before = _snapshot(folder)
+    result = _run(_tools(), case, sheet, pins, dry_run=True)
+    assert result.get("status") == "ok", result
+    assert result["written"] is False and result["dry_run"] is True
+    assert _snapshot(folder) == before  # same names (no scratch or backup file) and same bytes
 
 
 def test_add_symbols_creates_the_nets_of_the_new_pins(work):

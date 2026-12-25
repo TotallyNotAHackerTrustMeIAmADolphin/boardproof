@@ -73,6 +73,20 @@ def test_the_rule_pose_is_the_raw_pose_of_the_rung1_board():
     assert poses["C3"] == pytest.approx(RULE_C3)
 
 
+def test_confirm_writes_a_new_revision_and_leaves_the_source_untouched(board, placer):
+    placer({"C3": RULE_C3})
+    before = board.read_bytes()
+    found = _propose(board)
+    done = kdp.confirm_decoupling_placement(board, found["revision_token"])
+    assert done["status"] == "placed", done
+    assert board.read_bytes() == before
+    old, _ = kicad_placer_tools._raw_poses(board)
+    new, _ = kicad_placer_tools._raw_poses(done["output_pcb"])
+    assert new["C3"] == pytest.approx(RULE_C3)
+    assert {r: p for r, p in new.items() if r != "C3"} == {r: p for r, p in old.items() if r != "C3"}
+    assert kdp.confirm_decoupling_placement(board, found["revision_token"])["status"] == "error"  # single use
+
+
 def test_the_overlap_check_reads_the_rules_of_a_board_that_is_there(board, placer, monkeypatch):
     there, real = [], placement_anchor.courtyard_gap
     monkeypatch.setattr(placement_anchor, "courtyard_gap", lambda pcb: there.append(pcb.is_file()) or real(pcb))

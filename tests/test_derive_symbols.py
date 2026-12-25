@@ -6,6 +6,7 @@ claims is read back from the raw library file and from kicad-cli's netlist of a 
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -116,6 +117,13 @@ def test_embedded_files_of_a_symbol_that_extends_another_are_refused():
     assert symbol_derive._flattened([parse_string(_child("C", "Two")), parent], "New", "src:C").get_string(0) == "New"
 
 
+def test_another_symbol_of_that_name_is_never_overwritten(project):
+    assert _derive(project, _spec("src:Two", {"1": ["3"]}))["ok"] is True
+    before = _files(project)
+    assert _derive(project, _spec("src:Two", {"2": ["3"]}))["code"] == "symbol_exists"
+    assert _files(project) == before
+
+
 # --------------------------------------------------------------------------- refusals
 
 
@@ -159,6 +167,20 @@ def test_a_symbol_that_extends_itself_is_refused():
         symbol_derive._chain(parse_string(f'(kicad_symbol_lib {_child("Loop", "Loop")})'), "Loop", "src:Loop")
 
 
+@pytest.mark.parametrize("how", ["locked", "read-only"])
+def test_a_table_that_cannot_be_replaced_refuses_before_the_library_is_written(project, monkeypatch, how):
+    table = project / "sym-lib-table"
+    if how == "locked":
+        (project / "~demo.kicad_pro.lck").write_bytes(b'{"hostname":"SOMEONE-ELSES-PC","username":"someone"}')
+    else:
+        access = os.access  # root may write any file, so the mode alone does not show it
+        monkeypatch.setattr(os, "access", lambda path, mode: False if Path(path) == table else access(path, mode))
+    before = _files(project)
+    result = _derive(project, _spec("src:Two", {"1": ["3"]}))
+    assert (result["ok"], result["code"]) == (False, "file_open_in_kicad" if how == "locked" else "file_read_only"), result
+    assert _files(project) == before
+
+
 def test_an_unreadable_library_table_is_refused_before_anything_is_written(project):
     rewrite_bytes(project / "sym-lib-table", lambda data: data + b"x")
     before = _files(project)
@@ -196,6 +218,29 @@ def test_a_wrong_pin_is_caught_by_kicad_and_nothing_is_written(project, monkeypa
     result = _derive(project, _spec("src:Alt", {"2": ["3"]}))
     assert (result["ok"], result["code"], result.get("check")) == (False, "write_not_verified", check), result
     assert _files(project) == before
+
+
+def test_a_passive_pin_on_an_input_is_caught_by_the_erc_check(project, monkeypatch):
+    _break_pin(monkeypatch, lambda pin: write_layer.set_symbol(pin, 0, "passive"))
+    result = _derive(project, _spec("src:T_input", {"2": ["3"]}))
+    assert (result["code"], result.get("check")) == ("write_not_verified", "erc_unchanged"), result
+
+
+@pytest.mark.parametrize("change", [
+    lambda symbol: write_layer.set_symbol(symbol.find("in_bom"), 0, "no"),
+    lambda symbol: symbol.children.insert(1, parse_string(_field("Invented", "x"))),
+])
+def test_a_changed_flag_or_an_invented_field_is_caught(project, monkeypatch, change):
+    real = symbol_derive._flattened
+
+    def broken(*args):
+        out = real(*args)
+        change(out)
+        return out
+
+    monkeypatch.setattr(symbol_derive, "_flattened", broken)
+    result = _derive(project, _spec("src:Two", {"1": ["3"]}))
+    assert (result["code"], result.get("check")) == ("write_not_verified", "settings_kept"), result
 
 
 def test_a_wrong_flattening_is_caught_by_kicads_own(project, monkeypatch):

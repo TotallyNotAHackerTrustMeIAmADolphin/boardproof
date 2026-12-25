@@ -88,6 +88,10 @@ def _snapshot(proj: Path) -> dict:
     return {str(p.relative_to(proj)): p.read_bytes() for p in proj.rglob("*") if p.is_file()}
 
 
+def _fields(sch: Path) -> dict:
+    return title_block.read_fields(write_layer.load(sch), sch.name)
+
+
 # --------------------------------------------------------------------------- the happy path
 
 
@@ -102,6 +106,13 @@ def test_a_sheet_without_a_title_block_gets_one_after_paper_in_kicads_field_orde
     block = next(c for c in root.children if not c.is_atom and c.name == "title_block")
     assert [c.name for c in block.children] == ["title", "date", "rev", "company", "comment", "comment"]
     assert [c.get_int(0) for c in block.children[-2:]] == [1, 2]
+
+
+def test_quotes_backslashes_tabs_and_unicode_survive(proj):
+    sch = _sheet_files(proj)["root"]
+    text = 'say "hi" back\\slash\ttab Größe µ 日本'
+    assert _set(sch, [{"title": text}])["written"] is True
+    assert _fields(sch)["title"] == text
 
 
 # --------------------------------------------------------------------------- dry run and no-op

@@ -74,6 +74,31 @@ def test_toolset_other_nonzero_exit_is_a_router_failure_not_success(tmp_path, mo
     assert result["strict_sizes_violated"] is False
 
 
+def _clobbering_runner(inner):
+    """Wraps a fake runner so it really overwrites the .kicad_pro beside the
+    trial input AND the routed output, as KRT does."""
+
+    def run(input_pcb, output_pcb, **kwargs):
+        result = inner(input_pcb, output_pcb, **kwargs)
+        for pcb in (Path(input_pcb), Path(output_pcb)):
+            pcb.with_suffix(".kicad_pro").write_text('{"clobbered_by_router": true}', encoding="utf-8")
+        return result
+
+    return run
+
+
+def test_original_project_stays_byte_identical_when_the_router_clobbers_the_trial_copy(tmp_path, monkeypatch):
+    pcb = _golden_copy(tmp_path / "board")
+    before = pcb.with_suffix(".kicad_pro").read_bytes()
+    monkeypatch.setattr(krt, "check_availability", lambda **kw: {"status": "complete"})
+    monkeypatch.setattr(krt, "run_kicad_routing_tools", _clobbering_runner(_fake_runner()))
+    result = _tools()["propose_route_with_retry"](str(pcb), max_attempts=1, backend="kicad_routing_tools",
+                                                  escalation="board")
+    assert result["status"] == "pending_confirmation"
+    assert pcb.with_suffix(".kicad_pro").read_bytes() == before
+    assert b"clobbered_by_router" not in pcb.with_suffix(".kicad_pro").read_bytes()
+
+
 # ---- round 2, finding 1: a flagged proposal must not confirm silently ------
 
 

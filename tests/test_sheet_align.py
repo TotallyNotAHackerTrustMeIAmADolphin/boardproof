@@ -158,6 +158,32 @@ def test_distribute_items_corrupted_write_is_refused(sheet, monkeypatch):
                                 ([{"kind": "symbol", "references": ["R1", "R2", "R3"], "axis": "x"}],))
 
 
+def test_the_connectivity_check_fires_when_the_comparison_is_blind(sheet, monkeypatch):
+    """Mutation check of the guard: with the comparison disabled the unsafe align would go through."""
+    groups = [{"kind": "symbol", "references": ["R1", "R2"], "edge": "top", "reference": "first"}]
+    assert _align(sheet, groups, move_wires=False)["code"] == "connectivity_changed"
+    monkeypatch.setattr(sheet_editing, "compare_nets", lambda *a, **k: [])
+    assert _align(sheet, groups, move_wires=False)["ok"] is True
+    monkeypatch.undo()
+
+
+def test_the_staged_check_fires_when_an_unselected_node_moves(sheet, monkeypatch):
+    """Mutation check: if the align also shifts a symbol it did not select, the staged check refuses."""
+    original = sheet_align._plan_group_moves
+
+    def greedy(*a, **k):
+        planned, extra = original(*a, **k)
+        root = a[0].root
+        stray = next(n for n in sheet_editing._kids(root, "symbol") if sheet_editing._ref(n) == "C1")
+        sheet_editing._set_at(stray, 200.0, 200.0)
+        return planned, extra
+
+    monkeypatch.setattr(sheet_align, "_plan_group_moves", greedy)
+    result = _align(sheet, [{"kind": "symbol", "references": ["R1", "R2"], "edge": "top", "reference": "first"}])
+    assert result["ok"] is False and result["code"] == "write_not_verified", result
+    monkeypatch.undo()
+
+
 # --------------------------------------------------------------------------- delta review of issue 90: B4 the options through the tools
 
 

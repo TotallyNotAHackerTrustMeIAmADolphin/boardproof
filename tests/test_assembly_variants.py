@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 import json
 
 import pytest
@@ -98,6 +99,10 @@ def test_a_failed_project_save_restores_the_sheets(root, monkeypatch):
     assert rename_fixture.snapshot(root) == before
 
 
+def _paths_of(sym):
+    return [q for inst in av._kids(sym, "instances") for pr in av._kids(inst, "project") for q in av._kids(pr, "path")]
+
+
 # --- fail-open checklist (issue 418, coordinator follow-up) -------------------------------------
 
 
@@ -133,10 +138,20 @@ def test_the_project_file_compare_refuses_a_wrong_registry(root, monkeypatch):
     assert got["ok"] is False and got["code"] == "write_not_verified", got
     assert rename_fixture.snapshot(root) == before
 
+SExp = av.SExp
+
 
 # --- review round 1 (B1, F1-F3) -----------------------------------------------------------------
 
 W = av.write_layer
+
+
+def _edit_symbol(sheet: Path, ref: str, change) -> None:
+    """Change the placed symbol ``ref`` of ``sheet`` through the write layer (test setup, as KiCad would have saved it)."""
+    tree = W.load(sheet)
+    sym = next(s for s in av._kids(tree, "symbol") if av.sheet_editing._ref(s) == ref)
+    change(sym)
+    W.save(tree, sheet)
 
 
 def test_a_project_file_edit_after_the_proposal_is_drift(root):
@@ -149,3 +164,27 @@ def test_a_project_file_edit_after_the_proposal_is_drift(root):
     got = av.confirm_assembly_variants(str(root), found["revision_token"])
     assert got["ok"] is False and got["reason"].startswith("drift_detected"), got
     assert rename_fixture.snapshot(root) == before
+
+
+def test_a_stale_instance_path_of_another_project_is_left_untouched(root):
+    stale = "/00000000-0000-0000-0000-0000000000aa"
+
+    def add_stale(sym):
+        (inst,) = av._kids(sym, "instances")
+        inst.children.append(SExp.list("project", W.string("other"), SExp.list(
+            "path", W.string(stale), SExp.list("reference", W.string("R1")), SExp.list("unit", W.number(1)))))
+    _edit_symbol(root, "R1", add_stale)
+    assert _confirm(root, SPEC)["ok"] is True
+    sym = next(s for s in rename_fixture.children(root, "symbol") if av.sheet_editing._ref(s) == "R1")
+    paths = {p.get_string(0): p for p in _paths_of(sym)}
+    assert not av._kids(paths[stale], "variant")
+    assert len([p for k, p in paths.items() if k != stale and av._kids(p, "variant")]) == 1
+
+
+def test_confirming_the_same_spec_twice_writes_no_sheet(root):
+    assert _confirm(root, SPEC)["ok"] is True
+    sheets = {k: v for k, v in rename_fixture.snapshot(root).items() if k.endswith(".kicad_sch")}
+    again = _confirm(root, SPEC)
+    assert again["ok"] is True, again
+    assert again["written_files"] == [root.with_suffix(".kicad_pro").name], again["written_files"]
+    assert {k: v for k, v in rename_fixture.snapshot(root).items() if k.endswith(".kicad_sch")} == sheets

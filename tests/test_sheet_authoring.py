@@ -211,6 +211,27 @@ def test_pins_and_labels_that_disagree_fail_the_insert(blank, monkeypatch):
     assert "disagree" in result["reason"] and "SER" in result["reason"]
 
 
+def test_the_parent_save_failing_restores_the_child(blank, monkeypatch):
+    sheet_authoring.create_sheets(str(blank), [{"file": "sensors.kicad_sch"}])
+    child_path = blank.parent / "sensors.kicad_sch"
+    child_before = write_layer.serialise(write_layer.load(child_path), compact=True)
+    parent_before = blank.read_bytes()
+    real = write_layer.save
+    seen = []
+
+    def save(root, path, **kw):
+        if Path(path).resolve() == blank.resolve() and not seen:
+            seen.append(path)
+            raise OSError("disk full")
+        return real(root, path, **kw)
+
+    monkeypatch.setattr(write_layer, "save", save)
+    with pytest.raises(OSError, match="disk full"):
+        _insert(blank)
+    assert blank.read_bytes() == parent_before
+    assert write_layer.serialise(write_layer.load(child_path), compact=True) == child_before
+
+
 def _listing():
     mcp = MCPServer("t")
     names = schematic_toolset.build(mcp)

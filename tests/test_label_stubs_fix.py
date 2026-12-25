@@ -87,6 +87,18 @@ def test_the_geometry_check_fires_on_a_wrong_staged_sheet(tmp_path, tools, monke
     assert sch.read_bytes() == before
 
 
+def test_the_geometry_check_fires_when_the_planned_place_is_itself_too_near_a_pin(tmp_path, tools):
+    sch = fx.new_sheet(tmp_path)
+    fx.add(tools, sch, RES)
+    near = (TOP[0], 45.99)
+    fx.wire(tools, sch, TOP, near)
+    fx.on_pin(tools, sch, ("SIG", near))
+    root = write_layer.load(sch)
+    uid = root.find_children("label")[0].find_children("uuid")[0].get_string(0)
+    stub = label_stubs.Stub(TOP, label_stubs.Planner(root).pins_at(TOP), near, 1.0, (TOP, near))
+    assert "still on a pin" in str(label_stubs.staged_problems(root, [(uid, stub)]))
+
+
 def test_the_plan_of_the_confirm_must_be_the_proposed_one(tmp_path, tools, monkeypatch):
     sch, token = _ready(tmp_path, tools)
     before = sch.read_bytes()

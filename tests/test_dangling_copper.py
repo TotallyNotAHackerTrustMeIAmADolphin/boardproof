@@ -82,6 +82,19 @@ def _propose(pcb: Path, tmp_path: Path, **kw) -> dict:
     return dc.propose_dangling_copper_removal(pcb, output_dir=tmp_path / "out", **kw)
 
 
+def test_confirm_removes_exactly_the_listed_items_and_leaves_the_source(board: Path, tmp_path: Path) -> None:
+    proposal = _propose(board, tmp_path)
+    before = _digest(tmp_path / "first")
+    done = dc.confirm_dangling_copper_removal(board, proposal["revision_token"])
+    assert done["status"] == "removed" and done["output_pcb"] == str(tmp_path / "out" / board.name)
+    assert _digest(tmp_path / "first") == before
+    gone = {c["uuid"] for c in proposal["dangling_removed"]}
+    assert _uuids(board) - _uuids(tmp_path / "out" / board.name) == gone
+    assert "routed" not in done["note"].lower() or "not a routing" in done["note"].lower()
+    assert done["dangling_after"] == 1  # the locked stub is still dangling; the chain is gone
+    assert U.format(3) in _uuids(tmp_path / "out" / board.name) and U.format(5) not in _uuids(tmp_path / "out" / board.name)
+
+
 def test_corrupted_write_that_drops_an_unlisted_item_is_caught(board: Path, tmp_path: Path, monkeypatch) -> None:
     """Checklist item 14: the write also drops a locked stub the plan kept; the reload check fires."""
     proposal = _propose(board, tmp_path)

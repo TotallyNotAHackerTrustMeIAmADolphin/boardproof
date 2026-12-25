@@ -347,6 +347,27 @@ def test_the_erc_check_fires_on_a_marker_beside_its_pin(board, tools, monkeypatc
     assert _refused(board, tools, _j2(A="5"), "write_not_verified")["check"] == "erc"
 
 
+@pytest.mark.parametrize("kind", net_moves._ERC_FORBIDDEN)
+def test_the_erc_check_fires_on_each_type_that_must_not_grow(board, tools, monkeypatch, kind):
+    calls = []
+
+    def census(_root):  # a made-up ERC: clean before, one violation of the kind after
+        calls.append(1)
+        return Counter({(kind, "error"): 1}) if len(calls) == 2 else Counter()
+
+    monkeypatch.setattr(sheet_authoring, "erc_census", census)
+    result = _refused(board, tools, _j2(A="5"), "write_not_verified")
+    assert result["check"] == "erc" and result["erc_grown"] == {kind: 1}
+
+
+def test_the_erc_check_fires_when_the_count_of_open_pins_is_wrong(board, tools, monkeypatch):
+    """Pin 5 was open and is taken, so ERC must show one open pin fewer; here it shows as many as before and nothing else."""
+    _ok(tools["delete_no_connects"](str(board), [{"references": ["J2"], "pins": ["5"]}]))
+    monkeypatch.setattr(sheet_authoring, "erc_census", lambda _root: Counter({("pin_not_connected", "error"): 1}))
+    result = _refused(board, tools, _j2(A="5"), "write_not_verified")
+    assert result["check"] == "erc" and (result["expected_drop"], result["erc_drop"], result["erc_grown"]) == (1, 0, {})
+
+
 def test_a_corrupted_write_is_refused(board, tools, monkeypatch):
     real = write_layer.load
     before = _bytes(board)
@@ -362,3 +383,12 @@ def test_a_corrupted_write_is_refused(board, tools, monkeypatch):
     monkeypatch.undo()
     assert result["ok"] is False and result["code"] == "write_not_verified", result
     assert _bytes(board) == before
+
+
+def test_other_items_are_untouched(board, tools, no_erc):
+    def rest():
+        return sorted(write_layer.serialise(n, compact=True) for t in ("symbol", "lib_symbols", "sheet_instances") for n in _nodes(board, t))
+
+    before = rest()
+    assert tools["move_nets_to_pins"](str(board), _j2(A="5"))["ok"] is True
+    assert rest() == before

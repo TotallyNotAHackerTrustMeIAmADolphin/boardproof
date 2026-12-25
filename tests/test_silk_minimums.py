@@ -14,6 +14,7 @@ at 0.125 mm.
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -104,16 +105,70 @@ def board(tmp_path: Path) -> Path:
     return _build(tmp_path / "proj")
 
 
+def _sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _tree_hash(root: Path) -> dict[str, str]:
+    return {str(p.relative_to(root)): _sha(p) for p in sorted(root.rglob("*")) if p.is_file()}
+
+
 def _apply(board: Path, tmp_path: Path, name: str = "rev", **kw) -> dict:
     proposal = sm.propose_silkscreen_minimums(board, tmp_path / name, **kw)
     assert proposal["status"] == "proposed", proposal
     return sm.confirm_silkscreen_minimums(board, proposal["revision_token"])
 
 
+def _by_text(records: list[dict], text: str) -> dict:
+    return next(r for r in records if r["text"] == text)
+
+
 def _sizes(pcb: Path) -> dict[tuple[str, str], tuple]:
     """(owner or '', text) -> (height, width, thickness|None, layer) from the raw file."""
     return {(r["owner"] or "", r["text"]): (r["height"], r["width"], r["thickness"], r["layer"])
             for r in sm.scan_silk_texts(pcb)}
+
+
+def test_every_text_below_minimums_is_raised_and_listed_others_untouched(board: Path, tmp_path: Path) -> None:
+    before = _sizes(board)
+    result = _apply(board, tmp_path)
+    assert result["status"] == "applied"
+    after = _sizes(Path(result["output_pcb"]))
+    changed = {(c["owner"] or "", c["text"]) for c in result["changed"]}
+
+    # literals worked by hand (see module docstring for the clamp rule)
+    assert after[("", "SMALL-TOP")][:3] == (1.0, 1.0, 0.15)  # 0.8 * 1.25
+    assert after[("", "SMALL-BACK")][:3] == (1.0, 1.5, 0.15)  # aspect 0.6:0.9 kept
+    assert after[("", "THIN-ONLY")][:3] == (1.2, 1.2, 0.15)  # only stroke raised
+    assert after[("", "NARROW")][:3] == (1.2, 0.6, 0.15)  # 1.0:0.5 kept, stroke clamp cleared
+    assert after[("C1", "C1")][:3] == (1.0, 1.0, 0.15)  # Reference property, 0.7 -> 1.0 (x1.428571)
+    assert after[("", "HEIGHT-ONLY")][:3] == (1.0, 1.77778, 0.15)  # x1.111111, 6 significant digits as kicad_tools writes
+    assert after[("", "WIDE-LOW")][:3] == (1.0, 3.0, 0.15)  # x2, H<W
+    assert after[("", "FINE")] == before[("", "FINE")] and ("", "FINE") not in changed
+
+    for key in after:
+        if key not in changed:
+            assert after[key] == before[key]
+    assert ("", "SMALL-TOP") in changed and ("", "THIN-ONLY") in changed
+
+    entry = _by_text(result["changed"], "SMALL-TOP")
+    assert entry["before"] == {"height": 0.8, "width": 0.8, "thickness": 0.1}
+    assert entry["after"] == {"height": 1.0, "width": 1.0, "thickness": 0.15}
+    assert entry["layer"] == "F.SilkS"
+
+
+def test_dry_run_writes_nothing_and_source_is_untouched(board: Path, tmp_path: Path) -> None:
+    root = board.parent
+    snapshot = _tree_hash(root)
+    siblings = sorted(p.name for p in tmp_path.iterdir())
+    proposal = sm.propose_silkscreen_minimums(board, tmp_path / "rev")
+    assert proposal["status"] == "proposed"
+    assert _tree_hash(root) == snapshot
+    assert sorted(p.name for p in tmp_path.iterdir()) == siblings
+    assert {c["text"] for c in proposal["changes"]} >= {"SMALL-TOP", "SMALL-BACK", "THIN-ONLY", "NARROW"}
+    sm.confirm_silkscreen_minimums(board, proposal["revision_token"])
+    assert _tree_hash(root) == snapshot  # source untouched even after confirm
+    assert (tmp_path / "rev" / GOLDEN_NAME).is_file()
 
 
 # --- checkpoint ------------------------------------------------------------------

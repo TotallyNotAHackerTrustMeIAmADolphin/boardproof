@@ -168,6 +168,17 @@ def test_bad_inputs_are_named(project: Path, tmp_path: Path) -> None:
     assert pa.propose_adopt_parts(tmp_path / "nope.kicad_pcb", [good], **COMMON)["status"] == "incomplete"
 
 
+@needs_cli
+def test_nothing_in_the_library_is_overwritten(project: Path, tmp_path: Path) -> None:
+    first = _propose(project, [_part_assets(tmp_path, "C100")], tmp_path / "rev1")
+    assert pa.confirm_adopt_parts(project, first["revision_token"])["status"] == "adopted"
+    other = _part_assets(tmp_path, "C300", name="R_C100")  # another part, same symbol and footprint name
+    result = _propose(tmp_path / "rev1" / project.name, [other], tmp_path / "rev2")
+    assert result["status"] == "blocked"
+    problems = " ".join(result["parts"][0]["problems"])
+    assert "already has a symbol" in problems and "already exists" in problems
+
+
 # --------------------------------------------------------------------------- confirm
 
 

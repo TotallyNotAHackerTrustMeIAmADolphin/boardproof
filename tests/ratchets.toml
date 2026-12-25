@@ -1880,6 +1880,14 @@ use = "stub"
 note = "A board stub: the test checks the trial copy without siblings."
 
 [[test_kicad_write]]
+file = "test_routing_toolset_surfaces_router_facts.py"
+function = "_clobbering_runner.run"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "A fake router clobbers the .kicad_pro with a JSON marker: the restore must undo it."
+
+[[test_kicad_write]]
 file = "test_rung_backends_policy.py"
 function = "test_the_krt_wrapper_times_a_killed_run_on_a_clock_that_cannot_step"
 kind = "write_text"

@@ -219,6 +219,10 @@ def test_a_new_via_that_dangles_is_refused(proposed: tuple) -> None:
     assert done["ok"] is False and "dangle" in done["reason"], done
 
 
+def _muted(change):
+    return {"drc": lambda pcb: change(kicad_cli.run_drc(pcb))}
+
+
 def test_only_the_named_checks_may_be_ignored() -> None:
     """Every check of kicad-cli 10.0.9 a via can break refuses when ignored, but for the five the tool text names."""
     can_break = {"annular_width", "clearance", "copper_edge_clearance", "creepage", "drill_out_of_range", "hole_clearance", "hole_to_hole", "holes_co_located", "items_not_allowed",
@@ -226,6 +230,25 @@ def test_only_the_named_checks_may_be_ignored() -> None:
     assert not can_break & psv._MAY_BE_IGNORED
     named = {"connection_width", "copper_sliver", "isolated_copper", "silk_over_copper", "track_not_centered_on_via"}
     assert named <= psv._MAY_BE_IGNORED and all(n in psv.CHECK_SENTENCE for n in named)
+
+
+def _many_dangling(report):
+    one = {"type": "via_dangling", "severity": "warning", "description": "d", "items": [{"uuid": "x", "description": "via", "pos": {"x": 1, "y": 1}}]}
+    return report | {"violations": [*report["violations"], *[one] * 199]}
+
+
+@pytest.mark.parametrize(("seam", "reason"), [
+    (_muted(lambda r: r | {"ignored_checks": [*r["ignored_checks"], {"key": "hole_to_hole"}]}), "ignores DRC checks a new via can break, or that this tool does not know, so they did not run: hole_to_hole"),
+    (_muted(_many_dangling), "stops listing via_dangling"),
+    (_muted(lambda r: r | {"ignored_checks": [{"key": "a_check_of_tomorrow"}]}), "a_check_of_tomorrow"),
+    (_muted(lambda r: {k: v for k, v in r.items() if k != "ignored_checks"}), "does not say which checks"),
+    (_muted(lambda r: r | {"violations": None}), "unreadable"),
+], ids=["muted", "cut-list", "unknown", "no-list", "no-violations"])
+def test_a_drc_that_proves_nothing_writes_nothing(proposed: tuple, seam: dict, reason: str) -> None:
+    pcb, found = proposed
+    done = psv.confirm_pad_stitching_vias(pcb, found["revision_token"], **seam)
+    assert done["status"] == "incomplete" and reason in done["reason"], done
+    assert not Path(found["output_pcb"]).parent.exists()
 
 
 def test_the_tools_expose_no_seam() -> None:

@@ -7,6 +7,7 @@ test_router_cli_snapshot.py.
 
 from __future__ import annotations
 
+import subprocess
 import time
 import json
 import math
@@ -258,6 +259,32 @@ def test_missing_output_raises_but_project_is_restored_and_disclosed(tmp_path, m
     assert out.with_suffix(".kicad_pro").read_text(encoding="utf-8") == original
     assert src.with_suffix(".kicad_pro").read_text(encoding="utf-8") == original
     assert info.value.router_overwrote_project is True
+
+
+def test_keyboard_interrupt_terminates_the_child_and_restores_the_project(tmp_path, monkeypatch):
+    src, out, original = _setup(tmp_path, monkeypatch, _CLOBBER_THEN_HANG)
+    started: list = []
+    real_popen = subprocess.Popen
+
+    class InterruptingPopen(real_popen):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            started.append(self)
+            self._first = True
+
+        def wait(self, timeout=None):
+            if self._first:
+                self._first = False
+                time.sleep(2.5)  # let the script clobber the project
+                raise KeyboardInterrupt
+            return super().wait(timeout)
+
+    monkeypatch.setattr(krt.subprocess, "Popen", InterruptingPopen)
+    with pytest.raises(KeyboardInterrupt):
+        krt.run_kicad_routing_tools(src, out, timeout=60)
+    assert started and started[0].poll() is not None, "child must be terminated"
+    assert out.with_suffix(".kicad_pro").read_text(encoding="utf-8") == original
+    assert src.with_suffix(".kicad_pro").read_text(encoding="utf-8") == original
 
 
 def test_router_created_project_with_no_original_is_removed_and_disclosed(tmp_path, monkeypatch):

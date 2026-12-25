@@ -18,6 +18,7 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import kicad_cli, sheet_authoring, sheet_editing, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
+from boardproof import sheet_tree
 
 
 @pytest.fixture(autouse=True)
@@ -77,6 +78,10 @@ def _nodes(sch: Path, tag: str):
     return [c for c in _root(sch).children if not c.is_atom and c.name == tag]
 
 
+def _symbol(sch: Path, ref: str):
+    return next(s for s in _nodes(sch, "symbol") if sheet_editing._ref(s) == ref)
+
+
 def _nets(sch: Path) -> dict:
     tree = sheet_authoring._require_tree(sheet_authoring.find_root(sch, None))
     return sheet_editing.read_nets(tree, sch, None)
@@ -84,6 +89,16 @@ def _nets(sch: Path) -> dict:
 
 def _bytes(sch: Path) -> dict:
     return {p.name: p.read_bytes() for p in sch.parent.iterdir() if p.is_file()}
+
+
+def test_delete_wires_that_would_orphan_a_pin_is_refused_and_leaves_the_file_untouched(sheet):
+    before = _bytes(sheet)
+    result = sheet_editing.delete("wire", str(sheet), [{"region": [75, 54, 77, 60]}], None, remove_dangling=False,
+                                  allow_connectivity_change=False, dry_run=False)
+    assert result["ok"] is False and result["code"] == "connectivity_changed", result
+    types = {c["type"] for c in result["connectivity"]["changes"]["items"]}
+    assert {"split", "orphaned"} <= types, types
+    assert _bytes(sheet) == before
 
 
 def test_set_property_positions_text_says_the_result_is_short_by_default(tools):
@@ -178,6 +193,44 @@ def test_the_staged_check_fires_when_the_mutation_touches_more_than_it_selected(
                                   allow_connectivity_change=True, dry_run=False)
     assert result["ok"] is False and result["code"] == "write_not_verified" and "not selected" in result["reason"], result
     assert _bytes(sheet) == before
+
+
+def test_the_connectivity_check_fires_when_the_comparison_is_blind(sheet, monkeypatch):
+    """Mutation check of the guard (issue 100 item 5): the same delete is refused with the real comparison and
+    goes through with the comparison disabled, so the test names the one line it guards."""
+    before = _bytes(sheet)
+    args = ("label", str(sheet), [{"texts": ["NETA"]}], None)
+    kwargs = {"remove_dangling": False, "allow_connectivity_change": False, "dry_run": False}
+    refused = sheet_editing.delete(*args, **kwargs)
+    assert refused["ok"] is False and refused["code"] == "connectivity_changed", refused
+    assert _bytes(sheet) == before
+    monkeypatch.setattr(sheet_editing, "compare_nets", lambda *a, **k: [])
+    blind = sheet_editing.delete(*args, **kwargs)
+    assert blind["ok"] is True and _bytes(sheet) != before  # what the absence of the comparison looks like
+
+
+def test_positions_change_but_instance_data_is_untouched_on_an_attached_sheet(tmp_path, tools):
+    made = project_toolset._project_create(str(tmp_path / "tree"), "tree")
+    root = Path(made["schematic_path"])
+    assert tools["create_sheets"](str(root), [{"file": "child.kicad_sch"}])["status"] == "ok"
+    child = root.parent / "child.kicad_sch"
+    assert tools["add_symbols"](str(child), [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R1", "value": "1k"},
+                                             {"lib_id": "Device:R", "x": 76.2, "y": 50.8, "ref": "R2", "value": "1k"}])["status"] == "ok"
+    assert tools["add_wires"](str(child), [_wire((50.8, 54.61), (76.2, 46.99))])["status"] == "ok"
+    attach = tools["add_sheet_symbols"](str(root), [{"file": "child.kicad_sch", "name": "Child", "x": 101.6, "y": 50.8,
+                                                      "pins": [{"name": "A", "direction": "input"}]}])
+    assert attach["status"] == "ok", attach
+    instances_before = [write_layer.serialise(s.find_children("instances")[0], compact=True) for s in _nodes(child, "symbol")]
+
+    result = tools["move_symbols"](str(child), [{"references": ["R2"], "offset": [2.54, 2.54]}], root_sch=str(root))
+    assert result["ok"] is True and result["connectivity"]["changed"] is False, result
+    assert sheet_editing._at(_symbol(child, "R2"))[:2] == (78.74, 53.34)
+    assert [write_layer.serialise(s.find_children("instances")[0], compact=True) for s in _nodes(child, "symbol")] == instances_before
+    tree = sheet_tree.walk(root)
+    comps = sheet_tree.netlist_components(root)
+    assert sheet_tree.netlist_disagreement(tree, [c["ref"] for c in comps]) == []
+    # and the same call without root_sch finds the project from the folder
+    assert tools["delete_labels"](str(child), [{"texts": ["X"]}])["code"] == "not_found"
 
 
 def test_get_symbol_pins_is_registered_read_only():

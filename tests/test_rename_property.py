@@ -7,6 +7,7 @@ mcu.kicad_sch has none), edited only through the tools and the write layer.
 
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 
 import pytest
@@ -51,6 +52,17 @@ def _names_everywhere(project: Path) -> list[str]:
     return names
 
 
+def _add_library_field(file: Path, name: str, value: str) -> None:
+    """Give the first lib_symbols entry of ``file`` a property, through the write layer (a test fixture on tmp_path)."""
+    root = write_layer.load(file)
+    entry = root.find_children("lib_symbols")[0].find_children("symbol")[0]
+    prop = copy.deepcopy(entry.find_children("property")[0])
+    write_layer.set_string(prop, 0, name)
+    write_layer.set_string(prop, 1, value)
+    entry.children.append(prop)
+    write_layer.save(root, file)
+
+
 def test_readers_report_an_alias_group_once_with_who_uses_which_name(project, tools) -> None:
     _set(tools, project, "mcu.kicad_sch", "R20", {"LCSC Part": "C1"})
     for result in (tools["check_symbol_fields"](str(project), detail=True), tools["get_properties"](str(project))):
@@ -61,8 +73,35 @@ def test_readers_report_an_alias_group_once_with_who_uses_which_name(project, to
         assert "R10" in groups[0]["names"]["LCSC"]
 
 
+def test_rename_covers_every_sheet_and_the_lib_symbols_copies_and_keeps_the_value(project, tools) -> None:
+    _set(tools, project, "mcu.kicad_sch", "R20", {"MFR": "Yageo"})
+    _set(tools, project, "connectors.kicad_sch", "R10", {"MFR": "Vishay"})
+    _add_library_field(project.parent / "mcu.kicad_sch", "MFR", "lib")
+    proposal = tools["propose_rename_property"](str(project), "MFR", "Manufacturer")
+    assert proposal["ok"] is True and proposal["written"] is False, proposal
+    assert "MFR" in _names_everywhere(project)  # the proposal writes nothing
+    done = tools["confirm_rename_property"](str(project), proposal["revision_token"])
+    assert done["ok"] is True and done["written"] is True, done
+    for result in (proposal, done):  # issue 474: the lib_symbols copies it renamed are named, with the ERC consequence
+        first_entry = write_layer.load(project.parent / "mcu.kicad_sch").find_children("lib_symbols")[0].find_children("symbol")[0]
+        assert result["lib_symbol_mismatch"]["lib_ids"] == [first_entry.get_string(0)], result
+        assert "lib_symbol_mismatch" in result["lib_symbol_mismatch"]["note"]
+    assert "MFR" not in _names_everywhere(project)
+    values = tools["get_properties"](str(project), references=["R10", "R20"], properties=["Manufacturer"])
+    got = {s["reference"]: s["properties"]["Manufacturer"] for e in values["sheets"] for s in e["symbols"]}
+    assert got == {"R10": "Vishay", "R20": "Yageo"}
+
+
 def _sheet_bytes(project: Path) -> dict[str, bytes]:
     return {f.name: f.read_bytes() for f in project.parent.glob("*.kicad_sch")}
+
+
+def test_refusals_leave_every_sheet_unchanged(project, tools) -> None:
+    _set(tools, project, "mcu.kicad_sch", "R20", {"MFR": "Yageo", "Manufacturer": "Vishay"})
+    before = _sheet_bytes(project)
+    assert tools["propose_rename_property"](str(project), "MFR", "Manufacturer")["code"] == "conflicting_values"
+    assert tools["propose_rename_property"](str(project), "NoSuchField", "Other")["code"] == "property_not_found"
+    assert _sheet_bytes(project) == before
 
 
 def test_rename_refuses_a_part_with_both_names_and_different_values(project, tools) -> None:
@@ -102,3 +141,47 @@ def test_a_failure_on_the_second_sheet_restores_the_first(project, tools, monkey
     result = tools["confirm_rename_property"](str(project), proposal["revision_token"])
     assert result["ok"] is False and result["written"] is False, result
     assert _names_everywhere(project).count("MFR") == 2
+
+
+def test_a_failed_rename_restores_a_kicad_written_sheet_byte_for_byte(tools, tmp_path, monkeypatch) -> None:
+    """Issue 183 (former 182 point 6), as tests/test_rename.py. The sub-sheet is simple_led as KiCad wrote it, in a layout
+    write_layer.save does not reproduce; it is written first, then the save of a second sub-sheet fails. Mutant: restore through
+    write_layer.save -> the same tree, other bytes."""
+    import shutil
+
+    from boardproof.toolsets import project as project_toolset
+    from boardproof.sheet_authoring import SheetAuthoringError
+
+    root = Path(project_toolset._project_create(str(tmp_path / "proj"), "demo")["schematic_path"])
+    led = (root.parent / "led.kicad_sch").resolve()
+    shutil.copy(Path(__file__).parent / "fixtures" / "simple_led.kicad_sch", led)
+    before = led.read_bytes()
+    assert write_layer.serialise(write_layer.load(led)) + "\n" != before.decode()  # else the test proves nothing
+    mcu = (root.parent / "mcu.kicad_sch").resolve()
+    assert tools["create_sheets"](str(root), [{"file": mcu.name}])["status"] == "ok"
+    assert tools["add_symbols"](str(mcu), [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R90", "value": "1k"}])["status"] == "ok"
+    pin = [{"name": "X", "direction": "input"}]
+    placed = tools["add_sheet_symbols"](str(root), [
+        {"file": led.name, "name": "LED", "x": 101.6, "y": 50.8, "width": 30.48, "height": 38.1, "pins": pin},
+        {"file": mcu.name, "name": "MCU", "x": 101.6, "y": 101.6, "width": 30.48, "height": 38.1, "pins": pin}])
+    assert placed["status"] == "ok", placed
+    emptied = tools["remove_sheet_pins"](str(root), [{"sheet": n, "pins": ["X"]} for n in ("LED", "MCU")], remove_child_labels=True)
+    assert emptied["ok"] is True, emptied
+    _set(tools, root, mcu.name, "R90", {"Sim.Pins": "1=+ 2=-"})
+    shutil.copy(Path(__file__).parent / "fixtures" / "simple_led.kicad_sch", led)  # KiCad's own bytes again (a file copy)
+    proposal = tools["propose_rename_property"](str(root), "Sim.Pins", "Spice.Pins")
+    assert proposal["ok"] is True, proposal
+    real_save, saved = write_layer.save, []
+
+    def save(node, path, **kw):
+        saved.append(Path(path).resolve())
+        if len(saved) == 2:
+            raise SheetAuthoringError("write_not_verified", "injected failure")
+        return real_save(node, path, **kw)
+
+    monkeypatch.setattr(write_layer, "save", save)
+    result = tools["confirm_rename_property"](str(root), proposal["revision_token"])
+    monkeypatch.undo()
+    assert result["ok"] is False, result
+    assert saved[0] == led, saved  # the KiCad-written sheet was written before the failure
+    assert led.read_bytes() == before

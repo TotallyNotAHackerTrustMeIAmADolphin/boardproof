@@ -145,6 +145,21 @@ def test_a_missing_sheet_is_refused(tmp_path, tools):
     assert tools["delete_text"](str(tmp_path / "nope.kicad_sch"), [{"texts": ["a"]}])["code"] == "file_not_found"
 
 
+def test_a_sheet_a_parent_uses_gets_its_move_and_the_parent_is_untouched(proj, tools):
+    root = proj / "demo.kicad_sch"
+    assert tools["create_sheets"](str(root), [{"file": "sub.kicad_sch"}])["status"] == "ok"
+    sub = proj / "sub.kicad_sch"
+    assert tools["add_text"](str(sub), [{"x": 10.16, "y": 20.32, "text": "SUBNOTE"}])["status"] == "ok"
+    placed = tools["add_sheet_symbols"](str(root), [{"file": "sub.kicad_sch", "name": "Sub", "x": 101.6, "y": 50.8, "pins": [{"name": "SER", "direction": "input"}]}])
+    assert placed["status"] == "ok", placed
+    root_bytes = root.read_bytes()
+    moved = tools["move_text"](str(sub), [{"texts": ["SUBNOTE"], "offset": [5.08, 0]}])
+    assert moved["ok"] is True, moved
+    assert _raw(sub)["SUBNOTE"][1] == 15.24 and root.read_bytes() == root_bytes
+    gone = tools["delete_text"](str(sub), [{"texts": ["SUBNOTE"]}])
+    assert gone["ok"] is True and "SUBNOTE" not in _raw(sub) and root.read_bytes() == root_bytes
+
+
 # --------------------------------------------------------------------------- delete_text
 
 

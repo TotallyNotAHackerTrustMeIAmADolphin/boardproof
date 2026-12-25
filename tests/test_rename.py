@@ -51,6 +51,22 @@ def _sub(root: Path) -> Path:
     return root.parent / "sub.kicad_sch"
 
 
+def _refs(path: Path) -> list[str]:
+    return sorted(sheet_editing._property(s, "Reference").get_string(1) for s in F.children(path, "symbol"))
+
+
+def _others(path: Path, skip: set[str]) -> list[str]:
+    return [write_layer.serialise(c, compact=True) for c in write_layer.load(path).children
+            if c.is_atom or sheet_editing._uuid(c) not in skip]
+
+
+def test_the_other_nodes_of_every_sheet_are_untouched(root, tools):
+    skip = {t for t in (sheet_editing._uuid(c) for c in F.children(root, "global_label"))}
+    before = _others(root, skip)
+    assert tools["rename_net"](str(root), [{"old": "GL", "new": "GLOB"}])["ok"] is True
+    assert _others(root, skip) == before
+
+
 # --------------------------------------------------------------------------- rename_net: refusals
 
 
@@ -244,6 +260,32 @@ def test_the_netlist_check_fires_when_the_written_name_is_not_the_asked_one(root
     assert F.snapshot(root) == before
 
 
+def test_the_netlist_check_fires_when_a_pin_ties_the_old_name(root, tools, monkeypatch):
+    """A net can be named by something other than the labels: the check sees a different netlist and refuses."""
+    original = sheet_rename._find_targets
+
+    def only_one(*a, **k):
+        found = original(*a, **k)
+        return found[:1]
+
+    monkeypatch.setattr(sheet_rename, "_find_targets", only_one)
+    before = F.snapshot(root)
+    result = tools["rename_net"](str(root), [{"old": "GL", "new": "GLOB"}])
+    assert result["ok"] is False and result["code"] == "write_not_verified", result
+    assert F.snapshot(root) == before
+
+
+def test_every_unit_of_a_multi_unit_part_on_every_sheet_follows(root, tools):
+    spec = {"lib_id": "Amplifier_Operational:LM324", "ref": "U1", "value": "LM324", "y": 150.0}
+    assert tools["add_symbols"](str(root), [{**spec, "x": 50.8, "unit": 1}])["status"] == "ok"
+    assert tools["add_symbols"](str(_sub(root)), [{**spec, "x": 150.0, "unit": 2}])["status"] == "ok"
+    result = tools["rename_ref"](str(root), [{"old": "U1", "new": "U9"}])
+    assert result["ok"] is True and result["written"] is True, result
+    assert sorted((u["sheet"], u["unit"]) for u in result["renamed"][0]["units"]) == [("demo.kicad_sch", "1"), ("sub.kicad_sch", "2")]
+    assert "U9" in _refs(root) and "U9" in _refs(_sub(root)) and "U1" not in _refs(root) + _refs(_sub(root))
+    assert any("U9" in name for name in F.nets(root)), F.nets(root)
+
+
 # --------------------------------------------------------------------------- rename_ref
 
 
@@ -424,6 +466,28 @@ def test_a_restore_that_fails_is_reported_not_swallowed(root, tools, monkeypatch
     result = tools["rename_net"](str(root), [{"old": "/Sub/CLK", "new": "SCL"}])
     assert result["ok"] is False and result["code"] == "write_not_verified" and result["restore_failed"] == ["demo.kicad_sch"], result
     assert "NOT be restored" in result["reason"]
+
+
+def test_a_reference_rename_restores_the_first_file_when_the_second_fails(root, tools, monkeypatch):
+    real = write_layer.save
+    calls: list[str] = []
+
+    def flaky(node, path, **kw):
+        if Path(path).parent == root.parent:
+            calls.append(Path(path).name)
+            if len(calls) == 2:
+                raise write_layer.WriteLayerError("write_failed", "disk full")
+        return real(node, path, **kw)
+
+    def trees():
+        return {f: write_layer.serialise(write_layer.load(f), compact=True) for f in (root, _sub(root))}
+
+    before = trees()
+    monkeypatch.setattr(write_layer, "save", flaky)
+    result = tools["rename_ref"](str(root), [{"old": "R1", "new": "R7"}, {"old": "R10", "new": "R20"}])
+    assert result["ok"] is False, result
+    monkeypatch.undo()
+    assert trees() == before and len(calls) == 2, calls
 
 
 @pytest.mark.parametrize(("tool", "specs"), [("rename_ref", [{"old": "R1", "new": "R77"}]),

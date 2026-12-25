@@ -70,6 +70,17 @@ def test_propose_lists_the_footprints_and_writes_nothing(board: Path, tmp_path: 
     assert board.read_bytes() == before and not (tmp_path / "out").exists()
 
 
+def test_confirm_locks_group_and_members_and_leaves_the_source_untouched(board: Path, tmp_path: Path) -> None:
+    before, states = board.read_bytes(), _lock_states(board)
+    result = group_lock.confirm_group_lock(board, _propose(board, tmp_path)["revision_token"])
+    assert result["status"] == "locked", result
+    assert board.read_bytes() == before
+    after = _lock_states(Path(result["output_pcb"]))
+    changed = {k for k in after if after[k] != states[k]}
+    assert changed == {"R1", "D1", f"group:{PAIR}"}
+    assert all(after[k] for k in changed)
+
+
 def test_unlock_by_uuid_clears_the_flags(board: Path, tmp_path: Path) -> None:
     first = group_lock.confirm_group_lock(board, _propose(board, tmp_path)["revision_token"])
     locked_board = Path(first["output_pcb"])
@@ -146,6 +157,11 @@ def test_a_moved_member_is_caught_by_the_stripped_check_alone(board: Path, tmp_p
 
 def test_a_changed_node_outside_the_group_is_caught_by_the_other_nodes_check_alone(board: Path, tmp_path: Path, monkeypatch) -> None:
     _corrupt_save(monkeypatch, lambda root: write_layer.set_number(_fp(root, "J1").find("at"), 0, 99.0))
+    _confirm_refused(board, tmp_path)
+
+
+def test_a_locked_bystander_is_caught(board: Path, tmp_path: Path, monkeypatch) -> None:
+    _corrupt_save(monkeypatch, lambda root: placement_anchor.set_locked(_fp(root, "J1"), True))
     _confirm_refused(board, tmp_path)
 
 
