@@ -35,7 +35,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from boardproof import kicad_cli, write_layer
+from boardproof import kicad_cli, raw_geometry, write_layer
 from boardproof.schematic_import import Resolver
 
 _NOISE = frozenset({"uuid", "tstamp", "net", "pinfunction", "pintype"})
@@ -337,6 +337,7 @@ def compare_board(pcb_path: str | Path, references: str = "*", footprint_dirs: l
         return {"status": "incomplete", "reason": "references holds no pattern"}
     try:
         board = write_layer.load(pcb)
+        raw_geometry.board_copper_layers(board)  # raises where a copper layer cannot be told by its name
     except Exception as exc:  # noqa: BLE001 - an unreadable board is incomplete, never clean
         return {"status": "incomplete", "reason": f"cannot read {pcb.name}: {exc}"}
     resolver = Resolver(pcb.parent, footprint_dirs)

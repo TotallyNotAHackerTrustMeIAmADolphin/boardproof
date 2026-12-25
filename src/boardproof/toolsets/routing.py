@@ -2791,6 +2791,7 @@ def build(mcp: MCPServer) -> list[str]:
         try:
 
             board = write_layer.load_pcb(path)
+            raw_geometry.board_copper_layers(board._sexp)  # raises where a copper layer cannot be told by its name
         except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
             return _incomplete(f"could not load board: {exc}")
 
@@ -2955,6 +2956,7 @@ def build(mcp: MCPServer) -> list[str]:
         try:
 
             board = write_layer.load_pcb(path)
+            raw_geometry.board_copper_layers(board._sexp)  # raises where a copper layer cannot be told by its name
             unrouted_before = len(board.get_ratsnest())
         except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
             return _incomplete(f"could not load board: {exc}")

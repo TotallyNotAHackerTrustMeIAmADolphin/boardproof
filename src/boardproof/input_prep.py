@@ -36,7 +36,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, write_layer
+from boardproof import checkpoint, raw_geometry, write_layer
 from boardproof import verify_board as gate
 
 # Only these two have a measured, side-preserving silkscreen target.
@@ -97,6 +97,7 @@ def _top_level(root: Any, tag: str) -> list[Any]:
 
 def _scan(root: Any) -> tuple[list[dict], list[dict]]:
     """``(movable, unhandled)`` copper items of a parsed board, from raw nodes."""
+    raw_geometry.board_copper_layers(root)  # raises where a copper layer cannot be told by its name
     movable: list[dict] = []
     for ordinal, node in enumerate(_top_level(root, "gr_text")):
         layer = _node_layer(node)

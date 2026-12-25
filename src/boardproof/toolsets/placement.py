@@ -690,7 +690,12 @@ def _frame_fields(pcb_path: Any) -> dict:
 def _frame_gate(pcb_path: str | Path, board: Any, *, strict: bool) -> dict | None:
     """Cross-check the raw origin against the one the loaded library applies (any
     disagreement is an error) and, when ``strict``, refuse an outline the raw reader could not
-    read exactly. Returns an error result, or None to proceed."""
+    read exactly. A layer table that cannot be read by name is refused too (issue 663): the side of a
+    footprint is read by name. Returns an error result, or None to proceed."""
+    try:
+        raw_geometry.board_copper_layers(board._sexp)
+    except raw_geometry.RawGeometryError as exc:
+        return {"status": "error", "reason": f"{exc}; nothing was moved"}
     fields, problem, outline_problem, footprints = _read_outline(pcb_path)
     library = tuple(_mm(v) for v in getattr(board, "_board_origin", (0.0, 0.0)))
     raw = tuple(_mm(v) for v in fields["origin_mm"])
@@ -2358,6 +2363,7 @@ def build(mcp: MCPServer) -> list[str]:
             return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
         try:
             board = write_layer.load_pcb(path)
+            raw_geometry.board_copper_layers(board._sexp)  # raises where a copper layer cannot be told by its name
         except Exception as exc:  # noqa: BLE001
             return {"status": "incomplete", "reason": f"failed to load board: {exc}"}
 

@@ -718,6 +718,7 @@ def build(mcp: MCPServer) -> list[str]:
         try:
 
             board = write_layer.load_pcb(path)
+            raw_geometry.board_copper_layers(board._sexp)  # raises where a copper layer cannot be told by its name
             _name_namesakes(board)
             result = board.run_drc(
                 clearance=rules["clearance_mm"],
@@ -928,6 +929,7 @@ def build(mcp: MCPServer) -> list[str]:
         try:
 
             board = write_layer.load_pcb(path)
+            raw_geometry.board_copper_layers(board._sexp)  # raises where a copper layer cannot be told by its name
             _name_namesakes(board)
             result = board.run_drc(
                 clearance=rules["clearance_mm"],
@@ -1014,6 +1016,7 @@ def build(mcp: MCPServer) -> list[str]:
         try:
 
             board = write_layer.load_pcb(path)
+            raw_geometry.board_copper_layers(board._sexp)  # raises where a copper layer cannot be told by its name
             if unknown := sorted(set(placements) - {fp.reference for fp in board.footprints}):
                 return {"status": "error", "code": "unknown_reference", "reason": f"no footprint with the reference(s) {unknown}: nothing was checked"}
             ids = placement_anchor.namesakes(board._sexp)

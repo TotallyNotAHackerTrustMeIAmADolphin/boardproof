@@ -20,7 +20,7 @@ from typing import Any
 
 from boardproof import checkpoint, spec_check, write_layer
 from boardproof.placement_anchor import is_locked
-from boardproof.raw_geometry import RawGeometryError, net_name, net_table
+from boardproof.raw_geometry import RawGeometryError, board_copper_layers, net_name, net_table
 
 _clock = time.time  # replaced in tests
 _PENDING = checkpoint.Pending(clock=lambda: _clock())
@@ -249,7 +249,9 @@ def _propose_plan(src: Path, output_dir: str | Path | None, specs: Any, what: st
     if problem:
         return {"status": "error", "reason": problem}
     try:
-        plan = planner(write_layer.load(src), specs)
+        root = write_layer.load(src)
+        board_copper_layers(root)  # raises where a copper layer cannot be told by its name
+        plan = planner(root, specs)
     except _Refused as exc:
         return {"status": "refused", "revision_token": None, "reason": f"{exc}; nothing was written"}
     except RawGeometryError as exc:

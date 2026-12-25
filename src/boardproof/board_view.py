@@ -8,7 +8,7 @@ table and the board outline never looks at them.
 
 ``read_board_view(path)`` finds the top-level blocks (and the children of each footprint) with
 regular expressions that run in C, then parses the eager blocks (``footprint``, the ``gr_*``
-outline shapes and ``net``) in ONE parse of a reduced document ``(kicad_pcb <blocks>)``. A
+outline shapes, ``net`` and the layer table) in ONE parse of a reduced document ``(kicad_pcb <blocks>)``. A
 footprint keeps its head and only the children the readers use (see ``_eager_text``). The nodes
 are built by the same parser from the same text, so they equal the nodes of a full parse where
 they are kept (the equality tests compare them on real boards). Copper (``segment``, ``arc``,
@@ -32,7 +32,7 @@ from typing import Any
 
 # The Edge.Cuts shapes the import measures; schematic_import._outline_bbox reads this same tuple.
 OUTLINE_SHAPES = ("gr_line", "gr_arc", "gr_rect", "gr_circle", "gr_poly", "gr_curve")
-EAGER = frozenset({"footprint", "net", *OUTLINE_SHAPES})
+EAGER = frozenset({"footprint", "net", "layers", *OUTLINE_SHAPES})
 COPPER = frozenset({"segment", "arc", "via", "zone"})
 FOOTPRINT_KEEP = frozenset({"at", "attr", "fp_text", "pad"})  # plus the Reference property, see _eager_text; attr: board_only (issue 428)
 

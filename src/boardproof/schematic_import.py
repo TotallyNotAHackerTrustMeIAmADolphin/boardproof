@@ -1246,7 +1246,8 @@ def _plan_board(
 ) -> dict:
     netlist, raw, nodes = _load_netlist(sch_path, netlist_exporter)
     tree = _check_schematic(sch_path, netlist, raw, nodes)
-    root = read_board_view(pcb_path)  # footprints, outline and net table; copper only if asked (ticket 153)
+    root = read_board_view(pcb_path)  # footprints, outline, net and layer table; copper only if asked (ticket 153)
+    _copper_stack(root)  # the side of a footprint (for its new fields) and the copper at its pads are read by layer name
     facts = _footprint_facts(root)
     present = set(facts) - {""}
     resolver = Resolver(pcb_path.parent, footprint_dirs)
@@ -1306,8 +1307,6 @@ def _plan_board(
     board_only = {_reference_of(n) for n in root.children if n.name == "footprint" and _is_board_only(n)}
     orphans = sorted(present - set(components) - board_only, key=_natural_key)
     swaps = _swap_plan(pcb_path, mismatches, resolver, nodes, replace_locked, pads, align) if replace_footprints else []
-    if swaps:
-        _copper_stack(_parse(pcb_path))  # which copper meets the new pads is asked by layer name, here and in the confirm
     renetted = []
     for (ref, pad), board_nets in sorted(pads.items(), key=lambda kv: (_natural_key(kv[0][0]), kv[0][1])):
         if ref not in components or ref not in present:

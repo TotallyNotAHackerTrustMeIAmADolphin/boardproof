@@ -1147,6 +1147,7 @@ def _read_stored_fill(pcb_path: str | Path) -> dict[str, Any]:
     except raw_geometry.RawGeometryError:
         net_names = None  # the net is only the zone's label here; the fill is matched by uuid
     zones: list[dict[str, Any]] = []
+    misnamed = raw_geometry.misnamed_copper_rows(root)
     legacy = _legacy_teardrops(root)
     # Board-level zones and zones nested in footprints: both are copper the file may hold.
     candidates = [c for c in root.children if c.name == "zone"]
@@ -1195,6 +1196,8 @@ def _read_stored_fill(pcb_path: str | Path) -> dict[str, Any]:
         )
         if zones[-1]["teardrop"] and legacy:
             zones[-1]["legacy_teardrop"] = True
+        if misnamed:
+            zones[-1]["misnamed_layers"] = misnamed
         # Issue 600: decided here, on the node itself, so a zone without a uuid or with a shared one counts too.
         wider = raw_geometry.fill_read_wider_mm(root, zone) if zone.find("filled_polygon") is not None else 0.0
         if wider:
@@ -1218,6 +1221,21 @@ def _zone_net_label(zone: Any, table: dict[int, str] | None) -> str:
 
 
 def _stored_fill_problem(zone: dict[str, Any]) -> str:
+    return _stored_fill_text(zone) + _table_note(zone)
+
+
+def _table_note(zone: dict[str, Any]) -> str:
+    """What to add where a fill is stored under the name of a row of the layer table that KiCad takes for another layer
+    (issue 663) and the refill has none of that name: the fill may be there. Not for F.Cu and B.Cu: what KiCad does with
+    these names on another row depends on the row. Text only, the verdict stays the refill's (issue 605)."""
+    left_over = set(zone["filled_layers"]) - {*(zone.get("refilled_layers") or ()), "F.Cu", "B.Cu"}
+    taken = [f"{name!r} for {meant}" for name, meant in zone.get("misnamed_layers", {}).items() if name in left_over]
+    if not taken:
+        return ""
+    return f"; in the layer table KiCad takes {', '.join(taken)}, so the fill stored under that name may be there: {raw_geometry._TABLE_WAY_OUT}"
+
+
+def _stored_fill_text(zone: dict[str, Any]) -> str:
     label = f"zone {zone['name'] or zone['uuid'] or '?'} (net {zone['net'] or '?'})"
     if zone.get("only_in_refill"):
         return f"{label}: {'; '.join(zone['differences'])}"
@@ -1695,11 +1713,11 @@ def _summarise(zones: list[dict[str, Any]]) -> dict[str, Any]:
 def _stale_finding(zone: dict[str, Any]) -> str:
     label = f"zone {zone['name'] or zone['uuid'] or '?'} (net {zone['net'] or '?'})"
     if zone.get("read_wider_mm"):  # the points alone may equal the refill
-        return f"stored fill: {label} is stale: {'; '.join(zone['differences'])}"
+        return f"stored fill: {label} is stale: {'; '.join(zone['differences'])}{_table_note(zone)}"
     return (
         f"stored fill: {label} is stale: the stored fill differs from a fresh refill beyond "
         f"the tolerance ({'; '.join(zone['differences'])}); a reader that does not refill sees "
-        "the old copper"
+        "the old copper" + _table_note(zone)
     )
 
 

@@ -41,7 +41,8 @@ def board(tmp_path: Path, *nodes: str, inner: bool = False) -> Path:
     pcb = dest / "simple_led.kicad_pcb"
     root = write_layer.load(pcb)
     if inner:
-        root.find("layers").append(parse_string('(1 "In1.Cu" signal)'))
+        for at, text in ((1, '(4 "In1.Cu" signal)'), (2, '(6 "In2.Cu" signal)')):  # in KiCad's place, between F.Cu and B.Cu
+            root.find("layers").children.insert(at, parse_string(text))
     for text in nodes:
         root.append(parse_string(text))
     write_layer.save(root, pcb)

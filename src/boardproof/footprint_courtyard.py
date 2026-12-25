@@ -311,6 +311,10 @@ def list_board(
     if (problem := _library_problem(library_name, library_dir)) is not None:
         return {"status": "error", "reason": problem}
     root = write_layer.load(pcb_path)
+    try:
+        raw_geometry.board_copper_layers(root)  # the side of a footprint is read by name
+    except raw_geometry.RawGeometryError as exc:
+        return {"status": "error", "reason": f"could not read the board: {exc}"}
     fps = [n for n in root.children if not n.is_atom and n.name in ("footprint", "module")]
     violations, unmeasured = [], []
     refs: dict[str, int] = {}

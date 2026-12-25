@@ -143,8 +143,7 @@ class _Copper:
     """The existing items a slot or keepout can hit, read once per board from raw tokens."""
 
     def __init__(self, root: Any) -> None:
-        raw_geometry.copper_stack(root)  # raises where the names of the table are not KiCad's
-        self.layers = board_outline._copper_layers(root)
+        self.layers = board_outline._copper_layers(root)  # raises where the names of the table are not KiCad's
         self._net_names = raw_geometry.net_table(root)
         self.tracks: list[dict] = []  # points (polyline), half, layer, uuid
         self.vias: list[dict] = []  # center, radius, layers, uuid

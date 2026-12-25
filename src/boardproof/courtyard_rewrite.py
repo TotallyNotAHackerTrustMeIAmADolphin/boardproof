@@ -37,7 +37,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, footprint_courtyard, kicad_cli, sheet_tree, write_layer
+from boardproof import checkpoint, footprint_courtyard, kicad_cli, raw_geometry, sheet_tree, write_layer
 from boardproof.raw_geometry import RawGeometryError
 
 _clock = time.time  # replaced in tests
@@ -160,6 +160,7 @@ def _plan(pcb: Path, names: list[str], library_name: str, library_dir: str, marg
     """Read-only: per requested name either a rewrite entry or a refusal."""
     base = pcb.parent / Path(*library_dir.replace("\\", "/").split("/")) / f"{library_name}.pretty"
     board = write_layer.load(pcb)
+    raw_geometry.board_copper_layers(board)  # raises where a copper layer cannot be told by its name
     rewrite: list[dict] = []
     refused: list[dict] = []
     grouped: set[str] = set()  # a group names its members by uuid
