@@ -168,6 +168,10 @@
 ["jog_straightening.py"]
 "_width" = { width = 1 }
 
+# issue 696: resolver.find is model_paths._Models.find, no search of a node
+["library_removal.py"]
+"_model_file" = { computed = 1 }
+
 # Issue 693: every item of the board that has a (net ...) of its own is asked, at any depth; the net and the ids are read as children.
 ["known_warnings.py"]
 "_names" = { iter_all = 1 }

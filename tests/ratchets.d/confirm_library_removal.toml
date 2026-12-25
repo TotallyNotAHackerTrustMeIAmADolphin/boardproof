@@ -1,0 +1,4 @@
+[writing_tool.confirm_library_removal]
+self_check = "reload-verify"
+note = "Issue 696: hashes every file of the temporary revision before and after, demands that exactly the planned files are gone and no other file changed, reloads the symbol library and compares every remaining node, and searches the source project again, before the revision is moved into place."
+proof = ["tests/test_library_removal.py::test_a_removal_that_is_not_the_plan_is_caught"]

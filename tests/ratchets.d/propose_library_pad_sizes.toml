@@ -1,0 +1,3 @@
+[read_only_tool_writes.propose_library_pad_sizes]
+reason = "Issue 696: works only in its own TemporaryDirectory: a library footprint is copied and re-saved there by kicad-cli (courtyard_rewrite._library_as_kicad_reads) to compare the pads KiCad reads with the file's text. The caller's board and library are only read (tests/test_library_pad_sizes.py::test_what_is_refused_changes_nothing)."
+reaches = ["courtyard_rewrite.py | _library_as_kicad_reads | shutil.copyfile"]

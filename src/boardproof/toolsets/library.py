@@ -73,6 +73,19 @@ from boardproof.footprint_library_update import UPDATE_SENTENCE
 from boardproof.silk_trim import TRIM_SENTENCE
 from boardproof.thermal_via_pad import PAD_SENTENCE
 
+# here and not in their modules, which import this one (library_pad_sizes, library_removal; issue 696)
+SIZES_SENTENCE = (
+    "Only the numbers of the pad's size and drill change, in the library footprint: the form of the drill (round or oval) and its offset, the "
+    "shape, layers and every other property stay, and so do all other pads, graphics and the copies placed on a board. Take the change to the "
+    "board with propose_library_footprint_update on the new revision."
+)
+REMOVAL_SENTENCE = (
+    "An entry is removed only when every sheet, board and library entry of the project was read and none names it; letter case, other nicknames "
+    "of the library, variants, embedded symbols and further boards in the folder count. A file that cannot be read keeps every entry. A 3D "
+    "model goes with its footprint unless anything else names a model of that file name. A footprint filter with a wildcard selects and does "
+    "not name: tell the user about filters_that_select."
+)
+
 _TableKind = Literal["sym", "fp"]
 
 _TABLE_FILENAME = {"sym": "sym-lib-table", "fp": "fp-lib-table"}
@@ -1080,6 +1093,35 @@ def build(mcp: MCPServer) -> list[str]:
         output = result.get("output_pcb")
         return {**result, "pcb_path": output, "source_pcb": pcb_path} if isinstance(output, str) else result
 
+    def propose_library_pad_sizes(
+        pcb_path: str, pads: list[dict], library_name: str = "project_parts", library_dir: str = "lib", output_dir: str | None = None
+    ) -> dict:
+        from boardproof import library_pad_sizes
+
+        return library_pad_sizes.propose_library_pad_sizes(pcb_path, pads, library_name, library_dir, output_dir)
+
+    def confirm_library_pad_sizes(pcb_path: str, revision_token: str) -> dict:
+        from boardproof import library_pad_sizes
+
+        result = library_pad_sizes.confirm_library_pad_sizes(pcb_path, revision_token)
+        output = result.get("output_pcb")
+        return {**result, "pcb_path": output, "source_pcb": pcb_path} if isinstance(output, str) else result
+
+    def propose_library_removal(
+        pcb_path: str, symbols: list[str] | None = None, footprints: list[str] | None = None, library_name: str = "project_parts",
+        library_dir: str = "lib", output_dir: str | None = None, detail: bool = False,
+    ) -> dict:
+        from boardproof import library_removal
+
+        return library_removal.propose_library_removal(pcb_path, symbols, footprints, library_name, library_dir, output_dir, detail)
+
+    def confirm_library_removal(pcb_path: str, revision_token: str) -> dict:
+        from boardproof import library_removal
+
+        result = library_removal.confirm_library_removal(pcb_path, revision_token)
+        output = result.get("output_pcb")
+        return {**result, "pcb_path": output, "source_pcb": pcb_path} if isinstance(output, str) else result
+
     def confirm_adopt_parts(
         pcb_path: str, revision_token: str, acknowledge_pin_pad: list[str] | None = None
     ) -> dict:
@@ -1293,6 +1335,59 @@ def build(mcp: MCPServer) -> list[str]:
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
     mcp.add_tool(
+        propose_library_pad_sizes,
+        name="propose_library_pad_sizes",
+        description=(
+            "Dry run: set the size and drill of named pads of footprints in the project's own library (library_dir/library_name.pretty below "
+            "the board's folder, library_dir . for that folder itself). pads: a list of {footprint, pad, size_mm and/or drill_mm, at_mm?}: pad is the pad number as text; size_mm a number or "
+            "[x, y]; drill_mm a number for a round drill, [x, y] for an oval one. Several pads with one number are changed together when they "
+            "are alike, else at_mm [x, y] (the pad's place in the footprint) picks one. " + SIZES_SENTENCE + " Returns per pad, before and after: "
+            "size, drill, annular_ring_mm and nearest_pad (smallest copper distance to a pad with another number). The ring is computed only for a "
+            "round plated hole in the middle of a circle, oval, rect or roundrect pad, the distance only between such pads; every other form is "
+            "named under not_computed: tell the user. placed_copies lists for each board in the folder the parts that use the footprint: "
+            "differ_now (equal to the library before, not after), differed_before_too, equal_after, not_compared. Refused and listed with the "
+            "reason: a size for a custom, trapezoid or padstack pad, a drill for a pad without a hole, a hole that leaves no copper, a library or "
+            "footprint outside the project folder, also through a link. Writes nothing; returns a revision_token for confirm_library_pad_sizes."
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        confirm_library_pad_sizes,
+        name="confirm_library_pad_sizes",
+        description=(
+            "Apply a propose_library_pad_sizes proposal onto a new project revision (output_pcb; the source stays untouched). " + SIZES_SENTENCE
+            + " Before the revision is moved into place each footprint is reloaded: only the planned numbers may differ and KiCad must read the "
+            "pads as planned, else the result is ok false and nothing is written. The revision_token is single use and is refused if the project "
+            "or a footprint changed since the proposal. " + write_layer.LOCK_SENTENCE
+        ),
+        annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        propose_library_removal,
+        name="propose_library_removal",
+        description=(
+            "Dry run: which of the named entries of a project library nothing uses, so that they can be removed. symbols: names in "
+            "library_dir/library_name.kicad_sym; footprints: names in library_dir/library_name.pretty; at least one entry; library_dir . is the board's own folder. " + REMOVAL_SENTENCE
+            + " Entries that only name each other (a symbol and its footprint) go together when both are listed. Returns remove (symbols, "
+            "footprints with their models), kept (each entry or model that stays, with the reason and named_by: file and use), searched (what was "
+            "read), not_read (files that keep everything until they are repaired) and folders_not_searched. detail true lists every file. Not "
+            "seen: another project that uses this library by its path. A library outside the project folder, also through a link, is refused. "
+            "Writes nothing; returns a revision_token for confirm_library_removal."
+        ),
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
+    mcp.add_tool(
+        confirm_library_removal,
+        name="confirm_library_removal",
+        description=(
+            "Apply a propose_library_removal proposal: a new project revision (output_pcb) without the entries listed in remove; the source stays "
+            "untouched. " + REMOVAL_SENTENCE + " The project is searched again and every file read must be the one the proposal read, else the "
+            "call is refused. Before the revision is moved into place it is checked that exactly the listed entries and model files are gone and every "
+            "other file and library symbol is unchanged. The revision_token is single use. " + write_layer.LOCK_SENTENCE
+        ),
+        annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
+    )
+    mcp.add_tool(
         check_project_portability,
         name="check_project_portability",
         description="Audit a project's library tables for absolute (non-portable) paths that would break if the project were moved to another machine.",
@@ -1421,4 +1516,4 @@ def build(mcp: MCPServer) -> list[str]:
         ),
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
-    return ["derive_symbols", "register_library_asset", "check_project_portability", "validate_klc", "check_footprint_silk", "compare_footprints_to_library", "check_symbol_flag_parity", "list_adopted_courtyard_errors", "list_board_courtyard_errors", "propose_courtyard_rewrite", "confirm_courtyard_rewrite", "propose_silk_trim", "confirm_silk_trim", "propose_library_footprint_update", "confirm_library_footprint_update", "propose_thermal_via_pads", "confirm_thermal_via_pads", "propose_adopt_parts", "confirm_adopt_parts"]
+    return ["derive_symbols", "register_library_asset", "check_project_portability", "validate_klc", "check_footprint_silk", "compare_footprints_to_library", "check_symbol_flag_parity", "list_adopted_courtyard_errors", "list_board_courtyard_errors", "propose_courtyard_rewrite", "confirm_courtyard_rewrite", "propose_silk_trim", "confirm_silk_trim", "propose_library_footprint_update", "confirm_library_footprint_update", "propose_thermal_via_pads", "confirm_thermal_via_pads", "propose_library_pad_sizes", "confirm_library_pad_sizes", "propose_library_removal", "confirm_library_removal", "propose_adopt_parts", "confirm_adopt_parts"]

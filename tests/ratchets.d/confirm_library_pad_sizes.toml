@@ -1,0 +1,4 @@
+[writing_tool.confirm_library_pad_sizes]
+self_check = "reload-verify"
+note = "Issue 696: reloads each saved footprint in the temporary revision, demands that every node outside the planned pads is unchanged and that of those pads only the planned size and drill numbers differ, and compares the pads with KiCad's own re-save of the file, before the revision is moved into place."
+proof = ["tests/test_library_pad_sizes.py::test_a_write_that_is_not_the_plan_is_caught"]
