@@ -18,6 +18,8 @@ from boardproof import part_adoption as pa
 from boardproof import kicad_cli, raw_geometry, write_layer
 
 from tests import _kicad_demos, _kicad_oracle
+from tests._fixture_copy import copy_fixture
+from tests._kicad_faults import write_unchecked
 from tests.test_courtyard_hull import _tools
 from tests.test_courtyard_rewrite import _ref, make_project
 from tests.test_part_adoption import _part_assets, _propose, needs_cli
@@ -209,6 +211,11 @@ def _kicad_python() -> Path:
     _kicad_demos.missing("no Python that can import pcbnew", what="KiCad's Python (pcbnew)")
 
 
+def _kicad_loads(library: Path, tmp: Path) -> None:
+    """The write layer's parse check, made once for the whole folder and not with one kicad-cli start per footprint (issue 650)."""
+    kicad_cli.upgrade_footprint_library(copy_fixture(library, tmp / "check.pretty"))
+
+
 @pytest.fixture(scope="module")
 def kicad(tmp_path_factory):
     """(library folder, board, what KiCad made of the pads), each form once turned by 20 degrees and once straight."""
@@ -217,8 +224,9 @@ def kicad(tmp_path_factory):
     library.mkdir()
     for name, pad in MEASURED.items():
         straight = [["at", 3, 1] if isinstance(c, list) and c[0] == "at" else c for c in pad]
-        write_layer.save(_footprint(name, pad), library / f"{name}.kicad_mod")
-        write_layer.save(_footprint(f"{name}-straight", straight), library / f"{name}-straight.kicad_mod")
+        write_unchecked(_footprint(name, pad), library / f"{name}.kicad_mod")
+        write_unchecked(_footprint(f"{name}-straight", straight), library / f"{name}-straight.kicad_mod")
+    _kicad_loads(library, tmp)
     python = _kicad_python()
     script = Path(__file__).with_name("_pcbnew_pad_copper.py")
     found = _kicad_oracle._run_pcbnew_script(python, script, [library, tmp / "forms.kicad_pcb"], tmp)

@@ -2495,6 +2495,27 @@ code = '''_kicad_faults.rewrite_bytes(child, damage)'''
 note = "Issue 616: a child sheet that is cut off, empty, or holds an unknown token or a raw line break in a string, which kicad-cli drops from the netlist with exit 0; write_layer.save refuses to write it."
 
 [[test_kicad_fault_call]]
+file = "test_courtyard_pad_forms.py"
+function = "kicad"
+kind = "write_unchecked"
+code = '''write_unchecked(_footprint(name, pad), library / f'{name}.kicad_mod')'''
+note = "Issue 650: one of about 150 footprints; kicad-cli reads the whole folder once afterwards (_kicad_loads) in place of one parse check per file."
+
+[[test_kicad_fault_call]]
+file = "test_courtyard_pad_forms.py"
+function = "kicad"
+kind = "write_unchecked"
+code = '''write_unchecked(_footprint(f'{name}-straight', straight), library / f'{name}-straight.kicad_mod')'''
+note = "Issue 650: one of about 150 footprints; kicad-cli reads the whole folder once afterwards (_kicad_loads) in place of one parse check per file."
+
+[[test_kicad_fault_call]]
+file = "test_custom_pad_box.py"
+function = "stacks"
+kind = "write_unchecked"
+code = '''write_unchecked(forms._footprint('F', _stacked(name, mode, 20)), library / f'{index}-{mode}.kicad_mod')'''
+note = "Issue 650: one of 18 footprints; kicad-cli reads the whole folder once afterwards (_kicad_loads) in place of one parse check per file."
+
+[[test_kicad_fault_call]]
 file = "test_verify_board_project_form.py"
 function = "test_a_file_that_is_not_json_or_not_utf8_is_incomplete_and_named"
 kind = "rewrite_bytes"

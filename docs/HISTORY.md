@@ -89,7 +89,7 @@ What stays: no merge without a CLEAN verdict.
 > a full `--collect-only` run. Adding a skip entry, raising a maximum or changing the pytest
 > configuration needs a ticket and a review, like a known red.
 > **Parallel option (build ticket 154).** `batch_gate.py --workers N` (N from 1 to 4, default 4 since issue 159;
-> `--workers 1` is the serial gate, which no longer fits the suite) runs the suite with `-n N --dist load` (pytest-xdist) on the command line, never in
+> `--workers 1` is the serial gate, which no longer fits the suite) runs the suite with `-n N --dist worksteal` (pytest-xdist) on the command line, never in
 > `addopts`. It reads xdist's `N workers [M items]` line in place of the `collected` line and checks M
 > against the full collection less the network-marked tests (xdist prints no deselected count); every RED
 > condition above holds. Its own basis and timeout are `SUITE_MEASURED_PARALLEL_S` (6399 s, `3712fed`

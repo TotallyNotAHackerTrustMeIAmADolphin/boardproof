@@ -27,9 +27,9 @@ def kicad_python():
     return oracle.kicad_python()
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture(scope="module")  # the parsed boards hold about 2 GB: a worker gives them back after this file (issue 650)
 def demo_board(kicad_demos_dir, kicad_python, tmp_path_factory):
-    """``demo_board("vme-wren")``: a session-cached ``BoardOracle`` over a scratch copy."""
+    """``demo_board("vme-wren")``: a module-cached ``BoardOracle`` over a scratch copy."""
     cache: dict[str, oracle.BoardOracle] = {}
 
     def get(name: str) -> oracle.BoardOracle:

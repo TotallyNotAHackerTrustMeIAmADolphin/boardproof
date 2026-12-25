@@ -14,6 +14,7 @@ from shapely.ops import unary_union
 
 from boardproof import copper_edge, fab_assembly, footprint_silk, placement_anchor, raw_geometry, write_layer
 from tests import test_courtyard_pad_forms as forms
+from tests._kicad_faults import write_unchecked
 
 kicad = forms.kicad  # the fixture
 _CHORD = forms._CHORD
@@ -217,7 +218,8 @@ def stacks(tmp_path_factory):
     library.mkdir()
     for index, name in enumerate(STACKS):
         for mode in ("front_inner_back", "custom"):
-            write_layer.save(forms._footprint("F", _stacked(name, mode, 20)), library / f"{index}-{mode}.kicad_mod")
+            write_unchecked(forms._footprint("F", _stacked(name, mode, 20)), library / f"{index}-{mode}.kicad_mod")
+    forms._kicad_loads(library, tmp)
     script = Path(__file__).with_name("_pcbnew_pad_copper.py")
     return forms._kicad_oracle._run_pcbnew_script(forms._kicad_python(), script, [library, tmp / "s.kicad_pcb"], tmp)["library"]
 

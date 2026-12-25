@@ -56,7 +56,7 @@ for a new reason still counts as known.
 
 The verdict is the last line: ``BATCH GATE <sha7>: GREEN`` or ``BATCH GATE <sha7>: RED (...)``.
 ``--workers N`` (N from 1 to 4, default 4 since issue 159; build ticket 154) runs the suite step with pytest-xdist,
-``-n N --dist load`` on the command line (never ``addopts``; ``EXPECTED_PYTEST_CONFIG`` is unchanged),
+``-n N --dist worksteal`` on the command line (never ``addopts``; ``EXPECTED_PYTEST_CONFIG`` is unchanged),
 and ``--workers 1`` is the serial gate as before. xdist prints ``N workers [M items]`` (M = selected tests)
 instead of the ``collected`` line and no deselected count, so under workers the gate requires that
 line with exactly N workers and an M equal to the full collection less the network-marked tests (a
@@ -99,6 +99,7 @@ import time
 import tomllib
 from collections import Counter
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterator
 
@@ -129,7 +130,7 @@ SUITE_TIMEOUT_S = 7650
 # (issue 159). The serial constants stay as history; the gate says so and points to --workers 4.
 SERIAL_DOES_NOT_FIT = "fd49a97 on 2026-12-01 timed out serially at 7650 s at about 85 %, issue 159"
 # The parallel mode (``--workers N``, build ticket 154, stage 2 of issue 70): pytest-xdist ``-n N
-# --dist load``. The basis is the quiet-machine run of issue 159: 3712fed at --workers 4, no other
+# --dist worksteal``. The basis is the quiet-machine run of issue 159: 3712fed at --workers 4, no other
 # agent or test run active, "pytest finished in 6399 s" for 12183 items (the 9 failures are issue
 # 439). The earlier 3772 s (3ea6b3c/d4900c2, loaded machine) was a smaller suite. The timeout is
 # about 3x the basis (fork P10): 3 * 6399 - 60 = 19137, rounded up to 19200.
@@ -141,6 +142,7 @@ SUITE_MEASURED_PARALLEL_S = 6399
 SUITE_MEASURED_PARALLEL_QUIET = True
 SUITE_MEASURED_PARALLEL_WHEN = "3712fed, quiet machine, 12183 items, issue 159"
 SUITE_TIMEOUT_PARALLEL_S = 19200
+SLOWEST_FILES = 20  # how many test files the gate lists with their summed time
 MAX_WORKERS = 4  # more gives nothing (trial: -n 8 no gain) and one -n 4 run needs about 4-7 GB of RAM
 WAIT_SLICE_S = 5.0  # default_runner checks the wall-clock deadline this often
 IMPORT_TIMEOUT_S = 120
@@ -453,6 +455,29 @@ IMPORT_PROBE = ("import importlib.metadata as m\n"
                 "import boardproof; print(boardproof.__file__)")
 
 
+def slowest_files(times_path: Path) -> list[str]:
+    """The ``SLOWEST_FILES`` test files with the most summed test time, from the per-test times of the run
+    (``tests/_test_times.py``; one file per worker). Information only: no times, no lines."""
+    total: Counter[str] = Counter()
+    for path in [times_path, *sorted(times_path.parent.glob(f"{times_path.stem}-gw*.out"))]:
+        started: dict[str, datetime] = {}
+        for line in _read(path).splitlines():
+            stamp, _, rest = line.partition(" ")
+            kind, _, test = rest.partition(" ")
+            try:
+                at = datetime.fromisoformat(stamp)
+            except ValueError:
+                continue
+            if kind == "START":
+                started[test] = at
+            elif kind == "END" and test in started:
+                total[test.partition("::")[0]] += (at - started.pop(test)).total_seconds()
+    if not total:
+        return []
+    return [f"slowest test files (summed over the workers, {sum(total.values()):.0f} s in all):",
+            *(f"  {seconds:6.1f} s  {name}" for name, seconds in total.most_common(SLOWEST_FILES))]
+
+
 def run_gate(
     *,
     root: Path,
@@ -473,7 +498,7 @@ def run_gate(
     workers: int = 1,
 ) -> Result:
     """``run_id`` prefixes every output file in ``log_dir`` (default: the sha7). ``workers`` above 1
-    runs the suite with pytest-xdist ``-n workers --dist load`` and reads its output shapes."""
+    runs the suite with pytest-xdist ``-n workers --dist worksteal`` and reads its output shapes."""
     res = Result()
     s7 = run_id or sha[:7]
     env = dict(os.environ)
@@ -612,16 +637,19 @@ def run_gate(
     # The suite.
     cmd = [python, "-m", "pytest", "-m", "not network", "-rfEs", "-p", "no:cacheprovider"]
     if workers > 1:  # on the command line, never addopts: EXPECTED_PYTEST_CONFIG stays as reviewed
-        cmd += ["-n", str(workers), "--dist", "load"]
+        cmd += ["-n", str(workers), "--dist", "worksteal"]
     out_path = log_dir / f"{s7}.pytest.out"
     say(f"pytest: {' '.join(cmd)} (timeout {int(suite_timeout)} s), output {out_path}")
     times_path = log_dir / f"{s7}.times.out"  # START/END line per test (issue 65); never a RED reason
     say(f"per-test times: {times_path}"
         + (f" (with workers one file per worker: {times_path.name.removesuffix('.out')}-gwN.out)"
            if workers > 1 else ""))
-    t0 = time.monotonic()
+    t0 = clock()
     rc = runner(cmd, {**env, "BOARDPROOF_TEST_TIMES": str(times_path)}, root, suite_timeout, out_path)
-    say(f"pytest finished in {time.monotonic() - t0:.0f} s with exit code {'TIMEOUT' if rc is None else rc}")
+    took = clock() - t0
+    say(f"pytest finished in {took:.0f} s with exit code {'TIMEOUT' if rc is None else rc}")
+    for line in slowest_files(times_path):
+        say(line)
     out = _read(out_path)
 
     rd = rootdir(out)
@@ -1244,7 +1272,7 @@ def expected_duration(suite_timeout: float, workers: int = 1) -> str:
             " (fork playbook P11, docs/TESTING.md)")
     if workers > 1:
         quiet = "" if SUITE_MEASURED_PARALLEL_QUIET else "; not yet measured on a quiet machine"
-        return (f"expected duration: --workers {workers} (pytest-xdist -n {workers} --dist load): about"
+        return (f"expected duration: --workers {workers} (pytest-xdist -n {workers} --dist worksteal): about"
                 f" {round((SUITE_MEASURED_PARALLEL_S + OVERHEAD_S) / 60)} min (pytest took {SUITE_MEASURED_PARALLEL_S} s"
                 f" at --workers {MAX_WORKERS}, {SUITE_MEASURED_PARALLEL_WHEN}{quiet}); {tail}")
     return (f"expected duration: none, the serial suite no longer fits its timeout ({SERIAL_DOES_NOT_FIT});"
@@ -1258,7 +1286,7 @@ def main(argv: list[str] | None = None, *, root: Path = ROOT, runner: Runner = d
                     help=f"suite timeout in seconds (default {SUITE_TIMEOUT_PARALLEL_S}, about 3x the quiet-machine run"
                          f" at --workers 4; {SUITE_TIMEOUT_S} with --workers 1; enforced on the wall clock)")
     ap.add_argument("--workers", type=_workers, default=MAX_WORKERS,
-                    help=f"run the suite with pytest-xdist (-n N --dist load), N from 1 to {MAX_WORKERS} (default"
+                    help=f"run the suite with pytest-xdist (-n N --dist worksteal), N from 1 to {MAX_WORKERS} (default"
                          f" {MAX_WORKERS}; 1 is the serial gate, which no longer fits the full suite, issue 159); about 4-7 GB of RAM at 4, so no other 4-worker run at the same time")
     ap.add_argument("--publishable-only", action="store_true",
                     help="run only the publishability check over the tracked files (for a push); prints"
@@ -1342,7 +1370,7 @@ def _main_locked(args: argparse.Namespace, root: Path, runner: Runner, sha: str,
     say(f"log: {log_path}")
     say(expected_duration(args.timeout, args.workers))
     if args.workers > 1:
-        say(f"workers: {args.workers} (pytest-xdist -n {args.workers} --dist load; about 4-7 GB of RAM at 4:"
+        say(f"workers: {args.workers} (pytest-xdist -n {args.workers} --dist worksteal; about 4-7 GB of RAM at 4:"
             " no other 4-worker run at the same time)")
     pre_push, identity = hook_states(root)
     say(f"pre-push guard: {pre_push}")

@@ -10,6 +10,7 @@ from pathlib import Path
 
 from boardproof import write_layer
 from boardproof.toolsets import manufacturing as mf
+from tests import test_zone_refill_teardrops as teardrops
 from tests._fixture_copy import copy_fixture
 
 OBSTACLE = Path(__file__).parent / "fixtures" / "zone_obstacle"
@@ -72,20 +73,16 @@ def test_a_zone_with_no_stored_fill_is_refused(tmp_path: Path) -> None:
     assert not out.exists()
 
 
-def _teardrop_board(kicad_demos_dir, tmp_path: Path) -> Path:
-    from boardproof import verify_board as gate
-    from tests._kicad_oracle import copy_board
-
-    pcb = copy_board(kicad_demos_dir, "royalblue54L_feather/RoyalBlue54L-Feather.kicad_pcb", tmp_path / "b")
-    gate.kicad_refill_in_place(pcb)  # a KiCad 10 save of the copy: refilled, teardrops lose name and uuid
-    return pcb
+def _teardrop_board(tmp_path: Path) -> Path:
+    """A small board saved by KiCad 10: refilled, its teardrops without a name and a uuid (issue 650: not a demo of 25 s per case)."""
+    return teardrops._board(tmp_path, uuids=False)
 
 
-def test_a_kicad10_saved_board_with_fresh_teardrops_compares_and_exports(kicad_demos_dir, tmp_path: Path) -> None:
+def test_a_kicad10_saved_board_with_fresh_teardrops_compares_and_exports(tmp_path: Path) -> None:
     """Issue 445: teardrop zones (no uuid, no name) are matched by type, layers, net and outline."""
     from boardproof import verify_board as gate
 
-    pcb = _teardrop_board(kicad_demos_dir, tmp_path)
+    pcb = _teardrop_board(tmp_path)
     report = gate.stored_fill_report(pcb)
     tear = [z for z in report["zones"] if z.get("teardrop")]
     assert tear and all(not z["name"] and not z["uuid"] for z in tear)
@@ -94,9 +91,9 @@ def test_a_kicad10_saved_board_with_fresh_teardrops_compares_and_exports(kicad_d
     assert mf._unconfirmed_fill(pcb) is None
 
 
-def test_a_teardrop_missing_from_the_file_makes_the_fill_stale(kicad_demos_dir, tmp_path: Path) -> None:
+def test_a_teardrop_missing_from_the_file_makes_the_fill_stale(tmp_path: Path) -> None:
     """The refill regenerates teardrops (FillAllZones), so one the file lacks is a stale fill."""
-    pcb = _teardrop_board(kicad_demos_dir, tmp_path)
+    pcb = _teardrop_board(tmp_path)
     root = write_layer.load(pcb)
     first = next(c for c in root.children if c.name == "zone" and any(
         a.find("teardrop") is not None for a in c.find_all("attr")))
@@ -107,8 +104,8 @@ def test_a_teardrop_missing_from_the_file_makes_the_fill_stale(kicad_demos_dir, 
     assert any(z["teardrop"] and z["comparison"] == "stale" for z in result["stale_zones"])
 
 
-def test_a_moved_teardrop_outline_makes_the_fill_stale(kicad_demos_dir, tmp_path: Path) -> None:
-    pcb = _teardrop_board(kicad_demos_dir, tmp_path)
+def test_a_moved_teardrop_outline_makes_the_fill_stale(tmp_path: Path) -> None:
+    pcb = _teardrop_board(tmp_path)
     root = write_layer.load(pcb)
     first = next(c for c in root.children if c.name == "zone" and any(
         a.find("teardrop") is not None for a in c.find_all("attr")))
@@ -153,9 +150,9 @@ def _first_teardrop(root):
         a.find("teardrop") is not None for a in c.find_all("attr")))
 
 
-def test_a_teardrop_fill_shifted_under_an_unchanged_outline_is_stale(kicad_demos_dir, tmp_path: Path) -> None:
+def test_a_teardrop_fill_shifted_under_an_unchanged_outline_is_stale(tmp_path: Path) -> None:
     """The matched teardrop's fill is compared, not just its outline (review of 2a4da06, BLOCKS 1)."""
-    pcb = _teardrop_board(kicad_demos_dir, tmp_path)
+    pcb = _teardrop_board(tmp_path)
     root = write_layer.load(pcb)
     for fp in _first_teardrop(root).find_all("filled_polygon"):
         for xy in fp.find("pts").find_all("xy"):
@@ -166,9 +163,9 @@ def test_a_teardrop_fill_shifted_under_an_unchanged_outline_is_stale(kicad_demos
     assert any(z["teardrop"] and z["comparison"] == "stale" for z in result["stale_zones"])
 
 
-def test_legacy_teardrops_are_not_compared(kicad_demos_dir, tmp_path: Path) -> None:
+def test_legacy_teardrops_are_not_compared(tmp_path: Path) -> None:
     """KiCad does not regenerate legacy teardrops on a refill (UpdateTeardrops returns early)."""
-    pcb = _teardrop_board(kicad_demos_dir, tmp_path)
+    pcb = _teardrop_board(tmp_path)
     root = write_layer.load(pcb)
     flag = root.find("general").find("legacy_teardrops")
     flag.children[0].value = "yes"
@@ -180,11 +177,11 @@ def test_legacy_teardrops_are_not_compared(kicad_demos_dir, tmp_path: Path) -> N
     assert all("legacy teardrops" in z["differences"][0] for z in tear)
 
 
-def test_an_old_board_version_counts_as_legacy_teardrops_despite_the_flag(kicad_demos_dir, tmp_path: Path) -> None:
+def test_an_old_board_version_counts_as_legacy_teardrops_despite_the_flag(tmp_path: Path) -> None:
     """KiCad's parser treats a version below 20230517 as legacy teardrops whatever the flag says."""
     from boardproof import verify_board as gate
 
-    pcb = _teardrop_board(kicad_demos_dir, tmp_path)
+    pcb = _teardrop_board(tmp_path)
     root = write_layer.load(pcb)
     assert str(root.find("general").find("legacy_teardrops").values[0]) == "no"
     write_layer.set_number(root.find("version"), 0, 20230516)

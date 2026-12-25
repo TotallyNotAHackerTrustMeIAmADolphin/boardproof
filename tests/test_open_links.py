@@ -714,10 +714,12 @@ def _gr(body: str, net: str = "B") -> str:
     (_gr("gr_line (start 0 -5) (end 0 5) (stroke (width 1))"), 0.55, 0.7), (_gr("gr_circle (center 0 0) (end 2 0) (stroke (width 0.2))"), 2.15, 5),
     (_p(2, 0, "R2", net="B", shape='custom (at 0 0) (size 0.2 0.2) (options (clearance outline) (anchor rect)) (primitives (gr_poly (pts (xy -1 -1) (xy 1 -1) (xy 1 1) (xy -1 1)) (width 0.4) (fill yes)))'), 1.25, 1.4),
     (_p(2, 0, "R2", net="B", shape='custom (at 0 0) (size 0.2 0.2) (options (clearance outline) (anchor rect)) (primitives (gr_line (start -2 0) (end 2 0) (width 0.4)))'), 2.05, 3),
-    (_p(2, 0, "R2", net="B", shape="trapezoid (at 0 0) (size 1 1) (rect_delta 0 0.5)"), 0.7, 2)],
+    (_p(2, 0, "R2", net="B", shape="trapezoid (at 0 0) (size 1 1) (rect_delta 0 0.5)"), 0.6, 2)],
     ids=["hole wider than the ring", "line width", "circle", "polygon line width", "custom pad with a line", "trapezoid"])
 def test_foreign_copper_is_never_read_too_small(item: str, near: float, far: float) -> None:
-    """``near`` and ``far``: where a track of the net begins, its round end 0.1 before that."""
+    """``near`` and ``far``: where a track of the net begins, its round end 0.1 before that.
+    The trapezoid's right side runs from (0.25, -0.5) to (0.75, 0.5), or mirrored: a slope of 1 in 2 through (0.5, 0), so a round end of
+    radius 0.1 on y 0 reaches it up to x = 0.5 + 0.1 * sqrt(1.25) = 0.612. ``one_axis_trapezoid`` in ``test_pad_drawing`` compares that outline with pcbnew."""
     assert ng._groups(_tree(_t(1, near, 9), item), {"A": 0})["A"].foreign
     assert not ng._groups(_tree(_t(1, far, 9), item), {"A": 0})["A"].foreign
 

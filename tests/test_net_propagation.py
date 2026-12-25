@@ -1,7 +1,8 @@
 """Copper whose written net differs from KiCad's propagated net (issue 332).
 
-Cases V1-V3 of docs/research-drc-vanished-short.md on a scratch copy of the tiny_tapeout demo,
-whose write-layer frame offset is (56.5, 53.5) (issue 300 O2): add_traces takes board-local mm.
+Cases V1-V3 of docs/research-drc-vanished-short.md, on the small board ``verify_pass_base`` since issue 650 (the
+tiny_tapeout demo gave the same answers at about 50 s per case). Its outline starts at (136, 77.5): add_traces
+takes board-local mm.
 """
 
 from __future__ import annotations
@@ -17,23 +18,26 @@ from tests._fixture_copy import copy_fixture
 from boardproof import net_propagation, raw_geometry, verify_board, write_layer
 from boardproof.toolsets import routing as routing_toolset
 
-OX, OY = 56.5, 53.5
+OX, OY = 136.0, 77.5
 FIXTURE = Path(__file__).parent / "fixtures" / "simple_led.kicad_pcb"
+BASE = Path(__file__).parent / "fixtures" / "verify_pass_base" / "verify_pass_base.kicad_pcb"
 
 
 def _local(x: float, y: float) -> list[float]:
     return [round(x - OX, 6), round(y - OY, 6)]
 
 
-V1 = {"start": _local(66.6525, 116.0), "end": _local(66.2, 116.0), "width_mm": 0.2, "layer": "F.Cu", "net": "VBUS"}
-V2 = {"start": _local(82.25, 62.248348), "end": _local(81.201333, 62.195419), "width_mm": 0.2,
-      "layer": "F.Cu", "net": "VBUS"}
+# V1: a VCC track that touches only the LED_ANODE track and ends in the open. V2, V3: a track from pad R1.1 (VCC) to
+# pad R1.2 (LED_ANODE), which KiCad cannot give to one net.
+V1 = {"start": _local(152, 85.5), "end": _local(152, 83), "width_mm": 0.2, "layer": "F.Cu", "net": "VCC"}
+V2 = {"start": _local(147.5, 85.5), "end": _local(149.5, 85.5), "width_mm": 0.2, "layer": "F.Cu", "net": "VCC"}
 V3 = {**V2, "net": "GND"}
 
 
 @pytest.fixture
-def tiny_tapeout(kicad_demo):
-    return next(kicad_demo("tiny_tapeout").glob("*.kicad_pcb"))
+def small_board(tmp_path):
+    copy_fixture(BASE.parent, tmp_path / "board")
+    return tmp_path / "board" / BASE.name
 
 
 def _add_traces():
@@ -49,40 +53,40 @@ def _segments(path: Path) -> dict[str, str]:
             for n in root.children if n.name == "segment"}
 
 
-def test_v1_add_traces_is_incomplete_naming_uuid_and_both_nets(tiny_tapeout):
-    before = _segments(tiny_tapeout)
-    result = _add_traces()(str(tiny_tapeout), [V1])
-    new = {u: n for u, n in _segments(tiny_tapeout).items() if u not in before}
-    assert list(new.values()) == ["VBUS"]  # (d) the file keeps the written net: KiCad never saved it
+def test_v1_add_traces_is_incomplete_naming_uuid_and_both_nets(small_board):
+    before = _segments(small_board)
+    result = _add_traces()(str(small_board), [V1])
+    new = {u: n for u, n in _segments(small_board).items() if u not in before}
+    assert list(new.values()) == ["VCC"]  # (d) the file keeps the written net: KiCad never saved it
     (uuid,) = new
     assert result["status"] == "incomplete"
     assert result["added"] == 1
-    assert uuid in result["reason"] and "VBUS" in result["reason"] and "HK_CSB" in result["reason"]
+    assert uuid in result["reason"] and "VCC" in result["reason"] and "LED_ANODE" in result["reason"]
     assert result["net_differences"] == [
-        {"uuid": uuid, "kind": "segment", "written_net": "VBUS", "kicad_net": "HK_CSB",
+        {"uuid": uuid, "kind": "segment", "written_net": "VCC", "kicad_net": "LED_ANODE",
          "reason": result["net_differences"][0]["reason"]}
     ]
 
-    graded = verify_board.verify_board(tiny_tapeout, parity="required")
+    graded = verify_board.verify_board(small_board, parity="required")
     assert graded["verdict"] == "FAIL"
     assert [d["uuid"] for d in graded["net_differences"]] == [uuid]
-    assert graded["net_differences"][0]["kicad_net"] == "HK_CSB"
+    assert graded["net_differences"][0]["kicad_net"] == "LED_ANODE"
 
 
 @pytest.mark.parametrize("spec", [V2, V3], ids=["V2", "V3"])
-def test_v2_v3_keep_their_net_and_the_short(tiny_tapeout, spec):
-    result = _add_traces()(str(tiny_tapeout), [spec])
+def test_v2_v3_keep_their_net_and_the_short(small_board, spec):
+    result = _add_traces()(str(small_board), [spec])
     assert result["status"] == "complete", result
-    graded = verify_board.verify_board(tiny_tapeout, parity="required")
+    graded = verify_board.verify_board(small_board, parity="required")
     assert graded["net_differences"] == []
     assert any(v.get("type") == "shorting_items" for v in graded["violations"])
 
 
-def test_clean_board_has_no_difference_and_is_not_saved(tiny_tapeout):
-    before = tiny_tapeout.read_bytes()
-    graded = verify_board.verify_board(tiny_tapeout, parity="required")
+def test_clean_board_has_no_difference_and_is_not_saved(small_board):
+    before = small_board.read_bytes()
+    graded = verify_board.verify_board(small_board, parity="required")
     assert graded["net_differences"] == []
-    assert tiny_tapeout.read_bytes() == before
+    assert small_board.read_bytes() == before
 
 
 def test_check_written_never_saves_the_users_board(tmp_path):
@@ -145,9 +149,6 @@ def test_a_netless_item_kicad_puts_on_a_net_is_information_only():
 
 def _clean_report() -> dict:
     return {"violations": [], "unconnected_items": [], "schematic_parity": [], "ignored_checks": []}
-
-
-BASE = Path(__file__).parent / "fixtures" / "verify_pass_base" / "verify_pass_base.kicad_pcb"
 
 
 def _stub_kicad(monkeypatch, saved_change):

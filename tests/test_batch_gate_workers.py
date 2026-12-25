@@ -128,13 +128,13 @@ def run_w(root, runner, workers=WORKERS, **kw):
 # --------------------------------------------------------------------------- command and defaults
 
 
-def test_workers_adds_n_and_dist_load_to_the_suite_command_only(root):
+def test_workers_adds_n_and_dist_worksteal_to_the_suite_command_only(root):
     rec = WorkersRunner(root)
     res, _ = run_w(root, rec)
     assert res.green, res.reasons
     (cmd,) = rec.suite_cmds
     assert cmd == ["py", "-m", "pytest", "-m", "not network", "-rfEs", "-p", "no:cacheprovider",
-                   "-n", "4", "--dist", "load"]
+                   "-n", "4", "--dist", "worksteal"]
     # the collections stay serial and addopts is never used
     assert all("-n" not in c for c in rec.calls if "--collect-only" in c)
 
@@ -543,7 +543,7 @@ def test_the_docstring_testing_md_and_p11_state_the_option_and_its_figures():
     playbook = base._prose(ROOT / "docs" / "HISTORY.md")
     p11 = playbook.split("**Project rule P11:", 1)[1].split("## Fork rule P8", 1)[0]
     for name, text in (("docstring", doc), ("docs/TESTING.md", testing), ("P11", p11)):
-        assert "--workers" in text and "-n N --dist load" in text.replace("`", ""), name
+        assert "--workers" in text and "-n N --dist worksteal" in text.replace("`", ""), name
         assert "addopts" in text, name
         assert "SUITE_TIMEOUT_PARALLEL_S" in text and "SUITE_MEASURED_PARALLEL_S" in text, name
     assert f"`SUITE_MEASURED_PARALLEL_S` ({gate.SUITE_MEASURED_PARALLEL_S} s" in testing
