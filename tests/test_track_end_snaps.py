@@ -381,7 +381,14 @@ def test_a_test_point_rule_does_not_stop_a_snap_beside_a_zone(tmp_path: Path, co
     assert done["status"] == "snapped", done
 
 
-def test_a_snap_that_depends_on_a_rule_is_left_out_and_the_other_is_proposed(tmp_path: Path) -> None:
+def test_a_snap_that_depends_on_a_rule_is_left_out_and_the_other_is_proposed(tmp_path: Path, monkeypatch) -> None:
+    proved, real = [], ts._proof_problems  # the copy each proof judges: it must hold the picked snaps only, not the left one
+
+    def proof(pcb, *args):
+        proved.append(set(_ends(pcb).values()))
+        return real(pcb, *args)
+
+    monkeypatch.setattr(ts, "_proof_problems", proof)
     proposal, done = _snap(_two_misses(tmp_path, "A.insideArea('nowhere')"), tmp_path)
     [kept] = proposal["snapped"]
     [left] = proposal["not_snapped"]
@@ -390,6 +397,7 @@ def test_a_snap_that_depends_on_a_rule_is_left_out_and_the_other_is_proposed(tmp
     assert {e["from"][1] for e in proposal["moved"]} == {93.0}
     assert done["status"] == "snapped", done
     assert ((145.005, 80.0), (147.0, 80.0)) in _ends(Path(done["output_pcb"])).values()
+    assert len(proved) == 2 and all(((145.005, 80.0), (147.0, 80.0)) in ends for ends in proved), proved  # propose, then confirm
 
 
 def test_when_every_snap_depends_on_a_rule_each_is_named(tmp_path: Path) -> None:

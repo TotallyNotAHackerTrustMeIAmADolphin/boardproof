@@ -3542,7 +3542,8 @@ def build(mcp: MCPServer) -> list[str]:
             "an item is locked, an end is moved twice, or a segment would get zero length; a call that moves "
             "nothing returns nothing_to_do. expected counts every item moved: with follow, the via or vias at `from` and the "
             "segment ends there on the other layers too. Clearance and connectivity are not checked, here or by "
-            "confirm_track_edit: run check_changed_copper and pcb_run_drc on the new revision. " + _track_edit.FRAME_SENTENCE
+            "confirm_track_edit: run check_changed_copper and pcb_run_drc on the new revision; only a verify_board PASS there "
+            "may be reported as routed or done. " + _track_edit.FRAME_SENTENCE
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )

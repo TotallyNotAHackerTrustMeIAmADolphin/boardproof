@@ -4,6 +4,7 @@ narrower is named in the answer (GitHub issue 666). The comparison itself is tes
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
@@ -71,9 +72,13 @@ def test_the_tool_text_sends_a_failed_comparison_to_a_refilled_source() -> None:
     assert "ask compare_copper_width with a copy of the source whose zones were refilled" in cmp.WIDTH_PATHS_SENTENCE
 
 
+def proposal_token(src: Path) -> str:
+    """A token as the server issues one (it ends in the code fingerprint since issue 723): never written by hand."""
+    return checkpoint.Pending(clock=time.monotonic).issue(src, {})
+
+
 def widths(src: Path, revision: Path, fill=lambda pcb: None, paths: dict | None = PATHS) -> dict:
-    token = f"{checkpoint.composite_hash(src)[0]}-{'0' * 16}"
-    return cmp.revision_widths(src, token, revision, paths, fill, max_bytes=CAP)
+    return cmp.revision_widths(src, proposal_token(src), revision, paths, fill, max_bytes=CAP)
 
 
 def test_no_paths_ask_for_nothing_and_what_is_not_measured_is_unknown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -92,7 +97,9 @@ def test_a_failed_refill_or_a_source_that_changed_is_an_error_in_copper_width_on
 
     failed = widths(src, revision, broken)["copper_width"]
     assert failed["status"] == "error" and "no kicad-cli" in failed["reason"] and "paths" not in failed
-    token = f"{checkpoint.composite_hash(src)[0]}-{'0' * 16}"
+    token = proposal_token(src)
+    malformed = cmp.revision_widths(src, token.rsplit("-", 1)[0], revision, PATHS, lambda pcb: None, max_bytes=CAP)["copper_width"]
+    assert malformed["status"] == "error" and "token is malformed" in malformed["reason"]
     src.write_bytes(src.read_bytes() + b"\n")
     changed = cmp.revision_widths(src, token, revision, PATHS, lambda pcb: None, max_bytes=CAP)["copper_width"]
     assert changed["status"] == "error" and "changed during the call" in changed["reason"]

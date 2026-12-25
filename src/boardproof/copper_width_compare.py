@@ -346,7 +346,7 @@ def revision_widths(src: Path, token: str, revision: Path, width_paths: dict | N
         with tempfile.TemporaryDirectory(prefix="boardproof-widths-") as scratch:
             before = checkpoint.copy_project(src, Path(scratch) / "before", max_bytes=max_bytes)
             if checkpoint.composite_hash(src)[0] != checkpoint.token_project_hash(token):
-                raise ValueError("the source board changed during the call")
+                raise ValueError("the source board changed during the call" if checkpoint.token_project_hash(token) else "the revision token is malformed")
             fill(before)
             found = compare_copper_width(before, revision, **width_paths)
     except Exception as exc:  # noqa: BLE001 - the revision is written; its widths are then not known

@@ -170,14 +170,17 @@ def _dependent_reason(uid: str, row: dict) -> str:
             f"{row['distance_mm']} mm, {required_words(row)}")
 
 
-def _leave_dependent(src: Path, found: dict, work: Path) -> list[int]:
+def _leave_dependent(src: Path, found: dict, work: Path) -> tuple[list[int], Path | None]:
     """The snaps whose moved segments have no ``rule_dependent`` row, checked on a scratch copy until none has; the
-    others go to ``not_snapped``. A check that is not complete or has a violation takes nothing out: the proof refuses."""
+    others go to ``not_snapped``. A check that is not complete or has a violation takes nothing out: the proof refuses.
+    Also gives the last written copy: while snaps are picked it holds exactly their plan, so the proof judges it without a second write."""
     picked = list(range(len(found["snapped"])))
+    written = None
     while picked:
         plan, _short = _batch(found, picked)
-        copper = check_changed_copper(te._write(src, plan, work)["pcb"], uuids=sorted(_moved(plan)))
         shutil.rmtree(work, ignore_errors=True)
+        written = te._write(src, plan, work)["pcb"]
+        copper = check_changed_copper(written, uuids=sorted(_moved(plan)))
         if copper.get("status") != "complete" or copper["summary"]["violations"]:
             break
         reasons: dict[int, str] = {}
@@ -193,7 +196,7 @@ def _leave_dependent(src: Path, found: dict, work: Path) -> list[int]:
             points = sorted({tuple(end["from"]) for end in snap["ends"]} | {tuple(snap["to"])})
             found["not_snapped"].append({"net": snap["net"], "layer": snap["layer"], "points": [list(p) for p in points], "reason": reason})
         picked = [i for i in picked if i not in reasons]
-    return picked
+    return picked, written
 
 
 def _measure(pcb: Path, drc: Any, moved: set[str]) -> dict:
@@ -270,14 +273,14 @@ def _propose(src: Path, nets: Any, max_miss: Any, min_piece: Any, output_dir: An
         return {**nothing, **shown}
     try:
         with tempfile.TemporaryDirectory(prefix="track_end_snaps_") as tmp:
-            picked = _leave_dependent(src, found, Path(tmp) / "rules")
+            picked, after = _leave_dependent(src, found, Path(tmp) / "after")
             plan, short = _batch(found, picked)
             shown = listed()
             if not plan["moves"]:
                 return {**nothing, **shown}
             base = checkpoint.copy_project(src, Path(tmp) / "before", skip_suffixes=(".kicad_net",), max_bytes=te._MAX_COPY_BYTES)
             before = _measure(base, drc, _moved(plan))
-            problems, proof = _proof_problems(te._write(src, plan, Path(tmp) / "after")["pcb"], plan, before, drc)
+            problems, proof = _proof_problems(after, plan, before, drc)
     except checkpoint.NotVerified as exc:
         return {"status": "incomplete", "revision_token": None, "reason": f"{exc}", "mismatches": exc.mismatches, **shown}
     except checkpoint.Failed as exc:

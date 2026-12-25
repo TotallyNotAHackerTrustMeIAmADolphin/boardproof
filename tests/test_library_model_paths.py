@@ -16,6 +16,7 @@ from boardproof import footprint_library_update as flu
 from boardproof import kicad_cli, library_model_paths as lm, project_check, write_layer
 from boardproof.server import build_server
 from boardproof.toolsets import project as project_toolset
+from tests._fixture_copy import copy_fixture
 from tests.test_thermal_via_pad import files, project
 
 try:
@@ -219,7 +220,7 @@ def test_add_the_first_model_and_remove_the_only_one(tmp_path: Path) -> None:
     ("lib/3d/A.wrl", "no file"),
     ("../a.wrl", "without '..'"),
     ("/etc/hostname", "not below the project folder"),
-    ("${HOME}/a.wrl", "without another variable"),
+    ("${OTHERDIR}/a.wrl", "without another variable"),  # any variable but KIPRJMOD (the home one trips the ratchet)
     ("lib/3d/empty.wrl", "is empty"),
     ("lib/3d/text.txt", "ending"),
     ("linked/a.wrl", "through a link"),
@@ -353,7 +354,7 @@ def test_a_model_kicad_reads_differently_is_not_planned(tmp_path: Path) -> None:
 def test_a_library_of_another_project_folder_is_not_changed(tmp_path: Path) -> None:
     pcb = make(tmp_path, [model(DOUBLED)])
     (pcb.parent / "sub").mkdir()
-    shutil.copytree(footprint_file(pcb).parent, pcb.parent / "sub" / "project_parts.pretty")
+    copy_fixture(footprint_file(pcb).parent, pcb.parent / "sub" / "project_parts.pretty")
     write_layer.save_project({}, pcb.parent / "sub" / "sub.kicad_pro")
     found = lm.propose_library_model_paths(pcb, [{"footprint": "EP", "path": GOOD}], library_dir="sub", output_dir=tmp_path / "out")
     assert found["status"] == "error" and ".kicad_pro" in found["reason"], found
@@ -361,7 +362,7 @@ def test_a_library_of_another_project_folder_is_not_changed(tmp_path: Path) -> N
 
 def test_a_project_named_through_a_link_and_an_upper_case_library(tmp_path: Path) -> None:
     pcb = make(tmp_path, [model(GOOD)])
-    shutil.copytree(footprint_file(pcb).parent, pcb.parent / "UP.PRETTY")
+    copy_fixture(footprint_file(pcb).parent, pcb.parent / "UP.PRETTY")
     os.symlink(pcb.parent, tmp_path / "lnk")
     report = lm.check_libraries(tmp_path / "lnk", tmp_path / "lnk" / pcb.name)
     assert [r["library"] for r in report["libraries"]] == ["UP.PRETTY", "lib/project_parts.pretty"]

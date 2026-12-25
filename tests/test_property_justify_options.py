@@ -74,8 +74,9 @@ def test_center_is_the_absence_of_a_word_on_its_axis(tmp_path, tools, asked, sto
 
 def test_center_is_drawn_centred_on_the_anchor_and_left_is_not(tmp_path, tools):
     sch = _one(tmp_path, tools)
-    assert _set(tools, sch, {"offset": [0, 8], "justify": "left"}, name="Value")["ok"]
-    assert _set(tools, sch, {"offset": [0, -8], "justify": "center"}, name="Reference")["ok"]
+    # angle 0: the texts of a new Device:R stand at the library's angle 90 (issue 721), and "left" then does not run right
+    assert _set(tools, sch, {"offset": [0, 8], "angle": 0, "justify": "left"}, name="Value")["ok"]
+    assert _set(tools, sch, {"offset": [0, -8], "angle": 0, "justify": "center"}, name="Reference")["ok"]
     drawn = _rendered_texts(sch, tmp_path / "svg")
     assert drawn["R1"][1] == pytest.approx(50.8, abs=0.01)  # the middle of the text is on the anchor column
     assert drawn["10k"][1] > 50.8 + 0.5  # "left" starts at the anchor and runs right
@@ -258,6 +259,12 @@ def test_as_drawn_decides_per_symbol_when_each_keeps_its_own_angle_and_refuses_a
     assert tools["rotate_items"](str(sch), [{"references": ["R2"], "by": 90}])["ok"]
     assert _set(tools, sch, {"angle": 90}, name="Reference", ref="R2")["ok"]
     both = [{"references": ["R1", "R2"], "properties": {"Reference": {"justify": "left bottom", "as_drawn": True}}}]
+    # R1 is as add_symbols leaves it: at the library's angle 90 (issue 721), so not upright; the refusal says what to give
+    before = sch.read_bytes()
+    r = tools["set_property_positions"](str(sch), both)
+    assert r["ok"] is False and r["code"] == "invalid_spec" and "R1" in r["reason"] and "give 'angle': 0" in r["reason"], r
+    assert sch.read_bytes() == before
+    assert _set(tools, sch, {"angle": 0}, name="Reference")["ok"]
     r = tools["set_property_positions"](str(sch), both)  # no angle given: each text keeps its own, upright on both
     assert r["ok"], r
     assert (_justify(sch, "R1", "Reference"), _justify(sch, "R2", "Reference")) == ("left bottom", "right top")

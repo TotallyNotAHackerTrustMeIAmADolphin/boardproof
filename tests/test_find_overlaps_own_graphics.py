@@ -49,6 +49,14 @@ def _place(tools: dict, sch: Path, ref: str, prop: str, offset: list[float], ang
     assert out["ok"], out
 
 
+def _start(tools: dict, sch: Path, *refs: str) -> None:
+    """Reference 5.08 mm and Value 2.54 mm above the origin, level and centred: the start these cases are drawn for. Since issue 721
+    add_symbols puts the two texts at the library's place, angle and justification."""
+    out = tools["set_property_positions"](str(sch), [{"references": list(refs), "properties": {
+        "Reference": {"offset": [0, -5.08], "angle": 0, "justify": ""}, "Value": {"offset": [0, -2.54], "angle": 0, "justify": ""}}}])
+    assert out["ok"], out
+
+
 def _found(tools: dict, sch: Path, kind: str) -> list[dict]:
     out = tools["find_overlaps"](str(sch), [kind])
     assert out["status"] == "ok", out
@@ -132,6 +140,7 @@ def test_the_value_of_a_fet_drawn_across_its_body_mirrored_or_not(tmp_path):
     tools, sch = _sheet(tmp_path, [{"lib_id": "Transistor_FET:2N7002", "x": 60, "y": 60, "ref": "Q1", "value": "2N7002"},
                                    {"lib_id": "Transistor_FET:2N7002", "x": 90, "y": 60, "ref": "Q2", "value": "BSS138"}])
     assert tools["mirror_items"](str(sch), [{"references": ["Q2"], "axis": "y"}])["ok"]
+    _start(tools, sch, "Q1", "Q2")
     assert _inked(sch, tmp_path / "svg", "2N7002", (60, 57.5)) and _inked(sch, tmp_path / "svg", "BSS138", (90, 57.5))
     assert _own(tools, sch) == {("Q1", "2N7002"), ("Q2", "BSS138")}
     finding = next(f for f in _found(tools, sch, KIND) if f["items"][1]["reference"] == "Q2")
@@ -147,6 +156,7 @@ def test_the_lines_are_mirrored_with_the_symbol(tmp_path):
     tools, sch = _sheet(tmp_path, [{"lib_id": "Transistor_FET:2N7002", "x": 60, "y": 60, "ref": "Q1", "value": "AB"},
                                    {"lib_id": "Transistor_FET:2N7002", "x": 90, "y": 60, "ref": "Q2", "value": "CD"}])
     assert tools["mirror_items"](str(sch), [{"references": ["Q2"], "axis": "y"}])["ok"]
+    _start(tools, sch, "Q1", "Q2")
     for ref in ("Q1", "Q2"):
         _place(tools, sch, ref, "Value", [4.4, -1.8])  # above the gate pin line
     assert _inked(sch, tmp_path / "svg", "AB", (64.4, 58.2)) and not _inked(sch, tmp_path / "svg", "CD", (94.4, 58.2))
@@ -156,6 +166,7 @@ def test_the_lines_are_mirrored_with_the_symbol(tmp_path):
 def test_a_line_within_the_inset_of_the_box_edge_is_not_reported(tmp_path):
     """The estimated box may overlap a line by under 0.25 mm: the left edge of the resistor body (x 118.984) just inside the box."""
     tools, sch = _sheet(tmp_path, [{"lib_id": "Device:R", "x": 120, "y": 60, "ref": "R1", "value": "1k"}])
+    _start(tools, sch, "R1")
 
     def box():
         return next(t.box for t in sheet_overlaps._read(write_layer.load(sch))[1] if t.text == "1k")
@@ -226,6 +237,7 @@ def test_each_kind_of_drawn_line_counts(tmp_path, lib_id, value, offset):
 
 def test_a_value_across_a_pin_line_alone_is_reported(tmp_path):
     tools, sch = _sheet(tmp_path, [{"lib_id": "Device:C", "x": 120, "y": 60, "ref": "C1", "value": "WWW"}])
+    _start(tools, sch, "C1")
     _place(tools, sch, "C1", "Value", [0, -2.9])  # the pin line above the upper plate
     _place(tools, sch, "C1", "Reference", [12, 0])
     assert _inked(sch, tmp_path / "svg", "WWW", (120, 57.1))
@@ -370,6 +382,7 @@ def test_the_schematic_skill_names_the_kind_and_the_power_texts():
 
 def test_it_writes_nothing(tmp_path):
     tools, sch = _sheet(tmp_path, [{"lib_id": "Device:R", "x": 120, "y": 60, "ref": "R1", "value": "10k"}])
+    _start(tools, sch, "R1")
     before = sch.read_bytes()
     assert _found(tools, sch, KIND)
     assert sch.read_bytes() == before

@@ -65,7 +65,8 @@ def test_the_token_carries_the_composite_project_hash_and_a_per_proposal_id(boar
 
 
 def test_a_malformed_token_carries_no_hash() -> None:
-    for bad in ("", "abc", "0123456789abcdef", "z" * 64 + "-" + "0" * 16):
+    # the "z" case has the right ending, so only its non-hex digit refuses it; the last lacks the code fingerprint (issue 723)
+    for bad in ("", "abc", "0123456789abcdef", "z" * 64 + "-" + "0" * 16 + "-c" + "0" * 8, "0" * 64 + "-" + "0" * 16):
         assert checkpoint.token_project_hash(bad) is None
 
 

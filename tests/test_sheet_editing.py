@@ -287,7 +287,8 @@ def test_move_symbols_relative_drags_the_wire_ends_and_keeps_every_net(sheet):
     assert sheet_editing._at(_symbol(sheet, "R2"))[:2] == (81.28, 50.8)
     # the property texts moved with the symbol
     ref_prop = sheet_editing._property(_symbol(sheet, "R2"), "Reference")
-    assert sheet_editing._at(ref_prop)[0] == 81.28
+    # a new Device:R has its Reference 2.032 mm right of the origin, the library's place (issue 721): 76.2 + 2.032, moved by 5.08
+    assert sheet_editing._at(ref_prop)[0] == pytest.approx(83.312)
 
 
 def test_move_symbols_without_wires_refuses_because_the_pins_lose_their_wire(sheet):
@@ -359,6 +360,8 @@ def test_move_labels_off_the_wire_renames_the_net_and_is_refused(sheet):
 
 
 def test_set_property_positions_moves_and_justifies_the_texts_and_lists_the_pins(sheet):
+    unselected = sheet_editing._at(sheet_editing._property(_symbol(sheet, "C1"), "Reference"))
+    assert unselected == (102.235, 48.26, 0.0)  # Device:C's library place for its Reference (issue 721)
     result = sheet_editing.set_property_positions(str(sheet), [
         {"pattern": "R*", "properties": {"Reference": {"offset": [3.81, -1.27], "justify": "left"},
                                          "Value": {"offset": [3.81, 1.27], "angle": 90, "justify": "left bottom"}}},
@@ -366,12 +369,13 @@ def test_set_property_positions_moves_and_justifies_the_texts_and_lists_the_pins
     assert result["ok"] is True and result["count"] == 4, result
     r1 = _symbol(sheet, "R1")
     ref = sheet_editing._property(r1, "Reference")
-    assert sheet_editing._at(ref) == (54.61, 49.53, 0.0)
+    # no angle given for Reference: the text keeps its own, which on a new Device:R is the library's 90 (issue 721)
+    assert sheet_editing._at(ref) == (54.61, 49.53, 90.0)
     val = sheet_editing._property(r1, "Value")
     assert sheet_editing._at(val) == (54.61, 52.07, 90.0)
     assert write_layer.serialise(val.find_children("effects")[0], compact=True).count("(justify left bottom)") == 1
     assert {p["number"] for p in result["updated"][0]["pins"]} == {"1", "2"}
-    assert sheet_editing._at(sheet_editing._property(_symbol(sheet, "C1"), "Reference"))[:2] == (101.6, 45.72)  # not selected: untouched
+    assert sheet_editing._at(sheet_editing._property(_symbol(sheet, "C1"), "Reference")) == unselected  # not selected: untouched
 
 
 def test_set_property_positions_absolute_and_clearing_justify(sheet):
