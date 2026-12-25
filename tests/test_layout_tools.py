@@ -133,6 +133,61 @@ CASES = {
 
 
 @pytest.mark.asyncio
+async def test_all_pairs_are_listed_with_hints_and_no_seam_parameter() -> None:
+    async with Client(build_server(), mode="auto") as client:
+        tools = {t.name: t for t in (await client.list_tools()).tools}
+
+    for name in TOOLS:
+        tool = tools[name]
+        props = set(tool.input_schema["properties"])
+        assert not SEAMS & props, name
+        assert not any("kwargs" in p for p in props), name
+        if name.startswith("propose_"):
+            assert tool.annotations.read_only_hint is True, name
+            assert tool.annotations.idempotent_hint is True, name
+        else:
+            assert tool.annotations.destructive_hint is True, name
+            assert tool.annotations.read_only_hint is False, name
+    assert set(tools["confirm_board_rules"].input_schema["properties"]) == {
+        "pcb_path", "revision_token", "parity", "parity_reason",
+    }
+    assert {"allow_loosen", "allow_incoherent", "min_clearance", "netclasses", "output_dir"} <= set(
+        tools["propose_board_rules"].input_schema["properties"]
+    )
+    assert {"allow_overlap", "mounting_holes", "origin", "outline"} <= set(
+        tools["propose_board_outline"].input_schema["properties"]
+    )
+    assert set(tools["propose_keepouts_and_slots"].input_schema["properties"]) == {
+        "pcb_path", "keepouts", "slots", "remove_keepouts", "remove_slots", "output_dir",
+        "edge_margin_mm", "copper_margin_mm",
+    }
+    assert set(tools["confirm_keepouts_and_slots"].input_schema["properties"]) == {"pcb_path", "revision_token"}
+
+
+@pytest.mark.asyncio
+async def test_descriptions_give_order_new_revision_flags_and_the_gate() -> None:
+    async with Client(build_server(), mode="auto") as client:
+        tools = {t.name: t.description for t in (await client.list_tools()).tools}
+
+    order = "import_from_schematic -> board_outline -> board_rules -> input_preparation"
+    for name in TOOLS:
+        text = tools[name]
+        assert order in text, name
+        assert "silkscreen_minimums -> pin_rule_baseline -> pour step -> routing" in text, name
+        assert "NEW" in text, name
+        assert "verify_board" in text, name
+    flag = "set only after a human has read the listed items"
+    for flag_name, tool in (
+        ("allow_loosen", "propose_board_rules"), ("allow_incoherent", "propose_board_rules"),
+        ("allow_overlap", "propose_board_outline"),
+    ):
+        assert flag_name in tools[tool], flag_name
+        assert flag in tools[tool]
+        assert "never set it to get past a refusal on your own" in tools[tool]
+    assert "baseline" in tools["confirm_board_rules"] and "void" in tools["confirm_board_rules"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("case", pick(list(CASES), 1, 2, 4))
 async def test_dry_run_writes_nothing_and_carries_the_gate(case: str, tmp_path: Path) -> None:
     board, propose, args, *_ = CASES[case](tmp_path)

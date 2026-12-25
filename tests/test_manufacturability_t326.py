@@ -21,7 +21,6 @@ from boardproof import write_layer
 from boardproof.manufacturing_profiles import compare_to_profile, read_board_design_rules
 from boardproof.manufacturing_profiles import board_rules as br
 from boardproof.manufacturing_profiles.models import CANONICAL_FROM_FAB_FIELD
-from tests._table import pick
 from tests.test_manufacturability_floor import _pcb_with
 
 
@@ -52,6 +51,12 @@ def _finding(result: dict, rule: str) -> dict:
     return next(f for f in result["findings"] if f["rule"] == rule)
 
 
+def test_annular_width_without_a_condition_applies_to_vias_and_pth_pads(tmp_path: Path) -> None:
+    pcb = _board_files(tmp_path, '(rule "ring" (constraint annular_width (min 0.18mm)))\n')
+    effective = read_board_design_rules(pcb)["effective_rules"]
+    assert effective["annular_ring_mm"]["value_mm"] == effective["via_annular_ring_mm"]["value_mm"] == pytest.approx(0.18)
+
+
 # --- issue 319 ------------------------------------------------------------------------------
 
 # --- issue 326 item 1: a declared zero ------------------------------------------------------
@@ -67,7 +72,7 @@ def test_a_zero_project_rule_says_zero_not_absent() -> None:
     assert result["zero_count"] >= 1
 
 
-@pytest.mark.parametrize("key", pick(sorted(k for k, c in br._PROJECT_RULE_KEYS.items() if c in CANONICAL_FROM_FAB_FIELD), 5))
+@pytest.mark.parametrize("key", sorted(k for k, c in br._PROJECT_RULE_KEYS.items() if c in CANONICAL_FROM_FAB_FIELD))
 def test_every_project_rule_key_treats_zero_alike(key: str) -> None:
     result = compare_to_profile(Path("missing.kicad_pcb"), "jlcpcb", 2, 1.0, board_result=_board({key: 0.0}))
     f = _finding(result, br._PROJECT_RULE_KEYS[key])
@@ -77,7 +82,7 @@ def test_every_project_rule_key_treats_zero_alike(key: str) -> None:
 
 # --- issue 326 item 2: silk to silk is not silk to pad --------------------------------------
 
-@pytest.mark.parametrize("maker", ["eurocircuits"])
+@pytest.mark.parametrize("maker", ["jlcpcb", "eurocircuits"])
 def test_board_setup_silk_clearance_is_never_compared_to_the_fab_silk_to_pad(maker: str) -> None:
     board = {**_board({"min_silk_clearance": 0.5}), "project_rules_raw": {"min_silk_clearance": 0.5}}
     assert "silk_clearance_mm" not in board["effective_rules"]
@@ -89,6 +94,14 @@ def test_board_setup_silk_clearance_is_never_compared_to_the_fab_silk_to_pad(mak
     assert f["verdict"] == "not_compared"
     assert "silk to silk" in f["note"] and "0.5" in f["note"]
     assert result["meets_fab_floor"] is not True
+
+
+def test_a_custom_silk_rule_on_a_user_layer_is_not_compared(tmp_path: Path) -> None:
+    pcb = _board_files(tmp_path, '(rule "silk silk" (layer "Cmts.User") (constraint silk_clearance (min 0.05mm)))\n')
+    f = _finding(_check(pcb), "silk_clearance_mm")
+    assert f["verdict"] == "not_compared"
+    assert f["board_candidates_mm"] == {}  # a layer never paired with silk does not lower the silk-to-pad row
+    assert "silk_clearance_mm" not in read_board_design_rules(pcb)["effective_rules"]
 
 
 def test_silk_rule_keys_are_not_in_the_project_map() -> None:

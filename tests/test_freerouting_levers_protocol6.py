@@ -49,7 +49,14 @@ def test_without_the_levers_the_command_line_has_no_router_option(tmp_path, monk
 
 
 @pytest.mark.parametrize("kwargs", [
-    {"fanout_enabled": True},
+    {"fanout_enabled": True},       # the router's default: not a lever value
+    {"fanout_enabled": "false"},
+    {"fanout_enabled": 0},
+    {"neck_width_um": 0},
+    {"neck_width_um": -5},
+    {"neck_width_um": True},
+    {"neck_width_um": 200.5},
+    {"neck_width_um": "200; rm"},
     {"neck_width_um": 100000},
 ])
 def test_a_value_outside_the_allow_list_is_refused_before_any_process_starts(tmp_path, monkeypatch, kwargs):

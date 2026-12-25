@@ -14,12 +14,111 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import write_layer
 from boardproof.toolsets import library as library_toolset
 
-from tests._table import pick
+from boardproof.sourcing.footprint_gen import generate_footprint
 
 
 def _build_and_get_fns(mcp: MCPServer, module) -> dict:
     module.build(mcp)
     return {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+
+
+def _make_footprint(project_dir: Path, name: str = "0402_1005Metric") -> Path:
+    fp_dir = project_dir / "MyLibs.pretty"
+    fp_dir.mkdir(parents=True, exist_ok=True)
+    fp_path = fp_dir / f"{name}.kicad_mod"
+    result = generate_footprint("chip", fp_path, size="0402")
+    assert result["status"] == "ok", result
+    return fp_dir
+
+
+def test_build_registers_expected_tools():
+    mcp = MCPServer("test")
+    names = library_toolset.build(mcp)
+    assert set(names) == {
+        "derive_symbols", "register_library_asset", "check_project_portability", "validate_klc", "check_footprint_silk", "compare_footprints_to_library", "check_symbol_flag_parity", "list_adopted_courtyard_errors", "list_board_courtyard_errors", "propose_courtyard_rewrite", "confirm_courtyard_rewrite", "propose_silk_trim", "confirm_silk_trim", "propose_library_footprint_update", "confirm_library_footprint_update", "propose_thermal_via_pads", "confirm_thermal_via_pads", "propose_adopt_parts", "confirm_adopt_parts",
+    }
+
+
+def test_register_footprint_lib_writes_relative_kiprjmod_uri(tmp_path):
+    fp_dir = _make_footprint(tmp_path)
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp, library_toolset)
+
+    result = tools["register_library_asset"](str(tmp_path), footprint_lib_path=str(fp_dir))
+    assert result["status"] == "ok"
+    assert result["footprint"]["status"] == "ok"
+    assert result["footprint"]["uri"] == "${KIPRJMOD}/MyLibs.pretty"
+
+    table_text = (tmp_path / "fp-lib-table").read_text()
+    assert "${KIPRJMOD}/MyLibs.pretty" in table_text
+    assert "C:" not in table_text and "/tmp" not in table_text  # never an absolute path
+
+
+def test_register_same_asset_twice_dedupes(tmp_path):
+    fp_dir = _make_footprint(tmp_path)
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp, library_toolset)
+
+    first = tools["register_library_asset"](str(tmp_path), footprint_lib_path=str(fp_dir))
+    assert first["footprint"]["status"] == "ok"
+
+    second = tools["register_library_asset"](str(tmp_path), footprint_lib_path=str(fp_dir))
+    assert second["footprint"]["status"] == "already_present"
+    assert second["footprint"]["nickname"] == first["footprint"]["nickname"]
+
+    table_text = (tmp_path / "fp-lib-table").read_text()
+    assert table_text.count("(lib") == 1  # no duplicate entry
+
+
+def test_register_nickname_collision_with_different_path_gets_suffixed(tmp_path):
+    fp_dir_a = _make_footprint(tmp_path, name="chip_a")
+    (tmp_path / "OtherLibs.pretty").mkdir()
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp, library_toolset)
+
+    r1 = tools["register_library_asset"](str(tmp_path), footprint_lib_path=str(fp_dir_a), nickname="MyLibs")
+    assert r1["footprint"]["nickname"] == "MyLibs"
+
+    r2 = tools["register_library_asset"](
+        str(tmp_path), footprint_lib_path=str(tmp_path / "OtherLibs.pretty"), nickname="MyLibs"
+    )
+    assert r2["footprint"]["status"] == "ok"
+    assert r2["footprint"]["nickname"] != "MyLibs"
+    assert "note" in r2["footprint"]
+
+
+def test_register_asset_outside_project_dir_refuses_absolute_path(tmp_path):
+    outside = tmp_path.parent / f"outside_{tmp_path.name}.pretty"
+    outside.mkdir(exist_ok=True)
+    project_dir = tmp_path / "proj"
+    project_dir.mkdir()
+
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp, library_toolset)
+    result = tools["register_library_asset"](str(project_dir), footprint_lib_path=str(outside))
+    assert result["status"] == "error"
+    assert result["footprint"]["status"] == "error"
+    assert "portable" in result["footprint"]["reason"] or "outside" in result["footprint"]["reason"]
+
+
+def test_register_preserves_other_entries_options_and_descr(tmp_path):
+    # A pre-existing table entry with real options/descr text must survive
+    # a subsequent registration rewriting the file.
+    table_path = tmp_path / "fp-lib-table"
+    table_path.write_text(
+        '(fp_lib_table\n\t(version 7)\n\t(lib (name "Existing") (type "KiCad") '
+        '(uri "${KIPRJMOD}/Existing.pretty") (options "opt1") (descr "hand-written entry"))\n)\n'
+    )
+    fp_dir = _make_footprint(tmp_path)
+
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp, library_toolset)
+    result = tools["register_library_asset"](str(tmp_path), footprint_lib_path=str(fp_dir))
+    assert result["footprint"]["status"] == "ok"
+
+    table_text = table_path.read_text()
+    assert "opt1" in table_text
+    assert "hand-written entry" in table_text
 
 
 # --------------------------------------------------------------------------------------------
@@ -44,6 +143,23 @@ def _register_new_pretty(project: Path) -> dict:
     return tools["register_library_asset"](str(project), footprint_lib_path=str(project / "New.pretty"))
 
 
+@pytest.mark.parametrize(
+    "row_a_tail", [b"(disabled)", b"(hidden)", b"(disabled)(hidden)"], ids=["disabled", "hidden", "both"]
+)
+def test_register_keeps_every_existing_row_byte_for_byte(tmp_path, row_a_tail):
+    # Reproduced on main f7d5b5a: the rewrite dropped (disabled)/(hidden) (KiCad 10.0.7 then
+    # loads a library the user switched off) and re-laid every row with tabs and spaces.
+    table = tmp_path / "fp-lib-table"
+    table.write_bytes(_fp_table(row_a_tail))
+
+    result = _register_new_pretty(tmp_path)
+
+    assert result["footprint"]["status"] == "ok", result
+    assert table.read_bytes() == (
+        b"(fp_lib_table\r\n  (version 7)\r\n" + _ROW_A % row_a_tail + _ROW_B + _NEW_FP_ROW + b")\r\n"
+    )
+
+
 def _with_new_row(before: bytes) -> bytes:
     """``before`` (a CRLF table whose closing ``)`` starts a line) with the New row inserted as its
     last row, on the line before that ``)``."""
@@ -58,6 +174,83 @@ def _b_row(old: bytes, new: bytes) -> bytes:
     assert old in _ROW_B
     return _fp_table().replace(_ROW_B, _ROW_B.replace(old, new, 1), 1)
 
+_KICAD_LOADS = {
+    # KiCad 10.0.7 reads each of these tables without skipping it (kicad-cli sch erc, throwaway
+    # KICAD_CONFIG_HOME, build ticket 76 fix round 1), so the strict check must let it through and
+    # the registration keep it as is.
+    "escaped-backslash": _b_row(b'(descr "kept")', b'(descr "a\\\\b")'),
+    "trailing-escaped-backslash": _b_row(b'(descr "kept")', b'(descr "a\\\\")'),
+    "backslash-letter": _b_row(b'(descr "kept")', b'(descr "C:\\x")'),
+    "escaped-newline": _b_row(b'(descr "kept")', b'(descr "a\\nb")'),
+    "parens-and-comment-marks-in-a-string": _b_row(b'(descr "kept")', b'(descr "a ) ( b #1; c")'),
+    "tab-and-utf8-in-a-string": _b_row(b'(descr "kept")', b'(descr "\xc2\xb5\tM\xc3\xbcller")'),
+    "bare-atoms": _b_row(b'(name "B")(type "KiCad")', b"(name B)(type KiCad)"),
+    "hash-inside-a-bare-atom": _b_row(b'(options "opt")', b"(options a#b;c)"),
+    "fields-reordered-and-spaced": _b_row(
+        b'(name "B")(type "KiCad")(uri "${KIPRJMOD}/B.pretty")',
+        b'(uri "${KIPRJMOD}/B.pretty")  (type "KiCad") (name "B")',
+    ),
+    "no-options-no-descr": _b_row(b'(options "opt")(descr "kept")', b""),
+    "no-version": _fp_table().replace(b"  (version 7)\r\n", b"", 1),
+    "version-8": _fp_table().replace(b"(version 7)", b"(version 8)", 1),
+    "nested-table-row": _b_row(b'(type "KiCad")', b'(type "Table")'),
+    # Loaded table, unusable row: KiCad reports it but does not skip the table.
+    "flag-twice": _b_row(b'(descr "kept")', b'(descr "kept")(disabled)(disabled)'),
+    # Fix round 2, each measured the same way: KiCad 10.0.7 reads a lib table with the grammar of
+    # its library_table_grammar.h (PEGTL), without the escape rule that file has on master. These
+    # tables load; round 1 refused some of them with a false reason.
+    "trailing-single-backslash": _b_row(b'(descr "kept")', b'(descr "a\\")'),
+    "hash-atom": _b_row(b'(descr "kept")', b"(descr #ab)"),
+    "semicolon-atom": _b_row(b'(descr "kept")', b"(descr ;x)"),
+    "quote-inside-an-atom": _b_row(b'(descr "kept")', b'(descr a"b")'),
+    "hash-atom-on-the-next-line": _b_row(b'(descr "kept")', b"(descr\r\n#x)"),
+    "formfeed-and-vtab-between-fields": _b_row(b'(type "KiCad")(uri', b'(type "KiCad")\x0c(uri').replace(
+        b'(options "opt")', b'\x0b(options "opt")', 1
+    ),
+    "formfeed-after-the-table": _fp_table() + b"\x0c",
+    # A vertical tab or form feed is space between tokens, yet part of a bare atom.
+    "vtab-ending-an-atom": _b_row(b'(descr "kept")', b"(descr x\x0b)"),
+    "formfeed-inside-an-atom": _b_row(b'(descr "kept")', b"(descr a\x0cb)"),
+    "space-inside-the-row-parentheses": _b_row(b'(lib (name "B")', b'( lib (name "B")').replace(
+        b'(descr "kept"))', b'(descr "kept") )', 1
+    ),
+    "line-break-between-a-field-and-its-value": _b_row(b'(descr "kept")', b'(descr\r\n  "kept")'),
+    "quoted-version-number": _fp_table().replace(b"(version 7)", b'(version "7")', 1),
+    "no-whitespace-after-the-root-name": _fp_table().replace(b"(fp_lib_table\r\n  (version", b"(fp_lib_table(version", 1),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_KICAD_LOADS))
+def test_register_accepts_a_table_kicad_loads_and_keeps_it_byte_for_byte(tmp_path, case):
+    table = tmp_path / "fp-lib-table"
+    table.write_bytes(_KICAD_LOADS[case])
+
+    result = _register_new_pretty(tmp_path)
+
+    assert result["footprint"]["status"] == "ok", result
+    assert table.read_bytes() == _with_new_row(_KICAD_LOADS[case])
+
+
+@pytest.mark.parametrize("nickname", ['a"b', "a\\b"], ids=["quote", "backslash"])
+def test_register_refuses_a_nickname_kicad_cannot_read_and_writes_nothing(tmp_path, nickname):
+    # Reproduced on 501bc9b: nickname 'a"b' was written as (name "a\"b"), and KiCad 10.0.7 then
+    # skips the whole table, so none of its libraries load.
+    table = tmp_path / "fp-lib-table"
+    table.write_bytes(_fp_table())
+    (tmp_path / "New.pretty").mkdir()
+    tools = _build_and_get_fns(MCPServer("test"), library_toolset)
+
+    result = tools["register_library_asset"](str(tmp_path), footprint_lib_path=str(tmp_path / "New.pretty"), nickname=nickname)
+
+    assert result["status"] == "error"
+    assert repr(nickname) in result["footprint"]["reason"]
+    assert "nothing was written" in result["footprint"]["reason"]
+    # Delta review 1, low a: the reason names what is true of each character (measured for
+    # 10.0.7; the escape rule is in library_table_grammar.h on KiCad's development branch).
+    assert "KiCad 10.0.7 cannot read a '\"' in a lib table string" in result["footprint"]["reason"]
+    assert "KiCad's development branch reads '\\' as the start of an escape" in result["footprint"]["reason"]
+    assert table.read_bytes() == _fp_table()
+
 
 def test_register_refuses_a_library_path_with_a_quote_and_creates_no_table(tmp_path):
     tools = _build_and_get_fns(MCPServer("test"), library_toolset)
@@ -68,6 +261,33 @@ def test_register_refuses_a_library_path_with_a_quote_and_creates_no_table(tmp_p
     assert result["status"] == "error"
     assert "library path" in result["footprint"]["reason"]
     assert not (tmp_path / "fp-lib-table").exists()
+
+
+def test_register_into_an_lf_tab_table_matches_its_line_ending_and_indent(tmp_path):
+    table = tmp_path / "sym-lib-table"
+    before = b'(sym_lib_table\n\t(version 7)\n\t(lib (name "S")(type "KiCad")(uri "${KIPRJMOD}/S.kicad_sym")(options "")(descr "")(disabled))\n)\n'
+    table.write_bytes(before)
+    (tmp_path / "New.kicad_sym").write_bytes(b"")  # only the path is registered, never read
+
+    tools = _build_and_get_fns(MCPServer("test"), library_toolset)
+    result = tools["register_library_asset"](str(tmp_path), symbol_lib_path=str(tmp_path / "New.kicad_sym"))
+
+    assert result["symbol"]["status"] == "ok", result
+    assert table.read_bytes() == before[: -len(b")\n")] + (
+        b'\t(lib (name "New") (type "KiCad") (uri "${KIPRJMOD}/New.kicad_sym") (options "") (descr ""))\n)\n'
+    )
+
+
+def test_register_into_a_cr_only_table_keeps_its_line_ending(tmp_path):
+    # Review round 1, item 7: on 501bc9b a CR-only table (KiCad 10.0.7 loads it) got "\r\r\n".
+    table = tmp_path / "fp-lib-table"
+    before = _fp_table().replace(b"\r\n", b"\r")
+    table.write_bytes(before)
+
+    result = _register_new_pretty(tmp_path)
+
+    assert result["footprint"]["status"] == "ok", result
+    assert table.read_bytes() == before[: -len(b")\r")] + _NEW_FP_ROW.replace(b"\r\n", b"\r") + b")\r"
 
 
 def _link_to_shared_table(tmp_path: Path, monkeypatch, kind: str) -> tuple[Path, Path]:
@@ -92,7 +312,7 @@ def _link_to_shared_table(tmp_path: Path, monkeypatch, kind: str) -> tuple[Path,
     return project, shared
 
 
-@pytest.mark.parametrize("kind", ["symbolic"])
+@pytest.mark.parametrize("kind", ["symbolic", "hard"])
 def test_register_refuses_a_table_that_is_a_link_and_keeps_the_link(tmp_path, monkeypatch, kind):
     # Review round 1, item 7: os.replace would put a plain file where the link was, cutting the
     # project off from the shared table without a word.
@@ -112,6 +332,18 @@ def test_register_refuses_a_table_that_is_a_link_and_keeps_the_link(tmp_path, mo
     assert link.read_bytes() == _fp_table()
     assert shared.read_bytes() == _fp_table()
     assert sorted(p.name for p in project.iterdir()) == ["New.pretty", "fp-lib-table"]
+
+
+def test_register_creates_a_missing_table_with_the_new_row_only(tmp_path):
+    result = _register_new_pretty(tmp_path)
+
+    assert result["footprint"]["status"] == "ok", result
+    eol = os.linesep.encode()
+    assert (tmp_path / "fp-lib-table").read_bytes() == (
+        b"(fp_lib_table" + eol + b"\t(version 7)" + eol
+        + b'\t(lib (name "New") (type "KiCad") (uri "${KIPRJMOD}/New.pretty") (options "") (descr ""))' + eol
+        + b")" + eol
+    )
 
 
 _UNPARSEABLE = {
@@ -255,7 +487,7 @@ _UNPARSEABLE = {
 }
 
 
-@pytest.mark.parametrize("case", pick(sorted(_UNPARSEABLE), 14, 29, 36, 43, 50))
+@pytest.mark.parametrize("case", sorted(_UNPARSEABLE))
 def test_register_refuses_an_unparseable_table_and_leaves_it_byte_identical(tmp_path, case):
     before, problem, fix = _UNPARSEABLE[case]
     table = tmp_path / "fp-lib-table"
@@ -297,13 +529,21 @@ def test_register_does_not_reuse_the_nickname_of_a_row_without_a_uri(tmp_path):
 @pytest.mark.parametrize(
     "corrupt, mismatch",
     [
+        (lambda data: data.replace(b"(disabled)", b"", 1), "the bytes before the new row differ"),
         (lambda data: data.replace(b'(descr ""))\r\n)', b'(descr "")\r\n)', 1), "does not parse"),
         (lambda data: data.replace(b'"New"', b'"Nwe"', 1), "not written as built"),
+        # Review round 1, item 4: each of these trips one part of the check alone (the same length
+        # and the same parse, or the same bytes around the row), so each part is pinned on its own.
+        (lambda data: data.replace(b"  (version 7)", b" \t(version 7)", 1), "the bytes before the new row differ"),
+        (lambda data: data[: -len(b")\r\n")] + b")\n\n", "the bytes after the new row differ"),
         (lambda data: data.replace(b"(fp_lib_table\r\n ", b"(sym_lib_table\r\n", 1), "root is (sym_lib_table ...)"),
     ],
     ids=[
+        "existing-row-loses-its-flag",
         "new-row-unparseable",
         "new-row-altered",
+        "prefix-whitespace-same-length",
+        "suffix-line-ending-same-length",
         "root-renamed",
     ],
 )
@@ -328,7 +568,48 @@ def test_register_library_asset_self_check_fires_on_a_corrupted_write(tmp_path, 
     assert sorted(p.name for p in tmp_path.iterdir()) == ["New.pretty", "fp-lib-table"]  # temporary removed
 
 
-@pytest.mark.parametrize("existed", [True], ids=["changed"])
+def _inside_the_last_row(raw: bytes) -> int:
+    return raw.rfind(b")", 0, raw.rstrip().rfind(b")"))
+
+
+def _before_the_last_row(raw: bytes) -> int:
+    return raw.rfind(b"\n", 0, raw.rfind(b"(lib")) + 1
+
+
+@pytest.mark.parametrize(
+    "where, mismatch",
+    [
+        (_inside_the_last_row, "does not parse"),
+        (_before_the_last_row, "not the source plus the new row"),
+    ],
+    ids=["inside-the-last-row", "before-the-last-row"],
+)
+def test_register_library_asset_self_check_fires_on_a_row_inserted_in_the_wrong_place(
+    tmp_path, monkeypatch, where, mismatch
+):
+    # Review round 1, item 4: a wrong insertion point writes exactly the bytes the byte checks
+    # expect, so only the reparse (fix round 2: KiCad's grammar) and its comparison can catch it.
+    table = tmp_path / "fp-lib-table"
+    before = _fp_table(b"(disabled)")
+    table.write_bytes(before)
+    real_insert = library_toolset._insert_row
+
+    def wrong_place(source, row):
+        _, segment = real_insert(source, row)
+        return where(source.raw), segment
+
+    monkeypatch.setattr(library_toolset, "_insert_row", wrong_place)
+
+    result = _register_new_pretty(tmp_path)
+
+    entry = result["footprint"]
+    assert entry["code"] == "write_not_verified"
+    assert len(entry["mismatches"]) == 1, entry["mismatches"]
+    assert mismatch in entry["mismatches"][0]
+    assert table.read_bytes() == before
+
+
+@pytest.mark.parametrize("existed", [True, False], ids=["changed", "created"])
 def test_register_refuses_when_the_table_changed_on_disk_after_it_was_read(tmp_path, monkeypatch, existed):
     # Review round 1, item 6: KiCad (or the user) saving the table between the read and the
     # replace must not be overwritten; build ticket 78's retry widens that window by up to 3 s.
@@ -352,6 +633,27 @@ def test_register_refuses_when_the_table_changed_on_disk_after_it_was_read(tmp_p
     assert "Call register_library_asset again" in entry["reason"]
     assert table.read_bytes() == saved_meanwhile
     assert sorted(p.name for p in tmp_path.iterdir()) == ["New.pretty", "fp-lib-table"]
+
+
+def test_register_writes_the_readable_table_and_refuses_only_the_unparseable_one(tmp_path):
+    sym_table = tmp_path / "sym-lib-table"
+    sym_before = b"\xef\xbb\xbf(sym_lib_table\r\n  (version 7)\r\n)\r\n"
+    sym_table.write_bytes(sym_before)
+    fp_table = tmp_path / "fp-lib-table"
+    fp_table.write_bytes(_fp_table())
+    (tmp_path / "New.kicad_sym").write_bytes(b"")
+    (tmp_path / "New.pretty").mkdir()
+
+    tools = _build_and_get_fns(MCPServer("test"), library_toolset)
+    result = tools["register_library_asset"](
+        str(tmp_path), symbol_lib_path=str(tmp_path / "New.kicad_sym"), footprint_lib_path=str(tmp_path / "New.pretty")
+    )
+
+    assert result["status"] == "error"
+    assert result["symbol"]["code"] == "lib_table_unparseable"
+    assert sym_table.read_bytes() == sym_before
+    assert result["footprint"]["status"] == "ok"
+    assert fp_table.read_bytes() == b"(fp_lib_table\r\n  (version 7)\r\n" + _ROW_A % b"" + _ROW_B + _NEW_FP_ROW + b")\r\n"
 
 
 def test_register_reports_an_already_present_row_that_is_disabled_and_keeps_it(tmp_path):
@@ -463,6 +765,17 @@ def test_check_project_portability_reports_an_unparseable_table_as_incomplete(tm
     assert table.read_bytes() == before
 
 
+def test_check_project_portability_clean_project(tmp_path):
+    fp_dir = _make_footprint(tmp_path)
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp, library_toolset)
+    tools["register_library_asset"](str(tmp_path), footprint_lib_path=str(fp_dir))
+
+    result = tools["check_project_portability"](str(tmp_path))
+    assert result["status"] == "ok"
+    assert result["violation_count"] == 0
+
+
 def test_check_project_portability_catches_absolute_path(tmp_path):
     absolute_lib = (tmp_path / "somewhere_else").resolve()
     table_path = tmp_path / "fp-lib-table"
@@ -484,6 +797,36 @@ def test_check_project_portability_missing_directory():
     tools = _build_and_get_fns(mcp, library_toolset)
     result = tools["check_project_portability"]("Z:/definitely/does/not/exist")
     assert result["status"] == "incomplete"
+
+
+def test_validate_klc_real_generated_footprint_passes(tmp_path):
+    fp_dir = _make_footprint(tmp_path)
+    fp_path = next(fp_dir.glob("*.kicad_mod"))
+
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp, library_toolset)
+    result = tools["validate_klc"](str(fp_path))
+    assert result["status"] == "ok", result
+    assert result["checks"]["reference_is_REF_placeholder"] is True
+    assert result["checks"]["has_courtyard_outline"] is True
+    assert result["checks"]["has_fab_layer_outline"] is True
+
+
+def test_validate_klc_flags_a_real_violation(tmp_path):
+    # Take a real, otherwise-valid footprint and corrupt its reference
+    # designator -- confirms the checker actually inspects content rather
+    # than always returning a pass.
+    fp_dir = _make_footprint(tmp_path)
+    fp_path = next(fp_dir.glob("*.kicad_mod"))
+    text = fp_path.read_text()
+    assert '"REF**"' in text
+    fp_path.write_text(text.replace('"REF**"', '"U1"'))
+
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp, library_toolset)
+    result = tools["validate_klc"](str(fp_path))
+    assert result["status"] == "violations_found"
+    assert "reference_is_REF_placeholder" in result["failed_checks"]
 
 
 def test_validate_klc_missing_file_is_incomplete_not_an_exception():

@@ -45,6 +45,14 @@ def _cutouts(pcb: Path):
     return placement_anchor.cutout_boxes(write_layer.load(pcb))
 
 
+def test_each_open_chain_reports_the_nearest_of_its_own_free_ends(tmp_path):
+    nodes = _rect(5e-4) + [_line((130, 90), (140, 100))]  # a gap of 5e-4 mm at a corner, and a stray line of length 14.14 mm
+    problems = edge_loops.classify(write_layer.load(_board(tmp_path, "two", nodes))).problems
+    assert sum("is 0.0005 mm from another free end" in p for p in problems) >= 1, problems
+    assert sum("is 14.1 mm from another free end" in p for p in problems) == 1, problems
+    assert not any("is 40 mm" in p or "is 50 mm" in p for p in problems), problems
+
+
 # ---- 1. the chaining gap -------------------------------------------------------------------------------
 
 
@@ -86,6 +94,15 @@ def test_a_closed_outline_never_computes_the_free_ends(tmp_path, monkeypatch):
     assert calls, "an open chain asks for the free ends"
 
 
+def test_the_free_ends_are_computed_once_however_many_chains_are_open(tmp_path, monkeypatch):
+    calls = []
+    real = edge_loops._free_ends
+    monkeypatch.setattr(edge_loops, "_free_ends", lambda pieces: calls.append(1) or real(pieces))
+    strays = [_line((130 + i, 90), (130 + i, 91)) for i in range(5)]
+    problems = _open_chain_problems(tmp_path, "many", _rect() + strays)
+    assert len(problems) == 5 and len(calls) == 1
+
+
 # ---- 2. the guards of cutout_boxes, called directly ----------------------------------------------------
 
 
@@ -110,6 +127,18 @@ def test_cutout_boxes_guard_on_a_footprint_carrying_edge_cuts(tmp_path):
     write_layer.save(root, pcb)
     with pytest.raises(placement_anchor.EdgeCutsUnreadable, match="a footprint carries Edge.Cuts items"):
         _cutouts(pcb)
+
+
+def test_cutout_boxes_guard_on_an_open_outline_with_no_outer_loop(tmp_path):
+    pcb = _board(tmp_path, "open", _rect()[:3])
+    with pytest.raises(placement_anchor.EdgeCutsUnreadable, match="no outer loop that can be read: an open chain"):
+        _cutouts(pcb)
+
+
+def test_cutout_boxes_still_returns_the_slot_of_a_well_formed_board(tmp_path):
+    pcb = _board(tmp_path, "slot", _rect() + [_line((130, 90), (140, 90)), _line((140, 90), (140, 100)),
+                                              _line((140, 100), (130, 100)), _line((130, 100), (130, 90))])
+    assert _cutouts(pcb) == ((130.0, 90.0, 140.0, 100.0),)
 
 
 # ---- 3. the ARCHITECTURE sentences on well-formed slots ------------------------------------------------

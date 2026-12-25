@@ -17,6 +17,9 @@ from boardproof import input_prep, verify_board
 from boardproof import write_layer
 from boardproof.kicad_cli import run_drc
 from tests._fixture_copy import copy_fixture
+from boardproof import checkpoint
+from tests import _kicad_faults as faults
+from boardproof import verify_board as gate
 
 FIXTURES = Path(__file__).parent / "fixtures"
 GOLDEN_DIR = FIXTURES / "golden_attiny1616_board"
@@ -119,6 +122,52 @@ def _stray(tmp_path: Path) -> list[str]:
     return sorted(p.name for p in tmp_path.iterdir() if p.name != "proj")
 
 
+def test_dry_run_writes_nothing(board: Path, tmp_path: Path) -> None:
+    out = tmp_path / "prepared"
+    proposal = input_prep.propose_input_preparation(board, out)
+    assert proposal["status"] == "proposed"
+    assert len(proposal["moves"]) == 2
+    assert not out.exists()
+
+
+def test_source_drift_after_proposal_is_rejected(board: Path, tmp_path: Path) -> None:
+    drifted = input_prep.propose_input_preparation(board, tmp_path / "p2")
+    faults.drift(board)
+    result = input_prep.confirm_input_preparation(
+        board, drifted["revision_token"], parity="required", drc=_fake_drc()
+    )
+    assert result["status"] == "error"
+    assert not (tmp_path / "p2").exists()
+
+
+def test_token_expires_by_injected_clock(board: Path, tmp_path: Path, monkeypatch) -> None:
+    now = [1_000_000.0]
+    monkeypatch.setattr(input_prep, "_clock", lambda: now[0])
+    proposal = input_prep.propose_input_preparation(board, tmp_path / "p")
+    now[0] += checkpoint.TTL_SECONDS + 1
+    result = input_prep.confirm_input_preparation(
+        board, proposal["revision_token"], parity="required", drc=_fake_drc()
+    )
+    assert result["status"] == "error"
+    assert not (tmp_path / "p").exists()
+
+
+def test_output_dir_inside_source_tree_is_refused(board: Path) -> None:
+    proposal = input_prep.propose_input_preparation(board, board.parent / "sub" / "prepared")
+    assert proposal["status"] == "error"
+    assert "inside" in proposal["reason"]
+    assert not (board.parent / "sub").exists()
+
+
+def test_non_empty_output_dir_is_refused_at_propose(board: Path, tmp_path: Path) -> None:
+    out = tmp_path / "taken"
+    out.mkdir()
+    (out / "something.txt").write_text("x")
+    proposal = input_prep.propose_input_preparation(board, out)
+    assert proposal["status"] == "error"
+    assert "not empty" in proposal["reason"]
+
+
 # --- failure cleanup (M1) --------------------------------------------------------
 
 
@@ -174,6 +223,17 @@ def test_only_unhandled_items_is_nothing_to_do_but_not_clean(tmp_path: Path) -> 
     assert [u["text"] for u in again["unhandled"]] == ["INNER"]
 
 
+def test_oversized_project_is_refused_without_leftovers(board: Path, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(gate, "_MAX_COPY_BYTES", 1)
+    proposal = input_prep.propose_input_preparation(board, tmp_path / "prepared")
+    result = input_prep.confirm_input_preparation(
+        board, proposal["revision_token"], parity="required", drc=_fake_drc()
+    )
+    assert result["status"] in ("error", "incomplete")
+    assert "too large" in result["reason"]
+    assert _stray(tmp_path) == []
+
+
 # --- real kicad-cli ---------------------------------------------------------------
 
 
@@ -221,3 +281,18 @@ def test_unhandled_drift_during_preparation_is_caught(tmp_path: Path, monkeypatc
     assert result["status"] == "error"
     assert "unhandled" in result["reason"]
     assert _stray(tmp_path) == []
+
+
+def test_created_parent_directories_are_removed_on_failure(board: Path, tmp_path: Path, monkeypatch) -> None:
+    out = tmp_path / "deep" / "er" / "prepared"
+    proposal = input_prep.propose_input_preparation(board, out)
+
+    def boom(pcb, path=None):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(write_layer, "save_pcb", boom)
+    result = input_prep.confirm_input_preparation(
+        board, proposal["revision_token"], parity="required", drc=_fake_drc()
+    )
+    assert result["status"] == "incomplete"
+    assert not (tmp_path / "deep").exists()

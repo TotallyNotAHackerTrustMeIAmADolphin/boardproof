@@ -3,6 +3,8 @@ case is kicad-cli's DRC on the same board (the reported round test point: the ca
 
 from __future__ import annotations
 
+import math
+import itertools
 import re
 from pathlib import Path
 
@@ -142,7 +144,16 @@ def test_a_refusal_names_the_rules_that_cannot_be_read_and_a_missing_board_gives
     assert "custom rules" in placement_anchor.pair_text(pair), pair
 
 
-@pytest.mark.parametrize("radius", ["0.000000000000001"])
+@pytest.mark.parametrize("sag", [None, 5e-4])
+def test_a_fully_rounded_rectangle_has_its_area_at_every_quarter_turn(sag):
+    for radius, angle in itertools.product((2, 3), (0, 90, 180, 270)):
+        node = write_layer.parse_string(part("A", 30, 30, f'(fp_rect (start -3 -2) (end 3 2) (radius {radius}) {_STROKE} '
+                                             '(fill no) (layer "F.CrtYd"))'))
+        area, broken, _rings = courtyard_area.side_area(node, (30, 30), angle, "F.CrtYd", sag)
+        assert not broken and area.area == pytest.approx(24 - (4 - math.pi) * 4, abs=0.01), (radius, angle)
+
+
+@pytest.mark.parametrize("radius", ["0", "0.000000000000001", "0.00000000000001"])
 def test_a_corner_radius_below_kicads_unit_is_no_rounding(radius):
     node = write_layer.parse_string(part("A", 30, 30, f'(fp_rect (start -3 -2) (end 3 2) (radius {radius}) {_STROKE} '
                                          '(fill no) (layer "F.CrtYd"))'))

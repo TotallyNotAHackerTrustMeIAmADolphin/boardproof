@@ -3,6 +3,8 @@ refusal counting, crashed-batch labelling and the repository-root dirty check.""
 
 from __future__ import annotations
 
+from pathlib import Path
+import shutil
 import json
 from datetime import UTC, datetime, timedelta
 
@@ -12,6 +14,14 @@ from boardproof import rung_runner
 
 from test_rung_runner import make_run, project  # noqa: F401
 from test_rung_runner_review import _CLEAN, _DIRTY, repo  # noqa: F401
+from test_rung_runner import BOARD_SHA
+from test_rung_runner_review import _git
+from boardproof import rung_backends
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+PASS_GATE = {"verdict": "PASS", "unconnected": [], "violations": [], "warnings": [],
+             "unstable": False, "incomplete_reasons": []}
 
 
 def _index(tmp_path, runs="runs"):
@@ -41,6 +51,32 @@ def test_a_missing_preflight_and_a_foreign_preflight_are_unofficial(project, tmp
     assert any("seam: preflight" in r for r in none_report["unofficial_reasons"])
     custom, _ = make_run(project, tmp_path, preflight=lambda board: None)
     assert any("seam injected: preflight" in r for r in custom["unofficial_reasons"])
+
+
+def test_a_run_with_no_injected_seam_is_official(tmp_path, enforce_seams):
+    root = tmp_path / "repo"
+    root.mkdir()
+    _git(root, "init", "-q")
+    _git(root, "config", "user.email", "t@example.invalid")
+    _git(root, "config", "user.name", "t")
+    (root / "a.txt").write_text("x\n")
+    _git(root, "add", ".")
+    _git(root, "commit", "-q", "-m", "i")
+    src = tmp_path / "src"
+    src.mkdir()
+    for suffix in (".kicad_pcb", ".kicad_pro", ".kicad_prl"):
+        shutil.copy(FIXTURES / f"krt_stress_congestion{suffix}", src)
+    report = rung_runner.run_rung(
+        rung=2, backend_name="krt", board=src / "krt_stress_congestion.kicad_pcb",
+        rule_files=[src / "krt_stress_congestion.kicad_pro"],
+        plan=rung_runner.load_protocol()["backends"]["krt"]["plan"],
+        backend=lambda b, p, t, log: {"status": "ok"}, gate=lambda b: dict(PASS_GATE),
+        baseline={"r": 1}, tool_versions={}, runs_root=root / "runs",
+        protocol=rung_runner.load_protocol(), invariants=rung_backends.board_invariants,
+        preflight=rung_backends.input_refusal, repo_dir=root,
+    )
+    assert report["unofficial_reasons"] == []
+    assert report["autonomous_pass"] is True
 
 
 # --- (3) policy: delivered below the requested size never counts ------------------------------------
@@ -131,6 +167,18 @@ def _refused_twice_scored_refused_once(project, tmp_path, now=None):  # noqa: F8
     return rung_runner.rung_result(runs, 2, "krt")
 
 
+def test_refused_lines_carry_the_board_hash_and_are_counted_before_the_first_scored_batch(
+        project, tmp_path):  # noqa: F811
+    # The real wall clock: four runs often share one tick (Python 3.12 on Windows). Ordering
+    # is by index position, so that no longer matters (build ticket 56; ticket 33 had
+    # injected a ticking clock here to work around the date comparison).
+    result = _refused_twice_scored_refused_once(project, tmp_path)
+    assert [line["board_sha256"] for line in _index(tmp_path) if line["kind"] == "refused"] == [BOARD_SHA] * 3
+    assert result["refusals_before_first_scored_batch"] == 2
+    assert result["refusals_ordered_by"] == "index_position"
+    assert "2 refusal(s) before the first scored batch" in result["summary"]
+
+
 def test_a_refusal_in_the_same_clock_tick_as_the_batch_start_is_counted_by_its_index_position(
         project, tmp_path):  # noqa: F811
     # Reproduction of build ticket 56: every line carries the identical stamp. A strict `<`
@@ -139,6 +187,38 @@ def test_a_refusal_in_the_same_clock_tick_as_the_batch_start_is_counted_by_its_i
     assert {line["date"] for line in _index(tmp_path)} == {_START.isoformat()}
     assert result["refusals_before_first_scored_batch"] == 2
     assert "2 refusal(s) before the first scored batch" in result["summary"]
+
+
+def test_refusal_order_ignores_a_clock_that_runs_backwards(project, tmp_path):  # noqa: F811
+    # Each reading is one minute earlier than the last (a clock step back): the refusals
+    # before the batch carry LATER stamps than its start, the one after it an EARLIER stamp.
+    # Dates would count only the wrong refusal; positions count the two that came first.
+    ticks = iter(range(10_000))
+    result = _refused_twice_scored_refused_once(
+        project, tmp_path, now=lambda: _START - timedelta(minutes=next(ticks)))
+    lines = _index(tmp_path)
+    started = next(line for line in lines if line["kind"] == "started")
+    refused = [line for line in lines if line["kind"] == "refused"]
+    assert [r["date"] > started["date"] for r in refused] == [True, True, False]
+    assert result["refusals_before_first_scored_batch"] == 2
+    assert result["refused_batches"] == refused  # the stamps are still reported, unchanged
+
+
+def test_a_refusal_between_a_batch_start_and_its_end_is_not_before_it(project, tmp_path):  # noqa: F811
+    # A refusal from a concurrent process lands between the batch's started and batch lines:
+    # the batch was already under way, so the refusal is not "before" it.
+    runs = tmp_path / "runs"
+
+    def backend(board, params, timeout_s, log):
+        if not any(line["kind"] == "refused" for line in _index(tmp_path)):
+            make_run(project, tmp_path, runs_root=runs, preflight=lambda b: "filled pour")
+        return {"status": "ok"}
+
+    make_run(project, tmp_path, runs_root=runs, backend=backend)
+    assert [line["kind"] for line in _index(tmp_path)] == ["started", "refused", "batch"]
+    result = rung_runner.rung_result(runs, 2, "krt")
+    assert result["refusals_before_first_scored_batch"] == 0
+    assert "refusal(s) before" not in result["summary"]
 
 
 def test_with_no_scored_batch_every_refusal_is_before_it(project, tmp_path):  # noqa: F811
@@ -211,6 +291,24 @@ def test_a_failed_router_text_check_alone_labels_the_floor(project, tmp_path):  
     report, _ = make_run(project, tmp_path, setup={"input_floor": floor})
     assert report["input_fail_floor"] is True
     assert "router text check is not ok" in report["input_floor_reasons"]
+
+
+def test_the_dirty_check_covers_the_repository_root_not_just_the_package_dir(repo, tmp_path, project):  # noqa: F811
+    pkg = repo / "src" / "pkg"
+    pkg.mkdir(parents=True)
+    (pkg / "m.py").write_text("x\n")
+    (repo / "pyproject.toml").write_text("[project]\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "more")
+    runs = repo / ".scratch" / "runs"
+    runs.mkdir(parents=True)
+
+    clean, _ = make_run(project, tmp_path, runs_root=runs, repo_state=None, repo_dir=pkg)
+    assert not any("dirty" in r for r in clean["unofficial_reasons"])
+
+    (repo / "pyproject.toml").write_text("[project]\nname = 'changed'\n")  # outside the package dir
+    dirty, _ = make_run(project, tmp_path, runs_root=runs, repo_state=None, repo_dir=pkg)
+    assert any("dirty" in r for r in dirty["unofficial_reasons"])
 
 
 def test_untracked_files_under_the_runs_root_are_ignored(repo, tmp_path, project):  # noqa: F811

@@ -98,9 +98,49 @@ def by_net(out: dict) -> dict[str, dict]:
     return {f["net"]: f for f in out["findings"]}
 
 
+def test_a_net_in_a_class_is_counted_and_not_listed(tmp_path: Path) -> None:
+    pcb = board(tmp_path, passive("R1", "+24V", "/LED_A"), seg("+24V", 1.0),
+                classes=[{"name": "Power", "track_width": 1.0}], patterns=[("+24V", "Power")])
+    out = find(pcb)
+    assert out["status"] == "none_found", out
+    assert out["summary"]["power_like_nets"] == 1 and out["summary"]["power_like_nets_in_a_class"] == 1
+
+
 def test_a_pattern_naming_an_undefined_class_leaves_the_net_in_default(tmp_path: Path) -> None:
     out = find(board(tmp_path, passive("R1", "+24V", "/LED_A"), patterns=[("+24V", "Missing")]))
     assert by_net(out)["+24V"]["assigned_undefined_classes"] == ["Missing"]
+
+
+def test_a_legacy_assignment_counts_as_classed(tmp_path: Path) -> None:
+    pcb = board(tmp_path, passive("R1", "+24V", "/LED_A"), classes=[{"name": "Power", "track_width": 1.0}])
+    project = pcb.with_suffix(".kicad_pro")
+    data = board_rules._read_project(project)
+    data["net_settings"]["netclass_assignments"] = {"+24V": "Power"}
+    board_rules._write_project(project, data)
+    assert find(pcb)["status"] == "none_found"
+
+
+def test_a_power_pin_makes_an_unnamed_net_power_like(tmp_path: Path) -> None:
+    pcb = board(tmp_path, fp("U1", [("1", "/RAIL", "power_out"), ("2", "/LED_A", "output")]),
+                passive("R1", "/RAIL", "/LED_A"))
+    found = by_net(find(pcb))
+    assert list(found) == ["/RAIL"] and found["/RAIL"]["kind"] == "power_pin"
+    assert "U1.1 power_out" in " ".join(found["/RAIL"]["basis"])
+
+
+def test_every_pad_of_a_driver_or_regulator_part_counts_and_the_part_is_named(tmp_path: Path) -> None:
+    pcb = board(
+        tmp_path,
+        fp("U1", [("1", "/A", "output"), ("2", "/B", "passive")], desc="Half-bridge gate driver"),
+        fp("U2", [("1", "/C", "passive")], value="LM317 voltage regulator"),
+        fp("J1", [("1", "/D", "passive")], desc="to the gate driver"),
+        fp("U3", [("1", "/E", "passive")], desc="RS485 line driver"),
+        fp("U4", [("1", "/F", "passive")]),
+    )
+    out = find(pcb, driver_refs=["U4"])
+    assert sorted(by_net(out)) == ["/A", "/B", "/C", "/F"], out
+    assert {f["kind"] for f in out["findings"]} == {"driver_part"}
+    assert [p["ref"] for p in out["driver_parts"]] == ["U1", "U2", "U4"]
 
 
 def test_a_thin_net_with_a_wider_power_like_sibling_is_found_and_told_the_siblings_class(tmp_path: Path) -> None:
@@ -113,6 +153,12 @@ def test_a_thin_net_with_a_wider_power_like_sibling_is_found_and_told_the_siblin
     assert found["/OUT2"]["wider_sibling"] == {"net": "/OUT1", "width_mm": 1.0, "class": "HiCur"}
 
 
+def test_a_classed_wider_sibling_that_is_not_power_like_marks_nothing(tmp_path: Path) -> None:
+    pcb = board(tmp_path, passive("R1", "/USB_D1", "/USB_D2"), seg("/USB_D1", 1.0), seg("/USB_D2"),
+                classes=[{"name": "USB", "track_width": 1.0}], patterns=[("/USB_D1", "USB")])
+    assert find(pcb)["status"] == "none_found"
+
+
 @pytest.mark.parametrize("thin,wide", [("Net-(Q1-G)", "Net-(Q2-G)")])
 def test_a_wider_net_of_the_same_kind_but_another_name_is_no_sibling(tmp_path: Path, thin: str, wide: str) -> None:
     pcb = board(tmp_path, passive("R1", thin, wide), seg(thin), seg(wide, 1.0),
@@ -121,11 +167,44 @@ def test_a_wider_net_of_the_same_kind_but_another_name_is_no_sibling(tmp_path: P
     assert found["wider_sibling"] is None and found["suggested_class"] != "HV48", found
 
 
+def test_nets_on_different_sheets_are_siblings_only_when_the_whole_name_differs_in_digits(tmp_path: Path) -> None:
+    pcb = board(tmp_path, passive("R1", "/CH1/HO", "/CH2/HO"), passive("R2", "/a/LO", "/b/LO"),
+                seg("/CH1/HO", 1.0), seg("/CH2/HO"), seg("/a/LO", 1.0), seg("/b/LO"))
+    found = by_net(find(pcb))
+    assert found["/CH2/HO"]["wider_sibling"]["net"] == "/CH1/HO" and found["/b/LO"]["wider_sibling"] is None
+
+
+def test_an_ignored_sibling_marks_nothing(tmp_path: Path) -> None:
+    pcb = board(tmp_path, fp("U1", [("1", "/OUT1", "power_out")]), passive("R1", "/OUT1", "/OUT2"), seg("/OUT1", 1.0),
+                seg("/OUT2"), classes=[{"name": "HiCur", "track_width": 1.0}], patterns=[("/OUT1", "HiCur")])
+    assert find(pcb, ignore_nets=["/OUT1"])["status"] == "none_found"
+
+
+def test_one_wide_track_means_the_net_is_not_all_at_the_default_width(tmp_path: Path) -> None:
+    pcb = board(tmp_path, fp("U1", [("1", "/OUT1", "power_out")]), passive("R1", "/OUT1", "/OUT2"),
+                seg("/OUT1", 1.0), seg("/OUT2"), seg("/OUT2", 0.8))
+    assert "/OUT2" not in by_net(find(pcb))
+
+
+def test_a_sibling_that_is_not_power_like_does_not_count(tmp_path: Path) -> None:
+    pcb = board(tmp_path, passive("R1", "/D0", "/D1"), seg("/D0", 0.5), seg("/D1"))
+    assert find(pcb)["status"] == "none_found"
+
+
 def test_a_wider_sibling_and_the_widths_are_reported_for_a_named_net(tmp_path: Path) -> None:
     pcb = board(tmp_path, passive("R1", "/HO1", "/HO2"), seg("/HO1", 0.8), seg("/HO2", 0.2), seg("/HO2", 0.25, "arc"))
     found = by_net(find(pcb))
     assert found["/HO2"]["wider_sibling"]["net"] == "/HO1" and found["/HO2"]["track_widths_mm"] == [0.2, 0.25]
     assert found["/HO2"]["tracks"] == 2 and found["/HO1"]["track_widths_mm"] == [0.8]
+
+
+def test_the_suggested_class_is_an_existing_one_that_fits_the_kind_or_none(tmp_path: Path) -> None:
+    pcb = board(tmp_path, passive("R1", "/HO", "+5V"), passive("R2", "/ISENSE", "/LED_A"),
+                classes=[{"name": "GateDrive", "track_width": 0.5}, {"name": "Power", "track_width": 1.0}])
+    found = by_net(find(pcb))
+    assert found["/HO"]["suggested_class"] == "GateDrive" and found["+5V"]["suggested_class"] == "Power"
+    assert found["/ISENSE"]["suggested_class"] is None and "define" in found["/ISENSE"]["suggested_basis"]
+    assert found["/HO"]["track_widths_mm"] == [] and "unrouted" in found["/HO"]["line"]
 
 
 def test_names_are_configurable(tmp_path: Path) -> None:
@@ -249,10 +328,23 @@ def test_an_unknown_driver_reference_is_incomplete_and_named(tmp_path: Path) -> 
     assert "R1" not in " ".join(out["incomplete_reasons"])
 
 
+def test_a_rule_limited_to_a_layer_is_shown_as_maybe(tmp_path: Path) -> None:
+    pcb = board(tmp_path, passive("R1", "+5V", "/A"))
+    pcb.with_suffix(".kicad_dru").write_text(
+        '(version 1)\n(rule "w" (layer "F.Cu") (constraint track_width (min 0.8mm)) (condition "A.NetName == \'+5V\'"))\n'
+    )
+    assert by_net(find(pcb))["+5V"]["track_width_rules"] == [{"rule": "w", "applies": "maybe", "min_mm": 0.8}]
+
+
 def test_the_switch_class_hint_does_not_pick_a_debug_class(tmp_path: Path) -> None:
     pcb = board(tmp_path, passive("R1", "/SW_NODE", "/LED_A"),
                 classes=[{"name": "SWD", "track_width": 0.25}, {"name": "Power", "track_width": 1.0}])
     assert by_net(find(pcb))["/SW_NODE"]["suggested_class"] == "Power"
+
+
+def test_replaced_sense_patterns_also_replace_the_pair_rule(tmp_path: Path) -> None:
+    pcb = board(tmp_path, passive("R1", "/CSP", "/CSN"))
+    assert find(pcb, patterns={"sense": []})["status"] == "none_found"
 
 
 @pytest.mark.parametrize("p,n", [("Net-(U1-CSP)", "Net-(U1-CSN)")])

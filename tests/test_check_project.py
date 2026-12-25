@@ -121,6 +121,14 @@ def test_refusals(project) -> None:
         stray.unlink()
 
 
+def test_an_unloadable_root_is_refused(project, tmp_path) -> None:
+    copy = tmp_path / "copy2"
+    copy_fixture(project.parent, copy)
+    (copy / "demo.kicad_sch").unlink()
+    res = _base._tools()["check_project"](str(copy / "mcu.kicad_sch"), root_sch=str(copy / "demo.kicad_sch"))
+    assert res["ok"] is False and res["code"] in {"root_not_found", "sheet_tree_incomplete"}, res
+
+
 # --- the engine seams, with fakes: failure and attribution paths -------------------------------------------------
 
 def _fake_conn(**lists):
@@ -141,6 +149,14 @@ def test_a_failed_erc_run_is_never_read_as_clean(project, monkeypatch) -> None:
 def test_an_incomplete_connectivity_engine_is_reported(project) -> None:
     res = project_check.check_project(str(project), None, ["connectivity"], lambda _p: {"status": "incomplete", "reason": "engine says no"})
     assert res["status"] == "incomplete" and res["no_findings"] is False and res["checks_not_run"] == {"connectivity": "engine says no"}
+
+
+def test_findings_that_name_no_unique_sheet_file_are_listed_and_counted(project) -> None:
+    stray = {"reference": "R9", "pin_number": "1", "sheet": "elsewhere.kicad_sch"}
+    res = project_check.check_project(str(project), None, ["connectivity"], _fake_conn(unconnected_pins=[stray], missing_from_netlist=[{"reference": "U1", "sheet": "mcu.kicad_sch"}]))
+    assert res["connectivity_unattributed"]["unconnected_pins"] == [stray]
+    assert res["totals"]["unconnected_pins"] == 1 and res["no_findings"] is False
+    assert _sheet(res, "mcu.kicad_sch")["connectivity"]["missing_from_netlist_count"] == 1 and res["totals"]["missing_from_netlist"] == 1
 
 
 def test_a_base_name_shared_by_two_files_is_not_guessed(tmp_path) -> None:
@@ -169,6 +185,31 @@ def test_erc_sheets_without_a_match_and_sheet_uses_without_a_report_are_flagged(
     assert res["totals"]["erc_violations"] == len(root_entry["violations"]) + 1
     assert len(res["erc_unreported_paths"]) == 3 and _sheet(res, "mcu.kicad_sch")["erc"]["reported"] is False
     assert _sheet(res, "demo.kicad_sch")["erc"]["reported"] is True
+
+
+def test_a_clean_complete_project_reports_no_findings(project, monkeypatch) -> None:
+    t = _base._tools()
+    monkeypatch.setattr(kicad_cli, "run_erc", lambda *a, **k: {"sheets": [
+        {"path": "/", "uuid_path": p, "violations": []} for p in [path for _f, path in project_check.sheet_tree.walk(project).uses]]})
+    res = project_check.check_project(str(project), None, None, _fake_conn())
+    assert res["status"] == "ok" and res["no_findings"] is True and res["totals"]["erc_violations"] == 0
+    assert t["check_project"].__name__ == "check_project"
+
+
+def test_tool_text_states_the_contract() -> None:
+    from mcp.server.mcpserver import MCPServer
+
+    from boardproof.toolsets import schematic as schematic_toolset
+
+    mcp = MCPServer("t")
+    schematic_toolset.build(mcp)
+    tool = next(t for t in mcp._tool_manager.list_tools() if t.name == "check_project")  # type: ignore[attr-defined]
+    text = " ".join(tool.description.split())
+    for phrase in ("ONE kicad-cli ERC run on the root sheet", "grouped per sheet", "counts per sheet and in total", "Nothing is dropped silently",
+                   "sheet_problems", "covered false", "erc_unmapped", "not a verdict", "only verify_board gives one",
+                   "an ERC run that failed never gives no_findings", "writes nothing"):
+        assert phrase in text, phrase
+    assert tool.annotations.read_only_hint is True  # type: ignore[union-attr]
 
 
 def test_skill_names_the_tool() -> None:
@@ -218,6 +259,13 @@ def test_an_erc_only_finding_with_clean_connectivity_is_not_no_findings(project,
     res = project_check.check_project(str(project), None, None, _fake_conn())
     assert res["status"] == "ok" and res["totals"]["erc_violations"] == 1 and res["totals"]["unconnected_pins"] == 0
     assert res["no_findings"] is False
+
+
+def test_no_findings_needs_both_checks(project, monkeypatch) -> None:
+    monkeypatch.setattr(kicad_cli, "run_erc", lambda *a, **k: {"sheets": _all_uses_reported(project)})
+    assert project_check.check_project(str(project), None, None, _fake_conn())["no_findings"] is True
+    assert project_check.check_project(str(project), None, ["erc"], _fake_conn())["no_findings"] is False
+    assert project_check.check_project(str(project), None, ["connectivity"], _fake_conn())["no_findings"] is False
 
 
 def _library_project(tmp_path: Path) -> Path:

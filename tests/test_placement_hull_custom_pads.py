@@ -20,6 +20,8 @@ def _rot(origin: tuple[float, float], angle_deg: float, local: tuple[float, floa
 
 
 @pytest.mark.parametrize(("layer", "fp_angle", "pad_angle", "new_angle"), [
+    ("F.Cu", 30.0, 50.0, 90.0),
+    ("B.Cu", 90.0, 90.0, 0.0),
     ("B.Cu", 90.0, 135.0, 30.0),
 ])  # fmt: skip
 def test_box_at_turns_the_primitive_box_with_the_pad(layer: str, fp_angle: float, pad_angle: float, new_angle: float) -> None:

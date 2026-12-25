@@ -246,7 +246,7 @@ def test_a_legacy_table_key_that_is_not_proven_to_be_read_as_kicad_does_is_refus
     assert any(UNPROVEN in p and f"symbol_instances path {key!r}" in p for p in problems), problems
 
 
-@pytest.mark.parametrize("spelling", pick(SPELLINGS.values(), 7), ids=pick(SPELLINGS.keys(), 7))
+@pytest.mark.parametrize("spelling", SPELLINGS.values(), ids=SPELLINGS.keys())
 def test_the_import_stale_check_reads_instance_paths_as_kicad_does(spelling) -> None:
     """``schematic_import._stale_only_entries`` (called by the import) compared paths as strings, so
     an entry at the use's path in another spelling counted as stale and a symbol KiCad reads fine

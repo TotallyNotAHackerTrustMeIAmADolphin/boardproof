@@ -78,6 +78,28 @@ def test_build_registers_expected_tools() -> None:
     }
 
 
+@pytest.mark.asyncio
+async def test_toolset_survives_server_build() -> None:
+    """The literal 'Done means' criterion from the brief, at the toolset level."""
+    from boardproof.server import build_server
+
+    server = build_server()
+    result = await server.call_tool("load_toolset", {"name": "copilot"})
+    payload = json.loads(result.content[0].text)
+    assert payload["status"] == "loaded"
+    assert "copilot_status" in payload["tools"]
+
+
+@pytest.mark.asyncio
+async def test_copilot_status_is_actionable_when_not_connected(mcp: MCPServer) -> None:
+    out = await _call(mcp, "copilot_status")
+    assert out["status"] == "not_connected"
+    assert out["copilot_available"] is False
+    assert out["autopilot_always_available"] is True
+    assert "remedy" in out
+    assert "Enable KiCad API" in out["remedy"]
+
+
 # ---------------------------------------------------------------------------
 # Fail-closed behavior -- no live KiCad reachable
 # ---------------------------------------------------------------------------
@@ -117,12 +139,33 @@ async def test_copilot_mode_never_falls_back_to_file(mcp: MCPServer) -> None:
 
 
 @pytest.mark.asyncio
+async def test_copilot_get_selection_requires_live_connection(mcp: MCPServer) -> None:
+    out = await _call(mcp, "copilot_get_selection")
+    assert out["status"] == "not_connected"
+
+
+@pytest.mark.asyncio
 async def test_copilot_highlight_requires_live_connection(mcp: MCPServer) -> None:
     out = await _call(mcp, "copilot_highlight", references=["C1"])
     assert out["status"] == "not_connected"
 
 
+@pytest.mark.asyncio
+async def test_copilot_propose_moves_requires_live_connection(mcp: MCPServer) -> None:
+    out = await _call(
+        mcp, "copilot_propose_moves", moves=[{"reference": "C1", "x_mm": 1.0, "y_mm": 1.0}]
+    )
+    assert out["status"] == "not_connected"
+
+
 _TRACK = {"start_mm": [1.0, 1.0], "end_mm": [5.0, 1.0], "width_mm": 0.25, "layer": "F.Cu"}
+
+
+@pytest.mark.asyncio
+async def test_copilot_add_tracks_refuses_without_live_kicad(mcp: MCPServer) -> None:
+    out = await _call(mcp, "copilot_add_tracks", tracks=[_TRACK])
+    assert out["status"] == "not_connected"
+    assert out["fail_closed"] is True
 
 
 @pytest.mark.asyncio
@@ -156,6 +199,13 @@ async def test_copilot_add_tracks_goes_through_resolve_backend_for_mutation(
 
 
 _MOVE = {"reference": "R1", "x_mm": 10.16, "y_mm": 20.32}
+
+
+@pytest.mark.asyncio
+async def test_copilot_move_symbols_refuses_without_live_kicad(mcp: MCPServer) -> None:
+    out = await _call(mcp, "copilot_move_symbols", moves=[_MOVE])
+    assert out["status"] == "not_connected"
+    assert out["fail_closed"] is True
 
 
 @pytest.mark.asyncio
@@ -206,6 +256,33 @@ async def test_copilot_apply_proposal_rejects_unknown_token(mcp: MCPServer) -> N
     out = await _call(mcp, "copilot_apply_proposal", revision_token="not-a-real-token")
     assert out["status"] == "error"
     assert "unknown or expired" in out["reason"]
+
+
+@pytest.mark.asyncio
+async def test_get_board_state_autopilot_mode_reads_file(mcp: MCPServer) -> None:
+    out = await _call(
+        mcp,
+        "copilot_get_board_state",
+        mode="autopilot",
+        pcb_path=str(PCB_FIXTURE),
+        include=["counts", "footprints"],
+    )
+    assert out["status"] == "ok"
+    assert out["mode"] == "autopilot"
+    assert out["source"] == "file"
+    assert out["counts"]["footprints"] > 0
+    assert out["footprints"]["items"][0]["reference"]
+
+
+@pytest.mark.asyncio
+async def test_get_board_state_auto_mode_falls_back_and_says_so(mcp: MCPServer) -> None:
+    out = await _call(
+        mcp, "copilot_get_board_state", mode="auto", pcb_path=str(PCB_FIXTURE)
+    )
+    assert out["status"] == "ok"
+    assert out["source"] == "file"
+    assert out["fell_back_to_file"] is True
+    assert out["fell_back_reason"]
 
 
 # ---------------------------------------------------------------------------

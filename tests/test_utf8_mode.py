@@ -130,7 +130,7 @@ def test_a_board_saved_in_a_code_page_is_refused_and_left_as_it_is(board, tmp_pa
     assert board.read_bytes() == before and not (tmp_path / "out").exists()
 
 
-@pytest.mark.parametrize(("encoding", "utf8"), [("UTF-8", True)])
+@pytest.mark.parametrize(("encoding", "utf8"), [("UTF-8", True), ("cp65001", True), ("cp1252", False), ("ANSI_X3.4-1968", False)])
 def test_the_default_encoding_is_known_by_every_name_of_utf8(monkeypatch, encoding, utf8):
     monkeypatch.setattr(server, "open", lambda _path: contextlib.nullcontext(SimpleNamespace(encoding=encoding)), raising=False)
     assert server._reads_utf8() is utf8

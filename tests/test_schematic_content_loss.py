@@ -210,6 +210,18 @@ def _fake_census(refs: list[str], nets: list[set[tuple[str, str]]]) -> dict:
     return {"components": len(refs), "refs": refs, "nets": frozen, "named_nets": {f"N{i}": n for i, n in enumerate(frozen)}}
 
 
+def test_netlist_check_refuses_a_net_that_split(kicad_demo, monkeypatch) -> None:
+    sheet = kicad_demo("interf_u") / "interf_u.kicad_sch"
+    before = _fake_census(["R1", "R2"], [{("R1", "1"), ("R2", "1")}])
+    after = _fake_census(["R1", "R2"], [{("R1", "1")}, {("R2", "1")}])
+
+    result = _verify_with_netlists(sheet, monkeypatch, before, after, set())
+
+    assert [m["actual"] for m in result["mismatches"]["items"]] == ["split or pin lost"]
+    assert result["mismatches"]["items"][0]["expected"] == "one net holding R1.1, R2.1"
+    assert "fix_annotation" not in result["reason"] and "duplicate" not in result["reason"]  # no duplicate, no hint (issue 457)
+
+
 def test_netlist_check_refuses_a_pin_that_left_every_net(kicad_demo, monkeypatch) -> None:
     sheet = kicad_demo("interf_u") / "interf_u.kicad_sch"
     before = _fake_census(["R1", "R2"], [{("R1", "1"), ("R2", "1")}])
@@ -231,6 +243,18 @@ def test_netlist_check_refuses_a_lost_component_even_when_the_count_balances(kic
 
     assert result["netlist_check"]["expected_components"] == 3  # 2 before + R3
     assert [m["expected"] for m in result["mismatches"]["items"]] == ["components R2"]
+
+
+def test_netlist_check_passes_a_net_join_and_a_new_part(kicad_demo, monkeypatch) -> None:
+    """The refusals above are not blanket: joined nets and an added part pass."""
+    from boardproof.toolsets import schematic
+
+    sheet = kicad_demo("interf_u") / "interf_u.kicad_sch"
+    before = _fake_census(["R1", "R2"], [{("R1", "1")}, {("R2", "1")}])
+    after = _fake_census(["R1", "R2", "R3"], [{("R1", "1"), ("R2", "1"), ("R3", "1")}])
+    monkeypatch.setattr(schematic, "_netlist_census", lambda s, replacement=None: before if replacement is None else after)
+
+    schematic._verify_schematic_write(sheet, sheet, {"R3"})
 
 
 def _plant_twice(sheet: Path, ref: str) -> None:

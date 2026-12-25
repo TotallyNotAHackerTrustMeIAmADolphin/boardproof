@@ -52,6 +52,7 @@
       "F811": 4
     },
     "tests/test_ipc.py": {
+      "F401": 1,
       "F841": 1
     },
     "tests/test_pcb_editing.py": {
@@ -63,7 +64,7 @@
     },
     "tests/test_rung_backends_policy.py": {
       "F401": 2,
-      "F811": 3
+      "F811": 6
     },
     "tests/test_rung_backends_pour_review.py": {
       "B905": 2
@@ -73,25 +74,25 @@
       "F811": 6
     },
     "tests/test_rung_runner.py": {
-      "E741": 4
+      "E741": 10
     },
     "tests/test_rung_runner_batch_order.py": {
       "E731": 2,
       "F401": 1,
-      "F811": 7
+      "F811": 25
     },
     "tests/test_rung_runner_levers.py": {
       "F401": 1,
-      "F811": 3
+      "F811": 5
     },
     "tests/test_rung_runner_official_slot.py": {
       "E731": 1,
       "F401": 1,
-      "F811": 1
+      "F811": 4
     },
     "tests/test_rung_runner_policy.py": {
       "F401": 2,
-      "F811": 15
+      "F811": 20
     },
     "tests/test_rung_runner_protocol.py": {
       "B007": 1,
@@ -100,7 +101,7 @@
     },
     "tests/test_rung_runner_review.py": {
       "F401": 1,
-      "F811": 8
+      "F811": 14
     },
     "tests/test_schematic_toolset.py": {
       "B905": 2

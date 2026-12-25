@@ -15,6 +15,7 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import kicad_cli, sheet_authoring, sheet_editing
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
+from boardproof import sheet_overlaps
 
 
 @pytest.fixture(autouse=True)
@@ -165,3 +166,15 @@ def test_the_result_is_counted_whole_and_nothing_is_written(sheet, result):
 def test_bad_arguments_are_refused(sheet, args):
     out = _tools()["find_overlaps"](str(sheet), **args)
     assert out["ok"] is False and out["code"] == "invalid_spec"
+
+
+def test_a_missing_sheet_is_refused(tmp_path):
+    assert _tools()["find_overlaps"](str(tmp_path / "none.kicad_sch"))["code"] == "file_not_found"
+
+
+def test_the_module_lists_exactly_the_kinds_the_tool_text_names():
+    import inspect
+
+    doc = inspect.getdoc(_tools()["find_overlaps"]) or ""
+    for kind in sheet_overlaps.KINDS:
+        assert kind in doc

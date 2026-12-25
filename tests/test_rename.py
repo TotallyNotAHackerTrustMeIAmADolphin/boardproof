@@ -140,6 +140,17 @@ def test_an_unreadable_project_file_refuses(root, tools, monkeypatch):
     _refuses(tools["rename_net"](str(root), [{"old": "GL", "new": "GLOB"}]), "project_file_unreadable", before, root)
 
 
+def test_a_lock_on_a_child_sheet_refuses_the_whole_rename(root, tools):
+    sub = _sub(root)
+    lock = sub.with_name(f"~{sub.name}.lck")
+    lock.write_bytes(b'{"hostname":"other","username":"x"}')
+    before = F.snapshot(root)  # the lock file is part of the snapshot
+    result = tools["rename_net"](str(root), [{"old": "/Sub/CLK", "new": "SCL"}])
+    assert result["ok"] is False and result["code"] == "file_open_in_kicad", result
+    assert {k: v for k, v in F.snapshot(root).items() if k != lock.name} == {k: v for k, v in before.items() if k != lock.name}
+    lock.unlink()
+
+
 # --------------------------------------------------------------------------- rename_net: self-checks
 
 
@@ -316,6 +327,16 @@ def test_the_reference_staged_check_fires_when_the_rename_touches_another_symbol
     result = tools["rename_ref"](str(root), [{"old": "R1", "new": "R7"}])
     assert result["ok"] is False and result["code"] == "write_not_verified", result
     assert F.snapshot(root) == before
+
+
+def test_a_lock_on_the_root_sheet_refuses_a_reference_rename(root, tools):
+    lock = root.with_name(f"~{root.name}.lck")
+    lock.write_bytes(b'{"hostname":"other","username":"x"}')
+    before = F.snapshot(root)  # the lock file is part of the snapshot
+    result = tools["rename_ref"](str(root), [{"old": "R1", "new": "R7"}])
+    assert result["ok"] is False and result["code"] == "file_open_in_kicad", result
+    assert {k: v for k, v in F.snapshot(root).items() if k != lock.name} == {k: v for k, v in before.items() if k != lock.name}
+    lock.unlink()
 
 
 def test_the_net_component_check_fires_when_a_component_value_differs_after(root, tools, monkeypatch):

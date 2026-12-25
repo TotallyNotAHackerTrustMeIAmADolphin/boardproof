@@ -59,7 +59,7 @@ def test_a_patched_seam_below_turns_it_off(tmp_path, fresh_memo, monkeypatch):
     assert memo.key_for(a, tmp_path / "a.net", "kicad_cli") is None
 
 
-@pytest.mark.parametrize("name", ["find_kicad_cli"])
+@pytest.mark.parametrize("name", ["find_kicad_cli", "ensure_kicad_cli_on_path"])
 def test_a_patched_cli_finder_turns_it_off_before_it_is_called(tmp_path, fresh_memo, monkeypatch, name):
     calls = []
     monkeypatch.setattr(kicad_cli, name, lambda: calls.append(name) or Path("fake-kicad-cli"))
@@ -73,3 +73,10 @@ def test_kicad_environment_is_in_the_key(tmp_path, fresh_memo, monkeypatch):
     before = memo.key_for(a, tmp_path / "a.net", "kicad_cli")
     monkeypatch.setenv("KICAD_CONFIG_HOME", str(tmp_path / "cfg"))
     assert memo.key_for(a, tmp_path / "a.net", "kicad_cli") != before
+
+
+def test_a_time_limit_probe_is_not_memoised(tmp_path, fresh_memo, monkeypatch):
+    kicad_cli.export_netlist(_copy(tmp_path / "a"), tmp_path / "a.net", timeout=300)
+    monkeypatch.setattr(kicad_cli, "_TIMEOUT_SECONDS", 1)
+    assert memo.key_for(_copy(tmp_path / "b"), tmp_path / "b.net", "kicad_cli") is None
+    assert fresh_memo["bypassed"] == 1 and fresh_memo["hits"] == 0

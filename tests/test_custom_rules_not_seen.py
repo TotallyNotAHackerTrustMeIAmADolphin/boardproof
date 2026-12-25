@@ -121,7 +121,14 @@ def test_the_wording_says_before_the_first_rule(tmp_path):
 
 
 @pytest.mark.parametrize("text", [
-    "(version 1)\n(foo)\n" + _RULE,  # comment after code: measured loaded False
+    "﻿(version 1)\n" + _RULE,  # byte order mark: measured loaded False
+    "(foo)\n(version 1)\n" + _RULE,  # unknown top-level token first: measured loaded False
+    "foo\n(version 1)\n" + _RULE,  # bare atom first: measured loaded False
+    '(version 1)\n(rule "r" (version 1) (constraint clearance (min 0.5mm)))\n',  # nested version: measured loaded False
+    "(version 1)\n(foo)\n" + _RULE,  # unknown item after the version: measured loaded False (issue 251)
+    "(version 1)\n" + _RULE + "foo\n",  # bare atom after a rule: measured loaded False
+    '(version 1)\n(rule "r" (foo bar) (constraint clearance (min 0.5mm)))\n',  # unknown head in a rule: measured loaded False
+    "(version 1)\n" + _RULE.rstrip() + " # note\n",  # comment after code: measured loaded False
 ])
 def test_other_shapes_kicad_refuses_get_the_question_mark_entry(tmp_path, text):
     assert dru.parse(text)[2]

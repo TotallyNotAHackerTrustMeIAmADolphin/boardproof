@@ -74,3 +74,22 @@ def test_the_staged_check_fires_when_sync_touches_more_than_it_selected(root, to
     monkeypatch.undo()
     assert result["ok"] is False and result["code"] == "write_not_verified", result
     assert _bytes(root.parent) == before
+
+
+def test_the_tools_are_registered_with_the_pinned_texts():
+    from mcp.server.mcpserver import MCPServer
+
+    from boardproof.toolsets import schematic as schematic_toolset
+
+    mcp = MCPServer("t")
+    names = schematic_toolset.build(mcp)
+    listed = {t.name: t for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+    assert "compare_sheet_pins" in names and "sync_sheet_pins" in names
+    assert listed["compare_sheet_pins"].annotations.read_only_hint is True
+    assert listed["sync_sheet_pins"].annotations.read_only_hint is False
+    cmp_text = " ".join(listed["compare_sheet_pins"].description.split())
+    for phrase in ("missing_pins", "missing_labels", "direction_mismatches", "writes nothing"):
+        assert phrase in cmp_text, phrase
+    sync_text = " ".join(listed["sync_sheet_pins"].description.split())
+    for phrase in (write_layer.LOCK_SENTENCE, "connectivity_changed", "dry_run", "unresolved", "never creates or removes a hierarchical label"):
+        assert phrase in sync_text, phrase

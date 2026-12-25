@@ -15,6 +15,31 @@ from test_autonomy_run_review import _measure
 from test_rung_backends import KRT_BASELINE, needs_krt  # noqa: F401
 from test_rung_backends_pour import _zone_board
 
+
+def _embed_zone_in_first_footprint(board: Path, keepout_child: bool = False) -> None:
+    from kicad_tools.schema import PCB
+    from kicad_tools.sexp import parse_string
+
+    pcb = PCB.load(board)
+    zone = next(c for c in pcb._sexp.children if c.name == "zone")
+    pcb._sexp.remove(zone)
+    footprint = next(c for c in pcb._sexp.children if c.name == "footprint")
+    text = zone.to_string()
+    if keepout_child:  # a keepout child must not hide stored fill
+        text = text.rstrip().rstrip(")") + " (keepout (tracks not_allowed) (vias not_allowed)))"
+    footprint.append(parse_string(text))
+    write_layer.save_pcb(pcb, board)
+
+
+def test_a_filled_zone_embedded_in_a_footprint_is_refused(tmp_path):
+    board = _zone_board(tmp_path, "embedded", strip_fill=False)
+    _embed_zone_in_first_footprint(board)
+    assert "filled_polygon" in board.read_text()
+    assert not any(c.name == "zone" for c in __import__("kicad_tools.sexp", fromlist=["parse_file"])
+                   .parse_file(str(board)).children)  # really not top-level any more
+    reason = rung_backends.input_refusal(board)
+    assert reason and "stored fill" in reason
+
 # --- (1) embedded zones are seen --------------------------------------------------------------
 
 

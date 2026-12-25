@@ -192,7 +192,7 @@ def test_the_tokens_do_not_change_with_the_layout() -> None:
     assert wl.serialise(parse_string(wl.serialise(tree)), compact=True) == wl.serialise(tree, compact=True)
 
 
-@pytest.mark.parametrize("root", ["fp_lib_table"])
+@pytest.mark.parametrize("root", ["kicad_symbol_lib", "footprint", "fp_lib_table"])
 def test_other_file_kinds_keep_their_layout(root: str) -> None:
     """Only a sheet takes the new layout: a board, a library and a table are written as before."""
     text = wl.serialise(parse_string(f"({root} (effects (font 1 1)) (pts (xy 1 1) (xy 2 2)))"))

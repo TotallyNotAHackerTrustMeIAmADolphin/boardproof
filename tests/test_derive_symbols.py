@@ -108,6 +108,14 @@ def test_pads_and_pins_that_do_not_match_are_warned(project, footprint, status):
         assert check["reason"]
 
 
+def test_embedded_files_of_a_symbol_that_extends_another_are_refused():
+    """On the tree: a library with a file blob KiCad accepts cannot be built by hand."""
+    child, parent = parse_string(_child("C", "Two", "(embedded_files)")), parse_string(_symbol("Two", _A))
+    with pytest.raises(symbol_derive.SheetAuthoringError, match="embedded files"):
+        symbol_derive._flattened([child, parent], "New", "src:C")
+    assert symbol_derive._flattened([parse_string(_child("C", "Two")), parent], "New", "src:C").get_string(0) == "New"
+
+
 # --------------------------------------------------------------------------- refusals
 
 
@@ -143,6 +151,12 @@ def test_a_table_that_cannot_be_resolved_leaves_the_name_unproven(project, confi
     result = _derive(project, _spec("src:Two", {"1": ["3"]}))
     assert (result["ok"], result["code"]) == (False, "library_name_unproven"), result
     assert _files(project) == before
+
+
+def test_a_symbol_that_extends_itself_is_refused():
+    """On the tree: KiCad does not write such a library."""
+    with pytest.raises(symbol_derive.SheetAuthoringError, match="extends itself"):
+        symbol_derive._chain(parse_string(f'(kicad_symbol_lib {_child("Loop", "Loop")})'), "Loop", "src:Loop")
 
 
 def test_an_unreadable_library_table_is_refused_before_anything_is_written(project):

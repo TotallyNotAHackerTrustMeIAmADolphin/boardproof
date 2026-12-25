@@ -47,7 +47,8 @@ def files(folder: Path) -> dict[Path, bytes]:
 
 
 @pytest.mark.parametrize(("tokens", "outer", "inner"), [
-    ("(remove_unused_layers)", False, False)])
+    ("", True, True), ("(remove_unused_layers no)", True, True), ("(remove_unused_layers yes)", False, False), ("(remove_unused_layers)", False, False),
+    ("(remove_unused_layers yes) (keep_end_layers yes)", True, False), ("(padstack (mode front_inner_back))", False, False)])
 def test_a_ring_kicad_may_not_flash_is_no_copper(tokens: str, outer: bool, inner: bool) -> None:
     via = parse_string(f'(via (at 1 1) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") {tokens} (net 3))')
     assert (psv._flashed(via, "F.Cu"), psv._flashed(via, "In1.Cu")) == (outer, inner)

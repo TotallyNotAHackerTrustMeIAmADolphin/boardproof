@@ -12,6 +12,8 @@ import json
 from pathlib import Path
 
 import pytest
+from boardproof.manufacturing_profiles import to_kicad_tools_design_rules
+from boardproof import write_layer
 
 from boardproof.manufacturing_profiles import (
     BUILTIN_DEFAULTS,
@@ -48,7 +50,7 @@ def test_registry_ships_jlcpcb() -> None:
     assert get_profile("jlcpcb") is JLCPCB_PROFILE
 
 
-@pytest.mark.parametrize("alias", ["jlc"])
+@pytest.mark.parametrize("alias", ["jlc", "JLCPCB", " jlcpcb ", "JLC-PCB", "jlcpcb.com"])
 def test_aliases_and_normalisation_resolve(alias: str) -> None:
     assert get_profile(alias).id == "jlcpcb"
 
@@ -261,6 +263,43 @@ def test_canonical_floor_separates_via_annular_ring_from_pth() -> None:
     assert _DRU_CONSTRAINT_KEYS["annular_width"] == "via_annular_ring_mm"
 
 
+def test_bridge_to_kicad_tools_design_rules_uses_our_verified_numbers() -> None:
+    # kicad_tools' own bundled JLCPCB YAML says 0.127mm trace / 0.3mm via
+    # drill. The bridge must carry our verified numbers instead.
+    bridged = to_kicad_tools_design_rules("jlcpcb", 2, 1.0)
+    assert bridged.min_trace_width_mm == 0.10
+    assert bridged.min_clearance_mm == 0.10
+    assert bridged.min_via_drill_mm == 0.15
+
+    # archived backlog P1-23: kicad_tools' own DesignRules.min_annular_ring_mm is
+    # documented under its "# Via constraints" section (it feeds KiCad's via
+    # annular-width project setting when generating a .kicad_pro/.dru), so
+    # the bridge must source it from our VIA-derived field
+    # (min_via_annular_ring_mm, 0.05mm - JLCPCB publishes no via-specific
+    # annular-ring minimum, this is geometrically implied by the via
+    # diameter/drill numbers), never our PTH field (min_annular_ring_mm,
+    # 0.18mm - a different, unrelated number for component through-hole
+    # pads). Before this fix the bridge silently fed the PTH number into a
+    # via-context field.
+    assert bridged.min_annular_ring_mm == 0.05
+
+    from kicad_tools.manufacturers import get_profile as kt_get_profile
+
+    upstream = kt_get_profile("jlcpcb").get_design_rules(layers=2, copper_oz=1.0)
+    # Once compared in the correct (via) context, upstream's stale 0.15mm
+    # figure is actually LOOSER than the real geometric via floor (0.05mm) -
+    # the opposite relationship from when this field was (wrongly) compared
+    # against the stricter PTH number. Both directions are worth knowing:
+    # upstream's bundled data was never verified against JLCPCB's real via
+    # geometry either.
+    assert upstream.min_annular_ring_mm > bridged.min_annular_ring_mm, (
+        "upstream kicad_tools' bundled via annular-ring figure is expected to be LOOSER "
+        "than the real geometric via floor derived from JLCPCB's own via diameter/drill "
+        "numbers -- if this ever stops being true, upstream has been corrected and this "
+        "package's justification should be revisited"
+    )
+
+
 # ---------------------------------------------------------------------------
 # Board's own rules (P1-18)
 # ---------------------------------------------------------------------------
@@ -303,10 +342,66 @@ def test_missing_board_is_incomplete_not_an_exception() -> None:
     assert "reason" in out
 
 
+def test_board_with_no_rule_sources_reports_partial(tmp_path: Path) -> None:
+    from kicad_tools.schema import PCB
+
+    board = PCB.create(width=20, height=20)
+    lonely = tmp_path / "lonely.kicad_pcb"
+    write_layer.save_pcb(board, lonely)
+    out = read_board_design_rules(lonely)
+    assert out["status"] == "partial"
+    assert "no design-rule sources" in out["reason"]
+    assert out["effective_rules"] == {}
+
+
 def test_find_rule_files_locates_siblings() -> None:
     pro, dru = find_rule_files(PCB_FIXTURE)
     assert pro is not None and pro.suffix == ".kicad_pro"
     assert dru is None  # fixture has no custom rules file
+
+
+def test_reads_kicad_dru_custom_rules(tmp_path: Path) -> None:
+    # Never hand-write a KiCad file: generate a real .kicad_dru through
+    # kicad_tools' own generator, driven by our verified JLCPCB numbers.
+    from kicad_tools.manufacturers.dru_generator import generate_dru
+    from kicad_tools.schema import PCB
+
+    board = PCB.create(width=30, height=30)
+    pcb_path = tmp_path / "dru_board.kicad_pcb"
+    write_layer.save_pcb(board, pcb_path)
+    dru_path = pcb_path.with_suffix(".kicad_dru")
+    dru_path.write_text(
+        generate_dru(to_kicad_tools_design_rules("jlcpcb", 2, 1.0), manufacturer_name="JLCPCB"),
+        encoding="utf-8",
+    )
+
+    parsed = read_custom_rules(dru_path)
+    # Keyed on the minimum rules: from kicad_tools 0.24.0, generate_dru also writes a
+    # "Max Hole Size" rule, a second hole_size constraint with only a max (build ticket 71).
+    by_type = {r["constraint_type"]: r for r in parsed if r["min_mm"] is not None}
+    assert by_type["track_width"]["min_mm"] == pytest.approx(0.10)
+    assert by_type["clearance"]["min_mm"] == pytest.approx(0.10)
+    assert by_type["hole_size"]["min_mm"] == pytest.approx(0.15)
+    assert by_type["track_width"]["canonical_rule"] == ["track_width_mm"]
+    assert by_type["track_width"]["condition"]  # conditions are preserved, not flattened away
+    # The max-only rule is read too, not dropped: 0.24.0's "Max Hole Size" (max 6.3 mm).
+    import kicad_tools
+
+    max_only = [r for r in parsed if r["min_mm"] is None and r["constraint_type"] == "hole_size"]
+    if tuple(int(p) for p in kicad_tools.__version__.split(".")[:2]) >= (0, 24):
+        assert [r["max_mm"] for r in max_only] == [pytest.approx(6.3)]
+    else:
+        assert max_only == []
+
+    out = read_board_design_rules(pcb_path)
+    assert out["status"] == "partial"  # no .kicad_pro, but the .kicad_dru read fine
+    assert out["custom_rules_file"] == str(dru_path)
+    assert out["custom_rule_count"] == len(parsed)
+    clearance = out["effective_rules"]["clearance_mm"]
+    assert clearance["value_mm"] == pytest.approx(0.10)
+    assert clearance["source"].startswith("board_custom_rule:")
+    # a max-only hole_size rule (0.24.0's "Max Hole Size") never lowers the minimum drill
+    assert out["effective_rules"]["via_drill_mm"]["value_mm"] == pytest.approx(0.15)
 
 
 def test_most_restrictive_source_wins_and_all_candidates_are_reported() -> None:

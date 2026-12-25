@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from boardproof.sourcing.asset_fetch import fetch_part_assets
+from tests._hermetic_git import run_git
 
 
 def test_fetch_part_assets_rejects_malformed_lcsc_id(tmp_path):
@@ -67,6 +68,19 @@ def test_invalid_id_is_still_checked_before_the_module(tmp_path, monkeypatch):
     assert fetch_part_assets("nope", tmp_path)["status"] == "error"
 
 
+def test_easyeda2kicad_runs_with_the_project_interpreter():
+    """The cheap real check: a venv without the package shows up as a skip reason."""
+    import importlib.util
+    import subprocess
+    import sys
+
+    if importlib.util.find_spec("easyeda2kicad") is None:
+        pytest.skip("easyeda2kicad is not installed in this interpreter (core dependency, issue 67)")
+    proc = subprocess.run([sys.executable, "-m", "easyeda2kicad", "--help"], capture_output=True, text=True, timeout=60, check=False)
+    assert proc.returncode == 0, proc.stderr
+    assert "lcsc_id" in proc.stdout
+
+
 def test_pyproject_lists_easyeda2kicad_as_core_dependency_only():
     import tomllib
     from pathlib import Path
@@ -96,6 +110,21 @@ def test_fetch_part_assets_description_pins_missing_module_sentence():
     strings = [" ".join(n.value.split()) for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
     sentence = "If the easyeda2kicad package is missing from the server's Python environment the result is status incomplete with the install command, and nothing is fetched."
     assert [s for s in strings if s.startswith("Retrieve a ready KiCad symbol/footprint/3D model") and sentence in s]
+
+
+def test_no_tracked_doc_calls_easyeda2kicad_optional_or_an_assets_extra():
+
+    root = Path(__file__).resolve().parents[1]
+    files = run_git("ls-files", "*.md", cwd=root, text=True).stdout.split()
+    for name in files:
+        if name.startswith("third_party/"):
+            continue
+        text = " ".join((root / name).read_text(encoding="utf-8", errors="replace").split())
+        assert "[assets]" not in text, name
+        assert "`assets` extra" not in text, name
+        assert "optional `[assets]`" not in text, name
+    arch = " ".join((root / "docs/ARCHITECTURE.md").read_text(encoding="utf-8").split())
+    assert "easyeda2kicad AGPL-3.0 (subprocess, core dependency)" in arch
 
 
 def test_a_genuinely_absent_module_is_found_missing_without_a_stub(tmp_path, monkeypatch):

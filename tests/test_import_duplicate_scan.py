@@ -168,9 +168,16 @@ def _edit_netlist_uuids(out: Path, change: dict[str, str | None]) -> None:
 @pytest.mark.parametrize(
     ("change", "expected"),
     [
+        (
+            {R1: R2, R2: R1},
+            [
+                f"R1 uuid {R1} in sonde xilinx.kicad_sch: kicad-cli's netlist names it R2",
+                f"R2 uuid {R2} in sonde xilinx.kicad_sch: kicad-cli's netlist names it R1",
+            ],
+        ),
         ({U1_UNIT2: None}, [f"U1 uuid {U1_UNIT2} in sonde xilinx.kicad_sch: kicad-cli's netlist does not list it"]),
     ],
-    ids=["a-unit-missing-from-its-part"],
+    ids=["two-symbols-swapped", "a-unit-missing-from-its-part"],
 )
 def test_a_netlist_naming_a_symbol_differently_is_refused(
     kicad_demo, tmp_path: Path, change: dict, expected: list[str]

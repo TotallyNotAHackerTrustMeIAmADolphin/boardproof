@@ -129,24 +129,32 @@ def test_the_board_alias_check_runs_on_a_units_disagree_line(project, tools, tmp
 
 
 @pytest.mark.parametrize("value", [
-    "0603WAF4303T5E",
+    "CL10A475KO8NNNC", "0603WAF4303T5E", "TCC1210X7R225K101MT", "MCP6002T-I/SN", "GCJ32DC72A475KE01L",
 ])
 def test_the_strict_part_number_form(value) -> None:
     assert bom_lcsc._is_strict_part_number(value)
 
 
 @pytest.mark.parametrize("value", [
-    "AB1C234",  # holds a value
+    "AB1C234",  # short
+    "ESP32-WROOM-32E_N4", "CL10A475 KO8NNNC",  # underscore, two tokens
+    "AB123456",  # two groups only
+    "AB12-CD-EFG",  # two digits only
+    "1234-5678-9012", "1234-A-5678-90",  # fewer than two letters
+    "Abcde12X34", "schottky40v1a",  # words
+    "AB12C-4x0603",  # a dimension
+    "CAP0603X7R1", "SOT23-6L-AB12",  # starts like a kind or package
+    "AB-12CD-100nF", "NPN-40V-200mA",  # holds a value
 ])
 def test_what_is_not_a_strict_part_number(value) -> None:
     assert not bom_lcsc._is_strict_part_number(value)
 
 
-@pytest.mark.parametrize("value", ["100nF/50V", "SOT-23-5"])
+@pytest.mark.parametrize("value", ["R", "LED", "10uF", "100nF/50V", "4k7", "4k75", "1%", "0603", "SOT-23-5", "Conn_01x02", "R_Small_US", "2.54mm"])
 def test_the_clear_generic_kinds(value) -> None:
     assert bom_lcsc._is_generic(value)
 
 
-@pytest.mark.parametrize("value", ["BSS138_R1_00001"])
+@pytest.mark.parametrize("value", ["78M05", "1729128", "22-23-2021", "BSS138_R1_00001", "1N4148", "2N7002", "LM358", "CAP0603"])
 def test_what_is_not_clearly_generic(value) -> None:
     assert not bom_lcsc._is_generic(value)

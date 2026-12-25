@@ -15,6 +15,12 @@ from tests.test_alignment_offsets import _uuid, board, seg
 
 from boardproof import board_tidiness as bt
 from boardproof import kicad_cli, track_jogs, write_layer
+from boardproof import raw_geometry
+from boardproof.toolsets import verification
+from mcp.server.mcpserver import MCPServer
+
+NAMES = ("pcb_path", "checks", "mini_diagonal_max_mm", "row_line_tol_mm", "row_gap_max_mm", "row_pitch_tol_mm", "grid_mm", "detail",
+         "pair_tol_mm", "pair_group_max", "pair_patterns")
 
 
 def part(ref, x, y, angle=0, lib="R:R0603", side="F.Cu", pads=((-0.8, 0), (0.8, 0))) -> str:
@@ -39,6 +45,74 @@ def kinds(found: list[dict]) -> list[str]:
     return sorted(f["kind"] for f in found)
 
 
+def test_an_even_row_has_no_finding(tmp_path: Path) -> None:
+    out = report(board(tmp_path, *[part(f"R{i}", 200 + 2 * i, 50) for i in range(10, 14)]), "part_rows")
+    assert out["checks"]["part_rows"]["status"] == "none_found" and out["findings_count"] == 0
+
+
+def test_one_part_off_the_line_is_named_with_its_offset(tmp_path: Path) -> None:
+    [f] = rows(board(tmp_path, part("R10", 200, 50), part("R11", 202, 50.2), part("R12", 204, 50), part("R13", 206, 50)))
+    assert (f["kind"], f["part"], f["offset_mm"]) == ("row_off_line", "R11", 0.2)
+    assert "row along x" in f["line"] and "+0.2000 mm off y 50.0000" in f["line"]
+
+
+def test_a_column_works_like_a_row(tmp_path: Path) -> None:
+    [f] = rows(board(tmp_path, part("R10", 200, 50), part("R11", 199.7, 52), part("R12", 200, 54)))
+    assert (f["kind"], f["part"], f["offset_mm"]) == ("row_off_line", "R11", -0.3) and "row along y" in f["line"]
+
+
+def test_no_common_line_is_one_finding_for_the_row(tmp_path: Path) -> None:
+    [f] = rows(board(tmp_path, part("R10", 200, 50), part("R11", 202, 50.2), part("R12", 204, 50.4)))
+    assert f["kind"] == "row_no_common_line" and f["spread_mm"] == 0.4 and f["row"] == ["R10", "R11", "R12"]
+
+
+def test_the_spacing_tolerance_is_a_parameter(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *[part(f"R{x}", x, 50) for x in (200, 202, 204.1, 206.1)])
+    assert kinds(rows(pcb)) == ["row_uneven_pitch"] and rows(pcb, row_pitch_tol_mm=0.11) == []
+
+
+def test_each_wrapped_check_states_the_limits_of_its_tool(tmp_path: Path) -> None:
+    wrapped = ("bundle_spacing", "stubs", "jogs", "detours", "width_changes", "via_lines")
+    got = {c: v["limits"] for c, v in report(board(tmp_path), *wrapped)["checks"].items()}
+    assert got == {
+        "bundle_spacing": {"max_pitch_mm": 1.0, "parallel_tol_deg": 1.0, "outlier_max_mm": 3.0, "pitch_spread_tol_mm": 0.05},
+        "stubs": {"max_exposed_mm2": 0.003, "min_overlap_mm": 1.0, "parallel_tol_deg": 1.0, "short_at_node_mm": 0.6},
+        "jogs": {"jog_max_mm": 1.0, "angle_tol_deg": 0.5},
+        "detours": {"max_ratio": 1.5, "min_excess_mm": 2.0},
+        "width_changes": {"straight_tol_mm": 0.001},
+        "via_lines": {"tol_mm": 0.15, "floor_mm": 0.001, "neighbour_max_mm": 3.0},
+    }
+
+
+@pytest.mark.asyncio
+async def test_the_tool_hands_on_every_argument(tmp_path: Path, monkeypatch) -> None:
+    seen = {}
+    monkeypatch.setattr(bt, "report_board_tidiness", lambda *a, **k: seen.update(zip(NAMES, a, strict=False)) or seen.update(k) or {"status": "x"})
+    given = dict(zip(NAMES, ("b.kicad_pcb", ["jogs"], 0.3, 0.4, 9.0, 0.1, 0.5, True, 2.0, 5, ["J*"]), strict=True))
+    mcp = MCPServer("t")
+    verification.build(mcp)
+    await mcp.call_tool("report_board_tidiness", given)
+    assert seen == given
+
+
+def test_the_texts_name_the_custom_outlines_of_the_position_box() -> None:
+    mcp = MCPServer("t")
+    verification.build(mcp)
+    text = next(t.description for t in mcp._tool_manager.list_tools() if t.name == "report_board_tidiness")
+    for said in (" ".join(bt.LIMITS), text, bt.__doc__):
+        assert "size rectangles" in said and "custom outlines" in said
+
+
+def test_parts_on_one_spot_do_not_break_the_spacing_check(tmp_path: Path) -> None:
+    found = rows(board(tmp_path, *[part(f"R{i}", 200 + (i == 3) * 2, 50) for i in range(4)]))
+    assert kinds(found) == ["row_uneven_pitch"] and found[0]["spacing_mm"] == [0.0, 0.0, 2.0]
+
+
+def test_a_part_turned_differently_is_named_and_180_is_its_own_kind(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *[part(f"R{i}", 200 + 2 * i, 50, a) for i, a in enumerate((0, 0, 90, 0, 180))])
+    assert [(f["kind"], f["part"], f["delta_deg"]) for f in rows(pcb)] == [("row_rotated", "R2", 90.0), ("row_rotated_180", "R4", 180.0)]
+
+
 # --- part rows ---
 
 
@@ -46,6 +120,17 @@ def test_360_is_0_and_a_split_row_is_mixed(tmp_path: Path) -> None:
     assert rows(board(tmp_path / "a", part("R1", 200, 50, 0), part("R2", 202, 50, 360), part("R3", 204, 50, -360))) == []
     pcb = board(tmp_path / "b", *[part(f"R{i}", 200 + 2 * i, 50, a) for i, a in enumerate((0, 0, 90, 90))])
     assert kinds(rows(pcb)) == ["row_mixed_rotation"]
+
+
+def test_position_is_the_middle_of_the_pads_not_the_anchor(tmp_path: Path) -> None:
+    pin1 = ((0, 0), (5, 0))  # anchor on pad 1: turned by 180 the anchor sits on the other side
+    nodes = [part("J1", 200, 50, 90, pads=pin1), part("J2", 203, 50, 90, pads=pin1), part("J3", 206, 45, 270, pads=pin1)]
+    assert kinds(rows(board(tmp_path, *nodes))) == ["row_rotated_180"]  # the middles are all at y 47.5
+
+
+def test_a_part_in_a_row_and_a_column_has_one_rotation_finding(tmp_path: Path) -> None:
+    nodes = [part(f"R{i}{k}", 200 + 3 * i, 50 + 3 * k, 90 if i == k == 0 else 0) for i in range(3) for k in range(3)]
+    assert kinds(rows(board(tmp_path, *nodes))) == ["row_rotated"]
 
 
 def test_two_parts_other_footprints_other_side_and_wide_gaps_are_no_row(tmp_path: Path) -> None:
@@ -77,11 +162,60 @@ def test_parts_without_pads_are_named_never_tidy(tmp_path: Path) -> None:
     assert out["checks"]["part_rows"]["status"] == "incomplete" and "3 part(s)" in out["not_measured"][0]["reasons"][0]
 
 
+def test_the_middle_is_that_of_the_pads_size_rectangles_not_of_their_centres(tmp_path: Path) -> None:
+    def uneven(ref, x, y, angle):  # copper from -1.4 to 2.5: its middle is 0.55 off the anchor, the pad centres' is 0
+        return part(ref, x, y, angle).replace("(at -0.8 0", "(at -1 0").replace("(at 0.8 0", "(at 1 0") \
+            .replace(f"(at 1 0 {angle}) (size 0.8 0.9)", f"(at 1 0 {angle}) (size 3 0.9)")
+
+    nodes = [uneven(f"R{i}", 199.45, 50 + 3 * i, 0) for i in range(3)] + [uneven("R3", 200.55, 59, 180)]
+    found = rows(board(tmp_path, *nodes), row_line_tol_mm=2)
+    assert kinds(found) == ["row_rotated_180"] and "R3 (200.0000, 59.0000)" in found[0]["line"]
+
+
+def test_the_box_takes_holes_and_pads_without_copper_too(tmp_path: Path) -> None:
+    peg = f'(pad "" np_thru_hole circle (at 4.5 0) (size 1 1) (drill 1) (layers "*.Cu" "*.Mask") {_uuid()})'
+    root = write_layer.load(board(tmp_path))
+    root.append(parse_string(part("J1", 200, 50)[:-1] + peg + ")"))
+    assert bt._middle(raw_geometry.read_footprints(root)[-1]) == pytest.approx((201.9, 50))  # -1.2 to 5
+
+
 def test_the_more_visible_turn_is_kept_for_a_part_in_a_row_and_a_column(tmp_path: Path) -> None:
     # R00 is at 180 in a row at 0 and in a column at 90: the quarter turn is what the eye sees
     angles = {(0, 0): 180, (0, 1): 90, (0, 2): 90, (0, 3): 90}
     pcb = board(tmp_path, *[part(f"R{i}{k}", 200 + 3 * i, 50 + 3 * k, angles.get((i, k), 0)) for i in range(4) for k in range(4)])
     assert [(f["kind"], f["delta_deg"]) for f in rows(pcb) if f.get("part") == "R00"] == [("row_rotated", 90.0)]
+
+
+def test_every_reason_is_listed_with_detail(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *[part(f"X{g}{i}", 200 + 2 * i, 50 + g, lib=f"Logo:L{g}", pads=()) for g in range(8) for i in range(3)])
+    [short], [full] = report(pcb, "part_rows")["not_measured"], report(pcb, "part_rows", detail=True)["not_measured"]
+    assert short["reason_count"] == full["reason_count"] == 8 and len(short["reasons"]) == 5 and len(full["reasons"]) == 8
+
+
+def test_the_note_and_the_other_checks_reasons_with_detail(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(track_jogs, "find_track_jogs", lambda *_a, **_k: _fake("incomplete", False, tuple("abcdefgh")))
+    pcb = board(tmp_path)
+    short, full = report(pcb, "jogs"), report(pcb, "jogs", detail=True)
+    assert full["not_measured"][0] == {"check": "jogs", "reason_count": 8, "reasons": list("abcde")}
+    assert str(bt.SIZE_CAP_BYTES) in short["note"] and str(bt.SIZE_CAP_BYTES) not in full["note"]
+    assert "every finding and reason of mini_diagonals, part_rows and part_pairs" in full["note"]
+
+
+def test_the_answer_says_whether_the_grid_was_checked(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *[part(f"R{i}", 200 + 2 * i, 50) for i in range(3)])
+    assert report(pcb, "part_rows")["checks"]["part_rows"]["grid_checked"] is False
+    assert report(pcb, "part_rows", grid_mm=1)["checks"]["part_rows"]["grid_checked"] is True
+
+
+def minis(pcb: Path, **kw) -> list[dict]:
+    return report(pcb, "mini_diagonals", detail=True, **kw)["checks"]["mini_diagonals"]["findings"]
+
+
+def test_short_diagonals_are_listed_long_ones_and_straight_ones_are_not(tmp_path: Path) -> None:
+    pcb = board(tmp_path, seg(200, 50, 200.1, 50.1), seg(200, 60, 200.2, 60.2), seg(200, 70, 200.1, 70), seg(200, 80, 200, 80.1))
+    [f] = minis(pcb)
+    assert f["from"] == [200.0, 50.0] and f["length_mm"] == 0.1414 and f["angle_deg"] == 45.0
+    assert len(minis(pcb, mini_diagonal_max_mm=0.3)) == 2
 
 
 # --- mini diagonals ---
@@ -161,6 +295,27 @@ def test_every_wanted_finding_shows_up_in_one_call(tmp_path: Path, monkeypatch) 
     assert out["checks"]["free_ends"]["full_list"] == "pcb_run_drc (one check; only a verify_board PASS counts)"
 
 
+def test_an_even_bundle_is_no_finding(tmp_path: Path) -> None:
+    out = report(board(tmp_path, *[seg(200, 20 + n / 2, 220, 20 + n / 2, net=n) for n in (1, 2, 3)]), "bundle_spacing")
+    row = out["checks"]["bundle_spacing"]
+    assert (row["status"], row["count"], row["counts_by_kind"], row["first"]) == ("none_found", 0, {}, [])
+    assert row["full_list"] == "report_track_bundles"
+
+
+def test_a_long_reason_is_cut(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(track_jogs, "find_track_jogs", lambda *_a, **_k: _fake("incomplete", False, ("r" * 900,)))
+    [reason] = report(board(tmp_path), "jogs")["not_measured"][0]["reasons"]
+    assert len(reason) == bt.TEXT_MAX and reason.endswith("...")
+
+
+def test_the_most_uneven_bundle_comes_first(tmp_path: Path) -> None:
+    def three(y: float, gap: float) -> list[str]:
+        return [seg(200, y + d, 220, y + d, net=n) for n, d in ((1, 0), (2, 0.4), (3, 0.8 + gap))]
+
+    first = report(board(tmp_path, *three(20, 0.1), *three(40, 0.3)), "bundle_spacing")["checks"]["bundle_spacing"]["first"]
+    assert len(first) == 2 and "0.7000 mm" in first[0] and "0.5000 mm" in first[1]
+
+
 def _fake(status: str, whole: bool = True, reasons: tuple = (), findings: tuple = ()) -> dict:
     return {"status": status, "findings": list(findings), "incomplete_reasons": list(reasons), "summary": {"coverage_complete": whole}}
 
@@ -176,6 +331,15 @@ def test_only_a_whole_reading_is_none_found(tmp_path: Path, monkeypatch, answer:
     named = [n["check"] for n in out["not_measured"]]
     assert named == ([] if status in ("none_found", "nothing_checked") else ["jogs"])
     assert out["status"] == "incomplete" and out["coverage_complete"] is False  # the other checks were left out
+
+
+def test_the_worst_detour_comes_first(tmp_path: Path, monkeypatch) -> None:
+    from boardproof import track_detours
+
+    found = [{"excess_mm": e, "line": f"net{e}"} for e in (3.0, 9.0, 5.0)]
+    monkeypatch.setattr(track_detours, "find_track_detours",
+                        lambda *_a, **_k: {**_fake("findings"), "detours": found})
+    assert report(board(tmp_path), "detours")["checks"]["detours"]["first"] == ["net9.0", "net5.0", "net3.0"]
 
 
 def test_the_answer_stays_under_the_cap_and_counts_everything(tmp_path: Path, monkeypatch) -> None:

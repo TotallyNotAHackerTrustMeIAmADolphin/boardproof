@@ -67,6 +67,20 @@ def rows(report: dict) -> dict[str, dict]:
 U1 = fp("U1", 100, 100, pad("1", 0, 0, "FB"), pad("2", 0, 2, "+3V3"), pad("3", 0, 4, "GND"), pad("4", 0, 6, "SDA"))
 
 
+def test_the_distance_is_pad_centre_to_pin_centre_of_the_nearest_part_pin_on_the_net(tmp_path: Path) -> None:
+    report = run(board(tmp_path, U1, two("R1", 130, 100, "FB", "GND")))
+    row = rows(report)["R1"]
+    assert (row["distance_mm"], row["pin"], row["net"], row["pad"]) == (30.0, "U1.1", "FB", "1")
+    assert row["over_threshold"] is True and report["status"] == "findings"
+    assert report["summary"]["over_threshold"] == 1 and report["threshold_mm"] == 10.0
+
+
+def test_a_rotated_footprint_is_placed_from_its_raw_tokens(tmp_path: Path) -> None:
+    # pad 1 at local (5, 0), footprint at (100, 120) turned 90: KiCad's y-down rotation puts it at (100, 115)
+    r1 = fp("R1", 100, 120, pad("1", 5, 0, "FB"), pad("2", 0, 0, "GND"), angle=90)
+    assert rows(run(board(tmp_path, U1, r1)))["R1"]["distance_mm"] == 15.0
+
+
 # --- the measure -----------------------------------------------------------------------------------------------------
 
 
@@ -81,6 +95,23 @@ def test_a_rail_pad_never_makes_a_far_signal_pad_look_near(tmp_path: Path) -> No
     pullup = fp("R2", 100, 102, pad("1", 0, 0, "+3V3"), pad("2", 30, 0, "SDA"))
     row = rows(run(board(tmp_path, U1, pullup)))["R2"]
     assert (row["net"], row["basis"], row["distance_mm"]) == ("SDA", "signal", pytest.approx(30.2655))
+
+
+def test_a_supply_only_passive_is_measured_to_the_supply_pin(tmp_path: Path) -> None:
+    row = rows(run(board(tmp_path, U1, two("C1", 103, 102, "+3V3", "GND"))))["C1"]
+    assert (row["basis"], row["pin"], row["distance_mm"], row["over_threshold"]) == ("supply", "U1.2", 3.0, False)
+
+
+def test_a_back_side_passive_says_so(tmp_path: Path) -> None:
+    row = rows(run(board(tmp_path, U1, two("R1", 101, 100, "FB", "GND", layer="B.Cu"))))["R1"]
+    assert row["same_side"] is False
+
+
+def test_test_points_are_not_the_part_a_passive_serves(tmp_path: Path) -> None:
+    tp = fp("TP1", 129, 100, pad("1", 0, 0, "FB"))
+    report = run(board(tmp_path, U1, tp, two("R1", 130, 100, "FB", "GND")))
+    assert rows(report)["R1"]["pin"] == "U1.1"
+    assert report["classification"]["footprints_not_counted_as_parts"] == ["TP1"]
 
 
 # --- what could not be measured is named, and never clean ------------------------------------------------------------
@@ -101,11 +132,22 @@ def test_an_unmeasurable_passive_is_listed_and_the_result_is_incomplete(tmp_path
     assert "R9" not in rows(report)
 
 
+def test_chained_passives_with_no_part_on_the_net_are_not_paired_with_each_other(tmp_path: Path) -> None:
+    report = run(board(tmp_path, U1, two("R1", 101, 100, "MID", "GND"), two("R2", 101, 101, "MID", "GND")))
+    assert report["not_measured"]["by_reason"] == {"no_part_pin_on_signal_net": ["R1", "R2"]}
+    assert report["status"] == "incomplete" and report["passives"] == []
+
+
 def test_one_end_without_a_part_pin_is_unmeasured_and_never_clean(tmp_path: Path) -> None:
     report = run(board(tmp_path, U1, two("R1", 101, 100, "FB", "ORPHAN")))
     assert rows(report)["R1"]["nets_without_part_pin"] == ["ORPHAN"]
     assert report["partly_measured"] == {"count": 1, "references": ["R1"]}
     assert report["summary"]["coverage_gaps"] == ["partly_measured"] and report["status"] == "incomplete"
+
+
+def test_an_unconnected_end_has_nothing_to_measure(tmp_path: Path) -> None:
+    report = run(board(tmp_path, U1, two("R1", 101, 100, "FB", "unconnected-(R1-Pad2)")))
+    assert report["status"] == "none_found"
 
 
 def test_duplicate_and_unreferenced_footprints_are_named(tmp_path: Path) -> None:
@@ -116,9 +158,21 @@ def test_duplicate_and_unreferenced_footprints_are_named(tmp_path: Path) -> None
     assert "unreferenced_footprints" in report["summary"]["coverage_gaps"] and report["status"] == "incomplete"
 
 
+def test_a_mounting_hole_without_a_reference_is_not_a_passive(tmp_path: Path) -> None:
+    hole = fp("", 140, 100, pad("1", 0, 0, "GND", kind="thru_hole"), pad("1", 1, 0, "GND", kind="thru_hole"))
+    report = run(board(tmp_path, U1, two("R1", 101, 100, "FB", "GND"), hole))
+    assert report["summary"]["passives_found"] == 1 and report["unreferenced_footprints"]["count"] == 0
+    assert report["status"] == "none_found"
+
+
 def test_a_board_with_no_passive_is_never_clean(tmp_path: Path) -> None:
     report = run(board(tmp_path, U1))
     assert report["status"] == "incomplete" and report["summary"]["coverage_gaps"] == ["nothing_checked"]
+
+
+def test_all_near_and_all_measured_is_none_found(tmp_path: Path) -> None:
+    report = run(board(tmp_path, U1, two("R1", 101, 100, "FB", "GND")))
+    assert report["status"] == "none_found" and report["summary"]["coverage_complete"] is True
 
 
 # --- selection, order, size ------------------------------------------------------------------------------------------
@@ -137,6 +191,12 @@ def test_named_references_and_patterns_and_parts(tmp_path: Path) -> None:
     assert run(pcb, parts=["Q*"])["classification"]["unknown_patterns"] == ["Q*"]
 
 
+def test_many_pin_signal_nets_are_flagged_as_possible_rails(tmp_path: Path) -> None:
+    u3 = fp("U3", 140, 100, *[pad(str(i), i, 0, "VSYS") for i in range(1, 6)])
+    report = run(board(tmp_path, U1, u3, two("R1", 141, 100, "VSYS", "GND")))
+    assert report["classification"]["signal_nets_with_many_part_pins"] == [{"net": "VSYS", "part_pins": 5}]
+
+
 @pytest.mark.parametrize("kw", [{"passives": "R1"}])
 def test_bad_parameters_are_refused(tmp_path: Path, kw: dict) -> None:
     assert run(board(tmp_path, U1), **kw)["status"] == "error"
@@ -153,6 +213,26 @@ def test_the_check_never_writes(tmp_path: Path) -> None:
     before = {p.name: p.read_bytes() for p in pcb.parent.iterdir()}
     run(pcb, detail=True)
     assert {p.name: p.read_bytes() for p in pcb.parent.iterdir()} == before
+
+
+@pytest.mark.asyncio
+async def test_the_tool_is_read_only_and_its_text_states_the_limits() -> None:
+    from mcp.server.mcpserver import MCPServer
+
+    from boardproof.toolsets import verification
+
+    server = MCPServer("t")
+    assert "check_passive_distance" in verification.build(server)
+    tool = next(t for t in await server.list_tools() if t.name == "check_passive_distance")
+    assert tool.annotations.read_only_hint is True and tool.annotations.destructive_hint is False
+    assert set(tool.input_schema["properties"]) == {
+        "pcb_path", "passives", "parts", "max_distance_mm", "power_nets", "use_name_patterns", "detail"}
+    assert tool.input_schema["required"] == ["pcb_path"]
+    text = " ".join(tool.description.split())
+    for phrase in ("pad centre to pin centre", "screening figure", "not_measured", "status incomplete",
+                   "check_decoupling_placement", "Not a verdict on layout quality", "not verify_board",
+                   "nearest pin, which need not be the pin the part was meant for"):
+        assert phrase in text, phrase
 
 
 # --- the tool --------------------------------------------------------------------------------------------------------
@@ -193,10 +273,56 @@ def test_a_power_net_that_is_no_net_of_the_board_is_named_and_never_clean(tmp_pa
     assert report["summary"]["coverage_gaps"] == ["unknown_power_nets"] and report["status"] == "incomplete"
 
 
+def test_the_pad_centre_includes_the_drill_offset(tmp_path: Path) -> None:
+    offset = ('(pad "1" thru_hole rect (at 0 0) (size 2 2) (drill 0.8 (offset 3 0)) (layers "*.Cu") (net "FB") '
+              f'(uuid "{uid()}"))')
+    assert rows(run(board(tmp_path, U1, fp("R1", 130, 100, offset))))["R1"]["distance_mm"] == 33.0
+
+
+def test_a_through_hole_pad_is_on_both_sides(tmp_path: Path) -> None:
+    j1 = fp("J1", 100, 100, pad("1", 0, 0, "IN", kind="thru_hole"))
+    report = run(board(tmp_path, j1, two("R1", 101, 100, "IN", "GND", layer="B.Cu")))
+    assert rows(report)["R1"]["same_side"] is True
+
+
+def test_a_non_plated_hole_is_not_a_pin(tmp_path: Path) -> None:
+    hole = (f'(pad "1" np_thru_hole circle (at 0 0) (size 1 1) (drill 1) (layers "*.Cu") (net "FB") (uuid "{uid()}"))')
+    report = run(board(tmp_path, U1, fp("J1", 130, 100, hole), two("R1", 130, 100, "FB", "GND")))
+    assert rows(report)["R1"]["pin"] == "U1.1"
+
+
+def test_no_passive_is_ever_a_pin_to_another(tmp_path: Path) -> None:
+    pcb = board(tmp_path, U1, two("R1", 130, 100, "FB", "GND"), two("R2", 130, 101, "FB", "GND"),
+                two("X1", 130, 102, "FB", "GND"))
+    # R2 is a passive by the rule although not selected; X1 only because it was selected
+    assert rows(run(pcb, passives=["R1"], parts=["R*", "U*"]))["R1"]["pin"] == "U1.1"
+    assert rows(run(pcb, passives=["R1", "X1"]))["R1"]["pin"] == "U1.1"
+
+
+def test_parts_that_look_like_passives_are_named(tmp_path: Path) -> None:
+    nodes = (U1, *[fp(ref, 140, 100 + i, pad("1", 0, 0, "FB")) for i, ref in enumerate(["R?", "RS1", "CP1", "LED1"])])
+    report = run(board(tmp_path, *nodes, two("R1", 101, 100, "FB", "GND")))
+    assert report["classification"]["parts_with_passive_like_references"] == ["CP1", "R?", "RS1"]
+
+
+@pytest.mark.asyncio
+async def test_the_default_bound_is_stated_once() -> None:
+    from mcp.server.mcpserver import MCPServer
+
+    from boardproof.toolsets import verification
+
+    server = MCPServer("t")
+    verification.build(server)
+    tool = next(t for t in await server.list_tools() if t.name == "check_passive_distance")
+    assert tool.input_schema["properties"]["max_distance_mm"]["default"] == pd.DEFAULT_MAX_DISTANCE_MM
+    source = (FIXTURES.parents[1] / "src/boardproof/toolsets/verification.py").read_text(encoding="utf-8")
+    assert "max_distance_mm: float = passive_distance.DEFAULT_MAX_DISTANCE_MM" in source
+
+
 # --- every connected end not on a net named like ground is compared (delta review 1) ---------------------------------
 
 
-@pytest.mark.parametrize("name", ["GND-ISO"])
+@pytest.mark.parametrize("name", ["GND-ISO", "Earth"])
 def test_a_far_decoupling_capacitor_on_an_unknown_ground_never_reads_clean(tmp_path: Path, name: str) -> None:
     u2 = fp("U2", 131, 100, pad("1", 0, 0, name))  # next to C1's ground pad; its +3V3 pad is far from U1's supply pin
     report = run(board(tmp_path, U1, u2, two("C1", 130, 100, "+3V3", name)))
@@ -204,8 +330,39 @@ def test_a_far_decoupling_capacitor_on_an_unknown_ground_never_reads_clean(tmp_p
     assert rows(report)["C1"]["farther"]["net"] == "+3V3"
 
 
+def test_a_supply_end_with_no_part_pin_is_partly_measured(tmp_path: Path) -> None:
+    report = run(board(tmp_path, U1, two("R1", 101, 100, "FB", "+12V")))
+    assert rows(report)["R1"]["nets_without_part_pin"] == ["+12V"]
+    assert report["partly_measured"]["references"] == ["R1"] and report["status"] == "incomplete"
+
+
 def test_the_row_distance_of_a_signal_passive_is_never_a_supply_end(tmp_path: Path) -> None:
     row = rows(run(board(tmp_path, U1, fp("R1", 100, 102, pad("1", 0, 0, "+3V3"), pad("2", 30, 0, "SDA"))),
                    detail=True))["R1"]
     assert (row["net"], row["basis"]) == ("SDA", "signal")
     assert [(p["net"], p["distance_mm"]) for p in row["pads"]] == [("+3V3", 0.0), ("SDA", pytest.approx(30.2655))]
+
+
+def test_an_unreferenced_two_pad_footprint_with_one_netted_pad_is_named(tmp_path: Path) -> None:
+    report = run(board(tmp_path, U1, two("R1", 101, 100, "FB", "GND"), two("", 130, 110, "FB", None)))
+    assert report["unreferenced_footprints"]["count"] == 1 and report["status"] == "incomplete"
+
+
+def test_an_unreferenced_footprint_with_no_net_is_not_named(tmp_path: Path) -> None:
+    report = run(board(tmp_path, U1, two("R1", 101, 100, "FB", "GND"), two("", 130, 110, None, None)))
+    assert report["unreferenced_footprints"]["count"] == 0 and report["status"] == "none_found"
+
+
+@pytest.mark.asyncio
+async def test_the_tool_text_names_only_emitted_reasons_and_the_end_rule() -> None:
+    from mcp.server.mcpserver import MCPServer
+
+    from boardproof.toolsets import verification
+
+    server = MCPServer("t")
+    verification.build(server)
+    tool = next(t for t in await server.list_tools() if t.name == "check_passive_distance")
+    text = " ".join(tool.description.split())
+    assert "empty_reference" not in text and "every passive that could not be judged" not in text
+    for phrase in ("nets named like ground", "unreferenced_footprints", "supply ends included"):
+        assert phrase in text, phrase

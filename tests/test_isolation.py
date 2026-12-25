@@ -23,6 +23,7 @@ from boardproof import _self_check, edge_loops, isolation, kicad_cli, write_laye
 from tests._self_check_helpers import corrupt_writes, footprint_reference, in_revision_tmp, sexp_edit, top_nodes
 from tests.test_edge_loops import rect_lines
 from tests._fixture_copy import copy_fixture
+from tests import _kicad_faults as faults
 
 GOLDEN_DIR = Path(__file__).parent / "fixtures" / "golden_attiny1616_board"
 GOLDEN_NAME = "golden_attiny1616_board.kicad_pcb"
@@ -97,6 +98,39 @@ def drc_report(pcb: Path, tmp_path: Path) -> dict:
 
 def types(report: dict) -> list[str]:
     return sorted(v["type"] for v in report["violations"])
+
+
+def test_propose_writes_nothing_and_lists_what_it_would_add(tmp_path):
+    pcb = build(tmp_path)
+    before = digest(tmp_path)
+    out = propose(pcb, tmp_path, keepouts=[MAINS], slots=[SLOT, SQUARE])
+    assert out["status"] == "proposed" and out["revision_token"]
+    assert digest(tmp_path) == before
+    assert not Path(out["output_pcb"]).exists() and not (tmp_path / "out").exists()
+    assert [k["name"] for k in out["keepouts_add"]] == ["MAINS"]
+    assert out["keepouts_add"][0]["layers"] == ["F.Cu"]
+    assert out["keepouts_add"][0]["rules"] == {"tracks": "not_allowed", "vias": "not_allowed", "pads": "allowed",
+                                               "copperpour": "not_allowed", "footprints": "allowed"}
+    assert [s["ends"] for s in out["slots_add"]] == ["round", "square"]
+    assert out["keepouts_after"] == 1 and out["slots_after"] == 2
+
+
+def test_nothing_asked_lists_the_boards_keepouts_and_slots(tmp_path):
+    pcb = build(tmp_path, rect_lines(138, 108, 158, 110) + [isolation._keepout_node(  # a keepout written by the module's own node builder
+        isolation._norm_keepout(MAINS, ["F.Cu", "B.Cu"])[0])])
+    out = isolation.propose_keepouts_and_slots(pcb)
+    assert out["status"] == "nothing_to_do" and out["revision_token"] is None
+    assert [k["name"] for k in out["existing_keepouts"]["items"]] == ["MAINS"]
+    assert [s["id"] for s in out["existing_slots"]["items"]] == ["rect-138-108-0"]
+
+
+def test_the_same_request_gives_the_same_ids_so_a_replan_equals_the_proposal(tmp_path):
+    pcb = build(tmp_path)
+    a = isolation.propose_keepouts_and_slots(pcb, keepouts=[MAINS], slots=[SLOT], output_dir=tmp_path / "o1")
+    b = isolation.propose_keepouts_and_slots(pcb, keepouts=[MAINS], slots=[SLOT], output_dir=tmp_path / "o2")
+    assert a["slots_add"][0]["id"] == b["slots_add"][0]["id"]
+    assert a["keepouts_add"][0]["uuid"] == b["keepouts_add"][0]["uuid"]
+    assert a["revision_token"] != b["revision_token"]
 
 
 # --------------------------------------------------------------------------- acceptance: kicad-cli is the oracle
@@ -208,10 +242,20 @@ def test_a_slot_over_a_track_or_via_inside_it_is_refused_the_oracle_does_not_fla
     assert "copper_edge_clearance" not in types(drc_report(blind, tmp_path))
 
 
+def test_a_slot_too_close_to_copper_is_refused_by_the_margin_and_passes_with_a_smaller_one(tmp_path):
+    pcb = build(tmp_path, [seg((140, 109.3), (156, 109.3))])  # 0.3 mm above the slot's upper edge (111.25 - 109.3 - 0.125 = 1.8 mm?)
+    near = {"x1": 140, "y1": 110, "x2": 156, "y2": 110, "width_mm": 1.0, "ends": "square"}  # edge at 109.5: 0.075 mm from the track's edge
+    assert propose(pcb, tmp_path, slots=[near])["status"] == "refused"
+    assert propose(pcb, tmp_path, slots=[near], copper_margin_mm=0.0)["status"] == "proposed"
+
+
 @pytest.mark.parametrize(
     "slot",
     [
-        {"x1": 123.7, "y1": 100, "x2": 140, "y2": 100, "width_mm": 1.0, "ends": "square"},  # wholly outside
+        {"x1": 123.7, "y1": 100, "x2": 140, "y2": 100, "width_mm": 1.0, "ends": "square"},  # 0.2 mm web to the left edge
+        {"x1": 124.2, "y1": 100, "x2": 140, "y2": 100, "width_mm": 1.0, "ends": "round"},  # round cap 0.2 mm from it
+        {"x1": 120, "y1": 100, "x2": 140, "y2": 100, "width_mm": 1.0, "ends": "square"},  # crosses the outline
+        {"x1": 150, "y1": 80, "x2": 160, "y2": 80, "width_mm": 1.0, "ends": "square"},  # wholly outside
     ],
 )
 def test_a_slot_that_reaches_the_outline_or_lies_outside_it_is_refused(tmp_path, slot):
@@ -264,8 +308,30 @@ def test_there_is_no_override_in_the_tool_signature():
     ("kw", "needle"),
     [
         ({"keepouts": [{"rect": {"x": 1, "y": 1, "width": 2, "height": 2}}]}, "name"),
+        ({"keepouts": [{"name": "A\nB", "rect": {"x": 1, "y": 1, "width": 2, "height": 2}}]}, "name"),
+        ({"keepouts": [{"name": "A", "rect": {"x": 1, "y": 1, "width": 2, "height": 2}, "polygon": [[0, 0], [1, 0], [1, 1]]}]}, "exactly one"),
+        ({"keepouts": [{"name": "A"}]}, "exactly one"),
+        ({"keepouts": [{"name": "A", "rect": {"x": 1, "y": 1, "width": 0, "height": 2}}]}, "positive"),
+        ({"keepouts": [{"name": "A", "polygon": [[0, 0], [1, 1], [1, 0], [0, 1]]}]}, "crosses itself"),
+        ({"keepouts": [{"name": "A", "polygon": [[0, 0], [1, 0]]}]}, "3 to"),
         ({"keepouts": [{"name": "A", "rect": {"x": 1, "y": 1, "width": 2, "height": 2}, "layers": ["F.SilkS"]}]}, "not copper layers"),
+        ({"keepouts": [{"name": "A", "rect": {"x": 1, "y": 1, "width": 2, "height": 2}, "layers": []}]}, "layers must be"),
+        ({"keepouts": [{"name": "A", "rect": {"x": 1, "y": 1, "width": 2, "height": 2}, "rules": {"tracks": "maybe"}}]}, "rules must map"),
+        ({"keepouts": [{"name": "A", "rect": {"x": 1, "y": 1, "width": 2, "height": 2}, "rules": {"tracks": "allowed", "vias": "allowed", "copperpour": "allowed"}}]}, "forbids nothing"),
+        ({"keepouts": [{"name": "A", "rect": {"x": 1, "y": 1, "width": 2, "height": 2}, "extra": 1}]}, "unknown key"),
+        ({"keepouts": [{"name": "A", "rect": {"x": float("nan"), "y": 1, "width": 2, "height": 2}}]}, "numeric"),
+        ({"keepouts": [MAINS, MAINS]}, "declared twice"),
+        ({"slots": [{**SLOT, "width_mm": 0.2}]}, "at least"),
+        ({"slots": [{**SLOT, "ends": "pointed"}]}, "ends must be"),
+        ({"slots": [{**SLOT, "x2": 140.01}]}, "closer than 0.1"),
+        ({"slots": [{**SLOT, "y1": "112"}]}, "y1"),
         ({"slots": [{**SLOT, "y1": True}]}, "y1"),
+        ({"slots": [{**SLOT, "zzz": 1}]}, "unknown key"),
+        ({"slots": ["slot"]}, "object"),
+        ({"keepouts": "MAINS"}, "list"),
+        ({"remove_keepouts": ["NOPE"]}, "0 keepout zones"),
+        ({"remove_slots": ["no-such-id"]}, "no slot has the id"),
+        ({"edge_margin_mm": -1, "slots": [SLOT]}, "edge_margin_mm"),
         ({"copper_margin_mm": float("inf"), "slots": [SLOT]}, "copper_margin_mm"),
     ],
 )
@@ -293,6 +359,25 @@ def test_removing_a_name_that_two_keepouts_share_is_refused(tmp_path):
     other = isolation._keepout_node({**isolation._norm_keepout(MAINS, ["F.Cu", "B.Cu"])[0], "uuid": str(uuid.uuid4())})
     out = propose(build(tmp_path, [twin, other]), tmp_path, remove_keepouts=["MAINS"])
     assert out["status"] == "refused" and "2 keepout zones are named" in out["reason"]
+
+
+def test_a_changed_board_voids_the_token(tmp_path):
+    pcb = build(tmp_path)
+    proposal = propose(pcb, tmp_path, slots=[SLOT])
+    faults.drift(pcb)
+    out = isolation.confirm_keepouts_and_slots(pcb, proposal["revision_token"])
+    assert out["status"] == "error" and "changed since the proposal" in out["reason"]
+    assert isolation.confirm_keepouts_and_slots(pcb, proposal["revision_token"])["reason"].startswith("unknown or expired")
+    assert not (tmp_path / "out").exists()
+
+
+def test_an_existing_output_directory_is_refused_at_proposal_and_inside_the_project_too(tmp_path):
+    pcb = build(tmp_path)
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "x").write_text("x")
+    assert propose(pcb, tmp_path, slots=[SLOT])["status"] == "error"
+    inside = isolation.propose_keepouts_and_slots(pcb, slots=[SLOT], output_dir=pcb.parent / "sub")
+    assert inside["status"] == "error" and "inside the source project" in inside["reason"]
 
 
 # --------------------------------------------------------------------------- the self-checks fire
@@ -387,6 +472,36 @@ def test_removals_alone_do_not_need_a_drc_run(tmp_path):
 
     done = isolation.confirm_keepouts_and_slots(rev, proposal["revision_token"], drc=must_not_run)
     assert done["status"] == "built" and edge_loops.classify(write_layer.load(Path(done["output_pcb"]))).slots == ()
+
+
+def test_the_skill_and_the_tool_descriptions_say_what_the_pair_does_not_check():
+    import asyncio
+
+    from mcp.client.client import Client
+
+    from boardproof.server import build_server
+
+    skill = " ".join((Path(__file__).parents[1] / ".claude" / "skills" / "kicad-pcb" / "SKILL.md").read_text(encoding="utf-8").split())
+    for phrase in (
+        "kicad-cli DRC does not see a track, via, pad or part that lies wholly inside a slot",
+        "there is no override",
+        "propose_board_outline",
+        "The fab's own minimum slot width is not checked",
+    ):
+        assert phrase in skill, phrase
+
+    async def descriptions():
+        async with Client(build_server(), mode="auto") as client:
+            return {t.name: t.description for t in (await client.list_tools()).tools}
+
+    text = asyncio.run(descriptions())
+    propose = " ".join(text["propose_keepouts_and_slots"].split())
+    assert "kicad-cli DRC does not report items that lie wholly inside a slot" in propose
+    assert "There is no override" in propose
+    assert "Freerouting routes around a copperpour-only keepout as a full keepout" in propose
+    confirm = " ".join(text["confirm_keepouts_and_slots"].split())
+    assert "Removing a keepout or a slot is a loosening" in confirm
+    assert "NEW board revision" in confirm and "verify_board" in confirm
 
 
 # --------------------------------------------------------------------------- mutant-driven additions

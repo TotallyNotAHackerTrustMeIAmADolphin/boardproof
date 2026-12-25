@@ -12,13 +12,24 @@ import pytest
 from boardproof import schematic_import
 from boardproof.toolsets import schematic as schematic_toolset
 
-from tests._table import pick
+from mcp.server.mcpserver import MCPServer
+from boardproof import output_detail
+from boardproof.toolsets import placement as placement_toolset
 
 BOUNDARY = [(0, False), (20, False), (21, True)]
 
 
 def _refs(n: int) -> list[str]:
     return [f"R{i + 1}" for i in range(n)]
+
+
+def test_registered_text_names_detail() -> None:
+    mcp = MCPServer("t")
+    placement_toolset.build(mcp)
+    by = {t.name: t for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+    for name in ("align_footprints", "distribute_footprints", "snap_footprints_to_grid", "place_footprints_at_edge"):
+        assert "detail=true" in by[name].description and "moved_count" in by[name].description, name
+        assert by[name].parameters["properties"]["detail"]["default"] is False
 
 
 # --- add_symbols nets block ------------------------------------------------------------------------------------------
@@ -32,7 +43,7 @@ def _nets(n_created: int, n_extended: int = 0) -> dict:
             "split": [], "removed": [], "truncated": False, "scope": "project"}
 
 
-@pytest.mark.parametrize("n,cut", pick(BOUNDARY, 2))
+@pytest.mark.parametrize("n,cut", BOUNDARY)
 def test_nets_created_cut_at_20_extended_full(n: int, cut: bool) -> None:
     out = schematic_toolset._nets_shown(_nets(n, n), False)
     assert len(out["created"]) == min(n, 20) and out["created_count"] == n and out.get("created_truncated", False) is cut
@@ -56,7 +67,7 @@ def _plan(n: int, **extra) -> dict:
             "staging": {"origin": [0, 0]}, "nets": {f"N{i}": [f"R{i}.1"] for i in range(n)}, **extra}
 
 
-@pytest.mark.parametrize("n,cut", pick(BOUNDARY, 0))
+@pytest.mark.parametrize("n,cut", BOUNDARY)
 def test_confirm_lists_cut_at_20(n: int, cut: bool) -> None:
     out = schematic_import._confirm_lists(_plan(n), False)
     assert len(out["footprints_added"]) == min(n, 20) and out["footprints_added_count"] == n
@@ -80,3 +91,12 @@ def test_confirm_default_is_much_shorter_for_226() -> None:
     short = len(json.dumps(schematic_import._confirm_lists(_plan(226), False)))
     full = len(json.dumps(schematic_import._confirm_lists(_plan(226), True)))
     assert short < 6000 < full  # measured 4033 against about 36000 characters
+
+
+def test_confirm_registered_text_names_detail() -> None:
+    from boardproof.server import build_server
+
+    tool = next(t for t in build_server()._tool_manager.list_tools() if t.name == "confirm_schematic_import")  # type: ignore[attr-defined]
+    assert tool.parameters["properties"]["detail"]["default"] is False
+    assert "detail=true" in tool.description and "always full" in tool.description
+    assert output_detail.LIMIT == 20

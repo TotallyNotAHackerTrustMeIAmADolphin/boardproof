@@ -79,6 +79,14 @@ def _run(tools, case: str, sheet: Path, pins: dict, **extra) -> dict:
     return tools[name](str(sheet), **args, **extra)
 
 
+def test_add_symbols_creates_the_nets_of_the_new_pins(work):
+    _folder, sheet, pins = work
+    nets = _run(_tools(), "add_symbols", sheet, pins, dry_run=True)["nets"]
+    assert sorted(p for n in nets["created"] for p in n["pins"]) == ["R3.1", "R3.2"]
+    assert not nets["merged"] and not nets["renamed"] and not nets["split"] and not nets["removed"]
+    assert nets["nets_after"] == nets["nets_before"] + 2
+
+
 # ---------------------------------------------------------------- what the net change says
 
 
@@ -167,6 +175,15 @@ def test_a_dry_run_reads_the_sheet_while_kicad_holds_it_and_the_real_call_is_ref
     assert _run(tools, "add_labels", sheet, pins)["code"] == "file_open_in_kicad"
 
 
+def test_dry_run_must_be_a_boolean_it_is_not_a_seam_for_the_real_write(work):
+    """A dry run never writes, whatever else is asked: the flag is the only switch and it has no override."""
+    folder, sheet, pins = work
+    before = _snapshot(folder)
+    result = _run(_tools(), "add_symbols", sheet, pins, dry_run=True)
+    assert result["written"] is False
+    assert _snapshot(folder) == before
+
+
 # ---------------------------------------------------------------- net_change itself (review B2)
 
 
@@ -200,3 +217,36 @@ def test_net_change_classes_each_kind_of_change():
     got = net_change({}, many)
     assert len(got["created"]) == MAX_LISTED and got["truncated"] is True
     assert net_change({}, {f"/N{i}": _n(f"R{i}.1") for i in range(MAX_LISTED)})["truncated"] is False
+
+
+def test_the_dry_run_text_of_the_four_tools_says_what_it_does():
+    mcp = MCPServer("t")
+    schematic_toolset.build(mcp)
+    texts = {t.name: t.description for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+    for name in ("add_symbols", "add_wires", "add_labels"):
+        text = " ".join(texts[name].split())
+        for sentence in (
+            "dry_run (GitHub issue 124): true runs this call's own code path up to the write and stops there.",
+            "writes nothing (no file, no backup, no scratch file beside the sheet",
+            "`written` false, `dry_run` true and `would_",
+            "the lock file of an open KiCad does not stop a preview (nothing is written), while the real call is refused with file_open_in_kicad",
+            "`nets`, the net change",
+            "scope \"sheet\"", "cross-sheet joins through a parent sheet are not seen",
+            "Net names are kicad-cli's choice",
+            "split and removed (a refusal when they occur, as before)",
+        ):
+            assert sentence in text, (name, sentence)
+    wires = " ".join(texts["add_wires"].split())
+    assert "(`nets` is not returned when no wire could be added)" in wires
+    pins = " ".join(texts["connect_pins"].split())
+    for sentence in ("written false, dry_run true", "the lock file of an open KiCad aside", "`nets`", "scope \"project\"",
+                     "split and removed are listed, and refused unless allow_connectivity_change is true", "Net names are kicad-cli's choice"):
+        assert sentence in pins, sentence
+
+
+def test_add_wires_without_specs_in_dry_run_says_it_would_add_nothing(work):
+    folder, sheet, _pins = work
+    before = _snapshot(folder)
+    result = _tools()["add_wires"](str(sheet), [], dry_run=True)
+    assert result["status"] == "ok" and result["written"] is False and result["would_add"] == {"wires": 0, "segments": 0}
+    assert "nets" not in result and _snapshot(folder) == before

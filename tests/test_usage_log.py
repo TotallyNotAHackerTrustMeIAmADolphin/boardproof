@@ -23,7 +23,6 @@ from boardproof import usage_log
 from boardproof.server import build_server
 from boardproof.usage_log import UsageLog
 
-from tests._table import pick
 
 SRC = Path(usage_log.__file__)
 SRC_DIR = SRC.parent.parent
@@ -36,6 +35,21 @@ def _lines(path: Path) -> list[dict]:
 def _server_with_log(monkeypatch, path: Path) -> MCPServer:
     monkeypatch.setenv(usage_log.ENV_VAR, str(path))
     return build_server()
+
+
+def test_a_status_word_of_the_result_is_the_outcome(tmp_path, monkeypatch):
+    log_path = tmp_path / "usage.jsonl"
+    server = _server_with_log(monkeypatch, log_path)
+
+    async def run():
+        async with Client(server, mode="auto") as client:
+            await client.call_tool("load_toolset", {"name": "verification"})
+            await client.call_tool("load_toolset", {"name": "verification"})
+            await client.call_tool("load_toolset", {"name": "no-such-toolset"})
+
+    asyncio.run(run())
+    outcomes = [r["outcome"] for r in _lines(log_path)]
+    assert outcomes == ["loaded", "already_loaded", "error"]
 
 
 # -- every tool produces a record, nothing but the allowed fields -------------------------------
@@ -215,7 +229,7 @@ def test_a_single_line_larger_than_the_cap_does_not_loop_or_raise(tmp_path):
 # -- where the file goes, and the switch -----------------------------------------------------------
 
 
-@pytest.mark.parametrize("value", ["OFF"])
+@pytest.mark.parametrize("value", ["off", "OFF", "0", "false", "disabled"])
 def test_off_values(value):
     assert usage_log.resolve_path({usage_log.ENV_VAR: value}) is None
 
@@ -268,12 +282,40 @@ def test_the_script_imports_no_networking_module():
     assert not names & {"socket", "ssl", "http", "urllib", "urllib3", "requests", "httpx", "aiohttp"}
 
 
+def _real_default_log() -> Path:
+    env = {k: v for k, v in os.environ.items() if k != usage_log.ENV_VAR}
+    path = usage_log.resolve_path(env)
+    assert path is not None
+    return path
+
+
+def _stat(path: Path):
+    try:
+        st = path.stat()
+        return (st.st_size, st.st_mtime_ns)
+    except FileNotFoundError:
+        return None
+
+
 # -- the suite never writes the real data directory ------------------------------------------------
 
 
 def test_the_suite_environment_switches_the_log_off():
     assert os.environ[usage_log.ENV_VAR] == "off"
     assert usage_log.resolve_path() is None
+
+
+def test_calls_through_a_default_built_server_leave_the_real_data_directory_alone():
+    real = _real_default_log()
+    before = _stat(real)
+    server = build_server()  # the environment of the suite: off
+
+    async def run():
+        async with Client(server, mode="auto") as client:
+            await client.call_tool("list_toolsets", {})
+
+    asyncio.run(run())
+    assert _stat(real) == before
 
 
 def test_conftest_forces_the_switch_even_when_the_developer_set_a_path():
@@ -320,11 +362,23 @@ def _raw_text_result(*texts):
     return type("T", (), {"structured_content": None, "is_error": False, "content": parts})()
 
 
-@pytest.mark.parametrize("form", pick(sorted(TEXT_FORMS), 0))
+@pytest.mark.parametrize("form", sorted(TEXT_FORMS))
 @pytest.mark.parametrize(
     ("payload", "outcome"),
     [
+        ({"ok": True, "status": "loaded"}, "loaded"),
+        ({"a": [1], "verdict": "FAIL"}, "FAIL"),
+        ({"status": "loaded", "verdict": "PASS"}, "PASS"),
+        ({"ok": False, "reason": "x"}, "not_ok"),
+        ({"error": "unknown toolset"}, "error"),
+        ({"ok": True}, "ok"),
         ({}, "ok"),
+        ({"a": {"verdict": "PASS", "status": "FAIL", "ok": False, "error": "x"}}, "ok"),
+        ({"a": [{"status": "FAIL"}], "status": "loaded"}, "loaded"),
+        ({"result": {"verdict": "PASS"}}, "ok"),
+        ({"status": "SENTINEL_NET"}, "other"),
+        ({"verdict": "x" * 40}, "other"),
+        ({"note": '"status":"PASS"'}, "ok"),
     ],
 )
 def test_top_level_words_are_read_from_either_text_form(form, payload, outcome):
@@ -335,12 +389,22 @@ def test_top_level_words_are_read_from_either_text_form(form, payload, outcome):
 @pytest.mark.parametrize(
     "text",
     [
+        '{"status":"PASS"',  # cut off
+        '{\n  "status": "PASS",\n  oops',
+        '{"status":"PASS"}{"status":"FAIL"}',
+        '{"a":' + "[" * 100_000 + "]" * 100_000 + ',"status":"PASS"}',  # too deep to read
         ' \n {"status":"PASS"',
     ],
-    ids=["leading-space"],
+    ids=["cut-compact", "broken-indented", "two-objects", "too-deep", "leading-space"],
 )
 def test_an_object_that_cannot_be_read_is_other_not_ok_and_never_raises(text):
     assert usage_log.outcome_of(_raw_text_result(text)) == "other"
+
+
+def test_a_large_compact_result_is_still_read():
+    text = json.dumps({"rows": [{"net": "N", "status": "FAIL"}] * 100_000, "verdict": "PASS"}, separators=(",", ":"))
+    assert len(text) > 2_000_000
+    assert usage_log.outcome_of(_raw_text_result(text)) == "PASS"
 
 
 def test_text_that_is_no_json_object_is_ok():
@@ -435,13 +499,13 @@ def _text_only(payload):
     return type("T", (), {"structured_content": None, "is_error": False, "content": [part]})()
 
 
-@pytest.mark.parametrize("content", [{"result": [{"name": "x"}]}])
+@pytest.mark.parametrize("content", [{"result": [{"name": "x"}]}, {"result": "x"}, {"result": None}])
 def test_a_wrapped_result_that_is_no_object_is_ok_and_never_raises(content):
     assert usage_log.outcome_of(_structured(content)) == "ok"
 
 
-@pytest.mark.parametrize("word", [{"a": 1}])
-@pytest.mark.parametrize("make", [_structured])
+@pytest.mark.parametrize("word", [{"a": 1}, ["refused"], 3, None])
+@pytest.mark.parametrize("make", [_structured, _text_only])
 def test_a_status_that_is_no_string_is_passed_over_and_never_raises(make, word):
     assert usage_log.outcome_of(make({"status": word})) == "ok"
     assert usage_log.outcome_of(make({"status": word, "ok": False})) == "not_ok"

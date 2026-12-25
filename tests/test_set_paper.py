@@ -146,6 +146,17 @@ def test_tokens_kicad_cannot_load_are_exit_3_and_the_tool_refuses_to_start_from_
     assert _snapshot(proj) == before
 
 
+def test_the_demo_sheets_of_kicad_use_exactly_these_forms():
+    demos = Path(str(kicad_cli.find_kicad_cli())).parent.parent / "share" / "kicad" / "demos"
+    if not demos.is_dir():
+        pytest.skip("KiCad demos not installed")
+    found = set()
+    for sch in demos.rglob("*.kicad_sch"):
+        found.update(re.findall(r"\(paper [^)]*\)", sch.read_text(encoding="utf-8", errors="replace")))
+    assert '(paper "A4")' in found and '(paper "A3")' in found
+    assert all(re.fullmatch(r'\(paper "(A[0-5]|[A-E]|USLetter|USLegal|USLedger)"( portrait)?\)|\(paper "User" [0-9.]+ [0-9.]+\)', f) for f in found), found
+
+
 # --------------------------------------------------------------------------- the fit report
 
 
@@ -243,6 +254,18 @@ def test_the_staged_check_fires_when_the_paper_is_not_what_was_asked(proj, monke
     assert _snapshot(proj) == before
 
 
+def test_the_staged_check_fires_when_only_the_token_differs_and_the_page_is_the_same(proj, monkeypatch):
+    """USLetter and A are the same 279.4 x 215.9 mm page: the check on the token itself must see the difference."""
+    sch = _files(proj)["root"]
+    real = sheet_paper.apply_paper
+    monkeypatch.setattr(sheet_paper, "apply_paper", lambda root, spec, who: real(root, {**spec, "size": "A"}, who))
+    before = _snapshot(proj)
+    result = _set(sch, [{"size": "USLetter"}])
+    assert result["ok"] is False and result["code"] == "write_not_verified" and result["check"] == "staged", result
+    assert "the paper node is" in result["reason"]
+    assert _snapshot(proj) == before
+
+
 def test_the_page_check_fires_when_only_the_height_is_off(proj, monkeypatch):
     real = sheet_paper._svg_page_mm
     monkeypatch.setattr(sheet_paper, "_svg_page_mm", lambda d, stem: (real(d, stem)[0], real(d, stem)[1] + 5))
@@ -311,6 +334,21 @@ def test_a_failed_reload_after_the_writes_restores_every_sheet(proj, monkeypatch
     monkeypatch.undo()
     assert result["ok"] is False and result["code"] == "write_not_verified" and result["check"] == "reload_equals_serialised", result
     assert _raw_paper(files["root"]) == '(paper "A4")' and _raw_paper(files["sensors"]) == '(paper "A4")'
+
+
+def _description() -> str:
+    mcp = MCPServer("test")
+    schematic_toolset.build(mcp)
+    return next(t.description for t in mcp._tool_manager.list_tools() if t.name == "set_paper")  # type: ignore[attr-defined]
+
+
+def test_the_tool_text_states_the_facts_the_tests_pin():
+    description = _description()
+    for needle in ("A5 A4 A3 A2 A1 A0", "USLetter USLegal USLedger", "User", "25.4 to 3048", "portrait", "(paper \"A4\" portrait)", "mil",
+                   "outside_page", "dry_run", "at most 50", "not_measured", "object_not_classified", "paper_unusual", "invalid_spec",
+                   "write_not_verified", "SVG", "netlist", "ERC", "file_open_in_kicad", "root_sch", "restored", "changed once", "anchor point only",
+                   "warning", "never a refusal", "bezier curve counts by its control points"):
+        assert needle in description, needle
 
 
 # --------------------------------------------------------------------------- the tool text an LLM reads

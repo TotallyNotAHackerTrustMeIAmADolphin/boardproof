@@ -11,8 +11,17 @@ import pytest
 
 from boardproof import project_check, schematic_import
 from boardproof.toolsets import project as project_toolset
+from boardproof import output_detail
+from mcp.server.mcpserver import MCPServer
+from boardproof.toolsets import schematic as schematic_toolset
 
 N = 30  # more than the cap of 20
+
+
+def _tools() -> dict:
+    mcp = MCPServer("t")
+    schematic_toolset.build(mcp)
+    return {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
 
 
 # --- propose_schematic_import: the list shaping (the plan dict is what _plan returns) ------------------------------
@@ -28,7 +37,7 @@ def _plan(n: int, **extra) -> dict:
     }
 
 
-@pytest.mark.parametrize("n,cut", [(20, False)])
+@pytest.mark.parametrize("n,cut", [(0, False), (20, False), (21, True)])
 def test_import_lists_are_cut_after_20(n: int, cut: bool) -> None:
     out = schematic_import._proposal_lists(_plan(n), False)
     assert len(out["footprints"]) == min(n, 20) and out["footprints_count"] == n
@@ -57,6 +66,14 @@ def test_import_default_answer_is_much_shorter_than_detail() -> None:
     short = len(json.dumps(schematic_import._proposal_lists(_plan(226), False)))
     full = len(json.dumps(schematic_import._proposal_lists(_plan(226), True)))
     assert short < 8000 < full  # 226 footprints: the old answer was 100080 characters
+
+
+def test_import_tool_registers_detail_and_description_names_it() -> None:
+    from boardproof.server import build_server
+
+    tool = next(t for t in build_server()._tool_manager.list_tools() if t.name == "propose_schematic_import")  # type: ignore[attr-defined]
+    assert "detail" in tool.parameters["properties"] and tool.parameters["properties"]["detail"]["default"] is False
+    assert "detail=true" in tool.description and "always full" in tool.description
 
 
 # --- check_project -------------------------------------------------------------------------------------------------
@@ -107,3 +124,16 @@ def test_incomplete_check_project_is_never_cut(tmp_path: Path, monkeypatch) -> N
     res = project_check.check_project(str(sch), None, ["connectivity"], _fake(N), False)
     assert res["status"] == "incomplete" and res["covered"] is False
     assert len(res["sheets"][0]["connectivity"]["unconnected_pins"]) == N and "detail_note" not in res
+
+
+def test_registered_descriptions_name_detail() -> None:
+    doc = _tools()["add_symbols"].__doc__ or ""
+    assert "detail=true" in doc and "off_grid_symbols" in doc
+    cdoc = _tools()["check_project"].__doc__ or ""
+    assert "detail=true" in cdoc and "never cuts an error-severity violation" in cdoc
+    assert output_detail.LIMIT == 20
+
+
+def test_add_symbols_description_says_pins_need_detail() -> None:
+    doc = _tools()["add_symbols"].__doc__ or ""
+    assert "ONLY with detail=true" in doc and "no pin points" in doc

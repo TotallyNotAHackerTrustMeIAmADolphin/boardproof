@@ -17,6 +17,9 @@ from boardproof.toolsets import routing
 from tests._table import pick
 from tests import _pair_fixture as fx
 from tests.test_verify_board_project_form import WRONG, _set, real_kicad
+from tests.test_verify_board_project_form import _projects
+from boardproof import board_rules
+from boardproof import rule_files
 
 CLASSES = "net_settings.classes"
 
@@ -127,6 +130,13 @@ def test_the_texts_name_the_old_versions_only_with_nets_or_patterns() -> None:
     for file in ("src/boardproof/toolsets/verification.py", ".claude/skills/kicad-verification/SKILL.md"):
         text = " ".join((root / file).read_text(encoding="utf-8").replace("`", "").split())
         assert "absent, negative or above 6, or is 0 to 2 with members in nets or netclass_patterns" in text, file
+
+
+def test_every_project_of_the_tests_and_of_kicads_install_is_read_as_before() -> None:
+    projects = _projects()
+    assert len(projects) > 20
+    for path in projects:
+        assert rule_files.load_typed(path) == (board_rules._read_project(path), None), path
 
 
 @real_kicad

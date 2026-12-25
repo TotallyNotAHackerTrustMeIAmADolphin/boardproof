@@ -16,6 +16,7 @@ from boardproof import footprint_silk
 from boardproof.manufacturing_profiles import UnsupportedConfigurationError
 from boardproof.manufacturing_profiles.registry import to_kicad_tools_design_rules
 from boardproof.toolsets import routing, verification
+from boardproof.toolsets import library
 
 EC_ID = "2layer_18um_pattern6_drillC"
 FIXTURE = Path(__file__).parent / "fixtures" / "simple_led.kicad_pcb"
@@ -59,10 +60,33 @@ def krt(tmp_path, monkeypatch):
     return call, calls
 
 
+@pytest.mark.parametrize("cid,needle", [(None, "explicit config_id is required"), ("nope", EC_ID)])
+def test_route_refuses_bad_id_before_routing(krt, cid, needle):
+    call, calls = krt
+    got = call(manufacturer="eurocircuits", config_id=cid)
+    assert got["status"] == "incomplete" and needle in got["reason"]
+    assert calls == []
+
+
 def test_route_refuses_unknown_manufacturer_before_routing(krt):
     call, calls = krt
     assert call(manufacturer="nofab")["status"] == "incomplete"
     assert calls == []
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"manufacturer": "eurocircuits", "config_id": EC_ID},
+        {"manufacturer": "jlcpcb"},
+        {"manufacturer": "jlcpcb", "config_id": "2layer_2oz"},
+    ],
+)
+def test_route_valid_ids_reach_the_router(krt, kw):
+    call, calls = krt
+    with pytest.raises(_Routed):
+        call(**kw)
+    assert calls == [1]
 
 
 # --- 2. pcb_run_drc -------------------------------------------------------
@@ -77,10 +101,26 @@ def drc(monkeypatch):
     return lambda **kw: fn(str(FIXTURE), **kw)["manufacturability"]
 
 
-@pytest.mark.parametrize("cid,needle", [("nope", EC_ID)])
+def test_drc_eurocircuits_with_config_id(drc):
+    assert drc(manufacturer="eurocircuits", config_id=EC_ID).get("fab_config_id") == EC_ID
+
+
+@pytest.mark.parametrize("cid,needle", [(None, "explicit config_id is required"), ("nope", EC_ID)])
 def test_drc_eurocircuits_bad_id_refused(drc, cid, needle):
     got = drc(manufacturer="eurocircuits", config_id=cid)
     assert got["status"] == "incomplete" and needle in got["reason"]
+
+
+def test_drc_jlcpcb_unchanged_and_hop(drc):
+    assert drc(manufacturer="jlcpcb").get("fab_config_id") == "2layer_1oz"
+    assert drc(manufacturer="jlcpcb", copper_weight_oz=2.0).get("fab_config_id") == "2layer_2oz"
+    assert drc(manufacturer="jlcpcb", config_id="2layer_2oz").get("fab_config_id") == "2layer_2oz"
+
+
+def test_drc_describes_config_id():
+    t = _tools(verification)["pcb_run_drc"]
+    assert "config_id" in t.parameters["properties"]
+    assert "`config_id` picks the fab's rule set" in t.description
 
 
 # --- 3. footprint_silk and to_kicad_tools_design_rules --------------------
@@ -90,7 +130,7 @@ def test_silk_eurocircuits_with_config_id():
     assert "profile_note" not in footprint_silk.check_path(FIXTURE, "eurocircuits", config_id=EC_ID)
 
 
-@pytest.mark.parametrize("cid,needle", [("nope", EC_ID)])
+@pytest.mark.parametrize("cid,needle", [(None, "explicit config_id is required"), ("nope", EC_ID)])
 def test_silk_eurocircuits_bad_id_noted(cid, needle):
     assert needle in footprint_silk.check_path(FIXTURE, "eurocircuits", config_id=cid)["profile_note"]
 
@@ -98,6 +138,14 @@ def test_silk_eurocircuits_bad_id_noted(cid, needle):
 def test_silk_jlcpcb_unchanged():
     assert "profile_note" not in footprint_silk.check_path(FIXTURE, "jlcpcb")
     assert "profile_note" in footprint_silk.check_path(FIXTURE, "jlcpcb", layer_count=4, config_id="2layer_2oz")
+
+
+def test_silk_tool_threads_config_id():
+    t = _tools(library)["check_footprint_silk"]
+    assert "config_id" in t.parameters["properties"]
+    assert "`config_id` picks the fab's rule set" in t.description
+    assert "profile_note" not in t.fn(str(FIXTURE), manufacturer="eurocircuits", config_id=EC_ID)
+    assert "profile_note" in t.fn(str(FIXTURE), manufacturer="jlcpcb", layer_count=4, config_id="2layer_2oz")
 
 
 def test_to_kicad_tools_design_rules_config_id():
@@ -113,3 +161,12 @@ def test_to_kicad_tools_design_rules_config_id():
 def test_silk_refused_config_id_is_incomplete_even_with_all_overrides():
     got = footprint_silk.check_path(FIXTURE, "eurocircuits", 2, 0.1, 0.1, 0.5, config_id="nope")
     assert got["status"] == "incomplete" and EC_ID in got["profile_note"]
+
+
+def test_route_description_states_the_early_refusal():
+    t = _tools(routing)["propose_route_with_retry"]
+    for text in (t.description, t.fn.__doc__):
+        assert (
+            "a config_id the profile requires but is missing, an unknown config_id, or an unknown manufacturer, "
+            "is refused as incomplete before any routing attempt"
+        ) in " ".join(text.split())

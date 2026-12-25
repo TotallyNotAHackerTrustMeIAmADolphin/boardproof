@@ -183,6 +183,21 @@ def test_a_target_made_read_only_while_the_checks_ran_is_not_replaced(folder):
     assert set(got.values()) == {"file_read_only"}, got
     assert left == []
 
+_NEW_FILE = """
+import json, os, stat, sys
+from pathlib import Path
+from boardproof import write_layer
+d = Path(sys.argv[1])
+os.umask(0o027)
+write_layer.save_project({"new": 1}, d / "new.kicad_pro")
+print(json.dumps({"mode": stat.S_IMODE((d / "new.kicad_pro").stat().st_mode)}))
+"""
+
+
+@_posix
+def test_a_new_file_still_takes_the_umask_default(folder):
+    assert _as_unprivileged(_NEW_FILE, folder) == {"mode": 0o640}
+
 
 def deny(monkeypatch, *paths):
     """Make ``os.access`` say these files cannot be written (what the layer asks; root may write anything)."""
@@ -210,6 +225,45 @@ def test_the_refusal_result_carries_the_code_and_the_file(tmp_path, monkeypatch)
     assert (result["status"], result["ok"], result["code"], result["file"]) == (
         "incomplete", False, "file_read_only", str(target)), result
     assert "writable" in result["hint"]
+
+
+def test_check_writable_alone_still_accepts_a_read_only_file(tmp_path, monkeypatch):
+    # check_writable is also asked about sources that are only read (a checkpoint revision copies them)
+    target = tmp_path / "x.kicad_pcb"
+    write_layer.save(write_layer.parse_string(_EMPTY_BOARD), target)
+    deny(monkeypatch, target)
+    write_layer.check_project_writable(target)
+    write_layer.check_writable(target)
+
+
+def test_the_routing_trial_copy_of_a_read_only_board_takes_writes(read_only_board, tmp_path):
+    from boardproof.toolsets import routing
+
+    routing._trial_copy(read_only_board, tmp_path / "trial")
+    assert all(_mode(p) & stat.S_IWUSR for p in (tmp_path / "trial").iterdir())
+
+
+def test_the_pour_step_scratch_copy_of_a_read_only_board_takes_writes(read_only_board, tmp_path):
+    from boardproof import pour_step
+
+    copy = pour_step._scratch_copy(read_only_board, tmp_path / "scratch")
+    assert all(_mode(p) & stat.S_IWUSR for p in copy.parent.iterdir())
+
+
+def test_the_rung_runner_working_copy_of_a_read_only_input_takes_writes(tmp_path):
+    from tests import test_rung_runner as base
+
+    project = base.project.__wrapped__(tmp_path)
+    for file in project.iterdir():
+        os.chmod(file, 0o444)
+    modes = []
+
+    def backend(board, params, timeout_s, log):
+        modes.extend(_mode(p) for p in board.parent.iterdir() if p.is_file())
+        return {"status": "ok"}
+
+    base.make_run(project, tmp_path, backend=backend)
+    assert modes and all(mode & stat.S_IWUSR for mode in modes), [oct(m) for m in modes]
 
 
 # --- fix_annotation writes in two phases: every sheet of both is checked before the first write ---

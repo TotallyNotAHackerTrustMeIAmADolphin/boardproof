@@ -99,6 +99,15 @@ def test_the_global_table_is_read_after_the_project_table(tmp_path, project, mon
     assert "Device.kicad_sym" in result["reason"]
 
 
+def test_tool_text_tells_the_model_how_a_nickname_is_resolved():
+    mcp = MCPServer("test")
+    schematic_toolset.build(mcp)
+    docs = {t.name: t.description for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+    for needle in ("project's sym-lib-table", "${KIPRJMOD}", "<nickname>.kicad_sym", "unknown nickname is refused"):
+        assert needle in docs["add_symbols"], needle
+    assert "sym-lib-table" in docs["add_labels"]
+
+
 def _corrupt(path: Path) -> None:
     write_layer.save_bytes(b"(sym_lib_table (version 7) (lib (name ", path, verify=lambda tmp: None)
 

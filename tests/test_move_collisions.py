@@ -11,6 +11,8 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import placement_anchor, write_layer
 from tests import test_placement_toolset, test_unmeasured_footprints
 from tests.test_placement_toolset import _build_and_get_fns
+from boardproof import group_edit
+from boardproof.toolsets import placement as placement_toolset
 
 
 @pytest.fixture
@@ -54,6 +56,21 @@ def test_an_unmeasured_footprint_is_named_never_read_as_clear(logo_board):
     assert result["collisions_not_measured"] == ["LOGO1"], result
 
 
+def test_move_group_without_a_collision_counts_zero(group_board, tmp_path):
+    found = group_edit.propose_move_group(group_board, ["pair"], 0.0, 10.0, tmp_path / "out")
+    assert found["collisions_count"] == 0 and found["collisions"] == []
+
+
+def test_move_group_names_what_it_could_not_measure(logo_board, tmp_path):
+    found = group_edit.propose_move_group(logo_board, ["pair"], 1.0, 2.0, tmp_path / "out")
+    assert found["collisions_not_measured"] == ["LOGO1"], found
+
+
+def test_a_refused_move_group_proposal_carries_no_collision_fields(group_board, tmp_path):
+    found = group_edit.propose_move_group(group_board, ["outer"], 1.0, 0.0, tmp_path / "out")
+    assert found["status"] == "refused" and "collisions" not in found
+
+
 # --- review follow-ups: the cut, the full lists of decision answers ---------------------------------
 
 
@@ -85,7 +102,7 @@ def test_a_pack_whose_verification_failed_lists_every_collision(tmp_path, chip_f
     assert len(result["collisions"]) == result["collisions_count"]
 
 
-@pytest.mark.parametrize(("n", "cut"), [(20, False)])
+@pytest.mark.parametrize(("n", "cut"), [(0, False), (20, False), (21, True)])
 def test_the_cut_boundary(n, cut):
     report = {"collision_check": "measured", "collisions": [{"between": [f"A{i}", "B"], "existed_before": False} for i in range(n)]}
     out = placement_anchor.collision_fields(report, False)
@@ -100,3 +117,13 @@ def test_the_report_text_makes_no_claim():
     text = placement_anchor.COLLISION_NOTE.lower()
     for word in ("routed", "done", "complete", "finished", "clean", "verified", "ready", "connected", "passes"):
         assert word not in text
+
+
+@pytest.mark.parametrize("tool", ["place_footprints", "pack_footprints_densely", "propose_move_group", "confirm_move_group"])
+def test_the_registered_descriptions_name_the_fields(tool):
+    mcp = MCPServer("test")
+    placement_toolset.build(mcp)
+    text = {t.name: t.description for t in mcp._tool_manager.list_tools()}[tool]  # type: ignore[attr-defined]
+    assert placement_anchor.COLLISION_NOTE in text and "collisions_count" in text and "detail=true" in text
+    for word in ("routed", "done", "complete", "finished", "clean", "verified", "ready", "connected", "passes"):
+        assert word not in placement_anchor.COLLISION_NOTE.lower().split()

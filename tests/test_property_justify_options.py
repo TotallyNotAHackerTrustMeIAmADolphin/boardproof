@@ -81,3 +81,26 @@ def test_size_keeps_the_rest_of_the_effects(tmp_path, tools):
     assert _justify(sch) == "left bottom"
     assert _set(tools, sch, {"size": 1.5})["ok"]
     assert _justify(sch) == "left bottom"
+
+
+def test_the_tool_text_names_the_new_keys_and_stays_true():
+    mcp = MCPServer("t")
+    schematic_toolset.build(mcp)
+    text = " ".join(next(t.fn.__doc__ for t in mcp._tool_manager.list_tools() if t.name == "set_property_positions").split())  # type: ignore[attr-defined]
+    for sentence in ('"center" for an axis leaves that axis without a word', "`as_drawn` true", "`size`"):
+        assert sentence in text, sentence
+
+
+def test_the_tool_text_states_the_vertical_rule_and_as_drawn_without_the_old_overclaim():
+    mcp = MCPServer("t")
+    schematic_toolset.build(mcp)
+    text = " ".join(next(t.fn.__doc__ for t in mcp._tool_manager.list_tools() if t.name == "set_property_positions").split())  # type: ignore[attr-defined]
+    for sentence in (
+        "The stored top and bottom words are drawn swapped on a symbol turned 90 or 180 degrees, with or without mirror_items axis y, "
+        "and on a symbol turned 0 or 270 degrees with axis x",
+        "every other turn and mirror draws that axis as stored",
+        "justify is the stored word, which under `as_drawn` can differ from the asked word",
+        "justify, and size when asked}",
+    ):
+        assert sentence in text, sentence
+    assert "every other turn and mirror draws them as stored" not in text

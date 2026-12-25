@@ -47,6 +47,35 @@ def _by_ref(result: dict) -> dict[str, dict]:
     return {ref: row for (_sheet, ref), row in _rows(result).items()}
 
 
+def test_values_equal_the_raw_property_nodes(project, tools) -> None:
+    """Cross-check against the raw (property ...) nodes of every sheet file, read through the write layer."""
+    result = tools["get_properties"](str(project), properties=["Value", "Footprint", "Datasheet", "LCSC", "Lcsc", "Reference"])
+    for entry in result["sheets"]:
+        tree = write_layer.load(project.parent / entry["sheet"])
+        raw = {s.find_children("uuid")[0].get_string(0): {p.get_string(0): p.get_string(1) for p in s.find_children("property")}
+               for s in tree.find_children("symbol")}
+        for row in entry["symbols"]:
+            props = raw[row["uuid"]]
+            assert row["properties"] == {k: props[k] for k in result["properties_asked"] if k in props}
+            assert [a["name"] for a in row["absent"]] == [k for k in result["properties_asked"] if k not in props]
+
+
+def test_missing_properties_are_listed_as_absent_and_an_empty_value_is_present(project, tools) -> None:
+    rows = _by_ref(tools["get_properties"](str(project)))
+    assert rows["R1"]["properties"]["Footprint"] == "" and rows["R1"]["properties"]["Datasheet"] == ""  # present, empty
+    assert [a["name"] for a in rows["R1"]["absent"]] == ["LCSC"]
+    assert rows["R33"]["properties"]["LCSC"] == "   "  # blank is returned as it is
+    assert [a["name"] for a in rows["R20"]["absent"]] == ["LCSC"]
+    assert "LCSC" not in rows["R20"]["properties"]
+
+
+def test_a_wrong_case_name_is_a_case_variant_of_the_absent_one(project, tools) -> None:
+    rows = _by_ref(tools["get_properties"](str(project), properties=["LCSC", "Lcsc"]))
+    assert rows["R32"]["properties"] == {"Lcsc": "C1"} and rows["R32"]["absent"] == [{"name": "LCSC", "case_variant": ["Lcsc"]}]
+    assert rows["R20"]["absent"] == [{"name": "LCSC"}, {"name": "Lcsc"}]
+    assert rows["R34"]["absent"] == [{"name": "Lcsc", "case_variant": ["LCSC"]}]
+
+
 def test_selection_by_uuids_and_the_union_with_references(project, tools) -> None:
     uuid = _uuid(project, "R33")
     by_uuid = tools["get_properties"](str(project), uuids=[uuid.upper()])
@@ -54,6 +83,31 @@ def test_selection_by_uuids_and_the_union_with_references(project, tools) -> Non
     assert by_uuid["not_found"] == {"references": [], "uuids": []} and by_uuid["all_found"] is True  # issue 180: an upper-case uuid is found
     both = tools["get_properties"](str(project), references=["R10"], uuids=[uuid])
     assert both["selected_by"] == "references and uuids" and sorted(_by_ref(both)) == ["R10", "R33"]
+
+
+def test_what_matches_nothing_is_listed_as_not_found_not_dropped(project, tools) -> None:
+    result = tools["get_properties"](str(project), references=["R34", "R99", "r1"], uuids=["00000000-0000-4000-8000-000000000000"])
+    assert result["ok"] is True and result["returned"] == 1
+    assert result["all_found"] is False
+    assert result["not_found"] == {"references": ["R99", "r1"], "uuids": ["00000000-0000-4000-8000-000000000000"]}  # exact, case-sensitive
+
+
+def test_dnp_off_board_and_power_symbols_are_returned_with_flags(project, tools) -> None:
+    rows = _by_ref(tools["get_properties"](str(project)))
+    assert rows["R30"]["flags"] == ["dnp"] and rows["R31"]["flags"] == ["off_board"] and rows["#PWR01"]["flags"] == ["power"]
+    assert rows["R34"]["flags"] == []
+    assert rows["#PWR01"]["properties"]["Value"] == "GND"
+
+
+def test_custom_properties_including_reference_and_unknown_names(project, tools) -> None:
+    rows = _by_ref(tools["get_properties"](str(project), references=["R34"], properties=["Reference", "MPN", "Value"]))
+    assert rows["R34"]["properties"] == {"Reference": "R34", "Value": "1k"}
+    assert rows["R34"]["absent"] == [{"name": "MPN"}]
+
+
+def test_a_child_sheet_given_with_the_root_reports_the_whole_project(project, tools) -> None:
+    whole = tools["get_properties"](str(project))
+    assert tools["get_properties"](str(project.parent / "mcu.kicad_sch"), root_sch=str(project)) == whole
 
 
 def _use_mcu_twice(project: Path) -> None:
@@ -100,6 +154,35 @@ def test_it_writes_nothing(project, tools) -> None:
     tools["get_properties"](str(project.parent / "mcu.kicad_sch"), root_sch=str(project))
     assert _bytes(project.parent) == before
     assert {p: p.stat().st_mtime_ns for p in project.parent.iterdir()} == stamps
+
+
+def _listed():
+    from mcp.server.mcpserver import MCPServer
+
+    from boardproof import gate_state, server
+    from boardproof.toolsets import schematic as schematic_toolset
+
+    mcp = MCPServer("test")
+    server._gate_every_toolset_tool(mcp, gate_state.GateState())
+    schematic_toolset.build(mcp)
+    return {t.name: t for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+
+
+def test_it_is_registered_read_only_and_takes_no_lock(project) -> None:
+    tool = _listed()["get_properties"]
+    assert tool.annotations.read_only_hint is True and tool.annotations.destructive_hint is False
+    assert tool.fn.__name__ == "get_properties"
+    with write_layer.path_lock([project, project.parent / "mcu.kicad_sch"]):  # a held write lock does not block the read
+        assert tool.fn(str(project))["ok"] is True
+
+
+def test_the_tool_text_states_the_contract() -> None:
+    text = " ".join(_listed()["get_properties"].description.split())
+    for needle in ("Read-only", "whole sheet tree", "Value, Footprint, Datasheet, Description and LCSC", "absent", "case_variant", "Nothing is truncated",
+                   "not_found", "all_found", "flags", "power, off_board, dnp", "returned too, not skipped", "set_properties", "check_symbol_fields",
+                   "no write lock", "raw property nodes", "use_references", "per placed unit",
+                   "uuids are matched without regard to case", "raw file text", "are not interpreted", "the netlist can differ"):
+        assert needle in text, needle
 
 
 def test_the_skill_and_the_tool_text_use_the_same_words_the_same_words() -> None:

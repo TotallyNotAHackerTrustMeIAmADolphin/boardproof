@@ -254,7 +254,7 @@ def _png(width: int, height: int, rows: list[bytes], filters: list[int]) -> byte
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(bytes(out))) + chunk(b"IEND", b"")
 
 
-@pytest.mark.parametrize("kind", [3, 4])
+@pytest.mark.parametrize("kind", [0, 1, 2, 3, 4])
 def test_png_reader_finds_the_silhouette_rows_for_every_filter(tmp_path: Path, kind: int) -> None:
     width, height = 6, 8
     rows = []
@@ -283,6 +283,17 @@ def test_png_reader_refuses_what_it_cannot_measure(tmp_path: Path) -> None:
         pa._silhouette(rgb)
 
 
+def test_png_reader_agrees_with_pillow_on_a_real_image(tmp_path: Path) -> None:
+    pil = pytest.importorskip("PIL.Image")
+    image = pil.new("RGBA", (50, 40), (0, 0, 0, 0))
+    for y in range(11, 29):
+        for x in range(5, 45):
+            image.putpixel((x, y), (200, 10, y * 3 % 255, 255))
+    path = tmp_path / "p.png"
+    image.save(path)
+    assert pa._silhouette(path) == (11, 28)
+
+
 # --------------------------------------------------------------------------- the tools
 
 
@@ -290,6 +301,17 @@ def _tools() -> dict:
     mcp = MCPServer("test")
     names = library_toolset.build(mcp)
     return names, {t.name: t for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+
+
+def test_the_library_toolset_registers_the_pair_and_no_seam() -> None:
+    names, tools = _tools()
+    assert {"propose_adopt_parts", "confirm_adopt_parts"} <= set(names)
+    for name in ("propose_adopt_parts", "confirm_adopt_parts"):
+        props = set(tools[name].parameters["properties"])
+        assert "render" not in props and not any("kwargs" in p for p in props), name
+    assert tools["propose_adopt_parts"].annotations.read_only_hint is True
+    assert tools["confirm_adopt_parts"].annotations.destructive_hint is True
+    assert tools["confirm_adopt_parts"].annotations.read_only_hint is False
 
 
 def test_no_registered_tool_forwards_a_render_seam() -> None:
@@ -387,10 +409,22 @@ def _tall_png(width: int, first_row: int, last_row: int, height: int = 240) -> b
     return _png(width, height, rows, [0] * height)
 
 
+def test_the_tool_texts_name_the_new_behaviour() -> None:
+    tools = _tools()[1]
+    assert "no pads" in tools["propose_adopt_parts"].description
+    assert "clipped" in tools["confirm_adopt_parts"].description
+    assert "cut-off sink" in tools["confirm_adopt_parts"].description and "is incomplete" in tools["confirm_adopt_parts"].description
+
+
 CLIPPED_SENTENCE = (
     "A body height the render cut off at the image edge is reported as clipped (an at-least figure, never a "
     "measurement); a cut-off sink, or a cut-off rise below the needed height, is incomplete."
 )
+
+
+def test_the_clipped_height_sentence_is_one_complete_sentence() -> None:
+    """Ticket 185: the sentence is pinned whole, so a split or a dropped clause fails."""
+    assert CLIPPED_SENTENCE in _tools()[1]["confirm_adopt_parts"].description
 
 
 def test_a_padless_footprint_is_blocked_before_a_clipped_render_could_make_it_incomplete(
@@ -620,6 +654,38 @@ NO_FOOTPRINTS = "the stock KiCad footprint libraries are not installed"
 NO_3D_MODELS = "the stock KiCad 3D models are not installed"  # an own package; scripts/known-skips.toml allows it
 
 
+def _kicad_share() -> Path:
+    from boardproof.kicad_cli import find_kicad_cli
+
+    return Path(find_kicad_cli()).resolve().parent.parent / "share" / "kicad"
+
+
+def _stock_missing(share: Path) -> str | None:
+    """The part of the stock libraries that is absent, or None. Both absent names the footprints,
+    a skip the gate does not allow."""
+    if not (share / "footprints").is_dir():
+        return f"{NO_FOOTPRINTS} ({share / 'footprints'})"
+    if not (share / "3dmodels").is_dir():
+        return f"{NO_3D_MODELS} ({share / '3dmodels'}; on Ubuntu the package kicad-packages3d)"
+    return None
+
+
+def test_the_stock_skip_names_the_part_that_is_missing(tmp_path: Path) -> None:
+    assert _stock_missing(tmp_path).startswith(NO_FOOTPRINTS)
+    (tmp_path / "footprints").mkdir()
+    assert _stock_missing(tmp_path).startswith(NO_3D_MODELS)
+    (tmp_path / "3dmodels").mkdir()
+    assert _stock_missing(tmp_path) is None
+
+
+def test_the_known_skip_of_the_stock_parts_allows_missing_3d_models_only() -> None:
+    import tomllib
+
+    data = tomllib.loads((Path(__file__).parents[1] / "scripts" / "known-skips.toml").read_text(encoding="utf-8"))
+    entries = [(e["reason"], e["max"]) for e in data["skip"] if e["file"] == "tests/test_part_adoption.py"]
+    assert entries == [(NO_3D_MODELS, len(STOCK_PARTS) + len(STOCK_SHIFT_MM))]
+
+
 STOCK_PARTS = [
     "Connector_RJ.pretty/RJ45_Molex_9346520x_Horizontal",
     "Connector_RJ.pretty/RJ45_Pulse_JK0654219NL_Horizontal",
@@ -635,10 +701,59 @@ STOCK_PARTS = [
 ]
 
 
+def _stock_render_check(tmp_path: Path, name: str, shift_mm: float) -> dict:
+    import re
+    import shutil
+
+    stock = _kicad_share()
+    if (missing := _stock_missing(stock)) is not None:
+        pytest.skip(missing)
+    original = stock / "footprints" / f"{name}.kicad_mod"
+    found = re.search(r'\(model\s+"?([^"\s)]+)"?', original.read_text(encoding="utf8"))
+    models = str(stock / "3dmodels")
+    source = Path(found.group(1).replace("${KICAD10_3DMODEL_DIR}", models).replace("${KICAD9_3DMODEL_DIR}", models))
+    if not source.is_file():
+        pytest.skip(f"the 3D model of {name} is not installed")
+    shutil.copy(source, tmp_path / ("m" + source.suffix))
+    footprint_file = tmp_path / "fp.kicad_mod"
+    shutil.copy(original, footprint_file)
+    footprint = write_layer.load(footprint_file)
+    write_layer.set_string(pa._model_nodes(footprint)[0], 0, "${KIPRJMOD}/m" + source.suffix)
+    if shift_mm:
+        z = pa._model_nodes(footprint)[0].find("offset").find("xyz")
+        x, y, z0 = (float(v) for v in z.values)
+        z.children[:] = [write_layer.number(v) for v in (x, y, z0 - shift_mm)]
+    footprint_file.unlink()
+    write_layer.save(footprint, footprint_file)
+    check, _ = pa._render_check(tmp_path, "X", footprint_file, pa.kicad_cli_render)
+    return check
+
+
+@needs_cli
+@pytest.mark.parametrize("name", STOCK_PARTS)
+def test_stock_through_hole_parts_pass_unshifted(tmp_path: Path, name: str) -> None:
+    check = _stock_render_check(tmp_path, name, 0.0)
+    assert check["status"] == "pass", check
+
+
 # Shifted down far enough that the body is below the bottom face, the part is refused by width, or is
 # incomplete where the tall model then fills the whole render (never a pass). The shift needed depends
 # on how high the body stands above the top face (the TO-220 stands on 4 mm of lead). Known gap, not
 # pinned here: the Molex 9346520x RJ45 shifted 5 mm passes (its plated tabs make the bound 17.3 mm,
 # the shifted body shows 15 to 16 mm).
 STOCK_SHIFT_MM = {name: 5.0 for name in STOCK_PARTS if "9346520x" not in name}
+
+
+@needs_cli
+@pytest.mark.parametrize("name", sorted(STOCK_SHIFT_MM))
+def test_stock_through_hole_parts_shifted_below_the_board_are_never_adopted(tmp_path: Path, name: str) -> None:
+    check = _stock_render_check(tmp_path, name, STOCK_SHIFT_MM[name])
+    assert check["status"] in {"fail", "incomplete"}, check
+    if check["status"] == "fail":
+        assert "mm wide at" in check["detail"]
+
+
+def test_the_tool_text_names_the_through_hole_rule() -> None:
+    text = _tools()[1]["confirm_adopt_parts"].description
+    assert "0.1 mm for an SMD" in text and "thru_hole" in text and "wide" in text
 STOCK_SHIFT_MM["Package_TO_SOT_THT.pretty/TO-220-3_Vertical"] = 9.0

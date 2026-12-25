@@ -216,7 +216,7 @@ def test_timeout_is_red(root):
     assert "suite timed out" in res.reasons
 
 
-@pytest.mark.parametrize("rc", [2])
+@pytest.mark.parametrize("rc", [2, 3, 4, 5, 137, -9])
 def test_other_exit_codes_are_red(root, rc):
     res, _ = run(root, FakeRunner(root, suite_rc=rc))
     assert f"pytest exit code {rc}" in res.reasons
@@ -265,6 +265,9 @@ def test_boardproof_from_the_main_checkout_stops_the_run(root):
 
 @pytest.mark.parametrize("prefix,shown", [
     ("kicad_tools 0.25.1\n", "kicad_tools 0.25.1"),
+    ("kicad_tools unknown\n", "kicad_tools unknown"),  # package missing
+    ("garbage\nkicad_tools\n", "kicad_tools unknown"),  # bad output
+    ("", "kicad_tools unknown"),
 ])
 def test_kicad_tools_version_is_printed_and_never_red(root, prefix, shown):
     runner = FakeRunner(root)
@@ -421,7 +424,7 @@ def test_not_every_selected_test_ran_is_red(root):
     assert any("selected" in r and "ran" in r for r in res.reasons)
 
 
-@pytest.mark.parametrize("configfile", [None])
+@pytest.mark.parametrize("configfile", [None, "tox.ini", "pytest.ini"])
 def test_configfile_must_be_pyproject(root, configfile):
     out = pytest_output(root, configfile=configfile)
     res, _ = run(root, FakeRunner(root, suite_out=out))
@@ -560,7 +563,10 @@ def test_mutant_one_more_ngspice_skip_than_the_allowed_maximum_is_red(root):
 @pytest.mark.parametrize(
     "text",
     [
-        '[[skip]]\nfile = "tests/test_ipc.py"\nreason = "x"\nmax = 1\n',
+        '[[skip]]\nfile = "tests/test_ipc.py"\nreason = "x"\nmax = 1\n',  # no why
+        '[[skip]]\nfile = "tests/test_ipc.py"\nreason = ""\nmax = 1\nwhy = "y"\n',  # empty reason
+        '[[skip]]\nfile = "tests/test_ipc.py"\nreason = "x"\nmax = 0\nwhy = "y"\n',  # max < 1
+        "not toml [",
     ],
 )
 def test_invalid_known_skips_file_is_red(root, text):
@@ -856,7 +862,7 @@ def test_main_gives_the_suite_the_default_timeout_or_the_one_asked_for(repo, cap
     assert ("suite", 4000.0) in rec.timeouts
 
 
-@pytest.mark.parametrize("value", ["0"])
+@pytest.mark.parametrize("value", ["0", "-5", "nan", "inf", "-inf", "ten"])
 def test_timeout_that_is_not_a_positive_finite_number_is_refused(repo, capsys, value):
     rec = TimeoutRecorder(repo)
     with pytest.raises(SystemExit) as exc:
@@ -1019,45 +1025,6 @@ def test_kill_tree_returns_when_taskkill_hangs(monkeypatch):
     assert Proc.killed
 
 
-def _run_that_takes(root, seconds, workers=4, times=None):
-    """run_gate on a green xdist-shaped suite whose pytest step takes ``seconds`` on the gate's clock."""
-    clock = [0.0]
-
-    class Slow(FakeRunner):
-        def __call__(self, cmd, env, cwd, timeout, out_path):
-            rc = super().__call__(cmd, env, cwd, timeout, out_path)
-            if "not network" in cmd:
-                clock[0] += seconds
-                if times is not None:
-                    base = Path(env["BOARDPROOF_TEST_TIMES"])
-                    base.with_name(base.stem + "-gw0.out").write_text(times, encoding="utf-8")
-            return rc
-
-    out = pytest_output(root, deselected=0)
-    if workers > 1:
-        out = out.replace("collected 400 items", f"created: {workers}/{workers} workers\n{workers} workers [400 items]")
-    log = root.parent / "logs"
-    log.mkdir(exist_ok=True)
-    said: list[str] = []
-    res = gate.run_gate(root=root, sha="abcdef1234567", dirty=[], python="py", known_red_text=KNOWN_TEXT,
-                        known_skips_text=KNOWN_SKIPS, tracked_tests=TRACKED, pyproject_text=PYPROJECT,
-                        runner=Slow(root, suite_out=out, network=NETWORK if workers > 1 else 0), log_dir=log,
-                        say=said.append, clock=lambda: clock[0], workers=workers)
-    return res, "\n".join(said)
-
-
-def test_the_slowest_files_are_printed_from_the_times_files(root):
-    times = ("2026-12-24T23:59:59.000 START tests/test_a.py::test_1[a b]\n"
-             "2026-12-25T00:00:01.500 END tests/test_a.py::test_1[a b]\n"
-             "2026-12-25T00:00:02.000 START tests/test_b.py::test_2\n"
-             "2026-12-25T00:00:09.000 END tests/test_b.py::test_2\n"
-             "2026-12-25T00:00:10.000 START tests/test_b.py::test_never_ended\n")
-    _, said = _run_that_takes(root, 10, times=times)
-    lines = said.splitlines()
-    at = next(k for k, line in enumerate(lines) if line.startswith("slowest test files"))
-    assert lines[at + 1:at + 3] == ["     7.0 s  tests/test_b.py", "     2.5 s  tests/test_a.py"]
-
-
 def test_reruns_stay_within_their_budget(root):
     # Ten new failures whose reruns each hang to their timeout: the reruns may not take
     # 10 x RERUN_TIMEOUT_S; they stop at RERUN_BUDGET_S, and the verdict stays RED.
@@ -1110,9 +1077,37 @@ def _start_fails_in_a_directory_that_is_no_repo(root, monkeypatch):
     monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(root.parent))  # tmp_path may lie in a repo
 
 
+def _start_fails_in_a_repo_without_a_commit(root, monkeypatch):
+    _git(root, "init", "-q")  # --show-toplevel works, `rev-parse --verify HEAD` fails
+
+
+def _start_fails_when_git_cannot_start(root, monkeypatch):
+    _git(root, "init", "-q")
+    real = gate.subprocess.run
+
+    def no_git(cmd, *a, **kw):
+        if cmd[0] == "git":
+            raise FileNotFoundError(2, "The system cannot find the file specified")
+        return real(cmd, *a, **kw)
+
+    monkeypatch.setattr(gate.subprocess, "run", no_git)
+
+
+def _start_fails_when_git_hangs(root, monkeypatch):
+    _git(root, "init", "-q")
+
+    def hangs(cmd, *a, **kw):
+        raise gate.subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+
+    monkeypatch.setattr(gate.subprocess, "run", hangs)
+
+
 @pytest.mark.parametrize("setup, detail", [
     (_start_fails_in_a_directory_that_is_no_repo, "git rev-parse --show-toplevel exited 128: fatal: not a git repository"),
-], ids=["no-repo"])
+    (_start_fails_in_a_repo_without_a_commit, "git rev-parse --verify HEAD exited 128: fatal: "),
+    (_start_fails_when_git_cannot_start, "git rev-parse --show-toplevel could not start: "),
+    (_start_fails_when_git_hangs, f"git rev-parse --show-toplevel timed out after {gate.GIT_TIMEOUT_S} s"),
+], ids=["no-repo", "no-commit", "no-git", "git-hangs"])
 def test_git_failure_at_the_start_prints_a_red_verdict_line(root, capsys, monkeypatch, setup, detail):
     setup(root, monkeypatch)
     rec = TimeoutRecorder(root)
@@ -1370,7 +1365,7 @@ def test_no_shared_interpreter_prints_a_red_verdict_line(repo, capsys, monkeypat
     assert line.endswith("; pass --python)"), line
 
 
-@pytest.mark.parametrize("where", ["is-a-file"])
+@pytest.mark.parametrize("where", ["is-a-file", "below-a-file"])
 def test_log_directory_that_cannot_be_made_prints_a_red_verdict_line(repo, capsys, where):
     blocker = repo.parent / "not-a-dir"
     blocker.write_text("a file, not a directory", encoding="utf-8")
@@ -1396,7 +1391,7 @@ def test_log_file_that_cannot_be_created_prints_a_red_verdict_line(repo, capsys,
     assert "Permission denied" in line, line
 
 
-@pytest.mark.parametrize("name", ["pyproject.toml"])
+@pytest.mark.parametrize("name", ["pyproject.toml", "scripts/known-red.txt", "scripts/known-skips.toml"])
 def test_input_file_that_cannot_be_read_prints_a_red_verdict_line(repo, capsys, name):
     # a directory in the file's place: it exists, and reading it fails
     (repo / name).unlink()
@@ -1536,3 +1531,42 @@ def assert_gate_git_is_hermetic(repo):
 
 def test_the_repo_fixture_keeps_a_hostile_user_git_config_from_the_gate(hostile_git, repo):
     assert_gate_git_is_hermetic(repo)
+
+
+def _run_that_takes(root, seconds, workers=4, times=None):
+    """run_gate on a green xdist-shaped suite whose pytest step takes ``seconds`` on the gate's clock."""
+    clock = [0.0]
+
+    class Slow(FakeRunner):
+        def __call__(self, cmd, env, cwd, timeout, out_path):
+            rc = super().__call__(cmd, env, cwd, timeout, out_path)
+            if "not network" in cmd:
+                clock[0] += seconds
+                if times is not None:
+                    base = Path(env["BOARDPROOF_TEST_TIMES"])
+                    base.with_name(base.stem + "-gw0.out").write_text(times, encoding="utf-8")
+            return rc
+
+    out = pytest_output(root, deselected=0)
+    if workers > 1:
+        out = out.replace("collected 400 items", f"created: {workers}/{workers} workers\n{workers} workers [400 items]")
+    log = root.parent / "logs"
+    log.mkdir(exist_ok=True)
+    said: list[str] = []
+    res = gate.run_gate(root=root, sha="abcdef1234567", dirty=[], python="py", known_red_text=KNOWN_TEXT,
+                        known_skips_text=KNOWN_SKIPS, tracked_tests=TRACKED, pyproject_text=PYPROJECT,
+                        runner=Slow(root, suite_out=out, network=NETWORK if workers > 1 else 0), log_dir=log,
+                        say=said.append, clock=lambda: clock[0], workers=workers)
+    return res, "\n".join(said)
+
+
+def test_the_slowest_files_are_printed_from_the_times_files(root):
+    times = ("2026-12-24T23:59:59.000 START tests/test_a.py::test_1[a b]\n"
+             "2026-12-25T00:00:01.500 END tests/test_a.py::test_1[a b]\n"
+             "2026-12-25T00:00:02.000 START tests/test_b.py::test_2\n"
+             "2026-12-25T00:00:09.000 END tests/test_b.py::test_2\n"
+             "2026-12-25T00:00:10.000 START tests/test_b.py::test_never_ended\n")
+    _, said = _run_that_takes(root, 10, times=times)
+    lines = said.splitlines()
+    at = next(k for k, line in enumerate(lines) if line.startswith("slowest test files"))
+    assert lines[at + 1:at + 3] == ["     7.0 s  tests/test_b.py", "     2.5 s  tests/test_a.py"]

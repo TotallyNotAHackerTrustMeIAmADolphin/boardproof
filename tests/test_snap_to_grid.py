@@ -103,6 +103,17 @@ def test_a_snap_that_would_move_a_wire_end_off_its_pin_is_refused(sheet):
     assert "allow_connectivity_change" not in _tools()["snap_to_grid"].__code__.co_varnames
 
 
+def test_a_missing_sheet_is_refused(tmp_path):
+    assert _tools()["snap_to_grid"](str(tmp_path / "none.kicad_sch"))["code"] == "file_not_found"
+
+
+def test_a_sheet_open_in_kicad_is_refused(sheet):
+    sheet.with_name("~" + sheet.name + ".lck").write_text("{}")
+    before = sheet.read_bytes()
+    out = _snap(sheet)
+    assert out["ok"] is False and out["code"] == "file_open_in_kicad" and sheet.read_bytes() == before
+
+
 # --------------------------------------------------------------------------- the guards fire
 
 

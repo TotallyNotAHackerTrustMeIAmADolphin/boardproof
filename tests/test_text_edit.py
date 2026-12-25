@@ -8,6 +8,7 @@ is read from the raw ``(at ..)`` of the saved file before and after.
 
 from __future__ import annotations
 
+import inspect
 import shutil
 import subprocess
 from pathlib import Path
@@ -97,6 +98,15 @@ def _bytes(sch: Path) -> dict:
     return {p.name: p.read_bytes() for p in sch.parent.iterdir() if p.is_file()}
 
 
+def test_texts_is_an_exact_match_not_a_substring(sheet, tools):
+    before = _bytes(sheet)
+    for bad in (["N"], ["KEE"], ["keep"]):
+        result = tools["move_text"](str(sheet), [{"texts": bad, "offset": [1, 0]}])
+        assert result["code"] == "not_found", (bad, result)
+        assert tools["delete_text"](str(sheet), [{"texts": bad}])["code"] == "not_found"
+    assert _bytes(sheet) == before
+
+
 # --------------------------------------------------------------------------- selectors, to, offset, snap, rotation
 
 
@@ -130,6 +140,11 @@ def test_an_object_picked_by_two_moves_is_refused(sheet, tools):
     assert _bytes(sheet) == before
 
 
+def test_a_missing_sheet_is_refused(tmp_path, tools):
+    assert tools["move_text"](str(tmp_path / "nope.kicad_sch"), [{"texts": ["a"], "offset": [1, 0]}])["code"] == "file_not_found"
+    assert tools["delete_text"](str(tmp_path / "nope.kicad_sch"), [{"texts": ["a"]}])["code"] == "file_not_found"
+
+
 # --------------------------------------------------------------------------- delete_text
 
 
@@ -161,6 +176,26 @@ def test_a_dry_run_reports_the_group_change_and_writes_nothing(sheet, tools):
     before = _bytes(sheet)
     result = tools["delete_text"](str(sheet), [{"texts": ["N0"]}], dry_run=True)
     assert result["group_members_removed"][0]["members"] == [raw["N0"][4]] and _bytes(sheet) == before
+
+
+def test_a_lock_file_refuses_both_tools_before_anything_is_computed(sheet, tools, monkeypatch):
+    lock = sheet.with_name(f"~{sheet.name}.lck")
+    lock.write_bytes(b'{"hostname":"other","username":"x"}')
+    before = _bytes(sheet)
+
+    def boom(*a, **k):
+        raise AssertionError("kicad-cli ran although the sheet is open in KiCad")
+
+    monkeypatch.setattr(sheet_editing, "read_nets", boom)
+    for name, args in {"move_text": [{"texts": ["N0"], "offset": [1.27, 0]}], "delete_text": [{"texts": ["N0"]}]}.items():
+        result = tools[name](str(sheet), args)
+        assert result["code"] == "file_open_in_kicad" and result["ok"] is False, (name, result)
+    assert _bytes(sheet) == before
+
+
+def test_there_is_no_connectivity_override(tools):
+    for name in ("move_text", "delete_text"):
+        assert "allow_connectivity_change" not in inspect.signature(tools[name]).parameters
 
 
 # --------------------------------------------------------------------------- the self-checks (each fires on a broken write)
@@ -298,8 +333,32 @@ def _fake_conn():
     return lambda _path: {"status": "ok"}
 
 
+def _erc_clean(proj, monkeypatch):
+    monkeypatch.setattr(kicad_cli, "run_erc", lambda *a, **k: {"sheets": [
+        {"path": "/", "uuid_path": p, "violations": []} for _f, p in project_check.sheet_tree.walk(proj / "demo.kicad_sch").uses]})
+
+
 def _check(proj, checks=None):
     return project_check.check_project(str(proj / "demo.kicad_sch"), None, checks, _fake_conn())
+
+
+def test_check_project_lists_the_objects_outside_the_page_and_says_what_it_does_not_measure(proj, monkeypatch):
+    _erc_clean(proj, monkeypatch)
+    res = _check(proj)
+    sheet = res["sheets"][0]
+    note = sheet["outside_page"]
+    assert note["page_mm"] == [297.0, 210.0] and note["count"] == 9, note             # N0..N7 and the text box
+    assert note["by_kind"] == {"text": 8, "text_box": 1} and len(note["listed"]) == 9 and note["truncated"] is False
+    assert {e["label"] for e in note["listed"]} == {*(f"N{i}" for i in range(8)), "BOX"}
+    assert any("extent of any text" in line for line in note["not_measured"])
+    assert res["totals"]["outside_page"] == 9
+
+
+def test_an_object_outside_the_page_makes_no_findings_false_but_changes_neither_status_nor_ok(proj, monkeypatch):
+    _erc_clean(proj, monkeypatch)
+    res = _check(proj)
+    assert res["status"] == "ok" and res["ok"] is True and res["covered"] is True and res["no_findings"] is False
+    assert res["sheets"][0]["outside_page"]["severity"] == "warning"
 
 
 def test_check_project_with_only_one_engine_still_reports_the_page_note(proj, monkeypatch):
@@ -341,6 +400,25 @@ def test_an_unreadable_sheet_file_is_unchecked_with_a_reason(sheet, tmp_path):
     for path in (sheet, tmp_path / "missing.kicad_sch"):
         note = project_check.page_note(path)
         assert note["checked"] is False and note["page_mm"] is None and note["count"] == 0 and note["reason"], note
+
+
+def test_check_project_stays_read_only_with_the_page_note(proj, monkeypatch):
+    _erc_clean(proj, monkeypatch)
+    before = _bytes(proj / "demo.kicad_sch")
+    _check(proj)
+    assert _bytes(proj / "demo.kicad_sch") == before
+
+
+def test_the_tool_texts_state_the_contract():
+    mcp = MCPServer("t")
+    schematic_toolset.build(mcp)
+    texts = {t.name: " ".join(t.description.split()) for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+    for phrase in ("text boxes", "use move_labels", "180 as 0", "there is no override",
+                   "would_move", "outside_page_after", "by its anchor only", "file_open_in_kicad", "selector_matched_nothing", "erc_unchanged"):
+        assert phrase in texts["move_text"], phrase
+    for phrase in ("text boxes", "use delete_labels", "would_delete", "selector_matched_nothing", "not_found", "there is no override", "file_open_in_kicad"):
+        assert phrase in texts["delete_text"], phrase
+    assert "outside_page" in texts["check_project"] and "move_text" in texts["check_project"]
 
 
 def test_the_skill_names_both_tools_and_the_page_note():

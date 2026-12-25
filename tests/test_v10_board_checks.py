@@ -14,6 +14,8 @@ import pytest
 from kicad_tools.sexp import parse_string
 
 from boardproof import write_layer
+from tests.test_write_layer import _copy_demo
+from boardproof import _self_check
 
 def test_the_schematic_import_confirm_on_a_v10_board_is_the_kicad10_test() -> None:
     """``tests/test_schematic_import.py -k kicad10`` covers the import confirm (it failed with ``write_not_verified``
@@ -22,10 +24,19 @@ def test_the_schematic_import_confirm_on_a_v10_board_is_the_kicad10_test() -> No
     assert "def test_kicad10_confirm_writes_a_board_kicad_loads_with_the_new_nets" in text
 
 
+def test_the_self_check_keeps_declarations_of_an_older_board(tmp_path: Path) -> None:
+    pcb = _copy_demo("ecc83/ecc83-pp.kicad_pcb", tmp_path / "old")
+    reloaded = write_layer.load(pcb)
+    memory = write_layer.load(pcb)
+    reloaded.children.remove(next(c for c in reloaded.children if write_layer.is_net_declaration(c)))
+    diff = _self_check.reload_differences(source=memory, removed=[], written=[], memory=memory, reloaded=reloaded)
+    assert diff["missing"], diff
+
+
 # --------------------------------------------------------------------------- the self-check on a v10 board
 
 
-@pytest.mark.parametrize("version,dropped", [(20260207, True)])
+@pytest.mark.parametrize("version,dropped", [(20260206, True), (20260207, True), (20241229, False)])
 def test_only_a_board_of_version_20260206_or_newer_drops_declarations(version: int, dropped: bool) -> None:
     root = parse_string(f'(kicad_pcb (version {version}) (net 1 "A") (footprint "F"))')
     counts = write_layer.saved_tag_counts(root)

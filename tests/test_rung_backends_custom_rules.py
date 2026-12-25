@@ -55,6 +55,14 @@ def _rule(name: str, kind: str, condition: str | None = None, layer: str | None 
     return f'(version 1)\n(rule "{name}"{lay} (constraint {kind} (min {value})){cond})\n'
 
 
+def test_without_a_rules_file_the_output_is_as_today(tmp_path, monkeypatch):
+    out = _run(tmp_path, None, monkeypatch)
+    items = out["facts"]["delivered_below_requested"]
+    assert len(items) == 38 and not any("may_be_overridden_by" in i for i in items)
+    assert "may_be_overridden" not in out["facts"]["under_width_check"]
+    assert out["probes"] == []  # no rules file, no extra DRC run
+
+
 @pytest.mark.parametrize("rules, loaded", [
     ("(rule broken (constraint track_width (min 0.1mm))\n", True),
     (_rule("x", "track_width", "A.NetName == 'GND'"), RuntimeError("kicad-cli missing")),

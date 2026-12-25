@@ -76,6 +76,23 @@ def test_a_corrupted_write_is_refused(sheet, tools, monkeypatch):
     assert sheet.read_bytes() == before
 
 
+def test_the_tool_text_pins_the_rule():
+    text = " ".join(_tools()["set_property_positions"].__doc__.split())
+    for sentence in (
+        "arrange (instead of items; giving both is refused)",
+        "A symbol taller than wide is vertical: the Reference goes to the left of it, right-justified, the Value to the right, left-justified",
+        "Any other symbol is horizontal: the Reference above it, bottom-justified, the Value below it, top-justified",
+        "A hidden text and a locked text are never moved",
+        "a call that changes nothing writes nothing",
+        "text_text_overlaps {before, after, involving_selection, listed}",
+        "so the stored angle is 90 on a symbol turned 90 or 270 degrees (0 otherwise)",
+        "the stored justify words may be the opposite ones; the texts are drawn upright",
+        "find_overlaps places its text boxes the same way (issue 223), so its text_text count for the sheet agrees with these figures",
+        "(which copy KiCad draws is not measured)",
+    ):
+        assert sentence in text, sentence
+
+
 # --------------------------------------------------------------------------- rendering (issue 221 review, B1)
 
 def test_the_schematic_skill_names_the_arrange_mode_in_items_9_and_10():

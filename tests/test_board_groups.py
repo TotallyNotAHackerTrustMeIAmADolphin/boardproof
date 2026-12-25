@@ -66,6 +66,16 @@ def board(tmp_path: Path) -> Path:
     return pcb
 
 
+def test_list_groups_reads_members_nesting_and_unresolved(board: Path) -> None:
+    out = board_groups.list_groups(board)
+    assert out["status"] == "ok" and out["group_count"] == 2
+    inner, outer = out["groups"]
+    assert inner["name"] == "Strom ä" and inner["footprints"] == ["D1", "R1"] and inner["locked"] is False
+    assert inner["unresolved"] == [GHOST] and inner["members"] == 7  # SEG1 named twice counts once
+    assert inner["other_members"] == {"segment": 2, "via": 1, "gr_text": 1}
+    assert outer["locked"] is True and outer["nested_groups"] == [G1] and outer["footprints"] == ["J1"]
+
+
 def test_list_groups_on_a_board_without_groups_and_a_missing_file(tmp_path: Path) -> None:
     plain = tmp_path / "p.kicad_pcb"
     shutil.copy(FIXTURES / "simple_led.kicad_pcb", plain)

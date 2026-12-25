@@ -78,3 +78,37 @@ def test_move_labels_self_check_rejects_overwritten_justify(tmp_path, tools, mon
     r = tools["move_labels"](str(sch), [{"texts": ["A"], "justify": "right top"}])
     assert not r["ok"] and r["code"] == "write_not_verified", r
     assert sch.read_bytes() == before
+
+
+def test_the_tool_text_names_justify():
+    add = " ".join(_doc("add_labels").split())
+    assert "justify (label, global and hier only" in add and "left bottom" in add
+
+
+def _doc(name: str) -> str:
+    mcp = MCPServer("t")
+    schematic_toolset.build(mcp)
+    return next(t.fn.__doc__ for t in mcp._tool_manager.list_tools() if t.name == name)  # type: ignore[attr-defined]
+
+
+def test_the_tool_texts_say_which_turns_swap_the_stored_justify():
+    text = " ".join(_doc("set_property_positions").split())
+    for sentence in (
+        '"left" in a stored justify is the text starting at the anchor and running right',
+        "the stored words are drawn swapped (left runs left, right runs right) on a symbol turned 90 or 180 degrees, with or without "
+        "mirror_items axis x, and on a symbol turned 0 or 270 degrees with axis y; every other turn and mirror draws left and right as stored",
+        "(measured with kicad-cli sch export svg; the tests are tests/test_label_justify.py and tests/test_property_justify_options.py)",
+    ):
+        assert sentence in text, sentence
+    skill = (Path(__file__).resolve().parents[1] / ".claude" / "skills" / "kicad-schematic" / "SKILL.md").read_text(encoding="utf-8")
+    assert "stored `left` and `right` justify of a property text is swapped against the drawing" in skill
+
+
+def test_the_texts_say_the_words_are_stored_in_kicad_order():
+    sentence = 'its words in KiCad order (left or right, then top or bottom, then mirror: "bottom right" is stored as "right bottom")'
+    for name in ("add_labels", "move_labels"):
+        text = " ".join(_doc(name).split())
+        assert sentence in text and "written as given" not in text, name
+    skill = (Path(__file__).resolve().parents[1] / ".claude" / "skills" / "kicad-schematic" / "SKILL.md").read_text(encoding="utf-8")
+    assert "stored with its words in KiCad order (`left` or `right`, then `top` or `bottom`, then `mirror`: `bottom right` is stored as `right bottom`)" in skill
+    assert "stored as given" not in skill

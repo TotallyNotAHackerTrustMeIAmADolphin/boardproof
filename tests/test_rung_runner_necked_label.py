@@ -7,6 +7,7 @@ attempt's facts. An item without a ``neck_verdict`` is a policy hit like before 
 
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 
@@ -47,6 +48,30 @@ def _backend_with(facts):
     return backend
 
 
+def _index(tmp_path):
+    return [json.loads(x) for x in (tmp_path / "runs" / "index.jsonl").read_text().splitlines()]
+
+
+def test_a_necked_pass_is_counted_and_labelled_and_is_not_a_policy_hit(workspace, tmp_path):
+    report, _ = make_run(workspace, tmp_path, backend=_backend_with(
+        {"delivered_below_requested": [NECKED, {**NECKED, "length_mm": 0.4659}]}))
+    attempt = report["attempts"][0]
+    assert attempt["status"] == "PASS" and attempt["cause"] is None
+    assert attempt["status_label"] == "PASS (necked)"
+    assert attempt["necked_count"] == 2
+    assert attempt["necked_length_mm"] == pytest.approx(0.6972 + 0.4659)
+    assert attempt["delivered_below_requested_policy_hit"] is False
+    assert attempt["delivered_below_requested_count"] == 2  # the raw under-width list is kept whole
+    assert report["attempts_passed"] == 5 and report["attempts_passed_necked"] == 5
+    assert report["autonomous_pass"] is True
+    assert report["autonomous_pass_necked"] is True
+    assert report["autonomous_pass_label"] == "PASS (necked)"
+    line = _index(tmp_path)[-1]
+    assert (line["autonomous_pass_necked"], line["passed_necked"]) == (True, 5)
+    summary = rung_runner.rung_result(tmp_path / "runs", 2, "krt")["summary"]
+    assert "PASS (necked)" in summary and "not a plain PASS" in summary
+
+
 def test_a_necked_item_next_to_a_failing_item_is_still_a_fail(workspace, tmp_path):
     report, _ = make_run(workspace, tmp_path, backend=_backend_with(
         {"delivered_below_requested": [NECKED, FAILED]}))
@@ -55,6 +80,15 @@ def test_a_necked_item_next_to_a_failing_item_is_still_a_fail(workspace, tmp_pat
     assert attempt["status_label"] == "FAIL"
     assert report["attempts_passed"] == 0 and report["autonomous_pass"] is False
     assert report["autonomous_pass_label"] is None
+
+
+def test_a_plain_pass_stays_plain(workspace, tmp_path):
+    report, _ = make_run(workspace, tmp_path, backend=_backend_with({"delivered_below_requested": []}))
+    attempt = report["attempts"][0]
+    assert attempt["status"] == "PASS" and attempt["status_label"] == "PASS" and attempt["necked_count"] == 0
+    assert report["autonomous_pass"] is True and report["autonomous_pass_necked"] is False
+    assert report["autonomous_pass_label"] == "PASS"
+    assert "PASS (necked)" not in rung_runner.rung_result(tmp_path / "runs", 2, "krt")["summary"]
 
 
 def test_an_item_without_a_verdict_is_a_policy_hit_as_before(workspace, tmp_path):

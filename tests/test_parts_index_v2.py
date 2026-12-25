@@ -49,7 +49,18 @@ def _answer(fn, *a, **kw) -> dict:
 
 
 @pytest.mark.parametrize("query", [
+    {}, {"limit": 40}, {"category": "Resistors", "limit": 40}, {"category": "resistors", "sort_by": "price", "price_quantity": 1000},
+    {"category": "Capacitors", "subcategory": "Aluminum Electrolytic Capacitors - SMD"},
+    {"category": "Resistors", "attributes": [{"name": "Resistance", "value": "10k"}]},
     {"category": "Resistors", "attributes": [{"name": "Resistance", "op": "ge", "value": "33k"}, {"name": "Tolerance", "op": "le", "value": "2%"}]},
+    {"category": "Capacitors", "attributes": [{"name": "Capacitance", "value": "0.1uF"}], "min_stock": 1, "package": "0603"},
+    {"category": "Diodes", "limit": 40}, {"category": "Diodes", "max_price": 0.045, "sort_by": "price", "sort_order": "desc"},
+    {"tiers": ["basic"], "limit": 40}, {"tiers": ["preferred"]}, {"tiers": ["extended"], "limit": 40}, {"tiers": ["basic", "extended"], "limit": 40},
+    {"manufacturer": "yageo"}, {"manufacturer": "Samsung Electro-Mechanics", "limit": 40}, {"text": "nexperia"}, {"text": "C1003"},
+    {"text": "0603 10k"}, {"package": "nope"}, {"manufacturer": "Unknown"}, {"package": "060"}, {"manufacturer": "Pana"},
+    {"category": "Nope"}, {"category": "Capacitors", "subcategory": "Nope"},
+    {"category": "Resistors", "attributes": [{"name": "Capacitance", "value": "1uF"}]},
+    {"category": "Resistors", "sort_by": "lcsc", "limit": 3, "offset": 4},
 ])
 def test_filter_parts_gives_the_same_answer_on_both_layouts(both, query):
     old, new = both
@@ -59,8 +70,10 @@ def test_filter_parts_gives_the_same_answer_on_both_layouts(both, query):
 
 
 @pytest.mark.parametrize("query", [
-    {"category": "Capacitors"},
-    {"category": "Capacitors", "subcategory": "Aluminum Electrolytic Capacitors - SMD"}, {"category": "Resistors", "attributes": ["Nope"]}, {"category": "Diodes", "subcategory": "Nope"},
+    {}, {"category": "Resistors"}, {"category": "Capacitors"}, {"category": "Diodes", "max_values": 1},
+    {"category": "Capacitors", "subcategory": "Aluminum Electrolytic Capacitors - SMD"},
+    {"category": "Resistors", "attributes": ["Resistance"]}, {"category": "Resistors", "attributes": ["Nope"]},
+    {"category": "Nope"}, {"category": "Diodes", "subcategory": "Nope"},
 ])
 def test_list_filters_gives_the_same_answer_on_both_layouts(both, query):
     old, new = both
@@ -80,7 +93,7 @@ def test_each_item_carries_its_own_date(both):
         assert [i["data_date"] for i in items] == ["2026-11-15", "2026-11-14"]
 
 
-@pytest.mark.parametrize("stamp", [10**30])
+@pytest.mark.parametrize("stamp", [0, -5, 10**30])
 def test_an_item_without_a_readable_date_says_null(tmp_path, stamp):
     p = build_fixture_v2(tmp_path / "n.sqlite3", extra_rows=(jlc_row(9001, fetched_at=min(stamp, 2**62), mfr="ODD-1"),))
     (item,) = pi.filter_parts(str(p), text="ODD-1")["items"]
@@ -89,7 +102,7 @@ def test_an_item_without_a_readable_date_says_null(tmp_path, stamp):
 
 # ------------------------------------------------------------------ present
 
-@pytest.mark.parametrize("present", [-1])
+@pytest.mark.parametrize("present", [0, 2, -1])
 def test_a_part_that_is_not_present_is_left_out_everywhere_and_counted(tmp_path, present):
     gone = jlc_row(9002, present=present, mfr="GONE-1", stock=99999, category="Withdrawn", subcategory="Only gone",
                    manufacturer="Gone Inc", package="GONE-PKG")
@@ -115,7 +128,10 @@ def test_an_index_without_withdrawn_parts_does_not_mention_them(both):
 # ------------------------------------------------------------------ the value forms of this layout
 
 @pytest.mark.parametrize("price,expected", [
-    ("a-b:1", []),
+    ("1-999:0.0043,1000-2999:0.0032,3000-:0.0022", [(1, 0.0043), (1000, 0.0032), (3000, 0.0022)]),
+    ("1-:5e-05", [(1, 5e-05)]), ("10-:1,1-9:2", [(1, 2.0), (10, 1.0)]), ("", []), (None, []), (5, []),
+    ("1-9:0.1,broken", []), ("1-9:0.1,10-:", []), ("1-9:nan", []), ("1-9:inf", []), ("1-9:-1", []), ("0-9:1", []),
+    ("1:0.5", []), ("a-b:1", []), ("1-9:0.1,", [(1, 0.1)]), ("1_0-:1", []), ("1-9:" + "9" * 400, []), ("9" * 5000 + "-:1", []),
 ])
 def test_the_price_text_is_read_whole_or_not_at_all(price, expected):
     assert pi._price_text_tiers(price) == expected
@@ -128,7 +144,7 @@ def test_a_part_with_a_broken_price_text_has_no_price(tmp_path):
     assert pi.filter_parts(p, text="ODDPRICE", max_price=5)["excluded_without_price"] == 1
 
 
-@pytest.mark.parametrize("library_type", ["consigned"])
+@pytest.mark.parametrize("library_type", ["", "consigned"])
 def test_an_unknown_library_type_is_no_tier_not_extended(tmp_path, library_type):
     p = str(build_fixture_v2(tmp_path / "n.sqlite3", extra_rows=(jlc_row(9005, mfr="ODDTIER", library_type=library_type),)))
     (item,) = pi.filter_parts(p, text="ODDTIER")["items"]
@@ -179,7 +195,8 @@ def test_category_names_that_differ_only_in_case_are_read_together(tmp_path):
 # ------------------------------------------------------------------ which layout a file has
 
 @pytest.mark.parametrize("sql,needle", [
-    ("DROP TABLE lcsc_components", "lcsc_components"),
+    ("UPDATE meta SET value = 'source-db-v3'", "source-db-v3"), ("DELETE FROM meta", "meta"), ("DROP TABLE meta", "meta"),
+    ("ALTER TABLE jlc_components DROP COLUMN present", "present"), ("DROP TABLE lcsc_components", "lcsc_components"),
 ])
 def test_a_layout_the_reader_does_not_know_is_refused(tmp_path, sql, needle):
     p = str(build_fixture_v2(tmp_path / "n.sqlite3", sql=sql))
@@ -213,7 +230,7 @@ def test_a_refused_scope_names_the_subcategories_to_choose_from(both, monkeypatc
                                       {"name": "Multilayer Ceramic Capacitors MLCC - SMD/SMT", "parts": 10}]
 
 
-@pytest.mark.parametrize("query,count", [({"category": "Resistors", "min_stock": 1}, 12)])
+@pytest.mark.parametrize("query,count", [({"category": "Resistors", "min_stock": 1}, 12), ({"text": "schottky"}, 7), ({"tiers": ["basic"]}, 17)])
 def test_a_filtered_query_over_the_limit_is_refused_with_its_count(both, monkeypatch, query, count):
     for path in both:
         monkeypatch.setattr(pi, "MAX_CANDIDATES", count)
@@ -223,7 +240,7 @@ def test_a_filtered_query_over_the_limit_is_refused_with_its_count(both, monkeyp
         assert r["reason"] == "too_many_candidates" and r["candidates"] == count
 
 
-@pytest.mark.parametrize("more", [{}])
+@pytest.mark.parametrize("more", [{}, {"min_stock": 1}])
 def test_filter_parts_names_the_subcategories_of_a_category_over_the_limit(both, monkeypatch, more):
     monkeypatch.setattr(pi, "MAX_CANDIDATES", 5)
     for path in both:
@@ -314,7 +331,7 @@ def test_no_home_folder_is_a_refusal_not_a_crash(monkeypatch):
     assert r["reason"] == "index_not_configured" and r["default_path"] is None
 
 
-@pytest.mark.parametrize("when", ["after connect"])
+@pytest.mark.parametrize("when", ["before connect", "after connect"])
 def test_a_file_replaced_while_it_is_opened_is_not_remembered_under_the_new_key(tmp_path, monkeypatch, when):
     p = build_fixture_v2(tmp_path / "n.sqlite3")
     other = build_fixture_v2(tmp_path / "o.sqlite3", extra_rows=(jlc_row(9010),))

@@ -595,6 +595,30 @@ def _call_arg(code: str, *, receiver: bool = False, index: int = 0) -> str:
     return code
 
 
+def test_the_evals_scan_catches_a_kicad_file_written_outside_the_layer():
+    """Protocol 4's staging (build ticket 42) wrote kicad_tools' serialiser text with open()
+    and os.replace; a model save and a layer save are told apart."""
+    old_staging = (
+        "import os\n"
+        "def _write(board, pcb):\n"
+        "    from kicad_tools.core.sexp_file import serialize_sexp\n"
+        "    temp = pcb.with_name('.x.tmp')\n"
+        "    with open(temp, 'w', encoding='utf-8', newline='') as fh:\n"
+        "        fh.write(serialize_sexp(board._sexp, preserve_source=True))\n"
+        "    os.replace(temp, pcb)\n"
+        "def _model(board, pcb):\n"
+        "    board.save(pcb)\n"
+        "def _layer(root, pcb):\n"
+        "    from boardproof import write_layer\n"
+        "    write_layer.save(root, pcb)\n"
+        "    write_layer.save_pcb(root, pcb)\n"
+    )
+    found = _evals_sites({"rung2/old.py": old_staging})
+    assert [(k[1], k[2], k[3]) for k, _ in found["raw"]] == [("_write", "open", "temp")]
+    assert [(k[1], k[2]) for k, _ in found["copy"]] == [("_write", "os.replace")]
+    assert [(k[1], k[3]) for k, _ in found["save"]] == [("_model", "board.save(pcb)")]
+
+
 # Review round 1's surviving mutants: each one added to the real stage_input.py (or
 # record_first_batch.py) must now fail the evals ratchet.
 _STRIP_DEF = "def strip_tracks(pcb: Path) -> dict[str, int]:\n"

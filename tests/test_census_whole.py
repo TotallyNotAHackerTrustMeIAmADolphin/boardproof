@@ -112,7 +112,7 @@ def test_a_label_with_a_stub_beside_a_child_without_a_file_is_accepted(mid, tool
     assert len(result["stubs"]) == 1 and result["sheets_without_file"][0]["file"] == "../shared.kicad_sch"
 
 
-@pytest.mark.parametrize("name", ["."])
+@pytest.mark.parametrize("name", ["a\tb.kicad_sch", "a\u2028b.kicad_sch", "$(X).kicad_sch", "@{1+1}.kicad_sch", "a/..", "."])
 def test_a_name_outside_the_measured_form_is_not_taken_as_written(name):
     assert not sheet_tree._read_as_written(name)
 

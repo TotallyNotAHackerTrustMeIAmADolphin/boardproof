@@ -81,6 +81,31 @@ def _replace_outline(pcb: Path, nodes: list[SExp]) -> Path:
     return pcb
 
 
+def _unequal(tmp_path: Path, radii: dict[str, float], name: str = "unequal") -> Path:
+    """Axis-aligned rectangle, corners tl/tr/br/bl rounded with their own radius (0: sharp)."""
+    x0, y0, x1, y1 = BOX
+    r = {k: radii.get(k, 0.0) for k in ("tl", "tr", "br", "bl")}
+
+    def d(c: float) -> float:  # the mid point's offset from the sharp corner
+        return c * (1 - math.sqrt(0.5))
+
+    nodes = [
+        _line((x0 + r["tl"], y0), (x1 - r["tr"], y0)),
+        _line((x1, y0 + r["tr"]), (x1, y1 - r["br"])),
+        _line((x1 - r["br"], y1), (x0 + r["bl"], y1)),
+        _line((x0, y1 - r["bl"]), (x0, y0 + r["tl"])),
+    ]
+    if r["tr"]:
+        nodes.append(_arc((x1 - r["tr"], y0), (x1 - d(r["tr"]), y0 + d(r["tr"])), (x1, y0 + r["tr"])))
+    if r["br"]:
+        nodes.append(_arc((x1, y1 - r["br"]), (x1 - d(r["br"]), y1 - d(r["br"])), (x1 - r["br"], y1)))
+    if r["bl"]:
+        nodes.append(_arc((x0 + r["bl"], y1), (x0 + d(r["bl"]), y1 - d(r["bl"])), (x0, y1 - r["bl"])))
+    if r["tl"]:
+        nodes.append(_arc((x0, y0 + r["tl"]), (x0 + d(r["tl"]), y0 + d(r["tl"])), (x0 + r["tl"], y0)))
+    return _replace_outline(_golden(tmp_path, name), [n for n in nodes if n is not None])
+
+
 def _covered(point, outline) -> bool:
     return any(c[0] < point[0] < c[2] and c[1] < point[1] < c[3] for c in outline.cutouts)
 
@@ -121,6 +146,58 @@ def test_a_rounded_rectangle_is_the_bounding_box_plus_four_corner_cutouts(tmp_pa
         near = [(cut[0] - BOX[0]) < radius - 1e-6 or (BOX[2] - cut[2]) < radius - 1e-6]
         assert near[0]
     assert not _covered(((BOX[0] + BOX[2]) / 2, BOX[1] + 0.2), outline)
+
+
+def test_unequal_radii_and_a_sharp_corner_are_read(tmp_path):
+    radii = {"tl": 10.0, "tr": 2.0, "br": 6.0}  # bottom-left stays sharp
+    outline, problem = placement_anchor.outline_rect(write_layer.load(_unequal(tmp_path, radii)))
+    assert problem is None and outline.box == pytest.approx(BOX, abs=1e-6)
+    for name, (cx, cy, sx, sy) in _centres(radii).items():
+        r = radii.get(name, 0.0)
+        if r:
+            assert _covered((cx + sx * r * 0.99, cy + sy * r * 0.99), outline), name
+    # the sharp bottom-left corner holds no cut-out at all
+    assert not any(c[0] < BOX[0] + 1.0 and c[3] > BOX[3] - 1.0 for c in outline.cutouts)
+
+
+def test_a_stadium_is_still_not_a_rectangle(tmp_path):
+    x0, y0, x1, y1 = BOX
+    r = H / 2
+    nodes = [_line((x0 + r, y0), (x1 - r, y0)), _line((x1 - r, y1), (x0 + r, y1)),
+             _arc((x1 - r, y0), (x1, y0 + r), (x1 - r, y1)), _arc((x0 + r, y1), (x0, y0 + r), (x0 + r, y0))]
+    outline, problem = placement_anchor.outline_rect(write_layer.load(_replace_outline(_golden(tmp_path), nodes)))
+    assert outline is None and problem is not None
+
+
+def test_a_corner_that_bulges_inward_is_not_a_rectangle(tmp_path):
+    x0, y0, x1, y1 = BOX
+    c = 6.0
+    # a concave arc at the top-left corner: its mid point lies on the board side of the chord
+    nodes = [_line((x0 + c, y0), (x1, y0)), _line((x1, y0), (x1, y1)), _line((x1, y1), (x0, y1)),
+             _line((x0, y1), (x0, y0 + c)), _arc((x0, y0 + c), (x0 + c * 0.2, y0 + c * 0.2), (x0 + c, y0))]
+    outline, problem = placement_anchor.outline_rect(write_layer.load(_replace_outline(_golden(tmp_path), nodes)))
+    assert outline is None and problem is not None
+
+
+def test_a_three_quarter_arc_is_not_a_corner(tmp_path):
+    x0, y0, x1, y1 = BOX
+    c = 6.0
+    far = (x0 + c - c * math.sqrt(0.5), y0 + c + c * math.sqrt(0.5))  # the long way round the corner centre
+    nodes = [_line((x0 + c, y0), (x1, y0)), _line((x1, y0), (x1, y1)), _line((x1, y1), (x0, y1)),
+             _line((x0, y1), (x0, y0 + c)), _arc((x0, y0 + c), far, (x0 + c, y0))]
+    outline, problem = placement_anchor.outline_rect(write_layer.load(_replace_outline(_golden(tmp_path), nodes)))
+    assert outline is None and problem is not None
+
+
+def test_a_radius_over_half_the_shorter_side_is_refused(tmp_path):
+    # corner arcs of radius 24 on a 40 mm high board overlap each other's sides: not a rounded rectangle
+    x0, y0, x1, y1 = BOX
+    c = 24.0
+    d = c * (1 - math.sqrt(0.5))
+    nodes = [_arc((x0, y0 + c), (x0 + d, y0 + d), (x0 + c, y0)), _line((x0 + c, y0), (x1, y0)),
+             _line((x1, y0), (x1, y1)), _line((x1, y1), (x0, y1)), _line((x0, y1), (x0, y0 + c))]
+    outline, problem = placement_anchor.outline_rect(write_layer.load(_replace_outline(_golden(tmp_path), nodes)))
+    assert outline is None and problem is not None
 
 
 # --------------------------------------------------------------------------- the tools
@@ -167,6 +244,29 @@ def test_box_at_of_a_part_without_courtyard_turns_its_pads(tmp_path):
     assert (turned[2] - turned[0], turned[3] - turned[1]) == pytest.approx((h, w), abs=1e-6)
     moved = placement_anchor.box_at(part, (part.at[0] + 3.0, part.at[1] - 2.0), part.angle)
     assert moved == pytest.approx(placement_anchor.shift(part.box, 3.0, -2.0), abs=1e-9)
+
+
+def _descriptions() -> dict[str, str]:
+    mcp = MCPServer("test")
+    placement_toolset.build(mcp)
+    return {t.name: t.description for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+
+
+def test_the_tool_descriptions_state_the_rounded_corners_and_the_slot_refusal():
+    d = _descriptions()
+    assert "its corners optionally rounded by quarter arcs" in d["place_footprints_at_edge"]
+    assert "overlap a slot or a rounded corner (in_cutout)" in d["place_footprints_at_edge"]
+    assert "its corners optionally rounded by quarter arcs, else outline_not_rectangular; slots and rounded corners are obstacles" in d["propose_autoplacement"]
+    assert "overlap a slot or a rounded corner of the outline refuses the whole call as in_cutout, nothing written" in d["place_footprints"]
+
+
+def test_the_docstrings_state_the_same():
+    mcp = MCPServer("test")
+    placement_toolset.build(mcp)
+    doc = {t.name: (t.fn.__doc__ or "") for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+    assert "each corner optionally replaced by a quarter-circle gr_arc" in doc["place_footprints_at_edge"]
+    assert "would overlap a slot or a rounded corner of the outline is refused as in_cutout" in " ".join(doc["place_footprints"].split())
+    assert "rounded corners and slots are obstacles" in " ".join(doc["propose_autoplacement"].split())
 
 
 # --------------------------------------------------------------------------- text an LLM reads (pinned)
@@ -218,6 +318,15 @@ def test_unreadable_slots_refuse_and_write_nothing(tmp_path, tools, monkeypatch)
     result = tools["place_footprints"](str(pcb), [{"reference": "C1", "x": 20.0, "y": 20.0}])
     assert result["status"] == "error" and result["code"] == "slots_unreadable", result
     assert pcb.read_bytes() == before
+
+
+def test_the_description_says_an_overlapping_footprint_is_refused_for_a_move_that_still_overlaps():
+    sentence = "a footprint that already overlaps a cut-out is refused for any move whose new courtyard still overlaps one"
+    assert sentence in _descriptions()["place_footprints"]
+    mcp = MCPServer("test")
+    placement_toolset.build(mcp)
+    doc = {t.name: " ".join((t.fn.__doc__ or "").split()) for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+    assert sentence in doc["place_footprints"]
 
 
 # --------------------------------------------------------------------------- review round 2
@@ -289,6 +398,19 @@ def test_a_corner_split_into_two_arcs_is_refused_by_every_placement_tool(tmp_pat
     assert pcb.read_bytes() == before
 
 
+def test_the_new_codes_are_named_in_the_description_and_the_skill():
+    skill = (Path(__file__).parents[1] / ".claude" / "skills" / "kicad-pcb" / "SKILL.md").read_text(encoding="utf-8")
+    text = _descriptions()["place_footprints"]
+    mcp = MCPServer("test")
+    placement_toolset.build(mcp)
+    doc = " ".join(next(t.fn.__doc__ for t in mcp._tool_manager.list_tools() if t.name == "place_footprints").split())  # type: ignore[attr-defined]
+    for code in ("outline_arcs_unreadable", "slots_unreadable", "footprint_unmeasurable"):
+        assert code in text and code in skill and code in doc, code
+    rule = "an outer loop of lines and arcs, or a gr_poly, that is neither a plain rectangle nor a rectangle with quarter-circle corner arcs is refused for the whole call, nothing written (outline_arcs_unreadable when it has any arc, such as a bite, a notch or a corner built from several arcs; outline_not_rectangular when it is lines only or a gr_poly, such as an L shape); circles, stadiums and well-formed slots are not refused; any other Edge.Cuts problem (a stray or open item, a slot that touches the outline or another slot, a duplicate outer loop, an item the tool cannot read) is refused as slots_unreadable; a board with no Edge.Cuts at all is not checked"
+    assert rule in text and rule in doc and rule in skill
+    assert "not recognised" not in text and "not recognised" not in skill
+
+
 def test_architecture_states_the_arc_rule_and_no_longer_the_limit():
     arch = (Path(__file__).parents[1] / "docs" / ("ARCHITECTURE" + ".md")).read_text(encoding="utf-8")
     assert "or a single `gr_poly` that is not an axis-aligned rectangle, is refused whatever its arcs measure, so no size limit can leave a gap (issue 214, fail closed): `outline_arcs_unreadable` when it has any arc" in arch
@@ -305,6 +427,18 @@ def _l_nodes() -> list[SExp]:
     xm, ym = (x0 + x1) / 2, (y0 + y1) / 2
     return [_line((x0, y0), (xm, y0)), _line((xm, y0), (xm, ym)), _line((xm, ym), (x1, ym)), _line((x1, ym), (x1, y1)),
             _line((x1, y1), (x0, y1)), _line((x0, y1), (x0, y0))]
+
+
+def test_a_stadium_whose_box_does_not_match_its_arcs_is_not_a_stadium(tmp_path):
+    """Two convex semicircles of the right size but the box is wider than the arcs put it (centres off)."""
+    x0, y0, x1, y1 = BOX
+    r = H / 2
+    stadium = [_line((x0 + r, y0), (x1 - r, y0)), _line((x1 - r, y1), (x0 + r, y1)),
+               _arc((x1 - r, y0), (x1, y0 + r), (x1 - r, y1)), _arc((x0 + r, y1), (x0, y0 + r), (x0 + r, y0))]
+    items = list(placement_anchor.raw_geometry.read_board_outline(write_layer.load(_replace_outline(_golden(tmp_path), stadium))).items)
+    assert placement_anchor._is_stadium(items, BOX)
+    assert not placement_anchor._is_stadium(items, (x0, y0, x1 + 5.0, y1))
+    assert not placement_anchor._is_stadium(items, (x0 - 5.0, y0, x1, y1))
 
 
 # --------------------------------------------------------------------------- review round 3: any Edge.Cuts problem fails closed

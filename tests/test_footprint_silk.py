@@ -81,7 +81,7 @@ def test_peers_silk_inside_the_rule_is_listed_with_its_gap() -> None:
     assert f["pad"] == "1" and f["required_mm"] == 0.15 and f["approximate"] is False
 
 
-@pytest.mark.parametrize("d, flagged", [(0.15, False)])
+@pytest.mark.parametrize("d, flagged", [(0.145, True), (0.15, False), (0.16, False), (0.0, True)])
 def test_the_gap_threshold_is_strict(d: float, flagged: bool) -> None:
     assert bool(gaps(measure(pad(), at_gap(d)))) is flagged
 
@@ -395,7 +395,7 @@ def test_the_tool_text_names_what_is_not_measured() -> None:
         assert phrase in text
 
 
-@pytest.mark.parametrize(("offset", "copper"), [("0 0", False)])
+@pytest.mark.parametrize(("offset", "copper"), [("0.5 0.2", True), ("0 0", False)])
 def test_an_unplated_hole_with_a_drill_offset_is_read(offset: str, copper: bool) -> None:
     """The (offset ...) node was taken for a drill size and raised a TypeError (issue 620); KiCad flashes the shifted pad."""
     pad = parse_string(f'(pad "" np_thru_hole circle (at 0 0) (size 1 1) (drill 1 (offset {offset})) (layers "*.Cu" "*.Mask"))')

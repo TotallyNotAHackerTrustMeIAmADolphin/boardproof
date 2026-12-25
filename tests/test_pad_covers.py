@@ -74,7 +74,15 @@ def test_the_drill_offset_moves_the_copper() -> None:
 
 
 @pytest.mark.parametrize("text", [
+    '(pad "1" smd custom (at 0 0) (size 1 1) (layers "F.Cu") (primitives (gr_rect (start -1 -0.5) (end 1 0.5))))',
+    '(pad "1" smd trapezoid (at 0 0) (size 2 1) (rect_delta 0.2 0) (layers "F.Cu"))',
+    '(pad "1" smd roundrect (at 0 0) (size 2 1) (chamfer_ratio 0.2) (chamfer top_left) (layers "F.Cu"))',
+    '(pad "1" smd roundrect (at 0 0) (size 2 1) (chamfer top_left) (layers "F.Cu"))',
+    '(pad "1" np_thru_hole circle (at 0 0) (size 1 1) (drill 1) (layers "*.Cu"))',  # no ring: KiCad flashes no copper
     '(pad "1" thru_hole circle (at 0 0) (size 2 2) (drill 1) (layers "*.Cu") (remove_unused_layers yes))',
+    '(pad "1" smd rect (at 0 0) (size 2 1) (layers "*In.Cu"))',
+    '(pad "1" thru_hole roundrect (at 0 0) (size 2 1) (drill 0.4) (layers "*.Cu") '
+    '(padstack (mode front_inner_back) (layer "Inner" (shape roundrect) (size 2 1)) (layer "B.Cu" (shape roundrect) (size 2 1))))',
 ])
 def test_an_unproven_shape_or_layer_near_the_point_is_unknown(text: str) -> None:
     layer = "B.Cu" if "padstack" in text else "F.Cu"

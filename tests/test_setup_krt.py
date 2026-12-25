@@ -280,7 +280,8 @@ def test_a_dirty_tree_at_the_pin_is_never_reported_unchanged(env, capsys):
     assert net.urls == []
 
 
-@pytest.mark.parametrize("remote", ["https://example.org/other/KiCadRoutingTools"])
+@pytest.mark.parametrize("remote", ["https://example.org/other/KiCadRoutingTools", "ssh://github.com/someone/KiCadRoutingTools.git",
+                                    setup.REPO_URL.replace("https://", "https://token@")])
 def test_a_checkout_whose_origin_is_not_upstream_is_refused(env, capsys, remote):
     tmp_path, git, net = env
     (tmp_path / ".tools" / "KiCadRoutingTools" / ".git").mkdir(parents=True)
@@ -291,7 +292,7 @@ def test_a_checkout_whose_origin_is_not_upstream_is_refused(env, capsys, remote)
     assert "origin" in err and remote in err and setup.REPO_URL in err
 
 
-@pytest.mark.parametrize("remote", [setup.REPO_URL])
+@pytest.mark.parametrize("remote", [setup.REPO_URL, setup.REPO_URL + ".git", setup.REPO_URL + "/", setup.REPO_URL.upper()])
 def test_the_upstream_url_is_accepted_in_its_usual_spellings(env, remote):
     tmp_path, git, _ = env
     (tmp_path / ".tools" / "KiCadRoutingTools" / ".git").mkdir(parents=True)

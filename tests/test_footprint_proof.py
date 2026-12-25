@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,7 @@ from boardproof.ipc import discovery
 from tests import test_replace_symbols_pads as pads
 from tests._kicad_faults import rewrite_bytes
 from tests.test_replace_symbols_pads import _entry, _raw, _table_text
+from boardproof import kicad_cli
 
 config_home = pads.config_home  # the autouse fixture: a KiCad configuration of each test's own
 
@@ -43,6 +45,20 @@ def _bind(project: Path, *entries: str) -> None:
 MINE = _entry("mine", "${KIPRJMOD}/mine.pretty")
 
 
+def test_a_project_entry_resolves(project):
+    _bind(project, MINE)
+    assert _resolve(project) == project / "mine.pretty" / "Part.kicad_mod"
+
+
+def test_a_hidden_library_still_resolves(project):
+    _bind(project, _entry("mine", "${KIPRJMOD}/mine.pretty", extra="(hidden)"))
+    assert _resolve(project).name == "Part.kicad_mod"
+
+
+def test_the_stock_table_resolves_a_stock_library(project):
+    assert _resolve(project, "Resistor_SMD:R_0603_1608Metric").is_file()
+
+
 def test_the_nested_template_table_of_a_new_installation_resolves(project, config_home):
     _raw(config_home / "fp-lib-table", _table_text(_entry("KiCad", "${KICAD10_TEMPLATE_DIR}/fp-lib-table", "Table")))
     assert _resolve(project, "Resistor_SMD:R_0603_1608Metric").is_file()
@@ -59,6 +75,10 @@ def test_a_project_table_that_proves_nothing_is_refused(project, entries, reason
 def test_an_installed_library_no_table_declares_is_refused(project, config_home):
     _raw(config_home / "fp-lib-table", _table_text())
     assert "no library table declares" in _refused(project, "Resistor_SMD:R_0603_1608Metric")
+
+
+def test_a_name_without_a_library_is_refused(project):
+    assert "no library nickname" in _refused(project, "Part")
 
 
 def test_a_path_variable_of_the_settings_is_used_and_a_conflict_is_refused(project, config_home, monkeypatch):
@@ -100,6 +120,19 @@ def test_a_table_kicad_rejects_proves_nothing(project, table):
     assert "library table" in _refused(project)
 
 
+def test_a_table_that_is_a_folder_proves_nothing(project):
+    (project / "fp-lib-table").mkdir()
+    assert "library table" in _refused(project, "Resistor_SMD:R_0603_1608Metric")
+
+
+def test_another_major_version_of_kicad_is_unknown(project, monkeypatch):
+    _bind(project, MINE)
+    real = kicad_cli._run
+    monkeypatch.setattr(kicad_cli, "_run", lambda args, **kw: SimpleNamespace(stdout="9.0.1\n") if args == ["version"] else real(args, **kw))
+    with pytest.raises(footprint_proof.Unproven, match="KiCad 10"):
+        _resolve(project)
+
+
 def _text_variables(project: Path, value: object) -> None:
     write_layer.save_project({"text_variables": value}, project / "demo.kicad_pro")
 
@@ -116,6 +149,11 @@ def test_a_project_text_variable_of_the_same_name_is_unknown(project, monkeypatc
     assert "text variable" in _refused(project)
 
 
+def test_a_text_variable_of_the_stock_folder_is_unknown(project):
+    _text_variables(project, {"KICAD10_FOOTPRINT_DIR": str(project)})
+    assert "text variable" in _refused(project, "Resistor_SMD:R_0603_1608Metric")
+
+
 @pytest.mark.parametrize("content", ['{"text_variables": []}'])
 def test_a_project_file_that_cannot_be_read_is_unknown(project, content):
     _bind(project, MINE)
@@ -124,11 +162,23 @@ def test_a_project_file_that_cannot_be_read_is_unknown(project, content):
     assert "demo.kicad_pro" in _refused(project)
 
 
+def test_a_version_kicad_cli_does_not_print_is_unknown(project, monkeypatch):
+    monkeypatch.setattr(kicad_cli, "_run", lambda args, **kw: SimpleNamespace(stdout="nightly\n"))
+    with pytest.raises(footprint_proof.Unproven, match="cannot be read"):
+        footprint_proof.ProvenResolver(project)
+
+
 def test_without_a_configuration_folder_it_is_unknown(project, monkeypatch):
     monkeypatch.delenv("KICAD_CONFIG_HOME")
     monkeypatch.setattr(discovery, "_config_root", lambda: None)
     with pytest.raises(footprint_proof.Unproven, match="configuration folder"):
         footprint_proof.ProvenResolver(project)
+
+
+def test_a_relative_uri_is_not_read_from_the_current_directory(project, monkeypatch):
+    monkeypatch.chdir(project)
+    _bind(project, _entry("mine", "mine.pretty"))
+    assert "not an absolute path" in _refused(project)
 
 
 def test_a_setting_that_is_not_text_is_unknown(project, config_home):
@@ -147,11 +197,29 @@ def _part(folder: Path) -> None:
     (folder / "Part.kicad_mod").touch()
 
 
-@pytest.mark.parametrize("uri", ["${KIPRJMOD}/../libs/mine.pretty"])
+def test_dot_dot_after_a_link_is_not_followed_through_the_link(project, tmp_path):
+    """KiCad collapses ``link/..`` in the text (measured); the filesystem follows the link first."""
+    (tmp_path / "out" / "deep").mkdir(parents=True)
+    _part(tmp_path / "out" / "mine.pretty")
+    (project / "link").symlink_to(tmp_path / "out" / "deep")
+    _bind(project, _entry("mine", "${KIPRJMOD}/link/../mine.pretty"))
+    assert "goes up from a link" in _refused(project)
+
+
+@pytest.mark.parametrize("uri", ["${KIPRJMOD}/../libs/mine.pretty", "${KIPRJMOD}/nowhere/../../libs/mine.pretty"])
 def test_dot_dot_that_reads_the_same_either_way_resolves_as_kicad_collapses_it(project, uri):
     _part(project.parent / "libs" / "mine.pretty")
     _bind(project, _entry("mine", uri))
     assert _resolve(project) == project.parent / "libs" / "mine.pretty" / "Part.kicad_mod"
+
+
+def test_a_nested_table_behind_a_link_and_dot_dot_is_unknown(project, tmp_path):
+    (tmp_path / "out" / "deep").mkdir(parents=True)
+    (project / "link").symlink_to(tmp_path / "out" / "deep")
+    _raw(project / "nested-table", _table_text(MINE))
+    _raw(tmp_path / "out" / "nested-table", _table_text(MINE))
+    _bind(project, _entry("more", "${KIPRJMOD}/link/../nested-table", "Table"))
+    assert "goes up from a link" in _refused(project)
 
 
 @pytest.fixture
@@ -175,6 +243,13 @@ def test_a_project_reached_through_a_link_is_unknown_where_the_two_paths_differ(
         footprint_proof.ProvenResolver(real, [spelled]).resolve(FP)
 
 
+def test_a_project_reached_through_a_link_resolves_what_both_paths_agree_on(linked):
+    real, spelled = linked
+    _bind(real, _entry("mine", "${KIPRJMOD}/mine.pretty"))
+    found = footprint_proof.ProvenResolver(real, [spelled]).resolve(FP)
+    assert found.resolve() == (real / "mine.pretty" / "Part.kicad_mod").resolve()
+
+
 def test_a_sheet_that_is_a_link_out_of_the_project_folder_is_unknown(project, tmp_path):
     _bind(project, MINE)
     (tmp_path / "elsewhere.kicad_sch").touch()
@@ -182,3 +257,20 @@ def test_a_sheet_that_is_a_link_out_of_the_project_folder_is_unknown(project, tm
     assert footprint_proof.ProvenResolver(project, [project / "child.kicad_sch"]).resolve(FP)  # spelled inside the project
     with pytest.raises(footprint_proof.Unproven, match="outside"):
         footprint_proof.ProvenResolver(tmp_path / "other-folder", [project / "child.kicad_sch"])
+
+
+def test_a_kicad_cli_that_is_a_link_to_another_installation_proves_no_stock_folder(project, tmp_path, monkeypatch):
+    real = kicad_cli.find_kicad_cli()
+    (tmp_path / "shim" / "bin").mkdir(parents=True)
+    (tmp_path / "shim" / "share" / "kicad" / "footprints" / "Resistor_SMD.pretty").mkdir(parents=True)
+    (tmp_path / "shim" / "share" / "kicad" / "footprints" / "Resistor_SMD.pretty" / "R_0603_1608Metric.kicad_mod").touch()
+    (tmp_path / "shim" / "bin" / "kicad-cli").symlink_to(real)
+    monkeypatch.setenv("KICAD_CLI_PATH", str(tmp_path / "shim" / "bin" / "kicad-cli"))
+    assert "kicad-cli" in _refused(project, "Resistor_SMD:R_0603_1608Metric")
+
+
+def test_a_sheet_path_that_goes_up_from_a_link_is_unknown(project, tmp_path):
+    (tmp_path / "out" / "deep").mkdir(parents=True)
+    (project / "link").symlink_to(tmp_path / "out" / "deep")
+    with pytest.raises(footprint_proof.Unproven, match="goes up from a link"):
+        footprint_proof.ProvenResolver(project, [f"{project}/link/../demo.kicad_sch"])

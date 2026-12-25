@@ -30,6 +30,19 @@ def _apply(board: Path, tmp_path: Path, drc=loaded_drc) -> dict:
     return fab_rules.confirm_fab_rules(board, proposal["revision_token"], drc=drc)
 
 
+def test_proposal_writes_nothing_and_explains_every_rule_left_out(board: Path, tmp_path: Path) -> None:
+    before = sorted(p.name for p in board.parent.iterdir())
+    proposal = fab_rules.propose_fab_rules(board, "jlcpcb", output_dir=tmp_path / "rev")
+    assert sorted(p.name for p in board.parent.iterdir()) == before
+    assert not (tmp_path / "rev").exists()
+    names = {r["rule"] for r in proposal["rules"]}
+    assert "boardproof_fab_edge_clearance" in names
+    left = {r["rule"]: r["reason"] for r in proposal["not_written"]}
+    # The Default class clearance (0.2 mm) is above JLCPCB's 0.1 mm: a custom rule would loosen it.
+    assert left["boardproof_fab_clearance"] == "board_stricter"
+    assert names.isdisjoint(left)
+
+
 def test_unverified_profile_values_never_become_rules() -> None:
     profile, rules = fab_rules._profile_rules("jlcpcb", None, None, None)
     targets, unverified = fab_rules.fab_targets(profile, rules)
@@ -37,6 +50,29 @@ def test_unverified_profile_values_never_become_rules() -> None:
         assert row["min_mm"] is not None
         assert not any(m in row["note"].upper() for m in ("DERIVED", "NOT STATED", "ASSUMED"))
     assert all(r["reason"] == "unverified" for r in unverified)
+
+
+def test_confirm_writes_commented_rules_and_check_matches(board: Path, tmp_path: Path) -> None:
+    done = _apply(board, tmp_path)
+    assert done["status"] == "applied", done
+    out = Path(done["output_pcb"])
+    text = out.with_suffix(".kicad_dru").read_text(encoding="utf-8")
+    assert text.startswith("(version 1)")
+    assert "source https://jlcpcb.com/capabilities/pcb-capabilities, fetched 2026-09-04" in text
+    assert not board.with_suffix(".kicad_dru").exists()  # the source stays untouched
+    check = fab_rules.check_fab_rules(out, "jlcpcb")
+    written = {r["rule"] for r in done["readback"]}
+    assert {f["rule"]: f["status"] for f in check["rules"] if f["rule"] in written} == dict.fromkeys(written, "matches")
+
+
+def test_hand_written_rules_stay_byte_for_byte(board: Path, tmp_path: Path) -> None:
+    hand = '(version 1)\n# hand\n(rule "hv"\n\t(condition "A.NetClass == \'HV\'")\n\t(constraint clearance (min 0.8mm))\n)\n'
+    board.with_suffix(".kicad_dru").write_text(hand, encoding="utf-8")
+    done = _apply(board, tmp_path)
+    assert done["status"] == "applied", done
+    text = Path(done["output_pcb"]).with_suffix(".kicad_dru").read_text(encoding="utf-8")
+    assert fab_rules.outside_block(text) == hand
+    assert text.index(fab_rules.FAB_END) < text.index('(rule "hv"')  # hand rules come later and win
 
 
 def test_corrupted_write_is_not_verified_and_leaves_nothing(board: Path, tmp_path: Path, monkeypatch) -> None:
@@ -73,6 +109,10 @@ def test_check_without_a_rules_file_is_incomplete(board: Path) -> None:
     assert fab_rules.check_fab_rules(board, "jlcpcb")["status"] == "incomplete"
 
 
+def test_unknown_manufacturer_is_an_error(board: Path) -> None:
+    assert fab_rules.propose_fab_rules(board, "nofab")["status"] == "error"
+
+
 def _profile_block() -> str:
     profile, rules = fab_rules._profile_rules("jlcpcb", None, None, None)
     targets, _ = fab_rules.fab_targets(profile, rules)
@@ -89,6 +129,13 @@ def test_crlf_hand_file_keeps_its_bytes_outside_the_block(board: Path, tmp_path:
     assert "\r\n" + fab_rules.FAB_END + "\r\n" in raw
 
 
+def test_a_file_with_exactly_the_profile_rules_matches(board: Path) -> None:
+    board.with_suffix(".kicad_dru").write_text(_profile_block(), encoding="utf-8")
+    check = fab_rules.check_fab_rules(board, "jlcpcb")
+    assert check["matches_profile"] is True, check
+    assert check["below_fab_floor"] == []
+
+
 @pytest.mark.parametrize(
     ("later", "rule"),
     [
@@ -101,6 +148,14 @@ def test_a_later_looser_rule_is_flagged_and_never_matches(board: Path, later: st
     assert check["matches_profile"] is False
     assert [b["file_rule"] for b in check["below_fab_floor"]] == ["loose"]
     assert {f["rule"]: f["status"] for f in check["rules"]}[rule] != "matches"
+
+
+def test_a_later_rule_with_another_condition_is_unknown(board: Path) -> None:
+    later = '(rule "odd"\n\t(condition "A.NetClass == \'X\'")\n\t(constraint edge_clearance (min 0.1mm))\n)\n'
+    board.with_suffix(".kicad_dru").write_text(_profile_block() + later, encoding="utf-8")
+    check = fab_rules.check_fab_rules(board, "jlcpcb")
+    assert {f["rule"]: f["status"] for f in check["rules"]}["boardproof_fab_edge_clearance"] == "unknown"
+    assert check["matches_profile"] is False
 
 
 VIA = "(condition \"A.Type == 'Via'\")"
@@ -121,6 +176,27 @@ def test_a_later_rule_not_proven_to_enforce_the_floor_is_unknown(board: Path, la
     assert found["status"] == "unknown", found
     assert check["matches_profile"] is False
 
+MAX_ONLY = f'(rule "maxonly"\n\t{VIA}\n\t(constraint hole_size (max 6mm))\n)\n'
+
+
+def test_a_later_max_only_rule_keeps_the_floor(board: Path) -> None:
+    """KiCad keeps the earlier min under a later max-only rule (test_kicad_keeps_or_drops_the_floor)."""
+    board.with_suffix(".kicad_dru").write_text(_profile_block() + MAX_ONLY, encoding="utf-8")
+    check = fab_rules.check_fab_rules(board, "jlcpcb")
+    assert {f["rule"]: f["status"] for f in check["rules"]}["boardproof_fab_via_hole"] == "matches"
+
+
+def test_hand_rules_before_the_block_do_not_shift_the_managed_rules(board: Path) -> None:
+    before = "".join(f'(rule "early{i}"\n\t(constraint track_width (min 0.5mm))\n)\n' for i in range(3))
+    text = "(version 1)\n" + before + _profile_block().split("\n", 1)[1]
+    board.with_suffix(".kicad_dru").write_text(text, encoding="utf-8")
+    assert fab_rules.check_fab_rules(board, "jlcpcb")["matches_profile"] is True
+    later = f'(rule "loose"\n\t{VIA}\n\t(constraint hole_size (min 0.05mm))\n)\n'
+    board.with_suffix(".kicad_dru").write_text(text + later, encoding="utf-8")
+    check = fab_rules.check_fab_rules(board, "jlcpcb")
+    assert {f["rule"]: f["status"] for f in check["rules"]}["boardproof_fab_via_hole"] == "differs"
+    assert check["matches_profile"] is False
+
 
 def test_a_hand_rule_named_like_a_managed_rule_never_matches(board: Path) -> None:
     later = f'(rule "boardproof_fab_via_hole"\n\t{VIA}\n\t(constraint hole_size (min 0.05mm))\n)\n'
@@ -134,7 +210,7 @@ def test_a_hand_rule_named_like_a_managed_rule_never_matches(board: Path) -> Non
     assert {f["rule"]: f["status"] for f in check["rules"]}["boardproof_fab_via_hole"] == "unknown"
 
 
-@pytest.mark.parametrize("comment", ["  # (version 9)"])
+@pytest.mark.parametrize("comment", ["# (version 9) is only a comment", "#(version 9)", "  # (version 9)"])
 def test_version_inside_a_comment_is_skipped(comment: str) -> None:
     text = comment + "\n(version 1)\n"
     out = fab_rules.with_block(text, fab_rules.FAB_BEGIN + "\n" + fab_rules.FAB_END + "\n")

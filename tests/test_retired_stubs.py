@@ -49,7 +49,7 @@ def test_stub_files_are_removed() -> None:
     assert not (ROOT / "RESEARCH.md").exists()
 
 
-@pytest.mark.parametrize("name", ["hook.sh"])
+@pytest.mark.parametrize("name", ["hook.sh", "run.ps1", "Makefile", "x.cfg", "noext", "tool.bat", "a.ini"])
 def test_a_reference_in_any_kind_of_text_file_is_found(tmp_path: Path, name: str) -> None:
     (tmp_path / name).write_text("echo ok\nsee BACKLOG.md for more\n", encoding="utf-8")
     assert stub_references([name], tmp_path) == [f"{name}:2"]

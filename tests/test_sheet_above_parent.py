@@ -14,6 +14,8 @@ import pytest
 from boardproof import kicad_cli, sheet_authoring
 from boardproof.toolsets import project as project_toolset
 from tests.rename_fixture import tools as make_tools
+from mcp.server.mcpserver import MCPServer
+from boardproof.toolsets import schematic as schematic_toolset
 
 
 @pytest.fixture(autouse=True)
@@ -82,3 +84,11 @@ def test_a_parent_the_project_reaches_through_a_folder_link_is_refused(root):
     assert result["ok"] is False and result["code"] == "write_not_verified", result
     assert "sheet file missing: hw/mid.kicad_sch" in result["reason"]
     assert _files(project) == before
+
+
+def test_the_tool_text_says_how_to_name_a_sheet_above():
+    mcp = MCPServer("t")
+    schematic_toolset.build(mcp)
+    (tool,) = [t for t in mcp._tool_manager.list_tools() if t.name == "add_sheet_symbols"]  # type: ignore[attr-defined]
+    text = " ".join((tool.description or "").split())
+    assert "../name.kicad_sch is a file above it; outside the project is refused: sheet_outside_project" in text

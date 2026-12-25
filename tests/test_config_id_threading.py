@@ -84,6 +84,59 @@ def test_geometry_jlcpcb_unchanged():
     assert got["manufacturer_profile"]["config_id"] is None
 
 
+@pytest.mark.parametrize(
+    "tool", ["pcb_check_placement", "pcb_check_collisions", "pcb_validate_proposed_placements"]
+)
+def test_geometry_tools_take_and_describe_config_id(tool):
+    from mcp.server.mcpserver import MCPServer  # noqa: PLC0415
+
+    server = MCPServer("test")
+    verification.build(server)
+    t = {x.name: x for x in server._tool_manager.list_tools()}[tool]
+    assert "config_id" in t.parameters["properties"]
+    assert "`config_id` picks the fab's rule set by name" in t.description
+    assert "required for eurocircuits" in t.description
+
+
+@pytest.mark.asyncio
+async def test_geometry_tool_end_to_end(tmp_path):
+    from mcp.server.mcpserver import MCPServer  # noqa: PLC0415
+
+    server = MCPServer("test")
+    verification.build(server)
+    import json  # noqa: PLC0415
+
+    async def call(**kw):
+        res = await server.call_tool("pcb_check_collisions", {"pcb_path": str(FIXTURE), **kw})
+        return json.loads(res.content[0].text)
+
+    assert (await call(manufacturer="eurocircuits"))["status"] == "incomplete"
+    assert EC_ID in (await call(manufacturer="eurocircuits", config_id="nope"))["reason"]
+    assert (await call(manufacturer="eurocircuits", config_id=EC_ID, use_board_rules=False))["status"] == "complete"
+    assert (await call(manufacturer="jlcpcb", use_board_rules=False))["status"] == "complete"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["pcb_check_placement", "pcb_validate_proposed_placements"])
+async def test_geometry_tool_threads_config_id(tool):
+    import json  # noqa: PLC0415
+
+    from mcp.server.mcpserver import MCPServer  # noqa: PLC0415
+
+    server = MCPServer("test")
+    verification.build(server)
+    extra = {"placements": {}} if tool == "pcb_validate_proposed_placements" else {}
+
+    async def call(**kw):
+        res = await server.call_tool(tool, {"pcb_path": str(FIXTURE), **extra, **kw})
+        return json.loads(res.content[0].text)
+
+    assert (await call(manufacturer="eurocircuits"))["status"] == "incomplete"
+    bad = await call(manufacturer="eurocircuits", config_id="nope")
+    assert bad["status"] == "incomplete" and EC_ID in bad["reason"]
+    assert (await call(manufacturer="jlcpcb", config_id="2layer_2oz", layer_count=4))["status"] == "incomplete"
+
+
 def test_geometry_echoes_chosen_config_values():
     got = _resolve("eurocircuits", EC_ID)["manufacturer_profile"]
     assert got["layer_count"] == 2
@@ -180,3 +233,15 @@ def _routing_tools():
     server = MCPServer("test")
     routing.build(server)
     return {t.name: t.fn for t in server._tool_manager.list_tools()}
+
+
+def test_propose_route_with_retry_takes_and_describes_config_id():
+    from mcp.server.mcpserver import MCPServer  # noqa: PLC0415
+
+    server = MCPServer("test")
+    routing.build(server)
+    t = {x.name: x for x in server._tool_manager.list_tools()}["propose_route_with_retry"]
+    assert "config_id" in t.parameters["properties"]
+    assert "`config_id` picks the fab's rule" in t.description
+    assert "required for eurocircuits" in t.description
+    assert "config_id applies only with escalation='fab' on kicad_routing_tools" in t.description

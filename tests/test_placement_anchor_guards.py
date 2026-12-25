@@ -11,6 +11,7 @@ from boardproof import placement_anchor as pa
 from boardproof import write_layer
 from tests.test_placement_anchor import _board, _corrupt_write, _propose, _tools
 from boardproof.sourcing.footprint_gen import generate_footprint
+from boardproof.toolsets import placement as placement_toolset
 
 
 @pytest.fixture
@@ -131,6 +132,19 @@ def test_an_optimizer_that_only_moves_locked_parts_proposes_nothing(tmp_path, ch
     assert result.get("changed") is False and "revision_token" not in result, result
 
 
+def test_the_optimizer_descriptions_say_so():
+    from mcp.server.mcpserver import MCPServer
+
+    mcp = MCPServer("t")
+    placement_toolset.build(mcp)
+    text = {t.name: t.description for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+    propose, confirm = text["propose_placement_optimization"], text["confirm_placement_optimization"]
+    assert "place_simple" in propose and "locked_skipped" in propose and "not trusted" in propose and "pcb_check_placement" in propose
+    assert "place_route_loop" not in propose and "router-in-the-loop" not in propose
+    assert "drc_before" in confirm and "drc_after" in confirm and "not the acceptance gate" in confirm
+    assert "propose_placement_optimization" in text["lock_footprints"] and "confirm_placement_optimization" in text["lock_footprints"]
+
+
 # --------------------------------------------------------------------------- the lock fails closed
 
 
@@ -205,7 +219,10 @@ def test_collisions_meet_only_on_a_shared_side():
 
 
 @pytest.mark.parametrize("text, expected", [
+    ('(footprint "x" (locked yes))', True),
+    ('(footprint "x" (locked no))', False),
     ('(footprint "x" locked)', True),
+    ('(footprint "x" (layer "F.Cu"))', False),
 ])
 def test_is_locked_reads_every_form(text, expected):
     assert pa.is_locked(parse_string(text)) is expected

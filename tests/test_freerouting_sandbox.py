@@ -15,6 +15,7 @@ Python under ``PYTHONUTF8=1`` against a fake ``java`` that prints cp1252 bytes.
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 import time
@@ -153,7 +154,7 @@ def test_run_freerouting_passes_the_same_jvm_confinement_flags(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize("marker", [
-    "Error: Invalid or corrupt jarfile",
+    "UnsupportedClassVersionError", "Unable to access jarfile", "Error: Invalid or corrupt jarfile",
 ])
 def test_every_jvm_failure_marker_is_unavailable_even_beside_a_banner(tmp_path, monkeypatch, marker):
     result, _ = _probe_with(monkeypatch, tmp_path, _BANNER, f"{marker} x\n".encode(), 0)
@@ -266,6 +267,15 @@ def test_max_passes_option_keeps_mp_for_an_older_or_unreadable_jar(tmp_path):
     assert routing_toolset.freerouting_max_passes_option(tmp_path / "bad.jar", 3) == ["-mp", "3"]
 
 
+def test_the_real_2_5_0_jar_knows_the_new_option():
+    jar = os.environ.get("FREEROUTING_JAR_PATH")
+    if not jar or not Path(jar).is_file():
+        pytest.skip("no Freerouting jar")
+    if "2.5" not in Path(jar).name:
+        pytest.skip("not a 2.5.x jar")
+    assert routing_toolset.freerouting_max_passes_option(Path(jar), 4) == ["--router.autorouter.max_passes=4"]
+
+
 def _run_command(tmp_path, monkeypatch, jar_text: bytes, **kwargs) -> list[str]:
     jar = _fake_jar(tmp_path / "r.jar", jar_text)
     monkeypatch.setattr(routing_toolset, "find_java", lambda *a, **k: Path("java"))
@@ -294,7 +304,7 @@ def test_run_freerouting_builds_mp_for_an_older_jar(tmp_path, monkeypatch):
     assert not any(a.startswith("--router.autorouter.max_passes") for a in args)
 
 
-@pytest.mark.parametrize("bad", [0])
+@pytest.mark.parametrize("bad", [0, -1, 10000, 2.5, "7", True, None])
 def test_max_passes_outside_1_to_9999_or_not_an_int_is_refused(tmp_path, bad):
     # Freerouting treats 0 as "default" and a huge value as no cap (build ticket 243).
     jar = _fake_jar(tmp_path / "x.jar", b"--router.autorouter.max_passes")

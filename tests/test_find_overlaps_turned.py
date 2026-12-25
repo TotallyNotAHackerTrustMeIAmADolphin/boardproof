@@ -12,6 +12,8 @@ import pytest
 
 from boardproof import kicad_cli, sheet_overlaps
 from boardproof import sheet_property_arrange as spa
+from boardproof.toolsets import schematic as schematic_toolset
+from mcp.server.mcpserver import MCPServer
 
 
 @pytest.fixture(autouse=True)
@@ -26,3 +28,24 @@ def test_one_shared_rule_not_a_second_copy():
     src = Path(sheet_overlaps.__file__).read_text(encoding="utf-8")
     assert "_upright_flips" not in src and "_flip(" not in src
     assert spa.drawn_box is sheet_overlaps.drawn_box
+
+
+def test_the_wording_of_tool_text_skill_and_architecture_is_pinned(tools):
+    root = Path(__file__).resolve().parents[1]
+    mcp = MCPServer("test")
+    schematic_toolset.build(mcp)
+    text = next(t.description for t in mcp._tool_manager.list_tools() if t.name == "find_overlaps")  # type: ignore[attr-defined]
+    text = " ".join(text.split())
+    for phrase in ("placed as KiCad draws it: the symbol's turn and mirror applied to the field's stored angle and justify words",
+                   "the two texts of a part turned 90 or 270 degrees that stand side by side are not a finding",
+                   "the box of a hierarchical sheet symbol's text is not turned",
+                   "so covered_fraction has the right shape there",
+                   "Not measured: which unit copy of a multi-unit symbol KiCad draws"):
+        assert phrase in text, phrase
+    assert "Known limit: on a symbol turned 90 or 270" not in text and "which this check does not" not in text
+    skill = (root / ".claude" / "skills" / "kicad-schematic" / "SKILL.md").read_text(encoding="utf-8")
+    assert "the Reference and Value boxes of a turned or mirrored part are placed as KiCad draws them" in skill
+    arch = (root / "docs/ARCHITECTURE.md").read_text(encoding="utf-8")
+    assert "`find_overlaps` places a placed symbol's property boxes as drawn (issue 223;" in arch
+    assert "since issue 223 `find_overlaps` uses the same `drawn_box`" in arch
+    assert "`find_overlaps` places a box by the stored angle alone" not in arch

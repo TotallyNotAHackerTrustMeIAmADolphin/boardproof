@@ -79,6 +79,35 @@ def test_reproduction_ticket04_freerouting_under_width_was_never_flagged(tmp_pat
     assert attempt["status"] == "PASS"  # the gap: nothing looked at the widths
 
 
+def test_the_shared_check_fails_ticket04_freerouting_delivery_and_names_each_item(tmp_path):
+    from boardproof import rung_backends
+
+    recorded = _ticket04_attempt0()
+    report = _run_one(tmp_path, rung_backends.with_under_width_check(_replay(recorded["router_facts"])))
+    attempt = report["attempts"][0]
+    assert attempt["status"] == "FAIL"
+    assert attempt["cause"] == "delivered-below-requested"
+    assert attempt["delivered_below_requested_policy_hit"] is True
+
+    items = attempt["router_facts"]["delivered_below_requested"]
+    # Independent count, read from the raw (segment ...) nodes of the delivered board:
+    # +3V3 4x0.1874 + 1x0.1998 + 15x0.25, /VBUS_F 2x0.1874 + 10x0.25, VBUS 6x0.25.
+    assert Counter(i["net"] for i in items) == {"+3V3": 20, "/VBUS_F": 12, "VBUS": 6}
+    assert attempt["delivered_below_requested_count"] == 38
+    assert Counter(i["delivered_mm"] for i in items) == {0.25: 31, 0.1874: 6, 0.1998: 1}
+    for item in items:
+        assert item["kind"] == "track" and item["dimension"] == "width"
+        assert item["netclass"] == "Power" and item["required_mm"] == 0.4
+        assert item["layer"] in ("F.Cu", "B.Cu")
+        assert item["required_from"] == "netclass Power track_width"
+    assert Counter(i["layer"] for i in items) == {"F.Cu": 33, "B.Cu": 5}
+    # Default-class tracks at 0.1874 mm are above Default's 0.127 mm: not under width.
+    assert not any(i["netclass"] == "Default" for i in items)
+    check = attempt["router_facts"]["under_width_check"]
+    assert check["ran"] is True and check["under_width"] == 38
+    assert check["checked"] == 90  # 82 segments + 8 vias the attempt added
+
+
 # --- the shared check ---------------------------------------------------------------------------
 
 
@@ -306,6 +335,34 @@ def test_a_divergent_pattern_after_a_plain_one_still_refuses_the_attempt(stress_
     assert "'Pwr'" in outcome["facts"]["error"] and "'(?i)vdd'" in outcome["facts"]["error"]
 
 
+def test_a_net_kicad_would_class_through_its_bus_members_refuses_the_attempt(stress_board, tmp_path, monkeypatch):
+    """Round 3: a board net with braces that no pattern matches by its whole name, while a
+    pattern matches the text inside its braces, is classed by KiCad through its members; its
+    requirement is unknown here, so the attempt is refused before the router runs. Rung 2's
+    ``/VPP{slash}MCLR`` under patterns that match no member is judged as usual."""
+    from boardproof import pour_step
+
+    real = pour_step.board_net_names
+    monkeypatch.setattr(pour_step, "board_net_names", lambda path: real(path) | {"Q{VDD}", "/VPP{slash}MCLR"})
+
+    def member_pattern(data):
+        ns = data["net_settings"]
+        ns["classes"].append({**ns["classes"][0], "name": "Pwr", "priority": 0, "track_width": 0.41})
+        ns["netclass_patterns"] = [{"netclass": "Pwr", "pattern": "VDD"}]
+
+    _set_project(stress_board, member_pattern)
+    calls = []
+    outcome = _check(stress_board, _router(tracks=[(4.0, 0.3, "SIG1")], calls=calls), tmp_path)
+    assert calls == []
+    assert outcome["status"] == "failure" and outcome["cause"] == "input-refused"
+    assert "'Q{VDD}'" in outcome["facts"]["error"] and "'Pwr'" in outcome["facts"]["error"]
+
+    monkeypatch.setattr(pour_step, "board_net_names", lambda path: real(path) | {"/VPP{slash}MCLR"})
+    calls = []
+    outcome = _check(stress_board, _router(tracks=[(4.0, 0.3, "SIG1")], calls=calls), tmp_path / "again")
+    assert len(calls) == 1 and outcome["facts"]["under_width_check"]["ran"] is True
+
+
 def test_a_bus_vector_net_refuses_the_attempt(stress_board, tmp_path, monkeypatch):
     """Round 5 (delta review 4, finding 1): KiCad classes ``D[0..1]`` through its expanded
     members D0 and D1 (``D?`` gives it the class); its requirement is unknown here, so the
@@ -355,7 +412,7 @@ def test_a_routers_own_report_is_kept_for_the_audit_but_never_replaces_the_check
 # --- one place for every backend -----------------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", ["freerouting"])
+@pytest.mark.parametrize("name", ["krt", "freerouting"])
 def test_every_real_backend_is_built_behind_the_one_check(name):
     from boardproof import rung_backends
 

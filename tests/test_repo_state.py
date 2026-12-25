@@ -73,14 +73,14 @@ def test_a_submodule_that_was_never_checked_out_is_clean(repo, sub) -> None:
     assert _dirty(repo) is False
 
 
-@pytest.mark.parametrize("flag", ["--assume-unchanged"])
+@pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
 def test_an_index_flag_cannot_hide_a_change(repo, flag) -> None:
     hg.run_git("update-index", flag, "code.py", cwd=repo)
     _change(repo / "code.py")
     assert _dirty(repo) is True
 
 
-@pytest.mark.parametrize("flag", ["--assume-unchanged"])
+@pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
 def test_an_index_flag_in_a_submodule_cannot_hide_a_change(repo, sub, flag) -> None:
     hg.run_git("update-index", flag, "code.py", cwd=sub)
     _change(sub / "code.py")
@@ -122,7 +122,7 @@ def test_the_committed_gitignore_still_ignores(repo) -> None:
     assert _dirty(repo) is False
 
 
-@pytest.mark.parametrize("names", [("GIT_WORK_TREE",)], ids=["work_tree"])
+@pytest.mark.parametrize("names", [("GIT_WORK_TREE",), ("GIT_DIR", "GIT_WORK_TREE")], ids=["work_tree", "dir_and_work_tree"])
 def test_git_variables_cannot_point_the_check_elsewhere(repo, tmp_path, monkeypatch, names) -> None:
     other = _new(tmp_path / "other")
     _change(repo / "code.py")
@@ -199,7 +199,7 @@ def test_windows_line_endings_alone_are_clean(repo) -> None:
     assert _dirty(repo) is False
 
 
-@pytest.mark.parametrize("content", [b"a = 2\r\n"])
+@pytest.mark.parametrize("content", [b"a = 2\r\n", b"a = 1\r", b"a = 1\r\n\r\n", b"a = 1\n\x00"])
 def test_anything_beyond_line_endings_is_dirty(repo, content) -> None:
     (repo / "code.py").write_bytes(content)
     assert _dirty(repo) is True
@@ -305,7 +305,7 @@ def test_a_binary_file_gets_no_line_ending_allowance(repo) -> None:
     assert _dirty(repo) is True
 
 
-@pytest.mark.parametrize("printed", [b""])
+@pytest.mark.parametrize("printed", [b"", b"HEAD\n"])
 def test_a_rev_parse_that_prints_no_commit_is_dirty(repo, monkeypatch, printed) -> None:
     real_run = subprocess.run
 
@@ -348,7 +348,7 @@ def _to_crlf(path: Path) -> None:
     faults.rewrite_bytes(path, lambda data: data.replace(b"\n", b"\r\n"))
 
 
-@pytest.mark.parametrize("name", ["part.kicad_mod"])  # Windows matches either
+@pytest.mark.parametrize("name", ["part.kicad_mod", "Part.KiCad_Mod"])  # Windows matches either
 def test_a_crlf_rewrite_of_a_no_text_file_is_dirty(repo, name) -> None:
     (repo / ".gitattributes").write_text("*.kicad_* -text\n", encoding="utf-8", newline="\n")
     footprint = _commit_no_text_footprint(repo, name)

@@ -84,3 +84,12 @@ def test_a_sheet_held_by_two_projects_is_refused_as_ambiguous(tmp_path):
     assert result["ok"] is False and result["code"] == "unproven_instance_data", result
     assert result["instance_reason"] == "root_not_found"
     assert shared.read_bytes() == before
+
+
+def test_the_tool_texts_state_the_refusal_and_the_result_field():
+    tools = _tools()
+    for name in ("add_symbols", "add_labels"):
+        doc = tools[name].__doc__
+        assert "unproven_instance_data" in doc and "instance_data" in doc, name
+    assert "unrelated project" in tools["add_symbols"].__doc__
+    assert "no_project" in tools["add_symbols"].__doc__ and "not_attached" in tools["add_symbols"].__doc__

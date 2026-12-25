@@ -64,7 +64,11 @@ def _fix(tools, sch: Path) -> dict:
 # ---- B1: buses
 
 
-@pytest.mark.parametrize("text,bus", [("~{CS}{A B}", True)])
+@pytest.mark.parametrize("text,bus", [("D[0..1]", True), ("USB{DP DM}", True), ("{A B}", True), ("~{D}[1..0]", True), ("~{CS}{A B}", True), ("${X}", True),
+                                      ("D_{[1..2]}", True), ("D[0..3]P", True), ("{brace}", True), ("D[7..0", True), ("D[..3]", True), ("${space}", True), ("${bar}", True),
+                                      ("@{1+1}", True), ("~{lt}{A B}", True), ("~{X_}{A B}", True), ("~{${X}}", True), ("~{A", True), ("D[3..0]X", True),
+                                      ("~{A{slash}B_{1}}", False), ("~{slash}", False), ("A}", False), ("A[", False), ("D[ 0..3 ]", False), ("D[A..B]", False),
+                                      ("~{RESET}", False), ("A[0]", False), ("V_{CC}", False), ("a{slash}b", False), ("X^{2}", False), ("SIG", False)])
 def test_which_names_may_be_a_bus(text, bus):
     assert label_stubs.may_be_bus(text) is bus
 
@@ -117,7 +121,11 @@ def test_a_rule_area_gives_its_class_to_no_new_net(tmp_path, tools, inside):
 
 
 @pytest.mark.parametrize("a,b,area,enters", [
-    ((0, 0), (0, 5), (-1, -3, 1, 0), True),     # in line with an edge, further out
+    ((0, 0), (0, 5), (-1, 2, 1, 3), True),     # through it, both ends outside
+    ((0, 0), (0, 5), (0, 2, 1, 3), True),      # along an edge
+    ((0, 0), (0, 5), (-1, 4, 1, 9), True),     # ends in it
+    ((0, 0), (0, 5), (-1, -3, 1, 0), True),    # starts on its edge
+    ((0, 0), (0, 5), (0, 7, 1, 9), False),     # in line with an edge, further out
     ((0, 0), (0, 5), (1, 0, 2, 5), False)])
 def test_what_enters_a_rule_area(a, b, area, enters):
     x0, y0, x1, y1 = area

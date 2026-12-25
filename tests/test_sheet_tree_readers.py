@@ -16,7 +16,6 @@ import pytest
 from mcp.server.mcpserver import MCPServer
 
 from boardproof import sheet_tree
-from tests._table import pick
 from tests._sheet_tree_fixture import build_stray_project, oracle_netlist
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
@@ -220,7 +219,7 @@ def test_walk_reports_a_cycle(tmp_path) -> None:
     assert tree.problems == ("sheet hierarchy cycle through root.kicad_sch",)
 
 
-@pytest.mark.parametrize("name", ["C:/elsewhere/x.kicad_sch"])
+@pytest.mark.parametrize("name", ["../outside.kicad_sch", "C:/elsewhere/x.kicad_sch", "/abs/x.kicad_sch"])
 def test_walk_reports_a_sheet_outside_the_project(tmp_path, name) -> None:
     _sheet(tmp_path / "outside.kicad_sch")
     root = _sheet(tmp_path / "p" / "root.kicad_sch", ("Sheetfile", name))
@@ -442,7 +441,7 @@ def test_the_static_scan_catches_an_f_string_glob_and_a_walk_filter() -> None:
     ]
 
 
-@pytest.mark.parametrize(("filename", "function"), pick(sorted(_LISTING_ALLOWED), 1))
+@pytest.mark.parametrize(("filename", "function"), sorted(_LISTING_ALLOWED))
 def test_an_allowed_listing_call_excuses_no_second_listing(filename, function) -> None:
     listing = _LISTING_ALLOWED[(filename, function)][0]
     lines = [f"def {function}(folder, pcb):", f"    a = [p for p in {listing} if p.name == 'x.kicad_sch']"]

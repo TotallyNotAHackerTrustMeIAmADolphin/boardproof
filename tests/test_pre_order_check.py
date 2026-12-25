@@ -15,12 +15,13 @@ from pathlib import Path
 
 import pytest
 from kicad_tools.sexp import SExp
+from mcp.client import Client
 
 from boardproof import copper_edge, decoupling_check, gate_state, silk_minimums, write_layer
 from boardproof import pre_order_check as poc
 from boardproof import verify_board as gate
+from boardproof.server import build_server
 from boardproof.toolsets import manufacturing as mf
-from tests._table import pick
 from tests._fixture_copy import copy_fixture
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -66,6 +67,15 @@ def _tree(folder: Path) -> dict[str, str]:
     return {p.relative_to(folder).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(folder.rglob("*")) if p.is_file()}
 
 
+def _baseline(pcb: Path, tmp_path: Path) -> str:
+    """Pinned beside the board, then kept outside the project."""
+    pinned = Path(gate.pin_baseline_file(pcb)["baseline_path"])
+    kept = tmp_path / "baseline.json"
+    shutil.move(pinned, kept)
+    pinned.parent.rmdir()
+    return str(kept)
+
+
 @pytest.fixture
 def stubbed(monkeypatch):
     """The gate and the export replaced by answers that find nothing, so the states of the other items are what is tested."""
@@ -93,6 +103,46 @@ def _run(pcb: Path, out: Path, **kwargs) -> dict:
 
 
 # --------------------------------------------------------------------------- the real run
+
+
+@pytest.mark.asyncio
+async def test_a_real_run_through_the_server_bundles_every_item_and_only_reads_the_project(tmp_path):
+    pcb = _project(tmp_path)
+    _title(pcb, "1.4")
+    _title(pcb.with_suffix(".kicad_sch"), "1.4")
+    _silk(pcb, "LED board v1.4")
+    _set_project(pcb, lambda d: d["board"]["design_settings"]["rules"].update(min_copper_edge_clearance=0.3))
+    baseline = _baseline(pcb, tmp_path)
+    old = mf.export_manufacturing_package(pcb, tmp_path / "old")  # the order files that are already there
+    assert old["status"] == "ok", old
+    before = _tree(pcb.parent)
+
+    async with Client(build_server(), mode="auto") as client:
+        await client.call_tool("load_toolset", {"name": "manufacturing"})
+        answer = await client.call_tool("run_pre_order_check", {
+            "pcb_path": str(pcb), "output_dir": str(tmp_path / "order"), "parity": "required", "baseline_path": baseline,
+            "order_files_dir": str(tmp_path / "old"), "not_applicable": {"decoupling_distance": "no IC on the board"}})
+    result = answer.structured_content or json.loads(answer.content[0].text)
+
+    assert _tree(pcb.parent) == before
+    items = result["items"]
+    assert tuple(items) == poc.ITEMS
+    assert items["board_gate"]["verdict"] == "PASS", items["board_gate"]
+    assert result["states"] == {
+        "board_gate": "warnings",  # KiCad's own library and parity warnings
+        "bom_fields": "warnings",  # no LCSC number on any part
+        "silkscreen_minimums": "no_findings", "decoupling_distance": "warnings", "copper_to_edge": "no_findings",
+        "revision_marking": "no_findings",
+        "order_files": "no_findings", "order_files_match": "no_findings",
+    }, json.dumps({k: v["reasons"] for k, v in items.items()}, indent=1)
+    assert result["status"] == "warnings"
+    assert items["bom_fields"]["parts_without_part_number"] == ["D1", "J1", "R1"]
+    assert items["order_files_match"]["same_count"] >= 12
+    with zipfile.ZipFile(tmp_path / "order" / "gerbers" / "gerbers.zip") as archive:
+        assert any(n.endswith(".drl") for n in archive.namelist()) and any(n.endswith("F_Cu.gtl") for n in archive.namelist())
+    # the run is a verify_board run: the gate field agrees with the verdict beside it
+    assert (result["gate"]["verdict"], result["gate"]["stale"]) == ("PASS", False), result["gate"]
+    assert gate_state.GRADED_KEY not in result
 
 
 def test_a_real_failing_board_is_reported_with_the_gates_lists_and_still_gets_every_item(tmp_path):
@@ -123,13 +173,21 @@ def test_states_are_ordered_and_an_unknown_state_is_incomplete():
 
 
 @pytest.mark.parametrize(("answer", "state"), [
+    ({"verdict": "PASS", "warnings": [], "rule_loosening": {"status": "none_found"}}, "no_findings"),
+    ({"verdict": "PASS", "warnings": [{"type": "x"}], "rule_loosening": {"status": "none_found"}}, "warnings"),
+    ({"verdict": "PASS", "warnings": [], "lowered_checks": [{"check": "silk"}], "rule_loosening": {"status": "none_found"}}, "warnings"),
+    ({"verdict": "PASS", "warnings": [], "rule_loosening": {"status": "unproven"}}, "warnings"),
+    ({"verdict": "PASS", "warnings": []}, "warnings"),
+    ({"verdict": "FAIL", "unconnected": [{}]}, "findings"),
     ({"verdict": "INCOMPLETE", "incomplete_reasons": ["rules not pinned"]}, "incomplete"),
+    ({"verdict": "pass"}, "incomplete"),
+    ({}, "incomplete"),
 ])
 def test_only_a_verify_board_pass_leaves_the_board_item_without_findings(answer, state):
     assert poc._board_gate(answer, False)["state"] == state
 
 
-@pytest.mark.parametrize("item", pick(poc.ITEMS, 1))
+@pytest.mark.parametrize("item", poc.ITEMS)
 def test_an_item_that_raises_is_incomplete_and_so_is_the_answer(tmp_path, monkeypatch, stubbed, item):
     def boom(*_args, **_kwargs):
         raise RuntimeError("no answer")
@@ -168,6 +226,21 @@ def test_a_project_that_cannot_be_hashed_is_incomplete(tmp_path, monkeypatch, st
     result = _run(_project(tmp_path), tmp_path / "order")
     assert result["states"]["board_gate"] == "incomplete"
     assert "could not be hashed" in result["items"]["board_gate"]["reasons"][0]
+
+
+def test_a_schematic_outside_the_boards_folder_is_watched_too(tmp_path, monkeypatch, stubbed):
+    pcb = _project(tmp_path)
+    (tmp_path / "sheets").mkdir()
+    root = tmp_path / "sheets" / f"{NAME}.kicad_sch"
+    shutil.move(pcb.with_suffix(".kicad_sch"), root)
+
+    def edits(*_a, **_k):
+        _title(root, "9")
+        return dict(stubbed["gate"])
+
+    monkeypatch.setattr(gate, "verify_board", edits)
+    result = _run(pcb, tmp_path / "order", schematic_path=str(root))
+    assert "changed during the run" in result["items"]["board_gate"]["reasons"][0]
 
 
 # --------------------------------------------------------------------------- refusals write nothing
@@ -210,7 +283,7 @@ def test_an_output_folder_inside_the_existing_order_files_is_refused(tmp_path, s
     assert "compared with themselves" in _refused(tmp_path, pcb, tmp_path / "fab", order_files_dir=str(tmp_path / "fab"))
 
 
-@pytest.mark.parametrize("left_out", [{"board_gate": "trust me"}])
+@pytest.mark.parametrize("left_out", [{"board_gate": "trust me"}, {"order_files_match": " "}, {"order_files_match": 1}, ["order_files_match"]])
 def test_only_the_two_items_a_board_may_not_have_can_be_left_out(tmp_path, stubbed, left_out):
     assert "not_applicable" in _refused(tmp_path, _project(tmp_path), tmp_path / "order", not_applicable=left_out)
 
@@ -272,6 +345,16 @@ def test_copper_to_edge_needs_the_boards_rule_the_gate_run_and_the_outline(tmp_p
     assert poc._copper_to_edge(pcb, "jlcpcb", _choice(), {}, False)["state"] == "incomplete"
 
 
+def test_copper_past_the_outline_is_a_finding(tmp_path):
+    pcb = _project(tmp_path)
+    root = write_layer.load(pcb)
+    segment = next(c for c in root.children if not c.is_atom and c.name == "segment")
+    segment.find("end").set_value(0, 20.0)
+    write_layer.save(root, pcb)
+    item = _edge(pcb)
+    assert item["state"] == "findings" and item["copper_outside_count"] == 1
+
+
 def test_decoupling_is_not_applicable_only_when_declared_and_uncontradicted(tmp_path, monkeypatch):
     pcb = _project(tmp_path)
     assert poc._decoupling(pcb, None, None)["state"] == "incomplete"
@@ -289,6 +372,27 @@ def test_decoupling_is_not_applicable_only_when_declared_and_uncontradicted(tmp_
     assert state(shared=[{"net": "/A", "capacitors": ["C1"], "ics": ["U1"]}]) == "incomplete"
     assert state(skipped=[{"reference": "C1", "reason": "duplicate_reference"}]) == "incomplete"
     assert state(excluded=["KC1"]) == "warnings"
+
+
+def test_decoupling_flags_and_gaps_are_warnings(monkeypatch):
+    pcb = FIXTURES / "golden_attiny1616_board" / "golden_attiny1616_board.kicad_pcb"
+    real = decoupling_check.check_decoupling_placement(pcb)
+    assert real["status"] == "ok"
+
+    def state(**summary):
+        answer = {**real, "summary": {**real["summary"], "flagged": 0, "coverage_complete": True, "coverage_gaps": [], **summary}}
+        monkeypatch.setattr(decoupling_check, "check_decoupling_placement", lambda *_a, **_k: answer)
+        return poc._decoupling(pcb, None, None)["state"]
+
+    assert state() == "no_findings"
+    assert state(flagged=1) == "warnings"
+    assert state(coverage_complete=False, coverage_gaps=["skipped"]) == "warnings"
+
+
+def test_decoupling_that_was_measured_is_reported_although_declared_not_applicable():
+    pcb = FIXTURES / "golden_attiny1616_board" / "golden_attiny1616_board.kicad_pcb"
+    assert poc._decoupling(pcb, None, "none")["summary"] == decoupling_check.check_decoupling_placement(pcb)["summary"]
+    assert poc._decoupling(pcb, None, "none")["state"] != "not_applicable"
 
 
 def test_a_silkscreen_text_that_cannot_be_measured_is_incomplete(tmp_path):
@@ -357,6 +461,32 @@ def test_no_revision_in_the_title_block_is_incomplete(tmp_path):
     assert _marking(pcb)["state"] == "incomplete"
 
 
+def test_a_revision_missing_on_the_silkscreen_is_a_warning(tmp_path):
+    pcb = _project(tmp_path)
+    _title(pcb, "1.4")
+    item = _marking(pcb)
+    assert item["state"] == "warnings" and "appears nowhere" in item["reasons"][0]
+    _silk(pcb, "MPPT v1.4", hide=True)
+    assert _marking(pcb)["on_silkscreen"] == "absent"
+    _silk(pcb, "MPPT v1.3")
+    item = _marking(pcb)
+    assert item["on_silkscreen"] == "absent" and item["other_versions_on_silkscreen"] == ["1.3"]
+    _silk(pcb, "MPPT v1.4")
+    item = _marking(pcb)
+    assert item["on_silkscreen"] == "named" and item["state"] == "warnings" and "read as another version: 1.3" in item["reasons"][0]
+
+
+def test_supply_and_pin_labels_are_no_other_version(tmp_path):
+    pcb = _project(tmp_path)
+    _title(pcb, "1.4")
+    for text in ("rev 1.4", "V3.3", "V1", "VIN V5.0"):
+        _silk(pcb, text)
+    item = _marking(pcb)
+    assert item["state"] == "no_findings" and item["v_numbers_on_silkscreen_not_judged"] == ["1", "3.3", "5.0"]
+    _silk(pcb, "rev 1")
+    assert _marking(pcb)["other_versions_on_silkscreen"] == ["1"]
+
+
 def test_a_silkscreen_text_variable_is_resolved_or_leaves_the_item_incomplete(tmp_path):
     pcb = _project(tmp_path)
     _title(pcb, "B")
@@ -369,7 +499,12 @@ def test_a_silkscreen_text_variable_is_resolved_or_leaves_the_item_incomplete(tm
 
 
 @pytest.mark.parametrize(("text", "revision", "verdict"), [
-    ("V3.3", "3.3", "bare"),
+    ("MPPT v1.4", "1.4", "named"), ("MPPTv1.4", "1.4", "named"), ("Rev. 1.4", "1.4", "named"), ("REV:1_4", "1.4", "named"),
+    ("rev 2026-12-01", "2026.12.01", "named"), ("REV A", "a", "named"), ("Rev B2", "b2", "named"), ("ver 3", "3", "named"),
+    ("1.4", "1.4", "bare"), ("OUT 3.3", "3.3", "bare"), ("V1", "1", "bare"), ("1", "1", "bare"), ("A", "a", "bare"),
+    ("v1.40", "1.4", "absent"), ("v11.4", "1.4", "absent"), ("v1.4.2", "1.4", "absent"), ("1.4V", "1.4", "absent"),
+    ("V3.3", "3.3", "bare"), ("+V3.3", "3.3", "bare"), ("VIN V5.0", "5.0", "bare"), ("REV 3.3", "3.3", "named"),
+    ("BATTERY", "a", "absent"), ("REV AB", "a", "absent"), ("+3V3", "3", "absent"), ("VA", "a", "bare"),
 ])
 def test_what_counts_as_the_revision_on_the_silkscreen(text, revision, verdict):
     assert poc._silk_verdict([text], revision) == verdict
@@ -382,7 +517,28 @@ def test_a_part_reference_or_value_is_no_revision(tmp_path):
 
 
 @pytest.mark.parametrize(("name", "versions", "undecided"), [
-    ("mppt_1.3_2.zip", ["1.3"], ["2"]),
+    ("mppt_v1.3.kicad_pcb", ["1.3"], []), ("mppt_v1_3-F_Cu.gtl", ["1.3"], []), ("mppt-rev-B.zip", ["b"], []), ("mppt-1.3-gerbers.zip", ["1.3"], []),
+    ("mppt_v1.4_20261222.zip", [], []), ("mppt_v1.4_2.zip", [], ["2"]), ("MPPTv1.3.zip", ["1.3"], []), ("mpptV2.kicad_pcb", ["2"], []),
+    ("boardv2.kicad_pcb", ["2"], []), ("MpptRev2.zip", ["2"], []), ("MPPTrevB.kicad_pcb", ["b"], []), ("mppt_revB2.kicad_pcb", ["b2"], []),
+    ("mppt_1_3.kicad_pcb", ["1.3"], []), ("mppt_1.3.kicad_pcb", ["1.3"], []), ("board.rev2", ["2"], []),
+    # a date or a counter behind the version hides nothing
+    ("mppt-1.3_20261223.zip", ["1.3"], []), ("mppt_1.3-2026-12-01.zip", ["1.3"], []), ("mppt_1.3_2.zip", ["1.3"], ["2"]),
+    ("mppt_1_3_20261223.zip", ["1.3"], []), ("mppt_v1.3-2026-12-01_1015.zip", ["1.3"], []),
+    # what the rules do not read is left over and said
+    ("MPPTVer2.zip", [], ["2"]), ("mpptVersion1.3.zip", [], ["Version", "1.3"]), ("mppt-r3.zip", [], ["3"]), ("mppt1.3.zip", [], ["1.3"]),
+    ("mppt1_3.kicad_pcb", [], ["1_3"]), ("mppt_v1.3rc1.zip", [], ["1.3rc1"]), ("mppt3.zip", [], ["3"]), ("mppt_revAB.zip", [], ["rev"]),
+    ("3v3_supply.kicad_pcb", [], ["3v3"]), ("attiny1616.kicad_pcb", [], ["1616"]), ("mppt_v1.4.1.zip", ["1.4.1"], []), ("mppt_v1.40.zip", ["1.40"], []),
+    ("mppt_v2026.12.zip", [], ["2026.12"]), ("mppt_v2026-12-01.zip", [], ["2026-12-01"]), ("mppt_v20261201.zip", [], ["20261201"]),
+    ("mppt_rev2026-12-01.zip", [], ["rev", "2026-12-01"]), ("mppt_ver_2026-12-01.zip", [], ["ver", "2026-12-01"]),
+    ("mppt_v_2026-12-01.zip", [], ["2026-12-01"]), ("mppt_v__2026-12-01.zip", [], ["2026-12-01"]),
+    ("mppt_ver2026-12-01.zip", [], ["ver", "2026-12-01"]),
+    ("mppt_version2026-12-01.zip", [], ["version", "2026-12-01"]),
+    ("mppt-version-2026-12.zip", [], ["version", "2026-12"]), ("mpptVersionB.zip", [], ["Version"]), ("MpptVersionB.kicad_pcb", [], ["Version"]),
+    ("MPPTVerB.zip", [], ["Ver"]), ("MPPTVERSIONC.zip", [], ["VERSION"]), ("mppt_versionB.zip", ["b"], []),
+    # proven to be no version
+    ("led-User_1.gbr", [], []), ("led-Eco2_User.gbr", [], []), ("gerber_20261223.zip", [], []), ("MotorDriverB.zip", [], []), ("conversion.csv", [], []),
+    ("mppt1.4.zip", [], []), ("bom_jlcpcb.csv", [], []), ("gerbers_2026.12.zip", [], []), ("gerbers_2026-12-01.zip", [], []), ("review.csv", [], []),
+    ("driver_b.zip", [], []), ("led-In1_Cu.g1", [], []), ("gerbers.7z", [], []),
 ])
 def test_the_versions_a_file_name_carries(name, versions, undecided):
     assert poc.file_versions(name, "1.4") == (versions, undecided)
@@ -391,6 +547,19 @@ def test_the_versions_a_file_name_carries(name, versions, undecided):
 def test_a_date_is_read_when_the_revision_is_one():
     assert poc.file_versions("mppt_2026-12-01.zip", "2026.12.01") == ([], [])
     assert poc.file_versions("mppt_2026-11-01.zip", "2026.12.01") == ([], ["2026-11-01"])
+
+
+def test_a_file_name_with_another_version_is_a_warning(tmp_path, stubbed):
+    pcb = _project(tmp_path, "led_v1.3")
+    _title(pcb, "v1.4")
+    _title(pcb.with_suffix(".kicad_sch"), "1.4")
+    _silk(pcb, "v1.4")
+    item = _run(pcb, tmp_path / "order")["items"]["revision_marking"]
+    assert item["state"] == "warnings" and len(item["reasons"]) == 1, item
+    names = item["file_names_with_another_version"]["1.3"]
+    assert "led_v1.3.kicad_pcb" in names
+    assert "led_v1.3-F_Cu.gtl" in poc.run_pre_order_check(
+        pcb, tmp_path / "order2", parity="required", detail=True)["items"]["revision_marking"]["file_names_with_another_version"]["1.3"]
 
 
 def test_every_file_beside_the_board_is_looked_at(tmp_path, stubbed):
@@ -405,6 +574,33 @@ def test_every_file_beside_the_board_is_looked_at(tmp_path, stubbed):
     (pcb.parent / "led_v1.3.step").rename(pcb.parent / "led-r3.step")
     item = _run(pcb, tmp_path / "o3")["items"]["revision_marking"]
     assert item["state"] == "warnings" and item["file_names_undecided"] == {"3": ["led-r3.step"]} and "led-r3.step" in item["reasons"][0]
+
+
+def test_a_sheet_outside_the_tree_counts_by_its_name_only(tmp_path, stubbed):
+    """The title block and the parts of a stray sheet do not enter the revision and BOM items; its name is judged like any other file's."""
+    pcb = _project(tmp_path)
+    for path in (pcb, pcb.with_suffix(".kicad_sch")):
+        _title(path, "1.4")
+    _silk(pcb, "v1.4")
+    clean = _run(pcb, tmp_path / "o1")["items"]
+    stray = pcb.parent / "orphan.kicad_sch"
+    shutil.copyfile(pcb.with_suffix(".kicad_sch"), stray)
+    _title(stray, "1.3")
+    found = _run(pcb, tmp_path / "o2")["items"]
+    assert found["revision_marking"] == clean["revision_marking"] and clean["revision_marking"]["state"] == "no_findings"
+    assert found["bom_fields"] == clean["bom_fields"]
+    stray.rename(pcb.parent / "orphan_v1.3.kicad_sch")
+    named = _run(pcb, tmp_path / "o3")["items"]["revision_marking"]
+    assert named["state"] == "warnings" and named["file_names_with_another_version"] == {"1.3": ["orphan_v1.3.kicad_sch"]}
+
+
+def test_a_schematic_with_another_revision_is_a_warning(tmp_path):
+    pcb = _project(tmp_path)
+    _title(pcb, "1.4")
+    _silk(pcb, "v1.4")
+    _title(pcb.with_suffix(".kicad_sch"), "1.3")
+    item = poc._revision(pcb, write_layer.load(pcb), pcb.with_suffix(".kicad_sch"), [], False)
+    assert item["state"] == "warnings" and "says 1.3" in item["reasons"][0]
 
 
 # --------------------------------------------------------------------------- order files against existing ones
@@ -452,7 +648,7 @@ def test_another_kicad_version_alone_is_a_warning(tmp_path):
     assert item["state"] == "warnings" and item["other_kicad_version_count"] == 3
 
 
-@pytest.mark.parametrize(("change", "count"), [({"bom": "a,b\n1,3\n"}, 1)])
+@pytest.mark.parametrize(("change", "count"), [({"x": "1001"}, 3), ({"rev": "1.3"}, 2), ({"bom": "a,b\n1,3\n"}, 1)])
 def test_a_real_difference_is_a_finding(tmp_path, change, count):
     item = _match(tmp_path, **change)
     assert item["state"] == "findings" and item["different_count"] == count
@@ -485,7 +681,8 @@ def test_what_cannot_be_read_or_is_not_there_is_incomplete(tmp_path):
     assert poc.compare_order_files(_set(tmp_path / "z"), poc.collect(tmp_path / "empty"))["state"] == "incomplete"
 
 
-UNREAD = ["CPLtop.rpt"]
+UNREAD = ["led-all.pos", "bom.xlsx", "led_bom.tsv", "gerbers_old.7z", "gerbers_old.tar.gz", "ibom.html", "led.unknown", "ledBOM.html", "partsBOM.json",
+          "BOMlist.html", "CPLtop.rpt", "drc.rpt", "partsBOM.pdf"]
 
 
 @pytest.mark.parametrize("name", UNREAD)
@@ -530,6 +727,17 @@ def test_only_gits_store_and_kicads_own_backups_are_passed_over(tmp_path, stubbe
         shutil.rmtree(folder)
 
 
+def test_a_linked_folder_is_not_passed_over(tmp_path, stubbed):
+    _set(tmp_path / "elsewhere")
+    _set(tmp_path / "old")
+    (tmp_path / "old" / "more").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    assert poc.compare_order_files(poc.collect(tmp_path / "old"), _set(tmp_path / "new"))["state"] == "incomplete"
+    pcb = _project(tmp_path)
+    (pcb.parent / "fab").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    item = _run(pcb, tmp_path / "order", not_applicable={"order_files_match": "first order"})["items"]["order_files_match"]
+    assert item["state"] == "incomplete" and "linked folder fab" in " ".join(item["reasons"])
+
+
 def test_bytes_that_are_no_text_are_not_taken_for_equal():
     assert poc.comparable(b"\xff", "table", version=True) != poc.comparable(b"\xfe", "table", version=True)
 
@@ -549,7 +757,7 @@ def test_existing_order_files_must_be_named_or_declared_absent(tmp_path, stubbed
     assert _run(pcb, tmp_path / "o5", order_files_dir=str(tmp_path / "nowhere"))["states"]["order_files_match"] == "incomplete"
 
 
-@pytest.mark.parametrize("status", ["refused"])
+@pytest.mark.parametrize("status", ["partial", "refused", "incomplete", None])
 def test_an_export_that_is_not_ok_leaves_both_order_file_items_incomplete(tmp_path, monkeypatch, stubbed, status):
     good = mf.export_manufacturing_package
     pcb = _project(tmp_path)
@@ -617,7 +825,7 @@ def test_the_gate_field_records_the_run_a_tool_hands_over(tmp_path):
     assert _wrapped(state, lambda _p: {})(str(pcb))["gate"]["stale"] is True
 
 
-@pytest.mark.parametrize("wrong", [{"pcb_path": "other.kicad_pcb"}])
+@pytest.mark.parametrize("wrong", [{"pcb_path": "other.kicad_pcb"}, {"verdict": "pass"}, {"verdict": None}, {"sha": None}, {"project_sha": None}])
 def test_the_hook_drops_what_is_no_gate_run_of_the_named_board(tmp_path, wrong):
     pcb = _project(tmp_path)
     state = gate_state.GateState()
@@ -628,6 +836,16 @@ def test_the_hook_drops_what_is_no_gate_run_of_the_named_board(tmp_path, wrong):
     result = _wrapped(state, lambda _p: {gate_state.GRADED_KEY: handed})(str(pcb))
     assert result["gate"]["verdict"] == "NOT_RUN" and gate_state.GRADED_KEY not in result
     assert not state._verdicts
+
+
+@pytest.mark.parametrize("verdict", ["PASS", "FAIL", "INCOMPLETE"])
+def test_the_verdict_recorded_is_the_runs_own(tmp_path, stubbed, verdict):
+    stubbed["gate"]["verdict"] = verdict
+    pcb = _project(tmp_path)
+    state = gate_state.GateState()
+    result = _wrapped(state, lambda p: _run(Path(p), tmp_path / "order"))(str(pcb))
+    assert (result["gate"]["verdict"], result["gate"]["stale"]) == (verdict, False)
+    assert result["items"]["board_gate"]["verdict"] == verdict
 
 
 def test_a_board_not_compared_with_a_schematic_says_so(tmp_path, stubbed):
@@ -643,6 +861,42 @@ def test_a_board_not_compared_with_a_schematic_says_so(tmp_path, stubbed):
     root.unlink()
     item = _run(pcb, tmp_path / "o4", parity="not_applicable", parity_reason="imported board")["items"]["board_gate"]
     assert item["state"] == "warnings" and "imported board" in item["reasons"][0]
+
+
+@pytest.mark.asyncio
+async def test_every_parameter_of_the_tool_reaches_the_check_that_takes_it(tmp_path, monkeypatch, stubbed):
+    seen: dict[str, dict] = {}
+
+    def spy(owner, name):
+        real = getattr(owner, name)
+
+        def call(*args, **kwargs):
+            seen[name] = {"args": args, **kwargs}
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, call)
+
+    for owner, name in ((gate, "verify_board"), (mf, "export_manufacturing_package"), (decoupling_check, "check_decoupling_placement"),
+                        (poc, "_fab_choice"), (poc, "compare_order_files")):
+        spy(owner, name)
+    pcb = _project(tmp_path)
+    _set(tmp_path / "old")
+    async with Client(build_server(), mode="auto") as client:
+        await client.call_tool("load_toolset", {"name": "manufacturing"})
+        await client.call_tool("run_pre_order_check", {
+            "pcb_path": str(pcb), "output_dir": str(tmp_path / "order"), "parity": "required", "parity_reason": "why", "baseline_path": "b.json",
+            "manufacturer": "eurocircuits", "layer_count": 2, "copper_weight_oz": 2.0, "config_id": "cfg", "schematic_path": str(pcb.with_suffix(".kicad_sch")),
+            "order_files_dir": str(tmp_path / "old"), "lcsc_overrides": {"R1": "C1"}, "rotation_corrections": {"C1": 90.0}, "power_nets": ["VCC"],
+            "time_limit_s": 1200, "detail": True})
+    graded = seen["verify_board"]
+    assert (graded["parity"], graded["parity_reason"], graded["baseline_path"], graded["time_limit_s"]) == ("required", "why", "b.json", 1200)
+    export = seen["export_manufacturing_package"]
+    assert export["args"] == (pcb, tmp_path / "order") and export["schematic_path"] == pcb.with_suffix(".kicad_sch")
+    assert (export["manufacturer"], export["lcsc_overrides"], export["rotation_corrections"]) == ("eurocircuits", {"R1": "C1"}, {"C1": 90.0})
+    assert seen["check_decoupling_placement"]["power_nets"] == ["VCC"]
+    assert seen["_fab_choice"]["args"][1:] == (2, 2.0, "cfg")
+    assert "gerbers.zip:led-F_Cu.gtl" in [w for copies in seen["compare_order_files"]["args"][0]["files"].values() for w, _, _ in copies]
+    assert seen["compare_order_files"]["args"][2] is True  # detail
 
 
 def test_only_the_pre_order_check_hands_a_gate_run_over():
@@ -666,3 +920,20 @@ def test_the_run_handed_over_is_verify_board_with_exactly_the_callers_parameters
     result = _run(pcb, tmp_path / "order", **asked)
     assert calls == [((pcb,), {**asked, "progress": None})]  # no test seam (drc, refill), no baseline of its own
     assert result[gate_state.GRADED_KEY]["verdict"] == "FAIL"
+
+
+@pytest.mark.asyncio
+async def test_the_tool_text_names_everything_that_is_not_checked():
+    async with Client(build_server(), mode="auto") as client:
+        await client.call_tool("load_toolset", {"name": "manufacturing"})
+        text = next(t.description for t in (await client.list_tools()).tools if t.name == "run_pre_order_check")
+    assert "not a full fab check" in text
+    assert not [part for part in poc.NOT_CHECKED if part not in text]
+
+
+def test_no_word_of_the_answer_says_routed_or_done(tmp_path, stubbed):
+    from tests.test_gate_field import _STATUS_CLAIM, _strings
+
+    result = _run(_project(tmp_path), tmp_path / "order")
+    said = [s for s in _strings(result) if _STATUS_CLAIM.search(s) or "ready" in s.lower()]
+    assert not said, said

@@ -139,6 +139,18 @@ def test_report_none_on_the_plain_no_zone_fixture():
     assert routing_toolset._pre_existing_filled_zone_report(board, write_layer.load(NO_ZONE_PCB)) is None
 
 
+def test_propose_route_refuses_with_pre_existing_filled_zone(tmp_path):
+    pcb = _copy_fixture(ZONE_PCB, tmp_path)
+    tools = _tools()
+
+    result = tools["propose_route_with_retry"](str(pcb))  # default backend="freerouting"
+
+    assert result["status"] == "incomplete", result
+    assert "P4-06" in result["reason"]
+    assert result["filled_zone_count"] == 1
+    assert result["filled_zones"] == [{"net": "GND", "layer": "F.Cu", "priority": 1}]
+
+
 # ---------------------------------------------------------------------------
 # propose_route_with_retry: refuses by default, for BOTH backends, before
 # either backend is ever dispatched (so this needs no Freerouting/KRT
@@ -155,6 +167,53 @@ def test_propose_route_refuses_for_kicad_routing_tools_backend_too(tmp_path):
     assert result["status"] == "incomplete", result
     assert "P4-06" in result["reason"]
     assert result["filled_zone_count"] == 1
+
+
+def _stub_out_freerouting_subprocess(monkeypatch) -> None:
+    """Force a deterministic, dependency-free failure *past* DSN export
+    (which needs only `kicad_tools`, already a hard dependency) so these
+    guard tests never depend on whether this machine happens to have a
+    real Freerouting jar configured (`test_routing_toolset.py`'s own
+    end-to-end tests cover the real subprocess separately)."""
+
+    def _stub(*args, **kwargs):
+        raise routing_toolset.FreeroutingError("stubbed: no real Freerouting subprocess in this guard test")
+
+    monkeypatch.setattr(routing_toolset, "run_freerouting", _stub)
+
+
+def test_propose_route_does_not_refuse_without_zones(tmp_path, monkeypatch):
+    # Guard-only check: must not trip on a board with no zones. Runs the
+    # real freerouting path far enough (real DSN export) to prove the guard
+    # let it through, then fails deterministically at the stubbed
+    # subprocess step -- never at the P4-06 check.
+    _stub_out_freerouting_subprocess(monkeypatch)
+    pcb = _copy_fixture(NO_ZONE_PCB, tmp_path)
+    tools = _tools()
+
+    result = tools["propose_route_with_retry"](str(pcb))  # default backend="freerouting"
+
+    assert result["status"] == "incomplete"
+    assert "P4-06" not in result["reason"]
+    assert result["reason"] == "no attempt produced a usable route"
+    assert "stubbed" in result["attempts"][0]["error"]
+
+
+def test_propose_route_acknowledged_lets_execution_proceed_past_the_guard(tmp_path, monkeypatch):
+    # With the explicit opt-in, routing is allowed to proceed past the P4-06
+    # guard -- proven the same dependency-free way: it reaches the real
+    # DSN-export step and only then fails, at the stubbed subprocess, never
+    # at the zone guard.
+    _stub_out_freerouting_subprocess(monkeypatch)
+    pcb = _copy_fixture(ZONE_PCB, tmp_path)
+    tools = _tools()
+
+    result = tools["propose_route_with_retry"](str(pcb), acknowledge_unmodeled_zone_risk=True)
+
+    assert result["status"] == "incomplete"
+    assert "P4-06" not in result["reason"]
+    assert result["reason"] == "no attempt produced a usable route"
+    assert "stubbed" in result["attempts"][0]["error"]
 
 
 # ---------------------------------------------------------------------------

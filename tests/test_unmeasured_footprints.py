@@ -100,3 +100,15 @@ def test_a_logo_without_reference_is_named_by_its_lib_id_never_by_a_bare_id(boar
     names: list[str] = []
     placement_anchor.read_parts(write_layer.load(board), unmeasured=names)
     assert len(names) == 1 and names[0].startswith("lib_id "), names
+
+
+def test_the_not_measured_text_is_in_the_tool_descriptions() -> None:
+    mcp = MCPServer("test")
+    placement_toolset.build(mcp)
+    tools = {t.name: t for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+    sentence = "is listed under not_measured and left out of the collision check; that check says nothing about it."
+    for name in ("place_footprints_at_edge", "propose_autoplacement", "confirm_autoplacement"):
+        text = tools[name].description
+        assert text.count(sentence) == 1 and "neither courtyard nor pad" in text, name
+    for word in ("routed", "done", "complete", "finished", "clean", "verified", "ready", "connected", "passes"):
+        assert word not in sentence.split()

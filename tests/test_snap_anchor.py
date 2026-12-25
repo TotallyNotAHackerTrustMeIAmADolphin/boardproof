@@ -115,3 +115,24 @@ def test_absolute_still_refuses_an_unknown_reference_and_writes_nothing(fns: dic
     result = _snap(fns, board, refs=["R1", "NOPE"], anchor="absolute")
     assert result["status"] == "error" and "NOPE" in result["reason"]
     assert board.read_bytes() == before
+
+
+def test_absolute_still_refuses_a_nonpositive_grid(fns: dict, board: Path) -> None:
+    before = board.read_bytes()
+    assert _snap(fns, board, grid=0.0, anchor="absolute")["status"] == "error"
+    assert board.read_bytes() == before
+
+
+def test_the_description_names_both_anchors_and_the_default(fns: dict) -> None:
+    text = " ".join(fns["snap_footprints_to_grid"].description.split())
+    assert "anchored at the outline corner" in text
+    assert 'anchor="absolute"' in text and "grid_origin" in text
+    assert "the grid origin KiCad stores in the board" in text
+    assert "the editor's grid instead" not in text
+    assert 'default "outline"' in text
+
+
+def test_the_schema_has_an_optional_anchor_with_default_outline(fns: dict) -> None:
+    schema = fns["snap_footprints_to_grid"].parameters
+    assert "anchor" not in schema.get("required", [])
+    assert schema["properties"]["anchor"]["default"] == "outline"

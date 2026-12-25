@@ -11,11 +11,12 @@ from pathlib import Path
 import pytest
 from kicad_tools.sexp import parse_string
 
-from boardproof import kicad_cli, write_layer
+from boardproof import checkpoint, kicad_cli, pour_step, rung_backends, rung_runner, write_layer
 from boardproof import verify_board as gate
+from boardproof import zone_outline_edit as zo
 from boardproof import zone_refill as zr
 from tests._fixture_copy import copy_fixture
-from tests.test_zone_outline_edit import LEFT, RIGHT, VCC, A, B, _board, _zone
+from tests.test_zone_outline_edit import LEFT, RIGHT, TAB, VCC, A, B, _board, _pts, _zone
 
 NO, YES = "(filled_areas_thickness no)", "(filled_areas_thickness yes)"
 
@@ -69,8 +70,13 @@ def _confirm(pcb: Path, tmp_path: Path, **kw) -> dict:
 
 
 @pytest.mark.parametrize(("token", "kw", "written"), [
+    ("", {}, "no"),
     (YES, {}, "no"),
-], ids=["old-yes"])
+    (NO, {}, "no"),
+    ("", {"version": 20250209}, "no"),
+    ("", {"version": 20250210}, None),  # the first version KiCad reads without a stroke
+    ("", {"kicad10": True}, None),
+], ids=["old", "old-yes", "old-no", "last-stroked-version", "first-plain-version", "kicad10"])
 def test_kicad_reads_the_stored_fill_as_the_filler_computed_it(tmp_path: Path, token: str, kw: dict, written: str | None) -> None:
     pcb = _old(tmp_path, token, **kw)
     computed, before = _computed(pcb, tmp_path), pcb.read_bytes()
@@ -123,9 +129,81 @@ def test_a_reading_that_fails_or_differs_is_never_verified(tmp_path: Path, monke
 
 
 @pytest.mark.parametrize(("text", "want"), [
+    ("(kicad_pcb {})", ["no"]),
     ('(kicad_pcb (footprint "x" (version 20260206)) {})', ["no"]),
-], ids=["only-a-footprints-version"])
+    ('(kicad_pcb (version 20240108) (footprint "x" {}))', ["no"]),
+    ("(kicad_pcb (version 20250210) {})", []),
+], ids=["no-version", "only-a-footprints-version", "zone-in-a-footprint", "plain"])
 def test_which_file_forms_are_marked(text: str, want: list[str]) -> None:
     root = parse_string(text.format(_zone(A, LEFT)))
     zr._mark_fill_form(root)
     assert [str(t.values[0]) for t in gate._zone_nodes(root)[A].find_all("filled_areas_thickness")] == want
+
+
+def test_a_keepout_of_an_older_file_keeps_its_tokens(tmp_path: Path) -> None:
+    keepout = ('(zone (net 0) (net_name "") (layer "B.Cu") (uuid "00000000-0000-4000-8000-0000000000d1") (hatch edge 0.5) '
+               "(connect_pads (clearance 0)) (min_thickness 0.25) (keepout (tracks allowed) (vias allowed) (pads allowed) "
+               f"(copperpour not_allowed) (footprints allowed)) (fill (thermal_gap 0.5) (thermal_bridge_width 0.5)) (polygon (pts {_pts((138, 80, 139, 81))})))")
+    pcb = _old(tmp_path, extra=(keepout,))
+    done = _confirm(pcb, tmp_path)
+    assert done["status"] == "refilled", done
+
+    def kept(path: Path) -> list[str]:
+        return [z.to_string() for z in write_layer.load(path).find_all("zone") if z.find("keepout") is not None]
+
+    assert len(kept(pcb)) == 1 and kept(Path(done["output_pcb"])) == kept(pcb)
+
+
+def test_the_ladders_stored_fill_is_read_as_computed_and_is_no_changed_zone(tmp_path: Path) -> None:
+    """pour_step.store_refilled_fill uses the same writer; the run's zone fingerprint covers outlines, not the fill."""
+    pcb = _old(tmp_path)
+    computed, before = _computed(pcb, tmp_path), rung_backends.board_invariants(pcb)
+    stored = pour_step.store_refilled_fill(pcb)
+    assert stored["ok"] is True, stored
+    assert _read_by_kicad(pcb, tmp_path) == computed and _errors(pcb) == []
+    assert rung_runner._changed(before, rung_backends.board_invariants(pcb)) == []
+
+
+def test_the_fill_of_a_zone_without_a_uuid_is_checked_too(tmp_path: Path) -> None:
+    """KiCad 10 saves teardrops without a uuid; the check passes a plain one and refuses one KiCad widens on load."""
+    pcb = _old(tmp_path, kicad10=True)
+    root = write_layer.load(pcb)
+    teardrop = gate._zone_nodes(root)[A]
+    teardrop.children[:] = [c for c in teardrop.children if c.is_atom or c.name != "uuid"]
+    teardrop.children.insert(0, parse_string("(attr (teardrop (type padvia)))"))
+    write_layer.save(root, pcb)
+    assert len(gate._teardrop_nodes(root)) == 1 and teardrop.find("filled_polygon") is not None
+    zr._check_reading(pcb)
+    write_layer.set_number(root.find("version"), 0, 20250209)
+    zr._mark_fill_form(root)  # marks the zone with a uuid only: the other one's fill was not computed here
+    write_layer.save(root, pcb)
+    with pytest.raises(checkpoint.NotVerified, match="1 zone") as refused:
+        zr._check_reading(pcb)
+    assert "without uuid" in str(refused.value.mismatches)
+
+
+def test_the_fill_of_a_zone_in_a_footprint_is_checked_too(tmp_path: Path) -> None:
+    pcb = _old(tmp_path, kicad10=True)
+    root = write_layer.load(pcb)
+    nested = gate._zone_nodes(root)[A]
+    root.children[:] = [c for c in root.children if c is not nested]
+    root.find("footprint").append(nested)
+    write_layer.set_number(root.find("version"), 0, 20250209)
+    write_layer.save(root, pcb)
+    with pytest.raises(checkpoint.NotVerified, match="2 zone") as refused:
+        zr._check_reading(pcb)
+    assert A in str(refused.value.mismatches)
+    zr._mark_fill_form(root)
+    write_layer.save(root, pcb)
+    zr._check_reading(pcb)
+
+
+@pytest.mark.parametrize(("version", "written"), [(20250209, ["no"]), (20250210, [])])
+def test_the_outline_edit_has_the_same_version_limit(tmp_path: Path, version: int, written: list[str]) -> None:
+    pcb = _old(tmp_path, version=version)
+    proposal = zo.propose_zone_outline_edits(pcb, [{"uuid": A, "add_rect": TAB}], output_dir=tmp_path / "out")
+    done = zo.confirm_zone_outline_edits(pcb, proposal["revision_token"])
+    assert done["status"] == "edited", done
+    out = Path(done["output_pcb"])
+    assert _tokens(out) == {A: written, B: written} and _errors(out) == []
+    assert _read_by_kicad(out, tmp_path) == _rings(out)

@@ -11,6 +11,8 @@ from pathlib import Path
 import pytest
 
 from boardproof import kicad_cli, sheet_overlaps
+from boardproof.toolsets import schematic as schematic_toolset
+from mcp.server.mcpserver import MCPServer
 
 KIND = "text_over_own_graphics"
 
@@ -112,6 +114,17 @@ def test_labels_free_texts_and_a_text_too_small_to_shrink_are_left_out():
         ' (label "L" (at 100 50 0)) (text "T" (at 100 50 0)))')
     found, _skipped = sheet_overlaps._findings("a.kicad_sch", root, None, False)
     assert [f["items"][0]["text"] for f in found if f["kind"] == KIND] == ["V1"]
+
+
+def test_the_kind_and_the_power_texts_are_named_in_the_tool_text():
+    mcp = MCPServer("test")
+    schematic_toolset.build(mcp)
+    text = " ".join(next(t.description for t in mcp._tool_manager.list_tools() if t.name == "find_overlaps").split())  # type: ignore[attr-defined]
+    assert KIND in text and KIND in sheet_overlaps.KINDS
+    for phrase in ("power symbols included", "a text inside the body that no line crosses is not reported",
+                   "The part's own texts are not read by this kind", "A graze is not reported either",
+                   "the bodies of power symbols are not compared (their texts are read)"):
+        assert phrase in text, phrase
 
 
 # --------------------------------------------------------------------------- wording

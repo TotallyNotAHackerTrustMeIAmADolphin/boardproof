@@ -8,6 +8,7 @@ Verified against KiCad 10.99.0-7296-g8ccc629833 (the nightly pinned in
 
 from __future__ import annotations
 
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -735,11 +736,144 @@ class TestMoveSymbols:
         assert result["status"] == "unsupported"
 
 
+def _live_documents() -> set[str]:
+    if not os.environ.get("KICAD_API_SOCKET"):
+        return set()
+    conn = connection.IpcConnection(timeout_ms=1000)
+    found = set()
+    # a standalone pcbnew has no handler for schematic requests and vice versa
+    for kind in ("pcb", "schematic"):
+        try:
+            if conn.open_documents(kind):
+                found.add(kind)
+        except connection.IpcUnavailableError:
+            pass
+    conn.close()
+    return found
+
+_LIVE = _live_documents()
+
+_NO_LIVE = (
+    "no IPC-capable KiCad with an open {kind} answers on KICAD_API_SOCKET "
+    "(start the KiCad 11 nightly with the API enabled and point KICAD_API_SOCKET at its socket)"
+)
+
+_WRITES = os.environ.get("BOARDPROOF_LIVE_WRITE_TESTS") == "1"
+
+_NO_WRITES = "live write tests edit the open board; set BOARDPROOF_LIVE_WRITE_TESTS=1 only for a KiCad started on a scratch copy"
+
+
+def test_the_known_skips_of_the_live_tests_match_their_reasons_and_count() -> None:
+    """Issue 597: without a live KiCad the read test skips for the missing KiCad and the three write
+    tests for the write switch (their inner mark is decided first)."""
+    import tomllib
+    from pathlib import Path
+
+    data = tomllib.loads((Path(__file__).parents[1] / "scripts" / "known-skips.toml").read_text(encoding="utf-8"))
+    entries = {e["reason"]: e["max"] for e in data["skip"] if e["file"] == "tests/test_ipc_kicad11.py"}
+    assert entries == {_NO_LIVE.split(" {kind}")[0]: 1, _NO_WRITES.split(";")[0]: 3}
+
+
 @pytest.fixture(autouse=True)
 def _reset_shared_connection():
     connection.reset_connection()
     yield
     connection.reset_connection()
+
+
+@pytest.mark.skipif("schematic" not in _LIVE, reason=_NO_LIVE.format(kind="schematic"))
+def test_live_schematic_read() -> None:
+    choice = adapter.resolve_backend(adapter.MODE_COPILOT)
+    assert choice.ok, choice.error
+    result = choice.backend.schematic_state(include=["counts", "symbols"], limit=None)
+    assert result["status"] == "ok", result
+    rows = result["symbols"]["items"]
+    assert rows and all(r["reference"] and r["uuid"] for r in rows)
+    assert result["counts"]["labels"] is not None and result["counts"]["sheet_symbols"] is not None
+
+
+def _fp(conn, ref):
+    rows = adapter.IpcBackend(conn).board_state(include=["footprints"], limit=None)["footprints"]["items"]
+    return next(r for r in rows if r["reference"] == ref)
+
+
+@pytest.mark.skipif("pcb" not in _LIVE, reason=_NO_LIVE.format(kind="pcb"))
+@pytest.mark.skipif(not _WRITES, reason=_NO_WRITES)
+def test_live_move_read_back_on_second_connection_and_undo() -> None:
+    writer = connection.IpcConnection(client_name="t287-writer")
+    reader = connection.IpcConnection(client_name="t287-reader")
+    first = adapter.IpcBackend(writer).board_state(include=["footprints"])["footprints"]["items"][0]
+    ref, x, y = first["reference"], first["x_mm"], first["y_mm"]
+    moved = adapter.IpcBackend(writer).apply_footprint_moves(
+        [{"reference": ref, "x_mm": x + 5, "y_mm": y}], message="t287 live move"
+    )
+    assert moved["status"] == "applied"
+    assert (_fp(reader, ref)["x_mm"], _fp(reader, ref)["y_mm"]) == (round(x + 5, 6), y)
+    writer.kicad().run_action("common.Interactive.undo")
+    assert (_fp(reader, ref)["x_mm"], _fp(reader, ref)["y_mm"]) == (x, y)
+
+
+@pytest.mark.skipif("pcb" not in _LIVE, reason=_NO_LIVE.format(kind="pcb"))
+@pytest.mark.skipif(not _WRITES, reason=_NO_WRITES)
+def test_live_track_read_back_on_second_connection_and_undo() -> None:
+    writer = connection.IpcConnection(client_name="t287-writer")
+    reader = connection.IpcConnection(client_name="t287-reader")
+    before = len(reader.board().get_tracks())
+    added = adapter.IpcBackend(writer).add_tracks(
+        [{"start_mm": [100, 100], "end_mm": [110, 100], "width_mm": 0.25, "layer": "F.Cu"}],
+        message="t287 live track",
+    )
+    assert added["status"] == "applied", added
+    assert len(reader.board().get_tracks()) == before + 1
+    writer.kicad().run_action("common.Interactive.undo")
+    assert len(reader.board().get_tracks()) == before
+
+
+def _raw_by_uuid(conn) -> dict:
+    return {sch_wire.decode_symbol(b).id.value: b for b in conn.schematic().symbol_items()}
+
+
+@pytest.mark.skipif("schematic" not in _LIVE, reason=_NO_LIVE.format(kind="schematic"))
+@pytest.mark.skipif(not _WRITES, reason=_NO_WRITES)
+def test_live_symbol_moves_read_back_on_second_connection_and_move_back() -> None:
+    # eeschema serves no RunAction (only pcbnew registers it), so the edit is
+    # reversed with a second batch instead of an API undo.
+    writer = connection.IpcConnection(client_name="t442-writer")
+    reader = connection.IpcConnection(client_name="t442-reader")
+    before = _raw_by_uuid(reader)
+    rows = [sch_wire.decode_symbol(b) for b in before.values()]
+    refs = [r.reference_field.value for r in rows]
+    # one symbol by reference (one with user fields when the sheet has them, e.g.
+    # simulation/v_i_sources) and one unit of a multi-unit part by uuid (e.g. U1 of ecc83)
+    singles = [r for r in rows if refs.count(r.reference_field.value) == 1]
+    single = max(singles, key=lambda r: len(sch_wire._fields(before[r.id.value]).get(19, [])))  # noqa: SLF001
+    units = [r for r in rows if refs.count(r.reference_field.value) > 1][:1]
+    targets = (single, *units)
+    deltas = ((5_080_000, 0), (0, 2_540_000))[: len(targets)]
+    moves = [{"reference": single.reference_field.value}] + [{"uuid": u.id.value} for u in units]
+    for move, t, (dx, dy) in zip(moves, targets, deltas, strict=True):
+        move.update(x_mm=(t.position.x + dx) / 1e6, y_mm=(t.position.y + dy) / 1e6)
+    backend = adapter.IpcBackend(writer)
+    assert backend.move_symbols(moves, message="t442 live move")["status"] == "applied"
+    after = _raw_by_uuid(reader)
+    try:
+        moved = {t.id.value: sch_wire.decode_symbol(after[t.id.value]).position for t in targets}
+        for t, (dx, dy) in zip(targets, deltas, strict=True):
+            assert (moved[t.id.value].x, moved[t.id.value].y) == (t.position.x + dx, t.position.y + dy)
+        for t, (dx, dy) in zip(targets, deltas, strict=True):
+            # KiCad's own serialization equals what was sent: fields moved by the same
+            # offset, the definition (not sent) unchanged, every other byte kept
+            sent = sch_wire.position_update(before[t.id.value], t.position.x + dx, t.position.y + dy)
+            got = sch_wire._fields(after[t.id.value])  # noqa: SLF001
+            assert got.pop(6) == sch_wire._fields(before[t.id.value])[6]  # noqa: SLF001
+            assert got == sch_wire._fields(sent)  # noqa: SLF001
+        assert {u: b for u, b in after.items() if u not in moved} == {
+            u: b for u, b in before.items() if u not in moved
+        }
+    finally:
+        back = [{"uuid": t.id.value, "x_mm": t.position.x / 1e6, "y_mm": t.position.y / 1e6} for t in targets]
+        assert backend.move_symbols(back, message="t442 move back")["status"] == "applied"
+    assert _raw_by_uuid(reader) == before
 
 
 def _oriented(enum: int = 1, mirror_x: bool = False) -> bytes:

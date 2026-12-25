@@ -6,6 +6,7 @@ sits on its point; the geometry is the raw ``(at ...)`` maths of ``sheet_editing
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -92,3 +93,16 @@ def test_an_unreadable_wire_makes_unattached_pins_not_measured(sch, tools):
     got = tools["get_symbol_pins"](str(sch), ["R2"], with_connection=True)
     assert got["not_measured"]["unreadable_items"] == 1
     assert {p["number"]: p["attached"] for p in got["symbols"][0]["pins"]} == {"1": ["junction"], "2": "not_measured"}
+
+
+def test_the_description_and_the_skill_name_the_new_parameters_without_claim_words():
+    mcp = MCPServer("test")
+    schematic_toolset.build(mcp)
+    tool = next(t for t in mcp._tool_manager.list_tools() if t.name == "get_symbol_pins")  # type: ignore[attr-defined]
+    text = tool.description
+    for phrase in ("with_connection", "compact", "detail=true", "first 20", "wire, junction or label"):
+        assert phrase in text, phrase
+    skill = Path(__file__).resolve().parents[1].joinpath(".claude/skills/kicad-schematic/SKILL.md").read_text(encoding="utf-8")
+    assert "with_connection" in skill and "compact" in skill
+    schema = json.dumps(tool.parameters)
+    assert "with_connection" in schema and "compact" in schema and "detail" in schema

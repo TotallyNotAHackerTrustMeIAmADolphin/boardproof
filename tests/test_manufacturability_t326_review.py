@@ -14,6 +14,7 @@ import pytest
 from boardproof.manufacturing_profiles import compare_to_profile, get_profile
 from boardproof.manufacturing_profiles import board_rules as br
 from tests.test_manufacturability_t326 import _board_files, _check, _finding
+from boardproof.manufacturing_profiles import read_custom_rules
 
 MISSING = Path("missing.kicad_pcb")
 
@@ -65,7 +66,7 @@ def test_a_stock_zero_min_clearance_with_a_netclass_clearance_is_not_zero() -> N
     assert _finding(compare_to_profile(golden, "jlcpcb", 2, 1.0), "clearance_mm")["verdict"] == "ok"
 
 
-@pytest.mark.parametrize("clearance", [None])
+@pytest.mark.parametrize("clearance", [None, 0.0])
 def test_zero_min_clearance_without_a_positive_netclass_clearance_stays_zero(clearance: float | None) -> None:
     netclasses = [{"name": "Default"} if clearance is None else {"name": "Default", "clearance": clearance}]
     assert "clearance_mm" in br.zero_project_rules({"min_clearance": 0.0}, netclasses)
@@ -90,13 +91,24 @@ def test_a_single_not_compared_silk_row_alone_makes_the_result_partial() -> None
     assert (result["status"], result["meets_fab_floor"]) == ("partial", None)
 
 
+def test_read_custom_rules_names_the_same_rows_as_effective_rules(tmp_path: Path) -> None:
+    pcb = _board_files(
+        tmp_path,
+        "(rule \"pad ring\" (condition \"A.Type == 'Pad'\") (constraint annular_width (min 0.18mm)))\n"
+        '(rule "silk silk" (layer "Cmts.User") (constraint silk_clearance (min 0.05mm)))\n'
+        '(rule "track" (constraint track_width (min 0.1mm)))\n',
+    )
+    rows = {r["name"]: r["canonical_rule"] for r in read_custom_rules(pcb.with_suffix(".kicad_dru"))}
+    assert rows == {"pad ring": ["annular_ring_mm"], "silk silk": [], "track": ["track_width_mm"]}
+
+
 def test_an_smd_pad_annular_rule_feeds_no_row() -> None:
     assert br._dru_canonical("annular_width", "A.Pad_Type == 'SMD'", None) == []
 
 
 @pytest.mark.parametrize(
     "condition",
-    ["A.Type == 'via' && B.Via_Type != 'm'"],
+    ["A.Type == 'pad' && A.Via_Type != 'x'", "A.Type == 'via' && B.Via_Type != 'm'", "A.Via_Type != 'Micro'"],
 )
 def test_a_via_type_test_without_a_via_kind_or_on_b_feeds_no_row(condition: str) -> None:
     assert br._dru_canonical("annular_width", condition, None) == []
@@ -108,3 +120,20 @@ def test_the_not_compared_note_never_says_inner_copper_lowers_the_value(tmp_path
     assert f["verdict"] == "not_compared"
     assert "or copper layer" not in f["note"]
     assert "inner copper" in f["note"] and "user layer" in f["note"]
+
+
+def test_the_silk_note_names_issue_333_and_claims_no_pad_reach(tmp_path: Path) -> None:
+    pcb = _board_files(
+        tmp_path,
+        '(rule "wide" (constraint silk_clearance (min 0.5mm)))\n'
+        '(rule "edge" (layer "Edge.Cuts") (constraint silk_clearance (min 0.01mm)))\n',
+    )
+    note = _finding(_check(pcb), "silk_clearance_mm")["note"]
+    assert "means silk to pad" not in note and "only against outer copper and mask" not in note
+    assert "issue 333" in note
+
+
+def test_the_silk_note_says_not_set_when_the_project_has_no_silk_rule(tmp_path: Path) -> None:
+    pcb = _board_files(tmp_path, '(rule "wide" (constraint silk_clearance (min 0.5mm)))\n')
+    note = _finding(_check(pcb), "silk_clearance_mm")["note"]
+    assert "(here not set)" in note and "None" not in note

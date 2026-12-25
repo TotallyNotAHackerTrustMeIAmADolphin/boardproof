@@ -62,6 +62,13 @@ def test_render_schematic_diagnostic_png_dpi_gives_png_of_requested_size(tmp_pat
     assert result["images"]  # the SVG stays
 
 
+def test_render_schematic_diagnostic_default_has_no_png(tmp_path):
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp, diagnostics_toolset)
+    result = tools["render_schematic_diagnostic"](str(FIXTURES / "simple_led.kicad_sch"), str(tmp_path))
+    assert "png_images" not in result
+
+
 def test_render_schematic_diagnostic_png_dpi_out_of_range_is_incomplete(tmp_path):
     mcp = MCPServer("test")
     tools = _build_and_get_fns(mcp, diagnostics_toolset)
@@ -139,6 +146,18 @@ _TWO_PNG_WORKER = (
     "    open(os.path.join(d, n), 'wb').write(b'x')\n"
     "print(json.dumps(['a.png', 'b.png']))\n"
 )
+
+
+def test_unwritable_output_dir_is_png_render_failed_not_a_raw_error(tmp_path, monkeypatch):
+    import pytest
+
+    from boardproof import png_render
+
+    monkeypatch.setattr(png_render, "_WORKER", _fake_worker(tmp_path, _TWO_PNG_WORKER))
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    with pytest.raises(png_render.PngRenderError):
+        png_render.render_pdf_pages(tmp_path / "x.pdf", blocker / "sub", "s", 100)
 
 
 def test_failed_move_leaves_no_half_moved_png_set(tmp_path, monkeypatch):

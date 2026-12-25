@@ -368,7 +368,7 @@ def regex_oracle(tmp_path_factory, kicad_python) -> tuple[dict, dict]:
     return data, _kicad(board, [n for _c, _p, nets, *_rest in REGEX_ROWS for n in nets])
 
 
-@pytest.mark.parametrize("cls, pattern, nets, kicad_matches, refused", pick(REGEX_ROWS, 13), ids=pick([r[0] for r in REGEX_ROWS], 13))
+@pytest.mark.parametrize("cls, pattern, nets, kicad_matches, refused", REGEX_ROWS, ids=[r[0] for r in REGEX_ROWS])
 def test_a_pattern_is_resolved_like_kicad_or_refused(regex_oracle, cls, pattern, nets, kicad_matches, refused) -> None:
     data, kicad = regex_oracle
     assert {n for n in nets if cls in kicad[n]["name"].split(",")} == kicad_matches  # KiCad's answer
@@ -784,7 +784,7 @@ VECTOR_PATTERNS = ["D[0..3]", "D[0..11]", "?[0..1]", "*[0..1]", "D[3..0]", "D[00
 ROUND6_NETS = [f"D{i}" for i in range(13)] + ["A1", "B1", "DX", "D[0..3]", "D[1]", "D0[0..1]"]
 
 
-@pytest.mark.parametrize("pattern", pick(VECTOR_PATTERNS, 6))
+@pytest.mark.parametrize("pattern", VECTOR_PATTERNS)
 def test_a_pattern_holding_a_bus_vector_refuses_for_every_net(pattern) -> None:
     """Delta review 5, finding A: KiCad classes D0..D3 under ``D[0..3]``, a character class would
     class D0 and D3 only. The pattern refuses, whatever net is asked."""
@@ -813,6 +813,29 @@ def test_a_requested_net_that_is_a_bus_vector_refuses_as_its_own_request(tmp_pat
     assert not (tmp_path / "out").exists()
 
 
+def test_no_refusal_claims_that_the_other_requested_nets_can_be_proposed(tmp_path, monkeypatch) -> None:
+    """Delta review 5, finding B: on the bus-vector branch ANY added pattern refuses, so the old
+    sentence was false there. Every branch of ``_requested_net_refusal`` now says only what holds."""
+    board = _project(tmp_path / "proj", GOLDEN, [], [])
+    real = board_rules._board_net_names
+    monkeypatch.setattr(board_rules, "_board_net_names", lambda path: real(path) | {"/CTL", "D[0..1]", "Q{VCC}", "R{2}"})
+    reasons = {}
+    for label, nets in (("vector_board_net", ["/CTL"]), ("braced_request", ["R{2}"]), ("member", ["VCC"])):
+        proposal = board_rules.propose_board_rules(
+            board, netclasses=[{"name": "Pwr", "track_width": 0.4, "nets": nets}], output_dir=tmp_path / "out")
+        assert proposal["status"] == "error", (label, proposal)
+        reasons[label] = proposal["reason"]
+    assert "'D[0..1]'" in reasons["vector_board_net"] and "'R{2}'" in reasons["braced_request"]
+    for label, reason in reasons.items():
+        assert "can be proposed" not in reason, label
+    # what the vector branch says instead is true: while the board holds that net, a request that
+    # adds a pattern is refused for it, whichever other nets the request names
+    other = board_rules.propose_board_rules(
+        board, netclasses=[{"name": "Pwr", "track_width": 0.4, "nets": ["GND"]}], output_dir=tmp_path / "out")
+    assert other["status"] == "error" and other["bus_net"] == "D[0..1]"
+    assert "any request that adds a net-class pattern" in reasons["vector_board_net"]
+
+
 # Outside the allowlist: each is refused with a reason naming the pattern and saying why.
 OUTSIDE_ALLOWLIST = [
     ("D[0..3]", "vector"), ("D[0:3]", "colon"), ("[0..1]", "vector"), ("D[a..c]", "vector"),
@@ -835,7 +858,7 @@ INSIDE_ALLOWLIST = [
 ]
 
 
-@pytest.mark.parametrize("pattern, kind", pick(OUTSIDE_ALLOWLIST, 49), ids=pick([repr(p) for p, _k in OUTSIDE_ALLOWLIST], 49))
+@pytest.mark.parametrize("pattern, kind", OUTSIDE_ALLOWLIST, ids=[repr(p) for p, _k in OUTSIDE_ALLOWLIST])
 def test_a_pattern_outside_the_allowlist_refuses_naming_itself(pattern, kind) -> None:
     problem = board_rules._pattern_syntax_problem(pattern)
     assert problem, f"{pattern!r} ({kind}) was accepted"
@@ -849,7 +872,7 @@ def test_a_pattern_outside_the_allowlist_refuses_naming_itself(pattern, kind) ->
         assert (caught.value.netclass, caught.value.pattern) == ("K", pattern)
 
 
-@pytest.mark.parametrize("pattern", pick(INSIDE_ALLOWLIST, 0), ids=pick([repr(p) for p in INSIDE_ALLOWLIST], 0))
+@pytest.mark.parametrize("pattern", INSIDE_ALLOWLIST, ids=[repr(p) for p in INSIDE_ALLOWLIST])
 def test_a_pattern_inside_the_allowlist_is_accepted(pattern) -> None:
     assert board_rules._pattern_syntax_problem(pattern) is None
 
@@ -991,3 +1014,19 @@ def test_a_requested_or_board_net_with_a_control_character_refuses_as_a_request(
         board, netclasses=[{"name": "Pwr", "track_width": 0.4, "nets": ["A\nB"]}], output_dir=tmp_path / "out")
     assert named["status"] == "error" and "control character" in named["reason"]
     assert not (tmp_path / "out").exists()
+
+
+# Fix round 7, F2: the bus-vector sentence names its exception; a requested name that is itself a
+# pattern matching the vector net's whole name makes KiCad class that net by the name, no refusal.
+def test_the_bus_vector_sentence_is_true_with_and_without_its_exception(tmp_path, monkeypatch) -> None:
+    board = _project(tmp_path / "proj", GOLDEN, [], [])
+    real = board_rules._board_net_names
+    monkeypatch.setattr(board_rules, "_board_net_names", lambda path: real(path) | {"/CTL", "D[0..1]", "*"})
+    refused = board_rules.propose_board_rules(
+        board, netclasses=[{"name": "Pwr", "track_width": 0.4, "nets": ["/CTL"]}], output_dir=tmp_path / "out")
+    assert refused["status"] == "error" and refused.get("bus_net") == "D[0..1]"
+    assert "unless the added pattern matches this net's whole name" in refused["reason"]
+    # the exception: the requested net "*" matches D[0..1] by its whole name, so no vector refusal fires
+    star = board_rules.propose_board_rules(
+        board, netclasses=[{"name": "Pwr", "track_width": 0.4, "nets": ["*"]}], output_dir=tmp_path / "out")
+    assert star.get("bus_net") != "D[0..1]", star

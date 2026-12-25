@@ -113,6 +113,29 @@ def test_the_field_check_fires_on_a_corrupted_write(sheet, monkeypatch):
 _ROOT = Path(__file__).resolve().parents[1]
 
 
+def _doc(name: str) -> str:
+    return next(t.description for t in MCPServer_tools() if t.name == name)
+
+
+def MCPServer_tools():
+    mcp = MCPServer("t")
+    schematic_toolset.build(mcp)
+    return mcp._tool_manager.list_tools()  # type: ignore[attr-defined]
+
+
+def test_the_add_symbols_text_says_what_is_copied_and_what_overrides():
+    text = _doc("add_symbols")
+    for needle in ("takes over every", "Footprint, Datasheet, Description, LCSC", "hidden state", "lacks stays absent", "properties",
+                   "netlist_follows_fields", "invalid_spec", "set_properties", "library_fields true"):
+        assert needle in text, needle
+
+
+def test_the_replace_symbols_text_names_the_library_fields_option_and_its_default():
+    text = _doc("replace_symbols")
+    for needle in ("library_fields (default false", "never touched", "keeps the symbol's own field", "library_fields_taken"):
+        assert needle in text, needle
+
+
 def test_the_schematic_skill_names_the_field_copy():
     skill = (_ROOT / ".claude" / "skills" / "kicad-schematic" / "SKILL.md").read_text(encoding="utf-8")
     assert "takes over every field of the library symbol" in skill and "`properties` map" in skill and "`library_fields: true`" in skill

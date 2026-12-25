@@ -11,8 +11,13 @@ from tests import test_placement_toolset
 from tests.test_placement_toolset import _build_and_get_fns
 from tests.two_sided_board import board, courtyard, fp, smd
 from tests._refusal_table import RefusalTable
+from boardproof import placement_anchor
+from boardproof.toolsets import placement as placement_toolset
+from boardproof import write_layer
 
 C = (-3.0, -3.0, 3.0, 3.0)
+
+KEYS = ["layer", "library_id", "reference", "rotation", "side", "value", "x", "y"]
 
 
 @pytest.fixture
@@ -73,3 +78,27 @@ def test_the_same_batch_can_be_sent_twice(two, chip_footprint):
     first, second = _place(two, specs), _place(two, specs)
     assert first["status"] == "ok" and first["placed_count"] == 1, first
     assert second["status"] == "ok" and second["moved_count"] == 1, second
+
+
+def test_the_library_add_on_the_back_leaves_every_item_on_the_front(tmp_path, chip_footprint):
+    """Why the tool refuses it: goes red when kicad_tools learns to mirror (then lift the refusal, issue 563)."""
+    from kicad_tools.schema import PCB
+
+    pcb = PCB.create(width=50.0, height=50.0)
+    pcb.add_footprint_from_file(chip_footprint, "R9", 20.0, 20.0, layer="B.Cu")
+    path = tmp_path / "back.kicad_pcb"
+    write_layer.save_pcb(pcb, path)
+    node = placement_anchor.read_parts(write_layer.load(path))[0].node
+    assert node.find("layer").values[0] == "B.Cu"
+    pads = [c for c in node.children if not c.is_atom and c.name == "pad"]
+    assert pads and all("F.Cu" in p.find("layers").values and "B.Cu" not in p.find("layers").values for p in pads)
+
+
+def test_the_descriptions_state_the_refusals():
+    mcp = MCPServer("test")
+    placement_toolset.build(mcp)
+    texts = {t.name: t.description for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+    for key in KEYS:
+        assert key in texts["place_footprints"]
+    assert "unknown key" in texts["place_footprints"] and "other side" in texts["place_footprints"]
+    assert "unknown key" in texts["place_footprints_at_edge"]

@@ -7,6 +7,7 @@ guard against an old checkout or a future parser gap. It only reports; it never 
 
 from __future__ import annotations
 
+import re
 import hashlib
 import shutil
 from pathlib import Path
@@ -65,6 +66,17 @@ def test_equal_counts_and_a_footprint_with_no_pads_are_no_gap():
 def test_two_footprints_with_one_reference_are_compared_one_to_one():
     gaps = krt_tools.krt_parse_gap({"U1": [8, 2]}, {"U1": [8, 1]})
     assert gaps == [{"code": "KRT_PARSE_GAP", "reference": "U1", "raw_pads": 2, "parsed_pads": 1}]
+
+
+def test_raw_pad_counts_read_bare_and_quoted_pad_names_alike(stress_board, bare_board):
+    quoted = FIXTURES / "krt_stress_congestion.kicad_pcb"
+    counts_bare = krt_tools.raw_pad_counts(bare_board)
+    counts_quoted = krt_tools.raw_pad_counts(quoted)
+    assert counts_bare == counts_quoted and counts_bare
+    # Cross-check against the raw text: every `(pad` opener is counted exactly once.
+    text = bare_board.read_text(encoding="utf-8")
+    assert sum(sum(v) for v in counts_bare.values()) == len(re.findall(r"\(pad\s", text))
+    assert re.search(r'\(pad\s+A1\s', text) and not re.search(r'\(pad\s+"', text)  # the scratch copy really has bare names
 
 
 # --- the adapter reports the gap and never edits the board -----------------------------------------

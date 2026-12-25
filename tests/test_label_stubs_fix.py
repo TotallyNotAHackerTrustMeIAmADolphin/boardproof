@@ -87,6 +87,14 @@ def test_the_geometry_check_fires_on_a_wrong_staged_sheet(tmp_path, tools, monke
     assert sch.read_bytes() == before
 
 
+def test_the_plan_of_the_confirm_must_be_the_proposed_one(tmp_path, tools, monkeypatch):
+    sch, token = _ready(tmp_path, tools)
+    before = sch.read_bytes()
+    monkeypatch.setattr(label_stubs, "lengths", lambda longest: [1.27])
+    out = tools["confirm_label_stubs"](str(sch), token)
+    assert out["ok"] is False and out["check"] == "same_plan" and sch.read_bytes() == before, out
+
+
 def test_a_corrupted_write_is_refused_and_leaves_the_sheet_alone(tmp_path, tools, monkeypatch):
     sch, token = _ready(tmp_path, tools)
     before = sch.read_bytes()

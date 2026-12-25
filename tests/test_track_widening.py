@@ -94,6 +94,10 @@ def test_self_check_fires_on_a_width_the_copper_check_rejects(demo: Path, tmp_pa
     assert done["code"] == "write_not_verified", done
 
 
+def _item(uid: str) -> dict:
+    return {"uuid": uid, "description": "x", "pos": {"x": 1, "y": 1}}
+
+
 def test_self_check_fires_on_a_new_drc_error(demo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     pcb = _board(demo, _seg(1, (1, 1), (5, 1)))
     found = _propose(pcb, tmp_path)
@@ -113,3 +117,11 @@ def test_real_kicad_drc_accepts_the_widened_revision(demo: Path, tmp_path: Path)
     done = tw.confirm_track_widening(pcb, found["revision_token"])
     assert done["status"] == "widened", done
     assert math.isclose(_raw(Path(done["output_pcb"]), 1)["width"][0], found["widened"][0]["to_width_mm"])
+
+
+def test_the_confirm_refuses_a_segment_named_in_a_source_drc_error(demo: Path, tmp_path: Path) -> None:
+    pcb = _board(demo, _seg(1, (1, 1), (5, 1)))
+    found = _propose(pcb, tmp_path)
+    old = {"violations": [{"type": "copper_edge_clearance", "severity": "error", "description": "c", "items": [_item(U.format(1)), _item("edge")]}]}
+    done = tw.confirm_track_widening(pcb, found["revision_token"], drc=lambda p: old)  # the same error before and after
+    assert done["code"] == "write_not_verified" and "named in an error of the source DRC" in done["reason"], done

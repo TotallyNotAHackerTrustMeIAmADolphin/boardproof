@@ -82,7 +82,7 @@ def test_a_numbered_pad_without_a_pin_is_a_mismatch() -> None:
     assert result["pads_without_pin"] == [{"number": "3", "types": ["smd"], "count": 1}]
 
 
-@pytest.mark.parametrize("number", ["MH1"])
+@pytest.mark.parametrize("number", ["SH", "sh", "SHIELD", "MH1", "Mount", "SHELL_2"])
 def test_a_shield_or_mounting_name_is_mechanical(number: str) -> None:
     result = pa._pin_pad_comparison(_sym_with(["1"]), _fp_with([("1", "smd"), (number, "thru_hole")]))
     assert result["verdict"] == "match_with_mechanical_pads", result
@@ -91,7 +91,7 @@ def test_a_shield_or_mounting_name_is_mechanical(number: str) -> None:
     ]
 
 
-@pytest.mark.parametrize("number", ["EP"])
+@pytest.mark.parametrize("number", ["S1", "7", "EP", "GND", "A1"])
 def test_other_unmatched_pad_names_are_never_assumed_mechanical(number: str) -> None:
     result = pa._pin_pad_comparison(_sym_with(["1"]), _fp_with([("1", "smd"), (number, "smd")]))
     assert result["verdict"] == "mismatch", result
@@ -161,6 +161,19 @@ def _strings(name: str) -> list[str]:
 
 def _having(name: str, *needles: str) -> list[str]:
     return [s for s in _strings(name) if all(n in s for n in needles)]
+
+
+def test_the_propose_description_says_what_is_compared() -> None:
+    assert _having(
+        "library.py",
+        "Dry run of adopting a LIST of parts",
+        "pin_pad_check compares the symbol's pin NUMBERS with the footprint's pad NUMBERS",
+        "a symbol pin without a copper pad rejects the part",
+        "pads_without_pin",
+        "pin_pad_verdict",
+        "mechanical_pads",
+        "alternate pin names are shown",
+    )
 
 
 def test_the_confirm_description_names_the_pin_pad_check() -> None:
@@ -278,7 +291,7 @@ def _typed_pin(number: str, kind: str, name: str, hide: str | None) -> SExp:
     return pin
 
 
-@pytest.mark.parametrize("hide", ["old"])
+@pytest.mark.parametrize("hide", ["new", "old"])
 def test_a_hidden_power_pin_is_listed_with_its_type_and_still_needs_a_pad(hide: str) -> None:
     sym = SExp.list(
         "symbol", write_layer.string("X"),
@@ -302,7 +315,7 @@ def test_a_visible_power_pin_is_not_a_hidden_power_pin() -> None:
     assert pa._pin_pad_comparison(sym, _fp_with([("1", "smd")]))["hidden_power_pins"] == []
 
 
-@pytest.mark.parametrize("kind", ["input"])
+@pytest.mark.parametrize("kind", ["input", "passive"])
 def test_a_hidden_pin_of_another_type_is_not_a_hidden_power_pin(kind: str) -> None:
     sym = SExp.list("symbol", write_layer.string("X"), _typed_pin("1", kind, "A", "new"))
     result = pa._pin_pad_comparison(sym, _fp_with([("1", "smd")]))

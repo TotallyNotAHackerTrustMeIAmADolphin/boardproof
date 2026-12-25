@@ -120,7 +120,7 @@ def test_run_place_simple_runs_two_steps_with_seed_manifest_and_minimal_environm
     assert Path(result["output_pcb"]).parent == run_dir and result["exit_code"] == 0
 
 
-@pytest.mark.parametrize("step", ["place_simple.py"])
+@pytest.mark.parametrize("step", ["check_floorplan.py", "place_simple.py"])
 def test_a_failing_step_raises_with_its_stderr(checkout, tmp_path, monkeypatch, step):
     monkeypatch.setattr(placer, "_run_process", _stand_in([], fail_step=step))
     with pytest.raises(krt.KicadRoutingToolsError, match=r"code 3.*boom"):

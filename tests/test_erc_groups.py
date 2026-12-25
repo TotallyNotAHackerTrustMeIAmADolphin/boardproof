@@ -23,6 +23,7 @@ import pytest
 
 from boardproof import erc_groups
 from boardproof.toolsets import verification
+from mcp.server.mcpserver import MCPServer
 
 def _finding(ftype, sheet, *items, severity="warning", description=None):
     return {
@@ -144,7 +145,7 @@ def test_same_symbol_pins_needs_exactly_one_item():
     assert _group(raw)["groups"] == []
 
 
-@pytest.mark.parametrize("words", ["Versteckter Pin"])
+@pytest.mark.parametrize("words", ["Hidden pin", "Versteckter Pin"])
 def test_same_symbol_pins_reads_a_hidden_pin_item(words):
     """The item text of a hidden pin has one word more (measured with kicad-cli 10.0.9, issue 553)."""
     raw = _raw(
@@ -301,6 +302,16 @@ def test_unavailable_counts_every_finding_as_ungrouped():
     assert g["grouped_count"] + g["ungrouped_count"] == 1
     g = erc_groups.grouping_for(None, _listed(raw))
     assert g["ungrouped_count"] == 2 and g["ungrouped_indexes"] == [0, 1]
+
+
+def test_the_tool_text_states_every_rule_and_the_guarantees():
+    mcp = MCPServer("t")
+    verification.build(mcp)
+    text = next(t for t in mcp._tool_manager.list_tools() if t.name == "sch_run_erc").description  # type: ignore[attr-defined]
+    for word in (*erc_groups.RULES, "violation_indexes", "ungrouped_count", "unchanged", "never dropped", "unavailable"):
+        assert word in text, word
+    for t in erc_groups.LABEL_TEXT_TYPES:
+        assert t in text
 
 
 # ---------------------------------------------------------------------------- guards on the text

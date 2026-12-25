@@ -29,14 +29,36 @@ def _paper(text: str):
 
 
 @pytest.mark.parametrize("token, size", [
-    ('(paper "E")', (1117.6, 863.6)),             # KiCad clamps each side (measured)
+    ('(paper "A4")', (297.0, 210.0)),
+    ('(paper "A4" portrait)', (210.0, 297.0)),
+    ('(paper "A3" portrait)', (297.0, 420.0)),
+    ('(paper "A5")', (210.0, 148.0)),
+    ('(paper "A2")', (594.0, 420.0)),
+    ('(paper "A1")', (841.0, 594.0)),
+    ('(paper "A0")', (1189.0, 841.0)),
+    ('(paper "A")', (279.4, 215.9)),
+    ('(paper "B")', (431.8, 279.4)),
+    ('(paper "C")', (558.8, 431.8)),
+    ('(paper "D")', (863.6, 558.8)),
+    ('(paper "E")', (1117.6, 863.6)),
+    ('(paper "USLetter")', (279.4, 215.9)),
+    ('(paper "USLegal")', (355.6, 215.9)),
+    ('(paper "USLedger")', (431.8, 279.4)),
+    ('(paper "USLegal" portrait)', (215.9, 355.6)),
+    ('(paper "User" 300 200)', (300.0, 200.0)),
+    ('(paper "User" 210.007 229.997)', (210.007, 229.997)),
+    ('(paper "User" 300 200 portrait)', (200.0, 300.0)),   # KiCad reads the flag as a swap (measured)
+    ('(paper "a4")', (297.0, 210.0)),                       # KiCad reads any letter case (measured)
+    ('(paper "User" 10 5000)', (25.4, 3048.0)),             # KiCad clamps each side (measured)
 ])
 def test_page_size_follows_the_sizes_kicad_prints(token, size):
     got = ex.page_size_mm(_paper(token))
     assert got == pytest.approx(size)
 
 
-@pytest.mark.parametrize("token", ['(paper "User")'])
+@pytest.mark.parametrize("token", ['(paper "A6")', '(paper "Letter")', '(paper "User")', '(paper "User" 1)', '(paper)', '(paper 4)',
+                                   '(paper "User" "a" "b")', '(paper "A4" landscape)', '(paper "A4" 300 200)', '(paper "A4" portrait portrait)',
+                                   '(paper "A4" portrait extra)', '(paper "User" 1 2 3)', '(paper "User" 300 200 landscape)'])
 def test_page_size_is_none_for_a_token_kicad_cannot_load(token):
     assert ex.page_size_mm(_paper(token)) is None
 

@@ -162,7 +162,8 @@ def test_the_staged_check_fires_when_the_change_touches_more_than_it_selected(sh
 
 
 @pytest.mark.parametrize(("text", "code"), [
-    ("\u3164", "empty_text"),
+    ("\u200b", "empty_text"), ("\ufeff ", "empty_text"), ("\u3164", "empty_text"), ("\u2800\u115f\u1160\uffa0", "empty_text"),
+    ("a" * (sheet_editing.MAX_TEXT_LEN + 1), "invalid_spec"),
 ])
 def test_the_check_refuses_invisible_or_overlong_text(text, code):
     with pytest.raises(sheet_authoring.SheetAuthoringError) as err:

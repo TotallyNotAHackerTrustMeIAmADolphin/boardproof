@@ -44,6 +44,43 @@ def board_with_three_chips(tmp_path, chip_footprint) -> str:
     return str(pcb_path)
 
 
+def test_build_registers_expected_tools():
+    mcp = MCPServer("test")
+    names = placement_toolset.build(mcp)
+    assert set(names) == {
+        "place_footprints",
+        "place_footprints_at_edge",
+        "score_part_rotations",
+        "lock_footprints",
+        "list_footprint_groups",
+        "propose_group_lock",
+        "confirm_group_lock",
+        "propose_move_group",
+        "confirm_move_group",
+        "propose_create_group",
+        "confirm_create_group",
+        "move_reference_designators_to_layer",
+        "propose_reference_text_placement",
+        "confirm_reference_text_placement",
+        "propose_connector_pin_labels",
+        "confirm_connector_pin_labels",
+        "propose_testpoint_placement",
+        "confirm_testpoint_placement",
+        "align_footprints",
+        "distribute_footprints",
+        "snap_footprints_to_grid",
+        "pack_footprints_densely",
+        "propose_autoplacement",
+        "confirm_autoplacement",
+        "propose_placement_optimization",
+        "confirm_placement_optimization",
+        "propose_remove_graphic_items",
+        "confirm_remove_graphic_items",
+        "propose_decoupling_placement",
+        "confirm_decoupling_placement",
+    }
+
+
 def test_place_footprints_missing_library_id_reports_error(tmp_path):
     from kicad_tools.schema import PCB
 
@@ -70,3 +107,17 @@ def test_pack_footprints_densely_produces_collision_free_result(board_with_three
     assert result["status"] == "partial", result
     assert result["not_checked_count"] == 2
     assert result["post_pack_violation_count"] == 0
+
+
+def test_confirm_autoplacement_unknown_token():
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp)
+    result = tools["confirm_autoplacement"]("does-not-exist")
+    assert result["status"] == "error"
+
+
+def test_confirm_placement_optimization_unknown_token():
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp)
+    result = tools["confirm_placement_optimization"]("does-not-exist")
+    assert result["status"] == "error"

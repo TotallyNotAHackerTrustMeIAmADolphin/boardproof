@@ -11,7 +11,6 @@ import re
 
 import pytest
 
-from tests._table import pick
 from tests.test_description_gate_wording import _descriptions
 from tests.test_public_docs_links import ROOT, _link_targets, link_problems
 
@@ -31,7 +30,7 @@ def test_every_page_is_linked_from_the_index():
     assert {p.name for p in PAGES if p.name != "README.md"} <= linked
 
 
-@pytest.mark.parametrize("page", pick(PAGES, 0), ids=lambda p: p.name)
+@pytest.mark.parametrize("page", PAGES, ids=lambda p: p.name)
 def test_every_relative_link_resolves(page):
     assert link_problems(page, ROOT) == []
 

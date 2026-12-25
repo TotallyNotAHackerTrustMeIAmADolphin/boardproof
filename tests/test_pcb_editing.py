@@ -69,12 +69,33 @@ def test_fixture_has_expected_starting_shape():
     assert counts["gr_arc"] == 1
 
 
+def test_build_registers_new_tools_alongside_existing_ones():
+    mcp = MCPServer("test")
+    names = placement_toolset.build(mcp)
+    assert "propose_remove_graphic_items" in names
+    assert "confirm_remove_graphic_items" in names
+
+
 def test_propose_rejects_empty_filter(board_copy):
     mcp = MCPServer("test")
     tools = _build_and_get_fns(mcp)
     result = tools["propose_remove_graphic_items"](board_copy, [{}])
     assert result["status"] == "error"
     assert "no criteria" in result["reason"]
+
+
+def test_propose_rejects_unknown_filter_key(board_copy):
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp)
+    result = tools["propose_remove_graphic_items"](board_copy, [{"nope": "F.Cu"}])
+    assert result["status"] == "error"
+
+
+def test_propose_rejects_unknown_shape(board_copy):
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp)
+    result = tools["propose_remove_graphic_items"](board_copy, [{"shape": "gr_bogus"}])
+    assert result["status"] == "error"
 
 
 def test_propose_zero_match_is_complete_not_error(board_copy):
@@ -89,6 +110,37 @@ def test_propose_zero_match_is_complete_not_error(board_copy):
     assert "revision_token" not in result
 
 
+def test_propose_does_not_modify_the_board(board_copy):
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp)
+    before = _graphic_tag_counts(board_copy)
+    result = tools["propose_remove_graphic_items"](board_copy, [{"layer": "F.Cu", "net_name": "VCC"}])
+    assert result["status"] == "pending_confirmation"
+    after = _graphic_tag_counts(board_copy)
+    assert before == after
+
+
+def test_propose_matches_by_layer_and_net(board_copy):
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp)
+    result = tools["propose_remove_graphic_items"](board_copy, [{"layer": "F.Cu", "net_name": "VCC"}])
+    assert result["status"] == "pending_confirmation"
+    shapes = {item["shape"] for item in result["matched_items"]}
+    assert shapes == {"gr_rect", "gr_line"}
+    assert all(item["net_name"] == "VCC" for item in result["matched_items"])
+    assert all(item["layer"] == "F.Cu" for item in result["matched_items"])
+
+
+def test_propose_matches_by_shape_only(board_copy):
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp)
+    result = tools["propose_remove_graphic_items"](board_copy, [{"shape": "gr_poly"}])
+    assert result["status"] == "pending_confirmation"
+    assert result["matched_count"] == 1
+    assert result["matched_items"][0]["shape"] == "gr_poly"
+    assert result["matched_items"][0]["net_name"] == "GND"
+
+
 def test_propose_matches_by_bbox_region(board_copy):
     mcp = MCPServer("test")
     tools = _build_and_get_fns(mcp)
@@ -99,6 +151,27 @@ def test_propose_matches_by_bbox_region(board_copy):
     assert result["status"] == "pending_confirmation"
     assert result["matched_count"] == 1
     assert result["matched_items"][0]["shape"] == "gr_circle"
+
+
+def test_propose_filters_are_ored_together(board_copy):
+    """Two filters in one call should match the union of what each would
+    match alone (never one-item-per-call looping)."""
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp)
+    result = tools["propose_remove_graphic_items"](
+        board_copy,
+        [{"shape": "gr_poly"}, {"shape": "gr_circle"}],
+    )
+    assert result["status"] == "pending_confirmation"
+    shapes = sorted(item["shape"] for item in result["matched_items"])
+    assert shapes == ["gr_circle", "gr_poly"]
+
+
+def test_confirm_unknown_token(board_copy):
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp)
+    result = tools["confirm_remove_graphic_items"](board_copy, "does-not-exist")
+    assert result["status"] == "error"
 
 
 def test_confirm_reports_error_if_board_changed_since_proposal(board_copy):

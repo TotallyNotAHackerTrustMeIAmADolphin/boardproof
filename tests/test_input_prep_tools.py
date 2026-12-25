@@ -74,6 +74,36 @@ async def _call(client: Client, tool: str, **kwargs) -> dict:
 
 
 @pytest.mark.asyncio
+async def test_both_tools_are_listed_without_loading_a_toolset() -> None:
+    async with Client(build_server(), mode="auto") as client:
+        tools = {t.name: t for t in (await client.list_tools()).tools}
+
+    assert {"propose_input_preparation", "confirm_input_preparation"} <= tools.keys()
+    propose, confirm = tools["propose_input_preparation"], tools["confirm_input_preparation"]
+    assert propose.annotations.read_only_hint is True
+    assert propose.annotations.idempotent_hint is True
+    assert confirm.annotations.destructive_hint is True
+    assert confirm.annotations.read_only_hint is False
+    assert set(confirm.input_schema["properties"]) == {
+        "pcb_path", "revision_token", "parity", "parity_reason",
+    }
+    assert "drc" not in propose.input_schema["properties"]
+
+
+@pytest.mark.asyncio
+async def test_descriptions_say_once_before_the_pin_and_point_to_the_gate() -> None:
+    async with Client(build_server(), mode="auto") as client:
+        tools = {t.name: t.description for t in (await client.list_tools()).tools}
+
+    for name in ("propose_input_preparation", "confirm_input_preparation"):
+        text = tools[name]
+        assert "once" in text and "before" in text and "pin_rule_baseline" in text
+        assert "attempt" in text
+        assert "unhandled" in text
+        assert "verify_board" in text
+
+
+@pytest.mark.asyncio
 async def test_unhandled_copper_text_is_listed_and_floor_is_not_clean(tmp_path: Path) -> None:
     pcb = _build_board(tmp_path / "proj", [("NOTE-TOP", "F.Cu"), ("INNER", "In1.Cu")])
     async with Client(build_server(), mode="auto") as client:

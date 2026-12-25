@@ -157,7 +157,7 @@ def test_pad_only_hole_size_rule_is_reported_not_dropped() -> None:
     assert any("npth" in n and "no pad-drill row" in n for n in result["floor_notes"])
 
 
-@pytest.mark.parametrize("b_test", ["B.Pad_Type == 'NPTH, mechanical'"])
+@pytest.mark.parametrize("b_test", ["B.Type == 'via'", "B.Pad_Type == 'NPTH, mechanical'", "B.isPlated()"])
 def test_b_side_hole_test_is_ambiguous(b_test: str) -> None:
     board = _board([_rule("ring", "annular_width", 0.02, b_test)])
     assert _finding(_compare(board), "via_annular_ring_mm")["verdict"] == "board_rule_ambiguous"
@@ -166,6 +166,8 @@ def test_b_side_hole_test_is_ambiguous(b_test: str) -> None:
 @pytest.mark.parametrize(
     ("condition", "row", "expected"),
     [
+        ('A.Type == "via"', "via_annular_ring_mm", "below_fab_floor"),
+        ("A.Type == 'via' && B.Type == 'pad'", "via_annular_ring_mm", "board_rule_ambiguous"),
         ('A.Type == "pad"', "via_annular_ring_mm", "board_rule_unspecified"),
     ],
 )

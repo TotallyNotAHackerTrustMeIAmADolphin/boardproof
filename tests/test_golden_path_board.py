@@ -100,6 +100,29 @@ def test_led_current_hand_calculation():
     assert expected_ma == pytest.approx(3.0, abs=0.01)
 
 
+def test_pcb_placement_is_collision_clean(verification_tools):
+    result = verification_tools["pcb_check_collisions"](str(PCB_PATH))
+    assert result["status"] == "complete", result
+    assert result["collision_count"] == 0, result
+
+
+def test_pcb_is_unrouted_and_reported_honestly(routing_tools):
+    """Documents the real, honest state of this fixture: placed but not
+    routed. As of 2026-09-04 (archived backlog P4-03) this is no longer because
+    routing fails or produces shorts -- a real end-to-end routing run
+    (propose_route_with_retry/confirm_route) now produces 0 shorts on
+    this board -- but because the best real route still leaves 5 DRC
+    violations (a genuine VQFN-pitch-vs-board-minimum conflict, unrelated
+    to routing), which doesn't clear this project's bar for regenerating
+    a committed acceptance fixture (no worse than the pre-routing
+    baseline of 0 violations). This assertion exists so a future
+    successful, DRC-clean routing pass is a deliberate, noticed change to
+    this fixture, not a silent regression the other way."""
+    unrouted = routing_tools["get_unrouted_nets"](str(PCB_PATH))
+    assert unrouted["status"] == "complete", unrouted
+    assert unrouted["unrouted_net_count"] == 5, unrouted
+
+
 def test_bom_lists_the_real_components():
     bom_text = (FIXTURE_DIR / "manufacturing" / "bom_jlcpcb.csv").read_text(encoding="utf-8")
     for ref in ("U1", "R1", "D1", "C1", "J1", "J2"):

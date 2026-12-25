@@ -75,3 +75,12 @@ def test_sheet_editing_final_reload_names_the_check_and_the_node(labelled_sheet,
     assert result["ok"] is False and result["code"] == "write_not_verified", result
     assert result["check"] == "reload_equals_serialised"
     assert "does not read back as the edited tree" in result["reason"] and "not read back" in result["reason"]
+
+
+def test_add_symbols_description_states_the_stale_cap():
+    mcp = MCPServer("t")
+    schematic_toolset.build(mcp)
+    (tool,) = [t for t in mcp._tool_manager.list_tools() if t.name == "add_symbols"]  # type: ignore[attr-defined]
+    text = " ".join(tool.description.split())
+    assert "stale_instance_symbols lists its first 20 references with stale_instance_symbols_count" in text
+    assert "(references, first 20 unless detail=true, with stale_instance_symbols_count;" in text

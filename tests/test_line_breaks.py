@@ -325,7 +325,7 @@ def test_register_library_asset_never_writes_a_raw_line_break(project: Path, brk
     assert table.read_bytes() == before
 
 
-@pytest.mark.parametrize("brk", pick(BREAKS, 0), ids=pick(list(BREAKS), 0))
+@pytest.mark.parametrize("brk", BREAKS, ids=list(BREAKS))
 def test_generate_footprint_refuses_a_line_break_by_name(tmp_path: Path, brk: str) -> None:
     """``kicad_tools``' ``Footprint.to_sexp`` escapes nothing: a LF or CR in ``name`` reached
     the ``.kicad_mod`` raw. A footprint name is one line, so the tool refuses it."""

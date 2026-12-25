@@ -75,16 +75,30 @@ def _to_sexp_bypasses(source: str) -> list[int]:
 @pytest.mark.parametrize(
     "source",
     [
+        "text = sch.to_sexp()",
+        "g = sch.to_sexp\ntext = g()",
+        "text = getattr(sch, 'to_sexp')()",
         "f(sch.to_sexp)",
+        "parse_string(helper(sch.to_sexp()))",
+        "x = parse_string(sch.to_sexp)",
     ],
 )
 def test_the_to_sexp_scan_turns_red_on_each_bypass(source: str) -> None:
     assert _to_sexp_bypasses(source), source
 
 
-@pytest.mark.parametrize("source", ["root = parse_string(sch.to_sexp())"])
+@pytest.mark.parametrize("source", ["root = parse_string(sch.to_sexp())", "root = write_layer.parse_string(sch.to_sexp())"])
 def test_the_to_sexp_scan_accepts_the_two_laid_out_forms(source: str) -> None:
     assert _to_sexp_bypasses(source) == []
+
+
+def test_schematic_text_is_the_write_layers_layout() -> None:
+    from kicad_tools.schematic.models.schematic import Schematic
+
+    sch = Schematic.load(FIXTURE)
+    text = schematic_toolset._schematic_text(sch)
+    assert text == wl.serialise(wl.parse_string(sch.to_sexp())) + "\n"
+    assert text != sch.to_sexp(), "the fixture's own text must differ from the layout, or this proves nothing"
 
 
 # ------------------------------------------------------------------ per tool property
@@ -102,6 +116,15 @@ def _uuids(sheet: Path, name: str) -> list[str]:
             u = next(x for x in c.children if x.name == "uuid")
             out.append(u.get_string(0))
     return out
+
+
+def test_a_dry_run_carries_no_notice(tmp_path, tools) -> None:
+    dest = tmp_path / "sch.kicad_sch"
+    shutil.copy(FIXTURE, dest)
+    before = dest.read_bytes()
+    result = tools["add_labels"](str(dest), [{"kind": "label", "text": "NEW_NET", "x": 220, "y": 100}], dry_run=True)
+    assert "layout_normalised" not in result
+    assert dest.read_bytes() == before
 
 
 # ------------------------------------------------------------------ the first-write notice

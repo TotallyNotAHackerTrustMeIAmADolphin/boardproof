@@ -114,7 +114,8 @@ def test_a_track_the_bundle_report_cannot_read_gives_no_token(tmp_path: Path) ->
 
 
 @pytest.mark.parametrize("mine,other,held", [
-    ("TX_N1", "TX_P1", True),
+    ("USB_P", "USB_N", True), ("D+", "D-", True), ("usb_dp", "usb_dn", True), ("TX_N1", "TX_P1", True),
+    ("USB_P", "OTHER", False), ("VCC", "GND", False),
 ])
 def test_half_of_a_differential_pair_is_left_alone_only_with_its_partner_on_the_board(tmp_path: Path, mine, other, held) -> None:
     assert (js.pair_partner(mine, {mine, other}) == (other if held else None))

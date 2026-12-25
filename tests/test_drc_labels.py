@@ -7,11 +7,13 @@ net-tie bridge (a real short).
 
 from __future__ import annotations
 
+import pytest
 import copy
 from pathlib import Path
 
 
 from boardproof import drc_labels, raw_geometry, write_layer
+from boardproof import verify_board as vb
 
 GOLDEN_PCB = Path(__file__).parent / "fixtures" / "golden_attiny1616_board" / "golden_attiny1616_board.kicad_pcb"
 
@@ -55,6 +57,16 @@ def test_labelling_that_raises_per_finding_gives_unknown(monkeypatch) -> None:
     assert len(out) == 2 and all(_names(f) == ["unknown"] for f in out)
 
 
+def test_uuid_not_in_board_is_unknown() -> None:
+    out, error = drc_labels.label_findings(GOLDEN_PCB, [_finding("not-a-uuid")])
+    assert error is None
+    assert _names(out[0]) == ["unknown"]
+
+
+def _report(violations: list) -> dict:
+    return {"violations": violations, "unconnected_items": [], "schematic_parity": [], "ignored_checks": []}
+
+
 # --- (a) tiny_tapeout NT1 -------------------------------------------------------------------
 
 
@@ -85,6 +97,21 @@ def test_touched_pad_outside_every_group_is_not_tied(kicad_demo, monkeypatch) ->
                                       lambda root, nt1: nt1.find("net_tie_pad_groups").set_value(0, "1"))
     out, _ = drc_labels.label_findings(board, [_finding(NT1_BRIDGE, _segment(index, "MUX_SEL"))])
     assert out[0]["labels"] == [{"label": "net_tie_bridge", "net_tie": "foreign_net", "footprint": "NT1", "net": "MUX_SEL"}]
+
+
+@pytest.mark.parametrize(("violations", "calls"), [([_finding("u1"), dict(_finding("u2"), severity="warning")], 1),
+                                                   ([], 0)])
+def test_verify_board_parses_the_raw_board_at_most_once(monkeypatch, violations, calls) -> None:
+    seen = []
+    real = drc_labels._index
+    monkeypatch.setattr(drc_labels, "_index", lambda path: seen.append(path) or real(path))
+
+    def drc(board, *, refill_zones, schematic_parity):
+        return _report(copy.deepcopy(violations))
+
+    result = vb.verify_board(GOLDEN_PCB, parity="not_applicable", parity_reason="test", drc=drc)
+    assert len(seen) == calls
+    assert len(result["violations"]) + len(result["warnings"]) == len(violations)
 
 
 def test_a_finding_that_is_not_an_object_is_kept() -> None:

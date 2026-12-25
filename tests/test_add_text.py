@@ -14,7 +14,6 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import add_text, kicad_cli, sheet_authoring, sheet_editing, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
-from tests._table import pick
 
 SExp = write_layer.SExp
 
@@ -112,7 +111,7 @@ _BAD = [
 ]
 
 
-@pytest.mark.parametrize("bad", pick([b[1] for b in _BAD], 4), ids=pick([b[0] for b in _BAD], 4))
+@pytest.mark.parametrize("bad", [b[1] for b in _BAD], ids=[b[0] for b in _BAD])
 def test_a_bad_item_is_refused_by_the_item_check(bad):
     # the item check runs before any write; the two end-to-end tests below pin that its refusal leaves the bytes alone
     code = next(c for _n, item, c in _BAD if item is bad)
@@ -121,7 +120,7 @@ def test_a_bad_item_is_refused_by_the_item_check(bad):
     assert exc.value.code == code
 
 
-@pytest.mark.parametrize("glyph", ["\u1160"], ids=ascii)
+@pytest.mark.parametrize("glyph", ["\u3164", "\u115f", "\u1160", "\u2800", "\uffa0"], ids=ascii)
 def test_a_blank_glyph_alone_is_empty_text(glyph):
     with pytest.raises(sheet_authoring.SheetAuthoringError) as exc:
         add_text._check_items([{"x": 1, "y": 1, "text": glyph}])
@@ -130,6 +129,11 @@ def test_a_blank_glyph_alone_is_empty_text(glyph):
 
 def test_a_text_at_the_cap_and_one_with_a_visible_char_beside_a_format_char_pass_the_item_check():
     add_text._check_items([{"x": 1, "y": 1, "text": "a" * add_text.MAX_TEXT_LEN}, {"x": 1, "y": 2, "text": "\u200bA"}])
+
+
+def test_a_missing_sheet_is_refused(tmp_path, tools):
+    result = tools["add_text"](str(tmp_path / "none.kicad_sch"), [{"x": 1, "y": 1, "text": "T"}])
+    assert result["ok"] is False and result["code"] == "file_not_found", result
 
 
 # --------------------------------------------------------------------------- the node itself
@@ -214,3 +218,9 @@ def test_the_erc_check_fires_when_the_census_moves(sheet, monkeypatch):
     assert result["ok"] is False and result["code"] == "write_not_verified" and result["check"] == "erc_unchanged", result
     assert "invented" in str(result["changed"])
     assert _bytes(sheet) == before
+
+
+def test_there_is_no_connectivity_override(tools):
+    import inspect
+
+    assert "allow_connectivity_change" not in inspect.signature(tools["add_text"]).parameters

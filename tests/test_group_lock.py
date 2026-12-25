@@ -61,6 +61,15 @@ def _confirm_refused(board: Path, tmp_path: Path) -> dict:
     return result
 
 
+def test_propose_lists_the_footprints_and_writes_nothing(board: Path, tmp_path: Path) -> None:
+    before = board.read_bytes()
+    found = _propose(board, tmp_path)
+    assert found["status"] == "proposed" and found["revision_token"]
+    (entry,) = found["groups"]
+    assert entry["group"] == "pair" and entry["footprints"] == ["D1", "R1"] and entry["group_flag_changes"] is True
+    assert board.read_bytes() == before and not (tmp_path / "out").exists()
+
+
 def test_unlock_by_uuid_clears_the_flags(board: Path, tmp_path: Path) -> None:
     first = group_lock.confirm_group_lock(board, _propose(board, tmp_path)["revision_token"])
     locked_board = Path(first["output_pcb"])
@@ -79,6 +88,21 @@ def test_a_group_that_cannot_be_read_whole_is_refused_and_listed(board: Path, tm
     found = _propose(board, tmp_path, groups=(ident,))
     assert found["status"] == "nothing_to_do" and found["groups"] == []
     assert word in found["refused"][0]["reason"]
+
+
+def test_a_refused_group_does_not_stop_the_others(board: Path, tmp_path: Path) -> None:
+    found = _propose(board, tmp_path, groups=("pair", "broken"))
+    assert found["status"] == "proposed" and [g["group"] for g in found["groups"]] == ["pair"]
+    assert [r["group"] for r in found["refused"]] == ["broken"]
+
+
+def test_an_unknown_token_is_refused(board: Path) -> None:
+    assert group_lock.confirm_group_lock(board, "nope")["status"] == "error"
+
+
+def test_bad_arguments_are_errors(board: Path) -> None:
+    assert group_lock.propose_group_lock(board, [], True)["status"] == "error"
+    assert group_lock.propose_group_lock(board, ["pair"], "yes")["status"] == "error"  # type: ignore[arg-type]
 
 
 def test_a_plan_that_drifts_between_propose_and_confirm_is_refused_by_the_digest_alone(board: Path, tmp_path: Path, monkeypatch) -> None:

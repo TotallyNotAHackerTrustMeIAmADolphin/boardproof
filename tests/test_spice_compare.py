@@ -170,7 +170,7 @@ def test_a_three_pin_part_with_a_pin_the_simulation_lacks_does_not_match():
     assert r["topology_matches"] is False and r["schematic_pins_not_in_simulation"] == {"R1": ["3"]}
 
 
-@pytest.mark.parametrize("line", ["U1 n1 n2 0 foo"])
+@pytest.mark.parametrize("line", ["U1 n1 n2 0 foo", "A1 n1 n2 n3 buf", "K1 L1 L2 0.9", "X9 onlyone", "R7 a"])
 def test_an_element_line_that_is_not_read_blocks_the_verdict(led, line):
     r = run(led, LTSPICE_LED.replace(".op", line + "\n.op"))
     assert r["topology_matches"] is False
@@ -188,6 +188,17 @@ def test_a_pin_number_the_part_does_not_have(led):
     assert bad and bad[0]["problem"] == "kicad_pin_not_in_schematic" and r["topology_matches"] is False
 
 
+def test_values_are_compared_only_when_asked(led):
+    text = LTSPICE_LED.replace("R1 VCC N001 330", "R1 VCC N001 3.3k")
+    assert run(led, text)["topology_matches"] is True
+    r = run(led, text, compare_values=True)
+    assert [d["sim_name"] for d in r["value_differences"]] == ["R1"] and r["value_differences"][0]["simulation_number"] == 3300
+    assert r["topology_matches"] is True  # a value is not topology
+    assert {v["sim_name"] for v in r["values_not_compared"]} == {"V1", "D1"}
+    same = run(led, LTSPICE_LED, compare_values=True)
+    assert same["value_differences"] == []
+
+
 # --------------------------------------------------------------------------- values
 
 
@@ -198,7 +209,10 @@ def test_an_unreadable_value_is_not_a_difference(led):
 
 @pytest.mark.parametrize(
     "text,spice,expected",
-    [("1MΩ", False, 1e6)],
+    [("1u", True, 1e-6), ("1meg", True, 1e6), ("1MEG", True, 1e6), ("1M", True, 1e-3), ("1F", True, 1e-15), ("1mil", True, 25.4e-6),
+     ("2.2k", True, 2200), ("1e3", True, 1000), ("{x}", True, None), ("R=5", True, None), ("", True, None), ("abc", True, None),
+     ("100nF", False, 1e-7), ("10µF", False, 1e-5), ("1F", False, 1.0), ("1M", False, None), ("1MΩ", False, 1e6),
+     ("4k7", False, 4700), ("4R7", False, 4.7), ("10k", False, 1e4), ("330", False, 330), ("1 k", False, 1000), ("22pF", False, 22e-12)],
 )
 def test_parse_value(text, spice, expected):
     got = spice_compare.parse_value(text, spice=spice)
@@ -249,6 +263,12 @@ def test_comments_and_continuations_are_joined_before_reading():
     assert [text for _n, text in got] == ["t", "R1 a b 1", "R2 a b 2", "R3 a b 3"]
 
 
+def test_the_name_hint_puts_a_swap_on_the_part_that_has_it(led):
+    # N001 renamed so that the sort order alone would blame V1 and D1 instead of R1
+    r = run(led, LTSPICE_LED.replace("R1 VCC N001 330", "R1 W001 VCC 330").replace("D1 N001", "D1 W001"))
+    assert r["mismatched_parts"] == ["R1"]
+
+
 # --------------------------------------------------------------------------- the tool, end to end
 
 
@@ -273,6 +293,16 @@ def test_tool_refusals(led, tmp_path):
     bad.write_bytes(b"\xff\xfe\xfa\x00\x00")
     assert call({"sch_path": sch, "spice_netlist": str(bad)})["code"] == "invalid_netlist"
     assert call({"sch_path": sch, "spice_netlist": str(net), "mapping": {"zz": 1}})["code"] == "invalid_spec"
+
+
+def test_tool_is_registered_read_only_with_honest_text():
+    server = MCPServer("t")
+    assert "compare_spice_netlist" in verification.build(server)
+    tool = next(t for t in asyncio.run(server.list_tools()) if t.name == "compare_spice_netlist")
+    assert tool.annotations.read_only_hint is True and tool.annotations.destructive_hint is False
+    text = tool.description
+    for pin in ("topology only", "never a verdict", "not compared", "pin_map", "ignore", "uncompared_parts", ".asc", "drop their pins from net membership", "after .end", ".include", "neighbouring part", "swapped R, C or L shows as a mismatch", "element_not_read", "schematic_pins_not_in_simulation"):
+        assert pin in text, pin
 
 
 def test_real_rc_pair_with_kicad_clis_own_spice_export(rc_filter_schematic, tmp_path):
@@ -344,7 +374,7 @@ def test_a_hint_only_on_default_pins_and_never_with_a_pin_map(led):
 
 @pytest.mark.parametrize(
     "text",
-    ["* t\nR1 VCC N001 330\n.subckt a x\n.subckt b y\n.ends\nU1 a b c\n"],
+    ["* t\nR1 VCC N001 330\n.subckt foo a b\nR3 N1 0 1\nU1 a b c\n", "* t\nR1 VCC N001 330\n.subckt a x\n.subckt b y\n.ends\nU1 a b c\n", "* t\nR1 VCC N001 330\n.ends\n"],
 )
 def test_unbalanced_subckt_is_refused(text):
     with pytest.raises(spice_compare.SpiceCompareError) as err:
@@ -396,6 +426,13 @@ def test_dot_end_inside_a_subcircuit_does_not_stop_reading():
 
 def test_include_contents_are_named_as_not_compared(led):
     assert any(".include" in n and ".lib" in n for n in run(led, LTSPICE_LED)["not_compared"])
+
+
+def test_a_title_less_netlist_starting_with_an_element_gets_the_title_note(led):
+    for first in ("Rload out 0 1k", "R1 VCC N001 330"):
+        assert "title_note" in run(led, first + "\nV1 VCC 0 5\n")
+    assert "title_note" not in run(led, LTSPICE_LED)
+    assert "title_note" not in run(led, "RC\nV1 VCC 0 5\n")
 
 
 def test_title_note_needs_three_tokens_and_says_how_to_ignore_it(led):

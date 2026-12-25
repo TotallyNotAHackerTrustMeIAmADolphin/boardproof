@@ -224,3 +224,19 @@ def test_the_interface_check_names_what_it_cannot_explain(root, tools, monkeypat
     monkeypatch.setattr(sheet_pins, "_staged_check", lambda *a, **k: None)  # the interface diff is the layer under test
     result = tools["add_sheet_pins"](str(root), [{"sheet": "MCU", "pins": [{"name": "Q", "direction": "output"}]}])
     assert result["code"] == "write_not_verified" and result["interface_problems"], result
+
+
+def test_the_tools_are_registered_mutating_with_the_pinned_texts():
+    mcp = MCPServer("t")
+    names = schematic_toolset.build(mcp)
+    listed = {t.name: t for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+    for name in ("add_sheet_pins", "remove_sheet_pins", "move_sheet_pins"):
+        assert name in names and listed[name].annotations.read_only_hint is False
+        text = " ".join((listed[name].description or "").split())
+        assert write_layer.LOCK_SENTENCE in text and "connectivity_changed" in text and "dry_run" in text, name
+    add = " ".join(listed["add_sheet_pins"].description.split())
+    for phrase in ("tri_state", "label_direction_mismatch", "duplicate_pin_name", "get_symbol_pins and connect_pins cannot address a sheet pin",
+                   "draw to the listed point with add_wires", "reused"):
+        assert phrase in add, phrase
+    assert "LEFT as it is, unless remove_child_labels is true" in " ".join(listed["remove_sheet_pins"].description.split())
+    assert "A wire is NOT dragged along" in " ".join(listed["move_sheet_pins"].description.split())

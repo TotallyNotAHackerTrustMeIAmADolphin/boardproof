@@ -18,7 +18,6 @@ import pytest
 
 from boardproof import board_outline
 from boardproof import write_layer
-from tests._table import pick
 from tests._fixture_copy import copy_fixture
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -127,6 +126,51 @@ def test_unclosed_outline_is_detected_by_the_same_check(board: Path, tmp_path: P
     assert not (tmp_path / "out").exists()
 
 
+def test_hole_outside_outline_is_refused_by_name(board: Path, tmp_path: Path) -> None:
+    holes = [
+        {"reference": "H1", "x": 105.0, "y": 75.0, "footprint": HOLE, "keepout_radius_mm": 3.0},
+        {"reference": "H7", "x": 250.0, "y": 75.0, "footprint": HOLE, "keepout_radius_mm": 3.0},
+    ]
+    proposal = board_outline.propose_board_outline(board, RECT, mounting_holes=holes, output_dir=tmp_path / "out")
+    assert proposal["status"] == "refused"
+    assert proposal["revision_token"] is None
+    assert [h["reference"] for h in proposal["refused_holes"]] == ["H7"]
+    assert "H7" in proposal["reason"]
+
+
+def test_hole_whose_keepout_crosses_the_edge_is_refused(board: Path, tmp_path: Path) -> None:
+    holes = [{"reference": "H1", "x": 101.0, "y": 75.0, "footprint": HOLE, "keepout_radius_mm": 3.0}]
+    proposal = board_outline.propose_board_outline(board, RECT, mounting_holes=holes, output_dir=tmp_path / "out")
+    assert proposal["status"] == "refused"
+
+
+def test_hole_in_rounded_corner_cut_is_refused(board: Path, tmp_path: Path) -> None:
+    # Both clear the straight edges by more than the keepout (1.6 mm, the M3 drill radius, so the
+    # keepout-smaller-than-hole refusal cannot answer first, as it did for a 1.0 mm keepout). H1's
+    # centre lies in the 8 mm corner cut; H2's centre is on the board but its keepout crosses the arc.
+    holes = [
+        {"reference": "H1", "x": 101.7, "y": 71.7, "footprint": HOLE, "keepout_radius_mm": 1.6},
+        {"reference": "H2", "x": 103.0, "y": 73.0, "footprint": HOLE, "keepout_radius_mm": 1.6},
+    ]
+    proposal = board_outline.propose_board_outline(
+        board, {**RECT, "corner_radius": 8.0}, mounting_holes=holes, output_dir=tmp_path / "out"
+    )
+    assert proposal["status"] == "refused"
+    assert [h["reference"] for h in proposal["refused_holes"]] == ["H1", "H2"]
+    assert all("not inside the new outline" in h["reason"] for h in proposal["refused_holes"]), proposal
+
+
+@pytest.mark.parametrize("corner", [0.0, 3.0])
+def test_hole_well_inside_a_rounded_outline_is_proposed(board: Path, tmp_path: Path, corner: float) -> None:
+    """Build ticket 52's reproduction: a 3 mm keepout exceeds a 3 mm corner radius (the 32-gon
+    circumscribes the circle), and the hole 10 mm in from two edges was refused anywhere."""
+    holes = [{"reference": "H1", "x": 110.0, "y": 80.0, "footprint": HOLE, "keepout_radius_mm": 3.0}]
+    proposal = board_outline.propose_board_outline(
+        board, {**RECT, "corner_radius": corner}, mounting_holes=holes, output_dir=tmp_path / "out"
+    )
+    assert proposal["status"] == "proposed", proposal
+
+
 # --- mounting holes -------------------------------------------------------------
 
 
@@ -144,8 +188,8 @@ def test_boundary_grid_radius_is_the_keepout_vertex_radius() -> None:
     assert abs(KEEPOUT_VERTEX_R - 3.0 / math.cos(math.pi / 32)) < 1e-7
 
 
-@pytest.mark.parametrize("margin", [3.0])
-@pytest.mark.parametrize("name", pick(list(CORNERS), 1))
+@pytest.mark.parametrize("margin", [0.0, 3.0])
+@pytest.mark.parametrize("name", list(CORNERS))
 def test_corner_check_has_no_slack_beyond_eps(name: str, margin: float) -> None:
     """Build ticket 72, review round 1: the disc of radius ``margin`` fits a corner of RECT with
     an 8 mm radius exactly while its centre is at most 8 - margin from the corner centre. On the
@@ -205,13 +249,22 @@ def test_duplicate_reference_and_unknown_footprint_are_refused(board: Path, tmp_
     assert p["status"] == "refused" and "H1" in p["reason"]
 
 
+def test_keepout_smaller_than_the_hole_is_refused(board: Path, tmp_path: Path) -> None:
+    # M3 hole drill is 3.2 mm, radius 1.6; a 1.0 mm keepout would not even cover the drill.
+    holes = [{"reference": "H1", "x": 150.0, "y": 100.0, "footprint": HOLE, "keepout_radius_mm": 1.0}]
+    p = board_outline.propose_board_outline(board, RECT, mounting_holes=holes, output_dir=tmp_path / "o")
+    assert p["status"] == "refused" and "H1" in p["reason"]
+
+
 # --- footprints outside the new outline ------------------------------------------
 
 
 @pytest.mark.parametrize(
     ("corner", "expected"),
     [
-        (0.0, []),
+        (0.0, []),  # the same rectangle with sharp corners holds C1: only an arc puts it outside
+        (3.0, [{"reference": "C1", "at": [133.5, 93.0], "origin_outside": False, "points_outside": 3}]),
+        (8.0, [{"reference": "C1", "at": [133.5, 93.0], "origin_outside": True, "points_outside": 9}]),
     ],
 )
 def test_footprint_in_a_rounded_corner_cut_is_reported_outside(
@@ -271,7 +324,10 @@ SMALL_CORNERS = [1.0]
 @pytest.mark.parametrize(
     ("corner", "origin_outside", "points_outside"),
     [
-        (1.0, False, 1),  # the origin 0.033 mm past the arc, four pad corners 0.19 to 0.79 mm
+        (0.001, False, 1),
+        (0.5, False, 1),
+        (1.0, False, 1),
+        (2.9, True, 5),  # the origin 0.033 mm past the arc, four pad corners 0.19 to 0.79 mm
     ],
 )
 def test_footprint_in_a_corner_cut_smaller_than_3_mm_is_reported_outside(
@@ -458,7 +514,7 @@ def test_real_drc_flags_a_track_through_the_keepout(board: Path, tmp_path: Path)
     assert "items_not_allowed" in kinds
 
 
-@pytest.mark.parametrize("bad", [True])
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), True, "10"])
 def test_non_finite_bool_and_string_numbers_are_refused(board: Path, tmp_path: Path, bad) -> None:
     p = board_outline.propose_board_outline(board, {**RECT, "width": bad}, output_dir=tmp_path / "o")
     assert p["status"] == "refused"
@@ -634,6 +690,28 @@ def test_footprint_name_part_cannot_escape_the_library(board: Path) -> None:
     assert board_outline._footprint_file("MountingHole:../MountingHole.pretty/MountingHole_3.2mm_M3") is None
     assert board_outline._footprint_file("MountingHole:sub/MountingHole_3.2mm_M3") is None
     assert board_outline._footprint_file("..:MountingHole_3.2mm_M3") is None
+
+
+def test_hole_in_the_bulge_of_a_courtyard_arc_is_found(board: Path, tmp_path: Path) -> None:
+    from kicad_tools.schema import PCB
+    from kicad_tools.sexp import parse_string
+
+    pcb = PCB.load(board)
+    pcb._sexp.append(
+        parse_string(
+            '(footprint "Test:Arc" (layer "F.Cu") (uuid "77777777-7777-4777-8777-777777777777") (at 110 130) '
+            '(property "Reference" "TP8" (at 0 0) (layer "F.SilkS")) '
+            '(fp_arc (start 0 10) (mid 7.0710678 7.0710678) (end 7.0710678 -7.0710678) '
+            '(stroke (width 0.05) (type default)) (layer "F.CrtYd")) '
+            '(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu")))'
+        )
+    )
+    write_layer.save_pcb(pcb, board)
+    # The arc's points reach x 117.07 only; its bulge reaches x 120, where the hole sits.
+    holes = [{"reference": "H1", "x": 120.0, "y": 130.0, "footprint": HOLE, "keepout_radius_mm": 1.7}]
+    p = board_outline.propose_board_outline(board, RECT, mounting_holes=holes, output_dir=tmp_path / "out")
+    hit = [o for o in p.get("overlaps", []) if o["item"] == "TP8"]
+    assert hit and hit[0]["via"] == "courtyard", p
 
 
 def test_footprint_without_attr_gets_board_only(board: Path, tmp_path: Path) -> None:

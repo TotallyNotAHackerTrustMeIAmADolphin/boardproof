@@ -162,3 +162,11 @@ def test_replace_symbols_still_refuses_a_symbol_that_uses_the_plain_copy_and_nam
     out = _tools()["replace_symbols"](str(sheet), [{"reference": "U1", "lib_id": "parts:Part"}])
     assert out["ok"] is False and out["code"] == "same_lib_id" and "refresh_lib_symbols" in out["reason"], out
     assert _bytes(sheet) == before
+
+
+def test_the_tool_texts_name_what_is_compared_and_the_new_results():
+    tools = _tools()
+    doc = " ".join(tools["refresh_lib_symbols"].__doc__.split())
+    for phrase in ("visibility of pin numbers and names", "undecided", "not_drawn_differences", "embedded_as", "differs", "lib_name", "shared_library_symbol", "alternates_lost"):
+        assert phrase in doc, phrase
+    assert "same_lib_id" in tools["replace_symbols"].__doc__

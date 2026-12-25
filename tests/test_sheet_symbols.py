@@ -293,14 +293,17 @@ def _twice(node, tag, name=None):
 
 @pytest.mark.parametrize(("change", "spec", "says"), [
     (lambda n: write_layer.set_number(n.find_children("pin")[0].find_children("at")[0], 2, 45), {"width": 40.64}, "names no edge"),
+    (lambda n: n.find_children("pin")[0].children.remove(n.find_children("pin")[0].find_children("uuid")[0]), {"offset": [2.54, 0]}, "no uuid of its own"),
+    (lambda n: _twice(n, "pin"), {"offset": [2.54, 0]}, "no uuid of its own"),
+    (lambda n: n.children.remove(n.find_children("uuid")[0]), {"offset": [2.54, 0]}, "no uuid of its own"),
     (lambda n: _twice(n, "property", "Sheetname"), {"name_at": [1, 1]}, "fields, not one"),
-], ids=["pin without an edge", "two name fields"])
+], ids=["pin without an edge", "pin without a uuid", "pin uuid twice", "sheet without a uuid", "two name fields"])
 def test_a_sheet_symbol_whose_change_cannot_be_checked_is_refused(root, change, spec, says):
     with pytest.raises(sheet_authoring.SheetAuthoringError, match=says):
         _move_in_memory(root, change, **spec)
 
 
-@pytest.mark.parametrize("spell", [str], ids=["same"])
+@pytest.mark.parametrize("spell", [str, str.upper], ids=["same", "other case"])
 def test_two_sheet_symbols_with_one_uuid_are_refused(root, spell):
     """KiCad reads a uuid without regard to case."""
     sheet = write_layer.load(root)

@@ -15,6 +15,7 @@ evidence-gating is still tested on a machine without KiKit.
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -26,10 +27,54 @@ FIXTURES = Path(__file__).parent / "fixtures"
 PCB_FIXTURE = FIXTURES / "simple_led.kicad_pcb"
 SCH_FIXTURE = FIXTURES / "simple_led.kicad_sch"
 
+GOLDEN_PCB_FIXTURE = (
+    FIXTURES / "golden_attiny1616_board" / "golden_attiny1616_board.kicad_pcb"
+)
+
+
+def _kikit_path():
+    try:
+        return manufacturing_toolset.find_kikit()
+    except manufacturing_toolset.KikitError:
+        return None
+
+requires_kikit = pytest.mark.skipif(
+    _kikit_path() is None,
+    reason=(
+        "KiKit not installed. It cannot live in this venv (it imports pcbnew); install it "
+        "into KiCad's bundled Python and set KIKIT_PATH -- see manufacturing.py's docstring."
+    ),
+)
+
+
+def _copy_board(fixture: Path, tmp_path: Path) -> Path:
+    """Copy a fixture board into tmp_path.
+
+    KiKit writes .kicad_pro/.kicad_prl/.kicad_dru sidecars and a .lck lock
+    file next to its OUTPUT, and reads the project next to its INPUT, so
+    tests must never point it at tests/fixtures/ -- especially not at
+    golden_attiny1616_board/, which is a verified acceptance artifact.
+    """
+    dest = tmp_path / "src" / fixture.name
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(fixture, dest)
+    for suffix in (".kicad_pro", ".kicad_prl", ".kicad_sch"):
+        sidecar = fixture.with_suffix(suffix)
+        if sidecar.is_file():
+            shutil.copy2(sidecar, dest.with_suffix(suffix))
+    return dest
+
 
 def _build_and_get_fns(mcp: MCPServer) -> dict:
     manufacturing_toolset.build(mcp)
     return {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+
+
+def test_build_registers_expected_tools():
+    mcp = MCPServer("test")
+    names = manufacturing_toolset.build(mcp)
+    assert names == ["export_manufacturing_package", "panelize_board", "propose_fab_rules", "confirm_fab_rules", "check_fab_rules",
+                     "run_pre_order_check"]
 
 
 def test_export_manufacturing_package_produces_real_files(tmp_path):
@@ -52,6 +97,16 @@ def test_missing_pcb_file_is_incomplete_not_an_exception(tmp_path):
     )
     assert result["status"] == "incomplete"
     assert "not found" in result["reason"]
+
+
+def _panel_ok(result: dict) -> None:
+    """Assert a panelize_board result really is a verified panel."""
+    assert result["status"] in ("ok", "partial"), result
+    assert result.get("warnings", []) == [] or all(
+        "kicad-cli resolution" in w for w in result["warnings"]
+    ), result
+    assert Path(result["panel_path"]).is_file()
+    assert result["verification"]["footprint_multiple_ok"] is True, result["verification"]
 
 
 # ---------------------------------------------------------------------------
@@ -128,7 +183,111 @@ def test_find_kikit_honours_env_override(tmp_path, monkeypatch):
         manufacturing_toolset.find_kikit()
 
 
+@requires_kikit
+def test_panelize_2x2_mousebites_really_multiplies_the_board(tmp_path):
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp)
+    src = _copy_board(PCB_FIXTURE, tmp_path)
+    out = tmp_path / "panel_2x2.kicad_pcb"
+
+    result = tools["panelize_board"](
+        str(src), str(out), rows=2, cols=2, separation="mousebites", run_drc=False
+    )
+    _panel_ok(result)
+
+    v = result["verification"]
+    assert result["boards"] == 4
+    assert v["source_footprints"] == 3  # simple_led: R1, D1, J1
+    assert v["panel_board_footprints"] == 12 == v["source_footprints"] * 4
+    # KiKit really cut the boards apart: mousebite marker footprints exist.
+    assert v["kikit_auxiliary_footprints"] > 0
+
+    # Verified independently of the tool's own bookkeeping.
+    from kicad_tools.schema import PCB
+
+    refs = [fp.reference for fp in PCB.load(out).footprints]
+    assert sum(1 for r in refs if r == "R1") == 4
+    assert sum(1 for r in refs if r.startswith("KiKit_MB")) > 0
+
+
+@requires_kikit
+def test_panelize_vcuts_with_frame_tooling_and_fiducials(tmp_path):
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp)
+    src = _copy_board(PCB_FIXTURE, tmp_path)
+    out = tmp_path / "panel_vcut.kicad_pcb"
+
+    result = tools["panelize_board"](
+        str(src),
+        str(out),
+        rows=1,
+        cols=3,
+        separation="vcuts",
+        framing="frame",
+        tooling="3hole",
+        fiducials="3fid",
+        run_drc=False,
+    )
+    _panel_ok(result)
+    assert result["verification"]["panel_board_footprints"] == 9
+
+    from kicad_tools.schema import PCB
+
+    refs = [fp.reference for fp in PCB.load(out).footprints]
+    assert any(r.startswith("KiKit_TO") for r in refs), refs  # tooling holes
+    assert any(r.startswith("KiKit_FID") for r in refs), refs  # fiducials
+    # V-cuts leave no mousebite drills behind.
+    assert not any(r.startswith("KiKit_MB") for r in refs), refs
+
+
+@requires_kikit
+def test_panelize_golden_board_passes_real_drc(tmp_path):
+    """The acceptance-shaped case: panelize the golden-path board and prove
+    with real kicad-cli DRC that the panel introduced no new violations."""
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp)
+    src = _copy_board(GOLDEN_PCB_FIXTURE, tmp_path)
+    out = tmp_path / "golden_panel.kicad_pcb"
+
+    result = tools["panelize_board"](
+        str(src), str(out), rows=2, cols=3, separation="vcuts", framing="frame", run_drc=True
+    )
+    _panel_ok(result)
+
+    v = result["verification"]
+    assert result["boards"] == 6
+    assert v["panel_board_footprints"] == v["source_footprints"] * 6
+
+    drc = v["drc"]
+    assert drc["status"] == "complete", drc
+    # Real numbers, not "the subprocess exited 0": the panel must not add
+    # violations beyond what six copies of the source board already carry.
+    assert drc["panel_violations"] <= drc["source_violations"] * 6, drc[
+        "panel_violation_details"
+    ]
+    assert drc["panel_unconnected"] == drc["source_unconnected"] * 6, drc
+
+
+@requires_kikit
+def test_panelize_reports_the_kikit_it_actually_used(tmp_path):
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp)
+    src = _copy_board(PCB_FIXTURE, tmp_path)
+    result = tools["panelize_board"](
+        str(src), str(tmp_path / "p.kicad_pcb"), rows=1, cols=2, run_drc=False
+    )
+    _panel_ok(result)
+    assert Path(result["kikit_path"]).is_file()
+    assert result["kikit_version"] and "kikit" in result["kikit_version"].lower()
+
+
 @pytest.mark.parametrize(("fields", "want"), [
+    ({"LCSC#": "C1"}, "C1"),
+    ({"JLCPCB Part": "C2"}, "C2"),
+    ({"JLCPCB Part #": "C3"}, "C3"),
+    ({"Supplier": "LCSC", "Supplier Part": "C4"}, "C4"),
+    ({"Supplier": "Mouser", "Supplier Part": "M-5"}, ""),
+    ({"Supplier Part": "C6"}, ""),
     ({"LCSC": "", "LCSC Part #": "C7"}, "C7"),
 ])
 def test_lcsc_field_aliases(fields, want) -> None:

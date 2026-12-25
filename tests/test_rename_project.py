@@ -88,7 +88,11 @@ def test_a_name_that_cannot_be_a_project_name_is_refused(root, tools, name):
     _refused(tools, root, "invalid_name", name)
 
 
-@pytest.mark.parametrize("taken", ["renamed.kicad_prl"])
+def test_a_case_only_rename_is_refused(root, tools):
+    _refused(tools, root, "case_only_rename", "Demo")
+
+
+@pytest.mark.parametrize("taken", ["renamed.kicad_prl", "Renamed.kicad_pro"])
 def test_an_existing_target_is_refused(root, tools, taken):
     write_layer.save_project({}, root.parent / taken)
     before = _tree(root.parent)
@@ -105,7 +109,12 @@ def test_a_folder_with_no_or_two_projects_is_refused(root, tools):
     _refused(tools, root, "project_not_found")
 
 
-@pytest.mark.parametrize("damage", ["missing"])
+def test_a_missing_root_sheet_is_refused(root, tools):
+    root.unlink()
+    _refused(tools, root, "no_root_sheet")
+
+
+@pytest.mark.parametrize("damage", ["missing", "broken"])
 def test_an_incomplete_sheet_tree_is_refused(root, tools, damage):
     sub = root.parent / "sub.kicad_sch"
     if damage == "broken":
@@ -356,6 +365,20 @@ def test_the_leaf_check_sees_a_wrong_leaf_and_an_added_or_dropped_node():
     for bad in (text.format("R2", "u", ""), text.format("R1", "u", "(junction)").replace('"demo"', '"renamed"'), text.format("R1", "u", "").replace('"demo"', '"renamed"').replace('(uuid "u")', "")):
         with pytest.raises(project_rename.SheetAuthoringError, match="only_the_name_changed"):
             project_rename._check_leaves(before, write_layer.parse_string(bad), "demo", "renamed", 1, "s")
+
+
+def test_a_folder_that_cannot_be_listed_is_refused(root, tools, monkeypatch):
+    """B7: a sheet of ours may be used in there."""
+    (root.parent / "closed").mkdir()
+    real = os.scandir
+
+    def scandir(path="."):
+        if Path(path).name == "closed":
+            raise PermissionError("denied")
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    assert project_rename.propose_rename_project(str(root.with_suffix(".kicad_pro")), "renamed")["code"] == "search_incomplete"
 
 
 @pytest.mark.parametrize(("part", "count", "severity", "refused"), [

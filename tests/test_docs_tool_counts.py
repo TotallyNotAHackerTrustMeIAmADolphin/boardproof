@@ -86,12 +86,12 @@ STALE = ["The server starts with 23 tools", "starts with twenty-three tools", "k
      "starts with ten core tools", "starting with ten tools"]  # fmt: skip
 
 
-@pytest.mark.parametrize("stale", pick(STALE, 0, 18, 35))
+@pytest.mark.parametrize("stale", STALE)
 def test_an_old_or_usual_wording_of_a_count_is_caught(stale):
     assert count_claims(stale) != []
 
 
-@pytest.mark.parametrize("form", pick(_FORMS, 0, 5, 10))
+@pytest.mark.parametrize("form", _FORMS)
 def test_every_form_of_the_pattern_has_a_sample_only_it_catches(form):
     rest = tuple(f for f in _FORMS if f != form)
     assert [s for s in STALE if not count_claims(s, rest)], f"no sample needs {form}"
@@ -99,10 +99,10 @@ def test_every_form_of_the_pattern_has_a_sample_only_it_catches(form):
 
 @pytest.mark.parametrize(
     "fine",
-    pick(["the toolset tools `list_toolsets`, `load_toolset`", "9 of 28 writing tools verified their write", "Our four schematic tools use it",
+    ["the toolset tools `list_toolsets`, `load_toolset`", "9 of 28 writing tools verified their write", "Our four schematic tools use it",
      "`find_track_jogs` (verification toolset, issue 297)",
      "starting with the 0 V net", "a total of 99 pads", "The three tools hold the write lock",
-     "the six checkpoint tools", "lists the 14 writing tools", "`routing` has 2 layers in mind", *NOT_REGISTRY_COUNTS], 0, 6, 11),
+     "the six checkpoint tools", "lists the 14 writing tools", "`routing` has 2 layers in mind", *NOT_REGISTRY_COUNTS],
 )  # fmt: skip
 def test_other_numbers_are_not_flagged(fine):
     assert count_claims(fine) == []

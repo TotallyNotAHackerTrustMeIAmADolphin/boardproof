@@ -66,6 +66,12 @@ def test_pads_without_a_pin_on_the_new_symbol_are_warned_with_the_nets_they_lose
     assert result["warnings"] == [check]
 
 
+def test_the_tool_text_says_what_the_pad_check_reports():
+    text = " ".join(_tools()["replace_symbols"].__doc__.split())
+    for part in ("pad_check", "warnings", "pads_without_net", "pads_losing_net", "unknown", "not that the pads are fine", "not placed"):
+        assert part in text, part
+
+
 # --------------------------------------------------------------------------- the review of 23f9930: ok only when the library is proven
 
 

@@ -18,6 +18,7 @@ import pytest
 from boardproof import write_layer
 from boardproof import rung_backends
 from boardproof.routers import kicad_routing_tools as krt_tools
+from tests._fixture_copy import copy_fixture
 
 FIXTURES = Path(__file__).parent / "fixtures"
 needs_krt = pytest.mark.needs_krt  # skip with the probe's reason, or fail in the gate run (build ticket 53)
@@ -67,6 +68,18 @@ def test_krt_adapter_refuses_a_lever_that_is_not_predeclared(stress_board, tmp_p
     assert _sha(stress_board) == before
 
 
+def test_krt_adapter_refuses_a_board_with_a_filled_pour(tmp_path):
+    src = FIXTURES / "zone_obstacle"
+    project = tmp_path / "zone"
+    copy_fixture(src, project)
+    board = project / "zone_obstacle.kicad_pcb"
+    (tmp_path / "a").mkdir()
+    outcome = rung_backends.krt_backend()(board, dict(KRT_BASELINE), 60.0, tmp_path / "a" / "router.log")
+    assert outcome["status"] == "failure"
+    assert outcome["cause"] == "input-refused"
+    assert "filled" in outcome["facts"]["error"]
+
+
 # --- availability, honestly ------------------------------------------------------------------
 
 
@@ -86,6 +99,30 @@ def test_freerouting_is_unavailable_when_the_jar_path_is_not_a_file(tmp_path, mo
     assert result["available"] is False
     assert "FREEROUTING_JAR_PATH" in result["reason"]
     assert "does not point to a file" in result["reason"]
+
+
+def test_freerouting_is_unavailable_without_java_and_says_java(tmp_path, monkeypatch):
+    # Java is looked up first: with java missing the reason names java even though a jar is set.
+    jar = tmp_path / "freerouting.jar"
+    jar.write_bytes(b"x")
+    monkeypatch.setenv("FREEROUTING_JAR_PATH", str(jar))
+    monkeypatch.delenv("JAVA_PATH", raising=False)
+    monkeypatch.setattr(rung_backends.routing_toolset.shutil, "which", lambda name: None)
+    monkeypatch.setattr(rung_backends.routing_toolset, "_JAVA_CANDIDATE_GLOBS", {})
+    result = rung_backends.freerouting_availability()
+    assert result["available"] is False
+    assert "java not found" in result["reason"]
+    assert "FREEROUTING_JAR_PATH" not in result["reason"]
+
+
+def test_freerouting_reports_java_first_when_java_and_the_jar_are_both_missing(monkeypatch):
+    monkeypatch.delenv("FREEROUTING_JAR_PATH", raising=False)
+    monkeypatch.delenv("JAVA_PATH", raising=False)
+    monkeypatch.setattr(rung_backends.routing_toolset.shutil, "which", lambda name: None)
+    monkeypatch.setattr(rung_backends.routing_toolset, "_JAVA_CANDIDATE_GLOBS", {})
+    reason = rung_backends.freerouting_availability()["reason"]
+    assert "java not found" in reason
+    assert "FREEROUTING_JAR_PATH" not in reason
 
 
 def test_freerouting_is_unavailable_when_the_jvm_cannot_load_the_jar(tmp_path, monkeypatch):

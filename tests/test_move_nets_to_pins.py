@@ -153,6 +153,10 @@ def test_the_field_text_of_a_label_turns_with_it(board, tools, no_erc):
     assert se._at(now) == (pytest.approx(nx + 7.62), pytest.approx(ny), 0) and se._raw_justify(now) == ["left"]
 
 
+def test_a_new_pin_that_keeps_its_net_is_refused(board, tools):
+    assert _refused(board, tools, _j2(A="3"), "target_pin_not_free")["net"] == "/B"
+
+
 # --------------------------------------------------------------------------- refusals
 
 
@@ -207,6 +211,11 @@ def test_items_that_no_tool_draws_block_a_stub_too(board, tools, kind, where):
     assert kind.removesuffix("_far_end") in _refused(board, tools, _j2(A="5"), where)["touches"][0]
 
 
+def test_an_item_of_an_unknown_kind_is_refused(board, tools, monkeypatch):
+    monkeypatch.setattr(net_moves, "_INERT", net_moves._INERT - {"paper"})
+    assert "'paper'" in _refused(board, tools, _j2(A="5"), "unsupported_item")["reason"]
+
+
 # --------------------------------------------------------------------------- review 1
 
 
@@ -249,7 +258,17 @@ def test_already_there_holds_for_a_pin_wired_to_another_part(board, tools, asked
     assert result["ok"] is True and result["already_there"] == [{"reference": "J2", "net": "/A", "pin": "1"}], result
 
 
-@pytest.mark.parametrize("pin", ["2"])
+def test_the_test_part_stands_right_of_everything(board, tools):
+    """Its pins must touch nothing: a coordinate of a wire, a symbol or a label anywhere on the sheet lies far to the left."""
+    root = write_layer.load(board)
+    assert net_moves._far_right(root) >= 101.6 + 1000 - 1
+    root.children.append(SExp.list("wire", _pts((5000.0, 10.0), (0.0, 10.0)), sheet_authoring._uuid()))
+    assert net_moves._far_right(root) == 6000.0
+    root.children.append(_label_at("FAR", 7000.0, 10.0))
+    assert net_moves._far_right(root) == 8000.0
+
+
+@pytest.mark.parametrize("pin", ["2", "6"])
 def test_pins_that_the_scratch_netlist_does_not_have_prove_nothing(board, tools, monkeypatch, pin):
     real = se.read_nets
     monkeypatch.setattr(se, "read_nets", lambda tree, path, new, *a: real(tree, path, new, *a) if new is None else {})
@@ -297,6 +316,11 @@ def _alternate(board, number: str, name: str, kind: str, *, select: bool) -> Non
 def test_a_new_pin_whose_selected_alternate_is_no_connect_is_refused(board, tools):
     _alternate(board, "7", "NC", "no_connect", select=True)
     _refused(board, tools, _j2(A="7"), "target_pin_is_no_connect")
+
+
+def test_the_tool_text_sends_nobody_to_find_overlaps_for_crossing_wires(tools):
+    text = " ".join(tools["move_nets_to_pins"].__doc__.split())
+    assert "Wires that cross without joining are not refused and not reported" in text
 
 
 # --------------------------------------------------------------------------- the self-checks fire

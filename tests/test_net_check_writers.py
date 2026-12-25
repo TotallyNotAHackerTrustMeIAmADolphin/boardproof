@@ -91,6 +91,17 @@ def test_a_revision_writer_whose_nets_hold_is_unchanged(tmp_path, monkeypatch, t
     assert result["status"] == "edited" and "net_differences" not in result
 
 
+def test_a_refused_write_runs_no_check(tmp_path, monkeypatch):
+    src = _base(tmp_path)
+    monkeypatch.setattr(track_edit, "confirm_track_edit", lambda pcb, token: {"status": "refused", "ok": False})
+
+    def boom(*a, **k):
+        raise AssertionError("no check without a written revision")
+
+    monkeypatch.setattr(net_propagation, "check_written", boom)
+    assert _tools()["confirm_track_edit"](str(src), "tok")["status"] == "refused"
+
+
 def test_confirm_route_reports_kicads_net(tmp_path, monkeypatch):
     src = _base(tmp_path)
 

@@ -6,6 +6,7 @@ GND net 3) with hand-written track nodes added through the write layer.
 
 from __future__ import annotations
 
+import os
 import math
 from pathlib import Path
 
@@ -32,11 +33,42 @@ def kinds(report: dict) -> list[str]:
     return [f["kind"] for f in report["findings"]]
 
 
+def test_a_plain_connection_is_none_found(tmp_path: Path) -> None:
+    report = find(board(tmp_path, seg(*R1, *J1)))
+    assert report["status"] == "none_found", report
+    assert report["summary"]["pieces_checked"] == 1 and report["summary"]["coverage_complete"] is True
+
+
+def test_the_exposed_area_limit_is_a_parameter(tmp_path: Path) -> None:
+    # the narrow piece sticks out 0.1 mm beyond the wide one's round end: exposed about 0.02 mm2
+    pcb = board(tmp_path, seg(143, 80, 147.35, 80), seg(142, 80, 147, 80, width=0.5))
+    assert "fully_covered" not in kinds(find(pcb))
+    assert "fully_covered" in kinds(find(pcb, max_exposed_mm2=0.2))
+
+
 def test_same_net_parallel_pieces_that_overlap_are_listed_with_overlap_and_gap(tmp_path: Path) -> None:
     report = find(board(tmp_path, seg(142, 90, 148, 90), seg(143, 90.1, 150, 90.1)))
     assert kinds(report) == ["parallel_overlap", "t_end", "t_end"], report
     f = [x for x in report["findings"] if x["kind"] == "parallel_overlap"][0]
     assert f["overlap_mm"] == pytest.approx(5.0, abs=1e-4) and f["spacing_mm"] == pytest.approx(0.1, abs=1e-4)
+
+
+def test_a_t_end_inside_a_pad_names_the_pad(tmp_path: Path) -> None:
+    # J1.1 is a 1.7 x 1.7 rect at (141, 86.23); the stub's end (141.5, 86.2) lies about 0.026 mm off the long piece, inside the pad
+    report = find(board(tmp_path, seg(*R1, *J1), seg(141.5, 86.2, 141.5, 88)))
+    assert kinds(report) == ["t_end"], report
+    [f] = report["findings"]
+    assert f["pad"] == "J1.1" and f["t_end"] == [141.5, 86.2]
+
+
+def test_an_end_on_two_bodies_reports_the_nearer_one(tmp_path: Path) -> None:
+    # the stub's end (144, 80.06) is 0.06 off the horizontal body and 0.1 off the vertical one, both inside half width 0.125
+    report = find(board(tmp_path, seg(142, 80, 148, 80), seg(144.1, 79, 144.1, 81), seg(144, 80.06, 144, 85)))
+    # the vertical piece's end (144.1, 81) lies on the stub (144, 80.06) -> (144, 85), 0.1 mm off its centreline
+    assert kinds(report) == ["t_end", "t_end"], report
+    assert any(x["t_end"] == [144.1, 81.0] and "on (144.0000, 80.0600) -> (144.0000, 85.0000)" in x["line"] for x in report["findings"])
+    [f] = [x for x in report["findings"] if x["t_end"] == [144.0, 80.06]]
+    assert f["cross_mm"] == pytest.approx(0.06) and f["to_hit_end_mm"] == pytest.approx(2.0)
 
 
 def test_a_zero_length_stub_on_a_body_is_listed_once(tmp_path: Path) -> None:
@@ -109,6 +141,13 @@ def test_nets_filter_unknown_nets_and_parameters(tmp_path: Path) -> None:
         assert find(pcb, **bad)["status"] == "error", bad
     assert find(tmp_path / "missing.kicad_pcb")["status"] == "error"
     assert "coordinator proposal" in r["parameters"]["defaults"]
+
+
+def test_the_board_is_not_changed(tmp_path: Path) -> None:
+    pcb = board(tmp_path, seg(*R1, *J1), seg(*J1, 141.5, 86.23))
+    before, mtime = pcb.read_bytes(), os.stat(pcb).st_mtime_ns
+    find(pcb)
+    assert pcb.read_bytes() == before and os.stat(pcb).st_mtime_ns == mtime
 
 
 def test_kicad_demo_pic_programmer(kicad_demos_dir: Path) -> None:

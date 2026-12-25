@@ -104,7 +104,7 @@ def test_a_positive_net_condition_on_a_courtyard_rule_fails_closed(kicad_demo) -
     assert plain == [] and dependent[0]["may_be_overridden_by"] == ["vcc"]
 
 
-@pytest.mark.parametrize("condition", ["b.HASNETCLASS('HV')"])
+@pytest.mark.parametrize("condition", ["A.hasNetclass('HV')", "b.HASNETCLASS('HV')"])
 def test_a_has_netclass_call_on_a_courtyard_rule_fails_closed(kicad_demo, condition) -> None:
     # KiCad's hasNetclass gives 0 for a footprint, which is not a connected item (issue 387 review)
     rule = {"name": "hv", "condition": condition, "constraint_type": "courtyard_clearance", "layer": None}

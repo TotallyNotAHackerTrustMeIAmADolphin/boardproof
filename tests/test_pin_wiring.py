@@ -200,6 +200,29 @@ def test_the_staged_check_fires_when_the_tool_adds_a_node_it_did_not_report(tmp_
     assert _bytes(sch) == before
 
 
+def test_connect_pins_is_registered_as_a_writing_tool():
+    from mcp.server.mcpserver import MCPServer
+
+    from boardproof.toolsets import schematic as schematic_toolset
+
+    mcp = MCPServer("test")
+    names = schematic_toolset.build(mcp)
+    tool = next(t for t in mcp._tool_manager.list_tools() if t.name == "connect_pins")  # type: ignore[attr-defined]
+    assert "connect_pins" in names and tool.annotations.read_only_hint is False
+    assert "file_open_in_kicad" in tool.description and "pin_ambiguous" in tool.description
+
+
+def test_the_description_names_the_side_by_side_case_where_via_is_the_way(tmp_path, tools):
+    from mcp.server.mcpserver import MCPServer
+
+    from boardproof.toolsets import schematic as schematic_toolset
+
+    mcp = MCPServer("test")
+    schematic_toolset.build(mcp)
+    tool = next(t for t in mcp._tool_manager.list_tools() if t.name == "connect_pins")  # type: ignore[attr-defined]
+    assert "side by side" in tool.description and "no_route" in tool.description and "via" in tool.description
+
+
 # --------------------------------------------------------------------------- review round: asked per spec, snap false, connectors, wire guards
 
 

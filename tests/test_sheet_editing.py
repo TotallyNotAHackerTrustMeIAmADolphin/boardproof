@@ -86,6 +86,18 @@ def _bytes(sch: Path) -> dict:
     return {p.name: p.read_bytes() for p in sch.parent.iterdir() if p.is_file()}
 
 
+def test_set_property_positions_text_says_the_result_is_short_by_default(tools):
+    """Issue 193: the tool description and the skill say what the default result holds and that detail lists the rest."""
+    from pathlib import Path as _P
+    import inspect
+    import boardproof.toolsets.schematic as mod
+    src = " ".join(inspect.getsource(mod).split())
+    assert "Returns a short result by default: count" in src and "detail true lists every entry" in src
+    skill = " ".join((_P(__file__).resolve().parents[1] / ".claude" / "skills" / "kicad-schematic" / "SKILL.md").read_text(encoding="utf-8").split())
+    assert "the default result is short: counts, every changed reference and the first 20 entries; `detail: true` lists every entry" in skill
+    assert sheet_editing.PROPERTY_SAMPLE == 20
+
+
 # --------------------------------------------------------------------------- self-checks
 
 
@@ -151,3 +163,10 @@ def test_move_labels_corrupted_write_is_refused(sheet, monkeypatch):
 
 def test_set_property_positions_corrupted_write_is_refused(sheet, monkeypatch):
     _corrupted_write_is_refused(sheet, monkeypatch, "set_property_positions", ([{"references": ["C1"], "properties": {"Value": {"angle": 90}}}],))
+
+
+def test_get_symbol_pins_is_registered_read_only():
+    mcp = MCPServer("test")
+    schematic_toolset.build(mcp)
+    tool = next(t for t in mcp._tool_manager.list_tools() if t.name == "get_symbol_pins")  # type: ignore[attr-defined]
+    assert tool.annotations.read_only_hint is True

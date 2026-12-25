@@ -33,6 +33,7 @@ gate = base.gate
 hostile_git = base.hostile_git
 ROOT = Path(__file__).resolve().parents[1]
 WORKERS = 4
+SELECTED = 400  # tests that pytest_output selects by default (passed=400)
 
 
 @pytest.fixture
@@ -277,7 +278,7 @@ def test_red_timeout(root):
     assert "suite timed out" in res.reasons
 
 
-@pytest.mark.parametrize("rc", [2])
+@pytest.mark.parametrize("rc", [2, 3, 4, 5, 137])
 def test_red_other_exit_codes(root, rc):
     res, _ = run_w(root, WorkersRunner(root, suite_rc=rc))
     assert any(f"exit code {rc}" in r for r in res.reasons)
@@ -306,7 +307,7 @@ def test_red_rootdir_of_another_checkout(root, tmp_path):
     assert "rootdir is not this worktree" in res.reasons
 
 
-@pytest.mark.parametrize("configfile", [None])
+@pytest.mark.parametrize("configfile", [None, "tox.ini"])
 def test_red_configfile_must_be_pyproject(root, configfile):
     res, _ = run_w(root, WorkersRunner(root, suite_out=xdist_output(root, configfile=configfile)))
     assert any("configfile" in r for r in res.reasons)
@@ -342,7 +343,7 @@ def test_red_known_red_without_ticket_and_lint_and_dirty_and_wrong_import(root):
 # --------------------------------------------------------------------------- main(): the option and the modes
 
 
-@pytest.mark.parametrize("value", ["0"])
+@pytest.mark.parametrize("value", ["0", "5", "8", "-1", "four", "2.5", ""])
 def test_workers_outside_1_to_4_is_a_bad_argument(repo, capsys, value):
     rec = TimeoutRecorder(repo)
     with pytest.raises(SystemExit) as exc:
@@ -511,6 +512,28 @@ def test_a_real_xdist_run_of_the_gates_command_shape_is_read_as_observed(tmp_pat
     assert sum(gate.skip_counts(out).values()) == 1
 
 
+def test_per_test_times_under_workers_are_one_file_per_worker_and_the_controller_writes_none(tmp_path):
+    times = tmp_path / "t.times.out"
+    done = _mini(tmp_path, "-n", "2", "--dist", "load", times=times)
+    assert done.returncode == 0, done.stdout
+    assert not times.exists(), "the controller must not write the base file (every event was written twice)"
+    files = sorted(tmp_path.glob("t.times-gw*.out"))
+    assert files, list(tmp_path.iterdir())
+    events = [line for f in files for line in f.read_text(encoding="utf-8").splitlines()]
+    starts = [e.split(" ", 2)[2] for e in events if " START " in e]
+    ends = [e.split(" ", 2)[2] for e in events if " END " in e]
+    assert sorted(starts) == sorted(ends)
+    assert len(starts) == 7 and len(set(starts)) == 7, "each of the 7 selected tests exactly once"
+
+
+def test_per_test_times_of_a_serial_run_keep_the_single_file(tmp_path):
+    times = tmp_path / "t.times.out"
+    done = _mini(tmp_path, times=times)
+    assert done.returncode == 0, done.stdout
+    assert len(times.read_text(encoding="utf-8").splitlines()) == 14
+    assert not list(tmp_path.glob("t.times-gw*.out"))
+
+
 # --------------------------------------------------------------------------- the texts that state the option
 
 
@@ -527,6 +550,41 @@ def test_the_docstring_testing_md_and_p11_state_the_option_and_its_figures():
     assert f"`SUITE_TIMEOUT_PARALLEL_S` ({gate.SUITE_TIMEOUT_PARALLEL_S} s" in testing
     assert f"`SUITE_MEASURED_PARALLEL_S` ({gate.SUITE_MEASURED_PARALLEL_S} s" in p11
     assert f"`SUITE_TIMEOUT_PARALLEL_S` ({gate.SUITE_TIMEOUT_PARALLEL_S} s" in p11
+
+
+RELOAD_TESTS = """\
+import importlib
+
+import tests._test_times as t
+
+
+def test_a():
+    importlib.reload(t)
+
+
+def test_b(): pass
+def test_c(): pass
+def test_d(): pass
+"""
+
+
+def test_a_test_that_reloads_the_hook_module_keeps_the_per_worker_file(tmp_path):
+    # tests/test_krt_required.py and tests/test_kicad_demos.py load the conftest again inside a worker;
+    # module globals set at the session start were lost, and the worker then wrote to the base file
+    # (found in the first --workers 4 gate run, 2026-11-05).
+    times = tmp_path / "t.times.out"
+    (tmp_path / "pyproject.toml").write_text("[tool.pytest.ini_options]\n", encoding="utf-8")
+    (tmp_path / "conftest.py").write_text("from tests._test_times import *  # noqa: F403\n", encoding="utf-8")
+    (tmp_path / "test_reload.py").write_text(RELOAD_TESTS, encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k not in ("BOARDPROOF_TEST_TIMES", "PYTEST_ADDOPTS")}
+    env["PYTHONPATH"] = str(ROOT)
+    env["BOARDPROOF_TEST_TIMES"] = str(times)
+    done = subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-n", "2", "--dist", "load"],
+                          cwd=tmp_path, env=env, capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, done.stdout
+    assert not times.exists(), times.read_text(encoding="utf-8")
+    events = [line for f in tmp_path.glob("t.times-gw*.out") for line in f.read_text(encoding="utf-8").splitlines()]
+    assert len(events) == 8, events
 
 
 # --------------------------------------------------------------------------- the M check is the only guard
@@ -547,6 +605,24 @@ def test_red_more_tests_selected_than_collected_less_network_is_caught_alone(roo
 
 
 # --------------------------------------------------------------------------- the role guard of the times hook
+
+
+def test_a_role_inherited_from_another_process_is_ignored_by_a_serial_child(tmp_path):
+    # F1: a nested pytest subprocess inherits BOARDPROOF_TEST_TIMES_ROLE of its parent worker; the pid
+    # in it differs, so the child writes the base file, not the parent's worker file.
+    times = tmp_path / "t.times.out"
+    (tmp_path / "pyproject.toml").write_text("[tool.pytest.ini_options]\n", encoding="utf-8")
+    (tmp_path / "conftest.py").write_text("from tests._test_times import *  # noqa: F403\n", encoding="utf-8")
+    (tmp_path / "test_x.py").write_text("def test_x(): pass\n", encoding="utf-8")
+    for role in ("gw0", "controller"):
+        env = {k: v for k, v in os.environ.items() if k not in ("BOARDPROOF_TEST_TIMES", "PYTEST_ADDOPTS")}
+        env.update(PYTHONPATH=str(ROOT), BOARDPROOF_TEST_TIMES=str(times), BOARDPROOF_TEST_TIMES_ROLE=f"1:{role}")
+        done = subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider"], cwd=tmp_path, env=env,
+                              capture_output=True, text=True, timeout=300)
+        assert done.returncode == 0, done.stdout
+        assert len(times.read_text(encoding="utf-8").splitlines()) == 2, role
+        assert not list(tmp_path.glob("t.times-gw*.out"))
+        times.unlink()
 
 
 def test_the_gate_does_not_pass_on_the_times_variables_of_an_outer_run(root, monkeypatch):

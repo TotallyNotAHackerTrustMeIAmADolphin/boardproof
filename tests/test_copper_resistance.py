@@ -61,14 +61,14 @@ def solve(poly, a, b, tolerance=0.02) -> sc.Solution:
     return sc.solve([sc.Sheet(poly.difference(a.union(b)), 1.0, [sc.Contact(a, 0), sc.Contact(b, 1)])], [], 2, 0, 1, tolerance)
 
 
-@pytest.mark.parametrize("angle", [33])
+@pytest.mark.parametrize("angle", [0, 33, 45])
 def test_a_strip_is_length_over_width_at_any_angle(angle: int) -> None:
     turn = [affinity.rotate(g, angle, origin=(0, 0)) for g in (box(0, 0, 20, 1), box(-1, -1, 1, 2), box(19, -1, 21, 2))]
     got = solve(*turn)
     assert got.low_ohm == pytest.approx(18, rel=1e-6) and got.high_ohm == pytest.approx(18, rel=1e-6)
 
 
-@pytest.mark.parametrize("tolerance", [0.05])
+@pytest.mark.parametrize("tolerance", [0.05, 0.01, 0.003])
 def test_an_l_corner_is_0_5587_squares_and_the_range_is_as_narrow_as_asked(tolerance: float) -> None:
     corner = Polygon([(0, 0), (10, 0), (10, 1), (1, 1), (1, 10), (0, 10)])
     got = solve(corner, box(9, -1, 11, 2), box(-1, 9, 2, 11), tolerance)
@@ -249,6 +249,23 @@ def test_an_open_side_between_two_arms_of_a_contact_is_not_a_contact() -> None:
 
 def test_a_kept_end_layer_with_an_unsupported_shape_gives_no_figure(tmp_path: Path) -> None:
     refused(ask(board(tmp_path, *BIG, seg((100, 80), (120, 80)), unflashed("J3", 110, "(keep_end_layers yes)", "trapezoid"))), "trapezoid")
+
+
+def test_the_crowding_is_the_mean_over_the_disc_not_its_peak(tmp_path: Path) -> None:
+    corner = Polygon([(0, 0), (10, 0), (10, 1), (1, 1), (1, 10), (0, 10)])
+    got = solve(corner, box(9, -1, 11, 2), box(-1, 9, 2, 11), 0.002)
+    import numpy as np
+
+    [mesh] = got.meshes
+    peak = float(np.hypot(*mesh.flow.T).max())
+    assert 1.3 < sc.crowding(mesh, 0.5)[0][0] < 1.8 < peak / 1.5  # the peak grows without limit as the mesh gets finer
+
+
+def test_a_neck_between_two_grid_rows_is_still_a_spot() -> None:
+    sheet = Polygon([(0, 0), (9, 0), (9, 1.005), (11, 1.005), (11, 0), (20, 0), (20, 2), (11, 2), (11, 1.025), (9, 1.025), (9, 2), (0, 2)])
+    [mesh] = solve(sheet, box(-1, -1, 1, 3), box(19, -1, 21, 3)).meshes
+    k, x, _y = sc.crowding(mesh, 0.5)[0]
+    assert 9 < x < 11 and 1 / k == pytest.approx(0.02, rel=0.02)  # grid rows lie at 1.000 and 1.038
 
 
 # --- holes that are drilled again on other nets, and via ring tokens (delta review of adfc199) ------------------------

@@ -98,6 +98,16 @@ def test_control_without_overlap_reports_none_and_kicad_agrees(tmp_path):
     assert _kicad_pairs(pcb) == set()
 
 
+def test_clearance_applies(tmp_path):
+    pcb = _board(tmp_path, "clr", [
+        _fp("S1", (145, 85, 0), "front", [_line("c1", (0, 0), (4, 0))]),
+        _fp("S2", (145, 85.3, 0), "front", [_line("c2", (0, 0), (4, 0))]),
+    ])  # gap 0.18 mm
+    assert silk_overlap.find_overlaps(pcb, 0.0)["overlaps"] == []
+    [hit] = silk_overlap.find_overlaps(pcb, 0.2)["overlaps"]
+    assert hit["gap_mm"] == pytest.approx(0.18)
+
+
 def test_gap_exactly_at_a_positive_clearance_matches_kicad(tmp_path):
     # widths 0.2, centre lines 0.3 apart: gap exactly 0.1, the custom rule's limit
     pcb = _board(tmp_path, "limit", [
@@ -130,6 +140,13 @@ def test_unreadable_shapes_are_reported_not_checked_and_text_is_measured(tmp_pat
     assert result["status"] == "partial"
     listed = {(n["footprint"], n["kind"]) for n in result["not_checked"]}
     assert ("S1", "fp_line") in listed and ("S1", "fp_text") not in listed  # issue 351: text is measured
+
+
+def test_hidden_text_is_not_listed(tmp_path):
+    text = (f'(fp_text user "X" (at 0 0 0) (layer "{{layer}}") (hide yes) (uuid "{_uid("h1")}")'
+            " (effects (font (size 1 1) (thickness 0.15))))")
+    pcb = _board(tmp_path, "hidden", [_fp("S1", (145, 85, 0), "front", [text])])
+    assert "S1" not in {n["footprint"] for n in silk_overlap.find_overlaps(pcb, 0.0)["not_checked"]}
 
 
 def test_unreadable_board_is_incomplete(tmp_path):
@@ -258,7 +275,7 @@ def _extent(value: str, font: str = "(size 1 1) (thickness 0.01)") -> tuple[floa
 
 
 # Figures KiCad 10's pcbnew draws (review of issue 351, measured with KiCad's bundled Python).
-@pytest.mark.parametrize(("value", "half_width"), [("mmmmmmmmmm", 12.923 / 2)])
+@pytest.mark.parametrize(("value", "half_width"), [("mmmmmmmmmm", 12.923 / 2), ("m", 0.643), ("@@@@@@@@@@", 12.476 / 2)])
 def test_text_box_covers_the_widest_glyphs_kicad_draws(value, half_width):
     assert _extent(value)[0] >= half_width
 
@@ -269,7 +286,7 @@ def test_text_box_scales_with_line_spacing():
     assert _extent(value, "(size 1 1) (thickness 0.01) (line_spacing 3)")[1] > _extent(value)[1]
 
 
-@pytest.mark.parametrize("spacing", ["-1"])
+@pytest.mark.parametrize("spacing", ["0", "-1", "abc"])
 def test_unreadable_line_spacing_is_not_measured(spacing):
     with pytest.raises((ValueError, raw_geometry.RawGeometryError)):
         _extent("A", f"(size 1 1) (thickness 0.1) (line_spacing {spacing})")

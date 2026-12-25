@@ -301,6 +301,61 @@ def _failing_git(monkeypatch, matches):
     monkeypatch.setattr(refresh, "_git", fake)
 
 
+def test_a_denied_index_replace_leaves_everything_as_it_was(world, capsys, monkeypatch):
+    """B1a: os.replace raising (a Windows sharing denial) must not leave the submodule on the new commit."""
+    _v2(world)
+    before = world.snapshot()
+    real = refresh.os.replace
+
+    def deny(src, dst, *a, **k):
+        if Path(dst) == world.index:
+            raise PermissionError("sharing violation")
+        return real(src, dst, *a, **k)
+
+    monkeypatch.setattr(refresh.os, "replace", deny)
+
+    code, _out, err = world.update(capsys)
+
+    assert code == 2 and "PermissionError" in err and "nothing changed" in err
+    _assert_nothing_moved(world, before)
+    assert not list(world.sup.glob("idx.json.*"))
+
+
+def test_a_failing_git_add_rolls_back_the_checkout_and_the_index(world, capsys, monkeypatch):
+    """B1b: the submodule and the index had both moved when git add failed; both go back."""
+    _v2(world)
+    before = world.snapshot()
+    _failing_git(monkeypatch, lambda a: a[0] == "add")
+
+    code, _out, err = world.update(capsys)
+
+    assert code == 2 and "git add failed" in err and "Restored the submodule" in err
+    _assert_nothing_moved(world, before)
+
+
+def test_a_failing_checkout_rolls_back_the_index(world, capsys, monkeypatch):
+    v2 = _v2(world)
+    before = world.snapshot()
+    _failing_git(monkeypatch, lambda a: a[0] == "checkout" and v2 in a)
+
+    code, _out, err = world.update(capsys)
+
+    assert code == 2 and "checkout in the submodule failed" in err
+    _assert_nothing_moved(world, before)
+
+
+def test_when_the_restore_itself_fails_the_manual_commands_are_printed(world, capsys, monkeypatch):
+    _v2(world)
+    old_bytes = world.index.read_bytes()
+    _failing_git(monkeypatch, lambda a: a[0] == "add" or (a[0] == "checkout" and world.v1 in a))
+
+    code, _out, err = world.update(capsys)
+
+    assert code == 2 and "INCOMPLETE" in err
+    assert f"checkout --detach {world.v1}" in err and SUB in err
+    assert world.index.read_bytes() == old_bytes  # the part that could be restored was
+
+
 def test_the_restore_check_notices_an_index_that_cannot_be_put_back(world, capsys, monkeypatch):
     _v2(world)
     _failing_git(monkeypatch, lambda a: a[0] == "add")
@@ -368,6 +423,25 @@ def test_a_gitmodules_url_that_is_not_https_is_refused(world, capsys, url):
     assert world.snapshot()["index"] == before["index"]
 
 
+def test_an_oversize_symbol_file_is_refused(world, capsys, monkeypatch):
+    """F2: a member above MEMBER_LIMIT ends the run before anything is built."""
+    _v2(world)
+    monkeypatch.setattr(refresh, "MEMBER_LIMIT", 200)
+    before = world.snapshot()
+    code, _out, err = world.update(capsys)
+    assert code == 2 and "larger than 200 bytes" in err
+    _assert_nothing_moved(world, before)
+
+
+def test_an_oversize_archive_is_refused(world, capsys, monkeypatch):
+    _v2(world)
+    monkeypatch.setattr(refresh, "ARCHIVE_LIMIT", 2048)
+    before = world.snapshot()
+    code, _out, err = world.update(capsys)
+    assert code == 2 and "archive" in err and "larger than 2048" in err
+    _assert_nothing_moved(world, before)
+
+
 def test_an_existing_directory_named_like_an_option_is_still_refused(world, tmp_path, capsys, monkeypatch):
     """The leading-dash rule stands on its own: a local directory called -x passes is_dir()."""
     (tmp_path / "-x").mkdir()
@@ -389,7 +463,18 @@ def test_the_git_environment_cuts_off_user_and_system_configuration(monkeypatch)
     assert env["GIT_CONFIG_SYSTEM"] == os.devnull and env["GIT_CONFIG_NOSYSTEM"] == "1"
 
 
-@pytest.mark.parametrize("url", ["https://user:s3cretpw@example.invalid/up"])
+def test_a_relative_local_upstream_is_resolved_against_the_callers_directory(world, capsys, monkeypatch):
+    """F2: git runs inside the scratch repository, so a relative path must be made absolute first."""
+    v2 = _v2(world)
+    monkeypatch.chdir(world.up.parent)
+    code = refresh.main(["--update", "--repo-root", str(world.sup), f"--upstream={world.up.name}",
+                         "--index", str(world.index)])
+    out = capsys.readouterr()
+    assert code == 0, out.err
+    assert _git(world.sup / SUB, "rev-parse", "HEAD") == v2
+
+
+@pytest.mark.parametrize("url", ["https://user:s3cretpw@example.invalid/up", "https://s3cretpw@example.invalid/up"])
 def test_credentials_in_an_upstream_url_are_refused_and_never_printed(world, capsys, url):
     """F3: userinfo is refused outright (a token belongs in a credential helper, which this script cuts off)."""
     before = world.snapshot()

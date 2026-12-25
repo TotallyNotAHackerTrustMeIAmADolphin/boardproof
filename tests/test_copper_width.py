@@ -84,6 +84,13 @@ def test_a_plain_track_reads_its_width_and_never_more(tmp_path: Path) -> None:
     assert path["via_transitions"] == []
 
 
+def test_of_two_parallel_paths_the_wider_one_counts_and_widths_are_not_added(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *ENDS,
+                seg((100, 80), (100, 76), 0.5), seg((100, 76), (120, 76), 0.5), seg((120, 76), (120, 80), 0.5),
+                seg((100, 80), (100, 84), 0.8), seg((100, 84), (120, 84), 0.8), seg((120, 84), (120, 80), 0.8))
+    assert_width(only(measure(pcb))["width_mm"], 0.8)
+
+
 def test_a_layer_change_is_listed_with_its_via_barrel_and_no_single_layer_path(tmp_path: Path) -> None:
     pcb = board(tmp_path, smd("J1", 100, 80), smd("J2", 120, 80, layer="B.Cu"),
                 seg((100, 80), (110, 80), 2.0), via(110, 80), seg((110, 80), (120, 80), 1.5, layer="B.Cu"))
@@ -97,10 +104,27 @@ def test_a_layer_change_is_listed_with_its_via_barrel_and_no_single_layer_path(t
     assert path["barrels_narrower_than_width"] == 1
 
 
-@pytest.mark.parametrize("start", [8])
+@pytest.mark.parametrize("start", [1, 2, 6, 7, 8, 9, 40, 1000])
 def test_the_width_search_finds_the_same_limit_from_any_starting_guess(start: int) -> None:
     for limit in (0, 1, 7, 8, 33):
         assert copper_width._largest(lambda k, top=limit: 0 < k <= top, start) == limit, limit
+
+
+def test_pads_with_no_copper_between_them_are_no_path(tmp_path: Path) -> None:
+    report = measure(board(tmp_path, *ENDS, seg((100, 80), (105, 80))))
+    path = only(report)
+    assert path["status"] == "no_path" and path["width_mm"] is None and report["status"] == "measured"
+
+
+def test_a_crossing_track_of_another_net_does_not_count_as_copper(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *ENDS, seg((100, 80), (105, 80)), seg((105, 80), (120, 80), net=GND))
+    assert only(measure(pcb))["status"] == "no_path"
+
+
+def test_a_thru_hole_pad_without_a_readable_drill_gives_no_number(tmp_path: Path) -> None:
+    broken = tht("J3", 110, 80).replace("(drill 0.8) ", "")
+    report = measure(board(tmp_path, *ENDS, seg((100, 80), (120, 80)), broken))
+    assert report["status"] == "incomplete" and "drill" in " ".join(report["incomplete_reasons"])
 
 
 def test_pads_select_the_pairs_and_an_unknown_one_is_an_error(tmp_path: Path) -> None:
@@ -157,6 +181,11 @@ def test_a_stale_fill_gives_no_number(tmp_path: Path, monkeypatch: pytest.Monkey
     report = measure(zone_board(tmp_path))
     assert report["status"] == "incomplete" and only(report)["width_mm"] is None
     assert "stale" in " ".join(report["incomplete_reasons"])
+
+
+def test_no_refill_is_run_without_a_zone_on_the_net(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(copper_width, "_refill_board", lambda path: pytest.fail("refill ran"))
+    assert only(measure(board(tmp_path, *ENDS, seg((100, 80), (120, 80)))))["status"] == "measured"
 
 
 @pytest.mark.parametrize("connect, low, high", [
@@ -223,12 +252,20 @@ def with_pad(ref: str, x: float, pad_body: str, y: float = 80) -> str:
 
 @pytest.mark.parametrize("stack", [
     '(padstack (mode front_inner_back) (layer "Inner" (shape rect) (size 1 1)) (layer "B.Cu" (shape rect) (size 1 1)))',
+    '(padstack (mode custom) (layer "B.Cu" (shape rect) (size 1 1) (offset 2 0)))',
 ])
 def test_every_padstack_pad_is_refused(tmp_path: Path, stack: str) -> None:
     pad = tht("J3", 110, 80).replace('(layers "*.Cu")', f'(layers "*.Cu") {stack}')
     report = measure(board(tmp_path, *ENDS, seg((100, 80), (120, 80)), pad))
     assert report["status"] == "incomplete" and "padstack" in " ".join(report["incomplete_reasons"])
     assert all(p["width_mm"] is None for p in report["paths"])
+
+
+def test_copper_narrower_than_the_resolution_is_not_no_path(tmp_path: Path) -> None:
+    report = measure(board(tmp_path, *ENDS, seg((100, 80), (120, 80), 0.4)), resolution_mm=0.5)
+    path = only(report)
+    assert report["status"] == "incomplete" and path["status"] == "incomplete" and path["width_mm"] is None
+    assert "narrower than resolution_mm" in " ".join(report["incomplete_reasons"])
 
 
 def test_an_oval_pad_is_a_stadium_not_its_box_or_its_small_circle(tmp_path: Path) -> None:
@@ -238,6 +275,18 @@ def test_an_oval_pad_is_a_stadium_not_its_box_or_its_small_circle(tmp_path: Path
     assert only(measure(miss))["status"] == "no_path"
     hit = board(tmp_path / "h", oval, smd("J2", 120, 80), seg((101.9, 80), (120, 80), 0.3))
     assert only(measure(hit))["status"] == "measured"
+
+
+def test_a_pad_offset_moves_the_copper(tmp_path: Path) -> None:
+    shifted = with_pad("J1", 100, "smd rect (at 0 0) (size 1 1) (drill (offset 3 0))")
+    pcb = board(tmp_path, shifted, smd("J2", 120, 80), seg((103, 80), (120, 80), 0.6))
+    assert_width(only(measure(pcb))["width_mm"], 0.6)
+
+
+def test_a_chamfered_pad_is_refused(tmp_path: Path) -> None:
+    pad = with_pad("J3", 110, "smd roundrect (at 0 0) (size 1 1) (roundrect_rratio 0.1) (chamfer_ratio 0.3) (chamfer top_left)")
+    report = measure(board(tmp_path, *ENDS, seg((100, 80), (120, 80)), pad))
+    assert report["status"] == "incomplete" and "chamfered" in " ".join(report["incomplete_reasons"])
 
 
 @pytest.mark.parametrize("flags, status", [
@@ -280,3 +329,9 @@ def test_a_neck_that_cannot_be_shown_is_not_given_a_place(tmp_path: Path, monkey
     monkeypatch.setattr(copper_width._Net, "anchor", lambda self, key, layer, width: (box(0, 0, 1, 1), str(key[1])))
     spot = only(measure(board(tmp_path, *ENDS, seg((100, 80), (120, 80), 1.0))))["bottleneck"]
     assert spot["x_mm"] is None and spot["y_mm"] is None and spot["layer"] == "F.Cu" and "not located" in spot["note"]
+
+
+def test_a_dead_end_stub_off_the_neck_is_not_the_bottleneck(tmp_path: Path) -> None:
+    pcb = board(tmp_path, smd("J1", 108, 80), smd("J2", 112, 80), seg((108, 80), (112, 80), 0.7), seg((110, 80), (110, 71), 0.7))
+    spot = only(measure(pcb))["bottleneck"]
+    assert 108.4 < spot["x_mm"] < 111.6 and abs(spot["y_mm"] - 80) < 0.5, spot

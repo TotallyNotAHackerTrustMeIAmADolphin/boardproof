@@ -122,6 +122,13 @@ def test_a_symbol_partly_inside_is_refused(tools, sch):
     assert {i["reference"] for i in result["crossing"]} == {"R1", "R2"}
 
 
+def test_a_rail_that_passes_through_is_not_cut(tools, sch):
+    fx.edit(sch, lambda root: [se._remove(root, [n for n in se._kids(root, "wire") if _w(57.15, 43.18, 63.5, 43.18) == frozenset(se._wire_ends(n))]),
+                               [se._set_wire_end(n, 1, 63.5, 43.18) for n in se._kids(root, "wire") if _w(50.8, 43.18, 57.15, 43.18) == frozenset(se._wire_ends(n))]])
+    result = _refused(tools, sch, "would_disconnect", 0, -2.54, region={"x1": 53.34, "y1": 36.83, "x2": 60.96, "y2": 45.72})
+    assert any("junction" in name for pair in result["contacts"]["lost"] for name in pair)
+
+
 # --------------------------------------------------------------------------- the place
 
 
@@ -135,7 +142,7 @@ def test_a_pin_on_the_middle_of_a_wire_is_refused(tools, sch):
     _refused(tools, sch, "would_connect", -27.94, -15.24, references=["R3"], edge_wires="drag")
 
 
-@pytest.mark.parametrize("dy", [-45.72])
+@pytest.mark.parametrize("dy", [-27.94, -45.72])
 def test_leaving_the_frame_or_the_page_is_refused(tools, sch, dy):
     assert "page" in _refused(tools, sch, "outside_page", 0, dy, edge_wires="elbow")["reason"]
 
@@ -149,9 +156,17 @@ def test_an_unreadable_paper_is_refused(tools, sch, monkeypatch):
 
 
 @pytest.mark.parametrize(("code", "args"), [
-    ("off_grid", {"dy": 1.905})])
+    ("off_grid", {"dx": 1.0}), ("off_grid", {"dy": 1.905}), ("invalid_spec", {}), ("invalid_spec", {"dx": float("nan")}),
+    ("invalid_spec", {"dx": 2.54, "edge_wires": "bend"}), ("invalid_spec", {"dx": 2.54, "grid": 0}), ("invalid_spec", {"dx": 2.54, "references": "R1"}),
+    ("invalid_spec", {"dx": 2.54, "region": None}), ("invalid_spec", {"dx": 2.54, "region": REGION, "references": ["R1"]}),
+    ("invalid_spec", {"dx": 2.54, "region": {"x1": 1, "y1": 1, "x2": 1, "y2": 5}}), ("empty_block", {"dx": 2.54, "region": {"x1": 200, "y1": 100, "x2": 210, "y2": 110}})])
 def test_bad_arguments_are_refused(tools, sch, code, args):
     assert _refused(tools, sch, code, **args)["reason"]
+
+
+def test_a_finer_grid_is_accepted_when_asked_for(tools, sch, no_cli):
+    note = _uuid_of(sch, "text", lambda n: n.get_string(0) == "block")
+    assert _propose(tools, sch, 0.635, 0, uuids=[note], grid=0.635)["ok"] is True
 
 
 # --------------------------------------------------------------------------- unreadable sheets
@@ -216,6 +231,17 @@ def test_the_strict_netlist_comparison_fires_where_compare_nets_sees_nothing(too
 def test_the_rigid_check_fires_on_an_item_that_moved_differently(tools, sch, monkeypatch, no_cli):
     real = sheet_block_move._shift
     monkeypatch.setattr(sheet_block_move, "_shift", lambda node, dx, dy: real(node, dx + (1.27 if node.name == "text" else 0), dy))
+    assert _refused(tools, sch, "write_not_verified", 0, 2.54)["check"] == "block_moved_rigidly"
+
+
+def test_the_rigid_check_fires_on_a_changed_text(tools, sch, monkeypatch, no_cli):
+    real = sheet_block_move._shift
+
+    def corrupt(node, dx, dy):
+        real(node, dx, dy)
+        if node.name == "label":
+            write_layer.set_string(node, 0, "OTHER")
+    monkeypatch.setattr(sheet_block_move, "_shift", corrupt)
     assert _refused(tools, sch, "write_not_verified", 0, 2.54)["check"] == "block_moved_rigidly"
 
 
@@ -446,6 +472,11 @@ def test_a_pair_that_only_touched_and_is_then_joined_is_a_gain():
     assert sheet_block_move._contact_changes(joined, touching) == ([pair], [pair])
 
 
+def test_an_edge_wire_without_a_uuid_is_refused(tools, sch, no_cli):
+    fx.edit(sch, lambda root: [se._remove(n, n.find_children("uuid")) for n in se._kids(root, "wire") if _w(63.5, 58.42, 88.9, 58.42) == frozenset(se._wire_ends(n))])
+    assert "no uuid" in _refused(tools, sch, "unreadable_item", 0, 2.54)["reason"]
+
+
 # --------------------------------------------------------------------------- unreadable items, references, drift
 
 
@@ -493,7 +524,7 @@ def test_an_edge_wire_that_must_cross_a_text_is_a_counted_warning(tools, sch, no
     assert {w["code"] for w in result["warnings"]} == {"edge_wire_over_text"} and result["warnings_count"] == len(result["warnings"]) > 0
 
 
-@pytest.mark.parametrize("grid", [5e-324])
+@pytest.mark.parametrize("grid", [5e-324, 1e-7])
 def test_a_grid_finer_than_a_sheet_can_store_is_refused(tools, sch, grid):
     assert "0.0001" in _refused(tools, sch, "invalid_spec", 0, 2.54, grid=grid)["reason"]
 

@@ -182,7 +182,7 @@ def test_an_added_unconnected_item_in_drc_is_caught_and_a_failing_drc_is_not_a_p
     assert result["status"] in ("error", "incomplete") and result.get("status") != "updated"
 
 
-@pytest.mark.parametrize("name", ["confirm_library_footprint_update"])
+@pytest.mark.parametrize("name", ["propose_library_footprint_update", "confirm_library_footprint_update"])
 def test_the_tools_say_what_stays_and_have_no_seam(name: str) -> None:
     from mcp.server.mcpserver import MCPServer
 

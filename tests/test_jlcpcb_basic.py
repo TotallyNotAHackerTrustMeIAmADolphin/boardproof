@@ -585,3 +585,23 @@ def test_checkout_root_is_this_repository_and_matches_gitmodules():
     assert f"path = {jlc.SUBMODULE_RELATIVE_PATH}" in gitmodules
     assert "shallow = true" in gitmodules
     assert jlc.UPSTREAM_REPO_URL in gitmodules
+
+
+def test_vendored_index_is_what_the_pinned_submodule_builds(real_submodule):
+    """The checked-in index and the pinned library agree (regenerate with scripts/refresh_jlcpcb_index.py)."""
+    vendored = json.loads(jlc.VENDORED_INDEX_PATH.read_text(encoding="utf-8"))
+    built = jlc.build_index(real_submodule, commit=vendored["source"]["commit"])
+    assert built["status"] == "ok"
+    assert built["parts"] == vendored["parts"]
+    assert built["counts"] == vendored["counts"]
+    assert built["source"]["copyright"] == vendored["source"]["copyright"]  # issue 9: header line
+
+
+def test_resolve_assets_finds_a_real_part_in_the_submodule(real_submodule):
+    out = jlc.resolve_assets(["C7955"], library_root=real_submodule)
+    assert out["library_available"] is True
+    first = out["results"][0]
+    assert first["source"] == "jlcpcb_library"
+    assert jlc.Path(first["symbol_library_path"]).is_file()
+    assert jlc.Path(first["footprint_path"]).is_file()
+    assert jlc.library_notes(real_submodule) == []

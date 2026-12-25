@@ -61,6 +61,8 @@ def repo(tmp_path: Path) -> Path:
 
 @pytest.mark.parametrize("key,hostile_value,hermetic_value", [
     ("core.autocrlf", "true", "false"),
+    ("user.name", "Someone Else", ""),
+    ("user.email", "someone@example.invalid", ""),
 ])
 def test_a_hostile_global_setting_does_not_reach_a_hermetic_run(tmp_path, repo, key, hostile_value, hermetic_value):
     hostile = _hostile_base(tmp_path)
@@ -227,6 +229,10 @@ def test_the_ratchet_flags_a_bare_call_and_accepts_the_helper():
 
 @pytest.mark.parametrize("src", [
     'subprocess.run(["git", "status"], env=hermetic_env() | os.environ)\n',
+    'subprocess.run(["git", "status"], env={**hermetic_env(), "GIT_CONFIG_GLOBAL": "x"})\n',
+    'subprocess.run(args=["git", "status"])\n',
+    'subprocess.run([shutil.which("git"), "status"], env=None)\n',
+    'subprocess.run([which("git"), "status"])\n',
 ])
 def test_the_ratchet_closes_the_issue_178_blind_spots(src):
     assert bare_git_calls(src) == [1]
@@ -258,6 +264,7 @@ def test_safe_directory_is_ignored_only_from_the_repository_config(repo):
 
 @pytest.mark.parametrize("src", [
     'subprocess.run(["git", "status"], env=hermetic_env() if x else os.environ)\n',
+    'subprocess.run(["git", "status"], env=not_hermetic_env())\n',
 ])
 def test_the_ratchet_wants_a_bare_name_else_branch_and_the_exact_helper_name(src):
     assert bare_git_calls(src) == [1]

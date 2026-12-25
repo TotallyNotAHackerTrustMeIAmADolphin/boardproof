@@ -71,7 +71,23 @@ def _label(sch: Path, text: str):
 
 
 @pytest.mark.parametrize("item", [
+    {"texts": ["NETA"], "angle": 45},
+    {"texts": ["NETA"], "angle": "90"},
+    {"texts": ["NETA"], "angle": [90]},
+    {"texts": ["NETA"], "angle": True},
+    {"texts": ["NETA"], "angle": False},
+    {"texts": ["NETA"], "angle": NAN},
+    {"texts": ["NETA"], "angle": None},
     {"texts": ["NETA"], "to": None, "offset": None},
+    {"texts": ["NETA"], "to": None, "offset": None, "angle": None},
+    {"texts": ["NETA"]},
+    {"texts": ["NETA"], "to": [1, 1], "offset": [1, 1]},
+    {"texts": ["NETA"], "to": "ab"},
+    {"texts": ["NETA"], "offset": [NAN, 1]},
+    {"texts": ["NETA"], "offset": [INF, 1]},
+    {"texts": ["NETA"], "to": [1e308, 1]},
+    {"texts": ["NETA"], "to": [None, None]},
+    {},
 ])
 def test_odd_move_items_are_refused_in_a_structured_way_with_the_file_unchanged(tools, shared, item):
     before = shared.read_bytes()
@@ -88,7 +104,7 @@ def test_an_angle_on_a_symbol_move_is_refused_with_invalid_spec(tools, shared):
     assert shared.read_bytes() == before
 
 
-@pytest.mark.parametrize("kwargs", [{"grid": "a"}])
+@pytest.mark.parametrize("kwargs", [{"move_wires": "x"}, {"snap": None}, {"grid": NAN}, {"grid": "a"}, {"grid": 0}, {"grid": INF}])
 def test_odd_move_flags_are_refused(tools, shared, kwargs):
     before = shared.read_bytes()
     result = tools["move_labels"](str(shared), [{"texts": ["NETA"], "offset": [1, 0]}], **kwargs)
@@ -146,7 +162,7 @@ def test_a_selector_key_the_kind_does_not_know_is_still_invalid_spec(tools, shar
     assert result["ok"] is False and result["code"] == "invalid_spec"
 
 
-@pytest.mark.parametrize("tool,key", [("move_symbols", "references")])
+@pytest.mark.parametrize("tool,key", [("move_labels", "texts"), ("move_symbols", "references")])
 def test_move_tools_refuse_odd_selectors(tools, shared, tool, key):  # noqa: ARG001
     before = shared.read_bytes()
     for selector in _BAD_SELECTORS:
@@ -160,7 +176,8 @@ def test_move_tools_refuse_odd_selectors(tools, shared, tool, key):  # noqa: ARG
 
 
 @pytest.mark.parametrize("change", [
-    {"at": [None, 1]}, {"justify": 3},
+    {"offset": [NAN, 0]}, {"at": [INF, 0]}, {"at": [-INF, 0]}, {"offset": [1e308, 0]}, {"at": [None, 1]},
+    {"angle": "90"}, {"angle": [1]}, {"angle": NAN}, {"angle": True}, {"angle": False}, {"justify": None}, {"justify": 3}, {"justify": ["left"]}, None, [], "x",
 ])
 def test_set_property_positions_refuses_odd_changes(tools, shared, change):
     before = shared.read_bytes()
@@ -170,7 +187,12 @@ def test_set_property_positions_refuses_odd_changes(tools, shared, change):
 
 
 @pytest.mark.parametrize("item", [
+    {"references": None, "properties": {"Value": {"angle": 0}}},
+    {"references": ["R1"], "properties": [1]},
+    {"references": ["R1"], "properties": None},
+    {"references": [[1]], "properties": {"Value": {"angle": 0}}},
     {"references": ["R1"], "properties": {1: {"angle": 0}}},
+    None, 5,
 ])
 def test_set_property_positions_refuses_odd_items(tools, shared, item):
     before = shared.read_bytes()
@@ -180,8 +202,22 @@ def test_set_property_positions_refuses_odd_items(tools, shared, item):
 
 
 @pytest.mark.parametrize("item", [
+    {"uuid": None, "text": "a"},
+    {"uuid": 3, "text": "a"},
     {"uuid": [1], "text": "a"},
+    {"kind": ["label"], "old_text": "NETA", "text": "a"},
+    {"kind": {}, "old_text": "NETA", "text": "a"},
+    {"kind": "label", "old_text": "NETA", "text": None},
+    {"kind": "label", "old_text": "NETA", "text": 3},
+    {"kind": "label", "old_text": 3, "text": "a"},
+    {"kind": "label", "old_text": ["NETA"], "text": "a"},
+    {"kind": "label", "old_text": "NETA", "point": [NAN, 1], "text": "a"},
+    {"kind": "label", "old_text": "NETA", "point": "ab", "text": "a"},
+    {"kind": "label", "old_text": "NETA", "point": None, "text": "a"},
     {"kind": "label", "old_text": "NETA", "point": [None, None], "text": "a"},
+    {"kind": "label", "old_text": "NETA"},
+    {"text": "a"},
+    {}, None, 1,
 ])
 def test_set_text_refuses_odd_items(tools, shared, item):
     before = shared.read_bytes()
@@ -191,7 +227,13 @@ def test_set_text_refuses_odd_items(tools, shared, item):
 
 
 @pytest.mark.parametrize("tool,args", [
-    ("replace_symbols", [{"references": [[1]], "lib_id": "Device:C"}]),
+    ("replace_symbols", [None]), ("replace_symbols", [{}]), ("replace_symbols", [{"references": 3, "lib_id": "Device:C"}]),
+    ("replace_symbols", [{"references": [[1]], "lib_id": "Device:C"}]), ("replace_symbols", [{"references": ["R1"], "lib_id": ["Device:C"]}]),
+    ("set_properties", [{"references": ["R1"], "properties": {"Value": None}}]),
+    ("set_properties", [{"references": ["R1"], "properties": {"Value": NAN}}]),
+    ("set_properties", [{"references": ["R1"], "properties": {1: "a"}}]),
+    ("set_properties", [{"references": 3, "properties": {"Value": "a"}}]),
+    ("set_properties", [{"references": [[1]], "properties": {"Value": "a"}}]),
 ])
 def test_replace_and_set_properties_refuse_odd_items(tools, shared, tool, args):
     before = shared.read_bytes()
@@ -217,7 +259,11 @@ def test_a_kicad_cli_failure_in_the_netlist_is_a_structured_refusal(tools, copy,
 
 
 @pytest.mark.parametrize(("tool", "args"), [
+    ("move_labels", [{"texts": ["NETA"], "offset": [2.54, 0]}]),
+    ("move_symbols", [{"references": ["R1"], "offset": [2.54, 0]}]),
+    ("delete_labels", [{"texts": ["OFFGRID"]}]),
     ("set_text", [{"kind": "label", "old_text": "OFFGRID", "text": "OTHER"}]),
+    ("set_properties", [{"reference": "R1", "set": {"Value": "22k"}}]),
 ])
 def test_an_unloadable_sheet_in_the_staged_netlist_check_is_a_refusal_naming_the_sheet(tools, copy, monkeypatch, tool, args):
     """Issue 183 (former issue 142): kicad-cli refusing to load the project in read_nets is a refusal with a code,
@@ -264,7 +310,7 @@ def test_a_non_finite_number_set_inside_a_mutation_is_a_structured_refusal(copy)
     assert copy.read_bytes() == before
 
 
-@pytest.mark.parametrize("point", [[1e308, 1]])
+@pytest.mark.parametrize("point", [[NAN, 1], [INF, 1], [1e308, 1]])
 def test_set_text_point_must_be_finite_and_on_the_page(tools, shared, point):
     result = tools["set_text"](str(shared), [{"kind": "label", "old_text": "NETA", "point": point, "text": "a"}])
     assert result["ok"] is False and result["code"] == "invalid_spec", result

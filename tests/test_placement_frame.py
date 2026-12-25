@@ -28,6 +28,12 @@ FIXTURE = Path(__file__).parent / "fixtures" / "simple_led.kicad_pcb"
 # simple_led: (gr_rect (start 136 77.5) (end 161 97.5)) on Edge.Cuts; R1 at raw (148.5 85.5).
 RULE_BBOX = "min corner of the Edge.Cuts bounding box (arc bulges and circles included)"
 RULE_NONE = "none: page origin (0,0)"
+
+COORDINATE_TOOLS = [
+    "place_footprints", "snap_footprints_to_grid", "propose_autoplacement",
+]
+
+RELATIVE_TOOLS = ["align_footprints", "distribute_footprints", "confirm_autoplacement"]
 REFUSAL = "the Edge.Cuts outline cannot be read exactly: use propose_board_outline to normalise the outline"
 
 
@@ -129,6 +135,24 @@ def _flat(text: str) -> str:
     return " ".join(text.split())
 
 
+@pytest.mark.parametrize("name", COORDINATE_TOOLS)
+def test_coordinate_taking_tools_state_the_rule_exactly(fns: dict, name: str) -> None:
+    assert RULE_TEXT in _flat(fns[name].description)
+
+
+@pytest.mark.parametrize("name", RELATIVE_TOOLS)
+def test_relative_tools_do_not_tell_the_caller_to_pass_coordinates(fns: dict, name: str) -> None:
+    text = _flat(fns[name].description)
+    assert "never pass page" not in text
+    assert "relative" in text and "local positions" in text
+
+
+def test_snap_description_says_the_grid_is_anchored_at_the_outline_corner(fns: dict) -> None:
+    text = _flat(fns["snap_footprints_to_grid"].description)
+    assert "anchored at the outline corner" in text
+    assert "not on the editor's absolute grid unless the corner is" in text
+
+
 def test_the_skill_states_the_rule() -> None:
     text = _flat((REPO / ".claude" / "skills" / "kicad-pcb" / "SKILL.md").read_text(encoding="utf-8"))
     assert RULE_TEXT in text
@@ -192,6 +216,22 @@ def test_no_outline_at_all_places_in_page_coordinates(fns: dict, board: Path) ->
     assert result["origin_rule"] == RULE_NONE
     assert result["frame"].startswith("page coordinates (no outline yet)")
     assert _raw_at(board, "R1")[:2] == (10.0, 5.0)
+
+
+def test_disagreement_with_the_library_is_an_error_and_moves_nothing(
+    fns: dict, board: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kicad_tools.schema import PCB
+
+    def wrong(self) -> None:
+        self._board_origin = (1.0, 1.0)
+
+    monkeypatch.setattr(PCB, "_detect_board_origin", wrong)
+    before = board.read_bytes()
+    result = _place(fns, board)
+    assert result["status"] == "error"
+    assert "disagree" in result["reason"]
+    assert board.read_bytes() == before
 
 
 # -- results of every coordinate-taking tool carry the computed frame ------------------------
@@ -306,13 +346,33 @@ def test_a_legacy_arc_is_refused_with_a_true_reason(fns: dict, board: Path) -> N
     assert board.read_bytes() == before
 
 
+def test_the_library_origin_in_a_disagreement_is_rounded_too(
+    fns: dict, board: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kicad_tools.schema import PCB
+
+    def noisy(self) -> None:
+        self._board_origin = (1.0000000000000002, 0.9999999999999998)
+
+    monkeypatch.setattr(PCB, "_detect_board_origin", noisy)
+    result = _place(fns, board)
+    assert result["status"] == "error" and "disagree" in result["reason"]
+    assert "[1.0, 1.0]" in result["reason"]
+
+
 R_ARC = math.sqrt(4.475**2 + 10**2)  # radius of the circle through (136, 77.5), (131, 82), (136, 97.5), centre (140.475, 87.5)
 
 
 @pytest.mark.parametrize("name,points,axis,pick,expected", [
     # by hand: equal distance to start and end gives y = 87.5; to start and mid: 136^2 - 272 cx + 100 = 131^2 - 262 cx + 30.25,
     # so cx = 140.475 and r = sqrt(4.475^2 + 10^2) = 10.9556; the leftmost point cx - r = 129.519 is none of the three points
+    ("left", ((136.0, 77.5), (131.0, 82.0), (136.0, 97.5)), 0, min, 140.475 - R_ARC),
+    # the same arc mirrored in x (x -> -x): centre (-140.475, 87.5), the rightmost point -140.475 + r = -129.519
     ("right", ((-136.0, 77.5), (-131.0, 82.0), (-136.0, 97.5)), 0, max, -140.475 + R_ARC),
+    # x and y swapped: centre (87.5, 140.475), the topmost (smallest y) point 140.475 - r = 129.519
+    ("top", ((77.5, 136.0), (82.0, 131.0), (97.5, 136.0)), 1, min, 140.475 - R_ARC),
+    # swapped and y negated: centre (87.5, -140.475), the bottom (largest y) point -140.475 + r = -129.519
+    ("bottom", ((77.5, -136.0), (82.0, -131.0), (97.5, -136.0)), 1, max, -140.475 + R_ARC),
 ])
 def test_arc_extent_includes_the_axis_extreme_that_is_none_of_start_mid_end(name, points, axis, pick, expected) -> None:
     """Each arc is the bulge of a circle whose axis extreme (named by ``name``) is none of start, mid and end.

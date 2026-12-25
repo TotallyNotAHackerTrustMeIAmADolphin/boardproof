@@ -116,11 +116,51 @@ def test_two_pins_at_one_point_that_move_differently_are_refused_as_ambiguous(sh
     assert _bytes(sheet) == before
 
 
+def test_descriptions_name_ambiguous_drag_only_with_move_wires_true():
+    import re
+
+    mcp = MCPServer("t")
+    schematic_toolset.build(mcp)
+    seen = set()
+    for t in mcp._tool_manager.list_tools():  # type: ignore[attr-defined]
+        text = re.sub(r"\s+", " ", t.description or "")
+        for m in re.finditer(r"ambiguous_drag", text):
+            seen.add(t.name)
+            before = text[max(0, m.start() - 160):m.start()]
+            # the condition opens the very sentence that names the code: "or false" or any other wording in between fails.
+            # move_symbols alone has wire_mode, and its stub mode is never ambiguous (issue 531): the mode is mandatory there
+            condition = "with move_wires true and wire_mode drag or elbow" if t.name == "move_symbols" else "with move_wires true,?"
+            assert re.search(rf"(?i:{condition}) (two moved items|two pins)[^.()]*\($", before), (t.name, before)
+    assert len(seen) >= 3 and "move_symbols" in seen, seen
+
+
 def test_with_move_wires_two_symbols_sharing_a_pin_point_that_move_differently_stay_refused(sheet):
     before = _bytes(sheet)
     result = sheet_editing.move("symbol", str(sheet), [{"references": ["R1"], "offset": [5.08, 0]}, {"references": ["R4"], "offset": [-5.08, 0]}],
                                 None, move_wires=True, snap=True, grid=1.27, allow_connectivity_change=True, dry_run=False)
     assert result["ok"] is False and result["code"] == "ambiguous_drag", result
+    assert _bytes(sheet) == before
+
+
+def _wire_at_shared_point(sheet: Path) -> None:
+    """A wire with the label MID on the point where R1's pin 2 and R4's pin 1 touch, so both pins get a stub."""
+    tools = _tools()
+    assert tools["add_wires"](str(sheet), [{"p1": [50.8, 54.61], "p2": [43.18, 54.61], "route": "direct"}])["status"] == "ok"
+    assert tools["add_labels"](str(sheet), [{"kind": "label", "x": 43.18, "y": 54.61, "text": "MID", "snap": False, "stub": False}])["status"] == "ok"
+
+
+def _stub_pair(sheet: Path, r1: list, r4: list, *, allow: bool = False, mode: str = "stub"):
+    return sheet_editing.move("symbol", str(sheet), [{"references": ["R1"], "offset": r1}, {"references": ["R4"], "offset": r4}], None,
+                              move_wires=True, snap=True, grid=1.27, allow_connectivity_change=allow, dry_run=False, wire_mode=mode)
+
+
+def test_stub_mode_two_symbols_moved_the_same_way_along_the_shared_wire_are_refused(sheet):
+    """Their stubs would lie on each other: the reason says so and nothing is written."""
+    _wire_at_shared_point(sheet)
+    before = _bytes(sheet)
+    result = _stub_pair(sheet, [-2.54, 0], [-5.08, 0])
+    assert result["ok"] is False and result["code"] == "drag_crosses_connection", result
+    assert "draw wires over each other" in result["reason"], result
     assert _bytes(sheet) == before
 
 
@@ -153,7 +193,10 @@ def test_to_the_present_angle_changes_nothing_and_writes_nothing(sheet):
 
 
 @pytest.mark.parametrize("items", [
-    [{"references": ["R1"], "to": 360}],
+    [], None, "R1", [{"references": ["R1"]}], [{"references": ["R1"], "by": 90, "to": 0}], [{"references": ["R1"], "by": 45}],
+    [{"references": ["R1"], "by": True}], [{"references": ["R1"], "to": 360}], [{"by": 90}], [{"references": ["R1"], "by": 90, "bogus": 1}],
+    [{"references": ["R1"], "axis": "x"}], [{"references": ["R2"], "by": 90}, {"references": ["R2"], "by": 90}],
+    [{"references": ["R2"], "by": 90}, {"pattern": "R*", "by": 90}],
 ])
 def test_a_bad_item_refuses_the_whole_call_and_writes_nothing(sheet, items):
     before = _bytes(sheet)

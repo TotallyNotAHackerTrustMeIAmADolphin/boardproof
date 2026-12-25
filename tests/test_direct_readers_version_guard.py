@@ -27,6 +27,7 @@ from boardproof.toolsets import routing as routing_toolset
 from boardproof.toolsets import verification as verification_toolset
 from tests._table import pick
 from tests.test_file_version_guard import BOARD, NEWEST, RUNG1, SHEET, with_version
+from boardproof import sheet_tree
 
 RUNG1_PRO = RUNG1 / "rung1_usbc_attiny1616.kicad_pro"
 
@@ -77,6 +78,12 @@ BOARD_READERS = {
     "project_open": lambda b, s, t, d: t["project_open"](str(b.parent / "x.kicad_pro")),
 }
 
+SHEET_READERS = {
+    "schematic_import._parse": lambda s: schematic_import._parse(s),
+    "sheet_tree._parse": lambda s: sheet_tree._parse(s),
+    "sheet_tree.walk": lambda s: sheet_tree.walk(s),
+}
+
 
 def _refused(call) -> None:
     try:
@@ -96,6 +103,11 @@ def test_a_direct_board_reader_refuses_a_newer_board(name, newer_board, newer_sh
     _refused(lambda: BOARD_READERS[name](newer_board, newer_sheet, tools, tmp_path))
 
 
+@pytest.mark.parametrize("name", list(SHEET_READERS))
+def test_a_direct_schematic_reader_refuses_a_newer_schematic(name, newer_sheet) -> None:
+    _refused(lambda: SHEET_READERS[name](newer_sheet))
+
+
 def test_project_open_refuses_a_newer_board_and_a_newer_schematic(tools, tmp_path) -> None:
     for kind, source, suffix in (("kicad_pcb", BOARD, ".kicad_pcb"), ("kicad_sch", SHEET, ".kicad_sch")):
         project = tmp_path / kind
@@ -111,6 +123,17 @@ def test_place_footprints_names_the_newer_version_in_its_answer(tools, newer_boa
     assert str(NEWEST["kicad_pcb"] + 1) in result["reason"]
 
 
+def test_place_footprints_passes_the_write_layer_code_through(tools, monkeypatch) -> None:
+    """The lock-state read refuses with the write layer's own code, not ``lock_state_unreadable``."""
+    def refuse(path, *a, **k):
+        raise write_layer.UnsupportedFileVersionError(CODE, "newer", file=str(path))
+
+    monkeypatch.setattr(write_layer, "load", refuse)
+    result = tools["place_footprints"](str(BOARD), [{"reference": "R1", "x": 1.0, "y": 1.0}])
+    assert result["status"] == "error" and result["code"] == CODE, result
+    assert "nothing was moved" in result["reason"]
+
+
 def test_an_unreadable_lock_state_that_is_not_a_write_layer_error_keeps_its_code(tools, tmp_path, monkeypatch) -> None:
     def boom(*a, **k):
         raise OSError("unreadable")
@@ -118,6 +141,65 @@ def test_an_unreadable_lock_state_that_is_not_a_write_layer_error_keeps_its_code
     monkeypatch.setattr(write_layer, "load", boom)
     result = tools["place_footprints"](str(BOARD), [{"reference": "R1", "x": 1.0, "y": 1.0}])
     assert result["status"] == "error" and result["code"] == "lock_state_unreadable", result
+
+
+def test_the_model_readers_check_the_version_without_a_second_full_parse(monkeypatch, tmp_path) -> None:
+    """``load_pcb`` and ``load_model`` read the version from the top-level blocks (the split of
+    board_view), not from a parse of the whole file that the model then parses again (+9 s on a
+    71 MB board). Only small version fragments go through ``write_layer.parse_string``."""
+    from kicad_tools.schema import Schematic
+
+    sizes: list[int] = []
+    real = write_layer.parse_string
+
+    def spy(text, *a, **k):
+        sizes.append(len(text))
+        return real(text, *a, **k)
+
+    monkeypatch.setattr(write_layer, "parse_string", spy)
+    for loader, source in ((write_layer.load_pcb, BOARD), (lambda p: write_layer.load_model(Schematic, p), SHEET)):
+        sizes.clear()
+        loader(source)
+        assert sizes and max(sizes) < 200, ("a full parse before the model's own", sizes)
+    newer = with_version(BOARD, tmp_path / "n.kicad_pcb", NEWEST["kicad_pcb"] + 1)
+    with pytest.raises(write_layer.UnsupportedFileVersionError):
+        write_layer.load_pcb(newer)
+
+
+def test_verify_boards_annotation_reader_names_a_newer_schematic_as_a_problem(newer_sheet) -> None:
+    """The annotation check of verify_board reads every sheet; a newer one is a named problem,
+    so the check cannot come back as annotated."""
+    from boardproof import verify_board
+
+    problems = verify_board._annotation_problems(newer_sheet)
+    assert problems and all(CODE in p for p in problems), problems
+    assert str(NEWEST["kicad_sch"] + 1) in problems[0]
+
+
+def _two_versions(source: Path, dest: Path) -> Path:
+    """The committed file with an older first (version) and a second, much newer one."""
+    root = write_layer.load(source)
+    write_layer.set_number(next(c for c in root.children if not c.is_atom and c.name == "version"), 0, 20260101)
+    root.append(write_layer.parse_string("(version 99999999)"))
+    from tests import _kicad_faults as faults
+
+    return faults.write_unchecked(root, dest)
+
+
+def test_a_second_version_token_cannot_hide_behind_an_older_first_one(tmp_path) -> None:
+    """Issue 208's rule on the cheap text path: every top-level (version) block counts."""
+    from kicad_tools.schema import Schematic
+
+    board = _two_versions(BOARD, tmp_path / "two.kicad_pcb")
+    sheet = _two_versions(SHEET, tmp_path / "two.kicad_sch")
+    with pytest.raises(write_layer.UnsupportedFileVersionError):
+        write_layer.load_pcb(board)
+    with pytest.raises(write_layer.UnsupportedFileVersionError):
+        write_layer.load_model(Schematic, sheet)
+    with pytest.raises(write_layer.UnsupportedFileVersionError):
+        board_view.read_board_view(board)
+    with pytest.raises(write_layer.UnsupportedFileVersionError):
+        write_layer.load(board)
 
 
 # --------------------------------------------------------------------------- duplicate versions on the text path
@@ -161,7 +243,7 @@ TEXT_CASES = {
 }
 
 
-@pytest.mark.parametrize("name", pick(list(TEXT_CASES), 23))
+@pytest.mark.parametrize("name", list(TEXT_CASES))
 def test_the_text_check_agrees_with_the_tree_check(name) -> None:
     text = TEXT_CASES[name]
     text_path = _outcome(lambda: write_layer.check_text_version(text))

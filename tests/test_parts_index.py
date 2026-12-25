@@ -10,7 +10,6 @@ import pytest
 
 from boardproof.sourcing import parts_index as pi
 from boardproof.sourcing.models import PartResult
-from tests._table import pick
 from tests._parts_index_fixture import FIXTURE_DATE, build_fixture, use_default_place
 
 OHM = "Ω"
@@ -47,7 +46,11 @@ def refusal(fn, *a, **kw) -> dict:
 # ------------------------------------------------------------------ quantities
 
 @pytest.mark.parametrize("text,expected", [
-    ("1mH", (1e-3, "H")),
+    ("10k" + OHM, (10000.0, OHM)), ("4.7k" + OHM, (4700.0, OHM)), ("100nF", (1e-7, "F")),
+    ("10" + MICRO + "F", (1e-5, "F")), ("10μF", (1e-5, "F")), ("22pF", (2.2e-11, "F")), ("50V", (50.0, "V")),
+    ("62.5mW", (0.0625, "W")), ("1M" + OHM, (1e6, OHM)), ("10K", (10000.0, "")), ("±1%", (1.0, "%")),
+    ("1mH", (1e-3, "H")), ("3A", (3.0, "A")), ("200mA", (0.2, "A")), ("2.2k ohm", (2200.0, OHM)),
+    ("0" + OHM, (0.0, OHM)), ("100", (100.0, "")), ("1MHz", (1e6, "Hz")), (5, (5.0, "")), ("10m", (0.01, "")),
 ])
 def test_parse_quantity_reads_si_prefixes_and_units(text, expected):
     value, unit = pi.parse_quantity(text)
@@ -55,7 +58,7 @@ def test_parse_quantity_reads_si_prefixes_and_units(text, expected):
     assert value == pytest.approx(expected[0], rel=1e-9)
 
 
-@pytest.mark.parametrize("text", ["1mm"])
+@pytest.mark.parametrize("text", ["X7R", "", "-55℃~+125℃", "abc", "10 foo", "1mm", None, True, [1], "NaN"])
 def test_parse_quantity_refuses_what_is_not_a_quantity(text):
     assert pi.parse_quantity(text) is None
 
@@ -68,7 +71,15 @@ def test_milli_and_mega_are_case_sensitive_and_lone_unit_letters_are_units():
 
 
 @pytest.mark.parametrize("value,op,wanted,expected", [
-    ("10k" + OHM, "lt", "11k", True),
+    ("10k" + OHM, "eq", "10k", True), ("10k" + OHM, "eq", "10000", True), ("10k" + OHM, "eq", "10k" + OHM, True),
+    ("10k" + OHM, "eq", "10kF", False), ("10k" + OHM, "eq", "11k", False), ("10k" + OHM, "ne", "11k", True),
+    ("10k" + OHM, "ne", "10k", False),
+    ("10k" + OHM, "lt", "11k", True), ("10k" + OHM, "lt", "10k", False), ("10k" + OHM, "le", "10k", True),
+    ("10k" + OHM, "gt", "9k", True), ("10k" + OHM, "gt", "10k", False), ("10k" + OHM, "ge", "10k", True),
+    ("10k" + OHM, "ge", "11k", False), ("10k" + OHM, "lt", "11kF", False),
+    ("X7R", "eq", "x7r", True), ("X7R", "ne", "X5R", True), ("X7R", "eq", "X5R", False), ("X7R", "lt", "10", False),
+    ("X7R", "contains", "7", True), ("X7R", "contains", "5", False), ("100nF", "eq", "0.1" + MICRO + "F", True),
+    ("±1%", "eq", "1%", True), ("±1%", "le", "1%", True), ("±5%", "le", "1%", False),
 ])
 def test_match_attribute(value, op, wanted, expected):
     assert pi.match_attribute(value, op, wanted) is expected
@@ -272,7 +283,7 @@ def test_list_unknown_attribute_name_names_the_valid_ones(idx):
     assert r["valid_attributes"] == ["Power Watts", "Resistance", "Tolerance"]
 
 
-@pytest.mark.parametrize("bad", [201])
+@pytest.mark.parametrize("bad", [0, 201, True, "5"])
 def test_list_max_values_is_checked(idx, bad):
     assert refusal(pi.list_filters, idx, category="Resistors", max_values=bad)["reason"] == "invalid_argument"
 
@@ -395,7 +406,8 @@ def test_a_quantity_below_the_first_tier_uses_the_first_tier():
     assert pi.unit_price('[{"qFrom": 1, "qTo": 9, "price": 1}, {"qFrom": 10, "qTo": null, "price": 0.5}]', 9) == 1
 
 
-@pytest.mark.parametrize("bad", [None])
+@pytest.mark.parametrize("bad", ["", "[]", "not json", "{}", '[{"qFrom": 0, "price": 1}]', '[{"qFrom": 1, "price": -1}]',
+                                 '[{"qFrom": "1", "price": 1}]', "[1]", None, '[{"qFrom": true, "price": 1}]'])
 def test_unreadable_price_is_none(bad):
     assert pi.unit_price(bad, 1) is None
 
@@ -505,7 +517,9 @@ def test_attribute_filter_needs_a_category(idx):
 
 
 @pytest.mark.parametrize("bad", [
-    [{"value": "1"}],
+    "text", {"name": "a"}, [{"name": "Resistance"}], [{"value": "1"}], [{"name": "Resistance", "value": "1", "extra": 1}],
+    [{"name": "Resistance", "op": "like", "value": "1"}], [{"name": "Resistance", "op": "lt", "value": "abc"}],
+    [{"name": "Resistance", "value": ""}], [{"name": "Resistance", "value": True}], [{"name": "Resistance", "value": ["1"]}], ["x"],
 ])
 def test_bad_attribute_filters_are_refused(idx, bad):
     assert refusal(pi.filter_parts, idx, category="Resistors", attributes=bad)["reason"] == "invalid_filter"
@@ -613,7 +627,11 @@ def test_paging_past_the_end_is_empty_not_an_error(idx):
     assert r["status"] == "no_results" and r["total_count"] == 13 and r["has_more"] is False
 
 
-@pytest.mark.parametrize("kw", [{"limit": "5"}])
+@pytest.mark.parametrize("kw", [{"limit": 0}, {"limit": pi.MAX_LIMIT + 1}, {"limit": True}, {"limit": "5"}, {"offset": -1},
+                                {"offset": 1.5}, {"price_quantity": 0}, {"min_stock": -1}, {"min_stock": "5"},
+                                {"max_price": -1}, {"max_price": float("nan")}, {"max_price": "1"}, {"max_price": True},
+                                {"tiers": []}, {"tiers": ["cheap"]}, {"tiers": "basic"}, {"text": "  "},
+                                {"text": "a b c d e f g h i"}, {"package": " "}, {"manufacturer": 5}])
 def test_invalid_arguments_are_refused(idx, kw):
     assert refusal(pi.filter_parts, idx, **kw)["reason"] == "invalid_argument"
 
@@ -691,14 +709,14 @@ def test_jlc_attribute_wins_when_both_sides_have_a_value():
 
 # ------------------------------------------------------------------ review round 1: hostile input and data
 
-@pytest.mark.parametrize("text", [10**400])
+@pytest.mark.parametrize("text", ["1e9999999", "-1e9999999", "1e-99999999999", "9" * 400, "1e300G", "1e99999999999999999999", 10**400, -(10**400)])
 def test_huge_numbers_are_not_quantities_and_never_raise(text):
     assert pi.parse_quantity(text) is None
     assert pi.match_attribute("1e9999999", "eq", "1k") is False
     assert pi.match_attribute("10k", "eq", "1e9999999") is False
 
 
-@pytest.mark.parametrize("value", [float("inf")])
+@pytest.mark.parametrize("value", [10**400, "1e9999999", float("inf"), float("nan")])
 def test_a_huge_filter_value_is_refused_not_raised(idx, value):
     for op in ("eq", "lt"):
         r = refusal(pi.filter_parts, idx, category="Resistors", attributes=[{"name": "Resistance", "op": op, "value": value}])
@@ -718,7 +736,7 @@ def test_a_hostile_index_value_is_unparseable_text_not_a_crash(tmp_path, monkeyp
 
 
 B = chr(92)
-@pytest.mark.parametrize("given", [B * 2 + "." + B + "pipe" + B + "x"])
+@pytest.mark.parametrize("given", [B * 2 + "server" + B + "share" + B + "cache.sqlite3", "//server/share/cache.sqlite3", B * 2 + "?" + B + "C:" + B + "x.sqlite3", B * 2 + "." + B + "pipe" + B + "x"])
 def test_a_unc_path_is_refused_before_touching_the_file_system(given, monkeypatch):
     def forbidden(self):
         raise AssertionError("the file system was touched")
@@ -762,7 +780,8 @@ def test_deeply_nested_json_is_unreadable_data_not_a_crash(tmp_path, monkeypatch
     assert pi.list_filters(p, category="Resistors")["ok"] is True
 
 
-@pytest.mark.parametrize("price", ['[{"qFrom": NaN, "price": 1}]'])
+@pytest.mark.parametrize("price", ['[{"qFrom": Infinity, "price": 1}]', '[{"qFrom": 1, "price": Infinity}]', '[{"qFrom": 1e999, "price": 1}]',
+                                   '[{"qFrom": NaN, "price": 1}]', '[{"qFrom": 1, "price": 1e999}]'])
 def test_a_non_finite_price_tier_is_ignored_not_a_crash(tmp_path, monkeypatch, price):
     p = _hostile(tmp_path, monkeypatch, "UPDATE components SET price = ? WHERE lcsc = 1001", (price,))
     r = pi.filter_parts(p, category="Resistors", max_price=1.0, sort_by="price")
@@ -811,7 +830,7 @@ def ids_of_ok(r):
     return [int(i["part"]["lcsc_id"][1:]) for i in r["items"] if "part" in i]
 
 
-@pytest.mark.parametrize("stamp", [-5])
+@pytest.mark.parametrize("stamp", ["abc", 9223372036854775807, -5, 1e30])
 def test_a_hostile_update_time_means_an_unknown_date(tmp_path, monkeypatch, stamp):
     p = _hostile(tmp_path, monkeypatch, "UPDATE components SET last_update = ?", (stamp,))
     info = pi.list_filters(p)["index"]
@@ -863,7 +882,7 @@ NETWORK_PATHS = [
 ]
 
 
-@pytest.mark.parametrize("given", pick(NETWORK_PATHS, 9))
+@pytest.mark.parametrize("given", NETWORK_PATHS)
 def test_every_unc_and_nt_form_is_refused_without_a_file_system_or_sqlite_call(given, monkeypatch):
     def forbidden(*a, **k):
         raise AssertionError("the file system or sqlite was touched")
@@ -878,12 +897,12 @@ def test_every_unc_and_nt_form_is_refused_without_a_file_system_or_sqlite_call(g
     assert refusal(pi.list_filters, "")["reason"] == "index_path_refused"
 
 
-@pytest.mark.parametrize("given", ["C:" + BS + "data" + BS + "x.sqlite3"])
+@pytest.mark.parametrize("given", ["C:/data/x.sqlite3", "C:" + BS + "data" + BS + "x.sqlite3", "data/x.sqlite3", "./x", "x.sqlite3", "/tmp/x", "C:/a//b"])
 def test_local_paths_are_not_taken_for_network_paths(given):
     assert pi._is_network_path(given) is False
 
 
-@pytest.mark.parametrize("value", ["-inf"])
+@pytest.mark.parametrize("value", ["inf", "NaN", "Infinity", "-inf", "nan"])
 def test_a_text_that_only_looks_like_a_float_special_is_still_a_text_value(idx, value):
     for op in ("eq", "contains", "ne"):
         r = pi.filter_parts(idx, category="Capacitors", attributes=[{"name": "Temperature Coefficient", "op": op, "value": value}])
@@ -921,7 +940,7 @@ def test_list_reports_categories_it_had_to_skip(tmp_path, monkeypatch):
     assert pi.list_filters(str(p), category="Resistors")["ok"] is True
 
 
-@pytest.mark.parametrize("given", pick(NETWORK_PATHS, 7))
+@pytest.mark.parametrize("given", NETWORK_PATHS)
 def test_the_text_rule_alone_refuses_every_form(given):
     assert pi._network_by_text(given) is True
 

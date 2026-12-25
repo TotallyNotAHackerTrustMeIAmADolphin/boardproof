@@ -284,7 +284,7 @@ def _follows(set_=None, remove=(), fields=None, version=None):
     check([{"ref": "R1", "value": "", "fields": fields or {}}])
 
 
-@pytest.mark.parametrize("name", ["Datasheet"])
+@pytest.mark.parametrize("name", ["Datasheet", "Description", "Footprint"])
 def test_a_tilde_below_the_literal_version_is_an_ordinary_edit_to_an_empty_field(name):
     _follows({name: "~"}, fields={name: ""}, version=20231120)  # KiCad writes ~ as an empty field: no refusal
 
@@ -304,7 +304,7 @@ def test_a_tilde_in_a_custom_field_from_the_literal_version_on_must_stay_literal
         _follows({"LCSC": "~"}, fields={"LCSC": ""}, version=20250318)
 
 
-@pytest.mark.parametrize("set_, remove", [({}, ("datasheet",))])
+@pytest.mark.parametrize("set_, remove", [({"footprint": "F:x"}, ()), ({}, ("datasheet",))])
 def test_the_cause_text_names_the_field_name_case(set_, remove):
     with pytest.raises(sheet_authoring.SheetAuthoringError) as caught:
         _follows(set_, remove, fields={"footprint": "other", "datasheet": "d"})

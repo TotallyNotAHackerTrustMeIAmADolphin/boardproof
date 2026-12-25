@@ -8,8 +8,8 @@ import pytest
 
 from boardproof import output_detail
 
-@pytest.mark.parametrize("n", [21])
-@pytest.mark.parametrize("detail", [False])
+@pytest.mark.parametrize("n", [0, 20, 21])
+@pytest.mark.parametrize("detail", [False, True])
 def test_listing_and_counted_at_the_limit(n, detail) -> None:
     items = list(range(n))
     got = output_detail.listing("x", items, detail)

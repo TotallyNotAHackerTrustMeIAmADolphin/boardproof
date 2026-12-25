@@ -17,10 +17,34 @@ from test_rung_backends_review import _run, fake  # noqa: F401
 from test_router_timeout_classes import _FakePopen
 
 
+def test_the_timeout_subclass_is_a_timeout_with_the_exceptions_elapsed(stress_board, tmp_path, fake):  # noqa: F811
+    error = krt_tools.KicadRoutingToolsTimeout("killed")
+    error.timeout, error.elapsed_s = 7, 7.4
+    fake(error=error)
+    outcome = _run(stress_board, tmp_path)
+    assert (outcome["status"], outcome["cause"]) == ("timeout", "router-timeout")
+    assert outcome["router_elapsed_s"] == 7.4
+
+
 def test_a_plain_error_with_the_old_prefix_is_no_longer_a_timeout(stress_board, tmp_path, fake):  # noqa: F811
     fake(error=krt_tools.KicadRoutingToolsError("KiCadRoutingTools timed out after 7s (process killed)."))
     outcome = _run(stress_board, tmp_path)
     assert outcome["status"] == "failure" and outcome["cause"] == "router-failure"
+
+
+def test_a_freerouting_timeout_subclass_maps_to_timeout(stress_board, tmp_path, monkeypatch):  # noqa: F811
+    def hang(dsn, ses, **kwargs):
+        error = routing_toolset.FreeroutingTimeout("killed")
+        error.timeout, error.elapsed_s = 7, 7.1
+        raise error
+
+    monkeypatch.setattr(routing_toolset, "run_freerouting", hang)
+    monkeypatch.setattr(rung_backends, "_freerouting_ready", lambda: None)
+    (tmp_path / "a").mkdir()
+    params = {"max_passes": 10, "optimization_strategy": None, "selection_strategy": None}
+    outcome = rung_backends.freerouting_backend()(stress_board, params, 7.0, tmp_path / "a" / "router.log")
+    assert (outcome["status"], outcome["cause"]) == ("timeout", "router-timeout")
+    assert outcome["router_elapsed_s"] == 7.1
 
 
 def test_a_freerouting_error_with_the_old_prefix_is_a_failure(stress_board, tmp_path, monkeypatch):  # noqa: F811

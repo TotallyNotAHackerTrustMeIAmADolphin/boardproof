@@ -21,13 +21,13 @@ def _gone() -> None:
     return None
 
 
-@pytest.mark.parametrize("value", ["1"])
+@pytest.mark.parametrize("value", ["1", "yes", "true"])
 def test_required_flag_turns_a_missing_ngspice_into_a_failure(value):
     with pytest.raises(Failed, match="NGSPICE_REQUIRED is set"):
         _ngspice.exe_or_missing({_ngspice.REQUIRED_FLAG: value}, find=_gone)
 
 
-@pytest.mark.parametrize("env", [{}])
+@pytest.mark.parametrize("env", [{}, {"NGSPICE_REQUIRED": ""}, {"NGSPICE_REQUIRED": "0"}])
 def test_without_the_flag_a_missing_ngspice_skips_and_says_how_the_gate_treats_it(env):
     with pytest.raises(Skipped) as caught:
         _ngspice.exe_or_missing(env, find=_gone)
@@ -65,20 +65,22 @@ def _pin_outcome(output: str, env: dict) -> BaseException | None:
 
 _NAMED = {_ngspice.PATH_VAR: "/opt/ngspice/bin/ngspice"}
 
+_STRICT = {_ngspice.REQUIRED_FLAG: "1"}
 
-@pytest.mark.parametrize("env", [{}], ids=["path"])
+
+@pytest.mark.parametrize("env", [{}, _NAMED, _STRICT], ids=["path", "named", "required"])
 def test_the_pinned_version_passes_everywhere(env):
     assert _ngspice.require_pinned("** ngspice-47 : Circuit level simulation program", env) is None
 
 
-@pytest.mark.parametrize("env", [_NAMED], ids=["named"])
+@pytest.mark.parametrize("env", [_NAMED, _STRICT], ids=["named", "required"])
 def test_another_version_fails_where_the_pinned_one_is_expected(env):
     outcome = _pin_outcome("** ngspice-42 : Circuit level simulation program", env)
     assert isinstance(outcome, Failed), repr(outcome)
     assert "ngspice 42 is installed, not the pinned version 47" in str(outcome)
 
 
-@pytest.mark.parametrize("found", ["42"])
+@pytest.mark.parametrize("found", ["42", "470", "4", "47.1"])
 def test_another_version_found_without_ngspice_path_skips_and_names_both(found):
     with pytest.raises(Skipped, match=f"found ngspice {re.escape(found)} .* not the pinned version 47"):
         _ngspice.require_pinned(f"** ngspice-{found} : Circuit level simulation program", {})
@@ -93,7 +95,7 @@ def test_the_skip_of_another_version_is_reported_at_the_test_file(pytester: pyte
     result.stdout.fnmatch_lines(["SKIPPED * test_one.py:*: ngspice of another version*"])
 
 
-@pytest.mark.parametrize("output", [""])
+@pytest.mark.parametrize("output", ["", "segmentation fault", "ngspice"])
 def test_an_unreadable_version_fails_never_skips(output):
     outcome = _pin_outcome(output, {})
     assert isinstance(outcome, Failed) and "no ngspice version" in str(outcome), repr(outcome)
@@ -191,7 +193,7 @@ def test_the_skip_message_names_the_optional_status_and_the_ticket():
     assert "optional" in message and "#40" in message
 
 
-@pytest.mark.parametrize("process_flag", ["1"])
+@pytest.mark.parametrize("process_flag", ["1", None])
 def test_an_explicit_env_wins_over_the_process_environment(monkeypatch, process_flag):
     """A strict machine may set NGSPICE_REQUIRED=1 in the real environment (the gate does not); a caller passing its own env must
     still get that env's answer from ``exe_or_missing`` (it once ignored ``env`` for the decision)."""

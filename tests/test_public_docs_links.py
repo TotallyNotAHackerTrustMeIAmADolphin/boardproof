@@ -16,7 +16,6 @@ from pathlib import Path
 
 import pytest
 
-from tests._table import pick
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -105,7 +104,7 @@ def link_problems(doc: Path, root: Path) -> list[str]:
     return problems
 
 
-@pytest.mark.parametrize("doc", pick(PUBLIC_DOCS, 0))
+@pytest.mark.parametrize("doc", PUBLIC_DOCS)
 def test_every_relative_link_resolves_and_none_points_into_scratch(doc):
     path = ROOT / doc
     assert path.is_file(), f"{doc} is listed as a public doc but does not exist"
@@ -239,7 +238,7 @@ def unqualified_clear_claims(text: str) -> list[str]:
     return found
 
 
-@pytest.mark.parametrize("doc", pick(CLAIM_DOCS, 0))
+@pytest.mark.parametrize("doc", CLAIM_DOCS)
 def test_docs_name_with_under_width_check_when_they_say_the_flag_is_cleared(doc):
     assert unqualified_clear_claims((ROOT / doc).read_text(encoding="utf-8")) == []
 
@@ -264,7 +263,7 @@ def test_mutant_the_old_unqualified_wording_is_caught():
     assert unqualified_clear_claims(new) == []
 
 
-@pytest.mark.parametrize("verb", ["resets"])
+@pytest.mark.parametrize("verb", ["resets", "drops", "removes", "unsets", "lifts", "suppresses", "ignores", "turns off"])
 def test_mutant_other_verbs_for_clearing_the_flag_are_caught(verb):
     assert len(unqualified_clear_claims(f"The wrapper {verb} the `strict_sizes_violated` flag after the raw check.")) == 1
 
@@ -281,6 +280,12 @@ def test_mutant_a_qualifier_in_another_clause_does_not_excuse_the_claim():
     "phrase",
     [
         "The wrapper wipes the `strict_sizes_violated` flag.",
+        "The wrapper erases the `strict_sizes_violated` flag.",
+        "A later step overrides the `strict_sizes_violated` flag.",
+        "The router flips the `strict_sizes_violated` flag back.",
+        "After the check the `strict_sizes_violated` flag no longer applies.",
+        "The `strict_sizes_violated` flag goes away once the check passes.",
+        "The wrapper RESETS the `strict_sizes_violated` flag.",
     ],
 )
 def test_more_verbs_without_a_qualifier_are_caught(phrase):
@@ -291,6 +296,11 @@ def test_more_verbs_without_a_qualifier_are_caught(phrase):
     "phrase",
     [
         "Nothing ever clears `strict_sizes_violated`.",
+        "NOTHING EVER CLEARS `strict_sizes_violated`.",
+        "Retry does not clear the `strict_sizes_violated` flag; `with_under_width_check` does.",
+        "Only `with_under_width_check` wipes the `strict_sizes_violated` flag.",
+        "The tools never clear `strict_sizes_violated`.",
+        "`strict_sizes_violated` is reported and kept.",
     ],
 )
 def test_qualified_or_unrelated_phrasings_pass(phrase):
@@ -311,6 +321,8 @@ def test_semicolon_clauses_the_qualifier_before_the_semicolon_does_not_excuse_th
     "phrase",
     [
         "Retry does not clear the `strict_sizes_violated` flag; `with_under_width_check` does.",
+        "Nothing clears the `strict_sizes_violated` flag; only `with_under_width_check` does.",
+        "The tools never reset `strict_sizes_violated`; `with_under_width_check` does.",
     ],
 )
 def test_an_elliptical_qualifier_after_a_negated_clause_passes(phrase):
@@ -320,14 +332,16 @@ def test_an_elliptical_qualifier_after_a_negated_clause_passes(phrase):
 @pytest.mark.parametrize(
     "phrase",
     [
-        "Retry clears the `strict_sizes_violated` flag; `with_under_width_check` does too.",  # three clauses: only the next clause counts
+        "Retry clears the `strict_sizes_violated` flag; `with_under_width_check` does too.",  # no negation: affirmative claim
+        "Retry does not clear the `strict_sizes_violated` flag; the wrapper does.",  # the qualifier is not named
+        "Retry does not clear the `strict_sizes_violated` flag; the wrapper does; `with_under_width_check` does too.",  # three clauses: only the next clause counts
     ],
 )
 def test_an_elliptical_continuation_needs_a_negated_first_clause_and_the_qualifier_itself(phrase):
     assert len(unqualified_clear_claims(phrase)) == 1
 
 
-@pytest.mark.parametrize("verb", ["auto-clears"])
+@pytest.mark.parametrize("verb", ["auto-clears", "re-sets", "self-resets", "auto-removes"])
 def test_a_hyphenated_verb_is_still_a_verb(verb):
     assert len(unqualified_clear_claims(f"The wrapper {verb} the `strict_sizes_violated` flag.")) == 1
 

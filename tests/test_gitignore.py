@@ -208,7 +208,7 @@ def test_submodule_contents_negation_is_what_keeps_the_librarys_own_parts(tmp_pa
     assert _is_ignored(tmp_path, mutant, "third_party/JLCPCB-Kicad-Library/JLCPCB/C1.kicad_sym")
 
 
-@pytest.mark.parametrize("rel,old,new", pick(LEGIT_CASES, 0, 2, 3), ids=pick([c[0] for c in LEGIT_CASES], 0, 2, 3))
+@pytest.mark.parametrize("rel,old,new", LEGIT_CASES, ids=[c[0] for c in LEGIT_CASES])
 def test_legitimate_files_are_not_swallowed_by_a_broad_pattern(tmp_path, rel, old, new):
     lines = _lines()
     assert all(n in lines for n in new)

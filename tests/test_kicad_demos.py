@@ -103,14 +103,14 @@ def test_no_kicad_cli_and_no_variable_is_a_stated_reason() -> None:
 # --- the KICAD_DEMOS_REQUIRED flag -----------------------------------------------------
 
 
-@pytest.mark.parametrize("value", ["1"])
+@pytest.mark.parametrize("value", ["1", "true", "yes"])
 def test_the_flag_turns_a_missing_demo_into_a_failure(value: str) -> None:
     _assert_fails(
         "KICAD_DEMOS_REQUIRED", demos.missing, "demo 'x' not installed", {demos.REQUIRED_FLAG: value}
     )
 
 
-@pytest.mark.parametrize("env", [{}])
+@pytest.mark.parametrize("env", [{}, {"KICAD_DEMOS_REQUIRED": ""}, {"KICAD_DEMOS_REQUIRED": "0"}])
 def test_without_the_flag_a_missing_demo_skips_with_the_reason(env: dict) -> None:
     with pytest.raises(pytest.skip.Exception, match="demo 'x' not installed"):
         demos.missing("demo 'x' not installed", env)

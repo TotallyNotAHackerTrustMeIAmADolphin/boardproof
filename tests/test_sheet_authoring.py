@@ -211,6 +211,35 @@ def test_pins_and_labels_that_disagree_fail_the_insert(blank, monkeypatch):
     assert "disagree" in result["reason"] and "SER" in result["reason"]
 
 
+def _listing():
+    mcp = MCPServer("t")
+    names = schematic_toolset.build(mcp)
+    return names, {t.name: t for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+
+
+def test_both_tools_are_registered_mutating_and_the_text_an_llm_reads_is_pinned():
+    names, tools = _listing()
+    assert {"create_sheets", "add_sheet_symbols"} <= set(names)
+    for name in ("create_sheets", "add_sheet_symbols"):
+        text = " ".join((tools[name].description or "").split())
+        assert write_layer.LOCK_SENTENCE in text
+        assert "ok: false" in text and "nothing written" in text
+    create = " ".join(tools["create_sheets"].description.split())
+    for phrase in ("version 20260306", "awaiting_reference", "sheet_tree_incomplete", "sheet_exists", "sheet_outside_project",
+                   "unreferenced until add_sheet_symbols"):
+        assert phrase in create, phrase
+    insert = " ".join(tools["add_sheet_symbols"].description.split())
+    for phrase in ("input, output, bidirectional or passive", "left, right, top or bottom", "a multiple of 1.27",
+                   "hierarchical label of the same name and direction", "pin_not_connected", "label_dangling",
+                   "netlist export must list the sheet", "write_not_verified", "label_direction_mismatch",
+                   "sheet_already_referenced", "sheet_file_missing", "symbols_reattached",
+                   "rewritten to the project's name and the new sheet use's path", "keeping reference, unit and value",
+                   "add_symbols on a sheet that is already attached", "one path per use of the sheet in the tree"):
+        assert phrase in insert, phrase
+    assert tools["create_sheets"].annotations.read_only_hint is False
+    assert tools["add_sheet_symbols"].annotations.read_only_hint is False
+
+
 def _tools():
     mcp = MCPServer("t")
     schematic_toolset.build(mcp)

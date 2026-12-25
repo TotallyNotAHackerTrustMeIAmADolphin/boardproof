@@ -256,6 +256,13 @@ def test_the_refresh_touching_another_node_is_caught_by_the_staged_check(sheet, 
     assert _bytes(sheet) == before
 
 
+def test_the_tool_text_names_the_refusals_the_override_and_dry_run():
+    doc = _tools()["refresh_lib_symbols"].__doc__
+    for phrase in ("pins_removed", "unit_missing", "connectivity_changed", "erc_changed", "lib_symbol_mismatch",
+                   "allow_connectivity_change", "dry_run", "would_refresh", "file_open_in_kicad", "lib_name_symbols_left", "one sheet file per"):
+        assert phrase in doc, phrase
+
+
 # --------------------------------------------------------------------------- tool text
 
 

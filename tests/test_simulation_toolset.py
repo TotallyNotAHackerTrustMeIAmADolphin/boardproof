@@ -184,7 +184,7 @@ def test_missing_probe_is_named_from_ngspice_stdout(monkeypatch: pytest.MonkeyPa
     assert "nosuch" in result["reason"]
 
 
-@pytest.mark.parametrize("probe", [""])
+@pytest.mark.parametrize("probe", ["a b", "a)\nshell calc", "v(a)", "", 3])
 def test_probe_names_that_could_inject_control_commands_are_refused(probe, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(simulation_toolset, "find_ngspice", lambda: Path("ngspice"))
 
@@ -318,12 +318,12 @@ def test_analysis_fields_that_could_inject_control_commands_are_refused(kind, fi
     assert field in result["reason"]
 
 
-@pytest.mark.parametrize("sweep", ["lin"])
+@pytest.mark.parametrize("sweep", ["dec", "oct", "lin"])
 def test_valid_sweeps_pass_validation(sweep):
     assert simulation_toolset._validate_analysis("ac", {"sweep": sweep, "points": 5, "fstart": 1, "fstop": 1e6}) is None
 
 
-@pytest.mark.parametrize("value", ["1e-6"])
+@pytest.mark.parametrize("value", ["1us", "10ms", "1meg", "1e-6", "2.5k", 1, 1e-6, "1kHz", ".5"])
 def test_numbers_with_spice_suffixes_pass_validation(value):
     assert simulation_toolset._validate_analysis("tran", {"step": value, "stop": value}) is None
 
@@ -338,7 +338,7 @@ def test_the_shell_injection_reproduction_no_longer_creates_the_file(tmp_path: P
     assert not marker.exists()
 
 
-@pytest.mark.parametrize("probe", [[["in"]]])
+@pytest.mark.parametrize("probe", ["in", [["in"]], ("in",), 5, {"in": 1}])
 def test_probe_must_be_a_list_of_strings(probe, monkeypatch):
     _must_not_start_ngspice(monkeypatch)
     result = simulation_toolset.run_spice_simulation(RC_NETLIST, {"type": "op", "probe": probe})

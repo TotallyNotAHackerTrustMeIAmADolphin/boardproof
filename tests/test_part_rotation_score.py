@@ -7,6 +7,9 @@ KiCad's own ``pcbnew``, the tree with scipy and the crossing test with shapely.
 
 from __future__ import annotations
 
+import random
+import math
+import itertools
 from pathlib import Path
 
 import numpy as np
@@ -48,6 +51,67 @@ def turned_part(angle: float = 0, **kw) -> list[str]:
                   for i, (net, x, y) in enumerate((("W", 110, 100), ("E", 90, 100), ("N", 100, 110), ("S", 100, 90)), 1))]
 
 
+def test_the_part_that_stands_the_wrong_way_round_scores_best_turned_by_180(tmp_path: Path) -> None:
+    report = run(board(tmp_path, *turned_part()), parts=["U1"])
+    assert report["status"] == "scored"
+    row = part(report)
+    assert row["current"]["rotation"] == 0 and row["best"]["rotation"] == 180
+    by_angle = poses(report)
+    # as it stands W and E overlap on the row and N and S on the column, and each of the two rows meets each column
+    assert by_angle[0]["crossings"] == 6 and by_angle[0]["length_mm"] == 48
+    assert by_angle[180]["crossings"] == 0 and by_angle[180]["length_mm"] == 32
+    assert by_angle[90]["length_mm"] == by_angle[270]["length_mm"] == pytest.approx(4 * math.hypot(2, 10), abs=1e-3)
+    assert [p["rotation"] for p in row["poses"]][0] == 180 and row["poses_count"] == 4
+
+
+def test_the_current_angle_is_always_scored_and_quarter_turns_start_from_it(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *turned_part(30))
+    assert sorted(poses(run(pcb, parts=["U1"]))) == [30, 120, 210, 300]
+    assert sorted(poses(run(pcb, parts=["U1"], rotations=[45, 405, -315]))) == [30, 45]
+
+
+def test_the_current_pose_wins_a_tie(tmp_path: Path) -> None:
+    pcb = board(tmp_path, fp("U1", 100, 100, pad("1", 0, 0, "A"), angle=270), fp("J1", 110, 100, pad("1", 0, 0, "A")))
+    row = part(run(pcb, parts=["U1"]))
+    assert row["best"] == row["current"] and row["best"]["rotation"] == 270 and "shortest" not in row
+
+
+def test_crossings_with_nets_of_other_parts_count_and_are_split(tmp_path: Path) -> None:
+    fence = [fp("J8", 105, 90, pad("1", 0, 0, "X")), fp("J9", 105, 110, pad("1", 0, 0, "X"))]
+    row = poses(run(board(tmp_path, *turned_part(), *fence), parts=["U1"]))[180]
+    assert (row["crossings"], row["with_own_nets"], row["with_other_nets"]) == (1, 0, 1)
+
+
+def test_a_placement_moves_the_connections_of_other_nets_too(tmp_path: Path) -> None:
+    fence = [fp("J8", 105, 90, pad("1", 0, 0, "X")), fp("J9", 105, 110, pad("1", 0, 0, "X"))]
+    away = [{"reference": "J8", "x": 150, "y": 90}, {"reference": "J9", "x": 150, "y": 110}]
+    report = run(board(tmp_path, *turned_part(), *fence), parts=["U1"], placements=[{"name": "away", "moves": away}])
+    assert poses(report)[180]["with_other_nets"] == 1 and poses(report, placement="away")[180]["with_other_nets"] == 0
+
+
+def test_a_hole_without_copper_is_no_connection(tmp_path: Path) -> None:
+    hole = fp("H1", 100, 150, pad("1", 0, 0, "W", kind="np_thru_hole"))
+    assert part(run(board(tmp_path, *turned_part(), hole), parts=["U1"]))["current"]["connections"] == 4
+
+
+def test_a_pose_that_is_shorter_but_crosses_more_is_named(tmp_path: Path) -> None:
+    # at 0 the line passes above the fence, 12.8 mm long; at 180 it is 10 mm long and meets the fence
+    fence = [fp("J2", 105, 101, pad("1", 0, 0, "X")), fp("J3", 105, 110, pad("1", 0, 0, "X"))]
+    pcb = board(tmp_path, fp("U1", 100, 100, pad("1", 0, -4, "A")), fp("J1", 110, 104, pad("1", 0, 0, "A")), *fence)
+    row = part(run(pcb, parts=["U1"], rotations=[180]))
+    assert (row["best"]["rotation"], row["best"]["crossings"], row["best"]["length_mm"]) == (0, 0, 12.806)
+    assert (row["shortest"]["rotation"], row["shortest"]["crossings"], row["shortest"]["length_mm"]) == (180, 1, 10)
+
+
+def test_many_pads_become_a_tree_that_is_computed_again_per_pose(tmp_path: Path) -> None:
+    # A: the part's pad 5 mm left of the anchor, others at x 90, 80 (left) and 112 (right)
+    others = [fp(f"J{i}", x, 100, pad("1", 0, 0, "A")) for i, x in enumerate((90, 80, 112), 1)]
+    by_angle = poses(run(board(tmp_path, fp("U1", 100, 100, pad("1", -5, 0, "A")), *others), parts=["U1"]))
+    assert by_angle[0]["length_mm"] == 10 + 5 + 17 and by_angle[180]["length_mm"] == 10 + 15 + 7
+    assert by_angle[0]["connections"] == 3
+    assert by_angle[90]["length_mm"] == pytest.approx(10 + math.hypot(10, 5) + math.hypot(12, 5), abs=1e-3)
+
+
 # --- placements ------------------------------------------------------------------------------------------------------
 
 
@@ -61,6 +125,15 @@ def test_candidate_positions_are_scored_with_every_rotation_and_relative_to_the_
     row = part(report)
     assert row["poses_count"] == 8 and row["current"]["placement"] == "as_is"
     assert (row["current"]["x"], row["current"]["y"]) == (50, 60)
+
+
+def test_a_move_of_the_scored_part_sets_its_place_and_a_moved_part_turns(tmp_path: Path) -> None:
+    pcb = board(tmp_path, fp("U1", 100, 100, pad("1", 0, 0, "A")), fp("J1", 110, 100, pad("1", 3, 0, "A")))
+    placements = [{"name": "p", "moves": [{"reference": "U1", "x": 105, "y": 100, "rotation": 45},
+                                          {"reference": "J1", "x": 110, "y": 100, "rotation": 180}]}]
+    rows = poses(run(pcb, parts=["U1"], placements=placements), placement="p")
+    assert sorted(rows) == [0, 90, 180, 270]
+    assert rows[0]["length_mm"] == 2 and (rows[0]["x"], rows[0]["y"]) == (105, 100)
 
 
 @pytest.mark.parametrize(("placements", "text"), [
@@ -77,6 +150,22 @@ def test_a_placement_that_cannot_be_applied_is_an_error(tmp_path: Path, placemen
 def powered(*extra: str) -> list[str]:
     u1 = fp("U1", 100, 100, pad("1", -2, 0, "SIG"), pad("2", 2, 0, "GND"), pad("3", 0, 2, "+3V3"))
     return [u1, fp("J1", 90, 100, pad("1", 0, 0, "SIG"), pad("2", 0, 5, "GND"), pad("3", 0, 8, "+3V3")), *extra]
+
+
+def test_ground_without_a_zone_is_left_out_and_listed_and_a_rail_is_counted_and_named(tmp_path: Path) -> None:
+    report = run(board(tmp_path, *powered()), parts=["U1"])
+    assert report["nets"]["left_out_as_plane"] == [{"net": "GND", "reason": "ground_name_without_zone"}]
+    assert report["nets"]["supply_nets_counted"] == ["+3V3"]
+    assert part(report)["nets_scored"] == 2
+
+
+def test_plane_nets_replaces_the_name_rule(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *powered())
+    all_nets = run(pcb, parts=["U1"], plane_nets=[])
+    assert part(all_nets)["nets_scored"] == 3 and all_nets["nets"]["left_out_as_plane"] == []
+    rail = run(pcb, parts=["U1"], plane_nets=["+3V3"])
+    assert rail["nets"]["left_out_as_plane"] == [{"net": "+3V3", "reason": "plane_nets"}]
+    assert part(rail)["nets_scored"] == 2
 
 
 def test_a_zone_joins_only_the_pads_inside_its_outline_in_that_pose(tmp_path: Path) -> None:
@@ -139,6 +228,35 @@ def test_an_unreadable_board_and_one_too_far_out_are_errors(tmp_path: Path) -> N
     assert far["status"] == "error" and "1050 mm" in far["reason"]
 
 
+def test_the_net_lists_cover_the_board_also_when_no_part_is_chosen(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *powered(zone("GND", 80, 80, 120, 120)))
+    named = run(pcb, parts=["U1"])["nets"]
+    assert [n["net"] for n in named["joined_by_zone"]] == ["GND"] and named["supply_nets_counted"] == ["+3V3"]
+    for arguments in ({}, {"parts": ["ZZ"]}):
+        report = run(pcb, **arguments)
+        assert report["status"] == "incomplete" and report["nets"] == named
+
+
+def test_a_ground_net_with_one_pad_is_a_single_pad_net_and_not_left_out_as_a_plane(tmp_path: Path) -> None:
+    u1 = fp("U1", 100, 100, pad("1", 0, 0, "W"), pad("2", 1, 0, "GND"))
+    report = run(board(tmp_path, u1, fp("J1", 110, 100, pad("1", 0, 0, "W"))), parts=["U1"])
+    assert report["nets"]["left_out_as_plane"] == [] and part(report)["single_pad_nets"] == ["GND"]
+
+
+def test_connected_pads_leaves_out_unconnected_nets_and_holes_without_copper(tmp_path: Path) -> None:
+    u1 = fp("U1", 100, 100, pad("1", 0, 0, "W"), pad("2", 1, 0, "unconnected-(U1-Pad2)"),
+            pad("3", 2, 0, "W", kind="np_thru_hole"))
+    report = run(board(tmp_path, u1, fp("J1", 110, 100, pad("1", 0, 0, "W"))), parts=["U1"])
+    assert part(report)["connected_pads"] == 1
+
+
+def test_a_part_on_ground_alone_shows_why_it_has_no_connections(tmp_path: Path) -> None:
+    pcb = board(tmp_path, fp("U1", 100, 100, pad("1", 0, 0, "GND")), fp("J1", 110, 100, pad("1", 0, 0, "GND")))
+    report = run(pcb, parts=["U1"])
+    assert report["not_scored"] == {"no_connections": ["U1"]}
+    assert report["nets"]["left_out_as_plane"] == [{"net": "GND", "reason": "ground_name_without_zone"}]
+
+
 def test_a_many_pin_footprint_without_a_reference_is_not_scored(tmp_path: Path) -> None:
     pads = [pad(str(i), i, 0, f"N{i}") for i in range(16)]
     report = run(board(tmp_path, fp("", 100, 100, *pads), fp("J1", 100, 110, *pads)))
@@ -150,6 +268,58 @@ def test_a_zone_inside_a_footprint_is_not_read_and_the_footprint_is_named(tmp_pa
     inner = fp("U1", 100, 100, pad("1", 0, 0, "GND"), pad("2", 5, 0, "GND"), pad("3", 0, 5, "A"), zone("GND", 90, 90, 110, 110))
     report = run(board(tmp_path, inner, fp("J1", 110, 100, pad("1", 0, 0, "A"))), parts=["U1"], plane_nets=[])
     assert report["nets"]["footprints_with_unread_zones"] == ["U1"] and report["nets"]["joined_by_zone"] == []
+
+
+def test_the_part_row_counts_pads_names_single_pad_nets_and_measures_the_anchor(tmp_path: Path) -> None:
+    u1 = fp("U1", 100, 100, pad("1", 0, 0, "W"), pad("2", 6, 8, "LONE"), pad("3", 1, 1, None))
+    row = part(run(board(tmp_path, u1, fp("J1", 110, 100, pad("1", 0, 0, "W"))), parts=["U1"]))
+    assert (row["connected_pads"], row["nets_scored"], row["single_pad_nets"]) == (2, 1, ["LONE"])
+    assert row["anchor_off_centre_mm"] == 5
+
+
+def test_the_crossing_test_agrees_with_shapely_touch_and_overlap_included() -> None:
+    from shapely.geometry import LineString
+
+    rng = random.Random(545)
+    lines = [[rng.randint(0, 6) for _ in range(4)] for _ in range(120)]
+    lines = np.array([s for s in lines if s[:2] != s[2:]], dtype=np.int64)
+    ours = prs.meets(lines, lines)
+    shapes = [LineString([s[:2], s[2:]]) for s in lines.tolist()]
+    for i, j in itertools.product(range(len(lines)), repeat=2):
+        assert ours[i, j] == shapes[i].intersects(shapes[j]), (lines[i], lines[j])
+    far = np.array([[-1_050_000_000, -1_050_000_000, 1_050_000_000, 1_050_000_000],
+                    [-1_050_000_000, 1_050_000_000, 1_050_000_000, -1_050_000_000]], dtype=np.int64)
+    assert prs.meets(far, far).all()  # the largest allowed spans stay inside int64
+
+
+def test_the_tree_is_a_minimum_spanning_tree() -> None:
+    from scipy.sparse.csgraph import minimum_spanning_tree
+    from scipy.spatial.distance import cdist
+
+    rng = np.random.default_rng(545)
+    for n in (2, 3, 17, 80):
+        points = rng.integers(0, 10**8, (n, 2))
+        edges = prs.tree(points, np.empty((0, n), dtype=bool))
+        assert len(edges) == n - 1
+        total = sum(math.dist(points[a], points[b]) for a, b in edges)
+        assert total == pytest.approx(minimum_spanning_tree(cdist(points, points)).sum())
+    joined = np.zeros((1, 80), dtype=bool)
+    joined[0, ::2] = True
+    assert len(prs.tree(points, joined)) == 40
+
+
+def test_crossings_of_many_connections_are_all_counted() -> None:
+    from shapely import STRtree
+    from shapely.geometry import LineString
+
+    rng = np.random.default_rng(1)
+    own, other = ([rng.integers(0, 1000, (30, 4)) for _ in range(n)] for n in (20, 3))  # 600 lines of 20 nets, 90 of 3
+    mine = [[LineString([s[:2], s[2:]]) for s in net.tolist()] for net in own]
+    lines = [line for net in mine for line in net]
+    rest = [LineString([s[:2], s[2:]]) for net in other for s in net.tolist()]
+    inside = sum(int(STRtree(b).query(a, predicate="intersects").shape[1]) for a, b in itertools.combinations(mine, 2))
+    outside = int(STRtree(rest).query(lines, predicate="intersects").shape[1])
+    assert len(lines) > 2 * prs._CHUNK and prs._crossings(own, other) == (inside, outside)
 
 
 # --- the pieces, against independent implementations ------------------------------------------------------------------
@@ -189,6 +359,27 @@ def test_the_score_never_writes(tmp_path: Path) -> None:
     before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in pcb.parent.iterdir()}
     assert run(pcb, parts=["U1"], detail=True)["status"] == "scored"
     assert {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in pcb.parent.iterdir()} == before
+
+
+@pytest.mark.asyncio
+async def test_the_tool_is_read_only_and_its_text_states_the_limits() -> None:
+    from mcp.server.mcpserver import MCPServer
+
+    from boardproof.toolsets import placement
+
+    server = MCPServer("t")
+    assert "score_part_rotations" in placement.build(server)
+    tool = next(t for t in await server.list_tools() if t.name == "score_part_rotations")
+    assert tool.annotations.read_only_hint is True and tool.annotations.destructive_hint is False
+    assert set(tool.input_schema["properties"]) == {"pcb_path", "parts", "rotations", "placements", "plane_nets", "detail"}
+    assert tool.input_schema["required"] == ["pcb_path"]
+    for phrase in ("at least 16 connected pads", "minimum spanning tree", "Whether a pose fits is not checked",
+                   "not verify_board", "BOARD-LOCAL", "footprints_with_unread_zones", "single_pad_nets",
+                   "only a call with placements is refused", "without pads on unconnected-(...) nets and np_thru_hole pads",
+                   "unless the net is left out as a plane"):
+        assert phrase in tool.description, phrase
+    assert "the tool refuses an outline it cannot read exactly" not in tool.description
+    assert prs.MANY_PINS == 16
 
 
 def test_the_skill_names_the_tool_and_its_limits() -> None:

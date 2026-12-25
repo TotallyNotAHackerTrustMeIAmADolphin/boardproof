@@ -508,7 +508,7 @@ def test_a_turned_text_box_wraps_along_its_height(tmp_path):
     assert [(f["uuid"], f["problems"]) for f in out["findings"]] == [(uuid, ["too_many_lines"])]
 
 
-@pytest.mark.parametrize("name", ["Earth"])
+@pytest.mark.parametrize("name", ["Earth", "Earth_Protective", "Chassis"])
 def test_earth_symbols_are_ground_symbols(name):
     assert sheet_style._matches(name, sheet_style.DEFAULTS["ground_patterns"])
 
@@ -548,7 +548,7 @@ def test_not_checked_names_what_overlap_leaves_out():
                         "directive labels", "sheet pins", "Footprint") if k not in line] == []
 
 
-@pytest.mark.parametrize("number, pins", [("[A9-A10,B1]", ["A9", "A10", "B1"])])
+@pytest.mark.parametrize("number, pins", [("1", ["1"]), ("[1-3]", ["1", "2", "3"]), ("[A9-A10,B1]", ["A9", "A10", "B1"]), ("[x-y]", ["[x-y]"]), ("[3-1]", ["[3-1]"]), ("[A1-B3]", ["[A1-B3]"])])
 def test_pin_number_expansion(number, pins):
     assert sheet_style._pin_numbers(number) == pins
 
@@ -604,7 +604,18 @@ def test_a_sense_name_inside_a_bus_name_or_on_a_bus_is_incomplete(tmp_path, buil
 
 
 @pytest.mark.parametrize("text, members", [
-    ("A{B}C", None),
+    ("D[0..2]", ["D0", "D1", "D2"]), ("D[2..1]", ["D1", "D2"]), ("USB{DP DM}", ["DP", "USB.DP", "DM", "USB.DM"]),
+    ("{A[0..1]}", ["A0", "A1"]), ("NET", ["NET"]), ("~{RST}", ["~{RST}"]), ("D[0..99999]", None), ("A{B}C", None), ("${X}", None), ("{X D[0..99999]}", None), ("D[0..1]P", ["D0P", "D1P"]),
+    # only the plain form is read; KiCad reads more (commas, quotes, escaped spaces, a range in markup, groups in groups)
+    ("{X,VSEN}", None), ("{X, VSEN}", None), ('{"X Y" Z}', None), ("{X\\ Y}", None), ("~{BE[0..3]}", None), ("{A{B C}}", None), ("{X  Y}", None),
+    ("{X\tY}", None), ("{}", None), ("{~{X} Y}", None), ("D[0..1][0..1]", None), ("{D[0..1][0..1] X}", None), ("{\u00b5A B}", None),
+    # _{ opens subscript markup, not a group with the prefix VS_ (L1); equal ends and any other suffix are plain names in KiCad (M1)
+    ("VS_{[1..2]}", None), ("X_{A[0..1]}", None), ("D_{[1..2] X}", None), ("_{[1..2]}", None), ("V_S{A B}", ["A", "V_S.A", "B", "V_S.B"]),
+    ("A[3..3]", None), ("{A[3..3] B}", None), ("D[0..1]A", None), ("{D[0..1]A B}", None), ("D[0..1]+", ["D0+", "D1+"]), ("D[0..1]-", ["D0-", "D1-"]),
+    ("D[0..1]N", ["D0N", "D1N"]), ("D[0..1]PN", None),
+    # {brace} is an opening brace once KiCad has resolved it, and markup before a group ends in a brace, not in its own _ (N1)
+    ("{brace}CSN CSP}", None), ("A{brace}B C}", None), ("_~{X}{CSN CSP}", None), ("^_{X}{B C}", None), ('A{"_{"}', None),
+    ("A{brace}B", ["A{brace}B"]), ("A{B", ["A{B"]), ("_{brace}", ["_{brace}"]), ("_{brace}~{B}", ["_{brace}~{B}"]), ("~{A{slash}B}", ["~{A{slash}B}"]), ("~{A_{B}}", ["~{A_{B}}"]),
 ])
 def test_the_names_a_text_can_give(text, members):
     assert sheet_style._names_in(text) == members

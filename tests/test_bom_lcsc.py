@@ -79,14 +79,21 @@ def _lines(result: dict) -> dict[str, dict]:
 
 
 @pytest.mark.parametrize("name,token", [
-    ("Package_SO:TSSOP-14_4.4x5mm_P0.65mm", "TSSOP-14-w4.4-p0.65"),
+    ("Resistor_SMD:R_0603_1608Metric", "0603"), ("PCM_JLCPCB:C_0402", "0402"), ("Diode_SMD:D_0805_2012Metric", "0805"),
+    ("LED_SMD:LED_0603_1608Metric", "0603"), ("Package_SO:SOIC-8_3.9x4.9mm_P1.27mm", "SOIC-8-p1.27"),
+    ("PCM_JLCPCB:SOIC-8_L5.0-W4.0-P1.27-LS6.0-BL", "SOIC-8-p1.27"), ("Package_TO_SOT_SMD:SOT-23", "SOT-23-3"),
+    ("Package_TO_SOT_SMD:SOT-23-5", "SOT-23-5"), ("PCM_JLCPCB:Q_SOT-23", "SOT-23-3"), ("Diode_SMD:D_SMA", "SMA"),
+    ("PCM_JLCPCB:D_DO-214AC(SMA)", "SMA"), ("PCM_JLCPCB:D_SMC(DO-214AB)", "SMC"), ("Diode_SMD:D_SOD-123F", "SOD-123"),
+    ("PCM_JLCPCB:D_SOD-123FL", "SOD-123"), ("Package_SO:TSSOP-14_4.4x5mm_P0.65mm", "TSSOP-14-w4.4-p0.65"),
 ])
 def test_package_token_recognises(name, token) -> None:
     assert bom_lcsc.package_token(name) == token
 
 
 @pytest.mark.parametrize("name", [
-    "PCM_JLCPCB:D_SMAF",
+    "Crystal_SMD:Crystal_SMD_0603-2Pin_6.0x3.5mm",  # a crystal whose name holds 0603 is not a 0603 chip
+    "Package_DFN_QFN:DFN0603", "PCM_JLCPCB:R_0603x4", "Resistor_SMD:R_Array_Convex_4x0603", "Package_TO_SOT_SMD:SOT-23W",
+    "PCM_JLCPCB:D_SMAF", "Package_QFP:LQFP-48_7x7mm_P0.5mm", "", None, 5,
 ])
 def test_package_token_declines_what_it_does_not_know(name) -> None:
     assert bom_lcsc.package_token(name) is None
@@ -230,7 +237,7 @@ def test_a_width_off_the_standard_values_is_unknown_not_rounded_onto_one() -> No
     assert bom_lcsc.footprint_fit("PCM_JLCPCB:SSOP-8_3x3mm_P0.65mm", "Package_SO:SSOP-8_2.95x2.8mm_P0.65mm")["fit"] == "unknown"
 
 
-@pytest.mark.parametrize("width,known", [("3.75", False)])
+@pytest.mark.parametrize("width,known", [("3.8", True), ("3.75", False), ("4.1", True), ("4.15", False)])
 def test_the_narrow_soic_body_bounds_are_pinned(width, known) -> None:
     token = bom_lcsc.package_token(f"Package_SO:SOIC-8_{width}x4.9mm_P1.27mm")
     assert (token == "SOIC-8-p1.27") is known and (token is None) is (not known)

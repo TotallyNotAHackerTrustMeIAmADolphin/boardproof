@@ -17,6 +17,9 @@ from kicad_tools.sexp import parse_string
 from boardproof import drc_compare, kicad_cli, raw_geometry, silk_text_proof, write_layer
 from boardproof import reference_text_placement as rtp
 from tests.test_silk_overlap import _board
+from shapely.geometry import box
+from boardproof import checkpoint
+from boardproof import silk_overlap
 
 
 def _uid(tag: str) -> str:
@@ -89,6 +92,18 @@ def test_the_self_check_fires_when_a_top_level_node_is_added(tmp_path, monkeypat
     done = rtp.confirm_reference_text_placement(pcb, proposed["revision_token"])
     assert done["ok"] is False and done["code"] == "write_not_verified", done
     assert "node counts" in done["reason"]
+
+
+def test_a_zone_on_both_masks_is_an_obstacle(tmp_path):
+    """Kills: dropping the F&B.Mask name (a zone that opens both masks right above the part)."""
+    zone = (f'(zone (net 0) (net_name "") (layers "F&B.Mask") (uuid "{_uid("zone")}") (hatch edge 0.5)'
+            ' (connect_pads (clearance 0)) (min_thickness 0.25) (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))'
+            ' (polygon (pts (xy 144 86) (xy 152 86) (xy 152 91.2) (xy 144 91.2))))')
+    pcb = _board(tmp_path, "z", [_fp("R9", (148, 92, 0)), zone])
+    scene = rtp._Scene(write_layer.load(pcb))
+    plan = rtp._Plan(scene, 0.15, {})
+    assert plan.place(scene.texts[_uid("R9/ref")])
+    assert plan.moved[_uid("R9/ref")][1].distance(box(144, 86, 152, 91.2)) >= 0.15
 
 
 def test_kicad_drc_finds_no_silk_finding_on_the_moved_text(tmp_path):
@@ -231,6 +246,21 @@ def test_an_error_that_replaces_another_of_its_type_and_names_no_moved_text_refu
     assert _judged(monkeypatch, {old: 1, new: 1}, {new: 1})[1] == {}
 
 
+def test_a_cut_list_of_errors_or_open_links_refuses_and_a_cut_silk_list_does_not(tmp_path, monkeypatch):
+    pcb = _board(tmp_path, "cut", [_fp("R9", (148, 92, 0))])
+
+    def listed(kind: str, count: int, severity: str = "error") -> list[dict]:
+        return [{"type": kind, "severity": severity, "description": "", "items": [{"uuid": f"n{i}", "description": "", "pos": {"x": i, "y": 1}}]} for i in range(count)]
+
+    report = {"violations": listed("silk_overlap", 199, "error"), "unconnected_items": []}
+    monkeypatch.setattr(silk_text_proof.kicad_cli, "run_drc", lambda _p: report)
+    assert silk_text_proof.run(pcb, set()).capped == ("silk_overlap",)
+    for change, name in (({"violations": listed("clearance", 499)}, "clearance at 499"), ({"unconnected_items": listed("unconnected_items", 499)}, "unconnected_items at 499")):
+        monkeypatch.setattr(silk_text_proof.kicad_cli, "run_drc", lambda _p, change=change: report | change)
+        with pytest.raises(checkpoint.Failed, match=name):
+            silk_text_proof.run(pcb, set())
+
+
 def test_a_finding_of_any_kind_on_a_moved_text_is_an_objection(monkeypatch):
     old, other = ("silk_overlap", "warning", ("s", "t")), ("text_on_edge_cuts", "error", ("t",))
     assert _judged(monkeypatch, {old: 1}, {old: 1})[1] == {"t": ["silk_overlap"]}  # not new, but the move did not help
@@ -282,6 +312,16 @@ def test_only_an_open_via_is_an_obstacle(tmp_path, setup, own, blocked):
     root.append(parse_string(f'(via (at 150 85) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu") {own} (net 0) (uuid "{_uid("v")}"))'))
     now = rtp._Scene(root).blocked
     assert tuple(len(now[layer]) - base[layer] for layer in ("F.SilkS", "B.SilkS")) == blocked
+
+
+def test_the_stackups_silk_layer_is_not_a_silk_item(tmp_path):
+    """Issue 520: silk_overlap took (setup (stackup (layer "F.SilkS" ...))) for board-level silk it cannot measure."""
+    root = write_layer.load(_board(tmp_path, "stack", []))
+    old = root.find_child("setup")
+    if old is not None:
+        root.remove(old)
+    root.append(parse_string('(setup (stackup (layer "F.SilkS" (type "Top Silk Screen"))) (pad_to_mask_clearance 0))'))
+    assert not [n for n in silk_overlap._read(root)[1] if n["kind"] == "setup"]
 
 
 # --- issue 520, first review ---------------------------------------------------------------------------------------

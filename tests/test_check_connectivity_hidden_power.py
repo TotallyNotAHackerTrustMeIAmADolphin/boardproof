@@ -92,7 +92,7 @@ def test_a_power_symbol_with_nothing_on_its_pin_joins_nothing():
     assert _open(_sheet(power_value="VCC", wired_power=False)) == {("U1", "1")}
 
 
-@pytest.mark.parametrize("other", ["VCC"])
+@pytest.mark.parametrize("other", ["VCC", "X"])
 def test_another_power_symbol_is_no_partner_of_a_power_symbol(other):
     """Measured with kicad-cli 10.0.9 (cases power_pair, power_flag, power_other_value, power_stacked, issue 553)."""
     second = f'(symbol (lib_id "power:P") (at 50 60 0) (property "Reference" "#PWR2") (property "Value" "{other}"))'
@@ -234,6 +234,8 @@ def _with_part(extra: str, pin: str, *, instance: str = "") -> SExp:
 
 
 @pytest.mark.parametrize("pin, instance", [
+    ('(pin no_connect line (at 0 0 0) (length 2.54) (name "~") (number "1"))', ""),
+    ('(pin passive line (at 0 0 0) (length 2.54) (hide yes) (name "~") (number "1"))', ""),
     ('(pin passive line (at 0 0 0) (length 2.54) (name "~") (number "1"))', '(pin "1" (alternate "X"))'),
 ])
 def test_a_part_pin_that_is_no_proof(pin, instance):

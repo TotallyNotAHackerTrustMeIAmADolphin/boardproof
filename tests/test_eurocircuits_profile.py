@@ -20,7 +20,6 @@ from boardproof.manufacturing_profiles import (
     list_manufacturer_ids,
 )
 
-from tests._table import pick
 
 # pattern: (width, spacing, OAR vs TOOLSIZE, OAR vs finished hole "+0,05 abgeleitet",
 #           18um (w, s), 35um (w, s) or None, 70um offered)
@@ -92,7 +91,7 @@ def test_config_set_matches_table():
     assert len(EXPECTED) == 80
 
 
-@pytest.mark.parametrize("config_id", pick(sorted(EXPECTED), 11))
+@pytest.mark.parametrize("config_id", sorted(EXPECTED))
 def test_every_value_matches_table(config_id):
     rules = EUROCIRCUITS_PROFILE.get_rules(config_id=config_id)
     for name, want in EXPECTED[config_id].items():
@@ -121,7 +120,12 @@ def test_annular_ring_converted_from_toolsize_to_finished_hole():
 @pytest.mark.parametrize(
     ("config_id", "reason"),
     [
+        ("2layer_70um_pattern5_drillC", "70 um"),
+        ("2layer_70um_pattern9_drillA", "70 um"),
+        ("2layer_35um_pattern10_drillC", "pattern class 10"),
         ("2layer_18um_pattern6_drillF", "drill class F"),
+        ("2layer_35um_pattern2_drillC", "unknown config_id"),
+        ("4layer_35um_pattern6_drillC", "unknown config_id"),
     ],
 )
 def test_unmade_or_unknown_config_refused_with_accepted_names(config_id, reason):
@@ -161,10 +165,36 @@ async def _call(mcp, name, **kwargs):
     return json.loads(result.content[0].text)
 
 
+@pytest.mark.asyncio
+async def test_tools_accept_config_id(mcp, tmp_path):
+    listed = await _call(mcp, "list_manufacturer_profiles")
+    assert "eurocircuits" in [m["id"] for m in listed["manufacturers"]]
+    got = await _call(
+        mcp, "get_manufacturer_design_rules", manufacturer="eurocircuits", config_id="2layer_35um_pattern6_drillC"
+    )
+    assert got["status"] == "complete"
+    assert got["design_rules"]["values_mm"]["min_annular_ring_mm"] == pytest.approx(0.175)
+    refused = await _call(mcp, "get_manufacturer_design_rules", manufacturer="eurocircuits")
+    assert refused["status"] == "incomplete"
+    assert "2layer_35um_pattern6_drillC" in refused["reason"]
+    bad = await _call(
+        mcp,
+        "pcb_check_manufacturability",
+        pcb_paths=[str(tmp_path / "x.kicad_pcb")],
+        manufacturer="eurocircuits",
+        config_id="2layer_70um_pattern6_drillA",
+    )
+    assert bad["status"] == "incomplete"
+    assert "70 um" in bad["reason"]
+
+
 @pytest.mark.parametrize(
     ("profile", "layers", "oz", "config_id", "named"),
     [
         (JLCPCB_PROFILE, 2, None, "6layer_plus_2oz", "layer_count=2"),
+        (JLCPCB_PROFILE, None, 1.0, "6layer_plus_2oz", "copper_weight_oz=1.0"),
+        (EUROCIRCUITS_PROFILE, 4, None, "2layer_35um_pattern6_drillC", "layer_count=4"),
+        (EUROCIRCUITS_PROFILE, None, 2.0, "2layer_35um_pattern6_drillC", "copper_weight_oz=2.0"),
     ],
 )
 def test_config_id_disagreeing_with_given_layer_or_copper_refused(profile, layers, oz, config_id, named):
@@ -179,6 +209,28 @@ def test_config_id_agreeing_with_given_layer_and_copper_accepted():
 
 
 @pytest.mark.asyncio
+async def test_tools_check_only_supplied_layer_count_and_echo_config_id(mcp, tmp_path):
+    got = await _call(mcp, "get_manufacturer_design_rules", manufacturer="jlcpcb", config_id="6layer_plus_2oz")
+    assert got["status"] == "complete"
+    assert got["requested_config_id"] == "6layer_plus_2oz"
+    bad = await _call(
+        mcp, "get_manufacturer_design_rules", manufacturer="jlcpcb", layer_count=2, config_id="6layer_plus_2oz"
+    )
+    assert bad["status"] == "incomplete"
+    chk = await _call(
+        mcp,
+        "pcb_check_manufacturability",
+        pcb_paths=[str(tmp_path / "x.kicad_pcb")],
+        manufacturer="jlcpcb",
+        layer_count=2,
+        config_id="6layer_plus_2oz",
+    )
+    assert chk["status"] == "incomplete"
+    plain = await _call(mcp, "get_manufacturer_design_rules", manufacturer="jlcpcb")
+    assert plain["design_rules"]["config_id"] == "2layer_1oz"
+
+
+@pytest.mark.asyncio
 async def test_jlcpcb_defaults_still_echoed_without_config_id(mcp, tmp_path):
     plain = await _call(mcp, "get_manufacturer_design_rules", manufacturer="jlcpcb")
     assert (plain["requested_layer_count"], plain["requested_copper_weight_oz"]) == (2, 1.0)
@@ -188,7 +240,7 @@ async def test_jlcpcb_defaults_still_echoed_without_config_id(mcp, tmp_path):
 
 @pytest.mark.parametrize(
     ("layers", "oz"),
-    [(None, float("inf"))],
+    [(None, float("nan")), (None, float("inf")), (None, 0.0), (0, None), (-2, None)],
 )
 def test_non_finite_or_non_positive_values_refused_with_config_id(layers, oz):
     with pytest.raises(UnsupportedConfigurationError):

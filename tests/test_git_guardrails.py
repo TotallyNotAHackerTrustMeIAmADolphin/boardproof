@@ -19,7 +19,6 @@ import time
 from pathlib import Path
 
 import pytest
-from tests._table import pick
 from tests._hermetic_git import hermetic_env, run_git
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -184,7 +183,7 @@ def test_bash_allows(command):
     assert guard.check_command(command, "bash") is None, command
 
 
-@pytest.mark.parametrize("command", pick(KEYWORD_BLOCKED, 0, 6, 12, 17, 23))
+@pytest.mark.parametrize("command", KEYWORD_BLOCKED)
 def test_bash_keywords_do_not_hide_commands(command):
     assert guard.check_command(command, "bash"), command
 
@@ -194,7 +193,7 @@ def test_bash_unresolved_or_hidden_local_destruction_blocks(command):
     assert guard.check_command(command, "bash"), command
 
 
-@pytest.mark.parametrize("command", pick(HOOK_BYPASS_BLOCKED_BASH + LOCAL_DELETE_BLOCKED_BASH, 0, 13, 26, 38, 51))
+@pytest.mark.parametrize("command", HOOK_BYPASS_BLOCKED_BASH + LOCAL_DELETE_BLOCKED_BASH)
 def test_bash_hook_bypass_and_local_deletion_blocks(command):
     assert guard.check_command(command, "bash"), command
 

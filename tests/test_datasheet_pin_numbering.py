@@ -95,6 +95,29 @@ def test_two_packages_with_different_orders_are_not_mixed(tmp_path):
     assert a["page"] == 2
 
 
+def test_diagram_only_page_is_not_extracted_and_yields_an_image(tmp_path):
+    # the package is named, the pins are a drawing: no table text at all
+    page = _text(50, 750, "SOT-23 package pin configuration", 14) + "100 400 200 100 re S\n"
+    pdf = _pdf(tmp_path / "c.pdf", [page])
+    out = tmp_path / "img"
+    result = inspect_datasheet(pdf, package="SOT-23", image_dir=out)
+    pn = result["pin_numbering"]
+    assert pn["machine_extracted"] is False
+    assert pn["pins"] == []
+    assert "NOT machine-extracted" in pn["reason"]
+    assert len(pn["page_images"]) == 1
+    img = Path(pn["page_images"][0]["path"])
+    assert img.is_file() and img.read_bytes().startswith(b"\x89PNG")
+    assert pn["page_images"][0]["page"] == 1
+
+
+def test_package_not_on_any_page_is_not_extracted(tmp_path):
+    pdf = _pdf(tmp_path / "d.pdf", [_pin_page("SOT-23", PIN_ROWS)])
+    pn = inspect_datasheet(pdf, package="DPAK", image_dir=tmp_path / "i")["pin_numbering"]
+    assert pn["machine_extracted"] is False
+    assert pn["pins"] == []
+
+
 def test_table_with_package_only_elsewhere_on_page_is_not_trusted(tmp_path):
     # package named on the page, but not in the heading above the table
     page = _text(50, 780, "Ordering: SOT-23 and SOT-89", 12) + _text(50, 750, "Pin description", 14) + _grid(
@@ -128,7 +151,10 @@ def _ext(pdf, package, **kw):
 @pytest.mark.parametrize(
     "heading,package",
     [
+        ("SOT-23, SOT-89 package pin configuration", "SOT-23"),
+        ("SOT-23, SOT-89 package pin configuration", "SOT-89"),
         ("Not for SOT-23 use:", "SOT-23"),
+        ("SOT-23 package pin configuration", "23"),
         ("SOT-23-5 package pin configuration", "SOT-23"),
     ],
 )
@@ -187,7 +213,14 @@ def test_b3_large_embedded_image_is_cropped_to_the_image(tmp_path):
     assert w < 1250 and h < 1667
 
 
-@pytest.mark.parametrize("package", [""])
+def test_f3_tiny_embedded_image_gives_the_full_page(tmp_path):
+    pn = _ext(_pdf(tmp_path / "tiny.pdf", [_image_page(20)]), "SOT-23", image_dir=tmp_path / "o")
+    im = pn["page_images"][0]
+    assert im["crop"] == "full_page"
+    assert _png_size(im["path"]) == (1250, 1667)
+
+
+@pytest.mark.parametrize("package", ["", "   ", "-", " - _ "])
 def test_f4_blank_package_is_an_explicit_unverified_result(tmp_path, package):
     pdf = _pdf(tmp_path / "f4.pdf", [_pin_page("SOT-23", PIN_ROWS)])
     pn = _ext(pdf, package)
@@ -210,6 +243,20 @@ _FIRST_TWO = [["Pin No.", "Name", "Function"], ["1", "REF", "r"], ["2", "CATHODE
 @pytest.mark.parametrize(
     "heading,rows",
     [
+        ("Pin functions (continued)", [["3", "ANODE", "a"]]),
+        ("Table 1. Pin Functions (continued)", [["3", "ANODE", "a"]]),
+        ("Pin Configuration, continued", [["3", "ANODE", "a"]]),
+        ("SOT-23 pin configuration (continued)", [["3", "ANODE", "a"]]),
+        ("Pin functions", [["Pin No.", "Name", "Function"], ["3", "ANODE", "a"]]),
+        ("Pin Functions Pins 1 to 8 (continued)", [["3", "ANODE", "a"]]),
+        ("Pin Functions, Pins 3 to 6", [["3", "ANODE", "a"]]),
+        ("Pin Functions (continued) Revision 2 to 3", [["3", "ANODE", "a"]]),
+        ("Pin Functions (continued) Rev-2", [["3", "ANODE", "a"]]),
+        ("LM-317 Pin Functions (continued)", [["3", "ANODE", "a"]]),
+        ("Rev-2 pin functions (continued)", [["3", "ANODE", "a"]]),
+        ("Pins 1 to 8 (continued)", [["3", "ANODE", "a"]]),
+        ("LM-317 pin functions (continued)", [["3", "ANODE", "a"]]),
+        ("PINS 1 TO 8 (CONTINUED)", [["3", "ANODE", "a"]]),
         ("sot-89 pin functions (continued)", [["3", "ANODE", "a"]]),
     ],
 )
@@ -232,7 +279,15 @@ def test_next_page_headerless_grid_with_no_text_above_is_unverified(tmp_path):
 @pytest.mark.parametrize(
     "heading",
     [
+        "SC431 Pin Functions (continued)",
+        "SC1117 pin functions (continued)",
+        "Pin Functions (continued) SC70 compatible",
         "DBV (SOT-23-5L) pin functions",
+        "TO-220 pin configuration",
+        "SOIC-8 pin functions",
+        "QFN-16 pin functions",
+        "SOT89 pin functions",
+        "D2PAK pin functions",
     ],
 )
 def test_round4_next_page_pin_table_under_any_heading_is_unverified(tmp_path, heading):
@@ -302,10 +357,35 @@ def _two_page(tmp_path, name, next_page):
     return _pdf(tmp_path / name, [_pin_page("SOT-23", _FIRST_TWO), next_page])
 
 
+def test_next_page_pin_table_not_first_on_page_is_unverified(tmp_path):
+    cont = _grid(50, 760, [60, 100, 200], [["Ordering", "Part", "Pkg"], ["a", "b", "c"]]) + _grid(
+        50, 650, [60, 100, 200], [["Pin No.", "Name", "Function"], ["3", "X", "x"]]
+    )
+    pn = _ext(_two_page(tmp_path, "notfirst.pdf", cont), "SOT-23")
+    assert pn["machine_extracted"] is False and pn["pins"] == []
+    assert "may continue" in pn["reason"]
+
+
+def test_next_page_pin_table_behind_a_title_row_is_unverified(tmp_path):
+    rows = [["Pin Functions", "", ""], ["Pin No.", "Name", "Function"], ["3", "X", "x"]]
+    cont = _grid(50, 760, [60, 100, 200], rows)
+    assert _ext(_two_page(tmp_path, "title.pdf", cont), "SOT-23")["machine_extracted"] is False
+
+
 @pytest.mark.parametrize(
     "first_row",
     [
+        ["a3", "X", "x"],
+        ["3A", "X", "x"],
+        ["A1B", "X", "x"],
+        ["EP", "X", "x"],
+        ["3.", "X", "x"],
+        ["1234", "X", "x"],
         ["", "5", "X"],
+        ["Pin Name", "Function", "x"],
+        ["Pins", "Function", "x"],
+        ["Pin/Pad", "Function", "x"],
+        ["Terminal", "Function", "x"],
     ],
 )
 def test_f1_widened_pin_like_shapes_make_the_first_table_unverified(tmp_path, first_row):
@@ -317,6 +397,8 @@ def test_f1_widened_pin_like_shapes_make_the_first_table_unverified(tmp_path, fi
     "rows",
     [
         [["", "", ""], ["", "", ""]],
+        [["Ordering", "Part", "Pkg"], ["a", "b", "c"]],
+        [["Name", "Function", "x"], ["a", "b", "c"]],
     ],
 )
 def test_f1_non_pin_tables_on_the_next_page_still_let_the_first_table_stand(tmp_path, rows):
@@ -343,7 +425,9 @@ def test_issue46_id_on_a_late_row_only_is_unverified(tmp_path):
 @pytest.mark.parametrize(
     "rows",
     [
+        [["GND", "1"], ["VIN", "2"]],
         [["Name", "No."], ["GND", "3"], ["VIN", "4"]],
+        [["GND", "x", "3"], ["VIN", "y", "4"]],
     ],
 )
 def test_issue46_next_table_with_the_name_before_the_number_is_unverified(tmp_path, rows):
@@ -351,13 +435,13 @@ def test_issue46_next_table_with_the_name_before_the_number_is_unverified(tmp_pa
     assert _ext(_two_page(tmp_path, "namefirst.pdf", cont), "SOT-23")["machine_extracted"] is False
 
 
-@pytest.mark.parametrize("pin_id", ["\uff13"])
+@pytest.mark.parametrize("pin_id", ["P1.0", "1,2", "12345", "\uff13", "\uff21\uff11", "1-3", "A1.2", "10/11", "PA10", "3\u2024"])
 def test_issue46_pin_like_id_shapes(pin_id):
     assert _table_is_pin_like([[pin_id, "X", "x"]]) is True
     assert _table_is_pin_like([["GND", pin_id], ["VIN", pin_id]]) is True
 
 
-@pytest.mark.parametrize("cell", ["a"])
+@pytest.mark.parametrize("cell", ["Ordering", "Part", "Max", "a", "x", "", "Name", "Function"])
 def test_issue46_plain_words_are_not_pin_like(cell):
     assert _table_is_pin_like([[cell, cell], [cell, cell]]) is False
 
@@ -382,7 +466,7 @@ def test_issue46_pin_table_beyond_the_lookahead_window_is_a_stated_limit(tmp_pat
     assert _ext(pdf, "SOT-23")["machine_extracted"] is True  # limit: only the next 3 pages are read
 
 
-@pytest.mark.parametrize("rotate", [180])
+@pytest.mark.parametrize("rotate", [90, 180, 270])
 def test_issue46_rotated_next_page_pin_table_is_unverified(tmp_path, rotate):
     cont = _grid(50, 760, [60, 100, 200], [["Pin No.", "Name", "Function"], ["3", "X", "x"]])
     src = _pdf(tmp_path / "unrot.pdf", [_pin_page("SOT-23", _FIRST_TWO), cont])
@@ -394,7 +478,7 @@ def test_issue46_rotated_next_page_pin_table_is_unverified(tmp_path, rotate):
     assert _ext(tmp_path / "rot.pdf", "SOT-23")["machine_extracted"] is False
 
 
-@pytest.mark.parametrize("rotate", [90])
+@pytest.mark.parametrize("rotate", [90, 270])
 def test_issue46_rotated_next_page_with_name_first_rows_is_unverified(tmp_path, rotate):
     cont = _grid(50, 760, [100, 60], [["GND", "3"], ["VIN", "4"]])
     src = _pdf(tmp_path / "unrot2.pdf", [_pin_page("SOT-23", _FIRST_TWO), cont])

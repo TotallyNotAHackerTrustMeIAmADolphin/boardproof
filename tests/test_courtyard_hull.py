@@ -8,6 +8,7 @@ through the write layer.
 
 from __future__ import annotations
 
+import pytest
 from pathlib import Path
 
 from kicad_tools.sexp import SExp
@@ -62,6 +63,15 @@ def c1206(path: Path, name: str = "C_1206", *, courtyard: tuple[float, float, fl
     path.parent.mkdir(parents=True, exist_ok=True)
     write_layer.save(SExp.list("footprint", *items), path)
     return path
+
+
+def test_the_peers_1206_courtyard_does_not_enclose_its_pads(tmp_path: Path) -> None:
+    root = write_layer.load(c1206(tmp_path / "C_1206.kicad_mod"))
+    result = fc.check(root)
+    assert result["encloses"] is False
+    assert result["courtyard_box"] == [-1.6, -0.8, 1.6, 0.8]
+    assert result["pads_box"] == pytest.approx([-2.335, -0.865, 2.335, 0.865])  # 4.67 x 1.73
+    assert result["uncovered_pads"] == ["1", "2"]
 
 
 # --------------------------------------------------------------------------- validate_klc

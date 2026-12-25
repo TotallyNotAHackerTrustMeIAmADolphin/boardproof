@@ -42,6 +42,24 @@ def test_unconnected_nets_are_the_cause_next_to_the_under_width_fact(request, tm
         assert text in attempt["detail"], (text, attempt["detail"])
 
 
+def test_unconnected_nets_name_the_cause_without_any_under_width_fact(request, tmp_path):
+    report, _ = make_run(request.getfixturevalue("shared_project"), tmp_path, gate=lambda b: dict(_FAIL_GATE))
+    attempt = report["attempts"][0]
+    assert attempt["cause"] == "unconnected-nets"
+    assert attempt["unconnected_nets"] == ["/CC1", "/CC2", "GND", "VBUS"]
+    assert "under-width" not in attempt["detail"]
+
+
+def test_a_router_failure_keeps_its_own_cause_and_still_lists_the_nets(request, tmp_path):
+    def backend(board, params, timeout_s, log):
+        return {"status": "failure", "cause": "router-failure"}
+
+    report, _ = make_run(request.getfixturevalue("shared_project"), tmp_path, gate=lambda b: dict(_FAIL_GATE), backend=backend)
+    attempt = report["attempts"][0]
+    assert attempt["cause"] == "router-failure"
+    assert attempt["unconnected_nets"] == ["/CC1", "/CC2", "GND", "VBUS"]
+
+
 def test_a_pass_has_no_unconnected_nets_and_keeps_a_none_cause(request, tmp_path):
     report, _ = make_run(request.getfixturevalue("shared_project"), tmp_path)
     attempt = report["attempts"][0]

@@ -24,6 +24,8 @@ from tests.test_silk_overlap import FIXTURE, _uid
 NETS = ["VBUS", "/usb/D+", "/usb/D-", "GND"]
 SHEET = FIXTURE.with_suffix(".kicad_sch")
 
+BOARD = box(136, 77.5, 161, 97.5)
+
 
 def _board(tmp_path: Path, name: str, items: list[str]) -> Path:
     """The fixture's outline with only ``items`` on it: its own parts and tracks would stand where the headers go."""
@@ -107,14 +109,34 @@ def _fp(root, ref: str = "J9"):
 
 
 @pytest.mark.parametrize(("number", "pin", "net", "expected"), [
+    ("1", "VBUS", "/usb/5V", ("VBUS", "pin_name")),
+    ("A4", "VBUS", "unconnected-(J1-VBUS-PadA4)", ("VBUS", "pin_name")),
     ("3", "~{RESET}", "Net-(J8-~{RESET})", ("~{RESET}", "pin_name")),
+    ("1", "Pin_1", "/power/+5V", ("+5V", "net_name")),
+    ("1", "P1", "GND", ("GND", "net_name")),
+    ("1", "P", "/pair_p", ("P", "pin_name")),
+    ("7", "7", "/a/b/SCL", ("SCL", "net_name")),
+    ("a1", "Pin_a1", "GND", ("GND", "net_name")),
+    ("A1", "A1", "GND", ("GND", "net_name")),
+    ("T", "", "/AUDIO", ("AUDIO", "net_name")),
+    ("1", "~", "GND", ("GND", "net_name")),
+    ("1", "1", "/x/VPP{slash}MCLR", ("VPP/MCLR", "net_name")),
 ])
 def test_the_label_is_the_pin_name_or_for_a_generic_one_the_net_name(number, pin, net, expected):
     assert cpl.label_text(number, pin, net) == expected
 
 
 @pytest.mark.parametrize(("pin", "net", "reason"), [
+    ("Pin_1", "Net-(J1-Pin_1)", "no useful name"),
+    ("Pin_1", "unconnected-(J1-Pin_1-Pad1)", "no useful name"),
+    ("Pin_1", "", "no useful name"),
+    ("MountPin", "GND", "mounting pin"),
     ("${VALUE}", "GND", "text variable"),
+    ("Pin_1", "/@{1+1}", "text variable"),
+    ("A{return}B", "GND", "line break"),
+    ("Pin_1", "/x ", "blanks"),
+    ("Pin_1", "/sheet/", "empty"),
+    ("A\u2028B", "GND", "line break"),
 ])
 def test_a_pin_without_a_useful_name_gets_no_text_and_a_reason(pin, net, reason):
     text, why = cpl.label_text("1", pin, net)
@@ -201,6 +223,30 @@ def _block(x0: float, y0: float, x1: float, y1: float, layer: str = "F.SilkS", k
 
 
 _VIA = '(via (at 150.6 {y}) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu") (net "GND") (uuid "{u}"))'
+
+
+def test_labels_at_a_fine_pitch_do_not_touch_each_other(tmp_path):
+    """At 1.3 mm two neighbouring labels do not fit side by side, so they alternate or are listed."""
+    plan = _plan(_board(tmp_path, "b", [_header(pitch=1.3).replace("(size 1.7 1.7) (drill 1)", "(size 0.9 0.9) (drill 0.5)")]))
+    shapes = [cpl._text_polygon(r["text"], tuple(r["at"]), 1.0, 0.15) for r in plan["labels"]]
+    assert len(shapes) >= 3
+    assert all(a.distance(b) >= 0.15 for i, a in enumerate(shapes) for b in shapes[:i])
+
+
+def test_a_placed_label_takes_its_space(tmp_path):
+    root = write_layer.load(_board(tmp_path, "b", [_header()]))
+    space = cpl._Space(cpl._side_view(root, "front", set()), BOARD, 0.15)
+    label = cpl._text_polygon("VBUS", (152.5, 84.0, 0.0), 1.0, 0.15)
+    assert space.fits(label, (0, "1")) and not space.fits(label, (0, "1"), [label])
+    space.labels["u"] = label
+    assert not space.fits(label, (0, "1")) and space.fits(label, (0, "1"), uuid="u")
+
+
+def test_a_pin_without_room_is_listed_and_the_others_are_labelled(tmp_path):
+    pcb = _board(tmp_path, "b", [_header(), _block(138, 86.2, 146.5, 86.9), _block(149.6, 86.2, 160, 86.9)])
+    plan = _plan(pcb)
+    assert sorted(_by_pad(plan)) == ["1", "3", "4"]
+    assert plan["not_labelled"] == [{"reference": "J9", "pad": "2", "reason": "no room for 'D+' next to the pad on F.SilkS"}]
 
 
 def test_a_place_nearer_to_a_foreign_pad_is_no_place(tmp_path):
@@ -409,6 +455,16 @@ def test_one_new_drc_finding_of_any_severity_refuses_the_write(tmp_path, given):
     assert cpl.confirm_connector_pin_labels(pcb, _propose(pcb)["revision_token"], drc=lambda path: same.pop(0))["status"] == "applied"
 
 
+def test_a_schematic_outside_the_project_folder_is_in_the_token_too(tmp_path, given):
+    folder = tmp_path / "p"
+    folder.mkdir()
+    pcb = _board(folder, "b", [_header()])
+    given(_sch())
+    token = cpl.propose_connector_pin_labels(pcb, ["J9"], tmp_path / "root.kicad_sch", _out(pcb))["revision_token"]
+    faults.drift(tmp_path / "root.kicad_sch")
+    assert "changed since the proposal" in cpl.confirm_connector_pin_labels(pcb, token)["reason"]
+
+
 def test_another_plan_at_the_confirm_is_stale_and_writes_nothing(tmp_path, given):
     """A sub-sheet outside the project folder is in no hash: the confirm reads the netlist again and compares."""
     pcb = _board(tmp_path, "b", [_header()])
@@ -418,6 +474,12 @@ def test_another_plan_at_the_confirm_is_stale_and_writes_nothing(tmp_path, given
     done = cpl.confirm_connector_pin_labels(pcb, token)
     assert done["status"] == "error" and done["stale"] and not _out(pcb).exists()
     assert "unknown" in cpl.confirm_connector_pin_labels(pcb, token)["reason"]
+
+
+def test_the_reason_names_one_unmeasured_item_and_counts_the_rest(tmp_path):
+    odd = '(gr_text "${TITLE}" (at 158 95) (layer "F.SilkS") (uuid "%s") (effects (font (size 1 1) (thickness 0.15))))'
+    plan = _plan(_board(tmp_path, "b", [_header(), *(odd % _uid(f"odd{i}") for i in range(4))]))
+    assert plan["not_labelled"][0]["reason"].endswith("; and 3 more)")
 
 
 # --- review 1 --------------------------------------------------------------------------------------------
@@ -442,7 +504,7 @@ def test_a_custom_rule_for_the_mask_openings_blocks_the_call(tmp_path, given):
 KNOCKOUT = ('(gr_text "K" (at 158 95) (layer "F.SilkS" knockout) (uuid "%s") (effects (font (size 1 1) (thickness 0.15))))' % _uid("ko"))
 
 
-@pytest.mark.parametrize("old_form", [True])
+@pytest.mark.parametrize("old_form", [False, True])
 def test_a_locked_label_at_another_pad_is_named_and_is_an_obstacle(tmp_path, old_form):
     """Findings 7 and 8: VBUS stands locked where pad 2's label belongs."""
     assert not cpl._locked(parse_string('(gr_text "locked" (locked no))'))
@@ -468,6 +530,10 @@ def test_a_locked_label_at_another_pad_is_named_and_is_an_obstacle(tmp_path, old
     assert cpl._text_polygon("D+", tuple(row["at"]), 1.0, 0.15).distance(cpl._own_polygon(label)) >= 0.15
 
 
+def _foreign_pad(body: str) -> str:
+    return f'(footprint "T:X" (layer "F.Cu") (uuid "{_uid("X1")}") (at 151 87.8 0) (pad "" smd {body} (uuid "{_uid("x")}")))'
+
+
 # finding 8: guards that had no red test
 
 
@@ -480,6 +546,18 @@ def test_a_via_counts_with_its_largest_size_and_without_one_blocks_the_call(tmp_
     root.append(parse_string(via.replace("(size 0.8) ", "")))
     with pytest.raises(cpl._Refused, match="no readable size"):
         cpl._side_view(root, "front", set())
+
+
+def test_one_label_for_a_pin_with_two_pads_may_stand_at_the_second(tmp_path):
+    """Pad 1 exists twice; only the second one has room, and the first is no foreign pad."""
+    second = (f'(pad "1" thru_hole circle (at -9 0) (size 1.7 1.7) (drill 1) (layers "*.Cu" "*.Mask") (net "VBUS") (pinfunction "Pin_1")'
+              f' (uuid "{_uid("second")}"))')
+    walls = [_block(149.9, 77, 160, 97), _block(141.9, 77, 146.1, 97), _block(146.2, 77, 149.8, 82.1)]
+    header = _header(nets=["VBUS"])[:-1] + second + ")"
+    # a foreign pad nearer to the label than pad 1's first copy, but not than its second
+    strange = _foreign_pad('rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask")').replace("(at 151 87.8 0)", "(at 144 84 0)")
+    plan = _plan(_board(tmp_path, "b", [header, strange, *walls]), _sch(["VBUS"]))
+    assert [(r["pad"], r["at"][0] < 142) for r in plan["labels"]] == [("1", True)], plan["not_labelled"]
 
 
 def test_a_text_box_is_kept_clear(tmp_path):
@@ -597,6 +675,13 @@ def test_a_locked_label_that_cannot_be_measured_blocks_its_side(tmp_path):
     assert all("not fully measured" in r["reason"] and "TrueType" in r["reason"] for r in plan["not_labelled"])
 
 
+def test_a_visible_footprint_text_that_reads_hide_is_an_obstacle(tmp_path):
+    """Finding 6."""
+    text = (f'(footprint "T:X" (layer "F.Cu") (uuid "{_uid("X1")}") (at 153 88 0) (fp_text user "hide" (at 0 0) (layer "F.SilkS")'
+            f' (uuid "{_uid("t")}") (effects (font (size 1 1) (thickness 0.15)))))')
+    assert len(cpl._side_view(write_layer.load(_board(tmp_path, "b", [text])), "front", set())["items"]) == 1
+
+
 # --- delta review 2 ----------------------------------------------------------------------------------------
 
 
@@ -604,6 +689,15 @@ def test_a_paste_opening_on_a_foreign_net_refuses(tmp_path):
     """Finding 3."""
     paste = f'(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Paste") (net "GND") (uuid "{_uid("paste")}"))'
     assert "without copper is on net 'GND'" in _plan(_board(tmp_path, "b", [_header(extra=paste)]))["refused"][0]["reasons"][0]
+
+
+def test_a_trapezoid_in_the_padstack_only_is_covered(tmp_path):
+    """Finding 3."""
+    stack = ('rect (at 0 0) (size 1 9) (layers "F.Cu" "B.Cu" "B.Mask") (padstack (mode front_inner_back)'
+             ' (layer "Inner" (shape rect) (size 1 9)) (layer "B.Cu" (shape trapezoid) (size 1 9) (rect_delta 0 0.9)))')
+    root = write_layer.load(_board(tmp_path, "b", [_foreign_pad(stack).replace("smd", "thru_hole").replace("(size 1 9) (layers", "(size 1 9) (drill 0.5) (layers")]))
+    ((_, polygon),) = cpl._side_view(root, "back", set())["pads"]
+    assert polygon.bounds[2] - polygon.bounds[0] >= 1.9 - 1e-6
 
 
 def test_an_earlier_label_that_cannot_be_measured_is_judged_by_its_anchor(tmp_path):

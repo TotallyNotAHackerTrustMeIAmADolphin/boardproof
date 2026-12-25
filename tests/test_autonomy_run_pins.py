@@ -28,7 +28,6 @@ from pathlib import Path
 import pytest
 
 from boardproof import autonomy_run, gate_state, rung_runner
-from tests._table import pick
 from tests import _kicad_faults as faults
 
 from test_input_prep import GOLDEN_DIR, GOLDEN_NAME
@@ -122,7 +121,7 @@ def test_every_covered_file_is_named_in_the_project_pin():
     assert any(rel.endswith(".kicad_sym") for rel in covered)
 
 
-@pytest.mark.parametrize("relative", pick(_covered_files(RUNG1_DIR) + [RUNG1_NAME], 6))
+@pytest.mark.parametrize("relative", _covered_files(RUNG1_DIR) + [RUNG1_NAME])
 def test_any_other_byte_change_in_a_covered_file_changes_the_pin(tmp_path, relative):
     base = _eol_copy(RUNG1_DIR, tmp_path / "base", b"\r\n")
     changed = _eol_copy(RUNG1_DIR, tmp_path / "changed", b"\r\n")
@@ -137,6 +136,9 @@ def test_any_other_byte_change_in_a_covered_file_changes_the_pin(tmp_path, relat
 
 
 @pytest.mark.parametrize("change", [
+    ("a relaxed .kicad_dru added", "relaxed.kicad_dru",
+     b"(version 1)\r\n(rule \"x\" (severity ignore) (condition \"A.Type == 'Track'\"))\r\n"),
+    ("a lone CR in place of a CRLF", None, None),
     ("a trailing space", None, b" "),
 ])
 def test_rules_and_whitespace_other_than_crlf_still_change_the_pin(tmp_path, change):
@@ -322,9 +324,17 @@ def test_the_10_0_8_demo_is_not_the_pinned_rung2_fixture():
 
 PINNED = (RUNG2_BOARD_PIN, RUNG2_PROJECT_PIN)
 
+CHANGED_DEMO = (RUNG2_BOARD_PIN, DEMO_10_0_8_PROJECT_SHA)
+
 
 @pytest.mark.parametrize("pro_sha, pins, reasons, ok", [
+    ("0" * 64, PINNED, [], True),
+    ("0" * 64, CHANGED_DEMO, [RUNG2_PROJECT_MISMATCH], False),  # the 10.0.8 sha from another file
+    (DEMO_10_0_8_PRO_SHA, CHANGED_DEMO, [RUNG2_PROJECT_MISMATCH], True),
+    (DEMO_10_0_8_PRO_SHA, (RUNG2_BOARD_PIN, "2" * 64), [RUNG2_PROJECT_MISMATCH], False),  # not its recorded sha
     (DEMO_10_0_8_PRO_SHA, PINNED, [], False),
+    (DEMO_10_0_8_PRO_SHA, CHANGED_DEMO, [], False),  # rung 2 must never accept the changed demo
+    (DEMO_10_0_8_PRO_SHA, ("0" * 64, DEMO_10_0_8_PROJECT_SHA), [RUNG2_PROJECT_MISMATCH], False),
 ])
 def test_the_rung2_check_excepts_only_the_recorded_pair(tmp_path, monkeypatch, pro_sha, pins, reasons, ok):
     """Needs no install: both branches of ``assert_rung2_staging``, accepting and failing, and the

@@ -13,18 +13,18 @@ from boardproof.routers import kicad_routing_tools as krt
 from tests.test_kicad_placer_tools import _fake_checkout
 
 
-@pytest.mark.parametrize("version", ["0.100.0"])
+@pytest.mark.parametrize("version", ["0.23.7", "0.23.8", "0.24.0", "1.0.0", "0.100.0"])
 def test_a_version_at_or_above_the_minimum_is_accepted(version):
     assert krt.min_version_problem(version) is None
 
 
-@pytest.mark.parametrize("version", ["0.22.9"])
+@pytest.mark.parametrize("version", ["0.23.6", "0.22.9", "0.9.99", "0.23.1"])
 def test_an_older_version_is_refused_naming_both(version):
     problem = krt.min_version_problem(version)
     assert problem and version in problem and "0.23.7" in problem, problem
 
 
-@pytest.mark.parametrize("version", [""])
+@pytest.mark.parametrize("version", [None, "", "unknown", "0.23", "v0.23.8", "0.23.8-rc1"])
 def test_an_unknown_or_unparsable_version_is_refused(version):
     assert krt.min_version_problem(version), version
 
@@ -89,7 +89,7 @@ def test_the_placer_run_carries_the_version(tmp_path, monkeypatch):
     assert run["router_version"] == "0.23.8"
 
 
-@pytest.mark.parametrize("version", ["0.23.8 "])
+@pytest.mark.parametrize("version", ["０.２３.８", "٠.٢٣.٨", "0.23.07", "0.023.8", "00.23.8", "0.23.8 ", "0.23.1000000"])
 def test_only_plain_ascii_numbers_without_leading_zeros_are_read(version):
     assert krt.min_version_problem(version), version
 

@@ -17,6 +17,8 @@ from boardproof import fab_assembly, write_layer
 from boardproof.kicad_cli import find_kicad_cli
 from boardproof.toolsets import manufacturing as mf
 from tests._fixture_copy import copy_fixture
+from mcp.server.mcpserver import MCPServer
+from mcp.client import Client
 
 GOLDEN = Path(__file__).parent / "fixtures" / "golden_attiny1616_board"
 
@@ -101,7 +103,7 @@ def test_the_callers_table_corrects_by_footprint_and_by_lcsc(tmp_path):
     assert "U1" in result["rotation"]["uncorrected"]
 
 
-@pytest.mark.parametrize("table", [{"LED_*": float("nan")}])
+@pytest.mark.parametrize("table", [{"LED_*": float("nan")}, {"": 90}, {"LED_*": True}])
 def test_a_bad_table_is_refused_before_anything_is_written(tmp_path, table):
     result = _export(GOLDEN / "golden_attiny1616_board.kicad_pcb", tmp_path / "out", rotation_corrections=table)
     assert result["status"] == "refused"
@@ -139,13 +141,14 @@ def test_one_part_number_on_two_values_is_two_rows_and_a_conflict():
     assert fab_assembly.part_number_conflicts(groups) == [{"lcsc": "C1", "references": ["R1", "R2"]}]
 
 
-@pytest.mark.parametrize(("fab", "column"), [("pcbway", "Mfr. Part #")])
+@pytest.mark.parametrize(("fab", "column"), [("jlcpcb", "MPN"), ("pcbway", "Mfr. Part #"),
+                                             ("seeed", "Manufacturer Part Number/Seeed SKU"), ("generic", "MPN")])
 def test_every_format_carries_the_mpn(fab, column):
     text, _ = fab_assembly.bom_csv(fab_assembly.part_groups([_item("R1", mpn="ABC", manufacturer="Yageo")]), fab)
     assert next(csv.DictReader(io.StringIO(text)))[column] == "ABC"
 
 
-@pytest.mark.parametrize("fab", ["pcbway"])
+@pytest.mark.parametrize("fab", ["pcbway", "seeed"])
 def test_a_format_without_an_lcsc_column_gets_one_when_a_row_needs_it(fab):
     text, added = fab_assembly.bom_csv(fab_assembly.part_groups([_item("R1", lcsc="C1")]), fab)
     assert added == ["LCSC Part #"]
@@ -209,7 +212,7 @@ def test_thermal_vias_sharing_a_surface_pads_number_do_not_move_the_part():
     assert (rows[0].x, rows[0].y) == (10, -20)
 
 
-@pytest.mark.parametrize("fab", ["jlcpcb"])
+@pytest.mark.parametrize("fab", ["jlcpcb", "pcbway", "seeed", "generic"])
 def test_every_format_carries_both_numbers_of_a_part_that_has_both(fab):
     groups = fab_assembly.part_groups([_item("R1", lcsc="C77", mpn="ABC")])
     text, _ = fab_assembly.bom_csv(groups, fab)
@@ -231,8 +234,21 @@ def test_one_mpn_with_one_manufacturer_and_one_empty_is_one_row():
     assert _refs(groups) == [["R1", "R2"]]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arguments", [{"rotation_corrections": {"LED_*": True}}])
+async def test_a_boolean_rotation_is_refused_through_the_mcp_surface(tmp_path, arguments):
+    server = MCPServer("test")
+    mf.build(server)
+    out = tmp_path / "out"
+    async with Client(server, mode="auto") as client:
+        result = await client.call_tool("export_manufacturing_package", {
+            "pcb_path": str(GOLDEN / "golden_attiny1616_board.kicad_pcb"), "output_dir": str(out), **arguments})
+    assert result.is_error, result
+    assert not out.exists()
+
+
 @pytest.mark.parametrize("kwargs", [{"rotation_corrections": {"LED_*": 10**400}},
-                                    {"lcsc_overrides": {"R1": ""}}])
+                                    {"lcsc_overrides": {"R1": ""}}, {"lcsc_overrides": {"R1": "  "}}])
 def test_an_unusable_argument_is_refused_before_anything_is_written(tmp_path, kwargs):
     result = _export(GOLDEN / "golden_attiny1616_board.kicad_pcb", tmp_path / "out", **kwargs)
     assert result["status"] == "refused", result
@@ -250,6 +266,19 @@ def test_values_a_spreadsheet_would_read_as_formulas_are_listed_and_kept(tmp_pat
     assert {"reference": "R1", "field": "lcsc", "value": "=1+1"} in result["spreadsheet_formula_values"]
     assert _rows(result["bom"])["R1"]["LCSC Part #"] == "=1+1"
     assert "unchanged" in result["spreadsheet_formula_note"]
+
+
+@pytest.mark.asyncio
+async def test_the_tool_text_and_the_skill_say_when_rows_split_on_manufacturers():
+    server = MCPServer("test")
+    mf.build(server)
+    async with Client(server, mode="auto") as client:
+        tools = (await client.list_tools()).tools
+    description = next(t.description for t in tools if t.name == "export_manufacturing_package")
+    skill = (Path(__file__).parent.parent / ".claude/skills/kicad-manufacture/SKILL.md").read_text(encoding="utf-8")
+    rule = "different MPNs (without an LCSC number: different manufacturers)"
+    for text in (description, skill):
+        assert rule in text and "MPNs or manufacturers" not in text
 
 
 # --- delta review 1 ----------------------------------------------------------------------------

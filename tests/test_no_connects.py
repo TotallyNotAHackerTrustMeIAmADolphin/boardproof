@@ -131,3 +131,40 @@ def test_delete_no_connects_corrupted_write_is_refused(board, tools, monkeypatch
     assert result["ok"] is False and result["code"] == "write_not_verified", result
     monkeypatch.undo()
     assert _bytes(board) == before
+
+
+def test_both_tools_are_registered_as_writing_tools():
+    from mcp.server.mcpserver import MCPServer
+
+    from boardproof.toolsets import schematic as schematic_toolset
+
+    mcp = MCPServer("test")
+    names = schematic_toolset.build(mcp)
+    for name in ("add_no_connects", "delete_no_connects"):
+        tool = next(t for t in mcp._tool_manager.list_tools() if t.name == name)  # type: ignore[attr-defined]
+        assert name in names and tool.annotations.read_only_hint is False
+        assert "file_open_in_kicad" in tool.description and "connectivity_changed" in tool.description
+
+
+def _descriptions() -> dict[str, str]:
+    from mcp.server.mcpserver import MCPServer
+
+    from boardproof.toolsets import schematic as schematic_toolset
+
+    mcp = MCPServer("test")
+    schematic_toolset.build(mcp)
+    return {t.name: t.description for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+
+
+def test_add_labels_text_names_add_no_connects_as_the_path_that_looks_at_pins():
+    # Issue 140: kind no_connect places a marker at a point without looking up a pin.
+    text = " ".join(_descriptions()["add_labels"].split())
+    assert "kind no_connect puts a marker at the given point and looks up no pin" in text
+    assert "add_no_connects" in text
+
+
+def test_delete_no_connects_text_does_not_promise_an_erc_run_it_does_not_make():
+    # Issue 140: the tool compares netlists only; "ERC reports them" was true through a test, not through the tool.
+    text = " ".join(_descriptions()["delete_no_connects"].split())
+    assert "ERC reports them" not in text
+    assert "does not run ERC" in text

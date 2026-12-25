@@ -235,9 +235,12 @@ def test_an_exposed_pad_whose_copper_is_not_its_plain_rectangle_is_refused(tmp_p
 
 
 @pytest.mark.parametrize(("window", "reason"), [
-    ({"extra": "(drill (offset 3 0))", "at": "-4 0"}, "a drill offset"),  # KiCad draws the diameter 3
+    ({"extra": "(drill (offset 3 0))", "at": "-4 0"}, "a drill offset"),  # its copper is over the pad, its (at) is not
+    ({"extra": "(rect_delta 0.2 0)", "shape": "trapezoid"}, "a rect_delta"),
+    ({"size": "3 1", "shape": "circle"}, "a round shape with unequal sizes"),  # KiCad draws the diameter 3
     ({"extra": "(odd 1)"}, "a odd"),
-    ({"size": "3 1", "shape": "custom"}, "a round shape with unequal sizes"),
+    ({"size": "3 1", "shape": "custom"}, "a round shape with unequal sizes"),  # a round anchor is KiCad's default
+    ({"size": "3 1", "shape": "custom", "extra": "(options (clearance outline) (anchor circle)) (primitives)"}, "a round shape with unequal sizes"),
     ({"shape": "custom", "extra": "(options (clearance outline) (anchor rect)) (primitives (gr_line (start 0 0) (end 3 0) (width 0.2)))"}, "a custom pad"),
 ])
 def test_a_mask_window_whose_area_is_not_its_plain_rectangle_is_refused(tmp_path: Path, window: dict, reason: str) -> None:
@@ -249,7 +252,10 @@ def test_a_mask_window_whose_area_is_not_its_plain_rectangle_is_refused(tmp_path
 
 
 @pytest.mark.parametrize(("shape", "size", "extra", "box"), [
+    ("rect", "2 1", "", (0, -0.5, 2, 0.5)),
+    ("roundrect", "2 1", "(roundrect_rratio 0.25)", (0, -0.5, 2, 0.5)),
     ("circle", "2 2", "", (0, -1, 2, 1)),
+    ("custom", "2 1", "(options (clearance outline) (anchor rect)) (primitives)", (0, -0.5, 2, 0.5)),
 ])
 def test_a_plain_or_rounded_window_is_its_rectangle(shape: str, size: str, extra: str, box: tuple) -> None:
     root = parse_string(f'(footprint "EP" {ep(size, chr(34) + "F.Mask" + chr(34), "1 0", number="", shape=shape, extra=extra)})')

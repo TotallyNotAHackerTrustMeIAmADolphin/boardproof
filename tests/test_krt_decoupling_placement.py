@@ -106,3 +106,18 @@ def test_a_write_that_fails_its_own_reload_check_is_not_verified(board, placer, 
     monkeypatch.setattr(placement_anchor, "write_poses", broken)
     done = kdp.confirm_decoupling_placement(board, found["revision_token"])
     assert done["ok"] is False and done["code"] == checkpoint.WRITE_NOT_VERIFIED
+
+
+def test_the_pair_is_registered_without_a_seam():
+    from mcp.server.mcpserver import MCPServer
+    from boardproof.toolsets import placement as placement_toolset
+
+    mcp = MCPServer("test")
+    placement_toolset.build(mcp)
+    tools = {t.name: t for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+    assert tools["propose_decoupling_placement"].annotations.read_only_hint is True
+    allowed = {"pcb_path", "capacitors", "power_nets", "seed", "timeout_seconds", "output_dir", "revision_token"}
+    for name in ("propose_decoupling_placement", "confirm_decoupling_placement"):
+        code = tools[name].fn.__code__
+        assert set(code.co_varnames[: code.co_argcount]) <= allowed
+        assert not code.co_flags & 0x08  # no **kwargs

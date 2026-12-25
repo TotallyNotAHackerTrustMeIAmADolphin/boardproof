@@ -186,6 +186,12 @@ URI = "URIs: https://ppa.launchpadcontent.net/kicad/kicad-10.0-releases/ubuntu/\
     ("source", "ready"),
     [
         (URI + KEY, True),
+        (URI + "Signed-By: /etc/apt/keyrings/kicad.gpg\n", True),
+        (URI, False),
+        (URI + "Signed-By: \n", False),
+        ("Enabled: no\n" + URI + KEY, False),
+        (URI.replace("10.0", "9.0") + KEY, False),
+        (None, False),
     ],
 )
 def test_signing_key_is_fetched_only_when_the_ppa_is_not_set_up(tmp_path: Path, source: str | None, ready: bool) -> None:
@@ -211,8 +217,8 @@ def test_a_wrong_freerouting_checksum_fails_without_a_second_download(tmp_path: 
 
 @pytest.mark.parametrize(
     ("exit_code", "checkout", "tries"),
-    [(2, True, 1)],
-    ids=["refused-or-wrong-checksum"],
+    [(2, True, 1), (2, False, 4), (1, True, 4), (0, True, 1)],
+    ids=["refused-or-wrong-checksum", "clone-failed", "binary-download-failed", "ok"],
 )
 def test_krt_retries_the_network_but_not_a_refusal(tmp_path: Path, exit_code: int, checkout: bool, tries: int) -> None:
     _fake(tmp_path, ".venv/bin/python", f"exit {exit_code}")

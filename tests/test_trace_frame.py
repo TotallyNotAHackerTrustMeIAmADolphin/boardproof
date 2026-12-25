@@ -25,6 +25,14 @@ def tiny_tapeout(kicad_demo):
     return next(kicad_demo("tiny_tapeout").glob("*.kicad_pcb"))
 
 
+def test_add_traces_description_states_the_frame():
+    text = " ".join(_tools()["add_traces"].description.split())
+    assert "top-left corner of the bounding box of the top-level Edge.Cuts gr_* items" in text
+    assert "Edge.Cuts items inside footprints are not counted" in text
+    assert "with an Edge.Cuts item kicad_tools cannot read, coordinates are page coordinates" in text
+    assert "aux" in text and "origin_mm" in text
+
+
 def test_add_traces_refuses_when_raw_and_library_origin_disagree(tiny_tapeout, monkeypatch):
     from boardproof.toolsets import placement
 

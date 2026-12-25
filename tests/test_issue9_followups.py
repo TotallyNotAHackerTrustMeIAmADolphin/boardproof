@@ -12,9 +12,9 @@ import pytest
 
 from boardproof.sourcing import jlcpcb_basic as jlc
 from boardproof.toolsets import routing
-from tests._table import pick
 from tests._hermetic_git import run_git
 from tests.test_jlcpcb_basic import _symbol, _write_symbol_lib
+from tests import _jlcpcb_library as jl
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -63,7 +63,12 @@ def test_item5_a_good_report_is_exported(tmp_path):
 @pytest.mark.parametrize(
     "report",
     [
-        None,  # not an object
+        None,  # report.json missing
+        {"best_attempt": 1},  # no attempts
+        {"attempts": "x"},  # attempts is not a list
+        {"attempts": [{"index": 1, "status": "done"}]},  # an attempt without a gate
+        {"attempts": [{"index": 1, "gate": None}]},
+        [1, 2],  # not an object
     ],
 )
 def test_item5_a_batch_row_without_a_usable_report_exits_non_zero_and_writes_nothing(tmp_path, report, capsys):
@@ -103,6 +108,49 @@ def test_item5_the_project_rules_name_no_vanished_scratch_path_for_the_pic_progr
         assert ".scratch" + "/pivot-ladder" not in text, rel
         assert "ATTRIBUTION-pic_programmer" not in text, rel
     assert "THIRD_PARTY.md" in (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+
+
+def _library_dir(root: Path) -> Path:
+    (root / "symbols").mkdir(parents=True)
+    _write_symbol_lib(root / "symbols" / "JLCPCB-A.kicad_sym", _symbol("R1", LCSC="C1", Class="Basic Component"))
+    return root
+
+
+def test_item6_without_the_switch_a_missing_library_skips_with_the_reason(tmp_path):
+    with pytest.raises(pytest.skip.Exception) as raised:
+        jl.real_library({}, checkout_root=tmp_path)
+    assert "not initialised" in str(raised.value) and jl.REQUIRED_FLAG in str(raised.value)
+
+
+@pytest.mark.parametrize("value", ["1", "yes", "true"])
+def test_item6_with_the_switch_a_missing_library_fails(tmp_path, value):
+    with pytest.raises((pytest.fail.Exception, pytest.skip.Exception)) as raised:
+        jl.real_library({jl.REQUIRED_FLAG: value}, checkout_root=tmp_path)
+    assert raised.type is pytest.fail.Exception  # a skip here would let a stale index pass
+    assert jl.REQUIRED_FLAG in str(raised.value)
+
+
+@pytest.mark.parametrize("value", ["", "0", " 0 "])
+def test_item6_an_empty_or_zero_switch_is_off(tmp_path, value):
+    with pytest.raises(pytest.skip.Exception):
+        jl.real_library({jl.REQUIRED_FLAG: value}, checkout_root=tmp_path)
+
+
+def test_item6_the_environment_variable_names_the_library_and_wins_over_the_submodule(tmp_path):
+    named = _library_dir(tmp_path / "named")
+    sub = _library_dir(tmp_path / "co" / jlc.SUBMODULE_RELATIVE_PATH)
+    assert jl.real_library({jlc.JLCPCB_LIBRARY_ENV_VAR: str(named)}, checkout_root=tmp_path / "co") == named
+    assert jl.real_library({}, checkout_root=tmp_path / "co") == sub
+
+
+def test_item6_a_dead_environment_variable_is_a_miss_not_a_fall_back_to_the_submodule(tmp_path):
+    _library_dir(tmp_path / "co" / jlc.SUBMODULE_RELATIVE_PATH)
+    env = {jlc.JLCPCB_LIBRARY_ENV_VAR: str(tmp_path / "nowhere")}
+    with pytest.raises(pytest.skip.Exception):
+        jl.real_library(env, checkout_root=tmp_path / "co")
+    with pytest.raises((pytest.fail.Exception, pytest.skip.Exception)) as raised:
+        jl.real_library({**env, jl.REQUIRED_FLAG: "1"}, checkout_root=tmp_path / "co")
+    assert raised.type is pytest.fail.Exception
 
 
 # --- item 6: the JLCPCB library switch, the index header, the PCM branch -------------------------------
@@ -152,12 +200,12 @@ def _ignored(path: str) -> bool:
     return run_git("check-ignore", "-q", "--no-index", path, cwd=ROOT, check=False).returncode == 0
 
 
-@pytest.mark.parametrize("path", ["build/x.txt"])
+@pytest.mark.parametrize("path", ["build/x.txt", "dist/x.whl"])
 def test_item7_the_top_level_build_and_dist_stay_ignored(path):
     assert _ignored(path)
 
 
-@pytest.mark.parametrize("path", ["src/boardproof/build/x.py"])
+@pytest.mark.parametrize("path", ["src/boardproof/build/x.py", "scripts/dist/x.py", "tests/build/x.py", "docs/dist/x.md"])
 def test_item7_a_nested_build_or_dist_folder_is_not_ignored_silently(path):
     assert not _ignored(path)
 
@@ -178,14 +226,14 @@ def count_claims(text: str) -> list[str]:
     return [m.group(0) for m in _COUNT_CLAIM.finditer(text)]
 
 
-@pytest.mark.parametrize("doc", pick(COUNT_DOCS, 0))
+@pytest.mark.parametrize("doc", COUNT_DOCS)
 def test_item10_the_doc_states_no_test_count(doc):
     """The suite grew from 4,090 to over 7,000 collected tests while CLAUDE.md, README, OVERVIEW and TESTING
     each carried a dated figure. A figure is generated (`pytest --collect-only -q`), never typed."""
     assert count_claims((ROOT / doc).read_text(encoding="utf-8")) == []
 
 
-@pytest.mark.parametrize("doc", pick(COUNT_DOCS, 0))
+@pytest.mark.parametrize("doc", COUNT_DOCS)
 def test_item10_the_doc_points_at_the_command_that_prints_the_count(doc):
     text = (ROOT / doc).read_text(encoding="utf-8")
     assert "--collect-only" in text
@@ -193,7 +241,8 @@ def test_item10_the_doc_points_at_the_command_that_prints_the_count(doc):
 
 @pytest.mark.parametrize(
     "stale",
-    ["around 4,090 tests as collected"],
+    ["around 4,090 tests as collected", "Around 4,490 tests (4,486 without the network-marked ones;", "~4.5k tests",
+     "7077 tests collected", "about 7,000 test cases", "(4,486 without the network-marked ones, 4,489 with them"],
 )
 def test_item10_mutant_the_old_wordings_are_caught(stale):
     assert count_claims(stale) != []
@@ -201,7 +250,8 @@ def test_item10_mutant_the_old_wordings_are_caught(stale):
 
 @pytest.mark.parametrize(
     "fine",
-    ["several thousand tests"],
+    ["several thousand tests", "the tests that test code", "Tests: see docs/TESTING.md", "1,090 mm of tests",
+     "pytest --collect-only -q prints the count", "two tests per tool"],
 )
 def test_item10_no_false_alarm_on_wording_without_a_figure(fine):
     # "1,090 mm of tests" has no figure directly before the word tests
@@ -224,7 +274,7 @@ def test_item11_there_are_hooks_to_document():
     assert {"commit-msg", "pre-push"} <= set(_hook_names())
 
 
-@pytest.mark.parametrize("hook", ["commit-msg"])
+@pytest.mark.parametrize("hook", ["commit-msg", "pre-push"])
 def test_item11_contributing_gives_the_install_command_of_each_hook(hook):
     expected = f'cp scripts/git-hooks/{hook} "$(git rev-parse --git-common-dir)/hooks/{hook}"'
     assert expected in _contributing()
@@ -253,6 +303,13 @@ def test_item11_contributing_does_not_suggest_core_hookspath():
     assert "refuses every `core.hooksPath` setting" in text  # and says why it is not the install route
 
 
+def test_item6_testing_md_says_where_the_library_switch_applies():
+    text = (ROOT / "docs/TESTING.md").read_text(encoding="utf-8")
+    assert jl.REQUIRED_FLAG in text
+    assert "The batch gate does not set it" in text
+    assert jlc.JLCPCB_LIBRARY_ENV_VAR in text
+
+
 # --- review round: drive paths glued to letters, unreadable reports -------------------------------------
 BS = chr(92)
 
@@ -261,6 +318,9 @@ BS = chr(92)
     "dirty",
     [
         "cwdD:" + BS + "work" + BS + "secret" + BS + "proj",
+        "foundE:/data/priv/x.kicad_pcb",
+        "at C:" + BS + "Users" + BS + "x" + BS + "f.jar now",
+        "tail9F:/a/b",
     ],
 )
 def test_item5_a_drive_path_is_removed_even_when_glued_to_letters(dirty):
@@ -271,7 +331,7 @@ def test_item5_a_drive_path_is_removed_even_when_glued_to_letters(dirty):
 
 @pytest.mark.parametrize(
     "url",
-    ["https://github.com/a/b"],
+    ["https://github.com/a/b", "ftp://h/x", "git+ssh://host/x", "see (https://github.com/freerouting/freerouting/releases) and"],
 )
 def test_item5_a_url_scheme_is_the_only_exemption(url):
     assert export.sanitise(url) == url
@@ -283,7 +343,7 @@ def test_item5_a_url_and_a_glued_drive_path_in_one_string():
     assert export.sanitise(mixed) == "from https://github.com/a/b to cwd<path>"
 
 
-@pytest.mark.parametrize("body", ["{{"])
+@pytest.mark.parametrize("body", ["{{", "", "[1,", "\x00"])
 def test_item5_an_unparsable_report_is_refused_with_a_message(tmp_path, capsys, body):
     root = _runs_root(tmp_path, None)
     (root / "1" / "freerouting" / "20260101-000000" / "report.json").write_text(body, encoding="utf-8")
@@ -297,6 +357,13 @@ def test_item5_an_unparsable_report_is_refused_with_a_message(tmp_path, capsys, 
     "claim",
     [
         "The suite has 4,490 tests.",
+        "There are over 7,000 tests.",
+        "7,077 tests pass.",
+        "a suite of 7077 tests",
+        "nearly 4500 tests",
+        "more than 4,000 test cases",
+        "7,000+ tests",
+        "4490 automated tests",
     ],
 )
 def test_item10_mutant_more_phrasings_of_a_typed_count_are_caught(claim):
@@ -308,6 +375,10 @@ def test_item10_mutant_more_phrasings_of_a_typed_count_are_caught(claim):
     "leaky",
     [
         "x://C:" + BS + "Users" + BS + "secret",
+        "https://h/p?f=C:" + BS + "Users" + BS + "s",
+        "file:///C:/Us" "ers/x/proj",
+        "see https://github.com/a/b then C:" + BS + "Users" + BS + "x" + BS + "my dir" + BS + "f.jar",
+        "https://github.com/a/b" + "D:" + BS + "work" + BS + "secret",
     ],
 )
 def test_item5_a_windows_path_inside_or_after_a_url_is_still_removed(leaky):

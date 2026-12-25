@@ -8,6 +8,7 @@ kicad_tools property.
 
 from __future__ import annotations
 
+import inspect
 import re
 import subprocess
 from pathlib import Path
@@ -87,6 +88,15 @@ def test_an_unreadable_project_file_makes_the_frame_unknown(tmp_path, how):
     _text(tools, sch, 285.0, 100.0, "abcd")
     out = _find(sch)
     assert out["found"] == 0 and any(s["reason"] == "frame_unknown" for s in out["skipped"])
+
+
+def test_the_tool_text_pins_the_kind_its_numbers_and_its_limits():
+    doc = " ".join((inspect.getdoc(_tools()["find_overlaps"]) or "").split())
+    assert "outside_page" in doc and "outside_page" in sheet_overlaps.KINDS
+    for phrase in ("10 mm", "over_frame_mm", "over_paper_mm", "page_mm", "frame_margin_mm", "left, right, top or bottom",
+                   "custom drawing sheet", "paper_unreadable", "frame_unknown", "sheet symbol",
+                   "Wires, junctions and graphic shapes are not checked"):
+        assert phrase in doc, phrase
 
 
 def test_the_schematic_skill_names_the_kind_and_its_limits():

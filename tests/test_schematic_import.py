@@ -21,6 +21,7 @@ from boardproof import schematic_import as si
 from boardproof import write_layer
 from boardproof.raw_geometry import net_name
 from tests._fixture_copy import copy_fixture
+from tests import _kicad_faults as faults
 
 REPO = Path(__file__).resolve().parents[1]
 RUNG1 = REPO / "evals" / "rung1"
@@ -82,6 +83,31 @@ def _footprints(pcb_path: Path) -> dict[str, dict]:
     return out
 
 
+def _outline_bbox(pcb_path: Path) -> tuple[float, float, float, float]:
+    from kicad_tools.sexp import parse_file
+
+    xs, ys = [], []
+    for n in parse_file(str(pcb_path)).children:
+        if n.name == "gr_line" and str(n.find("layer").values[0]) == "Edge.Cuts":
+            for k in ("start", "end"):
+                xs.append(float(n.find(k).values[0]))
+                ys.append(float(n.find(k).values[1]))
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def test_staging_grid_is_outside_the_outline_and_deterministic(pcb: Path, tmp_path: Path) -> None:
+    result = si.propose_schematic_import(pcb, output_dir=tmp_path / "out", columns=4, spacing=12.0)
+    x0, y0, x1, y1 = _outline_bbox(pcb)
+    pos = {f["reference"]: f["staging_at"] for f in result["footprints"]}
+    assert all(x > x1 for x, _ in pos.values()), "every staged footprint lies right of the outline"
+    assert pos["C1"][1] == pos["C2"][1] == pos["C3"][1] == pos["D1"][1]  # first row of 4
+    assert pos["C1"][0] < pos["C2"][0] < pos["C3"][0] < pos["D1"][0]
+    assert pos["D2"][1] == pos["C1"][1] + 12.0  # natural order, row 2
+    again = si.propose_schematic_import(pcb, output_dir=tmp_path / "out", columns=4, spacing=12.0)
+    assert {f["reference"]: f["staging_at"] for f in again["footprints"]} == pos
+    assert result["staging"]["origin"] == [x1 + 10.0, y0]
+
+
 # --- slice 1: dry run ------------------------------------------------------
 
 
@@ -101,11 +127,31 @@ def _import(pcb: Path, out: Path, **kw) -> dict:
     assert proposal["status"] == "proposed", proposal
     return si.confirm_schematic_import(pcb, proposal["revision_token"])
 
+_J1_MOD = Path("lib") / "Rung1_USBC" / "Rung1_USBC.pretty" / "USB_C_Receptacle_Shouhan_TYPE-C-6P.kicad_mod"
+
 
 # --- slice 3: failure, cleanup, checkpoint -------------------------------------------
 
 def _stray(tmp_path: Path) -> list[str]:
     return sorted(p.name for p in tmp_path.iterdir() if p.name not in ("proj",))
+
+
+def test_a_library_inside_the_project_that_changes_is_drift_and_spends_the_token(
+    pcb: Path, project: Path, tmp_path: Path
+) -> None:
+    out = tmp_path / "out"
+    proposal = si.propose_schematic_import(pcb, output_dir=out)
+    assert proposal["status"] == "proposed"
+    mod = project / _J1_MOD
+    aside = tmp_path.parent / f"{tmp_path.name}-aside" / mod.name
+    aside.parent.mkdir()
+    shutil.move(mod, aside)  # a project input file changes between propose and confirm
+    result = si.confirm_schematic_import(pcb, proposal["revision_token"])
+    assert result["status"] == "error" and "changed since the proposal was made" in result["reason"]
+    assert _stray(tmp_path) == []
+    shutil.move(aside, mod)  # restoring the file does not revive the proposal
+    again = si.confirm_schematic_import(pcb, proposal["revision_token"])
+    assert again["reason"] == "unknown or expired revision_token"
 
 
 def test_footprint_with_empty_field_or_unknown_library_is_unresolved(pcb: Path, tmp_path: Path) -> None:
@@ -126,6 +172,15 @@ def test_exporter_failure_is_incomplete_not_a_silent_fallback(pcb: Path, tmp_pat
     assert result["status"] == "incomplete"
     assert "boom" in result["reason"]
     assert "revision_token" not in result
+
+
+def test_source_drift_after_proposal_is_rejected(pcb: Path, project: Path, tmp_path: Path) -> None:
+    proposal = si.propose_schematic_import(pcb, output_dir=tmp_path / "out")
+    sch = project / f"{NAME}.kicad_sch"
+    faults.drift(sch)  # test setup only: simulate a change on disk
+    result = si.confirm_schematic_import(pcb, proposal["revision_token"])
+    assert result["status"] == "error" and "changed" in result["reason"]
+    assert _stray(tmp_path) == []
 
 
 def test_output_dir_must_be_a_new_revision(pcb: Path, project: Path, tmp_path: Path) -> None:
@@ -259,6 +314,17 @@ def test_kicad_cli_subprocess_timeout_is_blocked(pcb: Path, tmp_path: Path, monk
     assert result["status"] == "blocked" and "timed out" in result["reason"]
 
 
+def test_changed_library_between_propose_and_confirm_is_refused(pcb: Path, project: Path, tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    proposal = si.propose_schematic_import(pcb, output_dir=out)
+    assert proposal["status"] == "proposed"
+    mod = project / _J1_MOD
+    faults.drift(mod)  # same footprint, different file content
+    result = si.confirm_schematic_import(pcb, proposal["revision_token"])
+    assert result["status"] == "error" and "re-run propose" in result["reason"]
+    assert not out.exists() and _stray(tmp_path) == []
+
+
 def test_global_table_nickname_beats_the_installed_directory(pcb: Path, tmp_path: Path, monkeypatch) -> None:
     lib = tmp_path / "globallib" / "Resistor_SMD.pretty"
     lib.mkdir(parents=True)
@@ -337,6 +403,16 @@ def _first_revision(pcb: Path, tmp_path: Path, name: str = "out") -> Path:
 
 def test_watcher_waits_longer_than_the_subprocess_timeout() -> None:
     assert si._JOIN_GRACE > 0  # the child is killed by its own timeout before the watcher gives up
+
+
+def test_pcb_changed_between_propose_and_confirm_is_refused(pcb: Path, tmp_path: Path) -> None:
+    proposal = si.propose_schematic_import(pcb, output_dir=tmp_path / "out")
+    faults.drift(pcb)  # test setup: the board moves on after the proposal
+    result = si.confirm_schematic_import(pcb, proposal["revision_token"])
+    assert result["status"] == "error" and "changed" in result["reason"]
+    assert _stray(tmp_path) == []
+    again = si.confirm_schematic_import(pcb, proposal["revision_token"])
+    assert again["status"] == "error" and "unknown or expired" in again["reason"]  # drift spends the token
 
 
 def test_a_stale_plan_at_confirm_spends_the_token(pcb: Path, tmp_path: Path, monkeypatch) -> None:
@@ -487,8 +563,19 @@ def test_the_default_exporter_builds_the_netlist_and_raw_readers_inside_the_time
     [
         # half circle centre (0,0) r 10 from (10,0) through (0,10) to (-10,0): bulges to y=10 only via mid
         ("(start 10 0) (mid 0 10) (end -10 0)", (-10.0, 0.0, 10.0, 10.0)),
+        # quarter-plus arc through 45 degrees: 90 degrees (y=10) lies strictly between, no point on it
+        ("(start 10 0) (mid 7.0710678 7.0710678) (end -7.0710678 7.0710678)", (-7.0710678, 0.0, 10.0, 10.0)),
         # the same arc drawn the other way round
         ("(start -7.0710678 7.0710678) (mid 7.0710678 7.0710678) (end 10 0)", (-7.0710678, 0.0, 10.0, 10.0)),
+        # minor arc that spans no axis direction adds nothing
+        ("(start 10 0) (mid 9.2387953 3.8268343) (end 7.0710678 7.0710678)", (7.0710678, 0.0, 10.0, 7.0710678)),
+        # 270 degree sweep from 315 through 135 to 225: crosses 0, 90 and 180 but not 270
+        (
+            "(start 7.0710678 -7.0710678) (mid -7.0710678 7.0710678) (end -7.0710678 -7.0710678)",
+            (-10.0, -7.0710678, 10.0, 10.0),
+        ),
+        # collinear (degenerate) arc falls back to its points
+        ("(start 0 0) (mid 5 0) (end 10 0)", (0.0, 0.0, 10.0, 0.0)),
     ],
 )
 def test_outline_bbox_includes_arc_axis_extremes(arc: str, box: tuple) -> None:

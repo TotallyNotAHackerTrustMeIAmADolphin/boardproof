@@ -1578,6 +1578,14 @@ note = "Issue 344: a test-local .kicad_dru under tmp_path (the tolerated excepti
 
 [[test_kicad_write]]
 file = "test_autonomy_run_pins.py"
+function = "test_rules_and_whitespace_other_than_crlf_still_change_the_pin"
+kind = "write_bytes"
+count = 1
+use = "fixture"
+note = "A relaxed .kicad_dru appears beside the board: the project pin must see the new file. The write layer has no .kicad_dru kind; the byte faults of this test use faults.rewrite_bytes."
+
+[[test_kicad_write]]
+file = "test_autonomy_run_pins.py"
 function = "test_the_relaxed_rule_value_in_the_project_changes_the_pin"
 kind = "write_bytes"
 count = 1
@@ -1721,6 +1729,30 @@ use = "fixture"
 note = "A project fp-lib-table with an absolute uri as text; the write layer has no library-table kind."
 
 [[test_kicad_write]]
+file = "test_library_toolset.py"
+function = "test_register_preserves_other_entries_options_and_descr"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "A project fp-lib-table with options and descr as text; the write layer has no library-table kind (build ticket 76 owns the table writer)."
+
+[[test_kicad_write]]
+file = "test_library_toolset.py"
+function = "test_validate_klc_flags_a_real_violation"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "A footprint variant made by text replace (REF** -> U1); debt: write_layer.load, set_string, save."
+
+[[test_kicad_write]]
+file = "test_manufacturing_profiles.py"
+function = "test_reads_kicad_dru_custom_rules"
+kind = "write_text"
+count = 1
+use = "serialised"
+note = "kicad_tools' generate_dru output written as the project's .kicad_dru; the write layer has no .kicad_dru kind."
+
+[[test_kicad_write]]
 file = "test_pour_step.py"
 function = "make_fake_router.fake"
 kind = "write_text"
@@ -1743,6 +1775,14 @@ kind = "write_text"
 count = 1
 use = "fixture"
 note = "A minimal board text with keepout zones for the pour detector; debt: build through the write layer."
+
+[[test_kicad_write]]
+file = "test_router_cli_snapshot.py"
+function = "test_original_project_is_restored_after_every_router_script"
+kind = "write_text"
+count = 2
+use = "stub"
+note = "A board stub and a .kicad_pro marker text: the test checks the project file comes back byte for byte."
 
 [[test_kicad_write]]
 file = "test_router_timeout_classes.py"
@@ -1786,6 +1826,38 @@ note = "A board text with a quoted zone name holding (keepout; debt: build throu
 
 [[test_kicad_write]]
 file = "test_routing_krt.py"
+function = "test_run_kicad_routing_tools_does_not_clear_a_leftover_stop_file"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "Input board for a faked router subprocess: never parsed."
+
+[[test_kicad_write]]
+file = "test_routing_krt.py"
+function = "test_run_kicad_routing_tools_honors_pre_existing_stop_file"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "Input board for a faked router subprocess: never parsed."
+
+[[test_kicad_write]]
+file = "test_routing_krt.py"
+function = "test_run_kicad_routing_tools_progress_is_readable_mid_run_via_the_same_log_path"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "Input board for a faked router subprocess: never parsed."
+
+[[test_kicad_write]]
+file = "test_routing_krt.py"
+function = "test_run_kicad_routing_tools_streams_log_to_disk_on_success"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "Input board for a faked router subprocess: never parsed."
+
+[[test_kicad_write]]
+file = "test_routing_krt.py"
 function = "test_trial_copy_carries_every_sibling_krt_or_kicad_cli_can_read"
 kind = "write_text"
 count = 2
@@ -1818,11 +1890,83 @@ note = "A synthetic rung project (board and rules text constants): the runner ha
 
 [[test_kicad_write]]
 file = "test_rung_runner.py"
+function = "test_a_backend_rewriting_an_unlisted_project_file_in_its_copy_is_assisted"
+kind = "write_bytes"
+count = 1
+use = "stub"
+note = "A .kicad_pro marker: the manifest must hash every project file."
+
+[[test_kicad_write]]
+file = "test_rung_runner.py"
+function = "test_a_backend_rewriting_an_unlisted_project_file_in_its_copy_is_assisted.backend"
+kind = "write_bytes"
+count = 1
+use = "stub"
+note = "A backend rewrites the .kicad_pro in its copy: only the changed hash matters."
+
+[[test_kicad_write]]
+file = "test_rung_runner.py"
+function = "test_a_backend_that_removes_a_whole_directory_of_its_copy_does_not_crash_the_batch"
+kind = "write_bytes"
+count = 1
+use = "stub"
+note = "A sheet stub in a sub-directory the backend removes: never parsed."
+
+[[test_kicad_write]]
+file = "test_rung_runner.py"
 function = "test_a_new_file_the_gate_would_read_in_an_attempt_copy_is_assisted_and_named.backend"
 kind = "write_bytes"
 count = 1
 use = "stub"
 note = "A fake backend plants a new file under a parametrized KiCad name in its copy: only the file's presence and name matter, its content is never parsed."
+
+[[test_kicad_write]]
+file = "test_rung_runner.py"
+function = "test_a_rerun_after_the_frozen_copy_was_edited_is_assisted_for_that_too"
+kind = "write_bytes"
+count = 1
+use = "stub"
+note = "Tampering with the frozen rules copy: only the changed hash matters."
+
+[[test_kicad_write]]
+file = "test_rung_runner.py"
+function = "test_attempts_start_from_the_frozen_copy_even_when_the_original_is_edited.backend"
+kind = "write_bytes"
+count = 1
+use = "stub"
+note = "An original edited during a run: only the changed hash matters."
+
+[[test_kicad_write]]
+file = "test_rung_runner.py"
+function = "test_editing_a_rule_file_relabels_the_run_assisted"
+kind = "write_bytes"
+count = 1
+use = "stub"
+note = "A rules edit between attempts: only the changed hash matters."
+
+[[test_kicad_write]]
+file = "test_rung_runner.py"
+function = "test_editing_the_input_board_between_attempts_relabels_the_run_assisted"
+kind = "write_bytes"
+count = 1
+use = "stub"
+note = "A board edit between attempts: only the changed hash matters."
+
+[[test_kicad_write]]
+file = "test_rung_runner.py"
+function = "test_every_attempt_starts_from_a_fresh_copy_of_the_frozen_input.backend"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "A fake backend writes garbage into its copy: the next attempt must start fresh."
+
+[[test_kicad_write]]
+file = "test_rung_runner.py"
+function = "test_every_file_of_the_project_is_hashed_into_the_manifest_and_each_attempt"
+kind = "write_bytes"
+count = 1
+use = "stub"
+note = "A .kicad_pro marker: the manifest must hash every project file."
 
 [[test_kicad_write]]
 file = "test_rung_runner.py"
@@ -1839,6 +1983,22 @@ kind = "write_text"
 count = 1
 use = "stub"
 note = "A fake backend changes its board copy: only the changed hash matters."
+
+[[test_kicad_write]]
+file = "test_rung_runner_review.py"
+function = "test_a_superset_invariant_allows_additions_but_not_removals.adder"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "A fake backend appends to its board copy: the invariant check compares text lines, never KiCad tokens."
+
+[[test_kicad_write]]
+file = "test_rung_runner_review.py"
+function = "test_a_superset_invariant_allows_additions_but_not_removals.remover"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "A fake backend empties its board copy: the invariant check compares text lines."
 
 [[test_kicad_write]]
 file = "test_schematic_import.py"
@@ -1944,21 +2104,6 @@ count = 1
 use = "stub"
 note = "A sub-sheet stub: the test checks it is copied with the board, it is never parsed."
 
-# --------------------------------------------------------------------------------------------
-# Calls of the fault helper's writers (write_unchecked, raw_atom, rewrite_bytes) outside
-# tests/_kicad_faults.py and tests/test_kicad_faults.py (KicadFaultCallScanner, review round 1).
-# Each writes a KiCad file KiCad would not write, so each call is listed by its text (code) with
-# a note saying which fault the test needs. 11 calls on 2026-10-21. A new call needs a
-# reviewed entry; drift() is not listed (its bytes change, its tokens do not).
-# The key is the call's text only: the body of a named change function it passes
-# (_with_eol, _insert_one_byte, _same_size_other_content) is not keyed; review it with the call.
-# A bare reference is a site too (w = rb, functools.partial(rb, p)); calls through w are not
-# listed again. Any other reference through the helper fails FaultHelperUseScanner.
-# --------------------------------------------------------------------------------------------
-
-# Merge with main 2026-10-21: sites that tickets 73, 76 and 83 added after 74's freeze. Allowlisted, not converted:
-# library tables carry byte-exact bytes (CRLF, CR-only, tabs) that the write layer has no kind for. Owner: build ticket 94 (library table follow-ups).
-
 [[test_kicad_write]]
 file = "test_write_layer.py"
 function = "test_commit_directory_retries_a_transient_windows_sharing_denial"
@@ -2000,6 +2145,14 @@ note = "A library table (fp-lib-table / sym-lib-table) written as exact bytes, b
 
 [[test_kicad_write]]
 file = "test_library_toolset.py"
+function = "test_register_accepts_a_table_kicad_loads_and_keeps_it_byte_for_byte"
+kind = "write_bytes"
+count = 1
+use = "fixture"
+note = "A library table (fp-lib-table / sym-lib-table) written as exact bytes, because the test is about byte-for-byte keeping, line endings or an unparseable table; the write layer has no kind for tables. Moves to a table helper in build ticket 94."
+
+[[test_kicad_write]]
+file = "test_library_toolset.py"
 function = "test_register_does_not_reuse_the_nickname_of_a_row_without_a_uri"
 kind = "write_bytes"
 count = 1
@@ -2008,7 +2161,39 @@ note = "A library table (fp-lib-table / sym-lib-table) written as exact bytes, b
 
 [[test_kicad_write]]
 file = "test_library_toolset.py"
+function = "test_register_into_a_cr_only_table_keeps_its_line_ending"
+kind = "write_bytes"
+count = 1
+use = "fixture"
+note = "A library table (fp-lib-table / sym-lib-table) written as exact bytes, because the test is about byte-for-byte keeping, line endings or an unparseable table; the write layer has no kind for tables. Moves to a table helper in build ticket 94."
+
+[[test_kicad_write]]
+file = "test_library_toolset.py"
+function = "test_register_into_an_lf_tab_table_matches_its_line_ending_and_indent"
+kind = "write_bytes"
+count = 2
+use = "fixture"
+note = "A library table (fp-lib-table / sym-lib-table) written as exact bytes, because the test is about byte-for-byte keeping, line endings or an unparseable table; the write layer has no kind for tables. Moves to a table helper in build ticket 94."
+
+[[test_kicad_write]]
+file = "test_library_toolset.py"
+function = "test_register_keeps_every_existing_row_byte_for_byte"
+kind = "write_bytes"
+count = 1
+use = "fixture"
+note = "A library table (fp-lib-table / sym-lib-table) written as exact bytes, because the test is about byte-for-byte keeping, line endings or an unparseable table; the write layer has no kind for tables. Moves to a table helper in build ticket 94."
+
+[[test_kicad_write]]
+file = "test_library_toolset.py"
 function = "test_register_library_asset_self_check_fires_on_a_corrupted_write"
+kind = "write_bytes"
+count = 1
+use = "fixture"
+note = "A library table (fp-lib-table / sym-lib-table) written as exact bytes, because the test is about byte-for-byte keeping, line endings or an unparseable table; the write layer has no kind for tables. Moves to a table helper in build ticket 94."
+
+[[test_kicad_write]]
+file = "test_library_toolset.py"
+function = "test_register_library_asset_self_check_fires_on_a_row_inserted_in_the_wrong_place"
 kind = "write_bytes"
 count = 1
 use = "fixture"
@@ -2033,6 +2218,14 @@ note = "A library table (fp-lib-table / sym-lib-table) written as exact bytes, b
 [[test_kicad_write]]
 file = "test_library_toolset.py"
 function = "test_register_reads_the_last_uri_of_a_row_as_kicad_does"
+kind = "write_bytes"
+count = 1
+use = "fixture"
+note = "A library table (fp-lib-table / sym-lib-table) written as exact bytes, because the test is about byte-for-byte keeping, line endings or an unparseable table; the write layer has no kind for tables. Moves to a table helper in build ticket 94."
+
+[[test_kicad_write]]
+file = "test_library_toolset.py"
+function = "test_register_refuses_a_nickname_kicad_cannot_read_and_writes_nothing"
 kind = "write_bytes"
 count = 1
 use = "fixture"
@@ -2091,6 +2284,14 @@ file = "test_library_toolset.py"
 function = "test_register_reports_any_other_failed_replace_and_writes_nothing"
 kind = "write_bytes"
 count = 1
+use = "fixture"
+note = "A library table (fp-lib-table / sym-lib-table) written as exact bytes, because the test is about byte-for-byte keeping, line endings or an unparseable table; the write layer has no kind for tables. Moves to a table helper in build ticket 94."
+
+[[test_kicad_write]]
+file = "test_library_toolset.py"
+function = "test_register_writes_the_readable_table_and_refuses_only_the_unparseable_one"
+kind = "write_bytes"
+count = 3
 use = "fixture"
 note = "A library table (fp-lib-table / sym-lib-table) written as exact bytes, because the test is about byte-for-byte keeping, line endings or an unparseable table; the write layer has no kind for tables. Moves to a table helper in build ticket 94."
 
@@ -2344,6 +2545,14 @@ count = 1
 use = "stub"
 note = "Issues 98 and 125: a stand-in text file (not KiCad syntax) committed to a throwaway git repository to test the revision reader (which never parses it); the loop above writes the first version of the same files."
 
+[[test_kicad_write]]
+file = "test_diff_schematic.py"
+function = "test_git_runs_with_a_hermetic_environment"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "Issues 98 and 125: a stand-in text file (not KiCad syntax, never parsed) committed to a second throwaway git repository, to show that a GIT_DIR of the caller does not redirect diff_schematic's git calls."
+
 [[test_kicad_fault_call]]
 file = "test_refresh_lib_symbols.py"
 function = "test_a_library_block_not_named_name_unit_style_is_refused_with_the_expected_form"
@@ -2357,6 +2566,20 @@ function = "test_an_unreadable_board_is_a_refusal_not_a_fall_back_to_the_schemat
 kind = "rewrite_bytes"
 code = '''_faults.rewrite_bytes(bad, lambda data: data[:len(data) // 2])'''
 note = "Issue 123: a copy of the simple_led board cut in half, a truncated file no write_layer.save can produce; the read-only BOM check must refuse it (pcb_unreadable) and not fall back to the schematic footprint."
+
+[[test_kicad_fault_call]]
+file = "test_import_stale_nets.py"
+function = "test_a_net_entry_with_an_unreadable_number_is_undetermined_and_blocks"
+kind = "write_unchecked"
+code = '''faults.write_unchecked(root, board)'''
+note = "Issue 69: a board net declaration whose number is a bare word; kicad-cli pcb upgrade crashes on it (0xC0000005), so write_layer.save refuses to build it. The import must treat such a net as undetermined evidence and keep its refusal."
+
+[[test_kicad_fault_call]]
+file = "test_import_stale_nets.py"
+function = "_unchecked_segment"
+kind = "write_unchecked"
+code = '''faults.write_unchecked(root, board)'''
+note = "Issue 224: a segment whose (net ...) holds no value, 1.5 or two strings, forms KiCad itself cannot load; the stale-net step must block on such a reference. The one-value string forms KiCad loads go through the checked save; write_unchecked is used only for (net), (net 1.5) and (net \"a\" \"b\")."
 
 [[raw_write]]
 file = "usage_log.py"
@@ -2414,6 +2637,20 @@ function = "with_version"
 kind = "write_unchecked"
 code = '''faults.write_unchecked(root, dest)'''
 note = "Issue 208: the committed rung-1 board or schematic with only its top-level (version N) changed (newer than KiCad 10.0.7 writes, or removed); the layer's save would refuse it because kicad-cli 10.0.7 cannot load a newer file, and the guard under test must refuse it too."
+
+[[test_kicad_fault_call]]
+file = "test_file_version_guard.py"
+function = "test_load_refuses_a_version_that_is_not_a_number"
+kind = "write_unchecked"
+code = '''faults.write_unchecked(root, tmp_path / 'x.kicad_pcb')'''
+note = "Issue 208: the rung-1 board with its (version) value turned into the string soon; no tool writes that, the guard must refuse it."
+
+[[test_kicad_fault_call]]
+file = "test_direct_readers_version_guard.py"
+function = "_two_versions"
+kind = "write_unchecked"
+code = '''faults.write_unchecked(root, dest)'''
+note = "Issue 213: the committed rung-1 board or schematic with an older first (version) and a second, newer one; no tool writes two version tokens, and the text-path check must refuse it like check_file_version does."
 
 [[test_kicad_write]]
 file = "test_temp_guard.py"
@@ -2513,6 +2750,14 @@ file = "test_dru_diff.py"
 function = "test_file_against_a_git_revision"
 kind = "write_text"
 count = 3
+use = "stub"
+note = "Issue 357: test-local .kicad_dru texts under tmp_path (the tolerated exception of P2), the old and new states of a rules file whose rule-by-rule diff is under test; kicad_tools has no .kicad_dru writer."
+
+[[test_kicad_write]]
+file = "test_dru_diff.py"
+function = "test_file_against_file"
+kind = "write_text"
+count = 2
 use = "stub"
 note = "Issue 357: test-local .kicad_dru texts under tmp_path (the tolerated exception of P2), the old and new states of a rules file whose rule-by-rule diff is under test; kicad_tools has no .kicad_dru writer."
 
@@ -2873,11 +3118,27 @@ note = "Issue 560: raw_geometry.Arc.end of a zone outline arc, the raw (end ...)
 
 [[test_kicad_write]]
 file = "test_fab_rules.py"
+function = "test_hand_written_rules_stay_byte_for_byte"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "Issue 73: a hand-written custom-rules file (.kicad_dru, the tolerated test-local exception of P2) whose bytes the fab rules block must keep; the write layer has no .kicad_dru kind."
+
+[[test_kicad_write]]
+file = "test_fab_rules.py"
 function = "test_check_flags_missing_rules_and_rules_below_the_fab_floor"
 kind = "write_text"
 count = 1
 use = "fixture"
 note = "Issue 73: a custom-rules file (.kicad_dru) with a rule below the fab floor, read by check_fab_rules only."
+
+[[test_kicad_write]]
+file = "test_fab_rules.py"
+function = "test_a_file_with_exactly_the_profile_rules_matches"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "Issue 73 review: a test-local custom-rules file (.kicad_dru, the tolerated exception of P2) read by the fab rules tools; the write layer has no .kicad_dru kind."
 
 [[test_kicad_write]]
 file = "test_fab_rules.py"
@@ -2889,9 +3150,25 @@ note = "Issue 73 review: a test-local custom-rules file (.kicad_dru, the tolerat
 
 [[test_kicad_write]]
 file = "test_fab_rules.py"
+function = "test_a_later_rule_with_another_condition_is_unknown"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "Issue 73 review: a test-local custom-rules file (.kicad_dru, the tolerated exception of P2) read by the fab rules tools; the write layer has no .kicad_dru kind."
+
+[[test_kicad_write]]
+file = "test_fab_rules.py"
 function = "test_a_hand_rule_named_like_a_managed_rule_never_matches"
 kind = "write_text"
 count = 2
+use = "fixture"
+note = "Issue 73 review round 2: a test-local custom-rules file (.kicad_dru, the tolerated exception of P2) read by check_fab_rules or by kicad-cli DRC; the write layer has no .kicad_dru kind."
+
+[[test_kicad_write]]
+file = "test_fab_rules.py"
+function = "test_a_later_max_only_rule_keeps_the_floor"
+kind = "write_text"
+count = 1
 use = "fixture"
 note = "Issue 73 review round 2: a test-local custom-rules file (.kicad_dru, the tolerated exception of P2) read by check_fab_rules or by kicad-cli DRC; the write layer has no .kicad_dru kind."
 
@@ -2910,6 +3187,14 @@ kind = "write_bytes"
 count = 1
 use = "fixture"
 note = "Issue 73 review: a test-local custom-rules file (.kicad_dru, the tolerated exception of P2) read by the fab rules tools; the write layer has no .kicad_dru kind."
+
+[[test_kicad_write]]
+file = "test_fab_rules.py"
+function = "test_hand_rules_before_the_block_do_not_shift_the_managed_rules"
+kind = "write_text"
+count = 2
+use = "fixture"
+note = "Issue 73 review round 3: a test-local custom-rules file (.kicad_dru, the tolerated exception of P2) with hand rules before the managed block, read by check_fab_rules."
 
 [[commit]]
 file = "assembly_variants.py"
@@ -3130,6 +3415,14 @@ function = "test_an_unreadable_or_classless_project_is_incomplete"
 kind = "rewrite_bytes"
 code = '''faults.rewrite_bytes(pcb.with_suffix('.kicad_pro'), lambda _: content.encode())'''
 note = "Issue 539: a broken or classless project file under tmp_path, which no writer would produce: the check must be incomplete."
+
+[[test_kicad_write]]
+file = "test_default_class_nets.py"
+function = "test_a_rule_limited_to_a_layer_is_shown_as_maybe"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "Issue 539: a test-local .kicad_dru under tmp_path (the tolerated exception of P2) with a layer-limited track_width rule. The write layer has no .kicad_dru kind."
 
 [[test_kicad_fault_call]]
 file = "test_repo_state.py"

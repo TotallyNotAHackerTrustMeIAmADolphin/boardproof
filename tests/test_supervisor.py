@@ -21,7 +21,6 @@ import pytest
 
 import boardproof
 from boardproof import supervisor
-from tests._table import pick
 from tests._fixture_copy import copy_fixture
 
 META = {
@@ -473,7 +472,7 @@ def test_a_start_given_up_while_the_source_moved_is_not_held_against_a_state(fak
     assert fake.worker.source == starts[-1]
 
 
-@pytest.mark.parametrize("between", [2])
+@pytest.mark.parametrize("between", [0, 2])
 def test_a_failed_source_that_comes_back_is_tried_again(fake, slow_end, monkeypatch, between):
     """As the note says; in between lies the running worker's own source or one that started."""
     working = fake._replace
@@ -507,7 +506,7 @@ def test_a_failed_source_is_tried_again_after_a_change_seen_during_a_call(fake, 
     assert fake._refresh(None) is None
 
 
-@pytest.mark.parametrize("read", pick(range(2, 5), 0))
+@pytest.mark.parametrize("read", range(2, 5))
 def test_a_file_that_comes_and_goes_during_a_start_does_not_stop_the_update(fake, monkeypatch, read):
     """The reads: two before the start, the worker's own (2), before the switch (3), after the old one's end (4)."""
     fake.worker.source = 0

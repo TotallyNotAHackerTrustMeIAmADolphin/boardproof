@@ -69,6 +69,18 @@ def _confirm_refused(confirm, board: Path, found: dict, tmp_path: Path) -> dict:
     return result
 
 
+def test_propose_move_lists_old_and_new_and_writes_nothing(board: Path, tmp_path: Path) -> None:
+    before = board.read_bytes()
+    found = _propose_move(board, tmp_path)
+    assert found["status"] == "proposed" and found["revision_token"]
+    (g,) = found["groups"]
+    ats = _ats(board)
+    assert [p["reference"] for p in g["footprints"]] == ["D1", "R1"]
+    for p in g["footprints"]:
+        assert p["from"] == ats[p["reference"]][:2] and p["to"] == [round(p["from"][0] + 1.5, 6), round(p["from"][1] - 2.0, 6)]
+    assert board.read_bytes() == before and not (tmp_path / "out").exists()
+
+
 # --- move_group -----------------------------------------------------------------------------------
 
 
@@ -99,6 +111,22 @@ def test_bad_move_arguments(board: Path, tmp_path: Path) -> None:
         assert group_edit.propose_move_group(board, **args)["status"] == "error", bad
     assert group_edit.propose_move_group(board, ["pair"], 0, 0)["status"] == "nothing_to_do"
     assert group_edit.propose_move_group(tmp_path / "none.kicad_pcb", ["pair"], 1, 1)["status"] == "incomplete"
+
+
+def test_a_move_plan_that_drifts_is_refused_by_the_digest_alone(board: Path, tmp_path: Path, monkeypatch) -> None:
+    found = _propose_move(board, tmp_path)
+    before = board.read_bytes()
+    real = group_edit._plan_move
+
+    def drifting(*a, **k):
+        plan = real(*a, **k)
+        plan["digest"] = "other"  # the source file is unchanged
+        return plan
+
+    monkeypatch.setattr(group_edit, "_plan_move", drifting)
+    result = group_edit.confirm_move_group(board, found["revision_token"])
+    assert result["status"] == "error" and result.get("stale") is True, result
+    assert board.read_bytes() == before and not (tmp_path / "out").exists()
 
 
 def _after_write(monkeypatch, change) -> None:
@@ -136,6 +164,14 @@ def _propose_create(board: Path, tmp_path: Path, name="new", members=("J1",)) ->
     return group_edit.propose_create_group(board, name, list(members), tmp_path / "out")
 
 
+def test_propose_create_shows_the_group_and_writes_nothing(board: Path, tmp_path: Path) -> None:
+    before = board.read_bytes()
+    found = _propose_create(board, tmp_path)
+    assert found["status"] == "proposed" and found["group"]["name"] == "new" and found["group"]["members"] == ["J1"]
+    assert len(found["group"]["uuid"]) == 36
+    assert board.read_bytes() == before and not (tmp_path / "out").exists()
+
+
 @pytest.mark.parametrize(
     ("name", "members", "word"),
     [
@@ -148,6 +184,12 @@ def test_create_refusals_are_listed(board: Path, tmp_path: Path, name: str, memb
     found = _propose_create(board, tmp_path, name=name, members=members)
     assert found["status"] == "refused" and found["revision_token"] is None and found["group"] is None
     assert any(word in r["reason"] for r in found["refused"]), found
+
+
+def test_bad_create_arguments(board: Path) -> None:
+    assert group_edit.propose_create_group(board, "n", [])["status"] == "error"
+    assert group_edit.propose_create_group(board, 5, ["J1"])["status"] == "error"  # type: ignore[arg-type]
+    assert group_edit.propose_create_group(board.with_name("none.kicad_pcb"), "n", ["J1"])["status"] == "incomplete"
 
 
 def test_a_create_plan_that_drifts_is_refused_by_the_digest_alone(board: Path, tmp_path: Path, monkeypatch) -> None:
@@ -189,3 +231,19 @@ def test_the_create_self_check_fires(board: Path, tmp_path: Path, monkeypatch, c
     found = _propose_create(board, tmp_path)
     _after_save(monkeypatch, change)
     _confirm_refused(group_edit.confirm_create_group, board, found, tmp_path)
+
+
+def test_the_pairs_are_registered_and_the_proposes_are_read_only(tools: dict) -> None:
+    names = ("propose_move_group", "confirm_move_group", "propose_create_group", "confirm_create_group")
+    assert set(names) <= set(tools)
+    assert tools["propose_move_group"].annotations.read_only_hint is True
+    assert tools["propose_create_group"].annotations.read_only_hint is True
+    for n in names:
+        code = tools[n].fn.__code__
+        assert set(code.co_varnames[: code.co_argcount]) <= {"pcb_path", "groups", "dx", "dy", "name", "members", "output_dir", "revision_token", "detail"}
+
+
+def test_the_move_text_tells_to_run_the_placement_check(tools: dict) -> None:
+    for name in ("propose_move_group", "confirm_move_group"):
+        text = tools[name].description
+        assert "run pcb_check_placement on the new revision" in text and "neither courtyard nor pad" in text

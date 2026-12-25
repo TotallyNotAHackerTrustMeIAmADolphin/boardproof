@@ -204,7 +204,7 @@ def test_an_unmirrored_new_back_side_field_fails_the_self_check() -> None:
     assert "not mirrored" in si._fields_problem(root, plan, sync)[0]
 
 
-@pytest.mark.parametrize("upright, token", [(False, True)])
+@pytest.mark.parametrize("upright, token", [(False, True), (True, False)])
 def test_fab_text_upright_decides_the_unlocked_token(upright: bool, token: bool) -> None:
     """KiCad 10 pcb_io_kicad_sexpr.cpp: ``if( parentFP && !aText->IsKeepUpright() )`` writes
     ``(unlocked yes)``; StyleFromSettings takes keep-upright from fab_text_upright."""

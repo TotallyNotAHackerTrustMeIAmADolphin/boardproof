@@ -84,3 +84,25 @@ def test_unavailable_backend_is_unavailable_for_the_whole_batch_never_a_failed_a
     assert result["batches"] == 0
     assert "UNAVAILABLE" in result["summary"]
     assert "FREEROUTING_JAR_PATH" in result["summary"]
+
+
+def test_an_unavailable_batch_does_not_lock_the_first_scored_batch(project, tmp_path):  # noqa: F811
+    runs = tmp_path / "runs"
+    rung_runner.run_unavailable(rung=2, backend_name="krt", runs_root=runs, reason="no checkout",
+                                availability={}, plan=[])
+    report, _ = make_run(project, tmp_path, runs_root=runs)
+    result = rung_runner.rung_result(runs, 2, "krt")
+    assert result["reported"]["run_dir"] == report["run_dir"]
+    assert result["status"] == "SCORED"
+    assert len(result["unavailable_batches"]) == 1
+
+
+def test_backends_stay_separate_when_one_is_unavailable(project, tmp_path):  # noqa: F811
+    runs = tmp_path / "runs"
+    make_run(project, tmp_path, runs_root=runs)
+    rung_runner.run_unavailable(rung=2, backend_name="freerouting", runs_root=runs,
+                                reason="no jar", availability={}, plan=[])
+    results = rung_runner.rung_results(runs, 2)
+    assert sorted(results) == ["freerouting", "krt"]
+    assert results["krt"]["status"] == "SCORED"
+    assert results["freerouting"]["status"] == "UNAVAILABLE"

@@ -110,7 +110,7 @@ def test_the_boxes_of_each_side_are_the_copper_kicad_draws(boards, name: str) ->
             assert part.box == pytest.approx(whole, abs=forms._CHORD), ref
 
 
-@pytest.mark.parametrize("name", pick(FORMS, 0))
+@pytest.mark.parametrize("name", FORMS)
 def test_a_part_measured_at_another_pose_keeps_its_padstack(boards, name: str) -> None:
     """The turned copy of the board is what ``posed`` and ``box_at`` say of the straight one."""
     parts, _ = boards
@@ -124,7 +124,7 @@ def test_a_part_measured_at_another_pose_keeps_its_padstack(boards, name: str) -
                 assert ours == pytest.approx(theirs, abs=1e-6)
 
 
-@pytest.mark.parametrize("name", pick([n for n in FORMS if n.startswith("bare hole")], 0))
+@pytest.mark.parametrize("name", [n for n in FORMS if n.startswith("bare hole")])
 def test_an_unplated_hole_with_an_offset_carries_the_copper_kicad_flashes(boards, name: str) -> None:
     parts, found = boards
     ref = f"U{list(FORMS).index(name)}-0"
@@ -143,7 +143,7 @@ UNPROVEN = {
 }  # fmt: skip
 
 
-@pytest.mark.parametrize("name", pick(UNPROVEN, 4))
+@pytest.mark.parametrize("name", UNPROVEN)
 def test_a_padstack_layer_that_is_not_proven_is_not_measured(name: str) -> None:
     pad, reason = UNPROVEN[name]
     root = box._board(box._placed("U1", pad), box._placed("U2", _hole(), at=(20, 0)), inner=INNER)

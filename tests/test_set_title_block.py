@@ -7,6 +7,7 @@ names say which) and recorded in docs/ARCHITECTURE.md.
 
 from __future__ import annotations
 
+import shutil
 from collections import Counter
 from pathlib import Path
 
@@ -144,6 +145,22 @@ def test_a_bad_request_refuses_and_writes_nothing(proj, items, code):
     assert _snapshot(proj) == before
 
 
+def test_one_bad_item_stops_the_whole_batch_before_any_sheet_is_written(proj):
+    before = _snapshot(proj)
+    result = _set(_sheet_files(proj)["root"], [{"title": "good"}, {"sheet": "sensors.kicad_sch", "comments": {"0": "bad"}}])
+    assert result["ok"] is False and result["code"] == "invalid_spec"
+    assert _snapshot(proj) == before
+
+
+def test_a_sheet_that_is_not_in_the_project_is_refused(proj, tmp_path):
+    stray = tmp_path / "stray.kicad_sch"
+    shutil.copy(_sheet_files(proj)["sensors"], stray)
+    before = stray.read_bytes()
+    result = _set(_sheet_files(proj)["root"], [{"sheet": str(stray), "title": "x"}])
+    assert result["ok"] is False and result["code"] == "sheet_not_in_project", result
+    assert stray.read_bytes() == before
+
+
 def test_a_missing_file_and_a_non_boolean_dry_run_are_refused(proj):
     assert _set(proj / "nope.kicad_sch", [{"title": "x"}])["code"] == "file_not_found"
     assert _set(_sheet_files(proj)["root"], [{"title": "x"}], dry_run="yes")["code"] == "invalid_spec"
@@ -162,6 +179,16 @@ def test_a_project_file_named_as_a_sheet_is_refused(proj):
     result = _set(proj / "demo.kicad_sch", [{"sheet": str(pcb), "title": "x"}])
     assert result["ok"] is False and result["code"] == "sheet_not_in_project", result
     assert pcb.read_bytes() == before
+
+
+def test_a_kicad_lock_file_refuses_the_call(proj):
+    sch = _sheet_files(proj)["root"]
+    lock = sch.with_name(f"~{sch.name}.lck")
+    lock.write_text('{"hostname": "other-host", "username": "someone"}', encoding="utf-8")
+    before = _snapshot(proj)
+    result = _set(sch, [{"title": "x"}])
+    assert result["ok"] is False and result["code"] == "file_open_in_kicad", result
+    assert _snapshot(proj) == before
 
 
 # --------------------------------------------------------------------------- the self-checks (each fires on a broken write)
@@ -279,6 +306,14 @@ def test_the_erc_check_fires_when_the_violation_counts_differ(proj, monkeypatch)
     assert _snapshot(proj) == before
 
 
+def test_the_tool_text_states_the_facts_the_tests_pin():
+    description = _description()
+    for needle in ("title, date,", "comments 1 to 9", "\\n", "backslash and n", "CRLF", "lone CR", "4000", "1.27 mm", "dry_run",
+                   "write_not_verified", "title_block_unusual", "line_break_normalised", "title_block_edge_whitespace",
+                   "null", "ERC", "netlist", "file_open_in_kicad", "root_sch", "restored"):
+        assert needle in description, needle
+
+
 # --------------------------------------------------------------------------- the tool text an LLM reads
 
 
@@ -286,3 +321,9 @@ def test_every_refusal_code_the_tool_text_names_exists_in_the_code():
     source = Path(title_block.__file__).read_text(encoding="utf-8")
     for code in ("invalid_spec", "write_not_verified", "title_block_unusual", "line_break_normalised", "title_block_edge_whitespace", "sheet_not_in_project"):
         assert f'"{code}"' in source, code
+
+
+def _description() -> str:
+    mcp = MCPServer("test")
+    schematic_toolset.build(mcp)
+    return next(t.description for t in mcp._tool_manager.list_tools() if t.name == "set_title_block")  # type: ignore[attr-defined]

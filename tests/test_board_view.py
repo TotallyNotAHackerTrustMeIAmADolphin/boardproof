@@ -19,7 +19,6 @@ from kicad_tools.sexp import parse_file, parse_string
 from boardproof import board_view as bv
 from boardproof import schematic_import as si
 from boardproof.raw_geometry import net_table
-from tests._table import pick
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 BOARDS = ["simple_led.kicad_pcb", "krt_stress_congestion.kicad_pcb", "krt_pad_geometry_isolated.kicad_pcb", "graphics_removal_board.kicad_pcb"]
@@ -79,7 +78,7 @@ def _full_copper_on_nets(full: Any, names: set[str]) -> list[str]:
     return si._copper_on_nets(Whole, names)
 
 
-@pytest.mark.parametrize("name", pick(BOARDS, 3))
+@pytest.mark.parametrize("name", BOARDS)
 def test_the_view_equals_a_full_parse_on_fixture_boards(name: str) -> None:
     view = _assert_same_as_full(FIXTURES / name)
     assert view.fast, "a plain KiCad board must take the block reader, not the fallback"
@@ -134,8 +133,14 @@ def test_an_escaped_quote_inside_a_string_does_not_end_it() -> None:
 @pytest.mark.parametrize(
     "text",
     [
-        '(kicad_pcb (net 1 "unterminated))',  # content after the root
-        "(kicad_pcb (net 1 a)) junk",  # empty
+        '(kicad_pcb (net 1 "a") ; comment\n (net 2 "b"))',  # comment outside a string
+        '(kicad_pcb (net 1 "unterminated))',  # unterminated string
+        "(kicad_pcb (net 1 a)",  # unbalanced: missing close
+        "(kicad_pcb (net 1 a)))",  # unbalanced: extra close
+        "(kicad_pcb (net 1 a)) (kicad_pcb)",  # content after the root
+        "(kicad_pcb (net 1 a)) junk",  # a bare atom after the root
+        "junk (kicad_pcb (net 1 a))",  # content before the root
+        "",  # empty
     ],
 )
 def test_a_document_the_tokenizer_is_not_sure_about_is_not_split(text: str) -> None:
@@ -222,7 +227,7 @@ def _agree(text: str) -> None:
     assert fast is not None and fast == slow
 
 
-@pytest.mark.parametrize("name", pick(BOARDS, 3))
+@pytest.mark.parametrize("name", BOARDS)
 def test_both_block_finders_agree_on_fixture_boards(name: str) -> None:
     _agree((FIXTURES / name).read_text(encoding="utf-8"))
 
@@ -294,7 +299,7 @@ def test_a_dropped_child_with_an_at_after_the_direct_at_is_dropped() -> None:
 # --- placed_instances is read once per plan (ticket 153) ------------------------------------------
 
 
-@pytest.mark.parametrize("opener", ["( at 7 7 0)"])
+@pytest.mark.parametrize("opener", ["(at 7 7 0)", "( at 7 7 0)", "(\n at 7 7 0)", "(\tat 7 7 0)"])
 def test_a_spaced_at_in_a_dropped_child_before_the_direct_at_keeps_the_footprint_whole(opener: str) -> None:
     text = _fp(f'(property "Datasheet" "d" {opener})', '(at 1 2)', '(property "Reference" "J1" (at 5 6))')
     view = bv.view_of_text(text)
@@ -316,7 +321,7 @@ OUTLINE_CASES = {
 }
 
 
-@pytest.mark.parametrize("kind", pick(sorted(OUTLINE_CASES), 1, 4))
+@pytest.mark.parametrize("kind", sorted(OUTLINE_CASES))
 def test_each_edge_cuts_shape_kind_alone_sets_the_exact_outline_box(kind: str) -> None:
     shape_text, box = OUTLINE_CASES[kind]
     text = f'(kicad_pcb {shape_text} (gr_line (start 999 999) (end 1000 1000) (layer "F.SilkS")))'

@@ -85,3 +85,12 @@ def test_a_board_only_base_dnp_is_its_own_finding_not_a_variant_one(root):
     problems = [f for f in got["board_findings"] if f.get("reference") == "R10"]
     assert problems == [{"reference": "R10", "problem": "base DNP differs between board and schematic", "schematic_dnp": False,
                          "board_dnp": True}], got
+
+
+def test_the_board_takes_part_in_the_drift_guard(root):
+    found = av.propose_assembly_variants(str(root), SPEC)
+    board = write_layer.load(root.with_suffix(".kicad_pcb"))
+    board.children.append(parse_string('(property "x" "y")'))
+    write_layer.save(board, root.with_suffix(".kicad_pcb"))
+    done = av.confirm_assembly_variants(str(root), found["revision_token"])
+    assert done["ok"] is False and "drift" in (done.get("code", "") + done.get("reason", "")), done

@@ -113,7 +113,8 @@ def _run(tools, sch, **kw):
 # --------------------------------------------------------------------------- numbering rules
 
 
-@pytest.mark.parametrize("numbered, code", [(["NOPE"], "not_found"), (["VBUS"], "not_numbered_text"), ([1], "invalid_spec")])
+@pytest.mark.parametrize("numbered, code", [(["NOPE"], "not_found"), (["VBUS"], "not_numbered_text"), ("every", "invalid_spec"),
+                                            (["IN1", "IN1"], "invalid_spec"), ([1], "invalid_spec")])
 def test_a_bad_numbering_list_refuses_with_nothing_written(sheet, tools, numbered, code):
     before = _bytes(sheet)
     result = _run(tools, sheet, numbered_labels=numbered)
@@ -164,6 +165,11 @@ def test_a_hierarchical_label_in_the_region_refuses(sheet, tools):
     result = _run(tools, sheet)
     assert result["ok"] is False and result["code"] == "unsupported_in_region", result
     assert _bytes(sheet) == before
+
+
+def test_an_empty_region_refuses(sheet, tools):
+    result = _run(tools, sheet, region={"x1": 150, "y1": 150, "x2": 160, "y2": 160})
+    assert result["ok"] is False and result["code"] == "empty_group", result
 
 
 _BAD_ARGS = [
@@ -308,6 +314,15 @@ def test_the_staged_check_fires_when_the_call_touches_an_old_node(sheet, tools, 
     assert before == _bytes(sheet)
 
 
+def test_a_reused_uuid_is_caught(sheet, tools, monkeypatch):
+    """Mutant: no new uuids (the clone keeps the source's): the staged check sees a node that is not new."""
+    monkeypatch.setattr(sheet_replicate, "_fresh_uuids", lambda node, used: None)
+    before = _bytes(sheet)
+    result = _run(tools, sheet, copies=1)
+    assert result["ok"] is False, result
+    assert before == _bytes(sheet)
+
+
 def test_the_component_check_fires_when_a_copy_does_not_carry_its_sources_fields(sheet, tools, monkeypatch):
     """Mutant: the copy's Value is changed. Pins and nets are as planned; only the component table differs."""
     real = sheet_replicate._copy_symbol
@@ -324,3 +339,11 @@ def test_the_component_check_fires_when_a_copy_does_not_carry_its_sources_fields
     result = _run(tools, sheet, copies=1)
     assert result["ok"] is False and result["code"] == "write_not_verified" and result["check"] == "netlist_follows_plan", result
     assert before == _bytes(sheet)
+
+
+def test_a_local_power_symbol_in_the_group_refuses(sheet, tools, monkeypatch):
+    monkeypatch.setattr(sheet_replicate, "_lib_power", lambda root, symbol: "local")
+    before = _bytes(sheet)
+    result = _run(tools, sheet)
+    assert result["ok"] is False and result["code"] == "local_power_in_group", result
+    assert _bytes(sheet) == before

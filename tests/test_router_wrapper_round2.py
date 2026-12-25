@@ -15,7 +15,7 @@ from boardproof.routers import kicad_routing_tools as krt
 
 @pytest.mark.parametrize(
     "flag",
-    ["--relax-drc-severities"],
+    ["--preview-png", "--schematic-dir", "--rip-existing-nets", "--force-reroute", "--relax-drc-severities"],
 )
 def test_path_taking_and_rip_force_flags_are_denied(flag):
     assert flag in krt.load_cli_snapshot()["modules"]["route.py"]["flags"], "flag must exist so it is a real denial"
@@ -27,7 +27,8 @@ def test_path_taking_and_rip_force_flags_are_denied(flag):
 
 @pytest.mark.parametrize(
     "lever,value",
-    [("--via-size", 0.6)],
+    [("--fab-tier", "standard"), ("--track-width", 0.2), ("--via-size", 0.6), ("--via-drill", 0.3),
+     ("--net-clearances", "{}"), ("--max-ripup", 3), ("--via-cost", 100)],
 )
 def test_performance_levers_stay_allowed(lever, value):
     assert lever in krt.build_route_args("a", "b", advanced_flags={lever: value})
@@ -36,7 +37,7 @@ def test_performance_levers_stay_allowed(lever, value):
 # ---- 3: nets -----------------------------------------------------------------
 
 
-@pytest.mark.parametrize("net", ["-"])
+@pytest.mark.parametrize("net", ["-x", "--overwrite", "-"])
 def test_net_patterns_starting_with_dash_are_rejected_naming_the_net(net):
     with pytest.raises(ValueError, match="net pattern"):
         krt.build_route_args("a", "b", nets=("GND", net))
@@ -50,13 +51,13 @@ def test_normal_net_patterns_pass():
 # ---- 4: number grammar -------------------------------------------------------
 
 
-@pytest.mark.parametrize("token", ["-.5"])
+@pytest.mark.parametrize("token", ["-1\n", "-1 ", "-١", "-1e3", "-.5", "-1."])
 def test_only_plain_ascii_numbers_may_start_with_a_dash(token):
     with pytest.raises(ValueError):
         krt.build_route_args("a", "b", advanced_flags={"--via-cost": token})
 
 
-@pytest.mark.parametrize("token", ["-12.25"])
+@pytest.mark.parametrize("token", ["-1", "-0.5", "-12.25"])
 def test_plain_negative_numbers_pass(token):
     assert token in krt.build_route_args("a", "b", advanced_flags={"--via-cost": token})
 
@@ -91,6 +92,13 @@ from pathlib import Path
 Path(sys.argv[2]).write_text("(kicad_pcb routed)\\n", encoding="utf-8")
 """
 
+_TOUCH_OUTPUT_PROJECT = """\
+import sys
+from pathlib import Path
+Path(sys.argv[2]).write_text("(kicad_pcb routed)\\n", encoding="utf-8")
+Path(sys.argv[2]).with_suffix(".kicad_pro").write_text('{"router": "changed"}', encoding="utf-8")
+"""
+
 def _run(tmp_path, monkeypatch, body, preexisting_output_project: str | None):
     checkout = tmp_path / "krt"
     (checkout / "py_router").mkdir(parents=True)
@@ -112,3 +120,10 @@ def test_preexisting_unchanged_output_project_is_never_unlinked(tmp_path, monkey
     assert out.with_suffix(".kicad_pro").read_text(encoding="utf-8") == '{"mine": true}'
     assert result["project_removed_router_created"] is False
     assert result["router_overwrote_project"] is False
+
+
+def test_preexisting_output_project_changed_by_router_is_disclosed_not_deleted(tmp_path, monkeypatch):
+    result, out = _run(tmp_path, monkeypatch, _TOUCH_OUTPUT_PROJECT, '{"mine": true}')
+    assert out.with_suffix(".kicad_pro").exists()
+    assert result["router_overwrote_project"] is True
+    assert result["project_removed_router_created"] is False

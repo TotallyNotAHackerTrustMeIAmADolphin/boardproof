@@ -10,6 +10,8 @@ import pytest
 from boardproof import changed_copper, kicad_cli, measured_clearance, track_widening
 from boardproof import pad_stitching_vias as psv
 from tests import test_testpoint_placement as tps
+from boardproof import raw_geometry
+from boardproof import write_layer
 
 ONE = "abcdef00-0000-4000-8000-0000000000a1"
 XS = (139.0, 142.0, 145.0, 148.0)  # four pads in a row, 3 mm apart
@@ -33,6 +35,12 @@ def _hits(out: dict) -> list[dict]:
     return out["violations"]
 
 
+def test_a_track_too_near_to_two_pads_of_one_uuid_gives_two_rows(tmp_path: Path) -> None:
+    [text] = tps.seg("SIG", (XS[0], 94.65), (XS[1], 94.65), width=0.2)
+    pcb = tps.board(tmp_path, _pads([ONE] * 4), text)
+    assert sorted(v["changed"]["at_mm"][0] for v in _hits(changed_copper.check_changed_copper(pcb, uuids=[ONE]))) == [XS[0], XS[1]]
+
+
 # --- check_changed_copper --------------------------------------------------------------------------------------------
 
 
@@ -46,6 +54,14 @@ def test_a_named_uuid_finds_the_item_in_every_form_kicad_reads(tmp_path: Path, i
     pcb = tps.board(tmp_path, _pads(ids, xs=XS[:2]), text)
     out = changed_copper.check_changed_copper(pcb, uuids=[name])
     assert len(_hits(out)) == 1 and out["summary"]["changed_items"] == 2, out
+
+
+def test_items_of_two_kinds_with_one_uuid_are_both_checked(tmp_path: Path) -> None:
+    text, _track = _beside(XS[1])
+    pcb = tps.board(tmp_path, _pads([tps.uid("a"), tps.uid("b")], xs=XS[:2]), text.replace(_track, ONE), tps.seg("GND", (150, 94), (152, 94))[0].replace(
+        tps.uid("GND(150, 94)(152, 94)F.Cu"), ONE), _beside(XS[0])[0])
+    out = changed_copper.check_changed_copper(pcb, uuids=[ONE])
+    assert out["summary"]["changed_items"] == 2 and [v["other"]["uuid"] for v in _hits(out)] == [tps.uid("b")], out
 
 
 @pytest.mark.parametrize(("demo", "file", "uid", "count"), [
@@ -72,6 +88,17 @@ def test_a_test_point_that_shares_its_uuid_with_a_footprint_without_pads_is_refu
     logo = f'(footprint "x:logo" (layer "F.Cu") {own} (at 140 95) (property "Reference" "LOGO1" (at 0 0 0) (layer "F.Fab") (uuid "{tps.uid("logo/r")}")))'
     pcb = tps.board(tmp_path, tps.SIGNAL, tps.tp("TP1", "SIG"), logo)
     _only_refused(tps.propose(pcb, tmp_path), "2 footprints share its uuid")
+
+
+def test_a_test_point_that_shares_its_footprint_uuid_with_a_track_is_refused(tmp_path: Path) -> None:
+    [track] = tps.seg("OTHER", (150, 94), (152, 94))
+    pcb = tps.board(tmp_path, tps.SIGNAL, tps.tp("TP1", "SIG"), track.replace(tps.uid("OTHER(150, 94)(152, 94)F.Cu"), tps.uid("TP1").upper()))
+    _only_refused(tps.propose(pcb, tmp_path), "it shares its uuid with another item of the board")
+
+
+def test_a_test_point_whose_pad_shares_its_uuid_is_refused(tmp_path: Path) -> None:
+    pcb = tps.board(tmp_path, tps.SIGNAL, tps.tp("TP1", "SIG"), _pads([tps.uid("TP1/p").upper()], xs=XS[:1]))
+    _only_refused(tps.propose(pcb, tmp_path), "its pad shares its uuid with another item")
 
 
 @pytest.mark.parametrize("order", [1])
@@ -119,3 +146,10 @@ def test_a_measured_clearance_claims_no_place_for_an_item_with_a_shared_uuid(tmp
     shared = rows.pop(next(u for u in rows if u != track))
     assert shared["uuid_shared"] is True and [shared[k] for k in ("kind", "owner", "layer", "layers", "position_mm")] == [None, None, None, [], None], shared
     assert rows[track]["layer"] == "F.Cu" and rows[track]["position_mm"] == [XS[1] + 0.65, 93.6] and "uuid_shared" not in rows[track], rows
+
+
+def test_reading_keeps_every_item_and_gives_a_shared_uuid_to_none(tmp_path: Path) -> None:
+    pcb = tps.board(tmp_path, _pads([ONE] * 4))
+    items, named, _layers = changed_copper._read_items(write_layer.load(pcb), [])
+    assert ONE not in items and len({id(items[k]) for k in named[ONE.replace("-", "")]}) == 4
+    assert raw_geometry.direct_uuid(items[named[ONE.replace("-", "")][0]].node) == ONE
