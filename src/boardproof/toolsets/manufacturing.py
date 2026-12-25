@@ -923,6 +923,7 @@ def _pre_order_tool(mcp: MCPServer) -> None:
         rotation_corrections: dict[str, Annotated[float, Field(strict=True)]] | None = None,
         power_nets: list[str] | None = None,
         not_applicable: dict[str, str] | None = None,
+        not_decoupling: dict[str, str] | None = None,
         time_limit_s: int | None = None,
         detail: bool = False,
         ctx: Context | None = None,
@@ -941,7 +942,7 @@ def _pre_order_tool(mcp: MCPServer) -> None:
             manufacturer=manufacturer, layer_count=layer_count, copper_weight_oz=copper_weight_oz, config_id=config_id,
             schematic_path=schematic_path, order_files_dir=order_files_dir, lcsc_overrides=lcsc_overrides,
             rotation_corrections=rotation_corrections, power_nets=power_nets, not_applicable=not_applicable,
-            time_limit_s=time_limit_s, detail=detail, progress=tell if ctx is not None else None,
+            not_decoupling=not_decoupling, time_limit_s=time_limit_s, detail=detail, progress=tell if ctx is not None else None,
         )
 
     mcp.add_tool(
@@ -953,12 +954,15 @@ def _pre_order_tool(mcp: MCPServer) -> None:
             "parity, parity_reason, baseline_path from pin_rule_baseline, and time_limit_s; only its PASS counts for the board), "
             "bom_fields (check_bom_against_lcsc, plus parts with neither LCSC number nor MPN), silkscreen_minimums (visible "
             "texts below the manufacturer's text height or stroke), decoupling_distance (check_decoupling_placement; name "
-            "further supply nets in power_nets), copper_to_edge (copper past the outline, KiCad's edge clearance findings, the "
+            "further supply nets in power_nets; not_decoupling ({capacitor: what it belongs to}, for example the input capacitors of a "
+            "half bridge) lists those capacitors as left out instead of judging them, and then every IC supply pin on their nets must "
+            "still have another capacitor near it; where a net has a flagged capacitor and more than one, measured_against says which pin each was measured to; otherwise see nearest in capacitors), copper_to_edge (copper past the outline, KiCad's edge clearance findings, the "
             "board's edge rule against the manufacturer's figure), revision_marking (the title block revision is missing in "
             "the silkscreen texts, or a file name carries another version or a number that may be one), order_files (export_manufacturing_package: "
             "Gerber zip with drill files, BOM, CPL; lcsc_overrides and rotation_corrections as there), order_files_match "
             "(the fresh files against the existing ones in order_files_dir, by file name, zip members included, ignoring "
-            "dates and the project id's name and GUID; a file it cannot compare or place makes it incomplete). Each item has a state, best to worst: not_applicable and "
+            "dates and the project id's name and GUID; a file it cannot compare or place makes it incomplete; files from another drill/place origin match only when every "
+            "Gerber, drill and placement file is shifted by the same offset, which origin_offset_mm gives: always report it). Each item has a state, best to worst: not_applicable and "
             "no_findings, warnings, incomplete (it could not run or prove its point), findings. status is the worst "
             "item's state; it is not a verdict on the board and not a go-ahead: report every item that is not no_findings with its "
             "reasons. no_findings is not a full fab check; the answer's not_checked names what was not looked at: "

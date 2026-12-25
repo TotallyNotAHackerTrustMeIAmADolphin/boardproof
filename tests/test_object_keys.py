@@ -145,7 +145,7 @@ EXAMPLES: dict[str, list[dict[str, Any]]] = {
     "verify_board": [{"pcb_path": PCB, "parity": "required", "baseline": {}}],
     "export_manufacturing_package": [{"pcb_path": PCB, "output_dir": "{out}", "lcsc_overrides": {"R1": "C1"}, "rotation_corrections": {"C1": 90}}],
     "run_pre_order_check": [{"pcb_path": PCB, "output_dir": "{out}", "parity": "required", "lcsc_overrides": {"R1": "C1"}, "rotation_corrections": {"C1": 90},
-                             "not_applicable": {"decoupling_distance": "none"}}],
+                             "not_applicable": {"decoupling_distance": "none"}, "not_decoupling": {"C1": "half bridge"}}],
     "filter_parts": [{"attributes": [{"name": "R", "op": "eq", "value": "10k"}]}],
     "select_component": [{"candidates": [PART], "datasheet_inspection": {}, "annotate_jlcpcb": False}],
     "propose_component_match": [{"candidates": [PART]}],
@@ -182,6 +182,7 @@ FREE: dict[tuple[str, str], str] = {
     ("export_manufacturing_package", "rotation_corrections"): "part numbers and patterns; unused ones are listed in unused_keys",
     ("run_pre_order_check", "lcsc_overrides"): "references, passed to export_manufacturing_package",
     ("run_pre_order_check", "rotation_corrections"): "part numbers and patterns, passed to export_manufacturing_package",
+    ("run_pre_order_check", "not_decoupling"): "references; one that is no capacitor of the board makes the item incomplete and is named",
     ("run_pre_order_check", "not_applicable"): "item names; any other than the two allowed ones is refused with those two (tested below)",
 }
 
