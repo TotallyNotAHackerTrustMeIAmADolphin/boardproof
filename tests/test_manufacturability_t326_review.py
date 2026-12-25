@@ -20,10 +20,11 @@ MISSING = Path("missing.kicad_pcb")
 
 def _silk_pair(tmp_path: Path, layer: str) -> dict:
     """A no-layer 0.5 mm silk rule beside a 0.01 mm one on `layer`."""
+    name = layer if layer == "outer" else f'"{layer}"'  # KiCad drops a file with the keyword in quotes (tests/test_dru.py)
     pcb = _board_files(
         tmp_path,
         '(rule "wide" (constraint silk_clearance (min 0.5mm)))\n'
-        f'(rule "narrow" (layer "{layer}") (constraint silk_clearance (min 0.01mm)))\n',
+        f'(rule "narrow" (layer {name}) (constraint silk_clearance (min 0.01mm)))\n',
     )
     return _finding(_check(pcb), "silk_clearance_mm")
 

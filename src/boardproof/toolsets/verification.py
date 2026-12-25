@@ -67,6 +67,7 @@ from boardproof.manufacturing_profiles import (
     get_profile,
     list_profiles,
     read_board_design_rules,
+    read_board_project_rules,
     resolve_check_rules,
 )
 
@@ -172,7 +173,8 @@ def _check_board_rules(board: dict) -> dict:
     default_clear = (default[0].get("clearance") if default else None) or 0.0
     not_applied = [
         {"source": "board_custom_rule", "name": r.get("name"), "kind": r.get("constraint_type"),
-         "value_mm": r.get("min_mm"), "reason": "condition or layer limits it; not checked board-wide"}
+         "value_mm": r.get("min_mm"), **{k: r[k] for k in ("condition", "condition_not_read") if r.get(k)},
+         "reason": "condition or layer limits it; not checked board-wide"}
         for r in board.get("custom_rules") or [] if r.get("condition") or r.get("layer")
     ] + [
         {"source": "board_netclass", "name": nc.get("name"), "kind": "clearance",
@@ -315,7 +317,7 @@ def _silk_edge(path: Path) -> dict:
 
 def _at_silk_clearance(path: Path, check: Any, listed: str) -> dict:
     try:
-        board = read_board_design_rules(path)
+        board = read_board_project_rules(path)
         if board["status"] == "incomplete":
             raise ValueError(board["reason"])
         raw = board.get("project_rules_raw") or {}
@@ -396,7 +398,8 @@ def _resolve_rules(
         board = read_board_design_rules(pcb_path)
         if board["status"] == "incomplete":
             return {"error": f"the board's own rules are not known: {board['reason']}. use_board_rules=false checks "
-                             "against the given, fab and built-in values instead"}
+                             "against the given, fab and built-in values instead; the board's own minimums, net classes and "
+                             "custom rules are then not checked"}
 
     fab_floor = None
     profile_info = None
@@ -606,6 +609,9 @@ def build(mcp: MCPServer) -> list[str]:
                 ".kicad_pro / .kicad_dru -- see design_rules for what those are"
             ),
             "design_rules": design_rules,
+            **({"design_rules_not_known": f"{board['reason']}. The findings are KiCad's own and all listed; which rules it "
+                                          "applied is not known, so a rule may be missing from this run"}
+               if board["status"] == "incomplete" else {}),
             "rule_precedence": _PRECEDENCE_NOTE,
             "not_the_gate": (
                 "This is a single DRC run and is not the acceptance gate. "
@@ -680,7 +686,10 @@ def build(mcp: MCPServer) -> list[str]:
         Set `use_board_rules=False` to check against fab/built-in values
         only, ignoring what the design declares. Without it the check is
         `incomplete`, with the reason, when the `.kicad_pro` cannot be read or
-        states a value KiCad is not shown to apply as written.
+        states a value KiCad is not shown to apply as written, or a value or
+        the structure of the `.kicad_dru` is not read. A rule with
+        `condition_not_read` stops nothing: it is in `not_applied`, and
+        `design_rules` is `partial`.
 
         `config_id` picks the fab's rule set by name, as in
         `get_manufacturer_design_rules` (required for eurocircuits; without
@@ -1117,10 +1126,12 @@ def build(mcp: MCPServer) -> list[str]:
         across the three sources, matching KiCad's own behaviour; `0.0` or
         absent means unspecified, never "no limit". A board with no
         `.kicad_pro` and no `.kicad_dru` reports `partial`, so "nothing was
-        configured" can never be misread as "checked and fine". A board whose
+        configured" can never be misread as "checked and fine"; so does one
+        with a custom rule whose condition is not read (`condition_not_read`). A board whose
         `.kicad_pro` cannot be read, has no net classes or states a value KiCad
-        is not shown to apply as written is `incomplete`: the reason names the
-        value, and no rule is listed.
+        is not shown to apply as written, or a value or the structure of whose
+        `.kicad_dru` is not read, is `incomplete`: the reason names the file and
+        what is wrong, and no rule is listed.
         """
         if not pcb_paths:
             return _incomplete("no pcb_paths given")
@@ -1182,8 +1193,11 @@ def build(mcp: MCPServer) -> list[str]:
         rule downgrades the board's overall result to `partial` with
         `meets_fab_floor: null` rather than claiming a pass. A board whose
         `.kicad_pro` cannot be read, has no net classes or states a value KiCad
-        is not shown to apply as written is `incomplete` with the reason, and no
-        rule of it is compared.
+        is not shown to apply as written, or a value or the structure of whose
+        `.kicad_dru` is not read, is `incomplete` with the reason, and no rule of
+        it is compared. With a custom rule that `pcb_get_design_rules` lists
+        with `condition_not_read`, `board_rules_status` is `partial` and
+        `meets_fab_floor` never true.
 
         Meeting the fab floor compares rules only and says nothing about the
         board's copper: only a `verify_board` PASS may be reported as routed

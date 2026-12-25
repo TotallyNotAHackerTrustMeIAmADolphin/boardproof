@@ -113,26 +113,6 @@ class _RulesUnreadable(ValueError):
     """The board's rules cannot be read; the message names the file and the reason."""
 
 
-def _custom_rules(path: Path) -> tuple[list[tuple[Any, Any]], str | None]:
-    """``([(rule, constraint)], why)`` of the board's ``.kicad_dru``, all of it as ``dru.parse`` reads it, and why the file is
-    not readable as KiCad loads it (any problem ``dru.parse`` names, as for the tools that move tracks), or None. A value
-    that is not read is None in its constraint, never a guess."""
-    from boardproof import board_rules, dru
-
-    dru_path = path.with_suffix(dru.DRU_SUFFIX)
-    if not os.path.lexists(dru_path):
-        return [], None
-    try:
-        text, why = board_rules._rules_text(path)
-        if text is None:
-            return [], why or f"{dru_path.name} is not a file that can be read"
-        rules, _version, problems = dru.parse(text)
-    except Exception as exc:  # noqa: BLE001 - whatever the parser raises, the rules are not known
-        return [], f"{dru_path.name} cannot be read: {exc}"
-    return ([(r, c) for r in rules for c in r.constraints],
-            f"{dru_path.name} is not readable as KiCad loads it: {'; '.join(map(str, problems))}" if problems else None)
-
-
 def _pack_pairs(path: Path, board: Any, ordered: list[str], floor: float, acknowledged: bool = False) -> list[dict]:
     """Per neighbouring pair of ``ordered``: the clearance to pack at (the largest net-class
     clearance of their pad nets, the board minimum and unconditioned custom clearance rules, the
@@ -150,7 +130,7 @@ def _pack_pairs(path: Path, board: Any, ordered: list[str], floor: float, acknow
     data, why = ({}, f"there is no {project.name} beside {path.name}") if absent else rule_files.load_clearances(project)
     if data is None:
         raise _RulesUnreadable(why)
-    custom, unread = _custom_rules(path)
+    custom, unread = rule_files.load_custom(path.with_suffix(".kicad_dru"))
     why = "; ".join(w for w in (why, unread) if w)
     if why and not acknowledged:
         raise _RulesUnreadable(why)

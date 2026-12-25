@@ -430,9 +430,9 @@ def board_floor_overrides(pcb_path: str | Path) -> dict:
     Raises `KicadRoutingToolsError` when the project file states values KiCad is
     not shown to apply (issue 652): a floor is then not known, not absent.
     """
-    from boardproof.manufacturing_profiles.board_rules import read_board_design_rules
+    from boardproof.manufacturing_profiles.board_rules import read_board_project_rules
 
-    rules = read_board_design_rules(pcb_path)
+    rules = read_board_project_rules(pcb_path)
     if rules["status"] == "incomplete":
         raise KicadRoutingToolsError(f"the board's own rules are not known, so the router has no floor: {rules['reason']}")
     project = rules.get("project_rules_raw") or {}

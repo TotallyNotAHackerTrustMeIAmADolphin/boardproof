@@ -241,6 +241,8 @@ def _copper_to_edge(pcb: Path, manufacturer: str, choice: Callable[[], tuple], g
                                   "KiCad does not report copper between the two"))
     elif rule["verdict"] != "ok":
         parts.append(("incomplete", f"the board's edge rule could not be compared with the fab's figure: {rule['verdict']}"))
+    elif compared["board_rules_status"] != "complete":
+        parts.append(("incomplete", f"not all of the board's own rules are known: {'; '.join(compared['board_rules_warnings'])}"))
     return _judged(parts, rule_against_fab=rule, edge_clearance_violation_count=len(near), **listing("copper_outside", outside["findings"], detail))
 
 

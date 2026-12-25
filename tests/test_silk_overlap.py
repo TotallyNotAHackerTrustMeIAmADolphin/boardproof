@@ -249,18 +249,12 @@ async def _collisions(pcb: Path) -> dict:
 async def test_unreadable_min_silk_clearance_makes_silk_incomplete(tmp_path, monkeypatch, raw):
     pcb = _board(tmp_path, "rules", FRONT_CROSS)
 
-    real = verification.read_board_design_rules
-    calls = []
-
-    def second_read_fails(path, *a, **k):  # the first read resolves the collision rules, the second is the silk read
-        calls.append(path)
-        if len(calls) < 2:
-            return real(path, *a, **k)
+    def silk_read_fails(_path):  # the collision rules come from read_board_design_rules
         if isinstance(raw, Exception):
             raise raw
-        return raw
+        return {"status": "complete", **raw}
 
-    monkeypatch.setattr(verification, "read_board_design_rules", second_read_fails)
+    monkeypatch.setattr(verification, "read_board_project_rules", silk_read_fails)
     silk = (await _collisions(pcb))["silk_overlaps"]
     assert silk["status"] == "incomplete" and "min_silk_clearance" in silk["reason"] and silk["overlaps"] == []
 
