@@ -76,6 +76,7 @@ _JOIN_GRACE = 2.0  # the watcher waits this much longer than the subprocess time
 
 _STAGING_MARGIN = 10.0  # mm between the outline's right edge and the first staged column
 _DEFAULT_COLUMNS = 5
+_SYNCED_FLAGS = ("dnp", "exclude_from_bom", "exclude_from_pos_files")  # footprint attributes the schematic decides
 _DEFAULT_SPACING = 15.0
 
 NetlistExporter = Callable[[Path, Path], Any]
@@ -95,10 +96,16 @@ DRC_SENTENCE = (
 )
 # Issue 346: the propose tool text names the field sync and its two flags.
 FIELDS_SENTENCE = (
-    "New footprints always get the symbol's fields, DNP and exclude_from_bom; update_fields=true also "
+    "New footprints always get the symbol's fields and its flags dnp, exclude_from_bom and exclude_from_pos_files (set and cleared); update_fields=true also "
     "writes them to footprints already on the board (values only: position, layer and visibility stay) and also overwrites their Value from the netlist, "
     "and remove_extra_fields=true (only with update_fields) removes their other non-mandatory fields. "
     "A new field is hidden on the Fab layer; a field named like a mandatory one blocks the proposal. "
+    "flag_differences lists every footprint flag that differs from the schematic (board: the footprint's, for a new footprint "
+    "the library's; written: whether the confirm writes it); schematic null means a placed symbol has no "
+    "in_pos_files token (older files, add_symbols) and so gives no statement: the footprint keeps its exclude_from_pos_files. To "
+    "state it, set 'Exclude from position files' as wanted in KiCad 10's symbol properties and save the sheet (saving writes the token "
+    "for every symbol; kicad-cli sch upgrade --force <sheet> writes yes for every symbol without it), then propose again. With update_fields=true field_changes lists the "
+    "fields that change on footprints already on the board (null: absent before or removed; the first 20 without detail). "
     "variant_refs lists the parts with design variants: their board (variant ...) nodes are kept and their "
     "variant overrides are not applied (confirm_assembly_variants writes them); one whose board footprint "
     "is the base footprint gets the base fields, and one with another footprint (variant_held) gets no "
@@ -114,7 +121,11 @@ SWAP_SENTENCE = (
     "replace_footprints=true (default false: mismatches are only listed) swaps each footprint_mismatches entry for the "
     "schematic's library footprint, listed in footprints_replaced: same raw position, orientation, side, reference, uuid, "
     "path and fields; pads, fp_ graphics and texts, attributes, settings and 3D models from the library; pad nets from "
-    "the kicad-cli netlist. The proposal is blocked, naming each, for a library id that does not resolve, a reference "
+    "the kicad-cli netlist. copper_under_new_pads lists every top-level track, arc and via on another net than the new pad it touches or may touch, "
+    "with both nets. touches true: KiCad would give the copper the pad's net or report a short, so the confirm refuses the swap "
+    "unless that copper is moved first or remove_conflicting_copper=true removes it. touches null: the distance to the pad is not measured; "
+    "KiCad's net and DRC check at the confirm decides, which may import it, and remove_conflicting_copper=true blocks on such an item, "
+    "unless it also touches an old or new pad of a swapped footprint: then it is listed in conflicting_copper and removed. The proposal is blocked, naming each, for a library id that does not resolve, a reference "
     "held by several footprints, a footprint on the back side, a locked footprint (unless replace_locked=true), a library "
     "footprint with zones, dimensions, images or an unknown item (swap not supported), a copper pad with no netlist node, "
     "a netlist pin with no pad or a board pad with a net whose number the library footprint lacks; the confirm "
@@ -228,14 +239,14 @@ def _netlist_components(tree: Any) -> list[dict]:
             return str(n.values[0]) if n is not None and n.values else ""
 
         props: dict[str, str] = {}
-        dnp = False
+        flags: set[str] = set()
         # direct children only: find_all would also read a (variants (variant (property (name "dnp"))))
         # override as the base DNP (issue 428, seen in a kicad-cli 10.0.7 netlist)
         for prop in (c for c in comp.children if c.name == "property"):
             name = first(prop, "name")
             # the flag has no (value ..); a custom field named dnp has one and is no flag (issue 273)
-            if name == "dnp" and prop.find("value") is None:
-                dnp = True
+            if name in _SYNCED_FLAGS and prop.find("value") is None:
+                flags.add(name)
             props[name] = first(prop, "value")
         sheetpath = comp.find("sheetpath")
         # (fields (field (name "MPN") "value") ...): the symbol's fields as KiCad's update reads them
@@ -255,8 +266,7 @@ def _netlist_components(tree: Any) -> list[dict]:
                 "sheet_tstamps": first(sheetpath, "tstamps") if sheetpath is not None else "",
                 "sheetname": props.get("Sheetname", ""),
                 "sheetfile": props.get("Sheetfile", ""),
-                "dnp": dnp,
-                "exclude_from_bom": "exclude_from_bom" in props,
+                **{flag: flag in flags for flag in _SYNCED_FLAGS},
                 "fields": fields,
                 # KiCad 10 overlays a variant's fields (firstAssociatedVariant); not modelled here
                 "variants": any(c.name in ("variant", "variants") for c in comp.children),
@@ -780,6 +790,19 @@ def _units_text(count: int | None) -> str:
     return "1 unit" if count == 1 else f"{count} units"
 
 
+def _silent_position_flag(tree: Any) -> set[str]:
+    """The references with a placed unit that does not state ``(in_pos_files yes|no)`` (issue 493). KiCad's netlist
+    reads such a symbol as ``yes``; files older than KiCad 10 and symbols placed by ``add_symbols`` lack the token,
+    so there it is no statement that the part belongs into the position files."""
+    stated: set[tuple[str, str]] = set()
+    for sheet in tree.files:
+        for symbol in parsed_sheet(tree, sheet).find_children("symbol"):
+            values = [n.get_string(0) for n in symbol.find_children("in_pos_files")]
+            if values in (["yes"], ["no"]):
+                stated |= {(tree.rel(sheet), u.get_string(0) or "") for u in symbol.find_children("uuid")}
+    return {rec["ref"] for rec in placed_instances(tree) if (rec["sheet"], rec["uuid"]) not in stated}
+
+
 def _check_schematic(sch_path: Path, netlist: Any, raw: list[dict], nodes: set[tuple[str, str]]) -> Any:
     """Fail closed (raise ``_Blocked``) on anything that would make a silently partial or
     ambiguous import: unannotated or duplicate references, missing sub-sheets, empty netlist.
@@ -1258,6 +1281,9 @@ def _plan_board(
     occupied = [f["at"] for f in facts.values() if f["at"] is not None]
     positions, staging = _stage(new_refs, _outline_bbox(root), staging_origin, columns, spacing, occupied)
 
+    # (reference, attribute flags) per footprint of the board, then per new one from its library file
+    board_flags = [(_reference_of(n), _attr_flags(n)) for n in root.children if n.name == "footprint"]
+    library_flags: dict[Path, list[str]] = {}
     footprints: list[dict] = []
     unresolved: list[dict] = []
     for ref in sorted(new_refs, key=_natural_key):
@@ -1284,6 +1310,9 @@ def _plan_board(
             spec["sheetname"] = m["sheetname"]
             spec["sheetfile"] = m["sheetfile"]
         footprints.append(spec)
+        if f not in library_flags:
+            library_flags[f] = _attr_flags(write_layer.load(f))
+        board_flags.append((ref, library_flags[f]))
 
     nets = {n.name: sorted(f"{x.reference}.{x.pin}" for x in n.nodes) for n in netlist.nets if n.name}
     pin_net = {(x.reference, str(x.pin)): n.name for n in netlist.nets if n.name for x in n.nodes}
@@ -1317,8 +1346,11 @@ def _plan_board(
     # KiCad 10 files declare no nets: the names on the pads are then the declared ones (ticket 224).
     declared = (set(net_table(root).values()) | set().union(*pads.values())) - {""}
     stale = sorted(declared - set(nets))
+    silent = _silent_position_flag(tree)
     symbol_fields = {
         r: {"fields": m.get("fields", {}), "dnp": m["dnp"], "exclude_from_bom": m.get("exclude_from_bom", False),
+            # None: the schematic does not state it, so the footprint keeps what it has (issue 493)
+            "exclude_from_pos_files": True if m.get("exclude_from_pos_files") else None if r in silent else False,
             "variants": m.get("variants", False), "value": components[r].value if r in components else None}
         for r, m in meta.items()
     }
@@ -1371,6 +1403,8 @@ def _plan_board(
         "remove_conflicting_copper": remove_conflicting_copper,
         "align": align,
         "conflicting_copper": conflicting,
+        "copper_under_new_pads": _copper_under_new_pads(pcb_path, swaps, pin_net, net_map),
+        "board_flags": board_flags,
         "symbol_fields": symbol_fields,
         "fab_text": fab_text,
         "unreferenced_sheets": list(tree.unreferenced),  # from the walk of this call, not a second one
@@ -1491,14 +1525,14 @@ def _pad_gap(pad: Any, layer: str, point: tuple[float, float]) -> float | None:
     return None if outline is None else raw_geometry.outline_gap(pad, outline, point)
 
 
-def _segment_gap(pad: Any, layer: str, a: tuple[float, float], b: tuple[float, float]) -> float | None:
-    """The least ``_pad_gap`` along the segment a-b. The gap of a convex outline is convex along a line,
+def _segment_gap(pad: Any, layer: str, a: tuple[float, float], b: tuple[float, float], half: float = 0.0) -> float | None:
+    """The least ``_pad_gap`` along the segment a-b; ``inf`` when copper ``half`` wide on each side of it cannot reach the pad. The gap of a convex outline is convex along a line,
     so a ternary search finds its minimum."""
     cx, cy = raw_geometry.front_centre(pad)
     vx, vy = b[0] - a[0], b[1] - a[1]
     t0 = 0.0 if vx == vy == 0 else min(max(((cx - a[0]) * vx + (cy - a[1]) * vy) / (vx * vx + vy * vy), 0.0), 1.0)
-    if math.hypot(a[0] + t0 * vx - cx, a[1] + t0 * vy - cy) > raw_geometry.pad_reach(pad):
-        return math.inf  # outside even the circle that holds the pad's copper
+    if math.hypot(a[0] + t0 * vx - cx, a[1] + t0 * vy - cy) > raw_geometry.pad_reach(pad) + half + _TOUCH_EPS:
+        return math.inf  # the copper stays outside even the circle that holds the pad's
 
     def gap(t: float) -> float | None:
         return _pad_gap(pad, layer, (a[0] + t * vx, a[1] + t * vy))
@@ -1562,12 +1596,52 @@ def _touches(node: Any, pad: Any, board_layers: list[str]) -> bool | None:
     unknown = False
     for layer in layers:
         for a, b in pairs:
-            g = _segment_gap(pad, layer, a, b)
+            g = _segment_gap(pad, layer, a, b, half)
             if g is None:
                 unknown = True
             elif g <= half + _TOUCH_EPS:
                 return True
     return None if unknown else False
+
+
+def _swapped_copy(root: Any, swaps: list[dict]) -> Any:
+    """A copy of the board tree with every planned swap applied as the confirm applies it."""
+    swapped = copy.deepcopy(root)
+    for spec in swaps:
+        fp = next(n for n in swapped.children if n.name == "footprint" and _reference_of(n) == spec["reference"])
+        _swap_footprint(fp, spec, write_layer.load(spec["file"]))
+    return swapped
+
+
+def _copper_under_new_pads(
+    pcb_path: Path, swaps: list[dict], pin_net: dict[tuple[str, str], str], net_map: dict[str, str]
+) -> list[dict]:
+    """Issue 493: every top-level track, arc and via that touches a new copper pad of a swapped footprint, or is not
+    proven clear of it (``touches`` None), while its net after the import is not the pad's: one row per item and pad,
+    with both nets. Copper that touches gets the pad's net from KiCad or is a short, and the confirm refuses it
+    (``_swap_net_problem``, ``_drc_problem``). Where the distance is not measured those two checks decide and may import."""
+    from boardproof.dangling_copper import _describe
+
+    if not swaps:
+        return []
+    root = write_layer.load(pcb_path)
+    pads = [(f.reference, p) for f in raw_geometry.read_footprints(_swapped_copy(root, swaps), {w["reference"] for w in swaps})
+            for p in f.pads if p.carries_copper]
+    layers = [n for n, _ in raw_geometry.board_copper_layers(root) or ()]
+    table = net_table(root)
+    rows: list[dict] = []
+    for node in root.children:
+        if node.is_atom or node.name not in _COPPER_ITEMS:
+            continue
+        net = net_name(node, table)
+        net = net_map.get(net, net)
+        for ref, pad in pads:
+            pad_net = pin_net.get((ref, pad.number), "")
+            touches = _touches(node, pad, layers) if net != pad_net else False
+            if touches is not False:
+                rows.append({"uuid": raw_geometry.direct_uuid(node), **_describe(node, table), "net": net,
+                             "reference": ref, "pad": pad.number, "pad_net": pad_net, "touches": touches})
+    return sorted(rows, key=lambda r: (_natural_key(r["reference"]), r["pad"], r["uuid"] or ""))
 
 
 def _conflicting_copper(pcb_path: Path, swaps: list[dict]) -> list[dict]:
@@ -1582,10 +1656,7 @@ def _conflicting_copper(pcb_path: Path, swaps: list[dict]) -> list[dict]:
         return []
     root = write_layer.load(pcb_path)
     refs = {w["reference"] for w in swaps}
-    swapped = copy.deepcopy(root)
-    for spec in swaps:
-        fp = next(n for n in swapped.children if n.name == "footprint" and _reference_of(n) == spec["reference"])
-        _swap_footprint(fp, spec, write_layer.load(spec["file"]))
+    swapped = _swapped_copy(root, swaps)
     pads = [(f.reference, p) for tree in (root, swapped) for f in raw_geometry.read_footprints(tree, refs)
             for p in f.pads if p.carries_copper]
     board_layers = [n for n, _ in raw_geometry.board_copper_layers(root) or ()]
@@ -1656,6 +1727,17 @@ def _swap_listing(plan: dict) -> dict:
     return out
 
 
+def _change_listing(plan: dict, detail: bool) -> dict:
+    """What the import changes on footprints besides pads and nets (issue 493): the flags always in full, the
+    fields (only with ``update_fields``) cut to the first 20 without ``detail``."""
+    out: dict[str, Any] = {}
+    if "flag_differences" in plan:
+        out.update(output_detail.listing("flag_differences", plan["flag_differences"], True))
+    if "field_changes" in plan:
+        out.update(output_detail.listing("field_changes", plan["field_changes"], detail))
+    return out
+
+
 def _proposal_lists(plan: dict, detail: bool) -> dict:
     """The lists of a proposal (issue 230, slice 2). What the caller decides on (unresolved, mismatches,
     orphans, renetted, stale nets, unreferenced sheets) is always full, each with its ``*_count``. The
@@ -1676,7 +1758,10 @@ def _proposal_lists(plan: dict, detail: bool) -> dict:
         out["nets_truncated"] = True
     # never read: kicad-cli and the walks start at the root (build ticket 26)
     out["unreferenced_sheets"] = plan["unreferenced_sheets"]
+    out.update(_change_listing(plan, detail))
     out.update(_swap_listing(plan))
+    if plan.get("replace_footprints"):  # the proposal only: the confirm refuses it or has removed it
+        out.update(output_detail.listing("copper_under_new_pads", plan["copper_under_new_pads"], True))
     if not detail:
         out["detail_note"] = "already_present is counted only. " + output_detail.DETAIL_NOTE
     return out
@@ -1703,7 +1788,7 @@ def propose_schematic_import(
     """Dry run. Exports the kicad-cli netlist (to a temp file), resolves every
     footprint, plans the staging grid and the nets. Writes nothing. With any
     unresolved footprint the status is ``blocked`` and no token is issued.
-    New footprints always get the symbol's fields, DNP and exclude_from_bom; ``update_fields``
+    New footprints always get the symbol's fields and flags; ``update_fields``
     also syncs them to the footprints already on the board, ``remove_extra_fields`` (only with
     ``update_fields``) also removes their non-mandatory properties the symbol does not have."""
     src = Path(pcb_path)
@@ -1740,10 +1825,17 @@ def propose_schematic_import(
     except Exception as exc:  # noqa: BLE001
         return {"status": "incomplete", "reason": f"could not plan the import: {exc}"}
 
+    targets = _field_targets(plan, update_fields)
+    plan["flag_differences"] = _flag_differences(plan, targets)
+    if update_fields:
+        try:  # the plan's board view drops the properties, so the whole board is read here
+            plan["field_changes"] = _field_changes(write_layer.load(src), plan, targets, remove_extra_fields)
+        except Exception as exc:  # noqa: BLE001
+            return {"status": "incomplete", "reason": f"could not read the board's fields: {exc}"}
     base = _proposal_lists(plan, detail)
     if plan["unresolved"]:
         return {"status": "blocked", "revision_token": None, "reason": _unresolved_reason(plan["unresolved"]), **base}
-    collisions = _field_collisions(plan, _field_targets(plan, update_fields))
+    collisions = _field_collisions(plan, targets)
     if collisions:
         return {
             "status": "blocked", "revision_token": None,
@@ -2019,6 +2111,9 @@ def _build_inner(
         "remove_extra": entry.get("remove_extra_fields", False),
         "before_props": before_props,
     }
+    plan["flag_differences"] = _flag_differences(plan, sync["targets"])
+    if entry.get("update_fields", False):
+        plan["field_changes"] = _field_changes(board._sexp, plan, sync["targets"], sync["remove_extra"])
     _sync_fields(board._sexp, plan, sync["targets"], sync["remove_extra"])
     stats = board.assign_nets_from_netlist(plan["netlist"])
     _set_pin_data(board._sexp, plan["netlist"])
@@ -2106,7 +2201,7 @@ def _pin_data_problem(fresh: Any, netlist: Any) -> tuple[str, str, Any, Any] | N
     return None
 
 
-# --- symbol fields, DNP and exclude_from_bom (issue 346) -----------------------------------
+# --- symbol fields and flags (issues 346, 493) -----------------------------------
 # KiCad 10.0 BOARD_NETLIST_UPDATER::updateFootprintParameters (pcbnew/netlist_reader/
 # board_netlist_updater.cpp), gated by m_updateFields / m_removeExtraFields.
 
@@ -2253,9 +2348,45 @@ def _attr_flags(fp: Any) -> list[str]:
     return [str(v) for v in attr.values] if attr is not None else []
 
 
+def _flag_differences(plan: dict, targets: set[str]) -> list[dict]:
+    """Every synced flag in which a footprint (a new one: its library file) differs from its symbol. ``schematic``
+    None: the symbol does not state the flag the footprint has. ``written``: the confirm writes the schematic's."""
+    rows = []
+    for ref, flags in plan["board_flags"]:
+        sym = plan["symbol_fields"].get(ref)
+        for flag in _SYNCED_FLAGS if sym is not None else ():
+            want, have = sym.get(flag), flag in flags
+            if have != bool(want):
+                rows.append({"reference": ref, "flag": flag, "board": have, "schematic": want,
+                             "written": want is not None and ref in targets})
+    return sorted(rows, key=lambda r: (_natural_key(r["reference"]), _ATTR_ORDER.index(r["flag"])))
+
+
+def _field_changes(root: Any, plan: dict, targets: set[str], remove_extra: bool) -> list[dict]:
+    """The fields ``_sync_fields`` will change on the footprints already on the board, read before it runs."""
+    rows = []
+    for fp in root.children:
+        ref = _reference_of(fp) if fp.name == "footprint" else None
+        if ref not in targets or ref not in plan["symbol_fields"] or ref not in plan["already_present"]:
+            continue
+        want = _wanted_fields(plan, ref)
+        have = {name: value for name, value, _private in map(property_parts, _props(fp))}
+        for name, value in want.items():
+            if name in have:
+                changed = not _same_field(name, have[name], value)
+            else:
+                changed = bool(value) or name not in ("Datasheet", "Description")
+            if changed:
+                rows.append({"reference": ref, "field": name, "board": have.get(name), "schematic": value})
+        if remove_extra:
+            rows += [{"reference": ref, "field": n, "board": v, "schematic": None}
+                     for n, v in have.items() if n not in want and n not in _MANDATORY]
+    return sorted(rows, key=lambda r: (_natural_key(r["reference"]), r["field"]))
+
+
 def _sync_fields(root: Any, plan: dict, targets: set[str], remove_extra: bool) -> None:
-    """Set each target footprint's fields, DNP and exclude_from_bom from its symbol. An existing
-    property keeps its position, layer, hide and effects (only its value changes)."""
+    """Set each target footprint's fields and ``_SYNCED_FLAGS`` from its symbol; a flag the symbol
+    does not state (None) stays as it is. An existing property keeps its position, layer, hide and effects (only its value changes)."""
     from kicad_tools.sexp import SExp
 
     for fp in root.children:
@@ -2282,8 +2413,8 @@ def _sync_fields(root: Any, plan: dict, targets: set[str], remove_extra: bool) -
             ]
         sym = plan["symbol_fields"][ref]
         flags = _attr_flags(fp)
-        wanted = [f for f in flags if f not in ("dnp", "exclude_from_bom")]
-        wanted += [f for f in ("exclude_from_bom", "dnp") if sym[f]]
+        stated = {f: sym[f] for f in _SYNCED_FLAGS if sym.get(f) is not None}
+        wanted = [f for f in flags if f not in stated] + [f for f, on in stated.items() if on]
         if set(wanted) == set(flags):
             continue
         ordered = sorted(wanted, key=lambda f: _ATTR_ORDER.index(f) if f in _ATTR_ORDER else len(_ATTR_ORDER))
@@ -2297,7 +2428,7 @@ def _sync_fields(root: Any, plan: dict, targets: set[str], remove_extra: bool) -
 
 
 def _fields_problem(fresh: Any, plan: dict, sync: dict) -> tuple[str, str, Any, Any] | None:
-    """The first footprint whose raw properties or DNP/BOM flags differ from what the sync promised:
+    """The first footprint whose raw properties or synced flags differ from what the sync promised:
     a target's field values equal the netlist, its earlier properties keep everything but the value,
     an extra one is gone only with remove_extra; every other footprint's properties are unchanged."""
     targets, before = sync["targets"], sync["before_props"]
@@ -2307,6 +2438,17 @@ def _fields_problem(fresh: Any, plan: dict, sync: dict) -> tuple[str, str, Any, 
             continue
         ref = _reference_of(fp)
         was, now = before.get(ref), after.get(ref, [])
+        flags = _attr_flags(fp)
+        stated = plan["symbol_fields"].get(ref, {}) if ref in targets else {}
+        for flag in _SYNCED_FLAGS:  # a flag that is not synced or not stated stays as the footprint had it
+            want_flag = stated.get(flag)
+            allowed = {want_flag} if want_flag is not None else {flag in f for r, f in plan.get("board_flags", ()) if r == ref}
+            if allowed and (flag in flags) not in allowed:
+                source = "the schematic says" if want_flag is not None else "it is not synced and was"
+                return (
+                    f"{ref}: attribute {flag} is {flag in flags}, {source} {next(iter(allowed))}",
+                    f"footprint:{ref} (attr ...)", next(iter(allowed)), flag in flags,
+                )
         if ref not in targets or ref not in plan["symbol_fields"]:
             if was is not None and now != was:
                 return f"{ref}: properties changed although fields were not synced", f"footprint:{ref} properties", was, now
@@ -2346,13 +2488,6 @@ def _fields_problem(fresh: Any, plan: dict, sync: dict) -> tuple[str, str, Any, 
             extra = sorted(n for n in have if n not in want and n not in _MANDATORY)
             if extra:
                 return f"{ref}: extra properties {extra} were not removed", f"footprint:{ref} properties", [], extra
-        flags = _attr_flags(fp)
-        for flag in ("dnp", "exclude_from_bom"):
-            if (flag in flags) != bool(plan["symbol_fields"][ref][flag]):
-                return (
-                    f"{ref}: attribute {flag} is {flag in flags}, the schematic says {plan['symbol_fields'][ref][flag]}",
-                    f"footprint:{ref} (attr ...)", plan["symbol_fields"][ref][flag], flag in flags,
-                )
     return None
 
 
@@ -2801,6 +2936,7 @@ def _confirm_lists(plan: dict, detail: bool) -> dict:
     for key in ("footprint_mismatches", "orphans", "renetted"):
         out.update(output_detail.listing(key, plan[key], True))
     out.update(output_detail.listing("stale_nets_removed", sorted(plan["stale_nets"]), True))
+    out.update(_change_listing(plan, detail))
     out.update(_swap_listing(plan))
     out.update(staging=plan["staging"], nets=nets if detail else dict(list(nets.items())[: output_detail.LIMIT]), net_count=len(nets))
     if not detail and len(nets) > output_detail.LIMIT:
@@ -2852,7 +2988,7 @@ def confirm_schematic_import(
         "drc_excluded": {"count": len(built["drc_excluded"]), "items": built["drc_excluded"]},
         "verified": (
             "reloaded from disk: footprint set, raw positions, every pad net, pinfunction and pintype equal the "
-            "kicad-cli netlist; the synced footprints' Value, field values, dnp and exclude_from_bom equal the netlist, "
+            "kicad-cli netlist; the synced footprints' Value, field values, dnp, exclude_from_bom and (where the sheets state it) exclude_from_pos_files equal the netlist, "
             "their other properties changed only in value; kicad-cli DRC before and after: no new error, no new unconnected item"
         ),
         "note": (
