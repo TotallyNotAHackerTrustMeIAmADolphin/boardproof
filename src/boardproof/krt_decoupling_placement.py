@@ -67,9 +67,9 @@ def _error(code: str, reason: str, **extra: Any) -> dict:
     return {"status": "error", "code": code, "reason": reason + "; nothing was proposed", **extra}
 
 
-def _grade(pcb: Path, capacitors: list[str] | None, power_nets: list[str] | None) -> dict:
+def _grade(pcb: Path, capacitors: list[str] | None, power_nets: list[str] | None, root: Any = None) -> dict:
     return decoupling_check.check_decoupling_placement(
-        pcb, power_nets=power_nets, capacitors=capacitors, detail=True, limit=decoupling_check.MAX_LIMIT
+        pcb, power_nets=power_nets, capacitors=capacitors, detail=True, limit=decoupling_check.MAX_LIMIT, board_root=root
     )
 
 
@@ -82,8 +82,7 @@ def _rows(grade: dict) -> dict[str, list[dict]]:
     return out
 
 
-def _references(pcb: Path) -> list[str]:
-    root = write_layer.load(pcb)
+def _references(root: Any) -> list[str]:
     return [raw_geometry.reference_of(n) or "" for n in root.children if not n.is_atom and n.name == "footprint"]
 
 
@@ -111,13 +110,16 @@ def propose_decoupling_placement(
     if problem := checkpoint.output_dir_problem(src, out_dir, what="the placement"):
         return _error("invalid_argument", problem)
 
-    before = _grade(src, capacitors, power_nets)
+    root = raw_geometry.tree_or_none(src)  # one tree of the unchanged board for the checks before the placer, only read
+    before = _grade(src, capacitors, power_nets, root)
     if "summary" not in before:
         return _error("parse_gap", f"the decoupling check could not read the board: {before.get('reason')}")
     try:
-        refs = _references(src)
+        root = write_layer.load(src) if root is None else root
+        refs = _references(root)
         not_measured: list[str] = []
-        parts = {p.reference: p for p in placement_anchor.read_parts(write_layer.load(src), unmeasured=not_measured)}
+        parts = {p.reference: p for p in placement_anchor.read_parts(root, unmeasured=not_measured)}
+        del root
     except Exception as exc:  # noqa: BLE001
         return _error("parse_gap", f"could not read the footprints: {exc}")
     if "" in refs or len(set(refs)) != len(refs):
@@ -169,8 +171,8 @@ def propose_decoupling_placement(
         try:
             graded = checkpoint.copy_project(src, tmp / "graded", skip_suffixes=(".kicad_net",), max_bytes=_MAX_COPY_BYTES)
             placement_anchor.write_poses(graded, delta)
-            after = _grade(graded, capacitors, power_nets)
             root_after = write_layer.load(graded)
+            after = _grade(graded, capacitors, power_nets, root_after)
             outline, outline_problem = placement_anchor.outline_rect(root_after)
             after_parts = placement_anchor.read_parts(root_after, unmeasured=[])
         except Exception as exc:  # noqa: BLE001

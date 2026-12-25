@@ -25,6 +25,7 @@ Test seams ``fill`` and ``drc`` are keywords of the Python functions only; the t
 
 from __future__ import annotations
 
+import copy
 import secrets
 import tempfile
 import time
@@ -503,16 +504,18 @@ def _without_edited(pcb: Path, plan: list[dict]) -> str:
     return write_layer.serialise(root, compact=True)
 
 
-def _wrong_zones(pcb: Path, plan: list[dict]) -> list[dict]:
-    """Every added zone whose tokens are not the planned ones, and every absorbed zone that is still there."""
-    nodes = gate._zone_nodes(zone_refill.without_fill(write_layer.load(pcb)))
+def _wrong_zones(board: Any, name: str, plan: list[dict]) -> list[dict]:
+    """Every added zone whose tokens are not the planned ones, and every absorbed zone that is still there. ``board``, the raw tree of
+    the written file, is only read: the fill is left out of a copy of the zone."""
+    nodes = gate._zone_nodes(board)
     wrong = []
     for p in plan:
         if "node" in p:
-            read = write_layer.serialise(nodes[p["uuid"]], compact=True) if p["uuid"] in nodes else None
+            read = (write_layer.serialise(zone_refill.without_fill(copy.deepcopy(nodes[p["uuid"]])), compact=True)
+                    if p["uuid"] in nodes else None)
             if read != p["node"]:
-                wrong.append(checkpoint.mismatch(pcb.name, f"added zone {p['uuid']}", p["node"], read))
-        wrong += [checkpoint.mismatch(pcb.name, f"zone {uid}", f"merged into {p['uuid']}", "still there") for uid in p.get("absorbs", ()) if uid in nodes]
+                wrong.append(checkpoint.mismatch(name, f"added zone {p['uuid']}", p["node"], read))
+        wrong += [checkpoint.mismatch(name, f"zone {uid}", f"merged into {p['uuid']}", "still there") for uid in p.get("absorbs", ()) if uid in nodes]
     return wrong
 
 
@@ -530,14 +533,16 @@ def _verify(src: Path, plan: list[dict], state: dict, drc: Any) -> dict:
     pcb: Path = state["pcb"]
     mm = checkpoint.mismatch
     try:
-        zones = {z["uuid"]: z for z in _read_zones(write_layer.load(pcb)) if not z["keepout"]}
+        written = write_layer.load(pcb)  # for the two checks that only read it; ``_without_edited`` strips a tree of its own
+        zones = {z["uuid"]: z for z in _read_zones(written) if not z["keepout"]}
         wrong = []
         for p in plan:
             got = zones.get(p["uuid"])
             read = None if got is None or got["arcs"] or got["holes"] else [list(q) for q in got["ring"]]
             if read != p["outline_after"]:
                 wrong.append(mm(pcb.name, f"outline of zone {p['uuid']}", p["outline_after"], read))
-        wrong += _wrong_zones(pcb, plan)
+        wrong += _wrong_zones(written, pcb.name, plan)
+        del written
         rest_differs = _without_edited(pcb, plan) != _without_edited(src, plan)
     except Exception as exc:  # noqa: BLE001
         raise checkpoint.NotVerified(f"CRITICAL: the written board failed to re-read: {exc}",

@@ -260,6 +260,17 @@ class FootprintGeometry:
     pads: tuple[PadGeometry, ...] = ()
 
 
+def tree_or_none(path: str | Path) -> Any:
+    """The raw tree of a board that a call hands to several of its checks (issue 687), or None when it cannot be read. With None each
+    check reads the file itself and reports the failure in its own words. The checks only read the tree."""
+    from boardproof import write_layer
+
+    try:
+        return write_layer.load(path)
+    except Exception:  # noqa: BLE001 - reported by every check that needs the board
+        return None
+
+
 def _root(board: Any) -> Any:
     if isinstance(board, (str, Path)):
         from boardproof import write_layer

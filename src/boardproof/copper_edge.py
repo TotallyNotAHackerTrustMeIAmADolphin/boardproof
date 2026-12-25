@@ -98,13 +98,14 @@ def _copper(root: Any) -> list[dict]:
     return items
 
 
-def find_copper_outside_edge(pcb_path: str | Path) -> dict:
+def find_copper_outside_edge(pcb_path: str | Path, *, root: Any = None) -> dict:
     """Every copper item (track, via, pad, zone fill) that reaches past the Edge.Cuts outline, one
     finding per item: ``kind``, ``item`` (uuid), ``layer``, ``footprint`` (pads), ``wholly_outside``,
     ``outside_area_mm2`` and ``position_mm`` (a point of the copper outside). ``status`` is complete or
-    incomplete (no result: the board, its outline or a copper item could not be read)."""
+    incomplete (no result: the board, its outline or a copper item could not be read). ``root``: the board's raw
+    tree when the caller has read it; it is only read."""
     try:
-        root = write_layer.load(pcb_path)
+        root = write_layer.load(pcb_path) if root is None else root
         area = _board_area(root)
         items = _copper(root)
     except Exception as exc:  # noqa: BLE001 - unreadable means incomplete, never clear

@@ -15,8 +15,9 @@ New here are ``revision_marking`` (the title block revision against the silkscre
 
 Every item has its own state; ``STATES`` orders them from best to worst and the whole answer is the worst item. An
 item that raised, got an unknown answer or lacked an input is ``incomplete``. The project is only read: its KiCad
-files are hashed before and after the run, and a change in between makes every item ``incomplete``, because the
-items may then describe different boards.
+files are hashed before and after the run, and a change that shows there, or in the bytes of the tree the items share,
+leaves no item clear: each is ``incomplete``, or ``findings`` where it has some, because the items may then describe
+different boards.
 
 Order files are compared by file name, zip members included, line by line. Left out of the comparison: dates, and
 the name and GUID of the Gerber project id. The revision in the project id stays in. A pair that differs only in
@@ -26,6 +27,7 @@ the KiCad version that wrote it is a warning. Files whose coordinates all lie on
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -125,8 +127,8 @@ def _board_gate(result: dict[str, Any], detail: bool) -> dict[str, Any]:
     return _item("incomplete", [f"verify_board gave no known verdict ({verdict!r})"], **shown)
 
 
-def _bom_fields(pcb: Path, root: Path, export: dict[str, Any], detail: bool) -> dict[str, Any]:
-    result = bom_lcsc.check_bom(str(root), root_sch=str(root), pcb_path=str(pcb))
+def _bom_fields(pcb: Path, root: Path, export: dict[str, Any], detail: bool, board: Any = None) -> dict[str, Any]:
+    result = bom_lcsc.check_bom(str(root), root_sch=str(root), pcb_path=str(pcb), board_root=board)
     if result.get("ok") is not True:
         return _item("incomplete", [f"the BOM check did not run: {result.get('reason')}"])
     parts: list[tuple[str, str]] = []
@@ -170,12 +172,12 @@ def _fab_choice(root: Any, layer_count: int | None, copper_weight_oz: float | No
     return len(layers), 1.0 if copper_weight_oz is None else copper_weight_oz, None
 
 
-def _silkscreen(pcb: Path, manufacturer: str, choice: Callable[[], tuple], detail: bool) -> dict[str, Any]:
+def _silkscreen(pcb: Path, manufacturer: str, choice: Callable[[], tuple], detail: bool, board: Any = None) -> dict[str, Any]:
     floor = get_profile(manufacturer).canonical_floor(*choice())
     height, stroke = floor.get("text_height_mm"), floor.get("text_thickness_mm")
     if height is None or stroke is None:
         return _item("incomplete", [f"{manufacturer} publishes no silkscreen text height or stroke in this profile"])
-    result = silk_minimums.below_minimums(pcb, height, stroke)
+    result = silk_minimums.below_minimums(pcb, height, stroke, root=board)
     minimums = {"height_mm": height, "thickness_mm": stroke, "source": manufacturer}
     if result["status"] != "complete":
         return _item("incomplete", [str(result.get("reason"))], minimums=minimums)
@@ -221,9 +223,9 @@ def _pins_without_capacitor(rows: list[dict[str, Any]], named: dict[str, str]) -
 
 
 def _decoupling(pcb: Path, power_nets: list[str] | None, declared: str | None, not_decoupling: dict[str, str] | None = None,
-                detail: bool = False) -> dict[str, Any]:
+                detail: bool = False, board: Any = None) -> dict[str, Any]:
     named = not_decoupling or {}
-    result = decoupling_check.check_decoupling_placement(pcb, power_nets=power_nets)
+    result = decoupling_check.check_decoupling_placement(pcb, power_nets=power_nets, board_root=board)
     if result.get("status") not in ("ok", "nothing_checked"):
         return _item("incomplete", [str(result.get("reason"))])
     summary = result["summary"]
@@ -246,7 +248,7 @@ def _decoupling(pcb: Path, power_nets: list[str] | None, declared: str | None, n
     parts = []
     undecided, flagged, checked = summary["counts_by_status"]["incomplete"], summary["flagged"], summary["checked"]
     if named or result["capacitors"].get("truncated"):
-        result = decoupling_check.check_decoupling_placement(pcb, power_nets=power_nets, detail=True, limit=decoupling_check.MAX_LIMIT)
+        result = decoupling_check.check_decoupling_placement(pcb, power_nets=power_nets, detail=True, limit=decoupling_check.MAX_LIMIT, board_root=board)
         if result.get("status") != "ok" or len(_capacitor_rows(result)) != checked:
             return _item("incomplete", ["not every measured capacitor could be listed"], **shown)
     rows = _capacitor_rows(result)
@@ -277,9 +279,10 @@ def _decoupling(pcb: Path, power_nets: list[str] | None, declared: str | None, n
     return _judged(parts, **shown)
 
 
-def _copper_to_edge(pcb: Path, manufacturer: str, choice: Callable[[], tuple], graded: dict[str, Any], detail: bool) -> dict[str, Any]:
+def _copper_to_edge(pcb: Path, manufacturer: str, choice: Callable[[], tuple], graded: dict[str, Any], detail: bool,
+                    board: Any = None) -> dict[str, Any]:
     parts: list[tuple[str, str]] = []
-    outside = copper_edge.find_copper_outside_edge(pcb)
+    outside = copper_edge.find_copper_outside_edge(pcb, root=board)
     if outside["status"] != "complete":
         parts.append(("incomplete", str(outside.get("reason"))))
     elif outside["findings"]:
@@ -290,7 +293,7 @@ def _copper_to_edge(pcb: Path, manufacturer: str, choice: Callable[[], tuple], g
     elif graded.get("verdict") not in ("PASS", "FAIL") or graded.get("incomplete_reasons"):
         parts.append(("incomplete", "the verify_board run is missing or has incomplete_reasons: that it lists no copper_edge_clearance finding shows nothing"))
     layers, copper, config = choice()
-    compared = compare_to_profile(pcb, manufacturer, layers, copper, config_id=config)
+    compared = compare_to_profile(pcb, manufacturer, layers, copper, config_id=config, root=board)
     row = next((f for f in compared.get("findings") or [] if f["rule"] == "edge_clearance_mm"), None)
     rule = {k: row[k] for k in ("verdict", "board_value_mm", "board_value_source", "fab_floor_mm", "fab_floor_source")} if row else None
     if rule is None:
@@ -409,7 +412,7 @@ def _revision(pcb: Path, board: Any, root: Path, names: list[str], detail: bool)
     parts: list[tuple[str, str]] = []
 
     texts, unresolved = [], []
-    records = [*silk_minimums.scan_silk_texts(pcb), *silk_minimums._collect_unhandled_kinds(board)]
+    records = [*silk_minimums.scan_silk_texts(pcb, root=board), *silk_minimums._collect_unhandled_kinds(board)]
     for record in records:
         if record.get("hidden") or record["field"] in _NOT_A_REVISION:
             continue
@@ -752,6 +755,24 @@ def _refusal(pcb: Path, root: Path, out: Path, order_files_dir: str | None, not_
     return None
 
 
+def _shared_tree(pcb: Path, sha: str | None) -> tuple[Any, bool]:
+    """``(tree, changed)``: the raw tree the read-only items share (issue 687), and whether the file changed since the call took its
+    hash ``sha`` before the first item: true until the bytes read here have that hash, so also when the file cannot be read any more.
+    The tree is None then, and when the board cannot be parsed or is newer than the measured versions: each item reads the file
+    itself. Without a ``sha`` nothing can be compared, and the call says so."""
+    changed = sha is not None
+    try:
+        data = pcb.read_bytes()
+        if hashlib.sha256(data).hexdigest() != sha:
+            return None, changed
+        changed = False
+        tree = write_layer.parse_string(data.decode("utf-8"))
+        write_layer.check_file_version(tree, pcb)
+        return tree, False
+    except Exception:  # noqa: BLE001 - reported by every item that needs the board
+        return None, changed
+
+
 def _snapshot(pcb: Path, root: Path) -> list[tuple[str | None, str | None]]:
     """The hashes of the board's project and, when it lies elsewhere, of the schematic's."""
     state = gate_state.GateState()
@@ -811,29 +832,36 @@ def run_pre_order_check(
     order_files = _guarded(build)
     fresh = collect(out)
 
+    # Read after the gate and the export, which read the file themselves, and only shared when it holds the bytes hashed in ``before``.
+    # The items only read it. Anything else is a change during the run, also when the file is put back before ``after``.
+    board, changed = _shared_tree(pcb, before[0][0])
+
+    def own_board() -> Any:
+        return write_layer.load(pcb) if board is None else board
+
     def choice() -> tuple:
-        return _fab_choice(write_layer.load(pcb), layer_count, copper_weight_oz, config_id)
+        return _fab_choice(own_board(), layer_count, copper_weight_oz, config_id)
 
     def revision() -> dict[str, Any]:
         names = sorted(p.name for p in pcb.parent.iterdir() if p.is_file())
         names += fresh["names"] + (collect(Path(order_files_dir))["names"] if order_files_dir else [])
-        return _revision(pcb, write_layer.load(pcb), root, names, detail)
+        return _revision(pcb, own_board(), root, names, detail)
 
     items = {
         "board_gate": board_gate,
-        "bom_fields": _guarded(lambda: _bom_fields(pcb, root, export, detail)),
-        "silkscreen_minimums": _guarded(lambda: _silkscreen(pcb, manufacturer, choice, detail)),
-        "decoupling_distance": _guarded(lambda: _decoupling(pcb, power_nets, declared.get("decoupling_distance"), not_decoupling, detail)),
-        "copper_to_edge": _guarded(lambda: _copper_to_edge(pcb, manufacturer, choice, graded, detail)),
+        "bom_fields": _guarded(lambda: _bom_fields(pcb, root, export, detail, board)),
+        "silkscreen_minimums": _guarded(lambda: _silkscreen(pcb, manufacturer, choice, detail, board)),
+        "decoupling_distance": _guarded(lambda: _decoupling(pcb, power_nets, declared.get("decoupling_distance"), not_decoupling, detail, board)),
+        "copper_to_edge": _guarded(lambda: _copper_to_edge(pcb, manufacturer, choice, graded, detail, board)),
         "revision_marking": _guarded(revision),
         "order_files": order_files,
         "order_files_match": _guarded(lambda: _order_files_match(
             order_files_dir, pcb, order_files, fresh, declared.get("order_files_match"), detail)),
     }
     after = _snapshot(pcb, root)
-    unchanged = before == after and all(None not in pair for pair in before)
+    unchanged = not changed and before == after and all(None not in pair for pair in before)
     if not unchanged:
-        why = ("the project's files changed during the run: the items may describe different boards, run it again" if before != after
+        why = ("the project's files changed during the run: the items may describe different boards, run it again" if changed or before != after
                else "the project's files could not be hashed, so a change during the run would go unseen")
         for item in items.values():
             item["state"] = worst([item["state"], "incomplete"])

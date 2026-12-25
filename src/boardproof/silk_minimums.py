@@ -225,9 +225,9 @@ def _collect(root: Any) -> list[tuple[dict, dict]]:
     return found
 
 
-def scan_silk_texts(pcb_path: str | Path) -> list[dict]:
-    """Every silkscreen text on the board with its raw size and stroke."""
-    return [rec for rec, _ in _collect(ip._parse(pcb_path))]
+def scan_silk_texts(pcb_path: str | Path, *, root: Any = None) -> list[dict]:
+    """Every silkscreen text on the board with its raw size and stroke. ``root``: the board's raw tree when the caller has read it."""
+    return [rec for rec, _ in _collect(ip._parse(pcb_path) if root is None else root)]
 
 
 # --- planning --------------------------------------------------------------------
@@ -314,9 +314,10 @@ def _check_minimums(min_h: Any, min_t: Any) -> str | None:
     return None
 
 
-def below_minimums(pcb_path: str | Path, min_height_mm: float, min_thickness_mm: float) -> dict:
+def below_minimums(pcb_path: str | Path, min_height_mm: float, min_thickness_mm: float, *, root: Any = None) -> dict:
     """Read-only: every silkscreen text below the minimums (``changes``, as the propose call lists them) and every
-    one that cannot be measured (``unhandled``). ``status`` is complete, error (bad minimums) or incomplete."""
+    one that cannot be measured (``unhandled``). ``status`` is complete, error (bad minimums) or incomplete.
+    ``root``: the board's raw tree when the caller has read it; it is only read."""
     bad = _check_minimums(min_height_mm, min_thickness_mm)
     if bad:
         return {"status": "error", "reason": bad}
@@ -324,7 +325,7 @@ def below_minimums(pcb_path: str | Path, min_height_mm: float, min_thickness_mm:
     if not src.is_file():
         return {"status": "incomplete", "reason": f"file not found: {pcb_path}"}
     try:
-        changes, unhandled = _plan_all(ip._parse(src), min_height_mm, min_thickness_mm)
+        changes, unhandled = _plan_all(ip._parse(src) if root is None else root, min_height_mm, min_thickness_mm)
     except Exception as exc:  # noqa: BLE001
         return {"status": "incomplete", "reason": f"failed to parse board: {exc}"}
     return {"status": "complete", "changes": changes, "unhandled": unhandled}

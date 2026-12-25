@@ -408,7 +408,7 @@ def test_a_silkscreen_text_that_cannot_be_measured_is_incomplete(tmp_path):
 def test_an_outline_that_cannot_be_read_is_incomplete(tmp_path, monkeypatch):
     pcb = _project(tmp_path)
     _set_project(pcb, lambda d: d["board"]["design_settings"]["rules"].update(min_copper_edge_clearance=0.3))
-    monkeypatch.setattr(copper_edge, "find_copper_outside_edge", lambda _p: {"status": "incomplete", "reason": "open outline", "findings": []})
+    monkeypatch.setattr(copper_edge, "find_copper_outside_edge", lambda _p, **_k: {"status": "incomplete", "reason": "open outline", "findings": []})
     item = _edge(pcb)
     assert item["state"] == "incomplete" and item["reasons"] == ["open outline"]
 

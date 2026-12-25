@@ -403,11 +403,12 @@ def _ignored_lcsc_values(props: dict[str, str]) -> list[str]:
             if p.lower() not in _GENERIC_FIELDS and props[p].strip() and not LCSC_RE.match(props[p].strip())]
 
 
-def _pcb_footprints(pcb_path: str) -> tuple[dict[str, list[str]], dict[str, list[dict[str, str]]]]:
-    """Footprint library ids and properties of the board by reference, in file order (a reference used twice keeps both)."""
+def _pcb_footprints(pcb_path: str, board: Any = None) -> tuple[dict[str, list[str]], dict[str, list[dict[str, str]]]]:
+    """Footprint library ids and properties of the board by reference, in file order (a reference used twice keeps both).
+    ``board``: its raw tree when the caller has read it; it is only read."""
     from boardproof import raw_geometry, write_layer
 
-    root = write_layer.load(pcb_path)
+    root = write_layer.load(pcb_path) if board is None else board
     ids: dict[str, list[str]] = {}
     for fp in raw_geometry.read_footprints(root):
         if fp.reference:
@@ -479,9 +480,10 @@ def _unresolved_line(line: dict[str, Any]) -> dict[str, Any]:
 def check_bom(
     sch_path: str, references: Any = None, root_sch: str | None = None, pcb_path: str | None = None,
     include_stock: bool = False, max_stock_lookups: int = DEFAULT_MAX_STOCK_LOOKUPS,
-    *, index: Any = None, registry: Any = None,
+    *, index: Any = None, registry: Any = None, board_root: Any = None,
 ) -> dict[str, Any]:
-    """Read-only: one line per placed part of the project (or of ``references``) checked against LCSC data."""
+    """Read-only: one line per placed part of the project (or of ``references``) checked against LCSC data. ``board_root``: the raw
+    tree of ``pcb_path`` when the caller has read it."""
     try:
         wanted = field_check._names(references, "references")
         if not isinstance(include_stock, bool):
@@ -492,7 +494,7 @@ def check_bom(
         board_props: dict[str, list[dict[str, str]]] = {}
         if pcb_path is not None:
             try:
-                board, board_props = _pcb_footprints(pcb_path)
+                board, board_props = _pcb_footprints(pcb_path, board_root)
             except Exception as exc:  # noqa: BLE001 -- an unreadable board is a refusal, not a silent fall back to the schematic
                 raise SheetAuthoringError("pcb_unreadable", f"could not read the footprints of {pcb_path}: {exc}") from exc
         root_file, tree = field_check._resolve(sch_path, root_sch)

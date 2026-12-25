@@ -102,7 +102,10 @@ def find_track_jogs(
     jog_max_mm: float = DEFAULT_JOG_MAX_MM,
     angle_tol_deg: float = DEFAULT_ANGLE_TOL_DEG,
     detail: bool = False,
+    *,
+    board_root: Any = None,
 ) -> dict:
+    """``board_root``: the raw tree of ``pcb_path`` when the caller has read it; it is only read."""
     src = Path(pcb_path)
     if not src.is_file():
         return _error(f"file not found: {pcb_path}")
@@ -113,7 +116,7 @@ def find_track_jogs(
     if nets is not None and (not isinstance(nets, list) or not nets or not all(isinstance(n, str) for n in nets)):
         return _error("nets must be a non-empty list of net names, or omitted for every net")
     try:
-        root = write_layer.load(src)
+        root = write_layer.load(src) if board_root is None else board_root
         table = raw_geometry.net_table(root)
         board_copper = raw_geometry.board_copper_layers(root)
         footprints = raw_geometry.read_footprints(root)

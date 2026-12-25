@@ -139,11 +139,12 @@ def _leaf_diff(a: Any, b: Any, path: str = "") -> list[str]:
     return [] if a == b else [path or "/"]
 
 
-def _board_net_names(pcb_path: Path) -> set[str]:
+def _board_net_names(pcb_path: Path, root: Any = None) -> set[str]:
     """Every net name of the board, whatever the file version: the top-level declarations (KiCad 9 and
     older) plus every ``(net ...)`` of a pad, track, via or zone (KiCad 10 writes only those). Read by the
-    shared reader of issue 224; a net form it does not know raises ``RawGeometryError``."""
-    root = write_layer.load(pcb_path)
+    shared reader of issue 224; a net form it does not know raises ``RawGeometryError``. ``root``: the board's raw tree
+    when the caller has read it."""
+    root = write_layer.load(pcb_path) if root is None else root
     table = raw_geometry.net_table(root)
     names = {n for n in table.values() if n}
 

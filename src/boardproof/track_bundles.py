@@ -114,7 +114,10 @@ def report_track_bundles(
     parallel_tol_deg: float = DEFAULT_PARALLEL_TOL_DEG,
     outlier_max_mm: float = DEFAULT_OUTLIER_MAX_MM,
     pitch_spread_tol_mm: float = DEFAULT_PITCH_SPREAD_TOL_MM,
+    *,
+    board_root: Any = None,
 ) -> dict:
+    """``board_root``: the raw tree of ``pcb_path`` when the caller has read it; it is only read."""
     src = Path(pcb_path)
     if not src.is_file():
         return _error(f"file not found: {pcb_path}")
@@ -127,7 +130,7 @@ def report_track_bundles(
     if not _valid(pitch_spread_tol_mm, MAX_PITCH_SPREAD_TOL_MM):
         return _error(f"pitch_spread_tol_mm must be a finite number above 0 and at most {MAX_PITCH_SPREAD_TOL_MM}")
     try:
-        root = write_layer.load(src)
+        root = write_layer.load(src) if board_root is None else board_root
         table = raw_geometry.net_table(root)
         board_copper = raw_geometry.board_copper_layers(root)
     except Exception as exc:  # noqa: BLE001 - the message names the file or token

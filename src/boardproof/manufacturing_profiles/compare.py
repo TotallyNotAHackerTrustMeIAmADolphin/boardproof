@@ -199,12 +199,13 @@ def _pad_pth(pad: Any) -> tuple[float | None, float | None, list[str]]:
     return drill, min(rings), []
 
 
-def _placed_minima(pcb_path: str | Path) -> tuple[dict[str, float], dict[str, list[str]]]:
+def _placed_minima(pcb_path: str | Path, root: Any = None) -> tuple[dict[str, float], dict[str, list[str]]]:
     """(minima, gaps): the smallest track width, via diameter, via drill and ring, PTH pad drill and ring from
-    the raw tokens, and per canonical row the reasons a placed item could not be measured."""
+    the raw tokens, and per canonical row the reasons a placed item could not be measured. ``root``: the board's raw tree when the
+    caller has read it."""
     from boardproof import write_layer
 
-    root = write_layer.load(Path(pcb_path))
+    root = write_layer.load(Path(pcb_path)) if root is None else root
     found: dict[str, list[float]] = {
         "track_width_mm": [], "via_diameter_mm": [], "via_drill_mm": [], "via_annular_ring_mm": [],
         "pth_drill_mm": [], "annular_ring_mm": [],
@@ -288,7 +289,7 @@ def _custom_candidates(
     return cands, ambiguous, zero
 
 
-def floor_board_values(board: dict, pcb_path: str | Path | None) -> tuple[dict[str, dict], list[str], bool]:
+def floor_board_values(board: dict, pcb_path: str | Path | None, root: Any = None) -> tuple[dict[str, dict], list[str], bool]:
     """Per canonical rule: the smallest value any source allows, for the fab floor comparison.
 
     Returns ``({canonical: {value_mm, source, candidates_mm, conditioned_only, ambiguous_mm}}, notes,
@@ -320,7 +321,7 @@ def floor_board_values(board: dict, pcb_path: str | Path | None) -> tuple[dict[s
             ambiguous.setdefault(canonical, {})[label] = value
     if pcb_path is not None:
         try:
-            minima, gaps = _placed_minima(pcb_path)
+            minima, gaps = _placed_minima(pcb_path, root)
             for canonical, value in minima.items():
                 general.setdefault(canonical, {})[f"placed_items:{canonical}"] = value
             for canonical, why in gaps.items():
@@ -399,6 +400,8 @@ def compare_to_profile(
     copper_weight_oz: float | None = None,
     board_result: dict | None = None,
     config_id: str | None = None,
+    *,
+    root: Any = None,
 ) -> dict:
     """Check one board's effective rules against a fab's capability floor.
 
@@ -411,7 +414,8 @@ def compare_to_profile(
     only raise a false alarm, never a false ok. Any 0 rule on a row gives
     ``board_rule_zero`` even when the geometry meets the floor: KiCad checks nothing.
     Exception: a 0 ``min_clearance`` with positive net class clearances is not a zero rule
-    (``zero_project_rules``), because KiCad checks the net class clearance.
+    (``zero_project_rules``), because KiCad checks the net class clearance. ``root``: the raw tree of the
+    board for its placed items, when the caller has read it.
     """
     profile = get_profile(manufacturer)
     fab_rules = profile.get_rules(layer_count, copper_weight_oz, config_id)
@@ -428,7 +432,7 @@ def compare_to_profile(
             "reason": board.get("reason", "board design rules could not be read"),
             "pcb_path": str(pcb_path),
         }
-    board_effective, floor_notes, placed_unreadable = floor_board_values(board, pcb_path)
+    board_effective, floor_notes, placed_unreadable = floor_board_values(board, pcb_path, root)
 
     findings: list[dict] = []
     for canonical, fab_field in CANONICAL_FROM_FAB_FIELD.items():

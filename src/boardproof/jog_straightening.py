@@ -178,7 +178,7 @@ class _Planner:
         self.nodes, self.table = te._copper(root)
         self.by_uuid = {te.uuid(n): n for n in self.nodes}
         self.members = te._members(root)
-        declared = board_rules._board_net_names(src)  # pads and zones too: a KiCad 10 file has no net table
+        declared = board_rules._board_net_names(src, root)  # pads and zones too: a KiCad 10 file has no net table
         unknown = sorted(set(protect) - declared)
         if unknown:  # a misspelt name must not leave a net unprotected
             raise checkpoint.Failed("error", f"protect_nets names net(s) that are not on the board: {unknown}")
@@ -188,7 +188,7 @@ class _Planner:
         for item in items:
             self.copper.setdefault(item.net, []).append(item)
         self.arcs = [(item, *shape) for item in items if item.arc for shape in item.shapes]
-        self.bundled = _bundled(src)
+        self.bundled = _bundled(src, root)
 
     def plan(self, row: dict) -> dict:
         net, on = row["net"], row["layer"]
@@ -261,9 +261,10 @@ class _Planner:
                 raise _Left(f"other copper of the net touches the piece that would go: {item.kind} {item.owner or item.uuid}")
 
 
-def _bundled(pcb: Path) -> dict[tuple, list[str]]:
-    """(layer, net, end, end) of every member of a bundle of ``report_track_bundles`` -> the nets of its bundle."""
-    found = track_bundles.report_track_bundles(pcb)
+def _bundled(pcb: Path, root: Any) -> dict[tuple, list[str]]:
+    """(layer, net, end, end) of every member of a bundle of ``report_track_bundles`` -> the nets of its bundle. ``root``: the raw tree
+    of ``pcb``, None: read here."""
+    found = track_bundles.report_track_bundles(pcb, board_root=root)
     if found["status"] == "error":
         raise checkpoint.Failed("incomplete", f"the bundles could not be read: {found['reason']}")
     if found["unreadable"]:
@@ -274,8 +275,9 @@ def _bundled(pcb: Path) -> dict[tuple, list[str]]:
 
 def _bundle_problems(pcb: Path, uuids: set[str]) -> list[dict]:
     """The changed tracks that run in a bundle on the written copy: the line laid, not the one ``find_track_jogs`` measured."""
-    bundled = _bundled(pcb)
-    nodes, table = te._copper(write_layer.load(pcb))
+    root = raw_geometry.tree_or_none(pcb)
+    bundled = _bundled(pcb, root)
+    nodes, table = te._copper(write_layer.load(pcb) if root is None else root)
     keys = {te.uuid(n): (te.layer(n), raw_geometry.net_name(n, table), *sorted((te.xy(n, "start"), te.xy(n, "end"))))
             for n in nodes if te.uuid(n) in uuids}
     return [{"uuids": {u}, "nets": set(), "text": f"track {u} runs in a bundle of {bundled[k]}"} for u, k in keys.items() if k in bundled]
@@ -413,12 +415,14 @@ def _propose(src: Path, nets: Any, jog_max: Any, protect: Any, output_dir: Any, 
     problem = checkpoint.output_dir_problem(src, out_dir, what="the jog straightening")
     if problem:
         raise checkpoint.Failed("error", problem)
-    found = find_track_jogs(src, nets, jog_max, detail=True)
+    root = raw_geometry.tree_or_none(src)  # one tree of the unchanged board for finding and planning, only read
+    found = find_track_jogs(src, nets, jog_max, detail=True, board_root=root)
     if found["status"] == "error":
         raise checkpoint.Failed("error", found["reason"])
     jogs = [{**f, "uuid": f["uuids"][0]} for f in found["findings"] if f["kind"] == "jog"]
     shown.update(straightened=[], not_straightened=_undecided(jogs))  # what stays when the board cannot be read
-    planner = _Planner(src, write_layer.load(src), protect or [])
+    planner = _Planner(src, write_layer.load(src) if root is None else root, protect or [])
+    del root  # the proof below reads the copies it writes
     picks: list[dict] = []
     left: list[dict] = []
     used: set[str] = set()

@@ -127,11 +127,13 @@ def _plan_cluster(g: dict, nodes: list, table: dict, max_miss: float) -> tuple[d
 
 
 def _plan(src: Path, nets: Any, max_miss: float, min_piece: float) -> dict:
-    found = find_track_end_misses(src, nets, max_miss, detail=True)
+    root = raw_geometry.tree_or_none(src)  # one tree of the unchanged board for finding and planning, only read
+    found = find_track_end_misses(src, nets, max_miss, detail=True, board_root=root)
     if found["status"] == "error":
         raise checkpoint.Failed("error", found["reason"])
     rows = [f for f in found["findings"] if f["kind"] == "near_miss"]
-    root = write_layer.load(src)
+    if root is None:
+        root = write_layer.load(src)
     nodes, table = te._copper(root)
     snapped, not_snapped, specs = [], [], []
     for g in _clusters(rows):

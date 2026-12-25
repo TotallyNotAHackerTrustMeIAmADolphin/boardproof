@@ -2209,9 +2209,9 @@ def build(mcp: MCPServer) -> list[str]:
             board = write_layer.load_pcb(path)
         except Exception as exc:  # noqa: BLE001
             return {"status": "incomplete", "reason": f"failed to load board: {exc}"}
-        if (refusal := _frame_gate(path, board, strict=True)) is not None:
-            return refusal
         root = write_layer.load(path)
+        if (refusal := _frame_gate(root, board, strict=True)) is not None:
+            return refusal
         parts = placement_anchor.read_parts(root)
         outline, outline_problem = placement_anchor.outline_rect(root)
         if outline_problem is not None:
@@ -2304,9 +2304,9 @@ def build(mcp: MCPServer) -> list[str]:
         fields = _frame_fields(path)
         try:
             board = write_layer.load_pcb(path)
-            if (refusal := _frame_gate(path, board, strict=True)) is not None:
-                return refusal
             root = write_layer.load(path)
+            if (refusal := _frame_gate(root, board, strict=True)) is not None:
+                return refusal
             parts = placement_anchor.read_parts(root)
             outline, problem = placement_anchor.outline_rect(root)
             if problem is not None:

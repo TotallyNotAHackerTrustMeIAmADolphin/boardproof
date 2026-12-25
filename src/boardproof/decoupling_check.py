@@ -218,7 +218,9 @@ def check_decoupling_placement(
     offset: int = 0,
     limit: int = DEFAULT_LIMIT,
     detail: bool = False,
+    board_root: Any = None,
 ) -> dict:
+    """``board_root``: the raw tree of ``pcb_path`` when the caller has read it; it is only read."""
     src = Path(pcb_path)
     if not src.is_file():
         return _error(f"file not found: {pcb_path}")
@@ -236,7 +238,7 @@ def check_decoupling_placement(
         if value is not None and (not isinstance(value, list) or not all(isinstance(v, str) for v in value)):
             return _error(f"{name} must be a list of strings")
     try:
-        root = write_layer.load(src)
+        root = write_layer.load(src) if board_root is None else board_root
         footprints = raw_geometry.read_footprints(root)
         table = raw_geometry.net_table(root)
         nodes = [c for c in root.children if c.name == "footprint"]
