@@ -17,6 +17,8 @@ from tests.test_schematic_import import NAME, RUNG1, _edit_sch, _first_revision,
 
 pytestmark = pytest.mark.skipif(not _kicad_cli_available(), reason="kicad-cli not installed")
 
+R0805 = "Resistor_SMD:R_0805_2012Metric"
+
 
 def _set_footprint(ref: str, lib_id: str):
     def edit(root) -> None:

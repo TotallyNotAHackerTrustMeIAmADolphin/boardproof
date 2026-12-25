@@ -382,7 +382,7 @@ def test_the_hand_back_check_runs_exactly_the_quick_guard_checks_of_p6():
     assert len(re.findall(paths, script)) == 8
     assert "-m pytest" not in script and " -n" not in script
     wrapper = (ROOT / "scripts" / "run_tests.py").read_text(encoding="utf-8")
-    assert '"-m", "pytest", "-n", "4", *args]' in wrapper
+    assert '"-m", "pytest", "-n", "4", "--dist", "worksteal", *args]' in wrapper
     assert set(re.findall(r"-n (\d+)", p6)) == {"4"}
     assert "runs `scripts/builder_check.sh`: the quick guard checks; no other test run goes beside it." in p6
 
