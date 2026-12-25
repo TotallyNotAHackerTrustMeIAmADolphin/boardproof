@@ -12,7 +12,6 @@ import pytest
 from boardproof import kicad_cli, placement_anchor, raw_geometry, write_layer
 from tests.test_collision_sides import C, _chip, _moves, _tools
 from tests.two_sided_board import board, courtyard, fp
-from tests._table import pick
 
 SLOT = '(gr_rect (start {} {}) (end {} {}) (stroke (width 0.1) (type solid)) (fill no) (layer "Edge.Cuts") (uuid "{}"))'
 
@@ -67,6 +66,15 @@ def test_an_overlap_of_two_namesakes_says_which_two_as_kicad_does(tmp_path, ref,
     else:  # KiCad finds the overlap too, but looks its items up by uuid and names one of the namesakes twice
         (kicad,) = _kicad_positions(path)
         assert len(kicad) == 1
+
+
+@pytest.mark.parametrize("ref", ["R1", ""])
+def test_two_overlaps_with_two_namesakes_are_two_entries(tmp_path, ref):
+    path = board(tmp_path / "b.kicad_pcb", _chip(ref, 127), _chip(ref, 135), _chip("Q1", 131))
+    found = _report(path, "Q1")["collisions"]
+    assert [[w["copy"] for w in c["which"]] for c in found] == [[1], [2]], found
+    assert {frozenset(((131.0, 30.0), tuple(c["which"][0]["at_page_mm"]))) for c in found} == _kicad_positions(path)
+    assert placement_anchor.collision_fields({"collisions": found}, False)["collisions_count"] == 2
 
 
 def test_each_overlap_keeps_its_own_existed_before(tmp_path):
@@ -127,6 +135,15 @@ def test_edge_placement_works_beside_namesakes_and_names_the_one_in_the_way(tmp_
     assert result["code"] == "collision" and "R1 number 2 of 2" in result["problems"][0]["reason"], result
 
 
+def test_autoplacement_of_other_parts_works_beside_namesakes(tmp_path):
+    path, _ = _twins_board(tmp_path)
+    tools = _tools()
+    proposal = tools["propose_autoplacement"](path, ["Q1", "Q2"])
+    assert proposal["status"] == "pending_confirmation", proposal
+    assert tools["confirm_autoplacement"](proposal["revision_token"])["status"] == "confirmed"
+    assert _kicad_positions(path) == set()
+
+
 @pytest.mark.parametrize("copy", [0, 1])
 def test_the_position_check_compares_each_namesake_with_itself(tmp_path, monkeypatch, copy):
     """A namesake that moved along is seen by the check of ``write_positions`` itself: the older guard is switched off."""
@@ -178,6 +195,14 @@ def test_a_locked_first_namesake_stays_and_the_reason_can_be_followed(tmp_path):
     assert Path(path).read_bytes() == before
 
 
+def test_a_pair_that_overlaps_on_both_sides_is_one_entry_and_two_kicad_findings(tmp_path):
+    both = (courtyard("F", C), courtyard("B", C))
+    path = board(tmp_path / "b.kicad_pcb", fp("R1", "F", 130, 80, *both), fp("R1", "F", 132, 81, *both))
+    kicad_cli.ensure_kicad_cli_on_path()
+    assert [v["type"] for v in kicad_cli.run_drc(path)["violations"]].count("courtyards_overlap") == 2
+    assert len(_report(path, "R1")["collisions"]) == 1
+
+
 REFUSING = {
     "align_footprints": lambda t, path: t(path, ["R1", "Q1", "Q2"], axis="y", edge="center"),
     "distribute_footprints": lambda t, path: t(path, ["R1", "Q1", "Q2"], axis="x"),
@@ -188,7 +213,7 @@ REFUSING = {
 }
 
 
-@pytest.mark.parametrize("tool", pick(REFUSING, 2))
+@pytest.mark.parametrize("tool", REFUSING)
 def test_a_shared_reference_is_refused_where_one_footprint_must_be_meant(tmp_path, tool):
     """Align, distribute and pack measured the last namesake and moved the first one."""
     path, _ = _twins_board(tmp_path)

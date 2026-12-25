@@ -108,6 +108,44 @@ def mcp() -> MCPServer:
 # --- (a) tiny_tapeout NT1 -------------------------------------------------------------------
 
 
+def _tiny_tapeout_with_track(kicad_demo, net: str) -> Path:
+    board = kicad_demo("tiny_tapeout") / "tinytapeout-demo.kicad_pcb"
+    pcb = write_layer.load_pcb(board)
+    # The write layer's frame is offset by (56.5, 53.5) on this board (research note, O2); read back below.
+    pcb.add_trace((66.9 - 56.5, 116.4 - 53.5), (67.5 - 56.5, 116.4 - 53.5), width=0.16, layer="F.Cu", net=net)
+    write_layer.save_pcb(pcb, board)
+    root = write_layer.load(board)
+    ends = []
+    for seg in (c for c in root.children if not c.is_atom and c.name == "segment"):
+        if raw_geometry.net_name(seg, raw_geometry.net_table(root)) == net:
+            s, e = seg.find("start").values, seg.find("end").values
+            ends.append((round(float(s[0]), 4), round(float(s[1]), 4), round(float(e[0]), 4), round(float(e[1]), 4)))
+    assert (66.9, 116.4, 67.5, 116.4) in ends, ends
+    return board
+
+
+def test_tiny_tapeout_tied_net_on_nt1_bridge(kicad_demo) -> None:
+    """KiCad exempts a tied net (no finding), so a constructed finding checks the touch test: HK_CSB (pad 1) is
+    tied, VBUS is foreign."""
+    board = _tiny_tapeout_with_track(kicad_demo, "HK_CSB")
+    index = drc_labels._index(board)
+    hk = next(u for u, e in index.items() if e.get("kind") == "segment" and e["net"] == "HK_CSB")
+    vbus = next(u for u, e in index.items() if e.get("kind") == "segment" and e["net"] == "VBUS")
+    out, _ = drc_labels.label_findings(board, [_finding(NT1_BRIDGE, hk), _finding(vbus, NT1_BRIDGE)])
+    assert out[0]["labels"] == [{"label": "net_tie_bridge", "net_tie": "tied_net", "footprint": "NT1", "net": "HK_CSB"}]
+    assert out[1]["labels"] == [{"label": "net_tie_bridge", "net_tie": "foreign_net", "footprint": "NT1", "net": "VBUS"}]
+
+
+def test_tied_net_needs_a_proven_touch(kicad_demo, monkeypatch) -> None:
+    """A grouped pad's net is tied only when that pad is proven to cover the graphic; unproven gives foreign_net."""
+    board = _tiny_tapeout_with_track(kicad_demo, "HK_CSB")
+    monkeypatch.setattr(drc_labels.rg, "pad_covers", lambda *a: None)
+    index = drc_labels._index(board)
+    hk = next(u for u, e in index.items() if e.get("kind") == "segment" and e["net"] == "HK_CSB")
+    out, _ = drc_labels.label_findings(board, [_finding(NT1_BRIDGE, hk)])
+    assert out[0]["labels"] == [{"label": "net_tie_bridge", "net_tie": "foreign_net", "footprint": "NT1", "net": "HK_CSB"}]
+
+
 def test_undeclared_bridge_needs_a_pad_of_its_own_footprint(kicad_demo) -> None:
     board = kicad_demo("openair-max") / "One-Air-Max.kicad_pcb"
     out, _ = drc_labels.label_findings(board, [_finding(F2_BRIDGE, Q1_PAD9)])

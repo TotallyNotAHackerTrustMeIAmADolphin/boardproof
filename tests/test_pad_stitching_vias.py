@@ -7,6 +7,7 @@ added through the write layer. Its GND through-hole pads (J1 at 141,88.8 and D1 
 from __future__ import annotations
 
 import inspect
+import math
 from pathlib import Path
 
 import pytest
@@ -15,7 +16,7 @@ from kicad_tools.sexp import parse_string
 from boardproof import kicad_cli, raw_geometry, write_layer
 from boardproof import pad_stitching_vias as psv
 from tests.test_testpoint_placement import board as plain_board
-from tests.test_testpoint_placement import keepout, pour, tp, uid
+from tests.test_testpoint_placement import keepout, pour, seg, tp, uid
 
 BOTH = (pour("GND", "F.Cu"), pour("GND", "B.Cu"))
 SPOT = (147.5, 80.0)  # more than 10 mm from both through-hole pads
@@ -46,6 +47,50 @@ def files(folder: Path) -> dict[Path, bytes]:
     return {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
 
 
+def test_the_limit_decides_what_is_near(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *BOTH, smd("U1"))
+    far = propose(pcb, tmp_path, max_path_mm=15)
+    assert far["status"] == "nothing_to_do"
+    [row] = far["near_a_layer_change"]
+    straight = min(math.dist(SPOT, (141, 88.8)), math.dist(SPOT, (154.7, 87.5)))
+    assert straight - 2.5 < row["path_mm"] < straight * 1.1
+    assert propose(pcb, tmp_path, max_path_mm=row["path_mm"] - 0.5)["status"] == "proposed"
+
+
+def test_a_pad_without_fill_on_its_own_layer_is_listed_not_dropped(tmp_path: Path) -> None:
+    pcb = board(tmp_path, pour("GND", "B.Cu"), smd("U1"))
+    found = propose(pcb, tmp_path)
+    assert found["status"] == "incomplete" and found["revision_token"] is None, found
+    [row] = found["without_via"]
+    assert row["pad"] == "U1.1" and "on F.Cu has the whole via in stored fill" in row["reason"]
+
+
+def test_the_whole_via_lies_in_the_fill_on_the_pads_own_layer(tmp_path: Path) -> None:
+    """A track leads from the pad to a small pour: a via on the track would be nearer, but it is not in fill."""
+    pcb = board(tmp_path, pour("GND", "B.Cu"), pour("GND", "F.Cu", (150, 78.5, 154, 82)), seg("GND", SPOT, (151, 80)), smd("U1"))
+    [via] = propose(pcb, tmp_path)["vias"]
+    assert 150.0 <= via["x"] - via["size"] / 2 < 150.2
+
+
+def test_a_pad_without_fill_on_another_layer_is_listed(tmp_path: Path) -> None:
+    [row] = propose(board(tmp_path, pour("GND", "F.Cu"), smd("U1")), tmp_path)["without_via"]
+    assert "no other layer has stored fill" in row["reason"]
+
+
+def test_a_rule_area_that_forbids_vias_is_kept_free(tmp_path: Path) -> None:
+    area = keepout((140, 78, 156, 86), "vias", "B.Cu")
+    found = propose(board(tmp_path, *BOTH, smd("U1"), area), tmp_path)
+    assert found["status"] == "incomplete" and "rule-area" in found["without_via"][0]["reason"], found
+
+
+def test_a_dangling_via_is_no_layer_change(tmp_path: Path) -> None:
+    lone = f'(via (at 149 80) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 3) (uuid "{uid("lone")}"))'
+    pcb = board(tmp_path, pour("GND", "F.Cu"), smd("U1"), lone, seg("GND", (138, 95), (142, 95), layer="B.Cu"))
+    assert propose(pcb, tmp_path)["without_via"], "a via that meets nothing on B.Cu leads nowhere"
+    joined = board(tmp_path / "b", pour("GND", "F.Cu"), smd("U1"), lone, seg("GND", (149, 80), (154.7, 87.5), layer="B.Cu"))
+    assert propose(joined, tmp_path / "b")["status"] == "nothing_to_do"
+
+
 @pytest.mark.parametrize(("tokens", "outer", "inner"), [
     ("", True, True), ("(remove_unused_layers no)", True, True), ("(remove_unused_layers yes)", False, False), ("(remove_unused_layers)", False, False),
     ("(remove_unused_layers yes) (keep_end_layers yes)", True, False), ("(padstack (mode front_inner_back))", False, False)])
@@ -54,7 +99,57 @@ def test_a_ring_kicad_may_not_flash_is_no_copper(tokens: str, outer: bool, inner
     assert (psv._flashed(via, "F.Cu"), psv._flashed(via, "In1.Cu")) == (outer, inner)
 
 
-@pytest.mark.parametrize("key", ["min_through_hole_diameter"])
+def test_an_unflashed_via_is_no_layer_change(tmp_path: Path) -> None:
+    lone = f'(via (at 149 80) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") {{}} (net 3) (uuid "{uid("lone")}"))'
+    for tokens, status in (("", "nothing_to_do"), ("(remove_unused_layers yes) (keep_end_layers no)", "proposed")):
+        pcb = board(tmp_path / status, *BOTH, smd("U1"), lone.format(tokens))
+        assert propose(pcb, tmp_path / status)["status"] == status
+
+
+def test_fill_that_connects_no_pads_holds_no_via(tmp_path: Path) -> None:
+    off = pour("GND", "B.Cu").replace("(connect_pads (", "(connect_pads no (")
+    [row] = propose(board(tmp_path, pour("GND", "F.Cu"), off, smd("U1")), tmp_path)["without_via"]
+    assert "no other layer has stored fill" in row["reason"]
+
+
+def test_a_project_that_changes_while_it_is_read_gives_no_token(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *BOTH, smd("U1"))
+
+    def fill(copy):
+        kicad_cli.refill_and_save(copy)
+        root = write_layer.load(pcb)
+        root.append(parse_string(smd("U9", at=(150, 95))))
+        write_layer.save(root, pcb)
+    found = propose(pcb, tmp_path, fill=fill)
+    assert found["status"] == "incomplete" and found["revision_token"] is None and "changed while" in found["reason"]
+
+
+def test_an_old_stored_fill_does_not_decide(tmp_path: Path) -> None:
+    """The board stores a fill that covers the foreign ring; KiCad's own fill of the scratch copy does not."""
+    pcb = board(tmp_path, *BOTH, smd("U1", at=(144.3, 88.8)), seg("OTHER", (146, 85), (146, 92), (142.6, 92), (142.6, 85), (146, 85)))
+    root = write_layer.load(pcb)
+    for zone in [n for n in root.children if not n.is_atom and n.name == "zone"]:
+        layer = str(zone.find("layer").values[0])
+        zone.append(parse_string(f'(filled_polygon (layer "{layer}") (pts (xy 137 78.5) (xy 160 78.5) (xy 160 96.5) (xy 137 96.5)))'))
+    write_layer.save(root, pcb)
+    assert [v["for_pad"] for v in propose(pcb, tmp_path)["vias"]] == ["U1.1"]
+
+
+def test_pads_and_exclude_pads_choose(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *BOTH, smd("U1"), smd("U2", at=(147.5, 95.0)))
+    assert [v["for_pad"] for v in propose(pcb, tmp_path, pads=["U2"])["vias"]] == ["U2.1"]
+    found = propose(pcb, tmp_path, exclude_pads=["U2.1"], pads=["U1.1", "U2", "R9"])
+    assert [v["for_pad"] for v in found["vias"]] == ["U1.1"] and found["not_found"] == ["R9"]
+
+
+def test_a_pad_whose_outline_is_not_proven_is_listed(tmp_path: Path) -> None:
+    part = smd("U1").replace(' smd circle (at 0 0) (size 1.0 1.0)', ' smd roundrect (at 0 0) (size 1.0 1.0) (roundrect_rratio 0) (chamfer_ratio 0.3) (chamfer top_left)')
+    assert "chamfer" in part
+    [row] = propose(board(tmp_path, *BOTH, part), tmp_path)["without_via"]
+    assert "outline" in row["reason"]
+
+
+@pytest.mark.parametrize("key", ["min_via_diameter", "min_through_hole_diameter", "min_via_annular_width"])
 def test_a_via_size_below_the_board_minimum_is_named_before_the_confirm(tmp_path: Path, key: str) -> None:
     found = propose(board(tmp_path, *BOTH, smd("U1"), rules={key: 0.9}), tmp_path)
     assert found["status"] == "incomplete" and f"{key} of 0.9" in found["without_via"][0]["reason"]
@@ -66,6 +161,17 @@ def test_a_pad_the_measure_cannot_take_is_listed(tmp_path: Path) -> None:
     pcb = board(tmp_path, *BOTH, two, smd("U2", at=(147.55, 95.05), size=0.06))
     rows = {r["pad"]: r["reason"] for r in propose(pcb, tmp_path)["without_via"]}
     assert "more than one layer" in rows["U1.1"] and "grid lies on it" in rows["U2.1"]
+
+
+def test_a_connector_pad_is_an_smd_pad(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *BOTH, smd("U1").replace('(pad "1" smd ', '(pad "1" connect '))
+    assert [v["for_pad"] for v in propose(pcb, tmp_path)["vias"]] == ["U1.1"]
+
+
+def test_a_pad_that_cannot_be_matched_stops_the_proposal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(psv.tpp.placement_anchor, "read_parts", lambda _root, **_kw: [])
+    found = propose(board(tmp_path, *BOTH, smd("U1")), tmp_path)
+    assert found["status"] == "incomplete" and "could not be matched" in found["reason"]
 
 
 def test_a_name_that_matches_nothing_is_never_nothing_to_do(tmp_path: Path) -> None:
@@ -81,7 +187,7 @@ def test_a_later_via_can_serve_a_pad_that_got_none(tmp_path: Path) -> None:
     assert [r["pad"] for r in found["served_by_a_planned_via"]] == ["U1.1"] and not found["without_via"]
 
 
-@pytest.mark.parametrize("bad", [{"pads": "U1"}])
+@pytest.mark.parametrize("bad", [{"max_path_mm": 0}, {"max_path_mm": math.nan}, {"max_path_mm": True}, {"max_path_mm": 21}, {"nets": []}, {"pads": "U1"}, {"exclude_pads": [1]}])
 def test_bad_arguments_are_refused(tmp_path: Path, bad: dict) -> None:
     pcb = board(tmp_path, smd("U1"))
     assert propose(pcb, tmp_path, **bad)["status"] == "error"
@@ -196,7 +302,7 @@ def test_a_confirm_whose_copy_is_not_the_plan_writes_nothing(proposed: tuple, se
     assert pcb.read_bytes() == source and not Path(found["output_pcb"]).parent.exists()
 
 
-@pytest.mark.parametrize("change", [{"x": 147.9}, {"drill": 0.2}, {"net": "VCC"}], ids=str)
+@pytest.mark.parametrize("change", [{"x": 147.9}, {"size": 0.7}, {"drill": 0.2}, {"layers": ["B.Cu", "F.Cu"]}, {"net": "VCC"}], ids=str)
 def test_a_via_written_other_than_planned_is_refused(proposed: tuple, monkeypatch: pytest.MonkeyPatch, change: dict) -> None:
     """Without the refill, so that nothing but the written token differs."""
     pcb, found = proposed
@@ -255,6 +361,16 @@ def test_a_drc_that_proves_nothing_writes_nothing(proposed: tuple, seam: dict, r
     done = psv.confirm_pad_stitching_vias(pcb, found["revision_token"], **seam)
     assert done["status"] == "incomplete" and reason in done["reason"], done
     assert not Path(found["output_pcb"]).parent.exists()
+
+
+def test_a_changed_board_is_refused(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *BOTH, smd("U1"))
+    found = propose(pcb, tmp_path)
+    root = write_layer.load(pcb)
+    root.append(parse_string(smd("U7", at=(150, 95))))
+    write_layer.save(root, pcb)
+    done = psv.confirm_pad_stitching_vias(pcb, found["revision_token"])
+    assert done["status"] == "error" and "changed since the proposal" in done["reason"], done
 
 
 def test_the_tools_expose_no_seam() -> None:

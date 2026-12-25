@@ -195,6 +195,15 @@ def test_env_overrides_win_over_the_callers_environment(monkeypatch, tmp_path):
     assert seen["KICAD_RIP_PREEXISTING"] == "0" and seen["KICAD_FINALIZE_RIP"] == "0"
 
 
+@pytest.mark.parametrize("status", ["incomplete", "nothing_checked", "findings"])
+def test_a_short_check_that_is_not_none_found_rejects_the_net(tmp_path, monkeypatch, status):
+    pcb = _board(tmp_path)
+    monkeypatch.setattr(via_reduction.copper_shorts, "find_copper_shorts", lambda *a, **k: {"status": status})
+    result = _propose(pcb, _router([seg(141, 86.23, 147.5, 85.5)]))
+    assert result["status"] == "nothing_to_do", result
+    assert result["nets"][0]["status"] == "rejected" and status in result["nets"][0]["reason"]
+
+
 def _grades(monkeypatch, *grades):
     it = iter(grades)
     monkeypatch.setattr(via_reduction, "_grade", lambda pcb, args: next(it))

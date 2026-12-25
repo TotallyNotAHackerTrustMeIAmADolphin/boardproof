@@ -68,6 +68,10 @@ def _pin_points(sch: Path, tools, ref: str) -> dict[str, tuple[float, float]]:
 # --------------------------------------------------------------------------- add
 
 
+def test_fixture_has_open_pins_in_erc(board, tmp_path):
+    assert _erc(board, tmp_path) == 6
+
+
 def test_add_unconnected_leaves_no_pin_not_connected_and_changes_no_net(board, tools, tmp_path):
     before_nets = _nets(board)
     pins = _pin_points(board, tools, "J1")
@@ -79,6 +83,23 @@ def test_add_unconnected_leaves_no_pin_not_connected_and_changes_no_net(board, t
     assert _markers(board) == sorted(pins[str(n)] for n in range(3, 9))
     assert _erc(board, tmp_path) == 0
     assert _nets(board) == before_nets
+
+
+def test_dry_run_writes_nothing_and_reports_would_add(board, tools):
+    before = _bytes(board)
+    result = tools["add_no_connects"](str(board), [{"references": ["J1"], "pins": ["3", "4"]}], dry_run=True)
+    assert result["ok"] is True and result["written"] is False and len(result["would_add"]) == 2, result
+    assert _bytes(board) == before
+
+
+def test_a_second_call_skips_existing_markers_and_writes_nothing(board, tools):
+    assert tools["add_no_connects"](str(board), [{"references": ["J1"]}])["ok"] is True
+    before = _bytes(board)
+    result = tools["add_no_connects"](str(board), [{"references": ["J1"]}])
+    assert result["ok"] is True and result["count"] == 0 and result["written"] is False, result
+    assert _bytes(board) == before
+    explicit = tools["add_no_connects"](str(board), [{"references": ["J1"], "pins": ["3"]}])
+    assert explicit["count"] == 0 and [e["pin"] for e in explicit["already_marked"]] == ["3"], explicit
 
 
 def test_a_wired_pin_is_refused_as_pin_connected_and_nothing_is_written(board, tools):
@@ -190,6 +211,34 @@ def test_delete_by_reference_and_pin_restores_the_errors(board, tools, tmp_path)
     assert result["connectivity"]["changed"] is False
 
 
+def test_delete_dry_run_writes_nothing(board, tools):
+    _marked(board, tools)
+    before = _bytes(board)
+    result = tools["delete_no_connects"](str(board), [{"region": [0, 0, 400, 400]}], dry_run=True)
+    assert result["ok"] is True and result["written"] is False and len(result["would_delete"]) == 6, result
+    assert _bytes(board) == before
+
+
+_FINDS_NOTHING = [
+    [{"uuids": ["nope"]}],
+    [{"points": [[1.0, 1.0]]}],
+    [{"references": ["J1"], "pins": ["1"]}],      # a wired pin has no marker
+    [{"references": ["J9"], "pins": ["3"]}],
+    [{"references": ["J1"], "pins": ["99"]}],
+    [{"region": [0, 0, 1, 1]}],
+]
+
+
+def test_delete_refuses_a_selector_that_finds_nothing_and_writes_nothing(board, tools):
+    """One project for the whole table: no case writes anything (issue 618)."""
+    _marked(board, tools)
+    with RefusalTable(board.parent) as table:
+        for selectors in _FINDS_NOTHING:
+            with table.case(selectors):
+                result = tools["delete_no_connects"](str(board), selectors)
+                assert result["ok"] is False and result["code"] in ("not_found", "selector_matched_nothing"), (selectors, result)
+
+
 def test_delete_no_connects_corrupted_write_is_refused(board, tools, monkeypatch):
     _marked(board, tools)
     real = write_layer.load
@@ -213,6 +262,14 @@ def test_delete_labels_still_refuses_the_no_connect_kind(board, tools):
     assert result["ok"] is False and result["code"] == "invalid_spec", result
 
 
+def test_a_stray_marker_not_on_a_pin_can_be_deleted_by_point(board, tools):
+    assert tools["add_labels"](str(board), [{"kind": "no_connect", "x": 200.66, "y": 120.65}])["status"] == "ok"
+    assert [200.66, 120.65] in [list(m) for m in _markers(board)]
+    result = tools["delete_no_connects"](str(board), [{"points": [[200.66, 120.65]]}])
+    assert result["ok"] is True and result["count"] == 1, result
+    assert _markers(board) == []
+
+
 def test_both_tools_are_registered_as_writing_tools():
     from mcp.server.mcpserver import MCPServer
 
@@ -224,6 +281,16 @@ def test_both_tools_are_registered_as_writing_tools():
         tool = next(t for t in mcp._tool_manager.list_tools() if t.name == name)  # type: ignore[attr-defined]
         assert name in names and tool.annotations.read_only_hint is False
         assert "file_open_in_kicad" in tool.description and "connectivity_changed" in tool.description
+
+
+def test_an_unannotated_reference_is_refused_as_pin_not_in_netlist(tmp_path, tools):
+    made = project_toolset._project_create(str(tmp_path / "unann"), "unann")
+    sch = Path(made["schematic_path"])
+    assert tools["add_symbols"](str(sch), [{"lib_id": "Connector_Generic:Conn_01x02", "x": 50.8, "y": 50.8, "ref": "J?", "value": "c"}])["status"] == "ok"
+    before = _bytes(sch)
+    result = tools["add_no_connects"](str(sch), [{"references": ["J?"]}])
+    assert result["ok"] is False and result["code"] == "pin_not_in_netlist", result
+    assert _bytes(sch) == before
 
 
 # ------------------------------------------------------------------ review fixes

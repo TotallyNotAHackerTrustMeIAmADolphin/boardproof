@@ -411,6 +411,23 @@ def _demo(tmp_path, name) -> Path:
     return copy_fixture(DEMOS / name, tmp_path / name)
 
 
+def test_a_sheet_used_twice_is_checked_in_its_project(tools, tmp_path):
+    root = _demo(tmp_path, "complex_hierarchy") / "complex_hierarchy.kicad_sch"
+    result = _propose(tools, root.parent / "ampli_ht.kicad_sch", 0, 2.54, region={"x1": 28, "y1": 45, "x2": 50, "y2": 62}, root_sch=str(root))
+    assert result["ok"] is True, result
+    assert "standalone_sheet" not in result and result["connectivity"]["nets_before"] > 40
+    assert result["edge_wires"]
+
+
+def test_a_bus_with_its_entries_moves_with_the_block(tools, no_cli, tmp_path):
+    root = _demo(tmp_path, "vme-wren")
+    result = _propose(tools, root / "pcie_connector.kicad_sch", 0, 2.54, region={"x1": 40, "y1": 50, "x2": 290, "y2": 155})
+    assert result["ok"] is True, result
+    assert (result["moved"]["bus"], result["moved"]["bus_entry"]) == (7, 7)
+    # without the bus the entries' wires would part from it
+    _refused(tools, root / "pcie_connector.kicad_sch", "crosses_region", 0, 2.54, region={"x1": 84, "y1": 50, "x2": 290, "y2": 155})
+
+
 def test_a_rule_area_is_not_entered_or_left(tools, tmp_path):
     sch = _demo(tmp_path, "royalblue54L_feather") / "sch" / "Debugger.kicad_sch"
     _refused(tools, sch, "rule_area", 0, 2.54, region={"x1": 156, "y1": 44, "x2": 159.5, "y2": 47})
@@ -755,6 +772,15 @@ def test_a_tiny_grid_does_not_list_every_jog():
 
 
 # --------------------------------------------------------------------------- the first delta review
+
+
+@pytest.mark.parametrize("target", ["symbol", "text"])
+@pytest.mark.parametrize(("w", "h"), [(0.2, 0.2), (0.24, 0.24), (0.4, 0)])
+def test_a_very_small_shape_is_refused(tools, stage, no_cli, target, w, h):
+    x, y = (152.4, 50.8) if target == "symbol" else (241.3, 101.6)
+    node = f"(polyline (pts (xy 25.4 120.65) (xy {25.4 + w} {120.65 + h})) {LOOK}" if h == 0 else f"(rectangle (start 25.4 120.65) (end {25.4 + w} {120.65 + h}) {LOOK}"
+    fx.edit(stage, _add(f'{node} (uuid "{_uid(95)}"))'))
+    _refused(tools, stage, "lands_on_items", round(x - 25.4, 2), round(y - 120.65, 2), uuids=[_uid(95)], grid=0.01)
 
 
 def test_the_text_states_what_counts_by_its_anchor_and_the_smallest_overlap(tools):

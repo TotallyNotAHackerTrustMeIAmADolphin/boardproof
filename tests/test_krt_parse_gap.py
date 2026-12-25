@@ -114,6 +114,14 @@ def test_the_krt_adapter_reports_a_parse_gap_instead_of_a_silent_skip(stress_boa
 
 
 @needs_krt
+def test_no_gap_on_a_board_krt_reads_in_full(stress_board, tmp_path):
+    (tmp_path / "a").mkdir()
+    outcome = rung_backends.krt_backend()(stress_board, dict(KRT_BASELINE), 120.0, tmp_path / "a" / "router.log")
+    assert outcome["facts"]["krt_parse_gap"] == []
+    assert outcome["facts"].get("krt_parse_gap_check_error") is None
+
+
+@needs_krt
 def test_a_check_that_cannot_run_is_reported_not_silent(stress_board, tmp_path, monkeypatch):
     def boom(pcb, **kw):
         raise krt_tools.KicadRoutingToolsError("probe exploded")

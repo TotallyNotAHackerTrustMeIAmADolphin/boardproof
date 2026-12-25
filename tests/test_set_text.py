@@ -219,6 +219,18 @@ def test_a_refusal_names_its_code_and_writes_nothing(sheet, tools):
                 assert result["ok"] is False and result["code"] == code, (items, result)
 
 
+@pytest.mark.parametrize("tag", ["label", "global_label"])
+def test_a_line_break_or_tab_in_a_label_is_refused_when_picked_by_uuid_alone(sheet, tools, tag):
+    """One project for the whole table: no case writes anything (issue 618)."""
+    uid = _uuid_of(sheet, tag, "NETA" if tag == "label" else "GLOB")
+    with RefusalTable(sheet.parent) as table:
+        for text in ["A\nB", "A\rB", "A\tB", "A\x0bB", "A\x85B", "A B", "A B", "A\x7fB",
+                     *[f"A{c}B" for c in ["\u200b", "\ufeff", "\u200e", "\u200f", "\u2060"]]]:
+            with table.case(text):
+                result = tools["set_text"](str(sheet), [{"uuid": uid, "text": text}], allow_connectivity_change=True)
+                assert result["ok"] is False and result["code"] == "invalid_spec", (text, result)
+
+
 def test_a_tab_in_a_label_is_refused_by_kind_and_free_text_may_hold_one(sheet, tools):
     assert tools["set_text"](str(sheet), [{"kind": "label", "old_text": "NETA", "text": "A\tB"}],
                              allow_connectivity_change=True)["code"] == "invalid_spec"
@@ -340,6 +352,19 @@ def test_the_connectivity_guard_fires_even_when_the_netlist_sees_no_rename(sheet
     assert result["ok"] is False and result["code"] == "connectivity_changed", result
     assert [c["type"] for c in result["connectivity"]["changes"]["items"]] == ["label_renamed"]
     assert _bytes(sheet) == before
+
+
+@pytest.mark.parametrize("kind", ["label", "global", "hier"])
+def test_add_labels_refuses_a_line_break_or_separator(sheet, tools, kind):
+    """One project for the whole table: no case writes anything (issue 618)."""
+    with RefusalTable(sheet.parent) as table:
+        for brk in [*sorted(sheet_authoring.LABEL_BREAKS), *["\u200b", "\ufeff", "\u200e", "\u200f", "\u2060", "\x00", "\x01", "\x08", "\x0e", "\x1b"]]:
+            with table.case(brk):
+                result = tools["add_labels"](str(sheet), [
+                    {"kind": kind, "x": 63.5, "y": 40.64, "text": "FINE", "snap": False},
+                    {"kind": kind, "x": 63.5, "y": 40.64, "text": f"A{brk}B", "snap": False},
+                ])
+                assert result["status"] == "incomplete" and "specs[1].text" in result["reason"], (brk, result)  # CR has an older refusal of its own
 
 
 def test_an_unchanged_padded_label_still_warns(sheet, tools):

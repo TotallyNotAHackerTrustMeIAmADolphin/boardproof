@@ -57,6 +57,20 @@ def _top_pin(sch: Path) -> tuple[float, float]:
 CAP = {"lib_id": "Device:C", "x": 100.0, "y": 50.0, "ref": "C1", "value": "1u"}
 
 
+@pytest.mark.parametrize("junction", [False, True])
+def test_a_pin_in_the_middle_of_a_wire_is_pin_on_wire_with_or_without_a_junction(tmp_path, tools, junction):
+    sch = _sheet(tmp_path)
+    _place(tools, sch, [CAP])
+    pin = _top_pin(sch)  # the raw pin position, read back from the sheet file
+    _wires(tools, sch, [([90.0, pin[1]], [110.0, pin[1]])])
+    if junction:
+        assert tools["add_junctions"](str(sch), [list(pin)])["status"] == "ok"
+    found = _kind(tools, sch, "pin_on_wire")
+    assert len(found) == 1 and found[0]["junction"] is junction and found[0]["pin"] == pytest.approx(list(pin)) and found[0]["estimated"] is False
+    assert [i["kind"] for i in found[0]["items"]] == ["symbol", "wire"]
+    assert len(_kind(tools, sch, "wire_through_pin")) == (0 if junction else 1)
+
+
 def test_a_pin_on_a_wire_end_or_a_wire_beside_it_is_not_pin_on_wire(tmp_path, tools):
     sch = _sheet(tmp_path)
     _place(tools, sch, [CAP])
@@ -118,6 +132,13 @@ def test_a_label_inside_a_turned_resistor_body_is_a_text_symbol(tmp_path, tools)
     assert [i["text"] for f in _kind(tools, sch, "text_symbol") for i in f["items"] if i["kind"] == "label"] == ["PA8_EN"]
 
 
+def test_a_label_over_a_pin_name_inside_a_body_is_a_text_over_pin_text(tmp_path, tools):
+    sch = _sheet(tmp_path)
+    _place(tools, sch, [{"lib_id": "Amplifier_Operational:LM358", "x": 100.0, "y": 100.0, "ref": "U1", "value": "x"}])
+    assert tools["add_text"](str(sch), [{"x": 95.2, "y": 102.9, "text": "NOTE"}], snap=False)["status"] == "ok"  # on the name '-' of pin 2 (issue 225)
+    assert any(i.get("what") == "name" for f in _kind(tools, sch, "text_over_pin_text") for i in f["items"])
+
+
 def test_check_project_carries_only_the_pin_on_wire_count(tmp_path, tools):
     sch = _sheet(tmp_path)
     _place(tools, sch, [CAP])
@@ -154,6 +175,17 @@ def test_a_rail_split_at_the_pin_is_pin_on_wire(tmp_path, tools):
     assert len(found) == 1 and found[0]["split"] is True and found[0]["pin"] == pytest.approx(list(pin))
 
 
+@pytest.mark.parametrize("stub,reported", [(1.0, True), (1.26, True), (1.27, False), (3.0, False)])
+def test_a_stub_to_the_rail_needs_one_grid_pitch(tmp_path, tools, stub, reported):
+    sch = _sheet(tmp_path)
+    _place(tools, sch, [CAP])
+    pin = _top_pin(sch)
+    rail_y = round(pin[1] - stub, 2)
+    _wires(tools, sch, [(list(pin), [pin[0], rail_y]), ([90.0, rail_y], [110.0, rail_y])])
+    found = _kind(tools, sch, "pin_on_wire")
+    assert bool(found) is reported and (not reported or found[0]["stub"] == pytest.approx(stub))
+
+
 def test_the_pin_test_is_within_a_micrometre():
     """sheet_editing.TOL is 0.001 mm. The tools write wires on 0.01 mm, so a rail 0.0005 mm off the pin cannot be built with them:
     the test the finder uses (``_strictly_inside``) is pinned directly, just inside and just outside the tolerance."""
@@ -163,3 +195,12 @@ def test_the_pin_test_is_within_a_micrometre():
     assert sheet_overlaps._strictly_inside(a, b, (100.0, 46.1905)) and sheet_overlaps._strictly_inside(a, b, (100.0, 46.1895))
     assert not sheet_overlaps._strictly_inside(a, b, (100.0, 46.1925)) and not sheet_overlaps._strictly_inside(a, b, (100.0, 46.18))
     assert not sheet_overlaps._strictly_inside(a, b, (90.0, 46.19)) and not sheet_overlaps._strictly_inside(a, b, (110.0005, 46.19))
+
+
+@pytest.mark.parametrize("offset,reported", [(0.0, True), (0.01, False)])
+def test_a_wire_a_hundredth_off_the_pin_is_not_pin_on_wire(tmp_path, tools, offset, reported):
+    sch = _sheet(tmp_path)
+    _place(tools, sch, [CAP])
+    pin = _top_pin(sch)
+    _wires(tools, sch, [([90.0, pin[1] + offset], [110.0, pin[1] + offset])])
+    assert bool(_kind(tools, sch, "pin_on_wire")) is reported

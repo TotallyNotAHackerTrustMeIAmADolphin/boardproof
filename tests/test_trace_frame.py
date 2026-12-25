@@ -8,6 +8,7 @@ file (hard rule 2), including their written precision (KiCad stores nm: at most 
 
 from __future__ import annotations
 
+import re
 
 import pytest
 from mcp.server.mcpserver import MCPServer
@@ -19,6 +20,12 @@ def _tools() -> dict:
     mcp = MCPServer("test")
     routing_toolset.build(mcp)
     return {t.name: t for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+
+
+def _raw_segments(text: str) -> list[tuple[str, str, str, str]]:
+    return re.findall(
+        r"\(segment\s+\(start ([-\d.]+) ([-\d.]+)\)\s+\(end ([-\d.]+) ([-\d.]+)\)", text
+    )
 
 
 @pytest.fixture
@@ -51,3 +58,19 @@ def test_add_traces_refuses_when_raw_and_library_origin_disagree(tiny_tapeout, m
     assert result["status"] == "error", result
     assert "nothing was written" in result["reason"]
     assert tiny_tapeout.read_bytes() == before
+
+
+def test_confirm_route_apply_path_writes_no_float_artefacts(tiny_tapeout):
+    from boardproof import write_layer
+
+    board = write_layer.load_pcb(tiny_tapeout)
+    before = _raw_segments(tiny_tapeout.read_text(encoding="utf-8"))
+    routing_toolset._apply_specs_to_board(
+        board,
+        [{"start": [68.5, 116.4], "end": [70.1, 116.4], "width_mm": 0.2, "layer": "F.Cu", "net": None}],
+        [{"x": 68.5, "y": 116.4, "net": None}],
+    )
+    write_layer.save_pcb(board, tiny_tapeout)
+    text = tiny_tapeout.read_text(encoding="utf-8")
+    assert [s for s in _raw_segments(text) if s not in before] == [("125", "169.9", "126.6", "169.9")]
+    assert re.search(r"\(via\s+\(at 125 169\.9\)", text), "via not at (125 169.9)"

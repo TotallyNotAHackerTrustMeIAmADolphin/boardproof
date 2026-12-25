@@ -60,6 +60,17 @@ def _set(tools, sch, change, name="Value", ref="R1", **kw):
 # --------------------------------------------------------------------------- center
 
 
+@pytest.mark.parametrize("asked,stored", [("center", ""), ("center top", "top"), ("left center", "left"), ("center center", ""),
+                                          ("bottom center mirror", "bottom mirror")])
+def test_center_is_the_absence_of_a_word_on_its_axis(tmp_path, tools, asked, stored):
+    sch = _one(tmp_path, tools)
+    assert _set(tools, sch, {"justify": "left bottom"})["ok"]
+    assert _justify(sch) == "left bottom"
+    r = _set(tools, sch, {"justify": asked})
+    assert r["ok"], r
+    assert _justify(sch) == stored
+
+
 def test_center_is_drawn_centred_on_the_anchor_and_left_is_not(tmp_path, tools):
     sch = _one(tmp_path, tools)
     assert _set(tools, sch, {"offset": [0, 8], "justify": "left"}, name="Value")["ok"]
@@ -69,7 +80,34 @@ def test_center_is_drawn_centred_on_the_anchor_and_left_is_not(tmp_path, tools):
     assert drawn["10k"][1] > 50.8 + 0.5  # "left" starts at the anchor and runs right
 
 
+@pytest.mark.parametrize("bad", ["center center center", "left top center", "left right center", "centre", "center left left"])
+def test_a_bad_center_form_is_refused_and_writes_nothing(tmp_path, tools, bad):
+    sch = _one(tmp_path, tools)
+    before = sch.read_bytes()
+    r = _set(tools, sch, {"justify": bad})
+    assert r["ok"] is False and r["code"] == "invalid_spec", r
+    assert sch.read_bytes() == before
+
+
+@pytest.mark.parametrize("words", ["center", "left center", "center bottom"])
+def test_add_labels_and_add_text_still_refuse_center(tmp_path, tools, words):
+    """"center" is a property-text form only: the shared word check of labels and free text must not learn it."""
+    sch = _one(tmp_path, tools)
+    before = sch.read_bytes()
+    r = tools["add_labels"](str(sch), [{"kind": "label", "x": 50.8, "y": 30.48, "text": "LA", "justify": words}])
+    assert r["status"] != "ok" and sch.read_bytes() == before, r
+    r = tools["add_text"](str(sch), [{"x": 50.8, "y": 30.48, "text": "TT", "justify": words}])
+    assert not r.get("ok", r.get("status") == "ok") and sch.read_bytes() == before, r
+
+
 # --------------------------------------------------------------------------- as_drawn
+
+
+def test_without_as_drawn_the_words_are_stored_as_given(tmp_path, tools):
+    sch = _one(tmp_path, tools)
+    assert tools["rotate_items"](str(sch), [{"references": ["R1"], "by": 180}])["ok"]
+    assert _set(tools, sch, {"angle": 0, "justify": "left bottom"})["ok"]
+    assert _justify(sch) == "left bottom"
 
 
 def test_as_drawn_refuses_a_text_not_drawn_upright_and_writes_nothing(tmp_path, tools):
@@ -82,6 +120,15 @@ def test_as_drawn_refuses_a_text_not_drawn_upright_and_writes_nothing(tmp_path, 
     assert tools["rotate_items"](str(sch), [{"references": ["R1"], "by": 90}])["ok"]
     before = sch.read_bytes()
     r = _set(tools, sch, {"angle": 0, "justify": "left", "as_drawn": True})  # a stored 0 on a symbol turned 90 is drawn sideways
+    assert r["ok"] is False and r["code"] == "invalid_spec", r
+    assert sch.read_bytes() == before
+
+
+@pytest.mark.parametrize("change", [{"as_drawn": True}, {"as_drawn": "yes", "justify": "left"}, {"as_drawn": 1, "justify": "left"}])
+def test_as_drawn_needs_a_justify_and_a_bool(tmp_path, tools, change):
+    sch = _one(tmp_path, tools)
+    before = sch.read_bytes()
+    r = _set(tools, sch, change)
     assert r["ok"] is False and r["code"] == "invalid_spec", r
     assert sch.read_bytes() == before
 
@@ -142,6 +189,49 @@ def _row(tmp_path, tools, n=3, lib="Device:R", extra=None):
     specs = [{"lib_id": lib, "x": 30.0 + 30.0 * i, "y": 60.0, "ref": f"R{i + 1}", "value": f"V{i + 1}", **(extra or {})} for i in range(n)]
     assert tools["add_symbols"](str(sch), specs)["status"] == "ok"
     return sch
+
+
+def test_as_drawn_over_several_symbols_in_one_item_stores_the_same_words_for_each(tmp_path, tools):
+    sch = _row(tmp_path, tools)
+    assert tools["rotate_items"](str(sch), [{"references": ["R1", "R2", "R3"], "by": 180}])["ok"]
+    change = {"offset": [0, -8], "angle": 0, "justify": "left bottom", "as_drawn": True}
+    dry = tools["set_property_positions"](str(sch), [{"references": ["R1", "R2", "R3"], "properties": {"Reference": change}}], dry_run=True)
+    assert [e["justify"] for e in dry["would_update"]] == ["right top"] * 3, dry
+    r = tools["set_property_positions"](str(sch), [{"references": ["R1", "R2", "R3"], "properties": {"Reference": change}}])
+    assert r["ok"], r
+    assert [_justify(sch, f"R{i}", "Reference") for i in (1, 2, 3)] == ["right top"] * 3
+    drawn = _rendered_texts(sch, tmp_path / "svg")
+    for i in (1, 2, 3):
+        rot, cx, cy, _w = drawn[f"R{i}"]
+        assert not rot and cx > 30.0 * i and cy < 52.0, (i, cx, cy)  # drawn running right of the anchor and above it
+
+
+def test_as_drawn_over_two_units_of_one_part_stores_the_same_words(tmp_path, tools):
+    sch = Path(project_toolset._project_create(str(tmp_path / "p"), "demo")["schematic_path"])
+    lm = "Amplifier_Operational:LM324"
+    assert tools["add_symbols"](str(sch), [
+        {"lib_id": lm, "x": 50.8, "y": 60.0, "ref": "U1", "value": "LM324", "unit": 1},
+        {"lib_id": lm, "x": 101.6, "y": 60.0, "ref": "U1", "value": "LM324", "unit": 2}])["status"] == "ok"
+    assert tools["rotate_items"](str(sch), [{"references": ["U1"], "by": 90}])["ok"]
+    r = tools["set_property_positions"](str(sch), [{"references": ["U1"], "properties": {
+        "Value": {"offset": [0, 8], "angle": 90, "justify": "left bottom", "as_drawn": True}}}])
+    assert r["ok"] and len(r["updated"]) == 2, r
+    assert [e["justify"] for e in r["updated"]] == ["right top"] * 2, r  # turned 90, no mirror: both words swapped
+
+
+def test_as_drawn_decides_per_symbol_when_each_keeps_its_own_angle_and_refuses_a_shared_angle_with_a_true_reason(tmp_path, tools):
+    sch = _row(tmp_path, tools, n=2)
+    assert tools["rotate_items"](str(sch), [{"references": ["R2"], "by": 90}])["ok"]
+    assert _set(tools, sch, {"angle": 90}, name="Reference", ref="R2")["ok"]
+    both = [{"references": ["R1", "R2"], "properties": {"Reference": {"justify": "left bottom", "as_drawn": True}}}]
+    r = tools["set_property_positions"](str(sch), both)  # no angle given: each text keeps its own, upright on both
+    assert r["ok"], r
+    assert (_justify(sch, "R1", "Reference"), _justify(sch, "R2", "Reference")) == ("left bottom", "right top")
+    before = sch.read_bytes()
+    r = tools["set_property_positions"](str(sch), [{"references": ["R1", "R2"], "properties": {
+        "Reference": {"angle": 0, "justify": "left", "as_drawn": True}}}])
+    assert r["ok"] is False and r["code"] == "invalid_spec" and "R2" in r["reason"] and "item of its own" in r["reason"], r
+    assert sch.read_bytes() == before
 
 
 def test_as_drawn_with_nothing_to_flip_does_not_ask_for_an_upright_angle(tmp_path, tools):

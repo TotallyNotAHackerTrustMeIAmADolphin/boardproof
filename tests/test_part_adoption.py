@@ -156,7 +156,9 @@ def test_propose_writes_nothing_and_lists_the_batch(project: Path, tmp_path: Pat
 @pytest.mark.parametrize(
     ("change", "needle"),
     [
+        ({"license": None}, "License is missing"),
         ({"source_version": "stable"}, "needs a version"),
+        ({"datasheet": "~"}, "Datasheet is missing"),
     ],
 )
 def test_a_missing_mandatory_property_blocks_the_proposal(project: Path, tmp_path: Path, change, needle) -> None:
@@ -197,6 +199,69 @@ def test_bad_inputs_are_named(project: Path, tmp_path: Path) -> None:
 
 
 # --------------------------------------------------------------------------- confirm
+
+
+@needs_cli
+def test_confirm_adopts_a_batch_with_every_check_passing(project: Path, tmp_path: Path) -> None:
+    parts = [_part_assets(tmp_path, "C100"), _part_assets(tmp_path, "C200")]
+    before = _digest(project.parent)
+    out = tmp_path / "rev"
+    proposed = _propose(project, parts, out)
+    result = pa.confirm_adopt_parts(project, proposed["revision_token"])
+    assert result["status"] == "adopted", result
+    assert _digest(project.parent) == before  # the source is never touched
+
+    for part in result["parts"]:
+        assert {c["check"]: c["status"] for c in part["checks"]} == {
+            "model_path_project_relative": "pass",
+            "model_file_present": "pass",
+            "mandatory_properties": "pass",
+            "pin_pad_numbers": "pass",
+            "courtyard_encloses_pads": "pass",
+            "side_view_render": "pass",
+        }, part
+        assert part["evidence"]["body_above_board_mm"] >= 0.1
+        for key in ("front", "front_without_model", "top"):
+            assert Path(part["evidence"][key]).is_file()
+
+    lib = out / "lib"
+    props = _props_of(lib / "project_parts.kicad_sym", "R_C100")
+    assert props["Footprint"] == "project_parts:R_C100"
+    assert props["LCSC"] == "C100"
+    assert props["Source"] == "easyeda2kicad 1.0.1"
+    assert props["License"] == COMMON["license"]
+    assert props["Datasheet"] == "https://example.test/ds.pdf"
+    assert set(_props_of(lib / "project_parts.kicad_sym", "R_C200")) >= set(pa.MANDATORY)
+    footprint = write_layer.load(lib / "project_parts.pretty" / "R_C100.kicad_mod")
+    assert pa._model_uri(footprint) == "${KIPRJMOD}/lib/project_parts.3dshapes/R_C100.wrl"
+    assert (lib / "project_parts.3dshapes" / "R_C100.wrl").is_file()
+    assert "${KIPRJMOD}/lib/project_parts.pretty" in (out / "fp-lib-table").read_text(encoding="utf-8")
+    assert "${KIPRJMOD}/lib/project_parts.kicad_sym" in (out / "sym-lib-table").read_text(encoding="utf-8")
+    assert not list(out.glob(".adopt_*"))  # the scratch boards are gone
+    # the token is used up
+    again = pa.confirm_adopt_parts(project, proposed["revision_token"])
+    assert again["status"] == "error"
+
+
+@needs_cli
+def test_a_second_batch_extends_the_library_and_a_repeat_has_nothing_to_do(project: Path, tmp_path: Path) -> None:
+    first_assets = _part_assets(tmp_path, "C100")
+    first = _propose(project, [first_assets], tmp_path / "rev1")
+    assert pa.confirm_adopt_parts(project, first["revision_token"])["status"] == "adopted"
+    rev1 = tmp_path / "rev1" / project.name
+    second_assets = _part_assets(tmp_path, "C200")
+    second = _propose(rev1, [first_assets, second_assets], tmp_path / "rev2")
+    assert second["status"] == "proposed", second
+    assert [p["status"] for p in second["parts"]] == ["already_adopted", "ready"]
+    assert pa.confirm_adopt_parts(rev1, second["revision_token"])["status"] == "adopted"
+    symbols = write_layer.load(tmp_path / "rev2" / "lib" / "project_parts.kicad_sym")
+    assert sorted(s.get_string(0) for s in symbols.children if not s.is_atom and s.name == "symbol") == [
+        "R_C100", "R_C200",
+    ]  # fmt: skip
+    rev2 = tmp_path / "rev2" / project.name
+    again = _propose(rev2, [first_assets, second_assets], tmp_path / "rev3")
+    assert again["status"] == "nothing_to_do"
+    assert [p["status"] for p in again["parts"]] == ["already_adopted", "already_adopted"]
 
 
 @needs_cli
@@ -261,6 +326,28 @@ def test_a_model_copied_wrongly_is_caught(project: Path, tmp_path: Path, monkeyp
     result = pa.confirm_adopt_parts(project, proposed["revision_token"])
     assert result["code"] == "write_not_verified"
     assert any(m["item"] == "model file bytes" for m in result["mismatches"]["items"])
+
+
+@needs_cli
+def test_a_model_with_no_body_fails_the_render_check(project: Path, tmp_path: Path) -> None:
+    part = _part_assets(tmp_path, "C100", model_text=EMPTY_MODEL)
+    proposed = _propose(project, [part], tmp_path / "rev")
+    result = pa.confirm_adopt_parts(project, proposed["revision_token"])
+    assert result["status"] == "failed", result
+    assert [(p["check"], p["status"]) for p in result["problems"]] == [("side_view_render", "fail")]
+    assert not (tmp_path / "rev").exists()
+    assert not list(tmp_path.glob(".rev.tmp-*"))
+    # a failed check keeps the token: the revision can be asked for again once the files are fixed
+    assert pa._PENDING._entries
+
+
+@needs_cli
+def test_a_model_below_the_board_fails_the_render_check(project: Path, tmp_path: Path) -> None:
+    part = _part_assets(tmp_path, "C100", model_text=BOX.format(z=-1.0, h=0.4))
+    proposed = _propose(project, [part], tmp_path / "rev")
+    result = pa.confirm_adopt_parts(project, proposed["revision_token"])
+    assert result["status"] == "failed", result
+    assert "below the board" in result["problems"][0]["detail"]
 
 
 def test_a_render_that_cannot_run_is_incomplete_never_clean(project: Path, tmp_path: Path) -> None:
@@ -401,6 +488,20 @@ def test_no_registered_tool_forwards_a_render_seam() -> None:
         assert all(kw.arg not in ("render", None) for kw in call.keywords)
 
 
+@needs_cli
+def test_the_tools_adopt_through_the_mcp_functions(project: Path, tmp_path: Path) -> None:
+    _, tools = _tools()
+    part = _part_assets(tmp_path, "C100")
+    proposed = tools["propose_adopt_parts"].fn(
+        pcb_path=str(project), parts=[part], output_dir=str(tmp_path / "rev"), **COMMON
+    )
+    assert proposed["status"] == "proposed"
+    done = tools["confirm_adopt_parts"].fn(pcb_path=str(project), revision_token=proposed["revision_token"])
+    assert done["status"] == "adopted"
+    assert done["pcb_path"] == str(tmp_path / "rev" / project.name)  # the gate field marks the revision
+    assert done["source_pcb"] == str(project)
+
+
 # --------------------------------------------------------------------------- guards the self-check cannot see
 # The self-check compares the saved files with what _write intended. To reach the gate checks, these
 # tests make _write intend the wrong thing, consistently, so the self-check passes and only the gate fires.
@@ -425,6 +526,23 @@ def _rewrite_model_path(monkeypatch, make_uri) -> None:
 
 def _failed_checks(result: dict) -> list[tuple[str, str]]:
     return [(p["check"], p["status"]) for p in result["problems"]]
+
+
+@needs_cli
+def test_a_model_path_outside_the_models_directory_fails_the_path_check(project: Path, tmp_path: Path, monkeypatch) -> None:
+    def elsewhere(state, want):
+        other = state["tmp"] / "elsewhere"
+        other.mkdir(exist_ok=True)
+        (other / "m.wrl").write_bytes(want["model_file"].read_bytes())  # the file exists: only the location is wrong
+        return "${KIPRJMOD}/elsewhere/m.wrl"
+
+    proposed = _propose(project, [_part_assets(tmp_path, "C100")], tmp_path / "rev")
+    _rewrite_model_path(monkeypatch, elsewhere)
+    result = pa.confirm_adopt_parts(project, proposed["revision_token"])
+    assert result["status"] == "failed", result
+    assert ("model_path_project_relative", "fail") in _failed_checks(result)
+    assert ("model_file_present", "fail") not in _failed_checks(result)
+    assert not (tmp_path / "rev").exists()
 
 
 @needs_cli
@@ -496,6 +614,17 @@ def test_a_footprint_property_naming_no_library_footprint_fails_the_properties_c
     result = pa.confirm_adopt_parts(project, proposed["revision_token"])
     assert result["status"] == "failed", result
     assert "Footprint" in next(p for p in result["problems"] if p["check"] == "mandatory_properties")["detail"]
+
+
+@needs_cli
+def test_an_empty_model_file_fails_the_file_check(project: Path, tmp_path: Path, monkeypatch) -> None:
+    proposed = _propose(project, [_part_assets(tmp_path, "C100")], tmp_path / "rev")
+    empty = tmp_path / "empty.wrl"
+    empty.write_bytes(b"")
+    _change_payload(monkeypatch, lambda payload: payload["parts"][0]["sources"].update(model=str(empty)))
+    result = pa.confirm_adopt_parts(project, proposed["revision_token"])
+    assert result["status"] == "failed", result
+    assert ("model_file_present", "fail") in _failed_checks(result)
 
 
 # --------------------------------------------------------------------------- follow-ups of ticket 38 (issue 50)
@@ -585,6 +714,22 @@ def _easyeda_shaped(tmp: Path, lcsc: str) -> dict:
 
     _edit_footprint(part, shape)
     return part
+
+
+@needs_cli
+def test_an_easyeda_shaped_footprint_with_offset_and_rotation_is_adopted_unchanged(project: Path, tmp_path: Path) -> None:
+    part = _easyeda_shaped(tmp_path, "C100")
+    proposed = _propose(project, [part], tmp_path / "rev")
+    assert proposed["status"] == "proposed", proposed
+    result = pa.confirm_adopt_parts(project, proposed["revision_token"])
+    assert result["status"] == "adopted", result
+    assert {c["check"]: c["status"] for c in result["parts"][0]["checks"]}["side_view_render"] == "pass"
+    saved = write_layer.load(tmp_path / "rev" / "lib" / "project_parts.pretty" / "R_C100.kicad_mod")
+    model = pa._model_nodes(saved)[0]
+    assert [float(v) for v in model.find("offset").find("xyz").values] == [1.5, -0.8, 0.0]
+    assert [float(v) for v in model.find("rotate").find("xyz").values] == [0.0, 0.0, 90.0]
+    reach_x, reach_y = pa._pad_extent(saved)
+    assert reach_x > 12.0 and reach_y > 15.0  # the offset pads were really read from the raw (at ...)
 
 
 def test_the_tool_texts_name_the_new_behaviour() -> None:
@@ -749,6 +894,23 @@ def test_a_library_prefixed_old_format_footprint_is_proposed_and_the_name_change
     ), entry["normalised"]
 
 
+@needs_cli
+def test_a_library_prefixed_old_format_footprint_is_adopted_and_the_symbol_points_at_the_chosen_library(project: Path, tmp_path: Path) -> None:
+    part = _easyeda_delivered(tmp_path, "C7435105")
+    proposed = _propose(project, [part], tmp_path / "rev", library_name="scbe")
+    assert proposed["status"] == "proposed", proposed
+    result = pa.confirm_adopt_parts(project, proposed["revision_token"])
+    assert result["status"] == "adopted", result
+    assert result["parts"][0]["footprint"] == f"scbe:{EASYEDA_NAME}"
+    assert result["parts"][0]["normalised"], result["parts"][0]
+    assert _props_of(tmp_path / "rev" / "lib" / "scbe.kicad_sym", "GAQY221S")["Footprint"] == f"scbe:{EASYEDA_NAME}"
+    saved = tmp_path / "rev" / "lib" / "scbe.pretty" / f"{EASYEDA_NAME}.kicad_mod"
+    saved_root = write_layer.load(saved)
+    assert saved_root.get_string(0) == EASYEDA_NAME  # no library prefix left in the file
+    assert pa._model_uri(saved_root).startswith("${KIPRJMOD}/lib/scbe.3dshapes/")
+    assert len(pa._pad_numbers(saved_root)) == 4
+
+
 def test_a_footprint_name_with_other_bad_characters_is_still_refused(project: Path, tmp_path: Path) -> None:
     part = _easyeda_delivered(tmp_path, "C7435105")
 
@@ -889,13 +1051,45 @@ def _confirm(project: Path, tmp_path: Path, part: dict) -> dict:
 
 
 @needs_cli
-@pytest.mark.parametrize("tail_mm", [0.5])
+@pytest.mark.parametrize("tail_mm", [0.3, 1.45, 8.0])
+def test_a_through_hole_part_is_adopted_whatever_the_depth_of_its_pin_tails(
+    project: Path, tmp_path: Path, tail_mm: float
+) -> None:
+    # 1.45 mm is the RJ45 of issue 116; 8 mm is a vertical TO-220
+    result = _confirm(project, tmp_path, _pinned_part(tmp_path, tail_mm=tail_mm))
+    assert result["status"] == "adopted", result
+    check, evidence = _render_part(result)
+    assert check["status"] == "pass"
+    assert evidence["body_below_board_mm"] > tail_mm * 0.8
+    assert evidence["widest_row_below_board_mm"] <= evidence["tail_width_bound_mm"]
+
+
+@needs_cli
+def test_an_smd_part_with_pin_tails_is_still_refused_by_depth(project: Path, tmp_path: Path) -> None:
+    result = _confirm(project, tmp_path, _pinned_part(tmp_path, tail_mm=1.45, through_hole=False))
+    assert result["status"] == "failed", result
+    detail = result["problems"][0]["detail"]
+    assert "below the board" in detail and "SMD" in detail
+
+
+@needs_cli
+@pytest.mark.parametrize("tail_mm", [0.5, 1.45])
 def test_a_through_hole_body_shifted_below_the_board_is_refused(project: Path, tmp_path: Path, tail_mm: float) -> None:
     # shifted 2.5 mm: the 3 mm wide body now reaches 0.9 mm below the bottom face
     result = _confirm(project, tmp_path, _pinned_part(tmp_path, tail_mm=tail_mm, shift_mm=2.5))
     assert result["status"] == "failed", result
     detail = result["problems"][0]["detail"]
     assert "mm wide at" in detail and "offset in Z" in detail and "mm below the board's bottom face" in detail
+
+
+@needs_cli
+def test_a_mixed_footprint_passes_a_narrow_tail_and_refuses_a_shifted_body(project: Path, tmp_path: Path) -> None:
+    # pad 1 is a plated tab (thru_hole), pad 2 stays smd
+    narrow = _confirm(project, tmp_path, _pinned_part(tmp_path, tail_mm=1.0, only=0))
+    assert narrow["status"] == "adopted", narrow
+    shifted = _confirm(project, tmp_path / "s", _pinned_part(tmp_path / "s", tail_mm=1.0, shift_mm=2.5, only=0))
+    assert shifted["status"] == "failed", shifted
+    assert "mm wide at" in shifted["problems"][0]["detail"]
 
 
 def _pad(number: str, kind: str, x: float, w: float, h: float, angle: float | None = None) -> SExp:
@@ -923,6 +1117,67 @@ def test_the_tail_intervals_are_the_x_extents_of_the_thru_hole_pads() -> None:
     mixed = _footprint_of(_pad("1", "smd", 0, 4, 1), _pad("2", "thru_hole", 9, 1.5, 1.5))
     assert pa._tail_intervals_mm(mixed) == [(8.25, 9.75)]
     assert pa._tail_span_mm(two) == pytest.approx(3.2)
+
+
+def _rows_png(widths: dict[int, int], width: int = 640, height: int = 240) -> bytes:
+    """A PNG whose row ``y`` has ``widths[y]`` opaque pixels, from the left."""
+    rows = [bytes([200, 0, 0, 255]) * widths.get(y, 0) + bytes(4 * (width - widths.get(y, 0))) for y in range(height)]
+    return _png(width, height, rows, [0] * height)
+
+
+def _width_render(project: Path, tmp_path: Path, below_px: int, *, only: int | None = None, last_row: int = 125):
+    """A THT chip footprint (``only``: just that pad plated); the bare slab on rows 100..119 (12.5 px
+    per mm for the 1.6 mm board), the model's rows 120..``last_row`` ``below_px`` wide. Returns
+    ``(result, bound_px)``."""
+    part = _through_hole(_part_assets(tmp_path, "C100"), only)
+    footprint = write_layer.load(next(Path(part["footprint_dir"]).glob("*.kicad_mod")))
+    bound_px = (pa._tail_span_mm(footprint) + pa.TAIL_MARGIN_MM) * 12.5 + pa.TAIL_MARGIN_PX
+    proposed = _propose(project, [part], tmp_path / "rev")
+
+    def stub(board, png, side):
+        slab = {y: 400 for y in range(100, 120)}
+        if "without_model" in png.name:
+            png.write_bytes(_rows_png(slab))
+        else:
+            rows = {**slab, **{y: 10 for y in range(90, 100)}}
+            rows.update({y: below_px for y in range(120, last_row + 1)})
+            png.write_bytes(_rows_png(rows))
+        return {"status": "ok"}
+
+    return pa.confirm_adopt_parts(project, proposed["revision_token"], render=stub), bound_px
+
+
+@needs_cli
+@pytest.mark.parametrize("only", [None, 0])
+def test_the_width_bound_passes_at_the_bound_and_fails_one_pixel_above(project: Path, tmp_path: Path, only: int | None) -> None:
+    _, bound_px = _width_render(project, tmp_path / "probe", 1, only=only)
+    at_bound, _ = _width_render(project, tmp_path / "a", int(bound_px), only=only)
+    assert at_bound["status"] == "adopted", at_bound
+    above, _ = _width_render(project, tmp_path / "b", int(bound_px) + 1, only=only)
+    assert above["status"] == "failed", above
+    detail = above["problems"][0]["detail"]
+    assert "mm wide at" in detail and "side by side" in detail and "offset in Z" in detail
+
+
+@needs_cli
+def test_only_the_plated_pads_count_towards_the_width_bound(project: Path, tmp_path: Path) -> None:
+    _, bound_both = _width_render(project, tmp_path / "p1", 1)
+    _, bound_one = _width_render(project, tmp_path / "p2", 1, only=0)
+    assert bound_one < bound_both - 5
+    between = int((bound_one + bound_both) / 2)
+    assert _width_render(project, tmp_path / "x", between)[0]["status"] == "adopted"
+    assert _width_render(project, tmp_path / "y", between, only=0)[0]["status"] == "failed"
+
+
+@needs_cli
+def test_a_clipped_render_with_a_wide_row_fails_and_a_narrow_one_is_incomplete(project: Path, tmp_path: Path) -> None:
+    _, bound_px = _width_render(project, tmp_path / "probe", 1)
+    wide, _ = _width_render(project, tmp_path / "w", int(bound_px) + 5, last_row=239)
+    assert wide["status"] == "failed", wide
+    assert "lower bound" in wide["problems"][0]["detail"]
+    narrow, _ = _width_render(project, tmp_path / "n", 3, last_row=239)
+    assert narrow["status"] == "incomplete", narrow
+    assert "cut off" in narrow["problems"][0]["detail"]
 
 
 # real parts of the stock KiCad libraries (skipped where a part of them is not installed)
@@ -1034,3 +1289,35 @@ def test_stock_through_hole_parts_shifted_below_the_board_are_never_adopted(tmp_
 def test_the_tool_text_names_the_through_hole_rule() -> None:
     text = _tools()[1]["confirm_adopt_parts"].description
     assert "0.1 mm for an SMD" in text and "thru_hole" in text and "wide" in text
+
+
+@needs_cli
+def test_a_through_hole_part_notes_that_z_was_judged_against_the_slab_only(project: Path, tmp_path: Path) -> None:
+    result = _confirm(project, tmp_path, _pinned_part(tmp_path, tail_mm=1.45))
+    assert result["status"] == "adopted", result
+    assert "against the board slab only" in result["parts"][0]["note"]
+
+
+@needs_cli
+def test_an_smd_part_carries_no_slab_note(project: Path, tmp_path: Path) -> None:
+    result = _confirm(project, tmp_path, _pinned_part(tmp_path, tail_mm=0.0, through_hole=False))
+    assert result["status"] == "adopted", result
+    assert "note" not in result["parts"][0]
+
+
+@needs_cli
+@pytest.mark.parametrize("board_mm", [20.0, 40.0])
+def test_the_wide_through_hole_board_keeps_a_deep_tail_measurable(
+    project: Path, tmp_path: Path, monkeypatch, board_mm: float
+) -> None:
+    # issue 160: a 9.5 mm tail is cut off at the image edge on a 20 mm board and measured on 40 mm
+    if board_mm == 20.0:
+        monkeypatch.setattr(pa, "THT_BOARD_MIN_MM", 20.0)
+    result = _confirm(project, tmp_path, _pinned_part(tmp_path, tail_mm=9.5))
+    if board_mm == 20.0:
+        assert result["status"] == "incomplete", result
+        return
+    assert result["status"] == "adopted", result
+    check, evidence = _render_part(result)
+    assert check["status"] == "pass"
+    assert evidence["body_below_board_mm"] > 9.5 * 0.8

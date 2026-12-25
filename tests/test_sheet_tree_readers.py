@@ -16,7 +16,7 @@ import pytest
 from mcp.server.mcpserver import MCPServer
 
 from boardproof import sheet_tree
-from tests._sheet_tree_fixture import build_stray_project, oracle_netlist, strayify
+from tests._sheet_tree_fixture import STRAY_REF, build_stray_project, oracle_netlist, strayify
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 
@@ -176,6 +176,27 @@ def test_the_gates_annotation_walk_reads_no_stray(project) -> None:
     from boardproof import verify_board
 
     assert verify_board._annotation_problems(project.root) == []
+
+
+def test_check_connectivity_reads_every_live_sheet_and_no_stray(project, oracle) -> None:
+    from boardproof.toolsets import schematic
+
+    result = _tools(schematic)["check_connectivity"](str(project.root))
+
+    assert result["status"] == "ok", result
+    rows = result["unconnected_pins"] + result["missing_from_netlist"]
+    refs = {r["reference"] for r in rows}
+    live = {ref for ref, _ in sheet_tree.placed_references(sheet_tree.walk(project.root))}
+    assert refs <= live, refs - live
+    assert not {r for r in refs if STRAY_REF.search(r)}
+    # which sheets were analysed, not which pins kicad_tools flags: that differs between
+    # kicad_tools 0.20.0 and 0.23.0 (0.23.0 flags no pin in ampli_ht.kicad_sch)
+    assert result["analysed_sheets"] == ["complex_hierarchy.kicad_sch", "ampli_ht.kicad_sch"]
+    assert not result["missing_from_netlist"] or {r["sheet"] for r in result["missing_from_netlist"]} <= {
+        "",
+        "ampli_ht.kicad_sch",
+    }
+    assert result["unreferenced_sheets"] == project.unreferenced
 
 
 def test_check_connectivity_is_the_same_for_both_sheet_file_spellings(kicad_demo, tmp_path) -> None:
@@ -428,6 +449,37 @@ def plain(kicad_demo, tmp_path):
     return build_stray_project(kicad_demo, tmp_path)
 
 
+def test_bom_refuses_a_reference_that_names_two_symbols(plain, tmp_path) -> None:
+    """C101 renamed to C102: kicad-cli keeps one C102, a set comparison saw nothing (67 of 68)."""
+    from tests._sheet_tree_fixture import set_reference
+
+    set_reference(plain.root, "C101", "C102")
+    result = _export(plain.pcb, tmp_path / "mfg")
+
+    assert result["status"] != "ok" and result["bom"] is None, result
+    assert any("C102" in e and "more than one" in e for e in result["errors"]), result["errors"]
+    assert not list((tmp_path / "mfg").glob("bom_*.csv"))
+
+
+def test_bom_refuses_an_unannotated_part(plain, tmp_path) -> None:
+    from tests._sheet_tree_fixture import set_reference
+
+    set_reference(plain.root, "C101", "C?")
+    result = _export(plain.pcb, tmp_path / "mfg")
+
+    assert result["status"] != "ok" and result["bom"] is None, result
+    assert any("C?" in e and "annotated" in e for e in result["errors"]), result["errors"]
+
+
+def test_missing_root_says_how_to_pass_schematic_path(plain, tmp_path) -> None:
+    plain.root.rename(plain.root.with_name("renamed.kicad_sch"))
+
+    result = _export(plain.pcb, tmp_path / "mfg")
+
+    assert result["bom"] is None
+    assert any("schematic_path" in e and "<board>.kicad_sch" in e for e in result["errors"]), result["errors"]
+
+
 @pytest.mark.parametrize("mode", ["netlist-has-an-unplaced-part"])
 def test_bom_refuses_a_netlist_that_disagrees_with_the_sheets(plain, tmp_path, monkeypatch, mode) -> None:
     """kicad-cli drops an unreadable sub-sheet with exit 0: the BOM is only built when its
@@ -568,6 +620,29 @@ def test_this_projects_instance_entry_wins_over_another_projects(plain, tmp_path
     assert "C555" not in oracle.refs and refs == oracle.refs
 
 
+def test_a_stale_instance_path_is_not_a_placed_symbol(plain, tmp_path) -> None:
+    """An instance entry for a sheet use that no longer exists: kicad-cli ignores it, and so
+    must the walk (counting it made the BOM refuse a valid project)."""
+    from tests._sheet_tree_fixture import add_instance_entry
+
+    root_path = "/" + sheet_tree._uuid(sheet_tree._parse(plain.root))
+    add_instance_entry(
+        plain.dir / "ampli_ht.kicad_sch",
+        "C201",
+        project="complex_hierarchy",
+        path=f"{root_path}/00000000-0000-0000-0000-0000deadbeef",
+        new_ref="C777",
+        first=False,
+    )
+    oracle = oracle_netlist(plain.root, tmp_path / "oracle")
+    tree = sheet_tree.walk(plain.root)
+
+    refs = {r for r, _ in sheet_tree.placed_references(tree) if not r.startswith("#")}
+
+    assert "C777" not in oracle.refs and refs == oracle.refs
+    assert _export(plain.pcb, tmp_path / "mfg")["status"] == "ok"
+
+
 def test_kicad6_symbol_instances_name_the_parts_of_a_reused_sheet(plain, tmp_path) -> None:
     """KiCad 6 kept instance data in the root's (symbol_instances ...) table; ampli_ht is used
     twice, so each use's references come only from that table (the properties say X1)."""
@@ -673,6 +748,16 @@ def _scan_source(text: str, filename: str) -> list[str]:
             if listings and names_sch and (filename, node.name) not in _DIRECTORY_SCAN_ALLOWED:
                 hits.append(f"{filename}:{node.lineno} {node.name} lists a directory and names kicad_sch")
     return hits
+
+
+def test_no_reader_in_src_globs_for_schematics_or_uses_kicad_tools_tree_walkers() -> None:
+    """Static scan of src/boardproof (build ticket 26), see ``_scan_source``."""
+    import boardproof
+
+    hits = []
+    for path in Path(boardproof.__file__).parent.rglob("*.py"):
+        hits += _scan_source(path.read_text(encoding="utf-8"), path.name)
+    assert hits == []
 
 
 def test_the_static_scan_catches_an_f_string_glob_and_a_walk_filter() -> None:

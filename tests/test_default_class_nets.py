@@ -98,6 +98,23 @@ def by_net(out: dict) -> dict[str, dict]:
     return {f["net"]: f for f in out["findings"]}
 
 
+@pytest.mark.parametrize(
+    "net,kind",
+    [
+        ("+3V3", "supply"), ("VCC", "supply"), ("/pwr/VBUS", "supply"), ("+BATT", "supply"), ("/VIN_A", "supply"),
+        ("GND", "ground"), ("/PGND", "ground"), ("/HO", "gate_drive"), ("/Q1_GATE", "gate_drive"),
+        ("Net-(Q1-G)", "gate_drive"), ("/SW_NODE", "switch"), ("Net-(U3-SW)", "switch"), ("/PHASE_A", "switch"),
+        ("/ISENSE_P", "sense"), ("/VBAT_SNS", "sense"),
+    ],
+)
+def test_a_power_like_name_in_the_default_class_is_found_with_its_kind(tmp_path: Path, net: str, kind: str) -> None:
+    out = find(board(tmp_path, passive("R1", net, "/LED_A"), seg(net), seg("/LED_A")))
+    assert out["status"] == "findings", out
+    assert list(by_net(out)) == [net]
+    found = by_net(out)[net]
+    assert found["kind"] == kind and found["track_widths_mm"] == [0.25] and found["default_width_mm"] == 0.25
+
+
 @pytest.mark.parametrize("net", ["/SWDIO", "/SWCLK", "/SW_CLK", "/BOOT0", "/GATEWAY_IP", "/SENSOR_SDA", "/LED_A", "Net-(R1-Pad2)"])
 def test_a_signal_name_is_not_power_like(tmp_path: Path, net: str) -> None:
     out = find(board(tmp_path, passive("R1", net, "/LED_B"), seg(net)))
@@ -413,6 +430,13 @@ def test_the_switch_class_hint_does_not_pick_a_debug_class(tmp_path: Path) -> No
 def test_replaced_sense_patterns_also_replace_the_pair_rule(tmp_path: Path) -> None:
     pcb = board(tmp_path, passive("R1", "/CSP", "/CSN"))
     assert find(pcb, patterns={"sense": []})["status"] == "none_found"
+
+
+@pytest.mark.parametrize("suffix", ["", "1", "_U", "_F", "_R", "+", "-", "_IN", "_FILT", "_ENC"])
+def test_a_current_sense_pair_with_a_suffix_is_listed_on_both_sides(tmp_path: Path, suffix: str) -> None:
+    p, n = f"/CSP{suffix}", f"/CSN{suffix}"
+    found = by_net(find(board(tmp_path, passive("R1", p, n))))
+    assert sorted(found) == sorted([p, n]) and {f["kind"] for f in found.values()} == {"sense"}
 
 
 @pytest.mark.parametrize("p,n", [("Net-(U1-CSP)", "Net-(U1-CSN)"), ("Net-(U1-CSP_U)", "Net-(U1-CSN_U)"),

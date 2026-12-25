@@ -8,6 +8,7 @@ are tested on copies of KiCad's demo projects.
 from __future__ import annotations
 
 import copy
+import json
 import shutil
 from pathlib import Path
 
@@ -218,6 +219,48 @@ def _break_net(root):
     write_layer.set_string(_pad(root, "2").find("net"), 0, "GND")
 
 
+def _break_missing_pad(root):
+    _fp(root).remove(_pad(root, "4"))
+
+
+def _break_extra_pad(root):
+    write_layer.set_string(_pad(root, "4"), 0, "5")
+
+
+def _break_pin_name(root):
+    write_layer.set_string(_pad(root, "3").find("pinfunction"), 0, "D+")
+
+
+def _break_library(root):
+    write_layer.set_string(_fp(root), 0, "T:Other")
+
+
+def _break_link(root):
+    write_layer.set_string(cpl._kids(_fp(root), "path")[0], 0, "/" + _uid("another symbol"))
+
+
+def _break_duplicate(root):
+    root.append(parse_string(_header(at=(156, 84, 0), tag="copy")))
+
+
+@pytest.mark.parametrize(("change", "reason"), [
+    (_break_net, "pad 2 is on net 'GND', the schematic says '/usb/D+'"),
+    (_break_missing_pad, "pin 4 has no pad"),
+    (_break_extra_pad, "pad '5' is on net 'GND' but the schematic has no such pin"),
+    (_break_pin_name, "pad 3 stores the pin name 'D+'"),
+    (_break_library, "the board has footprint 'T:Other'"),
+    (_break_link, "linked to another symbol"),
+    (_break_duplicate, "2 footprints on the board have this reference"),
+])
+def test_each_disagreement_refuses_the_connector_with_its_reason(tmp_path, change, reason):
+    pcb = _board(tmp_path, "b", [_header()])
+    assert len(_plan(pcb)["labels"]) == 4
+    _edit(pcb, change)
+    plan = _plan(pcb)
+    assert plan["labels"] == [] and [r["reference"] for r in plan["refused"]] == ["J9"]
+    assert any(reason in why for why in plan["refused"][0]["reasons"]), plan["refused"]
+
+
 def test_a_pin_the_netlist_lists_twice_or_a_part_it_lacks_refuses(tmp_path):
     pcb = _board(tmp_path, "b", [_header()])
     twice = _sch()
@@ -263,12 +306,55 @@ def test_a_numbered_pad_without_net_and_pin_is_listed(tmp_path):
 # --- where a label goes -------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("side", ["front", "back"])
+@pytest.mark.parametrize("angle", [0, 90, 180, 270, 45])
+def test_labels_sit_next_to_their_own_pad_clear_and_readable_on_the_footprints_side(tmp_path, side, angle):
+    pcb = _board(tmp_path, "b", [_header(at=(148, 87, angle), side=side)])
+    plan = _plan(pcb)
+    assert {n: r["text"] for n, r in _by_pad(plan).items()} == {"1": "VBUS", "2": "D+", "3": "D-", "4": "GND"}, plan["not_labelled"]
+    (fp,) = [f for f in raw_geometry.read_footprints(write_layer.load(pcb)) if f.reference == "J9"]
+    pads = {p.number: Point(p.at_mm).buffer(0.85) for p in fp.pads}
+    placed = []
+    for number, row in _by_pad(plan).items():
+        assert row["layer"] == ("F.SilkS" if side == "front" else "B.SilkS")
+        shape = cpl._text_polygon(row["text"], tuple(row["at"]), 1.0, 0.15)
+        distance = {n: shape.distance(p) for n, p in pads.items()}
+        assert min(distance, key=distance.get) == number and distance[number] < 3
+        assert min(distance.values()) >= 0.15 - 1e-3 and BOARD.contains(shape)
+        assert all(shape.distance(other) >= 0.15 for other in placed)
+        placed.append(shape)
+        seen = row["at"][2] if side == "front" else -row["at"][2]  # a mirrored text, seen from the back, turns the other way
+        assert -90 < seen <= 90
+
+
 def _block(x0: float, y0: float, x1: float, y1: float, layer: str = "F.SilkS", kind: str = "gr_rect", tag: str = "") -> str:
     return (f'({kind} (start {x0} {y0}) (end {x1} {y1}) (stroke (width 0.1) (type solid)) (fill yes) (layer "{layer}")'
             f' (uuid "{_uid(f"block{x0}{y0}{layer}{tag}")}"))')
 
 
 _VIA = '(via (at 150.6 {y}) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu") (net "GND") (uuid "{u}"))'
+
+
+@pytest.mark.parametrize("obstacle", [
+    _block(149.9, 77, 160, 97),
+    _block(149.9, 77, 160, 97, "F.Mask"),
+    _block(149.9, 77, 160, 97, "Edge.Cuts").replace("(fill yes)", "(fill no)").replace("77)", "78)"),
+    "".join(["(footprint \"T:M\" (layer \"F.Cu\") (uuid \"", _uid("M1"), "\") (at 155 87 0) ",
+             _block(-5, -9, 5, 9, "F.CrtYd", "fp_rect", "m"), ")"]),
+    *[[_VIA.format(y=84 + i * 2.54, u=_uid(f"v{i}")) for i in range(4)]],
+], ids=["silk", "mask", "edge", "courtyard", "vias"])
+def test_an_obstacle_on_the_right_is_kept_clear(tmp_path, obstacle):
+    """Without it all four labels stand right of the header at the smallest gap; with it none may touch it."""
+    free = _by_pad(_plan(_board(tmp_path, "f", [_header()])))
+    assert {row["at"][0] > 148 for row in free.values()} == {True}
+    pcb = _board(tmp_path, "b", [_header(), *([obstacle] if isinstance(obstacle, str) else obstacle)])
+    rows = _by_pad(_plan(pcb))
+    assert len(rows) == 4
+    blocked = box(149.9, 77, 160, 97) if isinstance(obstacle, str) else Point(150.6, 84).buffer(0.4)
+    for row in rows.values():
+        shape = cpl._text_polygon(row["text"], tuple(row["at"]), 1.0, 0.15)
+        assert shape.distance(blocked) >= 0.1
+        assert row["at"] != free[row["pad"]]["at"]
 
 
 def test_an_opposite_side_item_is_no_obstacle(tmp_path):
@@ -454,6 +540,19 @@ def test_a_label_turned_upside_down_is_turned_back(tmp_path):
     assert row["action"] == "updated" and row["at"][2] == 0
 
 
+@pytest.mark.parametrize("change", [
+    lambda n: write_layer.set_number(n.find("effects").find("font").find("size"), 0, 0.5),
+    lambda n: write_layer.set_number(n.find("effects").find("font").find("thickness"), 0, 0.05),
+    lambda n: write_layer.set_string(n.find("layer"), 0, "F.Fab"),
+    lambda n: n.find("effects").append(parse_string("(justify mirror)")),
+    lambda n: n.find("effects").append(parse_string("(hide yes)")),
+    lambda n: write_layer.set_string(n, 0, "GND"),
+], ids=["size", "stroke", "layer", "mirror", "hidden", "text"])
+def test_an_own_label_that_is_no_longer_right_is_rewritten(tmp_path, change):
+    pcb = _written(tmp_path, lambda root: change(_own(root, "VBUS")))
+    assert _by_pad(_plan(pcb))["1"]["action"] == "updated"
+
+
 def test_a_locked_label_is_left_alone_and_named_when_it_is_wrong(tmp_path):
     pcb = _written(tmp_path, lambda root: _own(root, "VBUS").append(parse_string("(locked yes)")))
     plan = _plan(pcb)
@@ -627,6 +726,28 @@ def test_another_plan_at_the_confirm_is_stale_and_writes_nothing(tmp_path, given
 def test_bad_refs_are_an_error(tmp_path, refs):
     pcb = _board(tmp_path, "b", [_header()])
     assert cpl.propose_connector_pin_labels(pcb, refs)["status"] == "error"
+
+
+def test_the_tools_answer_through_the_server(tmp_path, given):
+    import asyncio
+
+    from mcp.server.mcpserver import MCPServer
+
+    from boardproof.toolsets import placement
+
+    pcb = _board(tmp_path, "b", [_header()])
+    given(_sch())
+    server = MCPServer("t")
+    placement.build(server)
+
+    def call(name, args):
+        return json.loads(asyncio.run(server.call_tool(name, args)).content[0].text)
+
+    found = call("propose_connector_pin_labels", {"pcb_path": str(pcb), "refs": ["J*"], "schematic_path": str(pcb.parent / "root.kicad_sch"),
+                                                  "output_dir": str(_out(pcb))})
+    assert found["status"] == "proposed" and found["summary"]["new"] == 4, found
+    done = call("confirm_connector_pin_labels", {"pcb_path": str(pcb), "revision_token": found["revision_token"]})
+    assert done["status"] == "applied" and Path(done["output_pcb"]).is_file(), done
 
 
 def test_the_reason_names_one_unmeasured_item_and_counts_the_rest(tmp_path):
@@ -1131,6 +1252,20 @@ def test_a_pad_on_the_other_side_does_not_part_a_label_from_its_connector(tmp_pa
     x = _by_pad(_plan(_board(tmp_path, "f", [_header()])))["1"]["at"][0]
     _edit(pcb, lambda root: root.append(parse_string(f'(footprint "T:U" (layer "B.Cu") (uuid "{_uid("U1")}") (at {x} 84 0) {under})')))
     assert _plan(pcb, both, ["J8"])["removed"] == []
+
+
+def test_the_same_names_on_other_pads_or_far_away_do_not_hold_the_labels(tmp_path):
+    """Finding 3: J7 stands where J9 was, with the same nets in reverse order; or with the same pins, out of reach
+    or only on the back or turned round in place."""
+    def smd_on_the_back(text: str) -> str:
+        return text.replace("thru_hole circle", "smd circle").replace(" (drill 1)", "").replace('"*.Cu" "*.Mask"', '"B.Cu" "B.Mask"')
+
+    for i, (at, nets, form) in enumerate((((148, 84, 0), NETS[::-1], str), ((138, 84, 0), NETS, str), ((148, 84, 0), NETS, smd_on_the_back), ((148, 91.62, 180), NETS, str))):
+        folder = tmp_path / str(i)
+        folder.mkdir()
+        pcb, _, only_j8 = _relinked(folder)
+        _edit(pcb, lambda root, at=at, nets=nets, form=form: (root.remove(_fp(root)), write_layer.set_number(_fp(root, "J8").find("at"), 0, 200), root.append(parse_string(form(_header("J7", at, nets=nets))))))
+        assert len(_plan(pcb, only_j8, ["J8"])["removed"]) == 4
 
 
 def test_a_paste_opening_on_a_foreign_net_refuses(tmp_path):

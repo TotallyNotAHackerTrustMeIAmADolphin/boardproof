@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -63,6 +64,13 @@ def _classes(root: Path) -> dict[str, str]:
     return dict(re.findall(r'\(name "([^"]*)"\)\s*\(class "([^"]*)"\)', text.split("(nets", 1)[1]))
 
 
+def _erc_errors(root: Path) -> Counter:
+    with tempfile.TemporaryDirectory() as tmp:
+        copy_fixture(root.parent, Path(tmp) / "p")
+        report = kicad_cli.run_erc(Path(tmp) / "p" / root.name)
+    return Counter(v["type"] for s in report["sheets"] for v in s["violations"] if v["severity"] == "error" or v["type"] == "label_multiple_wires")
+
+
 def _fix(tools, sch: Path) -> dict:
     plan = tools["propose_label_stubs"](str(sch))
     assert plan["revision_token"], plan
@@ -86,6 +94,26 @@ def test_which_names_may_be_a_bus(text, bus):
     assert label_stubs.may_be_bus(text) is bus
 
 
+def test_no_name_that_gets_a_stub_is_a_bus_for_kicad(tmp_path, tools):
+    """One sheet with every kind of bracket and brace may_be_bus lets through: the ERC finds no bus on a wire."""
+    names = ["~{RESET}", "A[0]", "V_{CC}", "a{slash}b", "X^{2}", "~{A{slash}B_{1}}", "~{slash}", "A}", "A[", "D[ 0..3 ]", "D[A..B]", "D[0.3]", "{lt}A{gt}", "_{a}~{b}"]
+    sch = fx.new_sheet(tmp_path)
+    fx.add(tools, sch, *({**RES, "ref": f"R{i + 1}", "x": round(25.4 + 12.7 * i, 2)} for i in range(len(names))))
+    out = tools["add_labels"](str(sch), [{"kind": "label", "text": n, "x": round(25.4 + 12.7 * i, 2), "y": TOP[1]} for i, n in enumerate(names)])
+    assert out["status"] == "ok" and len(out["stubs"]) == len(names), out
+    assert "bus_to_net_conflict" not in _erc_errors(sch)
+
+
+@pytest.mark.parametrize("name", ["D[7..0", "${space}", "~{lt}{A B}"])
+def test_an_odd_bus_name_is_refused_by_both_tools(tmp_path, tools, name):
+    sch = fx.new_sheet(tmp_path)
+    fx.add(tools, sch, RES)
+    assert tools["add_labels"](str(sch), [{"kind": "label", "text": name, "x": TOP[0], "y": TOP[1]}])["code"] == "stub_blocked"
+    fx.on_pin(tools, sch, (name, TOP))
+    out = tools["propose_label_stubs"](str(sch))
+    assert out["count"] == 0 and "bus" in out["blocked"][0]["reasons"][0], out
+
+
 def test_a_bus_name_on_the_pin_of_a_part_gets_no_plain_wire(tmp_path, tools):
     sch = fx.new_sheet(tmp_path)
     fx.add(tools, sch, RES)
@@ -97,6 +125,29 @@ def test_an_overbar_name_still_gets_its_stub(tmp_path, tools):
     sch = fx.new_sheet(tmp_path)
     fx.add(tools, sch, RES)
     assert tools["add_labels"](str(sch), [{"kind": "label", "text": "~{RESET}", "x": TOP[0], "y": TOP[1]}])["stubs"][0]["length"] == 2.54
+
+
+def test_a_label_does_not_slide_onto_a_crossing_bus(tmp_path, tools):
+    sch = fx.new_sheet(tmp_path)
+    fx.add(tools, sch, RES)
+    fx.wire(tools, sch, TOP, (TOP[0], 38.1))
+    _append(sch, _line("bus", (91.44, END[1]), (111.76, END[1])))
+    fx.on_pin(tools, sch, ("SIG", TOP))
+    errors = _erc_errors(sch)
+    done = _fix(tools, sch)
+    assert done["ok"] is True and done["moved"][0]["to"] == [TOP[0], 45.72], done
+    assert _erc_errors(sch) <= errors
+
+
+@pytest.mark.parametrize("line", ["wire", "bus"])
+def test_the_label_of_connect_pins_avoids_a_crossing_line(tmp_path, tools, line):
+    """The middle of the new wire is a crossing: a label there would join the two, a grid step beside it does not."""
+    sch = fx.new_sheet(tmp_path)
+    fx.add(tools, sch, RES, {**RES, "ref": "R2", "y": round(BOTTOM[1] + 10.16 + 3.81, 2)})
+    _append(sch, _line(line, (91.44, 59.69), (111.76, 59.69)))
+    out = tools["connect_pins"](str(sch), [{"from": "R1.2", "to": "R2.1", "net_label": "MID"}])
+    assert out["ok"] is True, out
+    assert fx.labels(sch)["MID"][1] != 59.69 and fx.found(tools, sch) == []
 
 
 def test_connect_pins_refuses_when_the_only_point_with_room_is_a_crossing(tmp_path, tools):
@@ -133,7 +184,30 @@ def test_a_label_spot_lies_between_lines_that_run_along_the_wire():
 # ---- B6: a bus entry
 
 
+@pytest.mark.parametrize("at,size", [((TOP[0] - 2.54, 43.18), (2.54, 2.54)), ((TOP[0], 45.72), (2.54, -2.54))])
+def test_a_bus_entry_end_is_in_the_way(tmp_path, tools, at, size):
+    """Both ends count: the far one (at plus size), and the one at (at ...)."""
+    sch = fx.new_sheet(tmp_path)
+    fx.add(tools, sch, RES)
+    _append(sch, SExp.list("bus_entry", _point("at", *at), _point("size", *size),
+                           SExp.list("stroke", _point("width", 0), SExp.list("type", write_layer.symbol("default"))), _uuid(5)))
+    fx.on_pin(tools, sch, ("SIG", TOP))
+    out = tools["propose_label_stubs"](str(sch))
+    assert out["count"] == 0 and "bus entry" in str(out["blocked"][0]["reasons"]), out
+
+
 # ---- B2: net classes
+
+
+def test_a_net_class_directive_is_in_the_way_and_the_class_stays(tmp_path, tools):
+    sch = fx.new_sheet(tmp_path)
+    fx.add(tools, sch, RES)
+    _append(sch, _directive(END))
+    fx.on_pin(tools, sch, ("SIG", TOP))
+    before = _classes(sch)
+    assert before["/SIG"] == "Default"
+    done = _fix(tools, sch)
+    assert done["ok"] is True and done["moved"][0]["length"] == 1.27 and _classes(sch) == before, done
 
 
 def test_add_labels_keeps_off_a_directive_too(tmp_path, tools):
@@ -144,7 +218,7 @@ def test_add_labels_keeps_off_a_directive_too(tmp_path, tools):
     assert out["code"] == "stub_blocked" and "directive" in out["reason"], out
 
 
-@pytest.mark.parametrize("inside", [False])
+@pytest.mark.parametrize("inside", [False, True])
 def test_a_rule_area_gives_its_class_to_no_new_net(tmp_path, tools, inside):
     """An area above the pin is not entered; a pin that is in the area already keeps its class and gets its stub."""
     sch = fx.new_sheet(tmp_path)
@@ -169,6 +243,25 @@ def test_what_enters_a_rule_area(a, b, area, enters):
     assert label_stubs._enters(a, b, [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]) is enters
 
 
+@pytest.mark.parametrize("tool", ["bulk", "add_labels"])
+def test_a_changed_net_class_is_refused_even_when_the_geometry_missed_it(tmp_path, tools, monkeypatch, tool):
+    sch = fx.new_sheet(tmp_path)
+    fx.add(tools, sch, RES)
+    _append(sch, _directive(END))
+    monkeypatch.setattr(label_stubs, "directive_points", lambda _root: [])
+    if tool == "bulk":
+        fx.on_pin(tools, sch, ("SIG", TOP))
+    before = sch.read_bytes()
+    if tool == "bulk":
+        out = tools["propose_label_stubs"](str(sch))
+        assert out["code"] == "connectivity_changed", out
+    else:
+        out = tools["add_labels"](str(sch), [{"kind": "label", "text": "SIG", "x": TOP[0], "y": TOP[1]}])
+        assert out["status"] != "ok", out
+    assert "class" in str(out) and "HV" in str(out) and sch.read_bytes() == before, out
+    assert "allow_connectivity_change" not in out["reason"]  # neither tool has that parameter
+
+
 def test_an_item_kind_the_planner_does_not_know_blocks(tmp_path, tools):
     """Every top-level kind of KiCad 10's sheet parser is read or known to connect nothing; any other one refuses."""
     sch = fx.new_sheet(tmp_path)
@@ -180,6 +273,17 @@ def test_an_item_kind_the_planner_does_not_know_blocks(tmp_path, tools):
 
 
 # ---- B3: connect_pins on a coarser grid
+
+
+@pytest.mark.parametrize("gap,y", [(3.0, 51.8), (3.3, 52.3), (2.54, 50.8)])
+def test_the_label_finds_the_room_between_the_grid_points(tmp_path, tools, gap, y):
+    sch = fx.new_sheet(tmp_path)
+    parts = [{**RES, "y": y, "snap": False}, {**RES, "ref": "R2", "y": round(y + 7.62 + gap, 2), "snap": False}]
+    fx.add(tools, sch, *parts)
+    out = tools["connect_pins"](str(sch), [{"from": "R1.2", "to": "R2.1", "net_label": "MID"}], grid=2.54)
+    assert out["ok"] is True, out
+    low, at = y + 3.81, fx.labels(sch)["MID"][1]
+    assert at - low >= 1.269 and low + gap - at >= 1.269 and fx.found(tools, sch) == []
 
 
 # ---- B4: a sheet that uses one above its folder

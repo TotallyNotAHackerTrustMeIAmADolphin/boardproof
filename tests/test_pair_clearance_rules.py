@@ -166,6 +166,18 @@ def test_pairs_and_a_new_class_in_one_request(board: Path, tmp_path: Path) -> No
     ("request_", "needle"),
     [
         ({"pair_clearances": [{"a": "Mains", "b": "Nope", "clearance": 0.5}]}, "not in the project"),
+        ({"pair_clearances": [{"a": "Mains", "b": "Se'nse", "clearance": 0.5}]}, "quote"),
+        ({"pair_clearances": [{"a": "Mains", "b": "Sense", "clearance": 0}]}, "clearance must be"),
+        ({"pair_clearances": [{"a": "Mains", "b": "Sense", "clearance": 0.123456}]}, "four decimals"),
+        ({"pair_clearances": [{"a": "Mains", "b": "Sense", "clearance": float("nan")}]}, "clearance must be"),
+        ({"pair_clearances": [{"a": "Mains", "b": "Sense", "clearance": True}]}, "clearance must be"),
+        ({"pair_clearances": [{"a": "Mains", "b": "Sense"}]}, "clearance must be"),
+        ({"pair_clearances": [{"a": "Mains", "b": "Sense", "clearance": 1, "x": 1}]}, "entries are"),
+        ({"pair_clearances": ["Mains"]}, "entries are"),
+        ({"pair_clearances": PAIR + [{"a": "Sense", "b": "Mains", "clearance": 0.7}]}, "listed twice"),
+        ({"pair_clearances": PAIR, "remove_pair_clearances": [{"a": "Sense", "b": "Mains"}]}, "both set and removed"),
+        ({"remove_pair_clearances": [{"a": "Mains", "b": "Sense"}]}, "no managed pair clearance to remove"),
+        ({"pair_clearances": []}, "nothing requested"),
     ],
 )
 def test_bad_requests_are_refused_without_a_token(board: Path, request_, needle) -> None:

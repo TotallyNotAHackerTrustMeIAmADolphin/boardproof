@@ -322,6 +322,11 @@ def test_a_segment_on_a_layer_the_board_lacks_is_incomplete(tmp_path: Path) -> N
 # --- KiCad's dangling copper ---
 
 
+def test_a_free_track_end_is_found_by_kicad(tmp_path: Path) -> None:
+    out = report(board(tmp_path, seg(120, 60, 125, 60)), "free_ends")
+    assert out["checks"]["free_ends"]["counts_by_kind"].get("track_dangling", 0) >= 1, out
+
+
 @pytest.mark.parametrize(("answer", "status", "why"), [
     ({"violations": []}, "none_found", None),
     ({"violations": [], "ignored_checks": [{"key": "track_dangling"}]}, "incomplete", "ignore track_dangling"),
@@ -432,6 +437,12 @@ def _detour(i: int) -> list[str]:
     return [pads, seg(199.2, y, 199.2, y + 8, net=2), seg(199.2, y + 8, 200.8, y + 8, net=2), seg(200.8, y + 8, 200.8, y, net=2)]
 
 
+@pytest.mark.parametrize("check", ["stubs", "jogs", "detours", "width_changes", "via_lines"])
+def test_the_count_covers_more_than_a_finder_lists_by_default(tmp_path: Path, check: str) -> None:
+    row = report(board(tmp_path, *_many(check)), check)["checks"][check]
+    assert row["count"] >= 60 and sum(row["counts_by_kind"].values()) == row["count"] and len(row["first"]) == 5
+
+
 def test_the_most_uneven_bundle_comes_first(tmp_path: Path) -> None:
     def three(y: float, gap: float) -> list[str]:
         return [seg(200, y + d, 220, y + d, net=n) for n, d in ((1, 0), (2, 0.4), (3, 0.8 + gap))]
@@ -521,6 +532,21 @@ def test_a_board_changed_during_the_run_is_an_error(tmp_path: Path, monkeypatch)
     monkeypatch.setattr(track_jogs, "find_track_jogs", touch)
     out = report(pcb, "jogs")
     assert out["status"] == "error" and "changed" in out["reason"]
+
+
+def test_the_board_is_not_changed(tmp_path: Path) -> None:
+    pcb = board(tmp_path, seg(200, 50, 200.1, 50.1))
+    before = {p.name: p.read_bytes() for p in pcb.parent.iterdir()}
+    assert report(pcb)["status"] == "findings"
+    assert {p.name: p.read_bytes() for p in pcb.parent.iterdir()} == before
+
+
+@pytest.mark.parametrize("kw", [
+    {"checks": []}, {"checks": ["nope"]}, {"checks": "jogs"}, {"mini_diagonal_max_mm": 0}, {"mini_diagonal_max_mm": True},
+    {"row_line_tol_mm": float("nan")}, {"row_line_tol_mm": 0.001}, {"row_gap_max_mm": -1}, {"row_pitch_tol_mm": 0}, {"row_pitch_tol_mm": 5.1}, {"grid_mm": 0}, {"grid_mm": float("inf")},
+])
+def test_bad_parameters_are_refused(tmp_path: Path, kw: dict) -> None:
+    assert bt.report_board_tidiness(board(tmp_path), **kw)["status"] == "error"
 
 
 def test_a_missing_or_unreadable_board_is_an_error(tmp_path: Path, monkeypatch) -> None:

@@ -225,6 +225,67 @@ def test_a_copper_pour_is_cut_back_from_slots_and_keepouts_by_kicad(tmp_path):
 # --------------------------------------------------------------------------- the outline checks of this project
 
 
+def test_a_slot_does_not_break_the_rectangular_outline_checks_and_parts_are_kept_out_of_it(tmp_path):
+    from mcp.server.mcpserver import MCPServer
+
+    from boardproof import placement_anchor
+    from boardproof.toolsets import placement as placement_toolset
+
+    revision = Path(apply(build(tmp_path), tmp_path, slots=[SQUARE, SLOT])["output_pcb"])
+    outline, problem = placement_anchor.outline_rect(write_layer.load(revision))
+    assert problem is None and outline.box == (123.5, 85.0, 173.5, 125.0)
+    assert sorted(outline.cutouts) == [(139.25, 111.25, 156.75, 112.75), (168.5, 100.0, 169.5, 110.0)]
+
+    mcp = MCPServer("t")
+    placement_toolset.build(mcp)
+    tools = {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+    # R1 to the right edge at the height of the SQUARE slot: the courtyard would overlap the slot
+    refused = tools["place_footprints_at_edge"](str(revision), [{"reference": "R1", "edge": "right", "offset_mm": 4.5, "along_mm": 25.0}])
+    assert refused["status"] == "error" and refused["code"] == "in_cutout", refused
+    ok = tools["place_footprints_at_edge"](str(revision), [{"reference": "R1", "edge": "right", "offset_mm": 1.0, "along_mm": 5.0}])
+    assert ok["status"] != "error" or ok.get("code") != "outline_not_rectangular", ok
+    assert ok["status"] == "ok", ok
+
+
+def test_autoplacement_packs_around_a_slot_not_over_it(tmp_path):
+    from mcp.server.mcpserver import MCPServer
+
+    from boardproof import placement_anchor
+    from boardproof.toolsets import placement as placement_toolset
+
+    mcp = MCPServer("t")
+    placement_toolset.build(mcp)
+    tools = {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
+
+    def boxes(board: Path) -> dict[str, tuple]:
+        proposal = tools["propose_autoplacement"](str(board), ["C1", "R1", "D1"])
+        assert proposal["status"] == "pending_confirmation", proposal
+        root = write_layer.load(board)
+        outline, _ = placement_anchor.outline_rect(root)
+        parts = {p.reference: p for p in placement_anchor.read_parts(root)}
+        return {
+            ref: placement_anchor.shift(parts[ref].box, pos["x"] + outline.box[0] - parts[ref].at[0], pos["y"] + outline.box[1] - parts[ref].at[1])
+            for ref, pos in proposal["proposed_positions"].items()
+        }
+
+    barrier = {"x1": 125, "y1": 88, "x2": 140, "y2": 88, "width_mm": 4.0, "ends": "square"}  # the top-left corner, where first-fit starts
+    slot_box = (125.0, 86.0, 140.0, 90.0)
+    plain = boxes(build(tmp_path, name="plain"))
+    assert any(placement_anchor.overlap(b, slot_box) for b in plain.values())  # without the slot the parts would sit there
+    revision = Path(apply(build(tmp_path), tmp_path, slots=[barrier])["output_pcb"])
+    slotted = boxes(revision)
+    assert not any(placement_anchor.overlap(b, slot_box) for b in slotted.values())
+
+
+def test_propose_board_outline_still_refuses_a_board_with_slots_and_names_them(tmp_path):
+    from boardproof import board_outline
+
+    revision = Path(apply(build(tmp_path), tmp_path, slots=[SLOT])["output_pcb"])
+    refused = board_outline.propose_board_outline(revision, {"x": 100.0, "y": 70.0, "width": 100.0, "height": 70.0}, output_dir=tmp_path / "o")
+    assert refused["status"] == "refused" and "cutouts" in refused  # documented: replacing the outline would delete the slot
+    assert {c["uuid"] for c in refused["cutouts"]} >= {edge_loops.classify(write_layer.load(revision)).slots[0].id}
+
+
 # --------------------------------------------------------------------------- refusals
 
 
@@ -380,6 +441,15 @@ def test_a_changed_board_voids_the_token(tmp_path):
     assert not (tmp_path / "out").exists()
 
 
+def test_a_replayed_token_and_a_wrong_path_are_refused(tmp_path):
+    pcb = build(tmp_path)
+    proposal = propose(pcb, tmp_path, slots=[SLOT])
+    other = build(tmp_path, name="other")
+    assert "does not match" in isolation.confirm_keepouts_and_slots(other, proposal["revision_token"])["reason"]
+    assert isolation.confirm_keepouts_and_slots(pcb, proposal["revision_token"])["status"] == "built"
+    assert isolation.confirm_keepouts_and_slots(pcb, proposal["revision_token"])["reason"].startswith("unknown or expired")
+
+
 def test_an_existing_output_directory_is_refused_at_proposal_and_inside_the_project_too(tmp_path):
     pcb = build(tmp_path)
     (tmp_path / "out").mkdir()
@@ -398,6 +468,21 @@ def test_confirm_replans_and_keeps_the_token_when_a_new_item_would_now_conflict_
     write_layer.save(root, pcb)
     out = isolation.confirm_keepouts_and_slots(pcb, proposal["revision_token"])
     assert out["status"] == "error" and not (tmp_path / "out").exists()
+
+
+def test_a_lock_file_refuses_the_confirm_and_keeps_the_token(tmp_path):
+    from boardproof import kicad_lock
+
+    pcb = build(tmp_path)
+    proposal = propose(pcb, tmp_path, slots=[SLOT])
+    lock = pcb.parent / f"~{pcb.name}.lck"
+    assert kicad_lock.is_lock_name(lock.name)
+    lock.write_text("{}")
+    out = isolation.confirm_keepouts_and_slots(pcb, proposal["revision_token"])
+    assert out["ok"] is False and out["code"] == "file_open_in_kicad", out
+    assert not (tmp_path / "out").exists()
+    lock.unlink()
+    assert isolation.confirm_keepouts_and_slots(pcb, proposal["revision_token"])["status"] == "built"
 
 
 # --------------------------------------------------------------------------- the self-checks fire
@@ -508,6 +593,25 @@ def _found(kind: str) -> dict:
     return {"type": kind, "severity": "error", "description": kind, "items": [{"uuid": "t", "description": "Track", "pos": {"x": 1, "y": 2}}]}
 
 
+def _drc_that_grows(kind: str):
+    def fake(path, **_k):
+        grown = ".tmp-" in str(path)
+        return {"violations": [_found(kind)] if grown else [], "unconnected_items": []}
+
+    return fake
+
+
+@pytest.mark.parametrize("kind", ["invalid_outline", "malformed_outline", "copper_edge_clearance", "items_not_allowed"])
+def test_a_revision_that_adds_an_outline_or_keepout_error_is_not_produced(tmp_path, kind):
+    pcb = build(tmp_path)
+    before = digest(tmp_path)
+    proposal = propose(pcb, tmp_path, keepouts=[MAINS], slots=[SLOT])
+    failed = isolation.confirm_keepouts_and_slots(pcb, proposal["revision_token"], drc=_drc_that_grows(kind))
+    assert failed["status"] == "error" and kind in failed["reason"] and failed["drc_growth"][kind] == {"before": 0, "after": 1, "new": 1}
+    assert not (tmp_path / "out").exists() and digest(tmp_path) == before
+    assert isolation.confirm_keepouts_and_slots(pcb, proposal["revision_token"], drc=lambda p, **_k: CLEAN)["status"] == "built"  # the token is kept
+
+
 def test_findings_the_source_already_had_do_not_block_the_revision(tmp_path):
     pcb = build(tmp_path)
     proposal = propose(pcb, tmp_path, slots=[SLOT])
@@ -538,6 +642,13 @@ def test_removals_alone_do_not_need_a_drc_run(tmp_path):
 
     done = isolation.confirm_keepouts_and_slots(rev, proposal["revision_token"], drc=must_not_run)
     assert done["status"] == "built" and edge_loops.classify(write_layer.load(Path(done["output_pcb"]))).slots == ()
+
+
+def test_an_arc_in_the_chain_is_kept_as_an_arc_and_the_node_order_is_the_chain_order(tmp_path):
+    revision = Path(apply(build(tmp_path), tmp_path, slots=[SLOT])["output_pcb"])
+    (slot,) = edge_loops.classify(write_layer.load(revision)).slots
+    assert slot.kinds == ("gr_line", "gr_arc", "gr_line", "gr_arc")
+    assert slot.id == isolation._norm_slot(SLOT, 0)[0]["uuids"][0]
 
 
 # --------------------------------------------------------------------------- the text an LLM reads
@@ -616,6 +727,22 @@ def test_the_slot_set_and_the_outer_outline_checks_fire_alone(tmp_path, monkeypa
     failed = isolation.confirm_keepouts_and_slots(pcb, proposal["revision_token"], drc=lambda p, **_k: CLEAN)
     assert len(handle.hits) == 1 and failed["code"] == "write_not_verified" and named in failed["reason"], failed
     assert sorted(p.name for p in tmp_path.iterdir()) == ["proj"]
+
+
+def test_a_plan_that_differs_at_confirm_is_refused_and_the_token_is_kept(tmp_path, monkeypatch):
+    pcb = build(tmp_path)
+    proposal = propose(pcb, tmp_path, slots=[SLOT])
+    real = isolation._plan
+
+    def changed(*args, **kwargs):
+        plan, refusal = real(*args, **kwargs)
+        return {**plan, "slots_after": plan["slots_after"] + 1}, refusal
+
+    monkeypatch.setattr(isolation, "_plan", changed)
+    out = isolation.confirm_keepouts_and_slots(pcb, proposal["revision_token"])
+    assert out["status"] == "error" and "different result" in out["reason"] and "token is kept" in out["note"]
+    monkeypatch.setattr(isolation, "_plan", real)
+    assert isolation.confirm_keepouts_and_slots(pcb, proposal["revision_token"])["status"] == "built"
 
 
 def test_confirm_autoplacement_refuses_a_part_that_a_slot_now_covers(tmp_path):

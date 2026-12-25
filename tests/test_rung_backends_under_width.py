@@ -492,6 +492,53 @@ def test_every_real_backend_is_built_behind_the_one_check(name):
     assert backend.__wrapped__.__qualname__ == f"{name}_backend.<locals>.run"
 
 
+def test_the_check_has_one_call_site_and_no_backend_copy():
+    import ast
+
+    src = ROOT / "src" / "boardproof"
+    callers = []
+    for path in sorted(src.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for func in ast.walk(tree):
+            if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for node in ast.walk(func):
+                if isinstance(node, ast.Call):
+                    target = node.func
+                    called = target.attr if isinstance(target, ast.Attribute) else getattr(target, "id", None)
+                    if called == "under_width_items":
+                        callers.append((path.name, func.name))
+    assert sorted(set(callers)) == [("rung_backends.py", "run"), ("rung_backends.py", "with_under_width_check")]
+    assert len(callers) == 2  # the same call seen from the closure and from its enclosing function
+
+
+@pytest.mark.parametrize("name", ["krt", "freerouting"])
+def test_a_measurement_without_an_injected_backend_judges_every_attempt(name, tmp_path, monkeypatch):
+    """autonomy_run hands the runner ``make_backend``'s result: a delivery below its net
+    class fails every attempt, whichever router delivered it, and the CLI summary names
+    each item."""
+    from boardproof import autonomy_run, rung_backends
+
+    from test_autonomy_run_review import OK_INFO, _drc
+    from test_input_prep import _build_fixture
+
+    board = _build_fixture(tmp_path / "proj")
+    monkeypatch.setitem(rung_backends._BACKEND_FACTORIES, name,
+                        lambda: _router(tracks=[(4.0, 0.15, "GND")]))
+    outcome = autonomy_run.run_measurement(
+        rung="fixture", backend_name=name, board=board, runs_root=tmp_path / "runs",
+        parity="required", drc=_drc, availability=OK_INFO)
+    attempts = outcome["report"]["attempts"]
+    assert [a["cause"] for a in attempts] == ["delivered-below-requested"] * 5
+    assert [a["status"] for a in attempts] == ["FAIL"] * 5
+    summary = autonomy_run._summary(outcome, "fixture", name)
+    assert summary["attempts_delivered_below_requested"] == 5
+    assert summary["under_width"] == [
+        {"attempt": i, "items": ["GND B.Cu track width 0.15 mm < 0.25 mm (netclass Default track_width)"]}
+        for i in range(5)
+    ]
+
+
 def test_rules_a_router_rewrites_during_the_attempt_do_not_lower_the_requirement(stress_board, tmp_path):
     def relaxing_router(board, params, timeout_s, log):
         _set_project(Path(board), lambda d: d["net_settings"]["classes"][0].update(track_width=0.1))

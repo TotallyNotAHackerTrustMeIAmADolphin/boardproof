@@ -58,6 +58,16 @@ def _apply(pcb: Path, refs: list[str], tmp_path: Path) -> tuple[dict, dict]:
     return proposed, rtp.confirm_reference_text_placement(pcb, proposed["revision_token"])
 
 
+def test_text_with_no_free_position_is_reported_not_moved(tmp_path):
+    pcb = _board(tmp_path, "n", [_fp("R9", (148, 87, 0), size=12)])
+    before = pcb.read_bytes()
+    result = rtp.propose_reference_text_placement(pcb, ["R9"], output_dir=_out(tmp_path))
+    assert result["status"] == "nothing_to_do" and result["revision_token"] is None
+    assert [u["reference"] for u in result["not_placed"]] == ["R9"]
+    assert "no free position" in result["not_placed"][0]["reason"]
+    assert pcb.read_bytes() == before
+
+
 def test_locked_unknown_and_already_clear_texts_are_not_moved(tmp_path):
     pcb = _board(tmp_path, "l", [_fp("R9", (148, 87, 0), locked=True), _fp("R7", (148, 92, 0), text_at=(0, -2))])
     result = rtp.propose_reference_text_placement(pcb, ["R9", "R7", "X1"], output_dir=_out(tmp_path))
@@ -100,6 +110,13 @@ def test_the_self_check_fires_when_a_top_level_node_is_added(tmp_path, monkeypat
     done = rtp.confirm_reference_text_placement(pcb, proposed["revision_token"])
     assert done["ok"] is False and done["code"] == "write_not_verified", done
     assert "node counts" in done["reason"]
+
+
+def _silk_hits(board: Path, *uuids: str) -> list[str]:
+    """KiCad's silk findings that name one of ``uuids`` (every silk finding without any)."""
+    codes = {"silk_over_copper", "silk_overlap", "silk_edge_clearance"}
+    return sorted(v["type"] for v in kicad_cli.run_drc(board)["violations"]
+                  if v["type"] in codes and (not uuids or any(i.get("uuid") in uuids for i in v["items"])))
 
 
 def test_a_zone_on_both_masks_is_an_obstacle(tmp_path):
@@ -166,6 +183,13 @@ def test_hidden_absent_and_off_silk_references_are_reported(tmp_path):
     assert [n["reason"] for n in result["not_placed"]] == ["the reference text is hidden", "the reference text is not on a silk layer"]
 
 
+def test_a_locked_text_stays_and_does_not_lock_its_footprint(tmp_path):
+    pcb = _board(tmp_path, "lock", [_with(_fp("R9", (148, 92, 0)), _text("user", "lt", "A", (-1, 0), more="(locked yes)"))])
+    result = rtp.propose_reference_text_placement(pcb, output_dir=_out(tmp_path))
+    assert [m["reference"] for m in result["moved"]] == ["R9"]
+    assert [(n["uuid"], n["reason"]) for n in result["not_placed"]] == [(_uid("lt"), "the text is locked")]
+
+
 def test_kicad_overrules_a_slot_this_module_thinks_free(tmp_path):
     """A silk text box is not measured, so the first slot lies on it; the DRC objects and the next one is taken."""
     pcb = _board(tmp_path, "over", [_fp("R9", (148, 90, 0)), (
@@ -191,6 +215,27 @@ def _lattice(ref: str, vertical: bool) -> str:
         f'(fp_line (start {a} {b}) (end {c} {d}) (stroke (width 0.1) (type solid)) (layer "F.SilkS") (uuid "{_uid(f"{ref}{i}")}"))'
         for i in range(15) for a, b, c, d in [((i * 0.4, 0, i * 0.4, 6) if vertical else (0, i * 0.4, 6, i * 0.4))])
     return (f'(footprint "T:{ref}" (layer "F.Cu") (uuid "{_uid(ref)}") (at 138 79 0) {_text("Reference", ref + "/ref", ref, (0, 0), layer="F.Fab")}{lines})')
+
+
+def test_an_excluded_finding_does_not_make_its_text_a_target(tmp_path, monkeypatch):
+    pcb = _board(tmp_path, "excl", [_fp("R9", (148, 92, 0))])
+    real = silk_text_proof.run
+
+    def excluded(*args):
+        found = real(*args)
+        return silk_text_proof.Findings(Counter({(c, "exclusion", i): n for (c, _, i), n in found.counts.items()}), found.capped, found.ignored, found.errors)
+
+    monkeypatch.setattr(silk_text_proof, "run", excluded)
+    result = rtp.propose_reference_text_placement(pcb, output_dir=_out(tmp_path))
+    assert result["status"] == "nothing_to_do" and result["drc"]["before"]["silk_over_copper"] == 2
+
+
+def test_a_switched_off_check_is_named(tmp_path):
+    pcb = _board(tmp_path, "off", [_fp("R9", (148, 92, 0))])
+    write_layer.save_project({"board": {"design_settings": {"rule_severities": {"silk_over_copper": "ignore"}}}, "meta": {"version": 3}},
+                             pcb.with_suffix(".kicad_pro"))
+    result = rtp.propose_reference_text_placement(pcb, output_dir=_out(tmp_path))
+    assert result["status"] == "nothing_to_do" and result["drc"]["ignored_by_the_project"] == ["silk_over_copper"]
 
 
 def test_no_drc_means_incomplete(tmp_path, monkeypatch):
@@ -340,6 +385,15 @@ def _propose(pcb: Path, tmp_path: Path, refs: list[str] | None = None, **more) -
     return rtp.propose_reference_text_placement(pcb, refs, output_dir=_out(tmp_path), **more)
 
 
+def test_every_text_with_a_shared_uuid_is_reported(tmp_path):
+    shared = _uid("R9/ref")
+    pcb = _board(tmp_path, "dup", [_fp("R9", (148, 92, 0)), _fp("R8", (155, 92, 0)).replace(_uid("R8/ref"), shared)])
+    result = _propose(pcb, tmp_path)
+    assert result["moved"] == [] and [n["reference"] for n in result["not_placed"]] == ["R9", "R8"]
+    assert all("same uuid" in n["reason"] for n in result["not_placed"])
+    assert sum(result["drc"]["without_footprint_text"].values()) == 0
+
+
 def _silk_rule(pcb: Path, value: str) -> None:
     pcb.with_suffix(".kicad_dru").write_text(
         f"""(version 1)\n(rule "wide" (condition "A.Type == 'Text' && B.Type == 'Graphic'") (constraint silk_clearance (min {value})))\n""",
@@ -378,6 +432,15 @@ def test_a_far_silk_line_is_seen_at_the_cap(tmp_path, monkeypatch):
     assert all(_uid("L10") not in k for k in kept)
 
 
+def test_a_named_text_that_cannot_be_measured_is_reported(tmp_path):
+    turned = _text("user", "ftb", "K", (-1, 0)).replace("(font ", '(font (face "Arial") ')
+    pcb = _board(tmp_path, "ftb", [_with(_fp("R9", (148, 92, 0), text_at=(0, -2.5)), turned)])
+    assert _silk_hits(pcb, _uid("ftb"))
+    result = _propose(pcb, tmp_path)
+    assert _uid("ftb") in [n["uuid"] for n in result["not_placed"]], result
+    assert sum(result["drc"]["without_footprint_text"].values()) == 0
+
+
 def test_an_unmeasured_text_is_reported_when_kicads_list_is_cut_off(tmp_path, monkeypatch):
     face = _with(_fp("R9", (148, 92, 0), text_at=(0, -2.5)), _text("user", "tt", "K", (0, 5)).replace("(font ", '(font (face "Arial") '))
     pcb = _board(tmp_path, "tt", [face])
@@ -385,6 +448,12 @@ def test_an_unmeasured_text_is_reported_when_kicads_list_is_cut_off(tmp_path, mo
     monkeypatch.setattr(silk_text_proof, "of_texts", lambda *_: Counter())
     result = _propose(pcb, tmp_path)
     assert [n["uuid"] for n in result["not_placed"]] == [_uid("tt")] and "cut off" in result["not_placed"][0]["reason"]
+
+
+def test_a_knockout_text_is_reported(tmp_path):
+    pcb = _board(tmp_path, "ko", [_fp("R9", (148, 92, 0)).replace('(layer "F.SilkS")', '(layer "F.SilkS" knockout)')])
+    result = _propose(pcb, tmp_path)
+    assert result["moved"] == [] and "knockout" in result["not_placed"][0]["reason"]
 
 
 def test_silk_on_both_sides_at_once_is_an_obstacle(tmp_path):
@@ -412,6 +481,30 @@ def test_mask_margin_drill_offset_and_opened_tracks_are_obstacles(tmp_path):
 _FACE = '(font (face "Arial") '
 
 
+@pytest.mark.parametrize("token", ["", '(tstamp "{0}")'])
+def test_an_unmeasurable_text_without_a_uuid_is_reported_and_its_findings_are_its_own(tmp_path, token):
+    uid = _uid("R9/ref")
+    pcb = _board(tmp_path, "face", [_fp("R9", (148, 92, 0)).replace(f'(uuid "{uid}")', token.format(uid)).replace("(font ", _FACE)])
+    result = _propose(pcb, tmp_path)
+    assert result["status"] == "nothing_to_do" and result["drc"]["before"]["silk_over_copper"] == 2
+    assert [(n["reference"], n["text"], n["uuid"]) for n in result["not_placed"]] == [("R9", "property", "")]
+    assert "not measured" in result["not_placed"][0]["reason"] and "TrueType" in result["not_placed"][0]["reason"]
+    assert sum(result["drc"]["without_footprint_text"].values()) == 0
+
+
+def test_a_finding_at_a_texts_position_that_names_no_text_is_counted_apart(tmp_path):
+    """The text's anchor is the centre of pad 1, and neither has a uuid: only the finding's own item tells them apart."""
+    line = f'(fp_line (start -1.4 0.5) (end -0.6 0.5) (stroke (width 0.12) (type solid)) (layer "F.SilkS") (uuid "{_uid("across")}"))'
+    fp = _with(_fp("R9", (148, 92, 0), text_at=(-1, 0)), line)
+    for tag in ("R9/ref", "R91"):
+        fp = fp.replace(f'(uuid "{_uid(tag)}")', "")
+    pcb = _board(tmp_path, "samespot", [fp])
+    result = _propose(pcb, tmp_path)
+    assert _silk_hits(pcb, _uid("across")).count("silk_over_copper") == 1
+    assert result["drc"]["without_footprint_text"]["silk_over_copper"] == 1
+    assert [(n["reference"], n["uuid"]) for n in result["not_placed"]] == [("R9", "")]
+
+
 def test_every_unmeasurable_text_with_a_shared_uuid_is_reported(tmp_path):
     shared = _uid("R9/ref")
     parts = [_fp("R9", (148, 92, 0)), _fp("R8", (155, 92, 0)).replace(_uid("R8/ref"), shared)]
@@ -421,6 +514,12 @@ def test_every_unmeasurable_text_with_a_shared_uuid_is_reported(tmp_path):
 
 
 _BOX = (146, 88.3, 150, 90.5)
+
+
+def test_an_empty_uuid_before_the_real_one_is_not_called_missing(tmp_path):
+    uid = _uid("R9/ref")
+    result = _propose(_board(tmp_path, "empty", [_fp("R9", (148, 92, 0)).replace(f'(uuid "{uid}")', f'(uuid "") (uuid "{uid}")')]), tmp_path)
+    assert result["moved"] == [] and ["not stored as one uuid" in n["reason"] for n in result["not_placed"]] == [True]
 
 
 @pytest.mark.parametrize(("node", "shared"), [("(tstamp 5E102030)", "00000000-0000-0000-0000-00005e102030")])

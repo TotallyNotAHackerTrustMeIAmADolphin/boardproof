@@ -115,7 +115,37 @@ def _nets(sch: Path) -> dict:
 # --------------------------------------------------------------------------- the peer's case
 
 
+def test_region_alone_moves_the_whole_band_including_the_text_box(sheet, tools):
+    result = tools["move_text"](str(sheet), [{"region": [0, 220, 297, 260], "offset": [10, -150]}], snap=False)
+    assert result["ok"] is True and result["count"] == 9, result
+    after = _raw(sheet)
+    assert after["BOX"][1:3] == (110.0, 90.0) and after["BOX"][0] == "text_box"
+
+
+def test_a_text_box_keeps_its_size_and_its_other_children(sheet, tools):
+    def box(sch):
+        return next(c for c in write_layer.load(sch).children if not c.is_atom and c.name == "text_box")
+
+    old = box(sheet)
+    assert tools["move_text"](str(sheet), [{"uuids": [BOX_UUID], "to": [50.8, 50.8]}])["ok"] is True
+    new = box(sheet)
+    assert [_serial(c) for c in new.children if c.is_atom or c.name != "at"] == [_serial(c) for c in old.children if c.is_atom or c.name != "at"]
+    assert new.find_children("at")[0].get_value(0) == 50.8
+
+
 # --------------------------------------------------------------------------- selectors, to, offset, snap, rotation
+
+
+def test_selector_keys_texts_uuids_pattern_and_kind(sheet, tools):
+    raw = _raw(sheet)
+    one = tools["move_text"](str(sheet), [{"texts": ["N0", "N1"], "offset": [1.27, 0]},
+                                          {"uuids": [raw["N2"][4]], "offset": [2.54, 0]},
+                                          {"pattern": "N[34]", "offset": [3.81, 0]},
+                                          {"kind": "text_box", "offset": [0, 1.27]}], snap=False)
+    assert one["ok"] is True and one["count"] == 6, one
+    after = _raw(sheet)
+    assert [after[f"N{i}"][1] for i in range(5)] == [21.27, 21.27, 22.54, 23.81, 23.81] and after["N5"][1] == 20.0
+    assert after["BOX"][2] == 241.27
 
 
 def test_texts_is_an_exact_match_not_a_substring(sheet, tools):
@@ -125,6 +155,16 @@ def test_texts_is_an_exact_match_not_a_substring(sheet, tools):
         assert result["code"] == "not_found", (bad, result)
         assert tools["delete_text"](str(sheet), [{"texts": bad}])["code"] == "not_found"
     assert _bytes(sheet) == before
+
+
+def test_pattern_is_case_sensitive(sheet, tools):
+    before = _bytes(sheet)
+    for pattern in ("keep", "n?", "n[0-1]"):
+        assert tools["move_text"](str(sheet), [{"pattern": pattern, "offset": [1, 0]}])["code"] == "selector_matched_nothing", pattern
+        assert tools["delete_text"](str(sheet), [{"pattern": pattern}])["code"] == "selector_matched_nothing", pattern
+    assert _bytes(sheet) == before
+    result = tools["move_text"](str(sheet), [{"pattern": "N[0-1]", "offset": [1.27, 0]}], dry_run=True)
+    assert result["count"] == 2
 
 
 @pytest.mark.parametrize("flag", [False, True])
@@ -201,6 +241,21 @@ def test_a_missing_sheet_is_refused(tmp_path, tools):
     assert tools["delete_text"](str(tmp_path / "nope.kicad_sch"), [{"texts": ["a"]}])["code"] == "file_not_found"
 
 
+def test_a_dry_run_writes_nothing_and_says_what_would_move(sheet, tools):
+    before = _bytes(sheet)
+    result = tools["move_text"](str(sheet), [{"region": [0, 220, 297, 260], "offset": [0, -150]}], snap=False, dry_run=True)
+    assert result["ok"] is True and result["written"] is False and result["count"] == 9 and len(result["would_move"]) == 9, result
+    assert "moved" not in result and _bytes(sheet) == before
+    assert result["would_move"][0]["from"] == [20.0, 225.0] and result["would_move"][0]["to"] == [20.0, 75.0]
+
+
+def test_a_text_still_outside_the_page_after_the_move_is_listed_not_refused(sheet, tools):
+    result = tools["move_text"](str(sheet), [{"texts": ["N0", "N1"], "offset": [0, -10]}], snap=False)
+    assert result["ok"] is True and result["written"] is True, result
+    assert result["outside_page_after_count"] == 2 and {e["label"] for e in result["outside_page_after"]} == {"N0", "N1"}
+    assert result["outside_page_after"][0]["y1"] == 215.0
+
+
 def test_a_sheet_a_parent_uses_gets_its_move_and_the_parent_is_untouched(proj, tools):
     root = proj / "demo.kicad_sch"
     assert tools["create_sheets"](str(root), [{"file": "sub.kicad_sch"}])["status"] == "ok"
@@ -217,6 +272,32 @@ def test_a_sheet_a_parent_uses_gets_its_move_and_the_parent_is_untouched(proj, t
 
 
 # --------------------------------------------------------------------------- delete_text
+
+
+def test_delete_text_removes_the_selected_texts_and_nothing_else(sheet, tools):
+    raw = _raw(sheet)
+    gone_ids = {raw["N0"][4], raw["N1"][4], raw["BOX"][4]}
+    others = _others(sheet, gone_ids)
+    nets = _nets(sheet)
+    result = tools["delete_text"](str(sheet), [{"texts": ["N0"]}, {"uuids": [raw["N1"][4]]}, {"kind": "text_box"}])
+    assert result["ok"] is True and result["written"] is True and result["count"] == 3, result
+    assert {d["text"] for d in result["deleted"]} == {"N0", "N1", "BOX"} and {d["kind"] for d in result["deleted"]} == {"text", "text_box"}
+    assert next(d for d in result["deleted"] if d["text"] == "N0")["at"] == [20.0, 225.0]
+    after = _raw(sheet)
+    assert set(raw) - set(after) == {"N0", "N1", "BOX"}
+    assert _others(sheet, gone_ids) == others and _nets(sheet) == nets
+
+
+def test_delete_text_by_pattern_and_region_in_one_call(sheet, tools):
+    result = tools["delete_text"](str(sheet), [{"pattern": "N*", "region": [0, 220, 297, 260]}])
+    assert result["count"] == 8 and set(_raw(sheet)) == {"KEEP", "BOX"}, result
+
+
+def test_delete_text_dry_run_reports_and_writes_nothing(sheet, tools):
+    before = _bytes(sheet)
+    result = tools["delete_text"](str(sheet), [{"pattern": "N*"}], dry_run=True)
+    assert result["ok"] is True and result["written"] is False and len(result["would_delete"]) == 8 and "deleted" not in result
+    assert _bytes(sheet) == before
 
 
 @pytest.mark.parametrize("sel, code", [
@@ -241,6 +322,11 @@ def test_delete_text_selectors_must_be_a_non_empty_list(sheet, tools, selectors)
     before = _bytes(sheet)
     assert tools["delete_text"](str(sheet), selectors)["code"] == "invalid_spec"
     assert _bytes(sheet) == before
+
+
+def test_two_selectors_picking_one_text_delete_it_once(sheet, tools):
+    result = tools["delete_text"](str(sheet), [{"texts": ["N0"]}, {"pattern": "N0"}])
+    assert result["ok"] is True and result["count"] == 1, result
 
 
 def test_delete_text_never_touches_a_label_even_with_a_matching_pattern(sheet, tools):
@@ -273,12 +359,40 @@ def _groups(sch: Path) -> list[list[str]]:
     return out
 
 
+def test_delete_text_drops_the_deleted_uuid_from_a_group(sheet, tools, tmp_path):
+    raw = _raw(sheet)
+    _group(sheet, [raw["N0"][4], raw["N1"][4]])
+    result = tools["delete_text"](str(sheet), [{"texts": ["N0"]}])
+    assert result["ok"] is True, result
+    assert _groups(sheet) == [[raw["N1"][4]]]                       # no dangling uuid (KiCad drops it silently on its next save)
+    assert result["group_members_removed"] == [{"group": GROUP_UUID, "members": [raw["N0"][4]]}] and result["groups_removed"] == []
+    kicad_cli.export_svg(sheet, tmp_path / "svg")
+
+
+def test_a_group_left_with_no_member_is_removed_as_kicad_does(sheet, tools, tmp_path):
+    """Measured (kicad-cli 10.0.7, sch upgrade): a group whose members are all gone is dropped; one member left is kept."""
+    raw = _raw(sheet)
+    _group(sheet, [raw["N0"][4], raw["N1"][4]])
+    result = tools["delete_text"](str(sheet), [{"texts": ["N0", "N1"]}])
+    assert result["ok"] is True and _groups(sheet) == [], result
+    assert result["groups_removed"] == [GROUP_UUID]
+    assert not [c for c in write_layer.load(sheet).children if not c.is_atom and c.name == "group"]
+    kicad_cli.export_svg(sheet, tmp_path / "svg")
+
+
 def test_a_dry_run_reports_the_group_change_and_writes_nothing(sheet, tools):
     raw = _raw(sheet)
     _group(sheet, [raw["N0"][4], raw["N1"][4]])
     before = _bytes(sheet)
     result = tools["delete_text"](str(sheet), [{"texts": ["N0"]}], dry_run=True)
     assert result["group_members_removed"][0]["members"] == [raw["N0"][4]] and _bytes(sheet) == before
+
+
+def test_a_group_of_other_objects_is_left_alone(sheet, tools):
+    raw = _raw(sheet)
+    _group(sheet, [raw["N1"][4], raw["N2"][4]])
+    result = tools["delete_text"](str(sheet), [{"texts": ["N0"]}])
+    assert result["ok"] is True and result["group_members_removed"] == [] and _groups(sheet) == [[raw["N1"][4], raw["N2"][4]]]
 
 
 # --------------------------------------------------------------------------- the lock and the tool surface
@@ -522,6 +636,22 @@ def test_an_unreadable_sheet_file_is_unchecked_with_a_reason(sheet, tmp_path):
     for path in (sheet, tmp_path / "missing.kicad_sch"):
         note = project_check.page_note(path)
         assert note["checked"] is False and note["page_mm"] is None and note["count"] == 0 and note["reason"], note
+
+
+def test_an_unchecked_sheet_alone_makes_no_findings_false(proj, monkeypatch, tools):
+    """Zero objects outside, ERC and connectivity clean: only the page check that could not be done blocks no_findings."""
+    sch = proj / "demo.kicad_sch"
+    tools["move_text"](str(sch), [{"region": [0, 220, 297, 260], "offset": [0, -150]}], snap=False)
+    _erc_clean(proj, monkeypatch)
+    assert _check(proj)["no_findings"] is True
+    root = write_layer.load(sch)
+    root.children.insert(len(root.children) - 1, parse_string('(table (column_count 1) (uuid "00000000-0000-4000-8000-0000000000c1"))'))
+    from tests import _kicad_faults as faults
+
+    faults.write_unchecked(root, sch)
+    res = _check(proj)
+    assert res["sheets"][0]["outside_page"]["checked"] is False and res["totals"]["outside_page"] == 0
+    assert res["status"] == "ok" and res["no_findings"] is False, res
 
 
 def test_check_project_stays_read_only_with_the_page_note(proj, monkeypatch):

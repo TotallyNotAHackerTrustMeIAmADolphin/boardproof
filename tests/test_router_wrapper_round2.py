@@ -4,6 +4,8 @@ keepout-in-a-name survivor."""
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -69,6 +71,13 @@ def test_every_route_flag_in_the_committed_snapshot_has_an_arity():
     route = krt.load_cli_snapshot()["modules"]["route.py"]
     assert sorted(set(route["flags"]) - set(route["arity"])) == []
     assert set(route["arity"].values()) <= {"0", "1", "?", "+", "*"}
+
+
+def test_capture_fails_when_a_flag_has_no_arity(monkeypatch, krt_checkout):
+    checkout = krt_checkout  # absent: skip with the reason, or fail in the gate run (build ticket 53)
+    monkeypatch.setattr(krt, "parse_usage_arity", lambda text: {"--via-cost": "1"})
+    with pytest.raises(krt.KicadRoutingToolsError, match="arity"):
+        krt.capture_cli_snapshot(checkout, Path(sys.executable))
 
 
 # ---- survivor: "(keepout" inside a quoted name ---------------------------------

@@ -141,7 +141,7 @@ def test_pads_that_share_an_edge_are_one_piece_also_when_turned(tmp_path: Path) 
 
 
 @pytest.mark.parametrize("extra, setup", [
-    ("(filling yes)", ()),
+    ("(filling yes)", ()), ("(capping yes)", ()), ("(filling none)", ("(filling yes)",)), ("", ("(capping yes)",)),
 ])
 def test_a_marked_hole_is_not_open_but_stays_unproven_without_a_fab(tmp_path: Path, extra: str, setup: tuple) -> None:
     pcb = board(tmp_path, part("R1", ep()), via(100, 80, extra))

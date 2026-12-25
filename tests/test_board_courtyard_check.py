@@ -106,7 +106,7 @@ def _scenario(tmp_path: Path, kind: str) -> Path:
     return board
 
 
-@pytest.mark.parametrize("kind", ["missing_file"])
+@pytest.mark.parametrize("kind", ["baseline", "back", "group", "other_prefix", "missing_file", "library_encloses"])
 def test_rewritable_is_what_propose_courtyard_rewrite_does(tmp_path: Path, kind: str) -> None:
     """B2 (rounds 2 and 3): the column is derived from the rewrite tool's own plan, case by case."""
     from boardproof import courtyard_rewrite as cr

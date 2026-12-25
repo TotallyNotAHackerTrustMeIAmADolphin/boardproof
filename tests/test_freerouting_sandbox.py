@@ -77,6 +77,10 @@ def _kicad_dsn(fixture_dsn: Path, dsn: Path) -> None:
     shutil.copy(fixture_dsn, dsn)
 
 
+def _files_under(root: Path) -> list[str]:
+    return sorted(str(p.relative_to(root)) for p in root.rglob("*"))
+
+
 @pytest.fixture
 def watched(tmp_path, monkeypatch):
     """Empty stand-ins for every place a Freerouting run could write to by default."""
@@ -94,6 +98,45 @@ def watched(tmp_path, monkeypatch):
 
 
 # --- the real tool -------------------------------------------------------------------------------
+
+
+@needs_freerouting
+def test_a_real_freerouting_run_leaves_no_file_outside_its_temp_dir(
+        tmp_path, fixture_dsn, watched, board_dir, board_dir_before):
+    work = tmp_path / "work"
+    work.mkdir()
+    dsn, ses = work / "board.dsn", work / "board.ses"
+    _kicad_dsn(fixture_dsn, dsn)
+
+    log = routing_toolset.run_freerouting(dsn, ses, max_passes=2, timeout=240)
+
+    assert ses.is_file()
+    assert log["self_reported_score"] is not None, log  # the console log was still read and parsed
+    for name, d in watched.items():
+        assert _files_under(d) == [], f"Freerouting wrote into {name}: {_files_under(d)}"
+    assert _files_under(work) == ["board.dsn", "board.ses"]
+    # The board's own directory: the export and the run left it as it was (build ticket 71).
+    assert _files_with_bytes(board_dir) == board_dir_before
+
+
+@needs_freerouting
+def test_relative_dsn_and_ses_paths_still_resolve_against_the_callers_directory(fixture_dsn, watched):
+    _kicad_dsn(fixture_dsn, watched["cwd"] / "board.dsn")
+
+    routing_toolset.run_freerouting("board.dsn", "out/board.ses", max_passes=1, timeout=240)
+
+    assert (watched["cwd"] / "out" / "board.ses").is_file()
+    assert _files_under(watched["cwd"]) == ["board.dsn", "out", str(Path("out") / "board.ses")]
+
+
+@needs_freerouting
+def test_the_real_availability_probe_reads_the_version_and_leaves_nothing_behind(watched):
+    result = rung_backends.freerouting_availability()
+
+    assert result["available"] is True, result
+    assert result["versions"]["freerouting"], result
+    for name, d in watched.items():
+        assert _files_under(d) == [], f"the probe wrote into {name}: {_files_under(d)}"
 
 
 # --- the subprocess boundary ---------------------------------------------------------------------

@@ -76,7 +76,7 @@ def test_a_layer_without_a_file_raises(tmp_path, monkeypatch, kicad_demo) -> Non
 
 
 @pytest.mark.parametrize("folder, name", [  # two boards without mask or paste graphics, which the oracle does not draw
-    ("cm5_minima", "CM5_MINIMA_3.kicad_pcb"),
+    ("cm5_minima", "CM5_MINIMA_3.kicad_pcb"), ("royalblue54L_feather", "RoyalBlue54L-Feather.kicad_pcb"),
 ])
 def test_openings_agree_with_kicads_own_pad_geometry(tmp_path, kicad_demo, folder, name) -> None:
     """KiCad's pcbnew says for points around every pad whether they are open; points within 5 um of an edge are left out."""

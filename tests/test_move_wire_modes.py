@@ -68,6 +68,18 @@ def test_stub_along_the_wire_is_a_straight_stub(sheet):
         assert s["from"][0] == s["to"][0]
 
 
+def test_add_wires_auto_junction_adds_one_where_an_end_lands_on_the_middle_of_a_wire(sheet, tools):
+    n = len(_nodes(sheet, "junction"))
+    off = tools["add_wires"](str(sheet), [_wire((63.5, 40.64), (63.5, 30.48))])
+    assert off["status"] == "ok" and len(_nodes(sheet, "junction")) == n and "junctions_added" not in off
+    away = tools["add_wires"](str(sheet), [_wire((88.9, 40.64), (88.9, 30.48))], auto_junction=True)
+    assert away["junctions_added"] == []   # off every wire: none
+    on = tools["add_wires"](str(sheet), [_wire((57.15, 40.64), (57.15, 30.48))], auto_junction=True)
+    assert on["junctions_added"] == [[57.15, 40.64]] and len(_nodes(sheet, "junction")) == n + 1
+    again = tools["add_wires"](str(sheet), [_wire((57.15, 40.64), (57.15, 25.4))], auto_junction=True)
+    assert again["junctions_added"] == [] and len(_nodes(sheet, "junction")) == n + 1   # one is there already
+
+
 def test_add_wires_auto_junction_must_be_a_bool(sheet, tools):
     before = _bytes(sheet)
     assert tools["add_wires"](str(sheet), [_wire((63.5, 40.64), (63.5, 30.48))], auto_junction="yes")["status"] == "incomplete"

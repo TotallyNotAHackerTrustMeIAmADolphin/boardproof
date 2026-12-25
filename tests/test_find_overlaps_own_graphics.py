@@ -128,6 +128,31 @@ def _inked(sch: Path, out: Path, text: str, near: tuple[float, float]) -> bool:
 # --------------------------------------------------------------------------- the three reported cases
 
 
+def test_the_value_of_a_fet_drawn_across_its_body_mirrored_or_not(tmp_path):
+    tools, sch = _sheet(tmp_path, [{"lib_id": "Transistor_FET:2N7002", "x": 60, "y": 60, "ref": "Q1", "value": "2N7002"},
+                                   {"lib_id": "Transistor_FET:2N7002", "x": 90, "y": 60, "ref": "Q2", "value": "BSS138"}])
+    assert tools["mirror_items"](str(sch), [{"references": ["Q2"], "axis": "y"}])["ok"]
+    assert _inked(sch, tmp_path / "svg", "2N7002", (60, 57.5)) and _inked(sch, tmp_path / "svg", "BSS138", (90, 57.5))
+    assert _own(tools, sch) == {("Q1", "2N7002"), ("Q2", "BSS138")}
+    finding = next(f for f in _found(tools, sch, KIND) if f["items"][1]["reference"] == "Q2")
+    assert finding["estimated"] is True and finding["length_inside"] > 0.5 and finding["items"][0]["property"] == "Value"
+    # moved clear of the body, nothing is left
+    for ref in ("Q1", "Q2"):
+        _place(tools, sch, ref, "Value", [0, 9])
+    assert _own(tools, sch) == set()
+
+
+def test_the_lines_are_mirrored_with_the_symbol(tmp_path):
+    """The FET's circle lies right of its anchor and, mirrored about y, left of it: the same text offset crosses it on one part only."""
+    tools, sch = _sheet(tmp_path, [{"lib_id": "Transistor_FET:2N7002", "x": 60, "y": 60, "ref": "Q1", "value": "AB"},
+                                   {"lib_id": "Transistor_FET:2N7002", "x": 90, "y": 60, "ref": "Q2", "value": "CD"}])
+    assert tools["mirror_items"](str(sch), [{"references": ["Q2"], "axis": "y"}])["ok"]
+    for ref in ("Q1", "Q2"):
+        _place(tools, sch, ref, "Value", [4.4, -1.8])  # above the gate pin line
+    assert _inked(sch, tmp_path / "svg", "AB", (64.4, 58.2)) and not _inked(sch, tmp_path / "svg", "CD", (94.4, 58.2))
+    assert _own(tools, sch) == {("Q1", "AB")}
+
+
 def test_a_line_within_the_inset_of_the_box_edge_is_not_reported(tmp_path):
     """The estimated box may overlap a line by under 0.25 mm: the left edge of the resistor body (x 118.984) just inside the box."""
     tools, sch = _sheet(tmp_path, [{"lib_id": "Device:R", "x": 120, "y": 60, "ref": "R1", "value": "1k"}])
@@ -164,6 +189,15 @@ POWER = [("power:+3V3", 0, [0, -2.54], True), ("power:+3V3", 0, [0, -3.556], Fal
          ("power:GND", 180, [0, -2.54], True), ("power:GND", 0, [0, 1.9], True)]
 
 
+@pytest.mark.parametrize("lib_id,rotation,offset,reported", POWER)
+def test_the_value_of_a_power_symbol_over_its_own_graphics_as_drawn(tmp_path, lib_id, rotation, offset, reported):
+    tools, sch = _sheet(tmp_path, [{"lib_id": lib_id, "x": 150, "y": 60, "ref": "#PWR1", "rotation": rotation}])
+    _place(tools, sch, "#PWR1", "Value", offset)
+    text = lib_id.split(":")[1]
+    assert _inked(sch, tmp_path / "svg", text, (150 + offset[0], 60 + offset[1])) is reported
+    assert _own(tools, sch) == ({("#PWR1", text)} if reported else set())
+
+
 # --------------------------------------------------------------------------- inside the body but clear of its lines, and each shape
 
 
@@ -175,6 +209,19 @@ def test_a_value_inside_the_resistor_body_crossed_by_no_line_is_not_reported(tmp
     _place(tools, sch, "R1", "Value", [0, -2.54])  # across the top edge of the rectangle
     assert _inked(sch, tmp_path / "svg2", "1k", (120, 57.46))
     assert _own(tools, sch) == {("R1", "1k")}
+
+
+@pytest.mark.parametrize("lib_id,value,offset", [
+    ("Connector:TestPoint", "TPX", [0, -3.5]),   # the circle alone: the box is past the end of the pin line
+    ("Device:L", "10u", [0, 0]),                 # arcs, the text across them
+    ("Device:R", "WWW", [0, 3.0]),               # the lower pin line and the rectangle edge
+])
+def test_each_kind_of_drawn_line_counts(tmp_path, lib_id, value, offset):
+    tools, sch = _sheet(tmp_path, [{"lib_id": lib_id, "x": 120, "y": 60, "ref": "X1", "value": value}])
+    _place(tools, sch, "X1", "Value", offset)
+    _place(tools, sch, "X1", "Reference", [12, 0])
+    assert _inked(sch, tmp_path / "svg", value, (120 + offset[0], 60 + offset[1]))
+    assert _own(tools, sch) == {("X1", value)}
 
 
 def test_a_value_across_a_pin_line_alone_is_reported(tmp_path):
@@ -228,6 +275,15 @@ def test_the_value_of_a_power_symbol_behind_a_part_is_text_hidden_behind_symbol(
                                    {"lib_id": "power:+3V3", "x": 150, "y": 60, "ref": "#PWR1"}])
     _place(tools, sch, "#PWR1", "Value", [-30, 0])
     assert [(f["items"][0]["text"], f["items"][1]["reference"]) for f in _found(tools, sch, "text_hidden_behind_symbol")] == [("+3V3", "R1")]
+
+
+def test_the_lines_of_another_unit_are_not_the_symbols_own(tmp_path):
+    """LM358 unit 3 has vertical pin lines at x -2.54 above and below; units 1 and 2 are the amplifiers and draw nothing there."""
+    tools, sch = _sheet(tmp_path, [{"lib_id": "Amplifier_Operational:LM358", "x": 120, "y": 80, "ref": "U1", "value": "AB"}])
+    _place(tools, sch, "U1", "Value", [-2.54, -5.5])
+    _place(tools, sch, "U1", "Reference", [20, 0])
+    assert not _inked(sch, tmp_path / "svg", "AB", (117.46, 74.5))
+    assert _own(tools, sch) == set()
 
 
 def _parsed(text: str):

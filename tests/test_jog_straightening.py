@@ -157,6 +157,15 @@ def test_the_line_the_finder_measured_as_the_better_one_is_tried_first(tmp_path:
     assert done["corner"] == {"third": [140.0, 83.5], "first": [150.0, 83.0]}[kept]
 
 
+# GND beside the third track's line only, where neither S1 nor S3 runs next to it
+BESIDE_THIRD = (seg(140.5, 84.4, 144.8, 84.4, net=3), via(140.5, 84.4, net=3), via(144.8, 84.4, net=3))
+
+
+def test_a_jog_whose_only_possible_line_makes_a_bundle_is_left_alone(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *chain(parts=(V, S1, S2, S3)), *BESIDE_THIRD)
+    assert "bundle" in reason_of(pcb, tmp_path)
+
+
 def _rename(pcb: Path, names: dict[int, str]) -> Path:
     def change(root):
         def walk(node):
@@ -212,6 +221,12 @@ def test_a_net_under_a_length_or_skew_rule_is_left_alone(tmp_path: Path, kind) -
     pcb = board(tmp_path, *chain())
     rules(pcb, "VCC", kind)
     assert "rule" in reason_of(pcb, tmp_path)
+
+
+def test_a_length_rule_of_another_net_does_not_stop_it(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *chain())
+    rules(pcb, "GND", "length (max 90mm)")
+    assert propose(pcb, tmp_path)["status"] == "proposed"  # straight_piece is unknown here: the real rules decide
 
 
 def test_a_net_class_with_a_tuning_profile_is_left_alone(tmp_path: Path) -> None:
@@ -270,6 +285,14 @@ def test_copper_on_the_part_a_shortened_third_track_gives_up_counts(tmp_path: Pa
 
 def test_a_corner_past_the_far_end_of_the_third_track_is_left_alone(tmp_path: Path) -> None:
     assert "other end" in reason_of(board(tmp_path, *chain(parts=(*SHORT, (141, 83.9, 141.2, 83.9)))), tmp_path)
+
+
+def test_a_branch_on_the_part_a_shortened_track_gives_up_is_left_alone(tmp_path: Path) -> None:
+    # V comes from below, so the corner moves back along it from (140, 91) to (140, 91.5); W is missing, so no mirror
+    parts = ((140, 96, 140, 91), (140, 91, 145, 91), (145, 91, 145.5, 91.5), (145.5, 91.5, 150, 91.5))
+    assert propose(board(tmp_path / "ok", *chain(parts=parts)), tmp_path / "ok")["status"] == "proposed"
+    pcb = board(tmp_path, *chain(parts=parts), seg(140, 91.3, 137, 91.3))
+    assert "touches" in reason_of(pcb, tmp_path)
 
 
 def test_a_corner_that_would_run_past_the_other_end_of_its_track_is_left_alone(tmp_path: Path) -> None:
@@ -388,6 +411,28 @@ def test_a_check_that_did_not_run_gives_no_token(tmp_path: Path, drc) -> None:
     assert "not decided" in row["reason"] and found["straightened"] == []
 
 
+def test_a_real_board_whose_project_ignores_a_check_the_change_can_break_gives_no_token(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *chain())
+    pro = pcb.with_suffix(".kicad_pro")
+    data = json.loads(pro.read_text(encoding="utf-8"))
+    data["board"]["design_settings"].setdefault("rule_severities", {})["solder_mask_bridge"] = "ignore"
+    write_layer.save_project(data, pro)
+    found = propose(pcb, tmp_path)
+    assert found["status"] == "incomplete" and "solder_mask_bridge" in found["reason"], found
+
+
+def test_a_capped_list_of_the_real_drc_gives_no_token(tmp_path: Path) -> None:
+    pcb = board(tmp_path, *chain())
+    zone = ('(zone (net 0) (net_name "") (layers "B.Cu") (uuid "33333333-0000-4000-8000-000000000002") (hatch edge 0.5) '
+            "(connect_pads (clearance 0)) (min_thickness 0.25) "
+            "(keepout (tracks not_allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed)) "
+            "(fill (thermal_gap 0.5) (thermal_bridge_width 0.5)) (polygon (pts (xy 138 91) (xy 160 91) (xy 160 97) (xy 138 97))))")
+    tracks = [seg(139 + 0.4 * (i % 50), 91.5 + i // 50, 139.2 + 0.4 * (i % 50), 91.5 + i // 50, layer="B.Cu", net=3) for i in range(230)]
+    edit(pcb, lambda root: [root.append(parse_string(t)) for t in (zone, *tracks)])
+    found = propose(pcb, tmp_path)
+    assert found["status"] == "incomplete" and "items_not_allowed" in found["reason"] and found["revision_token"] is None, found
+
+
 def test_when_no_token_can_be_issued_the_jogs_are_still_listed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def no_hash(*_a, **_k):
         raise js.checkpoint.Refused("no hash")
@@ -425,6 +470,14 @@ def _refused_at_confirm(pcb: Path, tmp_path: Path, **kw) -> dict:
     assert not (tmp_path / "out" / pcb.name).exists()
     assert {p: p.read_bytes() for p in pcb.parent.iterdir()} == before
     return done
+
+
+@pytest.mark.parametrize("report", [
+    {"violations": [finding()]}, {"violations": None}, {"unconnected_items": None}, {"ignored_checks": [{"key": "clearance"}]},
+])
+def test_confirm_keeps_nothing_when_the_stored_file_is_worse_or_not_checked(tmp_path: Path, report) -> None:
+    drc, calls = fake(report)
+    assert "rules_digest" not in str(_refused_at_confirm(board(tmp_path, *chain()), tmp_path, drc=drc)) and calls == [False]
 
 
 def test_confirm_is_incomplete_and_keeps_nothing_when_kicad_cut_a_list(tmp_path: Path) -> None:

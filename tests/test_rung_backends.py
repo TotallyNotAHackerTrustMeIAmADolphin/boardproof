@@ -74,6 +74,31 @@ def test_invariants_ignore_added_copper_but_catch_a_moved_footprint(stress_board
 
 
 @needs_krt
+def test_krt_adapter_routes_a_real_copy_and_reports_router_facts(stress_board, tmp_path):
+    pro_before = _sha(stress_board.with_suffix(".kicad_pro"))
+    attempt_dir = tmp_path / "attempt"
+    attempt_dir.mkdir()
+    backend = rung_backends.krt_backend()
+
+    outcome = backend(stress_board, dict(KRT_BASELINE), 120.0, attempt_dir / "router.log")
+
+    assert outcome["status"] == "ok"
+    assert stress_board.read_text().count("(segment") > 0  # the delta was applied to the board
+    assert _sha(stress_board.with_suffix(".kicad_pro")) == pro_before  # rules never adopted
+    facts = outcome["facts"]
+    assert facts["exit_code"] in (0, 3)
+    # The version the CLI snapshot pins; test_router_cli_snapshot checks the live router against it.
+    assert facts["router_version"] == krt_tools.load_cli_snapshot()["router_version"]
+    assert facts["logged_parameters"]["strict_sizes"] is True
+    assert facts["elapsed_s"] > 0
+    # Scratch and logs live beside the attempt log, never in the project directory.
+    leftovers = {p.name for p in stress_board.parent.iterdir()}
+    assert leftovers == {"krt_stress_congestion.kicad_pcb", "krt_stress_congestion.kicad_pro",
+                         "krt_stress_congestion.kicad_prl"}
+    assert (attempt_dir / "router_scratch").is_dir()
+
+
+@needs_krt
 def test_krt_adapter_reports_a_real_router_timeout_as_timeout(stress_board, tmp_path):
     before = _sha(stress_board)
     (tmp_path / "a").mkdir()

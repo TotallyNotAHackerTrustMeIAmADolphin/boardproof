@@ -13,6 +13,7 @@ Pin 1 of U1 and U2 is wired (net NETA); pin 2 of both is free.
 
 from __future__ import annotations
 
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -164,7 +165,26 @@ def _text(node: SExp) -> str:
 # --------------------------------------------------------------------------- the measured gap
 
 
+def test_the_gap_a_library_change_leaves_the_embedded_copy_stale_and_add_symbols_places_with_it(sheet):
+    """The first step of issue 115 (measured, docs/ARCHITECTURE.md): the copy stays, a new symbol gets the old layout, ERC warns."""
+    old = _text(_embedded(sheet, "parts:Part"))
+    _set_library(_project(sheet), _part(P1, _pin("2", "B", 0, -5.08, 90)), OTHER, DUAL)
+    assert _text(_embedded(sheet, "parts:Part")) == old
+    assert _tools()["add_symbols"](str(sheet), [{"lib_id": "parts:Part", "x": 50.8, "y": 90.0, "ref": "U3"}])["status"] == "ok"
+    assert _text(_embedded(sheet, "parts:Part")) == old
+    assert _pins(sheet, "U3")["2"] == (50.8, 93.81)  # the old layout: 3.81 below the origin, not 5.08
+    assert _mismatches(sheet) == 3
+
+
 # --------------------------------------------------------------------------- refresh
+
+
+def test_nothing_changed_nothing_written_and_every_symbol_listed_unchanged(sheet):
+    before = _bytes(sheet)
+    out = _refresh(sheet)
+    assert out["ok"] is True and out["written"] is False and out["count"] == 0, out
+    assert set(out["unchanged"]) == {"parts:Part", "parts:Other", "parts:Dual", "Device:R"}
+    assert _bytes(sheet) == before
 
 
 def test_a_moved_free_pin_is_refreshed_the_copy_equals_the_library_and_the_rest_is_untouched(sheet):
@@ -194,7 +214,54 @@ def test_a_moved_free_pin_is_refreshed_the_copy_equals_the_library_and_the_rest_
     assert _pins(sheet, "U1")["2"] == (50.8, 55.88)
 
 
+def test_lib_ids_picks_the_symbols_and_leaves_the_others_stale(sheet):
+    _set_library(_project(sheet), _part(P1, _pin("2", "B", 0, -5.08, 90)),
+                 _symbol("Other", [[_pin("1", "X", 0, 3.81, 270), _pin("2", "Y", 0, -5.08, 90)]]), DUAL)
+    out = _refresh(sheet, lib_ids=["parts:Other"])
+    assert out["ok"] is True and [r["library_symbol"] for r in out["refreshed"]] == ["parts:Other"], out
+    assert _pins(sheet, "W1")["2"] == (101.6, 55.88)
+    assert _pins(sheet, "U1")["2"] == (50.8, 54.61)  # parts:Part was not named: still the old copy
+
+
+def test_a_pin_that_gains_a_name_or_type_is_listed_as_changed(sheet):
+    _set_library(_project(sheet), _part(P1, "(pin input line (at 0 -3.81 90) (length 1.27) (name \"RENAMED\" (effects (font (size 1.27 1.27)))) "
+                                            "(number \"2\" (effects (font (size 1.27 1.27)))))"), OTHER, DUAL)
+    out = _refresh(sheet, dry_run=True, allow_connectivity_change=True)  # an input pin nobody drives is a new ERC finding
+    assert out["ok"] is True, out
+    changed = out["would_refresh"][0]["symbols"][0]["pins_changed"]
+    assert changed == [{"pin": "2", "was": {"name": "B", "type": "passive"}, "now": {"name": "RENAMED", "type": "input"}}]
+
+
 # --------------------------------------------------------------------------- refusals
+
+
+def test_a_placed_pin_that_no_longer_exists_refuses_the_call_and_lists_it(sheet):
+    _set_library(_project(sheet), _part(P1), OTHER, DUAL)
+    before = _bytes(sheet)
+    out = _refresh(sheet)
+    assert out["ok"] is False and out["code"] == "pins_removed", out
+    assert [(p["reference"], p["pin"], p["library_symbol"]) for p in out["removed_pins"]] == [("U1", "2", "parts:Part"), ("U2", "2", "parts:Part")]
+    assert all(p["wired"] is False for p in out["removed_pins"]) and out["count"] == 2
+    assert _bytes(sheet) == before
+
+
+def test_a_removed_pin_that_has_a_wire_says_so(sheet):
+    _set_library(_project(sheet), _part(_pin("2", "B", 0, -3.81, 90)), OTHER, DUAL)  # pin 1, the wired one, is gone
+    out = _refresh(sheet)
+    assert out["ok"] is False and out["code"] == "pins_removed", out
+    assert [(p["reference"], p["pin"], p["wired"]) for p in out["removed_pins"]] == [("U1", "1", True), ("U2", "1", True)]
+
+
+def test_the_netlist_comparison_alone_refuses_a_wired_pin_that_moved(sheet, monkeypatch):
+    """With the ERC census held equal the netlist comparison still stops it (each guard has its own test)."""
+    monkeypatch.setattr(lib_refresh, "_erc", lambda *a: (Counter(), [], set()))
+    _set_library(_project(sheet), _part(_pin("1", "A", 0, 5.08, 270), P2), OTHER, DUAL)
+    before = _bytes(sheet)
+    out = _refresh(sheet)
+    assert out["ok"] is False and out["code"] == "connectivity_changed", out
+    assert _bytes(sheet) == before
+    out = _refresh(sheet, allow_connectivity_change=True)
+    assert out["ok"] is True and out["written"] is True and out["connectivity"]["changed"] is True, out
 
 
 @pytest.mark.parametrize("lib_ids", [[], "parts:Part", [""], ["parts"], ["parts:"], [":Part"], ["parts:Part", "parts:Part"], [3], [" parts:Part"], ["parts:Pa\nrt"]])
@@ -209,6 +276,17 @@ def test_a_lib_id_the_sheet_does_not_embed_is_refused(sheet):
     before = _bytes(sheet)
     out = _refresh(sheet, lib_ids=["parts:Missing"])
     assert out["ok"] is False and out["code"] == "not_found" and out["not_found"] == ["parts:Missing"], out
+    assert _bytes(sheet) == before
+
+
+def test_a_library_that_lost_the_symbol_refuses_an_explicit_request_and_is_skipped_for_all(sheet):
+    _set_library(_project(sheet), OTHER, DUAL)
+    before = _bytes(sheet)
+    out = _refresh(sheet, lib_ids=["parts:Part"])
+    assert out["ok"] is False and out["code"] == "lib_unresolved", out
+    out = _refresh(sheet)
+    assert out["ok"] is True and out["written"] is False, out
+    assert [s["library_symbol"] for s in out["skipped"]] == ["parts:Part"] and "parts:Part" not in out["unchanged"]
     assert _bytes(sheet) == before
 
 
@@ -305,6 +383,39 @@ def test_the_tool_text_names_the_refusals_the_override_and_dry_run():
         assert phrase in doc, phrase
 
 
+def test_the_netlist_changes_name_the_moved_pin(sheet, monkeypatch):
+    monkeypatch.setattr(lib_refresh, "_erc", lambda *a: (Counter(), [], set()))
+    _set_library(_project(sheet), _part(_pin("1", "A", 0, 5.08, 270), P2), OTHER, DUAL)
+    out = _refresh(sheet, allow_connectivity_change=True, dry_run=True)
+    items = out["connectivity"]["changes"]["items"]
+    assert [i for i in items if i.get("type") == "pin_moved"] == [
+        {"type": "pin_moved", "reference": r, "pin": "1", "was": was, "now": now, "attached": a, "note": "the wires stay where they are; the new pin is not on them"}
+        for r, was, now, a in (("U1", [50.8, 46.99], [50.8, 45.72], items[0]["attached"]), ("U2", [76.2, 46.99], [76.2, 45.72], items[1]["attached"]))]
+
+
+def test_the_erc_report_lists_what_dropped(sheet):
+    _set_library(_project(sheet), _part(P1, _pin("2", "B", 0, -5.08, 90)), OTHER, DUAL)
+    out = _refresh(sheet, dry_run=True)
+    assert out["erc"]["decreased"] == {"lib_symbol_mismatch/warning": 2} and out["erc"]["total_before"] == out["erc"]["total_after"] + 2
+
+
+def test_the_erc_scope_is_the_project_with_root_sch(sheet):
+    """Issue 393: the ERC counts are labelled with the scope they were counted on."""
+    _set_library(_project(sheet), _part(P1, _pin("2", "B", 0, -5.08, 90)), OTHER, DUAL)
+    out = _refresh(sheet, dry_run=True, root_sch=str(sheet))
+    assert out["ok"] is True and out["erc"]["scope"] == "project", out
+
+
+def test_a_sheet_no_project_reaches_labels_its_erc_sheet_alone_with_the_reason(sheet):
+    """Issue 393: with no project file the sheet is checked alone; the ERC says so, why, and names root_sch."""
+    _set_library(_project(sheet), _part(P1, _pin("2", "B", 0, -5.08, 90)), OTHER, DUAL)
+    sheet.with_suffix(".kicad_pro").unlink()  # the test's copy: no project file, so no root is found
+    out = _refresh(sheet, dry_run=True)
+    assert out["ok"] is True and out["standalone_sheet"] is True, out
+    assert out["erc"]["scope"] == "sheet_alone"
+    assert "root_sch" in out["erc"]["note"] and "cannot tell which sheet is the project root" in out["erc"]["note"]
+
+
 def test_the_same_symbol_embedded_twice_is_refused(sheet):
     root = _root(sheet)
     table = _kids(root, "lib_symbols")[0]
@@ -316,7 +427,7 @@ def test_the_same_symbol_embedded_twice_is_refused(sheet):
     assert _bytes(sheet) == before
 
 
-@pytest.mark.parametrize("nodes", [[]])
+@pytest.mark.parametrize("nodes", [[], ["two"]])
 def test_a_library_that_hands_over_no_symbol_or_two_is_refused_or_skipped(sheet, monkeypatch, nodes):
     real = sheet_editing._load_library_entry
     monkeypatch.setattr(sheet_editing, "_load_library_entry", lambda path, lib_id: [] if not nodes else [real(path, lib_id)[0], real(path, "parts:Other")[0]])
@@ -326,6 +437,21 @@ def test_a_library_that_hands_over_no_symbol_or_two_is_refused_or_skipped(sheet,
     out = _refresh(sheet)
     assert out["ok"] is True and out["written"] is False and len(out["skipped"]) == 4, out
     assert _bytes(sheet) == before
+
+
+def test_a_symbol_that_extends_another_is_embedded_flattened_and_refreshed(sheet):
+    child = ('(symbol "Child" (extends "Part") (property "Reference" "U" (at 0 0 0) (effects (font (size 1.27 1.27)))) '
+             '(property "Value" "Child" (at 0 0 0) (effects (font (size 1.27 1.27)))) '
+             '(property "Footprint" "" (at 0 0 0) (effects (font (size 1.27 1.27)) hide)) '
+             '(property "Datasheet" "" (at 0 0 0) (effects (font (size 1.27 1.27)) hide)))')
+    _set_library(_project(sheet), _part(P1, P2), OTHER, DUAL, child)
+    assert _tools()["add_symbols"](str(sheet), [{"lib_id": "parts:Child", "x": 50.8, "y": 90.0, "ref": "C1"}])["status"] == "ok"
+    assert [e for e in _kids(_embedded(sheet, "parts:Child"), "extends")] == []
+    _set_library(_project(sheet), _part(P1, _pin("2", "B", 0, -5.08, 90)), OTHER, DUAL, child)
+    out = _refresh(sheet, lib_ids=["parts:Child"])
+    assert out["ok"] is True and out["written"] is True, out
+    assert _pins(sheet, "C1")["2"] == (50.8, 95.08)
+    assert [e for e in _kids(_embedded(sheet, "parts:Child"), "extends")] == []
 
 
 # --------------------------------------------------------------------------- review round: KiCad-authored sheets, fidelity, unit 0
@@ -356,10 +482,25 @@ def _zero_symbol(y: float) -> str:
             f'{_pin("2", "B", 0, y, 90)}))')
 
 
+def test_a_symbol_whose_pins_all_sit_in_unit_zero_is_not_refused_as_unit_missing(sheet):
+    _set_library(_project(sheet), _part(P1, P2), OTHER, DUAL, _zero_symbol(-3.81))
+    assert _tools()["add_symbols"](str(sheet), [{"lib_id": "parts:Zero", "x": 50.8, "y": 90.0, "ref": "J1"}])["status"] == "ok"
+    _set_library(_project(sheet), _part(P1, P2), OTHER, DUAL, _zero_symbol(-5.08))
+    out = _refresh(sheet, lib_ids=["parts:Zero"])
+    assert out["ok"] is True and out["written"] is True, out
+    assert _pins(sheet, "J1")["2"] == (50.8, 95.08)
+
+
 def test_replace_symbols_takes_a_target_whose_pins_all_sit_in_unit_zero(sheet):
     _set_library(_project(sheet), _part(P1, P2), OTHER, DUAL, _zero_symbol(-3.81))
     out = _tools()["replace_symbols"](str(sheet), [{"reference": "W1", "lib_id": "parts:Zero"}])
     assert out["ok"] is True and out["count"] == 1, out
+
+
+def test_the_embedded_copy_equals_the_library_node_except_for_its_name(sheet):
+    _set_library(_project(sheet), _part(P1, _pin("2", "", 0, -5.08, 90)), OTHER, DUAL)
+    assert _refresh(sheet)["ok"] is True
+    assert _text(_embedded(sheet, "parts:Part")).replace('"parts:Part"', '"Part"', 1) == _text(_library_node(sheet, "Part"))
 
 
 def test_the_pins_decide_when_kicad_cli_names_nothing(sheet, monkeypatch):
@@ -368,6 +509,29 @@ def test_the_pins_decide_when_kicad_cli_names_nothing(sheet, monkeypatch):
     monkeypatch.setattr(lib_refresh, "_erc", lambda *a: (lambda c, p, s: (c, p, set()))(*real(*a)))
     out = _refresh(sheet, dry_run=True)
     assert out["ok"] is True and out["would_refresh"][0]["found_by"] == ["pins"], out
+
+
+def _with_lib_name_variant(sheet: Path, body_from: str, body_to: str) -> None:
+    """U1 uses a lib_name variant "Part_1" of parts:Part whose body differs from the library's (written through the write layer)."""
+    root = _root(sheet)
+    text = _text(_embedded(sheet, "parts:Part")).replace('"parts:Part"', '"Part_1"', 1).replace(body_from, body_to)
+    _kids(root, "lib_symbols")[0].children.append(parse_string(text.replace('"Part_1_1"', '"Part_1_1_1"').replace('"Part_0_1"', '"Part_1_0_1"')))
+    u1 = next(s for s in _kids(root, "symbol") if sheet_editing._ref(s) == "U1")
+    lib_id = u1.find_children("lib_id")[0]
+    u1.children.insert(u1.children.index(lib_id) + 1, SExp.list("lib_name", write_layer.string("Part_1")))
+    write_layer.save(root, sheet)
+
+
+def test_a_stale_lib_name_variant_does_not_mark_its_base_library_symbol_stale(sheet):
+    """ERC names only U1 (its variant differs from the library); parts:Part, used by U2 and equal to the library, stays unchanged."""
+    _with_lib_name_variant(sheet, "(start -1.016 -2.54) (end 1.016 2.54)", "(start -2.032 -2.54) (end 2.032 2.54)")
+    assert _mismatches(sheet) >= 1
+    before = _bytes(sheet)
+    out = _refresh(sheet)
+    assert out["ok"] is True and out["written"] is False and out["count"] == 0, out
+    assert "parts:Part" in out["unchanged"] and not out["refreshed"]
+    assert [u["reference"] for u in out["lib_name_symbols_left"]] == ["U1"]
+    assert _bytes(sheet) == before
 
 
 def test_a_kicad_cli_that_fails_ends_in_kicad_cli_failed_and_writes_nothing(sheet, monkeypatch):
@@ -402,7 +566,7 @@ def test_a_kicad_cli_that_fails_leaves_a_sheet_with_nothing_to_refresh_unchanged
     assert "parts:Part" in out["unchanged"]
 
 
-@pytest.mark.parametrize("renamed", ['"Part_1"'])
+@pytest.mark.parametrize("renamed", ['"Part_A"', '"Part_1"', '"Other_1_1"'])
 def test_a_library_block_not_named_name_unit_style_is_refused_with_the_expected_form(sheet, renamed):
     """Issue 192: KiCad 10 loads a library symbol only when its blocks are named <name>_<unit>_<style>. The library file is
     written without the write layer's load check (kicad_tools' serialiser) because the write layer, like KiCad, refuses it."""

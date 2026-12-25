@@ -7,7 +7,7 @@ import pytest
 
 from boardproof import sheet_editing
 from tests import test_sheet_editing as base
-from tests.test_sheet_editing import _bytes
+from tests.test_sheet_editing import _bytes, _nets
 
 sheet = base.sheet
 tools = base.tools
@@ -18,8 +18,8 @@ def _move(sch, ref, offset, mode="drag", move_wires=True, allow=False, dry_run=F
                               grid=1.27, allow_connectivity_change=allow, dry_run=dry_run, wire_mode=mode)
 
 
-@pytest.mark.parametrize("move_wires", [False])
-@pytest.mark.parametrize("allow", [True])
+@pytest.mark.parametrize("move_wires", [False, True])
+@pytest.mark.parametrize("allow", [False, True])
 def test_a_pin_parked_on_a_wire_body_is_refused_and_writes_nothing(sheet, move_wires, allow):
     """C1 (unwired) is moved so its pin 1 lands at (60.96, 40.64), the middle of the NETA wire (50.8..76.2 at y 40.64)."""
     before = _bytes(sheet)
@@ -51,6 +51,13 @@ def test_move_wires_false_single_symbol_over_its_own_old_wire_is_refused_when_a_
     result = _move(sheet, "R1", [0, 2.54], move_wires=False)
     assert result["ok"] is False and result["code"] == "drag_crosses_connection", result
     assert _bytes(sheet) == before
+
+
+def test_a_clean_move_still_passes_and_keeps_the_nets(sheet):
+    before = _nets(sheet)
+    result = _move(sheet, "C1", [10.16, 0])
+    assert result["ok"] is True, result
+    assert _nets(sheet) == before
 
 
 def test_a_stub_along_its_own_wire_is_not_a_crossing(sheet):
@@ -106,6 +113,13 @@ def test_a_dragged_wire_over_a_junction_is_refused(sheet, tools):
     assert _bytes(sheet) == before
 
 
+def test_a_dragged_wire_over_a_no_connect_marker_is_refused(sheet, tools):
+    _wired_c1(sheet, tools, no_connects=[(101.6, 49.53)])
+    before = _bytes(sheet)
+    _refused_at(_move(sheet, "C1", [0, 5.08]), [101.6, 49.53])
+    assert _bytes(sheet) == before
+
+
 def test_the_stub_excuse_is_narrow_a_pin_on_a_wire_that_shares_an_end_with_another_pins_stub_is_refused(sheet, tools):
     """C2 pin 1 (127, 46.99) has a wire W to (112.0, 46.99) and a stub going down 2.54. C1 (unwired) moves along x so its pin 1
     lands at (115.57, 46.99), on the body of W: W shares an end with C2's stub, which must not excuse C1's pin."""
@@ -125,3 +139,18 @@ def test_the_stub_excuse_needs_a_stub_two_plain_wires_sharing_an_end_are_still_c
     before = _bytes(sheet)
     _refused_at(_move(sheet, "C1", [0, -8.89]), [101.6, 40.64])
     assert _bytes(sheet) == before
+
+
+def test_a_static_label_met_by_a_dragged_wire_is_not_a_crossing(sheet, tools):
+    """KiCad connects a label on a wire's middle, so the netlist comparison sees it; the guard does not count labels."""
+    _wired_c1(sheet, tools, labels=[("LBLX", 101.6, 49.53)])
+    result = _move(sheet, "C1", [0, 5.08])
+    assert result.get("code") != "drag_crosses_connection", result
+    assert result.get("code") in (None, "connectivity_changed"), result
+
+
+def test_a_crossing_that_was_already_there_is_not_blamed_on_the_move(sheet, tools):
+    """A wire (63.5, 46.99)..(88.9, 46.99) already runs over the static pin R2.1 at (76.2, 46.99). Moving another symbol to a free spot is fine."""
+    assert tools["add_wires"](str(sheet), [base._wire((63.5, 46.99), (88.9, 46.99))])["status"] == "ok"
+    result = _move(sheet, "C1", [10.16, 0])
+    assert result["ok"] is True, result

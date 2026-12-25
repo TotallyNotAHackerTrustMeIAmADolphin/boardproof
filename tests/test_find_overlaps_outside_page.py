@@ -64,7 +64,7 @@ def _svg_frame(sch: Path, out_dir: Path) -> tuple[list[float], list[float]]:
     return [w, h], [frame[0][0], frame[0][1], frame[2][0], frame[2][1]]
 
 
-@pytest.mark.parametrize("paper", [("A4", False)])
+@pytest.mark.parametrize("paper", [("A4", False), ("A3", True)])
 def test_the_frame_margin_is_what_kicad_draws(tmp_path, paper):
     name, portrait = paper
     sch = _project(tmp_path)
@@ -75,7 +75,43 @@ def test_the_frame_margin_is_what_kicad_draws(tmp_path, paper):
     assert (x2, y2) == pytest.approx((w - m, h - m), abs=0.01)
 
 
-@pytest.mark.parametrize("how", ["directory"])
+def test_between_the_frame_and_the_paper_edge_is_over_the_frame_only(tmp_path):
+    tools = _tools()
+    sch = _project(tmp_path)
+    _text(tools, sch, 285.0, 100.0, "abcd")                     # box 285 .. about 289.0: past the frame at 287, inside the paper
+    f = _find(sch)["findings"][0]
+    assert list(f["over_frame_mm"]) == ["right"] and f["over_paper_mm"] == {}
+
+
+def test_a_label_and_a_symbol_beyond_the_edge_are_reported_and_a_part_that_fits_is_not(tmp_path):
+    tools = _tools()
+    sch = _project(tmp_path)
+    # add_symbols grows the paper by itself when a part does not fit, so the parts go in on A4 and the paper is made smaller after
+    assert tools["add_symbols"](str(sch), [{"lib_id": "Device:R", "x": 209.55, "y": 100.0, "ref": "R1", "value": "1k"},
+                                           {"lib_id": "Device:R", "x": 100.0, "y": 100.0, "ref": "R2", "value": "1k"}])["status"] == "ok"
+    assert tools["add_labels"](str(sch), [{"kind": "label", "x": 185.0, "y": 50.0, "text": "A_RATHER_LONG_NET_NAME", "snap": False}])["status"] == "ok"
+    assert tools["set_paper"](str(sch), [{"sheet": str(sch), "size": "A5"}])["status"] == "ok"   # 210 x 148: R1 reaches past 210
+    out = _find(sch)
+    kinds = {(i["kind"], i.get("reference") or i.get("text")) for f in out["findings"] for i in f["items"]}
+    assert ("symbol", "R1") in kinds and ("label", "A_RATHER_LONG_NET_NAME") in kinds
+    assert not any(i.get("reference") == "R2" for f in out["findings"] for i in f["items"])
+    r1 = next(f for f in out["findings"] if f["items"][0].get("reference") == "R1")
+    assert r1["estimated"] is False and "right" in r1["over_paper_mm"]
+
+
+def test_an_unreadable_paper_is_a_named_gap_never_a_clean_sheet(tmp_path, monkeypatch):
+    tools = _tools()
+    sch = _project(tmp_path)
+    _text(tools, sch, 250.0, 100.0, "A long single line note that runs off the sheet to the right and keeps on going well beyond the paper edge")
+    from boardproof import sheet_extents
+
+    monkeypatch.setattr(sheet_extents, "page_size_mm", lambda paper: None)
+    out = _find(sch)
+    assert out["found"] == 0
+    assert any(s["reason"] == "paper_unreadable" and s["kind"] == "outside_page" for s in out["skipped"])
+
+
+@pytest.mark.parametrize("how", ["directory", "no_schematic_key"])
 def test_an_unreadable_project_file_makes_the_frame_unknown(tmp_path, how):
     tools = _tools()
     sch = _project(tmp_path)
@@ -88,6 +124,16 @@ def test_an_unreadable_project_file_makes_the_frame_unknown(tmp_path, how):
     _text(tools, sch, 285.0, 100.0, "abcd")
     out = _find(sch)
     assert out["found"] == 0 and any(s["reason"] == "frame_unknown" for s in out["skipped"])
+
+
+def test_nothing_is_written_and_the_other_kinds_do_not_report_it(tmp_path):
+    tools = _tools()
+    sch = _project(tmp_path)
+    _text(tools, sch, 250.0, 100.0, "A long single line note that runs off the sheet to the right and keeps on going well beyond the paper edge")
+    before = sch.read_bytes()
+    assert tools["find_overlaps"](str(sch), kinds=["text_text", "text_symbol"])["found"] == 0
+    assert tools["find_overlaps"](str(sch))["counts"]["outside_page"] == 1
+    assert sch.read_bytes() == before
 
 
 def test_the_tool_text_pins_the_kind_its_numbers_and_its_limits():
@@ -104,3 +150,11 @@ def test_the_schematic_skill_names_the_kind_and_its_limits():
     line = next(ln for ln in skill.read_text(encoding="utf-8").splitlines() if ln.startswith("11. "))
     for phrase in ("outside_page", "10 mm inside the page edge", "wires and graphics are not checked", "custom drawing sheet"):
         assert phrase in line, phrase
+
+
+def test_the_raw_paper_token_is_what_the_check_reads(tmp_path):
+    sch = _project(tmp_path)
+    raw = write_layer.load(sch).find_children("paper")[0]
+    assert raw.get_string(0) == "A4"
+    _text(_tools(), sch, 250.0, 100.0, "A long single line note that runs off the sheet to the right and keeps on going well beyond the paper edge")
+    assert _find(sch)["findings"][0]["page_mm"] == [297.0, 210.0]

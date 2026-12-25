@@ -87,6 +87,20 @@ def _second_project(root: Path, name: str, sheet: str) -> Path:
 # --------------------------------------------------------------------------- the rename
 
 
+def test_a_version_in_the_name_is_dropped(root, tools, canned):
+    """The case of issue 557: a name with a dot that starts with the new name (board_v1.3 to board)."""
+    for new in ("board_v1.3", "board"):
+        found = _propose(tools, root, new)
+        assert found["ok"] is True, found
+        done = tools["confirm_rename_project"](str(root.parent), found["revision_token"])
+        assert done["ok"] is True, done
+    files = {p.name for p in root.parent.iterdir()}
+    assert files == {"sub.kicad_sch", *(f"board{s}" for s in project_rename.FILE_SUFFIXES)}
+    for sheet in ("board.kicad_sch", "sub.kicad_sch"):
+        assert set(_blocks(root.parent / sheet)) == {"board"}
+    assert json.loads((root.parent / "board.kicad_prl").read_text(encoding="utf-8"))["meta"]["filename"] == "board.kicad_prl"
+
+
 def test_a_project_without_a_board_says_so(root, tools, canned):
     root.with_suffix(".kicad_pcb").unlink()
     found = _propose(tools, root)
@@ -293,6 +307,20 @@ def _spoil_after(monkeypatch, name: str, spoil):
 FINDING = {"type": "clearance", "severity": "error", "description": "new", "items": []}
 
 
+@pytest.mark.parametrize(("name", "part", "spoil"), [
+    ("run_erc", "erc", lambda r: r["sheets"][0]["violations"].append(FINDING)),
+    ("run_erc", "erc", lambda r: r["sheets"][0]["violations"].pop()),
+    ("run_drc", "drc", lambda r: r["violations"].append(FINDING)),
+    ("run_drc", "drc", lambda r: r["schematic_parity"].append(FINDING)),
+    ("export_netlist", "netlist", lambda p: p.write_text(p.read_text(encoding="utf-8").replace('"R10"', '"R11"'), encoding="utf-8")),
+    ("export_netlist", "netlist", lambda p: p.write_text(p.read_text(encoding="utf-8").replace('"/SDA"', '"/SDX"'), encoding="utf-8")),
+])
+def test_any_other_difference_refuses_the_proposal(root, tools, canned, monkeypatch, name, part, spoil):
+    _spoil_after(monkeypatch, name, spoil)
+    result = _refused(tools, root, "result_differs")
+    assert list(result["differences"]) == [part]
+
+
 def test_a_drc_difference_that_a_repeat_explains_is_accepted(root, tools, canned, monkeypatch):
     """Kills: a comparison of one run each (DRC counts can differ between runs on one unchanged file)."""
     real, calls = kicad_cli.run_drc, []
@@ -378,7 +406,7 @@ def test_a_board_footprint_that_still_names_the_old_sheet_is_caught():
     assert project_rename._edit_tree(edited, "demo", "renamed") == 2  # both spellings are edited
 
 
-@pytest.mark.parametrize("step", ["save", "digests", "delete"])
+@pytest.mark.parametrize("step", ["save", "save_project", "digests", "netlist", "delete"])
 def test_a_failure_at_any_step_puts_every_original_back(root, tools, canned, monkeypatch, step):
     found = _propose(tools, root)
     assert found["ok"] is True, found
@@ -486,6 +514,26 @@ def test_a_target_that_appears_during_the_confirm_is_not_overwritten(root, tools
     assert _tree(root.parent) == {**before, "renamed.kicad_dru": b""}
 
 
+@pytest.mark.parametrize("name", ["sub.kicad_sch", "renamed.kicad_pcb"])
+def test_a_file_changed_during_its_own_save_is_kept(root, tools, canned, monkeypatch, name):
+    """Delta review 1, a and c: kicad-cli runs between reading a file and replacing it."""
+    found = _propose(tools, root)
+    before = _tree(root.parent)
+    real = project_rename._check_leaves
+
+    def meanwhile(old_tree, new_tree, old, new, count, file):
+        real(old_tree, new_tree, old, new, count, file)
+        if file == name:
+            (root.parent / name).touch()
+            faults.drift(root.parent / name)
+
+    monkeypatch.setattr(project_rename, "_check_leaves", meanwhile)
+    result = tools["confirm_rename_project"](str(root.parent), found["revision_token"])
+    assert (result["ok"], result["written"]) == (False, False), result
+    assert result["code"] == ("changed_during_rename" if name in before else "target_exists")
+    assert _tree(root.parent) == {**before, name: before.get(name, b"") + b"\n"}
+
+
 def test_a_sheet_changed_before_it_is_read_is_kept(root, tools, canned, monkeypatch):
     """Delta review 1, b: changed after the holding copy was made."""
     found = _propose(tools, root)
@@ -500,6 +548,24 @@ def test_a_sheet_changed_before_it_is_read_is_kept(root, tools, canned, monkeypa
     result = tools["confirm_rename_project"](str(root.parent), found["revision_token"])
     assert (result["ok"], result["written"], result["code"]) == (False, False, "changed_during_rename"), result
     assert _tree(root.parent) == {**before, "sub.kicad_sch": before["sub.kicad_sch"] + b"\n"}
+
+
+@pytest.mark.parametrize("name", ["sub.kicad_sch", "renamed.kicad_pcb"])
+def test_an_interrupt_right_after_a_replace_puts_everything_back(root, tools, canned, monkeypatch, name):
+    """Delta review 1, d."""
+    found = _propose(tools, root)
+    before = _tree(root.parent)
+    real = write_layer.save
+
+    def save(tree, path, **kwargs):
+        real(tree, path, **kwargs)
+        if Path(path).name == name:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(write_layer, "save", save)
+    with pytest.raises(KeyboardInterrupt):
+        tools["confirm_rename_project"](str(root.parent), found["revision_token"])
+    assert _tree(root.parent) == before
 
 
 def test_over_several_runs_the_highest_count_of_a_finding_is_compared():
@@ -557,6 +623,18 @@ def test_a_nested_sheet_with_the_file_name_of_the_root_is_refused(root, tools):
         write_layer.set_string(next(p for p in node.find_children("property") if p.get_string(0) == "Sheetfile"), 1, "d/demo.kicad_sch")
     write_layer.save(tree, root)
     assert _refused(tools, root, "same_named_sheet")["sheets"] == ["d/demo.kicad_sch"]
+
+
+def test_a_kept_mention_of_a_non_ascii_name_is_listed(root, tools, canned):
+    """B5: the project file holds such a name as a \\u escape."""
+    for new in ("m\u00fcller", "plain"):
+        found = _propose(tools, root, new)
+        assert found["ok"] is True, found
+        if new != "plain":
+            assert tools["confirm_rename_project"](str(root.parent), found["revision_token"])["ok"] is True
+            project = root.parent / "m\u00fcller.kicad_pro"
+            write_layer.save_project({**json.loads(project.read_text(encoding="utf-8")), "text_variables": {"T": "m\u00fcller rev A"}}, project)
+    assert "plain.kicad_pro" in [k["file"] for k in found["kept_in_project_files"]]
 
 
 @pytest.mark.parametrize("form", ["folder", "file"])
@@ -617,6 +695,18 @@ def test_the_folders_that_are_not_searched_are_named(root, tools, canned):
     assert _propose(tools, root)["not_searched"]["folders"] == ["linked", "node_modules"]
 
 
+@pytest.mark.parametrize("change", ["sheet", "project", "board", "rules"])
+def test_drift_after_the_proposal_is_refused(root, tools, canned, change):
+    found = _propose(tools, root)
+    target = {"sheet": root.parent / "sub.kicad_sch", "project": root.with_suffix(".kicad_pro"),
+              "board": root.with_suffix(".kicad_pcb"), "rules": root.with_suffix(".kicad_dru")}[change]
+    faults.drift(target)
+    before = _tree(root.parent)
+    result = tools["confirm_rename_project"](str(root.parent), found["revision_token"])
+    assert result["ok"] is False and "drift_detected" in result["reason"], result
+    assert _tree(root.parent) == before
+
+
 def test_a_target_that_appears_after_the_proposal_is_refused(root, tools, canned):
     found = _propose(tools, root)
     write_layer.save_project({}, root.parent / "renamed.kicad_prl")
@@ -626,7 +716,8 @@ def test_a_target_that_appears_after_the_proposal_is_refused(root, tools, canned
 
 
 @pytest.mark.parametrize(("part", "count", "severity", "refused"), [
-    ("violations", 199, "warning", False)])
+    ("violations", 199, "error", True), ("schematic_parity", 199, "error", True), ("unconnected_items", 499, "error", True),
+    ("violations", 199, "warning", False), ("violations", 198, "error", False)])
 def test_a_drc_list_that_kicad_cut_is_no_proof(root, tools, canned, monkeypatch, part, count, severity, refused):
     """Issue 574: equal lists that are cut at KiCad's limit do not show that the DRC is the same."""
     real = kicad_cli.run_drc

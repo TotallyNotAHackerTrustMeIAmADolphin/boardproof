@@ -86,6 +86,14 @@ def test_unknown_or_bad_input_is_refused_and_nothing_changes(root, spec, code):
     assert rename_fixture.snapshot(root) == before
 
 
+def test_a_name_differing_only_in_case_is_refused(root):
+    assert _confirm(root, SPEC)["ok"] is True
+    before = rename_fixture.snapshot(root)
+    got = av.propose_assembly_variants(str(root), [{"name": "faba", "symbols": [{"reference": "R1", "dnp": True}]}])
+    assert got["code"] == "variant_name_case"
+    assert rename_fixture.snapshot(root) == before
+
+
 def test_drift_after_the_proposal_is_refused(root):
     found = av.propose_assembly_variants(str(root), SPEC)
     t = rename_fixture.tools()
@@ -133,6 +141,38 @@ def _paths_of(sym):
     return [q for inst in av._kids(sym, "instances") for pr in av._kids(inst, "project") for q in av._kids(pr, "path")]
 
 
+def test_every_unit_of_a_multi_unit_part_gets_the_variant_and_the_bom_lists_it_once(root, tmp_path):
+    t = rename_fixture.tools()
+    added = t["add_symbols"](str(root), [
+        {"lib_id": "Amplifier_Operational:LM324", "x": 150, "y": 60, "ref": "U9", "value": "LM324", "unit": 1},
+        {"lib_id": "Amplifier_Operational:LM324", "x": 150, "y": 90, "ref": "U9", "value": "LM324", "unit": 2}])
+    assert added["status"] == "ok", added
+    done = _confirm(root, [{"name": "FabA", "symbols": [{"reference": "U9", "fields": {"Value": "LM324DR"}, "dnp": True}]}])
+    assert done["ok"] is True, done
+    units = [s for s in rename_fixture.children(root, "symbol") if av.sheet_editing._ref(s) == "U9"]
+    assert len(units) == 2
+    for s in units:
+        (p,) = _paths_of(s)
+        assert av._variant_rows(p)["FabA"] == {"dnp": True, "fields": {"Value": "LM324DR"}}
+    out = tmp_path / "u.csv"
+    assert kicad_cli._run(["sch", "export", "bom", "--variant", "FabA", "--fields", "Reference,Value,${DNP}", "--group-by", "",
+                           "--output", str(out), str(root)]).returncode == 0
+    with out.open(encoding="utf-8-sig", newline="") as fh:
+        rows = [r for r in csv.DictReader(fh) if r["Reference"] == "U9"]
+    assert len(rows) == 1 and rows[0]["Value"] == "LM324DR" and rows[0]["DNP"].strip()
+
+
+def test_a_sheet_used_twice_changes_only_the_addressed_instance(kicad_demo, tmp_path):
+    root = kicad_demo("complex_hierarchy") / "complex_hierarchy.kicad_sch"
+    before = _bom(root, tmp_path, None)
+    assert {"C201", "C301"} <= set(before)
+    done = _confirm(root, [{"name": "FabA", "symbols": [{"reference": "C201", "dnp": True}]}])
+    assert done["ok"] is True, done
+    a = _bom(root, tmp_path, "FabA")
+    assert a["C201"]["DNP"].strip() and a["C301"] == before["C301"]
+    assert _bom(root, tmp_path, None) == before
+
+
 def test_the_staged_check_refuses_a_change_to_a_symbol_not_addressed(root, monkeypatch):
     before = rename_fixture.snapshot(root)
     found = av.propose_assembly_variants(str(root), [{"name": "FabA", "symbols": [{"reference": "R1", "dnp": True}]}])
@@ -178,6 +218,57 @@ def _edit_symbol(sheet: Path, ref: str, change) -> None:
     sym = next(s for s in av._kids(tree, "symbol") if av.sheet_editing._ref(s) == ref)
     change(sym)
     W.save(tree, sheet)
+
+
+def _variant_node(sheet: Path, ref: str, name: str):
+    sym = next(s for s in rename_fixture.children(sheet, "symbol") if av.sheet_editing._ref(s) == ref)
+    nodes = [n for p in _paths_of(sym) for n in av._kids(p, "variant") if any(x.get_string(0) == name for x in av._kids(n, "name"))]
+    return nodes[0] if nodes else None
+
+
+def _add_in_bom_no(root: Path) -> None:
+    def change(sym):
+        (p,) = _paths_of(sym)
+        node = next(n for n in av._kids(p, "variant") if any(x.get_string(0) == "FabA" for x in av._kids(n, "name")))
+        node.children.insert(1, SExp.list("in_bom", W.symbol("no")))  # right after name, before the fields, as KiCad orders it
+    _edit_symbol(root, "R1", change)
+
+
+def test_an_update_keeps_the_variant_children_the_tool_does_not_own(root):
+    assert _confirm(root, SPEC)["ok"] is True
+    _add_in_bom_no(root)
+    assert _confirm(root, [{"name": "FabA", "symbols": [{"reference": "R1", "fields": {"LCSC": "C4444"}}]}])["ok"] is True
+    node = _variant_node(root, "R1", "FabA")
+    tags = [c.name for c in node.children if not c.is_atom]
+    assert "in_bom" in tags and tags.index("in_bom") < tags.index("field"), tags
+    assert av._variant_rows(next(p for s in rename_fixture.children(root, "symbol") if av.sheet_editing._ref(s) == "R1"
+                                 for p in _paths_of(s)))["FabA"]["fields"] == {"LCSC": "C4444", "Value": "22k"}
+
+
+def test_a_reset_to_the_base_values_keeps_a_node_that_still_holds_in_bom(root):
+    assert _confirm(root, SPEC)["ok"] is True
+    _add_in_bom_no(root)
+    assert _confirm(root, [{"name": "FabA", "symbols": [{"reference": "R1", "fields": {"LCSC": "C1000", "Value": "10k"}}]}])["ok"] is True
+    node = _variant_node(root, "R1", "FabA")
+    assert node is not None and [c.name for c in node.children if not c.is_atom] == ["name", "in_bom"]
+
+
+def test_in_bom_on_this_file_version_as_kicad_cli_reads_it(root, tmp_path):
+    """F3: the parser flips in_bom only from file version 20260306; record what kicad-cli 10 does on the fixture's version."""
+    version = W.load(root).find_children("version")[0].get_string(0)
+    assert _confirm(root, SPEC)["ok"] is True
+    _add_in_bom_no(root)
+    assert _confirm(root, [{"name": "FabA", "symbols": [{"reference": "R1", "fields": {"LCSC": "C5555"}}]}])["ok"] is True
+    assert _variant_node(root, "R1", "FabA").find_children("in_bom")
+    in_bom_list = "R1" in _bom(root, tmp_path, "FabA")
+    print(f"file version {version}: R1 with (in_bom no) in FabA is {'listed' if in_bom_list else 'left out'} by kicad-cli's BOM")
+    assert in_bom_list is IN_BOM_NO_LISTED
+
+
+# Observed with kicad-cli 10.0.7 on the fixture (file version 20231120): R1 is LISTED. Below 20260306 the parser
+# reads (in_bom no) as "excluded from BOM: no" (sch_io_kicad_sexpr_parser.cpp, T_in_bom), the inverse of the token name.
+# The tool keeps the child as written and does not bump the version.
+IN_BOM_NO_LISTED = True
 
 
 def test_a_sub_sheet_edit_after_the_proposal_is_drift(root):

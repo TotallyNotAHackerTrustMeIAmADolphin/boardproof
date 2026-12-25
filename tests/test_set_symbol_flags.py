@@ -22,6 +22,7 @@ from tests.test_set_properties import (
     LM324,
     _bytes,
     _root,
+    _symbol,
     _units,
 )
 from tests._refusal_table import RefusalTable
@@ -96,6 +97,14 @@ def _set(tools, sch, items, **kw):
 
 
 # --------------------------------------------------------------------------- the acceptance case
+
+
+def test_selection_by_uuid_and_a_second_call_reports_the_previous_values(sheet, tools):
+    uid = sheet_editing._uuid(_symbol(sheet, "R1"))
+    assert _set(tools, sheet, [{"uuid": uid, "dnp": True}])["ok"] is True
+    again = _set(tools, sheet, [{"uuid": uid, "dnp": False, "in_bom": False}])
+    assert again["updated"][0]["flags"] == {"dnp": {"previous": True, "value": False, "action": "changed"},
+                                            "in_bom": {"previous": True, "value": False, "action": "changed"}}
 
 
 def test_dry_run_writes_nothing_and_says_what_would_happen(sheet, tools):
@@ -178,6 +187,35 @@ def _add_label(tools, sheet, kind: str) -> None:
     assert tools["add_labels"](str(sheet), [spec])["status"] == "ok"
 
 
+def test_a_symbol_whose_instance_path_matches_no_sheet_use_is_never_ok_without_a_read_back(sheet, tools):
+    root = _root(sheet)
+    node = next(n for n in root.children if not n.is_atom and n.name == "symbol" and sheet_editing._ref(n) == "R1")
+    path = node.find_children("instances")[0].find_children("project")[0].find_children("path")[0]
+    write_layer.set_string(path, 0, "/deadbeef-0000-0000-0000-000000000000")
+    write_layer.save(root, sheet)
+    before = _bytes(sheet)
+    result = _set(tools, sheet, [{"reference": "R1", "dnp": True}])
+    assert result["ok"] is False and result["code"] == "write_not_verified" and result["check"] == "netlist_follows_flags", result
+    assert "instance" in result["reason"] and "not proven" in result["reason"]
+    assert _bytes(sheet) == before
+
+
+def test_a_symbol_with_a_valid_instance_path_and_an_unproven_extra_one_is_refused_and_writes_nothing(sheet, tools):
+    from kicad_tools.sexp import SExp
+
+    root = _root(sheet)
+    node = next(n for n in root.children if not n.is_atom and n.name == "symbol" and sheet_editing._ref(n) == "R1")
+    project = node.find_children("instances")[0].find_children("project")[0]
+    project.children.append(SExp.list("path", write_layer.string("/zz"), SExp.list("reference", write_layer.string("R1")),
+                                      SExp.list("unit", write_layer.number(1))))
+    write_layer.save(root, sheet)
+    before = _bytes(sheet)
+    result = _set(tools, sheet, [{"reference": "R1", "dnp": True}])
+    assert result["ok"] is False and result["code"] == "write_not_verified" and result["check"] == "netlist_follows_flags", result
+    assert "not proven" in result["reason"]
+    assert _bytes(sheet) == before
+
+
 def test_the_netlist_check_refuses_a_symbol_with_no_instance_record_at_all():
     check = sheet_flags._netlist_follows([{"uuid": "u1", "asked": {"dnp"}, "in_bom": True, "dnp": True, "on_board": True}], {})
     with pytest.raises(SheetAuthoringError) as caught:
@@ -185,7 +223,7 @@ def test_the_netlist_check_refuses_a_symbol_with_no_instance_record_at_all():
     assert caught.value.code == "write_not_verified" and "no instance" in str(caught.value)
 
 
-@pytest.mark.parametrize("kind", ["global"])
+@pytest.mark.parametrize("kind", ["label", "global", "hier"])
 def test_on_board_false_drops_the_pins_from_the_nets_so_it_needs_the_opt_in(sheet, tools, tmp_path, kind):
     """Label scope (checklist 9) and net members (8): the netlist before and after decides, as the netlist of the pipeline sees it."""
     if kind != "label":
@@ -221,10 +259,86 @@ def test_in_bom_and_dnp_of_a_symbol_that_ends_off_board_cannot_be_read_back_and_
 # --------------------------------------------------------------------------- multi-unit parts (checklist 1)
 
 
+def test_flags_of_a_multi_unit_part_are_set_on_every_unit_by_reference_and_by_each_uuid(two_units, tools, tmp_path):
+    result = _set(tools, two_units, [{"reference": "U1", "dnp": True}])
+    assert result["ok"] is True and result["count"] == 2 and [r["unit"] for r in result["updated"]] == [1, 2], result
+    assert [f["dnp"] for f in _flags(two_units, "U1")] == ["(dnp yes)", "(dnp yes)"]
+    assert "dnp" in _netlist(two_units, tmp_path)["U1"]
+    for node in _units(two_units, "U1"):  # each unit's own uuid reaches both units
+        uid = sheet_editing._uuid(node)
+        assert _set(tools, two_units, [{"uuid": uid, "dnp": False}])["count"] == 2
+        assert [f["dnp"] for f in _flags(two_units, "U1")] == ["(dnp no)", "(dnp no)"]
+        assert "dnp" not in _netlist(two_units, tmp_path)["U1"]
+        assert _set(tools, two_units, [{"uuid": uid, "dnp": True}])["ok"] is True
+
+
+def test_units_whose_flags_differ_are_listed_with_their_own_previous_values_and_brought_together(two_units, tools):
+    second = _units(two_units, "U1")[1]
+    root = _root(two_units)
+    node = next(n for n in root.children if not n.is_atom and n.name == "symbol" and sheet_editing._uuid(n) == sheet_editing._uuid(second))
+    write_layer.set_symbol(node.find_children("in_bom")[0], 0, "no")
+    write_layer.save(root, two_units)
+    result = _set(tools, two_units, [{"reference": "U1", "in_bom": True}])
+    assert [r["flags"]["in_bom"]["previous"] for r in result["updated"]] == [True, False], result
+    assert [f["in_bom"] for f in _flags(two_units, "U1")] == ["(in_bom yes)", "(in_bom yes)"]
+
+
+def test_a_reference_shared_by_two_separate_symbols_is_ambiguous(two_units, tools):
+    root = _root(two_units)
+    original = next(n for n in root.children if not n.is_atom and n.name == "symbol" and sheet_editing._ref(n) == "R1")
+    twin = next(n for n in _root(two_units).children if not n.is_atom and n.name == "symbol" and sheet_editing._ref(n) == "R1")
+    twin.find_children("uuid")[0].children[0] = write_layer.string("11111111-1111-1111-1111-111111111111")
+    twin.find_children("at")[0].children[0] = write_layer.number(130.0)
+    root.children.insert(root.children.index(original) + 1, twin)
+    write_layer.save(root, two_units)
+    before = _bytes(two_units)
+    result = _set(tools, two_units, [{"reference": "R1", "dnp": True}])
+    assert result["ok"] is False and result["code"] == "ambiguous_reference", result
+    assert _bytes(two_units) == before
+
+
 # --------------------------------------------------------------------------- the tree (checklist 2, 13)
 
 
+def test_a_sheet_no_project_holds_is_refused_unless_standalone(tmp_path, tools):
+    lone = tmp_path / "lone" / "x.kicad_sch"
+    lone.parent.mkdir()
+    made = project_toolset._project_create(str(tmp_path / "p"), "p")
+    src = Path(made["schematic_path"])
+    assert tools["add_symbols"](str(src), [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R1", "value": "1k"}])["status"] == "ok"
+    write_layer.save(write_layer.load(src), lone)  # a copy of the sheet in a folder with no project
+    before = lone.read_bytes()
+    result = _set(tools, lone, [{"reference": "R1", "dnp": True}])
+    assert result["ok"] is False and result["code"] == "root_not_found", result
+    assert lone.read_bytes() == before
+    ok = _set(tools, lone, [{"reference": "R1", "dnp": True}], standalone=True)
+    assert ok["ok"] is True and ok["part_checked_standalone"] is True, ok
+
+
 # --------------------------------------------------------------------------- hidden pins, lib_name (checklist 3, 4)
+
+
+def test_a_symbol_with_a_lib_name_that_has_no_library_symbol_is_not_in_the_netlist_and_is_refused(sheet, tools):
+    from kicad_tools.sexp import SExp
+
+    root = _root(sheet)
+    node = next(n for n in root.children if not n.is_atom and n.name == "symbol" and sheet_editing._ref(n) == "R2")
+    lib = node.find_children("lib_id")[0]
+    node.children.insert(node.children.index(lib) + 1, SExp.list("lib_name", write_layer.string("R_variant")))
+    write_layer.save(root, sheet)
+    before = _bytes(sheet)
+    result = _set(tools, sheet, [{"reference": "R2", "dnp": True}])
+    assert result["ok"] is False and result["code"] == "write_not_verified" and "R2: 0 components" in result["reason"], result
+    assert _bytes(sheet) == before
+
+
+def test_a_hidden_power_in_pin_symbol_gets_its_flags_like_any_other(tmp_path, tools):
+    """A part whose pins are hidden power_in pins (checklist 3): the flags are the symbol's, the netlist shows them."""
+    made = project_toolset._project_create(str(tmp_path / "hp"), "hp")
+    sch = Path(made["schematic_path"])
+    assert tools["add_symbols"](str(sch), [{"lib_id": "Amplifier_Operational:LM324", "ref": "U1", "value": "LM324", "x": 50.8, "y": 50.8, "unit": 5}])["status"] == "ok"
+    result = _set(tools, sch, [{"reference": "U1", "in_bom": False}])
+    assert result["ok"] is True and _netlist(sch, tmp_path)["U1"] == ["exclude_from_bom"], result
 
 
 # --------------------------------------------------------------------------- the file as it is (older formats, odd values)
@@ -245,6 +359,22 @@ def test_a_missing_flag_node_reads_as_the_default_and_is_never_invented(sheet, t
     refused = _set(tools, sheet, [{"reference": "R1", "dnp": True}])
     assert refused["ok"] is False and refused["code"] == "flag_node_missing", refused
     assert _bytes(sheet) == before
+
+
+@pytest.mark.parametrize("make", ["maybe", "twice"])
+def test_a_flag_node_that_is_not_yes_or_no_or_is_duplicated_is_refused(sheet, tools, make):
+    root = _root(sheet)
+    node = next(n for n in root.children if not n.is_atom and n.name == "symbol" and sheet_editing._ref(n) == "R1")
+    if make == "maybe":
+        write_layer.set_symbol(node.find_children("dnp")[0], 0, "maybe")
+    else:
+        from kicad_tools.sexp import SExp
+
+        node.children.insert(node.children.index(node.find_children("dnp")[0]), SExp.list("dnp", write_layer.symbol("no")))
+    # in memory: the write layer refuses to save such a file (kicad-cli does not load it), so the reader is pinned directly
+    with pytest.raises(SheetAuthoringError) as caught:
+        sheet_flags.read_flag(node, "dnp")
+    assert caught.value.code == "flag_unreadable"
 
 
 # --------------------------------------------------------------------------- the guards and the self-check: each goes red when broken
@@ -387,6 +517,16 @@ def test_the_drift_guard_refuses_while_kicad_holds_the_lock_file(sheet, tools):
     assert _bytes(sheet) == before
     lock.unlink()
     assert _set(tools, sheet, [{"reference": "R1", "dnp": True}])["written"] is True
+
+
+def test_a_custom_field_named_like_a_flag_is_no_flag_to_the_netlist_check(sheet, tools, tmp_path):
+    """Measured: kicad-cli lists a custom field dnp (or exclude_from_bom) as a (property (name ..) (value ..)) too; the real flag has no value."""
+    assert tools["set_properties"](str(sheet), [{"reference": "R1", "set": {"dnp": "yes", "exclude_from_bom": "x"}}])["ok"] is True
+    assert _netlist(sheet, tmp_path)["R1"] == []  # the lookalike fields are not flags
+    result = _set(tools, sheet, [{"reference": "R1", "dnp": True, "in_bom": False}])
+    assert result["ok"] is True and _netlist(sheet, tmp_path)["R1"] == ["dnp", "exclude_from_bom"], result
+    off = _set(tools, sheet, [{"reference": "R1", "dnp": False, "in_bom": True}])
+    assert off["ok"] is True and _netlist(sheet, tmp_path)["R1"] == [], off  # the custom fields stay and do not hide the cleared flags
 
 
 def test_a_dry_run_does_not_need_the_file_to_be_unlocked_and_still_checks_the_netlist(sheet, tools, monkeypatch):

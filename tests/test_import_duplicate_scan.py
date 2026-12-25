@@ -170,8 +170,21 @@ U2_UNIT1 = "00000000-0000-0000-0000-00003ebf7d92"  # U2's unit 1 (a 74LS125 gate
     ("mover", "properties", "rules", "entry"),
     [
         (R1, {}, "different values, different footprints, different unit counts", "value '100'"),
+        (U2_UNIT1, {"Value": "74HC125"}, "different values", f"value '74HC125' footprint '{DIP14}'"),
+        (
+            U2_UNIT1,
+            {"Footprint": "Package_DIP:DIP-14_W7.62mm"},
+            "different footprints",
+            "value '74LS125' footprint 'Package_DIP:DIP-14_W7.62mm'",
+        ),
+        (
+            R1,
+            {"Value": "74LS125", "Footprint": DIP14},
+            "different unit counts",
+            f"value '74LS125' footprint '{DIP14}' sonde_xilinx:R (1 unit)",
+        ),
     ],
-    ids=["resistor"],
+    ids=["resistor", "only-value-differs", "only-footprint-differs", "only-unit-count-differs"],
 )
 def test_a_different_symbol_on_a_free_unit_of_a_reference_is_refused(
     kicad_demo, tmp_path: Path, mover: str, properties: dict, rules: str, entry: str
@@ -240,6 +253,38 @@ def _without_copper(pcb: Path) -> Path:
     root.children[:] = [c for c in root.children if c.name not in {"segment", "arc", "via", "zone"}]
     write_layer.save(root, pcb)
     return pcb
+
+
+@pytest.mark.parametrize(
+    ("project_name", "path", "named"),
+    [
+        ("sonde xilinx", SONDE_ROOT + "/" + DELETED_SHEET, "R2"),
+        ("sonde xilinx", "/" + DELETED_SHEET, "R2"),
+        ("other", "/" + DELETED_SHEET, "R2"),
+        ("other", SONDE_ROOT, "R1"),
+    ],
+    ids=["stale-child-path", "foreign-root-path", "other-project-stale-path", "other-project-live-path"],
+)
+def test_a_symbol_whose_only_instance_entry_is_unreachable_is_refused(
+    kicad_demo, tmp_path: Path, project_name: str, path: str, named: str
+) -> None:
+    """sonde xilinx: R2 (5,1K) keeps its Reference property "R2" but its only instance entry
+    says "R1" at a path no sheet use has, or under another project. kicad-cli then uses that
+    entry: its netlist lists one R1 (100) and R2 is gone, without an error (checked,
+    kicad-cli 10). The scan's own reading (the Reference property) cannot see that, so the
+    import compares the placed references with the netlist's and refuses by name."""
+    project = kicad_demo("sonde xilinx")
+    sch = project / "sonde xilinx.kicad_sch"
+    _only_instance_entry(sch, R2, project=project_name, path=path, ref="R1")
+    pcb = _without_copper(project / "sonde xilinx.kicad_pcb")
+    listed = [c["ref"] for c in sheet_tree.netlist_components(sch)]
+    assert listed.count("R1") == 1 and "R2" not in listed  # kicad-cli drops R2 silently
+
+    result = si.propose_schematic_import(pcb, output_dir=tmp_path / "out")
+
+    assert result["status"] == "blocked" and result["revision_token"] is None, result
+    assert named in result["reason"], result["reason"]
+    assert not (tmp_path / "out").exists()
 
 
 def _set_off_board(sheet: Path, uuid: str) -> None:
@@ -428,7 +473,11 @@ def test_an_exporter_that_writes_no_netlist_file_is_refused(kicad_demo, tmp_path
 # --- build ticket 83: units on other sheets are checked through the netlist's net nodes ----
 
 JETSON = "jetson-agx-thor-baseboard"
+J1_UNIT1 = "baa2e86c-0584-4554-b892-e1c15de6123f"  # som_power.kicad_sch; J1's component sits on SoM_IO
 J1_UNIT2 = "48de9417-629d-4e35-936c-4de92aa18993"  # som_io2.kicad_sch
+J1_UNIT4 = "3663b128-e3fc-450a-bb00-a0a616b13606"  # som_io.kicad_sch, listed in J1's tstamps
+U30_UNIT1 = "8e3a0911-7f09-46eb-ad69-4fd70d482c8d"  # usb_debug_pd.kicad_sch; U30's component sits on USB DP Alt mode
+U30_UNIT2 = "1b28da22-bf3b-491c-a1c3-d55b1c37c668"  # usb_debug_pd.kicad_sch
 NAMED_DIFFERENTLY = "the sheets and kicad-cli's netlist name a symbol differently: "
 
 
@@ -453,10 +502,72 @@ def _drop_netlist_nodes(out: Path, nodes: set[tuple[str, str]]) -> None:
     out.write_text(write_layer.serialise(root), encoding="utf-8")
 
 
+U30_LIB = "antmicroInterfaceControllers:TPS65988DHRSHR"
+
+
+def _add_shared_pin(sheet: Path, lib: str, body: str, number: str) -> None:
+    """Give the embedded ``(lib_symbols (symbol <lib> ...))`` entry a unit 0 body (``<name>_0_1``,
+    shared by every unit) holding a copy of pin ``number`` of ``body``, through the write layer."""
+    import copy
+
+    from kicad_tools.sexp.parser import SExp
+
+    root = write_layer.load(sheet)
+    (table,) = root.find_children("lib_symbols")
+    (entry,) = [c for c in table.find_children("symbol") if c.get_string(0) == lib]
+    (source,) = [c for c in entry.find_children("symbol") if c.get_string(0) == body]
+    (pin,) = [p for p in source.find_children("pin") if p.find_children("number")[0].get_string(0) == number]
+    shared = body.rsplit("_", 2)[0] + "_0_1"
+    assert not [c for c in entry.find_children("symbol") if c.get_string(0) == shared]
+    at = entry.children.index(entry.find_children("symbol")[0])  # bodies stay together, unit 0 first
+    entry.children.insert(at, SExp.list("symbol", write_layer.string(shared), copy.deepcopy(pin)))
+    write_layer.save(root, sheet)
+
+
 def _reason_problems(reason: str, prefix: str) -> set[str]:
     """The ``; ``-separated problems after ``prefix`` in a refusal reason."""
     assert reason.startswith(prefix), reason
     return set(reason[len(prefix) :].split("; "))
+
+
+def test_a_unit_on_another_sheet_is_checked_pin_by_pin(kicad_demo, tmp_path: Path) -> None:
+    """jetson-agx-thor-baseboard: kicad-cli's component J1 sits on the SoM_IO sheet and lists
+    the uuids of units 4, 8, 9 and 11 only; units 1 (SoM_Power) and 2, 3, 5, 6, 7, 10 (SoM_IO2)
+    are on other sheets. U30's component sits on "USB DP Alt mode" (unit 3); units 1 and 2 are
+    on "USB Debug, PD". Build ticket 68 accepted any unlisted unit whose reference kicad-cli
+    places on another sheet. Now each pin of such a unit must appear in the netlist's nets as
+    (reference, pin). The netlist is edited three ways: the node of U30's pin 40 (unit 1,
+    unconnected: its net is ``unconnected-(U30A-GPIO12-Pad40)``) and of J1's pin B3 (unit 1,
+    on net ``SYS_VIN_HV``) are dropped, and J1 unit 4's uuid is dropped from J1's own
+    ``tstamps``. A unit's pins include the shared unit 0's: usb_debug_pd.kicad_sch's embedded
+    TPS65988 gets a unit 0 body holding a copy of unit 2's pin 13, and every node U30 pin 13
+    is dropped, so units 1 and 2 both miss it. Exactly these are refused: every other unit on
+    another sheet (J1's seven) passes the pin check."""
+    from kicad_tools.operations.netlist import Netlist
+
+    project = kicad_demo(JETSON)
+    _add_shared_pin(project / "usb_debug_pd.kicad_sch", U30_LIB, "TPS65988DHRSHR_2_1", "13")
+
+    def exporter(sch: Path, out: Path):
+        si._kicad_cli_netlist(sch, out)
+        _drop_netlist_nodes(out, {("U30", "40"), ("J1", "B3"), ("U30", "13")})
+        _edit_netlist_uuids(out, {J1_UNIT4: None})
+        return Netlist.load(out)
+
+    result = si.propose_schematic_import(
+        project / f"{JETSON}.kicad_pcb", output_dir=tmp_path / "out", netlist_exporter=exporter
+    )
+
+    assert result["status"] == "blocked" and result["revision_token"] is None, result
+    assert _reason_problems(result["reason"], NAMED_DIFFERENTLY) == {
+        f"J1 uuid {J1_UNIT4} in som_io.kicad_sch: kicad-cli's netlist does not list it",
+        f"U30 unit 1 uuid {U30_UNIT1} in usb_debug_pd.kicad_sch: a unit on another sheet than "
+        "kicad-cli's U30, and kicad-cli's netlist has no node U30 pin 13, 40",
+        f"U30 unit 2 uuid {U30_UNIT2} in usb_debug_pd.kicad_sch: a unit on another sheet than "
+        "kicad-cli's U30, and kicad-cli's netlist has no node U30 pin 13",
+        f"J1 unit 1 uuid {J1_UNIT1} in som_power.kicad_sch: a unit on another sheet than "
+        "kicad-cli's J1, and kicad-cli's netlist has no node J1 pin B3",
+    }, result["reason"]
 
 
 J1_LIB = "antmicroB2BConnectors:Hermaphroditic_Molex_203456-0003_CUSTOM_Jetson_AGX_Thor_H8mm"

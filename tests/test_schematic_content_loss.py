@@ -23,7 +23,6 @@ from mcp.server.mcpserver import MCPServer
 
 from boardproof import kicad_cli
 from boardproof import write_layer as wl
-from tests._table import pick
 
 # vme-wren's front-panel-io sheet is the one KiCad 7 file among KiCad 10.0's demos (format
 # 20230819; the vme-wren root does not use it). Counted from its raw tokens, 2026-10-21.
@@ -52,7 +51,7 @@ def _top_level(path: Path, name: str) -> int:
     return sum(1 for c in wl.load(path).children if not c.is_atom and c.name == name)
 
 
-@pytest.mark.parametrize("tool", pick(BUILDER_TOOLS, 3))
+@pytest.mark.parametrize("tool", BUILDER_TOOLS)
 def test_builder_tool_refuses_a_sheet_older_than_kicad_tools_format(tool: str, sch_tools: dict, kicad_demo) -> None:
     sheet = kicad_demo(OLD_DEMO) / OLD_SHEET
     assert str(wl.load(sheet).find("version").children[0].value) == OLD_VERSION
@@ -129,6 +128,44 @@ def _netlist(root: Path) -> tuple[int, int]:
     return comps, nets
 
 
+def _on_board_tokens(sheet, kind: str) -> list:
+    """The ``(on_board ...)`` nodes at any depth of the sheet's top-level ``kind`` nodes (``symbol`` or ``sheet``)."""
+    found, stack = [], [c for c in sheet.children if not c.is_atom and c.name == kind]
+    while stack:
+        node = stack.pop()
+        if node.name == "on_board":
+            found.append(node)
+        stack.extend(c for c in node.children if not c.is_atom)
+    return found
+
+
+def _set_on_board(project: Path, value: str, kinds: tuple[str, ...] = ("symbol", "sheet")) -> int:
+    """Set every ``on_board`` token of the placed symbols and sheet blocks; returns how many changed.
+    kicad-cli's netlist can leave out a part when it, one of its units or its sheet block is off the
+    board, so a test that counts parts puts its copy of a demo on the board first."""
+    changed = 0
+    for path in sorted(project.glob("*.kicad_sch")):
+        root = wl.load(path)
+        tokens = [t for kind in kinds for t in _on_board_tokens(root, kind) if str(t.children[0].value) != value]
+        for token in tokens:
+            wl.set_symbol(token, 0, value)
+        if tokens:
+            wl.save(root, path)
+        changed += len(tokens)
+    return changed
+
+
+def _placed_references(project: Path) -> set[str]:
+    """The reference of every symbol use in the sheets' raw ``(instances ...)``, power symbols not
+    counted. kicad-cli's netlist lists as many components once ``_set_on_board(project, "yes")`` ran."""
+    found = set()
+    for sheet in project.glob("*.kicad_sch"):
+        for symbol in (c for c in wl.load(sheet).children if not c.is_atom and c.name == "symbol"):
+            for block in symbol.find_children("instances"):
+                found.update(str(node.children[0].value) for node in _reference_nodes(block, []))
+    return {ref for ref in found if not ref.startswith("#")}
+
+
 def _reference_nodes(node, out: list) -> list:
     """Every ``(reference R)`` and ``(property "Reference" R)`` inside ``node``."""
     for child in node.children:
@@ -146,6 +183,21 @@ def _call(tool: str, tools: dict, sheet: Path, demo: str) -> dict:
     if tool == "fix_annotation":
         return tools[tool](str(sheet))
     return tools[tool](str(sheet), HARMLESS[tool])
+
+
+@pytest.mark.parametrize(("demo", "kind"), [("complex_hierarchy", "symbol"), ("complex_hierarchy", "sheet"), ("interf_u", "symbol")])
+def test_parts_off_the_board_are_put_back_before_they_are_counted(demo: str, kind: str, kicad_demo) -> None:
+    """A later demo may hold an off-board part or sheet; the count below must not read it as a loss
+    (issue 583, review rounds 1 and 2)."""
+    project = kicad_demo(demo)
+    root = project / DEMOS[demo]["root"]
+    placed = len(_placed_references(project))
+    assert _set_on_board(project, "no", (kind,)) > 0
+    assert _netlist(root)[0] < placed
+
+    _set_on_board(project, "yes")
+
+    assert _netlist(root)[0] == len(_placed_references(project)) == placed
 
 
 # --------------------------------------------------------------------------- self-check
@@ -332,6 +384,29 @@ def test_netlist_check_passes_a_net_join_and_a_new_part(kicad_demo, monkeypatch)
     schematic._verify_schematic_write(sheet, sheet, {"R3"})
 
 
+def test_add_symbols_on_a_sheet_with_a_planted_duplicate_reference_is_no_net_split(sch_tools, kicad_demo) -> None:
+    """A resistor added for real is given C104's reference through the write layer (add_symbols itself refuses a
+    duplicate), then an unrelated part is added. kicad-cli's netlist moves C104's pins between the two C104 symbols, which
+    read as a split and refused the write (issue 449). With every pin told apart (issue 567) nothing split: only the new
+    part's two pins are new nets. The net-split branch itself: the tests with a planted census above and below, and
+    test_shared_reference_netlists.py."""
+    project = kicad_demo("complex_hierarchy")
+    sheet = project / "complex_hierarchy.kicad_sch"
+    assert sch_tools["add_symbols"](str(sheet), HARMLESS["add_symbols"])["status"] == "ok"
+    root = wl.load(sheet)
+    planted = next(c for c in root.children if not c.is_atom and c.name == "symbol" and any(
+        str(n.children[1 if n.name == "property" else 0].value) == "R9038" for n in _reference_nodes(c, [])))
+    for node in _reference_nodes(planted, []):  # (property "Reference" R ...) or (reference R)
+        wl.set_string(node, 1 if node.name == "property" else 0, "C104")
+    wl.save(root, sheet)
+
+    result = sch_tools["add_symbols"](str(sheet), [{"lib_id": "Device:R", "x": 50.8, "y": 12.7, "ref": "R9039", "value": "1k"}])
+
+    assert result["status"] == "ok" and result["written"] is True, result
+    assert {k: result["nets"][k] for k in ("merged", "renamed", "extended", "split", "removed")} == dict.fromkeys(("merged", "renamed", "extended", "split", "removed"), []), result
+    assert sorted(n["pins"] for n in result["nets"]["created"]) == [["R9039.1"], ["R9039.2"]], result
+
+
 def _plant_twice(sheet: Path, ref: str) -> None:
     """Give the first two symbols of ``sheet`` the reference ``ref`` through the write layer (issue 457)."""
     root = wl.load(sheet)
@@ -344,7 +419,11 @@ def _plant_twice(sheet: Path, ref: str) -> None:
 
 
 @pytest.mark.parametrize(("planted", "split", "hint"), [
-    ("R77", "R77", True),  # a symbol without a Reference names nothing
+    ("R77", "R77", True),  # a real duplicate on the split pins is named
+    ("R77", "R1", False),  # a duplicate elsewhere is not the likely cause
+    ("R?", "R?", False),  # unannotated references are no duplicates
+    ("#PWR01", "#PWR01", False),  # power references are no components
+    ("", "", False),  # a symbol without a Reference names nothing
 ])
 def test_net_split_hint_names_only_a_real_duplicate_on_the_split_pins(kicad_demo, monkeypatch, planted, split, hint) -> None:
     sheet = kicad_demo("interf_u") / "interf_u.kicad_sch"

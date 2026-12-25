@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from boardproof import autonomy_run, rung_backends
+from boardproof import autonomy_run, input_prep, rung_backends, rung_runner
 
 from test_input_prep import _build_fixture
 
@@ -31,6 +31,58 @@ def board(tmp_path):
 
 def _sha(path: Path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def test_input_preparation_runs_once_before_the_baseline_pin_and_never_inside_an_attempt(
+        board, tmp_path, monkeypatch):
+    original_sha = _sha(board)
+    order = []
+    real_confirm = input_prep.confirm_input_preparation
+
+    def spy_confirm(*a, **kw):
+        order.append("prepare")
+        return real_confirm(*a, **kw)
+
+    monkeypatch.setattr(input_prep, "confirm_input_preparation", spy_confirm)
+    boards_seen = []
+
+    def backend(b, params, timeout_s, log):
+        order.append("attempt")
+        boards_seen.append(input_prep.copper_texts(b))
+        return {"status": "ok", "cause": None}
+
+    outcome = autonomy_run.run_measurement(
+        rung="fixture", backend_name="krt", board=board, runs_root=tmp_path / "runs",
+        parity="required", backend=backend, drc=_drc,
+        availability={"available": True, "reason": None, "versions": {}},
+    )
+
+    assert order == ["prepare"] + ["attempt"] * 5  # exactly once, before any attempt
+    assert boards_seen == [[]] * 5  # every attempt started from the prepared board
+    assert _sha(board) == original_sha  # the original is untouched
+    report = outcome["report"]
+    manifest = json.loads((Path(report["run_dir"]) / "manifest.json").read_text())
+    assert manifest["setup"]["input_preparation"]["status"] == "prepared"
+    assert [m["text"] for m in manifest["setup"]["input_preparation"]["moved"]] == [
+        "TOP-COPPER-NOTE", "BOTTOM-COPPER-NOTE",
+    ]
+    assert manifest["setup"]["input_floor"]["error_count"] == 0
+    assert manifest["input"]["board_sha256"] != original_sha  # frozen the prepared revision
+    assert manifest["setup"]["source_board"].endswith(board.name)
+    assert manifest["setup"]["source_board_sha256"] == original_sha
+    assert manifest["protocol_sha256"] == rung_runner.protocol_sha256()
+    assert report["attempts_planned"] == 5 and report["attempts_run"] == 5
+
+
+def test_the_plan_comes_from_the_protocol_file_for_the_chosen_backend(board, tmp_path):
+    outcome = autonomy_run.run_measurement(
+        rung="fixture", backend_name="krt", board=board, runs_root=tmp_path / "runs",
+        parity="required", drc=_drc, availability={"available": True, "reason": None},
+        backend=lambda b, p, t, log: {"status": "ok", "cause": None},
+    )
+    expected = rung_runner.load_protocol()["backends"]["krt"]["plan"]
+    manifest = json.loads((Path(outcome["report"]["run_dir"]) / "manifest.json").read_text())
+    assert manifest["plan"] == expected
 
 
 def test_an_unavailable_backend_is_reported_for_the_whole_batch_and_touches_nothing(board, tmp_path):

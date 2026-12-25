@@ -116,6 +116,16 @@ def test_the_tool_writes_what_kicads_flip_writes(every_token, tmp_path, kicad):
     assert rest[0] == rest[1]
 
 
+@pytest.mark.parametrize("demo", DEMOS.values(), ids=list(DEMOS))
+def test_every_footprint_of_a_demo_board_flips_as_in_kicad(demo, kicad_demos_dir, tmp_path, kicad):
+    source = _kicad_oracle.copy_board(kicad_demos_dir, demo, tmp_path)
+    resaved, flipped = kicad(source, None)
+    root = write_layer.load(resaved)
+    layers = footprint_flip.Layers.of(root)
+    ours = {uuid: footprint_flip.flipped_copy(node, layers) for uuid, node in footprints(root).items()}
+    assert _against(flipped, ours) == []
+
+
 def test_a_board_in_the_format_of_kicad_7_flips_as_in_kicad(tmp_path, kicad):
     path = flip_board.board(tmp_path / "old.kicad_pcb", *flip_board.legacy(), version=20221018)
     theirs = kicad(path, None)[1]
@@ -123,6 +133,33 @@ def test_a_board_in_the_format_of_kicad_7_flips_as_in_kicad(tmp_path, kicad):
     assert result["status"] == "ok" and result["flipped_count"] == 1, result
     ours = footprints(write_layer.load(kicad(path, {})[0]))  # both through KiCad's writer, which stores the old tokens in the new form
     assert [d for d in _against(theirs, ours) if not _is_a_field_kicad_adds(d)] == []
+
+
+@pytest.mark.parametrize("part", ["Resistor_SMD:R_0603_1608Metric", "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm", "RF_Module:ESP32-WROOM-32"])
+@pytest.mark.parametrize("by_path", [False, True])
+def test_a_part_added_by_this_tool_flips_with_a_second_call(tmp_path, kicad, part, by_path):
+    """No KiCad save in between: the added node still has the library file's version, and the module a keepout on 30 inner layers."""
+    path = flip_board.board(tmp_path / "b.kicad_pcb", user=USER)
+    library, name = part.split(":")
+    source = next(p for p in board_outline._footprint_dirs() if (p / f"{library}.pretty").is_dir()) / f"{library}.pretty" / f"{name}.kicad_mod"
+    spec = {"reference": "A1", "x": 60.0, "y": 60.0}
+    assert _place(path, [{**spec, "library_id": str(source) if by_path else part}])["placed_count"] == 1
+    theirs = kicad(path, None)[1]
+    result = _place(path, [{**spec, "side": "back"}])
+    assert result["status"] == "ok" and result["flipped_count"] == 1, result
+    ours = kicad(path, {})[0]
+    assert _without_uuids(ours) == _without_uuids(theirs) and len(_without_uuids(ours)) > 10
+
+
+@pytest.mark.parametrize("copper", [2, 4])
+@pytest.mark.parametrize("names", ['"F.Cu" "In5.Cu"', '"F.Cu" "In1.Cu" "In5.Cu"', '"F.Cu" "B.Cu" "In5.Cu" "In6.Cu"', '"In5.Cu" "F.Cu"'])
+def test_a_zone_that_also_names_layers_the_board_lacks_lands_on_kicads_layers(tmp_path, kicad, copper, names):
+    """KiCad keeps an absent layer when it reads a zone and can store the zone on it, so the flip leaves it out."""
+    path = flip_board.board(tmp_path / "b.kicad_pcb", fp("R1", 60, 60, 0, ZONE.format("", "").replace('(layer "F.Cu")', f"(layers {names})")),
+                            copper=copper, user=USER)
+    theirs = kicad(path, None)[1]
+    assert _place(path, [FLIP | {"x": 60.0, "y": 60.0}])["flipped_count"] == 1
+    assert _zone_layers(kicad(path, {})[0]) == _zone_layers(theirs)
 
 
 def test_a_zone_on_the_back_and_on_a_layer_the_board_lacks_flips_to_the_front(tmp_path, kicad):
@@ -146,6 +183,15 @@ def test_a_library_part_with_an_inner_keepout_flips_on_two_layers(tmp_path, kica
 def _zone_layers(path: Path) -> list[list[str]]:
     (footprint,) = children(write_layer.load(path), "footprint")
     return sorted(sorted(c.values) for z in children(footprint, "zone") for c in z.children if not c.is_atom and c.name in ("layer", "layers"))
+
+
+def _without_uuids(path: Path) -> list[str]:
+    """The items of the one footprint on the board, sorted: KiCad gives an item without a uuid a new one at each load."""
+    (footprint,) = children(write_layer.load(path), "footprint")
+    for item in footprint.children:
+        item.children[:] = [c for c in item.children if c.is_atom or c.name != "uuid"]
+    texts = [write_layer.serialise(c, compact=True) for c in footprint.children if c.is_atom or c.name != "uuid"]
+    return sorted(t for t in texts if not t.startswith(('(property "Datasheet" "" ', '(property "Description" "" ')))  # KiCad adds these
 
 
 @pytest.mark.parametrize("angle", [33.3, 123.456, -0.1])
@@ -202,6 +248,31 @@ def _twice(path: Path) -> None:
     for specs in (there, back):
         result = _place(path, specs)
         assert result["status"] == "ok" and result["flipped_count"] == len(specs), result
+
+
+def test_flipping_twice_gives_the_original(every_token, tmp_path, kicad):
+    """Token for token, on a board that KiCad itself has flipped and saved once."""
+    path = tmp_path / "b.kicad_pcb"
+    shutil.copyfile(kicad(every_token, None)[1], path)
+    before = footprints(write_layer.load(path))
+    _twice(path)
+    assert [d for uuid, node in footprints(write_layer.load(path)).items() for d in differences(node, before[uuid], tolerance=0)] == []
+
+
+def test_flipping_twice_changes_only_the_forms_kicads_flip_does_not_keep(every_token, tmp_path, kicad):
+    """A text kept upright but stored upside down, the filled mark of a zone inside a footprint and an unwritten
+    "as the pad" in a padstack: what two flips make of them is what two flips in KiCad make of them."""
+    path = tmp_path / "b.kicad_pcb"
+    shutil.copyfile(every_token, path)
+    before = footprints(write_layer.load(path))
+    _twice(path)
+    ours = footprints(write_layer.load(path))
+    twice = kicad(kicad(every_token, None)[1], None)[1]
+    # both read and saved by KiCad once more: it sorts the corners of a rectangle when it reads one
+    assert _against(kicad(twice, {})[0], footprints(write_layer.load(kicad(path, {})[0]))) == []
+    changed = {d.split(":")[0] for uuid, node in ours.items() for d in differences(node, before[uuid], tolerance=0)}
+    assert changed == {"/footprint/fp_text/at", "/footprint/fp_text/effects/justify", "/footprint/property/at",
+                       "/footprint/zone/fill", "/footprint/pad/padstack/layer"}
 
 
 # --------------------------------------------------------------------------- what is refused
@@ -340,7 +411,9 @@ def test_a_locked_footprint_is_refused_by_name_and_the_others_flip(two):
 
 
 @pytest.mark.parametrize("more, words", [
-    ({"x": None}, ["R1", "x and y"]),
+    ({"side": "bottom"}, ["'bottom'", "front", "back"]), ({"side": "B.Cu"}, ["'B.Cu'"]), ({"side": 1}, ["1"]), ({"side": ["back"]}, ["back"]),
+    ({"layer": "F.Cu"}, ["'back'", "'F.Cu'"]), ({"x": None}, ["R1", "x and y"]), ({"y": "4"}, ["R1", "x and y"]),
+    ({"rotation": float("nan")}, ["R1", "rotation"]), ({"rotation": "90"}, ["R1", "rotation"]),
 ])
 def test_a_side_that_makes_no_sense_is_refused(two, more, words):
     _refused(two, [{**FLIP, **more}], "invalid_spec", "specs[0]", *words)
@@ -389,6 +462,17 @@ def test_kicad_cli_places_the_flipped_footprint_on_the_bottom(two, tmp_path):
     row = next(r for r in _kicad_oracle.position_file(two, tmp_path / "pos.csv") if r["Ref"] == "R1")
     ox, oy = _origin(two)
     assert row["Side"] == "bottom" and (float(row["PosX"]), float(row["PosY"])) == pytest.approx((40 + ox, -(40 + oy)))
+
+
+def test_a_flipped_footprint_no_longer_collides_with_the_side_it_left(tmp_path):
+    C = (-3.0, -3.0, 3.0, 3.0)
+    parts = [two_sided_board.fp(r, "F", x, 100, two_sided_board.courtyard("F", C), two_sided_board.smd(0, 0)) for r, x in (("R1", 130), ("R2", 160))]
+    path = Path(two_sided_board.board(tmp_path / "b.kicad_pcb", *parts))
+    ox, oy = _origin(path)
+    on_r2 = {"reference": "R1", "x": 160 - ox, "y": 100 - oy}
+    assert _place(path, [on_r2])["collisions_count"] == 1
+    assert _place(path, [{**on_r2, "side": "back"}])["collisions_count"] == 0
+    assert "courtyards_overlap" not in two_sided_board.drc_pairs(str(path))
 
 
 @pytest.mark.parametrize("stored, refused", [(180, True), (0, False)])
@@ -452,7 +536,7 @@ CORRUPTIONS = {
 }
 
 
-@pytest.mark.parametrize("change, word", pick(CORRUPTIONS.values(), 5), ids=pick(list(CORRUPTIONS), 5))
+@pytest.mark.parametrize("change, word", CORRUPTIONS.values(), ids=list(CORRUPTIONS))
 def test_place_footprints_self_check_fires_on_a_wrong_flip(two, monkeypatch, change, word):
     _tamper(monkeypatch, change)
     result = _refused(two, [FLIP], "write_not_verified")

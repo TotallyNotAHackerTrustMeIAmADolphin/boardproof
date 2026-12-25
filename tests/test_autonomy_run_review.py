@@ -9,9 +9,10 @@ from pathlib import Path
 
 import pytest
 
+from boardproof import write_layer
 from boardproof import autonomy_run, rung_backends, rung_runner
 
-from test_input_prep import _build_fixture
+from test_input_prep import _build_fixture, GOLDEN_DIR, GOLDEN_NAME
 from tests._fixture_copy import copy_fixture
 
 _EMPTY = {"violations": [], "unconnected_items": [], "schematic_parity": [], "ignored_checks": []}
@@ -45,6 +46,46 @@ def _reasons(outcome):
 # --- arguments the CLI hands the runner ----------------------------------------------------------
 
 
+def test_invariants_are_wired_so_a_router_that_moves_a_footprint_cannot_pass(board, tmp_path):
+    def mover(working, params, timeout_s, log):
+        from kicad_tools.schema import PCB
+
+        pcb = PCB.load(working)
+        footprint = next(c for c in pcb._sexp.children if c.name == "footprint")
+        at = footprint.find("at")
+        at.set_value(0, float(at.values[0]) + 2.0)
+        write_layer.save_pcb(pcb, working)
+        return {"status": "ok", "cause": None}
+
+    report = _measure(board, tmp_path, backend=mover)["report"]
+    assert [a["status"] for a in report["attempts"]] == ["FAIL"] * 5
+    assert {a["cause"] for a in report["attempts"]} == {"invariant-violated"}
+    assert not any("no invariants check" in r for r in report["unofficial_reasons"])
+
+
+def test_the_gate_is_bound_to_the_pinned_baseline(board, tmp_path):
+    report = _measure(board, tmp_path)["report"]
+    # A gate built with baseline=None answers INCOMPLETE ("rules not pinned") for a clean board.
+    assert [a["status"] for a in report["attempts"]] == ["PASS"] * 5
+    manifest = json.loads((Path(report["run_dir"]) / "manifest.json").read_text())
+    assert manifest["baseline"]  # the pinned rules are frozen in the manifest
+
+
+def test_budget_and_cap_come_from_the_protocol_not_from_defaults_in_the_caller(board, tmp_path):
+    report = _measure(board, tmp_path)["report"]
+    protocol = rung_runner.load_protocol()
+    assert report["budget_s"] == protocol["budget_s"] == 1800
+    manifest = json.loads((Path(report["run_dir"]) / "manifest.json").read_text())
+    assert manifest["attempt_timeout_s"] == protocol["attempt_timeout_s"] == 300
+
+
+def test_a_router_version_mismatch_makes_the_batch_unofficial(board, tmp_path):
+    info = {**OK_INFO, "version_check": {"matches": False, "message": "router version 0.23.0 differs"}}
+    outcome = _measure(board, tmp_path, availability=info)
+    assert any("0.23.0" in r for r in _reasons(outcome))
+    assert outcome["report"]["autonomous_pass"] is False
+
+
 def test_the_availability_probe_runs_once_per_measurement(board, tmp_path, monkeypatch):
     calls = []
 
@@ -75,6 +116,49 @@ def test_the_default_runs_root_is_anchored_to_the_repository_not_the_cwd():
     assert autonomy_run.DEFAULT_RUNS_ROOT.is_absolute()
 
 
+def test_a_foreign_runs_root_makes_the_batch_unofficial(board, tmp_path, monkeypatch):
+    assert any("runs root" in r for r in _reasons(_measure(board, tmp_path)))
+    monkeypatch.setattr(autonomy_run, "DEFAULT_RUNS_ROOT", tmp_path / "runs")
+    assert not any("runs root" in r for r in _reasons(_measure(board, tmp_path)))
+
+
+def test_a_rung_without_a_pinned_fixture_is_unofficial(board, tmp_path):
+    rungs = rung_runner.load_protocol()["rungs"]
+    assert rungs["2"]["board_sha256"] == (  # protocol 5 (build ticket 67)
+        "30fa9aecaece938cc535c72ffbe23158bae145fa49484e4fe0bf8d43438ee3aa")
+    assert rungs["2"]["project_sha256"] == (
+        "4a0326e79d763ee8be59bf5c012d4e3838599609101788c50ddd3f31db9a12d6")
+    unpinned = rung_runner.load_protocol()
+    unpinned["rungs"]["1"]["board_sha256"] = unpinned["rungs"]["1"]["project_sha256"] = None
+    outcome = _measure(board, tmp_path, rung=1, protocol=unpinned)
+    assert any("rung fixture not pinned" in r for r in _reasons(outcome))
+    other = _measure(board, tmp_path, rung=2, runs_root=tmp_path / "runs2")  # pinned, but not this board
+    assert any("does not match the pinned rung fixture" in r for r in _reasons(other))
+    pinned = _measure(board, tmp_path, rung=1, runs_root=tmp_path / "runs3")  # rung 1 is pinned now
+    assert not any("rung fixture not pinned" in r for r in _reasons(pinned))
+    assert any("does not match the pinned rung fixture" in r for r in _reasons(pinned))
+
+
+def test_an_unknown_rung_label_is_unofficial(board, tmp_path):
+    assert any("not in the protocol" in r for r in _reasons(_measure(board, tmp_path, rung="fixture")))
+
+
+def test_a_board_that_is_not_the_pinned_rung_fixture_is_unofficial(board, tmp_path):
+    protocol = rung_runner.load_protocol()
+    protocol["rungs"]["2"]["board_sha256"] = "0" * 64
+    protocol["rungs"]["2"]["project_sha256"] = autonomy_run.project_sha(board)
+    outcome = _measure(board, tmp_path, rung=2, protocol=protocol)
+    assert any("does not match the pinned rung fixture" in r for r in _reasons(outcome))
+
+
+def test_the_pinned_rung_fixture_is_accepted(board, tmp_path):
+    protocol = rung_runner.load_protocol()
+    protocol["rungs"]["2"]["board_sha256"] = autonomy_run.board_sha(board)
+    protocol["rungs"]["2"]["project_sha256"] = autonomy_run.project_sha(board)
+    outcome = _measure(board, tmp_path, rung=2, protocol=protocol)
+    assert not any("rung fixture" in r for r in _reasons(outcome))
+
+
 # --- (6) a refusal is a setup status, not five failed attempts ---------------------------------------
 
 
@@ -98,3 +182,46 @@ _VIOLATION = {
     "type": "clearance", "severity": "error", "description": "Clearance violation",
     "items": [{"uuid": "u1", "description": "Track", "pos": {"x": 1.0, "y": 2.0}}],
 }
+
+
+def test_a_failing_input_floor_labels_report_summary_and_index(board, tmp_path):
+    def drc(path, **_kwargs):
+        return {**_EMPTY, "violations": [_VIOLATION]}
+
+    outcome = _measure(board, tmp_path, drc=drc)
+    report = outcome["report"]
+    assert report["input_fail_floor"] is True
+    floor = report["input_floor"]
+    assert floor["grading_status"] == "FAIL" and floor["certified"] is False
+    assert floor["error_count"] == 1
+    assert "unhandled" in floor and "router_text_check_ok" in floor
+    summary = autonomy_run._summary(outcome, "fixture", "krt")
+    assert summary["input_fail_floor"] is True
+    assert summary["input_floor"]["error_count"] == 1
+    assert "input_fail_floor" in summary["rung_result"]
+
+
+def test_the_nothing_to_do_branch_carries_the_same_floor_fields(tmp_path):
+    project = tmp_path / "golden"
+    copy_fixture(GOLDEN_DIR, project)
+    outcome = _measure(project / GOLDEN_NAME, tmp_path)
+    floor = outcome["report"]["input_floor"]
+    assert outcome["report"]["setup"]["input_preparation"]["status"] == "nothing_to_do"
+    assert {"grading_status", "certified", "unhandled", "router_text_check_ok", "error_count"} <= set(floor)
+    assert floor["certified"] is False
+
+
+def test_two_measurements_in_the_same_second_get_distinct_prepared_directories(board, tmp_path, monkeypatch):
+    from datetime import datetime as real
+
+    class Frozen(real):
+        @classmethod
+        def now(cls, tz=None):
+            return real(2026, 10, 11, 12, 0, 0, tzinfo=tz)
+
+    monkeypatch.setattr(autonomy_run, "datetime", Frozen)
+    first = _measure(board, tmp_path)
+    second = _measure(board, tmp_path)
+    assert first["status"] == "RAN" and second["status"] == "RAN", second
+    prepared = [p for p in (tmp_path / "runs" / "_prepared").iterdir()]
+    assert len(prepared) == 2

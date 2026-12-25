@@ -39,7 +39,7 @@
     },
     "tests/test_autonomy_run_policy.py": {
       "F401": 4,
-      "F811": 3
+      "F811": 7
     },
     "tests/test_board_outline.py": {
       "E402": 1,

@@ -428,6 +428,7 @@ def _assert_refused(
 
 
 NFC = "royalblue54L_feather/nfc_antenna/RoyalBlue54L-NFC-Antenna/RoyalBlue54L-NFC-Antenna.kicad_pcb"
+TINY_TAPEOUT = "tiny_tapeout/tinytapeout-demo.kicad_pcb"
 
 
 def test_a_footprint_carrying_edge_cuts_graphics_is_refused_by_name(fns: dict, kicad_demo) -> None:
@@ -443,6 +444,19 @@ def test_a_footprint_carrying_edge_cuts_graphics_is_refused_by_name(fns: dict, k
     _assert_refused(
         fns, board, "J1", "footprint J1", "fp_arc", "fp_line",
         hints=(FOOTPRINT_REFUSAL,), absent=("propose_board_outline",),
+    )
+
+
+def test_a_footprint_edge_cuts_inside_the_outline_names_the_footprint_not_propose_board_outline(
+    fns: dict, kicad_demo
+) -> None:
+    """KiCad's tiny_tapeout demo: footprint J15's Edge.Cuts lies inside the outline, so the
+    frame is in fact right, but it is not measured, so the board is refused (a safe
+    superset). The hint names J15 and does not send the caller to propose_board_outline,
+    which cannot change a footprint's Edge.Cuts."""
+    board = _demo_board(kicad_demo, TINY_TAPEOUT)
+    _assert_refused(
+        fns, board, "J15", "footprint J15", hints=(FOOTPRINT_REFUSAL,), absent=("propose_board_outline",)
     )
 
 

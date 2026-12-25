@@ -87,6 +87,18 @@ def _edge(pcb: Path) -> tuple[float, float, float, float]:
     return x, lo, hi, 1.0 if x <= (min(xs) + max(xs)) / 2 else -1.0
 
 
+def _edge_clearance(pcb: Path) -> float:
+    data = board_rules._read_project(pcb.with_suffix(".kicad_pro"))
+    return board_rules._constraint_before(data, "min_copper_edge_clearance")[0]
+
+
+def _edge_seg(pcb: Path, gap: float) -> tuple[Path, float]:
+    """A 0.25 mm GND segment parallel to the edge with its copper ``gap`` mm inside it."""
+    x, lo, hi, sign = _edge(pcb)
+    cx, mid = x + sign * (gap + 0.125), (lo + hi) / 2
+    return _board(pcb, _seg(1, (cx, mid - 1), (cx, mid + 1))), x
+
+
 def test_errors_are_known_by_item_uuids_never_descriptions(demo: Path) -> None:
     pcb = _board(demo, _seg(1, (1, 1), (5, 1)), _seg(2, (1, 2), (5, 2)))
 
@@ -100,10 +112,56 @@ def test_errors_are_known_by_item_uuids_never_descriptions(demo: Path) -> None:
         drc_compare.new_findings(a, errors({"uuid": U.format(1) + "x"}), "b")
 
 
+def test_a_segment_in_an_existing_edge_violation_is_never_widened(demo: Path, tmp_path: Path) -> None:
+    need = _edge_clearance(demo)
+    assert need > 0
+    pcb, _x = _edge_seg(demo, need / 2)  # copper under the edge clearance: an error of the source DRC
+    found = _propose(pcb, tmp_path, target=1.0, real_drc=True)
+    assert found["status"] == "nothing_to_do", found
+    assert [(r["uuid"], r["reason"]) for r in found["kept"]] == [(U.format(1), "existing_drc_violation")]
+
+
+def test_free_space_widens_to_the_target_and_the_revision_holds_it(demo: Path, tmp_path: Path) -> None:
+    pcb = _board(demo, _seg(1, (1, 1), (5, 1)))
+    before = _digest(pcb.parent)
+    found = _propose(pcb, tmp_path)
+    assert found["status"] == "proposed", found
+    assert [(r["uuid"], r["to_width_mm"]) for r in found["widened"]] == [(U.format(1), 0.5)]
+    assert found["gate"] == "not_a_gate" and "verify_board PASS" in found["note"]
+    done = tw.confirm_track_widening(pcb, found["revision_token"], drc=_stub)
+    assert done["status"] == "widened" and done["gate"] == "not_a_gate", done
+    assert _raw(Path(done["output_pcb"]), 1)["width"] == [0.5]
+    assert _digest(pcb.parent) == before  # the original is untouched
+
+
 def test_a_wider_segment_is_never_narrowed(demo: Path, tmp_path: Path) -> None:
     pcb = _board(demo, _seg(1, (1, 1), (5, 1), width=0.8))
     found = _propose(pcb, tmp_path)
     assert found["status"] == "nothing_to_do" and found["kept"][0]["reason"].startswith("already"), found
+
+
+def test_steps_down_next_to_a_foreign_track(demo: Path, tmp_path: Path) -> None:
+    pcb = _board(demo, _seg(1, (1, 1), (5, 1)), _seg(2, (1, 2), (5, 2), net=OTHER))
+    need = _clearance(pcb)
+    found = _propose(pcb, tmp_path, target=2.0)
+    assert found["status"] == "proposed", found
+    done = tw.confirm_track_widening(pcb, found["revision_token"], drc=_stub)
+    assert done["status"] == "widened", done
+    mine, theirs = _raw(Path(done["output_pcb"]), 1), _raw(Path(done["output_pcb"]), 2)
+    width = mine["width"][0]
+    gap = (theirs["start"][1] - mine["start"][1]) - width / 2 - theirs["width"][0] / 2  # edge to edge, raw tokens
+    assert 0.25 < width < 2.0
+    assert gap >= need - 1e-9 and gap < need + 0.05 / 2 + 1e-9  # one step wider would not clear
+    assert round((2.0 - width) / 0.05, 6) == int(round((2.0 - width) / 0.05))  # on the 0.05 mm ladder
+
+
+def test_steps_down_next_to_a_foreign_via_and_its_hole(demo: Path, tmp_path: Path) -> None:
+    pcb = _board(demo, _seg(1, (1, 1), (5, 1)), _via(2, (3, 2)))
+    need = _clearance(pcb)
+    found = _propose(pcb, tmp_path, target=2.0)
+    width = found["widened"][0]["to_width_mm"]
+    gap = 1.0 - width / 2 - 0.3  # via ring radius 0.3 at (3, 2), track centre line y = 1
+    assert need - 1e-9 <= gap < need + 0.05 / 2 + 1e-9, (width, gap, need)
 
 
 def test_a_custom_width_rule_on_the_net_leaves_the_segment_not_checked(demo: Path, tmp_path: Path) -> None:
@@ -115,6 +173,19 @@ def test_a_custom_width_rule_on_the_net_leaves_the_segment_not_checked(demo: Pat
     found = _propose(pcb, tmp_path)
     assert found["status"] == "nothing_to_do", found
     assert found["kept"][0]["reason"] == "not_checked" and found["kept"][0]["rules"] == ["gnd max"]
+
+
+def test_drift_is_refused_and_the_token_is_single_use(demo: Path, tmp_path: Path) -> None:
+    pcb = _board(demo, _seg(1, (1, 1), (5, 1)))
+    found = _propose(pcb, tmp_path)
+    done = tw.confirm_track_widening(pcb, found["revision_token"], drc=_stub)
+    assert done["status"] == "widened"
+    again = tw.confirm_track_widening(pcb, found["revision_token"], drc=_stub)
+    assert again["status"] != "widened", again
+    other = _propose(pcb, tmp_path / "b")
+    _board(pcb, _seg(1, (1, 1), (5, 1)), _seg(3, (1, 9), (5, 9)))  # the board changes after the proposal
+    drift = tw.confirm_track_widening(pcb, other["revision_token"], drc=_stub)
+    assert drift["status"] != "widened" and "changed" in str(drift), drift
 
 
 def test_self_check_fires_on_a_stray_change(demo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -172,3 +243,10 @@ def test_the_confirm_refuses_a_segment_named_in_a_source_drc_error(demo: Path, t
     old = {"violations": [{"type": "copper_edge_clearance", "severity": "error", "description": "c", "items": [_item(U.format(1)), _item("edge")]}]}
     done = tw.confirm_track_widening(pcb, found["revision_token"], drc=lambda p: old)  # the same error before and after
     assert done["code"] == "write_not_verified" and "named in an error of the source DRC" in done["reason"], done
+
+
+def test_a_new_drc_error_that_names_no_widened_segment_refuses_the_propose(demo: Path, tmp_path: Path) -> None:
+    pcb = _board(demo, _seg(1, (1, 1), (5, 1)))
+    other = {"violations": [{"type": "clearance", "severity": "error", "description": "c", "items": [_item("a"), _item("b")]}]}
+    found = _propose(pcb, tmp_path, drc=lambda p: other if p.parent.name == "p" else CLEAN)
+    assert found["status"] == "refused" and "name no widened segment" in found["reason"], found

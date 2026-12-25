@@ -108,6 +108,31 @@ def test_the_fixture_has_the_nets_the_tests_assume(sheet):
 # --------------------------------------------------------------------------- pin positions
 
 
+def test_pin_positions_agree_with_the_netlist_for_every_rotation_and_mirror(tmp_path, tools):
+    """A label on a computed pin position puts that pin on the label's net, for four rotations and both mirrors."""
+    made = project_toolset._project_create(str(tmp_path / "pins"), "pins")
+    sch = Path(made["schematic_path"])
+    variants = [(rot, mirror) for rot in (0, 90, 180, 270) for mirror in ("", "x", "y")]
+    assert tools["add_symbols"](str(sch), [
+        {"lib_id": "Device:R", "x": 25.4 + 25.4 * i, "y": 25.4 + 25.4 * (i % 3), "ref": f"R{i + 1}", "value": "1k", "rotation": rot}
+        for i, (rot, _m) in enumerate(variants)])["status"] == "ok"
+    root = write_layer.load(sch)
+    for node, (_rot, mirror) in zip([c for c in root.children if not c.is_atom and c.name == "symbol"], variants, strict=True):
+        if mirror:
+            at = node.find_children("at")[0]
+            node.children.insert(node.children.index(at) + 1, write_layer.SExp.list("mirror", write_layer.symbol(mirror)))
+    write_layer.save(root, sch)
+    labels = []
+    for sym in [c for c in write_layer.load(sch).children if not c.is_atom and c.name == "symbol"]:
+        for pin in sheet_editing.pin_positions(write_layer.load(sch), sym):
+            labels.append({"kind": "label", "x": pin["x"], "y": pin["y"], "text": f"{sheet_editing._ref(sym)}_{pin['number']}", "snap": False})
+    assert tools["add_labels"](str(sch), labels)["status"] == "ok"
+    nets = _nets(sch)
+    for lab in labels:
+        ref, number = lab["text"].split("_")
+        assert (ref, number) in nets.get("/" + lab["text"], frozenset()), f"{lab['text']} at {lab['x']},{lab['y']}: {sorted(nets)}"
+
+
 # --------------------------------------------------------------------------- delete_labels
 
 
@@ -135,6 +160,15 @@ def test_delete_labels_by_pattern_and_region(sheet):
     assert result["ok"] is True and result["count"] == 1 and result["deleted"][0]["at"] == [76.2, 59.69], result
     assert [n.get_string(0) for n in _nodes(sheet, "label")] == ["NETA", "GNDX"]
     assert _nets(sheet)["/GNDX"] == frozenset({("R1", "2")})
+
+
+def test_a_redundant_label_can_go_without_changing_connectivity(sheet, tools):
+    assert tools["add_labels"](str(sheet), [{"kind": "label", "x": 58.42, "y": 40.64, "text": "NETA", "snap": False}])["status"] == "ok"
+    result = sheet_editing.delete("label", str(sheet), [{"uuids": [_label_uuid(sheet, "NETA", 1)]}], None,
+                                  remove_dangling=False, allow_connectivity_change=False, dry_run=False)
+    assert result["ok"] is True, result
+    assert result["connectivity"]["changed"] is False
+    assert _nets(sheet)["/NETA"] == frozenset({("R1", "1"), ("R2", "1")})
 
 
 def test_deleting_one_of_two_same_text_labels_splits_the_net_and_is_refused(sheet):
@@ -239,6 +273,23 @@ def test_delete_symbols_that_leaves_a_pin_alone_needs_the_flag(sheet):
 # --------------------------------------------------------------------------- move_symbols
 
 
+def test_move_symbols_relative_drags_the_wire_ends_and_keeps_every_net(sheet):
+    result = sheet_editing.move("symbol", str(sheet), [{"references": ["R2"], "offset": [5.08, 0]}], None, move_wires=True,
+                                snap=True, grid=1.27, allow_connectivity_change=False, dry_run=False)
+    assert result["ok"] is True and result["count"] == 1, result
+    moved = result["moved"][0]
+    assert moved["from"] == [76.2, 50.8] and moved["to"] == [81.28, 50.8]
+    assert {(p["number"], p["x"], p["y"]) for p in moved["pins"]} == {("1", 81.28, 46.99), ("2", 81.28, 54.61)}
+    assert result["connectivity"]["changed"] is False
+    assert len(result["followed"]["wires"]) == 2 and result["followed"]["labels"] == []   # the GNDX label sits at the stub's far end
+    nets = _nets(sheet)
+    assert nets["/NETA"] == frozenset({("R1", "1"), ("R2", "1")})
+    assert sheet_editing._at(_symbol(sheet, "R2"))[:2] == (81.28, 50.8)
+    # the property texts moved with the symbol
+    ref_prop = sheet_editing._property(_symbol(sheet, "R2"), "Reference")
+    assert sheet_editing._at(ref_prop)[0] == 81.28
+
+
 def test_move_symbols_without_wires_refuses_because_the_pins_lose_their_wire(sheet):
     before = _bytes(sheet)
     result = sheet_editing.move("symbol", str(sheet), [{"references": ["R2"], "offset": [5.08, 0]}], None, move_wires=False,
@@ -263,6 +314,25 @@ def test_move_symbols_snap_off_keeps_the_exact_position(sheet):
     assert result["moved"][0]["snapped"] is None and sheet_editing._at(_symbol(sheet, "C1"))[:2] == (110.0, 52.0)
 
 
+def test_a_move_that_is_not_along_the_wire_slants_it_and_says_so(sheet):
+    result = sheet_editing.move("symbol", str(sheet), [{"references": ["R2"], "offset": [0, 2.54]}], None, move_wires=True,
+                                snap=True, grid=1.27, allow_connectivity_change=False, dry_run=False)
+    assert result["ok"] is True, result
+    assert result["slanted"] == []  # R2's stubs are vertical: moving along them stays straight
+    result = sheet_editing.move("symbol", str(sheet), [{"references": ["R2"], "offset": [2.54, 0]}], None, move_wires=True,
+                                snap=True, grid=1.27, allow_connectivity_change=False, dry_run=False)
+    assert result["ok"] is True and len(result["slanted"]) >= 1, result
+
+
+def test_moving_a_symbol_onto_another_pin_merges_nets_and_is_refused(sheet):
+    result = sheet_editing.move("symbol", str(sheet), [{"references": ["C1"], "to": [50.8, 25.4]}], None, move_wires=True,
+                                snap=True, grid=1.27, allow_connectivity_change=False, dry_run=False)
+    assert result["ok"] is True  # lands in free space: no change
+    result = sheet_editing.move("symbol", str(sheet), [{"references": ["C1"], "to": [50.8, 55.88]}], None, move_wires=True,
+                                snap=True, grid=1.27, allow_connectivity_change=False, dry_run=False)
+    assert result["code"] == "connectivity_changed", result
+
+
 def test_to_needs_a_selector_that_picks_one_symbol(sheet):
     result = sheet_editing.move("symbol", str(sheet), [{"pattern": "R*", "to": [10, 10]}], None, move_wires=True,
                                 snap=True, grid=1.27, allow_connectivity_change=False, dry_run=False)
@@ -277,6 +347,12 @@ def test_move_labels_along_the_wire_keeps_the_net(sheet):
                                 snap=True, grid=1.27, allow_connectivity_change=False, dry_run=False)
     assert result["ok"] is True and result["moved"][0]["to"] == [58.42, 40.64], result
     assert _nets(sheet)["/NETA"] == frozenset({("R1", "1"), ("R2", "1")})
+
+
+def test_move_labels_off_the_wire_renames_the_net_and_is_refused(sheet):
+    result = sheet_editing.move("label", str(sheet), [{"texts": ["NETA"], "offset": [0, -10.16]}], None, move_wires=True,
+                                snap=True, grid=1.27, allow_connectivity_change=False, dry_run=False)
+    assert result["code"] == "connectivity_changed", result
 
 
 # --------------------------------------------------------------------------- set_property_positions
@@ -358,6 +434,19 @@ def test_set_property_positions_text_says_the_result_is_short_by_default(tools):
 
 
 # --------------------------------------------------------------------------- the registered tools
+
+
+def test_the_registered_tools_run_and_move_wires_defaults_to_true(sheet, tools):
+    result = tools["move_symbols"](str(sheet), [{"references": ["R2"], "offset": [0, 2.54]}])
+    assert result["ok"] is True and result["move_wires"] is True, result
+    assert tools["delete_junctions"](str(sheet), [{"region": [100, 75, 125, 85]}])["count"] == 1
+    assert tools["delete_labels"](str(sheet), [{"texts": ["GNDX"]}])["code"] == "connectivity_changed"
+    assert tools["delete_wires"](str(sheet), [{"net": "NETA"}], allow_connectivity_change=True)["count"] == 3
+    assert tools["delete_symbols"](str(sheet), [{"references": ["C1"]}])["count"] == 1
+    assert tools["move_labels"](str(sheet), [{"texts": ["GNDX"], "offset": [0, 1.27]}], allow_connectivity_change=True)["ok"] is True
+    assert tools["set_property_positions"](str(sheet), [{"references": ["R1"], "properties": {"Reference": {"angle": 90}}}])["ok"] is True
+    full = tools["set_property_positions"](str(sheet), [{"references": ["R1"], "properties": {"Reference": {"angle": 0}}}], detail=True)
+    assert full["ok"] is True and "pins" in full["updated"][0], full
 
 
 # --------------------------------------------------------------------------- self-checks
@@ -510,6 +599,64 @@ def _mirror_symbols(sch: Path, mirrors: dict[str, str]) -> None:
     write_layer.save(root, sch)
 
 
+def test_get_symbol_pins_positions_agree_with_the_netlist_for_rotations_mirrors_units_and_extends(tmp_path, tools):
+    """A label on each reported pin point puts that very pin on the label's net in kicad-cli's netlist.
+    Covers Device:R in four rotations, mirrored R, a three-unit LM324 (units 1, 2 and the power unit 5),
+    a BC547, a connector and Device:Filter_EMI_C (a symbol that extends another)."""
+    made = project_toolset._project_create(str(tmp_path / "gsp"), "gsp")
+    sch = Path(made["schematic_path"])
+    specs = [{"lib_id": "Device:R", "x": 25.4 + 20.32 * i, "y": 25.4, "ref": f"R{i + 1}", "value": "1k", "rotation": rot}
+             for i, rot in enumerate((0, 90, 180, 270))]
+    specs += [{"lib_id": "Device:R", "x": 25.4 + 20.32 * i, "y": 50.8, "ref": f"R{i + 5}", "value": "1k", "rotation": rot}
+              for i, rot in enumerate((0, 90, 180, 270))]
+    specs += [{"lib_id": "Amplifier_Operational:LM324", "x": 30.48 + 40.64 * (u - 1), "y": 101.6, "ref": "U1", "value": "LM324", "unit": u}
+              for u in (1, 2, 5)]
+    specs += [{"lib_id": "Transistor_BJT:BC547", "x": 30.48, "y": 152.4, "ref": "Q1", "value": "BC547", "rotation": 90},
+              {"lib_id": "Connector_Generic:Conn_01x04", "x": 76.2, "y": 152.4, "ref": "J1", "value": "Conn", "rotation": 180},
+              {"lib_id": "Device:Filter_EMI_C", "x": 121.92, "y": 152.4, "ref": "FL1", "value": "EMI", "rotation": 270}]
+    assert tools["add_symbols"](str(sch), specs)["status"] == "ok"
+    _mirror_symbols(sch, {"R5": "x", "R6": "y", "R7": "x", "R8": "y", "Q1": "y", "FL1": "x"})
+
+    got = tools["get_symbol_pins"](str(sch), ["*"])
+    assert got["status"] == "ok" and got["ok"] is True, got
+    by_ref = {}
+    for entry in got["symbols"]:
+        by_ref.setdefault(entry["reference"], []).append(entry)
+    assert sorted(by_ref) == sorted({s["ref"] for s in specs})
+    assert sorted(e["unit"] for e in by_ref["U1"]) == [1, 2, 5]
+    labels, expected = [], {}
+    for entry in got["symbols"]:
+        for pin in entry["pins"]:
+            text = f"{entry['reference']}_u{entry['unit']}_{pin['number']}"
+            labels.append({"kind": "label", "x": pin["x"], "y": pin["y"], "text": text, "snap": False})
+            expected[text] = (entry["reference"], pin["number"])
+    assert len(labels) >= 8 * 2 + 3 + 3 + 3 + 4 + 2
+    assert tools["add_labels"](str(sch), labels)["status"] == "ok"
+    nets = _nets(sch)
+    for text, node in expected.items():
+        assert node in nets.get("/" + text, frozenset()), f"{text}: {sorted(n for n in nets if text in n)}"
+
+
+def test_get_symbol_pins_reports_name_type_and_the_raw_library_facts(tmp_path, tools):
+    made = project_toolset._project_create(str(tmp_path / "gsp2"), "gsp2")
+    sch = Path(made["schematic_path"])
+    assert tools["add_symbols"](str(sch), [
+        {"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R1", "value": "1k"},
+        {"lib_id": "Amplifier_Operational:LM324", "x": 101.6, "y": 50.8, "ref": "U1", "value": "LM324", "unit": 5},
+        {"lib_id": "Transistor_BJT:BC547", "x": 152.4, "y": 50.8, "ref": "Q1", "value": "BC547"},
+    ])["status"] == "ok"
+    got = tools["get_symbol_pins"](str(sch), ["R1", "U*", "Q1"])
+    pins = {e["reference"]: {p["number"]: p for p in e["pins"]} for e in got["symbols"]}
+    assert pins["R1"]["1"]["name"] in ("", "~")  # the library's unnamed pin, as the sheet stores it
+    assert {k: pins["R1"]["1"][k] for k in ("number", "type", "x", "y")} == {"number": "1", "type": "passive", "x": 50.8, "y": 46.99}
+    assert pins["R1"]["2"]["y"] == 54.61
+    assert {p["type"] for p in pins["U1"].values()} == {"power_in"}
+    assert sorted(pins["U1"]) == ["11", "4"]
+    assert {p["name"] for p in pins["Q1"].values()} == {"B", "C", "E"}
+    assert {p["type"] for p in pins["Q1"].values()} == {"input", "passive"}
+    assert {e["reference"]: e["at"] for e in got["symbols"]}["R1"] == [50.8, 50.8]
+
+
 def test_get_symbol_pins_is_read_only_batch_and_refuses_a_missing_reference(sheet, tools):
     before = _bytes(sheet)
     both = tools["get_symbol_pins"](str(sheet), ["R1", "C1"])
@@ -526,6 +673,36 @@ def test_get_symbol_pins_is_registered_read_only():
     schematic_toolset.build(mcp)
     tool = next(t for t in mcp._tool_manager.list_tools() if t.name == "get_symbol_pins")  # type: ignore[attr-defined]
     assert tool.annotations.read_only_hint is True
+
+
+def test_get_symbol_pins_selects_by_uuid_even_for_two_symbols_with_one_reference(tmp_path, tools):
+    made = project_toolset._project_create(str(tmp_path / "gsp3"), "gsp3")
+    sch = Path(made["schematic_path"])
+    assert tools["add_symbols"](str(sch), [
+        {"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R?", "value": "1k"},
+        {"lib_id": "Device:R", "x": 76.2, "y": 50.8, "ref": "R?", "value": "2k"},
+    ])["status"] == "ok"
+    uuids = [sheet_editing._uuid(s) for s in _nodes(sch, "symbol") if s.find_children("lib_id")]
+    assert len(set(uuids)) == 2
+    one = tools["get_symbol_pins"](str(sch), [], uuids=[uuids[1]])
+    assert one["ok"] is True and [e["uuid"] for e in one["symbols"]] == [uuids[1]]
+    assert one["symbols"][0]["at"] == [76.2, 50.8]
+    ored = tools["get_symbol_pins"](str(sch), ["R?"], uuids=[uuids[0]])
+    assert ored["count"] == 2
+    before = _bytes(sch)
+    bad = tools["get_symbol_pins"](str(sch), [], uuids=[uuids[0], "no-such-uuid"])
+    assert bad["ok"] is False and bad["not_found"] == ["no-such-uuid"] and _bytes(sch) == before
+    assert tools["get_symbol_pins"](str(sch), [])["ok"] is False
+
+
+def test_get_symbol_pins_without_the_embedded_library_symbol_gives_no_pins_and_a_warning(sheet, tools):
+    root = write_layer.load(sheet)
+    table = next(c for c in root.children if not c.is_atom and c.name == "lib_symbols")
+    table.children[:] = [c for c in table.children if c.is_atom or c.get_string(0) != "Device:R"]
+    write_layer.save(root, sheet)
+    got = tools["get_symbol_pins"](str(sheet), ["R1", "C1"])
+    by = {e["reference"]: e for e in got["symbols"]}
+    assert by["R1"]["pins"] == [] and "warning" in by["R1"] and by["C1"]["pins"]
 
 
 # --------------------------------------------------------------------------- the toolset forwards dry_run and grid (review of issue 90)
@@ -551,3 +728,8 @@ def test_move_symbols_forwards_grid_through_the_tool(sheet, tools):
     assert result["ok"] is True and result["grid"] == 2.54, result
     assert result["moved"][0]["snapped"] == [109.22, 50.8]
     assert sheet_editing._at(_symbol(sheet, "C1"))[:2] == (109.22, 50.8)
+
+
+def test_move_labels_forwards_grid_through_the_tool(sheet, tools):
+    result = tools["move_labels"](str(sheet), [{"texts": ["NETA"], "to": [64.0, 40.64]}], grid=2.54, allow_connectivity_change=True)
+    assert result["ok"] is True and result["grid"] == 2.54 and result["moved"][0]["snapped"] == [63.5, 40.64], result

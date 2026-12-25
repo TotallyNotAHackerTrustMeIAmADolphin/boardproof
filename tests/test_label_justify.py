@@ -47,6 +47,15 @@ def _stored(sch: Path) -> dict[str, str]:
 KINDS = [("label", "LA"), ("global", "GA"), ("hier", "HA")]
 
 
+@pytest.mark.parametrize("kind,text", KINDS)
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_add_labels_stores_the_justify_as_given(tmp_path, tools, kind, text, rotation):
+    sch = _sheet(tmp_path)
+    r = tools["add_labels"](str(sch), [{"kind": kind, "x": 50.8, "y": 50.8, "text": text, "rotation": rotation, "justify": "right bottom"}])
+    assert r["status"] == "ok", r
+    assert _stored(sch)[text] == "right bottom"
+
+
 def test_add_labels_without_justify_keeps_the_default(tmp_path, tools):
     sch = _sheet(tmp_path)
     specs = [{"kind": k, "x": 50.8, "y": 50.8 + 2.54 * i, "text": t} for i, (k, t) in enumerate(KINDS)]
@@ -212,6 +221,23 @@ def test_the_tool_texts_say_which_turns_swap_the_stored_justify():
 # --------------------------------------------------------------------------- review of fafba9b
 
 
+@pytest.mark.parametrize("move", [
+    {"texts": ["A"], "offset": [1.27, 0], "rotate": 90},
+    {"texts": ["A"], "to": [50.8, 55.88], "rotate": 90},
+    {"uuid": "x", "to": [1, 1]},
+    {"offset": [1, 0]},
+])
+def test_a_label_move_with_an_unknown_key_gets_the_same_hint(tmp_path, tools, move):
+    sch = _with_label(tmp_path, tools)
+    before = sch.read_bytes()
+    r = tools["move_labels"](str(sch), [move])
+    assert not r["ok"] and r["code"] == "invalid_spec", r
+    assert "moves[0]" in r["reason"] and "selectors[0]" not in r["reason"], r
+    for word in ("'to'", "'offset'", "'angle'", "'justify'", "texts", "example"):
+        assert word in r["reason"], (word, r)
+    assert sch.read_bytes() == before
+
+
 @pytest.mark.parametrize("words", ["", "  "])
 def test_an_empty_justify_is_refused_by_both_tools(tmp_path, tools, words):
     sch = _with_label(tmp_path, tools)
@@ -221,6 +247,15 @@ def test_an_empty_justify_is_refused_by_both_tools(tmp_path, tools, words):
     r = tools["move_labels"](str(sch), [{"texts": ["A"], "justify": words}])
     assert not r["ok"] and r["code"] == "invalid_spec" and "justify" in r["reason"], r
     assert sch.read_bytes() == before
+
+
+@pytest.mark.parametrize("words", ["right", "mirror", "top", "right bottom mirror"])
+def test_the_documented_justify_forms_are_stored(tmp_path, tools, words):
+    sch = _sheet(tmp_path)
+    assert tools["add_labels"](str(sch), [{"kind": "label", "x": 50.8, "y": 50.8, "text": "A", "justify": words}])["status"] == "ok"
+    assert _stored(sch)["A"] == " ".join(sheet_editing._justify_words(words, "x"))
+    doc = " ".join(_doc("add_labels").split())
+    assert "one or more of the words left, right, top, bottom, mirror" in doc and "never empty" in doc
 
 
 # --------------------------------------------------------------------------- delta review of 0140706

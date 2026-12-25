@@ -98,6 +98,18 @@ def test_fixture_files_exist():
     assert (FIXTURE_DIR / "manufacturing" / "gerbers" / "gerbers.zip").is_file()
 
 
+def test_schematic_erc_has_no_errors(verification_tools):
+    """0 errors, 0 warnings on the current layout (rebuilt 2026-09-03 after
+    a visual-inspection pass found the original ERC-clean layout was
+    genuinely hard to read: unlabeled overlapping text, diagonal-adjacent
+    power symbols, a header intruding into the title block -- ERC-clean
+    was never proof the schematic was actually readable)."""
+    erc = verification_tools["sch_run_erc"](str(SCH_PATH))
+    assert erc["status"] == "complete", erc
+    errors = [v for v in erc["violations"] if v["severity"] == "error"]
+    assert errors == [], errors
+
+
 def test_spice_netlist_was_exported_for_real():
     """export_spice_netlist ran for real against real kicad-cli -- confirm
     the captured netlist actually contains this board's real components,

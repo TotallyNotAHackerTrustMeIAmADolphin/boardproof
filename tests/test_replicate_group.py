@@ -13,6 +13,7 @@ symbol. The group region is x 43.18..58.42, y 26.67..66.04.
 
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 
 import pytest
@@ -133,6 +134,21 @@ def _entries(symbol: SExp) -> list[tuple[str, str]]:
             for i in symbol.find_children("instances") for pr in i.find_children("project") for p in pr.find_children("path")]
 
 
+def _all_uuids(path: Path) -> list[str]:
+    out = []
+
+    def walk(node):
+        for c in node.children:
+            if c.is_atom:
+                continue
+            if c.name == "uuid" and c.children:
+                out.append(c.get_string(0))
+            walk(c)
+
+    walk(write_layer.load(path))
+    return out
+
+
 def _run(tools, sch, **kw):
     args = {"region": REGION, "copies": 2, "pitch": PITCH}
     args.update(kw)
@@ -140,6 +156,45 @@ def _run(tools, sch, **kw):
 
 
 # --------------------------------------------------------------------------- the ticket's example
+
+
+def test_a_relay_with_two_resistors_copied_nine_times_makes_ten_branches(sheet, tools):
+    before = _nets(sheet)
+    uuids_before = set(_all_uuids(sheet))
+    result = _run(tools, sheet, copies=9)
+    assert result["ok"] is True and result["written"] is True, result
+    symbols = _symbols(sheet)
+    # references continue from the highest used per prefix: K2..K10, then R3, R4 for copy 1, R5, R6 for copy 2 ...
+    assert sorted(r for r in symbols if r.startswith("K")) == sorted(f"K{i}" for i in range(1, 11))
+    assert sorted(r for r in symbols if r.startswith("R")) == sorted(f"R{i}" for i in range(1, 21))
+    for i in range(1, 10):
+        (k,) = symbols[f"K{i + 1}"]
+        assert _at(k) == [round(50.8 + 17.78 * i, 4), 50.8], i  # raw (at ..), shifted by i pitches
+        (r1,), (r2,) = symbols[f"R{2 * i + 1}"], symbols[f"R{2 * i + 2}"]
+        assert _at(r1) == [round(45.72 + 17.78 * i, 4), 33.02] and _at(r2) == [round(55.88 + 17.78 * i, 4), 33.02]
+        # the Reference property and the instance entry agree, at the path of the original
+        for sym, ref in ((k, f"K{i + 1}"), (r1, f"R{2 * i + 1}")):
+            assert sheet_editing._ref(sym) == ref
+            assert [e[1] for e in _entries(sym)] == [ref]
+            assert _entries(sym)[0][0] == _entries(symbols["K1"][0])[0][0]
+    assert result["created"]["copies"][0]["references"] == {"K1": "K2", "R1": "R3", "R2": "R4", "#PWR01": "#PWR02"}
+    # labels count up from their own number; the global and the ground symbol are shared
+    texts = sorted(c.get_string(0) for c in _kids(sheet, "label"))
+    assert texts == sorted([f"IN{i}" for i in range(1, 11)] + [f"COIL{i}" for i in range(1, 11)])
+    assert len(_kids(sheet, "global_label")) == 10 and {c.get_string(0) for c in _kids(sheet, "global_label")} == {"VBUS"}
+    # the netlist: every old net unchanged, ten private nets per numbered label, the shared nets joined
+    after = _nets(sheet)
+    assert after["/IN7"] == ["R13.1"] and after["/COIL10"] == ["K10.1"] and after["/IN1"] == before["/IN1"]
+    assert after["VBUS"] == sorted(f"R{2 * i}.1" for i in range(1, 11))
+    assert after["GND"] == sorted(f"K{i}.2" for i in range(1, 11))
+    assert result["netlist"]["checked"] is True and result["netlist"]["joined_existing_nets"] == ["GND", "VBUS"]
+    # every uuid in the file is unique and the old ones are all still there
+    ids = _all_uuids(sheet)
+    assert len(ids) == len(set(ids)) and uuids_before <= set(ids)
+    # a copy's wires and labels were shifted with the symbols (raw points)
+    wire_ends = {tuple(sheet_editing._wire_ends(w)[0]) for w in _kids(sheet, "wire")}
+    assert (round(45.72 + 17.78 * 9, 4), 36.83) in wire_ends
+    assert {tuple(_at(c)) for c in _kids(sheet, "label") if c.get_string(0) == "IN10"} == {(round(45.72 + 17.78 * 9, 4), 29.21)}
 
 
 def test_power_symbols_continue_the_power_numbering(sheet, tools):
@@ -163,6 +218,14 @@ def test_references_continue_from_the_highest_used_anywhere_on_the_sheet(sheet, 
     result = _run(tools, sheet, copies=1)
     assert result["ok"] is True, result
     assert result["created"]["copies"][0]["references"] == {"K1": "K2", "R1": "R8", "R2": "R9", "#PWR01": "#PWR02"}
+
+
+def test_label_numbering_keeps_the_leading_zeros(sheet, tools):
+    assert tools["add_labels"](str(sheet), [{"kind": "label", "x": 48.26, "y": 63.5, "text": "S08", "snap": False, "stub": False}])["status"] == "ok"
+    assert tools["add_wires"](str(sheet), [{"p1": [45.72, 63.5], "p2": [48.26, 63.5], "route": "direct", "snap": False}])["status"] == "ok"
+    result = _run(tools, sheet, copies=2, numbered_labels=["S08"])
+    assert result["ok"] is True, result
+    assert result["created"]["copies"][0]["labels"] == {"S08": "S09"} and result["created"]["copies"][1]["labels"] == {"S08": "S10"}
 
 
 # --------------------------------------------------------------------------- numbering rules
@@ -288,6 +351,16 @@ def test_one_unit_of_a_multi_unit_part_inside_refuses(sheet, tools):
     assert _bytes(sheet) == before
 
 
+def test_a_whole_multi_unit_part_is_copied_with_one_reference(sheet, tools):
+    assert tools["add_symbols"](str(sheet), [
+        {"lib_id": "Amplifier_Operational:LM324", "x": 50.8, "y": 90.0, "ref": "U1", "value": "LM324", "unit": 1},
+        {"lib_id": "Amplifier_Operational:LM324", "x": 50.8, "y": 115.0, "ref": "U1", "value": "LM324", "unit": 2}])["status"] == "ok"
+    result = _run(tools, sheet, region={**REGION, "y2": 130.0}, copies=1)
+    assert result["ok"] is True, result
+    units = sorted(int(s.find_children("unit")[0].get_int(0)) for s in _symbols(sheet)["U2"])
+    assert units == [1, 2] and len(_symbols(sheet)["U1"]) == 2
+
+
 _BAD_ARGS = [
     ("region missing key", {"region": {"x1": 0, "y1": 0, "x2": 5}}),
     ("region not an object", {"region": [0, 0, 5, 5]}),
@@ -360,6 +433,62 @@ def test_a_sheet_a_parent_uses_gets_instance_data_at_the_use_path(hier, tools):
     assert hier.read_bytes() == root_before
     nets = _nets(hier)
     assert nets["/Sub/IN3"] == ["R5.1"] and nets["VBUS"] == ["R2.1", "R4.1", "R6.1"] and nets["GND"] == ["K1.2", "K2.2", "K3.2"]
+
+
+def _twin(root: Path) -> str:
+    """Use sub.kicad_sch a second time (sheet Sub2) and give every symbol a second entry with the references
+    R3/R4/K2 style numbers kept clear of the group's: R11, R12, K7. Returns the twin's instance path."""
+    top = write_layer.load(root)
+    root_uuid = top.find_children("uuid")[0].get_string(0)
+    sheet = next(c for c in top.children if not c.is_atom and c.name == "sheet")
+    twin = copy.deepcopy(sheet)
+    twin_uuid = "99999999-9999-4999-8999-999999999999"
+    write_layer.set_string(twin.find_children("uuid")[0], 0, twin_uuid)
+    for prop in twin.find_children("property"):
+        if prop.get_string(0) == "Sheetname":
+            write_layer.set_string(prop, 1, "Sub2")
+        if prop.get_string(0) == "Sheetfile":
+            pass
+    at = twin.find_children("at")[0]
+    write_layer.set_number(at, 1, 101.6)
+    for n, pin in enumerate(twin.find_children("pin")):
+        write_layer.set_string(pin.find_children("uuid")[0], 0, f"99999999-9999-4999-8999-99999999990{n}")
+    top.children.insert(top.children.index(sheet) + 1, twin)
+    sheet_uuid = sheet.find_children("uuid")[0].get_string(0)
+    for inst in twin.find_children("instances"):
+        for project in inst.find_children("project"):
+            for entry in project.find_children("path"):
+                write_layer.set_string(entry, 0, f"/{root_uuid}/{twin_uuid}")
+    write_layer.save(top, root)
+    sub = write_layer.load(root.parent / "sub.kicad_sch")
+    other = {"K1": "K7", "R1": "R11", "R2": "R12", "#PWR01": "#PWR07"}
+    for symbol in sub.children:
+        if symbol.is_atom or symbol.name != "symbol":
+            continue
+        for inst in symbol.find_children("instances"):
+            project = inst.find_children("project")[0]
+            entry = next(e for e in project.find_children("path") if e.get_string(0) == f"/{root_uuid}/{sheet_uuid}")
+            second = copy.deepcopy(entry)
+            write_layer.set_string(second, 0, f"/{root_uuid}/{twin_uuid}")
+            write_layer.set_string(second.find_children("reference")[0], 0, other[entry.find_children("reference")[0].get_string(0)])
+            project.children.append(second)
+    write_layer.save(sub, root.parent / "sub.kicad_sch")
+    return f"/{root_uuid}/{twin_uuid}"
+
+
+def test_a_sheet_used_twice_gets_one_new_reference_per_use(hier, tools):
+    twin_path = _twin(hier)
+    sub = hier.parent / "sub.kicad_sch"
+    result = _run(tools, sub, copies=1, root_sch=str(hier))
+    assert result["ok"] is True and result["written"] is True, result
+    assert len(result["sheet_uses"]) == 2
+    new = next(s for s in _kids(sub, "symbol") if sheet_editing._ref(s) not in ("K1", "R1", "R2", "#PWR01") and not sheet_editing._ref(s).startswith("#")
+               and _entries(s)[0][1].startswith("K"))
+    entries = dict(_entries(new))
+    # the first use continues after K1 (highest K in the tree is K7: both uses are counted), each use has its own number
+    assert sorted(entries.values()) == ["K8", "K9"] and twin_path in entries, entries
+    nets = _nets(hier)
+    assert len([n for n in nets if n.startswith("/Sub/IN")]) == 2 and len([n for n in nets if n.startswith("/Sub2/IN")]) == 2
 
 
 def test_instance_data_that_is_not_proven_for_every_use_refuses(hier, tools):
@@ -517,6 +646,42 @@ def test_the_original_branch_is_untouched_by_the_copies(sheet, tools):
 # --------------------------------------------------------------------------- vertical and diagonal pitch, property texts
 
 
+def _geometry(path: Path) -> dict:
+    """Raw points of every symbol (anchor and each property text), wire, label and junction of the sheet."""
+    syms = {sheet_editing._ref(s): (_at(s), {p.get_string(0): _at(p) for p in s.find_children("property")}) for s in _kids(path, "symbol")}
+    wires = {tuple(map(tuple, sheet_editing._wire_ends(w))) for w in _kids(path, "wire")}
+    labels = {(c.get_string(0), tuple(_at(c))) for c in _kids(path, "label") + _kids(path, "global_label")}
+    junctions = {tuple(_at(j)) for j in _kids(path, "junction")}
+    return {"syms": syms, "wires": wires, "labels": labels, "junctions": junctions}
+
+
+@pytest.mark.parametrize("pitch", [{"dx": 0, "dy": 40.64}, {"dx": 17.78, "dy": 40.64}], ids=["vertical", "diagonal"])
+def test_every_point_of_a_copy_moves_by_the_whole_pitch_property_texts_included(sheet, tools, pitch):
+    assert tools["add_junctions"](str(sheet), [[45.72, 40.64]])["status"] == "ok"
+    src = _geometry(sheet)
+    result = _run(tools, sheet, copies=2, pitch=pitch)
+    assert result["ok"] is True, result
+    now = _geometry(sheet)
+    def r(v):
+        return round(v, 4)
+
+    for i, entry in enumerate(result["created"]["copies"], start=1):
+        ox, oy = i * pitch["dx"], i * pitch["dy"]
+        for old, new in entry["references"].items():
+            (at, props), (nat, nprops) = src["syms"][old], now["syms"][new]
+            assert nat == [r(at[0] + ox), r(at[1] + oy)], (old, new)
+            assert set(props) == set(nprops)
+            for name, pat in props.items():  # the Reference, Value and other property texts move with the symbol
+                assert nprops[name] == [r(pat[0] + ox), r(pat[1] + oy)], (new, name)
+        for ends in src["wires"]:
+            assert tuple((r(x + ox), r(y + oy)) for x, y in ends) in now["wires"], ends
+        for text, (x, y) in src["labels"]:
+            new_text = entry["labels"].get(text, text)
+            assert (new_text, (r(x + ox), r(y + oy))) in now["labels"], (text, new_text)
+        for x, y in src["junctions"]:
+            assert (r(x + ox), r(y + oy)) in now["junctions"]
+
+
 # --------------------------------------------------------------------------- numbering across sheets, shared local labels
 
 
@@ -526,3 +691,9 @@ def test_the_highest_reference_is_taken_from_every_sheet_of_the_tree(hier, tools
     result = _run(tools, sub, copies=1, root_sch=str(hier))
     assert result["ok"] is True, result
     assert result["created"]["copies"][0]["references"]["R1"] == "R8" and result["created"]["copies"][0]["references"]["R2"] == "R9"
+
+
+def test_a_local_label_that_is_not_counted_is_reported_as_shared(sheet, tools):
+    result = _run(tools, sheet, copies=1, numbered_labels=[], dry_run=True)
+    assert sorted(w["label"] for w in result["warnings"]) == ["COIL1", "IN1"] and {w["code"] for w in result["warnings"]} == {"label_shared"}
+    assert "warnings" not in _run(tools, sheet, copies=1, dry_run=True)  # counted labels: no warning

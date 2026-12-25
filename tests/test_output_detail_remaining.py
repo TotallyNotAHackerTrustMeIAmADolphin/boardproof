@@ -51,6 +51,20 @@ def _refs(n: int) -> list[str]:
     return [f"R{i + 1}" for i in range(n)]
 
 
+@pytest.mark.parametrize("tool,extra", [("align_footprints", {"axis": "x", "edge": "min"}),
+                                       ("distribute_footprints", {"axis": "x"}),
+                                       ("snap_footprints_to_grid", {"grid_mm": 0.5})])
+@pytest.mark.parametrize("n", [3, 20, 21])
+def test_moved_boundary_20_21(big_board, tools, tool, extra, n) -> None:
+    refs = _refs(n)
+    out = tools[tool](big_board, refs, **extra)
+    assert out["status"] == "ok", out
+    assert out["moved_count"] == n and len(out["moved"]) == min(n, 20) and out.get("moved_truncated", False) is (n > 20)
+    full = tools[tool](big_board, refs, detail=True, **extra)
+    assert len(full["moved"]) == n and "moved_truncated" not in full
+    assert out["locked_skipped"] == full["locked_skipped"] == []
+
+
 def test_zero_moved_has_a_count(big_board, tools) -> None:
     tools["lock_footprints"](big_board, _refs(3))
     out = tools["align_footprints"](big_board, _refs(3), axis="x", edge="min")

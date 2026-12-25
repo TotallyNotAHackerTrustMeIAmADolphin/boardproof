@@ -604,6 +604,39 @@ def test_mirror_corrupted_write_is_refused_and_the_orientation_check_fires(sheet
     assert _bytes(sheet) == before
 
 
+def test_a_multi_unit_reference_turns_every_unit_and_a_uuid_turns_one(tmp_path):
+    tools = _tools()
+    made = project_toolset._project_create(str(tmp_path / "mu"), "mu")
+    sch = Path(made["schematic_path"])
+    assert tools["add_symbols"](str(sch), [
+        {"lib_id": "Amplifier_Operational:LM324", "x": 50.8, "y": 50.8, "ref": "U1", "value": "LM324", "unit": 1},
+        {"lib_id": "Amplifier_Operational:LM324", "x": 101.6, "y": 50.8, "ref": "U1", "value": "LM324", "unit": 2}])["status"] == "ok"
+    units = _nodes(sch, "symbol")
+    second = sheet_editing._uuid(units[1])
+    one = _rotate(sch, [{"uuids": [second], "by": 90}])
+    assert one["ok"] is True and one["count"] == 1 and one["rotated"][0]["unit"] == 2, one
+    assert [sheet_editing._at(u)[2] for u in _nodes(sch, "symbol")] == [0.0, 90.0]
+    both = _rotate(sch, [{"references": ["U1"], "by": 90}])
+    assert both["ok"] is True and both["count"] == 2 and sorted(r["unit"] for r in both["rotated"]) == [1, 2], both
+    assert [sheet_editing._at(u)[2] for u in _nodes(sch, "symbol")] == [90.0, 180.0]
+
+
+def test_a_power_symbol_turns_in_place_and_its_wire_stays(tmp_path):
+    tools = _tools()
+    made = project_toolset._project_create(str(tmp_path / "pw"), "pw")
+    sch = Path(made["schematic_path"])
+    assert tools["add_symbols"](str(sch), [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R1", "value": "1k"},
+                                           {"lib_id": "power:GND", "x": 50.8, "y": 63.5, "ref": "#PWR01", "value": "GND"}])["status"] == "ok"
+    assert tools["add_wires"](str(sch), [{"p1": [50.8, 54.61], "p2": [50.8, 63.5], "route": "direct"}])["status"] == "ok"
+    gnd = _symbol(sch, "#PWR01")
+    pin = sheet_editing.pin_positions(_root(sch), gnd)[0]
+    assert (pin["x"], pin["y"]) == (50.8, 63.5)  # the power pin sits on the origin of a GND symbol
+    nets_before = _nets(sch)
+    result = _rotate(sch, [{"references": ["#PWR01"], "by": 180}])
+    assert result["ok"] is True and result["written"] is True and _angle(sch, "#PWR01") == 180.0, result
+    assert _nets(sch) == nets_before and result["followed"]["wires"] == []  # the pin is at the origin: nothing to drag
+
+
 # --------------------------------------------------------------------------- the orientation algebra (no kicad-cli)
 
 
@@ -688,7 +721,78 @@ def _add_nodes(sheet: Path, nodes: list) -> None:
     write_layer.save(root, sheet)
 
 
+def _crossing_case(sheet: Path, probe: str) -> dict:
+    """R3's pin 1 wire runs up to (151.41, 30.4); after a 90 degree turn it runs from (148.59, 50.8) to there, through
+    (150.0, 40.6) (round numbers: a label is stored to 0.1 mm). Put exactly one kind of connection on that point."""
+    tools = _tools()
+    x, y = 150.0, 40.6
+    _add_nodes(sheet, [write_layer.SExp.list(
+        "wire", write_layer.SExp.list("pts", write_layer.SExp.list("xy", write_layer.number(152.4), write_layer.number(46.99)),
+                                      write_layer.SExp.list("xy", write_layer.number(151.41), write_layer.number(30.4))),
+        write_layer.SExp.list("stroke", write_layer.SExp.list("width", write_layer.number(0)), write_layer.SExp.list("type", write_layer.symbol("default"))),
+        write_layer.SExp.list("uuid", write_layer.string("11111111-2222-3333-4444-666666666666")))])  # off the 1.27 grid, so not through add_wires
+    if probe == "pin":  # pin 1 of a new part sits on the point (its pin 2 is off the run)
+        assert tools["add_symbols"](str(sheet), [{"lib_id": "Device:R", "x": x, "y": y + 3.81, "ref": "R5", "value": "1k", "snap": False}])["status"] == "ok"
+    elif probe == "label":
+        assert tools["add_labels"](str(sheet), [{"kind": "label", "x": x, "y": y, "text": "PROBE", "snap": False, "stub": False}])["status"] == "ok"
+    elif probe == "junction":
+        _add_nodes(sheet, [write_layer.SExp.list("junction", write_layer.SExp.list("at", write_layer.number(x), write_layer.number(y)),
+                                                 write_layer.SExp.list("diameter", write_layer.number(0)),
+                                                 write_layer.SExp.list("uuid", write_layer.string("11111111-2222-3333-4444-777777777777")))])
+    elif probe in ("wire_first_end", "wire_last_end"):  # a foreign wire whose first / last end lies on the point
+        near, far = (x, y), (x, y - 5.0)
+        a, b = (near, far) if probe == "wire_first_end" else (far, near)
+        _add_nodes(sheet, [write_layer.SExp.list(
+            "wire", write_layer.SExp.list("pts", write_layer.SExp.list("xy", write_layer.number(a[0]), write_layer.number(a[1])),
+                                          write_layer.SExp.list("xy", write_layer.number(b[0]), write_layer.number(b[1]))),
+            write_layer.SExp.list("stroke", write_layer.SExp.list("width", write_layer.number(0)), write_layer.SExp.list("type", write_layer.symbol("default"))),
+            write_layer.SExp.list("uuid", write_layer.string("11111111-2222-3333-4444-888888888888")))])
+    else:
+        _add_nodes(sheet, [write_layer.SExp.list("no_connect", write_layer.SExp.list("at", write_layer.number(x), write_layer.number(y)),
+                                                 write_layer.SExp.list("uuid", write_layer.string("11111111-2222-3333-4444-555555555555")))])
+    return _rotate(sheet, [{"references": ["R3"], "by": 90}])
+
+
 KINDS = ["pin", "label", "marker", "junction", "wire_first_end", "wire_last_end"]
+
+
+@pytest.mark.parametrize("probe", KINDS)
+def test_a_dragged_wire_over_only_a_pin_a_label_or_a_marker_is_refused(sheet, probe):
+    result = _crossing_case(sheet, probe)
+    assert result["ok"] is False and result["code"] == "drag_crosses_connection", (probe, result)
+    assert [tuple(c["point"]) for c in result["crossings"]] == [(150.0, 40.6)]
+
+
+@pytest.mark.parametrize("probe", KINDS)
+def test_the_crossing_guard_sees_each_kind_of_point(sheet, probe, monkeypatch):
+    """Mutant: the point list lacks that kind of connection, so the run goes through (or fails elsewhere)."""
+    real = sheet_orient.se._connectors
+    real_points = sheet_orient._points
+    if probe.startswith("wire"):  # mutants of the wire-end entries: none kept / only each wire's first end kept
+        def ends_dropped(sh):
+            owned = [p for p in real_points(sh) if p[1]]
+            keep = [p for p in real_points(sh) if not p[1]]
+            return keep + (owned[::2] if probe == "wire_last_end" else [])
+
+        monkeypatch.setattr(sheet_orient, "_points", ends_dropped)
+        assert _crossing_case(sheet, probe).get("code") != "drag_crosses_connection"
+        monkeypatch.undo()
+        monkeypatch.setattr(sheet_orient, "_points", lambda sh: [p for p in real_points(sh) if not p[1]])
+        assert _crossing_case(sheet, probe).get("code") != "drag_crosses_connection"
+        return
+
+    def without(sh):
+        pts = real(sh)
+        junctions = {sheet_editing._at(n)[:2] for n in sh.junctions}
+        pins = {(p["x"], p["y"]) for s in sh.symbols for p in sheet_editing.pin_positions(sh.root, s)}
+        labels = {sheet_editing._at(n)[:2] for n in sh.labels}
+        markers = {sheet_editing._at(n)[:2] for n in sh.no_connects}
+        drop = {"pin": pins, "label": labels, "marker": markers, "junction": junctions}[probe]
+        return [p for p in pts if not any(sheet_editing._same(p, d) for d in drop)]
+
+    monkeypatch.setattr(sheet_orient.se, "_connectors", without)
+    result = _crossing_case(sheet, probe)
+    assert result.get("code") != "drag_crosses_connection", (probe, result)
 
 
 # --------------------------------------------------------------------------- what the text says about a pin landing on something
@@ -712,6 +816,15 @@ def _wire_node(x1, y1, x2, y2, uuid):
     S = write_layer.SExp
     return S.list("wire", S.list("pts", S.list("xy", write_layer.number(x1), write_layer.number(y1)), S.list("xy", write_layer.number(x2), write_layer.number(y2))),
                   S.list("stroke", S.list("width", write_layer.number(0)), S.list("type", write_layer.symbol("default"))), S.list("uuid", write_layer.string(uuid)))
+
+
+@pytest.mark.parametrize("kind", ["wire_end", "label"])
+def test_a_pin_landing_on_a_wire_end_or_a_label_is_refused_as_connectivity_changed(sheet, kind):
+    _land(sheet, kind)
+    before = _bytes(sheet)
+    result = _rotate(sheet, [{"references": ["R3"], "by": 90}])
+    assert result["ok"] is False and result["code"] == "connectivity_changed", result
+    assert _bytes(sheet) == before
 
 
 def test_a_pin_landing_in_the_middle_of_a_foreign_wire_is_written_and_changes_no_net(sheet):

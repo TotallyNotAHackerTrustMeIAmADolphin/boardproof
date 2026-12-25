@@ -58,7 +58,7 @@ def _res(tools: dict, sch: Path) -> None:
     assert tools["add_symbols"](str(sch), [RES])["status"] == "ok"
 
 
-@pytest.mark.parametrize("length,reported", [(1.26, True)])
+@pytest.mark.parametrize("length,reported", [(0.0, True), (1.0, True), (1.26, True), (1.27, False), (1.28, False), (5.0, False)])
 def test_threshold_is_one_grid_pitch(tmp_path, tools, length, reported):
     sch = _sheet(tmp_path)
     _res(tools, sch)
@@ -82,6 +82,17 @@ def test_the_wire_may_be_drawn_from_either_end(tmp_path, tools, reverse):
     _gnd(tools, sch, end)
     _wire(tools, sch, *((end, TOP) if reverse else (TOP, end)))
     assert [f["length"] for f in _found(tools, sch)] == [pytest.approx(1.0)]
+
+
+def test_wires_meeting_end_to_end_are_summed(tmp_path, tools):
+    for parts, reported in (((0.6, 0.6), True), ((0.7, 0.7), False)):
+        sch = _sheet(tmp_path / str(parts[0]))
+        _res(tools, sch)
+        mid = (TOP[0], round(TOP[1] - parts[0], 2))
+        end = (TOP[0], round(mid[1] - parts[1], 2))
+        _gnd(tools, sch, end)
+        _wire(tools, sch, TOP, mid, end)
+        assert bool(_found(tools, sch)) is reported
 
 
 def test_a_bent_wire_is_measured_along_the_wire(tmp_path, tools):

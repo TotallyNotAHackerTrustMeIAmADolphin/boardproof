@@ -194,6 +194,17 @@ def test_registered_descriptions_name_detail() -> None:
     assert output_detail.LIMIT == 20
 
 
+def test_add_symbols_cut_boundary_and_note(tmp_path: Path, need_kicad_cli) -> None:
+    sch = _project(tmp_path)
+    t = _tools()
+    at20 = t["add_symbols"](str(sch), _specs(20), True)
+    at21 = t["add_symbols"](str(sch), _specs(21), True)
+    assert len(at20["symbols"]) == 20 and "symbols_truncated" not in at20 and "would_place_truncated" not in at20
+    assert len(at21["symbols"]) == 20 and at21["symbols_truncated"] is True and at21["would_place_truncated"] is True
+    assert "no pin points" in at20["grid_note"] and "connect_pins" in at20["grid_note"]
+    assert "no pin points" not in t["add_symbols"](str(sch), _specs(2), True, True)["grid_note"]
+
+
 def test_add_symbols_description_says_pins_need_detail() -> None:
     doc = _tools()["add_symbols"].__doc__ or ""
     assert "ONLY with detail=true" in doc and "no pin points" in doc

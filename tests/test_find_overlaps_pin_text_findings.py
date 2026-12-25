@@ -91,11 +91,44 @@ def test_every_pin_text_box_lies_where_kicad_draws_the_text(pin_sheet, i, j):
         assert abs((b[across] + b[across + 2]) / 2 - (box[across] + box[across + 2]) / 2) < 0.15, (text, box, b)
 
 
+def test_a_label_on_a_pin_whose_text_runs_along_the_pin_covers_its_number_and_is_reported(tmp_path):
+    """The shape of the user's pin 25: the label sits on the pin end and its text runs over the pin number (drawn: they overlap)."""
+    tools, sch = _fixture(tmp_path)
+    # LM358 unit 1 pin 2 ('-', number 2): connection point (92.38, 102.54), the line runs right to 94.92, its number is centred on 93.65
+    assert tools["add_labels"](str(sch), [{"kind": "label", "x": 92.38, "y": 102.54, "text": "S_ADC", "rotation": 0, "snap": False, "stub": False}])["status"] == "ok"
+    drawn = {t: b for t, b, _l in _svg_texts(_export(sch, tmp_path / "svg"))}
+    px, py = _overlap(drawn["S_ADC"], drawn["2"])
+    assert px > 0.5 and py > 0.5                           # a real collision in the render
+    found = _kinds(tools, sch, ["text_over_pin_text"])
+    assert found["counts"] == {"text_over_pin_text": found["found"]}
+    numbers = [g for g in found["findings"] if g["items"][1]["what"] == "number"]   # the text also runs over the name '-' further in
+    assert len(numbers) == 1
+    f = numbers[0]
+    assert f["estimated"] is True and [i["kind"] for i in f["items"]] == ["label", "pin_text"]
+    assert (f["items"][1]["what"], f["items"][1]["pin"], f["items"][1]["reference"]) == ("number", "2", "U1") and f["items"][0]["text"] == "S_ADC"
+    assert f["overlap"][0] > 0.5 and f["overlap"][1] > 0.5
+
+
 def test_a_label_on_a_pin_whose_text_runs_away_from_the_part_is_not_reported(tmp_path):
     tools, sch = _fixture(tmp_path)
     # pin 1 (output) at (107.62, 100): its line runs left into the body, a label with the stored justify left runs right, away from it
     assert tools["add_labels"](str(sch), [{"kind": "label", "x": 107.62, "y": 100.0, "text": "OUT", "rotation": 0, "snap": False, "stub": False}])["status"] == "ok"
     assert _kinds(tools, sch, ["text_over_pin_text"])["found"] == 0
+
+
+def test_a_text_over_a_pin_name_inside_the_body_is_reported_as_a_name(tmp_path):
+    tools, sch = _fixture(tmp_path)
+    # the '-' of pin 2 is drawn from 2.67 mm right of the pin end (x 35.05 against 32.38 on the sheet of the measurement)
+    assert tools["add_text"](str(sch), [{"x": 95.2, "y": 102.9, "text": "NOTE"}], snap=False)["status"] == "ok"
+    names = [f for f in _kinds(tools, sch, ["text_over_pin_text"])["findings"] if f["items"][1]["what"] == "name"]
+    assert names and names[0]["items"][1]["text"] == "-" and names[0]["items"][0]["kind"] == "text"
+
+
+def test_a_property_text_over_a_pin_number_is_reported_too(tmp_path):
+    tools, sch = _fixture(tmp_path)
+    assert tools["set_property_positions"](str(sch), [{"references": ["U1"], "properties": {"Reference": {"at": [93.65, 101.5], "angle": 0}}}])["status"] == "ok"
+    kinds = {(f["items"][0].get("property"), f["items"][1]["what"]) for f in _kinds(tools, sch, ["text_over_pin_text"])["findings"]}
+    assert ("Reference", "number") in kinds
 
 
 def test_the_names_of_a_symbol_whose_pin_name_offset_is_zero_are_skipped_as_the_tool_text_says(tmp_path):
@@ -116,6 +149,30 @@ def test_markup_in_a_text_is_resolved_before_its_box_is_measured(tmp_path):
     assert tools["add_labels"](str(sch), [{"kind": "label", "x": 150.0, "y": 150.0, "text": "VPP{slash}MCLR", "rotation": 0, "snap": False, "stub": False}])["status"] == "ok"
     box = next(t.box for t in sheet_overlaps._read(write_layer.load(sch))[1] if t.kind == "label")
     assert box[2] - box[0] == pytest.approx(10.18, abs=0.3)
+
+
+def test_a_free_text_without_justify_is_centred_on_its_anchor_as_kicad_draws_it(tmp_path):
+    """Real files hold free texts with no (justify): kicad-cli draws them centred (text-anchor middle), not from the anchor."""
+    tools, sch = _fixture(tmp_path, "Device:R")
+    assert tools["add_text"](str(sch), [{"x": 150.0, "y": 150.0, "text": "ABCD"}], snap=False)["status"] == "ok"
+    root = write_layer.load(sch)
+    node = next(n for n in root.children if not n.is_atom and n.name == "text")
+    effects = node.find("effects")
+    effects.children[:] = [c for c in effects.children if c.is_atom or c.name != "justify"]   # in memory only
+    (tmp_path / "plain").mkdir()
+    plain = tmp_path / "plain" / "plain.kicad_sch"
+    write_layer.save(root, plain)
+    drawn = next(b for t, b, _l in _svg_texts(_export(plain, tmp_path / "svg")) if t == "ABCD")
+    box = next(t.box for t in sheet_overlaps._read(write_layer.load(plain))[1] if t.kind == "text")
+    assert abs((drawn[0] + drawn[2]) / 2 - 150.0) < 0.3                       # drawn centred
+    assert (box[0] + box[2]) / 2 == pytest.approx(150.0, abs=0.01)            # and the box is
+
+
+def test_a_power_symbol_has_no_pin_texts(tmp_path):
+    tools, sch = _fixture(tmp_path, "Device:R")
+    assert tools["add_labels"](str(sch), [{"kind": "power", "x": 140.0, "y": 100.0, "text": "power:GND"}])["status"] == "ok"
+    assert tools["add_text"](str(sch), [{"x": 139.5, "y": 102.0, "text": "AB"}], snap=False)["status"] == "ok"
+    assert _kinds(tools, sch, ["text_over_pin_text"])["found"] == 0
 
 
 def test_the_kind_counts_like_the_others_and_one_label_can_appear_under_two_kinds(tmp_path):

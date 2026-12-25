@@ -6,8 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from boardproof import label_stubs, write_layer
+from boardproof import kicad_cli, label_stubs, write_layer
 from tests import _label_stub_fixture as fx
+from tests._fixture_copy import copy_fixture
 from tests._label_stub_fixture import BOTTOM, RES, TOP
 from tests._refusal_table import RefusalTable
 
@@ -26,6 +27,43 @@ def _both(tools, sch: Path, *args, **kwargs) -> tuple[dict, dict]:
     return plan, done
 
 
+def test_the_moved_label_keeps_uuid_angle_and_justify_and_a_global_label_takes_its_texts_along(tmp_path, tools):
+    sch = fx.new_sheet(tmp_path)
+    fx.add(tools, sch, RES)
+    assert tools["add_labels"](str(sch), [{"kind": "global", "text": "G", "x": TOP[0], "y": TOP[1], "rotation": 90, "justify": "left", "stub": False}])["status"] == "ok"
+
+    from kicad_tools.sexp import SExp
+
+    tree = write_layer.load(sch)  # KiCad gives a global label its sheet references as a property with a place of its own
+    tree.find_children("global_label")[0].children.append(SExp.list(
+        "property", write_layer.string("Intersheetrefs"), write_layer.string("${INTERSHEET_REFS}"),
+        SExp.list("at", write_layer.number(TOP[0] + 5.08), write_layer.number(TOP[1]), write_layer.number(0))))
+    write_layer.save(tree, sch)
+
+    def raw():
+        node = write_layer.load(sch).find_children("global_label")[0]
+        places = [[at.get_float(0), at.get_float(1)] for at in [node.find_children("at")[0], *(p.find_children("at")[0] for p in node.find_children("property"))]]
+        for at in [node.find_children("at")[0], *(p.find_children("at")[0] for p in node.find_children("property"))]:
+            write_layer.set_number(at, 0, 0)
+            write_layer.set_number(at, 1, 0)
+        return places, write_layer.serialise(node, compact=True)
+
+    places, rest = raw()
+    assert len(places) == 2
+    _both(tools, sch)
+    moved, same = raw()
+    assert same == rest and [[round(b[0] - a[0], 3), round(b[1] - a[1], 3)] for a, b in zip(places, moved, strict=True)] == [[0, -2.54]] * len(places)
+
+
+@pytest.mark.parametrize("asked,length", [(1.27, 1.27), (5.08, 5.08), (3.0, 3.0)])
+def test_the_length_asked_for(tmp_path, tools, asked, length):
+    sch = fx.new_sheet(tmp_path)
+    fx.add(tools, sch, RES)
+    fx.on_pin(tools, sch, ("SIG", TOP))
+    _plan, done = _both(tools, sch, stub_mm=asked)
+    assert done["moved"][0]["length"] == length and fx.labels(sch)["SIG"] == (TOP[0], round(TOP[1] - length, 2))
+
+
 def test_a_bad_length_is_refused(tmp_path, tools):
     """One project for the whole table: no case writes anything (issue 618)."""
     sch = fx.new_sheet(tmp_path)
@@ -35,11 +73,35 @@ def test_a_bad_length_is_refused(tmp_path, tools):
                 assert tools["propose_label_stubs"](str(sch), stub_mm=bad)["code"] == "invalid_spec", bad
 
 
+def test_selectors_pick_the_labels_and_the_rest_stays(tmp_path, tools):
+    sch = fx.new_sheet(tmp_path)
+    fx.add(tools, sch, RES)
+    fx.on_pin(tools, sch, ("A", TOP), ("B", BOTTOM), ("FREE", (152.4, 50.8)))
+    plan, _done = _both(tools, sch, [{"texts": ["A", "FREE"]}])
+    assert plan["count"] == 1 and plan["labels_read"] == 2 and plan["not_on_a_pin"] == 1
+    assert fx.labels(sch) == {"A": END, "B": BOTTOM, "FREE": (152.4, 50.8)}
+    assert tools["propose_label_stubs"](str(sch), [{"texts": ["NOPE"]}])["code"] == "not_found"
+
+
 def test_nothing_on_a_pin_gives_no_token(tmp_path, tools):
     sch = fx.new_sheet(tmp_path)
     fx.add(tools, sch, RES)
     out = tools["propose_label_stubs"](str(sch))
     assert out["status"] == "ok" and out["count"] == 0 and out["revision_token"] is None and out["all_moved"] is True
+
+
+def test_a_blocked_label_makes_the_result_partial_and_the_others_move(tmp_path, tools):
+    sch = fx.new_sheet(tmp_path)
+    fx.add(tools, sch, RES)
+    fx.wire(tools, sch, (91.44, 45.72), (111.76, 45.72))
+    fx.on_pin(tools, sch, ("UP", TOP), ("DOWN", BOTTOM))
+    nets = fx.netlist(sch)
+    plan, done = _both(tools, sch)
+    for out in (plan, done):
+        assert out["status"] == "partial" and out["ok"] is False and out["all_moved"] is False and out["blocked_count"] == 1, out
+        assert out["blocked"][0]["text"] == "UP" and out["blocked"][0]["pin"] == "R1.1" and "wire" in out["blocked"][0]["reasons"][0]
+    assert fx.labels(sch) == {"UP": TOP, "DOWN": (BOTTOM[0], 57.15)} and fx.netlist(sch) == nets
+    assert [h["items"][0]["text"] for h in fx.found(tools, sch)] == ["UP"]
 
 
 def test_only_blocked_labels_give_no_token(tmp_path, tools):
@@ -51,7 +113,30 @@ def test_only_blocked_labels_give_no_token(tmp_path, tools):
     assert out["status"] == "partial" and out["ok"] is False and out["revision_token"] is None
 
 
+def test_a_label_on_a_short_wire_is_moved_out_along_it(tmp_path, tools):
+    sch = fx.new_sheet(tmp_path)
+    fx.add(tools, sch, RES)
+    fx.wire(tools, sch, TOP, (TOP[0], 46.35))
+    fx.on_pin(tools, sch, ("SIG", (TOP[0], 46.35)))
+    _both(tools, sch)
+    assert fx.labels(sch)["SIG"] == END and fx.wires(sch) == [[END, (TOP[0], 46.35)], [(TOP[0], 46.35), TOP]]
+    assert "/SIG" in fx.netlist(sch) and fx.found(tools, sch) == []
+
+
 # ---- the fail-open checklist
+
+
+def test_every_unit_of_a_multi_unit_part(tmp_path, tools):
+    """Checklist 1: LM324, units 1 and 2 and the power unit 5, each label at its own unit's pin."""
+    sch = fx.new_sheet(tmp_path)
+    fx.add(tools, sch, *[{"lib_id": "Amplifier_Operational:LM324", "x": 63.5 + 38.1 * i, "y": 76.2, "ref": "U1", "value": "LM324", "unit": u} for i, u in enumerate((1, 2, 5))])
+    pins = [(u["unit"], p["number"], (p["x"], p["y"])) for u in tools["get_symbol_pins"](str(sch), ["U1"])["symbols"] for p in u["pins"]]
+    assert len(pins) == 8
+    fx.on_pin(tools, sch, *[(f"P{number}", at) for _u, number, at in pins])
+    nets = fx.netlist(sch)
+    assert {f"/P{number}": {("U1", number)} for _u, number, _at in pins}.items() <= {k: set(v) for k, v in nets.items()}.items()
+    _plan, done = _both(tools, sch)
+    assert done["count"] == 8 and fx.netlist(sch) == nets and fx.found(tools, sch) == []
 
 
 @pytest.fixture
@@ -73,7 +158,7 @@ def tree(tmp_path, tools) -> tuple[Path, Path]:
     return root, child
 
 
-@pytest.mark.parametrize("points", [((91.44, 45.72), (111.76, 45.72))])
+@pytest.mark.parametrize("points", [((91.44, 45.72), (111.76, 45.72)), ((101.6, 44.45), (101.6, 30.48)), ((101.6, 45.72), (111.76, 45.72))])
 def test_a_bus_is_in_the_way_like_a_wire(tmp_path, tools, points):
     from boardproof import pin_wiring
 
@@ -89,6 +174,17 @@ def test_a_bus_is_in_the_way_like_a_wire(tmp_path, tools, points):
     short = points[0][1] == 44.45  # this one ends 2.54 mm above the pin: 1.27 mm is still free
     assert (out["count"], out["blocked_count"]) == ((1, 0) if short else (0, 1)), out
     assert out["would_move"][0]["length"] == 1.27 if short else "a bus" in out["blocked"][0]["reasons"][0]
+
+
+def test_hidden_pins_and_power_symbols_are_left_alone(tmp_path, tools):
+    """Checklist 3 and 8: a label on a power symbol names that net and stays; a marker on the next pin stays too."""
+    sch = fx.new_sheet(tmp_path)
+    fx.add(tools, sch, RES, {"lib_id": "power:GND", "x": 127.0, "y": 50.8, "ref": "#PWR01", "value": "GND"},
+           {"lib_id": "power:GND", "x": BOTTOM[0], "y": BOTTOM[1], "ref": "#PWR02", "value": "GND"})
+    fx.on_pin(tools, sch, ("SIG", TOP), ("AT_POWER", (127.0, 50.8)))
+    nets = fx.netlist(sch)
+    _plan, done = _both(tools, sch)
+    assert [m["text"] for m in done["moved"]] == ["SIG"] and fx.labels(sch)["AT_POWER"] == (127.0, 50.8) and fx.netlist(sch) == nets
 
 
 def _library_pins(sch: Path, lib_id: str, change) -> None:
@@ -128,6 +224,22 @@ def test_a_label_on_a_hidden_pin_is_left_alone(tmp_path, tools):
 # ---- a pin that has a wire: where the label may go on it
 
 
+@pytest.mark.parametrize("what", ["label", "crossing"])
+def test_the_label_does_not_slide_onto_another_item_or_a_crossing_wire(tmp_path, tools, what):
+    """2.54 mm out sits another label, or a wire crosses there with no junction (a label on the crossing would join the two)."""
+    sch = fx.new_sheet(tmp_path)
+    fx.add(tools, sch, RES)
+    fx.wire(tools, sch, TOP, (TOP[0], 36.83))
+    if what == "label":
+        fx.on_pin(tools, sch, ("OTHER", END))
+    else:
+        fx.wire(tools, sch, (91.44, END[1]), (111.76, END[1]))
+    fx.on_pin(tools, sch, ("SIG", TOP))
+    nets = fx.netlist(sch)
+    _plan, done = _both(tools, sch, [{"texts": ["SIG"]}])
+    assert done["moved"][0]["to"] == [TOP[0], 45.72] and fx.netlist(sch) == nets
+
+
 def _reasons(tools, sch) -> str:
     out = tools["propose_label_stubs"](str(sch))
     assert out["count"] == 0 and out["ok"] is False and out["blocked"], out
@@ -159,6 +271,48 @@ def test_a_short_wire_that_turns_a_corner_is_not_made_longer(tmp_path, tools):
     assert "ends on another wire" in _reasons(tools, sch)
 
 
+def test_a_symbol_found_through_its_lib_name(tmp_path, tools):
+    """Checklist 4: the placed symbol names a local copy in lib_symbols."""
+    from kicad_tools.sexp import SExp
+
+    sch = fx.new_sheet(tmp_path)
+    fx.add(tools, sch, RES)
+    root = write_layer.load(sch)
+    entry = root.find_children("lib_symbols")[0].find_children("symbol")[0]
+    write_layer.set_string(entry, 0, "R_1")
+    for unit in entry.find_children("symbol"):
+        write_layer.set_string(unit, 0, "R_1" + unit.get_string(0).removeprefix("R"))
+    symbol = root.find_children("symbol")[0]
+    symbol.children.insert(0, SExp.list("lib_name", write_layer.string("R_1")))
+    write_layer.save(root, sch)
+    fx.on_pin(tools, sch, ("SIG", TOP))
+    nets = fx.netlist(sch)
+    assert "/SIG" in nets
+    _both(tools, sch)
+    assert fx.labels(sch)["SIG"] == END and fx.netlist(sch) == nets
+
+
+def test_a_symbol_whose_pins_are_unknown_makes_the_result_partial(tmp_path, tools):
+    sch = fx.new_sheet(tmp_path)
+    fx.add(tools, sch, RES, {**RES, "ref": "C1", "lib_id": "Device:C", "x": 127.0})
+    fx.on_pin(tools, sch, ("SIG", TOP))
+    root = write_layer.load(sch)
+    table = root.find_children("lib_symbols")[0]
+    table.children[:] = [c for c in table.children if c.is_atom or c.get_string(0) != "Device:C"]
+    write_layer.save(root, sch)
+    out = tools["propose_label_stubs"](str(sch))
+    assert out["status"] == "partial" and out["ok"] is False and out["unread_symbols"] == ["C1"] and "C1" in out["reason"], out
+
+
+def test_an_unannotated_part_is_blocked_because_the_netlist_cannot_show_it(tmp_path, tools):
+    sch = fx.new_sheet(tmp_path)
+    fx.add(tools, sch, {**RES, "ref": "R?"})
+    fx.on_pin(tools, sch, ("SIG", TOP))
+    before = sch.read_bytes()
+    out = tools["propose_label_stubs"](str(sch))
+    assert out["ok"] is False and out["blocked_count"] == 1 and "does not list" in out["blocked"][0]["reasons"][0] and sch.read_bytes() == before
+
+
 # ---- the token and the checks (checklist 5, 6, 7)
 
 
@@ -167,6 +321,19 @@ def _ready(tmp_path, tools) -> tuple[Path, str]:
     fx.add(tools, sch, RES)
     fx.on_pin(tools, sch, ("SIG", TOP))
     return sch, tools["propose_label_stubs"](str(sch))["revision_token"]
+
+
+def test_a_changed_sheet_is_drift_and_a_token_works_once(tmp_path, tools):
+    sch, token = _ready(tmp_path, tools)
+    fx.add(tools, sch, {**RES, "ref": "R2", "x": 152.4})
+    before = sch.read_bytes()
+    out = tools["confirm_label_stubs"](str(sch), token)
+    assert out["ok"] is False and out["code"] == "drift_detected" and sch.read_bytes() == before, out
+    token = tools["propose_label_stubs"](str(sch))["revision_token"]
+    assert tools["confirm_label_stubs"](str(sch), token)["ok"] is True
+    before = sch.read_bytes()
+    again = tools["confirm_label_stubs"](str(sch), token)
+    assert again["ok"] is False and "unknown or expired" in again["reason"] and sch.read_bytes() == before, again
 
 
 def test_an_unknown_token_and_a_missing_file_are_refused(tmp_path, tools):
@@ -202,6 +369,29 @@ def test_the_geometry_check_fires_when_the_planned_place_is_itself_too_near_a_pi
     assert "still on a pin" in str(label_stubs.staged_problems(root, [(uid, stub)]))
 
 
+def test_the_net_comparison_refuses_a_stub_that_changes_a_net(tmp_path, tools, monkeypatch):
+    """A second wire of the call joins R1.1 to R2.1: right for the geometry check, seen by the netlist only."""
+    sch = fx.new_sheet(tmp_path)
+    fx.add(tools, sch, RES, {**RES, "ref": "R2", "x": 127.0})
+    fx.on_pin(tools, sch, ("SIG", TOP))
+    before = sch.read_bytes()
+    monkeypatch.setattr(label_stubs.pin_wiring, "wire_node", lambda a, b, real=label_stubs.pin_wiring.wire_node: real(a, b))
+    real = label_stubs.staged_problems
+
+    def also_join(root, moved):
+        from boardproof import pin_wiring
+
+        found = real(root, moved)
+        node = pin_wiring.wire_node(END, (127.0, 46.99))
+        root.find_children("wire")[0].children[:] = node.children  # the stub now runs from its end to the other part
+        return found
+
+    monkeypatch.setattr(label_stubs, "staged_problems", also_join)
+    monkeypatch.setattr(label_stubs.se, "_staged_check", lambda *a: None)
+    out = tools["propose_label_stubs"](str(sch))
+    assert out["ok"] is False and out["code"] == "connectivity_changed" and sch.read_bytes() == before, out
+
+
 def test_the_plan_of_the_confirm_must_be_the_proposed_one(tmp_path, tools, monkeypatch):
     sch, token = _ready(tmp_path, tools)
     before = sch.read_bytes()
@@ -224,3 +414,19 @@ def test_a_corrupted_write_is_refused_and_leaves_the_sheet_alone(tmp_path, tools
     monkeypatch.setattr(write_layer, "load", corrupted)
     out = tools["confirm_label_stubs"](str(sch), token)
     assert out["ok"] is False and out["code"] == "write_not_verified" and sch.read_bytes() == before, out
+
+
+def test_erc_reports_nothing_new_on_the_fixed_sheet(tmp_path, tools):
+    sch, token = _ready(tmp_path, tools)
+
+    def census():
+        import shutil
+
+        shutil.rmtree(tmp_path / "erc", ignore_errors=True)
+        copy_fixture(sch.parent, tmp_path / "erc")
+        report = kicad_cli.run_erc(tmp_path / "erc" / sch.name)
+        return sorted(v["type"] for s in report["sheets"] for v in s["violations"])
+
+    before = census()
+    assert tools["confirm_label_stubs"](str(sch), token)["ok"] is True
+    assert census() == before

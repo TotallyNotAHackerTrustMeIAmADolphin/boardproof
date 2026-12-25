@@ -178,6 +178,12 @@ def test_a_fill_with_a_slit_hole_has_the_hole_taken_out(tmp_path: Path) -> None:
     assert row["area_mm2"] == 84.0
 
 
+def test_video_through_hole_pads_and_vias_count_on_inner_layers(kicad_demos_dir: Path) -> None:
+    report = find(kicad_demos_dir / "video" / "video.kicad_pcb")
+    big = max((p for p in report["pieces"] if p["layer"] == "In1.Cu"), key=lambda p: p["area_mm2"])
+    assert big["net"] == "GND" and big["pads"] > 0 and big["vias"] > 0 and big["island"] is None
+
+
 def _vcc_smd(pcb: Path) -> tuple[float, float]:
     root = write_layer.load(pcb)
     table = raw_geometry.net_table(root)

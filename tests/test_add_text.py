@@ -92,6 +92,35 @@ def test_the_new_texts_are_in_a_kicad_cli_render_and_nothing_else_changed(sheet,
     assert "RENDERPROBE" in svg, "the text is not in kicad-cli's render"
 
 
+def test_the_text_goes_in_front_of_the_trailing_nodes(sheet, tools):
+    tools["add_text"](str(sheet), [{"x": 25.4, "y": 30.48, "text": "T"}])
+    names = [c.name for c in write_layer.load(sheet).children if not c.is_atom]
+    tail = [k for k, n in enumerate(names) if n in ("sheet_instances", "embedded_fonts")]
+    assert names.index("text") < min(tail)
+
+
+def test_a_dry_run_writes_nothing_and_lists_what_would_be_added(sheet, tools):
+    before = _bytes(sheet)
+    result = tools["add_text"](str(sheet), [{"x": 25.4, "y": 30.48, "text": "T"}], dry_run=True)
+    assert result["ok"] is True and result["written"] is False and result["would_add"][0]["text"] == "T" and "added" not in result, result
+    assert _bytes(sheet) == before
+
+
+def test_the_returned_uuid_works_with_set_text(sheet, tools):
+    uid = tools["add_text"](str(sheet), [{"x": 25.4, "y": 30.48, "text": "OLD"}])["added"][0]["uuid"]
+    changed = tools["set_text"](str(sheet), [{"uuid": uid, "text": "NEW\nTWO"}])
+    assert changed["ok"] is True and changed["written"] is True, changed
+    node = _texts(sheet)[0]
+    assert node.get_string(0) == "NEW\nTWO" and sheet_editing._uuid(node) == uid
+    assert _raw(node)["at"] == [25.4, 30.48, 0] and _raw(node)["size"] == [1.27, 1.27]
+
+
+def test_edge_whitespace_is_written_and_listed(sheet, tools):
+    result = tools["add_text"](str(sheet), [{"x": 25.4, "y": 30.48, "text": " lead"}])
+    assert result["ok"] is True and [w["code"] for w in result["warnings"]] == ["text_whitespace"], result
+    assert _texts(sheet)[0].get_string(0) == " lead"
+
+
 def test_a_sheet_a_parent_uses_gets_its_text_and_the_parent_is_untouched(tmp_path, tools):
     made = project_toolset._project_create(str(tmp_path / "h"), "demo")
     root = Path(made["schematic_path"])
@@ -282,6 +311,24 @@ def test_the_netlist_oracle_fires_when_the_new_object_is_a_label(sheet, monkeypa
     assert _bytes(sheet) == before
 
 
+def test_the_erc_check_also_catches_the_label(sheet, monkeypatch):
+    """With the netlist comparison out of play, the ERC census still sees the label that replaced the text."""
+    real = add_text.text_node
+
+    def label(version, text, x, y, rotation, size, justify):
+        node = real(version, text, x, y, rotation, size, justify)
+        return SExp.list("global_label", write_layer.string("SNEAKY"), SExp.list("shape", write_layer.symbol("input")),
+                         SExp.list("at", write_layer.number(50.8), write_layer.number(46.99), write_layer.number(0)),
+                         node.find_children("effects")[0], node.find_children("uuid")[0])
+
+    before = _bytes(sheet)
+    monkeypatch.setattr(add_text, "text_node", label)
+    monkeypatch.setattr(sheet_editing, "compare_nets", lambda *a, **k: [])
+    result = _tools()["add_text"](str(sheet), [{"x": 25.4, "y": 30.48, "text": "T"}])
+    assert result["ok"] is False and result["code"] == "write_not_verified" and result["check"] == "erc_unchanged", result
+    assert _bytes(sheet) == before
+
+
 def test_the_erc_check_fires_when_the_census_moves(sheet, monkeypatch):
     real = sheet_authoring.erc_census
     calls = {"n": 0}
@@ -305,3 +352,30 @@ def test_there_is_no_connectivity_override(tools):
     import inspect
 
     assert "allow_connectivity_change" not in inspect.signature(tools["add_text"]).parameters
+
+
+def test_an_undefined_text_variable_is_refused_as_unresolved_variable_and_nothing_is_written(sheet, tools):
+    """Issue 183: ERC reports unresolved_variable for ${FOO}; the refusal names that cause."""
+    before = _bytes(sheet)
+    result = tools["add_text"](str(sheet), [{"text": "${FOO}", "x": 25.4, "y": 25.4}])
+    assert result["ok"] is False and result["code"] == "write_not_verified" and result["check"] == "erc_unchanged", result
+    assert result["hint"].startswith("unresolved_variable"), result
+    assert _bytes(sheet) == before
+
+
+def _define_variable(sch: Path, name: str, value: str) -> None:
+    """text_variables in the test's own .kicad_pro, written through write_layer.save_project (issue 446)."""
+    import json
+
+    pro = sch.with_suffix(".kicad_pro")
+    data = json.loads(pro.read_text(encoding="utf-8"))
+    data["text_variables"] = {name: value}
+    write_layer.save_project(data, pro)
+
+
+def test_a_text_variable_the_project_defines_is_written(sheet, tools):
+    """Issue 446: a text holding a variable defined in the .kicad_pro passes the checks and is written."""
+    _define_variable(sheet, "FOO", "hello")
+    result = tools["add_text"](str(sheet), [{"text": "${FOO}", "x": 25.4, "y": 25.4}])
+    assert result["status"] == "ok", result
+    assert any(t.get_string(0) == "${FOO}" for t in _texts(sheet))

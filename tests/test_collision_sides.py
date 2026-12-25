@@ -91,6 +91,16 @@ def test_place_footprints_moves_a_back_part_under_front_smd_parts_without_a_coll
     assert under_pin["collisions"][0]["existed_before"] is False
 
 
+@pytest.mark.parametrize("layer", ["", "In1.Cu", "F.SilkS"])
+@pytest.mark.parametrize("moved", ["A", "B"])
+def test_a_part_whose_side_cannot_be_read_is_named_as_not_checked(tmp_path, layer, moved):
+    path = board(tmp_path / "b.kicad_pcb", fp("A", "F", 30, 30, courtyard("F", C), smd(0, 0), layer=layer),
+                 fp("B", "F", 31, 30, courtyard("F", C), smd(0, 2)))
+    report = _report(path, {moved})
+    assert report["collision_check"] == "measured" and report["collisions"] == []
+    assert report["collisions_not_measured"] == ["A"], report
+
+
 def test_an_unknown_side_still_blocks_a_planned_position(tmp_path):
     path = board(tmp_path / "b.kicad_pcb", fp("A", "F", 30, 30, courtyard("F", C), smd(0, 0), layer="In1.Cu"), fp("B", "B", 31, 30, *BACK))
     parts = placement_anchor.read_parts(write_layer.load(Path(path)))
@@ -220,6 +230,14 @@ def test_each_of_three_namesakes_is_measured(tmp_path):
     assert _entries(report["collisions"]) == [("Q1", "R1", [2], False)]
 
 
+@pytest.mark.parametrize("items, layer", [((), None), ((courtyard("F", C), smd(0, 0)), "In1.Cu")])
+@pytest.mark.parametrize("namesakes", [1, 2])
+def test_a_moved_namesake_that_cannot_be_measured_is_named_and_the_others_did_not_move(tmp_path, items, layer, namesakes):
+    rest = [_chip("R1", 34), _chip("R1", 90, 90)][:namesakes] + [_chip("Q1", 30)]
+    report = _moves(tmp_path, [fp("R1", "F", 70, 70, *items, layer=layer), *rest], [fp("R1", "F", 80, 80, *items, layer=layer), *rest], "R1")
+    assert report["collisions"] == [] and report["collisions_not_measured"] == ["R1"]
+
+
 @pytest.mark.parametrize("angle, box", [(0, (33.5, 29.5, 34.5, 30.5)), (90, (29.5, 25.5, 30.5, 26.5))])
 def test_offset_copper_of_an_smd_pad_counts_where_it_is(tmp_path, angle, box):
     pad = f'(pad "1" smd rect (at 0 0 {angle}) (size 1 1) (drill (offset 4 0)) (layers "F.Cu" "F.Mask"))'
@@ -250,6 +268,14 @@ def test_an_added_namesake_is_the_one_that_moved(tmp_path):
     old = [_chip("R1", 34), _chip("Q1", 30)]
     assert _moves(tmp_path, old, [*old, _chip("R1", 70, 70)], "R1")["collisions"] == []
     assert _entries(_moves(tmp_path, old, [*old, _chip("R1", 26)], "R1")["collisions"]) == [("Q1", "R1", [2], False)]
+
+
+@pytest.mark.parametrize("ref", ["R1", ""])
+@pytest.mark.parametrize("items, layer", [((), None), ((courtyard("F", C), smd(0, 0)), "In1.Cu")])
+def test_an_added_namesake_that_cannot_be_measured_leaves_the_others_out(tmp_path, ref, items, layer):
+    old = [_chip(ref, 34), _chip("Q1", 30)]
+    report = _moves(tmp_path, old, [*old, fp(ref, "F", 70, 70, *items, layer=layer)], ref)
+    assert report["collisions"] == [] and len(report["collisions_not_measured"]) == 1
 
 
 def test_a_namesake_that_only_the_call_made_unmeasurable_leaves_the_others_out(tmp_path):
@@ -291,6 +317,16 @@ def test_confirm_refuses_a_reference_that_became_shared_since_the_proposal(tmp_p
     result = tools["confirm_autoplacement"](token)
     assert result["status"] == "error" and result["code"] == "proposal_stale", result
     assert "several footprints carry the reference R1" in result["reason"] and Path(path).read_bytes() == before
+
+
+def test_a_part_without_any_courtyard_counts_by_its_pads_on_both_sides(tmp_path):
+    """More than KiCad reports (it has no courtyard rule for such a part); the note and the skill say so."""
+    path = board(tmp_path / "b.kicad_pcb", fp("A", "F", 30, 30, smd(0, 0), smd(0, 2, side="B")), fp("B", "B", 31, 30, *BACK))
+    assert drc_pairs(path) == {}
+    assert [c["between"] for c in _report(path, {"A"})["collisions"]] == [["A", "B"]]
+    skill = (Path(__file__).parents[1] / ".claude/skills/kicad-pcb/SKILL.md").read_text(encoding="utf-8")
+    for text in (skill, placement_anchor.COLLISION_NOTE):
+        assert "with no courtyard at all, pads there" in text
 
 
 def test_copper_shifted_by_a_drill_offset_counts_where_it_is(tmp_path):

@@ -5,6 +5,7 @@ items are never cut."""
 
 from __future__ import annotations
 
+import json
 from collections import Counter
 from pathlib import Path
 
@@ -83,6 +84,20 @@ def video_full(tools, video) -> dict:
     return tools["find_overlaps"](video, detail=True)
 
 
+def test_find_overlaps_default_is_short_says_so_and_names_every_kind(tools, video, video_full) -> None:
+    short = tools["find_overlaps"](video)
+    assert video_full["found"] == len(video_full["findings"]) > output_detail.FINDINGS_LIMIT and video_full["truncated"] is False
+    assert "detail_note" not in video_full and "listed_by_kind" not in video_full
+    assert short["truncated"] is True and len(short["findings"]) == output_detail.FINDINGS_LIMIT
+    assert short["found"] == video_full["found"] and short["counts"] == video_full["counts"]
+    assert short["counts"] == {k: sum(f["kind"] == k for f in video_full["findings"]) for k in sheet_overlaps.KINDS}
+    assert short["listed_by_kind"] == {k: sum(f["kind"] == k for f in short["findings"]) for k in sheet_overlaps.KINDS}
+    assert all(short["listed_by_kind"][k] for k, n in short["counts"].items() if n)   # no kind with findings is left out
+    assert short["skipped"] == video_full["skipped"]
+    assert "detail=true" in short["detail_note"] and "kinds" in short["detail_note"] and str(short["found"]) in short["detail_note"]
+    assert len(json.dumps(short)) < 40_000 < len(json.dumps(video_full))
+
+
 def test_find_overlaps_lists_a_rare_kind_that_the_first_50_findings_lack(tools, tmp_path, monkeypatch) -> None:
     """On the video demo the first 50 hold every kind, so only this test proves that the tool shares the places out."""
     def finding(kind: str, i: int) -> dict:
@@ -96,6 +111,15 @@ def test_find_overlaps_lists_a_rare_kind_that_the_first_50_findings_lack(tools, 
     out = tools["find_overlaps"](str(sch))
     assert out["counts"]["label_on_pin"] == out["listed_by_kind"]["label_on_pin"] == 1 and len(out["findings"]) == output_detail.FINDINGS_LIMIT
     assert out["findings"][-1]["kind"] == "label_on_pin"
+
+
+def test_find_overlaps_an_explicit_max_findings_is_the_limit(tools, video, video_full) -> None:
+    n = output_detail.FINDINGS_LIMIT + 10
+    for detail in (False, True):
+        out = tools["find_overlaps"](video, max_findings=n, detail=detail)
+        assert len(out["findings"]) == n and out["truncated"] is True and "max_findings" in out["detail_note"]
+    whole = tools["find_overlaps"](video, max_findings=5000)
+    assert whole["findings"] == video_full["findings"] and whole["truncated"] is False and "detail_note" not in whole
 
 
 def test_find_overlaps_never_cuts_what_was_not_read(tools, tmp_path, monkeypatch) -> None:
@@ -154,7 +178,67 @@ def test_delete_wires_cuts_the_dangling_wires_it_removed_and_counts_them_per_kin
     assert "deleted_truncated" not in short and _wires(sch) == []
 
 
+def test_delete_wires_never_cuts_dangling_after_connectivity_or_a_refusal(tmp_path, tools) -> None:
+    sch = _project(tmp_path)
+    xs = [25.4 + 7.62 * i for i in range(25)]
+    assert tools["add_symbols"](str(sch), [{"lib_id": "Device:R", "x": x, "y": 50.8, "ref": f"R{i + 1}", "value": "1k"} for i, x in enumerate(xs)])["status"] == "ok"
+    assert tools["add_wires"](str(sch), [{"p1": [x, y], "p2": [x, y - 5.08], "route": "direct", "snap": False} for x in xs for y in (46.99, 41.91)])["status"] == "ok"
+    assert tools["add_labels"](str(sch), [{"kind": "label", "x": x, "y": 36.83, "text": f"N{i}", "snap": False} for i, x in enumerate(xs)])["status"] == "ok"
+    near = [{"region": [0, 41, 297, 47.5]}]
+    refused = tools["delete_wires"](str(sch), near)
+    assert refused["ok"] is False and refused["code"] == "connectivity_changed" and "detail_note" not in refused
+    full = tools["delete_wires"](str(sch), near, allow_connectivity_change=True, dry_run=True, detail=True)
+    short = tools["delete_wires"](str(sch), near, allow_connectivity_change=True, dry_run=True)
+    assert refused["connectivity"] == full["connectivity"] == short["connectivity"] and len(full["connectivity"]["changes"]["items"]) >= 25
+    assert short["dangling_after"] == full["dangling_after"] and len(short["dangling_after"]["wires"]) == 25, short["dangling_after"]
+    assert len(short["would_delete"]) == 20 and len(full["would_delete"]) == 25
+
+
 # --------------------------------------------------------------------------- set_properties
+
+
+def test_set_properties_lists_20_counts_the_actions_and_writes_all(tmp_path, tools) -> None:
+    sch = _parts_sheet(tmp_path, tools, 21)
+    items = [{"reference": f"R{i + 1}", "set": {"LCSC": f"C{i}", "Value": "1k" if i % 2 else "2k"}} for i in range(21)]
+    full = tools["set_properties"](str(sch), items, dry_run=True, detail=True)
+    dry = tools["set_properties"](str(sch), items, dry_run=True)
+    assert len(full["would_update"]) == full["count"] == 21 and "detail_note" not in full
+    assert dry["would_update"] == full["would_update"][:20] and dry["would_update_count"] == dry["count"] == 21
+    assert dry["would_update_truncated"] is True and "detail=true" in dry["detail_note"]
+    assert dry["would_update_by_action"] == {"added": 21, "changed": 11, "unchanged": 10}
+    real = tools["set_properties"](str(sch), items)
+    assert real["written"] is True and real["updated"] == dry["would_update"] and real["updated_by_action"] == dry["would_update_by_action"]
+    assert "cannot be listed afterwards" in real["detail_note"] and real["connectivity"] == full["connectivity"]
+    got = {sheet_editing._ref(s): sheet_editing._property(s, "LCSC").get_string(1) for s in sheet_editing._kids(write_layer.load(sch), "symbol")}
+    assert got == {f"R{i + 1}": f"C{i}" for i in range(21)}                 # also the one that is not listed
+    again = tools["set_properties"](str(sch), items)
+    assert again["written"] is False and again["updated_by_action"] == {"unchanged": 42}
+    assert "nothing was written" in again["note"] and "cannot be listed afterwards" not in again["detail_note"]
+
+
+def test_set_properties_never_cuts_skipped_items(tmp_path, tools) -> None:
+    sch = _parts_sheet(tmp_path, tools, 45)
+    root = write_layer.load(sch)
+    # 22 items that cannot be applied: each reference stands on two symbols that are not units of one part
+    for node in sheet_editing._kids(root, "symbol"):
+        n = int(sheet_editing._ref(node)[1:])
+        if n <= 44:
+            twin = f"R{100 + (n - 1) // 2}"
+            write_layer.set_string(sheet_editing._property(node, "Reference"), 1, twin)
+            for inst in node.find_all("reference"):
+                write_layer.set_string(inst, 0, twin)
+    write_layer.save(root, sch)
+    items = [{"reference": f"R{100 + i}", "set": {"LCSC": "C1"}} for i in range(22)] + [{"reference": "R45", "set": {"LCSC": "C1"}}]
+    out = tools["set_properties"](str(sch), items, dry_run=True)
+    assert out["status"] == "partial" and out["skipped_count"] == len(out["skipped"]) == 22 and out["count"] == 1, out
+
+
+@pytest.mark.parametrize("name,args", [("delete_wires", (EVERYTHING,)), ("set_properties", ([{"reference": "R1", "set": {"LCSC": "C1"}}],)), ("find_overlaps", ())])
+def test_detail_must_be_true_or_false(tmp_path, tools, name, args) -> None:
+    sch = _parts_sheet(tmp_path, tools, 1)
+    before = sch.read_bytes()
+    out = tools[name](str(sch), *args, detail="yes")
+    assert out["ok"] is False and out["code"] == "invalid_spec" and "detail" in out["reason"] and sch.read_bytes() == before
 
 
 def test_delete_symbols_is_cut_like_delete_wires(tmp_path, tools) -> None:  # issue 608

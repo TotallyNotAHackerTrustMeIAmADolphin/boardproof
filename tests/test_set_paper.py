@@ -7,6 +7,7 @@ and recorded in docs/ARCHITECTURE.md.
 
 from __future__ import annotations
 
+import copy
 import re
 import shutil
 import subprocess
@@ -173,6 +174,19 @@ def test_kicad_reads_a_user_portrait_flag_as_a_swap_and_never_writes_it_back(tmp
     assert _snapshot(proj) == before
 
 
+def test_kicad_clamps_a_user_size_silently_so_the_tool_refuses_what_it_would_clamp(proj, tmp_path):
+    """Measured: "User" 10 10 draws 25.4 x 25.4 and 5000 draws 3048."""
+    scratch = _blank(tmp_path, "c")
+    _with_paper(scratch, ["User", 10, 5000])
+    assert _svg_page(scratch, tmp_path) == pytest.approx((25.4, 3048.0), abs=0.05)
+    before = _snapshot(proj)
+    for w, h in ((10, 200), (300, 5000), (25.39, 200), (300, 3048.1)):
+        result = _set(_files(proj)["root"], [{"size": "User", "width": w, "height": h}])
+        assert result["ok"] is False and result["code"] == "invalid_spec", (w, h, result)
+    assert _set(_files(proj)["root"], [{"size": "User", "width": 25.4, "height": 3048}], dry_run=True)["ok"] is True
+    assert _snapshot(proj) == before
+
+
 @pytest.mark.parametrize("parts", [["A6"], ["Letter"], ["Tabloid"], ["User"], ["User", 5], ["A4", "landscape"], ["A4", 300, 200]])
 def test_tokens_kicad_cannot_load_are_exit_3_and_the_tool_refuses_to_start_from_them(proj, tmp_path, parts):
     """Measured: each of these makes sch upgrade exit 3 (cannot load)."""
@@ -183,6 +197,15 @@ def test_tokens_kicad_cannot_load_are_exit_3_and_the_tool_refuses_to_start_from_
     result = _set(sch, [{"size": "A3"}])
     assert result["ok"] is False and result["code"] == "paper_unusual", result
     assert _snapshot(proj) == before
+
+
+def test_kicad_reads_a_lower_case_name_and_the_tool_rewrites_it_canonical(proj, tmp_path):
+    sch = _files(proj)["root"]
+    _with_paper(sch, ["a4"])
+    assert _svg_page(sch, tmp_path) == pytest.approx((297.0, 210.0), abs=0.05)
+    result = _set(sch, [{"size": "A4"}])
+    assert result["ok"] is True and result["written"] is True and result["sheets"][0]["action"] == "changed", result
+    assert _raw_paper(sch) == '(paper "A4")'
 
 
 def test_the_demo_sheets_of_kicad_use_exactly_these_forms():
@@ -199,12 +222,65 @@ def test_the_demo_sheets_of_kicad_use_exactly_these_forms():
 # --------------------------------------------------------------------------- the tool
 
 
+def test_the_paper_node_keeps_its_place_among_the_sheets_children(proj):
+    sch = _files(proj)["root"]
+    order = [c.name for c in write_layer.load(sch).children if not c.is_atom]
+    assert _set(sch, [{"size": "A2", "portrait": True}])["written"] is True
+    assert [c.name for c in write_layer.load(sch).children if not c.is_atom] == order
+
+
+def test_a_dry_run_reports_everything_and_writes_nothing(proj):
+    before = _snapshot(proj)
+    result = _set(_files(proj)["root"], [{"size": "A5"}], dry_run=True)
+    assert result["ok"] is True and result["written"] is False and result["dry_run"] is True and result["count"] == 1, result
+    assert result["sheets"][0]["paper_to"] == '(paper "A5")' and "connectivity" in result and "erc" in result
+    assert _snapshot(proj) == before
+
+
 def test_asking_for_the_paper_already_there_writes_nothing(proj):
     before = _snapshot(proj)
     result = _set(_files(proj)["root"], [{"size": "A4"}, {"sheet": "sensors.kicad_sch", "size": "A4", "portrait": False}])
     assert result["ok"] is True and result["written"] is False and result["count"] == 0, result
     assert [s["action"] for s in result["sheets"]] == ["unchanged", "unchanged"]
     assert _snapshot(proj) == before
+
+
+def test_a_second_identical_call_is_a_no_op(proj):
+    assert _set(_files(proj)["root"], [{"size": "A3"}])["written"] is True
+    again = _set(_files(proj)["root"], [{"size": "A3"}])
+    assert again["ok"] is True and again["written"] is False and again["count"] == 0
+
+
+def test_a_sub_sheet_alone_is_edited_through_sch_path(proj):
+    result = _set(_files(proj)["sensors"], [{"size": "A5"}])
+    assert result["ok"] is True and result["written"] is True, result
+    assert _raw_paper(_files(proj)["sensors"]) == '(paper "A5")' and _raw_paper(_files(proj)["root"]) == '(paper "A4")'
+
+
+def test_a_sheet_used_twice_is_one_file_and_is_changed_once(proj):
+    files = _files(proj)
+    root = write_layer.load(files["root"])
+    sheets = [c for c in root.children if not c.is_atom and c.name == "sheet"]
+    twin = copy.deepcopy(next(s for s in sheets if "sensors.kicad_sch" in write_layer.serialise(s, compact=True)))
+    for node in [twin, *twin.children]:
+        if not node.is_atom and node.name == "uuid":
+            write_layer.set_string(node, 0, str(uuidlib.uuid4()))
+    for prop in twin.find_children("property"):
+        if prop.get_string(0) == "Sheetname":
+            write_layer.set_string(prop, 1, "Sensors2")
+        if prop.get_string(0) in ("Sheetfile", "Sheet file"):
+            pass
+    for at in twin.find_children("at"):
+        write_layer.set_number(at, 1, at.get_float(1) + 60)
+    root.children.insert(root.children.index(sheets[-1]) + 1, twin)
+    write_layer.save(root, files["root"])
+    tree = sheet_authoring._require_tree(sheet_authoring.find_root(files["root"], None))
+    assert sum(1 for f in tree.files if f.name == "sensors.kicad_sch") == 1 and sum(1 for _f, _n in tree.uses if _f.name == "sensors.kicad_sch") == 2
+    result = _set(files["root"], [{"sheet": "sensors.kicad_sch", "size": "A3"}])
+    assert result["ok"] is True and result["count"] == 1 and len(result["sheets"]) == 1, result
+    assert _raw_paper(files["sensors"]) == '(paper "A3")'
+    twice = _set(files["root"], [{"sheet": "sensors.kicad_sch", "size": "A3"}, {"sheet": "sensors.kicad_sch", "size": "A2"}])
+    assert twice["ok"] is False and twice["code"] == "invalid_spec", twice
 
 
 # --------------------------------------------------------------------------- the fit report
@@ -219,6 +295,22 @@ def wide(proj) -> Path:
     assert tools["add_text"](str(sch), [{"text": "far note", "x": 250.19, "y": 120.65}])["status"] in ("ok",)
     assert tools["add_junctions"](str(sch), [[228.6, 100.33]])["status"] == "ok"
     return sch
+
+
+def test_a_page_too_short_reports_the_objects_below_it_not_only_right_of_it(proj):
+    result = _set(_files(proj)["root"], [{"size": "User", "width": 297, "height": 45}], dry_run=True)
+    fit = result["sheets"][0]["fit"]
+    assert {e["kind"] for e in fit["outside_page"]["listed"]} == {"symbol"} or fit["outside_page"]["count"] >= 2      # the resistors reach y 54.61
+    assert fit["outside_page"]["count"] >= 2
+
+
+def test_the_outside_list_is_capped_at_50_with_the_total_count(proj):
+    sch = _files(proj)["root"]
+    points = [[215.9 + 1.27 * (i % 40), 20.32 + 1.27 * (i // 40) * 4] for i in range(120)]
+    assert _tools()["add_junctions"](str(sch), points)["status"] == "ok"
+    fit = _set(sch, [{"size": "A5"}], dry_run=True)["sheets"][0]["fit"]
+    assert fit["outside_page"]["count"] == sum(1 for p in points if p[0] > 210) and fit["outside_page"]["count"] > 50
+    assert len(fit["outside_page"]["listed"]) == 50 and fit["outside_page"]["truncated"] is True
 
 
 def test_an_object_that_cannot_be_measured_refuses_the_call(proj, monkeypatch):
@@ -286,6 +378,16 @@ def test_a_sheet_with_two_paper_nodes_or_none_is_refused_not_guessed_at(proj):
     result = _set(sch, [{"size": "A4"}])
     assert result["ok"] is False and result["code"] == "paper_unusual", result
     assert _snapshot(proj) == before
+
+
+def test_a_kicad_lock_file_refuses_the_call(proj):
+    sch = _files(proj)["root"]
+    sch.with_name(f"~{sch.name}.lck").write_text('{"hostname": "other-host", "username": "someone"}', encoding="utf-8")
+    before = _snapshot(proj)
+    result = _set(sch, [{"size": "A3"}])
+    assert result["ok"] is False and result["code"] == "file_open_in_kicad", result
+    assert _snapshot(proj) == before
+    assert _set(sch, [{"size": "A3"}], dry_run=True)["ok"] is True       # a dry run writes nothing, so a lock does not matter
 
 
 def test_the_lock_refusal_comes_before_any_kicad_cli_work(proj, monkeypatch):
@@ -381,6 +483,13 @@ def test_the_page_check_fires_when_only_the_height_is_off(proj, monkeypatch):
 def test_the_page_check_fires_when_the_page_cannot_be_read_back(proj, monkeypatch):
     monkeypatch.setattr(sheet_paper, "_svg_page_mm", lambda d, stem: None)
     result = _set(_files(proj)["root"], [{"size": "A3"}])
+    assert result["ok"] is False and result["check"] == "page_follows_edit", result
+
+
+def test_the_page_check_looks_at_the_turned_page_not_only_the_named_size(proj, monkeypatch):
+    real = sheet_paper._svg_page_mm
+    monkeypatch.setattr(sheet_paper, "_svg_page_mm", lambda d, stem: tuple(reversed(real(d, stem))))
+    result = _set(_files(proj)["root"], [{"size": "A4", "portrait": True}])
     assert result["ok"] is False and result["check"] == "page_follows_edit", result
 
 

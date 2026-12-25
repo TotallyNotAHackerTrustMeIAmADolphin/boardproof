@@ -103,6 +103,27 @@ def only(result: dict) -> dict:
 # --------------------------------------------------------------------------- what is not a difference
 
 
+@pytest.mark.parametrize("angle", [0.0, 90.0, 270.0, 37.5])
+def test_a_rotated_copy_with_board_absolute_pad_angles_is_no_difference(tmp_path: Path, angle: float) -> None:
+    """Pad and text angles are board-absolute on the board: the footprint's own angle is taken away first."""
+    library = [pad("1", at=(-1, 0), angle=0), pad("2", at=(1, 0), angle=90), user_text("K", (0, 1), 0), line((-2, -1), (2, -1)), point((0.5, 1.5))]
+    px, py = _board_point(0.5, 1.5, (20.0, 15.0), angle)
+    placed = board_fp(
+        net(pad("1", at=(-1, 0), angle=angle)), net(pad("2", at=(1, 0), angle=(90 + angle) % 360), 2, "VCC"),
+        user_text("K", (0, 1), angle), line((-2, -1), (2, -1)), SExp.list("point", SExp.list("at", _n(px), _n(py)), SExp.list("size", _n(1)), SExp.list("layer", _s("F.Fab"))),
+        angle=angle,
+    )  # fmt: skip
+    result = run(tmp_path, library, [placed])
+    assert result["status"] == "none_found" and result["identical"] == ["R1"] and result["footprints"] == []
+
+
+def _board_point(x: float, y: float, pos: tuple[float, float], angle: float) -> tuple[float, float]:
+    import math
+
+    a = math.radians(angle)
+    return pos[0] + x * math.cos(a) + y * math.sin(a), pos[1] - x * math.sin(a) + y * math.cos(a)
+
+
 def test_position_nets_fields_uuid_and_locked_state_are_not_differences(tmp_path: Path) -> None:
     library = [pad("1"), line((0, 2), (1, 2))]
     placed = board_fp(net(pad("1")), line((0, 2), (1, 2)), SExp.list("locked", _sym("yes")), at=(3.3, 4.4), value="100k", ref="R99")

@@ -21,6 +21,7 @@ from boardproof import kicad_cli, project_check
 from boardproof.toolsets import library as library_toolset
 from boardproof.toolsets import project as project_toolset
 from tests import test_sheet_pins as _base
+from tests.test_sheet_pins import _bytes
 from tests._fixture_copy import copy_fixture
 
 tools = _base.tools
@@ -126,6 +127,30 @@ def test_refusals(project) -> None:
         assert res["ok"] is False and res["code"] == "parent_not_in_tree", res
     finally:
         stray.unlink()
+
+
+def test_it_writes_nothing(project) -> None:
+    before = _bytes(project.parent)
+    names = sorted(p.name for p in project.parent.iterdir())
+    stamps = {p: p.stat().st_mtime_ns for p in project.parent.iterdir() if p.is_file()}
+    _base._tools()["check_project"](str(project))
+    assert _bytes(project.parent) == before
+    assert sorted(p.name for p in project.parent.iterdir()) == names
+    assert {p: p.stat().st_mtime_ns for p in project.parent.iterdir() if p.is_file()} == stamps
+
+
+def test_a_sheet_that_cannot_be_loaded_is_reported_not_dropped(project, tmp_path) -> None:
+    copy = tmp_path / "copy"
+    copy_fixture(project.parent, copy)
+    (copy / "mcu.kicad_sch").unlink()
+    res = _base._tools()["check_project"](str(copy / "demo.kicad_sch"))
+    assert res["status"] == "incomplete" and res["ok"] is False and res["covered"] is False and res["no_findings"] is False, res
+    assert any("mcu.kicad_sch" in p for p in res["sheet_problems"]) and "mcu.kicad_sch" in res["reason"]
+    assert "connectivity" in res["checks_not_run"] and "mcu.kicad_sch" in res["checks_not_run"]["connectivity"]
+    assert "erc" not in res["checks_not_run"]  # ERC still ran on what kicad-cli could load
+    assert [s["sheet"] for s in res["sheets"]] == ["demo.kicad_sch", "connectors.kicad_sch", "clean.kicad_sch"]
+    assert all("connectivity" not in s for s in res["sheets"])  # no finding of the broken tree is passed off as a result
+    assert res["totals"]["erc_violations"] > 0 and "unconnected_pins" not in res["totals"]
 
 
 def test_an_unloadable_root_is_refused(project, tmp_path) -> None:
@@ -273,11 +298,50 @@ def fresh(tmp_path) -> Path:
     return sch
 
 
+@pytest.mark.parametrize("checks", [["connectivity"], ["erc"], None])
+def test_a_fresh_project_folder_is_untouched_by_each_check(fresh, checks) -> None:
+    before = _listing(fresh.parent)
+    res = _base._tools()["check_project"](str(fresh), checks=checks)
+    assert res["status"] == "ok", res
+    assert _listing(fresh.parent) == before  # names, sizes and mtimes: no .kicad_prl, no netlist, nothing rewritten
+
+
 def test_the_connectivity_engine_runs_on_a_scratch_copy(fresh) -> None:
     seen = []
     res = project_check.check_project(str(fresh), None, ["connectivity"], lambda p: seen.append(p) or {"status": "ok"})
     assert res["status"] == "ok" and len(seen) == 1
     assert Path(seen[0]).resolve().parent != fresh.resolve().parent and Path(seen[0]).name == fresh.name
+
+
+def test_a_sheet_file_used_twice_counts_the_violations_of_every_use(project, tmp_path) -> None:
+    from tests.test_sheet_pins import _add_twin
+
+    copy = tmp_path / "twice"
+    copy_fixture(project.parent, copy)
+    root = copy / "demo.kicad_sch"
+    _add_twin(root, "MCU", "MCU2", "11111111-1111-4111-8111-111111111111", 160.02)
+    # the twin's symbol needs instance data for its own sheet path, else kicad-cli lists nothing for the second use
+    from tests._sheet_tree_fixture import add_instance_entry
+
+    twin_path = f"{project_check.sheet_tree.walk(root).uses[0][1]}/11111111-1111-4111-8111-111111111111"
+    add_instance_entry(copy / "mcu.kicad_sch", "R20", project="demo", path=twin_path, new_ref="R21", first=False)
+    direct = kicad_cli.run_erc(root)
+    by_path = {e["path"]: e["violations"] for e in direct["sheets"]}
+    # measured with kicad-cli 10.0.7: the second use of a shared file is listed (it is a sheet use) but carries no
+    # violation of the file's symbols; the sums must still equal the direct run, whatever it reports per use
+    assert "/MCU2/" in by_path and by_path.get("/MCU/"), list(by_path)
+    res = _base._tools()["check_project"](str(root), checks=["erc"])
+    entry = _sheet(res, "mcu.kicad_sch")
+    assert entry["uses"] == 2
+    # issue 460: findings kicad-cli filed under "/" whose item is in mcu.kicad_sch (used twice: not knowable which use) are
+    # listed under that file as ambiguous, sheet_path as reported
+    from_root = [v for v in entry["erc"]["violations"] if v.get("sheet_status") == "ambiguous"]
+    assert all(v["sheet_path"] == "/" and v["sheet_candidates"] == ["/MCU/", "/MCU2/"] for v in from_root)
+    assert entry["erc"]["count"] == len(by_path["/MCU/"]) + len(by_path["/MCU2/"]) + len(from_root) and entry["erc"]["reported"] is True
+    own = [v for v in entry["erc"]["violations"] if "sheet_status" not in v]
+    assert Counter(v["sheet_path"] for v in own) == Counter({p: len(by_path[p]) for p in ("/MCU/", "/MCU2/") if by_path[p]})
+    assert res["totals"]["erc_violations"] == sum(len(e["violations"]) for e in direct["sheets"])
+    assert res["totals"]["erc_by_severity"] == dict(sorted(Counter(v["severity"] for e in direct["sheets"] for v in e["violations"]).items()))
 
 
 def test_an_erc_only_finding_with_clean_connectivity_is_not_no_findings(project, monkeypatch) -> None:
@@ -335,6 +399,39 @@ def _library_project(tmp_path: Path) -> Path:
     placed = _base._tools()["add_symbols"](str(sch), [{"lib_id": "scbe:R", "x": 63.5, "y": 60.96, "ref": "R7", "value": "1k"}])
     assert placed["status"] == "ok", placed
     return sch
+
+
+def test_project_local_libraries_give_the_same_erc_as_the_real_folder(tmp_path) -> None:
+    sch = _library_project(tmp_path)
+    reference = tmp_path / "reference"
+    copy_fixture(sch.parent, reference)  # the real-folder run happens on a second copy: kicad-cli writes beside its input
+    direct = kicad_cli.run_erc(reference / sch.name)
+    expected = Counter((v["type"], v["severity"]) for e in direct["sheets"] for v in e["violations"])
+    res = _base._tools()["check_project"](str(sch), checks=["erc"])
+    got = Counter((v["type"], v["severity"]) for s in res["sheets"] for v in s["erc"]["violations"])
+    assert res["status"] == "ok" and got == expected, (got, expected)
+    assert not any(t.startswith("lib_") for t, _s in got), got  # no library error that only the scratch copy has
+
+
+def test_a_library_row_outside_the_project_folder_is_reported_and_not_copied(tmp_path) -> None:
+    from tests.test_symbol_libs import _table
+
+    sch = Path(project_toolset._project_create(str(tmp_path / "outproj"), "demo")["schematic_path"])
+    from tests.test_symbol_libs import _write_lib
+
+    _write_lib(tmp_path / "secret.kicad_sym")
+    _table(sch.parent / "sym-lib-table", ("evil", "${KIPRJMOD}/../secret.kicad_sym"))
+    res = _base._tools()["check_project"](str(sch), checks=["erc"])
+    assert res["status"] == "incomplete" and res["covered"] is False and res["no_findings"] is False, res
+    assert len(res["library_problems"]) == 1 and "leaves the project folder" in res["library_problems"][0] and "library_problems" not in res["reason"]
+    assert "project libraries could not be copied" in res["reason"]
+
+
+def test_the_library_copy_is_bounded(tmp_path, monkeypatch) -> None:
+    sch = _library_project(tmp_path)
+    monkeypatch.setattr(project_check, "_LIB_MAX_FILES", 0)
+    res = _base._tools()["check_project"](str(sch), checks=["erc"])
+    assert res["status"] == "incomplete" and any("exceed" in p for p in res["library_problems"]), res
 
 
 # --- second delta review: the library copy (_copy_project_libraries) ------------------------------------------------

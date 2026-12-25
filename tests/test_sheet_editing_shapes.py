@@ -70,6 +70,19 @@ def _label(sch: Path, text: str):
 # ------------------------------------------------------------------ the reported crash
 
 
+def test_an_angle_only_label_move_sets_the_angle_and_leaves_the_position_alone(tools, copy):
+    before = copy.read_bytes()
+    dry = tools["move_labels"](str(copy), [{"texts": ["OFFGRID"], "angle": 90}], dry_run=True)
+    assert dry["ok"] is True and dry["written"] is False
+    assert dry["would_move"][0]["angle"] == 90 and dry["would_move"][0]["from"] == dry["would_move"][0]["to"]
+    assert copy.read_bytes() == before
+    done = tools["move_labels"](str(copy), [{"texts": ["OFFGRID"], "angle": 90}])
+    assert done["ok"] is True and done["written"] is True, done
+    # the label stays exactly where it was (80.1, 70.3 is off the grid: no snapping on an angle-only item)
+    assert _label(copy, "OFFGRID") == (80.1, 70.3, 90.0)
+    assert _label(copy, "NETA") == (50.8, 40.64, 0.0)
+
+
 def test_an_angle_only_item_on_a_label_picked_by_pattern_turns_every_match(tools, copy):
     done = tools["move_labels"](str(copy), [{"pattern": "*", "angle": 180}])
     assert done["ok"] is True and done["count"] == 2, done
@@ -319,6 +332,21 @@ def test_the_finite_catch_does_not_depend_on_the_message_text(copy, monkeypatch)
 def test_an_integral_float_angle_is_echoed_as_an_int(tools, copy):
     done = tools["move_labels"](str(copy), [{"texts": ["NETA"], "angle": 90.0}], dry_run=True)
     assert done["would_move"][0]["angle"] == 90 and isinstance(done["would_move"][0]["angle"], int)
+
+
+@pytest.mark.parametrize("kind", ["global", "hier"])
+def test_an_angle_only_move_turns_global_and_hierarchical_labels_without_touching_connectivity(tools, copy, kind):
+    assert tools["add_wires"](str(copy), [_wire((60.96, 60.96), (71.12, 60.96))])["status"] == "ok"
+    assert tools["add_labels"](str(copy), [{"kind": kind, "x": 71.12, "y": 60.96, "text": "XLBL", "snap": False}])["status"] == "ok"
+    node = {"global": "global_label", "hier": "hierarchical_label"}[kind]
+    done = tools["move_labels"](str(copy), [{"texts": ["XLBL"], "angle": 90}])
+    assert done["ok"] is True and done["written"] is True and done["connectivity"]["changed"] is False, done
+    for n in write_layer.load(copy).children:
+        if not n.is_atom and n.name == node and n.get_string(0) == "XLBL":
+            x, y, a = (float(v.value) for v in n.find_children("at")[0].children[:3])
+            assert (x, y, a) == (71.12, 60.96, 90.0)
+            return
+    raise AssertionError("label missing")
 
 
 def test_a_non_finite_number_set_inside_a_mutation_is_a_structured_refusal(copy):

@@ -99,6 +99,29 @@ def board(tmp_path) -> Path:
     return _board(tmp_path, TEXT)
 
 
+EXPORT = """import json, sys
+from boardproof.toolsets.manufacturing import export_manufacturing_package as export
+import os
+json.dump({**export(*sys.argv[1:]), "default": open(os.devnull).encoding}, sys.stdout)
+"""
+
+
+def test_the_environment_of_these_tests_breaks_the_export_without_the_repair(board, tmp_path):
+    """The reported failure. When this goes green on its own, kicad_tools names its encodings."""
+    done = subprocess.run([sys.executable, "-c", EXPORT, str(board), str(tmp_path / "out")], env=other_default(), cwd=ROOT,
+                          capture_output=True, check=True)
+    answer = json.loads(done.stdout)
+    try:
+        read = TEXT.encode().decode(answer["default"])
+    except UnicodeDecodeError:
+        pass
+    else:  # a code page that knows these bytes, for example cp1251 or cp932: the silent half of the defect
+        assert read != TEXT, "this machine's default encoding is UTF-8, so the defect does not exist here"
+        return
+    assert answer["status"] == "partial" and answer["gerbers"] is None
+    assert "codec can't decode byte" in answer["errors"][0]
+
+
 def test_a_code_page_that_knows_every_byte_misreads_without_an_error(tmp_path):
     """The silent half of the defect, with cp1252 put in place of the default encoding."""
     board = _board(tmp_path, "100Ω")
@@ -137,12 +160,23 @@ def _launcher(tmp_path: Path) -> list[str]:
     return [str(checkout / "scripts" / "mcp_server.py")]
 
 
-@pytest.mark.parametrize("start", ["module"])
+@pytest.mark.parametrize("start", ["module", "launcher"])
 def test_the_server_exports_the_board(board, tmp_path, start):
     _, answer = serve(MODULE if start == "module" else _launcher(tmp_path), ("load_toolset", {"name": "manufacturing"}),
                       ("export_manufacturing_package", {"pcb_path": str(board), "output_dir": str(tmp_path / "out")}))
     assert answer["status"] == "ok", answer
     assert Path(answer["gerbers"]).is_file()
+
+
+def test_an_erc_finding_keeps_the_text_of_the_sheet(board):
+    sheet = board.with_suffix(".kicad_sch")
+    root = write_layer.load(sheet)
+    root.append(SExp.list("label", write_layer.string(TEXT), SExp.list("at", 20.32, 20.32, 0),
+                          SExp.list("effects", SExp.list("font", SExp.list("size", 1.27, 1.27))),
+                          SExp.list("uuid", write_layer.string("6f0c1d5e-0000-4000-8000-000000000627"))))
+    write_layer.save(root, sheet)
+    _, answer = serve(MODULE, ("load_toolset", {"name": "verification"}), ("sch_run_erc", {"sch_path": str(sheet)}))
+    assert TEXT in json.dumps(answer, ensure_ascii=False), answer
 
 
 def test_a_worker_that_would_read_files_in_another_encoding_does_not_start():
@@ -160,6 +194,15 @@ def test_a_board_saved_in_a_code_page_is_refused_and_left_as_it_is(board, tmp_pa
                       ("export_manufacturing_package", {"pcb_path": str(board), "output_dir": str(tmp_path / "out")}))
     assert answer["status"] == "incomplete" and "utf-8" in answer["reason"], answer
     assert board.read_bytes() == before and not (tmp_path / "out").exists()
+
+
+def test_drc_of_a_board_saved_in_a_code_page_still_comes_from_kicad_cli(board):
+    faults.rewrite_bytes(board, lambda data: data.replace(TEXT.encode(), "Ü".encode("cp1252")))
+    before = board.read_bytes()
+    _, answer = serve(MODULE, ("load_toolset", {"name": "verification"}), ("pcb_run_drc", {"pcb_path": str(board)}))
+    assert answer["status"] == "complete", answer
+    assert "raw board could not be read" in json.dumps(answer)
+    assert board.read_bytes() == before
 
 
 @pytest.mark.parametrize(("encoding", "utf8"), [("UTF-8", True), ("cp65001", True), ("cp1252", False), ("ANSI_X3.4-1968", False)])

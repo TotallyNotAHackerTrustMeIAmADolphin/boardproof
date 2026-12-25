@@ -100,6 +100,11 @@ def test_another_library_id_on_an_existing_footprint_is_refused(two, library_id)
     _refused(two, [{**GOOD, "library_id": library_id}], "library_id_differs", library_id, "Test:R1")
 
 
+@pytest.mark.parametrize("library_id", ["Test:R1", "R1", None, ""])
+def test_its_own_library_id_is_accepted(two, library_id):
+    assert _place(two, [{**GOOD, "library_id": library_id}])["status"] == "ok"
+
+
 def test_another_value_on_an_existing_footprint_is_refused_and_its_own_accepted(two):
     _refused(two, [{**GOOD, "value": "10k"}], "value_differs", "'10k'", "'v'")
     _refused(two, [{**GOOD, "value": ""}], "value_differs", "''", "'v'")

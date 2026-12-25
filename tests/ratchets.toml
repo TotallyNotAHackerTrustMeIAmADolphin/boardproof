@@ -1528,6 +1528,14 @@ reaches = ["toolsets/simulation.py | run_spice_simulation | write_text"]
 # ============================================================================================
 
 [[test_kicad_write]]
+file = "test_assembly_variants_board.py"
+function = "test_the_pos_proof_leaves_the_user_folder_alone"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "Writes a minimal user .kicad_prl (viewer state JSON, not one of the six hand-edit types; no write-layer saver exists for it) on a tmp_path copy, so the test proves the variant read-back restores it byte for byte (issue 421, review F10)."
+
+[[test_kicad_write]]
 file = "_kicad_faults.py"
 function = "drift"
 kind = "open"
@@ -1558,6 +1566,14 @@ kind = "write_text"
 count = 1
 use = "fixture"
 note = "Issue 637: a test-local .kicad_dru under tmp_path (the tolerated exception of P2) with a courtyard_clearance rule, so kicad-cli's answer under it is the reference. The write layer has no .kicad_dru kind."
+
+[[test_kicad_write]]
+file = "test_autonomy_run_pins.py"
+function = "test_a_changed_rung1_rules_file_makes_the_run_unofficial"
+kind = "write_bytes"
+count = 1
+use = "stub"
+note = "A one-line (version 1) rules file appears next to the board: the pin must see a new file, its content is irrelevant."
 
 [[test_kicad_write]]
 file = "test_drc_compare.py"
@@ -1598,6 +1614,14 @@ kind = "write_bytes"
 count = 1
 use = "fixture"
 note = "A rule value in the .kicad_pro JSON edited as bytes; debt: write_layer.save_project on the parsed JSON."
+
+[[test_kicad_write]]
+file = "test_autonomy_run_policy.py"
+function = "test_the_rung_pin_binds_the_whole_graded_project_not_just_the_pcb"
+kind = "write_text"
+count = 1
+use = "fixture"
+note = "A custom-rules file (.kicad_dru) written as text; the write layer has no .kicad_dru kind (no kicad-cli parse check)."
 
 [[test_kicad_write]]
 file = "test_board_outline.py"
@@ -2423,6 +2447,13 @@ code = '''rewrite_bytes(board.with_suffix('.kicad_pro'), lambda _good: data)'''
 note = "Issue 576: a project file that is empty, cut off, no JSON, Latin-1 or UTF-16, the unreadable input under test; save_project writes UTF-8 JSON only."
 
 [[test_kicad_fault_call]]
+file = "test_project_types_readers.py"
+function = "test_a_file_that_kicad_cannot_read_is_named"
+kind = "rewrite_bytes"
+code = '''rewrite_bytes(board.with_suffix('.kicad_pro'), lambda _good: data)'''
+note = "Issue 611: a project file that is empty, cut off, holds NaN or is UTF-16, the unreadable input under test; save_project writes UTF-8 JSON only."
+
+[[test_kicad_fault_call]]
 file = "test_verify_board_muted_checks.py"
 function = "test_a_comment_line_in_the_board_file_is_not_certified"
 kind = "rewrite_bytes"
@@ -2600,6 +2631,13 @@ note = "Issue 198: a sheet holding an object kind sheet_extents cannot measure (
 
 [[test_kicad_fault_call]]
 file = "test_text_edit.py"
+function = "test_an_unchecked_sheet_alone_makes_no_findings_false"
+kind = "write_unchecked"
+code = '''faults.write_unchecked(root, sch)'''
+note = "Issue 198: a sheet holding a table node (sheet_extents measures none), otherwise clean, so that only the unchecked page note can keep no_findings false."
+
+[[test_kicad_fault_call]]
+file = "test_text_edit.py"
 function = "test_an_unreadable_sheet_file_is_unchecked_with_a_reason"
 kind = "rewrite_bytes"
 code = '''faults.rewrite_bytes(sheet, lambda data: data[:len(data) // 2])'''
@@ -2677,6 +2715,13 @@ file = "test_refresh_lib_symbols.py"
 function = "test_a_library_block_not_named_name_unit_style_is_refused_with_the_expected_form"
 kind = "write_unchecked"
 code = '''write_unchecked(parse_string(_lib_text(bad, OTHER)), _project(sheet) / 'lib' / 'parts.kicad_sym')'''
+note = "A library symbol whose drawing block is not named <name>_<unit>_<style> (issue 192): KiCad 10 and the write layer both refuse to write one."
+
+[[test_kicad_fault_call]]
+file = "test_replace_symbols.py"
+function = "test_a_library_block_not_named_name_unit_style_is_refused_with_the_expected_form"
+kind = "write_unchecked"
+code = '''write_unchecked(parse_string(_LIB[:-1] + ' ' + bad + ')'), lib)'''
 note = "A library symbol whose drawing block is not named <name>_<unit>_<style> (issue 192): KiCad 10 and the write layer both refuse to write one."
 
 [[test_kicad_fault_call]]
@@ -3588,6 +3633,20 @@ note = "Issue 500 B4: converts line endings, the change the official-or-dirty ch
 
 [[test_kicad_fault_call]]
 file = "test_replace_symbols_pads.py"
+function = "test_an_unreadable_footprint_file_is_unknown_not_fine"
+kind = "rewrite_bytes"
+code = '''rewrite_bytes(file, lambda _old: content.encode('utf-8'))'''
+note = "Issue 516: a truncated, a garbage and a kicad_pcb-rooted .kicad_mod must give pad_check status unknown; write_layer.save writes none (the last: kicad-cli exits -11 on it)."
+
+[[test_kicad_fault_call]]
+file = "test_replace_symbols_pads.py"
+function = "test_an_unreadable_project_footprint_table_is_unknown"
+kind = "rewrite_bytes"
+code = '''rewrite_bytes(sheet.parent / 'fp-lib-table', lambda old: old[:len(old) // 2])'''
+note = "Issue 516: a truncated project fp-lib-table must give pad_check status unknown; no tool writes one."
+
+[[test_kicad_fault_call]]
+file = "test_replace_symbols_pads.py"
 function = "_raw"
 kind = "rewrite_bytes"
 code = '''rewrite_bytes(path, lambda _old: text.encode('utf-8'))'''
@@ -3620,6 +3679,20 @@ function = "test_an_unreadable_library_table_is_refused_before_anything_is_writt
 kind = "rewrite_bytes"
 code = '''rewrite_bytes(project / 'sym-lib-table', lambda data: data + b'x')'''
 note = "Issue 515: a sym-lib-table KiCad skips (text after the table) must refuse the call before the library is written; no tool writes one."
+
+[[test_kicad_fault_call]]
+file = "test_derive_symbols.py"
+function = "test_a_library_kicad_cannot_load_is_never_ok"
+kind = "write_unchecked"
+code = '''write_unchecked(root, _library(project))'''
+note = "Issue 515: a target library with a symbol that extends a missing one, which write_layer.save refuses, must never give ok, also when nothing is saved."
+
+[[test_kicad_fault_call]]
+file = "test_derive_symbols.py"
+function = "test_a_name_that_the_library_holds_twice_is_refused"
+kind = "write_unchecked"
+code = '''write_unchecked(root, _library(project))'''
+note = "Issue 515: a target library that holds one name twice, which no tool writes."
 
 [[test_kicad_fault_call]]
 file = "test_derive_symbols.py"
@@ -3656,3 +3729,9 @@ kind = "rewrite_bytes"
 code = '''faults.rewrite_bytes(board, lambda data: data.replace(TEXT.encode(), 'Ü'.encode('cp1252')))'''
 note = "Issue 627: a board with a byte of the Windows code page, as a writer without an encoding left it; the write layer writes only UTF-8."
 
+[[test_kicad_fault_call]]
+file = "test_utf8_mode.py"
+function = "test_drc_of_a_board_saved_in_a_code_page_still_comes_from_kicad_cli"
+kind = "rewrite_bytes"
+code = '''faults.rewrite_bytes(board, lambda data: data.replace(TEXT.encode(), 'Ü'.encode('cp1252')))'''
+note = "Issue 627: a board with a byte of the Windows code page, as a writer without an encoding left it; the write layer writes only UTF-8."

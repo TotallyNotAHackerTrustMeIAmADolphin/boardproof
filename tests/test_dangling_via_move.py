@@ -34,6 +34,20 @@ def _at(pcb: Path) -> list[float]:
     return [float(v) for v in via.find("at").values[:2]]
 
 
+def test_a_via_with_no_legal_point_gets_none_with_its_reason(tmp_path: Path) -> None:
+    """GND fill only left of x 146 on F.Cu and only right of x 151 on B.Cu: no point lies in both."""
+    pcb = island_board(tmp_path, ring=None, front=False, extra=(_zone("F.Cu", 1, 137, 146), _zone("B.Cu", 2, 151, 160), _via(148.5, 88, False)))
+    # island_board's own B.Cu pour covers the board: drop it so only the two half pours stay
+    root = write_layer.load(pcb)
+    root.children[:] = [c for c in root.children if c.is_atom or c.name != "zone" or "0000000000e2" not in write_layer.serialise(c, compact=True)]
+    write_layer.save(root, pcb)
+    kicad_cli.refill_and_save(pcb)
+    result = vm.propose_via_fill_moves(pcb, output_dir=tmp_path / "out")
+    assert result["status"] == "nothing_to_do" and result["revision_token"] is None, result
+    [row] = result["no_point"]
+    assert row["uuid"] == VIA and "no point" in row["reason"]
+
+
 def test_no_stored_fill_is_incomplete_never_nothing_to_do(tmp_path: Path) -> None:
     pcb = island_board(tmp_path, ring=None, refill=False, extra=(_via(148, 78.3),))
     result = vm.propose_via_fill_moves(pcb, output_dir=tmp_path / "out")
@@ -124,6 +138,19 @@ def test_a_track_ending_inside_the_via_radius_keeps_the_via_in_place(tmp_path: P
     assert result["moves"] == [], result
     [row] = result["no_point"]
     assert row["uuid"] == VIA and "track ends on it" in row["reason"]
+
+
+def test_the_proposed_point_lies_in_the_real_fill_polygon(tmp_path: Path) -> None:
+    from boardproof import edge_loops
+
+    pcb = _outside(tmp_path)
+    [move] = vm.propose_via_fill_moves(pcb, output_dir=tmp_path / "out")["moves"]
+    root = write_layer.load(pcb)
+    for layer in ("F.Cu", "B.Cu"):
+        rings = [[(float(p.values[0]), float(p.values[1])) for p in f.find("pts").find_all("xy")]
+                 for z in root.children if not z.is_atom and z.name == "zone" for f in z.find_all("filled_polygon")
+                 if str(f.find("layer").values[0]) == layer]
+        assert any(edge_loops.point_in_ring(tuple(move["to"]), r) for r in rings), (layer, move)
 
 
 def test_a_rise_in_unconnected_items_is_refused(tmp_path: Path, monkeypatch) -> None:

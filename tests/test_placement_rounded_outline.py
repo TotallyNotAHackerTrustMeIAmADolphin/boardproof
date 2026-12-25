@@ -26,7 +26,6 @@ from boardproof.toolsets import placement as placement_toolset
 from tests.test_isolation import GOLDEN_DIR, GOLDEN_NAME, SQUARE, apply
 from tests.test_board_outline import _no_outline_drc
 from tests._fixture_copy import copy_fixture
-from tests._table import pick
 
 X0, Y0, W, H = 123.5, 85.0, 50.0, 40.0
 BOX = (X0, Y0, X0 + W, Y0 + H)
@@ -158,6 +157,15 @@ def test_unequal_radii_and_a_sharp_corner_are_read(tmp_path):
             assert _covered((cx + sx * r * 0.99, cy + sy * r * 0.99), outline), name
     # the sharp bottom-left corner holds no cut-out at all
     assert not any(c[0] < BOX[0] + 1.0 and c[3] > BOX[3] - 1.0 for c in outline.cutouts)
+
+
+def test_a_rounded_rectangle_with_a_slot_reports_both(tmp_path):
+    pcb = _rounded(tmp_path, 6.0)
+    slotted = Path(apply(pcb, tmp_path, slots=[SQUARE])["output_pcb"])
+    outline, problem = placement_anchor.outline_rect(write_layer.load(slotted))
+    assert problem is None and outline.box == pytest.approx(BOX, abs=1e-6)
+    assert any(c[0] >= 168.0 and c[2] <= 170.0 and c[1] >= 99.0 for c in outline.cutouts)  # the slot
+    assert any(c[2] <= BOX[0] + 6.0 + 1e-6 for c in outline.cutouts)  # a corner
 
 
 def test_a_stadium_is_still_not_a_rectangle(tmp_path):
@@ -299,6 +307,49 @@ def _at(pcb: Path, ref: str):
                 not c.is_atom and c.name == "property" and c.values[:2] == ["Reference", ref] for c in fp.children):
             return [float(v) for v in fp.find("at").values]
     raise AssertionError(ref)
+
+
+def test_place_footprints_refuses_a_courtyard_in_a_slot_and_writes_nothing(tmp_path, tools, slotted):
+    before = slotted.read_bytes()
+    # SQUARE is the page box (168.5, 100, 169.5, 110): local x 45, y 15 .. 25
+    result = tools["place_footprints"](str(slotted), [
+        {"reference": "R1", "x": 45.0, "y": 20.0},   # on the slot
+        {"reference": "C1", "x": 10.0, "y": 20.0},   # a fine move: all or nothing
+    ])
+    assert result["status"] == "error" and result["code"] == "in_cutout", result
+    assert [e["reference"] for e in result["errors"]] == ["R1"], result
+    assert slotted.read_bytes() == before
+
+
+def test_place_footprints_moves_a_part_beside_the_slot(tmp_path, tools, slotted):
+    result = tools["place_footprints"](str(slotted), [{"reference": "R1", "x": 30.0, "y": 20.0}], detail=True)
+    assert result["status"] == "ok" and result["moved"] == ["R1"], result
+    assert _at(slotted, "R1")[:2] == pytest.approx([X0 + 30.0, Y0 + 20.0], abs=1e-6)
+
+
+def test_place_footprints_uses_the_rotated_courtyard(tmp_path, tools, slotted):
+    part = next(p for p in placement_anchor.read_parts(write_layer.load(slotted)) if p.reference == "R1")
+    w, h = part.box[2] - part.box[0], part.box[3] - part.box[1]
+    assert abs(w - h) > 0.5, (w, h)
+    wide, tall = (w, h) if w > h else (h, w)
+    # park the centre so the part clears the slot (x 168.5..169.5) only while it is the narrow way round
+    cx = 168.5 - 0.1 - tall / 2
+    spec = {"reference": "R1", "x": cx - X0, "y": 105.0 - Y0}
+    flat, upright = (0.0, 90.0) if w > h else (90.0, 0.0)
+    flat_result = tools["place_footprints"](str(slotted), [{**spec, "rotation": flat}])
+    upright_result = tools["place_footprints"](str(slotted), [{**spec, "rotation": upright}])
+    outcomes = sorted([flat_result["status"], upright_result["status"]])
+    assert outcomes == ["error", "ok"], (flat_result, upright_result, wide)
+    refused = flat_result if flat_result["status"] == "error" else upright_result
+    assert refused["code"] == "in_cutout", refused
+
+
+def test_place_footprints_keeps_the_locked_refusal_and_a_locked_part_is_not_a_cutout_error(tmp_path, tools, slotted):
+    assert tools["lock_footprints"](str(slotted), ["R1"])["status"] == "ok"
+    before = slotted.read_bytes()
+    result = tools["place_footprints"](str(slotted), [{"reference": "R1", "x": 45.0, "y": 20.0}])
+    assert result["status"] == "error" and result["errors"][0]["code"] == "locked_footprint", result
+    assert slotted.read_bytes() == before
 
 
 def test_place_footprints_on_a_board_without_slots_is_unchanged(tmp_path, tools):
@@ -694,6 +745,14 @@ def test_a_valid_stadium_stays_accepted_with_and_without_a_slot(tmp_path, tools)
     assert tools["place_footprints"](str(both), [{"reference": "R1", "x": 8.0, "y": 20.0}])["status"] == "ok"
 
 
+@pytest.mark.parametrize("radius", [0.3, 3.0, 20.0])
+def test_the_accepted_classes_stay_accepted(tmp_path, tools, radius):
+    pcb = _rounded(tmp_path, radius, f"r{int(radius * 10)}")
+    assert tools["place_footprints"](str(pcb), [{"reference": "R1", "x": 25.0, "y": 20.0}])["status"] == "ok"
+    plain = _golden(tmp_path, "plain")
+    assert tools["place_footprints"](str(plain), [{"reference": "R1", "x": 25.0, "y": 20.0}])["status"] == "ok"
+
+
 # --------------------------------------------------------------------------- review round 3: any Edge.Cuts problem fails closed
 
 
@@ -756,7 +815,7 @@ def _problem_cases() -> dict:
     }
 
 
-@pytest.mark.parametrize("name", pick(sorted(_problem_cases()), 2, 7, 16))
+@pytest.mark.parametrize("name", sorted(_problem_cases()))
 def test_any_edge_cuts_problem_makes_place_footprints_refuse(tmp_path, tools, name):
     build, local = _problem_cases()[name]
     pcb = _replace_outline(_golden(tmp_path, name), build())

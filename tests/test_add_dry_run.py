@@ -224,6 +224,22 @@ def test_the_self_check_fires_in_a_dry_run_on_a_corrupted_stage(work, monkeypatc
     assert _snapshot(folder) == before
 
 
+def test_connect_pins_dry_run_refuses_a_connectivity_change_as_the_real_call_does(work):
+    folder, sheet, pins = work
+    tools = _tools()
+    for text, ref in (("A", "R1"), ("B", "R2")):
+        x, y = pins[(ref, "1")]
+        assert tools["add_labels"](str(sheet), [{"kind": "label", "text": text, "x": x, "y": y}])["status"] == "ok"
+    before = _snapshot(folder)
+    args = {"connections": [{"from": "R1.1", "to": "R2.1"}]}
+    dry = tools["connect_pins"](str(sheet), **args, dry_run=True)
+    real = tools["connect_pins"](str(sheet), **args)
+    assert dry["ok"] is False and dry["code"] == "connectivity_changed", dry
+    assert real["code"] == "connectivity_changed"
+    assert dry["connectivity"] == real["connectivity"]
+    assert _snapshot(folder) == before
+
+
 def test_a_dry_run_reads_the_sheet_while_kicad_holds_it_and_the_real_call_is_refused(work):
     """The sheet is not written by a dry run, so the lock of an open KiCad does not stop a preview (the convention of
     the other dry runs); the real call is still refused with file_open_in_kicad."""

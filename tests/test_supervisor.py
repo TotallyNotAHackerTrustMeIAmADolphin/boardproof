@@ -170,6 +170,73 @@ def test_changed_source_answers_the_next_call_with_the_same_toolsets(src, connec
     assert all("method" in m for m in client.other)
 
 
+def test_handshake_client_gets_the_new_code_too(src, connect):
+    client = connect(modern=False)
+    client.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}})
+    client.send("notifications/initialized")
+    client.call("load_toolset", name="simulation")
+    edit(src, OLD_TEXT, NEW_TEXT)
+    assert client.loaded()[0] == {"project", "simulation"}
+    assert client.description()[0].startswith(NEW_TEXT)
+    assert "notifications/tools/list_changed" in client.methods()
+
+
+def test_a_refused_handshake_is_not_replayed(src, connect):
+    """Claude Code 2.1 sends both openings at once; the server takes the first and refuses the second."""
+    client = connect()
+    client.send("server/discover", {}, "probe")
+    opening = {"jsonrpc": "2.0", "id": 0, "method": "initialize",
+               "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}
+    client.proc.stdin.write(json.dumps(opening).encode() + b"\n")
+    client.proc.stdin.flush()
+    assert "error" in json.loads(client.answer_line(0))
+    listen(client)
+    client.call("load_toolset", name="simulation")
+    edit(src, OLD_TEXT, NEW_TEXT)
+    loaded, result = client.loaded()
+    assert "old code" not in result["content"][-1]["text"], result["content"][-1]["text"]
+    assert loaded == {"project", "simulation"}
+    assert client.description()[0].startswith(NEW_TEXT)
+    assert all("params" in m for m in client.other if m.get("method") == "notifications/tools/list_changed")
+
+
+def test_code_that_does_not_start_keeps_the_old_worker_and_every_result_says_so(src, connect):
+    client = connect()
+    client.loaded()
+    path = src / "boardproof" / "server.py"
+    good = path.read_text(encoding="utf-8")
+    path.write_text("raise RuntimeError('boom')\n", encoding="utf-8")
+    for _ in range(2):
+        loaded, result = client.loaded()
+        assert loaded == {"project"}
+        assert "old code" in result["content"][-1]["text"] and "boom" in result["content"][-1]["text"]
+    path.write_text(good.replace(OLD_TEXT, NEW_TEXT), encoding="utf-8")
+    assert "old code" not in client.loaded()[1]["content"][-1]["text"]
+    assert client.description()[0].startswith(NEW_TEXT)
+
+
+def test_the_note_is_in_the_structured_result_as_well(src, connect):
+    """A client that gets structuredContent shows the model that and not the content blocks (Claude Code does)."""
+    client = connect()
+    client.loaded()
+    (src / "boardproof" / "server.py").write_text("raise RuntimeError('boom')\n", encoding="utf-8")
+    structured = client.loaded()[1]["structuredContent"]
+    assert "old code" in structured["boardproof_note"] and "boom" in structured["boardproof_note"]
+
+
+def test_source_that_changes_while_the_new_worker_starts_is_not_served(src, connect):
+    client = connect()
+    client.loaded()
+    path = src / "boardproof" / "server.py"
+    final = path.read_text(encoding="utf-8").replace(OLD_TEXT, NEW_TEXT)
+    (src / "final.py").write_text(final, encoding="utf-8")
+    # the half-way state goes on to the final one while it is being imported, as in a long git checkout
+    edit(src, "from __future__ import annotations\n",
+         "from __future__ import annotations\nimport shutil\n"
+         f"shutil.copyfile({str(src / 'final.py')!r}, {str(path)!r})\n")
+    assert client.description()[0].startswith(NEW_TEXT)  # the first answer after the change
+
+
 def test_a_running_call_is_finished_by_the_old_worker(src, connect, tmp_path):
     client = connect()
     client.loaded()
@@ -183,6 +250,31 @@ def test_a_running_call_is_finished_by_the_old_worker(src, connect, tmp_path):
     assert client.description()[0].startswith(NEW_TEXT)
 
 
+def test_a_cancelled_call_still_writing_is_not_cut_off(src, connect, tmp_path):
+    client = connect()
+    client.loaded()
+    slow = client.start("tools/call", {"name": "slow_write", "arguments": {"seconds": 3, "path": str(tmp_path / "out")}})
+    wait_for(client, tmp_path / "out.started")
+    client.send("notifications/cancelled", {"requestId": slow})
+    edit(src, OLD_TEXT, NEW_TEXT)
+    assert client.description()[0].startswith(NEW_TEXT)
+    assert (tmp_path / "out").exists()  # the old worker had ended, its write done, before the new one answered
+
+
+def test_source_that_changes_while_a_cancelled_call_is_finished_is_not_missed(src, connect):
+    late = src / "boardproof" / "late.py"
+    client = connect()
+    client.loaded()
+    slow = client.start("tools/call", {"name": "slow_write", "arguments": {"seconds": 6, "path": str(late)}})
+    wait_for(client, late.with_name("late.py.started"))
+    client.send("notifications/cancelled", {"requestId": slow})
+    # the first change says whether the second was there at the start; the cancelled call makes the second as it ends
+    edit(src, "    @mcp.tool()\n    def slow_write(", "    from pathlib import Path\n"
+         "    @mcp.tool(description=str(Path(__file__).with_name('late.py').exists()))\n    def slow_write(")
+    tools = {t["name"]: t["description"] for t in client.request("tools/list")["tools"]}
+    assert late.exists() and tools["slow_write"] == "True"
+
+
 # A default encoding that is not UTF-8: the code page on Windows, ASCII elsewhere (issue 627).
 OTHER_ENCODING = {"PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0", "LC_ALL": "C"}
 
@@ -194,6 +286,20 @@ def test_every_worker_and_its_children_default_to_utf8(src, connect):
     second = json.loads(client.call("encodings")["content"][0]["text"])
     assert first.pop("pid") != second.pop("pid")
     assert first == second == {"worker": "utf-8", "child": "utf-8"}
+
+
+def test_a_supervisor_from_before_issue_627_keeps_its_worker_and_says_why(src, connect):
+    """An update of the checkout reaches a supervisor that is already running and starts workers without UTF-8 mode."""
+    path = src / "boardproof" / "supervisor.py"
+    text = path.read_text(encoding="utf-8")
+    assert text.count('"PYTHONUTF8": "1"') == 1
+    path.write_text(text.replace('"PYTHONUTF8": "1"', '"BOARDPROOF_OLD": "1"'), encoding="utf-8")
+    edit(src, "    if not _reads_utf8():", "    if False:")
+    client = connect(**OTHER_ENCODING)
+    assert json.loads(client.call("encodings")["content"][0]["text"])["worker"] != "utf-8"
+    edit(src, "    if False:", "    if not _reads_utf8():")
+    note = client.call("encodings")["content"][-1]["text"]
+    assert "comes from old code" in note and "PYTHONUTF8=1" in note
 
 
 def test_a_dead_worker_ends_the_server(connect):
@@ -219,6 +325,68 @@ def test_without_a_change_the_lines_are_the_workers_own(connect):
     assert "Gerät 電" in json.loads(direct.echo)["result"]["content"][0]["text"]
 
 
+def test_lines_the_server_ignores_or_refuses_neither_end_it_nor_stop_the_updates(src, connect, tmp_path):
+    client = connect()
+    client.loaded()
+
+    def line(method, **fields):
+        return json.dumps({"jsonrpc": "2.0", "method": method, "params": {"_meta": META}, **fields})
+
+    for raw in (line("tools/list", id="a", params=[1]), line("notifications/cancelled", params=[1]),
+                line("tools/list", id=[1]),
+                line("tools/list", id=1.5), line("tools/list", id=None), line("tools/list", id="b", jsonrpc="1.0"),
+                line("subscriptions/listen"), line("initialize"), line("notifications/initialized"), "[" * 100000):
+        client.proc.stdin.write(raw.encode() + b"\n")
+    client.proc.stdin.flush()
+    slow = client.start("tools/call", {"name": "slow_write", "arguments": {"seconds": 1, "path": str(tmp_path / "out")}})
+    wait_for(client, tmp_path / "out.started")
+    client.send("notifications/cancelled", {"requestId": [1]})  # while a call runs: an empty dict never hashes the key
+    client.send("notifications/cancelled", {"requestId": str(slow)})  # the SDK takes "7" and 7 as one id
+    edit(src, OLD_TEXT, NEW_TEXT)
+    # a request the old worker refuses for its _meta says nothing about the new code
+    client.proc.stdin.write(line("tools/list", id="c", params={"_meta": {**META, "io.modelcontextprotocol/protocolVersion": "1"}}).encode() + b"\n")
+    client.proc.stdin.flush()
+    assert "error" in json.loads(client.answer_line("c"))
+    assert "old code" not in client.loaded()[1]["content"][-1]["text"]
+    assert client.description()[0].startswith(NEW_TEXT)
+
+
+def test_code_that_does_not_start_is_started_once_per_change(src, connect, tmp_path):
+    client = connect()
+    client.loaded()
+    starts = tmp_path / "starts"
+    broken = f"open({str(starts)!r}, 'a').write('x')\nraise RuntimeError('boom')\n"
+    (src / "boardproof" / "server.py").write_text(broken, encoding="utf-8")
+    client.loaded()
+    client.loaded()
+    assert starts.read_text() == "x"
+
+
+def test_a_new_worker_that_is_not_taken_is_ended(src, connect, tmp_path):
+    client = connect()
+    client.loaded()
+    alive = tmp_path / "alive"
+    edit(src, EXTRA_TOOLS.splitlines()[-1] + ") -> list[dict]:", f"""    def list_toolsets() -> list[dict]:
+        import threading, time
+        threading.Thread(target=lambda: [(open({str(alive)!r}, "a").write("x"), time.sleep(0.05)) for _ in range(600)]).start()
+        raise RuntimeError("boom")
+
+    def _unused() -> list[dict]:""")
+    assert "could not be started: tools/call failed" in client.loaded()[1]["content"][-1]["text"]
+    size = alive.stat().st_size
+    time.sleep(1)
+    assert alive.stat().st_size == size
+
+
+def test_the_note_reaches_a_tool_without_a_structured_result(src, connect):
+    client = connect()
+    client.loaded()
+    (src / "boardproof" / "server.py").write_text("raise RuntimeError('boom')\n", encoding="utf-8")
+    result = client.call("unload_toolset", name="project")
+    assert "structuredContent" not in result
+    assert "old code" in result["content"][-1]["text"]
+
+
 def test_a_crash_answers_with_its_type_and_message(src, connect):
     # Issue 586. server.py runs as ``__main__`` here, and its frames count as boardproof all the same.
     edit(src, "    @mcp.tool()\n    def list_toolsets(", """    @mcp.tool()
@@ -234,6 +402,32 @@ def test_a_crash_answers_with_its_type_and_message(src, connect):
     assert text.startswith("Error executing tool crash: AttributeError: module 'boardproof.write_layer' has no attribute")
     assert "The state of the files was not checked after the failure" in text
     assert "a mix of old and new code" in text
+
+
+def test_a_line_is_split_as_the_server_splits_it(src, connect):
+    client = connect()
+    client.loaded()
+    line = json.dumps({"jsonrpc": "2.0", "id": "a", "method": "tools/list", "params": {"_meta": META}})
+    client.proc.stdin.write(line.replace(", ", ",\r", 1).encode() + b"\n")  # two broken lines for the server
+    client.proc.stdin.write(line.replace('"a"', '"b"').encode().replace(b", ", b", \xff", 1) + b"\n")  # a broken one
+    client.loaded()  # the lines are read before the change
+    edit(src, OLD_TEXT, NEW_TEXT)
+    assert client.description()[0].startswith(NEW_TEXT)
+    assert not {"a", "b"} & {msg.get("id") for msg in client.other}
+
+
+def test_a_call_with_a_byte_that_is_not_utf8_keeps_its_answer(src, connect, tmp_path):
+    client = connect()
+    client.loaded()
+    params = {"name": "slow_write", "arguments": {"seconds": 2, "path": str(tmp_path / "out")},
+              "_meta": {**META, "io.modelcontextprotocol/clientInfo": {"name": "BYTE", "version": "0"}}}
+    line = json.dumps({"jsonrpc": "2.0", "id": "a", "method": "tools/call", "params": params})
+    client.proc.stdin.write(line.encode().replace(b"BYTE", b"\xff") + b"\n")
+    client.proc.stdin.flush()
+    wait_for(client, tmp_path / "out.started")
+    edit(src, OLD_TEXT, NEW_TEXT)
+    client.start("tools/list")
+    assert "result" in json.loads(client.answer_line("a"))
 
 
 # -- the guards against rare orders of events, on the class itself

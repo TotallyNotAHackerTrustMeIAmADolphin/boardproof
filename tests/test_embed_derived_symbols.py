@@ -10,13 +10,14 @@ import re
 from pathlib import Path
 
 import pytest
-from kicad_tools.sexp import parse_string
+from kicad_tools.schematic.models.symbol import SymbolDef
+from kicad_tools.sexp import SExp, parse_string
 
-from boardproof import kicad_cli, lib_refresh, sheet_editing, symbol_libs, write_layer
+from boardproof import kicad_cli, lib_refresh, sheet_authoring, sheet_editing, symbol_libs, write_layer
 from tests import test_refresh_lib_symbols as base
 from tests import test_refresh_lib_symbols_drawing as drawing
-from tests.test_refresh_lib_symbols import DUAL, OTHER, P1, P2, _bytes, _embedded, _kids, _mismatches, _part, _pin, _symbol_node, _text, _tools
-from tests.test_refresh_lib_symbols_drawing import FIELDS, FONT, INHERITED, _derived, _family, _field, _set_versioned_library
+from tests.test_refresh_lib_symbols import DUAL, OTHER, P1, P2, _bytes, _embedded, _kids, _mismatches, _part, _pin, _root, _symbol_node, _text, _tools
+from tests.test_refresh_lib_symbols_drawing import BODY, FIELDS, FONT, INHERITED, _derived, _family, _field, _set_versioned_library, _variant
 
 # the fixtures of the base module, used here by name
 template, sheet = base.template, base.sheet
@@ -58,7 +59,7 @@ def _chains() -> tuple[list[str], dict[str, str]]:
     return symbols, want
 
 
-@pytest.mark.parametrize("version", [NEW])
+@pytest.mark.parametrize("version", [OLD, NEW])
 def test_add_symbols_embeds_a_derived_symbol_as_kicad_does(sheet, version):
     symbols, want = _chains()
     _library(sheet, *symbols, version=version)
@@ -74,6 +75,43 @@ def test_add_symbols_embeds_a_derived_symbol_as_kicad_does(sheet, version):
         assert _field(_embedded(sheet, f"parts:{name}"), re.sub("^(No|Three)", "", name)) == text, name
     placed = {p.get_string(0): p.get_string(1) for p in _kids(_symbol_node(sheet, "X1"), "property")}
     assert placed["Footprint"] == "base Footprint" and placed["Datasheet"] == "own Datasheet"  # the placed symbol takes them over
+
+
+def test_add_labels_embeds_a_derived_power_symbol_as_kicad_does(sheet):
+    def power(name: str, more: str) -> str:
+        return (f'(symbol "{name}" {more} (property "Reference" "#PWR" (at 0 0 0) {FONT}) (property "Value" "{name}" (at 0 0 0) {FONT}) '
+                f'(property "Footprint" "" (at 0 0 0) {FONT}) (property "Datasheet" "" (at 0 0 0) {FONT})')
+
+    pin = _pin("1", "RAIL", 0, 0, 90).replace("pin passive", "pin power_in")
+    root = power("RAIL", "(power) (in_bom yes) (on_board yes)") + f' (property "Description" "a rail" (at 0 0 0) {FONT}) (symbol "RAIL_1_1" {pin}))'
+    _library(sheet, root, power("RAIL2", '(extends "RAIL")') + f' (property "Description" "" (at 0 0 0) {FONT}))', power("RAIL3", '(extends "RAIL2")') + ")")
+    out = _tools()["add_labels"](str(sheet), [{"kind": "power", "text": "parts:RAIL2", "x": 101.6, "y": 46.99}, {"kind": "power", "text": "parts:RAIL3", "x": 101.6, "y": 54.61}])
+    assert out["status"] == "ok", out
+    assert _mismatches(sheet) == 0
+    nets = sheet_editing.nets_from(sheet)
+    assert ("W1", "1") in nets["RAIL2"] and ("W1", "2") in nets["RAIL3"], nets
+
+
+def test_units_body_styles_and_pin_display_are_the_roots(sheet):
+    """Unit 2 of a grandchild draws and connects like unit 2 of the root under the same field texts."""
+    one = _part(P1, P2)
+    head, rest = DUAL.replace("Dual", "Two").split('(symbol "Two_0_1"')
+    blocks = '(symbol "Two_0_1"' + rest[:-1]
+    second = "".join(f'(symbol "Two_{u}_2" {_pin(n, "Z" + n, 0, 6.35, 270)} {BODY})' for u, n in ((1, "1"), (2, "3")))
+    root = head.replace('"Value" "Two"', '"Value" "V"') + blocks + second + ")"
+    child = [f'(symbol "{n}" (extends "{p}") (property "Reference" "U" (at 0 0 0) {FONT}) (property "Value" "V" (at 0 0 0) {FONT}))' for n, p in (("Kid", "Two"), ("Kidkid", "Kid"))]
+    _set_versioned_library(sheet, 20241209, one, OTHER, DUAL, root, *child)
+    drawn = {}
+    for name in ("Two", "Kidkid"):
+        out = _add(sheet, [name], prefix=name, unit=2)
+        assert out["status"] == "ok", out
+        ref = f"{name}1"
+        assert _netlist_pins(sheet, ref) == {"3", "4"}
+        entry = _embedded(sheet, f"parts:{name}")
+        assert sorted(re.sub("^.*?_", "", b.get_string(0)) for b in _kids(entry, "symbol")) == ["0_1", "1_1", "1_2", "2_1", "2_2"]
+        drawn[name] = lib_refresh._in_kicads_form([entry], lib_refresh._file_version(_root(sheet)))[0]
+    assert _mismatches(sheet) == 0
+    assert lib_refresh._differences(drawn["Two"], drawn["Kidkid"]) == ([], [])
 
 
 # --------------------------------------------------------------------------- refused, nothing written
@@ -101,7 +139,47 @@ def test_a_derived_symbol_that_cannot_be_flattened_is_refused_and_nothing_writte
     assert _bytes(sheet) == before
 
 
+def test_a_derived_symbol_the_sheets_version_cannot_hold_is_refused(sheet):
+    """A pin named "~" in a new library: the older sheet reads any spelling of it as no name."""
+    root = _family()[0].replace('(name "A"', '(name "~"')
+    _library(sheet, root, _derived("Kid", "Base", "MPN"), version=NEW)
+    before = _bytes(sheet)
+    for out in (_add(sheet, ["Kid"]), _replace(sheet, "Kid")):
+        assert out["ok"] is False and "cannot hold" in out["reason"], out
+    assert _bytes(sheet) == before
+
+
 # --------------------------------------------------------------------------- the plain copy is missing: lib_name only
+
+
+def _drop_plain(sch: Path, name: str) -> None:
+    root = _root(sch)
+    table = _kids(root, "lib_symbols")[0]
+    table.children[:] = [e for e in table.children if e.get_string(0) != name]
+    write_layer.save(root, sch)
+
+
+def test_a_symbol_the_sheet_uses_only_through_lib_name_is_loaded_from_the_library(sheet):
+    _variant(sheet, _part(P1, P2), "U1", "Part_1")
+    _variant(sheet, _part(P1, P2), "U2", "Part_2")
+    _drop_plain(sheet, "parts:Part")
+    out = _add(sheet, ["Part"])
+    assert out["status"] == "ok", out
+    assert _netlist_pins(sheet, "X1") == {"1", "2"} and _mismatches(sheet) == 0
+
+
+def test_an_installed_symbol_the_sheet_uses_only_through_lib_name_is_loaded_from_the_library(sheet):
+    """kicad_tools finds this lib_id in the installed libraries when it loads the sheet, and took it for one the sheet embeds."""
+    lib_id = "Amplifier_Current:INA281A2"
+    assert _tools()["add_symbols"](str(sheet), [{"lib_id": lib_id, "x": 50.8, "y": 127, "ref": "X1"}])["status"] == "ok"
+    root = _root(sheet)
+    entry = next(e for e in _kids(_kids(root, "lib_symbols")[0], "symbol") if e.get_string(0) == lib_id)
+    entry.children[:] = lib_refresh._renamed(entry, "INA_1").children
+    node = next(s for s in _kids(root, "symbol") if sheet_editing._ref(s) == "X1")
+    node.children.insert(0, SExp.list("lib_name", write_layer.string("INA_1")))
+    write_layer.save(root, sheet)
+    assert _tools()["add_symbols"](str(sheet), [{"lib_id": lib_id, "x": 101.6, "y": 127, "ref": "X2"}])["status"] == "ok"
+    assert _netlist_pins(sheet, "X1") == _netlist_pins(sheet, "X2") == {"1", "2", "3", "4", "5"} and _mismatches(sheet) == 0
 
 
 def test_a_project_power_symbol_can_be_placed_a_second_time(sheet):
@@ -111,6 +189,35 @@ def test_a_project_power_symbol_can_be_placed_a_second_time(sheet):
         out = _tools()["add_labels"](str(sheet), [{"kind": "power", "text": "parts:RAIL", "x": 101.6, "y": y}])
         assert out["status"] == "ok", out
     assert {("W1", "1"), ("W1", "2")} <= sheet_editing.nets_from(sheet)["RAIL"]
+
+
+def test_a_name_kicad_spells_differently_is_found_after_its_rewrite(sheet):
+    _library(sheet, *_family(), _derived("K{slash}x", "Base", "MPN"), _derived("R{slash}x", "K{slash}x", "Datasheet"))
+    out = _add(sheet, ["K{slash}x", "R{slash}x"])
+    assert out["status"] == "ok", out
+    assert _replace(sheet, "R{slash}x")["ok"] is True
+    assert all(_netlist_pins(sheet, ref) == {"1", "2"} for ref in ("X1", "X2", "W1")) and _mismatches(sheet) == 0
+
+
+def test_an_empty_extends_is_no_parent(sheet):
+    """KiCad drops the token and the symbol keeps its own pins."""
+    own = _part(P1, P2).replace("Part", "Alone").replace('(symbol "Alone" ', '(symbol "Alone" (extends "") ', 1)
+    _library(sheet, own)
+    for prefix, y in (("X", 127), ("Y", 152.4)):
+        out = _add(sheet, ["Alone"], prefix=prefix, y=y)
+        assert out["status"] == "ok", out
+    assert _replace(sheet, "Alone")["ok"] is True
+    assert not _kids(_embedded(sheet, "parts:Alone"), "extends")
+    # a copy embedded before issue 607 holds the bare nickname, and KiCad reads its pins all the same
+    node = SymbolDef.from_library("parts:Alone", lib_paths=[sheet.parent / "lib"]).to_sexp_nodes()[0]
+    assert _text(_kids(node, "extends")[0]) == '(extends "parts:")'
+    root = _root(sheet)
+    table = _kids(root, "lib_symbols")[0]
+    table.children[table.children.index(next(e for e in table.children if e.get_string(0) == "parts:Alone"))] = node
+    write_layer.save(root, sheet)
+    assert _netlist_pins(sheet, "X1") == {"1", "2"}
+    assert _add(sheet, ["Alone"], prefix="Z", y=177.8)["status"] == "ok" and _netlist_pins(sheet, "Z1") == {"1", "2"}
+    assert all(_netlist_pins(sheet, ref) == {"1", "2"} for ref in ("X1", "Y1", "W1")) and _mismatches(sheet) == 0
 
 
 ODD_EXTENDS = {"no_value": "(extends)", "two": '(extends "") (extends "7805")', "unquoted": "(extends 7805)", "two_values": '(extends "7805" "Base")'}
@@ -129,7 +236,62 @@ def test_an_extends_that_is_not_one_text_is_refused(sheet, monkeypatch, odd, lev
     assert _bytes(sheet) == before
 
 
+def test_a_parents_name_without_quotes_is_read_as_kicad_reads_it(sheet):
+    _library(sheet, *_family(), _derived("Kid", "Base", "MPN").replace('(extends "Base")', "(extends Base)"))
+    assert "(extends Base)" in (sheet.parent / "lib" / "parts.kicad_sym").read_text(encoding="utf-8")
+    assert _add(sheet, ["Kid"])["status"] == "ok"
+    assert _netlist_pins(sheet, "X1") == {"1", "2"} and _mismatches(sheet) == 0
+
+
+def test_a_copy_in_the_sheet_with_an_odd_extends_is_not_used(sheet):
+    _library(sheet, *_family())
+    assert _add(sheet, ["Grandchild"])["status"] == "ok"
+    root = _root(sheet)
+    entry = next(e for e in _kids(_kids(root, "lib_symbols")[0], "symbol") if e.get_string(0) == "parts:Grandchild")
+    entry.children[1:1] = [SExp.list("extends", write_layer.string("")), SExp.list("extends", write_layer.string("parts:Base"))]
+    with pytest.raises(sheet_authoring.SheetAuthoringError, match="extends token"):
+        symbol_libs.require_whole_copy(entry, "parts:Grandchild")
+    write_layer.save(root, sheet)
+    before = _bytes(sheet)
+    for out in (_add(sheet, ["Grandchild"], prefix="Y"), _replace(sheet, "Grandchild", allow_connectivity_change=True)):
+        assert out["ok"] is False and "extends token" in out["reason"], out
+    out = _tools()["refresh_lib_symbols"](str(sheet))
+    assert out["ok"] is True and [u["library_symbol"] for u in out["undecided"]] == ["parts:Grandchild"] and "extends token" in out["undecided"][0]["reason"], out
+    assert _bytes(sheet) == before
+
+
 # --------------------------------------------------------------------------- the installed libraries
+
+
+@pytest.mark.parametrize("global_table", [True, False])
+def test_a_symbol_that_extends_nothing_is_embedded_as_before_and_costs_no_kicad_run(sheet, monkeypatch, global_table):
+    """The oracle is the loader's own node, which was embedded before issue 607."""
+    def fails(*args):
+        raise AssertionError("a plain symbol needs no rewrite")
+
+    monkeypatch.setattr(lib_refresh, "_upgraded", fails)
+    if not global_table:
+        monkeypatch.setattr(symbol_libs, "_global_tables", list)
+    ids = ["Device:C", "Device:LED", "Amplifier_Operational:LM324", "Connector_Generic:Conn_02x05_Odd_Even", "74xx:74HC00", "Transistor_FET:BSS138"]
+    folder = symbol_libs.kicad_symbol_dirs()[0]
+    want = {i: SymbolDef.from_library(i, lib_paths=[folder]) for i in ids}
+    plain = [i for i in ids if want[i]._parent_node is None]
+    assert len(plain) >= 3
+    out = _tools()["add_symbols"](str(sheet), [{"lib_id": n, "x": 50.8 * (i + 1), "y": 127, "ref": f"X{i + 1}"} for i, n in enumerate(plain)])
+    assert out["status"] == "ok", out
+    for lib_id in plain:
+        assert _text(_embedded(sheet, lib_id)) == _text(parse_string(write_layer.serialise(want[lib_id].to_sexp_nodes()[0])))
+
+
+def test_a_plain_symbol_whose_name_ends_like_a_drawing_block_has_its_pins(sheet):
+    """kicad_tools embedded it without the nickname: refused with a wrong reason, and ``ok`` for a reference with #."""
+    name = "Plain_1_2"
+    _library(sheet, _part(P1, P2).replace("Part", name))
+    out = _tools()["add_symbols"](str(sheet), [{"lib_id": "Connector:Raspberry_Pi_2_3", "x": 101.6, "y": 152.4, "ref": "J1"}, {"lib_id": f"parts:{name}", "x": 25.4, "y": 127, "ref": "#PWR09"}])
+    assert out["status"] == "ok", out
+    assert _kids(_embedded(sheet, f"parts:{name}"), "symbol") and len(_netlist_pins(sheet, "J1")) == 40
+    assert _replace(sheet, name, allow_connectivity_change=True)["ok"] is True
+    assert _netlist_pins(sheet, "W1") == {"1", "2"} and _mismatches(sheet) == 0
 
 
 # --------------------------------------------------------------------------- the self-checks

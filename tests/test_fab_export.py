@@ -240,6 +240,16 @@ def test_an_unattributed_through_hole_footprint_is_placed_at_its_pad_centre(tmp_
     assert (_mm(cpl["J1"]["Mid X"]), _mm(cpl["J1"]["Mid Y"])) == pytest.approx((x + 1.27, y), abs=1e-3)
 
 
+@pytest.mark.parametrize("attribute", ["dnp", "exclude_from_pos_files"])
+def test_a_footprint_the_board_marks_out_is_not_placed_and_is_listed(tmp_path, attribute):
+    pcb = _project(tmp_path)
+    _edit_footprint(pcb, "D1", _set_attr("smd", attribute))
+    result = _export(pcb, tmp_path / "out")
+    assert "D1" not in _rows(result["placement"])
+    assert result["not_in_cpl"] == [{"reference": "D1", "reason": f"{attribute} (board)"}]
+    assert result["bom_not_in_cpl"] == ["D1"]
+
+
 def test_a_schematic_dnp_part_is_neither_placed_nor_ordered(tmp_path):
     pcb = _project(tmp_path)
     sch = pcb.with_suffix(".kicad_sch")

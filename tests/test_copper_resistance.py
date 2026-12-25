@@ -316,7 +316,11 @@ GOOD = {"net": "VCC", "source": ["J1.1"], "sink": ["J2.1"], "current_a": 1}
 
 
 @pytest.mark.parametrize("paths, kw", [
-    ([{**GOOD, "current_a": float("nan")}], {}),
+    ([], {}), ("x", {}), ([GOOD] * 21, {}), ([{**GOOD, "current_a": 0}], {}), ([{**GOOD, "current_a": True}], {}),
+    ([{**GOOD, "current_a": float("nan")}], {}), ([{**GOOD, "extra": 1}], {}), ([{**GOOD, "source": []}], {}),
+    ([{**GOOD, "sink": "J2.1"}], {}), ([{**GOOD, "sink": ["J1.1"]}], {}), ([{**GOOD, "sink": ["J9.1"]}], {}),
+    ([GOOD], {"copper_temp_c": float("inf")}), ([GOOD], {"via_plating_um": 0}), ([GOOD], {"tolerance_percent": 0}),
+    ([GOOD], {"copper_um": 0}), ([GOOD], {"copper_um": {}}), ([GOOD], {"copper_um": {"In7.Cu": 35}}),
 ])
 def test_bad_arguments_are_refused(tmp_path: Path, paths, kw: dict) -> None:
     pcb = board(tmp_path, *BIG, seg((100, 80), (120, 80)))
@@ -506,6 +510,17 @@ def four(tmp_path: Path, *nodes: str, stack: bool = True) -> Path:
     return with_stackup(pcb, f"(stackup {body})" if stack else "")
 
 
+def test_a_through_barrel_is_as_long_as_the_whole_stack_however_the_pad_names_its_layers(tmp_path: Path) -> None:
+    long = sum(GAPS) + 3 * 0.035
+    want = 100 * RHO * long / (math.pi * (0.8 + 0.02) * 0.02)
+    got = []
+    for i, layers in enumerate(('"*.Cu"', '"F.Cu" "B.Cu"', '"F&B.Cu"')):
+        path = only(ask(four(tmp_path / str(i), *ENDS4, tht("J3", 110, 80).replace('"*.Cu"', layers))))
+        assert path["loss_in_barrels_w"] == pytest.approx(want, rel=2e-3), layers
+        got.append(path["resistance_mohm"])
+    assert max(got) == pytest.approx(min(got), rel=1e-3)
+
+
 def test_an_inner_track_takes_current_from_part_of_the_barrel(tmp_path: Path) -> None:
     """Via 1 carries everything from F.Cu to In1.Cu; from there an inner track shares with the lower barrel and B.Cu."""
     pcb = four(tmp_path, *ENDS4, via(110, 80), via(118, 80), seg((110, 80), (118, 80), 2.0, "In1.Cu"))
@@ -524,6 +539,16 @@ def test_four_layers_without_a_stackup_have_no_barrel_length(tmp_path: Path) -> 
     assert report["parameters"]["barrel_length_from"] == "unknown"
 
 
+@pytest.mark.parametrize("extra", ['(backdrill (size 0.5) (layers "B.Cu" "In2.Cu"))', '(tertiary_drill (size 0.5) (layers "F.Cu" "In1.Cu"))',
+                                   "(front_post_machining counterbore (size 1) (depth 0.2))", "(back_post_machining countersink (size 1) (angle 90))"])
+def test_a_hole_that_is_drilled_again_or_not_understood_gives_no_figure(tmp_path: Path, extra: str) -> None:
+    word = extra[1:].split()[0]
+    pcb = four(tmp_path / "v", *ENDS4, via(110, 80)[:-1] + extra + ")")
+    refused(ask(pcb), word)
+    assert w.measure(pcb)["status"] == "incomplete"  # the same drawing code
+    refused(ask(four(tmp_path / "p", *ENDS4, tht("J3", 110, 80)[:-2] + extra + "))")), word)
+
+
 @pytest.mark.parametrize("which", ["via", "pad"])
 def test_a_token_this_project_does_not_know_is_not_read_past(tmp_path: Path, which: str) -> None:
     root = write_layer.load(board(tmp_path, *BIG, seg((100, 80), (120, 80)), via(110, 80)))
@@ -535,6 +560,20 @@ def test_a_token_this_project_does_not_know_is_not_read_past(tmp_path: Path, whi
 
 def test_a_kept_end_layer_with_an_unsupported_shape_gives_no_figure(tmp_path: Path) -> None:
     refused(ask(board(tmp_path, *BIG, seg((100, 80), (120, 80)), unflashed("J3", 110, "(keep_end_layers yes)", "trapezoid"))), "trapezoid")
+
+
+def test_the_neck_is_found_among_hundreds_of_hole_edges() -> None:
+    """A smooth 6 mm neck in a 10 mm wide sheet. On this fine a mesh the hole edges hold the few thousand triangles with the
+    highest point current, so a search at those alone names a place between two holes (7.7 mm)."""
+    from shapely.ops import unary_union
+
+    side = [(x / 4, 5 - (2 if abs(x / 4 - 40) < 2 else 1 + math.cos(math.pi * (abs(x / 4 - 40) - 2) / 8)) * (abs(x / 4 - 40) < 10))
+            for x in range(321)]
+    sheet = Polygon([*side, *((x, -y) for x, y in reversed(side))])
+    holes = unary_union([Point(x, y - 4.2).buffer(0.15, quad_segs=5) for x in [*range(3, 28), *range(53, 78)] for y in range(9)])
+    [mesh] = solve(sheet.difference(holes), box(-1, -6, 1, 6), box(79, -6, 81, 6), 0.005).meshes
+    k, x, _y = sc.crowding(mesh, 0.5)[0]
+    assert abs(x - 40) < 4 and 1 / k == pytest.approx(5.55, abs=0.05)
 
 
 def test_the_crowding_is_the_mean_over_the_disc_not_its_peak(tmp_path: Path) -> None:
@@ -574,6 +613,17 @@ def foreign(kind: str, y: float, extra: str) -> str:
     if kind == "pad":
         return tht("H1", 110, y, 1.2, 1, net=(3, "GND"))[:-2] + extra + "))"
     return via(110, y, 1.2, 1, net=w.GND)[:-1] + extra + ")"
+
+
+@pytest.mark.parametrize("kind", ["npth", "pad", "via"])
+@pytest.mark.parametrize("extra", [COUNTERBORE, BACKDRILL])
+def test_a_foreign_hole_drilled_wider_over_the_track_gives_no_figure(tmp_path: Path, kind: str, extra: str) -> None:
+    track = (*BIG, seg((100, 80), (120, 80), 1.0))
+    # 2 mm off the axis: only the wide part (1.5 mm radius) meets the track (0.5 mm half width), the drill does not
+    near = board(tmp_path / "near", *track, foreign(kind, 81.9, extra))
+    refused(ask(near), "drilled wider")
+    assert w.measure(near)["status"] == "incomplete"
+    holds(only(ask(board(tmp_path / "far", *track, foreign(kind, 83, extra)))), 18 - GROWN)
 
 
 @pytest.mark.parametrize("extra", ["(front_post_machining counterbore (depth 0.3))", "(some_future_drill 1)",
@@ -623,6 +673,24 @@ def test_a_wide_unplated_hole_that_names_the_net_itself_is_not_skipped(tmp_path:
 
 
 # --- wide holes over the zone fill (delta review of eef45b8) ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("extra", ['(tertiary_drill (size 3) (layers "F.Cu" "F.Cu"))', "(front_post_machining counterbore (size 3))", BACKDRILL])
+@pytest.mark.parametrize("clear, status", [(0.8, "incomplete"), (1.75, "measured")])
+def test_a_wide_hole_over_the_zone_fill_gives_no_figure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra: str, clear: float,
+                                                       status: str) -> None:
+    """KiCad's filler keeps clear of some second drillings only, so the stored fill itself decides."""
+    STUB(monkeypatch)
+    ring = Point(110, 80).buffer(clear, quad_segs=8).exterior.coords
+    half = [(x, y) for x, y in ring if y <= 80 + 1e-9]
+    across = [*sorted({(round(x, 6), round(y, 6)) for x, y in half})]
+    upper = [(100, 77), (120, 77), (120, 80), *reversed(across), (100, 80)]
+    lower = [(x, 160 - y) for x, y in upper]
+    fills = [("F.Cu", "(pts " + " ".join(f"(xy {x} {y})" for x, y in pts) + ")") for pts in (upper, lower)]
+    pcb = board(tmp_path, *BIG, zone(*fills, net=(1, "VCC"), outline=(99, 76, 121, 84)), foreign("via", 80, extra))
+    for report in (ask(pcb), w.measure(pcb)):
+        assert report["status"] == status, report["incomplete_reasons"]
+        assert status == "measured" or "drilled wider" in " ".join(report["incomplete_reasons"])
 
 
 @pytest.mark.parametrize("extra, word", [

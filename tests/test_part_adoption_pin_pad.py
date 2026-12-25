@@ -265,6 +265,55 @@ def test_the_batch_verdict_is_the_worst_part(project: Path, tmp_path: Path) -> N
     assert "C200" in result["note"] and "C100" not in result["note"].split("PIN/PAD MISMATCH:")[1].split(" have")[0]
 
 
+@needs_cli
+def test_confirm_reports_a_pad_without_a_pin_as_a_warning_not_silently(project: Path, tmp_path: Path) -> None:
+    part = _part_assets(tmp_path, "C100")
+    _add_pad(part, "3")
+    proposed = _propose(project, [part], tmp_path / "rev")
+    result = pa.confirm_adopt_parts(project, proposed["revision_token"], acknowledge_pin_pad=["C100"])
+    assert result["status"] == "adopted", result
+    assert result["pin_pad_verdict"] == "mismatch"
+    check = next(c for c in result["parts"][0]["checks"] if c["check"] == "pin_pad_numbers")
+    assert check["status"] == "warn" and "3" in check["detail"]
+    assert "PIN/PAD WARNING: C100" in result["note"]
+
+
+@needs_cli
+def test_confirm_of_a_matching_part_passes_the_pin_pad_check(project: Path, tmp_path: Path) -> None:
+    proposed = _propose(project, [_part_assets(tmp_path, "C100")], tmp_path / "rev")
+    result = pa.confirm_adopt_parts(project, proposed["revision_token"], acknowledge_pin_pad=["C100"])
+    assert result["status"] == "adopted", result
+    check = next(c for c in result["parts"][0]["checks"] if c["check"] == "pin_pad_numbers")
+    assert check["status"] == "pass"
+    assert result["pin_pad_verdict"] == "match"
+    assert "PIN/PAD" not in result["note"]
+
+
+@needs_cli
+def test_confirm_fails_when_the_saved_files_have_a_pin_without_a_pad(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    proposed = _propose(project, [_part_assets(tmp_path, "C100")], tmp_path / "rev")
+    real = pa._pin_pad_comparison
+
+    def lying(symbol: SExp, footprint: SExp) -> dict:  # the proposal saw a match; the saved files do not
+        result = real(symbol, footprint)
+        return {**result, "pins_without_pad": [{"number": "9", "name": "~", "alternates": [], "reason": "x"}]}
+
+    calls = {"n": 0}
+
+    def after_propose(symbol: SExp, footprint: SExp) -> dict:
+        calls["n"] += 1
+        return lying(symbol, footprint)
+
+    monkeypatch.setattr(pa, "_pin_pad_comparison", after_propose)
+    result = pa.confirm_adopt_parts(project, proposed["revision_token"], acknowledge_pin_pad=["C100"])
+    assert result["status"] == "failed", result
+    assert any(p["check"] == "pin_pad_numbers" for p in result["problems"])
+    assert not (tmp_path / "rev").exists()
+    assert calls["n"] >= 1
+
+
 # --------------------------------------------------------------------------- tool text
 
 
@@ -304,6 +353,33 @@ def test_the_skill_tells_the_agent_to_show_the_list_before_confirming() -> None:
     assert "Show the user every entry of `pin_pad_check.pads_without_pin`" in skill
     assert "before `confirm_adopt_parts`" in skill
     assert "report `pin_pad_verdict: mismatch` after it" in skill
+
+
+@needs_cli
+def test_confirm_warns_on_a_plated_shield_named_pad_without_a_pin(project: Path, tmp_path: Path) -> None:
+    # issue 185 (former 175, item 1): a plated MP1 may be a signal or ground pad; never a silent pass
+    part = _part_assets(tmp_path, "C100")
+    _add_pad(part, "MP1", "smd")
+    proposed = _propose(project, [part], tmp_path / "rev")
+    result = pa.confirm_adopt_parts(project, proposed["revision_token"], acknowledge_pin_pad=["C100"])
+    assert result["status"] == "adopted", result
+    check = next(c for c in result["parts"][0]["checks"] if c["check"] == "pin_pad_numbers")
+    assert check["status"] == "warn" and "MP1" in check["detail"], check
+    assert result["pin_pad_verdict"] == "match_with_mechanical_pads"
+    assert "PIN/PAD WARNING: C100" in result["note"] and "MP1" in result["note"], result["note"]
+    assert "shield or mounting name only" in result["note"]
+
+
+@needs_cli
+def test_confirm_does_not_warn_on_a_non_plated_sh_hole(project: Path, tmp_path: Path) -> None:
+    part = _part_assets(tmp_path, "C100")
+    _add_pad(part, "SH", "np_thru_hole")
+    proposed = _propose(project, [part], tmp_path / "rev")
+    result = pa.confirm_adopt_parts(project, proposed["revision_token"], acknowledge_pin_pad=["C100"])
+    assert result["status"] == "adopted", result
+    check = next(c for c in result["parts"][0]["checks"] if c["check"] == "pin_pad_numbers")
+    assert check["status"] == "pass", check
+    assert "PIN/PAD" not in result["note"]
 
 
 def test_a_pad_written_without_a_number_is_unnumbered_not_number_smd() -> None:
@@ -375,7 +451,7 @@ def test_a_matching_proposal_needs_no_acknowledgement(project: Path, tmp_path: P
     assert "acknowledge_pin_pad" not in result["note"]
 
 
-@pytest.mark.parametrize("ack", [["C999"]])
+@pytest.mark.parametrize("ack", [None, [], ["C999"]])
 def test_confirm_without_the_acknowledgement_writes_nothing_and_keeps_the_token(
     project: Path, tmp_path: Path, ack: list[str] | None
 ) -> None:
@@ -395,6 +471,17 @@ def test_confirm_without_the_acknowledgement_writes_nothing_and_keeps_the_token(
     assert not (tmp_path / "rev").exists() and not calls
     again = pa.confirm_adopt_parts(project, proposed["revision_token"], render=render)
     assert again["status"] == "needs_acknowledgement", again  # the token was not spent
+
+
+@needs_cli
+def test_an_acknowledged_confirm_adopts_and_still_carries_the_warning(project: Path, tmp_path: Path) -> None:
+    part = _part_assets(tmp_path, "C100")
+    _add_pad(part, "3")
+    proposed = _propose(project, [part], tmp_path / "rev")
+    result = pa.confirm_adopt_parts(project, proposed["revision_token"], acknowledge_pin_pad=["C100"])
+    assert result["status"] == "adopted", result
+    assert result["pin_pad_acknowledged"] == ["C100"]
+    assert "PIN/PAD WARNING: C100" in result["note"]
 
 
 def test_the_confirm_description_and_skill_name_the_acknowledgement() -> None:

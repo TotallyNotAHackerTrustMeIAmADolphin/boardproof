@@ -369,6 +369,19 @@ def _tools():
     return {t.name: t.fn for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
 
 
+def _child_with_parts(blank) -> Path:
+    tools = _tools()
+    assert sheet_authoring.create_sheets(str(blank), [{"file": "sub.kicad_sch"}])["status"] == "ok"
+    sub = blank.parent / "sub.kicad_sch"
+    placed = tools["add_symbols"](str(sub), [
+        {"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R1", "value": "1k"},
+        {"lib_id": "Device:R", "x": 76.2, "y": 50.8, "ref": "R2", "value": "2k"}])
+    assert placed["status"] == "ok", placed
+    wired = tools["add_wires"](str(sub), [{"p1": [50.8, 54.61], "p2": [76.2, 46.99]}])
+    assert wired["status"] == "ok", wired
+    return sub
+
+
 def _instance_paths(sheet: Path) -> dict[str, list[tuple[str, str]]]:
     found = {}
     for symbol in _node(write_layer.load(sheet), "symbol"):
@@ -515,6 +528,16 @@ def test_a_leaf_with_a_part_under_a_parent_used_twice_is_refused_for_its_repeate
     result = sheet_authoring.add_sheet_symbols(str(mid), [LEAF])
     assert result["ok"] is False and result["code"] == "write_not_verified", result
     assert "instance data of the symbols does not match" in result["reason"], result["reason"]
+
+
+def test_rewrite_child_instances_writes_one_entry_per_use_path(blank):
+    sub = _child_with_parts(blank)
+    child = write_layer.load(sub)
+    paths = ["/aaaaaaaa-0000-4000-8000-000000000001/x", "/aaaaaaaa-0000-4000-8000-000000000002/y"]
+    assert sheet_authoring.rewrite_child_instances(child, "demo", paths) == 2
+    write_layer.save(child, sub)
+    for ref, entries in _instance_paths(sub).items():
+        assert sorted(entries) == [("demo", p) for p in paths], (ref, entries)
 
 
 @pytest.mark.parametrize("which", ["child", "parent"])

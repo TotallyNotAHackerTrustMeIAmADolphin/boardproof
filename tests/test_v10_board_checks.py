@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from kicad_tools.sexp import parse_string
 
-from boardproof import _self_check, write_layer
+from boardproof import _self_check, board_outline, write_layer
 from tests.test_write_layer import _copy_demo
 
 DEMO = "pic_programmer/pic_programmer.kicad_pcb"
@@ -22,6 +22,14 @@ RECT = {"x": 73.66, "y": 40.64, "width": 160.02, "height": 99.06}  # the demo's 
 
 def _board(tmp_path: Path) -> Path:
     return _copy_demo(DEMO, tmp_path / "proj")
+
+
+def test_confirm_board_outline_builds_a_revision_of_a_v10_board(tmp_path: Path) -> None:
+    pcb = _board(tmp_path)
+    proposal = board_outline.propose_board_outline(pcb, RECT, output_dir=tmp_path / "out")
+    assert proposal["status"] == "proposed", proposal
+    done = board_outline.confirm_board_outline(pcb, proposal["revision_token"])
+    assert done["status"] == "built", done
 
 
 def test_the_schematic_import_confirm_on_a_v10_board_is_the_kicad10_test() -> None:

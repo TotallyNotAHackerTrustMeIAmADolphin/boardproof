@@ -13,6 +13,8 @@ from tests.test_add_symbols_library_fields import (
     _LIB,
     _bytes,
     _node,
+    _placed_r,
+    _props,
     _spec,
     _symbol,
     _tools,
@@ -51,7 +53,10 @@ def offset_sheet(sheet, tmp_path):
 
 
 @pytest.mark.parametrize("extra, expected", [
-    ({"rotation": 90, "mirror": "y"}, [52.07, 48.26]),
+    ({}, [53.34, 49.53]),                                # library (2.54, 1.27), Y up -> sheet (+2.54, -1.27)
+    ({"rotation": 90, "mirror": "y"}, [52.07, 48.26]),   # rotate (-1.27, 2.54), mirror y (1.27, 2.54), Y down (1.27, -2.54)
+    ({"rotation": 180}, [48.26, 52.07]),
+    ({"mirror": "x"}, [53.34, 52.07]),
 ])
 def test_a_new_library_field_sits_at_the_rotated_and_mirrored_library_offset(offset_sheet, extra, expected):
     assert _tools()["add_symbols"](str(offset_sheet), [_spec("D1", lib="offs:Off", **extra)])["status"] == "ok"
@@ -63,6 +68,24 @@ def test_an_edge_white_space_field_text_names_its_cause(sheet):
     result = _tools()["add_symbols"](str(sheet), [_spec(properties={"Footprint": " Mine:X "})])
     assert result["error"] == "write_not_verified" and "white space at the ends" in result["reason"], result
     assert _bytes(sheet) == before
+
+
+def test_replace_symbols_library_fields_does_not_wipe_an_assigned_footprint_with_an_empty_library_one(sheet):
+    _placed_r(sheet)
+    result = _tools()["replace_symbols"](str(sheet), [{"reference": "D1", "lib_id": "parts:Bare", "library_fields": True}])
+    assert result.get("ok") is True, result
+    assert _props(sheet, "D1")["Footprint"][0] == "Mine:Assigned"
+    assert "Footprint" not in result["replaced"][0]["library_fields_taken"]
+
+
+def test_a_second_call_with_an_annotated_reference_and_unit_already_on_the_sheet_is_refused(sheet):
+    assert _tools()["add_symbols"](str(sheet), [_spec("D1")])["status"] == "ok"
+    before = _bytes(sheet)
+    result = _tools()["add_symbols"](str(sheet), [_spec("D1", x=76.2)])
+    assert result["code"] == "duplicate_reference" and "D1" in result["reason"], result
+    assert _bytes(sheet) == before
+    assert _tools()["add_symbols"](str(sheet), [_spec("D1", x=76.2, unit=2)])["status"] == "ok"  # another unit is no duplicate
+    assert _tools()["add_symbols"](str(sheet), [_spec("D?", x=101.6), _spec("D?", x=127)])["status"] == "ok"  # unannotated
 
 
 def test_annotated_and_unannotated_mirrors_mix_in_one_call(sheet):

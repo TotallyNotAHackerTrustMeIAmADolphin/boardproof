@@ -292,3 +292,38 @@ def test_a_placer_board_with_other_footprints_is_refused(tmp_path):
     _tiny_board(placed, {"R1": (10.0, 10.0, 0.0)})
     with pytest.raises(ValueError, match="R2"):
         placer.placement_delta(original, placed)
+
+
+def test_a_timeout_kills_the_child_and_its_own_children(tmp_path):
+    import os
+    import subprocess
+    import sys
+    import time
+
+    pidfile = tmp_path / "grandchild.pid"
+    code = (
+        "import subprocess,sys,time;"
+        "g=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)']);"
+        f"open(r'{pidfile}','w').write(str(g.pid));time.sleep(60)"
+    )
+    with pytest.raises(subprocess.TimeoutExpired):
+        placer._run_process([sys.executable, "-c", code], cwd=str(tmp_path), env=dict(os.environ), timeout=4)
+    pid = int(pidfile.read_text())
+    deadline = time.time() + 10
+    while time.time() < deadline and _alive(pid):
+        time.sleep(0.2)
+    assert not _alive(pid), "the grandchild survived the timeout"
+
+
+def _alive(pid: int) -> bool:
+    import subprocess
+    import os
+
+    if os.name == "nt":
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True, errors="replace").stdout
+        return str(pid) in out
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True

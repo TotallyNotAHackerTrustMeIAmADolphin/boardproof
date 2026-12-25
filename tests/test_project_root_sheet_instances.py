@@ -7,6 +7,7 @@ through the write layer; nothing here edits KiCad text.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -56,6 +57,14 @@ def test_slash_survives_an_edit_round_trip_of_the_schematic_toolset(tmp_path):
     assert tools["add_symbols"](str(sch), [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R1", "value": "10k"}])["status"] == "ok"
     assert tools["add_labels"](str(sch), [{"kind": "label", "x": 50.8, "y": 40.64, "text": "NETA", "snap": False}])["status"] == "ok"
     assert _root_paths(sch) == ["/"]
+
+
+def test_kicad_cli_erc_loads_the_new_project_with_no_violations(tmp_path):
+    made = project_toolset._project_create(str(tmp_path / "p"), "demo")
+    report = kicad_cli.run_erc(made["schematic_path"])
+    assert report is not None
+    violations = [v for s in report.get("sheets", []) for v in s.get("violations", [])]
+    assert violations == [], json.dumps(violations)[:500]
 
 
 def test_overwrite_also_writes_slash(tmp_path):

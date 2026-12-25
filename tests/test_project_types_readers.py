@@ -12,9 +12,10 @@ from typing import Any
 
 import pytest
 
-from boardproof import board_rules, clearance_coverage, kicad_cli, measured_clearance, rule_files, track_bundles
+from boardproof import board_rules, clearance_coverage, kicad_cli, measured_clearance, rule_files, track_bundles, write_layer
 from boardproof.toolsets import routing
 from tests import _pair_fixture as fx
+from tests._kicad_faults import rewrite_bytes
 from tests.test_verify_board_project_form import KEYS, WRONG, _projects, _set, real_kicad
 from tests._table import pick
 
@@ -91,6 +92,31 @@ def test_a_section_of_the_wrong_type_is_named_and_never_raises(board: Path, key:
         _refused(board, f"{where} is {said}, not {'a list' if key == CLASSES else 'an object'}")
 
 
+@pytest.mark.parametrize(
+    "key, value, said",
+    [
+        (f"{CLASSES}.0.clearance", "0.6", f"{CLASSES}[0].clearance is a text, not a number"),
+        (f"{CLASSES}.0.clearance", None, f"{CLASSES}[0].clearance is null, not a number"),
+        (f"{CLASSES}.0.clearance", True, f"{CLASSES}[0].clearance is true or false, not a number"),
+        (f"{CLASSES}.0.name", 5, f"{CLASSES}[0].name is a number, not a text"),
+        (f"{CLASSES}.0.priority", "1", f"{CLASSES}[0].priority is a text, not a whole number"),
+        (f"{RULES}.min_clearance", "0.8", f"{RULES}.min_clearance is a text, not a number"),
+        ("net_settings.netclass_patterns", [{"netclass": "Mains", "pattern": 5}], "netclass_patterns[0].pattern is a number, not a text"),
+        ("net_settings.netclass_assignments", {"VCC": 5}, "netclass_assignments.VCC is a number"),
+        ("net_settings.meta.version", "4", "net_settings.meta.version is a text, not a whole number"),
+    ],
+)
+def test_a_value_of_the_wrong_type_is_named(board: Path, key: str, value: Any, said: str) -> None:
+    _set(board, key, value)
+    _refused(board, said)
+
+
+@pytest.mark.parametrize("data", [b"", b"{", b'{"board": NaN}', "{}".encode("utf-16")], ids=["empty", "cut off", "NaN", "UTF-16"])
+def test_a_file_that_kicad_cannot_read_is_named(board: Path, data: bytes) -> None:
+    rewrite_bytes(board.with_suffix(".kicad_pro"), lambda _good: data)
+    _refused(board, "is not a readable project file")
+
+
 def test_the_whole_table_is_asked(board: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Every key of the table is judged by the one function, which the readers call: no list of their own."""
     assert KEYS and _coverage(board)["status"] == "complete"
@@ -133,6 +159,31 @@ def _broken(data: dict[str, Any], form: str) -> None:
         data["board"]["design_settings"]["rules"]["min_clearance"] = float(form.split()[1])
     else:
         by_name["Mains"]["clearance"] = float(form.split()[1])
+
+
+@pytest.mark.parametrize("form, applied", [("Mains 0", 0.3), ("Mains 500", 500.0), ("minimum 25", 25.0), ("inherits", 0.3), ("no minimum", 0.6)])
+def test_the_values_kicad_does_apply_are_still_resolved(board: Path, form: str, applied: float) -> None:
+    data = _project(board)
+    [sense] = [c for c in data["net_settings"]["classes"] if c["name"] == "Sense"]
+    sense["clearance"] = 0.3 if form == "Mains 0" else 0.2
+    if form == "inherits":
+        del next(c for c in data["net_settings"]["classes"] if c["name"] == "Mains")["clearance"]
+    elif form == "no minimum":
+        data["board"]["design_settings"]["rules"].pop("min_clearance", None)
+    else:
+        _broken(data, form)
+    write_layer.save_project(data, board.with_suffix(".kicad_pro"))
+    report = _coverage(board)
+    assert report["status"] == "complete" and _tracks_mm(report) == applied
+
+
+@pytest.mark.parametrize("version", [0, 1, 2])
+def test_assignments_alone_are_resolved_with_an_old_version(board: Path, version: int) -> None:
+    data = _project(board)
+    _broken(data, f"version {version} assignments")
+    write_layer.save_project(data, board.with_suffix(".kicad_pro"))
+    report = _coverage(board)
+    assert report["status"] == "complete" and _tracks_mm(report) == 0.6
 
 
 def test_the_texts_name_the_old_versions_only_with_nets_or_patterns() -> None:

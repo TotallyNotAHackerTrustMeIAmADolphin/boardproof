@@ -224,11 +224,41 @@ def test_confirm_removes_exactly_the_matched_items_byte_safe(board_copy):
     assert not (remaining_uuids & set(confirm["removed_uuids"]))
 
 
+def test_confirm_second_time_fails_token_consumed(board_copy):
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp)
+    proposal = tools["propose_remove_graphic_items"](board_copy, [{"shape": "gr_poly"}])
+    token = proposal["revision_token"]
+    first = tools["confirm_remove_graphic_items"](board_copy, token)
+    assert first["status"] == "confirmed"
+    second = tools["confirm_remove_graphic_items"](board_copy, token)
+    assert second["status"] == "error"
+
+
 def test_confirm_unknown_token(board_copy):
     mcp = MCPServer("test")
     tools = _build_and_get_fns(mcp)
     result = tools["confirm_remove_graphic_items"](board_copy, "does-not-exist")
     assert result["status"] == "error"
+
+
+def test_confirm_rejects_mismatched_pcb_path(board_copy, tmp_path):
+    mcp = MCPServer("test")
+    tools = _build_and_get_fns(mcp)
+    proposal = tools["propose_remove_graphic_items"](board_copy, [{"shape": "gr_poly"}])
+    token = proposal["revision_token"]
+
+    other = tmp_path / "other.kicad_pcb"
+    shutil.copy(GRAPHICS_FIXTURE, other)
+
+    result = tools["confirm_remove_graphic_items"](str(other), token)
+    assert result["status"] == "error"
+    assert "does not match" in result["reason"]
+
+    # Token must still be usable against the correct path afterward -- a
+    # caller mistake shouldn't burn the token.
+    correct = tools["confirm_remove_graphic_items"](board_copy, token)
+    assert correct["status"] == "confirmed"
 
 
 def test_confirm_reports_error_if_board_changed_since_proposal(board_copy):

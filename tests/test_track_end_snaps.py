@@ -73,6 +73,14 @@ def test_an_arc_at_a_moved_end_is_not_snapped(tmp_path: Path) -> None:
     assert "arc" in proposal["not_snapped"][0]["reason"] and proposal["incomplete_reasons"]
 
 
+def test_a_short_piece_left_after_the_snap_is_reported(tmp_path: Path) -> None:
+    pcb = board(tmp_path, seg(140, 80, 145, 80), seg(145.005, 80, 145.045, 80))
+    proposal = ts.propose_track_end_snaps(pcb, output_dir=tmp_path / "out")
+    assert proposal["status"] == "proposed", proposal
+    [short] = proposal["short_pieces"]
+    assert short["length_mm"] == pytest.approx(0.045)
+
+
 def test_nothing_to_snap_is_nothing_to_do(tmp_path: Path) -> None:
     pcb = board(tmp_path, seg(140, 80, 145, 80), seg(145, 80, 150, 80))
     proposal = ts.propose_track_end_snaps(pcb, output_dir=tmp_path / "out")
@@ -83,6 +91,17 @@ def test_nothing_to_snap_is_nothing_to_do(tmp_path: Path) -> None:
 def test_bad_parameters_are_refused(tmp_path: Path, kw) -> None:
     pcb = board(tmp_path, seg(140, 80, 145, 80))
     assert ts.propose_track_end_snaps(pcb, output_dir=tmp_path / "out", **kw)["status"] == "error"
+
+
+def test_confirm_refuses_when_the_board_changed_since_the_proposal(tmp_path: Path) -> None:
+    pcb = board(tmp_path, seg(140, 80, 145, 80), seg(145.005, 80, 147, 80))
+    proposal = ts.propose_track_end_snaps(pcb, output_dir=tmp_path / "out")
+    root = write_layer.load(pcb)
+    root.append(parse_string(seg(100, 100, 101, 100)))
+    write_layer.save(root, pcb)
+    done = ts.confirm_track_end_snaps(pcb, proposal["revision_token"])
+    assert done["status"] != "snapped" and "changed" in str(done), done
+    assert not (tmp_path / "out" / pcb.name).exists()
 
 
 def test_confirm_self_check_fires_on_a_corrupted_write(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -150,6 +169,13 @@ def test_two_via_centres_near_one_cluster_are_ambiguous_and_not_snapped(tmp_path
     proposal = ts.propose_track_end_snaps(pcb, output_dir=tmp_path / "out")
     assert proposal["status"] == "nothing_to_do", proposal
     assert "via centres" in proposal["not_snapped"][0]["reason"]
+
+
+def test_a_via_exactly_on_one_end_is_the_target_so_that_end_never_leaves_it(tmp_path: Path) -> None:
+    pcb = board(tmp_path, seg(140, 80, 145, 80), seg(145.005, 80, 147, 80), via(145.005, 80.0))
+    proposal = ts.propose_track_end_snaps(pcb, output_dir=tmp_path / "out")
+    assert proposal["status"] == "proposed" and proposal["snapped"][0]["to"] == [145.005, 80.0], proposal
+    assert proposal["snapped"][0]["target"] == "via", proposal
 
 
 def test_a_chain_longer_than_max_miss_mm_is_not_snapped(tmp_path: Path) -> None:

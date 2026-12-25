@@ -11,12 +11,14 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from kicad_tools.sexp import SExp
 from mcp.server.mcpserver import MCPServer
 
 from boardproof import kicad_cli, sheet_editing, write_layer
 from boardproof import sheet_property_arrange as spa
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
+from tests._refusal_table import RefusalTable
 
 
 @pytest.fixture(autouse=True)
@@ -74,6 +76,95 @@ def _text_text(tools, sch: Path) -> list:
     return result["findings"]
 
 
+def test_the_fixture_starts_with_overlapping_texts(sheet, tools):
+    assert len(_text_text(tools, sheet)) >= 4
+
+
+def test_vertical_parts_get_the_reference_left_and_the_value_right_and_no_text_text_overlap_remains(sheet, tools):
+    result = tools["set_property_positions"](str(sheet), arrange={})
+    assert result["ok"] and result["written"] is True, result
+    # Device:R: body x +-1.016, so the box edge sits at 49.784 / 51.816 and the gap is 1.27
+    assert _prop(sheet, "R1", "Reference") == (48.514, 50.8, 0.0, ["right"])
+    assert _prop(sheet, "R1", "Value") == (53.086, 50.8, 0.0, ["left"])
+    d1_ref, d1_val = _prop(sheet, "D1", "Reference"), _prop(sheet, "D1", "Value")
+    assert d1_ref[0] < 76.2 < d1_val[0]  # drawn left and right; stored words are swapped on a symbol turned 90 degrees (below)
+    assert d1_ref[3] == ["left"] and d1_val[3] == ["right"]
+    assert _text_text(tools, sheet) == []
+    assert result["text_text_overlaps"]["after"] == 0 and result["text_text_overlaps"]["before"] >= 4
+    assert result["text_text_overlaps"]["listed"] == []
+
+
+def test_horizontal_parts_get_the_reference_above_and_the_value_below(sheet, tools):
+    tools["set_property_positions"](str(sheet), arrange={})
+    ref, val = _prop(sheet, "R2", "Reference"), _prop(sheet, "R2", "Value")
+    assert ref[1] < 50.8 < val[1] and ref[3] == ["top"] and val[3] == ["bottom"]  # stored swapped: KiCad draws a 90 degree turn flipped
+    assert ref[0] == val[0] == 101.6 and ref[2] == val[2] == 90.0  # stored relative to a symbol turned 90 degrees: 90 draws upright
+    # the turned resistor is 5.08 wide in x (pin to pin 7.62 with the pins) and 2.032 high: above and below its box
+    assert ref[1] == pytest.approx(50.8 - 1.016 - 1.27, abs=1e-3) and val[1] == pytest.approx(50.8 + 1.016 + 1.27, abs=1e-3)
+
+
+def test_a_mirrored_part_is_judged_as_drawn(sheet, tools):
+    tools["set_property_positions"](str(sheet), arrange={})
+    assert _prop(sheet, "R3", "Reference") == (124.714, 50.8, 0.0, ["right"])
+    assert _prop(sheet, "R3", "Value") == (129.286, 50.8, 0.0, ["left"])
+
+
+def test_a_selection_moves_only_the_selected_symbols_and_gap_is_honoured(sheet, tools):
+    before = _prop(sheet, "C1", "Value")
+    result = tools["set_property_positions"](str(sheet), arrange={"selector": {"references": ["R1"]}, "gap": 2.54})
+    assert result["ok"] and result["changed_references"] == ["R1"] and result["count"] == 2, result
+    assert _prop(sheet, "R1", "Reference")[0] == pytest.approx(49.784 - 2.54)
+    assert _prop(sheet, "C1", "Value") == before
+
+
+def test_a_hidden_text_and_a_pinned_text_are_never_moved(sheet, tools):
+    root = write_layer.load(sheet)
+    syms = {sheet_editing._ref(s): s for s in root.find_children("symbol") if s.find_children("lib_id")}
+    sheet_editing._property(syms["R1"], "Value").find_children("effects")[0].children.append(SExp.list("hide", write_layer.symbol("yes")))
+    sheet_editing._property(syms["R3"], "Value").children.append(SExp.list("do_not_autoplace"))
+    sheet_editing._property(syms["D1"], "Reference").children.append(SExp.list("do_not_autoplace", write_layer.symbol("yes")))
+    sheet_editing._property(syms["C1"], "Value").children.append(SExp.list("do_not_autoplace", write_layer.symbol("no")))  # not pinned
+    write_layer.save(root, sheet)
+    before = {(r, n): _prop(sheet, r, n) for r, n in (("R1", "Value"), ("D1", "Reference"), ("R3", "Value"))}
+    result = tools["set_property_positions"](str(sheet), arrange={})
+    assert result["ok"], result
+    for key, value in before.items():
+        assert _prop(sheet, *key) == value, key
+    reasons = {(s["reference"], s["property"]): s["reason"] for s in result["skipped"]}
+    assert reasons == {("R1", "Value"): "hidden", ("R3", "Value"): "locked", ("D1", "Reference"): "locked"}, reasons
+    assert _prop(sheet, "R1", "Reference")[3] == ["right"]  # the visible text of R1 was still arranged
+    assert _prop(sheet, "D1", "Value")[3] == ["right"]  # D1 is turned 90 degrees: the stored word is swapped
+    assert _prop(sheet, "C1", "Value")[3] == ["left"]  # do_not_autoplace no is not a pin (an upright C is vertical)
+
+
+def test_a_second_call_changes_nothing_and_writes_nothing(sheet, tools):
+    assert tools["set_property_positions"](str(sheet), arrange={})["written"] is True
+    once = sheet.read_bytes()
+    again = tools["set_property_positions"](str(sheet), arrange={})
+    assert again["ok"] and again["count"] == 0 and again["written"] is False, again
+    assert sheet.read_bytes() == once
+
+
+def test_dry_run_lists_what_would_move_and_writes_nothing(sheet, tools):
+    before = sheet.read_bytes()
+    result = tools["set_property_positions"](str(sheet), arrange={}, dry_run=True)
+    assert result["ok"] and result["count"] == 10 and result["written"] is False, result
+    assert {e["property"] for e in result["would_update"]} == {"Reference", "Value"}
+    assert result["would_update"][0]["was"]["at"] and result["would_update"][0]["orientation"] in ("vertical", "horizontal")
+    assert sheet.read_bytes() == before
+
+
+def test_fields_autoplaced_is_removed_from_each_moved_symbol_and_only_from_those(sheet, tools):
+    root = write_layer.load(sheet)
+    for s in root.find_children("symbol"):
+        if s.find_children("lib_id"):
+            s.children.insert(5, SExp.list("fields_autoplaced", write_layer.symbol("yes")))
+    write_layer.save(root, sheet)
+    assert tools["set_property_positions"](str(sheet), arrange={"selector": {"references": ["R1", "D1"]}})["ok"]
+    left = {sheet_editing._ref(s) for s in write_layer.load(sheet).find_children("symbol") if s.find_children("fields_autoplaced")}
+    assert left == {"R2", "R3", "C1"}
+
+
 def test_neighbours_closer_than_the_text_is_wide_are_reported_not_hidden(tmp_path, tools):
     made = project_toolset._project_create(str(tmp_path / "close"), "demo")
     sch = Path(made["schematic_path"])
@@ -86,6 +177,42 @@ def test_neighbours_closer_than_the_text_is_wide_are_reported_not_hidden(tmp_pat
     overlaps = result["text_text_overlaps"]
     assert overlaps["after"] >= 1 and overlaps["involving_selection"] == len(overlaps["listed"]) >= 1
     assert overlaps["after"] == len(_text_text(tools, sch))  # the same measure as find_overlaps
+
+
+_ODD = [
+    {"arrange": {}, "items": [{"references": ["R1"], "properties": {"Value": {"angle": 90}}}]},
+    {"arrange": {"nope": 1}},
+    {"arrange": {"gap": -1}},
+    {"arrange": {"gap": True}},
+    {"arrange": {"gap": "wide"}},
+    {"arrange": {"selector": {}}},
+    {"arrange": {"selector": {"footprint": "x"}}},
+    {"arrange": []},
+    {},
+]
+
+
+def test_odd_arguments_are_refused_and_nothing_is_written(sheet, tools):
+    """One project for the whole table: no case writes anything (issue 618)."""
+    with RefusalTable(sheet.parent) as table:
+        for kwargs in _ODD:
+            with table.case(kwargs):
+                result = tools["set_property_positions"](str(sheet), **kwargs)
+                assert result["ok"] is False and result["code"] == "invalid_spec", (kwargs, result)
+
+
+def test_a_selector_that_matches_nothing_is_refused(sheet, tools):
+    before = sheet.read_bytes()
+    result = tools["set_property_positions"](str(sheet), arrange={"selector": {"references": ["R99"]}})
+    assert result["ok"] is False and result["code"] == "not_found", result
+    assert sheet.read_bytes() == before
+
+
+def test_power_symbols_are_left_alone(sheet, tools):
+    assert tools["add_labels"](str(sheet), [{"kind": "power", "text": "power:GND", "x": 50.8, "y": 70.0}])["status"] == "ok"
+    result = tools["set_property_positions"](str(sheet), arrange={})
+    assert result["ok"] and not [e for e in result["updated"] if e["reference"].startswith("#")]
+    assert not [s for s in result["skipped"] if s["reference"].startswith("#")]
 
 
 def test_a_corrupted_write_is_refused(sheet, tools, monkeypatch):

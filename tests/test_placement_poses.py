@@ -286,6 +286,17 @@ def test_the_reload_check_refuses_another_footprint_changing(pic, monkeypatch):
 # --------------------------------------------------------------------------- review follow-ups
 
 
+@pytest.mark.parametrize(("angle", "wrapped"), [(270.0, -90.0), (180.0, 180.0), (-180.0, 180.0), (360.0, 0.0), (725.0, 5.0)])
+def test_the_written_angle_is_wrapped_into_minus_180_to_180(pic, angle, wrapped):
+    before = _snapshot(pic, "P1")
+    pa.write_poses(pic, {"P1": (90.0, 70.0, angle)})
+    after = _snapshot(pic, "P1")
+    assert after[0][2] == pytest.approx(wrapped)
+    if not _wrapped(angle, -90.0):  # a turn by a multiple of 360 leaves every token as it was
+        assert all(-180.0 < a <= 180.0 for _, a in after[1])
+    _check_pose(pic, before, "P1", (90.0, 70.0, angle))
+
+
 def _edit_p1(pic, edit):
     root = write_layer.load(pic)
     edit(root, _fp(root, "P1"))

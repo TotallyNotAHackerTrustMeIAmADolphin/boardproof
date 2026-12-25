@@ -5,9 +5,11 @@ Boards: the ``simple_led`` fixture plus 60 or more hand-made items added through
 
 from __future__ import annotations
 
+from pathlib import Path
 
+import pytest
 from tests.test_redundant_copper import seg as wseg
-from tests.test_track_jogs import seg, via
+from tests.test_track_jogs import board, seg, via
 from tests.test_zone_fill_pieces import rect, zone
 
 from boardproof import (
@@ -38,6 +40,24 @@ CASES = {
                          lambda: [zone(*[("F.Cu", rect(102 + 2 * (i % 10), 52 + 2 * (i // 10), 103 + 2 * (i % 10), 53 + 2 * (i // 10)))
                                          for i in range(N)])]),
 }
+
+
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_default_is_capped_with_full_counts_and_detail_lists_every_finding_once(tmp_path: Path, case: str) -> None:
+    finder, name, nodes = CASES[case]
+    pcb = board(tmp_path, *nodes())
+    short, full = finder(pcb), finder(pcb, detail=True)
+    total = full[f"{name}_count"]
+    assert total > output_detail.FINDINGS_LIMIT, full
+    assert len(full[name]) == total and full[f"{name}_truncated"] is False
+    assert len(short[name]) == output_detail.FINDINGS_LIMIT and short[f"{name}_truncated"] is True
+    assert short[f"{name}_count"] == total and short[name] == full[name][: output_detail.FINDINGS_LIMIT]
+    assert "lines" not in short and "lines" not in full
+    lines = [f["line"] for f in full[name]]
+    assert len(set(lines)) == len(lines) == total and lines == sorted(lines)
+    if "counts_by_kind" in full:
+        assert sum(short["counts_by_kind"].values()) == total and short["counts_by_kind"] == full["counts_by_kind"]
+        assert list(short)[:2] == ["status", "counts_by_kind"]  # counts first
 
 
 def test_capped_counts_every_kind_and_keeps_order() -> None:

@@ -431,6 +431,27 @@ def history(tmp_path_factory, _cli):
         mp.undo()
 
 
+def test_two_revisions_give_the_symbol_and_net_differences(history) -> None:
+    root, revs, _ = history
+    out = schematic_diff.diff_schematic(str(root), before_revision=revs["one"], after_revision=revs["two"])
+    assert out["status"] == "ok" and out["ok"] is True and out["compared"] is True and out["written"] is False, out
+    assert [s["loaded"] for s in out["states"]] == [True, True]
+    (entry,) = out["sheets"]
+    assert entry["sheet"] == "demo.kicad_sch" and entry["status"] == "present"
+    assert [s["reference"] for s in entry["added"]] == ["R4"] and entry["removed"] == []
+    by_ref = {c["reference"]: c for c in entry["changed"]}
+    assert set(by_ref) == {"R1", "R7"}
+    assert {c["field"]: (c["before"], c["after"]) for c in by_ref["R1"]["changes"]} == {"value": ("10k", "22k"), "property:MPN": (None, "ABC")}
+    assert by_ref["R7"]["before_reference"] == "R2" and by_ref["R7"]["changes"] == [{"field": "reference", "before": "R2", "after": "R7"}]
+    assert out["reference_changes"] == {"R2": "R7"}
+    # nets: /SDA became /I2C (same pins), nothing else; the renumbered R2 stays on GL
+    assert [(n["before"], n["after"]) for n in out["nets"]["renamed"]] == [("/SDA", "/I2C")]
+    assert out["nets"]["added"] == [] or all(n["auto"] for n in out["nets"]["added"])
+    assert out["nets"]["members_changed"] == []
+    assert out["no_symbol_or_net_differences"] is False and out["truncated"] is False
+    assert out["totals"]["symbols"]["added"] == 1 and out["totals"]["nets"]["renamed"] == 1
+
+
 def test_a_revision_against_the_working_files_equals_the_two_revision_diff(history) -> None:
     root, revs, _ = history
     against_two = schematic_diff.diff_schematic(str(root), before_revision=revs["one"])

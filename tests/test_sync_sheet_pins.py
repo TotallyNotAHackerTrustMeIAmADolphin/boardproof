@@ -122,6 +122,45 @@ def _project(tmp_path, tools):
     return Path(made["schematic_path"])
 
 
+@pytest.mark.parametrize("second_root", ["same", "other"])
+def test_two_create_sheets_for_one_file_through_the_wrapper_do_not_both_succeed(tmp_path, _need_kicad_cli, second_root):
+    import shutil
+
+    tools = _wrapped()
+    sch = _project(tmp_path, tools)
+    other = sch
+    if second_root == "other":  # a second root sheet in the same folder (a copy made by the test): the lock must be on the file created
+        other = sch.parent / "other.kicad_sch"
+        shutil.copyfile(sch, other)
+    entered = threading.Event()
+    real_check = write_layer.check_writable
+    first = {"name": None}
+
+    def slow_check(*paths):
+        me = threading.current_thread().name
+        if first["name"] is None:
+            first["name"] = me
+        if me == first["name"]:
+            entered.set()
+            time.sleep(1.5)
+        return real_check(*paths)
+
+    mp = pytest.MonkeyPatch()
+    mp.setattr(write_layer, "check_writable", slow_check)
+    results: dict[str, dict] = {}
+    a = threading.Thread(name="creator-a", target=lambda: results.__setitem__("a", tools["create_sheets"](str(sch), [{"file": "n.kicad_sch"}])))
+    b = threading.Thread(name="creator-b", target=lambda: results.__setitem__("b", tools["create_sheets"](str(other), [{"file": "n.kicad_sch"}])))
+    try:
+        a.start()
+        assert entered.wait(30)
+        b.start()
+    finally:
+        a.join(120)
+        b.join(120)
+        mp.undo()
+    assert results["a"]["status"] == "ok" and results["b"].get("code") == "sheet_exists", results
+
+
 def test_add_sheet_symbols_and_add_labels_on_its_child_do_not_lose_each_other(tmp_path, _need_kicad_cli):
     tools = _wrapped()
     sch = _project(tmp_path, tools)

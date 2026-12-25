@@ -9,13 +9,43 @@ so a file edited between two calls is read fresh by the second.
 """
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
+import kicad_tools.sexp as sexp_pkg
+import kicad_tools.sexp.parser as parser_mod
 from kicad_tools.sexp import Document
 
 from boardproof import schematic_import as si
 from boardproof import sheet_tree
 from boardproof import verify_board as gate
+from boardproof import write_layer
+
+
+@contextmanager
+def counted_sheet_parses(monkeypatch) -> Iterator[list[str]]:
+    """The ``.kicad_sch`` paths parsed, through ``kicad_tools``' ``parse_file`` (whichever import
+    spelling) or through ``write_layer.load_file``, which ``write_layer.load`` calls and which the
+    sheet readers use since issue 213."""
+    seen: list[str] = []
+    real = parser_mod.parse_file
+    real_load_file = write_layer.load_file
+
+    def counting_load_file(path, *args, **kwargs):
+        if str(path).endswith(".kicad_sch"):
+            seen.append(str(Path(path).resolve()))
+        return real_load_file(path, *args, **kwargs)
+
+    def counting(path, *args, **kwargs):
+        if str(path).endswith(".kicad_sch"):
+            seen.append(str(Path(path).resolve()))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(parser_mod, "parse_file", counting)
+    monkeypatch.setattr(sexp_pkg, "parse_file", counting)
+    monkeypatch.setattr(write_layer, "load_file", counting_load_file)
+    yield seen
 
 
 def _first_part(sheet: Path, new_value: str) -> None:
@@ -30,6 +60,30 @@ def _first_part(sheet: Path, new_value: str) -> None:
                 doc.save(sheet)
                 return
     raise AssertionError("no part to edit")
+
+
+def test_the_annotation_check_parses_each_vme_wren_sheet_at_most_once(kicad_demo, monkeypatch) -> None:
+    root = kicad_demo("vme-wren") / "vme-wren.kicad_sch"
+    sheets = len(sheet_tree.walk(root).files)
+
+    with counted_sheet_parses(monkeypatch) as seen:
+        problems = gate._annotation_problems(root)
+
+    assert problems == []
+    assert len(seen) <= sheets, f"{len(seen)} sheet parses for {sheets} sheet files"
+
+
+def test_one_walk_serves_every_reader_of_its_tree(kicad_demo, monkeypatch) -> None:
+    root = kicad_demo("vme-wren") / "vme-wren.kicad_sch"
+    with counted_sheet_parses(monkeypatch) as seen:
+        tree = sheet_tree.walk(root)
+        walked = len(seen)
+        sheet_tree.placed_instances(tree)
+        sheet_tree.placed_instances(tree, on_board_only=True)
+        sheet_tree.legacy_table_problems(tree)
+        sheet_tree.netlist_disagreement(tree, [])
+    assert walked == len(tree.files)
+    assert len(seen) == walked, "a reader of the tree parsed a sheet again"
 
 
 def test_a_file_edited_between_two_calls_is_seen_by_the_second(kicad_demo) -> None:
@@ -94,3 +148,14 @@ def test_no_module_level_parse_cache() -> None:
             if isinstance(value, dict) and not name.startswith("__") and "pars" in name.lower()
         ]
         assert holders == [], (module.__name__, holders)
+
+
+def test_the_parse_once_spy_sees_a_second_parse_of_a_sheet(kicad_demo, monkeypatch) -> None:
+    """Mutant check of the pin above: a reader that parsed a sheet of the tree again through the
+    write layer would make ``seen`` longer than the walk, so the pin turns red."""
+    root = kicad_demo("vme-wren") / "vme-wren.kicad_sch"
+    with counted_sheet_parses(monkeypatch) as seen:
+        tree = sheet_tree.walk(root)
+        walked = len(seen)
+        write_layer.load(root)  # the mutant: one more parse of a sheet
+    assert walked == len(tree.files) and len(seen) == walked + 1

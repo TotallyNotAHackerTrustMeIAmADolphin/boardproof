@@ -113,6 +113,16 @@ def test_an_open_chain_without_a_real_gap_claims_no_gap_and_no_kicad_rule(tmp_pa
         assert "open chain" in problem
 
 
+def test_every_problem_line_of_vme_wren_makes_only_true_claims(kicad_demo):
+    pcb = next(kicad_demo("vme-wren").glob("vme-wren.kicad_pcb"))
+    problems = edge_loops.classify(write_layer.load(pcb)).problems
+    if not problems:
+        pytest.skip("this vme-wren has a closed Edge.Cuts outline within SNAP")
+    for problem in problems:
+        _claims_are_true(problem)
+    assert any(GAP_RE.search(p) and "0.000904 mm" in p for p in problems), problems
+
+
 def test_a_closed_outline_never_computes_the_free_ends(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(edge_loops, "_free_ends", lambda pieces: calls.append(1) or [])

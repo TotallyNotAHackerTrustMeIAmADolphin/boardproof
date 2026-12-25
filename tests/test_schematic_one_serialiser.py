@@ -80,6 +80,19 @@ def _to_sexp_bypasses(source: str) -> list[int]:
     return found
 
 
+def test_no_module_uses_kicad_tools_own_to_sexp_text_except_through_parse_string() -> None:
+    """Every ``<x>.to_sexp()`` in src is the argument of ``parse_string``, so its text is laid out by
+    ``write_layer.serialise`` before it is written. This covers the serialiser calls ``to_sexp`` (the one
+    ``Schematic.write`` and ``Schematic.save`` write from); the ``.save`` and ``.write`` calls themselves are
+    the ratchet on high-level saves (tests/test_ratchets.py)."""
+    offenders = []
+    for path in sorted(SRC.rglob("*.py")):
+        offenders += [f"{path.relative_to(SRC)}:{n}" for n in _to_sexp_bypasses(path.read_text(encoding="utf-8"))]
+    assert not offenders, (
+        "to_sexp() output must go through write_layer.parse_string (then serialise or save): " + ", ".join(offenders)
+    )
+
+
 @pytest.mark.parametrize(
     "source",
     [
@@ -135,6 +148,22 @@ def _run(sheet: Path, call) -> int:
     return _changed(before, after)
 
 
+def test_add_labels_one_label(sheet, tools) -> None:
+    n = _run(sheet, lambda: tools["add_labels"](str(sheet), [{"kind": "label", "text": "NEW_NET", "x": 12.7, "y": 12.7}]))
+    assert n <= 15, n
+
+
+@pytest.mark.parametrize("kind", ["global", "hier", "no_connect"])
+def test_add_labels_other_kinds(sheet, tools, kind) -> None:
+    spec = {"kind": kind, "x": 12.7, "y": 12.7}
+    if kind != "no_connect":
+        spec.update(text="NEW_NET")
+    if kind == "hier":
+        spec.update(shape="input")
+    n = _run(sheet, lambda: tools["add_labels"](str(sheet), [spec]))
+    assert n <= 20, n
+
+
 def test_add_wires_one_wire(sheet, tools) -> None:
     n = _run(sheet, lambda: tools["add_wires"](str(sheet), [{"p1": [12.7, 12.7], "p2": [25.4, 12.7]}]))
     assert n <= 15, n
@@ -143,6 +172,20 @@ def test_add_wires_one_wire(sheet, tools) -> None:
 def test_add_junctions_one_junction(sheet, tools) -> None:
     n = _run(sheet, lambda: tools["add_junctions"](str(sheet), [[12.7, 12.7]]))
     assert n <= 8, n
+
+
+def test_add_symbols_one_symbol(sheet, tools) -> None:
+    """The first Device:R embeds its library symbol (about 140 lines, pure additions, as KiCad does);
+    the second one, with the library symbol already in the sheet, is only its own instance."""
+    before = _lf(sheet)
+    first = _run(sheet, lambda: tools["add_symbols"](
+        str(sheet), [{"lib_id": "Device:R", "x": 12.7, "y": 12.7, "ref": "R900", "value": "1k"}]))
+    assert first <= 260, first
+    assert not [d for d in difflib.unified_diff(before.split(chr(10)), _lf(sheet).split(chr(10)), lineterm="", n=0)
+                if d[:1] == "-" and d[:3] != "---"], "an add_symbols call must only add lines"
+    second = _run(sheet, lambda: tools["add_symbols"](
+        str(sheet), [{"lib_id": "Device:R", "x": 25.4, "y": 12.7, "ref": "R901", "value": "1k"}]))
+    assert second <= 100, second
 
 
 def test_set_text_one_text(sheet, tools) -> None:
@@ -167,6 +210,23 @@ def test_delete_junctions_one_junction(sheet, tools) -> None:
     uid = _uuids(sheet, "junction")[0]
     n = _run(sheet, lambda: tools["delete_junctions"](str(sheet), [{"uuids": [uid]}], allow_connectivity_change=True))
     assert n <= 10, n
+
+
+def test_the_peers_sequence_keeps_every_step_small(sheet, tools) -> None:
+    """delete_wires, delete_labels, set_text, add_labels, set_text: the add_labels step used to
+    flip the whole sheet back to kicad_tools' layout (+992/-2235), the next set_text healed it."""
+    wire = _uuids(sheet, "wire")[0]
+    label = _uuids(sheet, "label")[0]
+    text = _uuids(sheet, "text")[0]
+    steps = [
+        lambda: tools["delete_wires"](str(sheet), [{"uuids": [wire]}], allow_connectivity_change=True),
+        lambda: tools["delete_labels"](str(sheet), [{"uuids": [label]}], allow_connectivity_change=True),
+        lambda: tools["set_text"](str(sheet), [{"uuid": text, "text": "one"}], allow_connectivity_change=True),
+        lambda: tools["add_labels"](str(sheet), [{"kind": "label", "text": "NEW_NET", "x": 12.7, "y": 12.7}]),
+        lambda: tools["set_text"](str(sheet), [{"uuid": text, "text": "two"}], allow_connectivity_change=True),
+    ]
+    for i, step in enumerate(steps):
+        assert _run(sheet, step) <= 25, i
 
 
 # ------------------------------------------------------------------ the first-write notice

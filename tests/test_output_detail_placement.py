@@ -156,6 +156,27 @@ def test_board_outline_default_is_short_and_detail_has_every_item(big_board, tmp
         assert "outside_outline_truncated" not in full
 
 
+def test_mutants_dropping_a_safety_field_from_the_default_are_caught(big_board, tools, tmp_path, monkeypatch) -> None:
+    placed = tools["place_footprints"](big_board, _specs(3.0))
+    proposal, built = _outline_calls(big_board, tmp_path, False)
+    for key in ("status", "placed_count", "errors", "errors_count", "frame", "origin_mm"):
+        with pytest.raises(AssertionError):
+            _safety_place({k: v for k, v in placed.items() if k != key})
+    for key in ("status", "revision_token", "outside_outline", "outside_outline_count", "holes", "note"):
+        with pytest.raises(AssertionError):
+            _safety_outline({k: v for k, v in proposal.items() if k != key}, proposal=True)
+    for key in ("status", "outline_drc", "write_check", "outside_outline_count"):
+        with pytest.raises(AssertionError):
+            _safety_outline({k: v for k, v in built.items() if k != key}, proposal=False)
+    # a mutated helper (the count dropped) is caught by the same checks on the real tools
+    monkeypatch.setattr(output_detail, "counted", lambda *_a, **_k: {})
+    with pytest.raises(AssertionError):
+        _safety_place(tools["place_footprints"](big_board, _specs(4.0)))
+    monkeypatch.setattr(output_detail, "listing", lambda name, items, detail: {name: []})
+    with pytest.raises(AssertionError):
+        _safety_place(tools["place_footprints"](big_board, _specs(5.0)))
+
+
 def test_tool_text_names_detail() -> None:
     import asyncio
 

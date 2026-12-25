@@ -7,7 +7,9 @@ names say which) and recorded in docs/ARCHITECTURE.md.
 
 from __future__ import annotations
 
+import re
 import shutil
+import subprocess
 from collections import Counter
 from pathlib import Path
 
@@ -101,7 +103,34 @@ def _nets(proj: Path) -> dict:
     return sheet_editing.read_nets(tree, proj / "demo.kicad_sch", None)
 
 
+def _title_block_text(sch: Path) -> str:
+    return re.search(r"\(title_block.*?\n\t\)", _text(sch), re.S).group(0)
+
+
 # --------------------------------------------------------------------------- measured encoding (issue 97)
+
+
+def test_the_drawing_sheet_prints_the_break_as_two_lines(proj, tmp_path):
+    """Measured: the SVG export of the sheet holds the two lines as two text elements."""
+    sch = _sheet_files(proj)["root"]
+    assert _set(sch, [{"comments": {"1": "ZZfirst\nZZsecond"}}])["written"] is True
+    out = tmp_path / "svg"
+    out.mkdir()
+    done = subprocess.run([str(kicad_cli.find_kicad_cli()), "sch", "export", "svg", "-o", str(out), str(sch)], capture_output=True, text=True)
+    assert done.returncode == 0
+    svg = "".join(f.read_text(encoding="utf-8", errors="replace") for f in out.glob("*.svg"))
+    texts = re.findall(r">([^<>]*ZZ[^<>]*)<", svg)
+    assert "ZZfirst" in texts and "ZZsecond" in texts and not any("ZZfirst" in t and "ZZsecond" in t for t in texts), texts
+
+
+def test_kicad_drops_an_empty_field_when_it_saves_so_an_empty_text_removes_the_node(proj, tmp_path):
+    """Measured: ``sch upgrade`` of a sheet with (company "") and (comment 2 "") writes neither; the tool removes them itself."""
+    sch = _sheet_files(proj)["root"]
+    assert '(company "")' in _title_block_text(sch)
+    result = _set(sch, [{"company": "", "comments": {"1": None, "2": ""}, "rev": "B"}])
+    assert result["ok"] is True, result
+    block = _title_block_text(sch)
+    assert "(company" not in block and "(comment" not in block and '(rev "B")' in block
 
 
 def test_comment_numbers_outside_1_to_9_are_not_loadable_and_are_refused_before_anything_is_written(proj):
@@ -114,6 +143,30 @@ def test_comment_numbers_outside_1_to_9_are_not_loadable_and_are_refused_before_
 
 
 # --------------------------------------------------------------------------- the happy path
+
+
+def test_one_call_sets_every_field_on_several_sheets_and_changes_nothing_else(proj):
+    files = _sheet_files(proj)
+    nets_before = _nets(proj)
+    others_before = {k: [write_layer.serialise(c, compact=True) for c in write_layer.load(f).children if c.is_atom or c.name != "title_block"] for k, f in files.items()}
+    result = _set(files["root"], [
+        {"title": "Main board", "date": "2026-11-10", "rev": "2", "company": "Acme",
+         "comments": {"1": "first\nsecond\nthird", "9": "last"}},
+        {"sheet": "sensors.kicad_sch", "title": "Sensors"},
+        {"sheet": "sub/deep.kicad_sch", "comments": {"4": "deep"}},
+    ])
+    assert result["ok"] is True and result["written"] is True, result
+    assert [s["sheet"] for s in result["sheets"]] == ["demo.kicad_sch", "sensors.kicad_sch", "sub/deep.kicad_sch"]
+    assert result["connectivity"] == {"nets_before": len(nets_before), "nets_after": len(nets_before), "changed": False}
+    assert result["erc"]["violations_before"] == result["erc"]["violations_after"]
+    assert "1.27" in result["note"]
+    assert _fields(files["root"]) == {"title": "Main board", "date": "2026-11-10", "rev": "2", "company": "Acme",
+                                      "comment1": "first\nsecond\nthird", "comment9": "last"}
+    assert _fields(files["sensors"]) == {"title": "Sensors"}
+    assert _fields(files["deep"]) == {"title": "deep", "comment4": "deep"}
+    assert _nets(proj) == nets_before
+    for key, file in files.items():
+        assert [write_layer.serialise(c, compact=True) for c in write_layer.load(file).children if c.is_atom or c.name != "title_block"] == others_before[key]
 
 
 def test_a_sheet_without_a_title_block_gets_one_after_paper_in_kicads_field_order(proj):
@@ -129,6 +182,14 @@ def test_a_sheet_without_a_title_block_gets_one_after_paper_in_kicads_field_orde
     assert [c.get_int(0) for c in block.children[-2:]] == [1, 2]
 
 
+def test_text_that_looks_like_a_number_is_written_as_a_string(proj):
+    sch = _sheet_files(proj)["root"]
+    assert _set(sch, [{"title": "007", "rev": "2", "date": "1e5", "comments": {"1": "-3.5"}}])["written"] is True
+    block = _title_block_text(sch)
+    for needle in ('(title "007")', '(rev "2")', '(date "1e5")', '(comment 1 "-3.5")'):
+        assert needle in block
+
+
 def test_quotes_backslashes_tabs_and_unicode_survive(proj):
     sch = _sheet_files(proj)["root"]
     text = 'say "hi" back\\slash\ttab Größe µ 日本'
@@ -136,7 +197,51 @@ def test_quotes_backslashes_tabs_and_unicode_survive(proj):
     assert _fields(sch)["title"] == text
 
 
+def test_a_sub_sheet_alone_is_edited_through_sch_path(proj):
+    files = _sheet_files(proj)
+    before = _snapshot(proj)
+    assert _set(files["deep"], [{"title": "Deep sheet"}], root_sch=str(files["root"]))["written"] is True
+    after = _snapshot(proj)
+    changed = [k for k in after if after[k] != before[k]]
+    assert changed == [str(Path("sub") / "deep.kicad_sch")]
+
+
+def test_with_root_sch_the_erc_of_a_sub_sheet_edit_is_the_projects(proj):
+    """Issue 393: the ERC a sub-sheet edit reports is counted on the project from its root."""
+    files = _sheet_files(proj)
+    result = _set(files["deep"], [{"title": "Deep sheet"}], root_sch=str(files["root"]), dry_run=True)
+    assert result["ok"] is True, result
+    assert result["erc"]["scope"] == "project" and "standalone_sheet" not in result
+
+
+def test_a_sheet_alone_labels_its_erc_as_counted_on_that_sheet_alone(proj, tmp_path):
+    """Issue 393: a sheet no project reaches is checked alone; its ERC is not presented as the project's."""
+    alone = tmp_path / "alone"
+    alone.mkdir()
+    shutil.copy(_sheet_files(proj)["sensors"], alone / "sensors.kicad_sch")
+    result = _set(alone / "sensors.kicad_sch", [{"title": "Alone"}], dry_run=True)
+    assert result["ok"] is True and result["standalone_sheet"] is True, result
+    assert result["erc"]["scope"] == "sheet_alone"
+    assert "root_sch" in result["erc"]["note"] and "cannot tell which sheet is the project root" in result["erc"]["note"]
+
+
+def test_a_sub_sheet_in_a_subfolder_finds_its_one_project_without_root_sch(proj):
+    """Issue 393: project discovery finds the one project holding sub/deep.kicad_sch, so the ERC is the project's."""
+    result = _set(_sheet_files(proj)["deep"], [{"title": "Deep sheet"}], dry_run=True)
+    assert result["ok"] is True and "standalone_sheet" not in result, result
+    assert result["erc"]["scope"] == "project"
+
+
 # --------------------------------------------------------------------------- dry run and no-op
+
+
+def test_a_dry_run_reports_everything_and_writes_nothing(proj):
+    files = _sheet_files(proj)
+    before = _snapshot(proj)
+    result = _set(files["root"], [{"title": "T", "comments": {"1": "a\nb"}}, {"sheet": "sensors.kicad_sch", "rev": "9"}], dry_run=True)
+    assert result["ok"] is True and result["written"] is False and result["dry_run"] is True, result
+    assert result["count"] == 3 and result["connectivity"]["changed"] is False
+    assert _snapshot(proj) == before
 
 
 def test_asking_for_what_is_already_there_writes_nothing(proj):
@@ -149,6 +254,22 @@ def test_asking_for_what_is_already_there_writes_nothing(proj):
 
 
 # --------------------------------------------------------------------------- text classes
+
+
+def test_crlf_is_written_as_one_line_break_and_listed(proj):
+    sch = _sheet_files(proj)["root"]
+    result = _set(sch, [{"comments": {"1": "a\r\nb"}}])
+    assert result["written"] is True and _fields(sch)["comment1"] == "a\nb"
+    assert [w["code"] for w in result["warnings"]] == ["line_break_normalised"]
+    assert "\\r" not in _title_block_text(sch)
+
+
+def test_edge_white_space_is_written_and_listed(proj):
+    sch = _sheet_files(proj)["root"]
+    result = _set(sch, [{"title": " padded ", "comments": {"1": "tail\n"}}])
+    assert result["written"] is True and _fields(sch)["title"] == " padded " and _fields(sch)["comment1"] == "tail\n"
+    assert sorted(w["field"] for w in result["warnings"]) == ["items[0].comments[1]", "items[0].title"]
+    assert {w["code"] for w in result["warnings"]} == {"title_block_edge_whitespace"}
 
 
 @pytest.mark.parametrize("value, code", [
@@ -166,6 +287,13 @@ def test_text_that_cannot_be_written_refuses_the_call_and_writes_nothing(proj, v
         result = _set(sch, [item])
         assert result["ok"] is False and result["code"] == code, result
     assert _snapshot(proj) == before
+
+
+def test_the_longest_accepted_text_is_written(proj):
+    sch = _sheet_files(proj)["root"]
+    text = "\n".join(["x" * 99] * 40)[: title_block.MAX_CHARS]
+    assert _set(sch, [{"comments": {"5": text}}])["written"] is True
+    assert _fields(sch)["comment5"] == text
 
 
 # --------------------------------------------------------------------------- refusals
@@ -214,6 +342,28 @@ def test_a_sheet_that_is_not_in_the_project_is_refused(proj, tmp_path):
 def test_a_missing_file_and_a_non_boolean_dry_run_are_refused(proj):
     assert _set(proj / "nope.kicad_sch", [{"title": "x"}])["code"] == "file_not_found"
     assert _set(_sheet_files(proj)["root"], [{"title": "x"}], dry_run="yes")["code"] == "invalid_spec"
+
+
+def _damage_title_block(sch: Path, how: str) -> None:
+    root = write_layer.load(sch)
+    block = next(c for c in root.children if not c.is_atom and c.name == "title_block")
+    if how == "duplicate":
+        block.children.append(SExp.list("title", write_layer.string("second")))
+    elif how == "second_block":
+        root.children.append(SExp.list("title_block", SExp.list("title", write_layer.string("again"))))
+    elif how == "bare":
+        block.children[0].children[-1] = write_layer.symbol("bare")
+    write_layer.save(root, sch)
+
+
+@pytest.mark.parametrize("how", ["duplicate", "second_block", "bare"])
+def test_a_title_block_the_tool_cannot_read_exactly_is_refused_not_guessed_at(proj, how):
+    sch = _sheet_files(proj)["root"]
+    _damage_title_block(sch, how)
+    before = _snapshot(proj)
+    result = _set(sch, [{"title": "x"}])
+    assert result["ok"] is False and result["code"] == "title_block_unusual", result
+    assert _snapshot(proj) == before
 
 
 def test_a_title_block_child_this_tool_does_not_know_is_refused_by_the_reader():
@@ -356,6 +506,23 @@ def test_the_erc_check_fires_when_the_violation_counts_differ(proj, monkeypatch)
     assert _snapshot(proj) == before
 
 
+def test_a_failed_second_write_leaves_the_first_sheet_with_its_old_title_block(proj, monkeypatch):
+    files = _sheet_files(proj)
+    old = _fields(files["root"])
+    real = write_layer.save
+
+    def failing(root, path, **kw):
+        if Path(path).resolve() == files["sensors"].resolve() and kw.get("verify") is not None:
+            raise write_layer.WriteLayerError("parse_check_failed", "forced for the test")
+        return real(root, path, **kw)
+
+    monkeypatch.setattr(write_layer, "save", failing)
+    result = _set(files["root"], [{"title": "A"}, {"sheet": "sensors.kicad_sch", "title": "B"}])
+    monkeypatch.undo()
+    assert result["ok"] is False, result
+    assert _fields(files["root"]) == old and _fields(files["sensors"]) == {"title": "sensors"}
+
+
 # --------------------------------------------------------------------------- the tool text an LLM reads
 
 
@@ -377,3 +544,37 @@ def _description() -> str:
     mcp = MCPServer("test")
     schematic_toolset.build(mcp)
     return next(t.description for t in mcp._tool_manager.list_tools() if t.name == "set_title_block")  # type: ignore[attr-defined]
+
+
+def test_an_undefined_text_variable_is_refused_as_unresolved_variable_and_nothing_is_written(proj):
+    """Issue 183: ERC reports unresolved_variable for ${FOO}; the refusal names that cause."""
+    before = _snapshot(proj)
+    result = _set(proj / "demo.kicad_sch", [{"title": "${FOO}"}])
+    assert result["ok"] is False and result["code"] == "write_not_verified" and result["check"] == "erc_unchanged", result
+    assert "unresolved_variable" in result["reason"] and result["hint"].startswith("unresolved_variable"), result
+    assert _snapshot(proj) == before
+
+
+def test_title_inside_a_title_block_field_is_refused_as_unresolved_variable(proj):
+    """Measured with kicad-cli 10: ${TITLE} in a title block field is reported as unresolved_variable; nothing is written.
+    (A variable defined in the .kicad_pro is refused by netlist_follows_edit: pinned below, issue 446.)"""
+    sch = proj / "demo.kicad_sch"
+    before = _snapshot(proj)
+    got = _set(sch, [{"title": "Board", "comments": {"1": "${TITLE}"}}])
+    assert got["ok"] is False and got["check"] == "erc_unchanged" and got["hint"].startswith("unresolved_variable"), got
+    assert _snapshot(proj) == before
+
+
+def test_a_variable_the_project_defines_is_refused_by_netlist_follows_edit(proj):
+    """Issue 446: the netlist shows the value, not the asked ${FOO}, so the edit is refused and nothing is written."""
+    import json
+
+    sch = proj / "demo.kicad_sch"
+    pro = sch.with_suffix(".kicad_pro")
+    data = json.loads(pro.read_text(encoding="utf-8"))
+    data["text_variables"] = {"FOO": "hello"}
+    write_layer.save_project(data, pro)
+    before = _snapshot(proj)
+    got = _set(sch, [{"title": "${FOO}"}])
+    assert got["ok"] is False and got["code"] == "write_not_verified" and got["check"] == "netlist_follows_edit", got
+    assert _snapshot(proj) == before

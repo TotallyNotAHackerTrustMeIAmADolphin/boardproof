@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from boardproof import bom_lcsc, field_check
+from boardproof import bom_lcsc, field_check, write_layer
 from boardproof.sourcing.models import PartResult
 from tests import _kicad_faults as _faults
 from tests import test_check_symbol_fields as _check
@@ -136,6 +136,22 @@ def test_a_part_of_one_package_on_a_footprint_of_another_is_an_error_line(projec
     assert fixed["has_errors"] is False and _lines(fixed)["R34"]["footprint_fit"]["fit"] == "match"
 
 
+def test_one_lcsc_number_on_two_different_footprints_is_an_error_on_both_lines(project, tools) -> None:
+    """Issue 475: a stale number after a part swap. C2040 has no package in the index, so only this check can catch it."""
+    _set(tools, project, "R33", LCSC="C2040")
+    _set(tools, project, "R34", LCSC="C2040", Footprint=CAP0402)
+    rows = _lines(bom_lcsc.check_bom(str(project)))
+    for ref in ("R33", "R34"):
+        [err] = [f for f in rows[ref]["findings"] if f["code"] == "lcsc_on_different_footprints"]
+        assert err["severity"] == "error" and rows[ref]["severity"] == "error" and "C_0402" in err["message"]
+    _set(tools, project, "R34", Footprint=RES)
+    fixed = _lines(bom_lcsc.check_bom(str(project)))
+    assert not any(f["code"] == "lcsc_on_different_footprints" for ref in ("R33", "R34") for f in fixed[ref]["findings"])
+    _set(tools, project, "R34", Footprint="OtherLib:" + RES.split(":", 1)[1])  # the same footprint name under another nickname
+    renamed = _lines(bom_lcsc.check_bom(str(project)))
+    assert not any(f["code"] == "lcsc_on_different_footprints" for ref in ("R33", "R34") for f in renamed[ref]["findings"])
+
+
 def test_lcsc_and_footprint_gaps_are_warning_lines_not_errors(project, tools) -> None:
     _set(tools, project, "R10", LCSC="c25804")  # lower case is malformed: names and numbers are exact
     result = bom_lcsc.check_bom(str(project))
@@ -173,7 +189,90 @@ def test_a_skipped_symbol_named_in_references_is_listed_as_skipped_not_as_a_line
     assert result["not_found"] == []
 
 
+def test_a_multi_unit_part_is_one_line_and_disagreeing_units_are_named(project, tools) -> None:
+    spec = {"lib_id": "Amplifier_Operational:LM324", "ref": "U9", "value": "LM324", "y": 40.0}
+    placed = tools["add_symbols"](str(project), [{**spec, "x": 150.0, "unit": 1}, {**spec, "x": 190.0, "unit": 2}])
+    assert placed["status"] == "ok", placed
+    one = _lines(bom_lcsc.check_bom(str(project), references=["U9"]))
+    assert list(one) == ["U9"] and sorted(one["U9"]["units"]) == ["1", "2"]
+    assert not any(f["code"] == "units_disagree" for f in one["U9"]["findings"])
+    from boardproof import sheet_editing, write_layer
+
+    tree = write_layer.load(project)
+    syms = [x for x in tree.find_children("symbol") if x.find_children("lib_id") and sheet_editing._property(x, "Reference").get_string(1) == "U9"]
+    assert len(syms) == 2
+    done = tools["set_properties"](str(project), [{"uuid": sheet_editing._uuid(syms[0]), "set": {"LCSC": "C7955"}}])
+    assert done["status"] == "ok", done
+    tree = write_layer.load(project)  # the tool may copy the field to every unit: set the second unit's copy apart, on the node
+    second = [x for x in tree.find_children("symbol") if x.find_children("lib_id") and sheet_editing._property(x, "Reference").get_string(1) == "U9"][1]
+    write_layer.set_string(sheet_editing._property(second, "LCSC"), 1, "C1525")
+    write_layer.save(tree, project)
+    rows = _lines(bom_lcsc.check_bom(str(project), references=["U9"]))
+    assert list(rows) == ["U9"]
+    line = rows["U9"]
+    assert {(f["code"], f["severity"]) for f in line["findings"]} == {("units_disagree", "error")}
+    assert line["severity"] == "error" and line["lcsc"] == "" and line["lcsc_status"] == "unresolved" and line["placed_footprint"] == ""
+    assert {f["unit"]: f["LCSC"] for f in line["units_disagree"]} == {"1": "C7955", "2": "C1525"} and all(f["uuid"] for f in line["units_disagree"])  # every unit's value is kept
+    whole = bom_lcsc.check_bom(str(project), references=["U9"])
+    assert whole["has_errors"] is True and whole["error_references"] == ["U9"]
+
+
+def _two_units(project, tools, unit2: int, props_by_uuid_order):
+    spec = {"lib_id": "Amplifier_Operational:LM324", "ref": "U9", "value": "LM324", "y": 40.0}
+    placed = tools["add_symbols"](str(project), [{**spec, "x": 150.0, "unit": 1}, {**spec, "x": 190.0, "unit": 2}])
+    assert placed["status"] == "ok", placed
+    if unit2 == 1:  # add_symbols refuses a duplicate unit, so the faulty sheet is made through the write layer
+        root = write_layer.load(project)
+        second = [n for n in root.children if not n.is_atom and n.name == "symbol" and n.find_children("unit")
+                  and n.find_children("unit")[0].get_float(0) == 2]
+        assert len(second) == 1
+        write_layer.set_number(second[0].find_children("unit")[0], 0, 1)
+        write_layer.save(root, project)
+    real = bom_lcsc.field_check._props
+    seen: list[dict] = []
+
+    def fake(node):
+        got = dict(real(node))
+        if got.get("Reference") == "U9":
+            got.pop("LCSC", None)
+            vals = props_by_uuid_order[len(seen) % len(props_by_uuid_order)]
+            seen.append(got)
+            if vals is not None:
+                got["LCSC"] = vals
+        return got
+    return fake
+
+
+@pytest.mark.parametrize("unit2", [1, 2])
+@pytest.mark.parametrize("values", [("C7955", "C1525"), ("C7955", ""), ("C7955", None)])
+def test_units_that_disagree_are_an_error_line_even_with_the_same_unit_twice_or_one_field_empty_or_missing(project, tools, monkeypatch, unit2, values) -> None:
+    fake = _two_units(project, tools, unit2, list(values))
+    monkeypatch.setattr(bom_lcsc.field_check, "_props", fake)
+    line = _lines(bom_lcsc.check_bom(str(project), references=["U9"]))["U9"]
+    assert [f["code"] for f in line["findings"]] == ["units_disagree"] and line["severity"] == "error" and line["lcsc"] == ""
+    assert len(line["units_disagree"]) == 2 and len({f["uuid"] for f in line["units_disagree"]}) == 2
+
+
+@pytest.mark.parametrize("unit2", [1, 2])
+def test_units_that_carry_the_same_values_are_one_resolved_line(project, tools, monkeypatch, unit2) -> None:
+    monkeypatch.setattr(bom_lcsc.field_check, "_props", _two_units(project, tools, unit2, ["C7955", "C7955"]))
+    line = _lines(bom_lcsc.check_bom(str(project), references=["U9"]))["U9"]
+    assert "units_disagree" not in {f["code"] for f in line["findings"]} and "units_disagree" not in line and line["lcsc"] == "C7955"
+
+
 # ---------------------------------------------------------------------------- offline behaviour and stock
+
+
+def test_default_makes_no_network_call_and_says_stock_is_unknown(project, tools, monkeypatch) -> None:
+    _no_network(monkeypatch)
+    _set(tools, project, "R10", LCSC="C25804")
+    result = bom_lcsc.check_bom(str(project))
+    stock = _lines(result)["R10"]["stock"]
+    assert stock["status"] == "not_queried" and stock["qty"] is None and "no network call" in stock["reason"]
+    assert "not queried" in result["data"]["stock"] and "no network call" in result["data"]["stock"]
+    assert result["data"]["stage_and_package"].startswith("local index only, no network")
+    assert "exposed-pad" in result["data"]["package_rules"] and "SMA coax connector" in result["data"]["package_rules"]
+    assert result["data"]["index"]["total_parts"] == 889
 
 
 def test_the_stock_figure_comes_from_a_provider_only_when_asked(project, tools) -> None:
@@ -203,6 +302,32 @@ def test_zero_stock_and_stock_below_the_parts_of_one_board_are_warnings(project,
     rows = _lines(bom_lcsc.check_bom(str(project), include_stock=True, registry=reg))
     assert {f["code"] for f in rows["R10"]["findings"]} >= {"stock_below_one_board"}
     assert {f["code"] for f in rows["R20"]["findings"]} >= {"out_of_stock"} and rows["R20"]["stock"]["qty"] == 0
+
+
+def test_every_provider_failing_is_unknown_stock_not_zero_and_the_search_stops(project, tools) -> None:
+    for ref, n in (("R10", "C25804"), ("R34", "C4184"), ("R20", "C14663"), ("R32", "C4177"), ("R33", "C4172")):
+        _set(tools, project, ref, LCSC=n)
+    boom = [{"provider": "stub", "error": "code=500"}]
+    reg = _Registry(lambda q: ([], boom))
+    result = bom_lcsc.check_bom(str(project), include_stock=True, registry=reg)
+    rows = _lines(result)
+    assert len(reg.calls) == 3  # stops after three searches in a row where every provider failed
+    stocks = [r["stock"] for r in rows.values() if r["lcsc"]]
+    assert all(s["qty"] is None and s["status"] in ("unknown", "not_queried") for s in stocks)
+    assert sum(s["status"] == "not_queried" for s in stocks) == 2
+    assert all(s["provider_errors"] == boom for s in stocks if s["status"] == "unknown")
+    assert not any(f["code"] == "out_of_stock" for r in rows.values() for f in r["findings"])
+    assert result["ok"] is True and result["has_errors"] is False
+
+
+def test_a_success_resets_the_failure_stop(project, tools) -> None:
+    for ref, n in (("R10", "C25804"), ("R34", "C4184"), ("R20", "C14663"), ("R32", "C4177"), ("R33", "C4172")):
+        _set(tools, project, ref, LCSC=n)
+    order = sorted(["C25804", "C4184", "C14663", "C4177", "C4172"])
+    fail = {order[0], order[1], order[3]}
+    reg = _Registry(lambda q: ([], [{"provider": "stub", "error": "x"}]) if q in fail else ([_part(q, 7)], []))
+    rows = _lines(bom_lcsc.check_bom(str(project), include_stock=True, registry=reg))
+    assert len(reg.calls) == 5 and not any(r["stock"]["status"] == "not_queried" for r in rows.values())
 
 
 def test_max_stock_lookups_caps_the_searches_and_says_so(project, tools) -> None:
@@ -265,6 +390,16 @@ def test_an_unreadable_board_is_a_refusal_not_a_fall_back_to_the_schematic(proje
 
 
 # ---------------------------------------------------------------------------- refusals and read-only
+
+
+@pytest.mark.parametrize("kwargs,code", [
+    ({"references": []}, "invalid_spec"), ({"references": ["R1", "R1"]}, "invalid_spec"), ({"references": "R1"}, "invalid_spec"),
+    ({"include_stock": "yes"}, "invalid_spec"), ({"max_stock_lookups": -1}, "invalid_spec"), ({"max_stock_lookups": 201}, "invalid_spec"),
+    ({"max_stock_lookups": True}, "invalid_spec"), ({"max_stock_lookups": 1.5}, "invalid_spec"),
+])
+def test_bad_arguments_are_refused(project, kwargs, code) -> None:
+    result = bom_lcsc.check_bom(str(project), **kwargs)
+    assert result["ok"] is False and result["code"] == code, result
 
 
 def test_a_missing_sheet_is_refused(tmp_path) -> None:
@@ -475,6 +610,23 @@ def test_fit_does_not_tell_passive_kinds_apart_and_the_result_says_so(project, t
 # ---------------------------------------------------------------------------- LCSC field aliases (issue 460 item 16)
 
 
+@pytest.mark.parametrize("name", ["LCSC", "LCSC Part", "LCSC Part #", "JLCPCB Part", "Supplier Part", "lcsc part", "SUPPLIER PART"])
+def test_each_lcsc_field_alias_is_read_and_named(project, tools, name) -> None:
+    _set(tools, project, "R20", **{name: "C25804"})
+    row = _lines(bom_lcsc.check_bom(str(project)))["R20"]
+    assert (row["lcsc"], row["lcsc_status"], row["lcsc_fields"], row["stage"]) == ("C25804", "ok", [name], "Basic")
+
+
+def test_a_value_that_is_not_an_lcsc_number_is_ignored(project, tools) -> None:
+    _set(tools, project, "R20", **{"Supplier Part": "595-NE555DR", "LCSC Part": "C25804"})
+    row = _lines(bom_lcsc.check_bom(str(project)))["R20"]
+    assert (row["lcsc"], row["lcsc_fields"]) == ("C25804", ["LCSC Part"])
+    _set(tools, project, "R20", **{"LCSC Part": "n/a"})
+    row = _lines(bom_lcsc.check_bom(str(project)))["R20"]
+    missing = next(f for f in row["findings"] if f["code"] == "lcsc_missing")
+    assert row["lcsc"] is None and "Supplier Part" in missing["message"] and "LCSC Part" in missing["message"]
+
+
 def test_two_different_numbers_in_two_fields_are_a_conflict_never_picked(project, tools) -> None:
     _set(tools, project, "R20", **{"LCSC": "C25804", "Supplier Part": "C4172"})
     result = bom_lcsc.check_bom(str(project))
@@ -497,6 +649,24 @@ def test_the_bom_reads_every_name_of_the_lcsc_alias_group_and_the_group_is_one_l
     assert set(bom_lcsc.LCSC_FIELDS) - set(field_check.LCSC_ALIASES) == {"Supplier Part"}
 
 
+@pytest.mark.parametrize("name", ["LCSC#", "JLCPCB Part #"])
+def test_the_alias_group_names_are_read_by_the_bom(project, tools, name) -> None:
+    _set(tools, project, "R20", **{name: "C25804"})
+    row = _lines(bom_lcsc.check_bom(str(project)))["R20"]
+    assert (row["lcsc"], row["lcsc_status"], row["lcsc_fields"]) == ("C25804", "ok", [name])
+
+
+@pytest.mark.parametrize("bad", ["C12x", "~", "12345"])
+def test_a_bad_value_in_an_lcsc_field_beside_a_good_number_is_a_warning(project, tools, bad) -> None:
+    # Review FOLLOW-UP: a malformed or placeholder LCSC field was dropped without a word when another field held a number.
+    _set(tools, project, "R20", **{"LCSC": bad, "LCSC Part": "C25804"})
+    row = _lines(bom_lcsc.check_bom(str(project)))["R20"]
+    assert (row["lcsc"], row["lcsc_status"]) == ("C25804", "ok")
+    ignored = [f for f in row["findings"] if f["code"] == "lcsc_ignored_value"]
+    assert len(ignored) == 1 and ignored[0]["severity"] == "warning" and f"LCSC={bad}" in ignored[0]["message"]
+    assert row["severity"] == "warning"
+
+
 def test_a_supplier_part_of_another_supplier_beside_a_good_number_is_not_a_warning(project, tools) -> None:
     _set(tools, project, "R20", **{"Supplier Part": "595-NE555DR", "LCSC Part": "C25804"})
     row = _lines(bom_lcsc.check_bom(str(project)))["R20"]
@@ -505,6 +675,13 @@ def test_a_supplier_part_of_another_supplier_beside_a_good_number_is_not_a_warni
 
 def _ignored(row: dict) -> list[dict]:
     return [f for f in row["findings"] if f["code"] == "lcsc_ignored_value"]
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_a_blank_lcsc_field_beside_a_good_number_is_not_an_ignored_value(project, tools, blank) -> None:
+    _set(tools, project, "R20", **{"LCSC": blank, "LCSC Part": "C25804"})
+    row = _lines(bom_lcsc.check_bom(str(project)))["R20"]
+    assert (row["lcsc"], row["lcsc_status"]) == ("C25804", "ok") and not _ignored(row)
 
 
 def test_a_number_with_edge_whitespace_in_a_field_beside_a_good_number_is_no_warning(project, tools) -> None:
@@ -528,3 +705,36 @@ def test_no_ignored_value_warning_without_a_number_in_use(project, tools) -> Non
     _set(tools, project, "R20", **{"LCSC": "C25804", "LCSC Part": "C4172", "LCSC#": "C12x"})  # conflict: none is used
     row = _lines(bom_lcsc.check_bom(str(project)))["R20"]
     assert row["lcsc_status"] == "conflict" and not _ignored(row)
+
+
+def _units_with(project, tools, monkeypatch, per_unit: list[dict[str, str]]) -> dict:
+    """Two units of U9 whose properties are read as ``per_unit`` (in sheet order), added to what the sheet holds."""
+    spec = {"lib_id": "Amplifier_Operational:LM324", "ref": "U9", "value": "LM324", "y": 40.0}
+    placed = tools["add_symbols"](str(project), [{**spec, "x": 150.0, "unit": 1}, {**spec, "x": 190.0, "unit": 2}])
+    assert placed["status"] == "ok", placed
+    real = bom_lcsc.field_check._props
+    calls: list[int] = []
+
+    def fake(node):
+        got = dict(real(node))
+        if got.get("Reference") == "U9":
+            got = {k: v for k, v in got.items() if k != "LCSC"}
+            got.update(per_unit[len(calls) % len(per_unit)])
+            calls.append(1)
+        return got
+    monkeypatch.setattr(bom_lcsc.field_check, "_props", fake)
+    return _lines(bom_lcsc.check_bom(str(project), references=["U9"]))["U9"]
+
+
+def test_a_bad_value_on_a_later_unit_of_a_multi_unit_part_is_a_warning(project, tools, monkeypatch) -> None:
+    line = _units_with(project, tools, monkeypatch, [{"LCSC": "C25804"}, {"LCSC": "C25804", "LCSC Part": "C12x"}])
+    assert (line["lcsc"], line["lcsc_status"]) == ("C25804", "ok") and "units_disagree" not in line
+    ignored = _ignored(line)
+    assert len(ignored) == 1 and "LCSC Part=C12x" in ignored[0]["message"]
+
+
+def test_the_same_bad_value_on_every_unit_is_one_warning_not_one_per_unit(project, tools, monkeypatch) -> None:
+    both = {"LCSC": "C25804", "LCSC Part": "C12x"}
+    line = _units_with(project, tools, monkeypatch, [both, both])
+    ignored = _ignored(line)
+    assert len(ignored) == 1 and ignored[0]["message"].count("LCSC Part=C12x") == 1

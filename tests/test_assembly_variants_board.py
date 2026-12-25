@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import shutil
 from pathlib import Path
 
 import pytest
@@ -75,12 +76,38 @@ def test_a_reference_without_a_footprint_is_a_finding_not_a_silent_pass(root):
     assert done["board_findings"] == [{"variant": "FabA", "reference": "R2", "problem": "no footprint on the board"}]
 
 
+def test_list_reports_when_board_and_schematic_disagree(root, tmp_path):
+    pcb = root.with_suffix(".kicad_pcb")
+    assert _confirm(root, SPEC)["status"] == "ok"
+    assert av.list_assembly_variants(str(root))["status"] == "ok"
+    shutil.move(pcb, tmp_path / "away.kicad_pcb")  # the schematic changes while the board is not there
+    assert _confirm(root, [{"name": "FabA", "symbols": [{"reference": "R10", "dnp": True}]}])["ok"] is True
+    shutil.move(tmp_path / "away.kicad_pcb", pcb)
+    got = av.list_assembly_variants(str(root))
+    assert got["status"] == "differs", got
+    assert {"variant": "FabA", "reference": "R10", "schematic_dnp": True, "board_dnp": False} in got["board_findings"]
+
+
 def test_a_wrong_pos_read_back_restores_every_file(root, monkeypatch):
     snap = rename_fixture.snapshot(root)
     monkeypatch.setattr(av, "_pos_rows", lambda *_a, **_k: {r: {"Ref": r, "Val": "x"} for r in ("R1", "R3", "R10")})
     done = _confirm(root, SPEC)
     assert done["ok"] is False and done["code"] == "write_not_verified", done
     assert rename_fixture.snapshot(root) == snap
+
+
+@pytest.mark.parametrize("with_prl", [True, False])
+def test_the_pos_proof_leaves_the_user_folder_alone(root, with_prl):
+    prl = root.with_suffix(".kicad_prl")
+    prl.unlink(missing_ok=True)
+    if with_prl:  # a minimal user .kicad_prl (viewer state JSON, not a hand-edit type); kicad-cli rewrites it
+        prl.write_text('{"meta": {"filename": "demo.kicad_prl", "version": 3}}\n', encoding="utf-8")
+    before = rename_fixture.snapshot(root)
+    done = _confirm(root, SPEC)
+    assert done["ok"] is True, done
+    after = rename_fixture.snapshot(root)
+    assert set(after) == set(before)
+    assert {k for k in after if after[k] != before[k]} == set(done["written_files"])
 
 
 def test_a_changed_default_position_file_is_refused(root, monkeypatch):
@@ -96,6 +123,18 @@ def test_a_changed_default_position_file_is_refused(root, monkeypatch):
     assert done["ok"] is False and done["code"] == "write_not_verified", done
     assert {"variant": None, "problem": "the default position file changed"} in done["mismatches"]
     assert rename_fixture.snapshot(root) == snap
+
+
+def test_a_value_override_is_read_back_from_the_position_file(root, tmp_path, monkeypatch):
+    rows = {r["Ref"]: r for r in csv.DictReader(_pos(root, tmp_path, None).splitlines())}
+    assert _confirm(root, SPEC)["ok"] is True
+    a = {r["Ref"]: r for r in csv.DictReader(_pos(root, tmp_path, "FabA").splitlines())}
+    assert (rows["R1"]["Val"], a["R1"]["Val"]) == ("10k", "22k")
+    fresh = rename_fixture.copy_of(root, tmp_path / "q")
+    real = av._pos_rows
+    monkeypatch.setattr(av, "_pos_rows", lambda *a_, **k: {r: {**row, "Val": "10k"} for r, row in real(*a_, **k).items()})
+    done = _confirm(fresh, SPEC)
+    assert done["ok"] is False and any(m.get("field") == "Value" for m in done["mismatches"]), done
 
 
 def test_a_board_only_base_dnp_is_its_own_finding_not_a_variant_one(root):

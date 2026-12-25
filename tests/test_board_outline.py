@@ -712,6 +712,15 @@ def test_internal_cutout_is_refused_by_name_not_silently_deleted(board: Path, tm
     assert not (tmp_path / "out").exists()
 
 
+def test_corner_radius_half_short_side_builds_a_stadium(board: Path, tmp_path: Path) -> None:
+    _, result = _apply(board, tmp_path, {**RECT, "corner_radius": 35.0}, drc=None)  # real kicad-cli DRC
+    assert result["status"] == "built", result
+    assert result["outline_drc"]["status"] == "clean"
+    edge = _edge(Path(result["output_pcb"]))
+    assert sorted(n.name for n in edge) == ["gr_arc"] * 4 + ["gr_line"] * 2  # no zero-length lines
+    assert _closed_chain(edge)
+
+
 def test_corner_radius_just_below_half_short_side_builds(board: Path, tmp_path: Path) -> None:
     _, result = _apply(board, tmp_path, {**RECT, "corner_radius": 34.9})
     assert result["status"] == "built", result
@@ -775,6 +784,25 @@ def test_two_holes_overlapping_each_other_are_refused(board: Path, tmp_path: Pat
 
 
 HOLE_OK = [{"reference": "H1", "x": 105.0, "y": 75.0, "footprint": HOLE, "keepout_radius_mm": 3.0}]
+
+
+def test_mounting_hole_is_board_only_so_schematic_parity_has_no_extra_footprint(board: Path, tmp_path: Path) -> None:
+    from collections import Counter
+
+    from boardproof.kicad_cli import run_drc
+
+    src = Counter(v["type"] for v in run_drc(board, schematic_parity=True).get("schematic_parity", []))
+    _, result = _apply(board, tmp_path, RECT, HOLE_OK)
+    out = Path(result["output_pcb"])
+    h1 = [
+        f for f in _root(out).children
+        if f.name == "footprint"
+        and any(p.name == "property" and p.values[0] == "Reference" and p.values[1] == "H1" for p in f.children)
+    ][0]
+    assert "board_only" in [str(v) for v in h1.find("attr").values]
+    report = run_drc(out, schematic_parity=True)
+    after = Counter(v["type"] for v in report.get("schematic_parity", []))
+    assert after.get("extra_footprint", 0) == src.get("extra_footprint", 0), report.get("schematic_parity")
 
 
 def test_outline_drc_that_cannot_run_fails_closed(board: Path, tmp_path: Path) -> None:

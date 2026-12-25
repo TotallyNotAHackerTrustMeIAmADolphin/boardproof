@@ -83,6 +83,16 @@ def test_every_sheet_of_the_tree_is_checked_once_from_a_child_too(tmp_path):
 
 
 @pytest.mark.parametrize("item", [
+    "(wire (pts (xy 10 10)) @UUID@)",
+    "(wire (pts (xy 10 10) (xy 10 oops)) @UUID@)",
+    '(label "A" @UUID@)',
+    '(label "A" (at 10) @UUID@)',
+    '(text "A" (at nan 10 0) @UUID@)',
+    '(text_box "A" (at 10 10 0) @UUID@)',
+    "(circle (center 10 10) @UUID@)",
+    "(hologram (at 10 10) @UUID@)",
+    '(symbol (at 10 10 0) @UUID@)',
+    '(label "A" (at 10 10 oops) @UUID@)',
     '(symbol (lib_id "Device:Gone") (at 10 10 0) @UUID@)',
 ])
 def test_an_item_that_cannot_be_read_makes_the_result_incomplete(tmp_path, item):
@@ -137,6 +147,15 @@ def test_a_sheet_outside_the_tree_and_a_root_that_does_not_load_are_refused(tmp_
     assert check(sch.parent / "none.kicad_sch")["code"] == "file_not_found"
     write_layer.save_bytes(parse_string("(kicad_pcb)").to_string().encode(), other, verify=lambda tmp: None)
     assert check(other, root_sch=str(other))["code"] == "sheet_tree_incomplete"
+
+
+@pytest.mark.parametrize("kw", [
+    {"rules": []}, {"rules": ["nope"]}, {"rules": ["paper_size", "paper_size"]}, {"rules": "paper_size"},
+    {"thresholds": []}, {"thresholds": {"nope": 1}}, {"thresholds": {"paper": "A44"}}, {"thresholds": {"paper": 4}},
+])
+def test_bad_arguments_are_refused(tmp_path, kw):
+    out = sheet_style.check_schematic_style(str(Sheet().save(project(tmp_path))), **kw)
+    assert out["status"] == "incomplete" and out["code"] == "invalid_spec" and "findings" not in out
 
 
 # --------------------------------------------------------------------------- text_size
@@ -392,6 +411,23 @@ def test_texts_stacked_line_by_line_are_one_note(tmp_path):
         sheet.text(f"apart {i}", 120, 50 + 10 * i)
     out = check(sheet.save(project(tmp_path)), "sheet_note")
     assert [(f["uuid"], f["lines"], [i["uuid"] for i in f["items"]]) for f in out["findings"]] == [(ids[0], 4, ids)]
+
+
+@pytest.mark.parametrize("text, hit", [
+    ("see #505", True), ("ticket 12 decided this", True), ("Issue-7", True), ("fixed in ABC (ticket-12)", True),
+    ("LM358 at 5 V", False), ("AEC-Q100 part", False), ("tissue 5", False), ("C#", False),
+])
+def test_ticket_numbers_are_flagged(tmp_path, text, hit):
+    assert [f["problems"] for f in _note(tmp_path, text)] == ([["ticket_number"]] if hit else [])
+
+
+@pytest.mark.parametrize("text, hit", [
+    ("Vout = 0.8*(1+R1/R2) = 3.3 V", True), ("Vout = 0.8*(1+R1/R2)\n= 0.8*4.1\n= 3.3 V", True), ("I = V/R \u2248 2 A", True),
+    ("Vout = 3.3 V", False), ("fc = 1/(2*pi*R*C)", False), ("V = 5 V, I = 2 A, P = 10 W", False), ("R1 = 10k\nR2 = 20k", False),
+    (".param a=1 b=2", False), (".param a=1 b=x/y", False), ("Vref = Vout = Vin", False),
+])
+def test_a_chained_calculation_is_a_derivation(tmp_path, text, hit):
+    assert [f["problems"] for f in _note(tmp_path, text)] == ([["derivation"]] if hit else [])
 
 
 def test_ticket_patterns_are_a_threshold_and_a_bad_one_is_refused(tmp_path):
@@ -726,11 +762,73 @@ def _line(sheet: Sheet, y: float, supply: bool, name: str = "", x: float = 40) -
         sheet.label(name, x, y)
 
 
+def _crossed_by_a_directive(sheet: Sheet) -> None:
+    _line(sheet, 50, True)
+    sheet.wire((60, 40), (60, 70))
+    sheet.symbol("Device:R", "R90", 60, 73.81)
+    sheet.label("ISENSE_P", 60, 40)
+    sheet.raw('(netclass_flag "" (length 2.54) (shape round) (at 60 50 0) (effects (font (size 1.27 1.27)) (justify left bottom)) @UUID@ '
+              '(property "Netclass" "Power" (at 61 48 0) (effects (font (size 1.27 1.27)) (justify left))))')
+
+
+def _jumper_pins(sheet: Sheet) -> None:
+    _line(sheet, 50, True)
+    _line(sheet, 80, False, "ISENSE_P")
+    sheet.symbol("Device:R", "JP1", 60, 60)
+    sheet.libs["Device:JP"] = sheet.libs["Device:R"].replace("Device:R", "Device:JP").replace('"R_', '"JP_').replace(
+        "(in_bom yes)", '(jumper_pin_groups ("1" "2")) (in_bom yes)', 1)
+    sheet.items[-1] = sheet.items[-1].replace('(lib_id "Device:R")', '(lib_id "Device:JP")')
+    sheet.wire((60, 56.19), (60, 50))
+    sheet.junction(60, 50)
+    sheet.wire((60, 63.81), (60, 80))
+    sheet.junction(60, 80)
+
+
+def _name_with_a_variable(sheet: Sheet) -> None:
+    sheet.paper = '(paper "A4") (title_block (title "ISENSE_P"))'
+    _line(sheet, 50, True, "${TITLE}")
+    _line(sheet, 80, False, "ISENSE_P")
+
+
+def _nested_markup(sheet: Sheet) -> None:
+    _line(sheet, 50, True, "~{ISENSE_{P}}")
+
+
+def _two_names_of_one_bus(sheet: Sheet) -> None:
+    sheet.raw("(bus (pts (xy 50 100) (xy 150 100)) (stroke (width 0) (type default)) @UUID@)")
+    sheet.label("A[0..1]", 60, 100)
+    sheet.label("ISNS[0..1]", 140, 100)
+    _line(sheet, 50, True, "A0")
+    _line(sheet, 80, False, "ISNS0")
+
+
 def _bus_entry_without_a_bus(sheet: Sheet) -> None:
     _line(sheet, 50, True)
     _line(sheet, 52.54, False, "ISENSE_P", x=82.54)
     sheet.items = [i for i in sheet.items if '"R2"' not in i]
     sheet.raw("(bus_entry (at 80 50) (size 2.54 2.54) (stroke (width 0) (type default)) @UUID@)")
+
+
+@pytest.mark.parametrize("build", [_crossed_by_a_directive, _nested_markup])
+def test_a_directive_label_on_a_crossing_and_a_name_with_markup_are_followed(tmp_path, build):
+    """Review B1: each is one net with +5V for kicad-cli."""
+    sheet = Sheet()
+    build(sheet)
+    sch = sheet.save(project(tmp_path))
+    out = check(sch, "sense_net_join")
+    assert out["status"] == "ok" and [f["power_net"] for f in out["findings"]] == ["+5V"] and _ours(sch) == _oracle(sch, tmp_path)
+
+
+@pytest.mark.parametrize("build, reason", [
+    (_jumper_pins, "not those of kicad-cli"), (_name_with_a_variable, "text variable"), (_two_names_of_one_bus, "more than one name"),
+    (_bus_entry_without_a_bus, "bus entry"),
+])
+def test_a_join_only_kicad_knows_is_incomplete(tmp_path, build, reason):
+    """Review B1: each is one net with +5V for kicad-cli, and not followed here."""
+    sheet = Sheet()
+    build(sheet)
+    out = check(sheet.save(project(tmp_path)), "sense_net_join")
+    assert out["status"] == "incomplete" and any(reason in g["reason"] for g in out["not_measured"])
 
 
 def test_a_bus_name_on_a_wire_is_incomplete(tmp_path):
@@ -1191,7 +1289,10 @@ def _bus(sheet: Sheet, *names: str, y: float = 100) -> None:
 
 
 @pytest.mark.parametrize("build", [
+    lambda s: _line(s, 50, True, "{ISENSE_P}"),
     lambda s: (_bus(s, "A[0..1]", "ISNS[0..1]"), _line(s, 50, True, "A0")),
+    lambda s: _line(s, 50, True, "X{${TITLE}}"),
+    lambda s: (_line(s, 50, True), s.raw("(bus (pts (xy 60 30) (xy 60 70)) (stroke (width 0) (type default)) @UUID@)"), s.label("ISENSE_P", 60, 50)),
 ])
 def test_a_sense_name_inside_a_bus_name_or_on_a_bus_is_incomplete(tmp_path, build):
     """E1: none of these names is read as the name of a wire's net."""
@@ -1199,6 +1300,20 @@ def test_a_sense_name_inside_a_bus_name_or_on_a_bus_is_incomplete(tmp_path, buil
     build(sheet)
     out = check(sheet.save(project(tmp_path)), "sense_net_join")
     assert out["status"] == "incomplete" and out["no_findings"] is False
+
+
+@pytest.mark.parametrize("outside, inside, wire", [("A[0..1]", "ISNS[0..1]", "A0"), ("Q{V X}", "M{ISENSE_P X}", "Q.V")])
+def test_a_sense_name_inside_a_bus_that_crosses_sheets_is_incomplete(tmp_path, outside, inside, wire):
+    """E1."""
+    sch = project(tmp_path)
+    root = Sheet()
+    root.child("Sub", "sub.kicad_sch", 150, 90, pins={inside: (150, 100)})
+    _bus(root, outside)
+    _line(root, 50, True, wire)
+    child = Sheet(2)
+    child.label(inside, 50, 50, "hierarchical_label")
+    child.save(sch.parent / "sub.kicad_sch")
+    assert check(root.save(sch), "sense_net_join")["status"] == "incomplete"
 
 
 @pytest.mark.parametrize("text, members", [
@@ -1251,7 +1366,44 @@ def test_ki_fields_are_named_as_not_compared():
     assert any("ki_" in line for line in sheet_style.NOT_CHECKED if line.startswith("overlap"))
 
 
+@pytest.mark.parametrize("where", ["sheet", "project", "unreadable"])
+def test_an_alias_inside_a_bus_group_keeps_the_sense_rule_from_stopping_early(tmp_path, monkeypatch, where):
+    sch = project(tmp_path)
+    root = Sheet()
+    root.child("Sub", "sub.kicad_sch", 150, 90, pins={"{MEM}": (150, 100)})
+    _bus(root, "{MEM}")
+    Sheet(2).save(sch.parent / "sub.kicad_sch")
+    assert check(root.save(sch), "sense_net_join")["no_findings"] is True  # MEM is a plain member: no sense name anywhere
+    if where == "sheet":
+        root.items.insert(0, '(bus_alias "MEM" (members "ISENSE_P" "X"))')
+        root.save(sch, broken=True)
+    else:
+        aliases = {"schematic": {"bus_aliases": {"MEM": ["ISENSE_P", "X"]}}}
+        monkeypatch.setattr(sheet_style, "_other_roots", lambda *_a: None)
+        monkeypatch.setattr(sheet_style.json, "loads", lambda text: aliases if where == "project" else [])
+    out = check(sch, "sense_net_join")
+    assert out["status"] == "incomplete" and any("bus that crosses sheets" in g["reason"] for g in out["not_measured"])
+
+
 # --------------------------------------------------------------------------- delta review 3
+
+
+@pytest.mark.parametrize("second", ["{X,VSEN}", "{X VSEN}"])
+def test_a_sense_member_of_a_bus_group_is_incomplete_with_any_separator(tmp_path, second):
+    """J1: KiCad splits a group at a space or a comma."""
+    sch = project(tmp_path)
+    sheet = Sheet()
+    _bus(sheet, "{A,B}", second)
+    _line(sheet, 50, True, "B")
+    assert check(sheet.save(sch), "sense_net_join")["status"] == "incomplete"
+    root = Sheet()
+    root.child("Sub", "sub.kicad_sch", 150, 90, pins={second: (150, 100)})
+    _bus(root, "{A,B}")
+    _line(root, 50, True, "B")
+    child = Sheet(2)
+    child.label(second, 50, 50, "hierarchical_label")
+    child.save(sch.parent / "sub.kicad_sch")
+    assert check(root.save(sch), "sense_net_join")["status"] == "incomplete"
 
 
 def test_a_sense_range_on_a_sheet_pin_without_a_child_label_is_incomplete(tmp_path):
@@ -1265,6 +1417,14 @@ def test_a_sense_range_on_a_sheet_pin_without_a_child_label_is_incomplete(tmp_pa
     assert check(root.save(sch), "sense_net_join")["status"] == "incomplete"
 
 
+@pytest.mark.parametrize("name", ["ISENSE/VM", "ISENSE{slash}VM", "ISNS.P"])
+def test_a_sense_name_with_a_slash_or_a_group_prefix_is_judged_whole(tmp_path, name):
+    """K1 and K2."""
+    sheet = Sheet()
+    _line(sheet, 50, True, name)
+    assert [f["sense_net"] for f in check(sheet.save(project(tmp_path)), "sense_net_join")["findings"]] == [name]
+
+
 def test_the_tool_text_names_a_label_where_a_wire_meets_a_bus():
     """K3."""
     text = " ".join(inspect.getsource(schematic_toolset).split("def check_schematic_style(")[1].split("from boardproof import sheet_style")[0].split())
@@ -1272,6 +1432,28 @@ def test_the_tool_text_names_a_label_where_a_wire_meets_a_bus():
 
 
 # --------------------------------------------------------------------------- delta review 4
+
+
+@pytest.mark.parametrize("second", ["VS[1..2]", "VS_{[1..2]}"])
+def test_a_range_in_subscript_markup_is_not_read_as_a_group(tmp_path, second):
+    """L1: KiCad names the second member VS2, which the caller's pattern matches; its net is the +5V wire Q2."""
+    sheet = Sheet()
+    _bus(sheet, "Q[1..2]", second)
+    _line(sheet, 50, True, "Q2")
+    out = check(sheet.save(project(tmp_path)), "sense_net_join", thresholds={"sense_patterns": [r"^VS\d"]})
+    assert out["status"] == "incomplete" and out["no_findings"] is False
+
+
+@pytest.mark.parametrize("low, high", [("CS_N", "CS_P"), ("CS.N", "CS.P"), ("CS/N", "CS/P"), ("CS{slash}N", "CS/P"), ("AMP.CSN", "AMP_CSP"), ("cs.n", "CS_P")])
+def test_the_negative_side_of_a_sense_pair_is_found_in_every_spelling(tmp_path, low, high):
+    """L2: slash and dot are read for the pair as they are for the patterns."""
+    sch = project(tmp_path)
+    sheet = Sheet()
+    _shunt(sheet, tie=False, sense=low)
+    assert check(sheet.save(sch), "sense_net_join")["measured"]["sense_nets"] == []
+    sheet.label(high, 120, 100, "global_label")
+    out = check(sheet.save(sch), "sense_net_join")
+    assert [(f["problem"], f["sense_net"]) for f in out["findings"]] == [("no_net_tie", low)]
 
 
 def test_a_negative_name_of_another_pair_stays_a_chip_select():

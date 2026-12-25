@@ -8,6 +8,7 @@ one by the resolution (0.005 mm) and 0.2 percent, never above it.
 from __future__ import annotations
 
 import math
+import random
 import shutil
 from pathlib import Path
 
@@ -280,6 +281,8 @@ def test_a_zone_that_stored_more_than_the_refill_within_tolerance_reads_the_smal
 
 
 @pytest.mark.parametrize("connect, low, high", [
+    ("(connect_pads ", 0.49, 0.5),  # thermal reliefs: the 0.5 mm spokes into the pads are the narrowest copper
+    # solid pads: the GND track cuts the pour from above down to y 82.25 (end cap); 84 - 82.25 minus 0.2 clearance is left
     ("(connect_pads yes ", 1.0, 84 - 82.25 - 0.2),
 ])
 def test_a_real_kicad_fill_is_measured(tmp_path: Path, connect: str, low: float, high: float) -> None:
@@ -484,6 +487,21 @@ def neck_board(tmp_path: Path, first: float, back: float, last: float, mirrored:
                  seg((x(105), 80), (x(115), 80), back, layer="B.Cu"), via(x(115), 80, 1.2, 0.6), seg((x(115), 80), (x(120), 80), last))
 
 
+@pytest.mark.parametrize("first, back, last, mirrored, low, high, layer", [
+    (0.7, 2.0, 2.0, False, 100, 105, "F.Cu"),
+    (0.7, 2.0, 2.0, True, 115, 120, "F.Cu"),
+    (0.7, 0.7, 2.0, False, 100, 115, None),
+    (2.0, 0.7, 1.5, False, 105, 115, "B.Cu"),
+])
+def test_the_bottleneck_is_on_the_stretch_that_is_narrowest(tmp_path: Path, first, back, last, mirrored, low, high, layer) -> None:
+    path = only(measure(neck_board(tmp_path, first, back, last, mirrored)))
+    assert_width(path["width_mm"], 0.7)
+    spot = path["bottleneck"]
+    assert low + 0.5 < spot["x_mm"] < high - 0.5 and abs(spot["y_mm"] - 80) < 0.5, spot
+    assert layer is None or spot["layer"] == layer
+    assert "track" in spot["on"]
+
+
 def test_three_drills_bridged_by_the_last_one_are_one_barrel(tmp_path: Path) -> None:
     pcb = board(tmp_path, *ENDS, seg((100, 80), (120, 80), 2.0), via(110, 80), via(110.5, 80), via(110.25, 80),
                 seg((110, 80), (110, 83), 3.0, layer="B.Cu"))
@@ -511,6 +529,52 @@ def _from_segment(p, a, b) -> float:
     ax, ay, bx, by = *a, *b
     t = max(0.0, min(1.0, ((p[0] - ax) * (bx - ax) + (p[1] - ay) * (by - ay)) / ((bx - ax) ** 2 + (by - ay) ** 2)))
     return math.hypot(p[0] - ax - t * (bx - ax), p[1] - ay - t * (by - ay))
+
+
+def random_case(tmp_path: Path, kind: str, seed: int, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, tuple, tuple, float]:
+    """A board with one narrowest stretch: (board, its two ends, its width)."""
+    rnd = random.Random(f"{kind}-{seed}")
+    narrow = round(rnd.uniform(0.2, 0.8), 3)
+    angle, length = math.radians(rnd.uniform(-60, 60)), rnd.uniform(4, 9)
+    a = (105.0, 85.0)
+    b = (round(a[0] + length * math.cos(angle), 4), round(a[1] + length * math.sin(angle), 4))
+    end = (b[0] + 5, b[1])
+    wide = round(rnd.uniform(1.5, 2.5), 3)
+    if kind == "chain":
+        return board(tmp_path, smd("J1", 100, 85), smd("J2", *end), seg((100, 85), a, wide), seg(a, b, narrow), seg(b, end, wide)), a, b, narrow
+    if kind == "pads":
+        def turned(ref: str, at: tuple) -> str:
+            plain = smd(ref, *at, size=(3.0, 1.6))
+            return plain.replace("(at 0 0) (size", f"(at 0 0 {rnd.uniform(0, 180):.2f}) (size")
+        return board(tmp_path, turned("J1", (100, 85)), turned("J2", end), seg((100, 85), a, wide), seg(a, b, narrow), seg(b, end, wide)), a, b, narrow
+    if kind == "vias":
+        pcb = board(tmp_path, smd("J1", 100, 85), smd("J2", *end), seg((100, 85), a, wide), via(*a, 1.4, 0.4),
+                    seg(a, b, narrow, layer="B.Cu"), via(*b, 1.4, 0.4), seg(b, end, wide))
+        return pcb, a, b, narrow
+    ux, uy = math.cos(angle), math.sin(angle)
+
+    def at(along: float, across: float) -> str:
+        return f"(xy {a[0] + along * ux - across * uy:.6f} {a[1] + along * uy + across * ux:.6f})"
+
+    half = narrow / 2
+    corners = [(-6, -3), (0, -3), (0, -half), (length, -half), (length, -3), (length + 6, -3), (length + 6, 3),
+               (length, 3), (length, half), (0, half), (0, 3), (-6, 3)]
+    ends = [(round(a[0] + s * ux, 4), round(a[1] + s * uy, 4)) for s in (-3.0, length + 3)]
+    stub_refill(monkeypatch)
+    body = zone(("F.Cu", "(pts " + " ".join(at(*c) for c in corners) + ")"), net=(VCC, "VCC"), outline=(91, 71, 129, 99))
+    return board(tmp_path, smd("J1", *ends[0]), smd("J2", *ends[1]), body), a, b, narrow
+
+
+@pytest.mark.parametrize("kind", ["chain", "pads", "vias", "zone"])
+@pytest.mark.parametrize("seed", range(6))
+def test_the_spot_lies_in_the_narrowest_stretch_of_a_random_board(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, seed: int) -> None:
+    pcb, a, b, narrow = random_case(tmp_path, kind, seed, monkeypatch)
+    path = only(measure(pcb))
+    assert_width(path["width_mm"], narrow)
+    spot = path["bottleneck"]
+    assert spot["x_mm"] is not None, spot
+    assert _from_segment((spot["x_mm"], spot["y_mm"]), a, b) <= narrow / 2 + 0.01, (spot, a, b)
 
 
 def test_an_angled_neck_has_a_spot(tmp_path: Path) -> None:

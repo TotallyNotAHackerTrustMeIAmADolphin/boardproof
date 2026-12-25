@@ -31,6 +31,7 @@ import pytest
 from boardproof import autonomy_run, gate_state, rung_runner
 from tests import _kicad_faults as faults
 
+from test_autonomy_run_review import _measure
 from test_input_prep import GOLDEN_DIR, GOLDEN_NAME
 from tests._hermetic_git import run_git
 from tests._fixture_copy import copy_fixture
@@ -240,6 +241,15 @@ def test_an_unreadable_input_file_leaves_the_project_without_a_pin(tmp_path, mon
     assert autonomy_run.project_sha(pcb) is None
 
 
+def test_a_rung1_run_with_an_unreadable_input_gets_the_project_reason(tmp_path, monkeypatch):
+    monkeypatch.setattr(autonomy_run, "DEFAULT_RUNS_ROOT", tmp_path / "runs")
+    pcb = _eol_copy(RUNG1_DIR, tmp_path / "rung1", b"\r\n") / RUNG1_NAME
+    _unreadable(monkeypatch, "rung1_usbc_attiny1616.kicad_sch")
+    reasons = _measure(pcb, tmp_path, rung=1, repo_state=lambda: CLEAN)["report"]["unofficial_reasons"]
+    assert reasons == ["source project (rules, project settings, libraries) does not match the pinned "
+                       "rung fixture for rung 1"]
+
+
 def test_a_missing_project_pin_is_a_mismatch_not_a_match():
     protocol = rung_runner.load_protocol()
     assert autonomy_run._rung_reasons(1, RUNG1_BOARD_PIN, None, protocol) == [
@@ -333,6 +343,45 @@ def _copy_rung1(tmp_path: Path) -> Path:
     project = tmp_path / "rung1"
     copy_fixture(RUNG1_DIR, project)
     return project / RUNG1_NAME
+
+
+@pytest.mark.parametrize("eol", [b"\r\n", b"\n"], ids=["crlf-checkout", "lf-checkout"])
+def test_a_rung1_run_on_a_clean_committed_tree_is_not_unofficial_for_its_pins(tmp_path, monkeypatch, eol):
+    """Run on both line endings explicitly, so a raw-byte pin fails here on any checkout."""
+    monkeypatch.setattr(autonomy_run, "DEFAULT_RUNS_ROOT", tmp_path / "runs")
+    pcb = _eol_copy(RUNG1_DIR, tmp_path / "rung1", eol) / RUNG1_NAME
+    outcome = _measure(pcb, tmp_path, rung=1, repo_state=lambda: CLEAN)
+    assert outcome["status"] == "RAN"
+    report = outcome["report"]
+    assert report["unofficial_reasons"] == []
+    assert report["unofficial"] is False
+    setup = json.loads((Path(report["run_dir"]) / "manifest.json").read_text())["setup"]
+    assert setup["source_board_pin_sha256"] == RUNG1_BOARD_PIN
+    assert setup["source_project_pin_sha256"] == RUNG1_PROJECT_PIN
+    raw = pcb.read_bytes()
+    assert setup["source_board_sha256"] == hashlib.sha256(raw).hexdigest()  # raw bytes, as handed in
+    assert (setup["source_board_sha256"] == RUNG1_BOARD_PIN) == (b"\r\n" not in raw)
+
+
+def test_the_same_rung1_run_without_the_pins_is_unofficial(tmp_path, monkeypatch):
+    """The state before this ticket: protocol 3 had rung 1 at null/null."""
+    monkeypatch.setattr(autonomy_run, "DEFAULT_RUNS_ROOT", tmp_path / "runs")
+    protocol = rung_runner.load_protocol()
+    protocol["rungs"]["1"]["board_sha256"] = protocol["rungs"]["1"]["project_sha256"] = None
+    outcome = _measure(_copy_rung1(tmp_path), tmp_path, rung=1, repo_state=lambda: CLEAN, protocol=protocol)
+    assert outcome["report"]["unofficial_reasons"] == [
+        "the protocol supplied differs from the committed protocol file",  # the edited copy itself
+        "rung fixture not pinned: rung 1 needs both board_sha256 and project_sha256 in the protocol file",
+    ]
+
+
+def test_a_changed_rung1_rules_file_makes_the_run_unofficial(tmp_path, monkeypatch):
+    monkeypatch.setattr(autonomy_run, "DEFAULT_RUNS_ROOT", tmp_path / "runs")
+    pcb = _copy_rung1(tmp_path)
+    (pcb.parent / "relaxed.kicad_dru").write_bytes(b"(version 1)\n")
+    reasons = _measure(pcb, tmp_path, rung=1, repo_state=lambda: CLEAN)["report"]["unofficial_reasons"]
+    assert reasons == ["source project (rules, project settings, libraries) does not match the pinned "
+                       "rung fixture for rung 1"]
 
 
 # --- rung 2 from the KiCad 10.0.x release demo -----------------------------------------------------

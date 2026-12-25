@@ -21,7 +21,6 @@ from boardproof import (bundle_pitch, dangling_copper, net_propagation, pour_ste
 from boardproof.server import build_server
 from boardproof.toolsets import routing as routing_toolset
 from tests.test_net_propagation import _base, _first_segment, _stub_kicad
-from tests._table import pick
 
 assert bundle_pitch  # confirmed through confirm_track_edit (propose_bundle_pitch issues its token)
 
@@ -65,7 +64,7 @@ WRITERS = [  # tool name, module, module function, call args after (pcb, token)
 ]
 
 
-@pytest.mark.parametrize(("tool", "module", "fn", "extra"), pick(WRITERS, 2), ids=pick([w[0] for w in WRITERS], 2))
+@pytest.mark.parametrize(("tool", "module", "fn", "extra"), WRITERS, ids=[w[0] for w in WRITERS])
 def test_a_revision_writer_reports_kicads_net(tmp_path, monkeypatch, tool, module, fn, extra):
     src = _base(tmp_path)
     monkeypatch.setattr(module, fn, lambda pcb, token, *a, **k: _revision(Path(pcb), "edited"))

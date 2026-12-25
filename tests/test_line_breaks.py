@@ -107,6 +107,23 @@ def _strings(node: SExp) -> list[str]:
     return [s for child in node.children for s in _strings(child)]
 
 
+def kicad_reads(path: Path, kind: str, tmp_path: Path) -> list[str]:
+    """The strings of ``path`` as KiCad reads them: KiCad loads a copy and saves it again
+    (``kicad-cli <kind> upgrade --force``), and the strings of its own file are returned.
+    KiCad's own save must hold no raw line break either: that encodes the fact that KiCad
+    escapes every field these tests write (sheet-pin names are the exception, tested apart)."""
+    scratch = tmp_path / f"kicad-read-{len(list(tmp_path.glob('kicad-read-*')))}"
+    copy_fixture(path.parent, scratch)
+    copy = scratch / path.name
+    proc = subprocess.run(
+        [_cli(), kind, "upgrade", "--force", str(copy)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+    )
+    assert proc.returncode == 0, f"KiCad could not load {path.name}: exit {proc.returncode} {proc.stderr[-500:]}"
+    assert raw_breaks(copy) == [], f"KiCad's own save of {path.name} holds a raw line break"
+    return _strings(wl.load(copy))
+
+
 @pytest.fixture
 def project(kicad_demo) -> Path:
     """A fresh copy of ``complex_hierarchy`` whose netlist holds the 68 components."""
@@ -184,6 +201,19 @@ def test_kicad_tools_low_level_tree_escapes_lf_but_writes_cr_raw(project: Path, 
     assert sum(f["value"] == value for f in fields) == 2
 
 
+@pytest.mark.parametrize("brk", BREAKS, ids=list(BREAKS))
+def test_the_write_layer_escapes_every_line_break_in_a_sub_sheet(project: Path, brk: str) -> None:
+    value = f"a{BREAKS[brk]}b"
+    root = wl.load(project / SUB)
+    wl.set_string(_first_symbol_value(root), 1, value)
+    wl.save(root, project / SUB)
+
+    assert raw_breaks(project / SUB) == []
+    count, fields = netlist(project)
+    assert count == COMPONENTS
+    assert sum(f["value"] == value for f in fields) == 2
+
+
 # --------------------------------------------------------------------------- the tools
 
 
@@ -209,6 +239,21 @@ def _snapshot(project: Path) -> dict[str, bytes]:
     return {p.name: p.read_bytes() for p in project.glob("*.kicad_sch")}
 
 
+def test_add_symbols_escapes_a_line_feed_in_value_and_footprint(project: Path, sch_tools: dict) -> None:
+    value, footprint = "10k\nprecision", "Resistor_SMD:R_0603\n_1608Metric"
+    result = sch_tools["add_symbols"](
+        str(project / SUB),
+        [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R900", "value": value, "footprint": footprint}],
+    )
+    assert result["status"] == "ok", result
+
+    assert raw_breaks_in(project) == {}
+    count, fields = netlist(project)
+    assert count == COMPONENTS + 2  # one new symbol on a sheet used twice, nothing lost
+    added = [f for f in fields if f["value"] == value]
+    assert len(added) == 2 and all(f["footprint"] == footprint for f in added)
+
+
 @pytest.mark.parametrize("kind", ["label", "global", "hier"])
 def test_add_labels_refuses_a_line_feed_in_the_label_text(project: Path, sch_tools: dict, kind: str) -> None:
     """A label is one line: a LF in its text is refused by name and nothing is written
@@ -219,6 +264,26 @@ def test_add_labels_refuses_a_line_feed_in_the_label_text(project: Path, sch_too
     assert result["status"] == "incomplete", result
     assert "specs[0].text" in str(result) and "nothing was written" in str(result), result
     assert _snapshot(project) == before
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "field"),
+    [
+        ("add_symbols", lambda v: [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R900", "value": v}], "specs[0].value"),
+        ("add_labels", lambda v: [{"kind": "hier", "text": v, "x": 50.8, "y": 50.8}], "specs[0].text"),
+        ("add_labels", lambda v: [{"kind": "label", "text": v, "x": 50.8, "y": 50.8}], "specs[0].text"),
+        ("add_labels", lambda v: [{"kind": "global", "text": v, "x": 50.8, "y": 50.8}], "specs[0].text"),
+        ("add_wires", lambda v: [{"p1": [50.8, 50.8], "p2": [60.96, 50.8], "route": v}], "specs[0].route"),
+    ],
+    ids=["add_symbols", "add_labels-hier", "add_labels-label", "add_labels-global", "add_wires"],
+)
+def test_schematic_tools_refuse_a_carriage_return_by_name(project: Path, sch_tools: dict, tool: str, args, field: str) -> None:
+    before = _snapshot(project)
+    result = sch_tools[tool](str(project / SUB), args("A\rB"))
+    assert result["status"] != "ok"
+    assert field in result["reason"]
+    _unchanged(project, before)
+    assert netlist(project)[0] == COMPONENTS
 
 
 @pytest.mark.parametrize("brk", BREAKS, ids=list(BREAKS))
@@ -237,8 +302,36 @@ def test_assign_footprints_refuses_a_line_break_by_name(project: Path, sch_tools
     assert netlist(project)[0] == COMPONENTS
 
 
+# The footprint id as kicad_tools' ``set_footprint_text`` used it: a ``re.sub`` replacement
+# template (review round 1, blocker 1). ``\n`` and ``\012`` became a raw LF (68 to 10
+# components), ``\r`` a raw CR, and ``\g<0>`` inserted the whole match and broke the quoting.
+BACKSLASH_IDS = {
+    "escape-n": "Lib:FP\\nx",
+    "octal-012": "Lib:FP\\012x",
+    "escape-r": "Lib:FP\\rx",
+    "group-0": "Lib:FP\\g<0>x",
+    "bad-escape": "Lib:FP\\qx",  # re.error in the template: the tool failed after its backup
+    "quote": 'Lib:FP"x',  # the unescaped substitution closed the string early (68 to 10)
+}
+
+
 def _footprints_of(fields: list[dict[str, str]], ref: str) -> list[str]:
     return [f["footprint"] for f in fields if f["ref"] == ref]
+
+
+@pytest.mark.parametrize("footprint", BACKSLASH_IDS.values(), ids=list(BACKSLASH_IDS))
+def test_assign_footprints_writes_a_backslash_literally(project: Path, sch_tools: dict, footprint: str) -> None:
+    """A backslash in a footprint id is text, not a template: KiCad reads back exactly the
+    id that was asked for, and no sheet falls out of the design. (RV201 and RV301 are the two
+    instances of one symbol on the sheet used twice: both are named, fix round 2.)"""
+    result = sch_tools["assign_footprints"](str(project / ROOT), {"RV201": footprint, "RV301": footprint})
+
+    assert result["status"] == "ok", result
+    assert raw_breaks_in(project) == {}
+    count, fields = netlist(project)
+    assert count == COMPONENTS
+    assert _footprints_of(fields, "RV201") == [footprint]
+    assert _footprints_of(fields, "RV301") == [footprint]
 
 
 def _placed_symbol(root: SExp, ref: str) -> SExp:
@@ -486,6 +579,16 @@ def _sheet_pin(name: str, x: float, y: float) -> SExp:
     )
 
 
+def _hierarchical_label(name: str, x: float, y: float) -> SExp:
+    return SExp.list(
+        "hierarchical_label", wl.string(name),
+        SExp.list("shape", wl.symbol("input")),
+        SExp.list("at", wl.number(x), wl.number(y), wl.number(180)),
+        _effects("right"),
+        SExp.list("uuid", wl.string(str(uuid.uuid4()))),
+    )
+
+
 def _insert_before(root: SExp, name: str, node: SExp) -> None:
     index = next(i for i, child in enumerate(root.children) if child.name == name)
     root.children.insert(index, node)
@@ -501,6 +604,23 @@ def _root_with_sheet_pin(project: Path, pin_name: str) -> SExp:
     right_edge = float(at.children[0].value) + float(size.children[0].value)
     _insert_before(sheet, "instances", _sheet_pin(pin_name, right_edge, float(at.children[1].value) + 3.81))
     return root
+
+
+@pytest.mark.parametrize("brk", BREAKS, ids=list(BREAKS))
+def test_a_sheet_name_with_a_line_break_is_escaped(project: Path, brk: str, tmp_path: Path) -> None:
+    """No tool writes sheet names; a mutation without a tool goes through the write layer
+    (docs/ARCHITECTURE.md decision 1), which escapes it. In the root a raw LF would fail the load
+    and the layer's parse check. KiCad reads the name back and writes it escaped itself."""
+    name = f"Sheet{BREAKS[brk]}name"
+    root = wl.load(project / ROOT)
+    sheet = next(iter(root.find_all("sheet")))
+    sheetname = next(p for p in sheet.find_all("property") if p.get_string(0) == "Sheetname")
+    wl.set_string(sheetname, 1, name)
+    wl.save(root, project / ROOT)
+
+    assert raw_breaks_in(project) == {}
+    assert netlist(project)[0] == COMPONENTS
+    assert name in kicad_reads(project / ROOT, "sch", tmp_path)
 
 
 @pytest.mark.parametrize("brk", BREAKS, ids=list(BREAKS))
@@ -537,7 +657,56 @@ def test_kicad_itself_writes_a_sheet_pin_name_with_a_raw_line_break(project: Pat
     assert again.returncode == 3
 
 
+@pytest.mark.parametrize("brk", BREAKS, ids=list(BREAKS))
+def test_a_hierarchical_label_with_a_line_break_is_escaped(project: Path, brk: str, tmp_path: Path) -> None:
+    """The demo's sub-sheet has no hierarchical label; one is added through the write layer
+    (``add_labels`` with ``kind: "hier"`` is the tool path; it refuses a line break, tested above)."""
+    text = f"HIER{BREAKS[brk]}label"
+    root = wl.load(project / SUB)
+    _insert_before(root, "symbol", _hierarchical_label(text, 50.8, 50.8))
+    wl.save(root, project / SUB)
+
+    assert raw_breaks_in(project) == {}
+    assert netlist(project)[0] == COMPONENTS
+    assert text in kicad_reads(project / SUB, "sch", tmp_path)
+
+
 # --------------------------------------------------------------------------- board texts
+
+
+def _square_the_outline(pcb: Path) -> None:
+    """The demo's top outline line runs from y = 51.8 to y = 51.816 over 100 mm, so the issue 214 rule
+    (an outline is an exact axis-aligned rectangle or it is refused) refuses the board as
+    outline_not_rectangular. This test is about line breaks, not the outline: the four Edge.Cuts lines
+    are replaced by the axis-aligned rectangle of the same corners, through the write layer."""
+    root = wl.load(pcb)
+    for node in [n for n in root.children if not n.is_atom and n.name == "gr_line" and n.find("layer").values[0] == "Edge.Cuts"]:
+        root.children.remove(node)
+    (x0, y0), (x1, y1) = (87.9, 51.8), (188.595, 131.826)
+    corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    for k in range(4):
+        a, b = corners[k], corners[(k + 1) % 4]
+        root.append(SExp.list("gr_line", SExp.list("start", *a), SExp.list("end", *b),
+                              SExp.list("stroke", SExp.list("width", 0.2032), SExp.list("type", "solid")),
+                              SExp.list("layer", "Edge.Cuts"), SExp.list("uuid", str(uuid.uuid4()))))
+    wl.save(root, pcb)
+
+
+@pytest.mark.parametrize("brk", BREAKS, ids=list(BREAKS))
+def test_place_footprints_escapes_a_line_break_in_reference_and_value(project: Path, brk: str, tmp_path: Path) -> None:
+    from boardproof.toolsets import placement
+
+    pcb = project / "complex_hierarchy.kicad_pcb"
+    _square_the_outline(pcb)
+    ref, value = f"R9{BREAKS[brk]}x", f"1k{BREAKS[brk]}1%"
+    result = _tools(placement)["place_footprints"](
+        str(pcb), [{"reference": ref, "library_id": "Resistor_SMD:R_0603_1608Metric", "x": 5, "y": 5, "value": value}]
+    )
+    assert result["status"] == "ok", result
+
+    assert raw_breaks(pcb) == []
+    read = kicad_reads(pcb, "pcb", tmp_path)
+    assert ref in read and value in read
 
 
 # --------------------------------------------------------------------------- libraries and projects

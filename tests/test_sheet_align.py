@@ -131,6 +131,57 @@ def test_the_box_follows_rotation_and_agrees_with_the_pin_positions(tmp_path, to
 # --------------------------------------------------------------------------- align
 
 
+def test_align_top_to_the_first_moves_symbols_labels_and_texts_and_keeps_every_net(sheet):
+    nets_before = _nets(sheet)
+    ref_text_before = sheet_editing._at(sheet_editing._property(_symbol(sheet, "R3"), "Reference"))
+    result = _align(sheet, [{"kind": "symbol", "references": ["R1", "R2", "R3"], "edge": "top", "reference": "first"}])
+    assert result["ok"] is True and result["written"] is True, result
+    assert _at(sheet, "R2") == (71.12, 50.8) and _at(sheet, "R3") == (101.6, 50.8) and _at(sheet, "R1") == (50.8, 50.8)
+    assert _label_at(sheet, "A2") == (71.12, 46.99) and _label_at(sheet, "B3") == (101.6, 54.61)
+    ref_text_after = sheet_editing._at(sheet_editing._property(_symbol(sheet, "R3"), "Reference"))
+    assert ref_text_after[1] - ref_text_before[1] == pytest.approx(-5.08) and ref_text_after[0] == ref_text_before[0]
+    assert _nets(sheet) == nets_before
+    group = result["groups"][0]
+    assert group["aligned"] is True and group["target"] == pytest.approx(46.99) and group["max_residual"] == 0
+    assert result["connectivity"]["changed"] is False
+    assert result["grid"] == 1.27
+
+
+def test_align_last_and_extremes_and_numbers(sheet):
+    result = _align(sheet, [{"kind": "symbol", "references": ["R1", "R3"], "edge": "left", "reference": "last"}])
+    assert result["ok"] is True and _at(sheet, "R1")[0] == 101.6, result
+    result = _align(sheet, [{"kind": "symbol", "references": ["R2", "R3"], "edge": "hcenter", "reference": 38.1}])
+    assert result["ok"] is True and _at(sheet, "R2")[0] == 38.1 and _at(sheet, "R3")[0] == 38.1, result
+    result = _align(sheet, [{"kind": "symbol", "references": ["R1", "R2"], "edge": "bottom", "reference": "max"}])
+    assert result["ok"] is True and _at(sheet, "R1")[1] == 60.96, result
+
+
+def test_the_grid_snap_is_stated_and_the_residual_reported(sheet):
+    """C1's plates are wider than R1's body: their left edges cannot both be exact when the origin stays on the 1.27 grid."""
+    result = _align(sheet, [{"kind": "symbol", "references": ["R1", "C1"], "edge": "left", "reference": "first"}])
+    assert result["ok"] is True, result
+    assert _at(sheet, "C1")[0] == pytest.approx(52.07)
+    group = result["groups"][0]
+    assert group["aligned"] is False and group["max_residual"] == pytest.approx(0.254)
+    c1 = next(i for i in group["items"] if i["reference"] == "C1")
+    assert c1["residual"] == pytest.approx(0.254) and c1["snapped"] is True
+    assert "snapped" in result["note"] or "grid" in result["note"]
+    # with snap off the edge is exact
+    result = _align(sheet, [{"kind": "symbol", "references": ["R1", "C1"], "edge": "left", "reference": "first"}], snap=False)
+    assert result["groups"][0]["aligned"] is True and _at(sheet, "C1")[0] == pytest.approx(51.816)
+
+
+def test_align_labels_by_their_anchor(sheet):
+    result = _align(sheet, [{"kind": "label", "texts": ["A1", "A3"], "edge": "left", "reference": "first"}], allow_connectivity_change=True)
+    assert result["ok"] is True, result
+    assert _label_at(sheet, "A3")[0] == 50.8
+    # a label moved off its pin changes the net: the same call without the allowance is refused
+    before = _bytes(sheet)
+    refused = _align(sheet, [{"kind": "label", "texts": ["B1", "B3"], "edge": "left", "reference": "first"}])
+    assert refused["ok"] is False and refused["code"] == "connectivity_changed", refused
+    assert _bytes(sheet) == before
+
+
 def test_a_dry_run_reports_and_writes_nothing(sheet):
     before = _bytes(sheet)
     result = _align(sheet, [{"kind": "symbol", "references": ["R1", "R2"], "edge": "top", "reference": "first"}], dry_run=True)
@@ -228,6 +279,12 @@ def test_distribute_needs_three_items_and_a_known_axis_and_spacing(sheet):
     assert _distribute(sheet, [{**three, "spacing": True}])["code"] == "invalid_spec"
 
 
+def test_distribute_labels(sheet):
+    result = _distribute(sheet, [{"kind": "label", "texts": ["A1", "A2", "A3"], "axis": "x"}], allow_connectivity_change=True)
+    assert result["ok"] is True, result
+    assert _label_at(sheet, "A2")[0] == pytest.approx(76.2)
+
+
 # --------------------------------------------------------------------------- the guards
 
 
@@ -295,6 +352,13 @@ def test_a_lock_file_refuses_both_tools_before_anything_is_computed(sheet, tools
     assert _bytes(sheet) == {**before, lock.name: lock.read_bytes()}
 
 
+def test_the_tools_work_through_the_toolset(sheet, tools):
+    result = tools["align_items"](str(sheet), [{"kind": "symbol", "references": ["R1", "R2"], "edge": "top", "reference": "first"}])
+    assert result["ok"] is True and _at(sheet, "R2")[1] == 50.8, result
+    result = tools["distribute_items"](str(sheet), [{"kind": "symbol", "references": ["R1", "R2", "R3"], "axis": "x"}])
+    assert result["ok"] is True, result
+
+
 def test_a_hidden_pin_is_not_part_of_the_box(tmp_path, tools):
     """KiCad's body box skips hidden pins (eeschema/lib_symbol.cpp). The embedded power:GND pin has no hide flag in this
     file (measured: `(pin power_in line (at 0 0 270) (length 0) ...)`), so it counts; the library symbol is changed
@@ -338,6 +402,32 @@ def _mirrored(node, word):
     node.children.insert(node.children.index(at) + 1, SExp.list("mirror", write_layer.symbol(word)))
 
 
+def _q_expected(root, node):
+    """Expected box of Device:Q_NPN from independent pieces: the pin connection points (pin_positions, checked against the
+    netlist) and the raw circle of the body (centre and radius read from the library node, placed with ``place``)."""
+    lib = sheet_editing._lib_symbol(root, node)
+    circle = next(c for sub in sheet_editing._kids(lib, "symbol") for c in sheet_editing._kids(sub, "circle"))
+    centre = circle.find_children("center")[0]
+    radius = circle.find_children("radius")[0].get_float(0)
+    sx, sy, rot = sheet_editing._at(node)
+    dx, dy = sheet_editing.place(centre.get_float(0), centre.get_float(1), rot, sheet_editing._mirror(node))
+    pins = sheet_editing.pin_positions(root, node)
+    xs = [p["x"] for p in pins] + [sx + dx - radius, sx + dx + radius]
+    ys = [p["y"] for p in pins] + [sy + dy - radius, sy + dy + radius]
+    return (min(xs), min(ys), max(xs), max(ys))
+
+
+@pytest.mark.parametrize("rotation,mirror", [(90, "y"), (90, "x"), (0, "x"), (180, "y"), (270, "x"), (0, "")])
+def test_the_box_of_a_rotated_and_mirrored_circle_part_follows_pins_and_the_raw_circle(tmp_path, tools, rotation, mirror):
+    sch = _parts(tmp_path, tools, [{"lib_id": "Device:Q_NPN", "x": 50.8, "y": 50.8, "ref": "Q1", "value": "q", "rotation": rotation}])
+    root = _root(sch)
+    node = _symbol(sch, "Q1")
+    if mirror:
+        _mirrored(node, mirror)
+    assert sheet_editing._mirror(node) == mirror
+    assert sheet_align.symbol_box(root, node) == pytest.approx(_q_expected(root, node), abs=1e-4)
+
+
 def test_the_box_of_a_mirrored_and_rotated_q_npn_matches_the_svg_ground_truth(tmp_path, tools):
     """Measured on kicad-cli's SVG export: rotation 90 and mirror y gives (-5.08, -4.089)..(5.08, 5.08) around the origin;
     mirror x flips the vertical extent, so a box that ignores the mirror fails the second assertion."""
@@ -349,6 +439,18 @@ def test_the_box_of_a_mirrored_and_rotated_q_npn_matches_the_svg_ground_truth(tm
     _mirrored(n2, "x")
     assert sheet_align.symbol_box(root, n1) == pytest.approx((45.72, 50.8 - 4.089, 55.88, 55.88), abs=1e-3)
     assert sheet_align.symbol_box(root, n2) == pytest.approx((96.52, 50.8 - 5.08, 106.68, 50.8 + 4.089), abs=1e-3)
+
+
+def test_the_box_of_unit_2_of_a_multi_unit_part_uses_that_unit_only(tmp_path, tools):
+    """LM358 unit 2 rotated 90 at (101.6, 101.6): box (96.52, 93.98)..(106.68, 109.22) (SVG ground truth)."""
+    sch = _parts(tmp_path, tools, [
+        {"lib_id": "Amplifier_Operational:LM358", "x": 101.6, "y": 101.6, "ref": "U1", "value": "x", "unit": 2, "rotation": 90},
+        {"lib_id": "Amplifier_Operational:LM358", "x": 152.4, "y": 101.6, "ref": "U1", "value": "x", "unit": 3}])
+    root = _root(sch)
+    by_x = {round(sheet_editing._at(n)[0], 2): n for n in _nodes(sch, "symbol")}
+    two, power = (sheet_align.symbol_box(root, by_x[x]) for x in (101.6, 152.4))
+    assert two == pytest.approx((96.52, 93.98, 106.68, 109.22), abs=1e-3)
+    assert (power[2] - power[0], power[3] - power[1]) != pytest.approx((two[2] - two[0], two[3] - two[1]), abs=1e-3)
 
 
 def test_the_box_of_an_arc_part_includes_the_arc_bulge(tmp_path, tools):
@@ -382,6 +484,20 @@ def test_the_body_style_selects_the_drawing_and_the_pins(tmp_path, tools):
 # --------------------------------------------------------------------------- review of issue 90: every edge and reference mode
 
 
+def test_align_right_with_an_unequal_pair_and_reference_min(sheet):
+    """C1's plates are 2.032 mm either side of its origin, R1's body 1.016: right edges 129.032 and 51.816."""
+    result = _align(sheet, [{"kind": "symbol", "references": ["R1", "C1"], "edge": "right", "reference": "first"}])
+    assert result["ok"] is True, result
+    group = result["groups"][0]
+    assert group["target"] == pytest.approx(51.816)
+    assert _at(sheet, "C1")[0] == pytest.approx(49.53)                  # 51.816 - 2.032 = 49.784, rounded to the 1.27 grid
+    assert group["max_residual"] == pytest.approx(0.254) and group["aligned"] is False
+    c1 = next(i for i in group["items"] if i["reference"] == "C1")
+    assert c1["edge_before"] == pytest.approx(129.032) and c1["edge_after"] == pytest.approx(51.562)
+    result = _align(sheet, [{"kind": "symbol", "references": ["R2", "R3"], "edge": "right", "reference": "min"}], dry_run=True)
+    assert result["groups"][0]["target"] == pytest.approx(72.136)   # R2's right edge is the smaller
+
+
 def test_align_vcenter_to_the_minimum(sheet):
     result = _align(sheet, [{"kind": "symbol", "references": ["R2", "R3"], "edge": "vcenter", "reference": "min"}])
     assert result["ok"] is True, result
@@ -402,7 +518,39 @@ def test_distribute_reports_overlapping_neighbours(sheet):
     assert all(g < 0 for g in group["gaps_after"])
 
 
+def test_distribute_says_when_the_grid_made_the_spacing_uneven(sheet):
+    """R1, R2, C1 on x: the equal gap puts R2's origin at 88.392, which the 1.27 grid rounds to 88.9."""
+    result = _distribute(sheet, [{"kind": "symbol", "references": ["R1", "R2", "C1"], "axis": "x"}], dry_run=True)
+    assert result["ok"] is True, result
+    group = result["groups"][0]
+    assert group["even"] is False and group["max_residual"] > 0.1 and group["overlapping_after"] == []
+    assert group["order"] == ["R1", "R2", "C1"]
+    exact = _distribute(sheet, [{"kind": "symbol", "references": ["R1", "R2", "C1"], "axis": "x"}], dry_run=True, snap=False)
+    assert exact["groups"][0]["even"] is True and exact["groups"][0]["max_residual"] == 0
+
+
 # --------------------------------------------------------------------------- review of issue 90: numbers (F3)
+
+
+def test_non_finite_and_absurd_numbers_are_invalid_spec(sheet):
+    """One project for the whole table: no case writes anything (issue 618)."""
+    with RefusalTable(sheet.parent) as table:
+        for bad in [float("nan"), float("inf"), float("-inf"), 1e9, -1e9]:
+            with table.case(bad):
+                for snap in (True, False):
+                    r = _align(sheet, [{"kind": "symbol", "references": ["R1", "R2"], "edge": "top", "reference": bad}], snap=snap)
+                    assert r["ok"] is False and r["code"] == "invalid_spec", (bad, snap, r)
+                    r = _distribute(sheet, [{"kind": "symbol", "references": ["R1", "R2", "R3"], "axis": "x", "spacing": bad}], snap=snap)
+                    assert r["ok"] is False and r["code"] == "invalid_spec", (bad, snap, r)
+                g = [{"kind": "symbol", "references": ["R1", "R2"], "edge": "top"}]
+                assert _align(sheet, g, grid=bad)["code"] == "invalid_spec", bad
+                assert _distribute(sheet, [{"kind": "symbol", "references": ["R1", "R2", "R3"], "axis": "x"}], grid=bad)["code"] == "invalid_spec", bad
+                assert sheet_editing.move("symbol", str(sheet), [{"references": ["R1"], "offset": [1.27, 0]}], None, move_wires=True,
+                                          snap=True, grid=bad, allow_connectivity_change=False, dry_run=False)["code"] == "invalid_spec", bad
+                assert sheet_editing.move("symbol", str(sheet), [{"references": ["R1"], "offset": [bad, 0]}], None, move_wires=True,
+                                          snap=True, grid=1.27, allow_connectivity_change=False, dry_run=False)["code"] == "invalid_spec", bad
+                assert sheet_editing.move("symbol", str(sheet), [{"references": ["R1"], "to": [0, bad]}], None, move_wires=True,
+                                          snap=False, grid=1.27, allow_connectivity_change=False, dry_run=False)["code"] == "invalid_spec", bad
 
 
 def test_the_tools_return_invalid_spec_for_nan_instead_of_raising(sheet, tools):
@@ -430,7 +578,44 @@ def test_an_arc_extreme_that_is_none_of_its_three_points_is_in_the_box(tmp_path,
 # --------------------------------------------------------------------------- delta review of issue 90: B1 one kind per call
 
 
+def _kinds_mix(op: str):
+    sym = {"kind": "symbol", "references": ["R1", "R2", "R3"] if op == "distribute" else ["R1", "R2"],
+           **({"axis": "x"} if op == "distribute" else {"edge": "top"})}
+    lab = {"kind": "label", "texts": ["A1", "A2", "A3"] if op == "distribute" else ["A1", "A2"],
+           **({"axis": "x"} if op == "distribute" else {"edge": "left"})}
+    return sym, lab
+
+
+@pytest.mark.parametrize("op", ["align", "distribute"])
+def test_a_symbol_group_and_a_label_group_in_one_call_are_refused(sheet, op):
+    """One project for the whole table: no case writes anything (issue 618)."""
+    sym, lab = _kinds_mix(op)
+    run = _align if op == "align" else _distribute
+    with RefusalTable(sheet.parent) as table:
+        for groups in ([sym, lab], [lab, sym]):
+            for allow in (False, True):
+                with table.case((groups, allow)):
+                    result = run(sheet, groups, allow_connectivity_change=allow)
+                    assert result["ok"] is False and result["code"] == "invalid_spec" and "one kind" in result["reason"], (groups, allow, result)
+
+
 # --------------------------------------------------------------------------- delta review of issue 90: B2 exactly one node per entry
+
+
+def test_an_entry_that_picks_several_units_is_refused_and_uuids_work(tmp_path, tools):
+    sch = _parts(tmp_path, tools, [
+        {"lib_id": "Amplifier_Operational:LM358", "x": 50.8, "y": 50.8, "ref": "U1", "value": "x", "unit": 1},
+        {"lib_id": "Amplifier_Operational:LM358", "x": 101.6, "y": 76.2, "ref": "U1", "value": "x", "unit": 2},
+        {"lib_id": "Device:R", "x": 152.4, "y": 101.6, "ref": "R1", "value": "1k"}])
+    before = _bytes(sch)
+    result = _align(sch, [{"kind": "symbol", "references": ["U1", "R1"], "edge": "top"}])
+    assert result["code"] == "invalid_spec" and "'U1' picks 2 symbol nodes" in result["reason"], result
+    result = _distribute(sch, [{"kind": "symbol", "references": ["U1", "R1", "R1"], "axis": "x"}])
+    assert result["code"] == "invalid_spec"
+    assert _bytes(sch) == before
+    uuids = [sheet_editing._uuid(n) for n in _nodes(sch, "symbol")]
+    result = _align(sch, [{"kind": "symbol", "uuids": uuids[:2], "edge": "top", "reference": "first"}], dry_run=True)
+    assert result["ok"] is True, result
 
 
 def test_a_label_text_that_picks_several_labels_is_refused(sheet, tools):
@@ -447,10 +632,156 @@ def test_a_label_text_that_picks_several_labels_is_refused(sheet, tools):
 # --------------------------------------------------------------------------- delta review of issue 90: B3 labels with a wire on them
 
 
+@pytest.fixture
+def wired_labels(sheet, tools) -> Path:
+    """The pins R1.1 (50.8, 46.99), R2.1 (71.12, 57.15), R3.1 (101.6, 52.07) each go up over a wire to a label on its top end."""
+    for n, (x, y, top) in enumerate([(50.8, 46.99, 35.56), (71.12, 57.15, 38.1), (101.6, 52.07, 40.64)], start=1):
+        assert tools["add_wires"](str(sheet), [{"p1": [x, y], "p2": [x, top], "route": "direct", "snap": False}])["status"] == "ok"
+        assert tools["add_labels"](str(sheet), [{"kind": "label", "x": x, "y": top, "text": f"N{n}", "snap": False, "stub": False}])["status"] == "ok"
+    return sheet
+
+
+def _wire_with_end(sch: Path, point):
+    return next(w for w in _nodes(sch, "wire") if any(sheet_editing._same(e, point) for e in sheet_editing._wire_ends(w)))
+
+
+def test_aligned_labels_drag_the_wire_ends_on_them_and_keep_the_nets(wired_labels):
+    nets_before = _nets(wired_labels)
+    result = _align(wired_labels, [{"kind": "label", "texts": ["N1", "N2", "N3"], "edge": "top", "reference": "first"}])
+    assert result["ok"] is True and result["written"] is True and result["kind"] == "label", result
+    assert result["connectivity"]["changed"] is False
+    assert [_label_at(wired_labels, f"N{n}")[1] for n in (1, 2, 3)] == [35.56] * 3
+    assert len(result["followed"]["wires"]) == 2 and result["slanted"] == []
+    for x in (71.12, 101.6):
+        assert any(sheet_editing._same(e, (x, 35.56)) for e in sheet_editing._wire_ends(_wire_with_end(wired_labels, (x, 35.56))))
+    assert _nets(wired_labels) == nets_before
+
+
+def test_distributed_labels_drag_the_wire_ends_on_them_and_keep_the_nets(wired_labels):
+    nets_before = _nets(wired_labels)
+    result = _distribute(wired_labels, [{"kind": "label", "texts": ["N1", "N2", "N3"], "axis": "x"}])
+    assert result["ok"] is True and result["written"] is True, result
+    assert _label_at(wired_labels, "N2") == (76.2, 38.1)
+    assert len(result["followed"]["wires"]) == 1 and len(result["slanted"]) == 1       # R2's wire now runs from its pin to the label
+    assert any(sheet_editing._same(e, (76.2, 38.1)) for e in sheet_editing._wire_ends(_wire_with_end(wired_labels, (76.2, 38.1))))
+    assert result["connectivity"]["changed"] is False and _nets(wired_labels) == nets_before
+
+
 # --------------------------------------------------------------------------- delta review of issue 90: B4 the options through the tools
+
+_ALIGN_TOP = [{"kind": "symbol", "references": ["R1", "R2"], "edge": "top", "reference": "first"}]
+_DIST_X = [{"kind": "symbol", "references": ["R1", "R2", "R3"], "axis": "x"}]
+
+
+@pytest.mark.parametrize("tool,groups", [("align_items", _ALIGN_TOP), ("distribute_items", _DIST_X)])
+def test_the_tools_forward_dry_run(sheet, tools, tool, groups):
+    before = _bytes(sheet)
+    result = tools[tool](str(sheet), groups, dry_run=True)
+    assert result["ok"] is True and result["written"] is False and result["would_move"], result
+    assert _bytes(sheet) == before
+
+
+def test_align_items_forwards_snap_grid_box_and_the_connectivity_options(sheet, tools):
+    exact = tools["align_items"](str(sheet), [{"kind": "symbol", "references": ["R1", "C1"], "edge": "left"}], snap=False, dry_run=True)
+    assert exact["ok"] is True and exact["grid"] is None and exact["would_move"][0]["to"] == [51.816, 50.8], exact
+    near = tools["align_items"](str(sheet), [{"kind": "symbol", "references": ["R2", "R3"], "edge": "hcenter", "reference": 39.0}],
+                                grid=2.54, dry_run=True)
+    assert near["grid"] == 2.54 and near["would_move"][0]["to"] == [38.1, 60.96], near
+    default = tools["align_items"](str(sheet), [{"kind": "symbol", "references": ["R2", "R3"], "edge": "hcenter", "reference": 39.0}], dry_run=True)
+    assert default["would_move"][0]["to"] == [39.37, 60.96], default
+    assert tools["align_items"](str(sheet), _ALIGN_TOP, box="body")["code"] == "invalid_spec"
+    before = _bytes(sheet)
+    refused = tools["align_items"](str(sheet), _ALIGN_TOP, move_wires=False)
+    assert refused["ok"] is False and refused["code"] == "connectivity_changed", refused
+    assert _bytes(sheet) == before
+    allowed = tools["align_items"](str(sheet), _ALIGN_TOP, move_wires=False, allow_connectivity_change=True)
+    assert allowed["ok"] is True and allowed["written"] is True and allowed["move_wires"] is False, allowed
+    assert _label_at(sheet, "A2") == (71.12, 57.15)         # the labels stayed where the pins were
+
+
+def test_distribute_items_forwards_snap_grid_box_and_the_connectivity_options(sheet, tools):
+    exact = tools["distribute_items"](str(sheet), [{"kind": "symbol", "references": ["R1", "R2", "C1"], "axis": "x"}], snap=False, dry_run=True)
+    assert exact["ok"] is True and exact["grid"] is None and exact["would_move"][0]["to"] == [88.392, 60.96], exact
+    pitch = [{"kind": "symbol", "references": ["R1", "R2", "R3"], "axis": "x", "spacing": 17.0}]
+    wide = tools["distribute_items"](str(sheet), pitch, grid=2.54, dry_run=True)
+    assert wide["grid"] == 2.54 and wide["would_move"][0]["to"] == [68.58, 60.96], wide
+    default = tools["distribute_items"](str(sheet), pitch, dry_run=True)
+    assert default["would_move"][0]["to"] == [67.31, 60.96], default
+    assert tools["distribute_items"](str(sheet), _DIST_X, box="body")["code"] == "invalid_spec"
+    before = _bytes(sheet)
+    refused = tools["distribute_items"](str(sheet), _DIST_X, move_wires=False)
+    assert refused["ok"] is False and refused["code"] == "connectivity_changed", refused
+    assert _bytes(sheet) == before
+    allowed = tools["distribute_items"](str(sheet), _DIST_X, move_wires=False, allow_connectivity_change=True)
+    assert allowed["ok"] is True and allowed["written"] is True and allowed["move_wires"] is False, allowed
+    assert _label_at(sheet, "A2") == (71.12, 57.15)
+
+
+@pytest.mark.parametrize("tool,groups", [("align_items", _ALIGN_TOP), ("distribute_items", _DIST_X)])
+def test_the_tools_forward_root_sch(sheet, tools, tool, groups):
+    """A root_sch that is no sheet refuses the call; dropped on the way, the project would be found from the folder instead."""
+    before = _bytes(sheet)
+    result = tools[tool](str(sheet), groups, root_sch=str(sheet.parent / "no_such_root.kicad_sch"))
+    assert result["ok"] is False, result
+    assert _bytes(sheet) == before
 
 
 # --------------------------------------------------------------------------- delta review of issue 90: F-a argument types
+
+_JUNK = [[], ["top"], [1], {}, {"a": 1}, None, True, False, 0, 5, 1.5, "", "zzz"]
+
+
+def _good_group(op, kind="symbol"):
+    if kind == "label":
+        return {"kind": "label", "texts": ["A1", "A2", "A3"], **({"axis": "x"} if op == "distribute" else {"edge": "left"})}
+    return {"kind": "symbol", "references": ["R1", "R2", "R3"], **({"axis": "x"} if op == "distribute" else {"edge": "top"})}
+
+
+@pytest.mark.parametrize("op", ["align", "distribute"])
+def test_no_argument_of_any_type_raises_instead_of_refusing(sheet, tools, op):
+    """Every group key and every option takes a junk value of every type: the call returns a refusal, it never raises. Values that
+    are valid for a key (a coordinate for reference, a pitch for spacing) are skipped for it. One project for all of them: no case
+    writes anything (issue 618)."""
+    with RefusalTable(sheet.parent) as table:
+        for junk in _JUNK:
+            with table.case(junk):
+                _junk_is_refused_everywhere(sheet, tools, op, junk)
+
+
+def _junk_is_refused_everywhere(sheet, tools, op, junk):
+    tool = tools[f"{op}_items"]
+    before = _bytes(sheet)
+
+    def refused(result, why):
+        assert isinstance(result, dict) and result.get("ok") is False, (why, junk, result)
+        assert result.get("code") in {"invalid_spec", "not_found"}, (why, junk, result)
+
+    def group_with(**changes):
+        group = _good_group(op)
+        group.update(changes)
+        return [group]
+
+    keys = ["kind", "references", "uuids", "texts", "axis" if op == "distribute" else "edge"]
+    if op == "align" and not (isinstance(junk, (int, float)) and not isinstance(junk, bool)):
+        keys.append("reference")
+    if op == "distribute" and not (isinstance(junk, (int, float)) and not isinstance(junk, bool) and junk > 0):
+        keys.append("spacing")
+    for key in keys:
+        refused(tool(str(sheet), group_with(**{key: junk})), f"group.{key}")
+    for entry in ([junk], [junk, "R2", "R3"]):
+        if isinstance(junk, str) and junk:
+            continue
+        refused(tool(str(sheet), group_with(references=entry)), "references entry")
+    refused(tool(str(sheet), junk), "groups")
+    refused(tool(str(sheet), [junk]), "groups entry")
+    refused(tool(str(sheet), [_good_group(op), junk]), "second group")
+    for option in ("box", "move_wires", "snap", "allow_connectivity_change", "dry_run", "grid"):
+        if option == "grid" and isinstance(junk, (int, float)) and not isinstance(junk, bool) and junk > 0:
+            continue
+        if option in ("move_wires", "snap", "allow_connectivity_change", "dry_run") and isinstance(junk, bool):
+            continue
+        refused(tool(str(sheet), [_good_group(op)], **{option: junk}), option)
+    assert _bytes(sheet) == before, repr(junk)
 
 
 # --------------------------------------------------------------------------- delta review of issue 90: F-b pin lines and bezier curves
@@ -510,6 +841,40 @@ def test_a_symbol_without_library_geometry_in_the_file_is_refused(sheet):
 # --------------------------------------------------------------------------- second delta review of issue 90: pinned guards
 
 
+def test_align_bottom_of_a_rotated_part_uses_the_lower_edge(tmp_path, tools):
+    """B-1. R (box 46.99..54.61 high) and C rotated 270 (plates run vertically, 57.968..62.032): 'bottom' with reference 'max'
+    is the larger lower edge, 62.032, and R's lower pin tip is put there (a 'top' edge would give 57.968 instead)."""
+    sch = _parts(tmp_path, tools, [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R1", "value": "1k"},
+                                   {"lib_id": "Device:C", "x": 101.6, "y": 60.0, "ref": "C1", "value": "1u", "rotation": 270}])
+    result = _align(sch, [{"kind": "symbol", "references": ["R1", "C1"], "edge": "bottom", "reference": "max"}], snap=False, dry_run=True)
+    assert result["ok"] is True, result
+    group = result["groups"][0]
+    assert group["target"] == pytest.approx(62.032, abs=1e-3)
+    rows = {r["reference"]: r for r in group["items"]}
+    assert rows["R1"]["edge_before"] == pytest.approx(54.61) and rows["C1"]["edge_before"] == pytest.approx(62.032, abs=1e-3)
+    assert result["would_move"][0]["to"] == pytest.approx([50.8, 58.222], abs=1e-3)       # R's lowest pin tip: 58.222 + 3.81 = 62.032
+
+
+def test_the_box_of_the_power_unit_and_of_unit_2_vs_unit_1(tmp_path, tools):
+    """B-2. LM358 unit 3 (the power unit) unrotated at (152.4, 101.6): pins at x -2.54 and y +-7.62, nothing else, so the box is
+    the line (149.86, 93.98)..(149.86, 109.22). Units 1 and 2 have the same drawing, so unit 2's pin is moved in the library node (in
+    memory only): only a box that picks the placed unit's own sub-symbol sees it."""
+    sch = _parts(tmp_path, tools, [
+        {"lib_id": "Amplifier_Operational:LM358", "x": 152.4, "y": 101.6, "ref": "U1", "value": "x", "unit": 3},
+        {"lib_id": "Amplifier_Operational:LM358", "x": 50.8, "y": 50.8, "ref": "U1", "value": "x", "unit": 1},
+        {"lib_id": "Amplifier_Operational:LM358", "x": 101.6, "y": 50.8, "ref": "U1", "value": "x", "unit": 2}])
+    root = _root(sch)
+    by_x = {round(sheet_editing._at(n)[0], 2): n for n in _nodes(sch, "symbol")}
+    assert sheet_align.symbol_box(root, by_x[152.4]) == pytest.approx((149.86, 93.98, 149.86, 109.22), abs=1e-3)
+    lib = sheet_editing._lib_symbol(root, by_x[50.8])
+    unit2 = next(sub for sub in sheet_editing._kids(lib, "symbol") if sub.get_string(0) == "LM358_2_1")
+    for pin in sheet_editing._kids(unit2, "pin"):
+        if pin.find_children("at")[0].get_float(0) > 0:
+            write_layer.set_number(pin.find_children("at")[0], 0, 12.7)
+    assert sheet_align.symbol_box(root, by_x[50.8])[2] == pytest.approx(50.8 + 7.62, abs=1e-3)      # unit 1: its own pin at 7.62
+    assert sheet_align.symbol_box(root, by_x[101.6])[2] == pytest.approx(101.6 + 12.7, abs=1e-3)    # unit 2: the moved pin
+
+
 def test_an_item_that_lands_exactly_on_the_grid_is_not_reported_as_snapped(sheet):
     """B-3. R2 (y 60.96) and R3 (y 55.88) to the centre line 63.5: deltas 2.54 and 7.62 land on the 1.27 grid, nothing is rounded."""
     result = _align(sheet, [{"kind": "symbol", "references": ["R2", "R3"], "edge": "vcenter", "reference": 63.5}], dry_run=True)
@@ -531,6 +896,20 @@ def test_a_row_says_whether_the_item_moved(sheet):
     assert rows["R1"]["moved"] is False and rows["R3"]["moved"] is False and rows["R2"]["moved"] is True, rows
 
 
+def test_label_anchors_align_exactly_to_a_numeric_reference(sheet):
+    """B-5. A label is its anchor point: left, right and hcenter to 90.0 all put the anchor at x = 90.0 (snap off), with no +-1 mm box."""
+    for edge in ("left", "right", "hcenter"):
+        result = _align(sheet, [{"kind": "label", "texts": ["A1", "A3"], "edge": edge, "reference": 90.0}], snap=False, dry_run=True,
+                        allow_connectivity_change=True)
+        assert result["ok"] is True, result
+        assert [m["to"][0] for m in result["would_move"]] == [90.0, 90.0], (edge, result["would_move"])
+    result = _distribute(sheet, [{"kind": "label", "texts": ["A1", "A2", "A3"], "axis": "x", "spacing": 20.0}], snap=False, dry_run=True,
+                         allow_connectivity_change=True)
+    assert [m["to"][0] for m in result["would_move"]] == [70.8, 90.8], result["would_move"]       # pitch from the first anchor (50.8)
+    group = result["groups"][0]
+    assert group["gaps_after"] == pytest.approx([20.0, 20.0]) and group["nominal"] == 20.0
+
+
 def test_a_hide_no_flag_leaves_the_pin_in_the_box(tmp_path, tools):
     """B-6. (hide no) is no hide: a pin carrying it counts (library node changed in memory only)."""
     sch = _parts(tmp_path, tools, [{"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R1", "value": "1k"}])
@@ -547,3 +926,19 @@ def test_a_hide_no_flag_leaves_the_pin_in_the_box(tmp_path, tools):
         pin.children.pop()
         pin.children.append(SExp.list("hide", write_layer.symbol("yes")))
     assert sheet_align.symbol_box(root, node)[3] < 55.0                                              # hidden: they are not
+
+
+def test_the_module_functions_have_safe_defaults(sheet):
+    """Follow-up: called without options, align() and distribute() move the wiring along (move_wires True), snap to the 1.27 grid
+    and refuse a connectivity change (allow_connectivity_change False)."""
+    ok = sheet_align.align(str(sheet), [{"kind": "symbol", "references": ["R1", "R2"], "edge": "top"}], None)
+    assert ok["ok"] is True and ok["move_wires"] is True and ok["written"] is True and ok["grid"] == 1.27, ok
+    assert _label_at(sheet, "A2") == (71.12, 46.99)
+    before = _bytes(sheet)
+    refused = sheet_align.align(str(sheet), [{"kind": "label", "texts": ["B1", "B3"], "edge": "left"}], None)
+    assert refused["ok"] is False and refused["code"] == "connectivity_changed", refused
+    refused = sheet_align.distribute(str(sheet), [{"kind": "label", "texts": ["A1", "A2", "A3"], "axis": "x"}], None)
+    assert refused["ok"] is False and refused["code"] == "connectivity_changed", refused
+    assert _bytes(sheet) == before
+    wired = sheet_align.distribute(str(sheet), [{"kind": "symbol", "references": ["R1", "R2", "R3"], "axis": "x"}], None)
+    assert wired["ok"] is True and wired["move_wires"] is True and wired["grid"] == 1.27 and wired["written"] is True, wired

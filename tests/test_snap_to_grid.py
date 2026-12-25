@@ -305,6 +305,20 @@ def _add(sheet: Path, specs: list[dict]) -> None:
     assert _tools()["add_symbols"](str(sheet), specs)["status"] == "ok"
 
 
+def test_power_rotated_mirrored_and_multi_unit_symbols_are_snapped(sheet):
+    _add(sheet, [
+        {"lib_id": "power:GND", "x": 80.05, "y": 90.1, "ref": "#PWR01"},
+        {"lib_id": "Device:R", "x": 150.1, "y": 90.05, "ref": "R7", "value": "1k", "rotation": 90},
+        {"lib_id": "Device:C", "x": 170.1, "y": 90.05, "ref": "C1", "value": "1u", "mirror": "x"},
+        {"lib_id": "Amplifier_Operational:LM324", "x": 190.1, "y": 90.05, "ref": "U1", "value": "LM324", "unit": 1},
+    ])
+    assert _off_grid_points(sheet)
+    out = _snap(sheet)
+    assert out["ok"] is True and out["unsnappable"] == [], out
+    assert _off_grid_points(sheet) == []
+    assert sheet_editing._at(_symbol(sheet, "#PWR01"))[:2] == (80.01, 90.17)
+
+
 def test_a_hidden_pin_counts(sheet):
     """Hide R1's pin 2 in the embedded library symbol (low level, tests only): on a 5.08 grid the symbol still cannot be moved,
     which it could if only the visible pin 1 counted."""

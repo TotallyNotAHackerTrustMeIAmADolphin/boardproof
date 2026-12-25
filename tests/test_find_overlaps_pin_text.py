@@ -18,7 +18,6 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import kicad_cli, schematic_readability as readability, sheet_overlaps, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
-from tests._table import pick
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -119,10 +118,10 @@ def _drawn_union(svg: Path, text: str, anchor: tuple[float, float], height: floa
     return min(xs), min(ys), max(xs), max(ys)
 
 
-@pytest.mark.parametrize("side", ["right"])
-@pytest.mark.parametrize("kind", ["global"])
-@pytest.mark.parametrize("shape", pick(SHAPES, 4))
-@pytest.mark.parametrize("angle", [180])
+@pytest.mark.parametrize("side", ["left", "right", "big"])
+@pytest.mark.parametrize("kind", ["global", "hier"])
+@pytest.mark.parametrize("shape", SHAPES)
+@pytest.mark.parametrize("angle", [0, 90, 180, 270])
 def test_the_box_of_a_global_or_hierarchical_label_is_its_shape_and_text_as_drawn(label_sheet, side, kind, shape, angle):
     files, meta, tmp = label_sheet
     sch, root = files[side]

@@ -59,6 +59,37 @@ def _count(tools, sch, kinds=LABEL):
     return _find(tools, sch, kinds)["found"]
 
 
+# add_labels writes (justify left bottom) at every angle. KiCad draws a label's text with the stored justify at the stored
+# angle, 180 as 0 and 270 as 90, no flip (measured with kicad-cli 10.0.7, test_the_label_box_matches_the_svg_kicad_draws):
+# left runs right (angle 0 or 180) or up (90 or 270).
+# (label x, y, rotation, runs into the part). Vertical R1 at (100, 100): pins (100, 96.19) and (100, 103.81).
+# Horizontal R1 (rotation 90): pins (96.19, 100) and (103.81, 100).
+VERTICAL = [("top pin, 270", 100.0, 96.19, 270, False), ("top pin, 90", 100.0, 96.19, 90, False),
+            ("bottom pin, 90", 100.0, 103.81, 90, True), ("bottom pin, 270", 100.0, 103.81, 270, True)]
+HORIZONTAL = [("left pin, 0", 96.19, 100.0, 0, True), ("left pin, 180", 96.19, 100.0, 180, True),
+              ("right pin, 180", 103.81, 100.0, 180, False), ("right pin, 0", 103.81, 100.0, 0, False)]
+
+
+@pytest.mark.parametrize("case", VERTICAL, ids=[c[0] for c in VERTICAL])
+def test_a_label_on_a_pin_of_a_vertical_part_is_reported_only_when_its_text_runs_into_it(tmp_path, case):
+    _name, x, y, rotation, runs_in = case
+    tools = _tools()
+    sch = _project(tmp_path)
+    _part(tools, sch)
+    _label(tools, sch, x, y, rotation)
+    assert _count(tools, sch) == (1 if runs_in else 0)
+
+
+@pytest.mark.parametrize("case", HORIZONTAL, ids=[c[0] for c in HORIZONTAL])
+def test_a_label_on_a_pin_of_a_horizontal_part_is_reported_only_when_its_text_runs_into_it(tmp_path, case):
+    _name, x, y, rotation, runs_in = case
+    tools = _tools()
+    sch = _project(tmp_path)
+    _part(tools, sch, rotation=90)
+    _label(tools, sch, x, y, rotation)
+    assert _count(tools, sch) == (1 if runs_in else 0)
+
+
 def test_the_finding_names_the_label_the_part_and_the_overlap_and_text_symbol_does_not_repeat_it(tmp_path):
     tools = _tools()
     sch = _project(tmp_path)
@@ -99,6 +130,30 @@ def test_a_label_clear_of_its_part_is_not_reported(tmp_path):
 # --------------------------------------------------------------------------- text_hidden_behind_symbol
 
 
+def test_a_free_text_partly_behind_a_part_is_reported_with_the_covered_share(tmp_path):
+    tools = _tools()
+    sch = _project(tmp_path)
+    _part(tools, sch)
+    assert tools["add_text"](str(sch), [{"x": 100.0, "y": 100.0, "text": "AB"}], snap=False)["status"] == "ok"
+    f = _find(tools, sch, HIDDEN)["findings"][0]
+    assert [i["kind"] for i in f["items"]] == ["text", "symbol"] and f["estimated"] is True and f["dnp"] is False
+    # raw: R1 at (100 100), library rectangle x +-1.016; the text "AB" has no (justify), so KiCad draws it centred on its raw (at 100 100)
+    # (measured, issue 225), 2.358 mm wide (0.857 + 1.0 of the size per character)
+    tb = f["items"][0]["box"]
+    assert tb[0] == pytest.approx(100.0 - 1.179, abs=0.01) and tb[2] == pytest.approx(100.0 + 1.179, abs=0.01)
+    assert f["covered_fraction"] == pytest.approx((101.016 - 98.984) / 2.358, abs=0.01)
+    assert "move" in f["fix"]
+
+
+def test_a_text_wholly_inside_the_body_is_covered_in_full(tmp_path):
+    tools = _tools()
+    sch = _project(tmp_path)
+    _part(tools, sch)
+    assert tools["add_text"](str(sch), [{"x": 100.0, "y": 100.0, "text": "A"}], snap=False)["status"] == "ok"
+    f = _find(tools, sch, HIDDEN)["findings"][0]
+    assert f["covered_fraction"] == pytest.approx(1.0)
+
+
 def test_a_reference_of_another_part_behind_a_dnp_part_is_reported_and_says_dnp(tmp_path):
     tools = _tools()
     sch = _project(tmp_path)
@@ -127,6 +182,19 @@ def test_a_part_s_own_texts_and_labels_are_not_hidden_behind_it(tmp_path):
     assert tools["set_property_positions"](str(sch), [{"references": ["R1"], "properties": {"Value": {"at": [100.0, 100.0], "angle": 0}}}])["status"] == "ok"
     _label(tools, sch, 100.0, 100.0, 0, "MID")
     assert _count(tools, sch, HIDDEN) == 0
+
+
+def test_nothing_is_written_and_the_kinds_can_be_chosen_alone(tmp_path):
+    tools = _tools()
+    sch = _project(tmp_path)
+    _part(tools, sch, rotation=90)
+    _label(tools, sch, 96.19, 100.0, 0)
+    assert tools["add_text"](str(sch), [{"x": 100.0, "y": 100.0, "text": "AB"}], snap=False)["status"] == "ok"
+    before = sch.read_bytes()
+    both = _find(tools, sch, LABEL + HIDDEN)
+    assert both["kinds"] == LABEL + HIDDEN and set(both["counts"]) == set(LABEL + HIDDEN)
+    assert both["counts"] == {"label_over_own_symbol": 1, "text_hidden_behind_symbol": 1}
+    assert sch.read_bytes() == before
 
 
 # --------------------------------------------------------------------------- fail closed and pins

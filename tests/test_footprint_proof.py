@@ -64,7 +64,19 @@ def test_the_nested_template_table_of_a_new_installation_resolves(project, confi
 
 
 @pytest.mark.parametrize("entries, reason", [
+    ([_entry("mine", "${KIPRJMOD}/mine.pretty", extra="(disabled)")], "disabled"),
+    ([_entry("mine", "${KIPRJMOD}/mine.pretty", "Legacy")], "'Legacy'"),
+    ([MINE, MINE], "declared 2 times"),
+    ([MINE, _entry("x", "${KIPRJMOD}/x", extra="(novelty)")], "not a token KiCad knows"),
+    ([MINE, _entry("x", "${KIPRJMOD}/x", extra='(name "mine")')], "repeated item"),
     ([MINE, "(include x)"], "not a token KiCad knows"),
+    ([MINE, '(lib (name "x") (type "KiCad") (options "") (descr ""))'], "without a name, type or uri"),
+    ([MINE, _entry("t", "${KIPRJMOD}/fp-lib-table", "Table")], "cycle"),
+    ([MINE, _entry("t", "${KIPRJMOD}/gone", "Table")], "cannot be read"),
+    ([MINE, _entry("t", "${KIPRJMOD}/gone", "Table", "(disabled)")], "disabled nested table"),
+    ([_entry("mine", "${KIPRJMOD}/elsewhere.pretty")], "has no Part.kicad_mod"),
+    ([_entry("mine", "$(NOT_SET_516)/mine.pretty")], "NOT_SET_516 is not set"),
+    ([_entry("mine", "${KIPRJMOD}/${BROKEN/mine.pretty")], "not an absolute path"),
 ])
 def test_a_project_table_that_proves_nothing_is_refused(project, entries, reason):
     _bind(project, *entries)
@@ -127,10 +139,26 @@ V7 = "(version 7)"
 
 @pytest.mark.parametrize("table", [
     _with_head(V7, _row(options='(options "a" "b")')),
+    _with_head(V7, _row(options="(options)")),
+    _with_head(V7, _row(options="(options (x))")),
+    _with_head(V7, _row(descr="(descr)")),
+    _with_head(V7, _row("(disabled yes)")),
+    _with_head(V7, _row("(hidden yes)")),
+    _with_head(V7, _row(), _row(name='(name "x")', options='(options "a" "b")')),
     _with_head(V7 + V7),
+    _with_head("(version)"),
+    _with_head("(version 7 8)"),
     "(fp_lib_table " + _row() + " (version 7))",
+    "(fp_lib_table (version 7)\n# a comment\n " + _row() + ")",
+    _with_head(V7) + "\n# a comment\n",
+    "\ufeff" + _with_head(V7),
+    _with_head(V7, _row(descr='(descr "a \\"b\\" c")')),
+    _with_head(V7, _row(descr="(descr 'x y')")),
+    _with_head("(version 7 )"),
     " " + _with_head(V7),
-], ids=["options_two", "version_twice", "version_after_lib", "space_before_table"])
+], ids=["options_two", "options_empty", "options_list", "descr_empty", "disabled_yes", "hidden_yes", "bad_item_elsewhere", "version_twice",
+        "version_empty", "version_two", "version_after_lib", "comment", "trailing_comment", "bom", "escaped_quote", "single_quoted",
+        "space_before_paren", "space_before_table"])
 def test_a_table_kicad_rejects_proves_nothing(project, table):
     _raw(project / "fp-lib-table", table)
     assert "library table" in _refused(project)

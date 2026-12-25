@@ -99,6 +99,19 @@ def test_a_huge_number_gives_a_problem_sentence_not_an_exception():
     assert isinstance(problem, str) and problem
 
 
+def test_the_routing_answer_carries_the_router_version_it_measured_with(tmp_path, monkeypatch):
+    from tests.test_routing_toolset_surfaces_router_facts import _fake_runner, _golden_copy, _tools
+
+    monkeypatch.setattr(krt, "check_availability", lambda **kw: {
+        "status": "complete", "checkout": "c", "python": "p", "grid_router_version": "x", "router_version": "0.23.8"})
+    monkeypatch.setattr(krt, "run_kicad_routing_tools", _fake_runner())
+    pcb = _golden_copy(tmp_path)
+    result = _tools()["propose_route_with_retry"](str(pcb), max_attempts=1, backend="kicad_routing_tools",
+                                                  escalation="board")
+    assert result["status"] == "pending_confirmation", result
+    assert result["router_availability"]["router_version"] == "0.23.8"
+
+
 def test_the_placement_answer_carries_the_router_version_that_ran(tmp_path, monkeypatch):
     from boardproof.sourcing.footprint_gen import generate_footprint
     from tests.test_placement_anchor_guards import _board, _fake_optimizer

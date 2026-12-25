@@ -49,6 +49,24 @@ def _text_text(tools: dict, sch: Path) -> list:
     return tools["find_overlaps"](str(sch), ["text_text"])["findings"]
 
 
+@pytest.mark.parametrize("by", [90, 270])
+def test_reference_and_value_drawn_side_by_side_on_a_turned_part_are_not_a_text_text_finding(tmp_path, tools, by):
+    sch = _sheet(tmp_path, tools, [(str(by), by, None)])
+    # the shape of a real sheet: both texts stored at angle 90 on a part turned 90 or 270, drawn upright, 1.4 mm apart
+    props = {"Reference": {"offset": [0, -1.4], "angle": 90}, "Value": {"offset": [0, 0], "angle": 90}}
+    assert tools["set_property_positions"](str(sch), [{"pattern": "*", "properties": props}])["ok"]
+    assert _text_text(tools, sch) == []
+
+
+@pytest.mark.parametrize("by", [90, 270])
+def test_reference_and_value_drawn_on_top_of_each_other_on_a_turned_part_are_one_finding(tmp_path, tools, by):
+    sch = _sheet(tmp_path, tools, [(str(by), by, None)])
+    same = {"offset": [0, -3], "angle": 90}
+    assert tools["set_property_positions"](str(sch), [{"pattern": "*", "properties": {"Reference": same, "Value": same}}])["ok"]
+    found = _text_text(tools, sch)
+    assert len(found) == 1 and {i["property"] for i in found[0]["items"]} == {"Reference", "Value"}
+
+
 def test_one_shared_rule_not_a_second_copy():
     src = Path(sheet_overlaps.__file__).read_text(encoding="utf-8")
     assert "_upright_flips" not in src and "_flip(" not in src

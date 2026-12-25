@@ -74,6 +74,50 @@ def _attached(got) -> dict:
     return {(e["reference"], e["unit"], p["number"]): p["attached"] for e in got["symbols"] for p in e["pins"]}
 
 
+def test_with_connection_lists_exactly_the_pins_with_a_wire_junction_or_label_on_them(sch, tools):
+    got = tools["get_symbol_pins"](str(sch), ["*"], with_connection=True)
+    assert got["ok"] is True, got
+    assert _attached(got) == {
+        ("R1", 1, "1"): ["wire"], ("R1", 1, "2"): ["label"], ("R2", 1, "1"): ["junction"],
+        ("R3", 1, "1"): ["wire"],  # a wire span over the pin counts, no end needed
+        ("R4", 1, "1"): ["wire"], ("#PWR01", 1, "1"): ["wire"], ("U1", 2, "7"): ["label"],
+    }
+    assert "not_measured" not in got
+
+
+def test_without_the_filter_every_pin_is_listed_and_carries_no_attached_field(sch, tools):
+    got = tools["get_symbol_pins"](str(sch), ["R2"])
+    assert [p["number"] for p in got["symbols"][0]["pins"]] == ["1", "2"]
+    assert all("attached" not in p for p in got["symbols"][0]["pins"])
+
+
+def test_a_turned_and_mirrored_part_has_its_pin_where_the_raw_library_pin_says(sch, tools):
+    root = write_layer.load(sch)
+    lib = next(c for c in root.children if not c.is_atom and c.name == "lib_symbols")
+    r = next(c for c in lib.children if not c.is_atom and c.get_string(0) == "Device:R")
+    raw = {}
+    for sub in r.children:
+        if not sub.is_atom and sub.name == "symbol":
+            for pin in sub.find_children("pin"):
+                at = pin.find_children("at")[0]
+                raw[pin.find_children("number")[0].get_string(0)] = (at.get_float(0), at.get_float(1))
+    assert raw["1"] == (0.0, 3.81)
+    # turned 90 counter-clockwise: (0, 3.81) -> (-3.81, 0); mirrored about y: x flips -> (3.81, 0); sheet Y is down but y is 0
+    got = tools["get_symbol_pins"](str(sch), ["R4"])["symbols"][0]
+    assert {p["number"]: (p["x"], p["y"]) for p in got["pins"]} == {"1": (127.0 + 3.81, 50.8), "2": (127.0 - 3.81, 50.8)}
+
+
+def test_compact_gives_reference_number_x_y_and_nothing_else(sch, tools):
+    got = tools["get_symbol_pins"](str(sch), ["R1", "R2"], compact=True)
+    assert got["pins"] == [
+        {"reference": "R1", "number": "1", "x": 50.8, "y": 46.99}, {"reference": "R1", "number": "2", "x": 50.8, "y": 54.61},
+        {"reference": "R2", "number": "1", "x": 76.2, "y": 46.99}, {"reference": "R2", "number": "2", "x": 76.2, "y": 54.61},
+    ]
+    assert got["pins_count"] == 4 and "symbols" not in got
+    both = tools["get_symbol_pins"](str(sch), ["R*"], compact=True, with_connection=True)
+    assert [(p["reference"], p["number"]) for p in both["pins"]] == [("R1", "1"), ("R1", "2"), ("R2", "1"), ("R3", "1"), ("R4", "1")]
+
+
 @pytest.fixture
 def big(tmp_path, tools) -> Path:
     made = project_toolset._project_create(str(tmp_path / "big"), "big")
@@ -132,6 +176,12 @@ def test_the_description_and_the_skill_name_the_new_parameters_without_claim_wor
 
 
 # --------------------------------------------------------------------------- pin on pin and no-connect (issue 268 review)
+
+
+def _server() -> dict:
+    mcp = MCPServer("test")
+    schematic_toolset.build(mcp)
+    return {t.name: t for t in mcp._tool_manager.list_tools()}  # type: ignore[attr-defined]
 
 
 def _two_ends(tmp_path, tools, *, hide_c_pins=False, lib_b="Device:R") -> Path:
@@ -212,3 +262,13 @@ def test_two_pins_of_one_part_on_one_point_do_not_attach_each_other(tmp_path, to
     pts = {(p["x"], p["y"]) for p in tools["get_symbol_pins"](str(path), ["R1"])["symbols"][0]["pins"]}
     assert len(pts) == 1
     assert tools["get_symbol_pins"](str(path), ["*"], with_connection=True)["symbols"] == []
+
+
+def test_pins_total_and_the_new_kind_are_documented(sch, tools):
+    entry = tools["get_symbol_pins"](str(sch), ["R2"], with_connection=True)["symbols"][0]
+    assert entry["pins_total"] == 2 and entry["pin_count"] == 1
+    text = _server()["get_symbol_pins"].description
+    for phrase in ("pins_total", "no-connect", "pin of another part"):
+        assert phrase in text, phrase
+    skill = Path(__file__).resolve().parents[1].joinpath(".claude/skills/kicad-schematic/SKILL.md").read_text(encoding="utf-8")
+    assert "pins_total" in skill and "`pin`" in skill

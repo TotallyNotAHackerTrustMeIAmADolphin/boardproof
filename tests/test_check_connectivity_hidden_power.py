@@ -509,6 +509,10 @@ _DIRECT = {
     "hidden_stack": ([], [], "stack_hidden", {("U1", "7")}),
     "dnp_partner": ([_RESISTOR], [("R1.1", "U1.7")], "dnp", {("U1", "14"), ("R1", "2")}),
 }
+# ERC accepts these; the reader cannot prove them and lists more (stricter)
+_STRICTER = {
+    "hidden_passive_partner": ([_GND1, _RESISTOR], [("#PWR01.1", "R1.1")], "hide_r", {("U1", "14"), ("R1", "2")}, _BOTH | {("R1", "2")}),
+}
 
 
 def _lib_pins(root: SExp, lib_id: str):
@@ -560,6 +564,14 @@ def test_the_reader_agrees_with_erc_on_wired_hidden_pins(case, tools, tmp_path, 
     erc, mine = _run_direct(tools, tmp_path, symbols, wires, how)
     assert erc == expected, erc
     assert mine == erc, (mine, erc)
+
+
+@pytest.mark.parametrize("case", list(_STRICTER))
+def test_the_reader_is_stricter_than_erc_where_it_has_no_proof(case, tools, tmp_path, _need_kicad_cli):
+    symbols, wires, how, accepted, listed = _STRICTER[case]
+    erc, mine = _run_direct(tools, tmp_path, symbols, wires, how)
+    assert erc == accepted, erc
+    assert mine == listed, mine
 
 
 _ERC_VARIES = {"power_stub": {("U1", "14")}, "stacked": {("R1", "2")}}

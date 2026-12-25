@@ -23,6 +23,7 @@ from tests._fixture_copy import copy_fixture
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 BOARDS = ["simple_led.kicad_pcb", "krt_stress_congestion.kicad_pcb", "krt_pad_geometry_isolated.kicad_pcb", "graphics_removal_board.kicad_pcb"]
+DEMO_BOARDS = [("cm5_minima", "CM5_MINIMA_3.kicad_pcb"), ("sonde xilinx", "sonde xilinx.kicad_pcb"), ("complex_hierarchy", "complex_hierarchy.kicad_pcb")]
 
 
 def shape(node: Any) -> Any:
@@ -83,6 +84,15 @@ def _full_copper_on_nets(full: Any, names: set[str]) -> list[str]:
 def test_the_view_equals_a_full_parse_on_fixture_boards(name: str) -> None:
     view = _assert_same_as_full(FIXTURES / name)
     assert view.fast, "a plain KiCad board must take the block reader, not the fallback"
+
+
+@pytest.mark.parametrize("demo,board", DEMO_BOARDS)
+def test_the_view_equals_a_full_parse_on_demo_boards(kicad_demos_dir: Path, demo: str, board: str) -> None:
+    path = kicad_demos_dir / demo / board
+    if not path.is_file():
+        pytest.skip(f"{path} missing")
+    view = _assert_same_as_full(path)
+    assert view.fast
 
 
 def test_the_view_reads_the_file_every_call_and_never_serves_a_stale_one(tmp_path: Path) -> None:
@@ -261,6 +271,14 @@ def _agree(text: str) -> None:
 @pytest.mark.parametrize("name", BOARDS)
 def test_both_block_finders_agree_on_fixture_boards(name: str) -> None:
     _agree((FIXTURES / name).read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("demo,board", DEMO_BOARDS + [("vme-wren", "vme-wren.kicad_pcb")])
+def test_both_block_finders_agree_on_demo_boards(kicad_demos_dir: Path, demo: str, board: str) -> None:
+    path = kicad_demos_dir / demo / board
+    if not path.is_file():
+        pytest.skip(f"{path} missing")
+    _agree(path.read_text(encoding="utf-8"))
 
 
 def test_the_fast_finder_declines_a_comment_a_deep_block_and_an_unterminated_string() -> None:

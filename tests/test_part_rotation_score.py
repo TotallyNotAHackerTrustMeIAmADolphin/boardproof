@@ -386,7 +386,7 @@ def test_two_pads_on_one_spot_cross_nothing() -> None:
     assert prs._crossings([dot, line], []) == (0, 0) and prs._crossings([line], [dot]) == (0, 0)
 
 
-@pytest.mark.parametrize("name", ["tiny_tapeout"])
+@pytest.mark.parametrize("name", ["video", "tiny_tapeout", "stickhub"])
 def test_pad_centres_per_rotation_equal_kicads_own(kicad_demos_dir: Path, tmp_path: Path, name: str) -> None:
     pcb = oracle.copy_board(kicad_demos_dir, oracle.POSITION_BOARDS[name], tmp_path / "b")
     angles = [0, 90, 180, 270, 45, 200]
@@ -480,3 +480,14 @@ def test_the_skill_names_the_tool_and_its_limits() -> None:
     skill = " ".join((REPO / ".claude/skills/kicad-pcb/SKILL.md").read_text(encoding="utf-8").split())
     for phrase in ("score_part_rotations", "`supply_nets_counted`", "does not check that a pose fits"):
         assert phrase in skill, phrase
+
+
+def test_every_demo_board_reads_and_every_many_pin_part_is_accounted_for(kicad_demos_dir: Path) -> None:
+    total = 0
+    for name in ("video", "stickhub", "pic_programmer", "multichannel"):
+        report = run(Path(kicad_demos_dir) / oracle.POSITION_BOARDS[name])
+        assert report["status"] in ("scored", "incomplete"), (name, report)
+        for row in report["parts"]:
+            assert row["best"]["crossings"] <= row["current"]["crossings"]
+        total += report["parts_scored"]
+    assert total > 5

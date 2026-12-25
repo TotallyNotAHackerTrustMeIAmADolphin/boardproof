@@ -3,6 +3,8 @@ RoyalBlue54L-Feather. No item is judged, or moved, in place of the other one wit
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -10,6 +12,7 @@ from kicad_tools.sexp import parse_string
 
 from boardproof import board_groups, changed_copper, kicad_cli, measured_clearance, raw_geometry, track_widening, write_layer
 from boardproof import pad_stitching_vias as psv
+from boardproof import testpoint_placement as tpp
 from tests import test_shared_item_uuid as shared
 from tests import test_testpoint_placement as tps
 
@@ -46,9 +49,12 @@ def test_a_track_too_near_to_two_pads_of_one_uuid_gives_two_rows(tmp_path: Path)
 
 @pytest.mark.parametrize("ids", [
     (f'(uuid "{ONE}")', f'(uuid "{ONE.upper()}")'),
-], ids=["capitals"])
-@pytest.mark.parametrize("name", [ONE.upper()], ids=["large"])
-@pytest.mark.parametrize("near", [0])
+    (f'(uuid "{ONE}")', f'(tstamp "{ONE}")'),
+    (f'(uuid "{ONE}")', f'(uuid "{tps.uid("else")}") (uuid "{ONE}")'),  # KiCad takes the last one
+    (f'(uuid "{ONE}")', f'(uuid "{ONE}") (uuid "{tps.uid("else")}")'),
+], ids=["capitals", "tstamp", "last-of-two", "first-of-two"])
+@pytest.mark.parametrize("name", [ONE, ONE.upper()], ids=["small", "large"])
+@pytest.mark.parametrize("near", [0, 1])
 def test_a_named_uuid_finds_the_item_in_every_form_kicad_reads(tmp_path: Path, ids: tuple, name: str, near: int) -> None:
     text, _track = _beside(XS[near])
     pcb = tps.board(tmp_path, _pads(ids, xs=XS[:2]), text)
@@ -62,6 +68,18 @@ def test_items_of_two_kinds_with_one_uuid_are_both_checked(tmp_path: Path) -> No
         tps.uid("GND(150, 94)(152, 94)F.Cu"), ONE), _beside(XS[0])[0])
     out = changed_copper.check_changed_copper(pcb, uuids=[ONE])
     assert out["summary"]["changed_items"] == 2 and [v["other"]["uuid"] for v in _hits(out)] == [tps.uid("b")], out
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_unquoted_uuids_that_read_as_one_number_stay_two_items(tmp_path: Path, order: int) -> None:
+    """The parser reads both as an infinite number; KiCad loads them as two uuids."""
+    ids = ["(uuid 5E1234)", "(uuid 6E2345)"][::order]
+    text, track = _beside(XS[0])
+    pcb = tps.board(tmp_path, _pads(ids, xs=XS[:2]), text)
+    [hit] = _hits(changed_copper.check_changed_copper(pcb, uuids=[track]))
+    assert hit["other"]["uuid"] == ids[0][6:-1] and hit["other"]["owner"] == "J9 pad 1", hit
+    kicad = [v for v in kicad_cli.run_drc(pcb)["violations"] if v["type"] == "clearance"]
+    assert len(kicad) == 1 and any(i["uuid"].endswith(ids[0][6:-1].lower()) for i in kicad[0]["items"]), kicad
 
 
 def test_a_uuid_equal_to_the_name_made_up_for_an_item_without_one_is_refused(tmp_path: Path) -> None:
@@ -115,7 +133,7 @@ def test_a_test_point_whose_pad_shares_its_uuid_is_refused(tmp_path: Path) -> No
     _only_refused(tps.propose(pcb, tmp_path), "its pad shares its uuid with another item")
 
 
-@pytest.mark.parametrize("order", [1])
+@pytest.mark.parametrize("order", [1, -1])
 def test_a_zone_that_joins_no_pads_is_not_taken_for_the_one_with_its_uuid(tmp_path: Path, order: int) -> None:
     """Only the fill of the zone that connects pads is a place for the test point."""
     joins = tps.pour("GND", "F.Cu", (137, 79, 145, 84))
@@ -125,10 +143,16 @@ def test_a_zone_that_joins_no_pads_is_not_taken_for_the_one_with_its_uuid(tmp_pa
     assert move["to"][0] < 145, move
 
 
+@pytest.mark.parametrize(("demo", "file"), [("cm5_minima", "CM5_MINIMA_3"), ("royalblue54L_feather", "RoyalBlue54L-Feather")])
+def test_the_demos_get_an_answer_for_their_test_points(kicad_demos_dir: Path, tmp_path: Path, demo: str, file: str) -> None:
+    found = tpp.propose_testpoint_placement(kicad_demos_dir / demo / f"{file}.kicad_pcb", output_dir=tmp_path / "out")
+    assert "uuid" not in str(found.get("reason")) and found["status"] in ("proposed", "nothing_to_do", "incomplete"), found
+
+
 # --- tools that go by a uuid ------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("pads", [["J8.1"]], ids=["the-pad"])
+@pytest.mark.parametrize("pads", [None, ["J8.1"]], ids=["the-net", "the-pad"])
 def test_pad_stitching_is_not_stopped_by_pads_it_was_not_asked_for(tmp_path: Path, pads: list | None) -> None:
     alone = tps.uid("alone")
     pcb = tps.board(tmp_path, _pads([ONE] * 4, net="GND" if pads else "OTHER"), _pads([alone], ref="J8", net="GND", y=82.0, xs=XS[:1]),
@@ -137,6 +161,19 @@ def test_pad_stitching_is_not_stopped_by_pads_it_was_not_asked_for(tmp_path: Pat
     assert [v["pad_uuid"] for v in found["vias"]].count(alone) == 1 and alone not in str(found["without_via"]), found
     if pads:
         assert found["without_via"] == [], found
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_pad_stitching_tells_vias_with_one_uuid_apart(tmp_path: Path, order: int) -> None:
+    """The via beside J8 has no ring on F.Cu, so it is no layer change for the pad; the one beside J9 is."""
+    def via(x: float, more: str) -> str:
+        return f'(via (at {x} 82) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") {more} (net {tps.NETS["GND"]}) (uuid "{ONE}"))'
+    vias = [via(140.2, "(remove_unused_layers yes) (keep_end_layers no)"), via(149.2, "")][::order]
+    pcb = tps.board(tmp_path, *[_pads([tps.uid(ref)], ref=ref, net="GND", y=82.0, xs=[x]) for ref, x in (("J8", 139.0), ("J9", 148.0))], *vias,
+                    tps.pour("GND", "F.Cu"), tps.pour("GND", "B.Cu"))
+    copper = psv._Copper(pcb, write_layer.load(pcb))
+    near = {p.name: psv._measure(copper, p, 1.5)[0][2] is not None for p in copper.smd if p.reference in ("J8", "J9")}
+    assert near == {"J8.1": False, "J9.1": True}
 
 
 @pytest.mark.parametrize("other", ["segment"])
@@ -205,3 +242,25 @@ def test_the_gate_says_when_the_net_of_an_open_link_is_not_certain(tmp_path: Pat
 
 
 # --- the package -----------------------------------------------------------------------------------------------------
+
+
+def test_every_module_can_be_imported_first() -> None:
+    """An import cycle shows only for the module that is imported first, so a test file that imports another one before hides it."""
+    code = """
+import importlib, pkgutil, sys
+import boardproof
+names = [m.name for m in pkgutil.walk_packages(boardproof.__path__, "boardproof.") if not m.name.endswith("__main__")]
+bad = []
+for name in names:
+    for loaded in [m for m in sys.modules if m.split(".")[0] == "boardproof"]:  # the package too: it holds its modules as attributes
+        del sys.modules[loaded]
+    try:
+        importlib.import_module(name)
+    except Exception as exc:
+        bad.append(f"{name}: {type(exc).__name__}: {exc}")
+assert "boardproof.server" in names and len(names) > 100, len(names)
+print("\\n".join(bad))
+sys.exit(bool(bad))
+"""
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0, done.stdout + done.stderr
