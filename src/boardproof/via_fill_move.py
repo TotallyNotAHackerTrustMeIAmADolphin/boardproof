@@ -82,7 +82,7 @@ def _plan(pcb: Path) -> dict:
         lo, hi = sorted(board.index(n) for n in (names[0], names[-1]))
         span = board[lo: hi + 1]
         zones = [(n, g) for n, g in scene.zones if g.net == net and not g.keepout]
-        zone_layers = [lay for lay in span if any(lay in zone_islands._zone_layers(g, board) for _n, g in zones)]
+        zone_layers = [lay for lay in span if any(lay in raw_geometry.zone_copper_layers(g.layers, board) for _n, g in zones)]
         if not zone_layers:
             continue
         x, y = node_xy(node, "at")
@@ -203,7 +203,7 @@ def _verify(tmp: Path, state: dict) -> dict:
                 wrong.append(mm(name, f"via {m['uuid']} position", m["to"], got))
                 continue
             net = raw_geometry.net_name(node, table)
-            zone_layers = {lay for z, g in scene.zones if g.net == net and not g.keepout for lay in zone_islands._zone_layers(g, board)}
+            zone_layers = {lay for z, g in scene.zones if g.net == net and not g.keepout for lay in raw_geometry.zone_copper_layers(g.layers, board)}
             lo, hi = sorted(board.index(n) for n in (m["layers"][0], m["layers"][-1]))
             for lay in [la for la in board[lo: hi + 1] if la in zone_layers]:
                 if not _inside(tuple(m["to"]), [r for la, n, r in scene.fills if la == lay and n == net]):

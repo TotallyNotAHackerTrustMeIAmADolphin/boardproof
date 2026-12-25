@@ -192,7 +192,7 @@ class _Copper:
                     self.pours.append(
                         {
                             "ring": ring,
-                            "layers": set(_zone_layers(node)),
+                            "layers": set(raw_geometry.zone_copper_layers(_zone_layers(node), self.layers)),
                             "name": str(name.values[0]) if name is not None and name.values else "",
                             "net": raw_geometry.net_name(node, self._net_names),
                             "uuid": board_outline._uuid(node),

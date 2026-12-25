@@ -67,14 +67,6 @@ def _zone_clearance(node: Any) -> float:
     return DEFAULT_ZONE_CLEARANCE_MM
 
 
-def _zone_layers(geo: raw_geometry.ZoneGeometry, board: list[str]) -> list[str]:
-    out: list[str] = []
-    for tag in geo.layers:
-        names = board if tag == "*.Cu" else [n for n in board if n in ("F.Cu", "B.Cu")] if tag == "F&B.Cu" else [tag]
-        out += [n for n in names if n in board and n not in out]
-    return out
-
-
 def _keepout_blocks_pour(node: Any) -> bool:
     keep = node.find("keepout")
     pour = keep.find("copperpour") if keep is not None else None
@@ -184,7 +176,7 @@ class _Scene:
             if geo.keepout:
                 if _keepout_blocks_pour(node):
                     try:
-                        self.keepouts.append((_zone_layers(geo, board), _corners(geo.outline, "a keepout")))
+                        self.keepouts.append((raw_geometry.zone_copper_layers(geo.layers, board), _corners(geo.outline, "a keepout")))
                     except raw_geometry.RawGeometryError as exc:
                         self.reasons.append(str(exc))
                 continue
@@ -323,13 +315,14 @@ def _scan_net(scene: _Scene, net: str, grid: float, margin: float, min_area: flo
     ok_zones: list[tuple[Any, raw_geometry.ZoneGeometry, list]] = []
     for node, geo in zones:
         try:
+            raw_geometry.zone_copper_layers(geo.layers, board)  # raises here, not where the layers are used
             ok_zones.append((node, geo, _corners(geo.outline, f"zone {geo.name or geo.uuid}")))
             for hole in geo.holes:
                 _corners(hole, f"zone {geo.name or geo.uuid}")
         except raw_geometry.RawGeometryError as exc:
             reasons.append(str(exc))
     frame = _grid([(n, g) for n, g, _c in ok_zones], grid)
-    layers_of = sorted({lay for _n, g, _c in ok_zones for lay in _zone_layers(g, board)}, key=board.index)
+    layers_of = sorted({lay for _n, g, _c in ok_zones for lay in raw_geometry.zone_copper_layers(g.layers, board)}, key=board.index)
     if reasons or frame is None:
         return [{"net": net, "layer": lay, "status": "incomplete", "reasons": reasons or ["no readable zone outline"], "areas": 0}
                 for lay in (layers_of or ["?"])], []
@@ -371,7 +364,7 @@ def _scan_net(scene: _Scene, net: str, grid: float, margin: float, min_area: flo
 
     candidates: dict[str, Any] = {}
     for lay in layers_of:
-        mine = [(n, g, c) for n, g, c in ok_zones if lay in _zone_layers(g, board)]
+        mine = [(n, g, c) for n, g, c in ok_zones if lay in raw_geometry.zone_copper_layers(g.layers, board)]
         unfilled = [g.name or g.uuid or "zone" for n, g, _c in mine if lay not in {cp.node_layer(f) for f in n.find_all("filled_polygon")}]
         if unfilled:
             rows.append({"net": net, "layer": lay, "status": "incomplete", "areas": 0,

@@ -901,9 +901,7 @@ def _islands(full: Any, items: list[tuple[Any, str]], pads: list[Any]) -> list[s
         outline = Polygon(z.outline.corners(), [h.corners() for h in z.holes])
         if not outline.is_valid:
             return []
-        declared: set[str] = set()
-        for v in z.layers:
-            declared |= set(stack) if v == "*.Cu" else {"F.Cu", "B.Cu"} & set(stack) if v == "F&B.Cu" else {v}
+        declared = set(raw_geometry.zone_copper_layers(z.layers, stack))
         got = []
         for f in n.find_all("filled_polygon"):
             pts = f.find("pts")

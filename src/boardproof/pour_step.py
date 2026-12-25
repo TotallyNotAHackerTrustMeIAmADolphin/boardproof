@@ -309,6 +309,7 @@ def propose_pour_step(
         nets = _net_names(root)
         table = _net_table(root)
         zones = [z for z in (_zone_info(n, table) for n in root.children if n.name == "zone") if z]
+        zones = [{**z, "layers": raw_geometry.zone_copper_layers(z["layers"], copper)} for z in zones]
     except Exception as exc:  # noqa: BLE001
         return _no_token("error", f"failed to read board: {exc}")
 

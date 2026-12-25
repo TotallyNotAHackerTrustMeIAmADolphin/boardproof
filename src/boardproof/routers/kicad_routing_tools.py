@@ -560,29 +560,17 @@ def _top_level_forms(text: str, name: str) -> list[str]:
     return forms
 
 
-def _expand_layer_token(token: str, copper: list[str]) -> list[str]:
-    """One zone layer token -> concrete copper layers of THIS board.
-    KiCad writes `F&B.Cu` (front and back) and `*.Cu` (all copper); any
-    other glob is matched against the board's copper layers. A token that
-    names no copper layer of this board expands to nothing."""
-    import fnmatch
-
-    if "&" in token and token.endswith(".Cu"):
-        names = [f"{part}.Cu" for part in token[: -len(".Cu")].split("&")]
-        return [layer for layer in copper if layer in names]
-    if any(ch in token for ch in "*?["):
-        return [layer for layer in copper if fnmatch.fnmatchcase(layer, token)]
-    return [token] if token in copper else []
-
-
 def board_pour_info(pcb_path: str | Path) -> dict:
     """Read-only, raw-S-expression answer to "does this board have a copper
     pour, and on which layers": a board-level `(zone ...)` that is not a
     keepout rule area and carries a real (non-zero) net, on at least one
     layer that is copper on THIS board after wildcard expansion.
-    Footprint-level zones are deliberately ignored. Also returns the
+    A copper name that is not proven (``raw_geometry.pad_on_layer``) counts
+    as no layer. Footprint-level zones are deliberately ignored. Also returns the
     board's copper layers in file order (the order KRT uses when `--layers`
     is omitted)."""
+    from boardproof import raw_geometry
+
     text = Path(pcb_path).read_text(encoding="utf-8", errors="replace")
     copper: list[str] = []
     for layers_form in _top_level_forms(text, "layers"):
@@ -599,7 +587,7 @@ def board_pour_info(pcb_path: str | Path) -> dict:
         for fragment in re.findall(r"\(layers?\s+[^)]*\)", zone):
             tokens = [q or u for q, u in re.findall(r'"([^"]*)"|([^\s()"]+)', fragment)][1:]
             for token in tokens:
-                pour.update(_expand_layer_token(token, copper))
+                pour.update(layer for layer in copper if raw_geometry.pad_on_layer("smd", (token,), layer))
     pour_layers = [layer for layer in copper if layer in pour]  # board order, intersected with copper
     return {"has_pour": bool(pour_layers), "pour_layers": pour_layers, "copper_layers": copper}
 

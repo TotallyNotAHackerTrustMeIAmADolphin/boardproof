@@ -148,7 +148,7 @@ class _Board:
                 continue
             if not any(c.values and str(c.values[0]) == "not_allowed" for c in keep.children if not c.is_atom and c.name != "copperpour"):
                 continue
-            on = {la for la in self.layers if la in geo.layers or "*.Cu" in geo.layers or ("F&B.Cu" in geo.layers and la in ("F.Cu", "B.Cu"))}
+            on = set(raw_geometry.zone_copper_layers(geo.layers, self.layers))
             ring = courtyard_area.ring(geo.outline)
             area = courtyard_area.polygon(ring)  # its holes are not opened: that can only refuse more
             if area is None:

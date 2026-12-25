@@ -136,7 +136,7 @@ def _read_zones(root: Any) -> list[dict]:
         zones.append({
             "node": node, "uuid": geo.uuid, "name": geo.name, "keepout": geo.keepout,
             "net": "" if geo.keepout else raw_geometry.net_name(node, table),
-            "layers": zone_fill_pieces._zone_layers(geo.layers, copper),
+            "layers": raw_geometry.zone_copper_layers(geo.layers, copper),
             "priority": int(raw_geometry.num(priority.values[0], "zone priority")) if priority is not None else 0,
             "locked": is_locked(node), "in_locked_group": bool(geo.uuid) and geo.uuid in in_locked_group,
             "teardrop": gate._is_teardrop(node),

@@ -30,7 +30,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 Point = tuple[float, float]
 
@@ -103,6 +103,17 @@ def node_copper_layers(pad: Any, copper: list[str]) -> set[str]:
     if None in on.values():
         raise RawGeometryError(f"a pad on {list(names)}: its copper layers are not known")
     return {name for name in copper if on[name]}
+
+
+def zone_copper_layers(names: Iterable[str], copper: list[str]) -> list[str]:
+    """The layers of ``copper`` (the board's, in its order) a zone or rule area with ``(layers <names>)`` is on: KiCad reads
+    the names as an unplated pad's (``pad_on_layer``; measured with ``pcbnew`` 10.0.9, issue 644). Raises for a copper name
+    that is not proven."""
+    given = tuple(names)
+    on = {name: pad_on_layer("smd", given, name) for name in copper}
+    if None in on.values():
+        raise RawGeometryError(f"a zone on {list(given)}: its copper layers are not known")
+    return [name for name in copper if on[name]]
 
 
 def is_on_copper(pad: Any) -> bool:

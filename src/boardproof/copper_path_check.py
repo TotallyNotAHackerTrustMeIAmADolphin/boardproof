@@ -183,7 +183,11 @@ def _build_net(net: str, root: Any, table: dict[int, str], layers: list[str], pa
     for zone, geo in _zones(root):
         if geo.keepout or geo.net != net:
             continue
-        wanted = [name for name in layers if name in geo.layers or "*.Cu" in geo.layers]
+        try:
+            wanted = raw_geometry.zone_copper_layers(geo.layers, layers)
+        except raw_geometry.RawGeometryError as exc:
+            g.reasons.append(f"{geo.name or geo.uuid or 'zone'}: {exc}")
+            wanted = []
         filled = {node_layer(f): f for f in zone.find_all("filled_polygon")}
         for fill in zone.find_all("filled_polygon"):
             layer = node_layer(fill)
