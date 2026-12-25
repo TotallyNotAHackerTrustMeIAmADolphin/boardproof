@@ -506,6 +506,7 @@ NON_KICAD_RAW = {
     ("usage_log.py", "UsageLog.record"): "the local usage log (JSON lines) and its rotation, never a KiCad file (issue 45)",
     ("usage_log.py", "UsageLog._open"): "opens the local usage log for appending, never a KiCad file (issue 45)",
     ("routers/kicad_routing_tools.py", "write_fab_overrides"): "KRT --fab-overrides text file in a scratch dir",
+    ("routers/kicad_routing_tools.py", "net_clearance_flags"): "KRT --net-clearances JSON file in a scratch dir (issue 659)",
     ("routers/kicad_routing_tools.py", "request_graceful_stop"): "a stop-request marker file for a router run",
     ("routers/kicad_placer_tools.py", "run_place_simple"): "groups.json for the placer in its own scratch run folder (issue 257)",
     ("verify_board.py", "pin_baseline_file"): "the rule baseline JSON in .boardproof beside the board, never a KiCad file (issue 363)",
