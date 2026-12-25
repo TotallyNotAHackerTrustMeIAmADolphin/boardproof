@@ -456,6 +456,7 @@ def _register_layout_tools(mcp: MCPServer) -> None:
             "(footprints_count, net_count, footprints_truncated, nets_truncated) and counts already_present; detail=true "
             "lists every one. unresolved, footprint_mismatches, orphans, renetted and stale_nets_removed are always full. "
             + schematic_import.FIELDS_SENTENCE + " "
+            + schematic_import.SHEETS_SENTENCE + " "
             + schematic_import.STALE_NETS_SENTENCE + " "
             + schematic_import.SWAP_SENTENCE + " "
             + schematic_import.COPPER_SENTENCE + " "

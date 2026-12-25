@@ -596,7 +596,8 @@ def test_footprints_carry_the_symbol_path_sheetname_and_sheetfile(pcb: Path, tmp
         assert sym.startswith("/") and sym.count("/") == 1
         assert sym[1:] in uuids.values()
         assert str(fp.find("sheetfile").values[0]) == f"{NAME}.kicad_sch"
-        assert fp.find("sheetname") is not None
+        # issue 700: KiCad 10 writes the sheet path, "/" for the root, not the Sheetname property (it was only "is not None")
+        assert str(fp.find("sheetname").values[0]) == "/"
         seen += 1
     assert seen == 13
 

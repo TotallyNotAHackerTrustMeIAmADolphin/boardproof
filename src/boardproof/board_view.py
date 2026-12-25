@@ -32,9 +32,9 @@ from typing import Any
 
 # The Edge.Cuts shapes the import measures; schematic_import._outline_bbox reads this same tuple.
 OUTLINE_SHAPES = ("gr_line", "gr_arc", "gr_rect", "gr_circle", "gr_poly", "gr_curve")
-EAGER = frozenset({"footprint", "net", "layers", *OUTLINE_SHAPES})
+EAGER = frozenset({"footprint", "net", "layers", "version", *OUTLINE_SHAPES})  # version: how a sheet property is read (issue 700)
 COPPER = frozenset({"segment", "arc", "via", "zone"})
-FOOTPRINT_KEEP = frozenset({"at", "attr", "fp_text", "pad"})  # plus the Reference property, see _eager_text; attr: board_only (issue 428)
+FOOTPRINT_KEEP = frozenset({"at", "attr", "fp_text", "pad", "sheetname", "sheetfile"})  # plus the Reference property, see _eager_text; attr: board_only (issue 428)
 
 # Lexical classes of kicad_tools' own parser: a quoted string (a backslash escapes the next
 # character), an atom (starts with none of whitespace ( ) " # ;), whitespace, and a comment (# or ;
@@ -198,8 +198,8 @@ class BoardView:
 
 def _eager_text(text: str, name: str, start: int, end: int, kids: list[tuple[int, int]] | None) -> str:
     """The text of one eager block. A footprint keeps its head (the opening parenthesis, the name
-    and the library id) and the children a reader of footprint facts uses, in order: ``at``,
-    ``fp_text``, ``pad`` and the ``Reference`` property (every other property is dropped only
+    and the library id) and the children a reader of footprint facts uses, in order: ``FOOTPRINT_KEEP``
+    and the ``Reference`` property (every other property is dropped only
     when its quoted or bare name says so). It is kept whole when a dropped child before the first
     direct ``at`` child (or any dropped child, if there is none) holds an ``(at`` anywhere inside:
     ``find("at")`` is a pre-order search, so such a child could change which ``at`` a reader gets."""

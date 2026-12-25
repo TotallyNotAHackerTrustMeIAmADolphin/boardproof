@@ -115,18 +115,21 @@ def _key(sch_path: Path, out_path: Path, flavour: str) -> str | None:
     return h.hexdigest()
 
 
-def _path_forms(sch_path: Path) -> dict[str, str]:
+def _path_forms(sch_path: Path, flavour: str) -> dict[str, str]:
     """The two ways the root's path appears in a kicad-cli netlist: the escaped absolute path in the
     header's (source ..), and the root components' Sheetfile value, relative to the cwd (measured:
-    schematic_import copies Sheetfile into the board's (sheetfile ..), so it must be right)."""
+    schematic_import copies Sheetfile into the board's (sheetfile ..), so it must be right). The import's own export
+    runs in the schematic's folder (issue 700)."""
     sch = Path(os.path.abspath(sch_path))
+    if flavour == "schematic_import":
+        sch = Path(os.path.realpath(sch.parent)) / sch.name
     return {
         "\0ABS\0": f'"{_escape(sch)}"',
-        "\0REL\0": f'"{os.path.relpath(sch, os.getcwd()).replace(os.sep, "/")}"',
+        "\0REL\0": f'"{os.path.relpath(sch, sch.parent if flavour == "schematic_import" else os.getcwd()).replace(os.sep, "/")}"',
     }
 
 
-def _lookup(key: str | None, sch_path: Path, out_path: Path) -> bool:
+def _lookup(key: str | None, sch_path: Path, out_path: Path, flavour: str) -> bool:
     if key is None:
         stats["bypassed"] += 1
         return False
@@ -134,7 +137,7 @@ def _lookup(key: str | None, sch_path: Path, out_path: Path) -> bool:
         stats["misses"] += 1
         return False
     text = _cache[key]
-    for marker, form in _path_forms(sch_path).items():
+    for marker, form in _path_forms(sch_path, flavour).items():
         text = text.replace(marker, form)
     # not Path.write_text: a test's spy on it must see the code's own writes only, as with the real
     # call, where kicad-cli writes the file (issue 583)
@@ -144,12 +147,12 @@ def _lookup(key: str | None, sch_path: Path, out_path: Path) -> bool:
     return True
 
 
-def _store(key: str | None, sch_path: Path, out_path: Path) -> None:
+def _store(key: str | None, sch_path: Path, out_path: Path, flavour: str) -> None:
     if key is None:
         return
     text = Path(out_path).read_text(encoding="utf-8")
     try:
-        forms = _path_forms(sch_path)
+        forms = _path_forms(sch_path, flavour)
     except ValueError:  # relpath across drives
         return
     m = _SOURCE.search(text)
@@ -167,17 +170,17 @@ def export_netlist(sch_path, out_path, timeout=None):
     # an explicit timeout may be a test's probe of the time limit: only the real call can answer it
     key = None if timeout is not None else key_for(Path(sch_path), Path(out_path), "kicad_cli")
     out = Path(out_path)
-    if _lookup(key, Path(sch_path), out):
+    if _lookup(key, Path(sch_path), out, "kicad_cli"):
         return out
     result = _REAL_EXPORT(sch_path, out_path, timeout)
-    _store(key, Path(sch_path), out)
+    _store(key, Path(sch_path), out, "kicad_cli")
     return result
 
 
 def si_export(sch_path, out_path):
     key = key_for(Path(sch_path), Path(out_path), "schematic_import")
-    if _lookup(key, Path(sch_path), Path(out_path)):
+    if _lookup(key, Path(sch_path), Path(out_path), "schematic_import"):
         return None
     _REAL_SI_EXPORT(sch_path, out_path)
-    _store(key, Path(sch_path), Path(out_path))
+    _store(key, Path(sch_path), Path(out_path), "schematic_import")
     return None

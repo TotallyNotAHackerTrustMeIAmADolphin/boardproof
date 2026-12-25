@@ -247,7 +247,8 @@ def test_a_drc_report_without_schematic_parity_refuses_the_swap(rev: Path, tmp_p
 
 
 # the keys main's plan hash had before issue 348 (c06a972): without the opt-in nothing may be added
-MAIN_HASH_KEYS = {"netlist", "footprints", "unresolved", "stale_nets", "net_map", "symbol_fields", "fab_text",
+# sheet_links (issue 700): the sheet name and file are written on every import, without an option
+MAIN_HASH_KEYS = {"sheet_links", "netlist", "footprints", "unresolved", "stale_nets", "net_map", "symbol_fields", "fab_text",
                   "project_libs", "global_libs"}
 
 

@@ -111,6 +111,14 @@ FIELDS_SENTENCE = (
     "is the base footprint gets the base fields, and one with another footprint (variant_held) gets no "
     "fields and is not replaced (its pad nets and pin data are still updated)."
 )
+# Issue 700: written on every import, as KiCad's update does.
+SHEETS_SENTENCE = (
+    "The confirm also sets the sheet name (the sheet path, / for the root) and sheet file of every footprint that has a symbol, "
+    "without an option, as KiCad's Update PCB from Schematic does: sheet_changes_count says how many values differ on footprints "
+    "already on the board (above 0: the board is not up to date), sheet_changes gives each field, old value (board) and new value "
+    "(schematic) with the count of footprints (the first 20 rows; detail=true gives every row and the references), and "
+    "sheet_values_cleared always names reference, field and old value where the netlist has none, which the confirm removes."
+)
 STALE_NETS_SENTENCE = (
     "Orphaned nets (declared on the board, used by no pad, track, arc, via or zone, and absent from "
     "the netlist) are listed in stale_nets_removed and removed by the confirm, as KiCad's Update PCB "
@@ -190,9 +198,14 @@ def _kicad_cli_export(sch_path: Path, out_path: Path) -> None:
     from boardproof.kicad_cli import ensure_kicad_cli_on_path
 
     cli = ensure_kicad_cli_on_path()
+    # the real folder: kicad-cli sees the real current directory, and a path through a link gave (sheetfile "../link/x.kicad_sch")
+    sch_path, out_path = Path(os.path.realpath(Path(sch_path).parent)) / Path(sch_path).name, Path(os.path.abspath(out_path))
     cmd = [str(cli), "sch", "export", "netlist", "--format", "kicadsexpr", "--output", str(out_path), str(sch_path)]
     try:
-        proc = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", check=False, timeout=_EXPORT_TIMEOUT)
+        # cwd (issue 700, measured with kicad-cli 10.0.9): without a .kicad_pro beside the sheet the Sheetfile of the root's
+        # parts is the path from the current directory, which the import would write to the board
+        proc = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", check=False, timeout=_EXPORT_TIMEOUT,
+                              cwd=sch_path.parent)
     except subprocess.TimeoutExpired as exc:
         raise _Blocked(f"kicad-cli netlist export timed out after {_EXPORT_TIMEOUT:g}s") from exc
     if proc.returncode != 0 or not out_path.is_file():
@@ -1314,8 +1327,7 @@ def _plan_board(
             # KiCad matches PCB footprints to symbols by this path: sheet-path uuids + symbol uuid.
             sheet = m["sheet_tstamps"] or "/"
             spec["path"] = (sheet if sheet.endswith("/") else sheet + "/") + m["tstamps"]
-            spec["sheetname"] = m["sheetname"]
-            spec["sheetfile"] = m["sheetfile"]
+            spec.update(_sheet_link(m))
         footprints.append(spec)
         if f not in library_flags:
             library_flags[f] = _attr_flags(write_layer.load(f))
@@ -1361,6 +1373,9 @@ def _plan_board(
             "variants": m.get("variants", False), "value": components[r].value if r in components else None}
         for r, m in meta.items()
     }
+    sheet_links = {r: _sheet_link(m) for r, m in meta.items()}  # kicad-cli lists no symbol that is excluded from the board
+    legacy = _sheet_as_property(root)  # rare: the view drops the properties, so such a board is read whole
+    sheet_changes = _sheet_changes(write_layer.load(pcb_path) if legacy else root, sheet_links)
     fab_text = _fab_text_defaults(pcb_path)
     net_map, leaving = _net_map(pcb_path, pads, pin_net, present, renetted)
     removable, blocked_stale = _stale_net_evidence(pcb_path, stale, leaving) if stale else ({}, {})
@@ -1384,6 +1399,7 @@ def _plan_board(
                 "stale_nets": sorted(removable.items()),
                 "net_map": sorted(net_map.items()),
                 "symbol_fields": symbol_fields,
+                "sheet_links": sheet_links,
                 "fab_text": fab_text,
                 "project_libs": sorted((k, _rel(v, resolver.project_dir)) for k, v in resolver.project.items()),
                 "global_libs": sorted((k, str(v)) for k, v in resolver.global_libs.items()),
@@ -1413,6 +1429,8 @@ def _plan_board(
         "copper_under_new_pads": _copper_under_new_pads(pcb_path, swaps, pin_net, net_map),
         "board_flags": board_flags,
         "symbol_fields": symbol_fields,
+        "sheet_links": sheet_links,
+        "sheet_changes": sheet_changes,
         "fab_text": fab_text,
         "unreferenced_sheets": list(tree.unreferenced),  # from the walk of this call, not a second one
     }
@@ -1737,8 +1755,20 @@ def _swap_listing(plan: dict) -> dict:
 
 def _change_listing(plan: dict, detail: bool) -> dict:
     """What the import changes on footprints besides pads and nets (issue 493): the flags always in full, the
-    fields (only with ``update_fields``) cut to the first 20 without ``detail``."""
-    out: dict[str, Any] = {}
+    fields (only with ``update_fields``) cut to the first 20 without ``detail``; the sheet names and files (issue 700)
+    one row per old and new value with its count, the references with ``detail``; a value the netlist lacks, which the
+    confirm clears, always with its reference."""
+    changes = plan.get("sheet_changes", [])
+    groups: dict[tuple, list[str]] = {}
+    for c in changes:
+        groups.setdefault((c["field"], c["board"], c["schematic"]), []).append(c["reference"])
+    rows = [{"field": f, "board": b, "schematic": s, "count": len(refs), **({"references": refs} if detail else {})}
+            for (f, b, s), refs in groups.items()]
+    out: dict[str, Any] = output_detail.listing("sheet_changes", rows, detail)
+    out["sheet_changes_count"] = len(changes)  # the values, not the rows
+    cleared = [c for c in changes if c["schematic"] is None]
+    if cleared:
+        out.update(output_detail.listing("sheet_values_cleared", cleared, True))
     if "flag_differences" in plan:
         out.update(output_detail.listing("flag_differences", plan["flag_differences"], True))
     if "field_changes" in plan:
@@ -1890,6 +1920,108 @@ def _set_quoted_child(fp: Any, name: str, value: str) -> None:
     if old is not None:
         fp.remove(old)
     fp.append(SExp.list(name, SExp.quoted_atom(value)))
+
+
+_SHEET_KEYS = ("sheetname", "sheetfile")
+_SHEET_PROPERTIES = {"Sheetname": "sheetname", "Sheet name": "sheetname", "Sheetfile": "sheetfile", "Sheet file": "sheetfile"}
+
+
+def _sheet_link(record: dict) -> dict[str, str]:
+    """The sheet name and file KiCad 10.0.9 gives the footprint of a netlist component (board_netlist_updater.cpp:659-711,
+    ``updateFootprintParameters``): the name is the sheet's path in the netlist (``(sheetpath (names "/power/"))``, ``/`` for
+    the root) and the Sheetname property only when that is empty; the file is the Sheetfile property."""
+    return {"sheetname": record["sheet_names"] or record["sheetname"], "sheetfile": record["sheetfile"]}
+
+
+def _sheet_as_property(root: Any) -> bool:
+    """True for a board older than version 20230620: there KiCad reads a footprint's Sheetname and Sheetfile property as its
+    sheet name and file (pcb_io_kicad_sexpr_parser.cpp:5269-5302); in a newer one they are fields of the user."""
+    node = raw_geometry.child(root, "version")
+    return node is not None and bool(node.values) and int(node.values[0]) < 20230620
+
+
+def _sheet_values(fp: Any, legacy: bool) -> dict[str, str]:
+    """The sheet name and file KiCad reads from a footprint: its direct children only (a rule area in it has a
+    ``(sheetname)`` of its own), the last one of a kind; '' when it has none."""
+    out = dict.fromkeys(_SHEET_KEYS, "")
+    for c in fp.children:
+        if c.is_atom:
+            continue
+        if c.name in out:
+            out[c.name] = str(c.values[0]) if c.values else ""
+        elif legacy and c.name == "property" and c.values and property_parts(c)[0] in _SHEET_PROPERTIES:
+            out[_SHEET_PROPERTIES[property_parts(c)[0]]] = property_parts(c)[1]
+    return out
+
+
+def _sheet_changes(root: Any, links: dict[str, dict[str, str]]) -> list[dict]:
+    """Every sheet name and file on the board that differs from the netlist's. null: absent on the board, or absent in the
+    netlist, where the confirm removes it from the footprint, as KiCad does. A footprint without a symbol has no row."""
+    legacy = _sheet_as_property(root)
+    rows = []
+    for fp in root.children:
+        ref = _reference_of(fp) if fp.name == "footprint" else None
+        if ref in links:
+            have = _sheet_values(fp, legacy)
+            rows += [{"reference": ref, "field": k, "board": have[k] or None, "schematic": links[ref][k] or None}
+                     for k in _SHEET_KEYS if have[k] != links[ref][k]]
+    return sorted(rows, key=lambda r: (_natural_key(r["reference"]), _SHEET_KEYS.index(r["field"])))
+
+
+def _sync_sheets(root: Any, links: dict[str, dict[str, str]]) -> None:
+    """Write the sheet name and file of every footprint that has a symbol. KiCad does so on each update, without an option
+    and for parts with design variants too."""
+    from kicad_tools.sexp import SExp
+
+    legacy = _sheet_as_property(root)
+    for fp in root.children:
+        ref = _reference_of(fp) if fp.name == "footprint" else None
+        if ref not in links:
+            continue
+        have = _sheet_values(fp, legacy)
+        for key, value in links[ref].items():
+            if have[key] == value:
+                continue
+            old = [c for c in fp.children if not c.is_atom and c.name == key]
+            if len(old) == 1 and old[0].values and value and not legacy:
+                write_layer.set_string(old[0], 0, value)
+                continue
+            for node in old:
+                fp.remove(node)
+            if value or legacy:  # legacy: last, so that it wins over the property, also when it is empty
+                fp.append(SExp.list(key, SExp.quoted_atom(value)))
+
+
+def _sheet_snapshot(root: Any) -> list[tuple[str, dict[str, str], list[str]]]:
+    """``(reference, sheet name and file, every (placement ...) of its rule areas)`` per footprint, in file order."""
+    legacy = _sheet_as_property(root)
+    return [
+        (_reference_of(fp), _sheet_values(fp, legacy),
+         [write_layer.serialise(p, compact=True) for z in fp.children if not z.is_atom and z.name == "zone"
+          for p in z.children if not p.is_atom and p.name == "placement"])
+        for fp in root.children if fp.name == "footprint"
+    ]
+
+
+def _sheets_problem(fresh: Any, plan: dict, before: list) -> tuple[str, str, Any, Any] | None:
+    """The first footprint whose raw sheet name or file is not the netlist's (without a symbol: not the one it had), or
+    whose rule areas changed. ``before`` is the snapshot after a swap, which may bring other rule areas."""
+    links = plan["sheet_links"]
+    after = _sheet_snapshot(fresh)
+    for i, (ref, got, areas) in enumerate(after):
+        was = before[i] if i < len(before) else None  # the new footprints follow the ones already there
+        if was is not None and was[0] != ref:
+            return f"footprint {i + 1} is {ref!r}, it was {was[0]!r}", f"footprint:{was[0]}", was[0], ref
+        want = links.get(ref, was[1] if was is not None else got)
+        for key in _SHEET_KEYS:
+            if got[key] != want[key]:
+                return (
+                    f"{ref}: raw ({key} ...) is {got[key]!r}, expected {want[key]!r}",
+                    f"footprint:{ref} ({key} ...)", want[key], got[key],
+                )
+        if was is not None and areas != was[2]:
+            return f"{ref}: the placement of a rule area changed", f"footprint:{ref} (zone (placement ...))", was[2], areas
+    return None
 
 
 def _apply_symbol_link(fp: Any, spec: dict) -> None:
@@ -2091,10 +2223,14 @@ def _build_inner(
         )
     gone = {c["uuid"] for c in plan.get("conflicting_copper", [])}
     swapped = _swap_all(tmp_pcb, plan["swaps"], gone)  # raw, saved, before kicad_tools reads its pads
+    for ref in set(swapped["kept"]) & set(plan["sheet_links"]):  # synced below: _sheets_problem checks these against the netlist
+        for key in _SHEET_KEYS:
+            swapped["kept"][ref]["raw"].pop(key)
     board = write_layer.load_pcb(tmp_pcb)
     before = _tag_counts(board._sexp)
     before_facts = {**_footprint_facts(board._sexp), **swapped["facts"]}
     before_props = _property_snapshot(board._sexp)
+    before_sheets = _sheet_snapshot(board._sexp)
     present = _board_refs(board._sexp)
     ox, oy = board._board_origin
     for spec in plan["footprints"]:
@@ -2123,6 +2259,7 @@ def _build_inner(
     if entry.get("update_fields", False):
         plan["field_changes"] = _field_changes(board._sexp, plan, sync["targets"], sync["remove_extra"])
     _sync_fields(board._sexp, plan, sync["targets"], sync["remove_extra"])
+    _sync_sheets(board._sexp, plan["sheet_links"])
     stats = board.assign_nets_from_netlist(plan["netlist"])
     _set_pin_data(board._sexp, plan["netlist"])
     _rename_copper(board._sexp, plan["net_map"])
@@ -2137,6 +2274,7 @@ def _build_inner(
         )
     write_layer.save_pcb(board, tmp_pcb)
     return {"pcb": tmp_pcb, "plan": plan, "before": before, "present": present, "before_facts": before_facts, "src": src, "sync": sync,
+            "before_sheets": before_sheets,
             "swapped": swapped["kept"], "gone": gone, "timeout": entry.get("time_limit_s")}
 
 
@@ -2850,7 +2988,7 @@ def _swap_all(pcb: Path, swaps: list[dict], gone: set[str] | None = None) -> dic
 
 
 def _swap_problem(fresh: Any, kept: dict, gone: set[str] | None = None) -> tuple[str, str, Any, Any] | None:
-    """Each swapped footprint, read raw: its kept tokens (at, layer, uuid, path, sheet, locked) unchanged
+    """Each swapped footprint, read raw: its kept tokens (at, layer, uuid, path, locked; the sheet ones only without a symbol, see ``_sheets_problem``) unchanged
     and the library's pad numbers; no copper planned for removal is left (issue 431)."""
     left = sorted(raw_geometry.direct_uuid(n) for n in fresh.children
                   if not n.is_atom and n.name in _COPPER_ITEMS and raw_geometry.direct_uuid(n) in (gone or set()))
@@ -2862,7 +3000,7 @@ def _swap_problem(fresh: Any, kept: dict, gone: set[str] | None = None) -> tuple
             return f"{ref}: {len(fps)} footprints after the swap", f"footprint:{ref}", 1, len(fps)
         got = _raw_tokens(fps[0])
         for name in _SWAP_RAW:
-            if got[name] != want["raw"][name]:
+            if name in want["raw"] and got[name] != want["raw"][name]:
                 return f"{ref}: raw ({name} ...) changed by the swap", f"footprint:{ref} ({name} ...)", want["raw"][name], got[name]
         pads = sorted(str(p.values[0]) for p in fps[0].children if not p.is_atom and p.name == "pad" and p.values)
         if pads != want["pads"]:
@@ -2903,6 +3041,7 @@ def _verify_revision(tmp: Path, state: dict) -> dict:
     problem = _verify(fresh, state["before"], state["present"], state["plan"], state["before_facts"])
     problem = problem or _pin_data_problem(fresh, state["plan"]["netlist"])
     problem = problem or _fields_problem(fresh, state["plan"], state["sync"])
+    problem = problem or _sheets_problem(fresh, state["plan"], state["before_sheets"])
     problem = problem or _renamed_problem(fresh, state["plan"])
     problem = problem or _swap_problem(fresh, state.get("swapped", {}), state.get("gone"))
     problem = problem or _swap_net_problem(tmp_pcb, {s["reference"] for s in state["plan"]["swaps"]})
@@ -2997,7 +3136,8 @@ def confirm_schematic_import(
         "verified": (
             "reloaded from disk: footprint set, raw positions, every pad net, pinfunction and pintype equal the "
             "kicad-cli netlist; the synced footprints' Value, field values, dnp, exclude_from_bom and (where the sheets state it) exclude_from_pos_files equal the netlist, "
-            "their other properties changed only in value; kicad-cli DRC before and after: no new error, no new unconnected item"
+            "their other properties changed only in value; the sheet name and file of every footprint with a symbol equal the netlist, "
+            "the others and the rule areas are unchanged; kicad-cli DRC before and after: no new error, no new unconnected item"
         ),
         "note": (
             "footprints are staged, not placed; placement, rules and outline are separate steps. "
