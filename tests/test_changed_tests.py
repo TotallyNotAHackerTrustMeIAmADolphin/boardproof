@@ -316,6 +316,27 @@ def test_changed_runs_the_choice_and_names_the_rest(runnable):
     assert rc == 76 and "nothing ran" in out, "none of the lists' files is here, and that never means the whole suite"
 
 
+def test_changed_always_takes_the_publishability_check_along(runnable):
+    # Issue 710: with the table, and without one; never when nothing else was chosen.
+    path = runnable / C
+    path.write_text(path.read_text(encoding="utf-8").replace("return x\n", "return -x\n"), encoding="utf-8")
+    guard = "tests/test_gate_publishable.py::test_the_real_tracked_files_are_publishable"
+    assert guard.partition("::")[2] in (ROOT / "tests/test_gate_publishable.py").read_text(encoding="utf-8")
+    file = runnable / "tests/test_gate_publishable.py"
+    file.write_text("import pytest\n\n@pytest.mark.parametrize('n', range(9))\ndef test_other(n): pass\n\ndef test_the_real_tracked_files_are_publishable(): pass\n", encoding="utf-8")
+    commit(runnable)
+    git(runnable, "update-ref", "refs/remotes/origin/main", "HEAD")
+    path.write_text(path.read_text(encoding="utf-8").replace("return -x\n", "return x + 0\n"), encoding="utf-8")
+    rc, out = run(runnable, "--changed", "--limit", "0.1")  # too short for all that may reach the change
+    assert rc == 0 and guard in Path(re.search(r"log: (\S+)\.log", out)[1] + "-chosen.log").read_text(encoding="utf-8").splitlines(), out
+    assert "  always: 1 (test_gate_publishable 1)" in out
+    rest = Path(re.search(r"not run, by name: (\S+)", out)[1]).read_text(encoding="utf-8")
+    assert "test_other[8]" in rest and guard not in rest, "it is not in both lists"
+    (runnable / "evals/suite_times/reach.json.xz").write_bytes(b"half a table")
+    rc, out = run(runnable, "--changed")
+    assert "FALLBACK" in out and rc == 0 and "1 passed" in out, out
+
+
 def test_changed_without_a_change_or_with_a_path_runs_nothing(runnable):
     assert run(runnable, "--changed")[0] == 76
     assert run(runnable, "--changed", "-k", "one")[0] == 2, "it would narrow the choice unseen"

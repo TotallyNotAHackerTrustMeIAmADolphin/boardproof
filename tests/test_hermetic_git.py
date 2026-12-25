@@ -62,7 +62,7 @@ def repo(tmp_path: Path) -> Path:
 @pytest.mark.parametrize("key,hostile_value,hermetic_value", [
     ("core.autocrlf", "true", "false"),
     ("user.name", "Someone Else", ""),
-    ("user.email", "someone@example.invalid", ""),
+    pytest.param("user.email", "someone@example.invalid", "", id="user.email"),  # no address in the id (issue 710)
 ])
 def test_a_hostile_global_setting_does_not_reach_a_hermetic_run(tmp_path, repo, key, hostile_value, hermetic_value):
     hostile = _hostile_base(tmp_path)

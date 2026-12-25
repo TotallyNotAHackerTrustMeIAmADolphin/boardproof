@@ -375,8 +375,8 @@ def test_item10_mutant_more_phrasings_of_a_typed_count_are_caught(claim):
 @pytest.mark.parametrize(
     "leaky",
     [
-        "x://C:" + BS + "Users" + BS + "secret",
-        "https://h/p?f=C:" + BS + "Users" + BS + "s",
+        pytest.param("x://C:" + BS + "Users" + BS + "secret", id="path-after-scheme"),  # no home path in the ids (issue 710)
+        pytest.param("https://h/p?f=C:" + BS + "Users" + BS + "s", id="path-in-query"),
         "file:///C:/Us" "ers/x/proj",
         "see https://github.com/a/b then C:" + BS + "Users" + BS + "x" + BS + "my dir" + BS + "f.jar",
         "https://github.com/a/b" + "D:" + BS + "work" + BS + "secret",

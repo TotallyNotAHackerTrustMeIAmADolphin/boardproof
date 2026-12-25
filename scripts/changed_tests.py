@@ -353,7 +353,7 @@ class Choice:
     no_sign: list[str] = field(default_factory=list)  # the table shows no way from them to the change, not run
     reasons: dict[str, str] = field(default_factory=dict)  # test that may reach it -> why that cannot be ruled out
     seconds: float = 0.0  # of the chosen tests, summed
-    why: dict[str, str] = field(default_factory=dict)  # chosen test -> new | reaches | may reach
+    why: dict[str, str] = field(default_factory=dict)  # chosen test -> new | reaches | may reach | always (run_tests.py)
     notes: list[str] = field(default_factory=list)
 
 
@@ -594,7 +594,7 @@ def report(choice: Choice) -> list[str]:
         more = f" and {len(first) - 8} more files" if len(first) > 8 else ""
         return ", ".join(f"{Path(f).stem} {n}" for f, n in first[:8]) + more
 
-    kinds = {why: [t for t in choice.chosen if choice.why[t] == why] for why in ("new", "reaches", "may reach")}
+    kinds = {why: [t for t in choice.chosen if choice.why[t] == why] for why in ("new", "reaches", "may reach", "always")}
     lines = [*choice.notes, f"chosen: {len(choice.chosen)} tests, {choice.seconds:.0f} s summed, about {choice.seconds / WORKERS:.0f} s on {WORKERS} workers"]
     lines += [f"  {why}: {len(tests)} ({files(tests)})" for why, tests in kinds.items() if tests]
     lines.append(f"not run, reach the change: {len(choice.not_run)}" + (f" ({files(choice.not_run)})" if choice.not_run else ""))

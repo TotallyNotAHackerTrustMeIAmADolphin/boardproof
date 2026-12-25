@@ -10,6 +10,7 @@ repositories and a made-up pattern file (``zzforbidden``); the owner's real file
 from __future__ import annotations
 
 import importlib.util
+import lzma
 import subprocess
 import sys
 import zipfile
@@ -261,8 +262,11 @@ def _tracked() -> set[str]:
 
 
 def test_the_reviewed_allow_lists_name_exactly_what_the_ticket_says():
-    # public export: the KiCad-written fixtures were regenerated or dropped, the datasheet PDFs left out
-    assert gate.PUBLISH_ALLOWED_HITS == {}
+    # public export: the KiCad-written fixtures were regenerated or dropped, the datasheet PDFs left out.
+    # Issue 710 opens the table of what each test reaches; the ids of 6 tests in it look like addresses and home
+    # paths and are made up. The next table is recorded with other ids and needs no entry.
+    assert gate.PUBLISH_ALLOWED_HITS == {
+        "evals/suite_times/reach.json.xz": (6, "f10c907a7b936edc1418fe20f50eb407688011e4")}
     assert gate.PUBLISH_ALLOWED_ARCHIVES == (
         "tests/fixtures/golden_attiny1616_board/manufacturing/gerbers/gerbers.zip",
     )
@@ -273,6 +277,31 @@ def test_every_allow_listed_entry_is_a_tracked_file():
     tracked = _tracked()
     for p in (*gate.PUBLISH_ALLOWED_HITS, *gate.PUBLISH_ALLOWED_ARCHIVES):
         assert p in tracked, f"{p} is allow-listed but not tracked: shrink the list in scripts/batch_gate.py"
+
+
+def test_the_real_tracked_files_are_publishable(tmp_path, monkeypatch):
+    # Issue 710: a full run was the first to see an archive nobody had opened. ``run_tests.py --changed`` always runs
+    # this one. The pattern file is made up: the built-in patterns and the archives are what a ticket can check.
+    pattern = "zz" + "forbidden" + "-in-no-file"
+    (tmp_path / "forbidden.txt").write_text(pattern + "\n", encoding="utf-8")
+    monkeypatch.setenv(ENV, str(tmp_path / "forbidden.txt"))
+    said: list[str] = []
+    assert gate.check_publishable_tracked(ROOT, sys.executable, said.append) == [], said
+
+
+def test_an_xz_is_read_and_a_new_version_of_a_reviewed_one_is_judged_from_zero(repo):
+    (repo / "t.json.xz").write_bytes(lzma.compress(HIT.encode()))
+    commit(repo)
+    said: list[str] = []
+    assert "1 hit" in check(repo, said)[0] and "t.json.xz:1: [forbidden#1]" in "\n".join(said)
+    reviewed = {"t.json.xz": (1, blob(repo, "t.json.xz"))}
+    assert check(repo, allowed_hits=reviewed) == []
+    (repo / "t.json.xz").write_bytes(lzma.compress(b"another run: " + HIT.encode()))
+    commit(repo)
+    assert "1 hit" in check(repo, allowed_hits=reviewed)[0]
+    (repo / "t.json.xz").write_bytes(lzma.compress(b"fine")[:-9])  # a short text stands unpacked in the stream
+    commit(repo)
+    assert "1 unopened archive" in check(repo, allowed_hits=reviewed)[0]
 
 
 def test_reviewed_hit_files_are_pinned_to_the_blob_that_was_reviewed():

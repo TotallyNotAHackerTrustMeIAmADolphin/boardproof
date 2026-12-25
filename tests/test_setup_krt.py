@@ -281,7 +281,7 @@ def test_a_dirty_tree_at_the_pin_is_never_reported_unchanged(env, capsys):
 
 
 @pytest.mark.parametrize("remote", ["https://example.org/other/KiCadRoutingTools", "ssh://github.com/someone/KiCadRoutingTools.git",
-                                    setup.REPO_URL.replace("https://", "https://token@")])
+                                    pytest.param(setup.REPO_URL.replace("https://", "https://token@"), id="token-in-url")])  # no address in the id (issue 710)
 def test_a_checkout_whose_origin_is_not_upstream_is_refused(env, capsys, remote):
     tmp_path, git, net = env
     (tmp_path / ".tools" / "KiCadRoutingTools" / ".git").mkdir(parents=True)

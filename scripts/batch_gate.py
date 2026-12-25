@@ -41,9 +41,9 @@ RED, never silence, when:
   published tree) with ``--forbidden-file`` from ``$BOARDPROOF_FORBIDDEN_FILE`` and
   ``--strict-archives``. RED when the variable is unset, empty or names no file, when the checker
   cannot run (an empty or invalid pattern file, a timeout, an export failure), on any hit beyond the
-  reviewed ``PUBLISH_ALLOWED_HITS`` (the three KiCad-written fixtures, pinned by hit count), and on
-  any unopened archive beyond ``PUBLISH_ALLOWED_ARCHIVES`` (the 8 datasheet PDFs and the gerber
-  zip). The log names ``file:line: [pattern]`` only, never the matched text. ``--publishable-only``
+  reviewed ``PUBLISH_ALLOWED_HITS`` (pinned by hit count and blob id), and on
+  any unopened archive beyond ``PUBLISH_ALLOWED_ARCHIVES`` (the gerber zip; a sound ``*.xz``
+  is opened and scanned). The log names ``file:line: [pattern]`` only, never the matched text. ``--publishable-only``
   runs just this check (for a push) and prints ``PUBLISHABLE: OK`` or ``PUBLISHABLE: RED (...)``;
 - HEAD or ``git status --porcelain --untracked-files=all`` at the end differ from the start (an
   edit, commit or checkout during the run), or that recheck cannot run (build ticket 70). Not seen
@@ -174,14 +174,16 @@ OVERHEAD_S = 30  # import probe, two collections, lint and git, on a normal run
 FORBIDDEN_ENV = "BOARDPROOF_FORBIDDEN_FILE"
 PUBLISH_CHECK = Path("scripts/check_publishable.py")  # relative to the tree's root
 PUBLISH_EXCLUDE = (".scratch",)  # the old planning tree: git-ignored, left out of the new history
-# Reviewed hits: the three KiCad-written fixtures record the machine that wrote them. Each entry is
+# Reviewed hits. Each entry is
 # (number of hits, git blob id of the reviewed file). A different count, a file whose content
 # changed since its review (so a new leak cannot replace a reviewed one unseen; the blob id reveals
-# nothing) and any other file are RED. Publish-prep ticket 03 regenerates or drops the fixtures and
-# shrinks this list.
-PUBLISH_ALLOWED_HITS: dict[str, tuple[int, str]] = {}  # public export: the three KiCad-written fixtures were regenerated or dropped
-# Reviewed archives the checker cannot open (compressed streams): five datasheets fetched for the
-# rung-1 board, three test datasheets, and the golden board's gerber zip. A new one is RED.
+# nothing) and any other file are RED.
+PUBLISH_ALLOWED_HITS: dict[str, tuple[int, str]] = {
+    # Issue 710: made-up addresses and paths in the ids of parametrized tests, recorded by the run of issue 708. The
+    # tests have other ids since, so the next table has no such hit: remove the entry with it.
+    "evals/suite_times/reach.json.xz": (6, "f10c907a7b936edc1418fe20f50eb407688011e4"),
+}
+# Reviewed archives the checker does not open: the golden board's gerber zip. A new one is RED.
 PUBLISH_ALLOWED_ARCHIVES = (
     "tests/fixtures/golden_attiny1616_board/manufacturing/gerbers/gerbers.zip",
 )  # public export: the datasheet PDFs are not in the tree; the gerber zip is scanned by the export

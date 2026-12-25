@@ -26,7 +26,8 @@ Exit code: pytest's own, or
 ``origin/main``, uncommitted and new files included, the ones most likely to notice first, up to ``--limit`` seconds
 (``scripts/changed_tests.py`` says how). It collects the suite for that, about 20 s. The tests that reach the change
 and did not run are counted per file, and named in the file it prints. Without a usable table it says ``FALLBACK``
-and runs the changed test files and the quick guard checks only.
+and runs the changed test files and the quick guard checks only. When anything runs, it adds ``ALWAYS``, the publishability
+check of the tracked files as they are staged or committed (issue 710): any change can bring a hit or an archive.
 
 The defaults for the wait and the time limit fit together into the 600 s limit of an agent's foreground command.
 """
@@ -52,6 +53,7 @@ BUSY, NOT_COUNTED, TIMEOUT = 75, 76, 124
 
 GUARDS = ("tests/test_ratchets.py", "tests/test_tool_registry.py", "tests/test_description_gate_wording.py",
           "tests/test_output_gate_wording.py", "tests/test_write_guard.py", "tests/test_usage_log.py")  # CLAUDE.md P6
+ALWAYS = "tests/test_gate_publishable.py::test_the_real_tracked_files_are_publishable"
 OVER_ALL_TOOLS = ("tests/test_write_guard_tools.py", "tests/test_gate_field.py", "tests/test_argument_hints.py",
                   "tests/test_skill_tool_names.py", "tests/test_wiki.py")
 
@@ -80,7 +82,15 @@ def _changed(python: str, runner: gate.Runner, env: dict, log: Path, base: str |
         print(f"FALLBACK: {exc}. Only the changed test files and the quick guard checks run. Choose the rest by hand: the files"
               f" nearest to the change and, for a changed tool, its cases (-k <tool>) in {' '.join(OVER_ALL_TOOLS)}")
         files = {p for p in paths if changed_tests.is_test_file(p)} | set(GUARDS)
-        return sorted(files & new.names) or "no changed test file and no quick guard check is here"
+        always = [ALWAYS] if ALWAYS in ids and ALWAYS.partition("::")[0] not in files else []
+        return sorted(files & new.names) + always or "no changed test file and no quick guard check is here"
+    if choice.chosen and ALWAYS in ids and ALWAYS not in choice.chosen:
+        for left in choice.not_run, choice.may, choice.no_sign:
+            if ALWAYS in left:
+                left.remove(ALWAYS)
+        choice.chosen.append(ALWAYS)
+        choice.why[ALWAYS] = "always"
+        choice.notes.append(f"always: {ALWAYS} (about 6 s, not in the seconds below)")
     print("\n".join(changed_tests.report(choice)))
     names = log.with_name(f"{log.stem}-not-run.log")
     names.write_text("\n".join([

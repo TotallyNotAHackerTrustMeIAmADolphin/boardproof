@@ -164,7 +164,7 @@ def test_dry_run_refuses_an_announced_download_over_the_cap(target, sqlite_bytes
     "https://evil.example/jlcparts/data/cache.zip",
     "https://yaqwsx.github.io.evil.example/jlcparts/data/cache.zip",
     "https://yaqwsx.github.io@evil.example/jlcparts/data/cache.zip",
-    "https://user:pw" "@yaqwsx.github.io/jlcparts/data/cache.zip",
+    pytest.param("https://user:pw" "@yaqwsx.github.io/jlcparts/data/cache.zip", id="user-and-password"),  # no address in the id (issue 710)
     "https://yaqwsx.github.io:8443/jlcparts/data/cache.zip",
     "https://yaqwsx.github.io/other/cache.zip",
     "https://yaqwsx.github.io/jlcparts/data/../x/cache.zip",

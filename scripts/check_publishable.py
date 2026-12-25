@@ -36,7 +36,12 @@ its first 8 KiB is binary: it is scanned bytewise, as one block, against the sam
 limit: compressed streams (a PDF's, a zip's) and UTF-16 without a BOM cannot be seen that way.
 A file that looks like an archive (zip, jar, docx and the like by their PK magic, gzip, 7z, rar,
 a bzip2, xz, zstd or tar file, or a PDF with Flate streams) is named on a line ``archive not opened: <file>`` and counted in the
-summary: it is not a hit, but what is inside was not checked. In a binary file the e-mail shape
+summary: it is not a hit, but what is inside was not checked. One kind is opened: a file named ``*.xz``
+(the table of what each test reaches, issue 710). It has to be one whole xz stream with nothing before
+or behind it and a CRC32, CRC64 or SHA-256 check, that unpacks to at most ``XZ_LIMIT`` bytes of UTF-8 text without a NUL byte that does not
+look like an archive itself. Its text is then scanned like that of any text file, and a hit has the line of
+the unpacked text. A ``*.xz`` file that is anything else, and an xz stream under another name, is not
+opened; the line names the reason in brackets. In a binary file the e-mail shape
 is stricter than in text (a local part of 3 or more characters and domain labels of 2 or more),
 because compressed data produces chance matches of the short shape.
 ``--strict-archives`` makes that notice a failure for the public export: every unopened archive
@@ -48,13 +53,14 @@ be listed ends the run with exit 2 and names the directory.
 Stated limits, not detected: Unicode look-alikes of a forbidden name (a Cyrillic or full-width
 letter, a zero-width character inside the name, accents) match no pattern; a name split across a
 line break, or built by string concatenation or an escape, is not seen as one string; encoded
-forms (base64, URL escapes) and the inside of archives are not decoded or opened.
+forms (base64, URL escapes) and the inside of archives (but for ``*.xz``, above) are not decoded or opened.
 Output is written as UTF-8 with undisplayable characters replaced, so a hit never stops the run.
 """
 
 from __future__ import annotations
 
 import argparse
+import lzma
 import os
 import re
 import stat
@@ -242,6 +248,45 @@ def _is_archive(data: bytes) -> bool:
     return data.startswith(b"%PDF") and b"/FlateDecode" in data
 
 
+XZ_LIMIT = 32 * 1024 * 1024  # bytes of unpacked text; the table of issue 676 has 4.5 million
+_XZ_MEMORY = 128 * 1024 * 1024  # what the decoder may take; the strongest preset needs 65 MiB
+
+
+def _open_xz(name: str, data: bytes) -> tuple[str | None, str | None]:
+    """(the text inside, None), (None, why it was not opened), or (None, None) for a file that has nothing to do with xz.
+
+    Only what is proven to be read completely is opened (the conditions: module docstring)."""
+    named = name.lower().endswith(".xz")
+    stream = data.startswith(b"\xfd7zXZ\x00")
+    if not named and not stream:
+        return None, None
+    if not named:
+        return None, "an xz stream under another file ending"
+    if not stream:
+        return None, "no xz stream"
+    decoder = lzma.LZMADecompressor(format=lzma.FORMAT_XZ, memlimit=_XZ_MEMORY)
+    try:
+        inside = decoder.decompress(data, max_length=XZ_LIMIT + 1)
+    except (lzma.LZMAError, MemoryError) as exc:
+        return None, f"damaged or not readable: {type(exc).__name__}"
+    if len(inside) > XZ_LIMIT:
+        return None, f"unpacks to more than {XZ_LIMIT} bytes"
+    if not decoder.eof:
+        return None, "the stream is cut off"
+    if decoder.unused_data:
+        return None, "data behind the first stream"
+    if decoder.check not in (lzma.CHECK_CRC32, lzma.CHECK_CRC64, lzma.CHECK_SHA256):
+        return None, "no integrity check, or one that is not known"  # the decoder skips an unknown one unread
+    if _is_archive(inside):
+        return None, "an archive inside"
+    if b"\x00" in inside:
+        return None, "a NUL byte inside"
+    try:
+        return inside.decode("utf-8-sig"), None
+    except UnicodeDecodeError:
+        return None, "the content is not UTF-8"
+
+
 def _is_junction(path: Path) -> bool:
     """A Windows junction. ``os.path.isjunction`` exists from Python 3.12 only (pyproject allows
     3.11): there, a mount-point reparse tag that is not a symlink is the same test."""
@@ -295,11 +340,11 @@ def scan(
     root: Path,
     forbidden: list[re.Pattern[str]],
     excludes: list[str],
-    archives: list[str] | None = None,
+    archives: list[tuple[str, str]] | None = None,
 ) -> tuple[list[Hit], int, int]:
     """Return (hits, text files scanned, binary files scanned). A hit is (file, line, pattern, span).
 
-    The paths of archive-like files (scanned bytewise but not opened) are appended to ``archives``."""
+    Archive-like files that were scanned bytewise but not opened are appended to ``archives`` as (path, reason or "")."""
     hits: list[Hit] = []
     scanned = binary = 0
     for path, rel in _entries(root, excludes):
@@ -319,9 +364,11 @@ def scan(
             data = path.read_bytes()
         except OSError as exc:
             raise CannotRun(f"cannot read {shown}: {type(exc).__name__}") from exc
-        if archives is not None and _is_archive(data):
-            archives.append(shown)
-        text = _decode_text(data)
+        text, closed = _open_xz(path.name, data)
+        if text is None:
+            if archives is not None and (closed or _is_archive(data)):
+                archives.append((shown, closed or ""))
+            text = _decode_text(data)
         if text is not None:
             scanned += 1
             for lineno, line in enumerate(text.splitlines(), start=1):
@@ -380,7 +427,7 @@ def main(argv: list[str] | None = None) -> int:
     for sub in skipped_submodules:
         print(f"submodule skipped: {sub} (declared in .gitmodules; another project's content)")
     try:
-        archives: list[str] = []
+        archives: list[tuple[str, str]] = []
         hits, scanned, binary = scan(args.directory, forbidden, excludes, archives)
     except CannotRun as exc:
         print(f"cannot run: {exc}", file=sys.stderr)
@@ -392,10 +439,10 @@ def main(argv: list[str] | None = None) -> int:
         counts[name] = counts.get(name, 0) + 1
     for name in sorted(counts):
         print(f"count {name}: {counts[name]}")
-    for shown in archives:
-        print(f"archive not opened: {shown}")
+    for shown, why in archives:
+        print(f"archive not opened: {shown}" + (f" ({why})" if why else ""))
     allowed = [e.strip("/\\").replace("\\", "/") for e in args.allow_archive]
-    refused = [a for a in archives if args.strict_archives and not _excluded(Path(a), allowed)]
+    refused = [a for a, _ in archives if args.strict_archives and not _excluded(Path(a), allowed)]
     for shown in refused:
         print(f"archive not allowed: {shown}")
     print(

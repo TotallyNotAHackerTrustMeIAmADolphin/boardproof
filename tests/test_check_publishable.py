@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import lzma
 import os
+import re
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 
 import pytest
@@ -660,6 +663,106 @@ def test_c3_bz2_xz_zstd_and_tar_are_unopened_archives_too(tmp_path, capsys, name
     code, out = _run(tmp_path, capsys, "--strict-archives")
     assert code == 3, out
     assert f"archive not allowed: {name}" in out.out
+
+
+# --- issue 710: an .xz is opened and scanned like a text file, or it is an unopened archive ------------
+
+
+def test_xz_every_builtin_and_forbidden_pattern_inside_is_a_hit_with_its_line(tmp_path, capsys):
+    (tmp_path / "f.txt").write_text(SYNTHETIC_NAME + "\n", encoding="utf-8")
+    (tmp_path / "d").mkdir()
+    lines = [*PLANTED.values(), SYNTHETIC_NAME.lower()]
+    (tmp_path / "d" / "t.json.xz").write_bytes(lzma.compress(("fine\n" + "\n".join(lines)).encode()))
+    code = check.main([str(tmp_path / "d"), "--strict-archives", "--forbidden-file", str(tmp_path / "f.txt")])
+    out = capsys.readouterr().out
+    assert code == 1 and "not opened: " not in out
+    for number, name in enumerate([*EXPECTED_PATTERN.values(), "forbidden#1"], start=2):
+        assert f"t.json.xz:{number}: [{name}]" in out
+
+
+def test_xz_a_clean_one_passes_and_is_counted_as_text(tmp_path, capsys):
+    (tmp_path / "t.xz").write_bytes(lzma.compress("\ufefffine \u00fc\n".encode()))
+    code, out = _run(tmp_path, capsys, "--strict-archives")
+    assert code == 0 and "scanned 1 text files and 0 binary files (bytewise), 0 archives not opened" in out.out
+
+
+_XZ = lzma.compress(b"fine\n" * 1000)
+
+
+def _flipped(data: bytes) -> bytes:
+    middle = len(data) // 2
+    return data[:middle] + bytes([data[middle] ^ 0xFF]) + data[middle + 1:]
+
+
+def _with_unknown_check(field: bytes) -> bytes:
+    """A stream of the text ``fine`` with check type 15, which no decoder knows, and ``field`` as its check."""
+    assert len(field) == 64
+    def crc(part: bytes) -> bytes:
+        return zlib.crc32(part).to_bytes(4, "little")
+    plain = lzma.compress(b"fine\n", check=lzma.CHECK_NONE)
+    size = (int.from_bytes(plain[-8:-4], "little") + 1) * 4
+    block, index = plain[12:-12 - size], bytearray(plain[-12 - size:-16])
+    index[2] += 64  # the block's size, one byte long for so short a text
+    flags = b"\x00\x0f"
+    return (plain[:6] + flags + crc(flags) + block + field + bytes(index) + crc(bytes(index))
+            + crc(plain[-8:-4] + flags) + plain[-8:-4] + flags + b"YZ")
+
+
+_CLOSED = {
+    "unknown check type": ("t.xz", _with_unknown_check(b"x" * 64), "integrity check"),
+    "no check": ("t.xz", lzma.compress(b"fine", check=lzma.CHECK_NONE), "integrity check"),
+    "damaged": ("t.xz", _flipped(_XZ), "damaged"),
+    "last byte missing": ("t.xz", _XZ[:-1], "cut off"),
+    "only the magic": ("t.xz", _XZ[:6], "cut off"),
+    "two streams": ("t.xz", _XZ + _XZ, "behind"),
+    "padding behind": ("t.xz", _XZ + b"\x00" * 4, "behind"),
+    "a byte behind": ("t.xz", _XZ + b"x", "behind"),
+    "a byte before": ("t.xz", b"x" + _XZ, "no xz stream"),
+    "empty": ("t.xz", b"", "no xz stream"),
+    "plain text": ("t.XZ", b"plain text\n", "no xz stream"),
+    "old lzma format": ("t.xz", lzma.compress(b"fine", format=lzma.FORMAT_ALONE), "no xz stream"),
+    "other ending": ("t.json", _XZ, "another file ending"),
+    "xz in xz": ("t.xz", lzma.compress(_XZ), "an archive inside"),
+    "tar in xz": ("t.tar.xz", lzma.compress(b"f.txt".ljust(257, b"\x00") + b"ustar\x0000"), "an archive inside"),
+    "NUL inside": ("t.xz", lzma.compress(b"a" * 9000 + b"\x00"), "a NUL byte inside"),
+    "not UTF-8": ("t.xz", lzma.compress(b"a" * 9000 + b"\xff"), "not UTF-8"),
+    "UTF-16 inside": ("t.xz", lzma.compress("text".encode("utf-16")), "not UTF-8|NUL"),
+}
+
+
+@pytest.mark.parametrize("case", _CLOSED)
+def test_xz_what_cannot_be_read_completely_is_an_unopened_archive(tmp_path, capsys, case):
+    name, data, why = _CLOSED[case]
+    (tmp_path / name).write_bytes(data)
+    code, out = _run(tmp_path, capsys, "--strict-archives")
+    assert code == 3 and f"archive not allowed: {name}\n" in out.out
+    assert re.search(rf"archive not opened: {re.escape(name)} \(.*({why})", out.out), out.out
+
+
+def test_xz_what_stands_in_an_unknown_check_field_is_still_found(tmp_path, capsys):
+    data = _with_unknown_check(PLANTED["github-token"].encode()[5:45].ljust(64, b" "))
+    decoder = lzma.LZMADecompressor()
+    assert decoder.decompress(data) == b"fine\n" and decoder.eof and not decoder.unused_data, "the decoder says nothing"
+    (tmp_path / "t.xz").write_bytes(data)
+    code, out = _run(tmp_path, capsys, "--strict-archives")
+    assert code == 1 and "t.xz:0: [github-token]" in out.out and "archive not allowed: t.xz" in out.out
+
+
+def test_xz_the_size_limit_holds_for_the_unpacked_text(tmp_path, capsys, monkeypatch):
+    assert check.XZ_LIMIT == 32 * 1024 * 1024
+    monkeypatch.setattr(check, "XZ_LIMIT", 5000)
+    (tmp_path / "t.xz").write_bytes(_XZ)
+    assert _run(tmp_path, capsys, "--strict-archives")[0] == 0
+    (tmp_path / "t.xz").write_bytes(lzma.compress(b"fine\n" * 1000 + b"x"))
+    code, out = _run(tmp_path, capsys, "--strict-archives")
+    assert code == 3 and "t.xz (unpacks to more than 5000 bytes)" in out.out
+
+
+def test_xz_the_decoder_takes_no_more_memory_than_stated(tmp_path, capsys):
+    big = [{"id": lzma.FILTER_LZMA2, "preset": 0, "dict_size": 256 * 1024 * 1024}]
+    (tmp_path / "t.xz").write_bytes(lzma.compress(b"fine", filters=big))
+    code, out = _run(tmp_path, capsys, "--strict-archives")
+    assert code == 3 and "t.xz (damaged or not readable" in out.out
 
 
 def test_c3_a_text_file_that_starts_with_bzh_is_still_only_a_notice_candidate(tmp_path, capsys):

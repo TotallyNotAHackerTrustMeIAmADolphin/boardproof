@@ -141,7 +141,7 @@ class TestUrl:
         "file:///etc/passwd",
         "https://evil.example/a.csv",
         "https://raw.githubusercontent.com.evil.example/a.csv",
-        "https://user:pw" + chr(64) + "raw.githubusercontent.com/a.csv",
+        pytest.param("https://user:pw" + chr(64) + "raw.githubusercontent.com/a.csv", id="user-and-password"),  # no address in the id (issue 710)
         "https://raw.githubusercontent.com" + chr(64) + "evil.example/a.csv",
         "https://raw.githubusercontent.com:8443/a.csv",
         "https://raw.githubusercontent.com/a b.csv",
