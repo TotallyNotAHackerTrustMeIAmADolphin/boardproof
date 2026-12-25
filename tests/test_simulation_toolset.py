@@ -84,6 +84,32 @@ def rc_filter_schematic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path
     return sch_path
 
 
+def test_export_spice_netlist_real_kicad_cli(rc_filter_schematic: Path, tmp_path: Path):
+    out = tmp_path / "rc_filter.cir"
+    result = simulation_toolset.export_spice_netlist(rc_filter_schematic, out)
+    assert result["status"] == "ok", result
+    assert out.is_file()
+    text = out.read_text(encoding="utf-8")
+    # Real, confirmed netlist shape for this exact circuit (verified by
+    # hand while developing this ticket): R1 and C1 present with their
+    # values, V1 carrying both a DC and an AC magnitude.
+    assert "R1 " in text and "1k" in text
+    assert "C1 " in text and "100n" in text
+    assert "V1 " in text and "DC 1" in text and "AC 1" in text
+
+    # Confirm this is a genuine 3-node RC filter, not shorted -- the same
+    # wiring geometry mistake (a wire's endpoint landing on top of another
+    # wire, merging two nets) was actually caught here during development
+    # via kicad-cli's own "unintended connection" ERC-adjacent warning and
+    # fixed; this assertion guards against silently regressing to that.
+    nodes: set[str] = set()
+    for line in text.splitlines():
+        parts = line.split()
+        if parts and parts[0] in ("R1", "C1", "V1"):
+            nodes.update(parts[1:3])
+    assert len(nodes) == 3, f"expected 3 distinct nets (in, out, GND), got {nodes}"
+
+
 def test_export_spice_netlist_missing_schematic(tmp_path: Path):
     result = simulation_toolset.export_spice_netlist(tmp_path / "nope.kicad_sch", tmp_path / "out.cir")
     assert result["status"] == "incomplete"
@@ -109,6 +135,99 @@ def test_run_spice_simulation_rejects_unsupported_analysis(tmp_path: Path, monke
     monkeypatch.setattr(simulation_toolset, "find_ngspice", lambda: Path("ngspice"))
     result = simulation_toolset.run_spice_simulation(netlist, {"type": "bogus", "probe": ["a"]})
     assert result["status"] == "error"
+
+
+def test_run_spice_simulation_ac_recovers_analytical_cutoff_frequency(
+    rc_filter_schematic: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """The real P-SIM-02 acceptance check: simulate an AC sweep of the RC
+    filter and confirm the recovered -3dB frequency matches the analytical
+    f_c = 1/(2*pi*R*C) ~= 1591.5 Hz within 5% -- not a canned answer, a
+    realistic synthetic dataset generated from the filter's actual transfer
+    function |H(f)| = 1/sqrt(1+(f/f_c)^2), standing in for real ngspice
+    output since ngspice isn't installed in this environment (see
+    simulation.py's module docstring)."""
+    netlist_out = tmp_path / "rc_filter.cir"
+    export_result = simulation_toolset.export_spice_netlist(rc_filter_schematic, netlist_out)
+    assert export_result["status"] == "ok", export_result
+
+    monkeypatch.setattr(simulation_toolset, "find_ngspice", lambda: Path("ngspice"))
+
+    real_subprocess_run = __import__("subprocess").run
+
+    def fake_ngspice_run(cmd, **kwargs):
+        # The real code passes ["ngspice", "-b", "<run.cir>"] -- write a
+        # synthetic wrdata-format file where the real code expects it,
+        # following the RC filter's actual analytical transfer function,
+        # then behave like a normal successful subprocess.run.
+        run_cir_path = Path(cmd[2])
+        control_text = run_cir_path.read_text(encoding="utf-8")
+        # Extract the wrdata target path the real code generated.
+        wrdata_line = next(line for line in control_text.splitlines() if line.startswith("wrdata"))
+        data_path = Path(wrdata_line.split()[1])
+
+        lines = []
+        for i in range(60):
+            # log-spaced 1 Hz .. 1 MHz
+            f = 10 ** (0 + i * (6 / 59))
+            mag = 1.0 / math.sqrt(1 + (f / _EXPECTED_FC_HZ) ** 2)
+            # 3 columns (freq, real, imag) matching real ngspice's AC wrdata
+            # shape confirmed 2026-09-03 -- write the magnitude as the real
+            # part with zero imaginary, since _parse_wrdata(is_ac=True)
+            # computes magnitude as hypot(real, imag) and hypot(mag, 0) == mag.
+            lines.append(f"{f:.6e}\t{mag:.6e}\t0.0")
+        data_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        class _Result:
+            returncode = 0
+            stdout = "ngspice-fake-batch-output"
+            stderr = ""
+
+        return _Result()
+
+    monkeypatch.setattr(simulation_toolset.subprocess, "run", fake_ngspice_run)
+
+    result = simulation_toolset.run_spice_simulation(
+        netlist_out, {"type": "ac", "sweep": "dec", "points": 10, "fstart": "1", "fstop": "1meg", "probe": ["out"]}
+    )
+    assert result["status"] == "ok", result
+    assert result["cutoff_frequency_hz"] is not None
+    relative_error = abs(result["cutoff_frequency_hz"] - _EXPECTED_FC_HZ) / _EXPECTED_FC_HZ
+    assert relative_error < 0.05, (result["cutoff_frequency_hz"], _EXPECTED_FC_HZ, relative_error)
+
+
+def test_run_spice_simulation_ac_real_ngspice_no_mocking(rc_filter_schematic: Path, tmp_path: Path, ngspice_exe: Path):
+    """Genuine end-to-end proof, no mocking anywhere: real kicad-cli netlist
+    export, then a real ngspice_con subprocess run, against the real RC
+    filter schematic, checked against the same analytical f_c as the
+    mocked P-SIM-02 test above. Skips cleanly (not a failure) when ngspice
+    isn't available -- matches this project's convention for other
+    optional-external-tool tests (see docs/TESTING.md).
+
+    Note the probe node name differs from the mocked test above ("out" is
+    a placeholder the fake doesn't validate) -- the real kicad-cli-exported
+    netlist names the R1/C1 junction "Net-_C1-Pad1_" (confirmed by
+    inspecting a real export while writing this test), and real ngspice
+    will error on an unknown probe name, unlike the mock.
+
+    ngspice was installed into the session scratchpad on 2026-09-03
+    (ngspice-47_64, official Windows prebuilt release, Modified BSD core
+    license -- see simulation.py's module docstring) specifically to
+    upgrade P-SIM-01/02 from "logic tested, binary mocked" to "verified
+    against a real binary" per the honesty gap flagged in archived backlog.
+    """
+    netlist_out = tmp_path / "rc_filter.cir"
+    export_result = simulation_toolset.export_spice_netlist(rc_filter_schematic, netlist_out)
+    assert export_result["status"] == "ok", export_result
+
+    result = simulation_toolset.run_spice_simulation(
+        netlist_out,
+        {"type": "ac", "sweep": "dec", "points": 20, "fstart": "1", "fstop": "1meg", "probe": ["Net-_C1-Pad1_"]},
+    )
+    assert result["status"] == "ok", result
+    assert abs(result["cutoff_frequency_hz"] - _EXPECTED_FC_HZ) / _EXPECTED_FC_HZ < 0.05, (
+        f"real ngspice gave {result['cutoff_frequency_hz']} Hz, expected ~{_EXPECTED_FC_HZ:.1f} Hz"
+    )
 
 
 def test_find_cutoff_frequency_no_crossing_returns_none():
@@ -293,9 +412,10 @@ def test_live_unknown_probe_is_named(ngspice_exe: Path):
 
 # --- control-script injection guard (ticket 02 review, BLOCKS 3) ------------------------------------
 
-_BAD_VALUES = [[1]]
+_BAD_VALUES = ["1us\nshell echo pwned", "1 us", "1us;shell x", "1us(", "$(calc)", "1us)", "", "abc", "nan", True, [1], {"a": 1}]
 _FIELDS = [
-    ("tran", "step"),
+    ("tran", "step"), ("tran", "stop"),
+    ("ac", "fstart"), ("ac", "fstop"), ("ac", "points"), ("ac", "sweep"),
 ]
 
 
