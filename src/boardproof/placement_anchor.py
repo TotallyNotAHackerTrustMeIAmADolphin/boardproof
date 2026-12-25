@@ -968,6 +968,34 @@ def write_lock_state(path: Path, wanted: dict[str, bool]) -> dict:
     return save_footprint_edits(path, edit, check, frozenset(wanted))
 
 
+def write_trial_copy(path: Path, poses: dict[str, tuple[float, float, float]], locks: dict[str, bool]) -> dict:
+    """One write of a throw-away placer copy: the ``poses`` and the lock states of ``locks`` together, both proven on
+    the reload. One write instead of two, because a write of a large board takes tens of seconds (issue 726)."""
+    def edit(root: Any, parts: list[Part]) -> list[Any]:
+        nodes = []
+        for part in parts:
+            ref = part.reference
+            moved = ref in poses
+            if moved:
+                _set_pose(part, poses[ref])
+            relock = ref in locks and part.locked != locks[ref]
+            if relock:
+                set_locked(part.node, locks[ref])
+            if moved or relock:
+                nodes.append(part.node)
+        return nodes
+
+    def check(reloaded: Any, parts: list[Part]) -> list[str]:
+        after = {p.reference: p for p in read_parts(reloaded, unmeasured=[])}
+        bad = [f"{ref} is not {'locked' if want else 'unlocked'}" for ref, want in locks.items()
+               if ref not in after or after[ref].locked != want]
+        bad += [f"{ref} is not at {list(pose)}" for ref, pose in poses.items() if ref not in after
+                or math.dist(after[ref].at, pose[:2]) > 1e-6 or not _same_angle(after[ref].angle, pose[2])]
+        return bad
+
+    return save_footprint_edits(path, edit, check, frozenset(poses) | frozenset(locks))
+
+
 def write_positions(
     path: Path, targets: dict[str, Point], extra: Callable[[Any, list[Part]], list[str]] | None = None
 ) -> dict:
@@ -1061,6 +1089,30 @@ def _same_angle(a: float, b: float) -> bool:
     return min(d, 360.0 - d) < 1e-6
 
 
+def _set_pose(part: Part, pose: tuple[float, float, float]) -> None:
+    """Put ``part``'s footprint node at ``pose`` (page x, y, angle); its pad, text and property angles turn with it."""
+    x, y, angle = pose
+    turns = not _same_angle(angle, part.angle)
+    if turns:
+        for node, index in _angle_nodes(part.node):
+            write_layer.set_number(node, index, _wrap(_angle_of(node, index) + angle - part.angle))
+    at = raw_geometry.child(part.node, "at")
+    write_layer.set_number(at, 0, x)
+    write_layer.set_number(at, 1, y)
+    if turns:
+        write_layer.set_number(at, 2, _wrap(angle))
+
+
+def posed_tree(path: Path, targets: dict[str, tuple[float, float, float]]) -> Any:
+    """The tree of ``path`` with each footprint of ``targets`` at its pose, in memory only, to measure a proposal.
+    Nothing is written; ``write_poses`` writes and proves a pose."""
+    root = write_layer.load(path)
+    for part in read_parts(root, unmeasured=[]):
+        if part.reference in targets:
+            _set_pose(part, targets[part.reference])
+    return root
+
+
 def write_poses(path: Path, targets: dict[str, tuple[float, float, float]]) -> dict:
     """Set the page ``(at x y angle)`` of each footprint in ``targets`` (reference -> (x, y, angle)).
 
@@ -1095,14 +1147,7 @@ def write_poses(path: Path, targets: dict[str, tuple[float, float, float]]) -> d
             if not turns and abs(x - part.at[0]) <= 1e-9 and abs(y - part.at[1]) <= 1e-9:
                 continue
             frames[part.reference] = _frame(part.node)  # before the edit
-            if turns:
-                for node, index in _angle_nodes(part.node):
-                    write_layer.set_number(node, index, _wrap(_angle_of(node, index) + angle - part.angle))
-            at = part.node.find("at")
-            write_layer.set_number(at, 0, x)
-            write_layer.set_number(at, 1, y)
-            if turns:
-                write_layer.set_number(at, 2, _wrap(angle))
+            _set_pose(part, (x, y, angle))
             nodes.append(part.node)
         return nodes
 

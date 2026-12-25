@@ -7,11 +7,16 @@ too far from, or on the other side than, its IC supply pin; or the capacitors th
 - run A's mode: only the target capacitors may move. On a throw-away copy every other footprint is locked
   (``placement_anchor.write_lock_state``), so ``place_simple`` seats it; a result that moves any of them anyway is
   refused (``placer_moved_seated``).
+- copper is not the placer's concern (issue 726): the poses are applied to the loaded tree, in memory, and
+  ``decoupling_copper`` names what the moved pads hit and what loses its connection.
+- time limit (issue 726): the capacitors go to the placer in fixed batches (``_BATCHES``); each run has a large fixed
+  cost, so one run per capacitor is too slow. A finished batch is kept; what the limit or a failed later run leaves
+  is named in ``not_calculated`` with status ``partial``. A later batch sees the earlier ones placed and locked.
 - the placer runs at arm's length (``kicad_placer_tools.run_place_simple``, a subprocess, one fixed seed recorded in
   the result with the KiCadRoutingTools version); only the raw ``(at x y angle)`` of the targets is read back
   (``placement_delta``). Its output board and the ``.kicad_pro`` it writes are never adopted.
-- the poses are applied to a second throw-away copy through the write layer (``placement_anchor.write_poses``,
-  which verifies its own reload) and graded there by the same decoupling check, before and after, per capacitor.
+- the poses are applied to the loaded tree through the write layer's setters (``placement_anchor.posed_tree``, not
+  written) and graded there by the same decoupling check, before and after, per capacitor.
   The grade is reported, not trusted as a verdict: the research note found KRT's position for the rung-1 C3 fails
   the rung-1 rule's escape-axis clause, which this check does not measure.
 - any parse gap refuses: the check cannot read the board, a named reference is unknown, a target is skipped by the
@@ -21,7 +26,7 @@ too far from, or on the other side than, its IC supply pin; or the capacitors th
   composite hash: any change since the proposal refuses with ``drift_detected``; a KiCad lock file of the project
   refuses with ``file_open_in_kicad``.
 
-Test seams: ``_clock`` and the module-level ``_placer_problem`` / ``_run_placer``; no tool parameter names them.
+Test seams: ``_clock``, ``_now`` and the module-level ``_placer_problem`` / ``_run_placer``; no tool parameter names them.
 """
 
 from __future__ import annotations
@@ -31,10 +36,13 @@ import time
 from pathlib import Path
 from typing import Any
 
-from boardproof import checkpoint, decoupling_check, placement_anchor, raw_geometry, write_layer
+from boardproof import checkpoint, decoupling_check, decoupling_copper, placement_anchor, raw_geometry, write_layer
 from boardproof.routers import kicad_placer_tools
 
 _clock = time.time  # replaced in tests
+_now = time.monotonic  # replaced in tests
+_BATCHES = (8, 24)  # capacitors in the first placer run, and in each later one
+_MIN_RUN_S = 10
 _PENDING = checkpoint.Pending(clock=lambda: _clock())
 _DRIFT = "drift_detected: the project changed since the proposal; propose again"
 _KEPT = "nothing was written and the revision_token is still valid"
@@ -58,7 +66,14 @@ SENTENCE = (
     "poses); its output board and project file are never adopted. Graded by check_decoupling_placement before and "
     "after per capacitor (a measurement, not a verdict: it does not check escape paths of neighbouring pins, routes or "
     "datasheet rules). A capacitor whose supply pad ends nearest another IC than before is listed in ic_changed and "
-    "in not_within_bound_after, never read as within bound. Refuses on any parse gap (an unreadable board, an unknown, missing, shared or unmeasurable "
+    "in not_within_bound_after, never read as within bound. The placer does not look at copper: copper_hits names, per "
+    "moved capacitor, the tracks, vias, pads and holes of other nets its pads touch or come too close to; "
+    "lost_connections the tracks, vias and pads of the same net that touch a pad now and not at the new place (nothing "
+    "is rerouted); zone_refill the zones on a moved pad's layer that reach its old or new place, so that they need a refill. summary says in words whether the board "
+    "has tracks and what was found; copper_check (status incomplete or not_checked: something was left out, see its "
+    "reasons) and not_checked say what the answer covers; a null list is unknown. The first 8 capacitors go to one placer run, each later run takes up to 24. timeout_seconds "
+    "(default 300) limits the placing, not the reading and checking around it: capacitors not calculated in time are "
+    "named in not_calculated and the status is partial (call again for them after confirm). Refuses on any parse gap (an unreadable board, an unknown, missing, shared or unmeasurable "
     "reference, a capacitor the check skipped) and on a locked capacitor."
 )
 
@@ -84,6 +99,80 @@ def _rows(grade: dict) -> dict[str, list[dict]]:
 
 def _references(root: Any) -> list[str]:
     return [raw_geometry.reference_of(n) or "" for n in root.children if not n.is_atom and n.name == "footprint"]
+
+
+class _RunFailed(Exception):
+    def __init__(self, code: str, reason: str, **extra: Any) -> None:
+        super().__init__(reason)
+        self.code, self.reason, self.extra = code, reason, extra
+
+
+def _batches(targets: list[str]) -> list[list[str]]:
+    first, later = _BATCHES
+    return [targets[:first]] + [targets[i:i + later] for i in range(first, len(targets), later)]
+
+
+def _place(src: Path, trial: Path, run_dir: Path, refs: list[str], batch: list[str], poses: dict, seed: int,
+           remaining: float) -> tuple[dict, dict, Any]:
+    """One placer run for ``batch`` on ``trial``: its new poses, checked against the outline and the courtyards of the
+    board with them and the earlier ``poses``; the run; and the tree of ``src`` with all of those poses (None: no new pose)."""
+    try:
+        run = _run_placer(trial, run_dir, refs, seed, max(_MIN_RUN_S, int(remaining)))
+        delta = kicad_placer_tools.placement_delta(trial, run["output_pcb"])
+    except Exception as exc:  # noqa: BLE001
+        code = "time_limit" if "timed out" in str(exc) else "placer_failed"
+        raise _RunFailed(code, f"place_simple failed: {exc}") from exc
+    if moved_seated := sorted(r for r in delta if r not in batch):
+        raise _RunFailed("placer_moved_seated", f"the placer moved footprint(s) {moved_seated} it was told to hold", run=run)
+    if not delta:
+        return {}, run, None
+    try:
+        root_after = placement_anchor.posed_tree(src, {**poses, **delta})
+        outline, outline_problem = placement_anchor.outline_rect(root_after)
+        after_parts = placement_anchor.read_parts(root_after, unmeasured=[])
+        boxes = {p.reference: p.box for p in after_parts if p.reference in delta}
+        problems = [f"{placement_anchor.pair_text(c)} overlap" for c in placement_anchor.collisions(boxes, after_parts, src)]
+    except Exception as exc:  # noqa: BLE001
+        raise _RunFailed("placer_result_unreadable", f"the placer's poses could not be applied to the board: {exc}", run=run) from exc
+    if outline is not None and outline_problem is None:
+        problems += [f"{r} lies outside the outline" for r, b in boxes.items() if not placement_anchor.inside(b, outline.box)]
+    if problems:
+        raise _RunFailed("placer_result_illegal", "; ".join(problems[:8]), problems=problems, run=run)
+    return delta, run, root_after
+
+
+def _summary(out: dict) -> str:
+    routed = out["routed_copper"]
+    text = [f"The board is routed ({routed['track_segments']} track segments, {routed['vias']} vias); nothing is rerouted."
+            if out["board_routed"] else "The board has no tracks or vias."]
+    if out["not_calculated"]:
+        text.append(f"PARTIAL: {len(out['not_calculated'])} of {len(out['targets'])} capacitors were not calculated.")
+    check = out["copper_check"]["status"]
+    if check == "not_checked":
+        text.append("Copper at the new places was NOT checked (see copper_check).")
+    else:
+        hit = sorted(out["copper_hits"])
+        text.append(f"On or too close to other nets' copper: {', '.join(hit)} (copper_hits)." if hit
+                    else "No hit on other nets' copper was found among what was checked.")
+        if check != "complete":
+            text.append("The copper check is incomplete (see copper_check).")
+    lost = out["lost_connections"]
+    if lost is None:
+        text.append("Which connections are lost is unknown.")
+    elif lost:
+        text.append(f"Connections are lost at {', '.join(sorted({r['capacitor'] for r in lost}))} (lost_connections).")
+    if out["zone_refill"]:
+        text.append(f"{len(out['zone_refill'])} zone(s) reach a moved pad's old or new place and need a refill (zone_refill).")
+    return " ".join(text)
+
+
+NOT_CHECKED = [
+    "Copper: rule areas (keepouts), board edge clearance, hole-to-hole, silk, solder mask, net ties, copper graphics and "
+    "text are not checked.",
+    "Zone fills are read as stored; nothing is refilled and a stale fill is not detected. A connection through a zone "
+    "fill is not in lost_connections: see zone_refill.",
+    "Whether the board is still connected: no track is moved, added or removed. Only a verify_board PASS is a verdict.",
+]
 
 
 def propose_decoupling_placement(
@@ -119,7 +208,6 @@ def propose_decoupling_placement(
         refs = _references(root)
         not_measured: list[str] = []
         parts = {p.reference: p for p in placement_anchor.read_parts(root, unmeasured=not_measured)}
-        del root
     except Exception as exc:  # noqa: BLE001
         return _error("parse_gap", f"could not read the footprints: {exc}")
     if "" in refs or len(set(refs)) != len(refs):
@@ -150,59 +238,83 @@ def propose_decoupling_placement(
         return _error("placer_unavailable", problem)
 
     seat = {r: True for r, p in parts.items() if r not in targets and not p.locked}
+    deadline = _now() + timeout_seconds
+    poses_found: dict = {}
+    done: list[str] = []
+    not_calculated: list[dict] = []
+    placer = {"script": "place_simple", "seed": seed, "router_version": None, "elapsed_s": 0.0, "runs": 0}
+    batches = _batches(targets)
+    placed_tree = None
     with tempfile.TemporaryDirectory() as tmp_dir:
         tmp = Path(tmp_dir)
-        try:
-            trial = checkpoint.copy_project(src, tmp / "in", skip_suffixes=(".kicad_net",), max_bytes=_MAX_COPY_BYTES)
-            if seat:
-                placement_anchor.write_lock_state(trial, seat)
-            run = _run_placer(trial, tmp / "run", refs, seed, timeout_seconds)
-            delta = kicad_placer_tools.placement_delta(trial, run["output_pcb"])
-        except Exception as exc:  # noqa: BLE001
-            return _error("placer_failed", f"place_simple failed: {exc}", seed=seed)
-        placer = {"script": "place_simple", "seed": seed, "router_version": run.get("router_version"),
-                  "elapsed_s": run.get("elapsed_s")}
-        if moved_seated := sorted(r for r in delta if r not in targets):
-            return _error("placer_moved_seated", f"the placer moved footprint(s) {moved_seated} it was told to hold",
-                          seed=seed, placer=placer)
-        if not delta:
-            return {"status": "nothing_to_do", "revision_token": None, "seed": seed, "placer": placer,
-                    "reason": "the placer left every target capacitor where it is", "grading_before": grading_before}
-        try:
-            graded = checkpoint.copy_project(src, tmp / "graded", skip_suffixes=(".kicad_net",), max_bytes=_MAX_COPY_BYTES)
-            placement_anchor.write_poses(graded, delta)
-            root_after = write_layer.load(graded)
-            after = _grade(graded, capacitors, power_nets, root_after)
-            outline, outline_problem = placement_anchor.outline_rect(root_after)
-            after_parts = placement_anchor.read_parts(root_after, unmeasured=[])
-        except Exception as exc:  # noqa: BLE001
-            return _error("placer_result_unreadable", f"the placer's poses could not be applied to a copy: {exc}",
-                          seed=seed, placer=placer)
-    if "summary" not in after:
-        return _error("parse_gap", f"the decoupling check could not read the placed copy: {after.get('reason')}", seed=seed)
-    boxes = {p.reference: p.box for p in after_parts if p.reference in delta}
-    problems = [f"{placement_anchor.pair_text(c)} overlap" for c in placement_anchor.collisions(boxes, after_parts, src)]
-    if outline is not None and outline_problem is None:
-        problems += [f"{r} lies outside the outline" for r, b in boxes.items() if not placement_anchor.inside(b, outline.box)]
-    if problems:
-        return _error("placer_result_illegal", "; ".join(problems[:8]), problems=problems, seed=seed, placer=placer)
-    grading_after = {r: rs for r, rs in _rows(after).items() if r in targets}
-    # a supply pad whose nearest IC changed now sits next to an IC it did not serve: never read as clean
-    ic_changed = sorted(r for r in targets if {(x["supply_pad"], x["ic"]) for x in grading_after.get(r, [])}
-                        != {(x["supply_pad"], x["ic"]) for x in grading_before[r]})
-    worse = sorted(set(ic_changed) | {r for r in targets
-                                      if any(x["status"] != "ok" for x in grading_after.get(r, [{"status": "missing"}]))})
-    poses = {r: [round(v, 6) for v in pose] for r, pose in delta.items()}
+        for number, batch in enumerate(batches):
+            try:
+                try:
+                    if not number:
+                        trial = checkpoint.copy_project(src, tmp / "in", skip_suffixes=(".kicad_net",), max_bytes=_MAX_COPY_BYTES)
+                        later = {r: True for r in targets if r not in batch}
+                        if seat or later:
+                            placement_anchor.write_lock_state(trial, {**seat, **later})
+                    else:
+                        previous = batches[number - 1]
+                        placement_anchor.write_trial_copy(
+                            trial, {r: poses_found[r] for r in previous if r in poses_found},
+                            {**{r: True for r in previous}, **{r: False for r in batch}})
+                except Exception as exc:  # noqa: BLE001
+                    raise _RunFailed("placer_failed", f"the placer's copy could not be prepared: {exc}") from exc
+                remaining = deadline - _now()
+                if number and remaining < _MIN_RUN_S:
+                    raise _RunFailed("time_limit", f"the time limit of {timeout_seconds} s is used up")
+                delta, run, tree = _place(src, trial, tmp / f"run{number}", refs, batch, poses_found, seed, remaining)
+            except _RunFailed as failed:
+                if not done:
+                    extra = dict(failed.extra)
+                    if run_of := extra.pop("run", None):
+                        extra["placer"] = placer | {"router_version": run_of.get("router_version"), "elapsed_s": run_of.get("elapsed_s")}
+                    if failed.code == "time_limit":
+                        extra["not_calculated"] = [{"capacitor": r, "reason": "time_limit"} for r in targets]
+                    return _error(failed.code, failed.reason, seed=seed, **extra)
+                left = [r for later_batch in batches[number:] for r in later_batch]
+                not_calculated = [{"capacitor": r, "reason": f"{failed.code}: {failed.reason}" if r in batch
+                                   else f"not started after {failed.code}"} for r in left]
+                break
+            poses_found |= delta
+            placed_tree = placed_tree if tree is None else tree
+            done += batch
+            placer |= {"router_version": run.get("router_version"), "runs": number + 1,
+                       "elapsed_s": round(placer["elapsed_s"] + (run.get("elapsed_s") or 0.0), 2)}
+        if not poses_found:
+            return {"status": "partial" if not_calculated else "nothing_to_do", "revision_token": None, "seed": seed,
+                    "placer": placer, "not_calculated": not_calculated, "grading_before": grading_before,
+                    "reason": "the placer left every calculated target capacitor where it is"}
     try:
-        token = _PENDING.issue(src, {"out_dir": str(out_dir), "poses": poses})
+        after = _grade(src, capacitors, power_nets, placed_tree)
+    except Exception as exc:  # noqa: BLE001
+        return _error("placer_result_unreadable", f"the placer's poses could not be graded: {exc}", seed=seed, placer=placer)
+    if "summary" not in after:
+        return _error("parse_gap", f"the decoupling check could not read the placed board: {after.get('reason')}", seed=seed)
+    copper = decoupling_copper.report(src, root, placed_tree, set(poses_found))
+    routed = decoupling_copper.routed_copper(root)
+    grading_after = {r: rs for r, rs in _rows(after).items() if r in done}
+    # a supply pad whose nearest IC changed now sits next to an IC it did not serve: never read as clean
+    ic_changed = sorted(r for r in done if {(x["supply_pad"], x["ic"]) for x in grading_after.get(r, [])}
+                        != {(x["supply_pad"], x["ic"]) for x in grading_before[r]})
+    worse = sorted(set(ic_changed) | {r for r in done
+                                      if any(x["status"] != "ok" for x in grading_after.get(r, [{"status": "missing"}]))})
+    poses = {r: [round(v, 6) for v in pose] for r, pose in poses_found.items()}
+    findings = {"board_routed": any(routed.values()), "routed_copper": routed, **copper,
+                "not_calculated": not_calculated, "targets": targets}
+    findings["summary"] = _summary(findings)
+    try:
+        token = _PENDING.issue(src, {"out_dir": str(out_dir), "poses": poses, "findings": findings})
     except checkpoint.Refused as exc:
         return {"status": "incomplete", "reason": str(exc)}
     return {
-        "status": "proposed",
+        "status": "partial" if not_calculated else "proposed",
         "revision_token": token,
         "seed": seed,
         "placer": placer,
-        "targets": targets,
+        **findings,
         "moved": {r: {"from": [round(parts[r].at[0], 6), round(parts[r].at[1], 6), parts[r].angle], "to": poses[r]}
                   for r in poses},
         "grading_before": grading_before,
@@ -210,7 +322,7 @@ def propose_decoupling_placement(
         "not_within_bound_after": worse,
         "ic_changed": ic_changed,
         "output_pcb": str(out_dir / src.name),
-        "not_checked": decoupling_check.NOT_CHECKED,
+        "not_checked": NOT_CHECKED + decoupling_check.NOT_CHECKED,
         "note": ("Poses are page (at x y angle) of the board file. A candidate to review, not a verdict: call "
                  "confirm_decoupling_placement to write a new revision; the source board stays untouched. Only a "
                  "verify_board PASS is a verdict on a board."),
@@ -273,6 +385,8 @@ def confirm_decoupling_placement(pcb_path: str | Path, revision_token: str) -> d
         _PENDING.spend(revision_token)
         built["output_pcb"] = str(out_dir / src.name)
         built["applied"] = sorted(entry["poses"])
+        built |= entry["findings"]  # what the proposal found stays with the written board
+        built["not_checked"] = NOT_CHECKED + decoupling_check.NOT_CHECKED
         built["note"] = ("Run check_decoupling_placement and pcb_check_placement on output_pcb. This is not a routing or "
                          "done claim: only verify_board produces one.")
     return built

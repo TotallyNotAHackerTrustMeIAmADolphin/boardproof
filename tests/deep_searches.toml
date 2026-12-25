@@ -230,7 +230,6 @@
 "_set_at" = { at = 1 }
 "cutout_boxes" = { layer = 2 }
 "read_parts" = { layer = 1 }
-"write_poses.edit" = { at = 1 }
 
 ["pour_step.py"]
 "_copper_items" = { at = 1, computed = 1, layer = 1, size = 1, width = 1 }

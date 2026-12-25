@@ -443,8 +443,6 @@ class PairClearances:
 
 
 def check_changed_copper(pcb_path: str | Path, uuids: list[str] | None = None, confirm_result: dict | None = None) -> dict:
-    from shapely import STRtree
-
     src = Path(pcb_path)
     if not src.is_file():
         return _error(f"file not found: {pcb_path}")
@@ -462,28 +460,46 @@ def check_changed_copper(pcb_path: str | Path, uuids: list[str] | None = None, c
     if not wanted:
         return _error("no changed items: give uuids or a confirm_result that names uuids")
 
+    def by_uuid(items: dict[str, _Item], named: dict[str, list[str]], notes: list[str]) -> list[str] | dict:
+        changed: list[str] = []
+        missing = []
+        for u in wanted:
+            if _as_one(u) not in named:
+                missing.append(u)
+                continue
+            keys = named[_as_one(u)]  # every item with the uuid and every item of each footprint with it: all are checked
+            changed += keys
+            if any(items[k].sharers > 1 for k in keys):
+                notes.append(f"uuid {u} names {len(keys)} items, among them some that share a uuid: all of them were checked, whichever one was changed")
+        if missing:
+            return _error(f"uuids not found on the board (a changed item is never skipped): {missing}")
+        return changed
+
+    return _check(src, lambda: write_layer.load(src), by_uuid, ROW_LIMIT)
+
+
+def check_items(src: Path, root: Any, select: Any) -> dict:
+    """The same check on a tree in memory, for a caller that has not written the change: ``src`` gives the project and the
+    custom rules, ``select(items, named)`` the keys of the changed items. Every row is returned."""
+    return _check(src, lambda: root, lambda items, named, _notes: select(items, named), None)
+
+
+def _check(src: Path, read_root: Any, select: Any, row_limit: int | None) -> dict:
+    from shapely import STRtree
+
     notes: list[str] = []
     incomplete: list[str] = []
     try:
-        items, named, layers = _read_items(write_layer.load(src), notes)
+        items, named, layers = _read_items(read_root(), notes)
     except raw_geometry.UnmeasuredCopper as exc:
         return {"status": "incomplete", "reason": str(exc), "incomplete_reasons": [str(exc)], "note": NOT_A_GATE}
     except Exception as exc:  # noqa: BLE001 - geometry not read is no check at all
         return _error(f"could not read the board's copper from the raw tokens: {exc}")
     incomplete += [n for n in notes if "copper graphic" in n or "no stored fill" in n or "copper layers are not known" in n]
 
-    changed: list[str] = []
-    missing = []
-    for u in wanted:
-        if _as_one(u) not in named:
-            missing.append(u)
-            continue
-        keys = named[_as_one(u)]  # every item with the uuid and every item of each footprint with it: all are checked
-        changed += keys
-        if any(items[k].sharers > 1 for k in keys):
-            notes.append(f"uuid {u} names {len(keys)} items, among them some that share a uuid: all of them were checked, whichever one was changed")
-    if missing:
-        return _error(f"uuids not found on the board (a changed item is never skipped): {missing}")
+    changed = select(items, named, notes)
+    if isinstance(changed, dict):
+        return changed
     changed = list(dict.fromkeys(changed))
 
     try:
@@ -570,9 +586,9 @@ def check_changed_copper(pcb_path: str | Path, uuids: list[str] | None = None, c
         "gate": "not_a_gate",
         "note": NOT_A_GATE,
         "summary": {"changed_items": len(changed), "pairs_checked": len(nearest), "violations": len(violations), "rule_dependent": len(dependent)},
-        "violations": violations[:ROW_LIMIT],
-        "rule_dependent": dependent[:ROW_LIMIT],
-        "truncated": len(violations) > ROW_LIMIT or len(dependent) > ROW_LIMIT,
+        "violations": violations[:row_limit],
+        "rule_dependent": dependent[:row_limit],
+        "truncated": row_limit is not None and (len(violations) > row_limit or len(dependent) > row_limit),
         "incomplete_reasons": incomplete,
         "notes": [n for n in notes if n not in incomplete],
     }

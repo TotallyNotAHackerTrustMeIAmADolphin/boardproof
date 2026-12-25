@@ -2888,7 +2888,7 @@ def build(mcp: MCPServer) -> list[str]:
             "Dry run: propose new poses (page (at x y angle)) for a collection of decoupling capacitors so each supply pad "
             "sits next to its IC supply pin. Writes nothing; returns a revision_token for confirm_decoupling_placement, "
             "the targets, moved (from, to), grading_before and grading_after per capacitor and supply pad, "
-            "not_within_bound_after, ic_changed, seed and placer (script and KiCadRoutingTools version). " + DECOUPLING_PLACEMENT_SENTENCE
+            "not_within_bound_after, ic_changed, not_calculated, seed and placer (script and KiCadRoutingTools version). " + DECOUPLING_PLACEMENT_SENTENCE
             + " Unavailable (code placer_unavailable) when place_simple, the pinned KiCadRoutingTools version, numpy, "
             "scipy or shapely are missing. Only a verify_board PASS is a verdict on a board."
         ),
@@ -2902,7 +2902,8 @@ def build(mcp: MCPServer) -> list[str]:
             "only the target capacitors' (at x y angle) change, pad and text angles turn with them. The revision is reloaded and "
             "every footprint pose compared with the proposal; only a match is moved into place, a mismatch returns ok false "
             "and writes nothing. The revision_token is single use; a project changed since the proposal is refused "
-            "with drift_detected. Run check_decoupling_placement and pcb_check_placement on output_pcb afterwards. Only a "
+            "with drift_detected. The result repeats what the proposal found (copper_hits, lost_connections, zone_refill, "
+            "copper_check, summary, not_calculated). Run check_decoupling_placement and pcb_check_placement on output_pcb afterwards. Only a "
             "verify_board PASS is a verdict on a board. " + write_layer.LOCK_SENTENCE
         ),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
