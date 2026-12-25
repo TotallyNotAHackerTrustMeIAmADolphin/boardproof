@@ -2,7 +2,7 @@
 
 Loaded at start: the always-loaded core tools and the `project` toolset.
 
-The environment variable `BOARDPROOF_TOOLSETS` names further toolsets to load at the start. Their tool descriptions then fill the context of every session; see [Toolsets loaded at the start](../../README.md#toolsets-loaded-at-the-start).
+The environment variable `BOARDPROOF_TOOLSETS` names further toolsets to load at the start. Their tool descriptions then fill the context of every session; see [Toolsets loaded at the start](../INSTALL.md#toolsets-loaded-at-the-start).
 
 `list_toolsets` lists the toolsets, `load_toolset` loads one and `unload_toolset` unloads it. Each tool's own description is the reference for
 its arguments; an argument a tool does not have is refused by name before the tool runs.

@@ -106,14 +106,15 @@ def test_pyproject_lists_easyeda2kicad_as_core_dependency_only():
     assert "assets" not in data["project"].get("optional-dependencies", {})
 
 
-def test_readme_and_third_party_agree_it_is_core():
+def test_install_doc_and_third_party_agree_it_is_core():
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[1]
     readme = " ".join((root / "README.md").read_text(encoding="utf-8").split())
     third = " ".join((root / "THIRD_PARTY.md").read_text(encoding="utf-8").split())
     assert "`assets`" not in readme and "[assets]" not in readme and "(the `assets` extra)" not in readme
-    assert "core dependency" in readme and "easyeda2kicad" in readme
+    install = " ".join((root / "docs" / "INSTALL.md").read_text(encoding="utf-8").split())  # issue 737: moved out of the README
+    assert "easyeda2kicad (AGPL-3.0) is a core dependency" in install
     assert "Optional (`[assets]` extra)" not in third
     assert "core dependency" in third and "subprocess" in third and "never imported" in third
 

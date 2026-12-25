@@ -20,6 +20,10 @@ The rule behind the table: a copyleft tool is only ever run as a separate proces
 | Python packages `mcp`, `pydantic`, `httpx`, `pdfplumber` | MIT, MIT, BSD-3-Clause, MIT | Core dependencies, imported normally. |
 | `pytest`, `pytest-asyncio`, `pytest-xdist` (with `execnet`), `ruff` | MIT | Development dependencies (`dev` extra). |
 
+## Pictures
+
+The pictures `docs/images/openmppt-*.png` show [openMPPT](https://github.com/TotallyNotAHackerTrustMeIAmADolphin/MPPT) v1.4 at commit `3448de9` and stay under its licence, GPL-3.0. `openmppt-render.png` is its own file `images/openmppt_v1.4_render.png`, converted. `openmppt-routing.png` was drawn from its board file, and `openmppt-current-map.png` is an output of `report_copper_resistance` on that file. `agent-view.png` is an output of `render_board_routing` on this project's own rung 1 board.
+
 ## Not used
 
 - `kiutils` (GPLv3) is not used and must not be imported.

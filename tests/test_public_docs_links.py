@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 PUBLIC_DOCS = [
     "README.md",
+    "docs/INSTALL.md",
     "docs/OVERVIEW.md",
     "docs/ARCHITECTURE.md",
     "docs/ROADMAP.md",

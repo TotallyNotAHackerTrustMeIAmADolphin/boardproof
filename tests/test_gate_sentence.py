@@ -39,9 +39,10 @@ def test_other_docs_do_not_contradict_it():
         text = _text(rel)
         assert OLD not in text, rel
         assert "plain PASS" in text and "PASS (necked)" in text, rel
-    for rel in ("README.md", "docs/OVERVIEW.md"):
-        text = _text(rel)
-        assert "protocol 10" in text and "3 of 5" in text, rel
+    # Issue 737: the README is for people who do not know the protocols; it gives the figure and links the ladder.
+    overview, readme = _text("docs/OVERVIEW.md"), _text("README.md")
+    assert "protocol 10" in overview and "3 of 5" in overview
+    assert "3 of 5" in readme and "No plain PASS yet" in readme and "docs/TESTING.md#acceptance-ladder" in readme
 
 
 def test_no_stale_batch_or_open_neck_claims():

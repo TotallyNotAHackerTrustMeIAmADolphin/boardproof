@@ -56,4 +56,4 @@ The board is in a separate hardware repository (not part of this one).
 
 ## Deferred domains (each needs its own map when picked up)
 
-Differential pairs and controlled impedance; thermal; EMI and return paths; mechanical fit and enclosures; creepage for high voltage (`kicad_tools.creepage` is unused); test points and ICT; assembly variants; design diffing; Linux and macOS support (everything so far is Windows-only); packaging and distribution.
+Differential pairs and controlled impedance; thermal; EMI and return paths; mechanical fit and enclosures; creepage for high voltage (`kicad_tools.creepage` is unused); test points and ICT; assembly variants; design diffing; macOS support (Windows and Linux are tested, official measurements are from Windows); packaging and distribution.
