@@ -9,7 +9,7 @@ net-class clearance, which is stricter than KiCad (KiCad checks a same-class pai
 
 Fail closed (P9): a segment that already violates, a pair a custom clearance rule may change (``rule_dependent``),
 and a ``.kicad_dru`` rule that may limit the track's width or measure other distances (``track_width`` that may
-match the net, any ``physical_clearance``, ``physical_hole_clearance``, ``edge_clearance`` or ``diff_pair_gap``
+match the net, any of ``dru.PHYSICAL_KINDS`` (``physical_clearance``, ``mechanical_clearance`` and their hole forms), ``edge_clearance`` or ``diff_pair_gap``
 rule) leave the segment at its width, reported as ``not_checked`` with the reason. A locked segment or a group
 member stays as it is. Stored zone fills count as copper (no refill), so a track next to a fill is widened only as
 far as the stored fill allows.
@@ -32,7 +32,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from boardproof import board_rules, changed_copper, checkpoint, drc_compare, dru, kicad_cli, rule_files, track_edit, write_layer
+from boardproof import board_rules, changed_copper, checkpoint, drc_compare, dru, kicad_cli, rule_files, testpoint_rule, track_edit, write_layer
 from boardproof.placement_anchor import is_locked
 from boardproof.raw_geometry import RawGeometryError, net_name, net_table
 
@@ -47,7 +47,7 @@ _NM = 1_000_000
 # rule types whose limit the clearance check does not measure: a segment such a rule may reach is not widened
 # (clearance and hole_clearance rules are resolved by check_changed_copper itself; a pair a rule may change comes
 # back as rule_dependent)
-_TWO_ITEM_UNSURE = ("physical_clearance", "physical_hole_clearance", "edge_clearance", "diff_pair_gap", "creepage",
+_TWO_ITEM_UNSURE = (*dru.PHYSICAL_KINDS, "edge_clearance", "diff_pair_gap", "creepage",
                     "silk_clearance")
 
 NOTE = ("This is not a routing or done claim: only a verify_board PASS on the new revision may be reported as "
@@ -86,7 +86,7 @@ def _rule_blocks(src: Path) -> tuple[list[Any], dict]:
     rules, _version, problems = dru.parse(text)
     if problems:
         raise _Refused(f"the .kicad_dru is not readable as KiCad loads it: {problems}")
-    return [r for r in rules if any(c.kind in ("track_width", *_TWO_ITEM_UNSURE) for c in r.constraints)], data
+    return [r for r in rules if any(c.kind in ("track_width", *_TWO_ITEM_UNSURE) for c in r.constraints) and not testpoint_rule.is_own(r)], data  # that one holds pads only
 
 
 def _unsure_rules(rules: list[Any], data: dict, net: str) -> list[str]:

@@ -13,14 +13,10 @@ import pytest
 from kicad_tools.sexp import parse_string
 from tests.test_alignment_offsets import _uuid, board, seg, tp, via
 
-from boardproof import gerber_openings, kicad_cli, testpoint_distance, write_layer
+from boardproof import gerber_openings, kicad_cli, testpoint_distance, testpoint_rule, write_layer
 
 NETS = {1: "VCC", 2: "LED_ANODE", 3: "GND"}
-RULE = """(version 1)
-(rule "test point probe"
-  (constraint physical_clearance (min 0.5mm))
-  (condition "A.Reference == 'TP*' && B.Type == 'Pad' && A.Net != B.Net"))
-"""
+RULE = "(version 1)\n" + testpoint_rule.render(0.5)
 
 
 def part(ref: str, x: float, y: float, net: int, shape: str = "rect", more: str = "", layers: str = '"F.Cu" "F.Mask"') -> str:
@@ -108,7 +104,7 @@ def test_the_mask_opening_counts_for_solder(cases) -> None:
 
 
 def test_the_findings_on_pads_are_those_of_a_rule_in_kicad(cases, tmp_path) -> None:
-    """The rule the Skill gives, word for word, on the same board."""
+    """The rule propose_board_rules writes (issue 667), which the Skill names, on the same board."""
     _pcb, _out, rows = cases
     copy = board(tmp_path, *CASES)
     _rules(copy, RULE)
@@ -116,7 +112,7 @@ def test_the_findings_on_pads_are_those_of_a_rule_in_kicad(cases, tmp_path) -> N
     assert ["actual 0.2800 mm" in v["description"] for v in hits] == [True] and "TP1" in str(hits[0]["items"])
     assert [n for n, r in rows.items() if any(u["kind"] == "pad" for u in r["under_probe_mm"])] == ["TP1"]
     skill = (Path(__file__).parents[1] / ".claude/skills/kicad-verification/SKILL.md").read_text(encoding="utf-8")
-    assert " ".join(RULE.split("\n", 1)[1].split()) in " ".join(skill.split())
+    assert "propose_board_rules(pcb_path, testpoint_probe_mm=0.5)" in skill
 
 
 # KiCad loads it; the reader refuses an arc whose mid is not its middle

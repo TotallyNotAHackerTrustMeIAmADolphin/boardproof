@@ -370,6 +370,8 @@ def check_decoupling_placement(
                     "pad_boxes": label,
                 })
                 sure_gaps[id(pairs[-1])] = round(sure_gap, 4) if math.isfinite(sure_gap) else math.inf
+                if gap <= max_pad_gap_mm < sure_gaps[id(pairs[-1])]:  # only then: the pair may be farther apart than the bound
+                    pairs[-1]["outline_not_exact"] = True
             if unmeasured:
                 skipped.append({"reference": ref, "reason": "pad_copper_not_measured", "net": net, "details": sorted(set(unmeasured))})
                 if not pairs:

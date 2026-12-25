@@ -20,7 +20,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
-from boardproof import dru, dru_diff
+from boardproof import dru, dru_diff, testpoint_rule
 
 LISTED = 50
 
@@ -684,6 +684,8 @@ def _custom_rules(baseline: dict, current_raw: str | None) -> list[dict]:
     if raw == current_raw or (raw is not None and current_raw is not None and _silent(raw, current_raw)):
         return out
     proven = _reading_proven(raw) and _reading_proven(current_raw)
+    if proven and testpoint_rule.only_adds(raw, current_raw):
+        return out  # the managed test point rule, checked beside every other rule and before all of its type
     diff = dru_diff.diff_rules(_translated(raw), _translated(current_raw), detail=True)
     for change in diff["changes"]:
         setting = change["constraint"] or change["change"]

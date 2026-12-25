@@ -20,7 +20,8 @@ items may then describe different boards.
 
 Order files are compared by file name, zip members included, line by line. Left out of the comparison: dates, and
 the name and GUID of the Gerber project id. The revision in the project id stays in. A pair that differs only in
-the KiCad version that wrote it is a warning.
+the KiCad version that wrote it is a warning. Files whose coordinates all lie one offset apart match only as a whole set
+(``_origin``, ``order_file_shift``).
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from boardproof import (
-    bom_lcsc, copper_edge, decoupling_check, gate_state, muted_checks, raw_geometry, silk_minimums, title_block, write_layer,
+    bom_lcsc, copper_edge, decoupling_check, gate_state, muted_checks, order_file_shift, raw_geometry, silk_minimums, title_block, write_layer,
 )
 from boardproof import verify_board as gate
 from boardproof.manufacturing_profiles.compare import compare_to_profile
@@ -191,7 +192,37 @@ def _silkscreen(pcb: Path, manufacturer: str, choice: Callable[[], tuple], detai
                    **listing("not_measured", [{k: u.get(k) for k in ("text", "owner", "field", "layer", "reason")} for u in unread], detail))
 
 
-def _decoupling(pcb: Path, power_nets: list[str] | None, declared: str | None) -> dict[str, Any]:
+MEASURED_WHY = ("each capacitor is measured to the nearest pad that a U<digits> part has on the capacitor's supply net, on its own board side if there "
+                "is one there. The board file does not say which part a capacitor serves, and a transistor or connector on the net is never measured to: "
+                "name a capacitor that belongs to such a part in not_decoupling")
+
+
+CALLERS_WORD = "the caller's statement: nothing here checked that the capacitor belongs there"
+
+
+def _capacitor_rows(result: dict[str, Any]) -> list[dict[str, Any]]:
+    listed = result["capacitors"]
+    return listed["items"] if "items" in listed else listed["worst"]
+
+
+def _measured(row: dict[str, Any]) -> dict[str, Any]:
+    near = row["nearest"]
+    return {"net": row["net"], "capacitor": row["capacitor"], "capacitor_pad": row["supply_pad"], "ic": near["ic"], "ic_pin": near["pin"],
+            "gap_mm": near["gap_mm"], "status": row["status"], "supply_pins_on_net": row["pairs_total"]}
+
+
+def _pins_without_capacitor(rows: list[dict[str, Any]], named: dict[str, str]) -> list[dict[str, str]]:
+    """The IC supply pins on the nets of the ``named`` capacitors that no other capacitor is near to."""
+    nets = {r["net"] for r in rows if r["capacitor"] in named}
+    pins = {(p["net"], p["ic"], p["pin"]) for r in rows if r["net"] in nets for p in r["pairs"]}
+    served = {(p["net"], p["ic"], p["pin"]) for r in rows if r["capacitor"] not in named for p in r["pairs"]
+              if p["same_side"] and not p["over_threshold"] and not p.get("outline_not_exact")}
+    return [{"net": net, "ic": ic, "ic_pin": pin} for net, ic, pin in sorted(pins - served)]
+
+
+def _decoupling(pcb: Path, power_nets: list[str] | None, declared: str | None, not_decoupling: dict[str, str] | None = None,
+                detail: bool = False) -> dict[str, Any]:
+    named = not_decoupling or {}
     result = decoupling_check.check_decoupling_placement(pcb, power_nets=power_nets)
     if result.get("status") not in ("ok", "nothing_checked"):
         return _item("incomplete", [str(result.get("reason"))])
@@ -199,6 +230,11 @@ def _decoupling(pcb: Path, power_nets: list[str] | None, declared: str | None) -
     shown = {"threshold_mm": result["threshold_mm"], "summary": summary, "skipped": result["skipped"],
              "not_judged_on_supply_nets": result["classification"]["excluded_by_reference_rule_on_supply_nets"],
              "unclassified_shared_nets": result["classification"]["unclassified_shared_nets"], "capacitors": result["capacitors"]}
+    not_there = sorted(set(named) - set(result["classification"]["capacitors"]))
+    if not_there:
+        return _item("incomplete", [f"not_decoupling names {', '.join(not_there)}: no capacitor (C<digits>, one footprint of that reference) of this board"], **shown)
+    if named:  # their measured rows are added below, when anything was measured
+        shown["left_out_by_caller"] = [{"capacitor": ref, "belongs_to": named[ref], "basis": CALLERS_WORD, "measured": []} for ref in sorted(named)]
     if result["status"] == "nothing_checked":
         if declared and not result["skipped"] and not shown["unclassified_shared_nets"]:
             if shown["not_judged_on_supply_nets"]:
@@ -208,11 +244,34 @@ def _decoupling(pcb: Path, power_nets: list[str] | None, declared: str | None) -
         return _item("incomplete", ["no capacitor on a supply net shared with an IC was found: name the nets in power_nets, or declare "
                                     "decoupling_distance in not_applicable when the board has none"], **shown)
     parts = []
-    undecided = summary["counts_by_status"]["incomplete"]
+    undecided, flagged, checked = summary["counts_by_status"]["incomplete"], summary["flagged"], summary["checked"]
+    if named or result["capacitors"].get("truncated"):
+        result = decoupling_check.check_decoupling_placement(pcb, power_nets=power_nets, detail=True, limit=decoupling_check.MAX_LIMIT)
+        if result.get("status") != "ok" or len(_capacitor_rows(result)) != checked:
+            return _item("incomplete", ["not every measured capacitor could be listed"], **shown)
+    rows = _capacitor_rows(result)
+    if named:
+        kept = [r for r in rows if r["capacitor"] not in named]
+        undecided = sum(r["status"] == "incomplete" for r in kept)
+        flagged, checked = sum(r["status"] != "ok" for r in kept), len(kept)
+        bare = _pins_without_capacitor(rows, named)
+        shown["left_out_by_caller"] = [{"capacitor": ref, "belongs_to": named[ref], "basis": CALLERS_WORD, "measured": [_measured(r) for r in rows if r["capacitor"] == ref]}
+                                       for ref in sorted(named)]
+        shown["supply_pins_without_near_capacitor"] = bare
+        if bare:
+            parts.append(("warnings", f"without the capacitors left out by the caller, {len(bare)} IC supply pin(s) have no capacitor near them on their side: "
+                                      + ", ".join(f"{b['ic']}.{b['ic_pin']} ({b['net']})" for b in bare)))
+        said = f"{len(named)} capacitor(s) left out on the caller's word, not judged: {', '.join(sorted(named))}"
+        parts.append(("no_findings", said))
+    far = {r["net"] for r in rows if r["status"] != "ok" and r["capacitor"] not in named}
+    on_net = [_measured(r) for r in sorted(rows, key=lambda r: r["net"]) if r["net"] in far]
+    crowded = [m for m in on_net if len({o["capacitor"] for o in on_net if o["net"] == m["net"]}) > 1]
+    if crowded:
+        shown |= {"measured_why": MEASURED_WHY, **listing("measured_against", crowded, detail)}
     if undecided:
-        parts.append(("incomplete", f"{undecided} of {summary['checked']} capacitor supply pad(s) could not be decided: the copper or outline of a pad is not known"))
-    if summary["flagged"] > undecided:
-        parts.append(("warnings", f"{summary['flagged'] - undecided} of {summary['checked']} capacitor supply pad(s) too far from an IC supply pin or on the other side"))
+        parts.append(("incomplete", f"{undecided} of {checked} capacitor supply pad(s) could not be decided: the copper or outline of a pad is not known"))
+    if flagged > undecided:
+        parts.append(("warnings", f"{flagged - undecided} of {checked} capacitor supply pad(s) too far from an IC supply pin or on the other side"))
     if not summary["coverage_complete"]:
         parts.append(("warnings", f"not every part on a supply net was judged: {', '.join(summary['coverage_gaps'])}"))
     return _judged(parts, **shown)
@@ -516,6 +575,55 @@ def _first_differences(old: str, new: str) -> list[dict[str, Any]]:
     return rows[:3]
 
 
+def _origin(pairs: list[tuple[str, str, bytes, str, bytes]], unproven: list[str]) -> tuple[dict[str, Any], list[tuple[str, str]], bool]:
+    """Whether the existing files are the fresh ones from another coordinate origin.
+
+    ``pairs``: (name, where, existing bytes, fresh kind, fresh bytes) of every compared file; ``unproven``: what
+    already keeps the set from being compared in full. Returns the offset of every file that has one ({where: (offset in mm,
+    other KiCad version)}), the (state, reason) parts, and whether the shifted files count as a match: only when every Gerber,
+    drill and placement file is read in full and has the same offset."""
+    found: dict[str, tuple[order_file_shift.Offset, bool]] = {}
+    unread: list[str] = []
+    kinds: set[str] = set()
+    for name, where, old, kind, new in pairs:
+        if kind == "job" or (kind == "table" and re.search("bom", name, re.IGNORECASE)
+                             and not any(order_file_shift.has_positions(data.decode("latin-1")) for data in (old, new))):
+            continue  # they hold no coordinates and are compared as they are
+        kinds.add(kind)
+        try:
+            offset = order_file_shift.offset_between(*(comparable(data, kind, version=False) for data in (old, new)), kind)
+            if offset is not None:
+                versions = [_VERSION_LINE.findall(comparable(data, kind, version=True)) if kind != "table" else [] for data in (old, new)]
+                found[where] = (offset, versions[0] != versions[1])
+        except order_file_shift.NotRead as exc:
+            unread.append(f"{where}: {exc}")
+    groups, without = order_file_shift.origins({where: offset for where, (offset, _) in found.items()})
+    unread += [f"{where}: its coordinates do not all differ by one offset" for where in without]
+    offsets = {where: (order_file_shift.mm(own), found[where][1]) for own, places in groups for where in places}
+    if not any(own != (0, 0) for own, _ in groups):
+        return {}, [], False
+
+    def named(own: tuple[int, int]) -> str:
+        return "(" + ", ".join(f"{v:.6f}".rstrip("0").rstrip(".") for v in order_file_shift.mm(own).values()) + ") mm"
+
+    if len(groups) > 1:
+        listed = "; ".join(f"{named(own)} in {len(places)} file(s), for example {places[0]}" for own, places in sorted(groups, key=lambda g: len(g[1])))
+        return offsets, [("findings", f"the existing order files do not share one origin: against the fresh files their coordinates are shifted by {listed}. "
+                                      "Used together, holes or parts would lie beside the pads")], False
+    [(own, places)] = groups
+    why = [*unproven, *unread, *(f"no {what} file was compared" for kind, what in (("gerber", "Gerber"), ("drill", "drill"), ("table", "placement"))
+                                 if kind not in kinds)]
+    if not any(found[where][0].unit_nm == 1 for where in places):
+        why.append("no Gerber coordinate was compared")
+    if why:
+        return offsets, [("findings", f"{len(places)} existing order file(s) are shifted by {named(own)} against the fresh ones, but that is not proven "
+                                      f"for every file, so they count as different: {why[0]}")], False
+    rounded = " to the last digit of the drill and placement files" if any(o % found[w][0].unit_nm for w in places for o in own) else ""
+    return offsets, [("no_findings", f"the existing order files hold the same data from another origin: every coordinate of the Gerber, drill and placement "
+                                     f"files is shifted by {named(own)}{rounded} (fresh minus existing, Y up) and nothing else differs in them. Each set is complete in itself and the two must not be mixed: "
+                                     "a fresh drill file with the existing Gerbers puts the holes beside the pads")], True
+
+
 def compare_order_files(existing: dict[str, Any], fresh: dict[str, Any], detail: bool = True) -> dict[str, Any]:
     """The item ``order_files_match`` for two ``collect`` results."""
     parts: list[tuple[str, str]] = [("incomplete", p) for p in (*existing["problems"], *fresh["problems"])]
@@ -529,10 +637,11 @@ def compare_order_files(existing: dict[str, Any], fresh: dict[str, Any], detail:
     unknown = [*_undecided(existing["other"]), *loose]
     if unknown:
         parts.append(("incomplete", f"{len(unknown)} file(s) were not compared and may be order files: for example {unknown[0]}"))
-    same, version_only, different = [], [], []
+    same, version_only, different, pairs = [], [], [], []
     for name, copies in sorted(fresh["files"].items()):
         new, kind = copies[0][2], copies[0][1]
         for where, old_kind, old in existing["files"].get(name, []):
+            pairs.append((name, where, old, kind, new))
             if comparable(old, old_kind, version=True) == comparable(new, kind, version=True):
                 same.append(where)
             elif comparable(old, old_kind, version=False) == comparable(new, kind, version=False):
@@ -542,6 +651,21 @@ def compare_order_files(existing: dict[str, Any], fresh: dict[str, Any], detail:
                     comparable(old, old_kind, version=False), comparable(new, kind, version=False))})
     missing = sorted(set(fresh["files"]) - set(existing["files"])) if existing["files"] else []
     extra = sorted(where for _, where, _ in unmatched if where not in loose) if fresh["files"] else []
+    shifted: list[str] = []
+    offset = None
+    if different:
+        unproven = [f"{n} {what}" for n, what in ((len(missing), "fresh file(s) have no existing one"), (len(extra), "existing file(s) have no fresh one"),
+                                                  (len(unknown), "file(s) were not compared"),
+                                                  (len(existing["problems"]) + len(fresh["problems"]), "file(s) or folder(s) could not be read")) if n]
+        offsets, said, match = _origin(pairs, unproven)
+        parts += said
+        if match:
+            shifted = [d["file"] for d in different if d["file"] in offsets]
+            version_only += [where for where in shifted if offsets[where][1]]
+            offset = offsets[shifted[0]][0]
+            different = [d for d in different if d["file"] not in offsets]
+        else:
+            different = [{**d, "offset_mm": offsets[d["file"]][0]} if d["file"] in offsets else d for d in different]
     if different:
         parts.append(("findings", f"{len(different)} existing order file(s) differ from the fresh ones: for example {different[0]['file']}"))
     if missing:
@@ -549,8 +673,9 @@ def compare_order_files(existing: dict[str, Any], fresh: dict[str, Any], detail:
     if extra:
         parts.append(("findings", f"{len(extra)} existing order file(s) have no fresh one of the same name: for example {extra[0]}"))
     if version_only:
-        parts.append(("warnings", f"{len(version_only)} existing order file(s) differ only in the KiCad version that wrote them"))
-    return _judged(parts, same_count=len(same), **listing("different", different, detail), **listing("only_fresh", missing, detail),
+        parts.append(("warnings", f"{len(version_only)} existing order file(s) {'differ' if offset is None else 'differ, the origin aside,'} only in the KiCad version that wrote them"))
+    origin = {} if offset is None else {"origin_offset_mm": offset, **listing("shifted", shifted, detail)}
+    return _judged(parts, same_count=len(same), **origin, **listing("different", different, detail), **listing("only_fresh", missing, detail),
                    **listing("only_existing", extra, detail), **listing("other_kicad_version", version_only, detail),
                    **listing("not_compared", not_compared, detail),
                    ignored="dates, and the name and GUID of the Gerber project id")
@@ -608,9 +733,12 @@ def _inside(path: Path, folder: Path) -> bool:
     return any(p.exists() and p.samefile(folder) for p in (resolved, *resolved.parents)) if folder.exists() else False
 
 
-def _refusal(pcb: Path, root: Path, out: Path, order_files_dir: str | None, not_applicable: Any) -> str | None:
+def _refusal(pcb: Path, root: Path, out: Path, order_files_dir: str | None, not_applicable: Any, not_decoupling: Any = None) -> str | None:
     if not pcb.is_file():
         return f"file not found: {pcb}"
+    if not_decoupling is not None and not (isinstance(not_decoupling, dict) and all(
+            isinstance(k, str) and isinstance(v, str) and v.strip() for k, v in not_decoupling.items())):
+        return "not_decoupling maps the reference of a capacitor to what it belongs to, a non-empty text"
     if not_applicable is not None and not (isinstance(not_applicable, dict) and all(
             k in MAY_NOT_APPLY and isinstance(v, str) and v.strip() for k, v in not_applicable.items())):
         return f"not_applicable maps {' or '.join(MAY_NOT_APPLY)} to a non-empty reason; no other item can be left out"
@@ -648,6 +776,7 @@ def run_pre_order_check(
     rotation_corrections: dict[str, float] | None = None,
     power_nets: list[str] | None = None,
     not_applicable: dict[str, str] | None = None,
+    not_decoupling: dict[str, str] | None = None,
     time_limit_s: int | None = None,
     detail: bool = False,
     progress: Callable[[str], None] | None = None,
@@ -657,7 +786,7 @@ def run_pre_order_check(
 
     pcb, out = Path(pcb_path), Path(output_dir)
     root = Path(schematic_path) if schematic_path else pcb.with_suffix(".kicad_sch")
-    problem = _refusal(pcb, root, out, order_files_dir, not_applicable)
+    problem = _refusal(pcb, root, out, order_files_dir, not_applicable, not_decoupling)
     if problem:
         return {"status": "refused", "reason": problem, "written": False}
     declared = not_applicable or {}
@@ -694,7 +823,7 @@ def run_pre_order_check(
         "board_gate": board_gate,
         "bom_fields": _guarded(lambda: _bom_fields(pcb, root, export, detail)),
         "silkscreen_minimums": _guarded(lambda: _silkscreen(pcb, manufacturer, choice, detail)),
-        "decoupling_distance": _guarded(lambda: _decoupling(pcb, power_nets, declared.get("decoupling_distance"))),
+        "decoupling_distance": _guarded(lambda: _decoupling(pcb, power_nets, declared.get("decoupling_distance"), not_decoupling, detail)),
         "copper_to_edge": _guarded(lambda: _copper_to_edge(pcb, manufacturer, choice, graded, detail)),
         "revision_marking": _guarded(revision),
         "order_files": order_files,

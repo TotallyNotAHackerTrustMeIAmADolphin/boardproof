@@ -15,7 +15,9 @@ Propose reads the board from raw tokens (``changed_copper._read_items``, ``place
    footprints, its courtyard meets no other courtyard on the same side of the board, and no drilled pad hole of one lies in a courtyard
    of the other on either side (KiCad's pth_inside_courtyard and npth_inside_courtyard). Pour of another net is no obstacle:
    the refill moves it back, and the DRC of the confirm judges the result;
-3. of the free spots the one with the most room around it is taken.
+3. of the free spots those where nothing was seen within the two distances of ``check_testpoint_distances`` go first (``testpoint_places``: a probe that slips onto another
+   net, solder that flows to a pad of the same net on another part), then those with nothing seen within the probe distance, and of these the one with
+   the most room around it is taken. Where none does the test point is placed all the same and its row says what is near (issue 579); the confirm measures the result.
 
 A test point with no free spot whose net has fill on another layer gets a spot over that fill with a through via beside the
 pad and a track from pad to via (sizes: the net class of the net). A test point that finds none is reported and stays.
@@ -23,6 +25,8 @@ A side is never changed (issue 563).
 
 Confirm copies the project into a new revision, refills the unchanged copy with kicad-cli as the baseline, moves the test
 points through the write layer, refills, reloads and refuses (``write_not_verified``) unless ``CHECK_SENTENCE`` holds.
+The search knows no silkscreen rule and not every other one, so a moved test point that a new error-level finding names is left
+out and the smaller batch is built and proven again from a fresh copy, with every check (issue 579).
 
 Test seams ``fill`` and ``drc`` are keywords of the Python functions only; the tool layer must not expose them.
 """
@@ -39,12 +43,13 @@ from typing import Any
 
 from kicad_tools.sexp import SExp
 
-from boardproof import board_groups, board_rules, changed_copper, checkpoint, copper_width_compare, courtyard_area, drc_compare, edge_loops, kicad_cli, net_groups, placement_anchor, raw_geometry, rule_files, write_layer
+from boardproof import board_groups, board_rules, changed_copper, checkpoint, copper_width_compare, courtyard_area, drc_compare, edge_loops, kicad_cli, net_groups, output_detail, placement_anchor, raw_geometry, rule_files, testpoint_distance, testpoint_places, write_layer
 from boardproof.alignment_offsets import _is_test_point
 from boardproof.copper_path_check import node_layer, node_num, node_xy
 from boardproof.dangling_copper import net_of_uuids
 from boardproof.stitching_vias import _fill_areas, _read_via, _via_node
 from boardproof.net_groups import pairs_per_net
+from boardproof.testpoint_places import shifted as _shifted
 
 _clock = time.time  # replaced in tests
 _PENDING = checkpoint.Pending(clock=lambda: _clock())
@@ -64,7 +69,9 @@ CHECK_SENTENCE = (
     "false, nothing written) unless: every test point, via and track reads back exactly as planned and nothing else "
     "but zone fill changed; each moved test point still fits by the same rules; there is no new error-level DRC finding; no "
     "unconnected item opened (" + net_groups.OPENED_CLAUSE + "), and each test point that touched no copper of its net before lowers its net's count by one; "
-    "and no unconnected item names a moved test point's pad, via or track."
+    "and no unconnected item names a moved test point's pad, via or track. A new error-level DRC finding (silkscreen, for example) that names a moved test point "
+    "does not refuse the others: that one stays where it was, is listed in without_room with the finding, and the smaller batch is built and checked again from "
+    "the start; so is one that no longer fits because another stayed. When none is left, when none of the new findings names a moved test point, or when those that do are on a uuid that two items of the board share, all is refused."
 )
 
 
@@ -92,7 +99,10 @@ class _Board:
 
         self.incomplete: list[str] = []
         self.notes: list[str] = []
-        self.root = root
+        self.root, self.pcb = root, pcb
+        self.read_places: Callable[[], testpoint_places.Places] | None = None  # set by the search
+        self._places: testpoint_places.Places | None = None
+        self.no_places = ""  # why the two distances are not known
         self.items, _named, self.layers = changed_copper._read_items(root, self.notes)
         self.members: dict[int, list[Any]] = {}  # by footprint node, not by uuid: footprints may share one (issue 575)
         for item in self.items.values():
@@ -283,6 +293,52 @@ class _Board:
         here = np.zeros((1, 2))
         return not self.copper_blocked(tp.item, here, own)[0][0] and not self.courtyard_blocked(tp, here)[0][0]
 
+    def via_fits(self, tp: _TestPoint, via: str, track: str) -> bool:
+        """Whether the via and the track of ``via_plan`` stand free by the rules they were planned with."""
+        import numpy as np
+
+        here, own = np.zeros((1, 2)), {tp.item.uuid, via, track}
+        return not self.copper_blocked(self.items[via], here, own)[0][0] and not self.copper_blocked(self.items[track], here, own, same_net=False)[0][0]
+
+    # ---- the two distances
+
+    def places(self) -> testpoint_places.Places | None:
+        """The distances round the places of the test points to move, read once and only when a place is free; None and ``no_places`` when that failed."""
+        if self._places is None and not self.no_places:
+            try:
+                self._places = self.read_places()
+            except Exception as exc:  # noqa: BLE001 - the distances guide the choice; without them it goes by the room alone and the row says so
+                self.no_places = f"the distances could not be read: {exc}"
+        return self._places
+
+    def pick(self, tp: _TestPoint, offsets: Any, free: Any, room: Any) -> tuple[int, float] | None:
+        """``(index, score)`` of the best free offset: its rank by the distances first, then the most room."""
+        import numpy as np
+
+        at = np.flatnonzero(free)
+        if not len(at):
+            return None
+        rank = self._ask(lambda places: places.rank(tp.uuid, offsets[at]))
+        rank = np.zeros(len(at)) if rank is None else rank
+        score = rank * 1e6 + np.minimum(room[at], 1e5)
+        i = int(score.argmax())
+        return int(at[i]), float(score[i])
+
+    def _ask(self, question: Callable[[testpoint_places.Places], Any]) -> Any:
+        """The answer of ``places``; None without them, and from an error on for good: the distances guide the choice, they do not stop it."""
+        places = self.places()
+        try:
+            return question(places) if places else None
+        except Exception as exc:  # noqa: BLE001 - the search goes on by the room alone, and every row says that it is not known
+            self._places, self.no_places = None, f"the distances could not be measured: {exc}"
+            return None
+
+    def distances(self, tp: _TestPoint) -> dict:
+        """What was seen round the test point where it is now."""
+        import numpy as np
+
+        return self._ask(lambda places: places.row(tp.uuid, np.zeros(2))) or {"seen": "not_known"}
+
     # ---- candidate spots
 
     def joins(self, tp: _TestPoint, zone: Any) -> bool:
@@ -319,14 +375,15 @@ class _Board:
         return _on_nm_grid(tp, np.concatenate(out)) if out else np.zeros((0, 2))
 
     def best(self, tp: _TestPoint, offsets: Any) -> tuple[int | None, Any, dict[str, int]]:
-        """The free offset with the most room, the free mask and how many spots each check blocked."""
+        """The free offset with the best rank by the distances and then the most room, the free mask and how many spots each check blocked."""
         import numpy as np
 
         copper, room_a = self.copper_blocked(tp.item, offsets, {tp.item.uuid})
         yard, room_b = self.courtyard_blocked(tp, offsets)
         free = ~copper & ~yard
         counts = {"spots": len(offsets), "blocked_by_clearance": int(copper.sum()), "blocked_by_courtyard": int(yard.sum())}
-        return (int(np.where(free, np.minimum(room_a, room_b), -np.inf).argmax()) if free.any() else None), free, counts
+        found = self.pick(tp, offsets, free, np.minimum(room_a, room_b))
+        return found[0] if found else None, free, counts
 
     # ---- via beside the pad
 
@@ -371,12 +428,12 @@ class _Board:
                 ok = _covered(poly, origin, size / 2, at)
                 ok &= ~self.copper_blocked(via, at, {tp.item.uuid})[0]
                 ok &= ~self.copper_blocked(stub, offsets, {tp.item.uuid}, same_net=False)[0]
-                if ok.any():
-                    i = int(np.where(ok, room, -np.inf).argmax())
-                    if choice is None or room[i] > choice[0]:
+                if found := self.pick(tp, offsets, ok, room):
+                    i, score = found
+                    if choice is None or score > choice[0]:
                         centre = [round(float(v), 6) for v in offsets[i] + tp.centre]
                         end = [round(float(v), 6) for v in at[i] + tp.centre]
-                        choice = (float(room[i]), {
+                        choice = (score, {
                             "offset": offsets[i],
                             "via": {"x": end[0], "y": end[1], "size": size, "drill": drill, "layers": [self.layers[0], self.layers[-1]],
                                     "net": net, "connects_to_layer": fill_layer},
@@ -388,6 +445,8 @@ class _Board:
         import shapely
 
         dx, dy = float(offset[0]), float(offset[1])
+        if self._places is not None:
+            self._ask(lambda places: places.move(tp.uuid, offset, extra))
         tp.item.shapes = [(la, _shifted(c, offset.reshape(1, 2))[0], r) for la, c, r in tp.item.shapes]
         tp.item.holes = [(on, _shifted(c, offset.reshape(1, 2))[0], r) for on, c, r in tp.item.holes]
         self.courtyards[id(tp.part)] = {side: _shifted(c, offset.reshape(1, 2))[0] for side, c in self.courtyards[id(tp.part)].items()}
@@ -461,15 +520,6 @@ def _courtyards(part: placement_anchor.Part, hulls: list[str]) -> dict[str, Any]
     if hull:
         hulls.append(part.reference or raw_geometry.direct_uuid(part.node) or "?")
     return out
-
-
-def _shifted(core: Any, offsets: Any) -> Any:
-    import numpy as np
-    import shapely
-
-    count = int(shapely.get_num_coordinates(core))
-    copies = np.full(len(offsets), core, dtype=object)
-    return shapely.transform(copies, lambda c: c + np.repeat(offsets, count, axis=0))
 
 
 def _covered(poly: Any, core: Any, r: float, offsets: Any) -> Any:
@@ -546,6 +596,7 @@ def _search(board: _Board, todo: list[_TestPoint]) -> tuple[list[dict], list[dic
     moves: list[dict] = []
     kept: list[dict] = []
     waiting: list[_TestPoint] = []
+    placed: list[_TestPoint] = []
     failed: dict[str, dict] = {}
     named = placement_anchor.namesakes(board.root)
     for tp in todo:
@@ -557,6 +608,8 @@ def _search(board: _Board, todo: list[_TestPoint]) -> tuple[list[dict], list[dic
                                "is (clearance, a via or pad of its own net, or a courtyard); moving it would leave that copper open: change that copper first"}
         else:
             waiting.append(tp)
+    moving = [tp.uuid for tp in waiting]
+    board.read_places = lambda: testpoint_places.read(board.pcb, moving)  # here and not in the class, so that the scan of the write sites sees it
     progress = True
     while waiting and progress:
         progress = False
@@ -583,7 +636,10 @@ def _search(board: _Board, todo: list[_TestPoint]) -> tuple[list[dict], list[dic
                                 **({"via": extra["via"], "track": extra["track"]} if extra else {})})
             failed.pop(tp.uuid, None)
             waiting.remove(tp)
+            placed.append(tp)
             progress = True
+    for move, tp in zip(moves, placed, strict=True):  # now that every test point is where it stays
+        move["distances"] = board.distances(tp)
     return moves, kept, list(failed.values())
 
 
@@ -625,7 +681,10 @@ def propose_testpoint_placement(
         return _error(f"could not read the board: {exc}")
     not_measured = board.notes + [f"footprint {n} has neither courtyard nor pad: not an obstacle here" for n in board.unmeasured]
     base = {"summary": {"moved": len(moves), "with_via": sum(1 for m in moves if "via" in m), "already_on_net_copper": len(kept),
-                        "without_room": len(without), "refused": len(refused)},
+                        "without_room": len(without), "refused": len(refused),
+                        "something_near": sum(1 for m in moves if m["distances"]["seen"] == "near"),
+                        "distances_not_known": sum(1 for m in moves if m["distances"]["seen"] == "not_known")},
+            "distances": testpoint_places.LIMITS | output_detail.listing("not_known", ([board.no_places] if board.no_places else board.places().unknown) if moves else [], False),
             "moves": moves, "already_on_net_copper": kept, "without_room": without, "refused": refused,
             "nets_without_testpoint": empty, "not_measured": not_measured}
     if not moves:
@@ -736,6 +795,22 @@ def _isolated(board: _Board, moves: list[dict]) -> Counter:
     return out
 
 
+def _named_by(new: list[dict], root: Any, moves: list[dict]) -> dict[str, dict]:
+    """The moved test points to leave out because of ``new`` findings: uuid -> the row's ``reason`` and ``findings``. Of several that one
+    finding names, the last one goes. A uuid that two items share tells no test point, and its finding counts for none."""
+    nodes, owner = _footprints(root), {}
+    for i, m in enumerate(moves):
+        ids = [raw_geometry.direct_uuid(n) for n in nodes[m["uuid"]].iter_all() if not n.is_atom]
+        owner |= {drc_compare._as_one(u): i for u in (*ids, m.get("via_uuid"), m.get("track_uuid")) if u}
+    out: dict[str, dict] = {}
+    names = [(sorted({owner[u] for i in f["items"] if (u := drc_compare._as_one(str(i.get("uuid")))) in owner}), f) for f in new if not f.get("shared_uuid")]
+    for named, finding in sorted((n for n in names if n[0]), key=lambda n: len(n[0])):  # those that leave no choice first
+        uid = next((moves[i]["uuid"] for i in named if moves[i]["uuid"] in out), moves[named[-1]]["uuid"])
+        row = out.setdefault(uid, {"reason": "left out by the confirm, it stays where it was: at its new place KiCad's DRC has a new error that names it (see findings)", "findings": []})
+        row["findings"].append({"type": finding["type"], "description": finding["description"], "items": [i.get("description") for i in finding["items"]]})
+    return out
+
+
 def _write(src: Path, entry: dict, tmp: Path, fill: Any, drc: Any) -> dict:
     pcb = checkpoint.copy_project(src, tmp, outputs=(f"{src.parent.name}{_OUT_SUFFIX}",), skip_suffixes=(".kicad_net",), max_bytes=_MAX_COPY_BYTES)
     refill = fill or kicad_cli.refill_and_save
@@ -793,6 +868,36 @@ def _read_back(name: str, root: Any, moves: list[dict], before: dict) -> list[di
     return wrong
 
 
+def _distances(pcb: Path, moves: list[dict]) -> dict:
+    """The two distances of the placed test points, measured on the written board by ``check_testpoint_distances``. Nothing is refused for them."""
+    limits = testpoint_places.LIMITS
+    uuids = {m["uuid"] for m in moves}
+
+    def select(board: Any) -> tuple:
+        known = [(fp, []) for fp in board.footprints if raw_geometry.direct_uuid(fp) in uuids]
+        return known, known, []
+    try:
+        return limits | _by_testpoint(moves, *testpoint_distance._examine(pcb, limits["probe_mm"], limits["solder_mm"], False, select))
+    except Exception as exc:  # noqa: BLE001 - the placement is proven; only the distances are not known
+        return {**limits, "kept_count": 0, "not_kept": [], "unknown": [{"reference": m["reference"], "uuid": m["uuid"], "not_measured": [f"the distances could not be read: {exc}"]} for m in moves]}
+
+
+def _by_testpoint(moves: list[dict], board: Any, _known: Any, _chosen: Any, _refused: Any, why: str, rows: list[dict], notes: list[tuple[str, dict]]) -> dict:
+    out: dict[str, Any] = {"kept_count": 0, "not_kept": [], "unknown": []}
+    gaps = [why] if why else [f"{testpoint_distance._what(u['item'])} is not measured: {u['reason']}" for u in board.unread][:output_detail.LIMIT]
+    for m in moves:
+        mine, flows = [r for r in rows if r["uuid"] == m["uuid"]], [n for uid, n in notes if uid == m["uuid"]]
+        row = {k: m[k] for k in ("reference", "which", "uuid") if k in m} | {
+            "under_probe_mm": [u for r in mine for u in r.get("under_probe_mm", [])], "under_solder_mm": flows}
+        if flows or any(r["result"] == "finding" for r in mine):
+            out["not_kept"].append(row)
+        elif gaps or not mine or any(r["result"] != "clear" for r in mine):
+            out["unknown"].append(row | {"not_measured": list(dict.fromkeys([*(g for r in mine for g in r.get("not_measured", [])), *gaps]))})
+        else:
+            out["kept_count"] += 1
+    return out
+
+
 def _verify(tmp: Path, state: dict) -> dict:
     pcb: Path = state["pcb"]
     name, moves, before = pcb.name, state["moves"], state["before"]
@@ -811,18 +916,24 @@ def _verify(tmp: Path, state: dict) -> dict:
             if tp is None:
                 raise _Incomplete(reason)
             pads[m["uuid"]] = tp.item.uuid
-            if not board.fits(tp, {tp.item.uuid}):
-                tight.append(m["reference"])
+            if not board.fits(tp, {tp.item.uuid}) or ("via" in m and not board.via_fits(tp, m["via_uuid"], m["track_uuid"])):
+                tight.append(m)
         return tight, pads
     tight, pads = _checked(name, "the fit check", refit)
     if tight:
+        why = "left out by the confirm, it stays where it was: its new place is no longer free, because another test point was left out and stays"
         raise checkpoint.NotVerified(f"CRITICAL: {len(tight)} moved test point(s) do not fit where they stand; refused",
-                                     [mm(name, ref, "clearance and courtyard free", "blocked") for ref in tight])
+                                     [mm(name, m["reference"], "clearance and courtyard free", "blocked") for m in tight],
+                                     leave_out={m["uuid"]: {"reason": why} for m in tight} if state["entry"].get("left_out") else {})
     after = _checked(name, "kicad-cli DRC", lambda: _measure(pcb, root, state["drc"], {m["uuid"] for m in moves}))
     new = drc_compare.new_findings(before["errors"], after["errors"], name)
     if new:
-        raise checkpoint.NotVerified(f"CRITICAL: {drc_compare.new_finding_reason(new)}; refused. Leave the test points they name out of the next proposal",
-                                     drc_compare.new_finding_mismatches(new, name))
+        leave_out = _checked(name, "the search for the test points they name", lambda: _named_by(new, root, moves))
+        who = ("They name every test point that was left to move" if leave_out else
+               "None of them names a moved test point" if not any(v.get("shared_uuid") for v in new) else
+               "With a shared uuid it cannot be told whom a finding is about, so nobody is left out for such a finding")
+        raise checkpoint.NotVerified(f"CRITICAL: {drc_compare.new_finding_reason(new)}; refused. {who}",
+                                     drc_compare.new_finding_mismatches(new, name), leave_out=leave_out)
     counts = {n: (len(before["unconnected"].get(n, [])) - before["isolated"][n], len(after["unconnected"].get(n, [])))
               for n in {*before["unconnected"], *after["unconnected"], *before["isolated"]}}
     rose = {n: c for n, c in sorted(counts.items()) if c[1] > c[0]}
@@ -837,7 +948,8 @@ def _verify(tmp: Path, state: dict) -> dict:
                                      [mm(name, ref, "in no unconnected item", "named") for ref in still])
     net_groups.refuse_opened(before["groups"], after["groups"], name)
     changed = {k: round(after["areas"].get(k, 0.0) - before["areas"].get(k, 0.0), 4) for k in sorted({*before["areas"], *after["areas"]})}
-    return {"placed": moves, "without_room": state["entry"]["without_room"], "refused": state["entry"]["refused"],
+    placed = [{k: v for k, v in m.items() if k != "distances"} for m in moves]  # those were the proposal's
+    return {"placed": placed, "distances": _distances(pcb, moves), "without_room": state["entry"]["without_room"] + state["entry"].get("left_out", []), "refused": state["entry"]["refused"],
             "fill_area_change_mm2": {k: v for k, v in changed.items() if v},
             "unconnected_after": {n: c[1] for n, c in sorted(counts.items()) if c[1]}}
 
@@ -850,15 +962,27 @@ def confirm_testpoint_placement(pcb_path: str | Path, revision_token: str, width
         return _error(problem, note=copper_width_compare.NOT_USED)
     if refused := rule_files.refusal(src, "placing test points"):
         return refused
-    entry, refused = _PENDING.claim(revision_token, src, drift_reason=_DRIFT)
-    if refused:
-        return refused
-    out_dir = Path(entry["out_dir"])
-    problem = checkpoint.output_dir_problem(src, out_dir, what="the test point placement")
-    if problem:
-        return _error(problem)
-    built = checkpoint.build_revision(out_dir, source_pcb=src, write=lambda tmp: _write(src, entry, tmp, fill, drc), verify=_verify,
-                                      success="placed", before_verified="the placement failed before a revision was verified", note=_KEPT)
+    left_out: list[dict] = []
+    while True:  # each round leaves out at least one test point
+        entry, refused = _PENDING.claim(revision_token, src, drift_reason=_DRIFT)  # every round, because each copies the source again
+        before = {"left_out_before": left_out} if left_out else {}
+        if refused:
+            return refused | before
+        out_dir = Path(entry["out_dir"])
+        problem = checkpoint.output_dir_problem(src, out_dir, what="the test point placement")
+        if problem:
+            return _error(problem, **before)
+        gone = {row["uuid"] for row in left_out}
+        batch = entry | {"moves": [m for m in entry["moves"] if m["uuid"] not in gone], "left_out": left_out}
+        built = checkpoint.build_revision(out_dir, source_pcb=src, write=lambda tmp, batch=batch: _write(src, batch, tmp, fill, drc), verify=_verify,
+                                          success="placed", before_verified="the placement failed before a revision was verified", note=_KEPT)
+        leave_out = built.pop("leave_out", None)
+        if not leave_out or len(leave_out) == len(batch["moves"]):
+            break
+        left_out = left_out + [{k: m[k] for k in ("reference", "which", "net", "uuid") if k in m} | leave_out[m["uuid"]]
+                               for m in batch["moves"] if m["uuid"] in leave_out]
+    if built["status"] != "placed":
+        built |= before
     if built["status"] == "placed":
         _PENDING.spend(revision_token)
         built["output_pcb"] = str(out_dir / src.name)

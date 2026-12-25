@@ -322,6 +322,13 @@ class _Bare:
         """The exposed copper of other nets within ``reach``, and whether copper of no known net touches the pad."""
         import shapely
 
+        found, rest = self.exposed(tp.net, tp.layer, shapely.buffer(tp.area(), reach + 4 * _SLIVER_MM))
+        return found, not rest.is_empty and bool(shapely.distance(rest, tp.area()) <= 2 * _SLIVER_MM)
+
+    def exposed(self, net: str, layer: str, window: Any) -> tuple[list[_Copper], Any]:
+        """In ``window``: the exposed copper of other nets than ``net``, and the copper of no known net, exposed or not."""
+        import shapely
+
         def cut(area: Any, *others: Any) -> Any:
             return shapely.intersection_all([area, *others])
 
@@ -330,26 +337,24 @@ class _Bare:
 
         def item(source: _Copper, area: Any, sure: bool) -> list[_Copper]:
             area = _solid(area)
-            return [] if area.is_empty else [_Copper(source.kind, source.label, source.net, tp.layer, (area, 0.0), (area, 0.0) if sure else None)]
+            return [] if area.is_empty else [_Copper(source.kind, source.label, source.net, layer, (area, 0.0), (area, 0.0) if sure else None)]
 
-        window = shapely.buffer(tp.area(), reach + 4 * _SLIVER_MM)
-        side = self.openings[tp.layer]
+        side = self.openings[layer]
         opened = shapely.intersection(shapely.union_all([side.parts[i] for i in side.tree.query(window, predicate="intersects")]), window)
-        copper, drawn = (shapely.intersection(area, window) for area in self.plotted[tp.layer])
-        pads = [(p, p.area(sure=True)) for p in self._near(self.pads[tp.layer], window)]
+        copper, drawn = (shapely.intersection(area, window) for area in self.plotted[layer])
+        pads = [(p, p.area(sure=True)) for p in self._near(self.pads[layer], window)]
         found, known = [], [area for _p, area in pads]
-        for other in self._near(self.items[tp.layer], window):
+        for other in self._near(self.items[layer], window):
             area = shapely.intersection(other.area(), window)
             if other.sure is None:  # a zone without a stored fill, which would keep off every pad
-                found += [] if _same_net(other.net, tp.net) else item(other, without(cut(area, opened), [a for _p, a in pads]), False)
+                found += [] if _same_net(other.net, net) else item(other, without(cut(area, opened), [a for _p, a in pads]), False)
                 continue
             known.append(area)
-            if not _same_net(other.net, tp.net):  # what lies on a pad of its own net is measured as that pad
+            if not _same_net(other.net, net):  # what lies on a pad of its own net is measured as that pad
                 found += item(other, without(cut(area, opened, copper), [a for p, a in pads if _same_net(p.net, other.net)]), True)
         rest = shapely.union(_solid(without(copper, known)), drawn)  # a drawing can lie inside the known copper
-        nobody = _Copper("copper", {"kind": "copper", "note": "exposed copper that is no pad, track, via or stored fill: a graphic or a text"}, "", tp.layer, tp.hold, None)
-        touches = not rest.is_empty and bool(shapely.distance(rest, tp.area()) <= 2 * _SLIVER_MM)
-        return found + item(nobody, cut(rest, opened), False), touches
+        nobody = _Copper("copper", {"kind": "copper", "note": "exposed copper that is no pad, track, via or stored fill: a graphic or a text"}, "", layer, (window, 0.0), None)
+        return found + item(nobody, cut(rest, opened), False), rest
 
 
 def _gaps(tp: _Copper, others: list[_Copper]) -> list[tuple[float, float]]:
@@ -454,6 +459,39 @@ def _select(board: _Board, wanted: list[str] | None) -> tuple[list[tuple[Any, li
     return known, chosen, refused
 
 
+def _examine(src: Path, probe_mm: float, solder_mm: float, detail: bool, select: Any) -> tuple:
+    """``(board, known, chosen, refused, why, rows, notes)``: the measurement. ``select(board)`` gives the test points; ``why`` says why the
+    openings are not known; each note comes with the uuid of its test point's footprint. Raises when the board cannot be read."""
+    root = write_layer.load(src)
+    board = _Board(root)
+    _refuse_variables(board, src)
+    known, chosen, refused = select(board)
+    openings, plotted, why = _plots(src, root) if chosen else (None, {}, "")
+    bare = _Bare(board, openings, plotted) if openings is not None else None
+    by_opening: dict[str, dict[int, list[_Copper]]] = {layer: {} for layer in SIDES}
+    for pad in board.pads if openings is not None else []:
+        for i in openings[pad.layer].over(pad.area()):
+            by_opening[pad.layer].setdefault(i, []).append(pad)
+    rows, notes = [], []
+    for fp, basis in chosen:
+        head = {"testpoint": raw_geometry.reference_of(fp), "uuid": raw_geometry.direct_uuid(fp), "found_by": basis}
+        groups: dict[int, list[_Copper]] = {}
+        for pad in board.pads:
+            if pad.owner == id(fp):
+                groups.setdefault(id(pad.label), []).append(pad)
+        for tps in groups.values():
+            row = {**head, "pad": tps[0].label["pad"], "net": tps[0].net, "layers": [t.layer for t in tps]}
+            if openings is not None:
+                row["exposed_on"] = [t.layer for t in tps if openings[t.layer].over(t.area())]
+                notes += [(head["uuid"], note) for note in _solder(tps, board, openings, by_opening, solder_mm)]
+            rows.append(row | _judge(tps, board, bare, why, probe_mm, detail))
+        lost = [u for u in board.unread if u["owner"] == id(fp)]
+        rows += [{**head, "pad": u["item"]["pad"], "net": u["net"], "layers": u["layers"], "result": "unknown", "not_measured": [u["reason"]], "not_measured_count": 1} for u in lost]
+        if not groups and not lost:
+            rows.append({**head, "pad": None, "net": None, "layers": [], "result": "unknown", "not_measured": ["it has no copper pad on F.Cu or B.Cu"], "not_measured_count": 1})
+    return board, known, chosen, refused, why, rows, notes
+
+
 def check_testpoint_distances(
     pcb_path: str | Path,
     testpoints: list[str] | None = None,
@@ -470,35 +508,10 @@ def check_testpoint_distances(
     if not src.is_file():
         return _error(f"file not found: {pcb_path}")
     try:
-        root = write_layer.load(src)
-        board = _Board(root)
-        _refuse_variables(board, src)
-        known, chosen, refused = _select(board, testpoints)
-        openings, plotted, why = _plots(src, root) if chosen else (None, {}, "")
-        bare = _Bare(board, openings, plotted) if openings is not None else None
-        by_opening: dict[str, dict[int, list[_Copper]]] = {layer: {} for layer in SIDES}
-        for pad in board.pads if openings is not None else []:
-            for i in openings[pad.layer].over(pad.area()):
-                by_opening[pad.layer].setdefault(i, []).append(pad)
-        rows, notes = [], []
-        for fp, basis in chosen:
-            head = {"testpoint": raw_geometry.reference_of(fp), "uuid": raw_geometry.direct_uuid(fp), "found_by": basis}
-            groups: dict[int, list[_Copper]] = {}
-            for pad in board.pads:
-                if pad.owner == id(fp):
-                    groups.setdefault(id(pad.label), []).append(pad)
-            for tps in groups.values():
-                row = {**head, "pad": tps[0].label["pad"], "net": tps[0].net, "layers": [t.layer for t in tps]}
-                if openings is not None:
-                    row["exposed_on"] = [t.layer for t in tps if openings[t.layer].over(t.area())]
-                    notes += _solder(tps, board, openings, by_opening, solder_mm)
-                rows.append(row | _judge(tps, board, bare, why, probe_mm, detail))
-            lost = [u for u in board.unread if u["owner"] == id(fp)]
-            rows += [{**head, "pad": u["item"]["pad"], "net": u["net"], "layers": u["layers"], "result": "unknown", "not_measured": [u["reason"]], "not_measured_count": 1} for u in lost]
-            if not groups and not lost:
-                rows.append({**head, "pad": None, "net": None, "layers": [], "result": "unknown", "not_measured": ["it has no copper pad on F.Cu or B.Cu"], "not_measured_count": 1})
+        board, known, chosen, refused, why, rows, found = _examine(src, probe_mm, solder_mm, detail, lambda board: _select(board, testpoints))
     except Exception as exc:  # noqa: BLE001 - the message names the file or token
         return _error(f"could not read the board: {exc}")
+    notes = [note for _uuid, note in found]
 
     order = {"finding": 0, "unknown": 1, "clear": 2}
     rows.sort(key=lambda r: (order[r["result"]], min([n["distance_mm"] for n in (r.get("nearest_pad"), *r.get("under_probe_mm", [])) if n] or [math.inf]), r["testpoint"], str(r["pad"])))
@@ -521,7 +534,7 @@ def check_testpoint_distances(
         "testpoints_checked": len(chosen),
         **output_detail.capped("rows", rows, detail, "result"),
         **output_detail.capped("solder_notes", notes, detail, None),
-        "solder_judged": openings is not None and not board.unread,
+        "solder_judged": bool(chosen) and not why and not board.unread,
         "refused": refused,
         "incomplete_reasons": gaps,
         **output_detail.listing("unread", unread, detail),

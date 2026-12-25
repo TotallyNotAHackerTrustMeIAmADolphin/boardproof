@@ -21,7 +21,7 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import _self_check, connector_pin_labels, copper_width_compare, footprint_flip, output_detail, placement_anchor, raw_geometry, reference_text_placement, rule_files, spec_check, write_layer
+from boardproof import _self_check, connector_pin_labels, copper_width_compare, dru, footprint_flip, output_detail, placement_anchor, raw_geometry, reference_text_placement, rule_files, spec_check, write_layer
 from boardproof.testpoint_placement import CHECK_SENTENCE as TESTPOINT_CHECK_SENTENCE
 from boardproof.group_edit import CREATE_GROUP_SENTENCE, MOVE_GROUP_SENTENCE
 from boardproof.group_lock import GROUP_LOCK_SENTENCE
@@ -105,7 +105,7 @@ def _collision_fields(before_root: Any, path: Path, moved: set[str], detail: boo
 # condition naming B has no B to read, so it counts as may-match (issue 378).
 _TWO_ITEM_CONSTRAINTS = frozenset({
     "clearance", "creepage", "hole_clearance", "hole_to_hole", "edge_clearance", "courtyard_clearance",
-    "silk_clearance", "physical_clearance", "physical_hole_clearance", "diff_pair_gap", "skew",
+    "silk_clearance", *dru.PHYSICAL_KINDS, "diff_pair_gap", "skew",
 })
 
 
@@ -2662,7 +2662,10 @@ def build(mcp: MCPServer) -> list[str]:
             "side the test point is on (it is never flipped). Give testpoints (references), or nets (every test point on them), or neither (every "
             "test point: reference TP<digit> or a library id naming TestPoint). A spot keeps the board's own clearances "
             "(net class, custom rules, board minimums, holes, board edge) from other copper and from vias and pads of its own net, stays out of rule areas and out "
-            "of other courtyards; pour of other nets does not block, the refill moves it back. Its present position does not matter. With no "
+            "of other courtyards; pour of other nets does not block, the refill moves it back. Its present position does not matter. Of the free spots those go first where nothing was seen within the "
+            "distances of check_testpoint_distances (0.5 mm to exposed copper and pads of other nets for a probe that slips, 0.2 mm of mask to same-net pads of other parts for solder), then the "
+            "one with the most room. Each move says in distances what the search saw: seen near (still placed; under_probe_mm and under_solder_mm name what is near), nothing, or not_known (see not_known). "
+            "That is judged on the stored board and is no proof that a distance is kept; the confirm measures it. With no "
             "spot on its side but fill of its net on another layer, it gets a through via beside the pad and a short track. Lists moves (from, to, "
             "via, track), already_on_net_copper (left alone), without_room with the reason, refused (locked, grouped, no net, not exactly one plain pad, own rule area, a footprint or pad uuid that another item shares, a name in testpoints that several footprints carry: ambiguous_reference) and "
             "not_measured. Where several footprints share the reference of a test point, its row says which one it is (copy in file order, uuid, at_page_mm "
@@ -2676,7 +2679,7 @@ def build(mcp: MCPServer) -> list[str]:
         name="confirm_testpoint_placement",
         description=(
             "Apply a propose_testpoint_placement proposal: writes a NEW board revision (output_pcb) with the test points moved and their vias and "
-            "tracks added; the original is untouched. " + TESTPOINT_CHECK_SENTENCE + " The answer lists placed, without_room, the change of each zone's "
+            "tracks added; the original is untouched. " + TESTPOINT_CHECK_SENTENCE + " The answer lists placed, without_room (with those the confirm left out), distances (measured on the written board as check_testpoint_distances does: kept_count, not_kept, unknown; nothing is refused for them), the change of each zone's "
             "fill area and the unconnected items left per net. " + copper_width_compare.WIDTH_PATHS_SENTENCE + " The revision_token is single use and is refused if the board changed since the "
             "proposal. Only a verify_board PASS is a verdict on a board. " + rule_files.SENTENCE + " " + write_layer.LOCK_SENTENCE
         ),
@@ -2709,7 +2712,7 @@ def build(mcp: MCPServer) -> list[str]:
     mcp.add_tool(
         pack_footprints_densely,
         name="pack_footprints_densely",
-        description=("Tighten spacing between an aligned row/column of footprints toward the board's clearance between the hulls of courtyard and pads of each neighbouring pair: the largest net-class clearance of their pad nets, the board minimum and unconditioned custom clearance rules, with min_clearance_mm (default 0.2) as a floor only. pairs lists each pair's clearance_mm and source (netclass:<name>, kicad_default, board_minimum, caller_floor) and clearance_by_class_pair the limit per class pair; a pair a conditioned or layer .kicad_dru rule, or a two-item rule of another type than clearance (courtyard_clearance, physical_clearance, hole_clearance, creepage and the like), may change is checked=false with may_be_overridden_by and counted in not_checked_count, which makes the answer partial. Without a .kicad_pro, or with a .kicad_dru that cannot be read in full, nothing is moved (board_rules_unreadable names the file and the reason) unless acknowledge_unreadable_rules=true, which packs with every pair not checked but never closer than the known clearances (net classes, KiCad's built-in 0.2 mm without a .kicad_pro, board minimum, readable custom rules); a .kicad_pro that is there but unreadable or not applied as written is refused either way (refuses locked footprints; a custom pad counts by its anchor and its primitives here), then re-checked with the placement collision checker, which is not a verdict: only verify_board gives one." + _SHARED_RULE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count (collisions_truncated when more); detail=true lists every one, and a partial answer always does." + " " + write_layer.LOCK_SENTENCE),
+        description=("Tighten spacing between an aligned row/column of footprints toward the board's clearance between the hulls of courtyard and pads of each neighbouring pair: the largest net-class clearance of their pad nets, the board minimum and unconditioned custom clearance rules, with min_clearance_mm (default 0.2) as a floor only. pairs lists each pair's clearance_mm and source (netclass:<name>, kicad_default, board_minimum, caller_floor) and clearance_by_class_pair the limit per class pair; a pair a conditioned or layer .kicad_dru rule, or a two-item rule of another type than clearance (courtyard_clearance, physical_clearance or its other name mechanical_clearance, hole_clearance, creepage and the like), may change is checked=false with may_be_overridden_by and counted in not_checked_count, which makes the answer partial. Without a .kicad_pro, or with a .kicad_dru that cannot be read in full, nothing is moved (board_rules_unreadable names the file and the reason) unless acknowledge_unreadable_rules=true, which packs with every pair not checked but never closer than the known clearances (net classes, KiCad's built-in 0.2 mm without a .kicad_pro, board minimum, readable custom rules); a .kicad_pro that is there but unreadable or not applied as written is refused either way (refuses locked footprints; a custom pad counts by its anchor and its primitives here), then re-checked with the placement collision checker, which is not a verdict: only verify_board gives one." + _SHARED_RULE + " " + placement_anchor.COLLISION_NOTE + " The first 20 collisions are listed with collisions_count (collisions_truncated when more); detail=true lists every one, and a partial answer always does." + " " + write_layer.LOCK_SENTENCE),
         annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False},
     )
     mcp.add_tool(

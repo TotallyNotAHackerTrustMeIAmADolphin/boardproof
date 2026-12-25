@@ -9,8 +9,8 @@ the track stay; ripping a track up and re-laying it from rounded coordinates had
 
 Self-check before the move into place: the written copy is parsed again and compared with the source node by
 node; exactly the planned segments and vias are gone, exactly the planned coordinate tokens hold their targets, the
-planned new vias (``via_edit``, issue 639) stand at the end with exactly their tokens, and every other node and child is
-unchanged; otherwise ``write_not_verified``.
+planned new vias (``via_edit``, issue 639) stand at the end with exactly their tokens, exactly the planned widths
+(``track_width_edit``, issue 668) are set, and every other node and child is unchanged; otherwise ``write_not_verified``.
 """
 
 from __future__ import annotations
@@ -36,6 +36,10 @@ FRAME_SENTENCE = (
     "carries (frame: page). With no readable Edge.Cuts outline origin_mm is "
     "[0, 0] (add_traces then uses page coordinates too); it is null only when the board file cannot be read."
 )
+
+
+REFILL_NOTE = ("The zone fill stored in the new revision is the one from before the edit, and a wider track may lie in it: "
+               "run propose_zone_refill on the new revision next.")
 
 
 def frame(pcb: Path) -> dict:
@@ -115,6 +119,25 @@ _MOVE_SHAPE = {
 }
 
 
+def window_hits(nodes: list[Any], table: dict[int, str], window: dict, what: str, kinds: tuple[str, ...] = ("segment",)) -> list[Any]:
+    """The tracks of ``kinds`` a window of ``_WINDOW_SHAPE`` selects: both ends inside, bounds inclusive. Raises unless exactly ``expected`` match."""
+    net, on_layer, expected = window["net"], window["layer"], int(window["expected"])
+    x0, y0, x1, y1 = (_r(window[k]) for k in ("x_min", "y_min", "x_max", "y_max"))
+    if x0 > x1 or y0 > y1:
+        raise _Refused(f"{what} has x_min > x_max or y_min > y_max")
+    hits = [
+        n
+        for n in nodes
+        if n.name in kinds
+        and layer(n) == on_layer
+        and net_name(n, table) == net
+        and all(x0 <= x <= x1 and y0 <= y <= y1 for x, y in (xy(n, "start"), xy(n, "end")))
+    ]
+    if len(hits) != expected:
+        raise _Refused(f"{what} expected {expected} {'segment(s)' if kinds == ('segment',) else 'track(s)'} of {net} on {on_layer} and found {len(hits)}")
+    return hits
+
+
 def _plan_windows(root: Any, windows: list[dict]) -> dict:
     nodes, table = _copper(root)
     members = _members(root)
@@ -123,20 +146,8 @@ def _plan_windows(root: Any, windows: list[dict]) -> dict:
     for index, window in enumerate(windows):
         if (problem := spec_check.problem(window, _WINDOW_SHAPE, f"window {index}")) is not None:
             raise _Refused(problem)
-        net, on_layer, expected = window["net"], window["layer"], int(window["expected"])
-        x0, y0, x1, y1 = (_r(window[k]) for k in ("x_min", "y_min", "x_max", "y_max"))
-        if x0 > x1 or y0 > y1:
-            raise _Refused(f"window {index} has x_min > x_max or y_min > y_max")
-        hits = [
-            n
-            for n in nodes
-            if n.name == "segment"
-            and layer(n) == on_layer
-            and net_name(n, table) == net
-            and all(x0 <= x <= x1 and y0 <= y <= y1 for x, y in (xy(n, "start"), xy(n, "end")))
-        ]
-        if len(hits) != expected:
-            raise _Refused(f"window {index} expected {expected} segment(s) of {net} on {on_layer} and found {len(hits)}")
+        net, on_layer = window["net"], window["layer"]
+        hits = window_hits(nodes, table, window, f"window {index}")
         for node in hits:
             uid = uuid(node)
             if uid in owner:
@@ -224,14 +235,13 @@ def _plan_moves(root: Any, moves: list[dict]) -> dict:
 def _apply(root: Any, plan: dict) -> None:
     """Change the parsed board as planned: remove top-level segments and vias by uuid, set coordinate tokens in place, append new vias."""
     gone = set(plan["remove"])
-    by_uuid = {uuid(n): n for n in root.children if not n.is_atom and n.name in ("segment", "via")}
-    if not gone <= set(by_uuid) or not all(u in by_uuid for u, _, _ in plan["moves"]):
+    by_uuid = {uuid(n): n for n in root.children if not n.is_atom and n.name in ("segment", "via", *(("arc",) if plan.get("widths") else ()))}
+    if not gone <= set(by_uuid) or not all(u in by_uuid and by_uuid[u].find(tag) is not None for u, tag, _ in plan["moves"]):
         raise checkpoint.Failed("error", "a planned segment or via is missing from the board: nothing was written")
     root.children[:] = [c for c in root.children if c.is_atom or c.name not in ("segment", "via") or uuid(c) not in gone]
-    for uid, tag, (x, y) in plan["moves"]:
-        child = by_uuid[uid].find(tag)
-        write_layer.set_number(child, 0, x)
-        write_layer.set_number(child, 1, y)
+    for uid, tag, values in plan["moves"]:
+        for index, value in enumerate(values):
+            write_layer.set_number(by_uuid[uid].find(tag), index, value)
     if plan.get("add"):
         table = net_table(root)
         root.children.extend(_via_node(via, table) for via in plan["add"])
@@ -362,6 +372,8 @@ def _verify(tmp: Path, state: dict) -> dict:
                 problems.append(checkpoint.mismatch(name, f"{uid or old.name}", text(a, compact=True)[:80], text(b, compact=True)[:80]))
     if problems:
         raise checkpoint.NotVerified("CRITICAL: the board after reload is not exactly the source with the planned edit", problems)
+    if plan.get("widths"):
+        return {"segments_removed": 0, "ends_moved": 0, "widths_set": len(targets), "changed_uuids": sorted(u for u, _t in targets)}
     if "add" not in plan:
         return {"segments_removed": len(gone), "ends_moved": len(targets)}
     return {"segments_removed": 0, "ends_moved": 0, "vias_added": len(added), "vias_removed": len(gone), "vias_moved": len(targets),
@@ -369,7 +381,7 @@ def _verify(tmp: Path, state: dict) -> dict:
 
 
 def confirm_track_edit(pcb_path: str | Path, revision_token: str) -> dict:
-    """Apply a proposal of propose_track_window_clear, propose_track_end_moves, propose_bundle_pitch or propose_via_edits onto a new revision, verified first."""
+    """Apply a proposal of propose_track_window_clear, propose_track_end_moves, propose_bundle_pitch, propose_via_edits or propose_track_width_edits onto a new revision, verified first."""
     return {**_confirm(Path(pcb_path), revision_token), **frame(Path(pcb_path))}
 
 
@@ -394,4 +406,8 @@ def _confirm(src: Path, revision_token: str) -> dict:
         _PENDING.spend(revision_token)
         built["output_pcb"] = str(out_dir / src.name)
         built["note"] = "This is not a routing or done claim: only verify_board produces one."
+        if entry["plan"].get("widths"):
+            built["refill_needed"] = entry["plan"]["refill_needed"]
+            if built["refill_needed"]:
+                built["note"] = f"{REFILL_NOTE} {built['note']}"
     return built

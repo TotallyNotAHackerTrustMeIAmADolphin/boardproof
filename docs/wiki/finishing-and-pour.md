@@ -28,13 +28,13 @@ verdicts compare code and docstrings; no tool has been measured on the source bo
 | mains clearance | smallest clearances of the mains nets per layer, including to the fill | `report_measured_clearances` (per class pair, by kicad-cli DRC), `report_clearance_coverage` | by net class, not per named net or against the fill alone |
 | stitch | places a ground via at each SMD ground pad with no layer change within 5 mm | report: `check_ground_copper_paths` (pad to pad, not pad to layer change); `propose_stitching_vias` covers cut-off pour areas; write: `propose_pad_stitching_vias` / `confirm_pad_stitching_vias` (a via in fill of the net on both sides, no track) | the script's helper modules are missing, so its own checks are unknown |
 | island | finds empty gaps far from copper and puts a ground via in each | `find_cut_off_zone_areas` + `propose_stitching_vias` / `confirm_stitching_vias`, `find_zone_fill_pieces`; the gap report is open, issue 492 | the tools find pour dropped by enclosing tracks, not empty space |
-| widths | widens named nets in steps until clearance passes | `propose_track_widening` / `confirm_track_widening`; comparison open, issue 494 | the tool is stricter: real rule order, stored fill as copper, refuses on unread `.kicad_dru` rules |
-| sync | matches the board to the netlist: fields, DNP, footprint swap, net rename | `propose_schematic_import`, `propose_library_footprint_update`; net rename and field sync open, issue 493 | `verify_board` checks schematic parity |
+| widths | widens named nets in steps until clearance passes | `propose_track_widening` / `confirm_track_widening`; a given width, also in a pour: `propose_track_width_edits` / `confirm_track_edit` | the first is stricter: real rule order, stored fill as copper, refuses on unread `.kicad_dru` rules; so it finds no room for a track in a pour of another net, where the script widens and refills: the second does that, with KiCad's DRC after the refill (issue 494) |
+| sync | matches the board to the netlist: fields, DNP, footprint swap, net rename | `propose_schematic_import` (fields and flags with update_fields=true, the swap with replace_footprints=true; a one-to-one net rename needs no option), `propose_library_footprint_update` | `verify_board` checks schematic parity |
 | image | SVG of a board window, copper and net labels | `render_board_region` (PNG); whole board `render_board_diagnostic` | an image is never a correctness check |
 | summary | counts DRC findings by severity and type | `pcb_run_drc`, `compare_drc_results` | a clean DRC is not done; only a `verify_board` PASS is |
 
 The scripts' route library (rip-up, add track, add via, guided single-net route) maps to
-`propose_track_window_clear`, `add_traces`, `propose_via_edits` and `check_changed_copper`; the guided route itself is
+`propose_track_window_clear`, `add_traces`, `propose_via_edits`, `propose_track_width_edits` and `check_changed_copper`; the guided route itself is
 planned, issue 489, after issues 486 to 488.
 
 Never port a script as is: each saves through pcbnew over the write layer (hard rule 1), some save over
