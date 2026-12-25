@@ -1,7 +1,7 @@
 """Edit the outline of existing copper zones, then refill (propose/confirm; GitHub issue 560).
 
 Each edit selects one board-level copper zone (``uuid``, or ``name`` plus ``net``) and gives either the whole new
-``outline`` (page millimetres) or a rectangle to add (``add_rect``) or cut (``cut_rect``). Several edits of one zone
+``outline`` (page millimetres), a rectangle or a circle to add or cut, or single corners to move. Several edits of one zone
 apply in list order. Propose is a dry run on raw tokens. Confirm builds a new revision:
 
 1. the unchanged board gets a fresh kicad-cli fill in a scratch copy (the baseline) and is measured;
@@ -15,6 +15,10 @@ Self-check (any failure: ``ok: false``, ``write_not_verified``, nothing moved in
 - the stored fill matches a second fresh refill and is read by KiCad as stored (``zone_refill._verify``);
 - kicad-cli DRC reports no error-level finding that the baseline lacks (by type and the items' uuids).
 
+A circle is written as chords, not as an arc (issue 630, measured with kicad-cli 10.0.9): KiCad keeps an arc in a zone outline, but
+its fill then came 0.5 um nearer to the middle than the radius, and the readers and the self-check here take no arc. The chords of
+a cut touch the circle from outside, those of an added disc end on it.
+
 The confirm also applies the proposals of ``zone_add_merge`` (issue 634). A plan row with ``node`` adds that zone, and one
 with ``absorbs`` takes the zones named there away; both are compared as whole nodes, not only by their outline.
 
@@ -26,6 +30,7 @@ Test seams ``fill`` and ``drc`` are keywords of the Python functions only; the t
 from __future__ import annotations
 
 import copy
+import math
 import secrets
 import tempfile
 import time
@@ -58,22 +63,32 @@ _EDGE_TOL_MM = 1e-6
 _CURVE_MM = 2 * edge_loops.SAMPLING_TOL_MM  # a chord lies up to the tolerance off its curve, and is widened by as much
 _AREA_TOL_MM2 = 1e-6  # float noise of an area sum only
 _LISTED = 50
-_SHAPES = ("outline", "add_rect", "cut_rect")
+_SHAPES = ("outline", "add_rect", "cut_rect", "add_circle", "cut_circle", "move_corners")
 _RECT_KEYS = ("x", "y", "width", "height")
+_CIRCLE_KEYS = ("x", "y", "radius")
+_MOVE = {"from": spec_check.need(spec_check.point), "to": spec_check.need(spec_check.point)}
+MAX_RADIUS_MM = 100
+CHORD_MM = 0.01  # how far the ends of a chord lie outside a cut circle, or its middle inside an added one
+_ROUNDING_MM = 2e-6  # more than the rounding of a corner to whole nanometres can bring a chord nearer
+_SAME_CORNER_MM = 0.001
 
 Point = tuple[float, float]
 
 EDIT_SENTENCE = (
     "Each edit is {uuid} or {name, net} plus exactly one of outline ([[x, y], ...], the whole new contour), add_rect or "
-    "cut_rect ({x, y, width, height}, x and y the corner with the smallest coordinates). Coordinates are page "
-    "millimetres, as the zone's raw (xy ...) tokens store them. Edits of one zone apply in list order."
+    "cut_rect ({x, y, width, height}, x and y the corner with the smallest coordinates), add_circle or cut_circle ({x, y, radius}, "
+    "x and y the middle), or move_corners ([{from: [x, y], to: [x, y]}, ...], each from a corner of the outline, all moved at once). Coordinates are page "
+    "millimetres, as the zone's raw (xy ...) tokens store them. Edits of one zone apply in list order. A circle is written as "
+    f"short chords, no arc: a cut keeps at least the radius from the middle and at most {CHORD_MM} mm more at its corners, an added disc stays inside the "
+    "radius. To make a crude cut-out round, add_rect over the crude part first, then cut_circle; the circle must still reach the edge of the zone."
 )
 REFUSAL_SENTENCE = (
     "Refused: a selector that matches no zone or several; a keepout, teardrop or footprint zone, a locked zone or one in "
-    "a locked group, a zone on no copper layer or with a hole; a rectangle on an outline with arcs; an outline that "
+    "a locked group, a zone on no copper layer or with a hole; a rectangle, circle or corner move on an outline with arcs; an outline that "
     "crosses itself, leaves the board outline, or overlaps or touches the outline of a zone with the same priority and "
     "another net on a shared layer (curves are sampled: an outline within 0.01 mm of a curved board edge or of a zone "
-    "with an arc may be refused too); a rectangle that changes nothing, makes a hole or splits the zone; and any board whose Edge.Cuts is "
+    "with an arc may be refused too); a rectangle or circle that changes nothing, makes a hole (a circle wholly inside the zone) or splits the zone; "
+    "a later edit that brings the outline back inside a cut_circle of the call; and any board whose Edge.Cuts is "
     "not one closed outer outline. Closed cut-outs inside it are accepted, and an outline may cover them."
 )
 CHECK_SENTENCE = (
@@ -159,8 +174,12 @@ def _num(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and abs(value) <= _COORD_LIMIT  # False for nan and inf
 
 
+def _rounded(points: list[Point]) -> list[Point]:
+    return [(round(float(x), _DIGITS) + 0.0, round(float(y), _DIGITS) + 0.0) for x, y in points]
+
+
 def _checked_ring(points: list[Point]) -> list[Point]:
-    ring = [(round(float(x), _DIGITS) + 0.0, round(float(y), _DIGITS) + 0.0) for x, y in points]
+    ring = _rounded(points)
     if len(ring) > 1 and ring[0] == ring[-1]:
         ring.pop()  # a closed list repeats its first point
     if len(ring) < 3:
@@ -179,26 +198,73 @@ def _given_outline(value: Any) -> list[Point]:
 
 
 def _with_rect(ring: list[Point], kind: str, rect: Any) -> list[Point]:
-    from shapely.geometry import Polygon, box
+    from shapely.geometry import box
 
     if not isinstance(rect, dict) or set(rect) != set(_RECT_KEYS) or not all(_num(rect[k]) for k in _RECT_KEYS):
         raise _Refusal(f"{kind} needs exactly the numbers x, y, width and height, {_NUMBERS}{spec_check.hint(rect, _RECT_KEYS)}")
     if rect["width"] <= 0 or rect["height"] <= 0:
         raise _Refusal(f"{kind} width and height must be positive")
+    return _combined(ring, kind, "rectangle", box(rect["x"], rect["y"], rect["x"] + rect["width"], rect["y"] + rect["height"]))
+
+
+def _with_circle(ring: list[Point], kind: str, circle: Any) -> list[Point]:
+    from shapely.geometry import Polygon
+
+    if not isinstance(circle, dict) or set(circle) != set(_CIRCLE_KEYS) or not all(_num(circle[k]) for k in _CIRCLE_KEYS):
+        raise _Refusal(f"{kind} needs exactly the numbers x, y and radius, {_NUMBERS}{spec_check.hint(circle, _CIRCLE_KEYS)}")
+    x, y, radius = (float(circle[k]) for k in _CIRCLE_KEYS)
+    if not 0 < radius <= MAX_RADIUS_MM:
+        raise _Refusal(f"{kind} radius must be above 0 and at most {MAX_RADIUS_MM} mm")
+    count = max(4, 4 * math.ceil(math.pi / 4 / math.acos(radius / (radius + CHORD_MM))))
+    cut = kind == "cut_circle"
+    # Cut: every chord touches the circle from outside, the first with its middle at angle 0. Added: every corner lies on the circle.
+    reach = (radius + _ROUNDING_MM) / math.cos(math.pi / count) if cut else max(radius - _ROUNDING_MM, radius / 2)
+    angles = [2 * math.pi * (k + (0.5 if cut else 0)) / count for k in range(count)]
+    return _combined(ring, kind, "circle", Polygon([(x + reach * math.cos(a), y + reach * math.sin(a)) for a in angles]))
+
+
+def _combined(ring: list[Point], kind: str, what: str, shape: Any) -> list[Point]:
+    """The outline with ``shape`` added or cut (``kind`` says which), or the reason why that is no outline."""
+    from shapely.geometry import Polygon
+
     zone = Polygon(ring)
     if not zone.is_valid:
-        raise _Refusal("the zone's present outline crosses itself: give the whole new outline instead of a rectangle")
-    shape = box(rect["x"], rect["y"], rect["x"] + rect["width"], rect["y"] + rect["height"])
-    result = zone.union(shape) if kind == "add_rect" else zone.difference(shape)
+        raise _Refusal(f"the zone's present outline crosses itself: give the whole new outline instead of a {what}")
+    adds = kind.startswith("add_")
+    result = zone.union(shape) if adds else zone.difference(shape)
     if abs(result.area - zone.area) < _AREA_TOL_MM2:
         raise _Refusal(f"{kind} changes nothing: the zone's area would change by less than {_AREA_TOL_MM2:.6f} mm2")
     if result.is_empty:
-        raise _Refusal("cut_rect removes the whole zone")
+        raise _Refusal(f"{kind} removes the whole zone")
     if result.geom_type != "Polygon":
-        raise _Refusal("the rectangle does not share an edge or area with the zone" if kind == "add_rect" else "cut_rect splits the zone into several parts")
+        raise _Refusal(f"the {what} does not share an edge or area with the zone" if adds else f"{kind} splits the zone into several parts")
     if result.interiors:
         raise _Refusal(f"{kind} would make a hole in the zone, which this tool does not write")
-    return _checked_ring(list(result.exterior.coords))
+    corners = [(round(px, _DIGITS), round(py, _DIGITS)) for px, py in result.exterior.coords]
+    return _checked_ring([p for i, p in enumerate(corners) if i == 0 or p != corners[i - 1]])  # an edge can meet a chord within a nanometre of its end
+
+
+def _with_moved_corners(ring: list[Point], moves: Any) -> list[Point]:
+    if problem := spec_check.problems(moves, _MOVE, "move_corners"):
+        raise _Refusal(problem)
+    if not all(_num(v) for m in moves for v in (*m["from"], *m["to"])):
+        raise _Refusal(f"move_corners needs {_NUMBERS}")
+    out, taken = list(ring), set()
+    for move in moves:
+        x, y = move["from"]
+        hits = [i for i, p in enumerate(ring) if math.dist(p, (x, y)) <= _SAME_CORNER_MM]
+        if len(hits) != 1:
+            near = min(ring, key=lambda p: math.dist(p, (x, y)))
+            raise _Refusal(f"{len(hits)} corners of the outline are within {_SAME_CORNER_MM} mm of ({x}, {y})" if hits else
+                           f"no corner of the outline is at ({x}, {y}); the nearest is ({near[0]}, {near[1]})")
+        if hits[0] in taken:
+            raise _Refusal(f"the corner at ({x}, {y}) is named twice in move_corners")
+        taken.add(hits[0])
+        out[hits[0]] = tuple(move["to"])
+    moved = _checked_ring(out)
+    if moved == _rounded(ring):
+        raise _Refusal("move_corners changes nothing")
+    return moved
 
 
 def _select(zones: list[dict], edit: dict) -> dict:
@@ -228,7 +294,8 @@ def _select(zones: list[dict], edit: dict) -> dict:
     return zone
 
 
-def _apply(zones: list[dict], edit: Any, rings: dict[str, list[Point]]) -> None:
+def _apply(zones: list[dict], edit: Any, rings: dict[str, list[Point]], cuts: dict[str, list[dict]]) -> None:
+    """Sets the zone's outline in ``rings``; ``cuts`` collects the circles cut from it."""
     if not isinstance(edit, dict):
         raise _Refusal("each edit must be an object")
     if unknown := spec_check.unknown(edit, ("uuid", "name", "net", *_SHAPES)):
@@ -241,8 +308,30 @@ def _apply(zones: list[dict], edit: Any, rings: dict[str, list[Point]]) -> None:
         rings[zone["uuid"]] = _given_outline(edit[kind])
         return
     if zone["arcs"] and zone["uuid"] not in rings:
-        raise _Refusal(f"zone {zone['uuid']} has an arc in its outline: give the whole new outline instead of a rectangle")
-    rings[zone["uuid"]] = _with_rect(rings.get(zone["uuid"], zone["ring"]), kind, edit[kind])
+        raise _Refusal(f"zone {zone['uuid']} has an arc in its outline: give the whole new outline instead of {kind}")
+    ring = rings.get(zone["uuid"], zone["ring"])
+    if kind == "move_corners":
+        rings[zone["uuid"]] = _with_moved_corners(ring, edit[kind])
+    elif kind in ("add_circle", "cut_circle"):
+        rings[zone["uuid"]] = _with_circle(ring, kind, edit[kind])
+        if kind == "cut_circle":
+            cuts.setdefault(zone["uuid"], []).append(dict(edit[kind]))
+    else:
+        rings[zone["uuid"]] = _with_rect(ring, kind, edit[kind])
+
+
+def _measured_cuts(ring: list[Point], cuts: list[dict]) -> list[dict]:
+    """Each cut circle with the distance of the planned zone from its middle, refused where that is below the radius."""
+    from shapely.geometry import Point as Dot
+    from shapely.geometry import Polygon
+
+    out = []
+    for cut in cuts:
+        gap = Polygon(ring).distance(Dot(cut["x"], cut["y"]))
+        if gap < cut["radius"]:
+            raise _Refusal(f"a later edit brings the outline back to {round(gap, 4)} mm from the middle of cut_circle {cut}")
+        out.append(cut | {"nearest_mm": round(gap, _DIGITS)})
+    return out
 
 
 # --------------------------------------------------------------------------- the plan
@@ -321,12 +410,18 @@ def _plan(root: Any, edits: Any) -> list[dict]:
         raise _Refusal(f"edits must be a list of 1 to {MAX_EDITS} edits")
     zones = _zones_told_apart(root)
     rings: dict[str, list[Point]] = {}
+    cuts: dict[str, list[dict]] = {}
     problems = []
     for i, edit in enumerate(edits):
         try:
-            _apply(zones, edit, rings)
+            _apply(zones, edit, rings, cuts)
         except _Refusal as exc:
             problems.append(f"edit {i}: {exc}")
+    for uid, circles in () if problems else cuts.items():
+        try:
+            cuts[uid] = _measured_cuts(rings[uid], circles)
+        except _Refusal as exc:
+            problems.append(f"zone {uid}: {exc}")
     problems = problems or _conflicts(zones, rings, *_board_shape(root))
     if problems:
         raise _Refusal("; ".join(problems))
@@ -334,7 +429,8 @@ def _plan(root: Any, edits: Any) -> list[dict]:
         {"uuid": z["uuid"], "name": z["name"], "net": z["net"], "layers": z["layers"], "priority": z["priority"],
          "outline_before": [list(p) for p in z["ring"]], "outline_after": [list(p) for p in rings[z["uuid"]]],
          "outline_area_mm2": {"before": round(abs(edge_loops.ring_area(z["ring"])), 4),
-                              "after": round(abs(edge_loops.ring_area(rings[z["uuid"]])), 4)}}
+                              "after": round(abs(edge_loops.ring_area(rings[z["uuid"]])), 4)},
+         **({"cut_circles": cuts[z["uuid"]]} if z["uuid"] in cuts else {})}
         for z in zones if z["uuid"] in rings and not z["keepout"]
     ]
 
@@ -588,7 +684,7 @@ def _report(plan: list[dict], zones: dict[str, dict], before: dict, after: dict,
     rose = [n for n, c in changed.items() if c["after"] > c["before"]]
     opened = [{"net": o["net"], "link": o["text"]} for o in net_groups.opened(before["groups"], after["groups"]) if o["net"] not in rose]
     return {
-        "zones": [{k: p[k] for k in ("uuid", "name", "net", "layers", "action", "absorbs", "outline_after", "outline_area_mm2") if k in p}
+        "zones": [{k: p[k] for k in ("uuid", "name", "net", "layers", "action", "absorbs", "outline_after", "outline_area_mm2", "cut_circles") if k in p}
                   | {"fill_area_mm2": {la: change(la, p["uuid"], *p.get("absorbs", ())) for la in p["layers"]}}
                   | ({"connected": links[p["uuid"]]} if p["uuid"] in links else {}) for p in plan],
         **({"new_zones_to_check": check} if check else {}),

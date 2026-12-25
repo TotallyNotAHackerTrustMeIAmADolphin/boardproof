@@ -344,7 +344,7 @@ from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 
-from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, copper_width_compare, dangling_copper as _dangling_copper, jog_straightening as _jog_straightening, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_outline_edit as _zone_outline_edit
+from boardproof import board_window as _board_window, bundle_pitch as _bundle_pitch, copper_width_compare, dangling_copper as _dangling_copper, jog_straightening as _jog_straightening, net_groups as _net_groups, net_propagation, pad_stitching_vias as _pad_stitching, raw_geometry, rule_files, spec_check, track_edit as _track_edit, track_end_snaps as _track_end_snaps, track_merge as _track_merge, track_width_edit as _track_width_edit, track_widening as _track_widening, via_edit as _via_edit, via_fill_move as _via_fill_move, via_grid as _via_grid, via_reduction as _via_reduction, write_layer, zone_add_merge as _zone_add_merge, zone_corners as _zone_corners, zone_outline_edit as _zone_outline_edit
 from boardproof.routers import kicad_routing_tools as krt_backend
 from boardproof.toolsets import verification
 
@@ -3939,6 +3939,18 @@ def build(mcp: MCPServer) -> list[str]:
         """Apply a propose_zone_outline_edits or propose_add_or_merge_zones proposal onto a new board revision."""
         return _revision_checked(_zone_outline_edit.confirm_zone_outline_edits(pcb_path, revision_token, width_paths), pcb_path)
 
+    def report_zone_corners(
+        pcb_path: str, within_mm: float = 6.0, tolerance_mm: float = 0.1, moved: list[dict] | None = None, before_pcb_path: str | None = None,
+        pad_distance_mm: float = 2.0, detail: bool = False,
+    ) -> dict:
+        """Read-only: zone outlines that lie unevenly round a hole, and zone corners round the old pads of moved footprints."""
+        return _zone_corners.report_zone_corners(pcb_path, within_mm, tolerance_mm, moved, before_pcb_path, pad_distance_mm, detail)
+
+    mcp.add_tool(
+        report_zone_corners,
+        description=_zone_corners.DESCRIPTION,
+        annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    )
     mcp.add_tool(
         propose_zone_outline_edits,
         description=(
@@ -3947,7 +3959,7 @@ def build(mcp: MCPServer) -> list[str]:
             + _zone_outline_edit.EDIT_SENTENCE + " " + _zone_outline_edit.REFUSAL_SENTENCE + " " + rule_files.SENTENCE
             + " One refused edit refuses the call. The reason names every edit that fails on its own; the board outline and "
             "other zones are checked only when none does. zones lists each edited zone with outline_before, "
-            "outline_after and outline_area_mm2; the fill is computed by the confirm."
+            "outline_after, outline_area_mm2 and cut_circles (nearest_mm: how near the planned outline comes to the middle); the fill is computed by the confirm."
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )
@@ -3982,6 +3994,7 @@ def build(mcp: MCPServer) -> list[str]:
         annotations={"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     )
     return [
+        "report_zone_corners",
         "propose_zone_outline_edits",
         "propose_add_or_merge_zones",
         "confirm_zone_outline_edits",

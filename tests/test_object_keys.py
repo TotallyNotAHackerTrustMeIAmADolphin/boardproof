@@ -59,7 +59,11 @@ EXAMPLES: dict[str, list[dict[str, Any]]] = {
     "propose_keepouts_and_slots": [{"pcb_path": PCB, "keepouts": [{"name": "k", "rect": RECT, "layers": "all", "rules": {"tracks": "not_allowed"}}],
                                     "slots": [{"x1": 101, "y1": 101, "x2": 102, "y2": 101, "width_mm": 1, "ends": "round"}]}],
     "propose_zone_outline_edits": [{"pcb_path": "{zones}", "edits": [{"uuid": "{zone}", "add_rect": RECT}]},
-                                   {"pcb_path": "{zones}", "edits": [{"uuid": "{zone}", "cut_rect": RECT}]}],
+                                   {"pcb_path": "{zones}", "edits": [{"uuid": "{zone}", "cut_rect": RECT}]},
+                                   {"pcb_path": "{zones}", "edits": [{"uuid": "{zone}", "cut_circle": {"x": 101, "y": 101, "radius": 0.5}}]},
+                                   {"pcb_path": "{zones}", "edits": [{"uuid": "{zone}", "add_circle": {"x": 101, "y": 101, "radius": 0.5}}]},
+                                   {"pcb_path": "{zones}", "edits": [{"uuid": "{zone}", "move_corners": [{"from": [101, 101], "to": [102, 102]}]}]}],
+    "report_zone_corners": [{"pcb_path": PCB, "moved": [{"reference": "R1", "x": 1, "y": 2, "rotation": 90}]}],
     "propose_add_or_merge_zones": [
         {"pcb_path": PCB, "add": [{"name": "n", "net": "GND", "layers": ["B.Cu"], "outline": [[101, 101], [105, 101], [105, 105]], "priority": 1, "settings_from": "x", "clearance": 0.3,
                                    "min_width": 0.25, "pad_connection": "thermal", "thermal_gap": 0.3, "thermal_bridge_width": 0.5}]},
