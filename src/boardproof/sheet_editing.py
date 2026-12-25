@@ -2169,6 +2169,13 @@ def _require_unit_block_names(entry: SExp, lib_id: str) -> None:
             lib_id=lib_id)
 
 
+def _hint(sheet_path: Path, lib_id: str) -> str:
+    from boardproof import symbol_libs
+
+    hint = symbol_libs.embedded_hint(sheet_path, [lib_id])
+    return f".{hint}" if hint else ""
+
+
 def _load_library_entry(sheet_path: Path, lib_id: str, embed_in: SExp | None = None, left_out: dict[str, list[str]] | None = None) -> list[SExp]:
     """The embeddable ``(symbol "Lib:Name" ...)`` node of ``lib_id`` read from its library file (the
     project's tables first, then KiCad's own folder), the same source ``add_symbols`` seeds from.
@@ -2221,7 +2228,7 @@ def _load_library_entry(sheet_path: Path, lib_id: str, embed_in: SExp | None = N
                     left_out[lib_id] = names
                 return [symbol_version.fit(node, _root_version(embed_in), lib_id) for node in nodes]
             return nodes
-    raise SheetAuthoringError("lib_unresolved", f"cannot read {lib_id!r} from its library: {last}; nothing was written", lib_id=lib_id)
+    raise SheetAuthoringError("lib_unresolved", f"cannot read {lib_id!r} from its library: {last}; nothing was written{_hint(sheet_path, lib_id)}", lib_id=lib_id)
 
 
 def _attached(sheet: Sheet, point: tuple[float, float], own: SExp) -> list[str]:

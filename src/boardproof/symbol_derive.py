@@ -558,6 +558,9 @@ def _plan(project: Path, spec: dict, scratch: Path, sources: dict[Path, tuple[Pa
         sources[source] = _normalised(source, scratch / f"source{len(sources)}")
     copied, root = sources[source]
     source_name = lib_id.split(":", 1)[1]
+    if not any(_text(s) == source_name for s in _kids(root, "symbol")):
+        if hint := symbol_libs.embedded_hint(project / "x.kicad_sch", [lib_id]):
+            raise _Refused("symbol_not_found", f"{lib_id}: the library has 0 symbols named {source_name!r}; nothing was written.{hint}", lib_id=lib_id)
     chain = _chain(root, source_name, lib_id)
     base = _flattened(chain, name, lib_id)
     node = copy.deepcopy(base)

@@ -2270,7 +2270,7 @@ def build(mcp: MCPServer) -> list[str]:
         except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
             if (locked := write_layer.as_lock_refusal(exc)) is not None:
                 return locked
-            return _incomplete(f"could not add symbols: {exc}")
+            return _incomplete(f"could not add symbols: {exc}{libs.after}")
         # a dry run reads back the staged text: the sheet on disk is unchanged
         symbols = pin_wiring.read_back(write_layer.parse_string(stage["content"]) if dry_run else write_layer.load(path), before_uuids, grid)
         # the new symbol nodes come back in the order the specs were written: one per spec
@@ -2769,7 +2769,7 @@ def build(mcp: MCPServer) -> list[str]:
         except InstanceDataUnproven as exc:
             return _instance_refusal(exc)
         except _ReferencePrefixUnknown as exc:
-            return _incomplete(f"{exc}; nothing was written", code="reference_prefix_unknown")
+            return _incomplete(f"{exc}{libs.after}; nothing was written", code="reference_prefix_unknown")
         except sheet_authoring.SheetAuthoringError as exc:  # stub_blocked or a bad stub value (issue 523)
             return sheet_authoring.refusal(exc)
         except _ReferenceScanUnreadable as exc:
@@ -2780,7 +2780,7 @@ def build(mcp: MCPServer) -> list[str]:
         except Exception as exc:  # noqa: BLE001 - evidence-gated verdict
             if (locked := write_layer.as_lock_refusal(exc)) is not None:
                 return locked
-            return _incomplete(f"could not add labels: {exc}")
+            return _incomplete(f"could not add labels: {exc}{libs.after}")
         result = {"status": "ok", "placed": placed, "count": len(placed), "grid": grid, "snapped": snapped, "landed_on_pin": landed,
                   "stubs": [{"spec": i, **stubs[i].report()} for i in sorted(stubs)], "instance_data": instance_data, "nets": stage["nets"], "written": not dry_run, **notice,
                   **({"power": power.report} if power is not None else {}),

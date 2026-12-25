@@ -127,10 +127,16 @@ class SymbolLibResolution:
     files: dict[str, Path] = field(default_factory=dict)
     sources: dict[str, str] = field(default_factory=dict)
     problems: list[str] = field(default_factory=list)
+    hint: str = ""  # ``embedded_hint`` of the lib_ids that did not resolve
 
     @property
     def reason(self) -> str:
-        return "; ".join(self.problems)
+        return "; ".join(self.problems) + self.after
+
+    @property
+    def after(self) -> str:
+        """The hint as it is added to the end of a reason."""
+        return f".{self.hint}" if self.hint else ""
 
 
 def _searched(project_table: Path, project_rows: dict[str, str] | None, globals_: list[Path], kicad_dirs: list[Path]) -> str:
@@ -161,6 +167,8 @@ def resolve_symbol_libraries(sheet: str | Path, lib_ids: Iterable[str]) -> Symbo
         return out
     global_rows = [(t, rows or {}) for t, rows in global_rows]
     seen: set[str] = set()
+    failed: set[str] = set()
+    lib_ids = list(lib_ids)
     for lib_id in lib_ids:
         if not isinstance(lib_id, str) or ":" not in lib_id:
             out.problems.append(f"lib_id {lib_id!r} has no Library:Symbol form")
@@ -169,6 +177,7 @@ def resolve_symbol_libraries(sheet: str | Path, lib_ids: Iterable[str]) -> Symbo
         if nick in seen:
             continue
         seen.add(nick)
+        before = len(out.problems)
         if not nick or any(sep in nick for sep in ("/", "\\")) or nick in (".", ".."):
             out.problems.append(f"library nickname {nick!r} in lib_id {lib_id!r} is not a plain name")
             continue
@@ -203,6 +212,8 @@ def resolve_symbol_libraries(sheet: str | Path, lib_ids: Iterable[str]) -> Symbo
             else:
                 out.files[nick] = path
                 out.sources[nick] = where
+            if len(out.problems) > before:
+                failed.add(nick)
             continue
 
         if not any((d / f"{nick}.kicad_sym").is_file() for d in kicad_dirs):
@@ -210,7 +221,117 @@ def resolve_symbol_libraries(sheet: str | Path, lib_ids: Iterable[str]) -> Symbo
                 f"unknown library nickname {nick!r} (lib_id {lib_id!r}): "
                 + _searched(project_table, project_rows, globals_, kicad_dirs)
             )
+            failed.add(nick)
+    out.hint = embedded_hint(sheet, [i for i in lib_ids if isinstance(i, str) and ":" in i and i.split(":", 1)[0] in failed])
     return out
+
+
+@dataclass
+class _SheetUses:
+    """What one sheet file places: ``whole`` are the ``lib_id``s whose copy in ``lib_symbols`` has that very name and extends
+    nothing, ``placed`` every ``lib_id``, ``renamed`` those that a part uses under another name (``lib_name``)."""
+
+    file: Path
+    whole: set[str]
+    placed: set[str]
+    renamed: set[str]
+
+
+def _embedded_uses(sheet: Path, project: Path) -> tuple[list[_SheetUses], dict[Path, set[Path]]]:
+    """The uses of ``sheet`` and of the sheet trees of the project's root sheets, and the files of each tree. A sheet or copy
+    that cannot be read is left out."""
+    from boardproof import sheet_tree
+
+    memo: dict[Path, Any] = {}
+    files = [sheet.resolve()] if sheet.is_file() else []
+    trees: dict[Path, set[Path]] = {}
+    for pro in sorted(project.glob("*.kicad_pro")):
+        root = pro.with_suffix(".kicad_sch")
+        if root.is_file():
+            trees[root] = set(sheet_tree.walk(root, memo).files)
+            files += sorted(trees[root])
+    out: list[_SheetUses] = []
+    for file in dict.fromkeys(files):
+        try:
+            tree = memo.get(file) or write_layer.load(file)
+            whole = set()
+            for table in tree.find_children("lib_symbols"):
+                for entry in table.find_children("symbol"):
+                    name = entry.get_string(0) or ""
+                    try:
+                        if not parent_of(entry, name.split(":", 1)[0]):
+                            whole.add(name)
+                    except ValueError:  # an extends token that cannot be read
+                        continue
+            uses = _SheetUses(file, set(), set(), set())
+            for node in tree.find_children("symbol"):
+                lib_id = [c.get_string(0) for c in node.find_children("lib_id")]
+                if not lib_id:
+                    continue
+                uses.placed.add(lib_id[0])
+                if [c.get_string(0) for c in node.find_children("lib_name")] in ([], lib_id):
+                    uses.whole.update(whole & {lib_id[0]})
+                else:
+                    uses.renamed.add(lib_id[0])
+            out.append(uses)
+        except Exception:  # noqa: BLE001 - nothing is claimed about a sheet that does not read
+            continue
+    return out, trees
+
+
+def _way_out(lib_id: str, holders: list[Path], project: Path, opened: Path, others: list[str]) -> str:
+    """The steps that make ``lib_id``'s embedded symbol a project library symbol."""
+    nick, name = lib_id.split(":", 1)
+    taken = set()
+    for table in [project / "sym-lib-table", *_global_tables()]:
+        taken.update(_rows(table) or {} if table.is_file() else {})
+    taken.update(f.stem for d in kicad_symbol_dirs() for f in d.glob("*.kicad_sym"))
+    where = [str(h.relative_to(project)) if h.is_relative_to(project) else str(h) for h in holders[:3]]
+    found = (f" The sheet(s) {', '.join(where)}{' and more' if len(holders) > 3 else ''} already hold a copy of {lib_id} (lib_symbols), "
+             "which a library of the project can be made of: ")
+    library = nick
+    while library in taken or (project / f"{library}.kicad_sym").exists():
+        library += "_vendored"
+    path = str(project / f"{library}.kicad_sym")
+    text = (f"{found}put a symbol library file that holds {name!r} at {path} and call "
+            f"register_library_asset(project_dir={str(project)!r}, symbol_lib_path={path!r}, nickname={library!r}).")
+    if others:
+        text += (f" KiCad's symbol export keeps one symbol per name and the project also has {', '.join(others[:3])}, so it cannot "
+                 "be relied on here; take the file the symbol came from.")
+    else:
+        text += (f" Without such a file, KiCad writes one: open {opened} in the schematic editor, File > Export > Symbols... "
+                 "(for a power symbol tick 'Include power symbols in export'), "
+                 f"New Library..., save it as {path} in the project library table, select it and press OK. KiCad adds the table "
+                 "row itself then.")
+    if library != nick:
+        text += f" The symbol is then {library}:{name}."
+    return text
+
+
+def embedded_hint(sheet: str | Path, lib_ids: Iterable[str]) -> str:
+    """For each ``lib_id`` that a placed symbol of ``sheet`` or of another sheet of its project uses from an embedded copy: where
+    the copy is and how to make a library of it (ticket 508). "" for the others and where this cannot be told: the text only
+    adds to a refusal, so it never replaces one with an error of its own."""
+    try:
+        wanted = [i for i in dict.fromkeys(lib_ids) if isinstance(i, str) and ":" in i]
+        if not wanted:
+            return ""
+        sheet = Path(sheet)
+        project = project_dir_of(sheet)
+        uses, trees = _embedded_uses(sheet, project)
+        out = ""
+        for lib_id in wanted:
+            holders = [u.file for u in uses if lib_id in u.whole]
+            if not holders:
+                continue
+            name = lib_id.split(":", 1)[1]
+            others = sorted({i for u in uses for i in u.placed if i != lib_id and i.split(":", 1)[-1] == name}
+                            | {f"another copy of {lib_id}" for u in uses if lib_id in u.renamed})
+            opened = next((root for root, files in trees.items() if holders[0] in files), holders[0])
+            out += _way_out(lib_id, holders, project, opened, others)
+        return out.rstrip(".")  # the reason it is added to goes on with "; nothing was written"
+    except Exception:  # noqa: BLE001 - no hint is the honest answer
+        return ""
 
 
 def parent_of(symbol: Any, nickname: str = "") -> str:
@@ -304,6 +425,7 @@ def seed_symbol_defs(sch: Any, sheet: Path, resolution: SymbolLibResolution, lib
     from boardproof.sheet_authoring import SheetAuthoringError
 
     derived: list[str] = []
+    missing: list[str] = []
     version = None
     fitted: dict[str, Any] = {}
     for lib_id in dict.fromkeys(lib_ids):
@@ -321,8 +443,11 @@ def seed_symbol_defs(sch: Any, sheet: Path, resolution: SymbolLibResolution, lib
             definition = sch._load_symbol_def(lib_id) if path is None else SymbolDef.from_library(lib_id, lib_paths=[path.parent])
         except Exception as exc:  # noqa: BLE001 - re-raised with where the nickname came from
             if path is None:
+                missing.append(lib_id)
+                resolution.hint = embedded_hint(sheet, missing)  # the caller adds it to the refusal that follows
                 continue  # placing it makes the same lookup again and reports this error itself
-            raise ValueError(f"{exc} (library {nick!r} resolved through the {resolution.sources[nick]} to {path})") from exc
+            hint = embedded_hint(sheet, [lib_id])
+            raise ValueError(f"{exc} (library {nick!r} resolved through the {resolution.sources[nick]} to {path}){'.' + hint if hint else ''}") from exc
         sch._symbol_defs[lib_id] = definition
         version = version or lib_refresh._file_version(write_layer.load(sheet))
         if extends_another(definition):
