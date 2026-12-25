@@ -2312,6 +2312,41 @@ note = "An existing target holding the bytes b'old' so save_bytes' verify-before
 
 
 [[test_kicad_fault_call]]
+file = "test_census_whole.py"
+function = "test_kicad_opens_every_name_of_the_accepted_form_as_it_is_written"
+kind = "rewrite_bytes"
+code = '''_kicad_faults.rewrite_bytes(file, lambda _old, i=i: good.replace(b'"R1"', f'"R{100 + i}"'.encode()))'''
+note = "Issue 616: about 70 copies of one sheet that differ in the reference; a save would run kicad-cli once per copy, and the one netlist of the test proves that KiCad loads each."
+
+[[test_kicad_fault_call]]
+file = "test_census_whole.py"
+function = "test_kicad_opens_every_name_of_the_accepted_form_as_it_is_written"
+kind = "write_unchecked"
+code = '''_kicad_faults.write_unchecked(root, mid)'''
+note = "Issue 616: the parent of those copies; write_layer.save would load each child on its own first; the netlist of the test proves the load."
+
+[[test_kicad_fault_call]]
+file = "test_census_whole.py"
+function = "test_a_child_named_by_its_absolute_path_that_kicad_does_not_load_refuses_the_write"
+kind = "rewrite_bytes"
+code = '''_kicad_faults.rewrite_bytes(child, lambda b: b.replace(b'(paper', b'(foo 1) (paper', 1))'''
+note = "Issue 616: an unknown token in a child sheet named by its absolute path, which kicad-cli drops from the netlist with exit 0."
+
+[[test_kicad_fault_call]]
+file = "test_census_whole.py"
+function = "_name_child"
+kind = "write_unchecked"
+code = '''_kicad_faults.write_unchecked(root, sheet)'''
+note = "Issue 616: a sheet symbol whose file name the write layer refuses to save (no file there, an empty name, backslashes, a blank or a variable in the name), the input under test."
+
+[[test_kicad_fault_call]]
+file = "test_census_whole.py"
+function = "test_a_child_kicad_does_not_load_refuses_the_write"
+kind = "rewrite_bytes"
+code = '''_kicad_faults.rewrite_bytes(child, damage)'''
+note = "Issue 616: a child sheet that is cut off, empty, or holds an unknown token or a raw line break in a string, which kicad-cli drops from the netlist with exit 0; write_layer.save refuses to write it."
+
+[[test_kicad_fault_call]]
 file = "test_courtyard_pad_forms.py"
 function = "kicad"
 kind = "write_unchecked"
@@ -2345,6 +2380,14 @@ function = "test_a_comment_line_in_the_board_file_is_not_certified"
 kind = "rewrite_bytes"
 code = '''rewrite_bytes(board, lambda data: data.replace(b'(clearance 0.0001)', b'(clearance\n# c\n0.0001)'))'''
 note = "Issue 591: a comment line inside a local clearance of the board file, which KiCad skips and never writes; no tree edit can build a comment."
+
+[[test_kicad_fault_call]]
+file = "test_add_labels_stub.py"
+function = "_broken.corrupted"
+kind = "write_unchecked"
+code = '''_kicad_faults.write_unchecked(root, written)'''
+count = 1
+note = "Issue 523: corrupts the staged temporary sibling (.utf8.tmp) of add_labels between its write and its check; write_layer.save cannot take that name, because KiCad loads a sheet by its extension."
 
 [[test_kicad_fault_call]]
 file = "test_rename_project.py"
