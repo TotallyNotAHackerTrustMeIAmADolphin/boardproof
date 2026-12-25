@@ -532,3 +532,23 @@ def test_a_round_custom_window_that_reaches_over_the_pad_edge_is_not_replaced(tm
     window = ep("3.6 1", '"F.Mask"', "0 1.5", number="", shape="custom", extra="(options (clearance outline) (anchor circle)) (primitives)")
     found = propose(project(tmp_path, ep("4 5"), window), tmp_path)
     assert found["pads"] == [] and "unequal sizes" in found["refused"][0]["reason"], found
+
+
+def test_a_drill_offset_on_another_pad_does_not_stop_the_tool(tmp_path: Path) -> None:
+    """Issue 624: the (offset x y) node inside (drill ...) is not a size. A plated pad and an SMD pad that states the offset alone."""
+    plated = f'(pad "2" thru_hole oval (at 6 0) (size 2 3) (drill oval 0.8 1.2 (offset 0.5 0)) (layers "*.Cu" "*.Mask") {uid()})'
+    smd = ep("1 1", at="-7 0", number="3", extra="(drill (offset 0.2 0))")
+    result = written(project(tmp_path, ep("4 5"), plated, smd), tmp_path)
+    assert result["pads"][0]["vias"] == 15
+    kept = {p.number: p.offset_mm for p in pads_of(result) if p.number in ("2", "3")}
+    assert kept == {"2": (0.5, 0.0), "3": (0.2, 0.0)}
+
+
+def test_the_pad_facts_take_the_sizes_of_the_drill_and_refuse_what_is_no_number() -> None:
+    def facts(drill: str):
+        return tv._pad_facts(parse_string(f'(footprint "f" (pad "1" thru_hole circle (at 0 0) (size 2 2) {drill} (layers "*.Cu")))'))
+
+    assert facts("(drill 1 (offset 0.5 0))") != facts("(drill 1.1 (offset 0.5 0))")
+    assert facts("(drill oval 1 1.5 (offset 0.5 0))") != facts("(drill oval 1 1.6 (offset 0.5 0))")
+    with pytest.raises(raw_geometry.RawGeometryError, match="'wide' is not a finite number"):
+        facts("(drill wide (offset 0.5 0))")

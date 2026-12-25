@@ -367,7 +367,7 @@ def _pad_facts(root: Any) -> Counter:
     for node in root.children:
         if node.name == "pad":
             p = raw_geometry.read_pad(node, (0.0, 0.0), 0.0, "footprint", None)
-            drill = tuple(raw_geometry.num(v, "drill") for v in node.find("drill").values if v != "oval") if node.find("drill") else ()
+            drill = tuple(raw_geometry.num(v, "drill") for v in raw_geometry.drill_atoms(node.find("drill")) if v != "oval")
             facts[(p.number, p.kind, p.shape, tuple(sorted(p.layers)), round(p.rratio, 5) if p.shape == "roundrect" else None,
                    *(round(v, 5) + 0.0 for v in (*p.at_mm, *p.size_mm, p.angle_deg % 360, *p.offset_mm, *drill)))] += 1
     return facts
