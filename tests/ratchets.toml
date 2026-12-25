@@ -3900,3 +3900,11 @@ function = "test_drc_of_a_board_saved_in_a_code_page_still_comes_from_kicad_cli"
 kind = "rewrite_bytes"
 code = '''faults.rewrite_bytes(board, lambda data: data.replace(TEXT.encode(), 'Ü'.encode('cp1252')))'''
 note = "Issue 627: a board with a byte of the Windows code page, as a writer without an encoding left it; the write layer writes only UTF-8."
+
+[[test_kicad_write]]
+file = "test_cloud_setup.py"
+function = "_whole"
+kind = "write_text"
+count = 1
+use = "stub"
+note = "Placeholders (one letter) for KiCad's two library-table templates, so that the faked setup run can copy them; only their presence is checked, nothing parses them (issue 709)."

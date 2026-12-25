@@ -28,7 +28,7 @@ Dispatch freely under 90% of the 5-hour window and of the week; from 90% of eith
 
 ## Without the plugins
 
-A session has a plugin when it lists its agent types or skills. An Anthropic-hosted cloud session may lack both: it does not add the marketplaces of `extraKnownMarketplaces`, and its environment's setup script is its own copy, which need not install them (issue 707). Then:
+A session has a plugin when it lists its agent types or skills. An Anthropic-hosted cloud session may lack both: it does not add the marketplaces of `extraKnownMarketplaces`, and its environment's setup may have left them out (`scripts/cloud_setup.sh` only warns when an install fails; issues 707, 709). Then:
 - `playbook:builder`, `playbook:reviewer`, `playbook:researcher`: dispatch `general-purpose` with model opus and effort medium, and have it read `docs/playbook/plugin/agents/<role>.md` (the text below its frontmatter), then `docs/dispatch/<role>.md`. `<scratch>` there is an absolute directory outside the repository that the dispatch names; its stop without `PLAYBOOK_SCRATCH` does not apply. Empty directory: `git submodule update --init docs/playbook`.
 - `mattpocock-skills:tdd`, `mattpocock-skills:code-review`, `mattpocock-skills:research`: go on without them; `builder.md`, `reviewer.md` and `researcher.md` hold the rules.
 - The plugin's hooks do not run: a builder in a shared container makes its own worktree (`git worktree add -b ticket-<n> <dir> origin/main`) and, with everything committed and pushed, runs `bash scripts/builder_check.sh` before the hand-back.
