@@ -1537,7 +1537,7 @@ def build(mcp: MCPServer) -> list[str]:
             "file, lists per part what it would add and every problem, writes nothing and returns a "
             "revision_token. One rejected part rejects the whole call (status blocked, no token). pcb_path is "
             "the project's board. Each part: {lcsc_id, symbol_path, footprint_path or footprint_dir, "
-            "model_path or model_3d_dir, datasheet?, source?, source_version?, license?}: pass what "
+            "model_path or model_3d_dir, datasheet?, source?, source_version?, license?, expected?, check_model?}: pass what "
             "fetch_part_assets returned (symbol_path, footprint_dir, model_3d_dir): one symbol per file, "
             "easyeda2kicad as source. Not resolve_jlcpcb_assets output: its symbol_path is a many-symbol "
             "library (symbol_name picks one) and is rejected. "
@@ -1559,7 +1559,17 @@ def build(mcp: MCPServer) -> list[str]:
             "states every such change. A courtyard that does not enclose every pad is an error of the source: "
             "courtyard_check (severity error) names the uncovered pads, and the footprint is written with its courtyard set "
             "to the pads plus 0.25 mm (never smaller than the old one); a courtyard that already encloses the pads is left as it is. A custom pad is measured "
-            "by its primitives; a pad that cannot be measured rejects the part. Then call confirm_adopt_parts with the token."
+            "by its primitives; a pad that cannot be measured rejects the part. Two checks run only when a part asks. "
+            "expected: {pitch_mm, row_spacing_mm, drill_mm, pad_size_mm, tolerance_mm (default 0.05)}, from the datasheet or "
+            "the user, never guessed (no PDF is read): dimension_check compares each figure with the raw pad tokens of "
+            "the numbered copper pads (shield, mounting and non-plated holes left out); pitch_mm is between neighbours "
+            "in a row, row_spacing_mm between two rows, pad_size_mm and a slot [x, y] in the footprint's axes. "
+            "check_model: true reads the STEP or WRL model with kicad-cli (offset, scale, rotation applied): "
+            "model_check says whether its lowest point is on the board surface (0.1 mm) and whether its outline box "
+            "holds every such pad centre (not_checked if it only reaches an SMD pad's copper); it does not see a turned "
+            "or slightly shifted model. A mismatch or a fail "
+            "rejects the part. not_checked does not reject (asked_but_not_checked lists the parts): it is not a match, "
+            "so tell the user. Then call confirm_adopt_parts with the token."
         ),
         annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     )

@@ -502,6 +502,7 @@ UNGUARDED_REVIEWED = {
 }
 # Reviewed: functions that write or rename a file that is not a KiCad design or library file.
 NON_KICAD_RAW = {
+    ("part_checks.py", "_model_points"): "the calibration model (VRML) in a temporary folder of the 3D model check, never a KiCad file (issue 482)",
     ("assembly_variants.py", "_read_back"): "restores the .kicad_prl (viewer state JSON) byte for byte after kicad-cli sch export bom rewrote it (issue 421)",
     ("outside_changes.py", "_write"): "one entry (JSON) of the record of written KiCad files in the user's data directory (issue 702)",
     ("usage_log.py", "UsageLog.record"): "the local usage log (JSON lines) and its rotation, never a KiCad file (issue 45)",

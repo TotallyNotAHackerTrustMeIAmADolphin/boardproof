@@ -8,6 +8,7 @@ project's own library and fixed the references. This module does, as a checkpoin
 ``propose_adopt_parts`` writes nothing. For a LIST of parts it reads every asset, lists what each
 part would add and every problem it has, and returns a ``revision_token``. One rejected part
 rejects the whole proposal (no token): a half-adopted batch is not a state anyone asked for.
+A part may ask for two more checks, ``expected`` dimensions and ``check_model`` (``boardproof.part_checks``).
 ``confirm_adopt_parts`` builds a NEW project revision beside the source (the source is never
 touched): the symbols go into ``<library_dir>/<library_name>.kicad_sym``, the footprints into
 ``<library_name>.pretty``, the model files into ``<library_name>.3dshapes``, both library tables
@@ -65,7 +66,7 @@ from typing import Any
 from kicad_tools.schema import PCB
 from kicad_tools.sexp import SExp
 
-from boardproof import checkpoint, raw_geometry, sheet_tree, spec_check, write_layer
+from boardproof import checkpoint, part_checks, raw_geometry, sheet_tree, spec_check, write_layer
 from boardproof import footprint_courtyard as courtyard
 from boardproof import verify_board as gate
 from boardproof.toolsets import library as lib
@@ -476,7 +477,10 @@ _PART_KEYS = ("lcsc_id", "symbol_path", "symbol_library_path", "footprint_path",
               "datasheet", "source", "source_version", "license")
 
 # A value of the wrong type used to count as not given, so a call-level licence took its place (issue 638).
-_PART_SHAPE = {key: spec_check.may(spec_check.string, null=True) for key in _PART_KEYS}
+_PART_SHAPE = {key: spec_check.may(spec_check.string, null=True) for key in _PART_KEYS} | {
+    "expected": spec_check.may(spec_check.anything, null=True),  # part_checks.expected_problem says what is wrong
+    "check_model": spec_check.may(spec_check.flag, null=True),
+}
 
 
 def _plan_part(
@@ -495,6 +499,10 @@ def _plan_part(
         return entry
     if (bad := spec_check.problem(spec, _PART_SHAPE, f"parts[{index}]")) is not None:
         problems.append(bad)
+    expected = spec.get("expected")
+    if expected is not None and (bad := part_checks.expected_problem(expected, f"parts[{index}].expected")) is not None:
+        problems.append(bad)
+        expected = None
     lcsc = _clean_text(spec.get("lcsc_id"))
     entry["lcsc_id"] = lcsc
     if lcsc is None or not _LCSC.fullmatch(lcsc):
@@ -609,6 +617,12 @@ def _plan_part(
         if symbol_name in existing:
             if lcsc and existing[symbol_name].get("LCSC") == lcsc:
                 entry["status"] = "already_adopted"
+                not_done = {"result": "not_checked", "reason": "the part is already in the library; the library's "
+                            "footprint and model were not compared"}
+                if expected is not None:
+                    entry["dimension_check"] = not_done
+                if spec.get("check_model") is True:
+                    entry["model_check"] = not_done
                 return entry
             problems.append(f"the library already has a symbol {symbol_name!r} for another part: nothing is overwritten")
         if fp_file.exists():
@@ -644,6 +658,14 @@ def _plan_part(
         if target.exists() and target.read_bytes() != model_path.read_bytes():
             problems.append(f"{target.name} already exists in {paths['models'].name} with other content")
         entry["model"] = model_path.name
+    if fp_found and expected is not None:
+        found = entry["dimension_check"] = part_checks.check_dimensions(fp_found[0], expected)
+        if found["result"] == "mismatch":
+            problems.append(f"the footprint differs from the expected dimensions: {part_checks.dimension_mismatches(found)}")
+    if fp_found and model_path is not None and spec.get("check_model") is True:
+        seen = entry["model_check"] = part_checks.check_model(fp_path, model_path)
+        if seen["result"] == "fail":
+            problems.append(f"the 3D model does not fit the footprint: {part_checks.model_failures(seen)}")
     if problems:
         return entry
     entry.update(
@@ -726,6 +748,12 @@ def propose_adopt_parts(
     rejected = [p for p in planned if p["status"] == "rejected"]
     ready = [p for p in planned if p["status"] == "ready"]
     base = {"library": {"name": library_name, "dir": library_dir}, "parts": report}
+    not_checked = sorted({
+        str(p["lcsc_id"]) for p in planned for key in ("dimension_check", "model_check")
+        if p.get(key, {}).get("result") == "not_checked"
+    })  # fmt: skip
+    if not_checked:
+        base["asked_but_not_checked"] = not_checked
     if rejected:
         return {
             "status": "blocked",
@@ -784,6 +812,8 @@ def propose_adopt_parts(
             "confirm_adopt_parts checks the model path, the model file, the mandatory properties and a "
             "side-view render before it moves the revision into place. Call it with this revision_token."
             + pin_pad_note
+            + (f" NOT CHECKED (asked for, not measured, so not confirmed as right): {', '.join(not_checked)}; "
+               "see each part's dimension_check and model_check." if not_checked else "")
         ),
     }
 
