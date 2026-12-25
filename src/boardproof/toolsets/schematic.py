@@ -4452,13 +4452,31 @@ def build(mcp: MCPServer) -> list[str]:
         reused when the sheet already embeds it); one that extends another is embedded flattened as KiCad does it, or refused, as in add_symbols. The symbol's own lib_id is refused (same_lib_id: refresh_lib_symbols brings the
         sheet's copy up to date), except for a symbol with a lib_name, which then uses the plain library symbol instead of its own copy; pin_map is optional: {old pin number: new pin number}
         for pins whose numbers differ. Without a pin_map pins are paired by pin number (by pin name for a
-        pin that has no number). library_fields (default false, issue 162): true also takes over every field
+        pin that has no number).
+
+        Stacked pins (issue 621): to swap a symbol that draws several pins on one point (an 8-pin FET with 1 to 3 = S,
+        4 = G, 5 to 8 = D) for one with fewer pins (1 = G, 2 = S, 3 = D), name one pin per stack: {"1": "2", "4": "1",
+        "5": "3"}. An old pin without a counterpart that lies on the same point and the same net as a paired pin goes where
+        that pin goes and is listed in absorbed_old_pins (pin, with, new_pin), unless the new symbol has a pin of its number that no
+        old pin goes to, on another point or in another unit: that pin would not get its net from the stack. Naming every pin ({"1": "2", "2": "2",
+        ...}) works too: several old pins may name one new pin when the netlist shows them all on one net before the change;
+        else, or when the netlist does not list one of them, the call is refused as invalid_pin_map with the pins and their nets;
+        when the netlist cannot tell the parts apart, as connectivity_unverifiable. allow_connectivity_change lifts neither.
+        A new pin that keeps the number of a joined old pin, is no old pin's counterpart and lies on another point or in another unit is
+        listed as pin_not_joined and refuses the call as connectivity_changed: it is not joined with the stack, and open unless something is attached to it.
+        Neither map needs allow_connectivity_change when the new symbol draws its pins on the same points, every other old
+        pin has a counterpart and no pin is listed as pin_not_joined. The tool compares points and nets, not pin
+        names: check that the map pairs pins of the same function.
+
+        library_fields (default false, issue 162): true also takes over every field
         of the new library symbol like KiCad's Change Symbol with fields updated (Footprint, Datasheet,
         Description, LCSC and any custom field, with the library's hidden state; Reference and Value are
         never touched, a field only the old symbol has stays, an empty library text never replaces a filled field; ki_keywords and ki_fp_filters stay in the library symbol, as in
         KiCad (issue 342)); the default keeps the symbol's own field
         texts, so a Footprint you assigned survives. The netlist after the change must carry the adopted
-        fields, else the call is refused as a failed write check and the sheet stays unchanged; library_fields_taken in the result lists them per symbol. A part with several units placed on the sheet is refused
+        fields, else the call is refused as a failed write check and the sheet stays unchanged; library_fields_taken in the result lists them per symbol.
+        fields_kept lists, with their text, the filled fields that were not taken over and still describe the old part (Value,
+        and an order number such as LCSC or MPN that the new library symbol does not have): change them with set_properties. A part with several units placed on the sheet is refused
         (multi_unit_symbol); so is a unit the new symbol does not have (unit_missing).
 
         The embedded library symbol is rewritten: the new one is added, and the old one is dropped only
@@ -4489,12 +4507,12 @@ def build(mcp: MCPServer) -> list[str]:
         positions in the list. Before anything is written, kicad-cli's netlist of the project is read
         from a scratch copy before and after the change and compared net by net; a split net, two nets
         merged, a pin left alone on its net, a renamed net or a vanished named net refuses it as
-        connectivity_changed too. Pass allow_connectivity_change true only when that is meant. dry_run
+        connectivity_changed too; an old pin without a counterpart is shown there as "Q1.3 (old symbol)". Pass allow_connectivity_change true only when that is meant. dry_run
         true computes and returns everything and writes nothing.
 
         Returns replaced: per symbol, reference, uuid, old_lib_id, lib_id, library_symbol (added or
         reused), at, rotation, mirror, unit, pin_map (old and new pin, was and now positions, wired,
-        moved), unmapped_old_pins and pins (the new pins: number, name, type, x, y, read from the raw
+        moved), absorbed_old_pins, unmapped_old_pins, library_fields_taken, fields_kept and pins (the new pins: number, name, type, x, y, read from the raw
         symbol and library geometry, so a wire can be drawn to them), plus dropped_library_symbols,
         kept_library_symbols, warnings, connectivity and written. With dry_run the list is called would_replace.
 
@@ -4504,7 +4522,7 @@ def build(mcp: MCPServer) -> list[str]:
 
         Parts that share a reference, or have none yet (R?), are told apart on scratch copies for this comparison; where that
         cannot be proven, the call is refused as connectivity_unverifiable (with allow_connectivity_change it goes on,
-        and the changes hold a not_checked entry).
+        and the changes hold a not_checked entry, except for a pin_map that sends several old pins to one new pin).
 
         Refuses with file_open_in_kicad, naming the lock file, while KiCad holds a lock file for a file
         it would write; close the file in KiCad, then retry.
