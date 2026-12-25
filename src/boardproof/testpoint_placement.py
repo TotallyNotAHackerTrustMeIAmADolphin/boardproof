@@ -196,6 +196,8 @@ class _Board:
         [pad] = [p for p in part.pads if p.carries_copper]
         if pad.chamfered or pad.remove_unused_layers or any(c.shape not in ("circle", "oval", "rect", "roundrect") for c in pad.copper):
             return None, "its pad is not a plain circle, oval, rectangle or rounded rectangle on all its layers, so its contact with copper cannot be measured"
+        if raw_geometry.unsure_rings(pads[0].node, self.layers):
+            return None, "its pad is backdrilled, counterbored or countersunk, so its contact with copper is not measured"
         return _TestPoint(part, pads[0], raw_geometry.place(pad.at_mm, pad.angle_deg, pad.offset_mm)), ""
 
     def touching(self, tp: _TestPoint) -> set[str]:
@@ -204,8 +206,9 @@ class _Board:
         for other in self.items.values():
             if other is tp.item or other.net != tp.item.net or (other.kind == "zone" and not self.joins(tp, other)):
                 continue
+            gone = raw_geometry.unsure_rings(other.node, self.layers) if other.kind in ("pad", "via") and other.node is not None else set()
             for layer, core, r in other.shapes:
-                if any(la == layer and c.distance(core) <= r + ra for la, c, ra in tp.item.shapes):
+                if layer not in gone and any(la == layer and c.distance(core) <= r + ra for la, c, ra in tp.item.shapes):
                     kinds.add(other.kind)
                     break
         return kinds

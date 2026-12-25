@@ -204,7 +204,7 @@ def _loose_rings(node: Any, span: list[str]) -> set[str]:
 
 
 def _pad(node: Any, pad: rg.PadGeometry, net: str, layers: list[str], what: str, board: _Board) -> _Copper:
-    plain = dataclasses.replace(pad, remove_unused_layers=False)  # the ring of such a layer is drawn as an outline
+    plain = dataclasses.replace(pad.whole(), remove_unused_layers=False)  # the ring of such a layer is drawn as an outline; backdrills are not shown
     shapes: dict[str, list[tuple]] = {}
     reasons: dict[str, list[str]] = {}
     for layer in layers:

@@ -158,7 +158,7 @@ class _Surroundings:
                 copper = None
                 if read.kind != "np_thru_hole" and read.may_be_on(layer):
                     try:
-                        copper = cw._pad_shape(read, layer)
+                        copper = cw._pad_shape(read.whole(), layer)
                     except raw_geometry.RawGeometryError:  # another outline: the rectangle that holds it
                         copper = Polygon(raw_geometry.pad_ring(read, ref))
                 if copper is not None or hole is not None:

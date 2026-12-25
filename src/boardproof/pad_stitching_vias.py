@@ -133,10 +133,11 @@ class _Copper:
                     self.through.add(uid)
             elif item.kind == "via":
                 self.through.add(uid)
+            gone = raw_geometry.unsure_rings(item.node, self.board.layers) if item.kind == "via" else set()
             for layer, core, r in item.shapes:
                 if item.kind == "pad" and not _plain(pad, layer):
                     continue
-                if item.kind == "via" and not _flashed(item.node, layer):
+                if item.kind == "via" and (layer in gone or not _flashed(item.node, layer)):
                     continue
                 shape = core.buffer(r, quad_segs=_QUAD_SEGS) if r else core  # its chords lie inside the true outline
                 self.shapes.setdefault((item.net, layer), []).append((uid, shape))

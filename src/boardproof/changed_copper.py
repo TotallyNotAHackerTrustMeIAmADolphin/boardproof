@@ -205,7 +205,7 @@ def _read_items(root: Any, notes: list[str]) -> tuple[dict[str, _Item], dict[str
         local = [c for c in fp.children if not c.is_atom and c.name == "clearance" and c.values]
         fp_clear = raw_geometry.num(local[0].values[0], "footprint clearance") if local else None
         for node in [c for c in fp.children if not c.is_atom and c.name == "pad"]:
-            pad = raw_geometry.read_pad(node, (x, y), angle, f"footprint {ref}", copper)
+            pad = raw_geometry.read_pad(node, (x, y), angle, f"footprint {ref}", copper).whole()  # all copper there may be
             item = _Item(pad.uuid, "pad", raw_geometry.net_name(node, table), f"{ref} pad {pad.number}", node, fp)
             item.at = pad.at_mm
             own = [c for c in node.children if not c.is_atom and c.name == "clearance" and c.values]

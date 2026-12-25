@@ -136,7 +136,7 @@ class _Board:
             try:
                 net = raw_geometry.net_name(node, self.table)
                 x, y, angle = raw_geometry.at_of(fp, f"footprint {ref}")
-                pad = raw_geometry.read_pad(node, (x, y), angle, f"footprint {ref}", self.copper)
+                pad = raw_geometry.read_pad(node, (x, y), angle, f"footprint {ref}", self.copper).whole()  # as KiCad plots it
                 if not pad.carries_copper:
                     continue
                 for layer in SIDES:

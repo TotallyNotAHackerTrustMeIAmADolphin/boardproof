@@ -907,13 +907,16 @@ def _islands(full: Any, items: list[tuple[Any, str]], pads: list[Any]) -> list[s
     shortcut: a track end on the middle of another track (a T) is not a link, so such a chain is
     refused as an island; read it as connected only when a case needs it.
     shortcut: only end points are tested against zones and pads; KiCad also links by shape collision
-    (connectivity_algo.cpp), so a track crossing a zone with no end in it fails closed as an island."""
+    (connectivity_algo.cpp), so a track crossing a zone with no end in it fails closed as an island.
+    A ring that a second drill takes links here: the question is which net KiCad gives the copper, and KiCad joins a track
+    that ends there (its fills keep off by themselves)."""
     from shapely.geometry import Point as SPoint
     from shapely.geometry import Polygon
 
     # By node: zones may share a uuid (issue 606). read_zones lists the board's own zones first, in file order.
     zones = {id(n): z for n, z in zip([c for c in full.children if c.name == "zone"], raw_geometry.read_zones(full), strict=False)}
     stack = _copper_stack(full)
+    pads = [pad.whole() for pad in pads]
 
     def span(layers: tuple[str, ...]) -> tuple[str, ...]:
         idx = [stack.index(lay) for lay in layers if lay in stack]
@@ -1519,11 +1522,12 @@ _TOUCH_EPS = 1e-6
 
 def _pad_gap(pad: Any, layer: str, point: tuple[float, float]) -> float | None:
     """Distance from ``point`` (page mm) to the pad's copper on ``layer`` (<= 0 inside), ``inf`` when the pad is not
-    on that layer, None when the outline is not proven (``raw_geometry.pad_outline``)."""
+    on that layer, None when the outline is not proven (``raw_geometry.pad_outline``). A ring that a second drill takes counts:
+    KiCad keeps foreign copper off it."""
     try:
         if layer not in pad._on_copper("pad"):
             return math.inf
-        outline = raw_geometry.pad_outline(pad, pad.copper_on(layer))
+        outline = raw_geometry.pad_outline(pad, pad.whole().copper_on(layer))
     except RawGeometryError:
         return None
     return None if outline is None else raw_geometry.outline_gap(pad, outline, point)

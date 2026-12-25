@@ -207,10 +207,15 @@ class _Scene:
         is not the same in both is listed in ``reasons``: an area beside it can be missed."""
         name = f"{reference or 'a footprint'} pad {pad.number or '?'}"
         try:
-            sure, hold, exact = cp.pad_items(pad, layer, reference)
+            sure, hold, exact = cp.pad_items(pad.whole(), layer, reference)
             if not exact:
                 self.reasons.append(f"{name} on {layer} is drawn by a box round its copper")
-            return hold, sure
+            try:
+                return hold, [] if pad.drilled_away(layer) else sure  # KiCad's fill keeps off the ring there, and joins it nowhere
+            except raw_geometry.UnmeasuredCopper as exc:
+                if (why := f"{reference or 'a footprint'} {exc}") not in self.reasons:  # once, not once per layer
+                    self.reasons.append(why)
+                return hold, []
         except raw_geometry.UnmeasuredCopper as exc:
             self.reasons.append(str(exc))
             return [], []

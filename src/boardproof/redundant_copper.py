@@ -134,7 +134,7 @@ def find_redundant_copper(
     unreadable: list[str] = []
     tracks: dict[str, list[tuple[str, tuple, tuple, float]]] = {}  # net -> (layer, start, end, width)
     arc_nets: set[str] = set()
-    vias: dict[str, list[tuple[tuple[float, float], float]]] = {}
+    vias: dict[str, list[tuple[tuple[float, float], float, set[str]]]] = {}  # at, radius, layers where its ring may be gone
     for node in root.children:
         if node.is_atom or node.name not in ("segment", "arc", "via"):
             continue
@@ -145,7 +145,8 @@ def find_redundant_copper(
                 size = node.find("size")
                 if size is None or not size.values:
                     raise raw_geometry.RawGeometryError("no (size d)")
-                vias.setdefault(net, []).append((_pt(node, "at"), raw_geometry.num(size.values[0], "size") / 2))
+                gone = raw_geometry.unsure_rings(node, [name for name, _user in board_copper])
+                vias.setdefault(net, []).append((_pt(node, "at"), raw_geometry.num(size.values[0], "size") / 2, gone))
                 continue
             if node.name == "arc":
                 arc_nets.add(net)
@@ -193,8 +194,13 @@ def find_redundant_copper(
 
         gap = ""
         for i, (layer, a, b, _w) in enumerate(items):
+            for q in (a, b):
+                rings = [gone for at, r, gone in vias.get(net, []) if math.dist(q, at) <= r]
+                if rings and all(layer in gone for gone in rings) and not joined(i, q):
+                    gap = gap or f"{net}: a track on {layer} ends at {_fmt(q)} on a via whose ring there is or may be drilled away"
+        for i, (layer, a, b, _w) in enumerate(items):
             for q, p in ((a, b), (b, a)):
-                if joined(i, q) or any(math.dist(q, at) <= r for at, r in vias.get(net, [])):
+                if joined(i, q) or any(math.dist(q, at) <= r for at, r, _gone in vias.get(net, [])):
                     continue
                 for label, pad in my_pads:
                     here = raw_geometry.pad_covers(pad, layer, q)
@@ -212,7 +218,7 @@ def find_redundant_copper(
                 if len(ends) >= 2 and length < SHORT_AT_NODE_MM:
                     add("short_at_node", layer, a, b, f"node {_fmt(q)} with {len(ends) + 1} ends\tlength {length:.4f} mm",
                         {"node": [round(q[0], 4), round(q[1], 4)], "node_ends": len(ends) + 1, "length_mm": round(length, 4)})
-                if ends or any(math.dist(q, at) <= r for at, r in vias.get(net, [])):
+                if ends or any(math.dist(q, at) <= r for at, r, _gone in vias.get(net, [])):
                     continue
                 hits = []  # (cross distance, hit piece start, end, width, distance to its nearer end)
                 for j, (o_layer, c, d, ow) in enumerate(items):

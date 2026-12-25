@@ -149,13 +149,15 @@ def pad_outlines(pad: raw_geometry.PadGeometry, owner: str = "") -> dict[str, Pa
     for layer in [name for name in ("F.Cu", "B.Cu") if pad.may_be_on(name)] or ["F.Cu"]:
         entry = pad._entry(layer, f"{owner} pad {pad.number}")
         drawing = raw_geometry.pad_drawing(pad, entry, owner)
+        if not pad.surely_on(layer):  # a second drill takes the ring there, or may: nothing is sure
+            drawing = raw_geometry.PadDrawing((), drawing.hold, False)
         if entry.shape in ("trapezoid", "custom"):
             out[layer] = PadOutline(drawing.hold, drawing.sure, "exact" if drawing.exact else "bounding")
             continue
         box = rect(raw_geometry.place(pad.at_mm, pad.angle_deg, entry.offset_mm), entry.extent_mm, pad.angle_deg)
         held = (raw_geometry.Piece(tuple(box), 0.0, True),)
         plain = entry.shape in ("circle", "oval", "roundrect") and not entry.chamfered
-        out[layer] = PadOutline(held, held if plain or drawing.exact else drawing.sure, "exact" if entry.shape == "rect" and drawing.exact else "bounding")
+        out[layer] = PadOutline(held, held if pad.surely_on(layer) and (plain or drawing.exact) else drawing.sure, "exact" if entry.shape == "rect" and drawing.exact else "bounding")
     return out
 
 

@@ -34,7 +34,8 @@ NOT_CHECKED = [
     "A local (clearance) on a pad or footprint is not read: the result is incomplete and only shorts are listed there.",
     "Hole clearance (KiCad's hole_clearance: copper against a drilled hole) is not checked.",
     f"Arcs are measured as chords within {ARC_SAGITTA_MM} mm of the arc.",
-    "A via is copper on every layer of its (layers a b) span, also where a backdrill takes its ring; unused-layer removal on vias is not read.",
+    "A via is copper on every layer of its (layers a b) span, and a pad on every layer it is on, also where a backdrill, counterbore or "
+    "countersink takes the ring; unused-layer removal on vias is not read.",
     "Not a DRC and not a verify_board verdict; only a verify_board PASS certifies a board.",
 ]
 
@@ -93,6 +94,7 @@ def find_copper_shorts(pcb_path: str | Path, nets: list[str] | None = None, deta
         footprints = raw_geometry.read_footprints(root)
         fp_nodes = [n for n in root.children if not n.is_atom and n.name == "footprint"]
         pads: list[tuple[str, str, Any]] = []  # (net, "REF.number", pad)
+        netted: list[tuple[str, Any]] = []  # (net, raw node) of each of them
         local: set[str] = set()  # pads under a pad or footprint (clearance) override
         for fp, node in zip(footprints, fp_nodes, strict=True):
             pad_nodes = [c for c in node.children if not c.is_atom and c.name == "pad"]
@@ -104,6 +106,7 @@ def find_copper_shorts(pcb_path: str | Path, nets: list[str] | None = None, deta
                     local.add(label)
                 try:
                     pads.append((raw_geometry.net_name(pnode, table), label, pad))
+                    netted.append((pads[-1][0], pnode))
                 except raw_geometry.RawGeometryError as exc:
                     unreadable.append(f"pad {label}: {exc}")
     except Exception as exc:  # noqa: BLE001 - the message names the file or token
@@ -115,6 +118,8 @@ def find_copper_shorts(pcb_path: str | Path, nets: list[str] | None = None, deta
 
     # movers: tracks, arcs and vias as (kind, net, layers, centreline points, half width, description)
     movers: list[tuple[str, str, frozenset, list, float, dict]] = []
+    gone: dict[int, set[str]] = {}  # number in ``movers`` -> layers where the ring of the via is or may be drilled away: no connection
+    unknown_rings = {net for net, node in netted if raw_geometry.unknown_rings(node, order)}  # with a pad or via that does not say what it still joins
     for node in root.children:
         if node.is_atom or node.name not in ("segment", "arc", "via"):
             continue
@@ -132,6 +137,9 @@ def find_copper_shorts(pcb_path: str | Path, nets: list[str] | None = None, deta
                 if len(span) != 2 or not set(span) <= set(order):
                     raise raw_geometry.RawGeometryError(f"layers {span} are not two copper layers of the board")
                 i, j = sorted(order.index(x) for x in span)
+                if raw_geometry.unknown_rings(node, order):
+                    unknown_rings.add(net)
+                gone[len(movers)] = raw_geometry.unsure_rings(node, order)
                 movers.append(("via", net, frozenset(order[i:j + 1]), [at], raw_geometry.num(size.values[0], "via size") / 2,
                                {"kind": "via", "net": net, "uuid": uid, "at": list(at)}))
                 continue
@@ -189,6 +197,7 @@ def find_copper_shorts(pcb_path: str | Path, nets: list[str] | None = None, deta
                 if not shared:
                     continue
                 gaps = {shared[0]: _gap(pts, opts) - half - ohalf}  # the same plan gap on every shared layer
+                joins = set(shared) - gone.get(i, set()) - gone.get(k, set())
                 other = k
             else:
                 onet, label, pad = pads[k]
@@ -201,12 +210,13 @@ def find_copper_shorts(pcb_path: str | Path, nets: list[str] | None = None, deta
                             unproven.append(f"{desc['kind']} {desc['uuid']} near pad {label} on {layer}")
                     elif d is not None:
                         gaps[layer] = d - half
+                joins = {la for la, g in gaps.items() if g <= TOUCH_MM and la not in gone.get(i, set()) and pad.surely_on(la)}
                 other = len(movers) + k
             if not gaps:
                 continue
             layer, gap = min(gaps.items(), key=lambda lg: (lg[1], order.index(lg[0])))
             if onet == net:
-                if gap <= TOUCH_MM and net:
+                if gap <= TOUCH_MM and net and joins:
                     parent[root_of(i)] = root_of(other)
                 continue
             if nets is not None and net not in nets and onet not in nets:
@@ -261,7 +271,7 @@ def find_copper_shorts(pcb_path: str | Path, nets: list[str] | None = None, deta
             pass
     clusters: dict[str, set[int]] = {}
     for k, (net, _label, _pad) in enumerate(pads):
-        if net and net not in zone_nets:
+        if net and net not in zone_nets | unknown_rings:
             clusters.setdefault(net, set()).add(root_of(len(movers) + k))
     by_net = {n: len(c) - 1 for n, c in sorted(clusters.items()) if len(c) > 1}
     result = {
@@ -277,8 +287,10 @@ def find_copper_shorts(pcb_path: str | Path, nets: list[str] | None = None, deta
             "total": sum(by_net.values()),
             "by_net": by_net,
             "nets_with_zones_not_counted": sorted(zone_nets - {""}),
+            "nets_with_unknown_rings_not_counted": sorted(unknown_rings - zone_nets - {""}),
             "note": ("A fast estimate, not gate evidence: pads of a net joined by touching tracks, arcs and vias; zones "
-                     "are not read, so nets with a zone are left out. Only verify_board counts unconnected items."),
+                     "are not read, so nets with a zone are left out, and so are nets with a pad or via that does "
+                     "not say which layers it still joins (counterbored, countersunk, or a second drill to a layer the board lacks). A ring that a backdrill takes joins nothing. Only verify_board counts unconnected items."),
         },
         "parameters": {"search_margin_mm": margin, "arc_sagitta_mm": ARC_SAGITTA_MM},
         "not_checked": NOT_CHECKED,

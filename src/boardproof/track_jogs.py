@@ -246,7 +246,7 @@ def find_track_jogs(
         reasons.append(f"net(s) not on the board: {unknown}")
     if unproven:
         reasons.append(f"{len(unproven)} joint(s) lie near a pad whose copper outline on that layer is not proven "
-                       "(custom, trapezoid, chamfered, padstack or unresolved layers); each is cut, so a jog there is not found")
+                       "(custom, trapezoid, chamfered, padstack, a second drill or unresolved layers); each is cut, so a jog there is not found")
     if not net_layers:
         status = "incomplete" if unreadable else "nothing_checked"
     elif findings:
@@ -540,11 +540,11 @@ def _pt_xy(node: Any) -> tuple[float, float]:
 def _pad_distance(pad: Any, layer: str, s: tuple, e: tuple) -> float | tuple[float] | None:
     """Edge distance from the centreline ``s``-``e`` to the pad's copper on ``layer``; None when the pad has no copper
     there; a one-tuple ``(lower bound,)`` when its outline is not proven (``raw_geometry.pad_outline``), minus infinity
-    for a pad whose copper is not measured."""
+    for a pad whose copper is not measured. A ring that a second drill takes counts: KiCad keeps foreign copper off it."""
     try:
         if layer not in pad._on_copper("pad"):
             return None
-        outline = raw_geometry.pad_outline(pad, pad.copper_on(layer))
+        outline = raw_geometry.pad_outline(pad, pad.whole().copper_on(layer))
     except raw_geometry.RawGeometryError:
         outline = None
     if outline is None:

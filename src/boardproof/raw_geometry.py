@@ -28,7 +28,7 @@ Readers take a path or an already parsed ``kicad_pcb`` root (``write_layer.load`
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -170,10 +170,40 @@ class PadGeometry:
     # the board edge gets no report from KiCad 10 DRC and none from copper_edge. Do not "fix" this into a divergence.
     layers_stated: bool = True  # False: no (layers ...) token, so where a pad that is not plated has copper is not known
     carries_copper: bool = True  # False only for an np_thru_hole pad KiCad flashes nowhere (npth_ring)
+    second_drills: tuple[tuple[str, ...], ...] = ()  # the (layers) of its (backdrill ...) and (tertiary_drill ...), as stored
+    machined: bool = False  # a counterbore or countersink (``post_machined``)
+
+    def whole(self) -> PadGeometry:
+        """The same pad without its second drills, counterbore and countersink: for a reader that must not miss copper. KiCad
+        too keeps foreign copper off the full ring where a second drill takes it (``PAD::FlashLayer`` stays true there;
+        measured with ``pcbnew`` 10.0.9, issue 686)."""
+        return replace(self, second_drills=(), machined=False)
+
+    def drilled_away(self, layer: str) -> bool:
+        """Whether a second drill takes the ring on ``layer``, a copper layer of the board (``drilled_out``). Raises
+        ``UnmeasuredCopper`` where the pad does not say: counterbored or countersunk, or drill layers the board lacks."""
+        what = f"pad {self.number or '?'} ({self.uuid or 'no uuid'})"
+        stack = [name for name, _ in self.board_copper or ()]
+        try:
+            if any(layer in _taken(ends, stack, "backdrill or tertiary_drill") for ends in self.second_drills):
+                return True
+        except RawGeometryError as exc:
+            raise UnmeasuredCopper(f"{what}: {exc}") from exc
+        if self.machined:
+            raise UnmeasuredCopper(f"{what} is counterbored or countersunk: the layers it still has copper on are not read")
+        return False
+
+    def surely_on(self, layer: str) -> bool:
+        """Whether nothing takes the ring on ``layer``: False where a second drill does and where the pad does not say."""
+        try:
+            return not self.drilled_away(layer)
+        except UnmeasuredCopper:
+            return False
 
     def copper_on(self, layer: str) -> PadCopper:
-        """The pad's copper shape and size on the copper ``layer`` (a canonical name: "F.Cu",
-        "In<n>.Cu", "B.Cu"), resolved as KiCad does by ``stack_mode``.
+        """The copper shape and size the pad surely has on the copper ``layer`` (a canonical name: "F.Cu",
+        "In<n>.Cu", "B.Cu"), resolved as KiCad does by ``stack_mode``. A reader that needs all copper there may be asks
+        ``whole()``.
 
         Raises ``RawGeometryError`` naming the pad where the file does not put copper there,
         or does not say: a layer that is not copper or not on the board; for a pad that is not a plated
@@ -183,7 +213,8 @@ class PadGeometry:
         ``np_thru_hole`` pad KiCad flashes nowhere (``npth_ring``) or one with a padstack; a ``remove_unused_layers`` pad on a
         layer neither ``keep_end_layers`` nor ``zone_layer_connections`` keeps (KiCad flashes it
         only where a track or via connects, which the file does not state); a layer a
-        front_inner_back padstack holds no entry for (a custom one falls back to the pad's own shape)."""
+        front_inner_back padstack holds no entry for (a custom one falls back to the pad's own shape); a layer
+        whose ring a second drill takes. ``UnmeasuredCopper`` where that is not known (``drilled_away``)."""
         what = f"pad {self.number or '?'} ({self.uuid or 'no uuid'})"
         if layer != "F.Cu" and layer != "B.Cu" and not _is_inner(layer):
             raise RawGeometryError(f"{what}: {layer!r} is not a copper layer")
@@ -203,6 +234,8 @@ class PadGeometry:
             raise RawGeometryError(
                 f"{what}: with (remove_unused_layers yes) KiCad flashes {layer!r} only where a track "
                 "or via connects, which the file does not state")
+        if self.drilled_away(layer):
+            raise RawGeometryError(f"{what}: a second drill takes its copper on {layer!r}")
         return self._entry(layer, what)
 
     def _entry(self, layer: str, what: str) -> PadCopper:
@@ -307,24 +340,42 @@ def child(node: Any, name: str) -> Any | None:
     return next((c for c in node.children if not c.is_atom and c.name == name), None)
 
 
+_SECOND_DRILLS = ("backdrill", "tertiary_drill")
+
+
+def _taken(ends: tuple[str, ...], stack: list[str], name: str) -> list[str]:
+    """The layers of ``stack`` from the first to the last of ``ends``, the ``(layers)`` of a second drill."""
+    if len(ends) != 2 or not set(ends) <= set(stack):
+        raise RawGeometryError(f"the layers {list(ends)} of a ({name} ...) are not two copper layers of the board")
+    i, j = sorted(stack.index(e) for e in ends)
+    return stack[i: j + 1]
+
+
 def drilled_out(node: Any, stack: list[str]) -> set[str]:
     """The copper layers of ``stack`` that the ``(backdrill ...)`` and ``(tertiary_drill ...)`` of a via take: from the first
     to the last layer each names, as ``PCB_VIA::IsBackdrilledOrPostMachined``. No ring is left there
     and no zone joins it; KiCad's connectivity still joins a track that ends there, and its DRC reports that track."""
-    out: set[str] = set()
-    for name in ("backdrill", "tertiary_drill"):
-        for drill in _children(node, name):
-            ends = _strings(drill, "layers")
-            if len(ends) != 2 or not set(ends) <= set(stack):
-                raise RawGeometryError(f"the layers {list(ends)} of a ({name} ...) are not two copper layers of the board")
-            i, j = sorted(stack.index(e) for e in ends)
-            out.update(stack[i: j + 1])
-    return out
+    return {layer for name in _SECOND_DRILLS for drill in _children(node, name) for layer in _taken(_strings(drill, "layers"), stack, name)}
 
 
 def post_machined(node: Any) -> bool:
     """Whether a counterbore or countersink widens the hole: how many layers it takes depends on the stackup, not read here."""
     return bool(_children(node, "front_post_machining") or _children(node, "back_post_machining"))
+
+
+def unknown_rings(node: Any, stack: list[str]) -> bool:
+    """Whether a via or pad does not say on which layers its ring is left: ``post_machined``, or a second drill to a layer the
+    board lacks, which KiCad writes in the first save after the number of layers is reduced."""
+    try:
+        drilled_out(node, stack)
+    except RawGeometryError:
+        return True
+    return post_machined(node)
+
+
+def unsure_rings(node: Any, stack: list[str]) -> set[str]:
+    """The layers of ``stack`` where a via or pad may have no ring: those ``drilled_out``, all of them with ``unknown_rings``."""
+    return set(stack) if unknown_rings(node, stack) else drilled_out(node, stack)
 
 
 def at_of(node: Any, what: str) -> tuple[float, float, float]:
@@ -1029,6 +1080,8 @@ def _pad(pad: Any, fp_at: Point, fp_angle: float, owner: str,
         carries_copper=atoms[1:2] != ["np_thru_hole"] or npth_ring(
             shape, front.size_mm[0] / 2, front.size_mm[1] / 2, drill := pad.find("drill"),
             drill.find("offset") if drill is not None else None),
+        second_drills=tuple(_strings(d, "layers") for name in _SECOND_DRILLS for d in _children(pad, name)),
+        machined=post_machined(pad),
     )
 
 
@@ -1080,17 +1133,21 @@ def pad_covers(pad: PadGeometry, layer: str, point: Point) -> bool | None:
     False when the pad is not on ``layer`` (``pad_on_layer``) or the point is outside even the circle that
     holds the pad's copper on every layer (``pad_reach``); True or False from the exact outline of a circle, oval, rect
     or roundrect (``pad_outline``) at the layer's own offset. None (not proven) for any other shape (custom, trapezoid,
-    chamfered), a padstack roundrect, copper that is not measured, and every case ``copper_on`` refuses (an np_thru_hole
-    pad with no copper or a padstack, remove_unused_layers, an unresolved layer)."""
+    chamfered), a padstack roundrect, copper that is not measured, every case ``copper_on`` refuses (an np_thru_hole
+    pad with no copper or a padstack, remove_unused_layers, an unresolved layer), and a point on the full ring of a layer
+    where a second drill, a counterbore or a countersink takes it or may (``PadGeometry.surely_on``)."""
     if math.dist(point, front_centre(pad)) > pad_reach(pad) + _EDGE_EPS_MM:
         return False
     try:
         if layer not in pad._on_copper("pad"):
             return False
-        outline = pad_outline(pad, pad.copper_on(layer))
+        outline = pad_outline(pad, pad.whole().copper_on(layer))
     except RawGeometryError:
         return None
-    return None if outline is None else outline_gap(pad, outline, point) <= _EDGE_EPS_MM
+    if outline is None:
+        return None
+    covered = outline_gap(pad, outline, point) <= _EDGE_EPS_MM
+    return None if covered and not pad.surely_on(layer) else covered
 
 
 _EDGE_EPS_MM = 1e-6

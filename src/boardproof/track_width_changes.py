@@ -156,7 +156,7 @@ def find_track_width_changes(
         reasons.append(f"net(s) not on the board: {unknown}")
     if unproven:
         reasons.append(f"{unproven} width change joint(s) lie near a pad whose copper outline on that layer is not proven "
-                       "(custom, trapezoid, chamfered, padstack or unresolved layers); each is cut, so it is not listed")
+                       "(custom, trapezoid, chamfered, padstack, a second drill or unresolved layers); each is cut, so it is not listed")
     if not net_layers:
         status = "incomplete" if unreadable else "nothing_checked"
     elif findings:

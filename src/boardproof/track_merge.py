@@ -178,7 +178,7 @@ def _plan(root: Any) -> dict:
         covered = raw_geometry.pads_cover(pads, layer, joint)
         if covered is None:
             not_checked.append({"net": net, "layer": layer, "at": list(joint),
-                                "reason": "a pad of a shape that cannot be proven may cover the joint"})
+                                "reason": "a pad whose copper there cannot be proven may cover the joint"})
         if covered is not False:
             continue
         link.setdefault(s["i"], []).append((t["i"], joint))

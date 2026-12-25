@@ -2200,7 +2200,9 @@ def build(mcp: MCPServer) -> list[str]:
         gap_mm, required_mm. nets omitted: every net; named: findings where either side is on a named net.
         Size: counts come first (counts_by_kind, findings_count); findings holds the first 50, findings_truncated says when some were cut, and detail=true lists every one. Each finding has line: one sorted tab-separated text line so two stages diff.
         unconnected_estimate: pads of a net joined by touching tracks, arcs and vias, per net; zones are not read and
-        nets with a zone are left out. It is a fast estimate, not gate evidence.
+        nets with a zone are left out, and so are nets with a pad or via that does not say which layers it still joins
+        (nets_with_unknown_rings_not_counted: counterbored, countersunk, or drilled to a layer the board lacks). A ring that a backdrill takes
+        joins nothing there, and still counts for shorts and clearances. It is a fast estimate, not gate evidence.
 
         Honest limits: zones, pad to pad, graphic copper and hole clearance (KiCad's hole_clearance) are not checked;
         copper farther apart than the larger of 1 mm and the largest net-class clearance is not measured;

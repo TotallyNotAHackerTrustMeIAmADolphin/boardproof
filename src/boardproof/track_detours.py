@@ -34,7 +34,8 @@ DEFAULT_MIN_EXCESS_MM = 2.0
 NOT_CHECKED = [
     "Only track copper is a path: a net with a zone is not measured (incomplete), and pads or vias are not crossed as copper "
     "beyond joining the track ends they hold.",
-    "A via links every copper layer of the board (blind and buried via spans are not read).",
+    "A via links every copper layer of the board (blind and buried via spans are not read), but for a ring that a backdrill, "
+    "counterbore or countersink takes or may take: a net with a track end there is not measured (incomplete).",
     "A connection runs from pad centre to pad centre in a straight line; pad size does not count.",
     "Track inside a pad's or via's copper is joined at zero length: a stub that ends inside a via disc or pad is not "
     "counted, so the path can be shorter than the raw centreline sum.",
@@ -122,7 +123,7 @@ def find_track_detours(
 
     unreadable: list[str] = []
     tracks: dict[str, list[tuple[str, tuple, tuple, float, tuple | None]]] = {}  # net -> (layer, start, end, length, arc mid)
-    vias: dict[str, list[tuple[tuple[float, float], float]]] = {}
+    vias: dict[str, list[tuple[tuple[float, float], float, set[str]]]] = {}  # at, radius, layers where its ring may be gone
     for node in root.children:
         if node.is_atom or node.name not in ("segment", "arc", "via"):
             continue
@@ -133,7 +134,8 @@ def find_track_detours(
                 size = node.find("size")
                 if size is None or not size.values:
                     raise raw_geometry.RawGeometryError("no (size d)")
-                vias.setdefault(net, []).append((_pt(node, "at"), raw_geometry.num(size.values[0], "size") / 2))
+                gone = raw_geometry.unsure_rings(node, [name for name, _user in board_copper])
+                vias.setdefault(net, []).append((_pt(node, "at"), raw_geometry.num(size.values[0], "size") / 2, gone))
                 continue
             layer_node = node.find("layer")
             layer = str(layer_node.values[0]) if layer_node is not None and layer_node.values else ""
@@ -171,8 +173,10 @@ def find_track_detours(
             link(("e", layer, _key(start)), ("e", layer, _key(end)), length, 1)
             for q in (start, end):
                 end_node = ("e", layer, _key(q))
-                for k, (at, radius) in enumerate(vias.get(net, [])):
-                    if math.dist(q, at) <= radius:
+                for k, (at, radius, gone) in enumerate(vias.get(net, [])):
+                    if math.dist(q, at) <= radius and layer in gone:
+                        gap = gap or f"{net}: a track on {layer} ends at a via whose ring there is or may be drilled away, at ({at[0]:.4f}, {at[1]:.4f})"
+                    elif math.dist(q, at) <= radius:
                         link(end_node, ("v", k))
                 for label, pad in my_pads:
                     covered = raw_geometry.pad_covers(pad, layer, q)

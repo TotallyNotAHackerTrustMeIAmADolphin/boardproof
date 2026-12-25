@@ -73,7 +73,7 @@ def _copper(root: Any) -> list[dict]:
             if not pad.carries_copper:  # an NPTH no larger than its hole: KiCad's PAD::FlashLayer gives it no copper
                 continue
             # flashed as if every layer were kept: a remove_unused_layers pad then says more, never less
-            stack = replace(pad, remove_unused_layers=False)
+            stack = replace(pad.whole(), remove_unused_layers=False)
             for layer in sorted(stack._on_copper(f"pad {pad.number} of {fp.reference}")):
                 cu = stack.copper_on(layer)  # raises on copper it cannot resolve: the result is then incomplete
                 own = [cu.box(f"pad {pad.number} of {fp.reference} on {layer}")]

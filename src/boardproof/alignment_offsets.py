@@ -127,7 +127,7 @@ def find_alignment_offsets(
                 for pad in (c for c in node.children if not c.is_atom and c.name == "pad"):
                     number = next((str(c.value) for c in pad.children if c.is_atom), "")
                     what = f"{ref} pad {number or '?'}"
-                    geometry = raw_geometry.read_pad(pad, (fx, fy), fa, f"footprint {ref}", board_copper)
+                    geometry = raw_geometry.read_pad(pad, (fx, fy), fa, f"footprint {ref}", board_copper).whole()
                     at = geometry.at_mm
                     net = raw_geometry.net_name(pad, table)
                     items.append({"kind": "tp", "label": f"{what} {net or '(no net)'} {_fmt(at)}", "at": at,

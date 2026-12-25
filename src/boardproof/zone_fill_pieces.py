@@ -119,8 +119,9 @@ def find_zone_fill_pieces(pcb_path: str | Path, nets: list[str] | None = None, d
                 if layer not in on or (net, layer) not in polys:
                     continue  # not on this layer, or no fill there to touch
                 try:
-                    drawing = raw_geometry.pad_drawing(pad, pad.copper_on(layer), fp.reference)
-                    pads.append((net, layer, pad.kind == "thru_hole", pieces_area(drawing.sure), pieces_area(drawing.hold, hold=True), f"{fp.reference or 'footprint'} pad {pad.number}"))
+                    drawing = raw_geometry.pad_drawing(pad, pad.whole().copper_on(layer), fp.reference)
+                    sure = drawing.sure if pad.surely_on(layer) else ()  # KiCad's fill keeps off a ring that a second drill takes
+                    pads.append((net, layer, pad.kind == "thru_hole", pieces_area(sure), pieces_area(drawing.hold, hold=True), f"{fp.reference or 'footprint'} pad {pad.number}"))
                 except raw_geometry.RawGeometryError as exc:  # on the layer, but its copper there is unknown
                     unreadable.append(f"{fp.reference or 'footprint'} {exc}")
     inner = sorted({z.footprint_reference or "?" for z in raw_geometry.read_zones(root)
@@ -159,7 +160,7 @@ def find_zone_fill_pieces(pcb_path: str | Path, nets: list[str] | None = None, d
                            "box": [round(v, 4) for v in (x0, y0, x1, y1)], "line": line})
     pieces.sort(key=lambda p: p["line"])
     if unclear:
-        reasons.append(f"pads whose exact outline is not known may touch a piece: {sorted(unclear)}")
+        reasons.append(f"pads whose copper there is not known exactly (an outline, a second drill) may touch a piece: {sorted(unclear)}")
 
     status = ("incomplete" if reasons else "nothing_checked") if not pieces else ("incomplete" if reasons else "listed")
     return {
