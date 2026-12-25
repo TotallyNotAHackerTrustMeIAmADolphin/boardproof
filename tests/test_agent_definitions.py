@@ -299,7 +299,8 @@ def test_p6_is_the_one_list_of_targeted_tests():
         "`critical` tickets too (owner, 2026-12-24: \"10 minutes should be all tests.\")",
         "Order, until the time is used up: (1) the ticket's own tests (the test files it "
         "adds or changes, plus those that cover its acceptance items); (2) the quick guard checks: `tests/test_ratchets.py`, `tests/test_tool_registry.py`, "
-        "`tests/test_description_gate_wording.py`, `tests/test_output_gate_wording.py` and `scripts/lint_gate.py`; (3) for a ticket that",
+        "`tests/test_description_gate_wording.py`, `tests/test_output_gate_wording.py`, `tests/test_write_guard.py`, "
+        "`tests/test_usage_log.py` and `scripts/lint_gate.py`; (3) for a ticket that",
         "(4) the files nearest to the change, best first.",
         "While building, only the tests of the code being changed; after a fix, only the tests of the fixed lines.",
         "When the whole suite keeps its time limit (issue 650), a ticket runs it once before the merge instead of these lists.",
@@ -321,9 +322,9 @@ def test_p6_lists_the_files_that_go_over_every_registered_tool():
     p6 = _claude_answer("P6")
     listed = p6.split("the files that go over every registered tool:", 1)[1].split("(4)", 1)[0]
     files = re.findall(r"`(tests/\w+\.py)`", listed)
-    assert files == ["tests/test_write_guard.py", "tests/test_write_guard_tools.py", "tests/test_gate_field.py",
-                     "tests/test_argument_hints.py", "tests/test_usage_log.py", "tests/test_skill_tool_names.py",
-                     "tests/test_wiki.py"]
+    # Issue 654: test_write_guard.py and test_usage_log.py scan all of `src/`, so they are quick guard checks.
+    assert files == ["tests/test_write_guard_tools.py", "tests/test_gate_field.py", "tests/test_argument_hints.py",
+                     "tests/test_skill_tool_names.py", "tests/test_wiki.py"]
     assert [f for f in files if not (ROOT / f).is_file()] == []
     assert ("(3) for a ticket that adds or changes a tool or its description, the cases of the changed tools (`-k <tool>`; "
             "a file without cases per tool runs whole) in the files that go over every registered tool:") in p6
@@ -378,7 +379,7 @@ def test_the_hand_back_check_runs_exactly_the_quick_guard_checks_of_p6():
                        if not line.lstrip().startswith("#"))
     paths = r"(?:tests|scripts)/[\w/]+\.py"
     assert sorted(re.findall(paths, script)) == sorted([*re.findall(paths, listed), "scripts/run_tests.py"])
-    assert len(re.findall(paths, script)) == 6
+    assert len(re.findall(paths, script)) == 8
     assert "-m pytest" not in script and " -n" not in script
     wrapper = (ROOT / "scripts" / "run_tests.py").read_text(encoding="utf-8")
     assert '"-m", "pytest", "-n", "4", *args]' in wrapper

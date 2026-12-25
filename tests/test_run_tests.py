@@ -155,7 +155,9 @@ def test_a_run_that_proves_nothing_is_not_counted(trees, args):
     assert rc == NOT_COUNTED and "NOT COUNTED" in out, out
 
 
-# Issue 653: runs that pytest-xdist ends with exit code 0 although something was lost.
+# Issue 653: runs that pytest-xdist can end with exit code 0 although something was lost. How many tests ran by
+# then and whether pytest returns 0 or 3 is a race of the workers (issue 654), so no test here fixes either.
+REFUSED = r"^NOT (?:COUNTED|A PASS): "
 SURROGATE = """import pytest
 @pytest.mark.parametrize("i", range(8))
 def test_ok(i):
@@ -174,15 +176,14 @@ def test_a_failure_that_xdist_cannot_transfer_is_no_pass(trees):
     a, _ = trees
     (a / "tests/test_surrogate.py").write_text(SURROGATE, encoding="utf-8")
     rc, out = finish(start(a, "tests/test_surrogate.py"))
-    assert " 8 passed in " in out, out
-    assert rc == NOT_COUNTED and re.search(r"^NOT COUNTED: .*INTERNALERROR.*9 tests selected, but 8 ran", out, re.M), out
+    assert rc != 0 and re.search(rf"{REFUSED}.*INTERNALERROR", out, re.M), out
 
 
 def test_a_worker_that_dies_after_its_last_test_is_no_pass(trees):
     a, _ = trees
     (a / "tests/conftest.py").write_text(DIES_AT_THE_END, encoding="utf-8")
     rc, out = finish(start(a, "tests/test_ok.py"))
-    assert rc == NOT_COUNTED and re.search(r"^NOT COUNTED: .*worker crashed", out, re.M), out
+    assert rc != 0 and re.search(rf"{REFUSED}.*worker crashed", out, re.M), out
 
 
 EXITS = """import pytest
@@ -529,7 +530,8 @@ def test_the_hand_back_check_takes_the_lock_and_fails_when_it_is_busy(trees):
     text = (b / "scripts/builder_check.sh").read_text(encoding="utf-8")
     (b / "scripts/builder_check.sh").write_text(re.sub(r"--wait \d+", "--wait 0", text), encoding="utf-8")
     (b / "scripts/lint_gate.py").write_text("print('lint: OK')\n", encoding="utf-8")
-    for name in re.findall(r"tests/\w+\.py", text):
+    names = re.findall(r"tests/\w+\.py", re.sub(r"(?m)^#.*", "", text))  # the comments name a test file too
+    for name in names:
         (b / name).write_text("def test_ok():\n    pass\n", encoding="utf-8")
     (a / ".venv/bin").mkdir(parents=True)
     (a / ".venv/bin/python").symlink_to(sys.executable)
@@ -543,4 +545,4 @@ def test_the_hand_back_check_takes_the_lock_and_fails_when_it_is_busy(trees):
     (a.parent / "go").touch()
     assert finish(holder)[0] == 0
     done = run()
-    assert done.returncode == 0 and "4 passed" in done.stdout, done
+    assert done.returncode == 0 and f" {len(names)} passed" in done.stdout, done
