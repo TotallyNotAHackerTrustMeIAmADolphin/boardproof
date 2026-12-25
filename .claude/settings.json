@@ -1,8 +1,65 @@
 {
+  "permissions": {
+    "deny": [
+      "Artifact",
+      "Workflow",
+      "ReportFindings",
+      "NotebookEdit",
+      "ScheduleWakeup",
+      "mcp__claude-artifacts",
+      "mcp__*-*-*-*-*__*"
+    ]
+  },
+  "skillOverrides": {
+    "session-start-hook": "off",
+    "keybindings-help": "off",
+    "dataviz": "off",
+    "design-sync": "off",
+    "deep-research": "off",
+    "claude-api": "off",
+    "workflow-authoring": "off",
+    "plugin-authoring": "off",
+    "run": "off",
+    "run-skill-generator": "off",
+    "batch": "off",
+    "anthropic-skills:android-widget-builder": "off",
+    "anthropic-skills:artifact-emulator": "off",
+    "anthropic-skills:built-in-browser": "off",
+    "anthropic-skills:chrome-browser": "off",
+    "anthropic-skills:computer-use": "off",
+    "anthropic-skills:deep-research": "off",
+    "anthropic-skills:doc-coauthoring": "off",
+    "anthropic-skills:docs": "off",
+    "anthropic-skills:docx": "off",
+    "anthropic-skills:google-workspace": "off",
+    "anthropic-skills:import-memory": "off",
+    "anthropic-skills:iphone-widget-builder": "off",
+    "anthropic-skills:morning": "off",
+    "anthropic-skills:pdf": "off",
+    "anthropic-skills:pptx": "off",
+    "anthropic-skills:skill-creator": "off",
+    "anthropic-skills:web-artifacts-builder": "off",
+    "anthropic-skills:xlsx": "off",
+    "code-review": "user-invocable-only",
+    "simplify": "user-invocable-only",
+    "security-review": "user-invocable-only",
+    "update-config": "user-invocable-only",
+    "debug": "user-invocable-only",
+    "verify": "user-invocable-only",
+    "loop": "user-invocable-only",
+    "doctor": "user-invocable-only",
+    "fewer-permission-prompts": "user-invocable-only",
+    "init": "user-invocable-only"
+  },
   "enabledPlugins": {
     "mattpocock-skills@claude-plugins-official": true,
     "ponytail@ponytail": false,
-    "playbook@agent-playbook": true
+    "playbook@agent-playbook": true,
+    "legal@synced": false,
+    "data@synced": false,
+    "design@synced": false,
+    "engineering@synced": false,
+    "pdf-viewer@synced": false
   },
   "extraKnownMarketplaces": {
     "ponytail": {
