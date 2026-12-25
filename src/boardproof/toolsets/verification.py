@@ -1391,7 +1391,11 @@ def build(mcp: MCPServer) -> list[str]:
     def report_measured_clearances(pcb_path: str, pairs: list[dict], probe_mm: float = 10.0, detail: bool = False) -> dict:
         """Read-only batch: the smallest copper-to-copper distance KiCad's own DRC measures between two net classes, per pair.
 
-        pairs: 1 to 50 of {a, b, expect_mm?} (net class names). Independent of the project's rules file: each pair runs kicad-cli DRC
+        pairs: 1 to 50 of {a, b, expect_mm?} (net class names). A name covers every net that has the class, whatever other classes the net
+        has too: Power covers the effective classes Power and Power,Default. The probe measures all of them together; a_classes and b_classes name them per pair, and
+        classes gives the nets of each (copper_without_net: copper on no net, if there is any, counts as this class). A whole effective name (Power,Default)
+        covers only that one. Names are exact, never a part of a name; an unknown name is refused, and so is one that KiCad would also match to another class
+        (it ignores case and reads * and ? as wildcards). Independent of the project's rules file: each pair runs kicad-cli DRC
         on a scratch copy whose rules file holds only one probe clearance rule of probe_mm (raised to expect_mm when that is larger);
         the source project is never written. About 3 s per pair on a small board, about 60 s on an 88 MB board.
 
@@ -1401,7 +1405,7 @@ def build(mcp: MCPServer) -> list[str]:
         clearance exclusions or an ignored clearance or short severity in the project, or an unreadable project (one that is not readable
         or for which report_clearance_coverage is incomplete gives status incomplete and a reason for the whole call, without pairs). Also: items (the two closest items: uuid, copper layer, position from the raw tokens; with uuid_shared true several items have the uuid, so layer and position
         are not known and KiCad's own words and position may be those of another one),
-        rule_mm (the value report_clearance_coverage resolves for the pair), below_expected (min_mm < expect_mm; null when unknown).
+        rule_mm (the smallest value report_clearance_coverage resolves for the pair; rule_sources lists each with its two effective classes), below_expected (min_mm < expect_mm; null when unknown).
         detail=true adds up to 50 closest rows. Zones are measured as saved (no refill). Creepage is not measured.
         """
         from boardproof import measured_clearance

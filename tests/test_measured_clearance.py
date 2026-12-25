@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from boardproof import board_rules, kicad_cli, measured_clearance as mc
+from boardproof import board_rules, kicad_cli, measured_clearance as mc, write_layer
 from tests import _pair_fixture as fx
 
 # measured in research 358 (pic_programmer, kicad-cli 10.0.7, German UI)
@@ -260,3 +260,69 @@ def test_an_unreadable_net_class_map_keeps_every_violation_blocking(board: Path,
     drc = fake([_violation(0.5), _violation(0.1, rule=OTHER, uuids=(VCC_TRACK, GND_TRACK)), SENTINEL])
     [p] = run(board, drc, pairs=[{"a": "Sense", "b": "Sense"}])["pairs"]
     assert p["status"] == "incomplete"
+
+
+# issue 706: a plain class name stands for every effective class it is a part of, and each of them is named
+
+
+@pytest.fixture(scope="module")
+def shared(tmp_path_factory) -> Path:
+    """VCC: Power_20A,Default (Power_20A defines no clearance); Net-(D1-K): Sig,Power_20A,Default; GND: Sense."""
+    pcb = fx.build_pair_board(tmp_path_factory.mktemp("mc706"), classes=False)
+    project = pcb.with_suffix(".kicad_pro")
+    data = board_rules._read_project(project)
+    settings = data["net_settings"]
+    full = {k: v for k, v in settings["classes"][0].items() if k != "priority"}
+    settings["classes"] += [
+        {k: v for k, v in full.items() if k != "clearance"} | {"name": "Power_20A", "priority": 1},
+        {k: v for k, v in full.items() if k != "clearance"} | {"name": "Sig", "priority": 0},
+        full | {"name": "Sense", "priority": 2},
+    ]
+    settings["netclass_patterns"] = [
+        {"netclass": c, "pattern": n}
+        for c, n in (("Power_20A", "VCC"), ("Power_20A", "Net-(D1-K)"), ("Sig", "Net-(D1-K)"), ("Sense", "GND"))
+    ]
+    write_layer.save_project(data, project)
+    return pcb
+
+
+def test_a_plain_class_name_is_measured_by_kicad_over_every_class_it_stands_for(shared: Path) -> None:
+    out = mc.report_measured_clearances(shared, [{"a": "Power_20A", "b": "Sense"}], probe_mm=1.0)
+    [p] = out["pairs"]
+    assert (p["status"], p["min_mm"]) == ("measured", 0.2)  # U1 pads 3/4, VCC to GND: the net of Power_20A,Default
+    assert p["a_classes"] == ["Power_20A,Default", "Sig,Power_20A,Default"] and p["b_classes"] == ["Sense"]
+    assert out["classes"]["Power_20A"] == [
+        {"name": "Power_20A,Default", "nets": ["VCC"], "copper_without_net": False},
+        {"name": "Sig,Power_20A,Default", "nets": ["Net-(D1-K)"], "copper_without_net": False},
+    ]
+    assert {r["a_class"] for r in p["rule_sources"]} | {r["b_class"] for r in p["rule_sources"]} == {*p["a_classes"], "Sense"}
+
+
+def test_the_probe_names_the_plain_class_and_default_names_copper_without_a_net(shared: Path) -> None:
+    calls: list[str] = []
+    out = run(shared, fake([SENTINEL], calls), pairs=[{"a": "Default", "b": "Power_20A,Default"}])
+    [p] = out["pairs"]
+    assert "A.NetClass == 'Default' && B.NetClass == 'Power_20A,Default'" in calls[-1]
+    assert p["a_classes"] == ["Default", "Power_20A,Default", "Sig,Power_20A,Default"]
+    assert p["b_classes"] == ["Power_20A,Default"]  # a whole effective name covers only itself
+    assert [c["copper_without_net"] for c in out["classes"]["Default"]] == [True, False, False]
+
+
+def test_an_unknown_class_or_a_part_of_a_name_is_refused(shared: Path) -> None:
+    calls: list[str] = []
+    for name in ("Nope", "Power", "20A", "power_20a", "Power*", "Default,Power_20A", "Sig,Power_20A"):
+        out = run(shared, fake([SENTINEL], calls), pairs=[{"a": name, "b": "Sense"}])
+        assert out["status"] == "error" and f"{name!r} is not on the board" in out["reason"], name
+        assert "Power_20A" in out["reason"] and "pairs" not in out
+
+
+@pytest.mark.parametrize("name,others", [("HV", "hv"), ("H*", "HV"), ("default", "Default")])
+def test_a_name_kicad_would_match_to_another_class_too_is_refused(name: str, others: str) -> None:
+    chains = {"": ("Default",), "N1": (name,), "N2": (others,)}
+    rows, problem = mc._covered(name, chains)
+    assert rows == [] and problem is not None and others in problem and "without case" in problem
+
+
+def test_default_is_unknown_when_only_copper_without_a_net_has_it() -> None:
+    rows, problem = mc._covered("Default", {"": ("Default",), "N1": ("HV",)})
+    assert rows == [] and problem is not None and "is not on the board" in problem

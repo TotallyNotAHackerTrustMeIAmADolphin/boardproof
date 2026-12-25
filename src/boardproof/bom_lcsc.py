@@ -31,6 +31,7 @@ The check reports. It does not say that a BOM can be built.
 
 from __future__ import annotations
 
+import math
 import re
 import unicodedata
 from typing import Any
@@ -89,6 +90,64 @@ _PACKAGE_PREFIX = re.compile(
     r"(?:R|C|L|CAP|RES|IND|LED|CONN|SOT|SOD|SOIC|SOP|QFN|DFN|QFP|LQFP|TSSOP|SSOP|MSOP|TO|DIP|HC|SMD|SMA|SMB|SMC|USB|HDR|XTAL)-?\d", re.IGNORECASE)
 _LINK_NUMBER = re.compile(r"(?:^|[/_])(C[1-9][0-9]*)(?:\.(?:pdf|html?))?/?$", re.IGNORECASE)
 _LINK_QUERY_NUMBER = re.compile(r"(?:^|&)productCode=(C[1-9][0-9]*)(?:&|$)", re.IGNORECASE)
+
+# Issue 706: footprint names whose package is certain. The whole name must read as family, imperial size, metric size, hand-solder
+# ending; the sizes are those of KiCad's own SMD libraries (imperial code -> metric code, whose first half is the length in 0.1 mm).
+_CHIP_METRIC = {
+    "01005": "0402", "0201": "0603", "0402": "1005", "0603": "1608", "0805": "2012", "1008": "2520", "1206": "3216", "1210": "3225",
+    "1806": "4516", "1808": "4520", "1812": "4532", "2010": "5025", "2220": "5750", "2512": "6332",
+}
+_CHIP = re.compile(
+    r"(R|C|L|D|LED|FB|Fuse)_?(\d{4,5})(?:_(\d{4})Metric)?((?:_Pad\d+(?:\.\d+)?x\d+(?:\.\d+)?mm)?_HandSolder(?:ing)?)?", re.ASCII)
+_BOTH_SYSTEMS = ("0201", "0402", "0603")  # each is also the metric code of a smaller package (008004, 01005, 0201)
+_PITCH_PER_LENGTH = (0.8, 1.4)  # pad distance over body length: 0.86 to 1.36 in KiCad's libraries from 0201 up (01005 to 1.7: stays in doubt)
+
+
+def _chip_package(name: str, pads: list[Any] | None) -> tuple[tuple[str, str] | None, bool, str]:
+    """((family, imperial size), hand-solder variant, why it is not certain) of a footprint name without its library.
+
+    ``pads``: the pads of the footprint on the board (raw geometry), None when the name comes from the schematic."""
+    found = _CHIP.fullmatch(name)
+    if found is None or found[2] not in _CHIP_METRIC or found[3] not in (None, _CHIP_METRIC[found[2]]):
+        return None, False, f"{name} does not state one package size"
+    family, size, metric, hand = found.groups()
+    if pads is not None:
+        copper = [p for p in pads if not p.layers or any(n.endswith(".Cu") for n in p.layers)]
+        if len(copper) != 2 or any(p.kind != "smd" for p in copper):
+            return None, False, f"{name} does not have exactly two SMD pads on the board"
+    if metric is None and pads is None:
+        if size in _BOTH_SYSTEMS:
+            return None, False, f"{size} in {name} is an imperial and a metric code, and no board footprint shows the size"
+    elif metric is None:
+        pitch = math.dist(copper[0].at_mm, copper[1].at_mm)
+        low, high = (f * int(_CHIP_METRIC[size][:2]) / 10 for f in _PITCH_PER_LENGTH)
+        if not low <= pitch <= high:
+            return None, False, f"the pads of {name} are {pitch:.2f} mm apart, imperial {size} has {low:.2f} to {high:.2f} mm"
+    return (family, size), hand is not None, ""
+
+
+def _two_names_finding(number: str, placed: list[tuple[str, list[Any] | None, str]]) -> dict[str, str] | None:
+    """The finding for one LCSC number on these placed footprints (name, pads, the part's value), None when all have one name."""
+    names = sorted({name for name, _, _ in placed})
+    if len(names) < 2:
+        return None
+    read = [(name, *_chip_package(name, pads)) for name, pads, _ in placed]
+    text = f"{number} is placed on {len(names)} different footprints: {names}"
+    packages = {package for _, package, _, _ in read}
+    # only the very same text proves one value: a text variable (${..}, @{..}) can differ per part, and a text without a digit names none
+    values = {value.strip() for *_, value in placed}
+    same_value = len(values) == 1 and all(re.search(r"[0-9]", v) and "{" not in v for v in values)
+    if len(packages) == 1 and None not in packages and same_value:
+        family, size = read[0][1]
+        hand = sorted({name for name, _, variant, _ in read if variant})
+        return {"severity": "warning", "code": "lcsc_same_package_two_names",
+                "message": f"{text}; they are the same package ({family}, imperial {size}) under different names"
+                           + (f"; hand-solder variant with larger pads: {hand}" if hand else "")}
+    doubts = sorted({why for *_, why in read if why})
+    if not same_value:
+        doubts.append(f"the parts are not shown to have one value: {sorted({value for *_, value in placed})}")
+    return {"severity": "error", "code": "lcsc_on_different_footprints", "message": text + (f" ({'; '.join(doubts)})" if doubts else "")}
+
 
 NAME_RULES_NOTE = (
     "Part number fields (MPN, Mfr. Part #, Manufacturer_Part_Number, Manufacturer Part Number, Part; names in any case) are "
@@ -403,20 +462,22 @@ def _ignored_lcsc_values(props: dict[str, str]) -> list[str]:
             if p.lower() not in _GENERIC_FIELDS and props[p].strip() and not LCSC_RE.match(props[p].strip())]
 
 
-def _pcb_footprints(pcb_path: str, board: Any = None) -> tuple[dict[str, list[str]], dict[str, list[dict[str, str]]]]:
-    """Footprint library ids and properties of the board by reference, in file order (a reference used twice keeps both).
+def _pcb_footprints(pcb_path: str, board: Any = None) -> tuple[dict[str, list[str]], dict[str, list[dict[str, str]]], dict[str, list[list[Any]]]]:
+    """Footprint library ids, properties and pads of the board by reference, in file order (a reference used twice keeps both).
     ``board``: its raw tree when the caller has read it; it is only read."""
     from boardproof import raw_geometry, write_layer
 
     root = write_layer.load(pcb_path) if board is None else board
     ids: dict[str, list[str]] = {}
+    pads: dict[str, list[list[Any]]] = {}
     for fp in raw_geometry.read_footprints(root):
         if fp.reference:
             ids.setdefault(fp.reference, []).append(fp.lib_id)
+            pads.setdefault(fp.reference, []).append(list(fp.pads))
     props: dict[str, list[dict[str, str]]] = {}
     for node in root.find_children("footprint"):
         props.setdefault(raw_geometry.reference_of(node), []).append(field_check._props(node))
-    return ids, props
+    return ids, props, pads
 
 
 def _stock_for(numbers: list[str], max_lookups: int, registry: Any,
@@ -492,9 +553,10 @@ def check_bom(
             raise SheetAuthoringError("invalid_spec", f"max_stock_lookups must be an integer from 0 to {HARD_MAX_STOCK_LOOKUPS}")
         board: dict[str, list[str]] | None = None
         board_props: dict[str, list[dict[str, str]]] = {}
+        board_pads: dict[str, list[list[Any]]] = {}
         if pcb_path is not None:
             try:
-                board, board_props = _pcb_footprints(pcb_path, board_root)
+                board, board_props, board_pads = _pcb_footprints(pcb_path, board_root)
             except Exception as exc:  # noqa: BLE001 -- an unreadable board is a refusal, not a silent fall back to the schematic
                 raise SheetAuthoringError("pcb_unreadable", f"could not read the footprints of {pcb_path}: {exc}") from exc
         root_file, tree = field_check._resolve(sch_path, root_sch)
@@ -563,9 +625,11 @@ def check_bom(
                 needed[n] = needed.get(n, 0) + 1
 
         out_lines: list[dict[str, Any]] = []
+        values: dict[str, list[str]] = {}  # reference -> the Value of every checked symbol that carries it
         for line in lines:
             props = line.pop("props")
             unit_props = line.pop("unit_props", [props])
+            values[line["reference"]] = sorted({p.get("Value", "") for p in unit_props})
             if "units_disagree" in line:  # fail closed: the netlist may read another unit, so no unit's value is used
                 unresolved = _unresolved_line(line)
                 unresolved["name_check"] = {"status": "unknown", "reason": "units disagree: no LCSC number is used"}
@@ -655,17 +719,20 @@ def check_bom(
                 "warning" if any(f["severity"] == "warning" for f in findings) else "info" if findings else "ok"
             out_lines.append(out)
 
-        # Issue 475: one LCSC number on two different footprints is a stale number after a part swap or a wrong package.
-        by_number: dict[str, set[str]] = {}
+        # Issue 475: one LCSC number on two different footprints is a stale number after a part swap or a wrong package;
+        # issue 706: the same package under two names is only a warning.
+        by_number: dict[str, list[tuple[str, list[Any] | None, str]]] = {}
         for ln in out_lines:
             if ln["lcsc_status"] == "ok" and ln["placed_footprint"]:
-                by_number.setdefault(ln["lcsc"].upper(), set()).add(ln["placed_footprint"].split(":", 1)[-1])
+                on_board = board_pads.get(ln["reference"], []) if ln["placed_footprint_source"] == "pcb" else [None]
+                by_number.setdefault(ln["lcsc"].upper(), []).extend(
+                    (ln["placed_footprint"].split(":", 1)[-1], pads, value) for pads in on_board for value in values[ln["reference"]])
         for ln in out_lines:
-            footprints = by_number.get((ln["lcsc"] or "").upper(), set()) if ln["lcsc_status"] == "ok" else set()
-            if len(footprints) > 1:
-                ln["findings"].append({"severity": "error", "code": "lcsc_on_different_footprints",
-                                       "message": f"{ln['lcsc']} is placed on {len(footprints)} different footprints: {sorted(footprints)}"})
-                ln["severity"] = "error"
+            placed_on = by_number.get((ln["lcsc"] or "").upper()) if ln["lcsc_status"] == "ok" else None
+            if placed_on and (finding := _two_names_finding(ln["lcsc"], placed_on)):
+                ln["findings"].append(finding)
+                if finding["severity"] == "error" or ln["severity"] != "error":
+                    ln["severity"] = finding["severity"]
 
         for rows in skipped.values():
             rows.sort(key=lambda s: (s["sheet"], s["reference"], s["unit"], s["uuid"]))

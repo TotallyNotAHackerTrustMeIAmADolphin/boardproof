@@ -593,7 +593,12 @@ def build(mcp: MCPServer) -> list[str]:
         unit's values are listed with its unit and uuid, because the netlist may read any unit; its
         placed_footprint_source is then "unresolved", otherwise "pcb" or "schematic"); one LCSC number on two or more
         different footprint names (library nickname ignored) is an ERROR on each of those lines, code
-        lcsc_on_different_footprints, compared only among the selected lines that have a placed footprint;
+        lcsc_on_different_footprints, compared only among the selected lines that have a placed footprint. It is
+        only a warning, code lcsc_same_package_two_names, when all these names certainly state the same package:
+        the same family (R, C, L, D, LED, FB or Fuse) and the same imperial size, as in C1210 and C_1210_3225Metric
+        (a hand-solder variant is named as such), and the parts have the very same Value text, with a digit and no text variable. A name without the metric size (C_0402) counts on a board only
+        when its two SMD pads there have the distance of the imperial size, and without pcb_path not at all for
+        0201, 0402 and 0603, which are also metric codes. In any doubt it stays the error, which says why;
         a missing or malformed LCSC number, a missing footprint and
         a known stock of 0 are warnings.
 

@@ -61,6 +61,38 @@ def _read_project(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _class_chains(pcb: Path, nets: list[str]) -> dict[str, tuple[str, ...]]:
+    """net -> its constituent net classes in KiCad's order. The key "" is copper without a net, which KiCad matches as Default (measured)."""
+    from boardproof import board_rules
+
+    data = board_rules._read_project(pcb.with_suffix(".kicad_pro"))
+    return {net: tuple(board_rules._netclass_chain(data, net)) for net in ("", *nets)}
+
+
+def _covered(name: str, chains: dict[str, tuple[str, ...]]) -> tuple[list[dict], str | None]:
+    """The effective classes whose nets have the class ``name``, or whose whole name it is, and why ``name`` cannot be
+    measured (None when it can). KiCad's condition matches exactly these nets, whatever else the effective class holds
+    (measured, issue 706), but it ignores case and reads * and ? as wildcards: a name that reaches further is refused."""
+    from boardproof import board_rules
+
+    exact = {net for net, chain in chains.items() if name in (*chain, ",".join(chain))}
+    if not exact - {""}:
+        known = sorted({n for net, chain in chains.items() if net for n in (*chain, ",".join(chain))})
+        return [], f"net class {name!r} is not on the board; classes: {known}"
+    reached = {
+        net for net, chain in chains.items()
+        if any(board_rules._wildcard_matches(name.lower(), n.lower()) for n in (*chain, ",".join(chain)))
+    }
+    if reached - exact:
+        others = sorted({",".join(chains[net]) for net in reached - exact})
+        return [], (f"net class {name!r} cannot be measured on its own: KiCad compares class names in a rule without case and "
+                    f"reads * and ? as wildcards, so it would also match {others}")
+    groups: dict[str, list[str]] = {}
+    for net in sorted(exact):
+        groups.setdefault(",".join(chains[net]), []).append(net)
+    return [{"name": n, "nets": [x for x in nets if x], "copper_without_net": "" in nets} for n, nets in sorted(groups.items())], None
+
+
 def _probe_text(a: str, b: str, t: float) -> str:
     rule = (
         f'(rule "{RULE_NAME}" (severity error) (constraint clearance (min {t:.4f}mm)) '
@@ -234,15 +266,18 @@ def report_measured_clearances(
         return {"status": "incomplete", "reason": f"could not resolve the net classes: {coverage['reason']}"}
     if coverage.get("status") == "error":
         return _error(f"could not resolve the net classes: {coverage.get('reason')}")
-    classes = {c["name"] for c in coverage["classes"]}
+    chains = _class_chains(src, [n for c in coverage["classes"] for n in c["nets"]])
+    covered: dict[str, list[dict]] = {}
     for p in pairs:
         if not isinstance(p, dict) or set(p) - {"a", "b", "expect_mm"} or not {"a", "b"} <= set(p):
             return _error(f"a pair is {{a, b, expect_mm?}}: {p!r}{spec_check.hint(p, ('a', 'b', 'expect_mm'))}")
         for side in ("a", "b"):
             if not isinstance(p[side], str) or not _NAME.match(p[side]):
                 return _error(f"class name {p[side]!r} cannot be used in a rule condition")
-            if p[side] not in classes:
-                return _error(f"net class {p[side]!r} is not on the board; classes: {sorted(classes)}")
+            if p[side] not in covered:
+                covered[p[side]], problem = _covered(p[side], chains)
+                if problem:
+                    return _error(problem)
         e = p.get("expect_mm")
         if e is not None and (isinstance(e, bool) or not isinstance(e, (int, float)) or not 0 < e <= 100):
             return _error("expect_mm must be a number in (0, 100]")
@@ -280,7 +315,9 @@ def report_measured_clearances(
             out = _measure(copy, a, b, t, drc, classes) if blocker is None else {"status": "incomplete", "reason": blocker, "probe_mm": t}
             rows = out.pop("rows", None) or []
             minimum = rows[0][0] if out["status"] == "measured" else None
-            rule_rows = [r for r in coverage["class_pairs"] if (r["a_class"], r["b_class"]) == tuple(sorted((a, b)))]
+            a_classes, b_classes = ([c["name"] for c in covered[side]] for side in (a, b))
+            wanted = {tuple(sorted((x, y))) for x in a_classes for y in b_classes}
+            rule_rows = [r for r in coverage["class_pairs"] if (r["a_class"], r["b_class"]) in wanted]
             below = None
             if expect is not None:
                 if minimum is not None:
@@ -290,13 +327,15 @@ def report_measured_clearances(
             entry = {
                 "a": a,
                 "b": b,
+                "a_classes": a_classes,
+                "b_classes": b_classes,
                 **out,
                 "min_mm": minimum,
                 "exact": out["status"] == "measured",
                 "items": [_item(i, index) for i in rows[0][1].get("items", [])] if minimum is not None else [],
                 "violations_below_probe": len(rows),
                 "rule_mm": min((r["clearance_mm"] for r in rule_rows), default=None),
-                "rule_sources": [{k: r[k] for k in ("clearance_mm", "source", "rule", "net_pairs")} for r in rule_rows],
+                "rule_sources": [{k: r[k] for k in ("a_class", "b_class", "clearance_mm", "source", "rule", "net_pairs")} for r in rule_rows],
                 "expect_mm": expect,
                 "below_expected": below,
             }
@@ -313,6 +352,7 @@ def report_measured_clearances(
     return {
         "status": "incomplete" if counts["incomplete"] else "complete",
         "summary": {"pairs": len(results), **counts, "below_expected": sum(1 for r in results if r["below_expected"])},
+        "classes": covered,
         "pairs": results,
         "notes": notes,
     }
