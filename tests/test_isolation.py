@@ -89,11 +89,8 @@ def apply(pcb: Path, tmp_path: Path, drc=None, **kw) -> dict:
     return isolation.confirm_keepouts_and_slots(pcb, proposal["revision_token"], drc=drc)
 
 
-def drc_report(pcb: Path, tmp_path: Path) -> dict:
-    out = tmp_path / f"drc-{pcb.parent.name}.json"
-    subprocess.run([str(kicad_cli.find_kicad_cli()), "pcb", "drc", "--format", "json", "--severity-all", "--output", str(out), str(pcb)],
-                   capture_output=True, text=True, check=True)
-    return json.loads(out.read_text(encoding="utf-8"))
+def drc_report(pcb: Path) -> dict:
+    return kicad_cli.run_drc(pcb, all_track_errors=False)
 
 
 def types(report: dict) -> list[str]:
@@ -157,7 +154,7 @@ def test_confirm_writes_a_revision_kicad_accepts_and_leaves_the_source_alone(tmp
     zones = [z for z in top_nodes(root, "zone") if z.find("keepout") is not None]
     assert len(zones) == 1 and zones[0].find("name").values[0] == "MAINS"
     assert [str(v) for v in zones[0].find("layers").values] == ["F.Cu"]
-    assert types(drc_report(revision, tmp_path)) == types(drc_report(pcb, tmp_path))  # the source's own findings, nothing new
+    assert types(drc_report(revision)) == types(drc_report(pcb))  # the source's own findings, nothing new
     assert built["drc_watched"]["invalid_outline"] == {"before": 0, "after": 0}
 
 
@@ -168,7 +165,7 @@ def test_acceptance_a_track_inside_the_keepout_is_reported_by_kicad_cli_on_its_l
     root.append(seg((140, 98), (150, 98), layer="B.Cu"))  # B.Cu: the keepout lists F.Cu only
     root.append(via((155, 97)))
     write_layer.save(root, revision)
-    report = drc_report(revision, tmp_path)
+    report = drc_report(revision)
     flagged = [v for v in report["violations"] if v["type"] == "items_not_allowed"]
     assert len(flagged) == 2  # the F.Cu track and the via
     descriptions = " | ".join(i["description"] for v in flagged for i in v["items"])
@@ -212,8 +209,7 @@ def test_a_copper_pour_is_cut_back_from_slots_and_keepouts_by_kicad(tmp_path):
     revision = Path(apply(build(tmp_path, [pour()]), tmp_path, keepouts=[{**MAINS, "layers": ["B.Cu"]}], slots=[SLOT])["output_pcb"])
     proposal = propose(build(tmp_path, [pour()], name="proj2"), tmp_path / "x", keepouts=[{**MAINS, "layers": ["B.Cu"]}], slots=[SLOT])
     assert proposal["zone_overlaps"]["count"] == 2 and "pour_note" in proposal  # named, with the refill hint
-    subprocess.run([str(kicad_cli.find_kicad_cli()), "pcb", "drc", "--refill-zones", "--save-board", "--format", "json", "--output",
-                    str(tmp_path / "r.json"), str(revision)], capture_output=True, text=True, check=True)
+    kicad_cli.refill_and_save(revision)
     zone = next(z for z in top_nodes(write_layer.load(revision), "zone") if z.find("keepout") is None)
     fills = [[(float(c.values[0]), float(c.values[1])) for c in f.find("pts").children if c.name == "xy"] for f in zone.children if f.name == "filled_polygon"]
     assert fills
@@ -306,7 +302,7 @@ def test_a_slot_over_a_track_or_via_inside_it_is_refused_the_oracle_does_not_fla
     assert out["status"] == "refused" and kinds == ["track", "via"], out
     # and the oracle really is blind to them: with the slot written by hand, DRC has no edge error
     blind = build(tmp_path, [seg((142, 112), (150, 112))] + rect_lines(140, 111.25, 156, 112.75), name="blind")
-    assert "copper_edge_clearance" not in types(drc_report(blind, tmp_path))
+    assert "copper_edge_clearance" not in types(drc_report(blind))
 
 
 def test_a_slot_too_close_to_copper_is_refused_by_the_margin_and_passes_with_a_smaller_one(tmp_path):

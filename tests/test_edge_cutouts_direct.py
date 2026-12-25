@@ -9,9 +9,7 @@ through the write layer's tree API on a ``tmp_path`` copy; geometry is read off 
 from __future__ import annotations
 
 import dataclasses
-import json
 import re
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -153,10 +151,7 @@ def test_the_free_ends_are_computed_once_however_many_chains_are_open(tmp_path, 
 
 
 def _drc_has_invalid_outline(pcb: Path) -> bool:
-    out = pcb.with_suffix(".drc.json")
-    subprocess.run([str(kicad_cli.find_kicad_cli()), "pcb", "drc", "--format", "json", "-o", str(out), str(pcb)],
-                   capture_output=True, timeout=180, check=False)
-    return any(v["type"] == "invalid_outline" for v in json.loads(out.read_text(encoding="utf-8"))["violations"])
+    return any(v["type"] == "invalid_outline" for v in kicad_cli.run_drc(pcb, timeout=180)["violations"])
 
 
 @pytest.mark.parametrize("gap,dy,expected", [(5e-4, 0, False), (9.9e-3, 0, False), (1.01e-2, 0, True), (5e-2, 0, True),

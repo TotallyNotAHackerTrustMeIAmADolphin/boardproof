@@ -1123,9 +1123,7 @@ def _bytes(path: Path) -> bytes:
 
 
 def test_kicad10_confirm_writes_a_board_kicad_loads_with_the_new_nets(pcb: Path, tmp_path: Path) -> None:
-    import subprocess
-
-    from boardproof.kicad_cli import find_kicad_cli
+    from boardproof.kicad_cli import run_drc
 
     rev = _kicad10_revision(pcb, tmp_path)
     _edit_sch(rev.parent, _swap_labels("UPDI", "LED_CTL"))
@@ -1134,9 +1132,7 @@ def test_kicad10_confirm_writes_a_board_kicad_loads_with_the_new_nets(pcb: Path,
     assert result["status"] == "imported", result
     after = _footprints(tmp_path / "out2" / pcb.name)
     assert after["J2"]["pads"]["2"] == {"/LED_CTL"} and after["U1"]["pads"]["8"] == {"/UPDI"}
-    run = subprocess.run([str(find_kicad_cli()), "pcb", "drc", "--output", str(tmp_path / "drc.rpt"),
-                          str(tmp_path / "out2" / pcb.name)], capture_output=True, timeout=300)
-    assert run.returncode == 0, run.stderr  # KiCad loads the result (mixed pad forms, measured)
+    run_drc(tmp_path / "out2" / pcb.name, timeout=300)  # raises unless KiCad loads the result (mixed pad forms, measured)
 
 
 def test_kicad10_net_that_only_orphans_keep_is_blocked_at_propose_not_at_confirm(pcb: Path, tmp_path: Path) -> None:

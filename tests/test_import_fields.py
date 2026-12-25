@@ -19,6 +19,7 @@ from boardproof import schematic_import as si
 from boardproof import write_layer
 from boardproof.kicad_cli import find_kicad_cli
 from tests._fixture_copy import copy_fixture
+from tests.test_schematic_import import _first_revision
 
 REPO = Path(__file__).resolve().parents[1]
 RUNG1 = REPO / "evals" / "rung1"
@@ -45,8 +46,7 @@ def _import(pcb: Path, out: Path, **flags) -> dict:
 @pytest.fixture()
 def imported(tmp_path: Path) -> Path:
     copy_fixture(RUNG1 / "project", tmp_path / "proj")
-    assert _import(tmp_path / "proj" / f"{NAME}.kicad_pcb", tmp_path / "first")["status"] == "imported"
-    return tmp_path / "first" / f"{NAME}.kicad_pcb"
+    return _first_revision(tmp_path / "proj" / f"{NAME}.kicad_pcb", tmp_path, "first") / f"{NAME}.kicad_pcb"
 
 
 def _netlist_fields(sch: Path, tmp: Path) -> dict[str, dict[str, str]]:
@@ -69,8 +69,11 @@ def _edit(pcb: Path, change) -> None:
 
 
 @needs_cli
-def test_new_footprints_get_every_field_as_kicad_adds_it(imported: Path, tmp_path: Path) -> None:
-    truth = _netlist_fields(imported.parent.parent / "proj" / f"{NAME}.kicad_sch", tmp_path)
+def test_new_footprints_get_every_field_as_kicad_adds_it(tmp_path: Path) -> None:
+    copy_fixture(RUNG1 / "project", tmp_path / "proj")
+    assert _import(tmp_path / "proj" / f"{NAME}.kicad_pcb", tmp_path / "first")["status"] == "imported"  # a real first import
+    imported = tmp_path / "first" / f"{NAME}.kicad_pcb"
+    truth = _netlist_fields(tmp_path / "proj" / f"{NAME}.kicad_sch", tmp_path)
     root = parse_file(str(imported))
     checked = 0
     for ref, fields in truth.items():

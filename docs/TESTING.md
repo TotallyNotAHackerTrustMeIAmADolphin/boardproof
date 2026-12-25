@@ -147,7 +147,7 @@ Several thousand tests; no document states a count, because a typed figure goes 
 - **One case per way a fault can be hidden,** not one per value that takes the same path. A case is left out only when a planted fault of its own is shown to turn another test red.
 - **Many files for KiCad to load:** write them all and let `kicad-cli` load the folder once, not once per file (`_kicad_loads` in `tests/test_courtyard_pad_forms.py`).
 - **A project built with the tools is built once per process:** `built_once` in `tests/_fixture_copy.py` builds it at the first request and gives each test a copy. Each tool call of a build runs `kicad-cli` several times: the project of `test_sheet_pins` took 13 s of a case of 14 s (issue 675).
-- **An ERC or DRC in a test goes through `kicad_cli.run_erc` or `run_drc`,** unless the bare command is what is tested. A bare `kicad-cli` reads every stock library first, about 4 s more per run (issue 651).
+- **An ERC or DRC in a test goes through `kicad_cli.run_erc` or `run_drc`,** unless the bare command is what is tested. A bare `kicad-cli` reads every stock library first, about 4 s more per run (issue 651). `test_no_new_bare_drc_or_erc_run_in_tests` in `tests/test_ratchets.py` counts the bare calls and names the files that may keep one (issue 682).
 - **A fixture that parses a whole demo board is module-scoped,** never session-scoped: a worker keeps a session fixture to its end (one held about 2 GB). The most a worker held was 8.0 GB, in `test_the_vme_wren_gap_is_refused_with_its_size` (`test_edge_cutouts_direct`) while that test ran on a 71 MB demo board (until issue 678).
 
 The gate prints the twenty test files with the most summed time.

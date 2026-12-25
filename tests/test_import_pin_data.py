@@ -21,6 +21,7 @@ from boardproof import schematic_import as si
 from boardproof import write_layer
 from boardproof.kicad_cli import find_kicad_cli
 from tests._fixture_copy import copy_fixture
+from tests.test_schematic_import import _first_revision
 
 REPO = Path(__file__).resolve().parents[1]
 RUNG1 = REPO / "evals" / "rung1"
@@ -53,8 +54,7 @@ def proj(tmp_path: Path) -> Path:
 
 @pytest.fixture()
 def imported(proj: Path, tmp_path: Path) -> Path:
-    assert _import(proj / f"{NAME}.kicad_pcb", tmp_path / "first")["status"] == "imported"
-    return tmp_path / "first" / f"{NAME}.kicad_pcb"
+    return _first_revision(proj / f"{NAME}.kicad_pcb", tmp_path, "first") / f"{NAME}.kicad_pcb"
 
 
 def _netlist_pins(sch: Path, tmp: Path) -> dict[tuple[str, str], tuple[str, str]]:
@@ -104,7 +104,9 @@ def _assert_equals_netlist(pcb: Path, truth: dict) -> int:
     return checked
 
 
-def test_an_import_writes_pin_function_and_type_equal_to_the_netlist(proj: Path, imported: Path, tmp_path: Path) -> None:
+def test_an_import_writes_pin_function_and_type_equal_to_the_netlist(proj: Path, tmp_path: Path) -> None:
+    assert _import(proj / f"{NAME}.kicad_pcb", tmp_path / "first")["status"] == "imported"  # a real first import, not the kept one
+    imported = tmp_path / "first" / f"{NAME}.kicad_pcb"
     truth = _netlist_pins(proj / f"{NAME}.kicad_sch", tmp_path)
     assert any(f for f, _ in truth.values()) and any(t for _, t in truth.values())
     assert _assert_equals_netlist(imported, truth) >= len(truth)

@@ -2833,3 +2833,49 @@ from tests._more import *
     assert "star import" in problems[-1]
     missing = fault_helper_writer_problems(ast.parse("def drift(path): ...\ndef raw_atom(text): ..."))
     assert len(missing) == 2 and "rewrite_bytes" in missing[0] and "write_unchecked" in missing[1]
+
+
+# --------------------------------------------------------------------------- bare DRC and ERC runs in tests (issue 682)
+
+#: A bare ``kicad-cli pcb drc`` or ``sch erc`` reads every stock library first (about 4 s, issue 651): a test goes through
+#: ``kicad_cli.run_drc``, ``run_erc`` or ``refill_and_save``. Here are the files that may hold the words anyway, with how often.
+BARE_KICAD_REPORTS = {
+    "tests/test_footprint_proof.py": 1,  # the oracle for ProvenResolver; the tables of a run through kicad_cli are cut by code built on it
+    "tests/test_kicad_cli_lock_cleanup.py": 5,  # arguments of _run with a fake subprocess: no kicad-cli starts
+    "tests/test_cli_replay.py": 2,  # words handed to the replay cache with a fake kicad-cli
+    "tests/test_drc_labels.py": 1,  # arguments of _run_report, which uses the reduced tables
+    "tests/fixtures/verify_b2_b3/build.py": 1,  # builds a fixture by hand, not part of the suite
+}
+
+
+def bare_report_words(source: str) -> int:
+    """How many list or tuple literals and calls of ``source`` hold ``"pcb", "drc"`` or ``"sch", "erc"`` next to each other
+    (as elements or positional arguments). A literal that is compared, and a list or tuple directly in it, are left out. Not seen: a command in one string,
+    a list put together from parts, and words passed by keyword or one by one into a list."""
+    tree = ast.parse(source)
+    sides = [side for node in ast.walk(tree) if isinstance(node, ast.Compare) for side in (node.left, *node.comparators)]
+    compared = {id(x) for side in sides for x in (side, *(side.elts if isinstance(side, (ast.List, ast.Tuple)) else ()))}
+    found = 0
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.List, ast.Tuple)) and id(node) not in compared:
+            items = node.elts
+        elif isinstance(node, ast.Call):
+            items = node.args
+        else:
+            continue
+        words = [e.value if isinstance(e, ast.Constant) else None for e in items]
+        found += any(pair in (("pcb", "drc"), ("sch", "erc")) for pair in zip(words, words[1:], strict=False))
+    return found
+
+
+def test_no_new_bare_drc_or_erc_run_in_tests():
+    found = {p.relative_to(REPO).as_posix(): n for p in sorted(TESTS.rglob("*.py"))
+             if (n := bare_report_words(p.read_text(encoding="utf-8")))}
+    assert found == BARE_KICAD_REPORTS, "use kicad_cli.run_drc, run_erc or refill_and_save; or list the file here with its reason"
+
+
+def test_the_bare_report_scan_sees_runs_and_leaves_comparisons_out():
+    assert bare_report_words('subprocess.run([str(cli), "pcb", "drc", "-o", out])\nkicad_cli._run(("sch", "erc", path))') == 2
+    assert bare_report_words('assert run([cli, "pcb", "drc", p]).returncode == 0\nassert "x" in run([cli, "sch", "erc", p]).stdout') == 2
+    assert bare_report_words('k("pcb", "drc", p)') == 1
+    assert bare_report_words('if args[:2] == ["pcb", "drc"]:\n    run(["pcb", "upgrade"])\n    run(["sch", "export", "erc"])') == 0

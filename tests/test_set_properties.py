@@ -19,7 +19,7 @@ from mcp.server.mcpserver import MCPServer
 from boardproof import kicad_cli, sheet_authoring, sheet_editing, sheet_tree, write_layer
 from boardproof.toolsets import project as project_toolset
 from boardproof.toolsets import schematic as schematic_toolset
-from tests._fixture_copy import copy_fixture
+from tests._fixture_copy import built_once, copy_fixture
 from tests._refusal_table import RefusalTable
 
 
@@ -42,10 +42,9 @@ def tools() -> dict:
     return _tools()
 
 
-@pytest.fixture
-def sheet(tmp_path, tools) -> Path:
+def _build_sheet(folder: Path, tools: dict) -> Path:
     """R1 (50.8, 50.8) with a Footprint, R2 (76.2, 50.8), C1 (101.6, 50.8); R1.1 and R2.1 share a net label."""
-    made = project_toolset._project_create(str(tmp_path / "proj"), "demo")
+    made = project_toolset._project_create(str(folder), "demo")
     sch = Path(made["schematic_path"])
     assert tools["add_symbols"](str(sch), [
         {"lib_id": "Device:R", "x": 50.8, "y": 50.8, "ref": "R1", "value": "10k", "footprint": "Resistor_SMD:R_0402_1005Metric"},
@@ -59,6 +58,12 @@ def sheet(tmp_path, tools) -> Path:
     ])["status"] == "ok"
     assert tools["add_labels"](str(sch), [{"kind": "label", "x": 63.5, "y": 40.64, "text": "NETA", "snap": False}])["status"] == "ok"
     return sch
+
+
+@pytest.fixture
+def sheet(tmp_path, tools, request) -> Path:
+    """A copy of the project of ``_build_sheet``, built once per process (issue 682)."""
+    return built_once("set_properties sheet", lambda folder: _build_sheet(folder, tools), request, tmp_path / "proj")
 
 
 def _root(sch: Path):
@@ -345,10 +350,16 @@ def _netlist_comp(sch: Path, ref: str, tmp_path: Path) -> tuple[str, dict[str, s
 
 
 @pytest.fixture
-def two_units(sheet, tools) -> Path:
-    spec = {"lib_id": "Amplifier_Operational:LM324", "ref": "U1", "value": "LM324", "y": 90.17}
-    assert tools["add_symbols"](str(sheet), [{**spec, "x": 50.8, "unit": 1}, {**spec, "x": 101.6, "unit": 2}])["status"] == "ok"
-    return sheet
+def two_units(tmp_path, tools, request) -> Path:
+    """The project of ``_build_sheet`` with two units of an LM324, built once per process (issue 682)."""
+
+    def build(folder: Path) -> Path:
+        sch = _build_sheet(folder, tools)
+        spec = {"lib_id": "Amplifier_Operational:LM324", "ref": "U1", "value": "LM324", "y": 90.17}
+        assert tools["add_symbols"](str(sch), [{**spec, "x": 50.8, "unit": 1}, {**spec, "x": 101.6, "unit": 2}])["status"] == "ok"
+        return sch
+
+    return built_once("set_properties two units", build, request, tmp_path / "proj")
 
 
 def _units(sch: Path, ref: str) -> list:
