@@ -34,7 +34,8 @@ GROUP_LOCK_SENTENCE = (
     "of each member footprint, nothing else (positions, nets and member lists stay). A group that holds a nested "
     "group, names a member that is not on the board, has a member whose uuid does not name one item "
     "(several items have it, the item has several uuids, or KiCad is not known to read it: ambiguous_reference, which lists the footprints), or shares its name or uuid with another group is refused and listed "
-    "with the reason. Where several footprints share a reference, which tells the ones meant apart (copy, uuid, at_page_mm). Tracks, vias and text in a group keep their own state. The confirm reloads the written copy "
+    "with the reason. Where several footprints share a reference, which tells the ones meant apart (copy, uuid, at_page_mm). Tracks, vias and text in a group keep their own state. " + board_groups.HELD_WORDS + ", which "
+    "does not lock or unlock it. The confirm reloads the written copy "
     "and checks that only those lock flags changed."
 )
 
@@ -69,13 +70,13 @@ def _plan(pcb: Path, groups: list[str], locked: bool) -> dict:
             refused.append({"group": ident, "reason": why})
             continue
         if unclear := board_groups.member_ambiguity(g, held, ids):
-            refused.append({"group": ident, **unclear})
+            refused.append({"group": ident, **unclear, **board_groups.held_fields(g)})
         elif g["nested_groups"]:
-            refused.append({"group": ident, "reason": f"it holds nested group(s) {g['nested_groups']}: name them one by one"})
+            refused.append({"group": ident, "reason": f"it holds nested group(s) {g['nested_groups']}: name them one by one", **board_groups.held_fields(g)})
         elif g["unresolved"]:
-            refused.append({"group": ident, "reason": f"member uuid(s) {g['unresolved']} match nothing on the board"})
+            refused.append({"group": ident, "reason": f"member uuid(s) {g['unresolved']} match nothing on the board", **board_groups.held_fields(g)})
         elif not g["uuid"]:
-            refused.append({"group": ident, "reason": "the group has no uuid in a recognised form"})
+            refused.append({"group": ident, "reason": "the group has no uuid in a recognised form", **board_groups.held_fields(g)})
         else:
             fps = [f for f in g["footprint_nodes"] if placement_anchor.is_locked(f) != locked]
             plan.append(
@@ -87,6 +88,7 @@ def _plan(pcb: Path, groups: list[str], locked: bool) -> dict:
                     "footprint_uuids": sorted(raw_geometry.direct_uuid(f) for f in fps),
                     "other_members_unchanged": g["other_members"],
                     **board_groups.which_of(fps, namesakes),
+                    **board_groups.held_fields(g),
                 }
             )
     return {"groups": plan, "refused": refused}

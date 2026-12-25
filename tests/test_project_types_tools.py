@@ -102,11 +102,12 @@ def _packing(pcb: Path) -> str:
     refused = _pack(pcb)
     assert refused["status"] == "incomplete" and "nothing was moved" in refused["reason"] and "moved" not in refused
     model = PCB.load(pcb)
-    [pair] = placement._pack_pairs(pcb, model, [f.reference for f in model.footprints][:2], 0.1)
-    assert (pair["checked"], pair["clearance_mm"], pair["source"]) == (False, 0.1, "caller_floor")
+    refs = [f.reference for f in model.footprints][:2]
+    # refused when asked to pack anyway too: the class clearances are not known, so they could not hold (issue 656)
+    why = _raises(lambda: placement._pack_pairs(pcb, model, refs, 0.1, True), placement._RulesUnreadable)
     assert verification._footprint_nets(model, pcb) == {}  # so a conditioned rule counts as one that may apply
-    assert pair["reason"].split(": ", 1)[1] in refused["reason"]
-    return pair["reason"]
+    assert why in refused["reason"]
+    return why
 
 
 def _rules(pcb: Path) -> str:

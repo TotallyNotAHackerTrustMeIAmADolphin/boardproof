@@ -7,7 +7,7 @@ from __future__ import annotations
 import pytest
 from mcp.server.mcpserver import MCPServer
 
-from boardproof import board_rules, write_layer
+from boardproof import board_rules, dru, write_layer
 from boardproof.toolsets import placement
 
 REFS = ["R1", "R2"]
@@ -114,13 +114,92 @@ def test_conditioned_rule_marks_the_pair_not_checked(kicad_demo, text, named) ->
         assert out["status"] == "partial"
 
 
-def test_unreadable_project_marks_every_pair_not_checked(kicad_demo) -> None:
+UNCLOSED = "(version 1"
+UNREAD_VALUE = "(version 1)\n(rule \"var\"\n\t(constraint clearance (min ${GAP})))\n"  # was dropped, and the pair called checked
+
+
+@pytest.mark.parametrize(("text", "said"), [(UNCLOSED, "never closed"), (UNREAD_VALUE, "text variable")])
+def test_unreadable_custom_rules_move_nothing_until_asked_and_the_class_still_holds(kicad_demo, text, said) -> None:
+    pcb = _demo(kicad_demo, default_clearance=0.6, dru_text=text)
+    before = pcb.read_bytes()
+    out = _tools()["pack_footprints_densely"](str(pcb), REFS, min_clearance_mm=0.2)
+    assert (out["status"], out["code"]) == ("incomplete", "board_rules_unreadable") and "moved" not in out
+    assert "pic_programmer.kicad_dru" in out["reason"] and said in out["reason"] and "nothing was moved" in out["reason"]
+    assert pcb.read_bytes() == before
+
+    asked = _tools()["pack_footprints_densely"](str(pcb), REFS, min_clearance_mm=0.2, acknowledge_unreadable_rules=True)
+    (pair,) = asked["pairs"]
+    assert (pair["clearance_mm"], pair["source"], pair["checked"]) == (pytest.approx(0.6), "netclass:Default", False)
+    assert (asked["status"], asked["not_checked_count"]) == ("partial", 1) and said in pair["reason"]
+    assert _gap(pcb, asked["axis"]) == pytest.approx(0.6, abs=1e-4)
+
+
+def test_a_readable_rule_beside_an_unread_one_stays_a_floor(kicad_demo) -> None:
+    text = UNREAD_VALUE + "(rule \"wide\"\n\t(constraint clearance (min 0.9mm)))\n"
+    pcb = _demo(kicad_demo, default_clearance=0.6, dru_text=text)
+    out = _tools()["pack_footprints_densely"](str(pcb), REFS, acknowledge_unreadable_rules=True)
+    assert [(p["clearance_mm"], p["checked"]) for p in out["pairs"]] == [(pytest.approx(0.9), False)]
+
+
+TWO_CONDITIONS = ("(version 1)\n(rule \"r\"\n\t(condition \"A.NetName == 'NO_SUCH'\")\n\t(condition \"A.Type == 'Pad'\")\n"
+                  "\t(constraint clearance (min 2.54mm)))\n")  # KiCad takes the last condition (measured)
+
+
+@pytest.mark.parametrize(("value", "mm"), [("0.1 in", 2.54), ("40 mil", 1.016)])
+def test_a_rule_is_packed_at_the_length_kicad_reads(kicad_demo, value, mm) -> None:
+    pcb = _demo(kicad_demo, dru_text=f"(version 1)\n(rule \"r\"\n\t(constraint clearance (min {value})))\n")
+    (pair,) = _tools()["pack_footprints_densely"](str(pcb), REFS)["pairs"]
+    assert (pair["clearance_mm"], pair["checked"]) == (pytest.approx(mm), True)
+
+
+def test_the_last_condition_of_a_rule_counts(kicad_demo) -> None:
+    (pair,) = _tools()["pack_footprints_densely"](str(_demo(kicad_demo, dru_text=TWO_CONDITIONS)), REFS)["pairs"]
+    assert (pair["checked"], pair["may_be_overridden_by"]) == (False, ["r"])
+
+
+def test_a_value_that_is_not_read_is_no_floor(kicad_demo) -> None:
+    text = "(version 1)\n(rule \"r\"\n\t(constraint clearance (min 900 um)))\n"
+    pcb = _demo(kicad_demo, default_clearance=0.6, dru_text=text)
+    (pair,) = _tools()["pack_footprints_densely"](str(pcb), REFS, acknowledge_unreadable_rules=True)["pairs"]
+    assert (pair["clearance_mm"], pair["checked"]) == (pytest.approx(0.6), False)
+
+
+@pytest.mark.parametrize("fault", ["the parser raises", "a folder of that name"])
+def test_a_rules_file_that_cannot_be_opened_or_parsed_moves_nothing(kicad_demo, monkeypatch, fault) -> None:
+    pcb = _demo(kicad_demo, dru_text=None if fault.startswith("a folder") else NEVER)
+    if fault.startswith("a folder"):
+        pcb.with_suffix(".kicad_dru").mkdir()
+    else:
+        monkeypatch.setattr(dru, "parse", lambda _text: 1 / 0)
+    before = pcb.read_bytes()
+    out = _tools()["pack_footprints_densely"](str(pcb), REFS)
+    assert (out["status"], out["code"]) == ("incomplete", "board_rules_unreadable") and "pic_programmer.kicad_dru" in out["reason"]
+    assert pcb.read_bytes() == before
+
+
+def test_without_a_project_nothing_moves_until_asked_and_kicads_own_clearance_holds(kicad_demo) -> None:
     pcb = _demo(kicad_demo)
     pcb.with_suffix(".kicad_pro").unlink()
-    out = _tools()["pack_footprints_densely"](str(pcb), REFS)
-    (pair,) = out["pairs"]
-    assert pair["checked"] is False
-    assert out["status"] == "partial"
+    before = pcb.read_bytes()
+    out = _tools()["pack_footprints_densely"](str(pcb), REFS, min_clearance_mm=0.05)
+    assert (out["status"], out["code"]) == ("incomplete", "board_rules_unreadable")
+    assert "there is no pic_programmer.kicad_pro" in out["reason"] and pcb.read_bytes() == before
+    asked = _tools()["pack_footprints_densely"](str(pcb), REFS, min_clearance_mm=0.05, acknowledge_unreadable_rules=True)
+    (pair,) = asked["pairs"]
+    assert (pair["clearance_mm"], pair["source"], pair["checked"]) == (0.2, "kicad_default", False)
+    assert asked["status"] == "partial" and _gap(pcb, asked["axis"]) == pytest.approx(0.2, abs=1e-4)
+
+
+@pytest.mark.parametrize("fault", ["a value KiCad drops", "a folder of that name"])
+def test_a_project_that_is_not_applied_stays_refused_when_asked(kicad_demo, fault) -> None:
+    pcb = _demo(kicad_demo, default_clearance=-1)  # the class clearance is not known, so it could not hold
+    if fault.startswith("a folder"):
+        pcb.with_suffix(".kicad_pro").unlink()
+        pcb.with_suffix(".kicad_pro").mkdir()
+    before = pcb.read_bytes()
+    out = _tools()["pack_footprints_densely"](str(pcb), REFS, acknowledge_unreadable_rules=True)
+    assert (out["status"], out["code"]) == ("incomplete", "board_rules_unreadable")
+    assert "nothing was moved" in out["reason"] and pcb.read_bytes() == before
 
 
 def test_a_not_checked_pair_makes_a_clean_pack_partial(kicad_demo, monkeypatch) -> None:

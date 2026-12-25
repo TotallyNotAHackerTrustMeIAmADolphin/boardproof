@@ -1,12 +1,18 @@
 """List the KiCad groups of a board (read only; build ticket 231, slice 2).
 
-A top-level ``(group "name" (uuid ..) (members uuid ..))`` names its members by uuid. Members are
-resolved against the top-level nodes' own uuids, read with ``raw_geometry.direct_uuid`` (``find``
-would also return a descendant's uuid). A member uuid that matches no top-level node is listed under
-``unresolved``, never dropped. Where several top-level nodes share a member uuid, ``resolve`` takes the last
-footprint or zone spelled like the member, while KiCad takes the last item of the file, whatever its kind and spelling (measured,
-10.0.9). So the choice is not certain: ``list_groups`` names them all (issue 575), and the group tools that write refuse
-the group (``member_ambiguity``, issue 612).
+A top-level ``(group "name" (uuid ..) (members uuid ..))`` names its members by uuid. Members are resolved against the
+top-level nodes' own uuids, read with ``raw_geometry.direct_uuid`` (``find`` would also return a descendant's uuid). A member uuid
+that matches no top-level node is listed under ``unresolved``, never dropped.
+
+An item that several groups list belongs to the last of them in the file, as KiCad 10.0.9 reads it (measured: footprint, track,
+via, text, zone and group; issue 632). ``resolve`` is the one place that says so: the earlier groups name the item in
+``held_elsewhere`` instead of having it. Members and uuids are read as written. An item
+leaves a group only where the later member text is in a form KiCad reads and the item is not a group on a cycle of groups; else
+every group that lists it keeps it, so a write refuses it and a zone counts as locked.
+
+Where several items of the board have a member's uuid, KiCad takes the last one of the file, whatever its kind, and the choice made
+here (the last footprint or zone with it among the top-level nodes) is not certain: ``list_groups`` names them all (issue 575),
+and the group tools that write refuse the group (``member_ambiguity``, issue 612).
 
 Reused: ``write_layer.load``, ``raw_geometry.reference_of`` and ``direct_uuid``, ``placement_anchor.is_locked``.
 """
@@ -25,18 +31,26 @@ from boardproof import drc_compare, placement_anchor, raw_geometry, write_layer
 # accepted here; for others (``hello``, ten digits, a digit short) it makes up a new uuid.
 _FULL = r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
 _READ_BY_KICAD = re.compile(_FULL + r"|\{" + _FULL + r"\}|[0-9a-fA-F]{1,8}")
+_NO_DASHES = re.compile(r"[0-9a-fA-F]{32}")  # KiCad reads it too; no write takes it (``_names_one``)
+HELD_WORDS = ("An item that several groups list belongs to the last of them in the file only, as KiCad counts it: an earlier group "
+              "names it under held_by_other_group, with the group that has it")
 
 
 def _top(root: Any, name: str) -> list[Any]:
     return [c for c in root.children if not c.is_atom and c.name == name]
 
 
+def _text(atom: Any) -> str:
+    """An atom as written, which is what KiCad reads: an unquoted ``0012`` is not the number 12."""
+    return atom.to_string().strip('"')
+
+
 def _members(group: Any) -> list[str]:
-    """Member entries of every (members ..) node, each once; a list-shaped entry is written out."""
+    """Member entries of every (members ..) node as written, each once; a list-shaped entry is written out."""
     seen: dict[str, None] = {}
     for node in (c for c in group.children if not c.is_atom and c.name == "members"):
         for child in node.children:
-            seen[str(child.value) if child.is_atom else write_layer.serialise(child).strip()] = None
+            seen[_text(child) if child.is_atom else write_layer.serialise(child).strip()] = None
     return list(seen)
 
 
@@ -122,25 +136,84 @@ def find(entries: list[dict], ident: str, held: dict[str, list[tuple[Any, Any]]]
     return (hits[0], "") if len(hits) == 1 else (None, f"{len(hits)} groups share this name and have no uuid")
 
 
+def _readable(uid: str) -> bool:
+    return bool(_READ_BY_KICAD.fullmatch(uid) or _NO_DASHES.fullmatch(uid))
+
+
+def member_key(uid: str) -> str:
+    """One key for the spellings KiCad reads as the same uuid; any other text stands for itself."""
+    return drc_compare._as_one(uid) if _readable(uid) else uid
+
+
+def _last_uuid(node: Any) -> str:
+    """The text of the uuid KiCad goes by where a node has several: the last one (an older ``tstamp`` or ``id`` counts)."""
+    found = _uuid_nodes(node)
+    return _text(found[-1].children[0]) if found else ""
+
+
+def node_keys(node: Any) -> set[str]:
+    """The keys of every uuid text of the node itself."""
+    return {member_key(text) for text in _own_uuids(node)}
+
+
+def _on_cycle(start: int, inside: dict[int, list[int]]) -> bool:
+    todo, seen = list(inside.get(start, [])), set()
+    while todo:
+        if (node := todo.pop()) == start:
+            return True
+        if node not in seen:
+            seen.add(node)
+            todo += inside.get(node, [])
+    return False
+
+
 def resolve(root: Any) -> list[dict]:
-    """Every top-level group with its members resolved (raw nodes kept for the lock tool)."""
-    kinds: dict[str, str] = {}  # uuid of a top-level node -> its node name
+    """Every top-level group with the members KiCad counts in it (raw nodes kept for the writing tools). A member that a later
+    group lists too is not among them but in ``held_elsewhere``."""
+    items: dict[str, Any] = {}  # key of a uuid of a top-level node -> the node
     for node in root.children:
         if not node.is_atom:
-            uid = raw_geometry.direct_uuid(node)
-            if uid:
-                kinds[uid] = node.name
-    footprints = {raw_geometry.direct_uuid(f): f for f in _top(root, "footprint")}
-    zones = {raw_geometry.direct_uuid(z): z for z in _top(root, "zone")}
-    group_ids = {raw_geometry.direct_uuid(g) for g in _top(root, "group")}
+            for uid in (raw_geometry.direct_uuid(node), _last_uuid(node)):
+                if uid:
+                    items[member_key(uid)] = node
+    nodes = _top(root, "group")
+    # KiCad gives the member list of every group with one uuid to the last group that has it (measured, 10.0.9);
+    # one whose uuid it does not read gets a new one, so it stays a group of its own
+    identity = {id(g): member_key(uid) if _readable(uid := _last_uuid(g)) else None for g in nodes}
+    last = {identity[id(g)]: g for g in nodes if identity[id(g)]}
+    owner = {id(g): last.get(identity[id(g)], g) for g in nodes}
+    own = {id(g): _members(g) for g in nodes}
+    listed = {key: dict.fromkeys(entries) for key, entries in own.items()}
+    for g in nodes:
+        if owner[id(g)] is not g:
+            listed[id(owner[id(g)])].update(dict.fromkeys(own[id(g)]))
+    inside = {key: [id(items[k]) for u in entries if (k := member_key(u)) in items and items[k].name == "group"]
+              for key, entries in listed.items()}
+    holder: dict[str, Any] = {}  # key of an item -> the group node that is proven to have it
+    for g in nodes:
+        for u in own[id(g)]:
+            node = items.get(member_key(u))
+            if _readable(u) and node is not None and not (node.name == "group" and _on_cycle(id(node), inside)):
+                holder[member_key(u)] = owner[id(g)]
     groups = []
-    for g in _top(root, "group"):
+    for g in nodes:
         name = str(g.children[0].value) if g.children and g.children[0].is_atom else ""
-        uuids = _members(g)
+        uuids, elsewhere, seen = [], [], set()
+        for u in listed[id(g)]:
+            key = member_key(u)
+            if key in seen:
+                continue  # the same item in another spelling
+            seen.add(key)
+            other_group = holder.get(key, g)
+            if other_group is g:
+                uuids.append(u)
+            else:
+                elsewhere.append((u, items[key], other_group))
+        found = [(u, items.get(member_key(u))) for u in uuids]
         other: dict[str, int] = {}
-        for u in uuids:
-            if u in kinds and u not in footprints and u not in group_ids:
-                other[kinds[u]] = other.get(kinds[u], 0) + 1
+        for _u, node in found:
+            if node is not None and node.name not in ("footprint", "group"):
+                other[node.name] = other.get(node.name, 0) + 1
         groups.append(
             {
                 "name": name,
@@ -148,14 +221,23 @@ def resolve(root: Any) -> list[dict]:
                 "node": g,
                 "members": len(uuids),
                 "member_uuids": uuids,
-                "footprint_nodes": [footprints[u] for u in uuids if u in footprints],
-                "zone_nodes": [zones[u] for u in uuids if u in zones],
-                "nested_groups": [u for u in uuids if u in group_ids],
+                "footprint_nodes": [n for _u, n in found if n is not None and n.name == "footprint"],
+                "zone_nodes": [n for _u, n in found if n is not None and n.name == "zone"],
+                "nested_groups": [u for u, n in found if n is not None and n.name == "group"],
                 "other_members": other,
-                "unresolved": [u for u in uuids if u not in kinds],
+                "unresolved": [u for u, n in found if n is None],
+                "held_elsewhere": elsewhere,
             }
         )
     return groups
+
+
+def held_fields(g: dict) -> dict:
+    """``{"held_by_other_group": [...]}`` for the members of group ``g`` (of ``resolve``) that another group has; else empty."""
+    rows = [{"uuid": u, "kind": node.name, **({"reference": raw_geometry.reference_of(node)} if node.name == "footprint" else {}),
+             "group": str(other.children[0].value) if other.children and other.children[0].is_atom else "",
+             "group_uuid": raw_geometry.direct_uuid(other)} for u, node, other in g["held_elsewhere"]]
+    return {"held_by_other_group": rows} if rows else {}
 
 
 def which_of(nodes: list[Any], namesakes: dict[int, dict]) -> dict:
@@ -188,6 +270,7 @@ def list_groups(pcb_path: str | Path) -> dict:
                 "uuid": r["uuid"],
                 "locked": placement_anchor.is_locked(r["node"]),
                 "members": r["members"],
+                **held_fields(r),
                 "footprints": sorted(raw_geometry.reference_of(f) for f in fps),
                 "locked_footprints": sorted(raw_geometry.reference_of(f) for f in fps if placement_anchor.is_locked(f)),
                 "nested_groups": r["nested_groups"],

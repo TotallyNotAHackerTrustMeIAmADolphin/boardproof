@@ -2312,6 +2312,14 @@ count = 1
 use = "fixture"
 note = "A library table (fp-lib-table / sym-lib-table) written as exact bytes, because the test is about byte-for-byte keeping, line endings or an unparseable table; the write layer has no kind for tables. Moves to a table helper in build ticket 94."
 
+[[test_kicad_write]]
+file = "test_library_toolset.py"
+function = "test_register_accepts_a_table_kicad_loads_and_keeps_it_byte_for_byte"
+kind = "write_bytes"
+count = 1
+use = "fixture"
+note = "A library table (fp-lib-table / sym-lib-table) written as exact bytes, because the test is about byte-for-byte keeping, line endings or an unparseable table; the write layer has no kind for tables. Moves to a table helper in build ticket 94."
+
 [[test_kicad_fault_call]]
 file = "test_courtyard_pad_forms.py"
 function = "kicad"

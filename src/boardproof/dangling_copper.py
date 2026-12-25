@@ -312,8 +312,15 @@ def _verify(tmp: Path, state: dict) -> dict:
         nets = net_of_uuids(fresh, table)
         rows = [(next((nets[i["uuid"]] for i in v["items"] if i.get("uuid") in nets), "(unknown)"),
                  [str(i.get("uuid") or i.get("pos")) for i in v["items"]]) for v in opened]
+        was, now = (len(run["unconnected_items"]) for run in (state["before"], after))
+        if not was:  # every link is new, also one on a shared uuid
+            opened = [{**v, "shared_uuid": False} for v in opened]
+        # Else a link on a shared uuid may be an old one. A higher number proves that at least the difference opened; a refilled
+        # zone can also close links, so an equal or a lower number proves nothing.
+        more = f"the removal opens at least {now - was} unconnected pair(s) ({was} before, {now} after); " if now > was and any(
+            v.get("shared_uuid") for v in opened) else ""
         raise checkpoint.NotVerified(
-            f"CRITICAL: {drc_compare.new_finding_reason(opened, 'unconnected pair(s) are new after the removal')} (first: net {rows[0][0]}, "
+            f"CRITICAL: {more}{drc_compare.new_finding_reason(opened, 'unconnected pair(s) are new after the removal')} (first: net {rows[0][0]}, "
             f"{' and '.join(rows[0][1])}); refused, nothing is written (a pair KiCad now names differently is refused too)",
             [checkpoint.mismatch(name, f"unconnected pair on {n}", "absent before", " / ".join(e)) for n, e in rows],
         )

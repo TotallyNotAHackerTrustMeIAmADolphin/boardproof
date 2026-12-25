@@ -57,6 +57,7 @@ MOVE_GROUP_SENTENCE = (
     "that only the member footprints' (at) and the member zones' outline points changed, by exactly dx, dy. The answer lists the courtyard collisions in which a moved "
     "footprint takes part (the proposal for the proposed poses, the confirm for the written revision): the first 20 with "
     "collisions_count, every one with detail=true, always every one when a group was refused. " + placement_anchor.COLLISION_NOTE + " "
+    + board_groups.HELD_WORDS + ", which does not move it. "
     "No cutout or board-edge check is made: run pcb_check_placement on the new revision after a move. A footprint on the board with neither courtyard nor pad "
     "(a logo) is listed under not_measured and does not stop the move; a member footprint with neither is refused and "
     "listed, never moved."
@@ -200,7 +201,7 @@ def _plan_move(pcb: Path, a: dict) -> dict:
         if g and not why and (blind := sorted(n for n in (raw_geometry.reference_of(f) for f in g["footprint_nodes"]) if n in not_measured)):
             why = {"reason": f"member footprint(s) {blind} have neither courtyard nor pad to measure: not moved"}
         if why:
-            refused.append({"group": ident, **why})
+            refused.append({"group": ident, **why, **(board_groups.held_fields(g) if g else {})})
         elif g["uuid"] not in seen:
             seen.add(g["uuid"])
             fps = []
@@ -211,7 +212,7 @@ def _plan_move(pcb: Path, a: dict) -> dict:
             zones = [{"uuid": raw_geometry.direct_uuid(z), "points": len(_zone_xys(z)),
                       "fill_dropped": any(not c.is_atom and c.name in _FILLS for c in z.children)} for z in g["zone_nodes"]]
             plan.append({"group": g["name"], "uuid": g["uuid"], "footprints": sorted(fps, key=lambda p: p["reference"]),
-                         "zones": zones, "_zone_xy": [_zone_xys(z) for z in g["zone_nodes"]]})
+                         "zones": zones, "_zone_xy": [_zone_xys(z) for z in g["zone_nodes"]], **board_groups.held_fields(g)})
     key = (a["dx"], a["dy"], [(g["uuid"], [(p["uuid"], p["from"]) for p in g["footprints"]], g["_zone_xy"]) for g in plan])
     moved = {f["reference"] for g in plan for f in g["footprints"]}
     # shortcut: tracks are not followed; only ends exactly on a moved pad's centre are listed, an off-centre end is not
@@ -260,7 +261,7 @@ def _shifted(root: Any, moved: set[str], a: dict, blind: list[str]) -> list[plac
 
 def _move_public(plan: dict, detail: bool = False) -> dict:
     groups = [{"group": g["group"], "uuid": g["uuid"], "footprints": [{k: v for k, v in p.items() if k != "uuid"} for p in g["footprints"]],
-               "zones": g["zones"]} for g in plan["groups"]]
+               "zones": g["zones"], **{k: g[k] for k in ("held_by_other_group",) if k in g}} for g in plan["groups"]]
     collision = placement_anchor.collision_fields(plan["collision"], detail or bool(plan["refused"])) if plan["collision"] else {}
     return {"groups": groups, "refused": plan["refused"], "not_measured": plan["not_measured"], "tracks_left": plan["tracks_left"], **collision}
 

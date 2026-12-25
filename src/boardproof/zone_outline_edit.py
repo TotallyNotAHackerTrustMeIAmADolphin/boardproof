@@ -109,11 +109,12 @@ def _is_locked_group(group: Any) -> bool:
 
 
 def _in_locked_groups(root: Any) -> set[str]:
-    """The uuids of every member of a locked group, members of the groups nested in it included."""
+    """The keys (``board_groups.member_key``) of every member of a locked group, members of the groups nested in it included."""
     groups = board_groups.resolve(root)
-    held = {u for g in groups if _is_locked_group(g["node"]) for u in board_groups._members(g["node"])}
+    key = board_groups.member_key  # a locked group may spell a uuid in another way than the zone or group does
+    held = {key(u) for g in groups if _is_locked_group(g["node"]) for u in g["member_uuids"]}
     while True:
-        more = {u for g in groups if g["uuid"] in held for u in board_groups._members(g["node"])} - held
+        more = {key(u) for g in groups if board_groups.node_keys(g["node"]) & held for u in g["member_uuids"]} - held
         if not more:
             return held
         held |= more
@@ -138,7 +139,7 @@ def _read_zones(root: Any) -> list[dict]:
             "net": "" if geo.keepout else raw_geometry.net_name(node, table),
             "layers": raw_geometry.zone_copper_layers(geo.layers, copper),
             "priority": int(raw_geometry.num(priority.values[0], "zone priority")) if priority is not None else 0,
-            "locked": is_locked(node), "in_locked_group": bool(geo.uuid) and geo.uuid in in_locked_group,
+            "locked": is_locked(node), "in_locked_group": bool(board_groups.node_keys(node) & in_locked_group),
             "teardrop": gate._is_teardrop(node),
             "in_footprint": geo.footprint_uuid is not None,
             "arcs": any(isinstance(i, raw_geometry.Arc) for c in (geo.outline, *geo.holes) for i in c.items),
